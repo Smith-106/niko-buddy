@@ -459,4 +459,437 @@ describe("phase3-read-tools: audit.longform_health", () => {
       runAuditLongformHealth("/proj", { unknownExtra: null }, emptyDeps()),
     ).rejects.toThrow("未知")
   })
+
+  it("audit.longform_health 覆盖默认 currentChapter 推导、全区聚合信号、排序及异常降级", async () => {
+    const mockStatus: NovelSessionStatus = {
+      schema_version: "1",
+      session_id: "sess-health-1",
+      source: "deep_chapter_generation",
+      created_at: "2026-12-06T00:00:00Z",
+      updated_at: "2026-12-06T00:00:00Z",
+      status: "running",
+      active_step_index: null,
+      current_task: {
+        task_id: "t-1",
+        conversation_id: "conv-1",
+        user_request: "写作",
+        chapter_number: 6,
+        checkpoint_stage: "started",
+        status: "running",
+      },
+      draft: {
+        draft_id: "d-cur",
+        file_path: ".qm-drafts/ch6.md",
+        draft_status: "ready",
+        updated_at: "2026-12-06T00:00:00Z",
+      },
+      decision_gates: {
+        consistency: { status: "pending", verdict: "pending", findings: [], repair_suggestions: [], retry_count: 0 },
+        anti_ai: { status: "pending", verdict: "pending", findings: [], repair_suggestions: [], retry_count: 0 },
+        quality: { status: "pending", verdict: "pending", findings: [], repair_suggestions: [], retry_count: 0 },
+        overall: "pending",
+      },
+      evidence_refs: [],
+      chase_debt: {
+        debts: [
+          {
+            id: "debt-over",
+            debt_type: "hook_strength",
+            original_amount: 10,
+            current_amount: 15,
+            interest_rate: 0.2,
+            source_chapter: 2,
+            due_chapter: 4,
+            status: "overdue",
+            ref: "metric-hook",
+          },
+          {
+            id: "debt-act",
+            debt_type: "micropayoff",
+            original_amount: 6,
+            current_amount: 8,
+            interest_rate: 0.1,
+            source_chapter: 5,
+            due_chapter: 9,
+            status: "active",
+          },
+          {
+            id: "debt-paid",
+            debt_type: "coolpoint",
+            original_amount: 4,
+            current_amount: 0,
+            interest_rate: 0,
+            source_chapter: 1,
+            due_chapter: 3,
+            status: "paid",
+          },
+        ],
+        debt_events: [],
+        updated_at: "2026-12-06T00:00:00Z",
+      },
+    }
+
+    const richRes = await runAuditLongformHealth(
+      "/proj",
+      { includeDetails: true },
+      emptyDeps({
+        listChapters: async () => [
+          { name: "chapter-004.md", path: "/proj/chapters/chapter-004.md" },
+          { name: "draft-note.md", path: "/proj/chapters/draft-note.md" },
+        ],
+        loadStatus: async () => mockStatus,
+        loadForeshadowing: async () => ({
+          lastUpdated: "2026-12-06T00:00:00Z",
+          items: [
+            {
+              id: "fs-w1",
+              name: "警告伏笔B",
+              description: "描述",
+              status: "planted",
+              plantedChapter: 3,
+              advancedChapters: [],
+              relatedCharacters: ["林晚"],
+              relatedEvents: [],
+              notes: "",
+            },
+            {
+              id: "fs-w2",
+              name: "警告伏笔A",
+              description: "描述",
+              status: "planted",
+              plantedChapter: 2,
+              advancedChapters: [],
+              relatedCharacters: ["陈砚"],
+              relatedEvents: [],
+              notes: "",
+            },
+          ],
+        }),
+        loadSubplotBoard: async () => ({
+          lastUpdated: "2026-12-06T00:00:00Z",
+          items: [
+            {
+              id: "sub-dormant",
+              title: "休眠逾期线",
+              status: "active",
+              startChapter: 1,
+              lastSeenChapter: 1,
+              targetResolutionChapter: 5,
+              relatedCharacters: ["林晚"],
+              summary: "支线",
+              progress: [],
+              notes: "",
+            },
+            {
+              id: "sub-paused",
+              title: "暂停线",
+              status: "paused",
+              startChapter: 2,
+              relatedCharacters: [],
+              summary: "暂停",
+              progress: [],
+              notes: "",
+            },
+            {
+              id: "sub-res",
+              title: "完结线",
+              status: "resolved",
+              startChapter: 1,
+              resolvedChapter: 4,
+              relatedCharacters: [],
+              summary: "已结",
+              progress: [],
+              notes: "",
+            },
+          ],
+        }),
+        loadEmotionLedger: async () => ({
+          lastUpdated: "2026-12-06T00:00:00Z",
+          entries: [
+            {
+              characterName: "林晚",
+              netValue: -3.2,
+              valence: -0.7,
+              arousal: 0.5,
+              dominance: -0.3,
+              lastUpdatedChapter: 6,
+              history: [{ chapter: 6, delta: -1.5, reason: "重创" }],
+            },
+          ],
+        }),
+        loadEmotionalArcs: async () => ({
+          lastUpdated: "2026-12-06T00:00:00Z",
+          beats: [
+            { character: "陈砚", chapterNumber: 5, emotion: "怒", intensity: 0.7, trigger: "背叛", notes: "" },
+            { character: "林晚", chapterNumber: 6, emotion: "决意", intensity: 0.9, trigger: "立誓", notes: "" },
+          ],
+        }),
+        listDrafts: async () => [
+          {
+            id: "dr-blk",
+            chapterName: "第7章：草稿",
+            content: "正文",
+            createdAt: 100,
+            status: "draft",
+            adoptionGate: { status: "blocked" },
+          },
+          {
+            id: "dr-un",
+            chapterName: "第6章：未审",
+            content: "正文",
+            createdAt: 200,
+            status: "draft",
+            adoptionGate: { status: "unassessed" },
+          },
+          {
+            id: "dr-man",
+            chapterName: "第5章：人工",
+            content: "正文",
+            createdAt: 300,
+            status: "draft",
+            adoptionGate: { status: "manual_review" },
+          },
+        ],
+        runContinuityPreflight: vi.fn(async () => [
+          {
+            severity: "info" as const,
+            type: "canon_note",
+            message: "提示信息",
+            evidence: "ev0",
+            relatedMemory: "m0",
+            suggestion: "s0",
+          },
+          {
+            severity: "warning" as const,
+            type: "canon_warn",
+            message: "第6章存在时态偏移",
+            evidence: "ev1",
+            relatedMemory: "m1",
+            suggestion: "s1",
+          },
+          {
+            severity: "error" as const,
+            type: "canon_err",
+            message: "第6章死亡角色重现",
+            evidence: "ev2",
+            relatedMemory: "m2",
+            suggestion: "s2",
+          },
+        ]),
+      }),
+    )
+    expect(richRes.currentChapter).toBe(7)
+    expect(richRes.overallStatus).toBe("at_risk")
+
+    const volumeMissingRes = await runAuditLongformHealth(
+      "/proj",
+      { volume: 2, sections: ["canonRisk"] },
+      emptyDeps({
+        listChapters: async () => {
+          throw new Error("chapters err")
+        },
+        loadOutlineModel: async () => ({ model: null }),
+        runContinuityPreflight: vi.fn(async () => {
+          throw new Error("preflight err")
+        }),
+      }),
+    )
+    expect(volumeMissingRes.degradedSignals.length).toBeGreaterThanOrEqual(2)
+
+    const warningOnlyRes = await runAuditLongformHealth(
+      "/proj",
+      { currentChapter: 6, emotionBreakerThreshold: -2.0 },
+      emptyDeps({
+        loadForeshadowing: async () => ({
+          lastUpdated: "",
+          items: [
+            {
+              id: "fs-warn",
+              name: "小伏笔",
+              description: "",
+              status: "planted",
+              plantedChapter: 3,
+              advancedChapters: [],
+              relatedCharacters: [],
+              relatedEvents: [],
+              notes: "",
+            },
+          ],
+        }),
+        loadEmotionLedger: async () => ({
+          lastUpdated: "",
+          entries: [
+            {
+              characterName: "林晚",
+              netValue: -2.2,
+              valence: -0.4,
+              arousal: 0.4,
+              dominance: -0.2,
+              lastUpdatedChapter: 6,
+              history: [],
+            },
+          ],
+        }),
+        loadSubplotBoard: async () => {
+          throw new Error("subplot err")
+        },
+        loadEmotionalArcs: async () => {
+          throw new Error("arcs err")
+        },
+        listDrafts: async () => {
+          throw new Error("drafts err")
+        },
+        runContinuityPreflight: vi.fn(async () => [
+          {
+            severity: "warning" as const,
+            type: "canon_warn",
+            message: "第9章超窗告警",
+            evidence: "e1",
+            relatedMemory: "m1",
+            suggestion: "s1",
+          },
+          {
+            severity: "warning" as const,
+            type: "canon_warn",
+            message: "第6章窗内告警",
+            evidence: "e2",
+            relatedMemory: "m2",
+            suggestion: "s2",
+          },
+        ]),
+      }),
+    )
+    expect(warningOnlyRes.overallStatus).not.toBe("healthy")
+    expect(warningOnlyRes.degradedSignals.length).toBeGreaterThanOrEqual(3)
+
+    const windowRangeRes = await runAuditLongformHealth(
+      "/proj",
+      { chapterStart: 2, chapterEnd: 5 },
+      emptyDeps(),
+    )
+    expect(windowRangeRes.currentChapter).toBe(5)
+
+    const emptyCurrentDefault = await runAuditLongformHealth(
+      "/proj",
+      {},
+      emptyDeps(),
+    )
+    expect(emptyCurrentDefault.currentChapter).toBe(1)
+    expect(emptyCurrentDefault.sections.canonRisk?.checkedChapter).toBe(1)
+  })
+})
+
+describe("draft.diff 边界与空行 Myers 补充", () => {
+  it("draft.diff 覆盖空行中段、纯删除、数字文件名回退及 maxChars 截断", async () => {
+    const emptyDraftDeps: Partial<DraftDiffDeps> = {
+      listDrafts: async () => [],
+      listChapters: async () => [],
+      readFileText: async () => "",
+    }
+    await expect(runDraftDiff("/proj", { baseDraftId: "missing", targetDraftId: "d2" }, emptyDraftDeps)).rejects.toThrow()
+    await expect(runDraftDiff("/proj", { baseDraftId: "d1", targetDraftId: "missing" }, emptyDraftDeps)).rejects.toThrow()
+    await expect(runDraftDiff("/proj", {}, emptyDraftDeps)).rejects.toThrow()
+    await expect(
+      runDraftDiff(
+        "/proj",
+        { draftId: "d1", compareToFormal: true },
+        {
+          listDrafts: async () => [
+            { id: "d1", chapterName: "番外：雨夜", content: "草稿", createdAt: 100, status: "draft" },
+          ],
+          listChapters: async () => [],
+          readFileText: async () => "",
+        },
+      ),
+    ).rejects.toThrow()
+
+    const diffPairs: Array<[string, string]> = [
+      ["head\n\ntail", "head\nA\n\nB\ntail"],
+      ["head\n\ntail", "head\nX\nY\ntail"],
+      ["head\nA\n\nB\ntail", "head\n\ntail"],
+      ["head\nX\nY\ntail", "head\n\ntail"],
+      ["", ""],
+    ]
+
+    for (const [baseText, targetText] of diffPairs) {
+      const res = await runDraftDiff(
+        "/proj",
+        { baseDraftId: "d1", targetDraftId: "d2" },
+        {
+          listDrafts: async () => [
+            { id: "d1", chapterName: "第1章", content: baseText, createdAt: 100, status: "draft" },
+            { id: "d2", chapterName: "第1章", content: targetText, createdAt: 200, status: "draft" },
+          ],
+        },
+      )
+      expect(typeof res.unifiedDiff).toBe("string")
+    }
+
+    const delRes = await runDraftDiff(
+      "/proj",
+      { baseDraftId: "d1", targetDraftId: "d2", contextLines: 0 },
+      {
+        listDrafts: async () => [
+          { id: "d1", chapterName: "第1章", content: "line1\nline2", createdAt: 100, status: "draft" },
+          { id: "d2", chapterName: "第1章", content: "line1", createdAt: 200, status: "draft" },
+        ],
+      },
+    )
+    expect(delRes.unifiedDiff).toContain("-line2")
+
+    const padPayload = "细纲正文扩展".repeat(25)
+    const longLinesBase = Array.from({ length: 30 }, (_, i) => `第${i}行原始${padPayload}`).join("\n")
+    const longLinesTarget = Array.from({ length: 30 }, (_, i) =>
+      i === 1 || i === 28 ? `第${i}行修改${padPayload}` : `第${i}行原始${padPayload}`,
+    ).join("\n")
+    const longDrafts: ChapterDraft[] = [
+      { id: "d1", chapterName: "第1章", content: longLinesBase, createdAt: 100, status: "draft" },
+      { id: "d2", chapterName: "第1章", content: longLinesTarget, createdAt: 200, status: "draft" },
+    ]
+
+    const maxCharRes = await runDraftDiff(
+      "/proj",
+      { baseDraftId: "d1", targetDraftId: "d2", contextLines: 0, maxChars: 500 },
+      { listDrafts: async () => longDrafts },
+    )
+    expect(maxCharRes.truncated).toBe(true)
+
+    const hugeFirstHunkDrafts: ChapterDraft[] = [
+      { id: "d1", chapterName: "第1章", content: `${"原".repeat(400)}\n结尾`, createdAt: 100, status: "draft" },
+      { id: "d2", chapterName: "第1章", content: `${"改".repeat(400)}\n结尾`, createdAt: 200, status: "draft" },
+    ]
+    const tinyMaxRes = await runDraftDiff(
+      "/proj",
+      { baseDraftId: "d1", targetDraftId: "d2", contextLines: 0, maxChars: 500 },
+      { listDrafts: async () => hugeFirstHunkDrafts },
+    )
+    expect(tinyMaxRes.truncated).toBe(true)
+
+    const listFailRes = await runDraftDiff(
+      "/proj",
+      { draftId: "d7", chapterNumber: 7, compareToFormal: true },
+      {
+        listChapters: async () => {
+          throw new Error("list failed")
+        },
+        listDrafts: async () => [
+          { id: "d7", chapterName: "第7章", content: "草稿内容", createdAt: 100, status: "draft" },
+        ],
+      },
+    )
+    expect(listFailRes.unifiedDiff).toContain("+草稿内容")
+
+    const numericChapterRes = await runDraftDiff(
+      "/proj",
+      { draftId: "d7", chapterNumber: 7, compareToFormal: true },
+      {
+        listChapters: async () => [{ name: "007.md", path: "/proj/chapters/007.md" }],
+        readFileText: async () => "正文章节内容",
+        listDrafts: async () => [
+          { id: "d7", chapterName: "第7章", content: "草稿修改内容", createdAt: 100, status: "draft" },
+        ],
+      },
+    )
+    expect(numericChapterRes.unifiedDiff).toContain("-正文章节内容")
+  })
 })

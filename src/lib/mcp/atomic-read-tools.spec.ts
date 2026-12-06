@@ -502,3 +502,560 @@ describe("atomic-read-tools: chapter.search (Watchlist #9 零出网 + 本地补�
     ).rejects.toThrow(/chapterStart/)
   })
 })
+
+describe("MCP 只读工具边界与降级补充", () => {
+  it("foreshadowing.list 覆盖 active/planted、normal 债务过滤及同等级 plantedChapter 排序", async () => {
+    const store: ForeshadowingStore = {
+      lastUpdated: "2026-12-06T00:00:00Z",
+      items: [
+        {
+          id: "fs-p5",
+          name: "伏笔B",
+          description: "晚埋设",
+          status: "planted",
+          plantedChapter: 5,
+          advancedChapters: [],
+          relatedCharacters: ["林晚"],
+          relatedEvents: [],
+          notes: "",
+        },
+        {
+          id: "fs-p3",
+          name: "伏笔A",
+          description: "早埋设",
+          status: "planted",
+          plantedChapter: 3,
+          advancedChapters: [],
+          relatedCharacters: ["林晚"],
+          relatedEvents: [],
+          notes: "",
+        },
+        {
+          id: "fs-adv",
+          name: "伏笔C",
+          description: "推进中",
+          status: "advanced",
+          plantedChapter: 1,
+          advancedChapters: [6],
+          relatedCharacters: ["陈砚"],
+          relatedEvents: [],
+          notes: "",
+        },
+      ],
+    }
+
+    const activeRes = await runForeshadowingList(
+      "/proj",
+      { status: "active", currentChapter: 6, debtLevel: "normal" },
+      { loadTracker: async () => store },
+    )
+    expect(activeRes.items.map((i) => i.id)).toContain("fs-adv")
+
+    const plantedRes = await runForeshadowingList(
+      "/proj",
+      { status: "planted", currentChapter: 6 },
+      { loadTracker: async () => store },
+    )
+    expect(plantedRes.items.map((i) => i.id)).toEqual(["fs-p3", "fs-p5"])
+  })
+
+  it("outline.read 校验非法 filename、缺失 chapterNumber 及文件读取失败", async () => {
+    await expect(runOutlineRead("/proj", { filename: `${"x".repeat(130)}.md` })).rejects.toThrow()
+    await expect(runOutlineRead("/proj", { filename: "outline.txt" })).rejects.toThrow()
+    await expect(runOutlineRead("/proj", { filename: ".hidden.md" })).rejects.toThrow()
+    await expect(runOutlineRead("/proj", { filename: ".md" })).rejects.toThrow()
+    await expect(runOutlineRead("/proj", { window: 1 })).rejects.toThrow()
+    await expect(
+      runOutlineRead(
+        "/proj",
+        { filename: "missing.md" },
+        {
+          readFileText: async () => {
+            throw new Error("ENOENT")
+          },
+        },
+      ),
+    ).rejects.toThrow(/找不到大纲文件/)
+  })
+
+  it("outline.read 覆盖 volume、overview 截断及 chapter_window 降级分支", async () => {
+    const model: OutlineModel = {
+      schemaVersion: 2,
+      updatedAt: "2026-12-06T00:00:00Z",
+      volumes: [
+        {
+          number: 1,
+          title: "第一卷",
+          arc: "卷一主线",
+          chapters: [
+            {
+              id: "v01c001",
+              volume: 1,
+              chapter: 1,
+              title: "第一章",
+              pov: "林晚",
+              arc: "开篇",
+              entities: ["林晚"],
+              foreshadow: { plant: ["fs-1"], payoff: [] },
+              constraints: [],
+              prose: { goal: "开篇立人设", scenes: ["雨夜入城"], emotion: "紧绷" },
+              updatedAt: "2026-12-06T00:00:00Z",
+            },
+            {
+              id: "v01c002",
+              volume: 1,
+              chapter: 2,
+              title: "第二章",
+              pov: "陈砚",
+              arc: "承接",
+              entities: ["陈砚"],
+              foreshadow: { plant: [], payoff: ["fs-1"] },
+              constraints: [],
+              prose: { goal: "初遇对手", scenes: ["茶楼试探"], emotion: "警觉" },
+              updatedAt: "2026-12-06T00:00:00Z",
+            },
+          ],
+        },
+        {
+          number: 2,
+          title: "第二卷",
+          arc: "卷二次线",
+          chapters: [
+            {
+              id: "v02c003",
+              volume: 2,
+              chapter: 3,
+              title: "第三章",
+              pov: "林晚",
+              arc: "跨卷",
+              entities: [],
+              foreshadow: { plant: [], payoff: [] },
+              constraints: [],
+              prose: { goal: "入京", scenes: ["城门盘查"], emotion: "悬疑" },
+              updatedAt: "2026-12-06T00:00:00Z",
+            },
+          ],
+        },
+      ],
+    }
+
+    const volSummaryRes = await runOutlineRead(
+      "/proj",
+      { volume: 1, includeSummaryOnly: true },
+      { loadOutlineModel: async () => ({ model, migratedFrom: null }) },
+    )
+    expect(volSummaryRes.mode).toBe("volume")
+    expect(volSummaryRes.chapters).toHaveLength(2)
+
+    const volFullRes = await runOutlineRead(
+      "/proj",
+      { volume: 1, includeSummaryOnly: false },
+      { loadOutlineModel: async () => ({ model, migratedFrom: null }) },
+    )
+    expect(volFullRes.mode).toBe("volume")
+    expect(volFullRes.chapters).toHaveLength(2)
+
+    const windowRes = await runOutlineRead(
+      "/proj",
+      { chapterNumber: 2, window: 1, volume: 1 },
+      {
+        loadOutlineModel: async () => ({ model, migratedFrom: null }),
+        readChapterOutlineDirect: async () => {
+          throw new Error("direct outline missing")
+        },
+      },
+    )
+    expect(windowRes.mode).toBe("chapter_window")
+
+    const longOutline = "总纲正文".repeat(5000)
+    const overviewTruncated = await runOutlineRead(
+      "/proj",
+      {},
+      {
+        loadOutlineModel: async () => ({ model: null, migratedFrom: null }),
+        listDirectory: async () => [
+          { name: "总纲.md", path: "/proj/大纲/总纲.md", is_dir: false },
+          { name: "notes.txt", path: "/proj/大纲/notes.txt", is_dir: false },
+        ],
+        readFileText: async () => longOutline,
+      },
+    )
+    expect(overviewTruncated.mode).toBe("overview")
+
+    const overviewReadFail = await runOutlineRead(
+      "/proj",
+      {},
+      {
+        loadOutlineModel: async () => {
+          throw new Error("model broken")
+        },
+        listDirectory: async () => [
+          { name: "总纲.md", path: "/proj/大纲/总纲.md", is_dir: false },
+        ],
+        readFileText: async () => {
+          throw new Error("read broken")
+        },
+      },
+    )
+    expect(overviewReadFail.mode).toBe("overview")
+
+    const overviewListFail = await runOutlineRead(
+      "/proj",
+      {},
+      {
+        loadOutlineModel: async () => ({ model: null, migratedFrom: null }),
+        listDirectory: async () => {
+          throw new Error("dir broken")
+        },
+      },
+    )
+    expect(overviewListFail.mode).toBe("overview")
+  })
+
+  it("character.read 覆盖参数校验、灵韵投影、搜索过滤、分页与降级警告", async () => {
+    await expect(runCharacterRead("/proj", { name: "" })).rejects.toThrow()
+    await expect(runCharacterRead("/proj", { name: "   " })).rejects.toThrow()
+    await expect(runCharacterRead("/proj", { name: "名".repeat(130) })).rejects.toThrow()
+
+    const longBio = `# 林晚\n${"细节".repeat(11000)}`
+    const relLin: Record<string, string> = { 陈砚: "同门" }
+    const relChen: Record<string, string> = { 林晚: "同门" }
+    const stateStore = {
+      lastUpdated: "2026-12-06T00:00:00Z",
+      characters: [
+        {
+          characterName: "林晚",
+          currentLocation: "青云观",
+          status: "受伤",
+          abilities: ["青锋剑诀"],
+          equipment: ["青锋剑"],
+          relationships: relLin,
+          lastUpdatedChapter: 5,
+          lastUpdatedAt: "2026-12-06T00:00:00Z",
+          isAlive: true,
+        },
+        {
+          characterName: "陈砚",
+          currentLocation: "长安",
+          status: "健康",
+          abilities: ["算筹"],
+          equipment: ["青锋令"],
+          relationships: relChen,
+          lastUpdatedChapter: 5,
+          lastUpdatedAt: "2026-12-06T00:00:00Z",
+          isAlive: true,
+        },
+      ],
+    }
+
+    const fullRes = await runCharacterRead(
+      "/proj",
+      { query: "青锋", includeAura: true, offset: 0, limit: 1 },
+      {
+        loadCharacterStates: async () => stateStore,
+        listBindableNovelCharacters: async () => ["林晚", "陈砚"],
+        getCharacterAuraBindings: async () => [
+          { characterName: "林晚", auraId: "aura_lin", aliases: ["阿晚"] },
+          { characterName: "陈砚", auraId: "aura_missing", aliases: ["砚台"] },
+        ],
+        listCharacterAuras: async () => [
+          {
+            id: "aura_lin",
+            builtIn: false,
+            name: "孤绝剑意",
+            sourceNote: "",
+            corpus: "",
+            styleDescription: "冷峻",
+            behaviorRules: "守门规",
+            boundaries: "不伤无辜",
+            notes: "",
+            expressionDna: "冷峻简短",
+            mentalModel: "先守后攻",
+            decisionHeuristics: "不轻信外人",
+            valueAntiPatterns: "背信弃义",
+            honestyBoundaries: "不隐瞒师门",
+          },
+        ],
+        listEntityFiles: async () => [
+          { name: "林晚", path: "/proj/wiki/entities/characters/林晚.md" },
+          { name: "陈砚", path: "/proj/wiki/entities/factions/陈砚.md" },
+        ],
+        readFileText: async (filePath) => {
+          if (filePath.includes("林晚")) {
+            return longBio
+          }
+          if (filePath.includes("陈砚")) {
+            return "# 陈砚简介"
+          }
+          throw new Error("unexpected read")
+        },
+      },
+    )
+    expect(fullRes.total).toBe(2)
+    expect(fullRes.hasMore).toBe(true)
+    expect(fullRes.characters).toHaveLength(1)
+
+    const linRes = await runCharacterRead(
+      "/proj",
+      { name: "林晚", includeAura: true },
+      {
+        loadCharacterStates: async () => stateStore,
+        listBindableNovelCharacters: async () => ["林晚", "陈砚"],
+        getCharacterAuraBindings: async () => [
+          { characterName: "林晚", auraId: "aura_lin", aliases: ["阿晚"] },
+        ],
+        listCharacterAuras: async () => [
+          {
+            id: "aura_lin",
+            builtIn: false,
+            name: "孤绝剑意",
+            sourceNote: "",
+            corpus: "",
+            styleDescription: "冷峻",
+            behaviorRules: "守门规",
+            boundaries: "不伤无辜",
+            notes: "",
+            expressionDna: "冷峻简短",
+            mentalModel: "先守后攻",
+            decisionHeuristics: "不轻信外人",
+            valueAntiPatterns: "背信弃义",
+            honestyBoundaries: "不隐瞒师门",
+          },
+        ],
+        listEntityFiles: async () => [
+          { name: "林晚", path: "/proj/wiki/entities/characters/林晚.md" },
+        ],
+        readFileText: async () => longBio,
+      },
+    )
+    expect(linRes.characters[0]?.name).toBe("林晚")
+    expect(linRes.characters[0]?.aura?.aura?.name).toBe("孤绝剑意")
+
+    const auraQueryRes = await runCharacterRead(
+      "/proj",
+      { query: "孤绝剑意", includeAura: true },
+      {
+        loadCharacterStates: async () => stateStore,
+        listBindableNovelCharacters: async () => ["林晚"],
+        getCharacterAuraBindings: async () => [
+          { characterName: "林晚", auraId: "aura_lin", aliases: ["阿晚"] },
+        ],
+        listCharacterAuras: async () => [
+          {
+            id: "aura_lin",
+            builtIn: false,
+            name: "孤绝剑意",
+            sourceNote: "",
+            corpus: "",
+            styleDescription: "",
+            behaviorRules: "",
+            boundaries: "",
+            notes: "",
+            expressionDna: "冷峻简短",
+            mentalModel: "先守后攻",
+            decisionHeuristics: "不轻信外人",
+            valueAntiPatterns: "背信弃义",
+            honestyBoundaries: "不隐瞒师门",
+          },
+        ],
+        listEntityFiles: async () => [],
+      },
+    )
+    expect(auraQueryRes.characters[0]?.name).toBe("林晚")
+    expect(auraQueryRes.characters[0]?.aura?.aura?.name).toBe("孤绝剑意")
+
+    const failReadRes = await runCharacterRead(
+      "/proj",
+      { name: "陈砚" },
+      {
+        loadCharacterStates: async () => stateStore,
+        listBindableNovelCharacters: async () => ["陈砚"],
+        getCharacterAuraBindings: async () => [{ characterName: "陈砚", auraId: "missing" }],
+        listCharacterAuras: async () => [],
+        listEntityFiles: async () => [
+          { name: "陈砚", path: "/proj/wiki/entities/characters/陈砚.md" },
+        ],
+        readFileText: async () => {
+          throw new Error("disk error")
+        },
+      },
+    )
+    expect(failReadRes.characters[0]?.aura).toEqual({
+      binding: { characterName: "陈砚", auraId: "missing" },
+      aura: null,
+    })
+    expect(failReadRes.warnings.some((w) => w.includes("角色实体文件读取失败"))).toBe(true)
+
+    const degradedRes = await runCharacterRead(
+      "/proj",
+      { includeAura: true },
+      {
+        loadCharacterStates: async () => {
+          throw new Error("states fail")
+        },
+        listBindableNovelCharacters: async () => {
+          throw new Error("chars fail")
+        },
+        getCharacterAuraBindings: async () => {
+          throw new Error("bindings fail")
+        },
+        listCharacterAuras: async () => {
+          throw new Error("auras fail")
+        },
+        listEntityFiles: async () => {
+          throw new Error("entities fail")
+        },
+      },
+    )
+    expect(degradedRes.characters).toEqual([])
+    expect(degradedRes.warnings.length).toBeGreaterThanOrEqual(4)
+  })
+
+  it("style.exemplars 校验 markTypes、chapterId 与 unranked 分页边界", async () => {
+    await expect(runStyleExemplars("/proj", { markTypes: [] })).rejects.toThrow()
+    await expect(runStyleExemplars("/proj", { markTypes: ["bad"] })).rejects.toThrow()
+
+    const exemplars: StyleExemplar[] = [
+      {
+        exemplarId: "ex-1",
+        chapterId: "ch-1",
+        text: "夜雨敲窗，灯影摇曳。",
+        markType: "style",
+        note: "环境描写",
+        createdAt: "not-a-date",
+      },
+      {
+        exemplarId: "ex-2",
+        chapterId: "ch-1",
+        text: "他低声道：走吧。",
+        markType: "voice",
+        note: "人物对话",
+        createdAt: "2026-12-06T00:00:00Z",
+      },
+      {
+        exemplarId: "ex-3",
+        chapterId: "ch-2",
+        text: "另一章节奏。",
+        markType: "pacing",
+        createdAt: "2026-12-05T00:00:00Z",
+      },
+    ]
+
+    const unrankedRes = await runStyleExemplars(
+      "/proj",
+      { markTypes: ["style", "voice", "style"], chapterId: "ch-1", offset: 1, limit: 1 },
+      { loadStyleExemplars: async () => exemplars },
+    )
+    expect(unrankedRes.total).toBe(3)
+    expect(unrankedRes.items).toHaveLength(1)
+
+    const missCatRes = await runStyleExemplars(
+      "/proj",
+      { category: "不存在分类", topK: 2 },
+      { loadStyleExemplars: async () => exemplars },
+    )
+    expect(missCatRes.items).toEqual([])
+  })
+
+  it("chapter.search 覆盖多 scope、本地与 wiki 合并及失败降级", async () => {
+    await expect(runChapterSearch("/proj", { query: "剑气", scope: "bad" })).rejects.toThrow()
+
+    for (const scope of ["all", "entities", "outlines", "memory"] as const) {
+      const res = await runChapterSearch(
+        "/proj",
+        { query: "青锋 断桥", scope, chapterStart: 1, chapterEnd: 10 },
+        {
+          listChapters: async () => [
+            { name: "ch_007_notes.md", path: "/proj/chapters/ch_007_notes.md" },
+            { name: "第8章.md", path: "/proj/chapters/第8章.md" },
+            { name: "第20章.md", path: "/proj/chapters/第20章.md" },
+          ],
+          readFileText: async (filePath) => {
+            if (filePath.includes("第8章")) {
+              throw new Error("chapter unreadable")
+            }
+            if (filePath.includes("ch_007_notes")) {
+              return "---\ntitle: 雨夜断桥\n---\n前文铺垫青锋与断桥伏笔。"
+            }
+            return "超出范围内容 青锋"
+          },
+          searchWiki: async () => [
+            {
+              path: "/proj/chapters/ch_007_notes.md",
+              title: "旧标题",
+              titleMatch: false,
+              snippet: "wiki 命中",
+              score: 0.99,
+              images: [],
+            },
+            {
+              path: "/proj/wiki/entities/林晚.md",
+              title: "林晚",
+              titleMatch: true,
+              snippet: "实体命中 青锋",
+              score: 0.7,
+              images: [],
+            },
+            {
+              path: "/proj/wiki/outlines/卷一.md",
+              title: "卷一",
+              titleMatch: false,
+              snippet: "大纲命中 青锋",
+              score: 0.6,
+              images: [],
+            },
+            {
+              path: "/proj/wiki/memory/因果账本.md",
+              title: "因果账本",
+              titleMatch: false,
+              snippet: "记忆命中",
+              score: 0.5,
+              images: [],
+            },
+          ],
+          listDrafts: async () => [
+            {
+              id: "d_in_range",
+              chapterName: "第5章：第五章草稿",
+              content: "这里藏着断桥线索",
+              createdAt: 1000,
+              status: "draft",
+            },
+            {
+              id: "d_out_range",
+              chapterName: "第15章：第十五章草稿",
+              content: "青锋与断桥",
+              createdAt: 2000,
+              status: "draft",
+            },
+            {
+              id: "d_miss",
+              chapterName: "第3章：第三章草稿",
+              content: "无关内容",
+              createdAt: 3000,
+              status: "draft",
+            },
+          ],
+        },
+      )
+      expect(res.results.length).toBeGreaterThanOrEqual(1)
+    }
+
+    const degradedSearch = await runChapterSearch(
+      "/proj",
+      { query: "青锋", scope: "all" },
+      {
+        listChapters: async () => {
+          throw new Error("list chapters fail")
+        },
+        searchWiki: async () => {
+          throw new Error("wiki fail")
+        },
+        listDrafts: async () => {
+          throw new Error("drafts fail")
+        },
+      },
+    )
+    expect(degradedSearch.results).toEqual([])
+  })
+})
