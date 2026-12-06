@@ -1,0 +1,209 @@
+import type { LlmConfig, ReasoningConfig } from "@/stores/wiki-store"
+import type {
+  AnthropicThinkingBlock,
+  StreamThinkingDelta,
+  StreamToolCallDelta,
+  StreamUsage,
+} from "@/lib/llm-stream-parsers"
+
+export type {
+  AnthropicThinkingBlock,
+  StreamThinkingDelta,
+  StreamToolCallDelta,
+  StreamUsage,
+} from "@/lib/llm-stream-parsers"
+
+export type ContentBlock =
+  | { type: "text"; text: string; cacheControl?: boolean }
+  | { type: "image"; mediaType: string; dataBase64: string }
+
+export interface ChatMessage {
+  /**
+   * `tool` 是工具结果消息（agent 循环回填）：chat.completions 用 `{role:"tool",tool_call_id}`，
+   * Responses 用 `{type:"function_call_output",call_id}`。类型层曾漏这一档，
+   * 调用方只能强转绕过——现在如实声明，避免又一处「类型在擒谎」。
+   */
+  role: "system" | "user" | "assistant" | "tool"
+  content: string | ContentBlock[]
+  /** Optional agent/tool-calling extensions (port of v3 agent chain). */
+  tool_calls?: Array<{ id?: string; type?: string; function: { name: string; arguments: string } }>
+  tool_call_id?: string
+  name?: string
+  reasoning_content?: string
+  /**
+   * Anthropic 思考块（含 signature），仅用于回放。
+   *
+   * 开了 thinking 的请求，带 tool_use 的 assistant 回合必须原样带回产生它的
+   * 思考块，否则下一次请求 400。非 Anthropic 通道不填这个字段。
+   */
+  thinking_blocks?: AnthropicThinkingBlock[]
+}
+
+export interface RequestOverrides {
+  temperature?: number
+  top_p?: number
+  top_k?: number
+  max_tokens?: number
+  stop?: string | string[]
+  reasoning?: ReasoningConfig
+  jsonSchema?: Record<string, unknown>
+  /** Optional tool-calling extensions (port of v3 agent chain). */
+  tools?: unknown[]
+  toolChoice?: unknown
+  /** Optional OpenAI Prompt Caching routing key (mapped to `prompt_cache_key`). */
+  promptCacheKey?: string
+  /** Optional run-scoped telemetry attribution ID; never serialized to provider wire payloads. */
+  traceRunId?: string
+}
+
+export type PromptCacheStrategy = "explicit" | "implicit" | "none"
+
+/**
+ * 跨 provider 的 prompt 缓存策略（唯一真源）。
+ *
+ * - "explicit"：Anthropic / MiniMax / custom+anthropic_messages。cacheControl 断点落成
+ *   `cache_control: { type: "ephemeral" }`，system 段也按块下发（见 toAnthropicSystem），
+ *   缓存边界由我们决定。
+ * - "implicit"：OpenAI / Azure / Google / cursor 代理。没有 cache_control 字段，靠上游
+ *   自动前缀缓存；命中条件是**前缀字节完全一致**，所以稳定前缀的字段顺序必须锁死
+ *   （见 @/lib/stable-prefix 的 STABLE_PREFIX_FIELD_ORDER / CONTINUE_UNFINISHED_FIELD_ORDER），
+ *   不得按对象字面量顺序拼。
+ * - "none"：Ollama / 本地端点 / CLI 子进程，没有跨请求前缀缓存。
+ */
+export function resolvePromptCacheStrategy(
+  config: Pick<LlmConfig, "provider" | "apiMode">,
+): PromptCacheStrategy {
+  switch (config.provider) {
+    case "anthropic":
+    case "minimax":
+      return "explicit"
+    case "custom":
+      return config.apiMode === "anthropic_messages" ? "explicit" : "implicit"
+    case "openai":
+    case "azure":
+    case "google":
+    case "cursor-cli":
+      return "implicit"
+    case "ollama":
+    case "claude-code":
+    case "codex-cli":
+    case "antigravity-cli":
+      return "none"
+    default:
+      return "none"
+  }
+}
+
+/**
+ * trace 侧的 provider 标签：`<provider>:<strategy>`。
+ *
+ * 只用 llm-request-trace 的**既有**字段（provider / apiMode）就能反推出这个标签，
+ * 因此不新增 trace 结构（trace 结构归 TASK-006）；这里提供唯一映射，
+ * 避免各处自己拼字符串拼岔。
+ */
+export function promptCacheTraceLabel(
+  config: Pick<LlmConfig, "provider" | "apiMode">,
+  strategy: PromptCacheStrategy = resolvePromptCacheStrategy(config),
+): string {
+  return `${config.provider}:${strategy}`
+}
+
+export interface ProviderConfig {
+  url: string
+  headers: Record<string, string>
+  buildBody: (messages: ChatMessage[], overrides?: RequestOverrides) => unknown
+  parseStream: (line: string) => string | null
+  extractUsage?: (line: string) => StreamUsage | null
+  /**
+   * 解析流式行里的工具调用增量。缺省 = 该 provider 不回原生 tool_calls。
+   * 不实现则 agent 的按流式工具循环永远收不到工具意图（正文为空即一轮空转）。
+   */
+  parseToolDelta?: (line: string) => StreamToolCallDelta[] | null
+  /**
+   * 解析流式行里的思考块增量（仅 Anthropic 系）。缺省 = 该 provider 不回思考块。
+   * 不实现则开 thinking 后带 tool_use 的回合拿不到 signature，下一轮请求 400。
+   */
+  parseThinkingDelta?: (line: string) => StreamThinkingDelta[] | null
+}
+
+export const JSON_CONTENT_TYPE = "application/json"
+
+export function localLlmOriginHeader(): Record<string, string> {
+  return { Origin: "http://localhost" }
+}
+
+function isLocalOrPrivateHttpEndpoint(endpoint: string): boolean {
+  try {
+    const parsed = new URL(endpoint)
+    const host = parsed.hostname.toLowerCase()
+    if (host === "localhost" || host.endsWith(".localhost")) return true
+    if (host === "127.0.0.1" || host === "::1" || host === "[::1]") return true
+    if (/^10\./.test(host)) return true
+    if (/^192\.168\./.test(host)) return true
+    const match = host.match(/^172\.(\d+)\./)
+    if (match) {
+      const second = Number(match[1])
+      if (second >= 16 && second <= 31) return true
+    }
+    return false
+  } catch {
+    return /^(https?:\/\/)?(localhost|127\.0\.0\.1)([:/]|$)/i.test(endpoint)
+  }
+}
+
+export function getCustomCompatibleHeaders(apiKey: string, url: string): Record<string, string> {
+  return withCustomOriginHeader({
+    "Content-Type": JSON_CONTENT_TYPE,
+    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+  }, url)
+}
+
+export function withCustomOriginHeader(headers: Record<string, string>, url: string): Record<string, string> {
+  return {
+    ...headers,
+    ...(isLocalOrPrivateHttpEndpoint(url) ? localLlmOriginHeader() : { Origin: "" }),
+  }
+}
+
+export function effectiveReasoning(config: LlmConfig, overrides?: RequestOverrides): ReasoningConfig {
+  return overrides?.reasoning ?? config.reasoning ?? { mode: "auto" }
+}
+
+export function reasoningEffort(reasoning: ReasoningConfig): "low" | "medium" | "high" | null {
+  if (reasoning.mode === "low" || reasoning.mode === "medium" || reasoning.mode === "high") {
+    return reasoning.mode
+  }
+  if (reasoning.mode === "max" || reasoning.mode === "custom") {
+    return "high"
+  }
+  return null
+}
+
+/**
+ * 剔除工具 schema 里各厂商不认的 JSON Schema 关键字（递归）。
+ * Anthropic 与 Gemini 都对完整 JSON Schema 有保留，共用一个清洗器。
+ */
+export function sanitizeToolSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  const DROP = new Set(["$schema", "additionalProperties", "$id", "$ref", "definitions", "$defs"])
+  const walk = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(walk)
+    if (!node || typeof node !== "object") return node
+    const src = node as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(src)) {
+      if (DROP.has(key)) continue
+      out[key] = walk(value)
+    }
+    return out
+  }
+  return walk(schema) as Record<string, unknown>
+}
+
+export function tryJoinTextBlocks(content: readonly ContentBlock[]): string | null {
+  let out = ""
+  for (const block of content) {
+    if (block.type !== "text") return null
+    out += block.text
+  }
+  return out
+}

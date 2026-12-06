@@ -1,0 +1,851 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy
+// SPDX-License-Identifier: MIT
+
+/**
+ * phase3-read-tools-health.ts — `audit.longform_health` 类型定义与各维度只读健康诊断采集器。
+ */
+
+import type { Subplot, SubplotBoardStore, SubplotStatus } from "@/lib/novel/canon"
+import {
+  EMOTION_CB_THRESHOLD,
+  draftNeedsGateReview,
+  getDraftGateStatus,
+  isDraftChapterFile,
+  readDraftChapterNumber,
+} from "@/lib/novel/chapter"
+import {
+  checkEmotionCircuitBreaker,
+  getCircuitBreakerStatus,
+  getTopEmotionalDebt,
+  type EmotionLedgerEntry,
+  type EmotionLedgerStore,
+  type EmotionalArcBeat,
+  type EmotionalArcStore,
+} from "@/lib/novel/character"
+import type {
+  ChapterDraft,
+  ChaseDebt,
+  ChaseDebtStatus,
+  ChaseDebtType,
+  NovelSessionStatus,
+} from "@/lib/novel/control-plane"
+import { flattenOutlineChapters, type OutlineModel } from "@/lib/novel/director"
+import {
+  analyzeForeshadowingDebt,
+  getForeshadowingWatermark,
+  type ForeshadowingDebtItem,
+  type ForeshadowingDebtReport,
+  type ForeshadowingStore,
+} from "@/lib/novel/memory"
+import type { NovelReviewResult } from "@/lib/novel/review"
+import {
+  assertObjectParams,
+  errorMessageOf,
+  LONGFORM_HEALTH_SECTIONS,
+  MAX_CHAPTER_NUMBER,
+  MAX_VOLUME_NUMBER,
+  READ_ONLY_META,
+  readOptionalBoolean,
+  readOptionalFiniteNumberInRange,
+  readOptionalIntInRange,
+  resolveChapterFileNumber,
+  type LongformHealthSection,
+} from "./phase3-read-tools-shared"
+
+const LONGFORM_HEALTH_SECTION_SET: ReadonlySet<string> = new Set(LONGFORM_HEALTH_SECTIONS)
+const AUDIT_LONGFORM_HEALTH_KEYS = new Set([
+  "currentChapter",
+  "chapterStart",
+  "chapterEnd",
+  "volume",
+  "sections",
+  "topK",
+  "includeDetails",
+  "emotionBreakerThreshold",
+])
+const AUDIT_DEFAULT_TOP_K = 10
+const AUDIT_MAX_TOP_K = 50
+const AUDIT_MIN_BREAKER = -10.0
+const AUDIT_MAX_BREAKER = 0.0
+const SUBPLOT_DORMANT_CHAPTER_GAP = 5
+
+export type LongformHealthOverallStatus = "at_risk" | "watch" | "healthy"
+
+export interface LongformDegradedSignal {
+  source: string
+  section: LongformHealthSection | "scope"
+  error: string
+}
+
+export interface ForeshadowingHealthSummary {
+  total: number
+  totalUnresolved: number
+  criticalCount: number
+  warningCount: number
+  debtScore: number
+  topItems: Array<{
+    id: string
+    name: string
+    status: ForeshadowingDebtItem["status"]
+    plantedChapter: number
+    chaptersSincePlanted: number
+    debtLevel: ForeshadowingDebtItem["debtLevel"]
+    description?: string
+  }>
+}
+
+export interface ChaseDebtHealthSummary {
+  activeDebts: number
+  overdueDebts: number
+  totalDebtAmount: number
+  activeSubplots: number
+  pausedSubplots: number
+  overdueSubplots: number
+  dormantSubplots: number
+  topDebts: Array<{
+    id: string
+    debtType: ChaseDebtType
+    status: ChaseDebtStatus
+    sourceChapter: number
+    dueChapter: number
+    currentAmount: number
+    ref?: string
+  }>
+  topSubplots: Array<{
+    id: string
+    title: string
+    status: SubplotStatus
+    startChapter: number
+    lastSeenChapter?: number
+    targetResolutionChapter?: number
+    overdue: boolean
+    dormant: boolean
+    summary?: string
+  }>
+}
+
+export interface EmotionHealthSummary {
+  trackedCharacters: number
+  arcBeatCount: number
+  breakerThreshold: number
+  breakerStatus: "tripped" | "armed" | "open"
+  breakerTripped: boolean
+  breakerReason: string
+  lowestNetValue: number | null
+  topDebtCharacters: Array<{
+    characterName: string
+    netValue: number
+    valence: number
+    arousal: number
+    dominance: number
+    lastUpdatedChapter: number
+    historyCount: number
+  }>
+  recentArcBeats?: EmotionalArcBeat[]
+}
+
+export interface DraftsHealthSummary {
+  totalDrafts: number
+  activeDrafts: number
+  needsGateReviewCount: number
+  partialCount: number
+  blockedCount: number
+  manualReviewCount: number
+  unassessedCount: number
+  maxRevisionRound: number
+  topDrafts: Array<{
+    draftId: string
+    chapterName: string
+    chapterNumber: number | null
+    status: ChapterDraft["status"]
+    gateStatus: string
+    needsGateReview: boolean
+    partial: boolean
+    revisionRound: number
+    chars?: number
+  }>
+}
+
+export interface CanonRiskHealthSummary {
+  checkedChapter: number | null
+  p0Blocked: boolean
+  errorCount: number
+  warningCount: number
+  infoCount: number
+  dataGapCount: number
+  topFindings: Array<{
+    severity: NovelReviewResult["severity"]
+    type: string
+    message: string
+    chapter?: number
+    subtype?: string
+    evidence?: string
+    suggestion?: string
+  }>
+}
+
+export interface AuditLongformHealthResult {
+  projectPath: string
+  overallStatus: LongformHealthOverallStatus
+  priorityOrder: readonly ["P0:consistency", "P1:anti_ai", "P2:quality"]
+  riskTriggers: string[]
+  currentChapter: number
+  scope: {
+    volume: number | null
+    chapterStart: number | null
+    chapterEnd: number | null
+    matchedChapters: number | null
+  }
+  sectionsRequested: LongformHealthSection[]
+  topK: number
+  includeDetails: boolean
+  emotionBreakerThreshold: number
+  sections: {
+    foreshadowing?: ForeshadowingHealthSummary
+    chaseDebt?: ChaseDebtHealthSummary
+    emotion?: EmotionHealthSummary
+    drafts?: DraftsHealthSummary
+    canonRisk?: CanonRiskHealthSummary
+  }
+  degradedSignals: LongformDegradedSignal[]
+  meta: typeof READ_ONLY_META
+}
+
+export interface AuditLongformHealthDeps {
+  loadForeshadowing: (projectPath: string) => Promise<ForeshadowingStore>
+  loadStatus: (projectPath: string) => Promise<NovelSessionStatus | null>
+  loadSubplotBoard: (projectPath: string) => Promise<SubplotBoardStore>
+  loadEmotionLedger: (projectPath: string) => Promise<EmotionLedgerStore>
+  loadEmotionalArcs: (projectPath: string) => Promise<EmotionalArcStore>
+  listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
+  listChapters: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
+  loadOutlineModel: (projectPath: string) => Promise<{ model: OutlineModel | null }>
+  runContinuityPreflight: (
+    projectPath: string,
+    chapterNumber?: number,
+    options?: { readOnly?: boolean; includeNonBlockingAudit?: boolean },
+  ) => Promise<NovelReviewResult[]>
+}
+
+const DEBT_RANK: Record<ForeshadowingDebtItem["debtLevel"], number> = {
+  critical: 0,
+  warning: 1,
+  normal: 2,
+}
+
+const SEVERITY_RANK: Record<NovelReviewResult["severity"], number> = {
+  error: 0,
+  warning: 1,
+  info: 2,
+}
+
+export interface HealthTriggerBuckets {
+  p0Triggers: string[]
+  p1Triggers: string[]
+  p2Triggers: string[]
+  degradedSignals: LongformDegradedSignal[]
+}
+
+export function parseHealthSections(raw: unknown, toolName: string): LongformHealthSection[] {
+  if (raw === undefined || raw === null) return [...LONGFORM_HEALTH_SECTIONS]
+  if (!Array.isArray(raw)) {
+    throw new Error(`${toolName} 的 sections 必须是非空数组`)
+  }
+  if (raw.length === 0) {
+    throw new Error(`${toolName} 的 sections 不能为空数组`)
+  }
+  if (raw.length > LONGFORM_HEALTH_SECTIONS.length) {
+    throw new Error(`${toolName} 的 sections 最多包含 ${LONGFORM_HEALTH_SECTIONS.length} 项`)
+  }
+  const deduped: LongformHealthSection[] = []
+  const seen = new Set<string>()
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i]
+    if (typeof item !== "string" || !LONGFORM_HEALTH_SECTION_SET.has(item)) {
+      throw new Error(
+        `${toolName} 的 sections[${i}] 非法：${String(item)}（合法值：${LONGFORM_HEALTH_SECTIONS.join(" / ")}）`,
+      )
+    }
+    if (!seen.has(item)) {
+      seen.add(item)
+      deduped.push(item as LongformHealthSection)
+    }
+  }
+  return deduped
+}
+
+export function parseAuditHealthParams(params: Record<string, unknown>, toolName: string) {
+  assertObjectParams(params, AUDIT_LONGFORM_HEALTH_KEYS, toolName)
+
+  const explicitCurrentChapter = readOptionalIntInRange(params, "currentChapter", 1, MAX_CHAPTER_NUMBER, toolName)
+  const chapterStart = readOptionalIntInRange(params, "chapterStart", 1, MAX_CHAPTER_NUMBER, toolName)
+  const chapterEnd = readOptionalIntInRange(params, "chapterEnd", 1, MAX_CHAPTER_NUMBER, toolName)
+  const volume = readOptionalIntInRange(params, "volume", 1, MAX_VOLUME_NUMBER, toolName)
+
+  if (volume !== undefined && (chapterStart !== undefined || chapterEnd !== undefined)) {
+    throw new Error(`${toolName}: volume 与 chapterStart/chapterEnd 互斥`)
+  }
+  if (chapterStart !== undefined && chapterEnd !== undefined && chapterStart > chapterEnd) {
+    throw new Error(`${toolName}: chapterStart (${chapterStart}) 不能大于 chapterEnd (${chapterEnd})`)
+  }
+
+  return {
+    explicitCurrentChapter,
+    chapterStart,
+    chapterEnd,
+    volume,
+    sectionsRequested: parseHealthSections(params.sections, toolName),
+    topK: readOptionalIntInRange(params, "topK", 1, AUDIT_MAX_TOP_K, toolName) ?? AUDIT_DEFAULT_TOP_K,
+    includeDetails: readOptionalBoolean(params, "includeDetails", toolName) ?? false,
+    emotionBreakerThreshold:
+      readOptionalFiniteNumberInRange(params, "emotionBreakerThreshold", AUDIT_MIN_BREAKER, AUDIT_MAX_BREAKER, toolName)
+      ?? EMOTION_CB_THRESHOLD,
+  }
+}
+
+export async function safeLoadHealthSource<T>(
+  source: string,
+  section: LongformHealthSection | "scope",
+  fn: () => Promise<T>,
+  fallback: T,
+  degradedSignals: LongformDegradedSignal[],
+): Promise<T> {
+  try {
+    return await fn()
+  } catch (err) {
+    degradedSignals.push({ source, section, error: errorMessageOf(err) })
+    return fallback
+  }
+}
+
+export async function loadHealthSources(
+  projectPath: string,
+  wanted: ReadonlySet<LongformHealthSection>,
+  explicitCurrentChapter: number | undefined,
+  volume: number | undefined,
+  deps: AuditLongformHealthDeps,
+  degradedSignals: LongformDegradedSignal[],
+) {
+  const safeLoad = <T>(
+    source: string,
+    section: LongformHealthSection | "scope",
+    fn: () => Promise<T>,
+    fallback: T,
+  ) => safeLoadHealthSource(source, section, fn, fallback, degradedSignals)
+
+  // 解析卷范围（若指定 volume）与基线章号所需只读数据
+  const [
+    chapters,
+    outlineLoaded,
+    foreshadowingStore,
+    sessionStatus,
+    subplotBoard,
+    emotionLedger,
+    emotionalArcs,
+    drafts,
+  ] = await Promise.all([
+    explicitCurrentChapter === undefined
+      ? safeLoad("chapters", "scope", () => deps.listChapters(projectPath), [] as Array<{ name: string; path: string }>)
+      : Promise.resolve([] as Array<{ name: string; path: string }>),
+    volume !== undefined
+      ? safeLoad("outlineModel", "scope", () => deps.loadOutlineModel(projectPath), { model: null })
+      : Promise.resolve({ model: null as OutlineModel | null }),
+    wanted.has("foreshadowing") || explicitCurrentChapter === undefined
+      ? safeLoad<ForeshadowingStore>(
+          "foreshadowingTracker",
+          "foreshadowing",
+          () => deps.loadForeshadowing(projectPath),
+          { items: [], lastUpdated: "" },
+        )
+      : Promise.resolve<ForeshadowingStore>({ items: [], lastUpdated: "" }),
+    wanted.has("chaseDebt") || explicitCurrentChapter === undefined
+      ? safeLoad<NovelSessionStatus | null>("sessionStatus", "chaseDebt", () => deps.loadStatus(projectPath), null)
+      : Promise.resolve<NovelSessionStatus | null>(null),
+    wanted.has("chaseDebt")
+      ? safeLoad<SubplotBoardStore>(
+          "subplotBoard",
+          "chaseDebt",
+          () => deps.loadSubplotBoard(projectPath),
+          { items: [], lastUpdated: "" },
+        )
+      : Promise.resolve<SubplotBoardStore>({ items: [], lastUpdated: "" }),
+    wanted.has("emotion")
+      ? safeLoad<EmotionLedgerStore>(
+          "emotionLedger",
+          "emotion",
+          () => deps.loadEmotionLedger(projectPath),
+          { entries: [], lastUpdated: "" },
+        )
+      : Promise.resolve<EmotionLedgerStore>({ entries: [], lastUpdated: "" }),
+    wanted.has("emotion")
+      ? safeLoad<EmotionalArcStore>(
+          "emotionalArcs",
+          "emotion",
+          () => deps.loadEmotionalArcs(projectPath),
+          { beats: [], lastUpdated: "" },
+        )
+      : Promise.resolve<EmotionalArcStore>({ beats: [], lastUpdated: "" }),
+    wanted.has("drafts") || explicitCurrentChapter === undefined
+      ? safeLoad<ChapterDraft[]>("chapterDrafts", "drafts", () => deps.listDrafts(projectPath), [])
+      : Promise.resolve<ChapterDraft[]>([]),
+  ])
+
+  return {
+    chapters,
+    outlineLoaded,
+    foreshadowingStore,
+    sessionStatus,
+    subplotBoard,
+    emotionLedger,
+    emotionalArcs,
+    drafts,
+  }
+}
+
+export function resolveHealthChapterWindow(
+  loaded: Awaited<ReturnType<typeof loadHealthSources>>,
+  volume: number | undefined,
+  chapterStart: number | undefined,
+  chapterEnd: number | undefined,
+  explicitCurrentChapter: number | undefined,
+  degradedSignals: LongformDegradedSignal[],
+) {
+  let volumeChapterSet: Set<number> | null = null
+  if (volume !== undefined) {
+    volumeChapterSet = new Set<number>()
+    if (loaded.outlineLoaded.model) {
+      for (const ch of flattenOutlineChapters(loaded.outlineLoaded.model)) {
+        if (ch.volume === volume && Number.isSafeInteger(ch.chapter) && ch.chapter > 0) {
+          volumeChapterSet.add(ch.chapter)
+        }
+      }
+    } else {
+      degradedSignals.push({
+        source: "outlineModel",
+        section: "scope",
+        error: `volume=${volume} 过滤所需的大纲模型缺失，无法映射卷内章节`,
+      })
+    }
+  }
+
+  const hasWindowFilter = volume !== undefined || chapterStart !== undefined || chapterEnd !== undefined
+  const chapterInWindow = (chapter: number | null | undefined): boolean => {
+    if (!hasWindowFilter) return true
+    if (chapter === null || chapter === undefined || !Number.isFinite(chapter)) return false
+    if (volumeChapterSet !== null) return volumeChapterSet.has(chapter)
+    if (chapterStart !== undefined && chapter < chapterStart) return false
+    if (chapterEnd !== undefined && chapter > chapterEnd) return false
+    return true
+  }
+
+  let effectiveCurrentChapter = explicitCurrentChapter ?? 0
+  if (explicitCurrentChapter === undefined) {
+    let maxFormal = 0
+    for (const ch of loaded.chapters) {
+      if (isDraftChapterFile(ch.name)) continue
+      const num = resolveChapterFileNumber(ch.name)
+      if (num !== undefined && num > maxFormal) maxFormal = num
+    }
+    const watermark = getForeshadowingWatermark(
+      Array.isArray(loaded.foreshadowingStore.items) ? loaded.foreshadowingStore.items : [],
+    )
+    const statusChapter = loaded.sessionStatus?.current_task?.chapter_number ?? 0
+    let maxDraftChapter = 0
+    for (const draft of loaded.drafts) {
+      const num = readDraftChapterNumber(draft.chapterName) ?? 0
+      if (num > maxDraftChapter) maxDraftChapter = num
+    }
+    effectiveCurrentChapter = Math.max(maxFormal, watermark, statusChapter, maxDraftChapter)
+    if (volumeChapterSet && volumeChapterSet.size > 0) {
+      effectiveCurrentChapter = Math.max(effectiveCurrentChapter, ...volumeChapterSet)
+    }
+    if (chapterEnd !== undefined) {
+      effectiveCurrentChapter = Math.max(effectiveCurrentChapter, chapterEnd)
+    }
+  }
+
+  return { volumeChapterSet, hasWindowFilter, chapterInWindow, effectiveCurrentChapter }
+}
+
+export function collectForeshadowingHealth(
+  foreshadowingStore: ForeshadowingStore,
+  hasWindowFilter: boolean,
+  chapterInWindow: (ch: number | null | undefined) => boolean,
+  effectiveCurrentChapter: number,
+  topK: number,
+  includeDetails: boolean,
+  buckets: HealthTriggerBuckets,
+): ForeshadowingHealthSummary {
+  const allItems = Array.isArray(foreshadowingStore.items) ? foreshadowingStore.items : []
+  const scopedItems = hasWindowFilter
+    ? allItems.filter(
+        (item) =>
+          chapterInWindow(item.plantedChapter)
+          || (Array.isArray(item.advancedChapters) && item.advancedChapters.some((ch) => chapterInWindow(ch)))
+          || chapterInWindow(item.resolvedChapter),
+      )
+    : allItems
+  const report: ForeshadowingDebtReport = analyzeForeshadowingDebt(
+    { items: scopedItems, lastUpdated: foreshadowingStore.lastUpdated ?? "" },
+    effectiveCurrentChapter,
+  )
+  const sorted = [...report.items].sort((a, b) => {
+    const rankDiff = DEBT_RANK[a.debtLevel] - DEBT_RANK[b.debtLevel]
+    if (rankDiff !== 0) return rankDiff
+    if (b.chaptersSincePlanted !== a.chaptersSincePlanted) {
+      return b.chaptersSincePlanted - a.chaptersSincePlanted
+    }
+    return a.id.localeCompare(b.id)
+  })
+  if (report.criticalCount > 0) {
+    buckets.p0Triggers.push(`P0:foreshadowing_critical(${report.criticalCount})`)
+  } else if (report.warningCount > 0) {
+    buckets.p2Triggers.push(`P2:foreshadowing_warning(${report.warningCount})`)
+  }
+  return {
+    total: scopedItems.length,
+    totalUnresolved: report.totalUnresolved,
+    criticalCount: report.criticalCount,
+    warningCount: report.warningCount,
+    debtScore: report.debtScore,
+    topItems: sorted.slice(0, topK).map((item) => ({
+      id: item.id,
+      name: item.name,
+      status: item.status,
+      plantedChapter: item.plantedChapter,
+      chaptersSincePlanted: item.chaptersSincePlanted,
+      debtLevel: item.debtLevel,
+      ...(includeDetails ? { description: item.description } : {}),
+    })),
+  }
+}
+
+export function collectChaseDebtHealth(
+  sessionStatus: NovelSessionStatus | null,
+  subplotBoard: SubplotBoardStore,
+  hasWindowFilter: boolean,
+  chapterInWindow: (ch: number | null | undefined) => boolean,
+  effectiveCurrentChapter: number,
+  topK: number,
+  includeDetails: boolean,
+  buckets: HealthTriggerBuckets,
+): ChaseDebtHealthSummary {
+  const rawDebts: ChaseDebt[] = Array.isArray(sessionStatus?.chase_debt?.debts)
+    ? sessionStatus!.chase_debt!.debts
+    : []
+  const scopedDebts = hasWindowFilter
+    ? rawDebts.filter((d) => chapterInWindow(d.source_chapter) || chapterInWindow(d.due_chapter))
+    : rawDebts
+  const isDebtOverdue = (d: ChaseDebt) =>
+    d.status === "overdue"
+    || (d.status === "active" && effectiveCurrentChapter > 0 && d.due_chapter < effectiveCurrentChapter)
+  const activeDebtItems = scopedDebts.filter((d) => d.status === "active" || d.status === "overdue")
+  const overdueDebtItems = scopedDebts.filter(isDebtOverdue)
+  const totalDebtAmount = Math.round(
+    activeDebtItems.reduce((sum, d) => sum + (Number.isFinite(d.current_amount) ? d.current_amount : 0), 0) * 100,
+  ) / 100
+
+  const rawSubplots: Subplot[] = Array.isArray(subplotBoard.items) ? subplotBoard.items : []
+  const scopedSubplots = hasWindowFilter
+    ? rawSubplots.filter(
+        (s) =>
+          chapterInWindow(s.startChapter)
+          || chapterInWindow(s.lastSeenChapter)
+          || chapterInWindow(s.targetResolutionChapter),
+      )
+    : rawSubplots
+  const activeSubplots = scopedSubplots.filter((s) => s.status === "active" && !s.abandoned)
+  const pausedSubplots = scopedSubplots.filter((s) => s.status === "paused" && !s.abandoned)
+  const enrichedSubplots = scopedSubplots
+    .filter((s) => s.status !== "resolved" && !s.abandoned)
+    .map((s) => {
+      const overdue = Boolean(
+        s.targetResolutionChapter !== undefined
+        && effectiveCurrentChapter > 0
+        && effectiveCurrentChapter > s.targetResolutionChapter,
+      )
+      const lastSeen = s.lastSeenChapter ?? s.startChapter
+      const dormant = Boolean(
+        s.status === "active"
+        && effectiveCurrentChapter > 0
+        && effectiveCurrentChapter - lastSeen >= SUBPLOT_DORMANT_CHAPTER_GAP,
+      )
+      return { subplot: s, overdue, dormant }
+    })
+  const overdueSubplotCount = enrichedSubplots.filter((x) => x.overdue).length
+  const dormantSubplotCount = enrichedSubplots.filter((x) => x.dormant).length
+
+  const sortedDebts = [...activeDebtItems].sort((a, b) => {
+    const aOver = isDebtOverdue(a) ? 0 : 1
+    const bOver = isDebtOverdue(b) ? 0 : 1
+    if (aOver !== bOver) return aOver - bOver
+    if (b.current_amount !== a.current_amount) return b.current_amount - a.current_amount
+    return a.id.localeCompare(b.id)
+  })
+  const sortedSubplots = [...enrichedSubplots].sort((a, b) => {
+    const aScore = (a.overdue ? 0 : 2) + (a.dormant ? 0 : 1)
+    const bScore = (b.overdue ? 0 : 2) + (b.dormant ? 0 : 1)
+    if (aScore !== bScore) return aScore - bScore
+    return a.subplot.startChapter - b.subplot.startChapter || a.subplot.id.localeCompare(b.subplot.id)
+  })
+
+  if (overdueDebtItems.length > 0 || overdueSubplotCount > 0 || dormantSubplotCount > 0) {
+    buckets.p2Triggers.push(
+      `P2:chase_or_subplot_debt(overdueDebts=${overdueDebtItems.length},overdueSubplots=${overdueSubplotCount},dormantSubplots=${dormantSubplotCount})`,
+    )
+  }
+
+  return {
+    activeDebts: activeDebtItems.length,
+    overdueDebts: overdueDebtItems.length,
+    totalDebtAmount,
+    activeSubplots: activeSubplots.length,
+    pausedSubplots: pausedSubplots.length,
+    overdueSubplots: overdueSubplotCount,
+    dormantSubplots: dormantSubplotCount,
+    topDebts: sortedDebts.slice(0, topK).map((d) => ({
+      id: d.id,
+      debtType: d.debt_type,
+      status: d.status,
+      sourceChapter: d.source_chapter,
+      dueChapter: d.due_chapter,
+      currentAmount: d.current_amount,
+      ...(includeDetails && d.ref ? { ref: d.ref } : {}),
+    })),
+    topSubplots: sortedSubplots.slice(0, topK).map(({ subplot, overdue, dormant }) => ({
+      id: subplot.id,
+      title: subplot.title,
+      status: subplot.status,
+      startChapter: subplot.startChapter,
+      ...(subplot.lastSeenChapter !== undefined ? { lastSeenChapter: subplot.lastSeenChapter } : {}),
+      ...(subplot.targetResolutionChapter !== undefined
+        ? { targetResolutionChapter: subplot.targetResolutionChapter }
+        : {}),
+      overdue,
+      dormant,
+      ...(includeDetails ? { summary: subplot.summary } : {}),
+    })),
+  }
+}
+
+export function collectEmotionHealth(
+  emotionLedger: EmotionLedgerStore,
+  emotionalArcs: EmotionalArcStore,
+  hasWindowFilter: boolean,
+  chapterInWindow: (ch: number | null | undefined) => boolean,
+  emotionBreakerThreshold: number,
+  topK: number,
+  includeDetails: boolean,
+  buckets: HealthTriggerBuckets,
+): EmotionHealthSummary {
+  const rawEntries: EmotionLedgerEntry[] = Array.isArray(emotionLedger.entries) ? emotionLedger.entries : []
+  const scopedEntries = hasWindowFilter
+    ? rawEntries.filter(
+        (e) =>
+          chapterInWindow(e.lastUpdatedChapter)
+          || (Array.isArray(e.history) && e.history.some((h) => chapterInWindow(h.chapter))),
+      )
+    : rawEntries
+  const scopedLedger: EmotionLedgerStore = {
+    entries: scopedEntries,
+    lastUpdated: emotionLedger.lastUpdated ?? "",
+  }
+  const rawBeats: EmotionalArcBeat[] = Array.isArray(emotionalArcs.beats) ? emotionalArcs.beats : []
+  const scopedBeats = hasWindowFilter ? rawBeats.filter((b) => chapterInWindow(b.chapterNumber)) : rawBeats
+
+  const breakerStatus = getCircuitBreakerStatus(scopedLedger, emotionBreakerThreshold)
+  const breakerCheck = checkEmotionCircuitBreaker(scopedLedger, emotionBreakerThreshold)
+  const topDebt = getTopEmotionalDebt(scopedLedger, topK)
+
+  if (breakerCheck.tripped) {
+    buckets.p0Triggers.push(`P0:emotion_circuit_breaker_tripped(threshold=${emotionBreakerThreshold})`)
+  } else if (breakerStatus.status === "armed") {
+    buckets.p2Triggers.push(`P2:emotion_circuit_breaker_armed(threshold=${emotionBreakerThreshold})`)
+  }
+
+  return {
+    trackedCharacters: scopedEntries.length,
+    arcBeatCount: scopedBeats.length,
+    breakerThreshold: emotionBreakerThreshold,
+    breakerStatus: breakerStatus.status,
+    breakerTripped: breakerCheck.tripped,
+    breakerReason: breakerStatus.reason,
+    lowestNetValue: topDebt.length > 0 ? topDebt[0]!.netValue : null,
+    topDebtCharacters: topDebt.map((e) => ({
+      characterName: e.characterName,
+      netValue: e.netValue,
+      valence: e.valence,
+      arousal: e.arousal,
+      dominance: e.dominance,
+      lastUpdatedChapter: e.lastUpdatedChapter,
+      historyCount: Array.isArray(e.history) ? e.history.length : 0,
+    })),
+    ...(includeDetails
+      ? {
+          recentArcBeats: [...scopedBeats]
+            .sort((a, b) => b.chapterNumber - a.chapterNumber)
+            .slice(0, topK),
+        }
+      : {}),
+  }
+}
+
+export function collectDraftsHealth(
+  drafts: ChapterDraft[],
+  hasWindowFilter: boolean,
+  chapterInWindow: (ch: number | null | undefined) => boolean,
+  topK: number,
+  includeDetails: boolean,
+  buckets: HealthTriggerBuckets,
+): DraftsHealthSummary {
+  const scopedDrafts = hasWindowFilter
+    ? drafts.filter((d) => chapterInWindow(readDraftChapterNumber(d.chapterName)))
+    : drafts
+  const activeDrafts = scopedDrafts.filter((d) => d.status === "draft")
+  let needsGateReviewCount = 0
+  let partialCount = 0
+  let blockedCount = 0
+  let manualReviewCount = 0
+  let unassessedCount = 0
+  let maxRevisionRound = 0
+
+  const enrichedDrafts = activeDrafts.map((d) => {
+    const gateStatus = getDraftGateStatus(d)
+    const needsReview = draftNeedsGateReview(d)
+    const isPartial = d.partial === true || d.adoptionGate?.status === "partial"
+    const revisionRound = d.revisionRound ?? 0
+    if (needsReview) needsGateReviewCount += 1
+    if (isPartial) partialCount += 1
+    if (gateStatus === "blocked") blockedCount += 1
+    if (gateStatus === "manual_review") manualReviewCount += 1
+    if (gateStatus === "unassessed") unassessedCount += 1
+    if (revisionRound > maxRevisionRound) maxRevisionRound = revisionRound
+    return {
+      draft: d,
+      chapterNumber: readDraftChapterNumber(d.chapterName) ?? null,
+      gateStatus,
+      needsGateReview: needsReview,
+      partial: isPartial,
+      revisionRound,
+    }
+  })
+
+  enrichedDrafts.sort((a, b) => {
+    const aUrgency = a.gateStatus === "blocked" || a.gateStatus === "manual_review" ? 0 : a.partial || a.needsGateReview ? 1 : 2
+    const bUrgency = b.gateStatus === "blocked" || b.gateStatus === "manual_review" ? 0 : b.partial || b.needsGateReview ? 1 : 2
+    if (aUrgency !== bUrgency) return aUrgency - bUrgency
+    return b.draft.createdAt - a.draft.createdAt || a.draft.id.localeCompare(b.draft.id)
+  })
+
+  if (blockedCount > 0 || manualReviewCount > 0) {
+    buckets.p0Triggers.push(`P0:drafts_halted(blocked=${blockedCount},manualReview=${manualReviewCount})`)
+  } else if (partialCount > 0 || needsGateReviewCount > 0) {
+    buckets.p1Triggers.push(`P1:drafts_attention(partial=${partialCount},needsGateReview=${needsGateReviewCount})`)
+  }
+
+  return {
+    totalDrafts: scopedDrafts.length,
+    activeDrafts: activeDrafts.length,
+    needsGateReviewCount,
+    partialCount,
+    blockedCount,
+    manualReviewCount,
+    unassessedCount,
+    maxRevisionRound,
+    topDrafts: enrichedDrafts.slice(0, topK).map((entry) => ({
+      draftId: entry.draft.id,
+      chapterName: entry.draft.chapterName,
+      chapterNumber: entry.chapterNumber,
+      status: entry.draft.status,
+      gateStatus: entry.gateStatus,
+      needsGateReview: entry.needsGateReview,
+      partial: entry.partial,
+      revisionRound: entry.revisionRound,
+      ...(includeDetails ? { chars: entry.draft.content.length } : {}),
+    })),
+  }
+}
+
+export async function collectCanonRiskHealth(
+  projectPath: string,
+  effectiveCurrentChapter: number,
+  hasWindowFilter: boolean,
+  chapterInWindow: (ch: number | null | undefined) => boolean,
+  topK: number,
+  includeDetails: boolean,
+  deps: AuditLongformHealthDeps,
+  buckets: HealthTriggerBuckets,
+): Promise<CanonRiskHealthSummary> {
+  const checkedChapter = effectiveCurrentChapter >= 1 ? effectiveCurrentChapter : null
+  const rawFindings: NovelReviewResult[] = checkedChapter !== null
+    ? await safeLoadHealthSource(
+        "continuityPreflight",
+        "canonRisk",
+        () => deps.runContinuityPreflight(projectPath, checkedChapter, {
+          readOnly: true,
+          includeNonBlockingAudit: true,
+        }),
+        [],
+        buckets.degradedSignals,
+      )
+    : []
+
+  const filteredFindings: NovelReviewResult[] = []
+  for (const f of rawFindings) {
+    if (f.evidence === "engine_error" || f.evidence === "audit_error") {
+      buckets.degradedSignals.push({
+        source: f.evidence,
+        section: "canonRisk",
+        error: f.message,
+      })
+      continue
+    }
+    const findingChapter = f.continuityMeta?.chapter
+    if (hasWindowFilter && findingChapter !== undefined && !chapterInWindow(findingChapter)) {
+      continue
+    }
+    filteredFindings.push(f)
+  }
+
+  const errorCount = filteredFindings.filter((f) => f.severity === "error").length
+  const warningCount = filteredFindings.filter((f) => f.severity === "warning").length
+  const infoCount = filteredFindings.filter((f) => f.severity === "info").length
+  const dataGapCount = filteredFindings.filter(
+    (f) => f.evidence === "data_gap" || f.continuityMeta?.subtype === "data_gap",
+  ).length
+
+  const sortedFindings = [...filteredFindings].sort((a, b) => {
+    const rankDiff = SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]
+    if (rankDiff !== 0) return rankDiff
+    return a.message.localeCompare(b.message)
+  })
+
+  if (errorCount > 0) {
+    buckets.p0Triggers.push(`P0:canon_risk_errors(${errorCount})`)
+  } else if (warningCount > 0) {
+    buckets.p1Triggers.push(`P1:canon_risk_warnings(${warningCount})`)
+  }
+
+  return {
+    checkedChapter,
+    p0Blocked: errorCount > 0,
+    errorCount,
+    warningCount,
+    infoCount,
+    dataGapCount,
+    topFindings: sortedFindings.slice(0, topK).map((f) => ({
+      severity: f.severity,
+      type: f.type,
+      message: f.message,
+      ...(f.continuityMeta?.chapter !== undefined ? { chapter: f.continuityMeta.chapter } : {}),
+      ...(f.continuityMeta?.subtype ? { subtype: f.continuityMeta.subtype } : {}),
+      ...(includeDetails
+        ? {
+            evidence: f.evidence,
+            suggestion: f.suggestion,
+          }
+        : {}),
+    })),
+  }
+}

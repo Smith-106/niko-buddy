@@ -1,0 +1,185 @@
+import { applyJsonSchemaOverride } from "./llm-schema-adapter"
+import type { ChatMessage, ContentBlock, RequestOverrides, StreamUsage } from "./llm-providers-shared"
+import { sanitizeToolSchema } from "./llm-providers-shared"
+
+export function parseGoogleLine(line: string): string | null {
+  if (!line.startsWith("data: ")) return null
+  const data = line.slice(6).trim()
+  try {
+    const parsed = JSON.parse(data) as {
+      candidates: Array<{
+        content: { parts: Array<{ text?: string; thought?: boolean }> }
+      }>
+    }
+    const parts = parsed.candidates?.[0]?.content?.parts
+    if (!parts || parts.length === 0) return null
+    let out = ""
+    for (const p of parts) {
+      if (p.thought) continue
+      if (p.text) out += p.text
+    }
+    return out.length > 0 ? out : null
+  } catch {
+    return null
+  }
+}
+
+export function extractGoogleUsage(line: string): StreamUsage | null {
+  if (!line.startsWith("data: ")) return null
+  const data = line.slice(6).trim()
+  try {
+    const parsed = JSON.parse(data) as {
+      usageMetadata?: {
+        promptTokenCount?: number
+        candidatesTokenCount?: number
+        thoughtsTokenCount?: number
+        /** Gemini 的 promptTokenCount 已包含缓存部分，cached 是子集。 */
+        cachedContentTokenCount?: number
+      }
+    }
+    if (parsed.usageMetadata) {
+      const cached = parsed.usageMetadata.cachedContentTokenCount
+      return {
+        input: parsed.usageMetadata.promptTokenCount ?? 0,
+        output: (parsed.usageMetadata.candidatesTokenCount ?? 0) + (parsed.usageMetadata.thoughtsTokenCount ?? 0),
+        ...(typeof cached === "number" && cached > 0 ? { cachedInput: cached } : {}),
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function toGoogleParts(content: string | ContentBlock[]): unknown[] {
+  if (typeof content === "string") return [{ text: content }]
+  return content.map((b) => {
+    if (b.type === "text") return { text: b.text }
+    return {
+      inline_data: {
+        mime_type: b.mediaType,
+        data: b.dataBase64,
+      },
+    }
+  })
+}
+
+function flattenGoogleSystemParts(content: string | ContentBlock[]): string {
+  if (typeof content === "string") return content
+  return content.map((b) => (b.type === "text" ? b.text : "")).join("")
+}
+
+/**
+ * OpenAI 形状的 tools → Gemini functionDeclarations。
+ *   { type:"function", function:{ name, description, parameters } }
+ *   → { name, description, parameters }
+ *
+ * Gemini 要求 parameters 是 OpenAPI 子集；JSON Schema 的 object/properties/required
+ * 与之兼容，但不支持 $schema / additionalProperties 等关键字，需剔除。
+ */
+function toGoogleFunctionDeclarations(tools: unknown[]): unknown[] {
+  const out: unknown[] = []
+  for (const raw of tools) {
+    const t = raw as { type?: string; function?: { name?: string; description?: string; parameters?: Record<string, unknown> } }
+    if (!t?.function?.name) continue
+    const params = t.function.parameters
+    out.push({
+      name: t.function.name,
+      ...(t.function.description ? { description: t.function.description } : {}),
+      ...(params ? { parameters: sanitizeToolSchema(params) } : {}),
+    })
+  }
+  return out
+}
+
+/** 解析 assistant.tool_calls 的 arguments 字符串成 Gemini 的 args 对象。 */
+function toGoogleArgs(rawArgs: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(rawArgs)
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+export function buildGoogleBody(
+  messages: ChatMessage[],
+  overrides?: RequestOverrides,
+): Record<string, unknown> {
+  const systemMessages = messages.filter((m) => m.role === "system")
+  const conversationMessages = messages.filter((m) => m.role !== "system")
+
+  const contents: Array<{ role: string; parts: unknown[] }> = []
+
+  for (const m of conversationMessages) {
+    // tool 结果 → 单独一个 user 回合，parts 为 functionResponse
+    if (m.role === "tool" || m.tool_call_id) {
+      let response: Record<string, unknown> = { result: typeof m.content === "string" ? m.content : flattenGoogleSystemParts(m.content) }
+      if (typeof m.content === "string") {
+        try {
+          const parsed = JSON.parse(m.content)
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) response = parsed as Record<string, unknown>
+        } catch { /* 非 JSON 就当纯文本结果 */ }
+      }
+      contents.push({
+        role: "user",
+        parts: [{ functionResponse: { name: m.name ?? "unknown", response } }],
+      })
+      continue
+    }
+
+    const parts: unknown[] = [...toGoogleParts(m.content)]
+    // assistant 的 tool_calls → functionCall parts
+    if (m.role === "assistant" && m.tool_calls?.length) {
+      for (const call of m.tool_calls) {
+        parts.push({
+          functionCall: { name: call.function.name, args: toGoogleArgs(call.function.arguments) },
+        })
+      }
+    }
+    if (parts.length === 0) continue
+    contents.push({ role: m.role === "assistant" ? "model" : "user", parts })
+  }
+
+  const systemInstruction =
+    systemMessages.length > 0
+      ? {
+          parts: systemMessages.map((m) => ({ text: flattenGoogleSystemParts(m.content) })),
+        }
+      : undefined
+
+  const generationConfig: Record<string, unknown> = {}
+  if (overrides?.temperature !== undefined) generationConfig.temperature = overrides.temperature
+  if (overrides?.top_p !== undefined) generationConfig.topP = overrides.top_p
+  if (overrides?.top_k !== undefined) generationConfig.topK = overrides.top_k
+  if (overrides?.max_tokens !== undefined) generationConfig.maxOutputTokens = overrides.max_tokens
+  if (overrides?.stop !== undefined) {
+    generationConfig.stopSequences = Array.isArray(overrides.stop) ? overrides.stop : [overrides.stop]
+  }
+  if (overrides?.reasoning?.mode === "off") {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 }
+  } else if (overrides?.reasoning && overrides.reasoning.mode !== "auto") {
+    const budget =
+      overrides.reasoning.mode === "custom" && overrides.reasoning.budgetTokens !== undefined
+        ? overrides.reasoning.budgetTokens
+        : overrides.reasoning.mode === "low"
+          ? 1024
+          : overrides.reasoning.mode === "medium"
+            ? 4096
+            : 8192
+    generationConfig.thinkingConfig = { thinkingBudget: budget }
+  }
+
+  const googleTools = overrides?.tools?.length
+    ? [{ functionDeclarations: toGoogleFunctionDeclarations(overrides.tools) }]
+    : []
+
+  return applyJsonSchemaOverride("google", {
+    contents,
+    ...(systemInstruction !== undefined ? { systemInstruction } : {}),
+    ...(googleTools.length > 0 ? { tools: googleTools } : {}),
+    ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
+  }, overrides?.jsonSchema)
+}
