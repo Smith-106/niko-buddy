@@ -4,11 +4,7 @@
     "fileMaxLines": 1200,
     "functionMaxLines": 150
   },
-  "files": {
-    "src/components/chat/chat-panel.tsx": 1396,
-    "src/components/graph/graph-view.tsx": 1301,
-    "src/components/layout/knowledge-tree.tsx": 1869
-  },
+  "files": {},
   "functions": {
     "src-tauri/src/canon/export.rs::module::pack_project_with_cancel": 168,
     "src-tauri/src/canon/export.rs::module::restore_project_impl_with_progress": 179,
@@ -42,7 +38,6 @@
     "src/components/chat/chat-panel-deep-chapter.ts::runDeepChapterSend": 326,
     "src/components/chat/chat-panel-edit-mode.ts::runChatEditMode": 240,
     "src/components/chat/chat-panel-widgets.tsx::ConversationTabs": 155,
-    "src/components/chat/chat-panel.tsx::ChatPanel": 1257,
     "src/components/chat/file-edit-preview.tsx::FileEditPreview": 270,
     "src/components/chat/planning-panel.tsx::PlanningPanel": 162,
     "src/components/chat/use-exemplar-state.ts::useExemplarState": 152,
@@ -55,7 +50,6 @@
     "src/components/graph/document-graph-view.tsx::DocumentGraphView": 592,
     "src/components/graph/graph-legend.tsx::GraphLegend": 203,
     "src/components/graph/graph-node-search.tsx::GraphNodeSearch": 153,
-    "src/components/graph/graph-view.tsx::GraphView": 1133,
     "src/components/graph/node-inspector-drawer.tsx::NodeInspectorDrawer": 274,
     "src/components/graph/sigma-graph-views.tsx::GraphLoader": 178,
     "src/components/inspector/inspector-panel.tsx::InspectorPanel": 312,
@@ -67,8 +61,6 @@
     "src/components/layout/content-area.tsx::ContentArea": 306,
     "src/components/layout/graph-sidebar-panel.tsx::GraphSidebarPanel": 205,
     "src/components/layout/icon-sidebar.tsx::IconSidebar": 423,
-    "src/components/layout/knowledge-tree.tsx::BatchExtractScopeDialog": 676,
-    "src/components/layout/knowledge-tree.tsx::KnowledgeTree": 980,
     "src/components/layout/preview-chapter-toolbar.tsx::ChapterToolbarHeader": 514,
     "src/components/layout/preview-panel-helpers.ts::createChapterWriteCoordinator": 311,
     "src/components/layout/preview-panel.tsx::PreviewPanel": 760,

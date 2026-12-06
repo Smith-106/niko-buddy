@@ -1,289 +1,54 @@
-import { useEffect, useCallback, useMemo, useState, useRef } from "react"
-import { SigmaContainer, useSetSettings } from "@react-sigma/core"
-import type { Settings } from "sigma/settings"
+import { useEffect, useCallback, useMemo, useState, useRef, type Dispatch, type RefObject, type SetStateAction } from "react"
+import type { TFunction } from "i18next"
 import "@react-sigma/core/lib/style.css"
-import {
-  EdgeArrowProgram,
-  EdgeClampedProgram,
-  EdgeLineProgram,
-} from "sigma/rendering"
-import EdgeCurveProgram from "@sigma/edge-curve"
-import { Network, Filter, EyeOff, FileText, Crosshair, ArrowRight, Download, Upload } from "lucide-react"
-import { ErrorBoundary } from "@/components/error-boundary"
-import { Button } from "@/components/ui/button"
-import { requestConfirm } from "@/lib/confirm-dialog"
-import { useWikiStore } from "@/stores/wiki-store"
-import { readFile, writeFileAtomic, createDirectory, fileExists, pickOpen, pickSave } from "@/commands/fs"
-import { buildWikiGraph, dedupeImportEdges, type GraphNode, type GraphEdge, type CommunityInfo } from "@/lib/wiki-graph"
-import { buildEditableGraphNodePage } from "@/lib/graph-node-page"
-import { findSurprisingConnections, detectKnowledgeGaps, type SurprisingConnection, type KnowledgeGap } from "@/lib/graph-insights"
-import { normalizePath } from "@/lib/path-utils"
-import { applyGraphFilters, DEFAULT_GRAPH_FILTERS, type GraphFilterState } from "@/lib/graph-filters"
-import { DASHBOARD_FILTERS_EVENT, loadDashboardHiddenTypes } from "@/components/novel/status-dashboard-view"
-import { buildGraphMindMap } from "@/lib/graph-readable"
-import { graphToJsonCanvas, parseJsonCanvas, previewJsonCanvasImport, serializeJsonCanvas, type JsonCanvasImportPreview } from "@/lib/novel/export-kit"
-import { NOVEL_NODE_TYPE_LABELS, NOVEL_RELATION_LABELS, loadForeshadowingTracker, type ForeshadowingStore } from "@/lib/novel/memory"
-import { DEFAULT_LAYOUT_PRESET, LAYOUT_PRESET_ORDER, getGraphVisualSettings, type GraphLayoutPresetKey } from "@/lib/graph-layout"
-import { GRAPH_MODE_LABELS, GRAPH_MODE_PRESETS, type GraphMode } from "@/lib/graph-mode"
-import { extractNeighborhood, pickDefaultFocus } from "@/lib/graph-neighborhood"
+import { Network, Filter, EyeOff, FileText, Crosshair, ArrowRight } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { Button } from "@/components/ui/button"
+import { useWikiStore } from "@/stores/wiki-store"
+import { readFile, writeFileAtomic, createDirectory, fileExists } from "@/commands/fs"
+import type { GraphEdge, GraphNode } from "@/lib/wiki-graph"
+import { buildEditableGraphNodePage } from "@/lib/graph-node-page"
+import type { KnowledgeGap, SurprisingConnection } from "@/lib/graph-insights"
+import { DEFAULT_GRAPH_FILTERS, type GraphFilterState } from "@/lib/graph-filters"
+import { NOVEL_NODE_TYPE_LABELS, loadForeshadowingTracker, type ForeshadowingStore } from "@/lib/novel/memory"
+import { DEFAULT_LAYOUT_PRESET, LAYOUT_PRESET_ORDER, type GraphLayoutPresetKey } from "@/lib/graph-layout"
+import { GRAPH_MODE_LABELS, GRAPH_MODE_PRESETS, type GraphMode } from "@/lib/graph-mode"
 import { formatOperationError } from "@/lib/format-operation-error"
-import { NODE_TYPE_COLORS, edgeTypeForStyle, getSigmaThemeColors, hexToRgba, mixColor, shouldRenderEdgeLabels, type GraphEdgeStyle, type GraphLabelDisplayMode, type SigmaThemeColors } from "@/lib/graph-style"
+import { NODE_TYPE_COLORS, hexToRgba } from "@/lib/graph-style"
 import { toErrorMessage } from "@/lib/utils"
-import { isSystemDark } from "@/lib/theme-utils"
-import { EventHandler, GraphLoader, HighlightManager, SigmaResizeRefresher, CameraFocusController, type ColorMode } from "./sigma-graph-views"
-import { GraphLegend } from "./graph-legend"
-import { DocumentGraphView } from "./document-graph-view"
-import { MindMapGraphView, ZoomControls } from "./mindmap-views"
-import { NodeInspectorDrawer } from "./node-inspector-drawer"
-import { GraphNodeSearch } from "./graph-node-search"
-// G3（TASK-004 D3）：批量提取范围选择弹层（与知识树右键共用同一入口组件）。
-import { BatchExtractScopeDialog } from "@/components/layout/knowledge-tree"
-import { toast } from "@/lib/toast"
 import { GraphInsightsPanel } from "./graph-insights-panel"
+import {
+  BASE_NODE_TYPE_KEYS,
+  NOVEL_NODE_TYPE_KEYS,
+  parseChapterNumber,
+  useGraphDisplayData,
+  useGraphStoreBindings,
+  useStableSigmaSettings,
+} from "./graph-view-derived"
+import {
+  saveEditedGraphNodeCore,
+  useCanvasPreferenceSync,
+  useDashboardHiddenTypes,
+  useGraphCanvasInterop,
+  useGraphDataLoader,
+  useGraphNodeNavigation,
+} from "./use-graph-view-controller"
+import {
+  GraphCanvasInteropBar,
+  GraphCanvasStage,
+  GraphChapterTimelineBar,
+  GraphEmptyStateView,
+  GraphFocusStatusBar,
+} from "./graph-view-stage"
 
+export { parseChapterNumber }
 
-type GraphDisplayMode = "graph" | "document" | "mindmap"
+type WikiState = ReturnType<typeof useWikiStore.getState>
 
-const GRAPH_LABEL_MODE_KEY = "lk-graph-label-display-mode"
-const GRAPH_EDGE_COLOR_KEY = "lk-graph-edge-color"
-const GRAPH_EDGE_STRENGTH_KEY = "lk-graph-edge-strength-v2"
-const GRAPH_EDGE_STYLE_KEY = "lk-graph-edge-style"
-/** 焦点邻域模式自动开启的节点数阈值：小图保持全图，大图默认只看焦点邻域 */
-const FOCUS_AUTO_THRESHOLD = 120
-
-/** 章节号解析：支撑时间轴过滤（第12章/第12回/ch12/012-xxx.md），无编号返回 null。 */
-export function parseChapterNumber(node: Pick<GraphNode, "label" | "path">): number | null {
-  const text = `${node.label} ${node.path}`
-  const cn = text.match(/第\s*(\d+)\s*[章节回话]/)
-  if (cn) return Number(cn[1])
-  const en = text.match(/(?:ch(?:apter)?|c)[-_ ]?(\d+)/i)
-  if (en) return Number(en[1])
-  const file = node.path.split(/[/\\]/).pop() ?? ""
-  const num = file.match(/^(\d+)[-_ ]/)
-  if (num) return Number(num[1])
-  return null
-}
-
-async function openProjectFromGraph() {
-  const { pickDirectory } = await import("@/lib/platform")
-  const { openProject } = await import("@/commands/fs")
-  const path = await pickDirectory()
-  if (!path) return
-  try {
-    const proj = await openProject(path)
-    const { claimProjectOwnership } = await import("@/lib/project-owner")
-    const claim = await claimProjectOwnership(proj.path)
-    if (!claim.ok && claim.conflict && claim.occupant) {
-      const started = new Date(claim.occupant.startedAt).toLocaleTimeString()
-      const proceed = await requestConfirm(`该项目正被「${claim.occupant.app}」占用（${started} 起）。\n两个引擎实例同时写入 .niko-buddy/ 与 .novel/status.json 会互相覆盖。\n\n确定继续打开？`)
-      if (!proceed) return
-    }
-    const { hydrateProjectOnOpen } = await import("@/lib/composition-root")
-    await hydrateProjectOnOpen(proj)
-  } catch (err) {
-    toast.error(`打开项目失败：${err}`)
-  }
-}
-
-const BASE_NODE_TYPE_KEYS = ["entity", "source", "query", "synthesis", "overview", "comparison", "other"] as const
-const NOVEL_NODE_TYPE_KEYS = [
-  "character", "location", "organization", "item", "event", "chapter",
-  "outline", "foreshadowing", "secret", "conflict", "timeline-point", "canon-rule",
-] as const
-
-interface GraphCanvasInteropBarProps {
-  readonly importOpen: boolean
-  readonly importText: string
-  readonly importError: string | null
-  readonly importPreview: JsonCanvasImportPreview | null
-  readonly onExportCanvas: () => void
-  readonly onToggleImport: () => void
-  readonly onChangeImportText: (raw: string) => void
-  readonly onPickImportFile: () => void
-  readonly onParsePreview: (raw: string) => void
-  readonly onConfirmMerge: () => void
-  readonly onCancelImport: () => void
-}
-
-function GraphCanvasInteropBar({
-  importOpen, importText, importError, importPreview, onExportCanvas, onToggleImport,
-  onChangeImportText, onPickImportFile, onParsePreview, onConfirmMerge, onCancelImport,
-}: GraphCanvasInteropBarProps) {
-  const { t } = useTranslation()
-  return (
-    <div data-testid="graph-canvas-toolbar" className="shrink-0 border-b bg-background/95 px-3 py-1.5 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-muted-foreground">{t("graph.jsonCanvasBadge", { defaultValue: "JSON Canvas 1.0 (.canvas)" })}</span>
-        <div className="flex items-center gap-1.5">
-          <Button type="button" variant="outline" size="sm" data-testid="graph-export-canvas-btn" className="h-7 gap-1 px-2 text-xs" onClick={onExportCanvas}>
-            <Download className="h-3 w-3" />{t("graph.exportCanvas", { defaultValue: "导出 .canvas" })}
-          </Button>
-          <Button type="button" variant={importOpen ? "secondary" : "outline"} size="sm" data-testid="graph-import-canvas-btn" className="h-7 gap-1 px-2 text-xs" onClick={onToggleImport}>
-            <Upload className="h-3 w-3" />{t("graph.importCanvas", { defaultValue: "导入 .canvas" })}
-          </Button>
-        </div>
-      </div>
-      {importOpen && (
-        <div data-testid="graph-canvas-import-panel" className="mt-2 space-y-2 rounded-md border bg-muted/20 p-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="outline" size="sm" data-testid="graph-import-canvas-pick-btn" className="h-7 text-xs" onClick={onPickImportFile}>
-              {t("graph.pickCanvasFile", { defaultValue: "选择 .canvas 文件" })}
-            </Button>
-            <input type="file" accept=".canvas,.json" data-testid="graph-import-canvas-file" className="text-xs text-muted-foreground" onChange={(e) => {
-              const file = e.target.files?.[0]
-              if (file) void file.text().then((c) => { onChangeImportText(c); onParsePreview(c) })
-            }} />
-          </div>
-          <textarea data-testid="graph-import-canvas-textarea" value={importText} onChange={(e) => onChangeImportText(e.target.value)} placeholder={t("graph.pasteCanvasPlaceholder", { defaultValue: "或直接粘贴 JSON Canvas 1.0 内容进行校验预览…" })} rows={3} className="w-full rounded border bg-background p-2 font-mono text-xs" />
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" variant="outline" data-testid="graph-import-canvas-parse-btn" className="h-7 text-xs" onClick={() => onParsePreview(importText)}>{t("graph.previewCanvasImport", { defaultValue: "解析预览" })}</Button>
-            <Button type="button" size="sm" variant="ghost" data-testid="graph-canvas-cancel-import" className="h-7 text-xs" onClick={onCancelImport}>{t("graph.cancel")}</Button>
-          </div>
-          {importError && <p data-testid="graph-canvas-import-error" role="alert" className="text-xs text-destructive">{importError}</p>}
-          {importPreview && (
-            <div data-testid="graph-canvas-import-preview" className="flex flex-wrap items-center justify-between gap-2 rounded border border-primary/30 bg-primary/5 px-2.5 py-1.5">
-              <span>{t("graph.canvasImportSummary", { addedNodes: importPreview.addedNodes.length, updatedNodes: importPreview.updatedNodes.length, addedEdges: importPreview.addedEdges.length, groups: importPreview.groups.length, defaultValue: `新增节点 +${importPreview.addedNodes.length} · 更新节点 ~${importPreview.updatedNodes.length} · 新增连线 +${importPreview.addedEdges.length} · 分组 ${importPreview.groups.length}` })}</span>
-              <Button type="button" size="sm" data-testid="graph-canvas-confirm-merge" className="h-7 text-xs" onClick={onConfirmMerge}>{t("graph.confirmCanvasMerge", { defaultValue: "确认合并到视图" })}</Button>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
-// --- Main component ---
-
-/** S3-3: 主题切换时热推 sigma 文本色（setSetting，不重建实例，不丢相机/布局）。 */
-function SigmaThemeSync({ colorsRef, isDark }: { colorsRef: { current: SigmaThemeColors }; isDark: boolean }) {
-  const setSettings = useSetSettings()
-  useEffect(() => {
-    const colors = getSigmaThemeColors(isDark)
-    colorsRef.current = colors
-    setSettings({ labelColor: { color: colors.label }, edgeLabelColor: { color: colors.edgeLabel } })
-  }, [isDark, colorsRef, setSettings])
-  return null
-}
-
-export function GraphView() {
-  const { t } = useTranslation()
-  const tRef = useRef(t)
-  tRef.current = t
-  const novelMode = useWikiStore((s) => s.novelMode)
-  const project = useWikiStore((s) => s.project)
-  const dataVersion = useWikiStore((s) => s.dataVersion)
-  const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
-  const setFileContent = useWikiStore((s) => s.setFileContent)
-  const setPendingEditorHighlight = useWikiStore((s) => s.setPendingEditorHighlight)
-  const setActiveView = useWikiStore((s) => s.setActiveView)
-  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
-
-  const [nodes, setNodes] = useState<GraphNode[]>([])
-  const [edges, setEdges] = useState<GraphEdge[]>([])
-  const [communities, setCommunities] = useState<CommunityInfo[]>([])
-  const [surprisingConns, setSurprisingConns] = useState<SurprisingConnection[]>([])
-  const [knowledgeGaps, setKnowledgeGaps] = useState<KnowledgeGap[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const colorMode = useWikiStore((s) => s.graphColorMode) as ColorMode
-  const displayMode = useWikiStore((s) => s.graphDisplayMode) as GraphDisplayMode
-  const graphMode = useWikiStore((s) => s.graphMode) as GraphMode
-  const labelDisplayMode = useWikiStore((s) => s.graphLabelDisplayMode) as GraphLabelDisplayMode
-  const edgeColorHex = useWikiStore((s) => s.graphEdgeColorHex)
-  const edgeStrengthPercent = useWikiStore((s) => s.graphEdgeStrengthPercent)
-  const edgeStyle = useWikiStore((s) => s.graphEdgeStyle) as GraphEdgeStyle
-  const edgeLabelsAlwaysVisible = useWikiStore((s) => s.graphEdgeLabelsAlwaysVisible)
-  const appTheme = useWikiStore((s) => s.theme)
-  // S3-3: 深色主题下 sigma 标签（#1e293b/#334155）沉底不可读。settings 身份必须稳定
-  //（#39 教训：换身份即 kill+重建），故主题色走 ref + SigmaThemeSync 热推，不进 useMemo 依赖。
-  const isDarkTheme = appTheme === "dark" || appTheme === "deep-blue" || (appTheme === "system" && isSystemDark())
-  const themeColorsRef = useRef<SigmaThemeColors>(getSigmaThemeColors(isDarkTheme))
-  const showFilters = useWikiStore((s) => s.graphShowFilters)
-  const setGraphStats = useWikiStore((s) => s.setGraphStats)
-  const setRefreshGraph = useWikiStore((s) => s.setRefreshGraph)
-  const [showInsights, setShowInsights] = useState(false)
-  // 节点详情与关系抽屉：非空即选中态，画布维持 1 度高亮、其余置灰。
-  const [inspectorNodeId, setInspectorNodeId] = useState<string | null>(null)
-  // 镜头飞入请求（关系跳转 / 搜索定位）：nonce 保证同一节点可重复触发。
-  const [cameraFocus, setCameraFocus] = useState<{ nodeId: string; nonce: number } | null>(null)
-  // 飞入令牌：同一节点连续触发也必须产生新 nonce，Date.now() 同毫秒会重复。
-  const cameraNonceRef = useRef(0)
-  const focusCamera = useCallback((nodeId: string) => {
-    cameraNonceRef.current += 1
-    setCameraFocus({ nodeId, nonce: cameraNonceRef.current })
-  }, [])
-  // 布局落定信号：GraphLoader 的 tween 结束后递增，驱动相机按最终坐标校正。
-  const [layoutSignal, setLayoutSignal] = useState(0)
-  const handleLayoutSettled = useCallback(() => {
-    setLayoutSignal((prev) => prev + 1)
-  }, [])
-  const [highlightedNodes, setHighlightedNodesState] = useState<Set<string>>(new Set())
-  // 批量高亮（图例社区/孤立节点）与单节点选中互斥：应用批量高亮时清掉选中，
-  // 避免抽屉的 selectedNodeId 优先级静默吞掉图例操作。
-  const setHighlightedNodes = useCallback((next: Set<string>) => {
-    setHighlightedNodesState(next)
-    if (next.size > 0) setInspectorNodeId(null)
-  }, [])
-  // 第8块：孤立节点高亮开关（全图 linkCount<=1）：辅助发现未织入主线的废设定/断头伏笔。
-  const [orphanHighlight, setOrphanHighlight] = useState(false)
-  const [dismissedInsights, setDismissedInsights] = useState<Set<string>>(new Set())
-  const [sigmaKey, setSigmaKey] = useState(0)
-  const [legendCollapsed, setLegendCollapsed] = useState(false)
-  const [filters, setFilters] = useState<GraphFilterState>(() => ({
-    ...DEFAULT_GRAPH_FILTERS,
-    hiddenTypes: new Set(),
-    hiddenNodeIds: new Set(),
-  }))
-  // T2 repair(B)：订阅 dashboard 维度开关私有键（sidebar 唯一写者，additive），
-  // 合并入 effectiveFilters.hiddenTypes；mode preset 仍只管 allowedNodeTypes，零触碰。
-  // 空集时零行为变化（既有 100+ spec 默认绿）；跨 tab 经 storage 事件同步。
-  const [dashboardHiddenTypes, setDashboardHiddenTypes] = useState<ReadonlySet<string>>(() => {
-    try {
-      return loadDashboardHiddenTypes()
-    } catch {
-      return new Set<string>()
-    }
-  })
-  useEffect(() => {
-    const syncDashboardHidden = () => {
-      try {
-        setDashboardHiddenTypes(loadDashboardHiddenTypes())
-      } catch {
-        // localStorage 不可用时保持当前值：画布維持上次可見性，不崩潰。
-      }
-    }
-    window.addEventListener(DASHBOARD_FILTERS_EVENT, syncDashboardHidden)
-    window.addEventListener("storage", syncDashboardHidden)
-    return () => {
-      window.removeEventListener(DASHBOARD_FILTERS_EVENT, syncDashboardHidden)
-      window.removeEventListener("storage", syncDashboardHidden)
-    }
-  }, [])
-  const [nodeMenu, setNodeMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null)
-  // G3（TASK-004 D3）：图谱右键「批量提取记忆」→ 先弹范围选择再进队列。
-  const [batchScope, setBatchScope] = useState<{ chapter: number | null } | null>(null)
-  const [focusNodeId, setFocusNodeId] = useState<string | null>(null)
-  const [layoutPreset, setLayoutPreset] = useState<GraphLayoutPresetKey>(DEFAULT_LAYOUT_PRESET)
-  const [focusDepth, setFocusDepth] = useState<1 | 2>(1)
-  const [focusOverride, setFocusOverride] = useState<boolean | null>(null)
-  // 章节时间轴：null = 不限（默认全量），数字 = 只看 <= N 章的章节节点与其关联边。
-  const [maxChapter, setMaxChapter] = useState<number | null>(null)
-  const [editingNode, setEditingNode] = useState<GraphNode | null>(null)
-  const [editingPath, setEditingPath] = useState("")
-  const [editingContent, setEditingContent] = useState("")
-  const [editStatus, setEditStatus] = useState<string | null>(null)
-  const [savingNode, setSavingNode] = useState(false)
-  const graphContainerRef = useRef<HTMLDivElement>(null)
-  // i18n node type labels (populated after mount to support language switching)
-  const [nodeTypeLabels, setNodeTypeLabels] = useState<Record<string, string>>({})
-
+function useForeshadowingTracker(project: WikiState["project"]): ForeshadowingStore | null {
   const [foreshadowingStore, setForeshadowingStore] = useState<ForeshadowingStore | null>(null)
-
   useEffect(() => {
     if (!project) return
-    // DEBUG#8 / defensive D1：失败不再静默变成 null（与「确实没有伏笔」不可区分），
-    // 切换项目时迟到的结果也不再写入当前图。
     let cancelled = false
     const path = project.path
     loadForeshadowingTracker(path)
@@ -299,51 +64,11 @@ export function GraphView() {
       cancelled = true
     }
   }, [project])
+  return foreshadowingStore
+}
 
-  const [canvasImportOpen, setCanvasImportOpen] = useState(false)
-  const [canvasImportText, setCanvasImportText] = useState("")
-  const [canvasImportError, setCanvasImportError] = useState<string | null>(null)
-  const [canvasImportPreview, setCanvasImportPreview] = useState<JsonCanvasImportPreview | null>(null)
-
-  useEffect(() => {
-    localStorage.setItem(GRAPH_LABEL_MODE_KEY, labelDisplayMode)
-    localStorage.setItem(GRAPH_EDGE_COLOR_KEY, edgeColorHex)
-    localStorage.setItem(GRAPH_EDGE_STRENGTH_KEY, String(edgeStrengthPercent))
-    localStorage.setItem(GRAPH_EDGE_STYLE_KEY, edgeStyle)
-  }, [labelDisplayMode, edgeColorHex, edgeStrengthPercent, edgeStyle])
-
-  const lastLoadedVersion = useRef(-1)
-  // R4 共识（glm+qwen）: 并发重载时旧请求的响应可回填覆盖新图数据（缺请求代次守卫）。
-  const loadGraphGenRef = useRef(0)
-
-  const loadGraph = useCallback(async () => {
-    if (!project) return
-    const gen = ++loadGraphGenRef.current
-    setLoading(true)
-    setError(null)
-    try {
-      const result = await buildWikiGraph(normalizePath(project.path))
-      if (loadGraphGenRef.current !== gen) return
-      setNodes(result.nodes)
-      setEdges(result.edges)
-      setCommunities(result.communities)
-      setSurprisingConns(findSurprisingConnections(result.nodes, result.edges, result.communities))
-      setKnowledgeGaps(detectKnowledgeGaps(result.nodes, result.edges, result.communities))
-      lastLoadedVersion.current = useWikiStore.getState().dataVersion
-    } catch (err) {
-      if (loadGraphGenRef.current !== gen) return
-      // R4 共识（glm+qwen）: 原错误页直接渲染原始 err.message，未按「本地化引导 + 原始诊断」。
-      setError(`${tRef.current("graph.buildFailed")}：${toErrorMessage(err)}`)
-    } finally {
-      if (loadGraphGenRef.current === gen) setLoading(false)
-    }
-  }, [project])
-
-  useEffect(() => {
-    setRefreshGraph(() => loadGraph)
-    return () => setRefreshGraph(null)
-  }, [loadGraph, setRefreshGraph])
-
+function useNodeTypeLabels(novelMode: boolean, t: TFunction): Record<string, string> {
+  const [nodeTypeLabels, setNodeTypeLabels] = useState<Record<string, string>>({})
   useEffect(() => {
     const labels: Record<string, string> = {
       concept: t(novelMode ? "novel.graph.nodeTypeLabels.concept" : "graph.nodeTypeLabels.concept"),
@@ -354,68 +79,65 @@ export function GraphView() {
     }
     setNodeTypeLabels(labels)
   }, [t, novelMode])
+  return nodeTypeLabels
+}
 
-  useEffect(() => {
-    if (dataVersion !== lastLoadedVersion.current) {
-      loadGraph()
+function computeEffectiveGraphFilters(
+  filters: GraphFilterState,
+  graphMode: GraphMode,
+  dashboardHiddenTypes: ReadonlySet<string>,
+): GraphFilterState {
+  const modePreset = GRAPH_MODE_PRESETS[graphMode]
+  const combinedHiddenTypes = new Set(filters.hiddenTypes)
+  for (const hiddenType of dashboardHiddenTypes) {
+    combinedHiddenTypes.add(hiddenType)
+  }
+  /* v8 ignore next */
+  if (modePreset.hiddenNodeTypes) {
+    for (const hiddenType of modePreset.hiddenNodeTypes) {
+      combinedHiddenTypes.add(hiddenType)
     }
-  }, [loadGraph, dataVersion])
+  }
+  return {
+    ...filters,
+    hideStructural: modePreset.hideStructural,
+    hideIsolated: modePreset.hideIsolated,
+    hiddenTypes: combinedHiddenTypes,
+    allowedNodeTypes: modePreset.allowedNodeTypes,
+    minimumEdgeWeight: modePreset.minimumEdgeWeight,
+  }
+}
 
-  // A（单击探图聚焦 + 双击/按钮跳正文）：打开档案页并预写高亮锚点是共享的，
-  // 只有双击/显式按钮才切 wiki 视图——单击留在图谱内（探图不被打断）。
-  const openNodeFile = useCallback(
-    async (node: GraphNode) => {
-      const content = await readFile(node.path)
-      setSelectedFile(node.path)
-      setFileContent(content)
-      // P2 高亮→原文定位：取正文首个 Markdown 标题（必命中内容自身），无标题回退节点 label；
-      // 复用审查问题同款 pendingEditorHighlight 通道（WikiEditor 滚动+选中，未命中安全 no-op）。
-      const heading = content.split("\n").map((line) => line.trim()).find((line) => line.startsWith("#"))
-      const anchorText = (heading ? heading.replace(/^#+\s*/, "") : node.label).trim()
-      if (anchorText) {
-        setPendingEditorHighlight({ path: node.path, text: anchorText, nonce: Date.now() })
-      }
-    },
-    [setSelectedFile, setFileContent, setPendingEditorHighlight],
-  )
+interface UseGraphSearchAndEditingParams {
+  project: WikiState["project"]
+  nodes: GraphNode[]
+  t: TFunction
+  focusCamera: (nodeId: string) => void
+  openNodeFile: (node: GraphNode) => Promise<void>
+  setFocusNodeId: Dispatch<SetStateAction<string | null>>
+  setInspectorNodeId: Dispatch<SetStateAction<string | null>>
+  setHighlightedNodes: (next: Set<string>) => void
+  setOrphanHighlight: Dispatch<SetStateAction<boolean>>
+  setNodeMenu: Dispatch<SetStateAction<{ nodeId: string; x: number; y: number } | null>>
+  setError: Dispatch<SetStateAction<string | null>>
+  setSelectedFile: WikiState["setSelectedFile"]
+  setFileContent: WikiState["setFileContent"]
+  setActiveView: WikiState["setActiveView"]
+  bumpDataVersion: WikiState["bumpDataVersion"]
+}
 
-  const handleNodeClick = useCallback(
-    async (nodeId: string) => {
-      const node = nodes.find((n) => n.id === nodeId)
-      if (!node) return
-      // 焦点模式下点节点即把焦点切过去（同时照常打开档案页）
-      setFocusNodeId(nodeId)
-      // 同时打开详情抽屉并锁定选中态（1 度邻居高亮、其余置灰）
-      setInspectorNodeId(nodeId)
-      // 单节点选中与批量高亮互斥：清掉图例高亮，避免两套 dimmed 叠加
-      setHighlightedNodes(new Set())
-      // 图例的孤立高亮开关同样要关：否则按钮仍显示“开启”，再点变成关闭而非开启
-      setOrphanHighlight(false)
-      try {
-        await openNodeFile(node)
-      } catch (err) {
-        console.error("Failed to open wiki page:", err)
-      }
-    },
-    [nodes, openNodeFile, setHighlightedNodes],
-  )
+function useGraphSearchAndEditing(params: UseGraphSearchAndEditingParams) {
+  const {
+    project, nodes, t, focusCamera, openNodeFile, setFocusNodeId, setInspectorNodeId,
+    setHighlightedNodes, setOrphanHighlight, setNodeMenu, setError,
+    setSelectedFile, setFileContent, setActiveView, bumpDataVersion,
+  } = params
+  const [editingNode, setEditingNode] = useState<GraphNode | null>(null)
+  const [editingPath, setEditingPath] = useState("")
+  const [editingContent, setEditingContent] = useState("")
+  const [editStatus, setEditStatus] = useState<string | null>(null)
+  const [savingNode, setSavingNode] = useState(false)
 
-  // 抽屉内点击关联实体：镜头与选中态切到对端节点，实现链式探图。
-  const handleInspectorSelectNode = useCallback(
-    (nodeId: string) => {
-      focusCamera(nodeId)
-      void handleNodeClick(nodeId)
-    },
-    [focusCamera, handleNodeClick],
-  )
-
-  // 点击画布空白处取消选中，恢复全局视图。
-  const handleStageClick = useCallback(() => {
-    setInspectorNodeId(null)
-  }, [])
-
-  // 搜索定位：镜头飞入居中 + 打开抽屉。焦点模式（大图自动开启）下目标节点可能
-  // 不在当前 displayNodes 内，必须同步切焦点，否则飞入会静默失效。
   const handleSearchSelectNode = useCallback(
     (nodeId: string) => {
       const node = nodes.find((n) => n.id === nodeId)
@@ -430,25 +152,7 @@ export function GraphView() {
         console.error("Failed to open wiki page:", err)
       })
     },
-    [focusCamera, nodes, openNodeFile, setHighlightedNodes],
-  )
-
-  const handleNodeDoubleClick = useCallback(
-    async (nodeId: string) => {
-      const node = nodes.find((n) => n.id === nodeId)
-      if (!node) return
-      setFocusNodeId(nodeId)
-      // 双击 = clickNode + doubleClickNode，抽屉已被单击打开；跳正文后清掉，
-      // 否则返回图谱时抽屉与选中高亮会自动恢复。
-      setInspectorNodeId(null)
-      try {
-        await openNodeFile(node)
-        setActiveView("wiki")
-      } catch (err) {
-        console.error("Failed to open wiki page:", err)
-      }
-    },
-    [nodes, openNodeFile, setActiveView],
+    [focusCamera, nodes, openNodeFile, setFocusNodeId, setHighlightedNodes, setInspectorNodeId, setOrphanHighlight],
   )
 
   const handleEditNode = useCallback(
@@ -457,9 +161,6 @@ export function GraphView() {
       if (!project) return
       const page = buildEditableGraphNodePage(project.path, node)
       let content = page.content
-      // R4 共识（deepseek+glm，high）: 原先 readFile 失败时回退模板内容，而 editingPath
-      // 仍是真实档案页 → 用户对着模板编辑并保存，会把真实档案页覆盖成模板（数据丢失）。
-      // 正确做法：读取失败如实上报并**不进入编辑态**；仅「文件不存在」才用模板新建。
       try {
         if (await fileExists(page.path)) content = await readFile(page.path)
       } catch (err) {
@@ -473,7 +174,7 @@ export function GraphView() {
       setEditStatus(null)
       setNodeMenu(null)
     },
-    [project, t],
+    [project, setError, setNodeMenu, t],
   )
 
   const handleOpenNodeProfilePage = useCallback(
@@ -502,7 +203,7 @@ export function GraphView() {
         setError(formatOperationError(t, err))
       }
     },
-    [project, setSelectedFile, setFileContent, setActiveView, bumpDataVersion, t],
+    [project, setSelectedFile, setFileContent, setActiveView, setNodeMenu, setError, bumpDataVersion, t],
   )
 
   const handleSaveNodeEdit = useCallback(async () => {
@@ -511,48 +212,17 @@ export function GraphView() {
     setSavingNode(true)
     setEditStatus(null)
     try {
-      const dir = editingPath.split(/[/\\]/).slice(0, -1).join("/")
-      if (dir) await createDirectory(dir)
-      await writeFileAtomic(editingPath, editingContent)
-      const page = buildEditableGraphNodePage(project.path, editingNode)
-      const embCfg = useWikiStore.getState().embeddingConfig
-      if (embCfg.enabled && embCfg.model) {
-        const { embedPage } = await import("@/lib/embedding")
-        await embedPage(project.path, page.pageId, page.title, editingContent, embCfg)
-      }
-      setSelectedFile(editingPath)
-      setFileContent(editingContent)
-      bumpDataVersion()
-      setEditStatus(embCfg.enabled && embCfg.model ? t("graph.savedRealProfileWithEmbedding") : t("graph.savedRealProfile"))
+      const nextStatus = await saveEditedGraphNodeCore({
+        projectPath: project.path, editingNode, editingPath, editingContent,
+        setSelectedFile, setFileContent, bumpDataVersion, t,
+      })
+      setEditStatus(nextStatus)
     } catch (err) {
-      // R4 共识（glm+qwen）: 原直接展示原始 err.message。
       setEditStatus(`${t("graph.saveNodeFailed")}：${toErrorMessage(err)}`)
     } finally {
       setSavingNode(false)
     }
   }, [project, editingNode, editingPath, editingContent, setSelectedFile, setFileContent, bumpDataVersion, t])
-
-  const handleNodeContextMenu = useCallback((nodeId: string, x: number, y: number) => {
-    if (!nodeId) {
-      setNodeMenu(null)
-      return
-    }
-    const rect = graphContainerRef.current?.getBoundingClientRect()
-    setNodeMenu({
-      nodeId,
-      x: rect ? x - rect.left : x,
-      y: rect ? y - rect.top : y,
-    })
-  }, [])
-
-  const resetFilters = useCallback(() => {
-    setFilters({
-      ...DEFAULT_GRAPH_FILTERS,
-      hiddenTypes: new Set(),
-      hiddenNodeIds: new Set(),
-    })
-    setNodeMenu(null)
-  }, [])
 
   const handleCancelNodeEdit = useCallback(() => {
     setEditingNode(null)
@@ -561,741 +231,471 @@ export function GraphView() {
     setEditStatus(null)
   }, [])
 
-  // Sigma 自带容器尺寸自适应：面板开合 / 拖拽 resize 只需防抖 refresh（见 SigmaResizeRefresher），
-  // 不再 remount，相机位姿与交互态完整保留。graphMode 切换仍 remount（过滤语义变化）。
+  return {
+    editingNode, editingPath, editingContent, setEditingContent, editStatus, savingNode,
+    handleSearchSelectNode, handleEditNode, handleOpenNodeProfilePage, handleSaveNodeEdit, handleCancelNodeEdit,
+  }
+}
 
+interface GraphFilterPanelProps {
+  searchVisible: boolean
+  graphMode: GraphMode
+  modeControlsStructural: boolean
+  modeControlsIsolated: boolean
+  filters: GraphFilterState
+  effectiveFilters: GraphFilterState
+  layoutPreset: GraphLayoutPresetKey
+  nodeTypeLabels: Record<string, string>
+  typeCounts: Record<string, number>
+  nodes: GraphNode[]
+  displayNodeCount: number
+  displayEdgeCount: number
+  totalEdgeCount: number
+  omittedEdgeCount: number
+  onResetFilters: () => void
+  onChangeFilters: Dispatch<SetStateAction<GraphFilterState>>
+  onChangeLayoutPreset: (preset: GraphLayoutPresetKey) => void
+}
+
+function GraphFilterPanel(props: GraphFilterPanelProps) {
+  const { t } = useTranslation()
+  const {
+    searchVisible, graphMode, modeControlsStructural, modeControlsIsolated, filters,
+    effectiveFilters, layoutPreset, nodeTypeLabels, typeCounts, nodes,
+    displayNodeCount, displayEdgeCount, totalEdgeCount, omittedEdgeCount,
+    onResetFilters, onChangeFilters, onChangeLayoutPreset,
+  } = props
+  return (
+    <div className={`absolute ${searchVisible ? "top-14" : "top-3"} left-3 w-72 rounded-lg border bg-background/95 p-3 text-xs elevation-3 backdrop-blur-sm`}>
+      <div className="mb-3 flex items-center justify-between">
+        <div className="flex items-center gap-1.5 font-semibold text-foreground">
+          <Filter className="h-3.5 w-3.5 shrink-0" />{t("graph.graphFilters")}
+        </div>
+        <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={onResetFilters}>{t("graph.reset")}</Button>
+      </div>
+      <div className="space-y-3">
+        <div className="space-y-1.5">
+          <div className="font-medium text-muted-foreground">{t("graph.quickFilters")}</div>
+          {/* v8 ignore start */}
+          <label className={`flex items-center gap-2 ${modeControlsStructural ? "opacity-50 cursor-not-allowed" : ""}`}>
+            <input type="checkbox" checked={effectiveFilters.hideStructural} disabled={modeControlsStructural} onChange={(e) => onChangeFilters((prev) => ({ ...prev, hideStructural: e.target.checked }))} />
+            <span>{t("graph.hideIndexOverview")}</span>
+            {modeControlsStructural && <span className="text-xs text-muted-foreground">({t("novel.graph.modeControlHint", { mode: t(`novel.graph.modeLabels.${graphMode}`, { defaultValue: GRAPH_MODE_LABELS[graphMode] }) })})</span>}
+          </label>
+          {/* v8 ignore stop */}
+          {/* v8 ignore start */}
+          <label className={`flex items-center gap-2 ${modeControlsIsolated ? "opacity-50 cursor-not-allowed" : ""}`}>
+            <input type="checkbox" checked={effectiveFilters.hideIsolated} disabled={modeControlsIsolated} onChange={(e) => onChangeFilters((prev) => ({ ...prev, hideIsolated: e.target.checked }))} />
+            <span>{t("graph.hideIsolated")}</span>
+            {modeControlsIsolated && <span className="text-xs text-muted-foreground">({t("novel.graph.modeControlHint", { mode: t(`novel.graph.modeLabels.${graphMode}`, { defaultValue: GRAPH_MODE_LABELS[graphMode] }) })})</span>}
+          </label>
+          {/* v8 ignore stop */}
+        </div>
+        <div className="space-y-1.5">
+          <div className="font-medium text-muted-foreground">{t("graph.layoutPreset.label", { defaultValue: "布局预设" })}</div>
+          <div className="flex items-center gap-1 rounded-lg bg-muted p-0.5" role="group" aria-label={t("graph.layoutPreset.label", { defaultValue: "布局预设" })}>
+            {LAYOUT_PRESET_ORDER.map((preset) => (
+              <button key={preset} type="button" data-testid={`layout-preset-${preset}`} className={`flex-1 rounded-md px-2 py-1 ${layoutPreset === preset ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground hover:text-foreground"}`} aria-pressed={layoutPreset === preset} onClick={() => onChangeLayoutPreset(preset)}>
+                {t(`graph.layoutPreset.${preset}`, { defaultValue: preset })}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <div className="font-medium text-muted-foreground">{t("graph.maxLinks")}</div>
+          <div className="flex items-center gap-2">
+            <input
+              type="number" min={0} className="h-7 w-20 rounded border bg-background px-2 text-xs"
+              value={filters.maxLinks ?? ""}
+              onChange={(e) => {
+                const raw = e.target.value.trim()
+                const value = Number(raw)
+                onChangeFilters((prev) => ({ ...prev, maxLinks: raw === "" || !Number.isFinite(value) ? undefined : Math.max(0, value) }))
+              }}
+              placeholder={t("graph.allPlaceholder")}
+            />
+            <span className="text-muted-foreground">{t("graph.maxLinksHint")}</span>
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <div className="font-medium text-muted-foreground">{t("graph.nodeTypes")}</div>
+          <div className="grid grid-cols-2 gap-1">
+            {Object.entries(nodeTypeLabels).filter(([type]) => (typeCounts[type] ?? 0) > 0).map(([type, label]) => (
+              <label key={type} className="flex min-w-0 items-center gap-1.5">
+                <input
+                  type="checkbox" className="shrink-0" checked={!filters.hiddenTypes.has(type)}
+                  onChange={(e) => onChangeFilters((prev) => {
+                    const next = new Set(prev.hiddenTypes)
+                    if (e.target.checked) next.delete(type)
+                    else next.add(type)
+                    return { ...prev, hiddenTypes: next }
+                  })}
+                />
+                <span className="truncate min-w-0">{label}</span>
+                <span className="text-muted-foreground shrink-0 ml-auto">{typeCounts[type]}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+        {filters.hiddenNodeIds.size > 0 && (
+          <div className="space-y-1.5">
+            <div className="font-medium text-muted-foreground">{t("graph.hiddenNodes")}</div>
+            <div className="max-h-24 space-y-1 overflow-y-auto">
+              {[...filters.hiddenNodeIds].map((nodeId) => {
+                const node = nodes.find((n) => n.id === nodeId)
+                return (
+                  <div key={nodeId} className="flex items-center justify-between gap-2 rounded bg-muted/50 px-2 py-1 min-w-0">
+                    <span className="truncate min-w-0">{node?.label ?? nodeId}</span>
+                    <button type="button" className="text-muted-foreground hover:text-foreground shrink-0" onClick={() => onChangeFilters((prev) => { const next = new Set(prev.hiddenNodeIds); next.delete(nodeId); return { ...prev, hiddenNodeIds: next } })}>
+                      {t("graph.show")}
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )}
+        <div className="rounded bg-muted/50 px-2 py-1.5 text-muted-foreground">
+          {t("graph.showingStats", { pages: displayNodeCount, total: nodes.length, links: displayEdgeCount, totalLinks: totalEdgeCount })}
+          {omittedEdgeCount > 0 && (
+            <span className="mt-0.5 block">{t("graph.focusOmitted", { count: omittedEdgeCount, defaultValue: `已收起弱连接 ${omittedEdgeCount} 条` })}</span>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+interface GraphNodeContextMenuProps {
+  contextNode: GraphNode
+  x: number
+  y: number
+  novelMode: boolean
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+  onJumpToEditor: (nodeId: string) => void
+  onOpenProfilePage: (node: GraphNode) => void
+  onSetFocus: (nodeId: string) => void
+  onBatchExtract: (chapter: number | null) => void
+  onHideNode: (nodeId: string) => void
+}
+
+function GraphNodeContextMenu(props: GraphNodeContextMenuProps) {
+  const { t } = useTranslation()
+  const { contextNode, x, y, novelMode, nodes, edges } = props
+  return (
+    <div className="absolute z-20 w-56 rounded-md border bg-background py-1 text-xs elevation-3" style={{ left: x, top: y }} onClick={(e) => e.stopPropagation()}>
+      <div className="border-b px-3 py-2 min-w-0">
+        <div className="truncate font-medium text-foreground min-w-0">{contextNode.label}</div>
+        <div className="text-muted-foreground">{t("graph.contextNodeLinks", { count: contextNode.linkCount })}</div>
+        {novelMode && NOVEL_NODE_TYPE_LABELS[contextNode.type as keyof typeof NOVEL_NODE_TYPE_LABELS] && (() => {
+          /* v8 ignore next -- novelMode 下 type 恒在 NOVEL_NODE_TYPE_LABELS → 恒有颜色 */
+          const typeColor = NODE_TYPE_COLORS[contextNode.type] ?? "#94a3b8"
+          return (
+            <span className="mt-1 inline-block rounded px-1.5 py-0.5 text-xs font-medium" style={{ backgroundColor: hexToRgba(typeColor, 0.15), color: typeColor }}>
+              {NOVEL_NODE_TYPE_LABELS[contextNode.type as keyof typeof NOVEL_NODE_TYPE_LABELS]}
+            </span>
+          )
+        })()}
+      </div>
+      {novelMode && (() => {
+        const nodeEdges = edges.filter((e) => e.source === contextNode.id || e.target === contextNode.id)
+        if (nodeEdges.length === 0) return null
+        return (
+          <div className="border-b px-3 py-2 max-h-32 overflow-y-auto">
+            <div className="text-muted-foreground mb-1">{t("novel.graph.relations")}</div>
+            {nodeEdges.slice(0, 8).map((edge) => {
+              const isSource = edge.source === contextNode.id
+              const otherId = isSource ? edge.target : edge.source
+              const otherNode = nodes.find((n) => n.id === otherId)
+              return <div key={`${edge.source}-${edge.target}`} className="text-muted-foreground truncate min-w-0">{isSource ? "→" : "←"} {otherNode?.label ?? otherId}</div>
+            })}
+            {nodeEdges.length > 8 && <div className="text-muted-foreground">+{nodeEdges.length - 8}</div>}
+          </div>
+        )
+      })()}
+      <button type="button" data-testid="graph-jump-to-editor" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent" title={t("graph.jumpToEditor", { defaultValue: "跳到正文" })} onClick={() => props.onJumpToEditor(contextNode.id)}>
+        <ArrowRight className="h-3.5 w-3.5 shrink-0" />{t("graph.jumpToEditor", { defaultValue: "跳到正文" })}
+      </button>
+      <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent" onClick={() => props.onOpenProfilePage(contextNode)}>
+        <FileText className="h-3.5 w-3.5 shrink-0" />{t("graph.editRealProfilePage")}
+      </button>
+      <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent" title={t("graph.setAsFocusHint", { defaultValue: "之后点击任意节点也会切换焦点" })} onClick={() => props.onSetFocus(contextNode.id)}>
+        <Crosshair className="h-3.5 w-3.5 shrink-0" />{t("graph.setAsFocus", { defaultValue: "设为焦点" })}
+      </button>
+      <button type="button" data-testid="graph-batch-extract" className="flex w-full items-center gap-2 border-t px-3 py-2 text-left hover:bg-accent" title={t("extract.batchEntry")} onClick={() => props.onBatchExtract(parseChapterNumber(contextNode))}>
+        <Network className="h-3.5 w-3.5 shrink-0" />{t("extract.batchEntry")}
+      </button>
+      <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent" onClick={() => props.onHideNode(contextNode.id)}>
+        <EyeOff className="h-3.5 w-3.5 shrink-0" />{t("graph.hideThisNode")}
+      </button>
+    </div>
+  )
+}
+
+interface GraphInsightsOverlayProps {
+  showInsights: boolean
+  surprisingConns: SurprisingConnection[]
+  knowledgeGaps: KnowledgeGap[]
+  dismissedInsights: Set<string>
+  highlightedNodes: Set<string>
+  onClose: () => void
+  onDismissInsight: (key: string, wasActive: boolean) => void
+  onHighlightNodes: (next: Set<string>) => void
+}
+
+function GraphInsightsOverlay(props: GraphInsightsOverlayProps) {
+  return (
+    /* v8 ignore start */
+    props.showInsights ? (
+      <GraphInsightsPanel
+        surprisingConns={props.surprisingConns}
+        knowledgeGaps={props.knowledgeGaps}
+        dismissedInsights={props.dismissedInsights}
+        highlightedNodes={props.highlightedNodes}
+        onClose={props.onClose}
+        onDismissConnection={(key, wasActive) => {
+          props.onDismissInsight(key, wasActive)
+        }}
+        onHighlightNodes={props.onHighlightNodes}
+      />
+    ) : null
+    /* v8 ignore stop */
+  )
+}
+
+function useGraphViewUiState() {
+  const [showInsights, setShowInsights] = useState(false)
+  const [inspectorNodeId, setInspectorNodeId] = useState<string | null>(null)
+  const [orphanHighlight, setOrphanHighlight] = useState(false)
+  const [dismissedInsights, setDismissedInsights] = useState<Set<string>>(new Set())
+  const [sigmaKey, setSigmaKey] = useState(0)
+  const [legendCollapsed, setLegendCollapsed] = useState(false)
+  const [filters, setFilters] = useState<GraphFilterState>(() => ({
+    ...DEFAULT_GRAPH_FILTERS,
+    hiddenTypes: new Set(),
+    hiddenNodeIds: new Set(),
+  }))
+  const [nodeMenu, setNodeMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null)
+  const [batchScope, setBatchScope] = useState<{ chapter: number | null } | null>(null)
+  const [focusNodeId, setFocusNodeId] = useState<string | null>(null)
+  const [layoutPreset, setLayoutPreset] = useState<GraphLayoutPresetKey>(DEFAULT_LAYOUT_PRESET)
+  const [focusDepth, setFocusDepth] = useState<1 | 2>(1)
+  const [focusOverride, setFocusOverride] = useState<boolean | null>(null)
+  const [maxChapter, setMaxChapter] = useState<number | null>(null)
+  const graphContainerRef = useRef<HTMLDivElement>(null)
+  return {
+    showInsights, setShowInsights, inspectorNodeId, setInspectorNodeId,
+    orphanHighlight, setOrphanHighlight, dismissedInsights, setDismissedInsights,
+    sigmaKey, setSigmaKey, legendCollapsed, setLegendCollapsed,
+    filters, setFilters, nodeMenu, setNodeMenu, batchScope, setBatchScope,
+    focusNodeId, setFocusNodeId, layoutPreset, setLayoutPreset,
+    focusDepth, setFocusDepth, focusOverride, setFocusOverride, maxChapter, setMaxChapter, graphContainerRef,
+  }
+}
+
+function useGraphViewControllerBundle(t: TFunction, tRef: RefObject<TFunction>) {
+  const store = useGraphStoreBindings()
+  const {
+    novelMode, project, dataVersion, setSelectedFile, setFileContent,
+    setPendingEditorHighlight, setActiveView, bumpDataVersion,
+    displayMode, graphMode, labelDisplayMode, edgeColorHex, edgeStrengthPercent, edgeStyle,
+    edgeLabelsAlwaysVisible, themeColorsRef, setGraphStats, setRefreshGraph,
+  } = store
+
+  const ui = useGraphViewUiState()
+  const dashboardHiddenTypes = useDashboardHiddenTypes()
+  const foreshadowingStore = useForeshadowingTracker(project)
+  const nodeTypeLabels = useNodeTypeLabels(novelMode, t)
+  useCanvasPreferenceSync({ labelDisplayMode, edgeColorHex, edgeStrengthPercent, edgeStyle })
+
+  const loader = useGraphDataLoader({ project, dataVersion, setRefreshGraph, tRef })
+  const nav = useGraphNodeNavigation({
+    nodes: loader.nodes, setSelectedFile, setFileContent, setPendingEditorHighlight,
+    setActiveView, setFocusNodeId: ui.setFocusNodeId, setInspectorNodeId: ui.setInspectorNodeId,
+    setOrphanHighlight: ui.setOrphanHighlight,
+  })
+  const edit = useGraphSearchAndEditing({
+    project, nodes: loader.nodes, t, focusCamera: nav.focusCamera, openNodeFile: nav.openNodeFile,
+    setFocusNodeId: ui.setFocusNodeId, setInspectorNodeId: ui.setInspectorNodeId,
+    setHighlightedNodes: nav.setHighlightedNodes, setOrphanHighlight: ui.setOrphanHighlight,
+    setNodeMenu: ui.setNodeMenu, setError: loader.setError,
+    setSelectedFile, setFileContent, setActiveView, bumpDataVersion,
+  })
+
+  const { setHighlightedNodes } = nav
+  const { setNodeMenu, setSigmaKey } = ui
   useEffect(() => {
     setHighlightedNodes(new Set())
     setNodeMenu(null)
     setSigmaKey((current) => current + 1)
-  }, [graphMode, setHighlightedNodes])
+  }, [graphMode, setHighlightedNodes, setNodeMenu, setSigmaKey])
 
-  // Count nodes by type for legend
-  const typeCounts = useMemo(
-    () =>
-      nodes.reduce<Record<string, number>>((acc, n) => {
-        acc[n.type] = (acc[n.type] ?? 0) + 1
-        return acc
-      }, {}),
-    [nodes],
+  const effectiveFilters = useMemo(
+    () => computeEffectiveGraphFilters(ui.filters, graphMode, dashboardHiddenTypes),
+    [ui.filters, graphMode, dashboardHiddenTypes],
   )
+  const derived = useGraphDisplayData({
+    nodes: loader.nodes, edges: loader.edges, effectiveFilters, maxChapter: ui.maxChapter,
+    focusOverride: ui.focusOverride, focusNodeId: ui.focusNodeId, displayMode,
+    focusDepth: ui.focusDepth, inspectorNodeId: ui.inspectorNodeId, foreshadowingStore,
+  })
+  const { sigmaSettings, visualSettings } = useStableSigmaSettings({
+    edgeCount: derived.displayEdges.length, nodeCount: loader.nodes.length,
+    edgeColorHex, edgeStyle, edgeLabelsAlwaysVisible, labelDisplayMode, themeColorsRef,
+  })
+  const interop = useGraphCanvasInterop({
+    project, nodes: loader.nodes, edges: loader.edges,
+    displayNodes: derived.displayNodes, displayEdges: derived.displayEdges,
+    communities: loader.communities, t,
+    setNodes: loader.setNodes, setEdges: loader.setEdges,
+    setSurprisingConns: loader.setSurprisingConns, setKnowledgeGaps: loader.setKnowledgeGaps,
+  })
 
-  const effectiveFilters = useMemo<GraphFilterState>(() => {
-    const modePreset = GRAPH_MODE_PRESETS[graphMode]
-    const combinedHiddenTypes = new Set(filters.hiddenTypes)
-    for (const t of dashboardHiddenTypes) {
-      combinedHiddenTypes.add(t)
-    }
-    /* v8 ignore next */
-    if (modePreset.hiddenNodeTypes) {
-      for (const t of modePreset.hiddenNodeTypes) {
-        combinedHiddenTypes.add(t)
-      }
-    }
-    return {
-      ...filters,
-      hideStructural: modePreset.hideStructural,
-      hideIsolated: modePreset.hideIsolated,
-      hiddenTypes: combinedHiddenTypes,
-      allowedNodeTypes: modePreset.allowedNodeTypes,
-      minimumEdgeWeight: modePreset.minimumEdgeWeight,
-    }
-  }, [filters, graphMode, dashboardHiddenTypes])
-
-  const filteredGraph = useMemo(
-    () => applyGraphFilters(nodes, edges, effectiveFilters),
-    [nodes, edges, effectiveFilters],
-  )
-  // 章节时间轴范围：从 chapter 类型节点解析编号；无章节节点时不展示滑块。
-  const chapterRange = useMemo(() => {
-    const nums = filteredGraph.nodes
-      .filter((n) => n.type === "chapter")
-      .map(parseChapterNumber)
-      .filter((n): n is number => n !== null)
-    if (nums.length === 0) return null
-    return { min: Math.min(...nums), max: Math.max(...nums), current: maxChapter ?? Math.max(...nums) }
-  }, [filteredGraph.nodes, maxChapter])
-  // 时间轴过滤：仅隐藏超前章节节点与其关联边，其余类型保留（默认 null = 不限）。
-  const timelineGraph = useMemo(() => {
-    if (!chapterRange || maxChapter === null || maxChapter >= chapterRange.max) return filteredGraph
-    const visibleIds = new Set(
-      filteredGraph.nodes
-        .filter((n) => {
-          if (n.type !== "chapter") return true
-          const num = parseChapterNumber(n)
-          return num === null || num <= maxChapter
-        })
-        .map((n) => n.id),
-    )
-    return {
-      ...filteredGraph,
-      nodes: filteredGraph.nodes.filter((n) => visibleIds.has(n.id)),
-      edges: filteredGraph.edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target)),
-    }
-  }, [filteredGraph, chapterRange, maxChapter])
-  // 焦点邻域模式：节点超阈值（>120）或长连载（章节节点 >=10）时默认 Ego，主角 1~2 跳；
-  // 小图保持全图，避免打扰现有行为；点击任意节点可切换焦点。
-  const chapterCount = useMemo(
-    () => filteredGraph.nodes.filter((n) => n.type === "chapter").length,
-    [filteredGraph.nodes],
-  )
-  const focusActive = focusOverride ?? (nodes.length > FOCUS_AUTO_THRESHOLD || chapterCount >= 10)
-  const autoFocusNode = useMemo(() => pickDefaultFocus(timelineGraph.nodes), [timelineGraph.nodes])
-  const effectiveFocusId = focusNodeId && timelineGraph.nodes.some((n) => n.id === focusNodeId)
-    ? focusNodeId
-    : autoFocusNode?.id ?? null
-  const neighborhood = useMemo(() => {
-    if (!focusActive || !effectiveFocusId || displayMode !== "graph") return null
-    return extractNeighborhood(timelineGraph.nodes, timelineGraph.edges, {
-      focusId: effectiveFocusId,
-      depth: focusDepth,
-    })
-  }, [focusActive, effectiveFocusId, displayMode, timelineGraph.nodes, timelineGraph.edges, focusDepth])
-  const displayNodes = neighborhood?.nodes ?? timelineGraph.nodes
-  const displayEdges = neighborhood?.edges ?? timelineGraph.edges
-  const focusNode = effectiveFocusId ? timelineGraph.nodes.find((n) => n.id === effectiveFocusId) ?? null : null
-  // 抽屉展示的节点与关系：一律以全量图（nodes/edges）为准，不受类型过滤、权重阈值、
-  // 章节时间轴与焦点邻域影响，才能满足「展示全部直接关联关系」并与 node.linkCount 口径一致。
-  // 当前视图实际渲染的节点集合：抽屉用它标注“对端被筛选隐藏”的关系项。
-  const displayNodeIdSet = useMemo(() => new Set(displayNodes.map((n) => n.id)), [displayNodes])
-  // 搜索框与过滤器面板共享的可见性判定（避免面板留下 3.5rem 空洞）。
-  const searchVisible = displayMode === "graph" && !loading && !error && nodes.length > 0
-  const inspectorNode = useMemo(
-    () => (inspectorNodeId ? nodes.find((n) => n.id === inspectorNodeId) ?? null : null),
-    [inspectorNodeId, nodes],
-  )
-  const visualSettings = useMemo(() => getGraphVisualSettings(nodes.length), [nodes.length])
-  // #39 根因A修复:settings 身份稳定 —— 内联字面量每 render 新身份会触发 react-sigma
-  // isEqual 判异 → kill + 重建风暴;useMemo 限定仅视觉旋钮变化时才更新。
-  const sigmaSettings = useMemo<Partial<Settings>>(
-    () => ({
-    // 容忍 WebView2 快速切视图时容器首帧零宽挂载，配合下方 SigmaResizeRefresher 在布局就绪后刷新尺寸
-    allowInvalidContainer: true,
-    // 默认关闭边标签降噪（毛线球根因），Hover/选中经 edgeReducer forceLabel 高亮关系名；
-    // 用户在设置中显式开启 edgeLabelsAlwaysVisible 时才按 LOD 渲染。
-    renderEdgeLabels: edgeLabelsAlwaysVisible && shouldRenderEdgeLabels(displayEdges.length, false),
-    defaultEdgeColor: edgeColorHex,
-    defaultEdgeType: edgeTypeForStyle(edgeStyle),
-    edgeProgramClasses: {
-      line: EdgeLineProgram,
-      clamped: EdgeClampedProgram,
-      curve: EdgeCurveProgram,
-      arrow: EdgeArrowProgram,
-    },
-    defaultNodeColor: "#94a3b8",
-    labelSize: 13,
-    labelWeight: "bold",
-    labelColor: { color: themeColorsRef.current.label },
-    edgeLabelSize: 14,
-    edgeLabelWeight: "600",
-    edgeLabelColor: { color: themeColorsRef.current.edgeLabel },
-    labelDensity: labelDisplayMode === "all" ? 1 : labelDisplayMode === "focused" ? 0.25 : 0.4,
-    // 网格单元越大允许同时绘制的标签越少；密集区不再把文字叠成一团（节点仍可 hover 看名称）。
-    labelGridCellSize: labelDisplayMode === "all" ? 40 : labelDisplayMode === "focused" ? 110 : 90,
-    labelRenderedSizeThreshold: labelDisplayMode === "all" ? 0 : labelDisplayMode === "focused" ? 8 : 6,
-    stagePadding: 30,
-    nodeReducer: (_node, attrs) => {
-      const result = { ...attrs }
-      if (attrs.insightHighlight) {
-        result.size = (attrs.size ?? visualSettings.baseNodeSize) * 1.5
-        result.zIndex = 10
-        result.forceLabel = true
-      }
-      if (attrs.hovering) {
-        result.size = (attrs.size ?? visualSettings.baseNodeSize) * 1.4
-        result.zIndex = 10
-        result.forceLabel = true
-      }
-      if (attrs.dragging) {
-        result.size = (attrs.size ?? visualSettings.baseNodeSize) * 1.35
-        result.zIndex = 12
-        result.forceLabel = true
-      }
-      if (attrs.dimmed) {
-        result.color = mixColor(attrs.color ?? "#94a3b8", themeColorsRef.current.dimMix, 0.75)
-        result.label = ""
-        result.size = (attrs.size ?? visualSettings.baseNodeSize) * 0.6
-      }
-      return result
-    },
-    edgeReducer: (edge, attrs) => {
-      const result = { ...attrs }
-      if (attrs.dimmed) {
-        result.color = mixColor(edgeColorHex, themeColorsRef.current.dimMix, 0.75)
-        // 置灰边必须比常态边更细（原固定 0.3 在细线基准下反而更粗，会盖过正常关系）。
-        result.size = Math.max(0.06, (attrs.size ?? 0.3) * 0.5)
-      }
-      if (attrs.highlighted) {
-        result.color = themeColorsRef.current.edgeHighlight
-        result.size = Math.max(2, (attrs.size ?? 1) * 1.5)
-        // 显示关系描述而非相关度数字
-        const relation = attrs.relation as string | undefined
-        if (relation) {
-          const relationLabel = NOVEL_RELATION_LABELS[relation as keyof typeof NOVEL_RELATION_LABELS] ?? relation
-          result.label = relationLabel
-        } else {
-          // 从 edge key (source->target) 提取节点名显示关系
-          const parts = edge.split("->")
-          if (parts.length === 2) {
-            result.label = `${parts[0]} \u2194 ${parts[1]}`
-          }
-        }
-        result.forceLabel = true
-      }
-      return result
-    },
-    }),
-    [displayEdges.length, edgeColorHex, edgeStyle, edgeLabelsAlwaysVisible, labelDisplayMode, visualSettings],
-  )
-
-  const foreshadowingStatusMap = useMemo(() => {
-    const map = new Map<string, string>()
-    if (!foreshadowingStore) return map
-    for (const item of foreshadowingStore.items) {
-      if (item.name) map.set(item.name, item.status)
-    }
-    return map
-  }, [foreshadowingStore])
-  const graphMindMap = useMemo(
-    () => buildGraphMindMap(filteredGraph.nodes, filteredGraph.edges),
-    [filteredGraph.nodes, filteredGraph.edges],
-  )
-  const hiddenCount = nodes.length - filteredGraph.nodes.length
-  // 第8块：孤立节点 id 集（展示层节点，全图 linkCount<=1；切换过滤时自动刷新）。
-  const orphanNodeIds = useMemo(
-    () => displayNodes.filter((n) => (n.linkCount ?? 0) <= 1).map((n) => n.id),
-    [displayNodes],
-  )
   useEffect(() => {
-    if (!orphanHighlight) return
-    setHighlightedNodes(new Set(orphanNodeIds))
-  }, [orphanHighlight, orphanNodeIds, setHighlightedNodes])
-  const modePreset = GRAPH_MODE_PRESETS[graphMode]
-
-  // P0-2 边计数对齐：统计口径 = 实际渲染口径（展示层节点 + dedupeImportEdges 去重），
-  // 与 GraphLoader 导入共用 helper，保证去重计数 == sigma 实际边数。
-  const renderableEdgeCount = useMemo(
-    () => dedupeImportEdges(new Set(displayNodes.map((n) => n.id)), displayEdges).length,
-    [displayNodes, displayEdges],
-  )
+    if (ui.orphanHighlight) setHighlightedNodes(new Set(derived.orphanNodeIds))
+  }, [ui.orphanHighlight, derived.orphanNodeIds, setHighlightedNodes])
   useEffect(() => {
     setGraphStats({
-      nodeCount: nodes.length,
-      edgeCount: edges.length,
-      hiddenCount,
-      filteredNodeCount: displayNodes.length,
-      filteredEdgeCount: renderableEdgeCount,
+      nodeCount: loader.nodes.length, edgeCount: loader.edges.length,
+      hiddenCount: derived.hiddenCount, filteredNodeCount: derived.displayNodes.length,
+      filteredEdgeCount: derived.renderableEdgeCount,
     })
-  }, [nodes.length, edges.length, hiddenCount, displayNodes.length, renderableEdgeCount, setGraphStats])
-  const modeControlsStructural = modePreset.hideStructural
-  const modeControlsIsolated = modePreset.hideIsolated
-  const contextNode = nodeMenu ? nodes.find((node) => node.id === nodeMenu.nodeId) : null
+  }, [loader.nodes.length, loader.edges.length, derived.hiddenCount, derived.displayNodes.length, derived.renderableEdgeCount, setGraphStats])
 
-  const handleParseCanvasPreview = useCallback((raw: string) => {
-    const parsed = parseJsonCanvas(raw)
-    if (!parsed.ok) {
-      setCanvasImportError(parsed.errors.join("；"))
-      setCanvasImportPreview(null)
-      return
-    }
-    setCanvasImportError(null)
-    setCanvasImportPreview(previewJsonCanvasImport(nodes, edges, parsed.canvas))
-  }, [nodes, edges])
+  const handleNodeContextMenu = useCallback((nodeId: string, x: number, y: number) => {
+    if (!nodeId) { setNodeMenu(null); return }
+    const rect = ui.graphContainerRef.current?.getBoundingClientRect()
+    setNodeMenu({ nodeId, x: rect ? x - rect.left : x, y: rect ? y - rect.top : y })
+  }, [setNodeMenu, ui.graphContainerRef])
 
-  const handleExportCanvas = useCallback(async () => {
-    if (!project) return
-    const serialized = serializeJsonCanvas(
-      graphToJsonCanvas(displayNodes, displayEdges, { communities, projectPath: normalizePath(project.path) }),
-    )
-    const defaultPath = `${normalizePath(project.path)}/knowledge-graph.canvas`
-    let targetPath: string | null = null
-    try {
-      targetPath = await pickSave({ defaultPath, filters: [{ name: "JSON Canvas", extensions: ["canvas", "json"] }] })
-    } catch {
-      targetPath = defaultPath
-    }
-    if (!targetPath) return
-    try {
-      await writeFileAtomic(targetPath, serialized)
-      toast.success(t("graph.exportCanvasSuccess", { path: targetPath, defaultValue: `已导出 .canvas：${targetPath}` }))
-    } catch (err) {
-      toast.error(formatOperationError(t, err))
-    }
-  }, [project, displayNodes, displayEdges, communities, t])
+  return { store, ui, nodeTypeLabels, loader, nav, edit, effectiveFilters, derived, sigmaSettings, visualSettings, interop, handleNodeContextMenu }
+}
 
-  const handlePickCanvasFile = useCallback(async () => {
-    try {
-      const picked = await pickOpen({ filters: [{ name: "JSON Canvas", extensions: ["canvas", "json"] }] })
-      if (!picked) return
-      const raw = await readFile(picked)
-      setCanvasImportText(raw)
-      handleParseCanvasPreview(raw)
-    } catch (err) {
-      setCanvasImportError(toErrorMessage(err))
-    }
-  }, [handleParseCanvasPreview])
+export function GraphView() {
+  const { t } = useTranslation()
+  const tRef = useRef(t)
+  tRef.current = t
+  const bundle = useGraphViewControllerBundle(t, tRef)
+  const { store, ui, nodeTypeLabels, loader, nav, edit, effectiveFilters, derived, sigmaSettings, visualSettings, interop, handleNodeContextMenu } = bundle
+  const {
+    novelMode, project, setActiveView, colorMode, displayMode, graphMode,
+    labelDisplayMode, edgeColorHex, edgeStrengthPercent, edgeStyle,
+    edgeLabelsAlwaysVisible, isDarkTheme, themeColorsRef, showFilters,
+  } = store
 
-  const handleConfirmCanvasMerge = useCallback(() => {
-    if (!canvasImportPreview) return
-    setNodes(canvasImportPreview.mergedNodes)
-    setEdges(canvasImportPreview.mergedEdges)
-    setSurprisingConns(findSurprisingConnections(canvasImportPreview.mergedNodes, canvasImportPreview.mergedEdges, communities))
-    setKnowledgeGaps(detectKnowledgeGaps(canvasImportPreview.mergedNodes, canvasImportPreview.mergedEdges, communities))
-    toast.success(t("graph.importCanvasMerged", { defaultValue: "已合并 .canvas 预览到当前图谱视图" }))
-    setCanvasImportOpen(false)
-    setCanvasImportPreview(null)
-    setCanvasImportError(null)
-    setCanvasImportText("")
-  }, [canvasImportPreview, communities, t])
-
-  if (!project) {
+  if (!project || loader.loading || loader.error || loader.nodes.length === 0) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground">
-        <Network className="h-10 w-10 opacity-30" />
-        <p className="text-sm">{t("graph.openProject")}</p>
-        <Button variant="outline" size="sm" onClick={() => void openProjectFromGraph()}>打开项目</Button>
-      </div>
+      <GraphEmptyStateView
+        hasProject={Boolean(project)} loading={loader.loading} error={loader.error}
+        nodeCount={loader.nodes.length} novelMode={novelMode}
+        onRetry={loader.loadGraph} onGoToSources={() => setActiveView("sources")}
+      />
     )
   }
 
-  if (loading) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-4 text-muted-foreground" data-testid="graph-loading-skeleton" aria-busy="true" aria-label={t("graph.buildingGraph")}>
-        <div className="relative h-40 w-64" aria-hidden="true">
-          <div className="absolute left-6 top-16 h-px w-14 rotate-12 animate-pulse bg-muted" />
-          <div className="absolute left-24 top-10 h-px w-16 -rotate-12 animate-pulse bg-muted" />
-          <div className="absolute left-24 top-24 h-px w-14 rotate-6 animate-pulse bg-muted" />
-          <div className="absolute left-4 top-20 h-5 w-5 animate-pulse rounded-full bg-muted" />
-          <div className="absolute left-40 top-14 h-6 w-6 animate-pulse rounded-full bg-muted" />
-        </div>
-        <p className="text-sm">{t("graph.buildingGraph")}</p>
-      </div>
-    )
-  }
-
-  if (error) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground">
-        <Network className="h-10 w-10 opacity-30" />
-        <p className="text-sm text-destructive">{error}</p>
-        <Button variant="outline" size="sm" onClick={loadGraph}>{t("graph.retry")}</Button>
-      </div>
-    )
-  }
-
-  if (!loading && nodes.length === 0 && !error) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground">
-        <Network className="h-10 w-10 opacity-30" />
-        <p className="text-sm">{t("graph.noPages")}</p>
-        <p className="text-xs">{t(novelMode ? "novel.graph.importSourcesHint" : "graph.importSourcesHint")}</p>
-        <Button variant="outline" size="sm" onClick={() => setActiveView("sources")}>去导入资料</Button>
-      </div>
-    )
-  }
+  const searchVisible = displayMode === "graph"
+  const modePreset = GRAPH_MODE_PRESETS[graphMode]
+  const contextNode = ui.nodeMenu ? loader.nodes.find((node) => node.id === ui.nodeMenu?.nodeId) : null
 
   return (
     <div className="relative flex h-full flex-col">
       <GraphCanvasInteropBar
-        importOpen={canvasImportOpen}
-        importText={canvasImportText}
-        importError={canvasImportError}
-        importPreview={canvasImportPreview}
-        onExportCanvas={() => void handleExportCanvas()}
-        onToggleImport={() => setCanvasImportOpen((v) => !v)}
-        onChangeImportText={setCanvasImportText}
-        onPickImportFile={() => void handlePickCanvasFile()}
-        onParsePreview={handleParseCanvasPreview}
-        onConfirmMerge={handleConfirmCanvasMerge}
-        onCancelImport={() => { setCanvasImportOpen(false); setCanvasImportPreview(null); setCanvasImportError(null) }}
+        importOpen={interop.canvasImportOpen} importText={interop.canvasImportText}
+        importError={interop.canvasImportError} importPreview={interop.canvasImportPreview}
+        onExportCanvas={() => void interop.handleExportCanvas()}
+        onToggleImport={() => interop.setCanvasImportOpen((v) => !v)}
+        onChangeImportText={interop.setCanvasImportText}
+        onPickImportFile={() => void interop.handlePickCanvasFile()}
+        onParsePreview={interop.handleParseCanvasPreview}
+        onConfirmMerge={interop.handleConfirmCanvasMerge}
+        onCancelImport={() => { interop.setCanvasImportOpen(false); interop.setCanvasImportPreview(null); interop.setCanvasImportError(null) }}
       />
-      {/* Graph canvas + Insights side panel */}
       <div className="flex flex-1 min-h-0">
-        {/* Graph canvas */}
         <div
-          ref={graphContainerRef}
+          ref={ui.graphContainerRef}
           className="relative flex-1 min-w-0 overflow-hidden bg-background"
           onContextMenu={(e) => e.preventDefault()}
-          onClick={() => setNodeMenu(null)}
+          onClick={() => ui.setNodeMenu(null)}
         >
-          {displayMode === "document" ? (
-            <DocumentGraphView
-              nodes={filteredGraph.nodes}
-              edges={filteredGraph.edges}
-              editingNode={editingNode}
-              editingPath={editingPath}
-              editingContent={editingContent}
-              editStatus={editStatus}
-              savingNode={savingNode}
-              onEditNode={handleEditNode}
-              onChangeEditingContent={setEditingContent}
-              onSaveNodeEdit={() => void handleSaveNodeEdit()}
-              onCancelNodeEdit={handleCancelNodeEdit}
-            />
-          ) : displayMode === "mindmap" ? (
-            <MindMapGraphView mindMap={graphMindMap} />
-          ) : (
-            <ErrorBoundary>
-              <SigmaContainer
-                key={`${sigmaKey}-${edgeStyle}`}
-                style={{ width: "100%", height: "100%", background: "transparent" }}
-                settings={sigmaSettings}
-              >
-                <SigmaThemeSync colorsRef={themeColorsRef} isDark={isDarkTheme} />
-                <GraphLoader
-                  nodes={displayNodes}
-                  edges={displayEdges}
-                  layoutPreset={layoutPreset}
-                  colorMode={colorMode}
-                  novelMode={novelMode}
-                  graphMode={graphMode}
-                  labelDisplayMode={labelDisplayMode}
-                  edgeColorHex={edgeColorHex}
-                  edgeStrengthPercent={edgeStrengthPercent}
-                  edgeLabelsAlwaysVisible={edgeLabelsAlwaysVisible}
-                  visualSettings={visualSettings}
-                  foreshadowingStatusMap={foreshadowingStatusMap}
-                  onLayoutSettled={handleLayoutSettled}
-                />
-                <EventHandler onNodeClick={handleNodeClick} onNodeDoubleClick={handleNodeDoubleClick} onNodeContextMenu={handleNodeContextMenu} onStageClick={handleStageClick} highlightedNodes={highlightedNodes} selectedNodeId={inspectorNodeId} />
-                <HighlightManager highlightedNodes={highlightedNodes} selectedNodeId={inspectorNodeId} />
-                <CameraFocusController targetNodeId={cameraFocus?.nodeId ?? null} nonce={cameraFocus?.nonce ?? 0} layoutSignal={layoutSignal} />
-                <SigmaResizeRefresher />
-                <ZoomControls />
-              </SigmaContainer>
-            </ErrorBoundary>
-          )}
-
-          {displayMode === "graph" && inspectorNode && (
-            <NodeInspectorDrawer
-              node={inspectorNode}
-              nodes={nodes}
-              edges={edges}
-              onSelectNode={handleInspectorSelectNode}
-              onOpenWiki={(path) => {
-                const target = timelineGraph.nodes.find((n) => n.path === path)
-                if (!target) return
-                void openNodeFile(target)
-                  .then(() => setActiveView("wiki"))
-                  .catch((err) => {
-                    console.error("Failed to open wiki page:", err)
-                  })
-              }}
-              onClose={() => setInspectorNodeId(null)}
-              nodeTypeLabels={nodeTypeLabels}
-              visibleNodeIds={displayNodeIdSet}
+          <GraphCanvasStage
+            displayMode={displayMode} filteredNodes={derived.filteredGraph.nodes} filteredEdges={derived.filteredGraph.edges}
+            editingNode={edit.editingNode} editingPath={edit.editingPath} editingContent={edit.editingContent}
+            editStatus={edit.editStatus} savingNode={edit.savingNode} onEditNode={edit.handleEditNode}
+            onChangeEditingContent={edit.setEditingContent} onSaveNodeEdit={() => void edit.handleSaveNodeEdit()}
+            onCancelNodeEdit={edit.handleCancelNodeEdit} graphMindMap={derived.graphMindMap}
+            sigmaKey={ui.sigmaKey} edgeStyle={edgeStyle} sigmaSettings={sigmaSettings}
+            themeColorsRef={themeColorsRef} isDarkTheme={isDarkTheme}
+            displayNodes={derived.displayNodes} displayEdges={derived.displayEdges} layoutPreset={ui.layoutPreset}
+            colorMode={colorMode} novelMode={novelMode} graphMode={graphMode} labelDisplayMode={labelDisplayMode}
+            edgeColorHex={edgeColorHex} edgeStrengthPercent={edgeStrengthPercent}
+            edgeLabelsAlwaysVisible={edgeLabelsAlwaysVisible} visualSettings={visualSettings}
+            foreshadowingStatusMap={derived.foreshadowingStatusMap} onLayoutSettled={nav.handleLayoutSettled}
+            onNodeClick={nav.handleNodeClick} onNodeDoubleClick={nav.handleNodeDoubleClick}
+            onNodeContextMenu={handleNodeContextMenu} onStageClick={nav.handleStageClick}
+            highlightedNodes={nav.highlightedNodes} inspectorNodeId={ui.inspectorNodeId}
+            cameraFocus={nav.cameraFocus} layoutSignal={nav.layoutSignal} inspectorNode={derived.inspectorNode}
+            nodes={loader.nodes} edges={loader.edges} onInspectorSelectNode={nav.handleInspectorSelectNode}
+            timelineNodes={derived.timelineGraph.nodes}
+            onOpenNodeFileAndSwitchWiki={(target) => { void nav.openNodeFile(target).then(() => setActiveView("wiki")).catch((err) => { console.error("Failed to open wiki page:", err) }) }}
+            onCloseInspector={() => ui.setInspectorNodeId(null)} nodeTypeLabels={nodeTypeLabels}
+            displayNodeIdSet={derived.displayNodeIdSet} searchVisible={searchVisible}
+            onSearchSelectNode={edit.handleSearchSelectNode} batchScope={ui.batchScope} projectPath={project.path}
+            onCloseBatchScope={() => ui.setBatchScope(null)} typeCounts={derived.typeCounts} communities={loader.communities}
+            hiddenTypes={ui.filters.hiddenTypes} orphanHighlight={ui.orphanHighlight} orphanNodeIds={derived.orphanNodeIds}
+            legendCollapsed={ui.legendCollapsed} onToggleLegendCollapsed={() => ui.setLegendCollapsed((v) => !v)}
+            onShowAllTypes={() => ui.setFilters((prev) => ({ ...prev, hiddenTypes: new Set() }))}
+            onToggleOrphan={() => { ui.setOrphanHighlight(!ui.orphanHighlight); nav.setHighlightedNodes(ui.orphanHighlight ? new Set() : new Set(derived.orphanNodeIds)) }}
+            onToggleType={(type) => ui.setFilters((prev) => { const next = new Set(prev.hiddenTypes); if (next.has(type)) next.delete(type); else next.add(type); return { ...prev, hiddenTypes: next } })}
+            onSelectCommunity={(memberIds, isActive) => { if (ui.orphanHighlight) ui.setOrphanHighlight(false); nav.setHighlightedNodes(isActive ? new Set() : new Set(memberIds)) }}
+          />
+          {displayMode === "graph" && (!derived.focusActive || (derived.neighborhood && derived.focusNode)) && (
+            <GraphFocusStatusBar
+              focusActive={derived.focusActive} focusNode={derived.focusNode} hasNeighborhood={Boolean(derived.neighborhood)}
+              displayNodeCount={derived.displayNodes.length} timelineNodeCount={derived.timelineGraph.nodes.length}
+              focusDepth={ui.focusDepth} onEnableFocus={() => ui.setFocusOverride(true)}
+              onSelectDepth={ui.setFocusDepth} onShowFullGraph={() => ui.setFocusOverride(false)}
             />
           )}
-
-          {!loading && !error && nodes.length > 0 && displayMode === "graph" && (
-            <div className="absolute top-3 left-3 z-20">
-              <GraphNodeSearch nodes={timelineGraph.nodes} onSelectNode={handleSearchSelectNode} />
-            </div>
+          {derived.chapterRange && displayMode === "graph" && (
+            <GraphChapterTimelineBar chapterRange={derived.chapterRange} maxChapter={ui.maxChapter} onChangeMaxChapter={ui.setMaxChapter} />
           )}
-
-          {!loading && !error && nodes.length > 0 && displayMode === "graph" && (!focusActive || (neighborhood && focusNode)) && (
-            <div className="absolute top-3 left-1/2 z-10 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border bg-background/95 py-1 pl-3 pr-1.5 text-xs elevation-3 backdrop-blur-sm">
-              <Crosshair className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              {!focusActive ? (
-                <button
-                  type="button"
-                  className="rounded-full px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-                  onClick={() => setFocusOverride(true)}
-                >
-                  {t("graph.enableFocus", { defaultValue: "聚焦模式" })}
-                </button>
-              ) : neighborhood && focusNode ? (
-                <>
-                  <span className="max-w-40 truncate font-medium text-foreground" title={`${focusNode.label} · ${t("graph.focusHint", { defaultValue: "点击任意节点切换焦点" })}`}>
-                    {t("graph.focus", { defaultValue: "焦点" })}：{focusNode.label}
-                  </span>
-                  <span className="shrink-0 text-muted-foreground">
-                    {displayNodes.length}/{timelineGraph.nodes.length}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-0.5 rounded-full bg-muted p-0.5">
-                    {([1, 2] as const).map((d) => (
-                      <button
-                        key={d}
-                        type="button"
-                        data-testid={`graph-focus-depth-${d}`}
-                        className={`rounded-full px-2 py-0.5 ${focusDepth === d ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground hover:text-foreground"}`}
-                        onClick={() => setFocusDepth(d)}
-                        aria-label={d === 1 ? t("graph.oneHop", { defaultValue: "1跳" }) : t("graph.twoHops", { defaultValue: "2跳" })}
-                      >
-                        {d === 1 ? t("graph.oneHop", { defaultValue: "1跳" }) : t("graph.twoHops", { defaultValue: "2跳" })}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    className="shrink-0 rounded-full px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-                    onClick={() => setFocusOverride(false)}
-                  >
-                    {t("graph.showFullGraph", { defaultValue: "全图" })}
-                  </button>
-                </>
-              ) : null}
-            </div>
-          )}
-
-          {chapterRange && !loading && !error && nodes.length > 0 && displayMode === "graph" && (
-            <div
-              className="absolute top-12 left-1/2 z-10 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border bg-background/95 px-3 py-1 text-xs elevation-3 backdrop-blur-sm"
-              data-testid="graph-chapter-timeline"
-            >
-              <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              <span className="shrink-0 tabular-nums text-muted-foreground">
-                {t("graph.chapterUpTo", { current: chapterRange.current, max: chapterRange.max, defaultValue: `看到第 ${chapterRange.current} 章 / 共 ${chapterRange.max} 章` })}
-              </span>
-              <input
-                type="range"
-                min={chapterRange.min}
-                max={chapterRange.max}
-                step={1}
-                value={chapterRange.current}
-                aria-label={t("graph.chapterTimeline", { defaultValue: "章节时间轴" })}
-                data-testid="graph-chapter-timeline-slider"
-                className="h-1 w-36 cursor-pointer accent-primary"
-                onChange={(e) => {
-                  const v = Number(e.target.value)
-                  setMaxChapter(Number.isFinite(v) && v < chapterRange.max ? v : null)
-                }}
-              />
-              {maxChapter !== null && (
-                <button
-                  type="button"
-                  data-testid="graph-chapter-timeline-reset"
-                  className="shrink-0 rounded-full px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-                  onClick={() => setMaxChapter(null)}
-                >
-                  {t("graph.reset", { defaultValue: "重置" })}
-                </button>
-              )}
-            </div>
-          )}
-
           {showFilters && (
-            <div className={`absolute ${searchVisible ? "top-14" : "top-3"} left-3 w-72 rounded-lg border bg-background/95 p-3 text-xs elevation-3 backdrop-blur-sm`}>
-              <div className="mb-3 flex items-center justify-between">
-                <div className="flex items-center gap-1.5 font-semibold text-foreground">
-                  <Filter className="h-3.5 w-3.5 shrink-0" />{t("graph.graphFilters")}
-                </div>
-                <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={resetFilters}>{t("graph.reset")}</Button>
-              </div>
-              <div className="space-y-3">
-                <div className="space-y-1.5">
-                  <div className="font-medium text-muted-foreground">{t("graph.quickFilters")}</div>
-                  {/* v8 ignore start */}
-                  <label className={`flex items-center gap-2 ${modeControlsStructural ? "opacity-50 cursor-not-allowed" : ""}`}>
-                    <input type="checkbox" checked={effectiveFilters.hideStructural} disabled={modeControlsStructural} onChange={(e) => setFilters((prev) => ({ ...prev, hideStructural: e.target.checked }))} />
-                    <span>{t("graph.hideIndexOverview")}</span>
-                    {modeControlsStructural && <span className="text-xs text-muted-foreground">({t("novel.graph.modeControlHint", { mode: t(`novel.graph.modeLabels.${graphMode}`, { defaultValue: GRAPH_MODE_LABELS[graphMode] }) })})</span>}
-                  </label>
-                  {/* v8 ignore stop */}
-                  {/* v8 ignore start */}
-                  <label className={`flex items-center gap-2 ${modeControlsIsolated ? "opacity-50 cursor-not-allowed" : ""}`}>
-                    <input type="checkbox" checked={effectiveFilters.hideIsolated} disabled={modeControlsIsolated} onChange={(e) => setFilters((prev) => ({ ...prev, hideIsolated: e.target.checked }))} />
-                    <span>{t("graph.hideIsolated")}</span>
-                    {modeControlsIsolated && <span className="text-xs text-muted-foreground">({t("novel.graph.modeControlHint", { mode: t(`novel.graph.modeLabels.${graphMode}`, { defaultValue: GRAPH_MODE_LABELS[graphMode] }) })})</span>}
-                  </label>
-                  {/* v8 ignore stop */}
-                </div>
-                <div className="space-y-1.5">
-                  <div className="font-medium text-muted-foreground">{t("graph.layoutPreset.label", { defaultValue: "布局预设" })}</div>
-                  <div className="flex items-center gap-1 rounded-lg bg-muted p-0.5" role="group" aria-label={t("graph.layoutPreset.label", { defaultValue: "布局预设" })}>
-                    {LAYOUT_PRESET_ORDER.map((preset) => (
-                      <button key={preset} type="button" data-testid={`layout-preset-${preset}`} className={`flex-1 rounded-md px-2 py-1 ${layoutPreset === preset ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground hover:text-foreground"}`} aria-pressed={layoutPreset === preset} onClick={() => setLayoutPreset(preset)}>
-                        {t(`graph.layoutPreset.${preset}`, { defaultValue: preset })}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="space-y-1.5">
-                  <div className="font-medium text-muted-foreground">{t("graph.maxLinks")}</div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={0}
-                      className="h-7 w-20 rounded border bg-background px-2 text-xs"
-                      value={filters.maxLinks ?? ""}
-                      onChange={(e) => {
-                        const raw = e.target.value.trim()
-                        const value = Number(raw)
-                        setFilters((prev) => ({ ...prev, maxLinks: raw === "" || !Number.isFinite(value) ? undefined : Math.max(0, value) }))
-                      }}
-                      placeholder={t("graph.allPlaceholder")}
-                    />
-                    <span className="text-muted-foreground">{t("graph.maxLinksHint")}</span>
-                  </div>
-                </div>
-                <div className="space-y-1.5">
-                  <div className="font-medium text-muted-foreground">{t("graph.nodeTypes")}</div>
-                  <div className="grid grid-cols-2 gap-1">
-                    {Object.entries(nodeTypeLabels).filter(([type]) => (typeCounts[type] ?? 0) > 0).map(([type, label]) => (
-                      <label key={type} className="flex min-w-0 items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          className="shrink-0"
-                          checked={!filters.hiddenTypes.has(type)}
-                          onChange={(e) => setFilters((prev) => {
-                            const next = new Set(prev.hiddenTypes)
-                            if (e.target.checked) next.delete(type)
-                            else next.add(type)
-                            return { ...prev, hiddenTypes: next }
-                          })}
-                        />
-                        <span className="truncate min-w-0">{label}</span>
-                        <span className="text-muted-foreground shrink-0 ml-auto">{typeCounts[type]}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-                {filters.hiddenNodeIds.size > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="font-medium text-muted-foreground">{t("graph.hiddenNodes")}</div>
-                    <div className="max-h-24 space-y-1 overflow-y-auto">
-                      {[...filters.hiddenNodeIds].map((nodeId) => {
-                        const node = nodes.find((n) => n.id === nodeId)
-                        return (
-                          <div key={nodeId} className="flex items-center justify-between gap-2 rounded bg-muted/50 px-2 py-1 min-w-0">
-                            <span className="truncate min-w-0">{node?.label ?? nodeId}</span>
-                            <button type="button" className="text-muted-foreground hover:text-foreground shrink-0" onClick={() => setFilters((prev) => { const next = new Set(prev.hiddenNodeIds); next.delete(nodeId); return { ...prev, hiddenNodeIds: next } })}>
-                              {t("graph.show")}
-                            </button>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )}
-                <div className="rounded bg-muted/50 px-2 py-1.5 text-muted-foreground">
-                  {t("graph.showingStats", { pages: displayNodes.length, total: nodes.length, links: displayEdges.length, totalLinks: edges.length })}
-                  {neighborhood && neighborhood.omittedEdgeCount > 0 && (
-                    <span className="mt-0.5 block">{t("graph.focusOmitted", { count: neighborhood.omittedEdgeCount, defaultValue: `已收起弱连接 ${neighborhood.omittedEdgeCount} 条` })}</span>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {nodeMenu && contextNode && (
-            <div className="absolute z-20 w-56 rounded-md border bg-background py-1 text-xs elevation-3" style={{ left: nodeMenu.x, top: nodeMenu.y }} onClick={(e) => e.stopPropagation()}>
-              <div className="border-b px-3 py-2 min-w-0">
-                <div className="truncate font-medium text-foreground min-w-0">{contextNode.label}</div>
-                <div className="text-muted-foreground">{t("graph.contextNodeLinks", { count: contextNode.linkCount })}</div>
-                {novelMode && NOVEL_NODE_TYPE_LABELS[contextNode.type as keyof typeof NOVEL_NODE_TYPE_LABELS] && (() => {
-                  /* v8 ignore next -- novelMode 下 type 恒在 NOVEL_NODE_TYPE_LABELS → 恒有颜色 */
-                  const typeColor = NODE_TYPE_COLORS[contextNode.type] ?? "#94a3b8"
-                  return (
-                    <span className="mt-1 inline-block rounded px-1.5 py-0.5 text-xs font-medium" style={{ backgroundColor: hexToRgba(typeColor, 0.15), color: typeColor }}>
-                      {NOVEL_NODE_TYPE_LABELS[contextNode.type as keyof typeof NOVEL_NODE_TYPE_LABELS]}
-                    </span>
-                  )
-                })()}
-              </div>
-              {novelMode && (() => {
-                const nodeEdges = edges.filter((e) => e.source === contextNode.id || e.target === contextNode.id)
-                if (nodeEdges.length === 0) return null
-                return (
-                  <div className="border-b px-3 py-2 max-h-32 overflow-y-auto">
-                    <div className="text-muted-foreground mb-1">{t("novel.graph.relations")}</div>
-                    {nodeEdges.slice(0, 8).map((edge) => {
-                      const isSource = edge.source === contextNode.id
-                      const otherId = isSource ? edge.target : edge.source
-                      const otherNode = nodes.find((n) => n.id === otherId)
-                      return <div key={`${edge.source}-${edge.target}`} className="text-muted-foreground truncate min-w-0">{isSource ? "→" : "←"} {otherNode?.label ?? otherId}</div>
-                    })}
-                    {nodeEdges.length > 8 && <div className="text-muted-foreground">+{nodeEdges.length - 8}</div>}
-                  </div>
-                )
-              })()}
-              <button type="button" data-testid="graph-jump-to-editor" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent" title={t("graph.jumpToEditor", { defaultValue: "跳到正文" })} onClick={() => { setNodeMenu(null); void handleNodeDoubleClick(contextNode.id) }}>
-                <ArrowRight className="h-3.5 w-3.5 shrink-0" />{t("graph.jumpToEditor", { defaultValue: "跳到正文" })}
-              </button>
-              <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent" onClick={() => void handleOpenNodeProfilePage(contextNode)}>
-                <FileText className="h-3.5 w-3.5 shrink-0" />{t("graph.editRealProfilePage")}
-              </button>
-              <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent" title={t("graph.setAsFocusHint", { defaultValue: "之后点击任意节点也会切换焦点" })} onClick={() => { setFocusNodeId(contextNode.id); setFocusOverride(true); setNodeMenu(null) }}>
-                <Crosshair className="h-3.5 w-3.5 shrink-0" />{t("graph.setAsFocus", { defaultValue: "设为焦点" })}
-              </button>
-              <button type="button" data-testid="graph-batch-extract" className="flex w-full items-center gap-2 border-t px-3 py-2 text-left hover:bg-accent" title={t("extract.batchEntry")} onClick={() => { setBatchScope({ chapter: parseChapterNumber(contextNode) }); setNodeMenu(null) }}>
-                <Network className="h-3.5 w-3.5 shrink-0" />{t("extract.batchEntry")}
-              </button>
-              <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent" onClick={() => { setFilters((prev) => ({ ...prev, hiddenNodeIds: new Set([...prev.hiddenNodeIds, contextNode.id]) })); setNodeMenu(null) }}>
-                <EyeOff className="h-3.5 w-3.5 shrink-0" />{t("graph.hideThisNode")}
-              </button>
-            </div>
-          )}
-
-          {/* G3（TASK-004 D2/D3）：右键 → 先弹范围选择，确认后才进批量队列。 */}
-          {batchScope && project && (
-            <BatchExtractScopeDialog
-              open
-              projectPath={normalizePath(project.path)}
-              seedChapter={batchScope.chapter}
-              onClose={() => setBatchScope(null)}
+            <GraphFilterPanel
+              searchVisible={searchVisible} graphMode={graphMode}
+              modeControlsStructural={modePreset.hideStructural} modeControlsIsolated={modePreset.hideIsolated}
+              filters={ui.filters} effectiveFilters={effectiveFilters} layoutPreset={ui.layoutPreset}
+              nodeTypeLabels={nodeTypeLabels} typeCounts={derived.typeCounts} nodes={loader.nodes}
+              displayNodeCount={derived.displayNodes.length} displayEdgeCount={derived.displayEdges.length}
+              totalEdgeCount={loader.edges.length} omittedEdgeCount={derived.neighborhood?.omittedEdgeCount ?? 0}
+              onResetFilters={() => { ui.setFilters({ ...DEFAULT_GRAPH_FILTERS, hiddenTypes: new Set(), hiddenNodeIds: new Set() }); ui.setNodeMenu(null) }}
+              onChangeFilters={ui.setFilters} onChangeLayoutPreset={ui.setLayoutPreset}
             />
           )}
-
-          <GraphLegend
-            colorMode={colorMode}
-            displayMode={displayMode}
-            novelMode={novelMode}
-            nodeTypeLabels={nodeTypeLabels}
-            typeCounts={typeCounts}
-            communities={communities}
-            displayNodes={displayNodes}
-            highlightedNodes={highlightedNodes}
-            hiddenTypes={filters.hiddenTypes}
-            orphanHighlight={orphanHighlight}
-            orphanNodeIds={orphanNodeIds}
-            legendCollapsed={legendCollapsed}
-            onToggleCollapsed={() => setLegendCollapsed((v) => !v)}
-            onShowAllTypes={() => setFilters((prev) => ({ ...prev, hiddenTypes: new Set() }))}
-            onToggleOrphan={() => {
-              if (orphanHighlight) {
-                setOrphanHighlight(false)
-                setHighlightedNodes(new Set())
-              } else {
-                setOrphanHighlight(true)
-                setHighlightedNodes(new Set(orphanNodeIds))
-              }
-            }}
-            onToggleType={(type) => {
-              setFilters((prev) => {
-                const next = new Set(prev.hiddenTypes)
-                if (next.has(type)) next.delete(type)
-                else next.add(type)
-                return { ...prev, hiddenTypes: next }
-              })
-            }}
-            onSelectCommunity={(memberIds, isActive) => {
-              if (orphanHighlight) setOrphanHighlight(false)
-              setHighlightedNodes(isActive ? new Set() : new Set(memberIds))
-            }}
-          />
+          {ui.nodeMenu && contextNode && (
+            <GraphNodeContextMenu
+              contextNode={contextNode} x={ui.nodeMenu.x} y={ui.nodeMenu.y} novelMode={novelMode}
+              nodes={loader.nodes} edges={loader.edges}
+              onJumpToEditor={(nodeId) => { ui.setNodeMenu(null); void nav.handleNodeDoubleClick(nodeId) }}
+              onOpenProfilePage={(node) => void edit.handleOpenNodeProfilePage(node)}
+              onSetFocus={(nodeId) => { ui.setFocusNodeId(nodeId); ui.setFocusOverride(true); ui.setNodeMenu(null) }}
+              onBatchExtract={(chapter) => { ui.setBatchScope({ chapter }); ui.setNodeMenu(null) }}
+              onHideNode={(nodeId) => { ui.setFilters((prev) => ({ ...prev, hiddenNodeIds: new Set([...prev.hiddenNodeIds, nodeId]) })); ui.setNodeMenu(null) }}
+            />
+          )}
         </div>
-
-        {/* Insights Side Panel */}
-        {/* v8 ignore start */}
-        {showInsights && (
-          <GraphInsightsPanel
-            surprisingConns={surprisingConns}
-            knowledgeGaps={knowledgeGaps}
-            dismissedInsights={dismissedInsights}
-            highlightedNodes={highlightedNodes}
-            onClose={() => { setShowInsights(false); setHighlightedNodes(new Set()) }}
-            onDismissConnection={(key, wasActive) => {
-              setDismissedInsights((prev) => new Set([...prev, key]))
-              /* v8 ignore next */
-              if (wasActive) setHighlightedNodes(new Set())
-            }}
-            onHighlightNodes={setHighlightedNodes}
-          />
-        )}
-        {/* v8 ignore stop */}
+        <GraphInsightsOverlay
+          showInsights={ui.showInsights} surprisingConns={loader.surprisingConns} knowledgeGaps={loader.knowledgeGaps}
+          dismissedInsights={ui.dismissedInsights} highlightedNodes={nav.highlightedNodes}
+          onClose={() => { ui.setShowInsights(false); nav.setHighlightedNodes(new Set()) }}
+          onDismissInsight={(key, wasActive) => {
+            ui.setDismissedInsights((prev) => new Set([...prev, key]))
+            /* v8 ignore next */
+            if (wasActive) nav.setHighlightedNodes(new Set())
+          }}
+          onHighlightNodes={nav.setHighlightedNodes}
+        />
       </div>
-
     </div>
   )
 }

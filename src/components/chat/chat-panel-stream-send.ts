@@ -1,0 +1,515 @@
+import { useMemo } from "react"
+import { logger, toErrorMessage } from "@/lib/utils"
+import { useChatStore, chatMessagesToLLM, type DisplayMessage } from "@/stores/chat-store"
+import { useWikiStore } from "@/stores/wiki-store"
+import {
+  buildSessionContextSummary,
+  detectGoldenThreeChapterRequest,
+  detectLastGeneratedChapterNumber,
+  isChatEditRequest,
+  isSessionSummaryFresh,
+  normalizeSessionContextSummary,
+  resolveTargetChapterNumberForChat,
+  routeTask,
+  selectContextHistoryMessages,
+} from "@/lib/novel"
+import type { SessionContextSummary } from "@/lib/novel/memory"
+import { streamChat, type ChatMessage as LLMMessage } from "@/lib/llm-client"
+import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
+import { activeRustStreamIds } from "@/lib/claude-cli-transport"
+import { executeIngestWrites } from "@/lib/ingest"
+import { normalizePath } from "@/lib/path-utils"
+import { refreshProjectState } from "@/lib/project-refresh"
+import { resolveUserVisibleReasoning } from "@/lib/user-visible-reasoning"
+import { isTauri } from "@/lib/platform"
+import type { ContextPackReplayPanel } from "@/components/novel/context-pack-replay-panel"
+import type { createStreamSessionGuard } from "./stream-session"
+import { resolveEffectiveChatLlmConfig } from "./chat-panel-llm-config"
+import { assembleChatContext } from "./chat-panel-context-assembly"
+import { loadEnabledDismantlingDirective } from "./chat-panel-widgets"
+
+type WikiState = ReturnType<typeof useWikiStore.getState>
+type ChatState = ReturnType<typeof useChatStore.getState>
+type ReplayPack = React.ComponentProps<typeof ContextPackReplayPanel>["pack"]
+
+export interface ChatStreamRuntimeRefs {
+  abortControllersRef: { current: Record<string, AbortController> }
+  streamSessionGuardRef: { current: ReturnType<typeof createStreamSessionGuard> }
+  activeStreamSessionsRef: { current: Record<string, number> }
+  novelManagedStopRef: { current: Record<string, boolean> }
+}
+
+export interface PreparedSendExecution {
+  pp: string
+  effectiveTaskRoute: ReturnType<typeof routeTask> | null
+  effectiveChatLlmConfig: ReturnType<typeof resolveEffectiveChatLlmConfig>
+  shouldUseEditMode: boolean
+  goldenThreeChapter: ReturnType<typeof detectGoldenThreeChapterRequest> | undefined
+  dismantlingDirective: string
+}
+
+export interface RunStandardChatStreamParams {
+  text: string
+  capturedConvId: string
+  sessionId: number
+  controller: AbortController
+  runtimeRefs: ChatStreamRuntimeRefs
+  project: WikiState["project"]
+  novelMode: boolean
+  effectiveTaskRoute: ReturnType<typeof routeTask> | null
+  goldenThreeChapter: ReturnType<typeof detectGoldenThreeChapterRequest> | undefined
+  dismantlingDirective: string
+  llmConfig: WikiState["llmConfig"]
+  effectiveChatLlmConfig: ReturnType<typeof resolveEffectiveChatLlmConfig>
+  maxHistoryMessages: number
+  sessionSummaries: Record<string, SessionContextSummary>
+  requestSoulDialog: (summary: string) => Promise<boolean>
+  setReplayContextPack: (pack: ReplayPack) => void
+  appendStreamToken: ChatState["appendStreamToken"]
+  finalizeStream: ChatState["finalizeStream"]
+  injectReminders: (params: {
+    llmMessages: LLMMessage[]
+    historyCount: number
+    langReminder: string | undefined
+    deAiMode: boolean
+  }) => LLMMessage[]
+  isStillActive: () => boolean
+  cleanupCancelled: () => void
+}
+
+export const SESSION_SUMMARY_TRIGGER_MESSAGES = 14
+
+/** 脱敏传输层报错中的 URL 与认证头，避免在用户气泡暴露密钥信息 */
+export function sanitizeStreamErrorMessage(err: unknown): string {
+  const raw = toErrorMessage(err)
+  return raw
+    .replace(/https?:\/\/[^\s"']+/g, "[url]")
+    .replace(/(Bearer|Authorization|api[-_]?key)\s*[:=]?\s*[^\s"']+/gi, "[redacted]")
+}
+
+/** 清理已终止或已完成的流控制器与会话代次登记 */
+export function clearStreamRuntimeTrackers(
+  runtimeRefs: ChatStreamRuntimeRefs,
+  capturedConvId: string,
+  sessionId: number,
+  controller: AbortController,
+): void {
+  if (runtimeRefs.abortControllersRef.current[capturedConvId] === controller) {
+    delete runtimeRefs.abortControllersRef.current[capturedConvId]
+  }
+  if (runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId) {
+    delete runtimeRefs.activeStreamSessionsRef.current[capturedConvId]
+  }
+}
+
+/**
+ * 为长对话（可用历史消息超过 14 条）生成或复用增量会话摘要，并合并进唯一的首条
+ * `system` 消息动态段中：绝不追加第二个 `system` 消息（兼容 Qwen3 Jinja 模板），
+ * 也不修改 `blocks[0]` 的 `cacheControl` 稳定前缀块；返回用于裁剪历史窗口的摘要文本。
+ */
+export function applyLongSessionSummaryContext(params: {
+  conversationId: string
+  activeConvMessages: DisplayMessage[]
+  systemMessages: LLMMessage[]
+  summaryCache: Record<string, SessionContextSummary>
+}): string | undefined {
+  const { conversationId, activeConvMessages, systemMessages, summaryCache } = params
+  if (activeConvMessages.length <= SESSION_SUMMARY_TRIGGER_MESSAGES) {
+    return undefined
+  }
+  const olderMessages = activeConvMessages.slice(0, -2)
+  const dependencyFingerprint = olderMessages.map((m) => `${m.id}:${m.content.length}`).join("|")
+  const cachedSummary = normalizeSessionContextSummary(summaryCache[conversationId])
+  let activeSummary: SessionContextSummary
+  if (cachedSummary && isSessionSummaryFresh(cachedSummary, dependencyFingerprint)) {
+    activeSummary = cachedSummary
+  } else {
+    activeSummary = buildSessionContextSummary({
+      messages: olderMessages,
+      dependencyFingerprint,
+    })
+    summaryCache[conversationId] = activeSummary
+  }
+  const summaryText = activeSummary.text.trim()
+  if (!summaryText) {
+    return undefined
+  }
+  const summarySection = `## 会话上下文摘要\n${summaryText}`
+  const headSystem = systemMessages[0]
+  if (!headSystem) {
+    systemMessages.push({ role: "system", content: summarySection })
+    return summaryText
+  }
+  if (typeof headSystem.content === "string") {
+    systemMessages[0] = {
+      ...headSystem,
+      content: `${headSystem.content}\n\n${summarySection}`,
+    }
+    return summaryText
+  }
+  systemMessages[0] = {
+    ...headSystem,
+    content: [...headSystem.content, { type: "text", text: `\n\n${summarySection}` }],
+  }
+  return summaryText
+}
+
+/** 聚合 ChatPanel 的单字段原子 store selector 与派生消息列表 */
+export function useChatPanelStoreBindings() {
+  const activeConversationId = useChatStore((s) => s.activeConversationId)
+  const streamingContents = useChatStore((s) => s.streamingContents)
+  const mode = useChatStore((s) => s.mode)
+  const addMessage = useChatStore((s) => s.addMessage)
+  const startStreaming = useChatStore((s) => s.startStreaming)
+  const setStreamingContent = useChatStore((s) => s.setStreamingContent)
+  const appendStreamToken = useChatStore((s) => s.appendStreamToken)
+  const finalizeStream = useChatStore((s) => s.finalizeStream)
+  const createConversation = useChatStore((s) => s.createConversation)
+  const removeLastAssistantMessage = useChatStore((s) => s.removeLastAssistantMessage)
+  const markLastAssistantDiscarded = useChatStore((s) => s.markLastAssistantDiscarded)
+  const maxHistoryMessages = useChatStore((s) => s.maxHistoryMessages)
+  const isConversationStreaming = useChatStore((s) => s.isConversationStreaming)
+  const allMessages = useChatStore((s) => s.messages)
+  const activeMessages = useMemo(
+    () => (activeConversationId ? allMessages.filter((m) => m.conversationId === activeConversationId) : []),
+    [activeConversationId, allMessages],
+  )
+  const streamingContent = activeConversationId ? streamingContents[activeConversationId] ?? "" : ""
+  const isStreaming = activeConversationId ? isConversationStreaming(activeConversationId) : false
+
+  const project = useWikiStore((s) => s.project)
+  const novelMode = useWikiStore((s) => s.novelMode)
+  const novelConfig = useWikiStore((s) => s.novelConfig)
+  const llmConfig = useWikiStore((s) => s.llmConfig)
+  const providerConfigs = useWikiStore((s) => s.providerConfigs)
+  const aiChatModel = useWikiStore((s) => s.aiChatModel)
+  const setAiChatModel = useWikiStore((s) => s.setAiChatModel)
+  const chatEditModeEnabled = useWikiStore((s) => s.chatEditModeEnabled)
+  const setChatEditModeEnabled = useWikiStore((s) => s.setChatEditModeEnabled)
+  const selectedFile = useWikiStore((s) => s.selectedFile)
+
+  return {
+    activeConversationId, mode, addMessage, startStreaming, setStreamingContent,
+    appendStreamToken, finalizeStream, createConversation, removeLastAssistantMessage,
+    markLastAssistantDiscarded, maxHistoryMessages, activeMessages, streamingContent, isStreaming,
+    project, novelMode, novelConfig, llmConfig, providerConfigs, aiChatModel, setAiChatModel,
+    chatEditModeEnabled, setChatEditModeEnabled, selectedFile,
+  }
+}
+
+export interface PrepareSendExecutionParams {
+  text: string
+  project: WikiState["project"]
+  novelMode: boolean
+  selectedFile: string | null
+  aiChatModel: string
+  llmConfig: WikiState["llmConfig"]
+  providerConfigs: WikiState["providerConfigs"]
+  chatEditModeEnabled: boolean
+  planningChapterRef: { current: number | undefined }
+  isStillActive: () => boolean
+  cleanupCancelled: () => void
+}
+
+function finalizePreparedSendExecution(
+  params: PrepareSendExecutionParams,
+  pp: string,
+  taskRoute: ReturnType<typeof routeTask> | null,
+  targetChapterNumber: number | undefined,
+  dismantlingDirective: string,
+): PreparedSendExecution | null {
+  if (!params.isStillActive()) {
+    params.cleanupCancelled()
+    return null
+  }
+  const effectiveTaskRoute =
+    taskRoute && targetChapterNumber
+      ? {
+          ...taskRoute,
+          chapterNumber: targetChapterNumber,
+          extractedParams: {
+            ...taskRoute.extractedParams,
+            chapterNumber: String(targetChapterNumber),
+          },
+        }
+      : taskRoute
+  if (effectiveTaskRoute?.chapterNumber !== undefined) {
+    params.planningChapterRef.current = effectiveTaskRoute.chapterNumber
+  }
+  const effectiveChatLlmConfig = resolveEffectiveChatLlmConfig({
+    aiChatModel: params.aiChatModel,
+    llmConfig: params.llmConfig,
+    providerConfigs: params.providerConfigs,
+  })
+  const shouldUseEditMode = params.novelMode && params.chatEditModeEnabled && isChatEditRequest(params.text)
+  const goldenThreeChapter = params.novelMode
+    ? detectGoldenThreeChapterRequest(params.text, effectiveTaskRoute?.chapterNumber)
+    : undefined
+  return {
+    pp,
+    effectiveTaskRoute,
+    effectiveChatLlmConfig,
+    shouldUseEditMode,
+    goldenThreeChapter,
+    dismantlingDirective,
+  }
+}
+
+/** 解析发送前的任务路由、目标章号、拆书指令与编辑模式判定（无异步依赖时零微任务延迟） */
+export function prepareSendExecution(
+  params: PrepareSendExecutionParams,
+): PreparedSendExecution | Promise<PreparedSendExecution | null> | null {
+  const { text, project, novelMode, selectedFile, isStillActive, cleanupCancelled } = params
+  const taskRoute = novelMode ? routeTask(text) : null
+  const pp = project ? normalizePath(project.path) : ""
+  if (!novelMode || !project) {
+    return finalizePreparedSendExecution(params, pp, taskRoute, undefined, "")
+  }
+  return (async () => {
+    const lastGeneratedChapterNumber = detectLastGeneratedChapterNumber(
+      useChatStore
+        .getState()
+        .getActiveMessages()
+        .filter((m) => m.role === "assistant" && !m.discarded)
+        .map((m) => m.content),
+    )
+    const targetChapterNumber = taskRoute
+      ? await resolveTargetChapterNumberForChat({
+          projectPath: pp,
+          userRequest: text,
+          routeIntent: taskRoute.intent,
+          routeChapterNumber: taskRoute.chapterNumber,
+          selectedFile,
+          lastGeneratedChapterNumber,
+        })
+      : undefined
+    if (!isStillActive()) {
+      cleanupCancelled()
+      return null
+    }
+    const effectiveTaskRoute =
+      taskRoute && targetChapterNumber
+        ? {
+            ...taskRoute,
+            chapterNumber: targetChapterNumber,
+            extractedParams: {
+              ...taskRoute.extractedParams,
+              chapterNumber: String(targetChapterNumber),
+            },
+          }
+        : taskRoute
+    if (effectiveTaskRoute?.chapterNumber !== undefined) {
+      params.planningChapterRef.current = effectiveTaskRoute.chapterNumber
+    }
+    const dismantlingDirective = await loadEnabledDismantlingDirective(pp).catch((err) => {
+      logger.warn("ChatPanel", "loadEnabledDismantlingDirective failed, continuing without it", {
+        error: toErrorMessage(err),
+      })
+      return ""
+    })
+    return finalizePreparedSendExecution(params, pp, taskRoute, targetChapterNumber, dismantlingDirective)
+  })()
+}
+
+function invokeStandardStreamChat(
+  params: RunStandardChatStreamParams,
+  systemMessages: LLMMessage[],
+  queryRefs: { title: string; path: string }[],
+  langReminder: string | undefined,
+): Promise<void> {
+  const {
+    capturedConvId, sessionId, controller, runtimeRefs, project,
+    effectiveChatLlmConfig, maxHistoryMessages, sessionSummaries,
+    appendStreamToken, finalizeStream, injectReminders, isStillActive, cleanupCancelled,
+  } = params
+  const activeConvMessages = useChatStore.getState().getActiveMessages()
+    .filter((m) => m.role === "user" || m.role === "assistant")
+    .slice(-maxHistoryMessages)
+  const sessionSummaryText = applyLongSessionSummaryContext({
+    conversationId: capturedConvId, activeConvMessages, systemMessages, summaryCache: sessionSummaries,
+  })
+  const historyMessages = chatMessagesToLLM(
+    selectContextHistoryMessages(activeConvMessages, sessionSummaryText),
+  )
+  const activeConv = useChatStore.getState().conversations.find((c) => c.id === capturedConvId)
+  const llmMessages = injectReminders({
+    llmMessages: [...systemMessages, ...historyMessages],
+    historyCount: historyMessages.length,
+    langReminder,
+    deAiMode: activeConv?.deAiMode ?? false,
+  })
+  if (!isStillActive()) {
+    cleanupCancelled()
+    return Promise.resolve()
+  }
+  let accumulated = ""
+  let thinkingOpen = false
+  const appendReasoning = (token: string) => {
+    if (!isStillActive() || !token) return
+    if (!thinkingOpen) {
+      thinkingOpen = true
+      accumulated += "<think>"
+      appendStreamToken("<think>", capturedConvId)
+    }
+    accumulated += token
+    appendStreamToken(token, capturedConvId)
+  }
+  const closeReasoning = () => {
+    if (!isStillActive() || !thinkingOpen) return
+    thinkingOpen = false
+    accumulated += "</think>"
+    appendStreamToken("</think>", capturedConvId)
+  }
+  return streamChat(
+    effectiveChatLlmConfig,
+    llmMessages,
+    {
+      onToken: (token) => {
+        if (!isStillActive()) return
+        closeReasoning()
+        accumulated += token
+        appendStreamToken(token, capturedConvId)
+      },
+      onReasoningToken: appendReasoning,
+      onDone: () => {
+        runtimeRefs.streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
+          closeReasoning()
+          finalizeStream(accumulated, queryRefs, capturedConvId)
+          clearStreamRuntimeTrackers(runtimeRefs, capturedConvId, sessionId, controller)
+        })
+      },
+      onError: (err) => {
+        runtimeRefs.streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
+          console.error("[chat] stream error:", toErrorMessage(err))
+          finalizeStream(`出错：${sanitizeStreamErrorMessage(err)}`, undefined, capturedConvId)
+          clearStreamRuntimeTrackers(runtimeRefs, capturedConvId, sessionId, controller)
+        })
+      },
+    },
+    controller.signal,
+    {
+      reasoning: resolveUserVisibleReasoning(effectiveChatLlmConfig.reasoning),
+      promptCacheKey: buildPromptCacheKey({
+        projectId: project?.id,
+        projectPath: project?.path,
+        scope: "chat",
+        conversationId: capturedConvId,
+      }),
+    },
+  ).then(() => {
+    if (controller.signal.aborted) cleanupCancelled()
+  })
+}
+
+/** 装配上下文与会话历史后执行标准流式聊天请求（无 project 时零微任务延迟直达 streamChat） */
+export function runStandardChatStream(params: RunStandardChatStreamParams): Promise<void> {
+  const {
+    text, capturedConvId, sessionId, controller, runtimeRefs, project, novelMode,
+    effectiveTaskRoute, goldenThreeChapter, dismantlingDirective, llmConfig,
+    requestSoulDialog, setReplayContextPack, finalizeStream, isStillActive, cleanupCancelled,
+  } = params
+  if (!project) {
+    return invokeStandardStreamChat(params, [], [], undefined)
+  }
+  return (async () => {
+    const contextResult = await assembleChatContext({
+      text, project, novelMode, effectiveTaskRoute, goldenThreeChapter,
+      dismantlingDirective, llmConfig, signal: controller.signal,
+      requestSoulDialog, setReplayContextPack,
+    })
+    if (!isStillActive()) {
+      cleanupCancelled()
+      return
+    }
+    if (contextResult.cancelled) {
+      runtimeRefs.streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
+        finalizeStream(contextResult.message, undefined, capturedConvId)
+        if (runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId) {
+          delete runtimeRefs.activeStreamSessionsRef.current[capturedConvId]
+        }
+      })
+      clearStreamRuntimeTrackers(runtimeRefs, capturedConvId, sessionId, controller)
+      return
+    }
+    await invokeStandardStreamChat(
+      params,
+      [...contextResult.systemMessages],
+      contextResult.queryRefs,
+      contextResult.langReminder,
+    )
+  })()
+}
+
+/** 优雅停止当前活跃会话的流式生成 */
+export function stopConversationStream(
+  runtimeRefs: ChatStreamRuntimeRefs,
+  finalizeStream: ChatState["finalizeStream"],
+): void {
+  const convId = useChatStore.getState().activeConversationId
+  if (!convId) return
+  const sessionId = runtimeRefs.activeStreamSessionsRef.current[convId]
+  const currentStreamingContent = useChatStore.getState().getStreamingContent(convId)
+  runtimeRefs.abortControllersRef.current[convId]?.abort()
+  if (runtimeRefs.novelManagedStopRef.current[convId] === true) {
+    return
+  }
+  delete runtimeRefs.abortControllersRef.current[convId]
+  if (sessionId !== undefined) {
+    runtimeRefs.streamSessionGuardRef.current.stop(convId, sessionId, () => {
+      finalizeStream(`${currentStreamingContent ? `${currentStreamingContent}\n\n` : ""}已停止生成。`, [], convId)
+      delete runtimeRefs.activeStreamSessionsRef.current[convId]
+    })
+  }
+}
+
+/** 强制终止当前会话 fetch 与 Rust CLI 底层进程，并对失败上屏告警 */
+export function forceStopConversationStream(
+  runtimeRefs: ChatStreamRuntimeRefs,
+  finalizeStream: ChatState["finalizeStream"],
+): void {
+  const convId = useChatStore.getState().activeConversationId
+  if (!convId) return
+  runtimeRefs.abortControllersRef.current[convId]?.abort()
+  let killFailed = 0
+  if (isTauri()) {
+    const killPromises = activeRustStreamIds().map(async (streamId: string) => {
+      try {
+        const { gracefulAbortStream } = await import("@/lib/claude-cli-transport")
+        await gracefulAbortStream(streamId, 0)
+      } catch (err) {
+        killFailed += 1
+        console.error("[chat] claude_cli_kill failed for", streamId, err)
+      }
+    })
+    void Promise.all(killPromises).then(() => {
+      if (killFailed > 0 && useChatStore.getState().conversations.some((c) => c.id === convId)) {
+        finalizeStream(`强制终止已发出，但 ${killFailed} 个流未能确认终止（进程可能仍在运行）。`, [], convId)
+      }
+    })
+  }
+  if (runtimeRefs.novelManagedStopRef.current[convId] === true) {
+    return
+  }
+  delete runtimeRefs.abortControllersRef.current[convId]
+  const sessionId = runtimeRefs.activeStreamSessionsRef.current[convId]
+  const currentStreamingContent = useChatStore.getState().getStreamingContent(convId)
+  if (sessionId !== undefined) {
+    runtimeRefs.streamSessionGuardRef.current.stop(convId, sessionId, () => {
+      finalizeStream(`${currentStreamingContent ? `${currentStreamingContent}\n\n` : ""}已强制终止生成。`, [], convId)
+      delete runtimeRefs.activeStreamSessionsRef.current[convId]
+    })
+  }
+}
+
+/** 执行 ingest 写入 Wiki 并在项目状态刷新失败时静默降级 */
+export async function runWriteIngestToWiki(params: {
+  pp: string
+  llmConfig: WikiState["llmConfig"]
+}): Promise<void> {
+  await executeIngestWrites(params.pp, params.llmConfig, undefined, undefined)
+  try {
+    await refreshProjectState(params.pp)
+  } catch {
+    // ignore
+  }
+}
