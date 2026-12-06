@@ -284,26 +284,57 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
     }
   }
 
-  const buttonClass = "rounded-md border px-2.5 py-1.5 text-xs hover:bg-accent disabled:opacity-50"
   const disabled = !project || saving
+  return (
+    <SkillLibraryHeaderButtons
+      activeTab={activeTab}
+      disabled={disabled}
+      message={message}
+      onCreateDeAi={() => void handleCreateDeAiSkill()}
+      onImportDeAi={() => void handleImportDeAiSkillFile()}
+      onCreateWriting={() => void handleCreateWritingSkill()}
+      onImportWriting={() => void handleImportWritingSkill()}
+    />
+  )
+}
 
+interface SkillLibraryHeaderButtonsProps {
+  activeTab: "skillLibrary" | "writingSkillLibrary" | "skillFavorites"
+  disabled: boolean
+  message: string
+  onCreateDeAi: () => void
+  onImportDeAi: () => void
+  onCreateWriting: () => void
+  onImportWriting: () => void
+}
+
+function SkillLibraryHeaderButtons({
+  activeTab,
+  disabled,
+  message,
+  onCreateDeAi,
+  onImportDeAi,
+  onCreateWriting,
+  onImportWriting,
+}: SkillLibraryHeaderButtonsProps) {
+  const buttonClass = "rounded-md border px-2.5 py-1.5 text-xs hover:bg-accent disabled:opacity-50"
   return (
     <div data-testid="skill-library-header-actions" className="flex flex-wrap items-center justify-end gap-2">
       {activeTab === "skillLibrary" ? (
         <>
-          <button type="button" onClick={() => void handleCreateDeAiSkill()} disabled={disabled} className={buttonClass}>
+          <button type="button" onClick={onCreateDeAi} disabled={disabled} className={buttonClass}>
             新建技能
           </button>
-          <button type="button" onClick={() => void handleImportDeAiSkillFile()} disabled={disabled} className={buttonClass}>
+          <button type="button" onClick={onImportDeAi} disabled={disabled} className={buttonClass}>
             导入
           </button>
         </>
       ) : activeTab === "writingSkillLibrary" ? (
         <>
-          <button type="button" onClick={() => void handleCreateWritingSkill()} disabled={disabled} className={buttonClass}>
+          <button type="button" onClick={onCreateWriting} disabled={disabled} className={buttonClass}>
             新建写作技能
           </button>
-          <button type="button" onClick={() => void handleImportWritingSkill()} disabled={disabled} className={buttonClass}>
+          <button type="button" onClick={onImportWriting} disabled={disabled} className={buttonClass}>
             导入
           </button>
         </>

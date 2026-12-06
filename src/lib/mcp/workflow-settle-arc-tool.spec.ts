@@ -263,4 +263,97 @@ describe("workflow.settle_arc — GAP-06 bookCompleted 指南针与完结清单�
     expect(result.statusJsonUpdated).toBe(false)
     expect(recordSpy).not.toHaveBeenCalled()
   })
+
+  it("自动解析章号/卷号/弧标并覆盖 segmentSummaries 多键回写与失败守卫", async () => {
+    let savedSummaries: Record<string, string> = {}
+    const r1 = await runWorkflowSettleArc(
+      "/proj",
+      { arcSummary: "第一卷大结局前", arcReviewNotes: "节奏稳" },
+      {
+        ...createDeps({
+          saveSegmentSummaries: async (_pp, next) => {
+            savedSummaries = next
+            return true
+          },
+        }),
+        listChapters: async () => [
+          { name: "chapter_003.md", path: "/proj/3.md" },
+          { name: "chapter_005.md", path: "/proj/5.md" },
+        ],
+        loadOutlineModel: async () => ({
+          model: {
+            schemaVersion: 2,
+            updatedAt: "2026-12-06T00:00:00Z",
+            volumes: [{
+              number: 2,
+              title: "第二卷",
+              arc: "北境暗涌",
+              chapters: [{
+                id: "v02c005",
+                volume: 2,
+                chapter: 5,
+                title: "第5章",
+                pov: "主角",
+                arc: "",
+                entities: [],
+                foreshadow: { plant: [], payoff: [] },
+                constraints: [],
+                prose: { goal: "收尾", scenes: ["场1"], emotion: "紧" },
+                updatedAt: "2026-12-06T00:00:00Z",
+              }],
+            }],
+          },
+          migratedFrom: null,
+        }),
+      },
+    )
+    expect(r1.chapterNumber).toBe(5)
+    expect(r1.volumeNumber).toBe(2)
+    expect(savedSummaries["v2:北境暗涌"]).toBe("第一卷大结局前")
+    expect(savedSummaries["arc_review:5"]).toBe("节奏稳")
+
+    const r2 = await runWorkflowSettleArc(
+      "/proj",
+      { arcSummary: "无编号章节回退卷Meta" },
+      {
+        ...createDeps({ saveSegmentSummaries: async () => false }),
+        listChapters: async () => [{ name: "intro.md", path: "/p/i.md" }, { name: "epilogue.md", path: "/p/e.md" }],
+        loadOutlineModel: async () => ({ model: null, migratedFrom: null }),
+        getChapterVolumes: async () => [{ volumeNumber: 3, title: "沧溟篇", summary: "", chapterRangeStart: 1, chapterRangeEnd: 5 }],
+      },
+    )
+    expect(r2.chapterNumber).toBe(2)
+    expect(r2.volumeNumber).toBe(3)
+    expect(r2.segmentSummariesUpdated).toBe(false)
+
+    const r3 = await runWorkflowSettleArc(
+      "/proj",
+      { volumeNumber: 4, arcSummary: "仅卷号弧摘要", arcReviewNotes: "仅卷复盘" },
+      {
+        recordArcSettlement: vi.fn(async () => makeStatus()),
+        saveSegmentSummaries: async (_pp, next) => {
+          savedSummaries = next
+          return true
+        },
+        loadSegmentSummaries: async () => ({}),
+        listChapters: async () => [],
+      },
+    )
+    expect(r3.settlementKey).toBe("v4")
+    expect(savedSummaries["arc:v4"]).toBe("仅卷号弧摘要")
+    expect(savedSummaries["arc_review:v4"]).toBe("仅卷复盘")
+
+    await expect(
+      runWorkflowSettleArc("/proj", { volumeSummary: "缺卷" }, {
+        ...createDeps(),
+        listChapters: async () => [],
+      }),
+    ).rejects.toThrow("volumeNumber")
+    await expect(
+      runWorkflowSettleArc("/proj", { arcReview: true }, {
+        ...createDeps(),
+        listChapters: async () => [],
+      }),
+    ).rejects.toThrow("chapterNumber 或 volumeNumber")
+  })
 })

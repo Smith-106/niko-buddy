@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "bootstrap": true,
+  "lines": 0,
+  "functions": 0,
+  "regions": 0,
+  "note": "Bootstrap baseline pending first ubuntu-22.04 cargo-llvm-cov run in checks.yml; tighten with --write-baseline."
+}

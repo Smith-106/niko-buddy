@@ -538,8 +538,8 @@ function useKnowledgeTreeMenus(params: UseKnowledgeTreeMenusParams) {
       parentDir,
       targetFolderName,
       targetFolderPath: parentDir,
-      x: rect ? event.clientX - rect.left : event.clientX, /* v8 ignore start */ /* v8 ignore stop */
-      y: rect ? event.clientY - rect.top : event.clientY, /* v8 ignore start */ /* v8 ignore stop */
+      x: rect ? event.clientX - rect.left : event.clientX,
+      y: rect ? event.clientY - rect.top : event.clientY,
     })
     setPageMenu(null)
     setMoveMenuTarget(null)
@@ -553,8 +553,8 @@ function useKnowledgeTreeMenus(params: UseKnowledgeTreeMenusParams) {
     const rect = containerRef.current?.getBoundingClientRect()
     setPageMenu({
       path: pagePath,
-      x: rect ? event.clientX - rect.left : event.clientX, /* v8 ignore start */ /* v8 ignore stop */
-      y: rect ? event.clientY - rect.top : event.clientY, /* v8 ignore start */ /* v8 ignore stop */
+      x: rect ? event.clientX - rect.left : event.clientX,
+      y: rect ? event.clientY - rect.top : event.clientY,
     })
     setCreateMenu(null)
     setMoveMenuTarget(null)

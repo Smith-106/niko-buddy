@@ -700,15 +700,13 @@ export async function runDeepChapterGeneration(
     // 阶段4-5：AI 审稿 + 返修循环（R2-W05：注入初稿 StateDelta 轻检 findings 与返修重检回调，纳入 P0 consistency 门）
     const recheckStateDelta = (content: string) =>
       runPostDraftStateDeltaLightCheck(input.projectPath, content, input.chapterNumber, novelConfig, callbacks)
-    const stage45 = await runReviewAndRepair(
-      input, novelConfig, trackedDeps, signal, callbacks,
-      prep.contextPack, draftContent, resumeCheckpoint,
-      writingConfig, prep.outlinePrompt, prep.contextPrompt, taskBrief, lengthSpec, prep.cachePrefix, notePartial,
-      watchdog,
-      stateDeltaReviewResults,
-      recheckStateDelta,
-      llmTraceRunId,
-    )
+    const stage45 = await runReviewAndRepair({
+      input, novelConfig, deps: trackedDeps, signal, callbacks,
+      contextPack: prep.contextPack, draftContent, resumeCheckpoint, writingConfig,
+      outlinePrompt: prep.outlinePrompt, contextPrompt: prep.contextPrompt, taskBrief,
+      lengthSpec, cachePrefix: prep.cachePrefix, notePartial, watchdog,
+      initialStateDeltaResults: stateDeltaReviewResults, recheckStateDelta, traceRunId: llmTraceRunId,
+    })
     pipelineGuard.mark("review_repair")
     const includeInitialStateDelta =
       !stage45.revised && !stage45.reviewResults.some((item) => item.type === "state_delta_light_check")

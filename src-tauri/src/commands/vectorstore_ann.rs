@@ -11,6 +11,7 @@
 //! - Explicit `DistanceType::Cosine` search + `IvfPq` ANN index builder
 
 use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use arrow_array::{
@@ -33,11 +34,83 @@ pub const IVF_PQ_MIN_ROWS: usize = 256;
 static DB_CONN_CACHE: LazyLock<RwLock<HashMap<String, Connection>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
+fn strip_verbatim_prefix(raw: &str) -> String {
+    if let Some(rest) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix("//?/UNC/"))
+    {
+        return format!("//{}", rest.replace('\\', "/"));
+    }
+    if let Some(rest) = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+    {
+        return rest.to_string();
+    }
+    raw.to_string()
+}
+
+fn lexical_normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(Component::RootDir.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root()
+                    && !matches!(out.components().next(), Some(Component::Prefix(_)))
+                {
+                    out.push(Component::ParentDir.as_os_str());
+                }
+            }
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    out
+}
+
+fn join_lancedb_subpath(project_root: &Path) -> String {
+    project_root
+        .join(".niko-buddy")
+        .join("lancedb")
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 pub(crate) fn normalized_db_path(project_path: &str) -> String {
-    format!(
-        "{}/.niko-buddy/lancedb",
-        project_path.trim().replace('\\', "/").trim_end_matches('/')
-    )
+    let cleaned = strip_verbatim_prefix(project_path.trim());
+    let normalized = lexical_normalize_path(Path::new(&cleaned));
+    let base = if normalized.as_os_str().is_empty() {
+        PathBuf::from(cleaned)
+    } else {
+        normalized
+    };
+    join_lancedb_subpath(&base)
+}
+
+pub(crate) fn canonical_cache_key(project_path: &str) -> String {
+    let trimmed = project_path.trim();
+    let stripped_input = strip_verbatim_prefix(trimmed);
+    let lexical = lexical_normalize_path(Path::new(&stripped_input));
+    let resolved = std::fs::canonicalize(trimmed)
+        .or_else(|_| std::fs::canonicalize(&lexical))
+        .map(|canon| {
+            let stripped = strip_verbatim_prefix(&canon.to_string_lossy());
+            lexical_normalize_path(Path::new(&stripped))
+        })
+        .unwrap_or(lexical);
+    let key = join_lancedb_subpath(&resolved);
+    #[cfg(windows)]
+    {
+        key.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        key
+    }
 }
 
 /// Validate that `project_path` is a non-empty absolute path before opening or caching DB handles.
@@ -57,25 +130,26 @@ pub(crate) fn validate_absolute_project_path(
 /// Return a cached `lancedb::Connection` for `project_path`, connecting on miss.
 pub async fn get_or_connect_db(project_path: &str) -> Result<Connection, String> {
     validate_absolute_project_path("VectorStore", project_path)?;
-    let uri = normalized_db_path(project_path);
+    let cache_key = canonical_cache_key(project_path);
     {
         let guard = DB_CONN_CACHE.read().await;
-        if let Some(conn) = guard.get(&uri) {
+        if let Some(conn) = guard.get(&cache_key) {
             return Ok(conn.clone());
         }
     }
+    let uri = normalized_db_path(project_path);
     let conn = connect(&uri)
         .execute()
         .await
         .map_err(|e| format!("DB connect error: {e}"))?;
     let mut guard = DB_CONN_CACHE.write().await;
-    Ok(guard.entry(uri).or_insert(conn).clone())
+    Ok(guard.entry(cache_key).or_insert(conn).clone())
 }
 
 /// Drop a cached connection when a table is recreated or dropped.
 pub(crate) async fn invalidate_db_conn(project_path: &str) {
-    let uri = normalized_db_path(project_path);
-    DB_CONN_CACHE.write().await.remove(&uri);
+    let cache_key = canonical_cache_key(project_path);
+    DB_CONN_CACHE.write().await.remove(&cache_key);
     crate::canon::store::invalidate_canon_store_cache(project_path);
 }
 
@@ -563,5 +637,95 @@ mod tests {
             !std::path::Path::new("508dafa6-8006-4f6a-9219-10a58fb5e14c").exists(),
             "must fail before creating any directory for UUID"
         );
+    }
+
+    #[test]
+    fn normalized_db_path_and_cache_key_handle_roots_verbatim_and_lexical_dots() {
+        assert_eq!(normalized_db_path("/"), "/.niko-buddy/lancedb");
+        assert_eq!(
+            normalized_db_path("  /proj///  "),
+            "/proj/.niko-buddy/lancedb"
+        );
+        assert_eq!(strip_verbatim_prefix(r"\\?\C:\Novel"), r"C:\Novel");
+        assert_eq!(
+            strip_verbatim_prefix(r"\\?\UNC\fileserver\share\Novel"),
+            "//fileserver/share/Novel"
+        );
+        assert_eq!(
+            normalized_db_path(r"\\?\UNC\fileserver\share\Novel\sub\.."),
+            "//fileserver/share/Novel/.niko-buddy/lancedb"
+        );
+
+        #[cfg(windows)]
+        {
+            assert_eq!(normalized_db_path(r"C:\"), "C:/.niko-buddy/lancedb");
+            assert_eq!(normalized_db_path("C:/"), "C:/.niko-buddy/lancedb");
+            assert_eq!(
+                normalized_db_path(r"\\?\C:\Novel\Book\."),
+                "C:/Novel/Book/.niko-buddy/lancedb"
+            );
+            assert_eq!(
+                normalized_db_path(r"C:\Novel\Book\draft\.."),
+                "C:/Novel/Book/.niko-buddy/lancedb"
+            );
+            assert_eq!(
+                canonical_cache_key(r"c:\NonExistent\Novel\sub\../"),
+                canonical_cache_key(r"\\?\C:\nonexistent\novel")
+            );
+        }
+
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                normalized_db_path("/tmp/nonexistent/novel/./sub/.."),
+                "/tmp/nonexistent/novel/.niko-buddy/lancedb"
+            );
+            assert_eq!(
+                canonical_cache_key("/tmp/nonexistent/novel/sub/..///"),
+                canonical_cache_key("/tmp/nonexistent/novel")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn vectorstore_cache_key_shares_and_invalidates_across_path_variants() {
+        let p = tmp_ann_project();
+        let base_str = p.to_string_lossy().to_string();
+        let slash_variant = format!("{}/", base_str.replace('\\', "/"));
+        let dot_variant = format!(
+            "{}{}sub{}..",
+            base_str,
+            std::path::MAIN_SEPARATOR,
+            std::path::MAIN_SEPARATOR
+        );
+
+        #[cfg(windows)]
+        let alt_variant = format!(r"\\?\{}", base_str.to_uppercase());
+        #[cfg(not(windows))]
+        let alt_variant = format!("{base_str}/./");
+
+        let expected_key = canonical_cache_key(&base_str);
+        assert_eq!(canonical_cache_key(&slash_variant), expected_key);
+        assert_eq!(canonical_cache_key(&dot_variant), expected_key);
+        assert_eq!(canonical_cache_key(&alt_variant), expected_key);
+
+        let _c1 = get_or_connect_db(&base_str).await.unwrap();
+        let _c2 = get_or_connect_db(&slash_variant).await.unwrap();
+        let _c3 = get_or_connect_db(&alt_variant).await.unwrap();
+        {
+            let guard = DB_CONN_CACHE.read().await;
+            assert!(guard.contains_key(&expected_key));
+        }
+
+        invalidate_db_conn(&slash_variant).await;
+        {
+            let guard = DB_CONN_CACHE.read().await;
+            assert!(
+                !guard.contains_key(&expected_key),
+                "invalidate via trailing-slash variant must clear canonical cache entry"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&p);
     }
 }

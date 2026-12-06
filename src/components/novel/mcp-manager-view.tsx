@@ -167,57 +167,75 @@ export function McpManagerView({ projectPath, config: configOverride }: McpManag
               保存失败：{saveError}
             </p>
           ) : null}
-          <ul data-testid="mcp-server-list" className="flex flex-col gap-2">
-            {config.servers.map((server) => (
-              <li
-                key={server.id}
-                data-testid={`mcp-server-${server.id}`}
-                className="rounded-md border border-border bg-background px-3 py-2"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                    {server.name}
-                    <span
-                      data-testid={`mcp-server-status-${server.id}`}
-                      className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
-                    >
-                      {server.enabled ? "已启用" : "已停用"}
-                    </span>
-                  </div>
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      aria-checked={server.enabled}
-                      aria-label={`${server.enabled ? "停用" : "启用"} MCP 服务「${server.name}」`}
-                      checked={server.enabled}
-                      disabled={savingId !== null}
-                      onChange={(event) => void handleToggle(server.id, event.target.checked)}
-                    />
-                    {savingId === server.id ? "保存中…" : server.enabled ? "停用" : "启用"}
-                  </label>
-                </div>
-                <dl className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                  <div className="flex gap-1">
-                    <dt>传输：</dt>
-                    <dd className="font-mono">{server.transport}</dd>
-                  </div>
-                  <div className="flex gap-1">
-                    <dt>工具：</dt>
-                    <dd>{server.tools.length} 个</dd>
-                  </div>
-                  {server.command ? (
-                    <div className="flex gap-1">
-                      <dt>命令：</dt>
-                      <dd className="font-mono">{server.command}</dd>
-                    </div>
-                  ) : null}
-                </dl>
-              </li>
-            ))}
-          </ul>
+          <McpServerListSection
+            servers={config.servers}
+            savingId={savingId}
+            onToggle={handleToggle}
+          />
         </>
       )}
     </ReportPage>
+  )
+}
+
+function McpServerListSection({
+  servers,
+  savingId,
+  onToggle,
+}: {
+  servers: McpConfig["servers"]
+  savingId: string | null
+  onToggle: (serverId: string, enabled: boolean) => Promise<void>
+}) {
+  return (
+    <ul data-testid="mcp-server-list" className="flex flex-col gap-2">
+      {servers.map((server) => (
+        <li
+          key={server.id}
+          data-testid={`mcp-server-${server.id}`}
+          className="rounded-md border border-border bg-background px-3 py-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+              {server.name}
+              <span
+                data-testid={`mcp-server-status-${server.id}`}
+                className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
+              >
+                {server.enabled ? "已启用" : "已停用"}
+              </span>
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-checked={server.enabled}
+                aria-label={`${server.enabled ? "停用" : "启用"} MCP 服务「${server.name}」`}
+                checked={server.enabled}
+                disabled={savingId !== null}
+                onChange={(event) => void onToggle(server.id, event.target.checked)}
+              />
+              {savingId === server.id ? "保存中…" : server.enabled ? "停用" : "启用"}
+            </label>
+          </div>
+          <dl className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            <div className="flex gap-1">
+              <dt>传输：</dt>
+              <dd className="font-mono">{server.transport}</dd>
+            </div>
+            <div className="flex gap-1">
+              <dt>工具：</dt>
+              <dd>{server.tools.length} 个</dd>
+            </div>
+            {server.command ? (
+              <div className="flex gap-1">
+                <dt>命令：</dt>
+                <dd className="font-mono">{server.command}</dd>
+              </div>
+            ) : null}
+          </dl>
+        </li>
+      ))}
+    </ul>
   )
 }

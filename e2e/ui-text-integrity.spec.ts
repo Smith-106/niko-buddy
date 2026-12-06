@@ -50,9 +50,10 @@ const KEY_SOURCE = `(?<![\\w.:-])(?:${i18nKeys()
   .join("|")})(?![\\w.-])`
 
 const SIDEBAR_VIEWS = [
+  "workbench",
   "wiki",
+  "director",
   "sources",
-  "search",
   "graph",
   "lint",
   "soul",
@@ -61,7 +62,10 @@ const SIDEBAR_VIEWS = [
   "bookAnalysis",
   "canonEditor",
   "backupExport",
+  "diagnosticsCenter",
   "reviewCenter",
+  "dataManager",
+  "search",
   "trash",
   "settings",
 ]

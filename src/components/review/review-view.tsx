@@ -170,7 +170,7 @@ async function dismissContinuityFindingAction(params: {
   const { item, reasonCode, note, projectPath, t, setAlertMessage, resetDismissState } = params
   const meta = item.continuityMeta
   if (!meta || !projectPath) {
-    setAlertMessage(t("review.results.dismiss.titleLabel") + ": " + (projectPath ? "no meta" : "no project")) /* v8 ignore start */ /* v8 ignore stop */
+    setAlertMessage(t("review.results.dismiss.titleLabel") + ": " + (projectPath ? "no meta" : "no project"))
     return
   }
   const severity: "warning" | "critical" = item.reviewSeverity === "error" ? "critical" : "warning"
@@ -227,7 +227,7 @@ async function resolveCreatePageAction(params: {
     const date = todayStamp()
 
     const pageType = detectPageType(realAction, item.type)
-    const dir = pageType === "query" ? "queries" : pageType === "entity" ? "entities" : pageType === "concept" ? "concepts" : "queries" /* v8 ignore start */ /* v8 ignore stop */
+    const dir = pageType === "query" ? "queries" : pageType === "entity" ? "entities" : pageType === "concept" ? "concepts" : "queries"
     const fileName = `${slug}-${date}.md`
     const filePath = `${pp}/wiki/${dir}/${fileName}`
 

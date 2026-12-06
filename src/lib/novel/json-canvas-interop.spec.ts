@@ -184,4 +184,42 @@ describe("json-canvas-interop (MIT JSON Canvas 1.0)", () => {
     // 原数组不被原地修改
     expect(SAMPLE_NODES[0].label).toBe("林烬")
   })
+
+  it("validates malformed top-level, node, group, and edge attributes and preserves standalone groups", () => {
+    expect(parseJsonCanvas({ nodes: "bad", edges: "bad", groups: "bad" }).ok).toBe(false)
+    const badNodes = parseJsonCanvas({
+      nodes: [
+        null,
+        { id: "", type: "text" },
+        { id: "t1", type: "unknown", x: 0, y: 0, width: 10, height: 10 },
+        { id: "t2", type: "text", x: "0", y: 0, width: 10, height: 10 },
+        { id: "t3", type: "text", x: 0, y: 0, width: 10, height: 10, color: "red", text: "x" },
+        { id: "t4", type: "text", x: 0, y: 0, width: 10, height: 10, text: 123 },
+        { id: "f2", type: "file", x: 0, y: 0, width: 10, height: 10, file: "a.md", subpath: "no-hash" },
+        { id: "l2", type: "link", x: 0, y: 0, width: 10, height: 10, url: "" },
+        { id: "g1", type: "group", x: 0, y: 0, width: 10, height: 10, label: 1 },
+        { id: "g2", type: "group", x: 0, y: 0, width: 10, height: 10, background: 2 },
+        { id: "ok", type: "text", x: 0, y: 0, width: 10, height: 10, text: "valid" },
+      ],
+      edges: [
+        "bad-edge",
+        { id: "", fromNode: "ok", toNode: "ok" },
+        { id: "e1", fromNode: "missing", toNode: "ok", toSide: "mid", fromEnd: "x", toEnd: "y", label: 1, color: "bad" },
+        { id: "e2", fromNode: "ok", toNode: "ok" },
+        { id: "e2", fromNode: "ok", toNode: "ok" },
+      ],
+    })
+    expect(badNodes.ok).toBe(false)
+
+    const withGroups = parseJsonCanvas({
+      nodes: [{ id: "g1", type: "group", x: 0, y: 0, width: 100, height: 100, label: "组1" }],
+      groups: [{ id: "g1", type: "group", x: 0, y: 0, width: 100, height: 100 }, { id: "g2", x: 10, y: 10, width: 50, height: 50 }],
+      edges: [],
+    })
+    expect(withGroups.ok).toBe(true)
+    if (withGroups.ok) {
+      const g = jsonCanvasToGraph({ nodes: [], edges: [], groups: withGroups.groups })
+      expect(g.groups).toHaveLength(2)
+    }
+  })
 })

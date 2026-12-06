@@ -666,42 +666,7 @@ async function deleteChapterSnapshotsUnlocked(
 
   // R2-M03: 联动清理 LanceDB 向量（覆 chapter-${prefix} / ${prefix} / 真实 stem，失败 warn 不阻断）。
   if (chapterNumber > 0) {
-    const prefix = String(chapterNumber).padStart(3, "0")
-    const pageIds = new Set<string>([`chapter-${prefix}`, prefix])
-    if (chapterPath && chapterPath.trim().length > 0) {
-      const requestedStem = normalizePath(chapterPath).split("/").pop()?.replace(/\.md$/i, "") ?? ""
-      if (requestedStem) pageIds.add(requestedStem)
-    }
-    try {
-      const chapterFilePath = await findChapterFileByNumber(pp, chapterNumber)
-      const stem = chapterFilePath
-        ? normalizePath(chapterFilePath).split("/").pop()?.replace(/\.md$/i, "") ?? ""
-        : ""
-      if (stem) pageIds.add(stem)
-    } catch (err) {
-      logger.warn("Chapter Ingest", "resolve chapter file stem for vector cleanup failed (non-fatal)", {
-        chapterNumber,
-        error: toErrorMessage(err),
-      })
-    }
-    try {
-      const { removePageEmbedding } = await import("@/lib/embedding")
-      for (const pageId of pageIds) {
-        try {
-          await removePageEmbedding(pp, pageId)
-        } catch (err) {
-          logger.warn("Chapter Ingest", "remove page embedding failed (non-fatal)", {
-            pageId,
-            error: toErrorMessage(err),
-          })
-        }
-      }
-    } catch (err) {
-      logger.warn("Chapter Ingest", "load embedding module for vector cleanup failed (non-fatal)", {
-        chapterNumber,
-        error: toErrorMessage(err),
-      })
-    }
+    await cleanupDeletedChapterVectorsBestEffort(pp, chapterNumber, chapterPath)
   }
 
   await rebuildDerivedMemoryFromSnapshots(pp)
@@ -717,6 +682,49 @@ async function deleteChapterSnapshotsUnlocked(
   const bump = onDataVersionBump ?? (() => getWikiStorePort().getState().bumpDataVersion())
   bump()
   return { deleted: true, preDeleteSnapshotRaw }
+}
+
+async function cleanupDeletedChapterVectorsBestEffort(
+  pp: string,
+  chapterNumber: number,
+  chapterPath?: string,
+): Promise<void> {
+  const prefix = String(chapterNumber).padStart(3, "0")
+  const pageIds = new Set<string>([`chapter-${prefix}`, prefix])
+  if (chapterPath && chapterPath.trim().length > 0) {
+    const requestedStem = normalizePath(chapterPath).split("/").pop()?.replace(/\.md$/i, "") ?? ""
+    if (requestedStem) pageIds.add(requestedStem)
+  }
+  try {
+    const chapterFilePath = await findChapterFileByNumber(pp, chapterNumber)
+    const stem = chapterFilePath
+      ? normalizePath(chapterFilePath).split("/").pop()?.replace(/\.md$/i, "") ?? ""
+      : ""
+    if (stem) pageIds.add(stem)
+  } catch (err) {
+    logger.warn("Chapter Ingest", "resolve chapter file stem for vector cleanup failed (non-fatal)", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
+  }
+  try {
+    const { removePageEmbedding } = await import("@/lib/embedding")
+    for (const pageId of pageIds) {
+      try {
+        await removePageEmbedding(pp, pageId)
+      } catch (err) {
+        logger.warn("Chapter Ingest", "remove page embedding failed (non-fatal)", {
+          pageId,
+          error: toErrorMessage(err),
+        })
+      }
+    }
+  } catch (err) {
+    logger.warn("Chapter Ingest", "load embedding module for vector cleanup failed (non-fatal)", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
+  }
 }
 
 async function removeMismatchedChapterStemEmbedding(

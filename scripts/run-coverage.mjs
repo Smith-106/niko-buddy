@@ -16,6 +16,7 @@
  * 用法：
  *   node scripts/run-coverage.mjs
  *   node scripts/run-coverage.mjs --baseline scripts/coverage-baseline.json
+ *   node scripts/run-coverage.mjs --strict-target [--from-summary coverage/coverage-summary.json]
  *   node scripts/run-coverage.mjs --write-baseline [--from-summary coverage/coverage-summary.json]
  */
 import { spawnSync } from "node:child_process"
@@ -219,6 +220,45 @@ export function validateCoverageRatchet(
   }
 }
 
+/** 计算实测覆盖率相对 99.9/97/99.5/99.9 目标阈值的分维缺口与未覆盖项数 */
+export function computeCoverageGapTelemetry(summaryTotal, target = TARGET_THRESHOLDS) {
+  const actual = extractCoverageMetrics(summaryTotal)
+  const counts = extractCoverageCounts(summaryTotal)
+  if (!actual) return null
+
+  return COVERAGE_DIMENSIONS.map((key) => {
+    const targetPct = target[key]
+    const actualPct = actual[key]
+    const deltaPct = Number((actualPct - targetPct).toFixed(2))
+    const rawCount = counts?.[key] ?? null
+    let uncoveredTotal = null
+    let uncoveredToTarget = null
+    if (rawCount && rawCount.total > 0) {
+      uncoveredTotal = Math.max(0, rawCount.total - rawCount.covered)
+      const neededCovered = Math.ceil((targetPct * rawCount.total) / 100 - 1e-9)
+      uncoveredToTarget = Math.max(0, neededCovered - rawCount.covered)
+    }
+    return {
+      key,
+      actual: actualPct,
+      target: targetPct,
+      deltaPct,
+      uncoveredTotal,
+      uncoveredToTarget,
+    }
+  })
+}
+
+function formatCoverageGapLine(telemetry) {
+  const shortLabels = { statements: "S", branches: "B", functions: "F", lines: "L" }
+  const parts = telemetry.map((item) => {
+    const sign = item.deltaPct > 0 ? "+" : ""
+    const itemHint = item.uncoveredToTarget !== null ? ` (need +${item.uncoveredToTarget})` : ""
+    return `${shortLabels[item.key]}=${sign}${item.deltaPct}%${itemHint}`
+  })
+  return `[run-coverage] delta_to_target (vs ${TARGET_THRESHOLDS.statements}/${TARGET_THRESHOLDS.branches}/${TARGET_THRESHOLDS.functions}/${TARGET_THRESHOLDS.lines}): ${parts.join(", ")}`
+}
+
 /**
  * 解析命令行参数。
  */
@@ -226,12 +266,15 @@ export function parseRunCoverageArgs(argv = []) {
   let baselinePath = null
   let writeBaseline = false
   let fromSummaryPath = null
+  let strictTarget = false
   let error = null
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === "--write-baseline") {
       writeBaseline = true
+    } else if (arg === "--strict-target") {
+      strictTarget = true
     } else if (arg === "--baseline") {
       const next = argv[i + 1]
       if (!next || next.startsWith("--")) {
@@ -265,11 +308,18 @@ export function parseRunCoverageArgs(argv = []) {
     }
   }
 
+  if (!error && strictTarget && writeBaseline) {
+    error = "参数 --strict-target 与 --write-baseline 不能同时使用"
+  }
+  if (!error && fromSummaryPath && !writeBaseline && !baselinePath && !strictTarget) {
+    error = "参数 --from-summary 需配合 --write-baseline、--baseline 或 --strict-target 使用"
+  }
+
   if (writeBaseline && !baselinePath) {
     baselinePath = DEFAULT_BASELINE_REL_PATH
   }
 
-  return { baselinePath, writeBaseline, fromSummaryPath, error }
+  return { baselinePath, writeBaseline, fromSummaryPath, strictTarget, error }
 }
 
 /**
@@ -393,6 +443,69 @@ function runVitestStep(argv, stepLabel, rootDir) {
   return { ok: result.status === 0, status: result.status ?? 1 }
 }
 
+function readSummaryStrict(summaryAbs) {
+  if (!existsSync(summaryAbs)) {
+    return { ok: false, error: `缺少覆盖率汇总文件: ${summaryAbs}` }
+  }
+  try {
+    return { ok: true, summary: JSON.parse(readFileSync(summaryAbs, "utf8")) }
+  } catch (err) {
+    return {
+      ok: false,
+      error: `解析覆盖率汇总文件失败: ${err instanceof Error ? err.message : String(err)}`,
+    }
+  }
+}
+
+function evaluateSummaryOutcome({ parsedSummary, loadedBaseline, strictTarget, mergeStatus = 0 }) {
+  const ratchet = validateCoverageRatchet(
+    parsedSummary?.total,
+    loadedBaseline ?? CONSENSUS_FLOOR_THRESHOLDS,
+  )
+  if (!ratchet.ok) {
+    for (const line of ratchet.details) console.error(`[run-coverage] FAIL: ${line}`)
+    return 1
+  }
+
+  if (mergeStatus !== 0 && ratchet.meetsTarget) {
+    console.error(
+      `[run-coverage] FAIL: 覆盖率已达目标阈值但 merge 进程以状态码 ${mergeStatus} 异常退出（fail-closed）`,
+    )
+    return mergeStatus
+  }
+
+  if (ratchet.meetsTarget) {
+    console.log("[run-coverage] PASS: meets full target thresholds (99.9/97/99.5/99.9)")
+    return 0
+  }
+
+  const telemetry = computeCoverageGapTelemetry(parsedSummary?.total)
+  if (telemetry) {
+    console.log(formatCoverageGapLine(telemetry))
+  }
+
+  if (strictTarget) {
+    for (const item of telemetry ?? []) {
+      if (item.actual < item.target) {
+        const countInfo = item.uncoveredToTarget !== null ? `, need +${item.uncoveredToTarget}` : ""
+        console.error(
+          `[run-coverage] FAIL: 未达到严格目标阈值: ${item.key} = ${item.actual}% < 目标 ${item.target}% (delta_to_target=${item.deltaPct}%${countInfo})`,
+        )
+      }
+    }
+    return 1
+  }
+
+  const a = ratchet.actual
+  console.warn(
+    `[run-coverage] WARN: coverage below target thresholds (99.9/97/99.5/99.9), regression-guarded at baseline (S=${a.statements}%, B=${a.branches}%, F=${a.functions}%, L=${a.lines}%)`,
+  )
+  for (const tip of ratchet.improved) {
+    console.log(`[run-coverage] INFO: ${tip}`)
+  }
+  return 0
+}
+
 export function main(argv = process.argv.slice(2), rootDir = ROOT) {
   const args = parseRunCoverageArgs(argv)
   if (args.error) {
@@ -430,6 +543,19 @@ export function main(argv = process.argv.slice(2), rootDir = ROOT) {
     loadedBaseline = loaded.baseline
   }
 
+  if (args.fromSummaryPath) {
+    const loadedSummary = readSummaryStrict(summaryAbs)
+    if (!loadedSummary.ok) {
+      console.error(`[run-coverage] FAIL: ${loadedSummary.error}`)
+      return 1
+    }
+    return evaluateSummaryOutcome({
+      parsedSummary: loadedSummary.summary,
+      loadedBaseline,
+      strictTarget: args.strictTarget,
+    })
+  }
+
   const blobDir = join(rootDir, BLOB_DIR_REL)
   rmSync(blobDir, { recursive: true, force: true })
 
@@ -449,7 +575,7 @@ export function main(argv = process.argv.slice(2), rootDir = ROOT) {
 
   const mergeRes = runVitestStep(mergeStep, `step ${steps.length}/${steps.length}`, rootDir)
 
-  if (!baselineAbs && !args.writeBaseline) {
+  if (!baselineAbs && !args.writeBaseline && !args.strictTarget) {
     if (mergeRes.status === 0) {
       rmSync(blobDir, { recursive: true, force: true })
     }
@@ -478,49 +604,22 @@ export function main(argv = process.argv.slice(2), rootDir = ROOT) {
     return 0
   }
 
-  if (!existsSync(liveSummaryAbs)) {
-    console.error(`[run-coverage] FAIL: 合并轮未生成覆盖率汇总文件 ${liveSummaryAbs}`)
+  const loadedSummary = readSummaryStrict(liveSummaryAbs)
+  if (!loadedSummary.ok) {
+    console.error(`[run-coverage] FAIL: ${loadedSummary.error}`)
     return mergeRes.status || 1
   }
 
-  let parsedSummary
-  try {
-    parsedSummary = JSON.parse(readFileSync(liveSummaryAbs, "utf8"))
-  } catch (err) {
-    console.error(
-      `[run-coverage] FAIL: 解析覆盖率汇总文件失败: ${err instanceof Error ? err.message : String(err)}`,
-    )
-    return 1
+  const exitCode = evaluateSummaryOutcome({
+    parsedSummary: loadedSummary.summary,
+    loadedBaseline,
+    strictTarget: args.strictTarget,
+    mergeStatus: mergeRes.status,
+  })
+  if (exitCode === 0) {
+    rmSync(blobDir, { recursive: true, force: true })
   }
-
-  const ratchet = validateCoverageRatchet(parsedSummary?.total, loadedBaseline)
-  if (!ratchet.ok) {
-    for (const line of ratchet.details) console.error(`[run-coverage] FAIL: ${line}`)
-    return 1
-  }
-
-  if (mergeRes.status !== 0 && ratchet.meetsTarget) {
-    console.error(
-      `[run-coverage] FAIL: 覆盖率已达目标阈值但 merge 进程以状态码 ${mergeRes.status} 异常退出（fail-closed）`,
-    )
-    return mergeRes.status
-  }
-
-  rmSync(blobDir, { recursive: true, force: true })
-
-  if (ratchet.meetsTarget) {
-    console.log("[run-coverage] PASS: meets full target thresholds (99.9/97/99.5/99.9)")
-    return 0
-  }
-
-  const a = ratchet.actual
-  console.warn(
-    `[run-coverage] WARN: coverage below target thresholds (99.9/97/99.5/99.9), regression-guarded at baseline (S=${a.statements}%, B=${a.branches}%, F=${a.functions}%, L=${a.lines}%)`,
-  )
-  for (const tip of ratchet.improved) {
-    console.log(`[run-coverage] INFO: ${tip}`)
-  }
-  return 0
+  return exitCode
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -257,58 +257,8 @@ export function projectWorkHeatmap(
   }
 
   // 3) 聚合到 (stage, bucket)
-  const stageSet = new Set<string>()
-  for (const item of inWindow) stageSet.add(item.stage)
-  const acc = new Map<string, { count: number; token: number | null; latency: number | null; partial: number }>()
-  const key = (stage: string, idx: number) => `${stage}\u0000${idx}`
-  for (const item of inWindow) {
-    /* v8 ignore next -- 台账 work-heatmap-projection.ts L264：inWindow（L224-226）在 anchorMs === null 时直接取 []，故 anchor 为 null 时循环体一次都不会进 */
-    if (anchor === null) break
-    const idx = Math.min(
-      bucketCount - 1,
-      Math.max(0, Math.floor((item.at - (anchor - bucketCount * bucketMs)) / bucketMs)),
-    )
-    const k = key(item.stage, idx)
-    const cur = acc.get(k) ?? { count: 0, token: null, latency: null, partial: 0 }
-    cur.count += 1
-    const token = asFiniteNumber(item.entry?.tokenCost)
-    if (token !== null) cur.token = (cur.token ?? 0) + token
-    const latency = asFiniteNumber(item.entry?.latencyMs)
-    if (latency !== null) cur.latency = (cur.latency ?? 0) + latency
-    if (item.entry?.partial === true) cur.partial += 1
-    acc.set(k, cur)
-  }
-
-  const stages = [...stageSet].sort(codePointCompare)
-  const rows: WorkHeatmapRow[] = stages.map((stage) => {
-    const cells: WorkHeatmapCell[] = buckets.map((_, idx) => {
-      const hit = acc.get(key(stage, idx))
-      return {
-        stage,
-        bucketIndex: idx,
-        count: hit?.count ?? 0,
-        tokenCost: hit?.token ?? null,
-        latencyMs: hit?.latency ?? null,
-        partialCount: hit?.partial ?? 0,
-      }
-    })
-    const rowToken = cells.reduce<number | null>(
-      (sum, c) => (c.tokenCost === null ? sum : (sum ?? 0) + c.tokenCost),
-      null,
-    )
-    const rowLatency = cells.reduce<number | null>(
-      (sum, c) => (c.latencyMs === null ? sum : (sum ?? 0) + c.latencyMs),
-      null,
-    )
-    return {
-      stage,
-      cells,
-      count: cells.reduce((sum, c) => sum + c.count, 0),
-      tokenCost: rowToken,
-      latencyMs: rowLatency,
-      partialCount: cells.reduce((sum, c) => sum + c.partialCount, 0),
-    }
-  })
+  const { stages, acc } = accumulateWindowMetricBuckets(inWindow, anchor, bucketCount, bucketMs)
+  const rows = buildWorkHeatmapRows(stages, buckets, acc)
 
   const maxCount = rows.reduce((m, row) => row.cells.reduce((mm, c) => Math.max(mm, c.count), m), 0)
   const undated = [...undatedByStage.entries()]
@@ -338,6 +288,79 @@ export function projectWorkHeatmap(
     missingSources,
     notApplicable: WORK_HEATMAP_NOT_APPLICABLE.map((item) => ({ ...item })),
   }
+}
+
+interface HeatmapBucketAccumulator {
+  count: number
+  token: number | null
+  latency: number | null
+  partial: number
+}
+
+function accumulateWindowMetricBuckets(
+  inWindow: ReadonlyArray<{ entry: StageMetricEntry; at: number; stage: string }>,
+  anchor: number | null,
+  bucketCount: number,
+  bucketMs: number,
+): { stages: string[]; acc: Map<string, HeatmapBucketAccumulator> } {
+  const stageSet = new Set<string>()
+  for (const item of inWindow) stageSet.add(item.stage)
+  const acc = new Map<string, HeatmapBucketAccumulator>()
+  const key = (stage: string, idx: number) => `${stage}\u0000${idx}`
+  for (const item of inWindow) {
+    /* v8 ignore next -- 台账 work-heatmap-projection.ts L264：inWindow（L224-226）在 anchorMs === null 时直接取 []，故 anchor 为 null 时循环体一次都不会进 */
+    if (anchor === null) break
+    const idx = Math.min(
+      bucketCount - 1,
+      Math.max(0, Math.floor((item.at - (anchor - bucketCount * bucketMs)) / bucketMs)),
+    )
+    const k = key(item.stage, idx)
+    const cur = acc.get(k) ?? { count: 0, token: null, latency: null, partial: 0 }
+    cur.count += 1
+    const token = asFiniteNumber(item.entry?.tokenCost)
+    if (token !== null) cur.token = (cur.token ?? 0) + token
+    const latency = asFiniteNumber(item.entry?.latencyMs)
+    if (latency !== null) cur.latency = (cur.latency ?? 0) + latency
+    if (item.entry?.partial === true) cur.partial += 1
+    acc.set(k, cur)
+  }
+  return { stages: [...stageSet].sort(codePointCompare), acc }
+}
+
+function buildWorkHeatmapRows(
+  stages: readonly string[],
+  buckets: readonly WorkHeatmapBucket[],
+  acc: Map<string, HeatmapBucketAccumulator>,
+): WorkHeatmapRow[] {
+  return stages.map((stage) => {
+    const cells: WorkHeatmapCell[] = buckets.map((_, idx) => {
+      const hit = acc.get(`${stage}\u0000${idx}`)
+      return {
+        stage,
+        bucketIndex: idx,
+        count: hit?.count ?? 0,
+        tokenCost: hit?.token ?? null,
+        latencyMs: hit?.latency ?? null,
+        partialCount: hit?.partial ?? 0,
+      }
+    })
+    const rowToken = cells.reduce<number | null>(
+      (sum, c) => (c.tokenCost === null ? sum : (sum ?? 0) + c.tokenCost),
+      null,
+    )
+    const rowLatency = cells.reduce<number | null>(
+      (sum, c) => (c.latencyMs === null ? sum : (sum ?? 0) + c.latencyMs),
+      null,
+    )
+    return {
+      stage,
+      cells,
+      count: cells.reduce((sum, c) => sum + c.count, 0),
+      tokenCost: rowToken,
+      latencyMs: rowLatency,
+      partialCount: cells.reduce((sum, c) => sum + c.partialCount, 0),
+    }
+  })
 }
 
 /** 装载器签名：面板注入用（真实实现读 `.novel/status.json`）。 */

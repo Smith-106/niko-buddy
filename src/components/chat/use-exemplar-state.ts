@@ -129,35 +129,14 @@ export function useExemplarState(params: {
   // Submit A/B style quality score (1-5 stars) to cognition-state.json
   const submitExemplarABScore = useCallback(async (score: number, variant: "enabled" | "disabled") => {
     if (!project) return
-    const pp = normalizePath(project.path)
-    try {
-      await appendExemplarABSample(pp, {
-        variant,
-        score,
-        chapterId: selectedFile ? getFileName(selectedFile) : "chat",
-        timestamp: new Date().toISOString(),
-      })
-      const state = await loadCognitionState(pp)
-      const stats = exemplarABStats(state)
-      const emptyLabel = i18n.t("chat.exemplar.noScoreYet", { defaultValue: "暂无" })
-      const enabledStr = stats.enabledAvg !== null ? stats.enabledAvg.toFixed(2) : emptyLabel
-      const disabledStr = stats.disabledAvg !== null ? stats.disabledAvg.toFixed(2) : emptyLabel
-      const modeLabel = variant === "enabled"
-        ? i18n.t("chat.exemplar.feedbackEnabled", { defaultValue: "开启参考时" })
-        : i18n.t("chat.exemplar.feedbackDisabled", { defaultValue: "关闭参考时" })
-      setExemplarFeedback(
-        i18n.t("chat.exemplar.scoreRecorded", {
-          score,
-          mode: modeLabel,
-          enabledAvg: enabledStr,
-          disabledAvg: disabledStr,
-          defaultValue: `已记录反馈 ${score}★（${modeLabel}）— 开启参考均分 ${enabledStr}，关闭参考均分 ${disabledStr}`,
-        }),
-      )
-    } catch (err) {
-      // R4 共识（deepseek+qwen）: 评分提交失败原本无 catch ⇒ 浮空 rejection + 界面无反馈。
-      setExemplarFeedback(formatError ? formatError(err) : toErrorMessage(err))
-    }
+    const feedback = await recordExemplarABScoreAndFormat(
+      normalizePath(project.path),
+      score,
+      variant,
+      selectedFile,
+      formatError,
+    )
+    setExemplarFeedback(feedback)
   }, [project, selectedFile, formatError])
 
   return {
@@ -177,5 +156,40 @@ export function useExemplarState(params: {
     submitExemplarMark,
     deleteExemplar,
     submitExemplarABScore,
+  }
+}
+
+async function recordExemplarABScoreAndFormat(
+  projectPath: string,
+  score: number,
+  variant: "enabled" | "disabled",
+  selectedFile: string | null | undefined,
+  formatError?: (err: unknown) => string,
+): Promise<string> {
+  try {
+    await appendExemplarABSample(projectPath, {
+      variant,
+      score,
+      chapterId: selectedFile ? getFileName(selectedFile) : "chat",
+      timestamp: new Date().toISOString(),
+    })
+    const state = await loadCognitionState(projectPath)
+    const stats = exemplarABStats(state)
+    const emptyLabel = i18n.t("chat.exemplar.noScoreYet", { defaultValue: "暂无" })
+    const enabledStr = stats.enabledAvg !== null ? stats.enabledAvg.toFixed(2) : emptyLabel
+    const disabledStr = stats.disabledAvg !== null ? stats.disabledAvg.toFixed(2) : emptyLabel
+    const modeLabel = variant === "enabled"
+      ? i18n.t("chat.exemplar.feedbackEnabled", { defaultValue: "开启参考时" })
+      : i18n.t("chat.exemplar.feedbackDisabled", { defaultValue: "关闭参考时" })
+    return i18n.t("chat.exemplar.scoreRecorded", {
+      score,
+      mode: modeLabel,
+      enabledAvg: enabledStr,
+      disabledAvg: disabledStr,
+      defaultValue: `已记录反馈 ${score}★（${modeLabel}）— 开启参考均分 ${enabledStr}，关闭参考均分 ${disabledStr}`,
+    })
+  } catch (err) {
+    // R4 共识（deepseek+qwen）: 评分提交失败原本无 catch ⇒ 浮空 rejection + 界面无反馈。
+    return formatError ? formatError(err) : toErrorMessage(err)
   }
 }

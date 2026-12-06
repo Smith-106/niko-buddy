@@ -3227,4 +3227,33 @@ describe("W6 split coverage — state-bridge-rules planning snapshot", () => {
       { id: "fs-1", name: "青玉佩", status: "planted", plantedChapter: 1 },
     ])
   })
+
+  it("覆盖 state-bridge-handlers 各 op 默认参数验证与回退委托分支", async () => {
+    const base = deps()
+    const badOps: Array<[StateRequestPayload["op"], Record<string, unknown>]> = [
+      ["foreshadowing-list", { unknownKey: 1 }],
+      ["character-read", { unknownKey: 1 }],
+      ["outline-read", { unknownKey: 1 }],
+      ["style-exemplars", { unknownKey: 1 }],
+      ["chapter-search", { unknownKey: 1 }],
+      ["draft-diff", { unknownKey: 1 }],
+      ["audit-longform-health", { unknownKey: 1 }],
+      ["skills-list", { unknownKey: 1 }],
+      ["skills-get", { unknownKey: 1 }],
+      ["workflow-next", { unknownKey: 1 }],
+      ["draft-patch", { unknownKey: 1 }],
+      ["draft-record-review", { unknownKey: 1, _trustedCallerProfile: "reviewer" }],
+      ["director-upsert-world", { unknownKey: 1 }],
+      ["director-commit-phase", { unknownKey: 1 }],
+      ["rules-upsert-book-rules", { unknownKey: 1 }],
+      ["compass-update", { unknownKey: 1 }],
+      ["foreshadowing-upsert", { unknownKey: 1 }],
+      ["subplot-upsert", { unknownKey: 1 }],
+      ["workflow-settle-arc", { unknownKey: 1 }],
+    ]
+    for (const [op, params] of badOps) {
+      const res = await handleStateRequest(request({ op, params }), base)
+      expect(res.ok).toBe(false)
+    }
+  })
 })

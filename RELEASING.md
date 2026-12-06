@@ -12,8 +12,8 @@
 | 新功能（向后兼容） | minor | 2.8.0 |
 | 修复 / 小改进 | patch | 2.7.5 |
 
-- 版本号三处一致：`package.json` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json`。
-- **单写者红线（P0-2f）与 commit 纪律（P0-2g）**：版本号/CHANGELOG/generated 写入权限与 commit 拆分规则以 `.workflow/PARALLEL-PACT.md` 地盘表「单写者红线」+ P16 为准。
+- 版本号 8 处单一真源一致（由 `npm run consistency` 自动校验）：`package.json` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` / `src/lib/changelog.ts` / `CHANGELOG.md` / `README.md` / `docs-site/src/content/docs/download.md` / `docs-site/README.md`。
+- **单写者红线（P0-2f）与 commit 纪律（P0-2g）**：如父级工作区存在可选 `../.workflow/PARALLEL-PACT.md`，版本号/CHANGELOG/generated 写入权限与 commit 拆分规则以其地盘表「单写者红线」+ P16 为准（独立单仓检出可跳过）。
 - **禁止跳号**：每个 tag 必须对应一次真实构建；构建失败不发布、不移动或删除已公开的 tag。
 
 ## 发布节奏
@@ -21,9 +21,9 @@
 - **stable：每周 ≤1 个**。候选版一律走 `prerelease` 标记（内测渠道），验证通过后再提升为 stable。
 - **节奏硬检已机械检查化**：`npm run release:cadence`（`scripts/check-release-cadence.mjs`）审 Latest（或 `--tag` 指定版本），判 ISO 周 stable ≤1 / 同日重复 = 0 / 近 30 天 ≤4 / Latest 资产与主干；门禁只判被审版本，历史违规以 INFO 输出。渠道定义与豁免流程见 `docs/decision-log/20261018-release-channel-cadence.md`，豁免必须登记在 `release-cadence-exemptions.json` 且 `scope` 逐条列出规则键。
 - **fix-forward 豁免（2026-09-07 第二轮 9 票共识，decision-record-20260907b 决策 3）**：资产补齐/断链修复类补救性发布（如 v2.7.9 补 v2.7.8 的 0 资产缺口）可豁免「每周 ≤1」与「近 30 天 ≤4」硬检，条件：① 发布目的为修复更新链路（notes-only 资产补齐/错版本资产处置）；② 用户明确批准（含渠道=stable 决策记录）；③ 发布后承诺窗口内（至 10/2）不再发 stable；④ 豁免登记写入 release body。豁免不改变「同日重复 tag = 0」与「主干校验」硬检。
-- 同日重复 tag：无 CI 自动门禁，靠人工纪律执行（重复 tag 一律拒绝；候选版如需走 `prerelease`，由发布者手动加 `--prerelease` 标记）。
+- 同日重复 tag 已纳入上述 `npm run release:cadence` 机械硬检（强制 `same-day-duplicate = 0`，重复 tag 一律拒绝；候选版如需走 `prerelease`，由发布者手动加 `--prerelease` 标记）。
 - 发布前检查：
-  - **typecheck 唯一口径（硬检，68 号 P1-9）**：`npm run typecheck`（= `tsc --build --force --pretty`）必须 0 错误；**禁止裸 `npx tsc --noEmit`**——根 tsconfig `files:[]` 纯 references 结构下为空操作假阴性（66 号 §3 实锤）。typecheck 红主干禁止发版（v2.7.5/2.7.7/2.7.8 门失败仍发布先例不得重演）。
+  - **typecheck 唯一口径（硬检，68 号 P1-9）**：`npm run typecheck:force`（与 `npm run typecheck` 等价，`tsc --build --force --pretty`）必须 0 错误；**禁止裸 `npx tsc --noEmit`**——根 tsconfig `files:[]` 纯 references 结构下为空操作假阴性（66 号 §3 实锤）。typecheck 红主干禁止发版（v2.7.5/2.7.7/2.7.8 门失败仍发布先例不得重演）。
   - `npm run lint`（硬检，= `eslint . --max-warnings=0 && node scripts/check-boundaries.mjs`；eslint 0 error，0 warning）
   - `npm run test:mocks` 全绿（与 CI `.github/workflows/checks.yml` 同口径：character-aura lint + vitest mock 套件，排除 real-llm/bench）+ 真机冒烟（安装/更新/重启）。
 
@@ -39,7 +39,7 @@ niko-buddy_<version>_linux_X64.AppImage / .deb   # Linux 补发后
 latest.json
 ```
 
-- **禁止 QMaiWrite_* / Niko.Buddy_* 前缀**（历史残留见清理脚本 `scripts/cleanup-release-assets.mjs`）。
+- **禁止 QMaiWrite_* / Niko.Buddy_* 前缀**（历史残留清理脚本已归档至 `scripts/archive/cleanup-release-assets.mjs`）。
 - 签名：`.sig` 必须与资产一一对应；latest.json 内嵌 signature 与文件名一致。
 
 ## Release 标题与正文

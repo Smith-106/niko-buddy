@@ -50,4 +50,4 @@
 1. **新增文档必须落在既有分区**；需要新分区时先在本索引登记再建目录。
 2. `generated/` 内容由脚本产出，禁止手工编辑；重生成命令写在对应脚本头部。
 3. 语料本体、超大样本（如 PDF/PNG 导出样本）不入库，只在文档中给出重生成命令。
-4. 文档中的版本号需与 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 一致（发版时同批更新）。
+4. 文档中的版本号需与 8 处单一真源一致（`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` / `src/lib/changelog.ts` / `CHANGELOG.md` / `README.md` / `docs-site/src/content/docs/download.md` / `docs-site/README.md`，发版时同批更新并过 `npm run consistency`）。

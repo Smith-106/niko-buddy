@@ -190,39 +190,13 @@ export function MainControlDeepOutputCard(props: MainControlDeepOutputCardProps)
               </button>
             </div>
           </div>
-          {deepSavedDraftId ? (
-            <p
-              role="status"
-              data-testid="main-control-deep-save-status"
-              className="mb-1 text-xs text-success-foreground"
-            >
-              {t("mainControl.deepChapterAutoSavedToDrafts", { id: deepSavedDraftId })}
-            </p>
-          ) : deepAutoSaveError ? (
-            <p
-              role="alert"
-              data-testid="main-control-deep-save-status"
-              className="mb-1 text-xs text-destructive"
-            >
-              {deepAutoSaveError}
-            </p>
-          ) : deepSaveNote ? (
-            <p
-              role={deepSaveNote.isError ? "alert" : "status"}
-              data-testid="main-control-deep-save-status"
-              className={cn(
-                "mb-1 text-xs",
-                deepSaveNote.isError ? "text-destructive" : "text-success-foreground",
-              )}
-            >
-              {deepSaveNote.text}
-            </p>
-          ) : null}
-          {deepCopyNote ? (
-            <p role="status" data-testid="main-control-deep-copy-status" className="mb-1 text-xs text-muted-foreground">
-              {deepCopyNote}
-            </p>
-          ) : null}
+          <DeepOutputSaveStatusBanners
+            deepSavedDraftId={deepSavedDraftId}
+            deepAutoSaveError={deepAutoSaveError}
+            deepSaveNote={deepSaveNote}
+            deepCopyNote={deepCopyNote}
+            t={t}
+          />
           {deepOutput.partial ? (
             <p className="text-xs text-warning-foreground" data-testid="main-control-deep-partial">
               {t("mainControl.deepChapterPartial", { reason: deepOutput.partialReason ?? "" })}
@@ -242,5 +216,57 @@ export function MainControlDeepOutputCard(props: MainControlDeepOutputCardProps)
           </p>
         </div>
       ) : null
+  )
+}
+
+function DeepOutputSaveStatusBanners({
+  deepSavedDraftId,
+  deepAutoSaveError,
+  deepSaveNote,
+  deepCopyNote,
+  t,
+}: {
+  deepSavedDraftId: string | null
+  deepAutoSaveError: string | null
+  deepSaveNote: { text: string; isError: boolean } | null
+  deepCopyNote: string | null
+  t: TFunction
+}) {
+  return (
+    <>
+      {deepSavedDraftId ? (
+        <p
+          role="status"
+          data-testid="main-control-deep-save-status"
+          className="mb-1 text-xs text-success-foreground"
+        >
+          {t("mainControl.deepChapterAutoSavedToDrafts", { id: deepSavedDraftId })}
+        </p>
+      ) : deepAutoSaveError ? (
+        <p
+          role="alert"
+          data-testid="main-control-deep-save-status"
+          className="mb-1 text-xs text-destructive"
+        >
+          {deepAutoSaveError}
+        </p>
+      ) : deepSaveNote ? (
+        <p
+          role={deepSaveNote.isError ? "alert" : "status"}
+          data-testid="main-control-deep-save-status"
+          className={cn(
+            "mb-1 text-xs",
+            deepSaveNote.isError ? "text-destructive" : "text-success-foreground",
+          )}
+        >
+          {deepSaveNote.text}
+        </p>
+      ) : null}
+      {deepCopyNote ? (
+        <p role="status" data-testid="main-control-deep-copy-status" className="mb-1 text-xs text-muted-foreground">
+          {deepCopyNote}
+        </p>
+      ) : null}
+    </>
   )
 }

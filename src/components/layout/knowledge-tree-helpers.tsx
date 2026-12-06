@@ -249,8 +249,8 @@ export function parseChineseNumber(input: string): number | null {
   if (tenIndex >= 0) {
     const left = input.slice(0, tenIndex)
     const right = input.slice(tenIndex + 1)
-    const tens = left ? (digitMap[left] /* v8 ignore start */ /* v8 ignore stop */ ?? 0) : 1
-    const units = right ? (digitMap[right] /* v8 ignore start */ /* v8 ignore stop */ ?? 0) : 0
+    const tens = left ? (digitMap[left] ?? 0) : 1
+    const units = right ? (digitMap[right] ?? 0) : 0
     return tens * 10 + units
   }
 

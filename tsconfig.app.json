@@ -25,6 +25,5 @@
     "baseUrl": ".",
     "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["src"],
-  "exclude": ["src/lib/__backups__"]
+  "include": ["src"]
 }

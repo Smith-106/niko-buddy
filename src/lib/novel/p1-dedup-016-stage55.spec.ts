@@ -34,14 +34,19 @@ describe("ISS-20260708-016 stage-5.5 reachable", () => {
 
   it("死抑制已删（无覆盖抑制紧贴 stage-5.5 分支）", () => {
     const src = readFileSync(
-      join(process.cwd(), "src/lib/novel/deep-chapter-review-repair.ts"),
+      join(process.cwd(), "src/lib/novel/deep-chapter-review-repair-helpers.ts"),
       "utf-8",
     )
     const lines = src.split("\n")
-    const idx = lines.findIndex((l) => l.includes("阶段5.5：返修后复审"))
-    expect(idx).toBeGreaterThan(0)
+    const matches = lines
+      .map((l, i) => (l.includes("阶段5.5：返修后复审") ? i : -1))
+      .filter((i) => i >= 0)
+    expect(matches.length).toBeGreaterThan(0)
     // 前 6 行内不应再有覆盖抑制（已证可达，无需抑制）
-    const window = lines.slice(Math.max(0, idx - 6), idx).join("\n")
-    expect(window).not.toContain("v8 ignore")
+    for (const idx of matches) {
+      expect(idx).toBeGreaterThan(0)
+      const window = lines.slice(Math.max(0, idx - 6), idx).join("\n")
+      expect(window).not.toContain("v8 ignore")
+    }
   })
 });

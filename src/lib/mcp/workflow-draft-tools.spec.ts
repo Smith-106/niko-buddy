@@ -2283,4 +2283,101 @@ describe("workflow-draft-tools: draft.record_review (Watchlist #6 P0>P1>P2 & sta
     expect(branch4Status?.draft.draft_status).toBe("pending")
     expect(branch4Status?.external_draft_states?.[partialDraft.id]?.draft_status).toBe("pending")
   })
+
+  it("覆盖 workflow.next 显式校验、卷内跨弧 needsExpansion、chapterVolumes 回退与无 director 缺项探测", async () => {
+    await expect(runWorkflowNext("/proj", { targetChapter: 0 })).rejects.toThrow("targetChapter")
+    await expect(runWorkflowNext("/proj", { draftId: "bad id!" })).rejects.toThrow("draftId")
+    await expect(
+      runWorkflowNext("/proj", { draftId: "missing_draft" }, {
+        loadStatus: async () => null,
+        listChapters: async () => [],
+        listDrafts: async () => [],
+        hasPersistedDirectorState: async () => false,
+        loadDirectorPersisted: async () => {
+          throw new Error("no director")
+        },
+        loadWorldBlueprint: async () => null,
+        collectProjectSnapshot: async () => ({
+          idea: { title: "", genre: "", coreConflict: "" },
+          worldComplete: false,
+          protagonistNamed: false,
+          antagonistNamed: false,
+          frameworkChosen: false,
+          volumesPlanned: false,
+          firstChapterReady: false,
+        }),
+        loadOutlineModel: async () => ({ model: null, migratedFrom: null }),
+        loadSegmentSummaries: async () => ({}),
+        loadStoryCompass: async () => null,
+        getChapterVolumes: async () => [],
+      }),
+    ).rejects.toThrow("找不到草稿")
+
+    const intraArcOutline: OutlineModel = {
+      schemaVersion: 2,
+      updatedAt: "2026-12-06T00:00:00Z",
+      volumes: [{
+        number: 1,
+        title: "第一卷",
+        arc: "主卷",
+        chapters: [
+          {
+            id: "c1", volume: 1, chapter: 1, title: "c1", pov: "主角", arc: "序弧",
+            entities: [], foreshadow: { plant: [], payoff: [] }, constraints: [],
+            prose: { goal: "开局", scenes: ["s1"], emotion: "静" }, updatedAt: "2026-12-06T00:00:00Z",
+          },
+          {
+            id: "c2", volume: 1, chapter: 2, title: "c2", pov: "主角", arc: "新弧",
+            entities: [], foreshadow: { plant: [], payoff: [] }, constraints: [],
+            prose: { goal: "", scenes: [], emotion: "" }, updatedAt: "2026-12-06T00:00:00Z",
+          },
+        ],
+      }],
+    }
+    const intra = await runWorkflowNext("/proj", {}, {
+      loadStatus: async () => null,
+      listChapters: async () => [{ name: "chapter-001.md", path: "/p/1.md" }],
+      listDrafts: async () => [],
+      hasPersistedDirectorState: async () => false,
+      loadDirectorPersisted: async () => {
+        throw new Error("no director")
+      },
+      loadWorldBlueprint: async () => null,
+      collectProjectSnapshot: async () => {
+        throw new Error("no snapshot")
+      },
+      loadOutlineModel: async () => ({ model: intraArcOutline, migratedFrom: null }),
+      loadSegmentSummaries: async () => ({ "chapter:1": "序弧总结" }),
+      loadStoryCompass: async () => null,
+      getChapterVolumes: async () => [],
+    })
+    expect(intra.controlState.arcBoundary?.isArcEnd).toBe(true)
+    expect(intra.controlState.arcBoundary?.needsExpansion).toBe(true)
+    expect(intra.controlState.arcBoundary?.nextArc).toBe(2)
+
+    const fallbackVol = await runWorkflowNext("/proj", {}, {
+      loadStatus: async () => null,
+      listChapters: async () => [{ name: "chapter-010.md", path: "/p/10.md" }],
+      listDrafts: async () => [],
+      hasPersistedDirectorState: async () => false,
+      loadDirectorPersisted: async () => {
+        throw new Error("no director")
+      },
+      loadWorldBlueprint: async () => null,
+      collectProjectSnapshot: async () => {
+        throw new Error("no snapshot")
+      },
+      loadOutlineModel: async () => ({ model: null, migratedFrom: null }),
+      loadSegmentSummaries: async () => ({}),
+      loadStoryCompass: async () => null,
+      getChapterVolumes: async () => [
+        { volumeNumber: 1, title: "第一卷", summary: "", chapterRangeStart: 1, chapterRangeEnd: 10 },
+      ],
+    })
+    expect(fallbackVol.controlState.arcBoundary?.isVolumeEnd).toBe(true)
+    expect(fallbackVol.controlState.hasVolumeSummary).toBe(false)
+
+    const zeroChap = await runWorkflowNext("/nonexistent-cov-proj")
+    expect(zeroChap.controlState.foundationMissing).toEqual(["world", "protagonist", "outline"])
+  })
 })

@@ -152,25 +152,16 @@ export function ResizeSplitter({
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
-      const delta = event.shiftKey ? step * SHIFT_STEP_MULTIPLIER : step
-      const sign = invertDrag ? -1 : 1
-      let next: number | null = null
-
-      if (event.key === "Home") {
-        next = min
-      } else if (event.key === "End") {
-        next = max
-      } else if (orientation === "vertical") {
-        if (event.key === "ArrowRight") next = value + delta * sign
-        else if (event.key === "ArrowLeft") next = value - delta * sign
-      } else {
-        if (event.key === "ArrowDown") next = value + delta * sign
-        else if (event.key === "ArrowUp") next = value - delta * sign
-      }
-
-      if (next === null) return
+      const clamped = resolveSplitterKeyTarget(event.key, event.shiftKey, {
+        value,
+        min,
+        max,
+        step,
+        invertDrag,
+        orientation,
+      })
+      if (clamped === null) return
       event.preventDefault()
-      const clamped = clampValue(next, min, max)
       onChange(clamped)
       onCommit?.(clamped)
     },
@@ -196,4 +187,35 @@ export function ResizeSplitter({
       onKeyDown={handleKeyDown}
     />
   )
+}
+
+function resolveSplitterKeyTarget(
+  key: string,
+  shiftKey: boolean,
+  opts: {
+    value: number
+    min: number
+    max: number
+    step: number
+    invertDrag: boolean
+    orientation: "horizontal" | "vertical"
+  },
+): number | null {
+  const delta = shiftKey ? opts.step * SHIFT_STEP_MULTIPLIER : opts.step
+  const sign = opts.invertDrag ? -1 : 1
+  let next: number | null = null
+
+  if (key === "Home") {
+    next = opts.min
+  } else if (key === "End") {
+    next = opts.max
+  } else if (opts.orientation === "vertical") {
+    if (key === "ArrowRight") next = opts.value + delta * sign
+    else if (key === "ArrowLeft") next = opts.value - delta * sign
+  } else {
+    if (key === "ArrowDown") next = opts.value + delta * sign
+    else if (key === "ArrowUp") next = opts.value - delta * sign
+  }
+
+  return next === null ? null : clampValue(next, opts.min, opts.max)
 }

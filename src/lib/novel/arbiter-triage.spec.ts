@@ -69,5 +69,31 @@ describe("arbiter-triage（MOD-09 分诊 / 零LLM压缩 / CJK token 估算）", 
       ],
     })
     expect(multiErrors.scope).toBe("revise")
+
+    expect(compactStoreSummaryZeroLlm("", { maxTokens: 80 }).compactedText).toBe("")
+    expect(compactStoreSummaryZeroLlm([], { maxTokens: 80 }).compactedText).toBe("")
+    const tinyBudget = compactStoreSummaryZeroLlm(
+      [
+        { chapter: 1, summary: "甲".repeat(80), stateChanges: [{ entity: "甲", change: "升阶" }] },
+        { chapter: 2, happened: "乙".repeat(80), stateChanges: [{ entity: "乙", change: "受伤" }], keyReveals: ["密匙"], endingHook: "夜半钟鸣" },
+        { chapter: 3, happened: "丙".repeat(80) },
+      ],
+      { maxEntries: 2, maxTokens: 40, preserveLatestCount: 1 },
+    )
+    expect(tinyBudget.compactedTokens).toBeLessThanOrEqual(40)
+    expect(tinyBudget.zeroLlm).toBe(true)
+
+    expect(triageInterventionScope({ issues: [], userRequest: "需要整章重写结构" }).scope).toBe("revise")
+    const reqHotFix = triageInterventionScope({ issues: [], userRequest: "润色第2段对白语气" })
+    expect(reqHotFix.scope).toBe("hot_fix")
+    expect(reqHotFix.directive).toContain("局部指令")
+    expect(
+      triageInterventionScope({
+        issues: [{ severity: "warning", message: "轻微措辞重复" }],
+        totalParagraphs: 4,
+        affectedParagraphIndices: [0, 1, 2],
+      }).scope,
+    ).toBe("revise")
+    expect(buildHotFixRepairDirective(structural, [])).toBe("")
   })
 })

@@ -133,38 +133,68 @@ export function GraphNodeSearch({ nodes, onSelectNode, maxResults = 8 }: GraphNo
       </div>
 
       {showDropdown && (
-        <div
-          role="listbox"
-          id={listboxId}
-          className="absolute top-full left-0 z-30 mt-1.5 max-h-64 w-64 overflow-y-auto rounded-lg border bg-popover/95 p-1 text-xs shadow-lg backdrop-blur-sm"
-        >
-          {results.length === 0 ? (
-            <div className="px-2 py-2 text-center text-muted-foreground">
-              {t("graph.searchNoResults", { defaultValue: "未匹配到相关节点" })}
-            </div>
-          ) : (
-            results.map((node, index) => (
-              <button
-                key={node.id}
-                id={optionId(index)}
-                type="button"
-                role="option"
-                aria-selected={index === activeIndex}
-                onMouseEnter={() => setActiveIndex(index)}
-                onClick={() => commit(node)}
-                className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
-                  index === activeIndex ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
-                }`}
-              >
-                <span className="min-w-0 flex-1 truncate font-medium">{node.label}</span>
-                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                  {node.type}
-                </span>
-                <Crosshair className="h-3 w-3 shrink-0 text-muted-foreground/70" />
-              </button>
-            ))
-          )}
-        </div>
+        <GraphNodeSearchDropdown
+          listboxId={listboxId}
+          results={results}
+          activeIndex={activeIndex}
+          optionId={optionId}
+          noResultsLabel={t("graph.searchNoResults", { defaultValue: "未匹配到相关节点" })}
+          onHoverIndex={setActiveIndex}
+          onCommit={commit}
+        />
+      )}
+    </div>
+  )
+}
+
+interface GraphNodeSearchDropdownProps {
+  listboxId: string
+  results: GraphNode[]
+  activeIndex: number
+  optionId: (index: number) => string
+  noResultsLabel: string
+  onHoverIndex: (index: number) => void
+  onCommit: (node: GraphNode) => void
+}
+
+function GraphNodeSearchDropdown({
+  listboxId,
+  results,
+  activeIndex,
+  optionId,
+  noResultsLabel,
+  onHoverIndex,
+  onCommit,
+}: GraphNodeSearchDropdownProps) {
+  return (
+    <div
+      role="listbox"
+      id={listboxId}
+      className="absolute top-full left-0 z-30 mt-1.5 max-h-64 w-64 overflow-y-auto rounded-lg border bg-popover/95 p-1 text-xs shadow-lg backdrop-blur-sm"
+    >
+      {results.length === 0 ? (
+        <div className="px-2 py-2 text-center text-muted-foreground">{noResultsLabel}</div>
+      ) : (
+        results.map((node, index) => (
+          <button
+            key={node.id}
+            id={optionId(index)}
+            type="button"
+            role="option"
+            aria-selected={index === activeIndex}
+            onMouseEnter={() => onHoverIndex(index)}
+            onClick={() => onCommit(node)}
+            className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
+              index === activeIndex ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
+            }`}
+          >
+            <span className="min-w-0 flex-1 truncate font-medium">{node.label}</span>
+            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+              {node.type}
+            </span>
+            <Crosshair className="h-3 w-3 shrink-0 text-muted-foreground/70" />
+          </button>
+        ))
       )}
     </div>
   )

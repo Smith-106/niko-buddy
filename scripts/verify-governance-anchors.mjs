@@ -6,9 +6,8 @@
  *   2. 种子契约文件行数与 eval-gate 底线一致（种子 110 达标钉死）。
  *   3. KB view 产物 builtFrom 非空 sha256（与 ci.yml 自洽步互补）。
  *
- * hub 侧数据面（reference/、arch-decisions 全文）由 hub 侧等价门禁校验：
- *   node scripts/build-reference-kb-view.js --check
- *   node Niko Buddy/scripts/sync-kb-view-to-niko-buddy.mjs --check
+ * 校验入口：
+ *   node scripts/verify-governance-anchors.mjs
  * exit 0 = 全过；exit 1 = 任一项失败（fail-loud，绝不静默）。
  */
 import { readFileSync, readdirSync, existsSync } from "node:fs"
@@ -27,15 +26,23 @@ const log = (ok, msg) => {
 const repoAdrFile = resolve(REPO_ROOT, "docs/arch-decisions.md")
 const hubAdrFile = resolve(REPO_ROOT, "../.workflow/specs/arch-decisions.md")
 const adrFile = existsSync(repoAdrFile) ? repoAdrFile : existsSync(hubAdrFile) ? hubAdrFile : null
-const expectedSections = [
-  { adr: "ADR-47", section: "ADR-47" },
-  { adr: "ADR-48", section: "ADR-48" },
+const REGISTERED_ADRS = [
+  "ADR-19",
+  "ADR-26",
+  "ADR-29",
+  "ADR-32",
+  "ADR-34",
+  "ADR-47",
+  "ADR-48",
+  "ADR-49",
+  "ADR-50",
+  "ADR-51",
 ]
 if (adrFile) {
   const text = readFileSync(adrFile, "utf8")
   const sourceLabel = adrFile === repoAdrFile ? "docs/arch-decisions.md" : "../.workflow/specs/arch-decisions.md"
-  for (const { adr, section } of expectedSections) {
-    const pattern = new RegExp(`(^#{2,3}\\s+${section}\\b|^\\|\\s*${section}\\s*\\|)`, "m")
+  for (const adr of REGISTERED_ADRS) {
+    const pattern = new RegExp(`(^#{2,3}\\s+${adr}\\b|^\\|\\s*${adr}\\s*\\|)`, "m")
     const found = pattern.test(text)
     log(found, `${adr} 锚点存在于 ${sourceLabel}`)
   }
@@ -62,12 +69,16 @@ if (existsSync(kbViewFile)) {
   log(false, `KB view 产物缺失: ${kbViewFile}`)
 }
 
-// 4. 仓库治理门面文件：CONTRIBUTING.md 与 SECURITY.md 必须存在且非空
-for (const docRel of ["CONTRIBUTING.md", "SECURITY.md"]) {
+// 4. 仓库治理与文档门面文件：CONTRIBUTING.md、SECURITY.md、RELEASING.md、docs/README.md 必须存在且非空
+for (const docRel of ["CONTRIBUTING.md", "SECURITY.md", "RELEASING.md", "docs/README.md"]) {
   const docPath = resolve(REPO_ROOT, docRel)
   const nonEmpty = existsSync(docPath) && readFileSync(docPath, "utf8").trim().length > 0
   log(nonEmpty, `治理文档 ${docRel} 存在且非空`)
 }
+
+// 4b. RELEASING.md 引用的清理脚本路径必须真实存在
+const cleanupScriptRel = "scripts/archive/cleanup-release-assets.mjs"
+log(existsSync(resolve(REPO_ROOT, cleanupScriptRel)), `清理脚本 ${cleanupScriptRel} 存在`)
 
 // 5. docs-site/README.md 功能页篇数与 features/*.md 及 astro.config.mjs sidebar 1:1 对齐
 const featuresDir = resolve(REPO_ROOT, "docs-site/src/content/docs/features")
@@ -98,6 +109,57 @@ if (existsSync(featuresDir) && existsSync(astroConfigPath) && existsSync(docsRea
     countMatches,
     `docs-site/README.md 功能页计数 (${claimedTreeCount ?? "缺失"}/${claimedSummaryCount ?? "缺失"}) === ${featureSlugs.length}`,
   )
+
+  // 5b. docs-site 根页面与 dev/ 页面存在性 + 内部 Markdown 链接断链检查
+  const docsContentRoot = resolve(REPO_ROOT, "docs-site/src/content/docs")
+  for (const requiredPage of ["index.md", "download.md", "quickstart.md", "dev/architecture.md", "dev/concepts.md", "dev/build.md"]) {
+    log(existsSync(resolve(docsContentRoot, requiredPage)), `docs-site 必需页面存在: ${requiredPage}`)
+  }
+
+  function walkMd(dir, out = []) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = resolve(dir, entry.name)
+      if (entry.isDirectory()) walkMd(full, out)
+      else if (entry.name.endsWith(".md")) out.push(full)
+    }
+    return out
+  }
+
+  function resolveInternalDocTarget(sourceFile, rawHref) {
+    const clean = rawHref.split("#")[0].split("?")[0].trim()
+    if (!clean) return true
+    if (clean.startsWith("/niko-buddy/")) {
+      const slug = clean.slice("/niko-buddy/".length).replace(/\/+$/, "")
+      if (!slug) return existsSync(resolve(docsContentRoot, "index.md"))
+      return (
+        existsSync(resolve(docsContentRoot, `${slug}.md`)) ||
+        existsSync(resolve(docsContentRoot, slug, "index.md"))
+      )
+    }
+    const baseDir = clean.startsWith("/") ? docsContentRoot : dirname(sourceFile)
+    const relTarget = clean.startsWith("/") ? clean.slice(1) : clean
+    const candidate = resolve(baseDir, relTarget)
+    const normalized = candidate.replace(/\/+$/, "")
+    return (
+      existsSync(candidate) ||
+      existsSync(`${normalized}.md`) ||
+      existsSync(resolve(normalized, "index.md"))
+    )
+  }
+
+  const mdFiles = walkMd(docsContentRoot)
+  const brokenLinks = []
+  for (const mdFile of mdFiles) {
+    const rawText = readFileSync(mdFile, "utf8").replace(/```[\s\S]*?```/g, "")
+    for (const match of rawText.matchAll(/!?\[[^\]]*\]\(([^)]+)\)/g)) {
+      const target = match[1].trim().split(/\s+/)[0]
+      if (/^(https?:|mailto:|tel:|#)/i.test(target)) continue
+      if (!resolveInternalDocTarget(mdFile, target)) {
+        brokenLinks.push(`${mdFile.slice(docsContentRoot.length + 1)} -> ${target}`)
+      }
+    }
+  }
+  log(brokenLinks.length === 0, `docs-site 内部链接校验 (扫描 ${mdFiles.length} 页, 断链 ${brokenLinks.length})${brokenLinks.length ? ": " + brokenLinks.slice(0, 5).join(", ") : ""}`)
 } else {
   log(false, "docs-site features/astro.config.mjs/README.md 缺失")
 }

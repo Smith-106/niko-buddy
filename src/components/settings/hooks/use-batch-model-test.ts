@@ -97,35 +97,7 @@ export function useBatchModelTest(
         }
 
         if (!isActive()) return
-        const successCount = results.filter((r) => r.ok).length
-        const allSuccess = successCount === modelsToTest.length
-
-        if (allSuccess) {
-          setModelTestState({
-            loading: false,
-            success: true,
-            message: t("settings.sections.llm.testModelsAllSuccess", {
-              count: successCount,
-              total: modelsToTest.length,
-            }),
-          })
-        } else {
-          const failedModels = results.filter((r) => !r.ok)
-          const failedModelNames = failedModels.map((r) => r.model)
-          const failedMessages = failedModels
-            .map((r) => `${r.model}: ${r.error}`)
-            .join("； ")
-          setModelTestState({
-            loading: false,
-            success: false,
-            message: t("settings.sections.llm.testModelsPartialFailed", {
-              success: successCount,
-              total: modelsToTest.length,
-              failed: failedMessages,
-            }),
-            failedModels: failedModelNames,
-          })
-        }
+        setModelTestState(buildBatchModelTestOutcome(results, modelsToTest.length, t))
       } catch (error) {
         if (!isActive()) return
         setModelTestState({
@@ -180,5 +152,31 @@ export function useBatchModelTest(
     retryFailed,
     clearTestState,
     removeFailedModel,
+  }
+}
+
+function buildBatchModelTestOutcome(
+  results: Array<{ model: string; ok: boolean; error?: string }>,
+  total: number,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): BatchModelTestState {
+  const successCount = results.filter((r) => r.ok).length
+  if (successCount === total) {
+    return {
+      loading: false,
+      success: true,
+      message: t("settings.sections.llm.testModelsAllSuccess", { count: successCount, total }),
+    }
+  }
+  const failedModels = results.filter((r) => !r.ok)
+  return {
+    loading: false,
+    success: false,
+    message: t("settings.sections.llm.testModelsPartialFailed", {
+      success: successCount,
+      total,
+      failed: failedModels.map((r) => `${r.model}: ${r.error}`).join("； "),
+    }),
+    failedModels: failedModels.map((r) => r.model),
   }
 }

@@ -1546,4 +1546,46 @@ describe("W2-3 & W3-03: MainControl 阶段 2 opt-in MCP 确认式写门面（cre
       resolvedThreads: ["旧线"],
     })
   })
+
+  it("覆盖 canon_query entityIds/predicates 过滤与 gate/audit/write 默认加载出错降级路径", async () => {
+    const snapshots: ChapterSnapshot[] = [
+      makeChapterSnapshot({
+        chapterNumber: 2,
+        summary: "第2章",
+        characters: ["林渊", "苏砚"],
+        newCanonFacts: ["林渊：持有玄铁令", "苏砚：进入南门", "路人：无关事实"],
+      }),
+    ]
+    const tools = createMainControlMcpTools(PROJECT, {
+      queryCanonEdges: async () => [],
+      loadAllSnapshots: async () => snapshots,
+      loadProjectionStatusLedger: async () => makeProjectionStatusLedger({}),
+      runMechanicalGateForMcp: async () => {
+        throw new Error("gate exploded")
+      },
+      runAuditLongformHealth: async () => {
+        throw new Error("audit exploded")
+      },
+    })
+
+    const multi = JSON.parse(await toolByName(tools, "canon_query").execute({
+      entityIds: ["林渊", "苏砚"],
+      predicates: ["玄铁"],
+    }))
+    expect(multi.source).toBe("committed_snapshots_fallback")
+    expect(multi.total).toBe(1)
+    expect(multi.facts[0].subject).toBe("林渊")
+
+    const defaultCanon = JSON.parse(await toolByName(
+      createMainControlMcpTools("/nonexistent-cov-proj", { queryCanonEdges: async () => [] }),
+      "canon_query",
+    ).execute({ subject: "无人" }))
+    expect(defaultCanon.source).toBe("committed_snapshots_fallback")
+
+    expect(await toolByName(tools, "gate_check_mechanical").execute({ text: "测试正文" })).toContain("gate exploded")
+    expect(await toolByName(tools, "audit_longform_health").execute({})).toContain("audit exploded")
+
+    const defaultWriteTools = createMainControlMcpWriteTools("/nonexistent-cov-proj")
+    expect(await toolByName(defaultWriteTools, "director_commit_phase").execute({ expectedPhase: "idea" })).toContain("错误：")
+  })
 })

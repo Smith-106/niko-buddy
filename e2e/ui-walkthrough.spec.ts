@@ -2,14 +2,15 @@ import { test, expect } from "@playwright/test"
 import { expandNavGroups } from "./nav"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
 
-// 16 activeView 全 UI 实操检验（波 3 执行资产）
+// 20 activeView（18 sidebar + 2 页内 tab）全 UI 实操检验（波 3 执行资产）
 // 断言：① 侧栏导航可进入每个视图；② 视图容器渲染出关键元素；③ 全程无 console error / pageerror。
 
-// sidebar 直接导航的 14 个视图（writingSkillLibrary/skillFavorites 在 skillLibrary 页内 tab）
+// sidebar 直接导航的 18 个视图（writingSkillLibrary/skillFavorites 在 skillLibrary 页内 tab）
 const SIDEBAR_VIEWS = [
+  "workbench",
   "wiki",
+  "director",
   "sources",
-  "search",
   "graph",
   "lint",
   "soul",
@@ -18,7 +19,10 @@ const SIDEBAR_VIEWS = [
   "bookAnalysis",
   "canonEditor",
   "backupExport",
+  "diagnosticsCenter",
   "reviewCenter",
+  "dataManager",
+  "search",
   "trash",
   "settings",
 ]
@@ -35,7 +39,7 @@ test.beforeEach(async ({ page }) => {
   await expandNavGroups(page)
 })
 
-test("14 sidebar 视图导航 + 渲染 + 无 console error", async ({ page }) => {
+test("18 sidebar 视图导航 + 渲染 + 无 console error", async ({ page }) => {
   const errors = collectErrors(page)
 
   for (const view of SIDEBAR_VIEWS) {

@@ -622,4 +622,104 @@ describe("planning-write-tools — 新增 3 工具 Parser 向后兼容再导出�
       "未知参数 `extra`",
     )
   })
+
+  it("覆盖 director/compass/foreshadowing/subplot 碰撞 ID、缺名拒写与默认锁时间路径", async () => {
+    const donePipeline = createDirectorPipeline()
+    donePipeline.currentPhase = "chapters"
+    donePipeline.statuses = {
+      idea: "done",
+      world: "done",
+      character: "done",
+      outline: "done",
+      chapters: "done",
+    }
+    let savedIdeaTitle = ""
+    const alreadyDone = await runDirectorCommitPhase(
+      "/proj",
+      { idea: { title: "新书名" } },
+      {
+        withLock: passThroughLock,
+        loadDirectorPersisted: async () => ({
+          fileVersion: 1,
+          state: donePipeline,
+          ideaInput: { title: "旧书", genre: "仙侠", coreConflict: "求道" },
+        }),
+        collectProjectSnapshot: async (_pp, idea) => ({
+          idea,
+          worldComplete: true,
+          protagonistNamed: true,
+          antagonistNamed: true,
+          frameworkChosen: true,
+          volumesPlanned: true,
+          firstChapterReady: true,
+        }),
+        loadWorldBlueprint: async () => null,
+        saveDirectorPersisted: async (_pp, data) => {
+          savedIdeaTitle = data.ideaInput.title
+        },
+      },
+    )
+    expect(alreadyDone.alreadyCompleted).toBe(true)
+    expect(alreadyDone.persisted).toBe(true)
+    expect(savedIdeaTitle).toBe("新书名")
+
+    await expect(
+      runDirectorCommitPhase("/proj", { expectedPhase: "idea" }, {
+        withLock: passThroughLock,
+        loadDirectorPersisted: async () => ({
+          fileVersion: 1,
+          state: donePipeline,
+          ideaInput: { title: "旧书", genre: "仙侠", coreConflict: "求道" },
+        }),
+      }),
+    ).rejects.toThrow("expectedPhase 不匹配")
+
+    const deriveSpy = vi.fn(async (_pp: string, wt = "fantasy"): Promise<WorldBlueprint> => ({
+      version: "1.0",
+      worldType: wt,
+      layers: { axioms: ["灵脉"] },
+      crossRefs: [],
+    }))
+    await runDirectorUpsertWorld(
+      "/proj",
+      { deriveFromEntities: true, fillMissingRequired: false },
+      {
+        loadWorldBlueprint: async () => null,
+        saveWorldBlueprint: async () => {},
+        deriveWorldBlueprint: deriveSpy,
+        loadDirectorPersisted: async () => {
+          throw new Error("no director")
+        },
+      },
+    )
+    expect(deriveSpy).toHaveBeenCalledTimes(1)
+
+    let fsStore: ForeshadowingStore = createEmptyForeshadowingStore()
+    const fsDeps = {
+      loadForeshadowingTracker: async () => fsStore,
+      saveForeshadowingTracker: async (_pp: string, next: ForeshadowingStore) => {
+        fsStore = next
+      },
+    }
+    const fs1 = await runForeshadowingUpsert("/proj", { name: "铜铃" }, fsDeps)
+    expect(fs1.item.id).toMatch(/^fs_/)
+    const dupDigestId = fs1.item.id
+    fsStore.items[0] = { ...fsStore.items[0], name: "改名占位" }
+    const fs2 = await runForeshadowingUpsert("/proj", { name: "铜铃", advancedChapters: [2] }, fsDeps)
+    expect(fs2.item.id).toBe(`${dupDigestId}_2`)
+    await expect(runForeshadowingUpsert("/proj", { id: "fs_missing" }, fsDeps)).rejects.toThrow("必须提供 `name`")
+
+    let spStore: SubplotBoardStore = createEmptySubplotBoardStore()
+    const spDeps = {
+      loadSubplotBoard: async () => spStore,
+      saveSubplotBoard: async (_pp: string, next: SubplotBoardStore) => {
+        spStore = next
+      },
+    }
+    const sp1 = await runSubplotUpsert("/proj", { title: "暗线甲" }, spDeps)
+    spStore.items[0] = { ...spStore.items[0], title: "改标题占位" }
+    const sp2 = await runSubplotUpsert("/proj", { title: "暗线甲", progressEntry: "线索1" }, spDeps)
+    expect(sp2.item.id).toBe(`${sp1.item.id}_2`)
+    await expect(runSubplotUpsert("/proj", { id: "sp_missing" }, spDeps)).rejects.toThrow("必须提供 `title`")
+  })
 })

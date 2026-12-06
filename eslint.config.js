@@ -51,8 +51,8 @@ export default tseslint.config(
 
   // 分层高信号代码质量/安全规则（Tier 1 error + Tier 2 warn）。
   // 注意：eslint-plugin-react-hooks v7 的 configs.recommended 含 React Compiler 规则，
-  // 此处仅显式启用核心规则，严禁展开 recommended；reportUnusedDisableDirectives 保持 off
-  // 以兼容未启用规则的既有 eslint-disable 注释。
+  // 此处仅显式启用核心规则，严禁展开 recommended；reportUnusedDisableDirectives 设为 error
+  // 以捕获失效或多余的 eslint-disable 注释。
   {
     files: ['src/**/*.{ts,tsx,js,jsx}'],
     linterOptions: { reportUnusedDisableDirectives: 'error' },
@@ -83,6 +83,24 @@ export default tseslint.config(
           message: 'Use getHttpFetch() from "@/lib/tauri-fetch" instead of bare fetch().',
         },
       ],
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@tauri-apps/plugin-http',
+              message: 'Use getHttpFetch() or getTauriPluginFetch() from "@/lib/tauri-fetch" instead of importing @tauri-apps/plugin-http directly.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "ImportExpression[source.value='@tauri-apps/plugin-http']",
+          message: 'Use getHttpFetch() or getTauriPluginFetch() from "@/lib/tauri-fetch" instead of importing @tauri-apps/plugin-http directly.',
+        },
+      ],
       // Tier 2（warn）：依赖数组完整性与显式 any 渐进收口
       'react-hooks/exhaustive-deps': 'warn',
       '@typescript-eslint/no-explicit-any': 'warn',
@@ -99,14 +117,18 @@ export default tseslint.config(
     rules: {
       '@typescript-eslint/no-explicit-any': 'off',
       'no-restricted-globals': 'off',
+      'no-restricted-imports': 'off',
+      'no-restricted-syntax': 'off',
     },
   },
 
-  // tauri-fetch 本身是出站 HTTP 封装底座，允许内部处理原生 fetch 与回退
+  // tauri-fetch 本身是出站 HTTP 封装底座，允许内部处理原生 fetch、plugin-http 与回退
   {
     files: ['src/lib/tauri-fetch.ts'],
     rules: {
       'no-restricted-globals': 'off',
+      'no-restricted-imports': 'off',
+      'no-restricted-syntax': 'off',
     },
   },
 

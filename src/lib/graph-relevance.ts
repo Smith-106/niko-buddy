@@ -282,9 +282,9 @@ async function buildGraphInternal(projectPath: string, dataVersion: number): Pro
     nodes.set(raw.id, {
       id: raw.id, title: raw.title, type: raw.type, path: raw.path,
       sources: Object.freeze([...raw.sources]),
-      outLinks: Object.freeze(outLinks.get(raw.id) ?? new Set<string>()), /* v8 ignore start */ /* v8 ignore stop */
-      inLinks: Object.freeze(inLinks.get(raw.id) ?? new Set<string>()), /* v8 ignore start */ /* v8 ignore stop */
-      relationEdges: Object.freeze(relEdges.get(raw.id) ?? []), /* v8 ignore start */ /* v8 ignore stop */
+      outLinks: Object.freeze(outLinks.get(raw.id) ?? new Set<string>()),
+      inLinks: Object.freeze(inLinks.get(raw.id) ?? new Set<string>()),
+      relationEdges: Object.freeze(relEdges.get(raw.id) ?? []),
     })
   }
 

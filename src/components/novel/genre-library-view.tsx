@@ -179,52 +179,73 @@ export function GenreLibraryView({ projectPath, snapshot: snapshotOverride }: Ge
         ) : null}
       </div>
 
-      <div data-testid="genre-snapshot" className="rounded-md border border-border bg-background px-3 py-2">
-        <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-          <Database className="h-3.5 w-3.5" />
-          本项目题材文件
-          <span className="sr-only">genre_base.json</span>
-        </div>
-        {loading ? (
-          <p data-testid="genre-snapshot-loading" className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
-            <Loader2 className="h-3 w-3 animate-spin" />
-            正在读取题材基底库…
-          </p>
-        ) : snapshot !== null && snapshot.present ? (
-          <dl className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-            <div className="flex gap-1">
-              <dt>状态：</dt>
-              <dd data-testid="genre-snapshot-present">已生成</dd>
-            </div>
-            <div className="flex gap-1">
-              <dt>条目数：</dt>
-              <dd data-testid="genre-snapshot-count">{snapshot.entryCount} 条</dd>
-            </div>
-            <div className="flex gap-1">
-              <dt>内容哈希：</dt>
-              <dd data-testid="genre-snapshot-hash" className="font-mono">
-                {snapshot.contentHash ?? "未知"}
-              </dd>
-            </div>
-          </dl>
-        ) : (
-          <div className="mt-1">
-            <p data-testid="genre-empty" className="text-xs text-muted-foreground">
-              未生成
-              <span className="sr-only">
-                {projectPath === ""
-                  ? "（未指定项目路径）"
-                  : "（本项目尚未生成 `.novel/asset-library/genre_base.json`）"}
-              </span>
-            </p>
-            {snapshotError !== null ? (
-              <p data-testid="genre-snapshot-error" className="mt-1 text-xs text-destructive">
-                读取失败：{snapshotError}
-              </p>
-            ) : null}
-          </div>
-        )}
-      </div>
+      <GenreSnapshotSection
+        loading={loading}
+        snapshot={snapshot}
+        snapshotError={snapshotError}
+        projectPath={projectPath}
+      />
     </ReportPage>
+  )
+}
+
+function GenreSnapshotSection({
+  loading,
+  snapshot,
+  snapshotError,
+  projectPath,
+}: {
+  loading: boolean
+  snapshot: AssetLibrarySnapshot | null
+  snapshotError: string | null
+  projectPath: string
+}) {
+  return (
+    <div data-testid="genre-snapshot" className="rounded-md border border-border bg-background px-3 py-2">
+      <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+        <Database className="h-3.5 w-3.5" />
+        本项目题材文件
+        <span className="sr-only">genre_base.json</span>
+      </div>
+      {loading ? (
+        <p data-testid="genre-snapshot-loading" className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          正在读取题材基底库…
+        </p>
+      ) : snapshot !== null && snapshot.present ? (
+        <dl className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          <div className="flex gap-1">
+            <dt>状态：</dt>
+            <dd data-testid="genre-snapshot-present">已生成</dd>
+          </div>
+          <div className="flex gap-1">
+            <dt>条目数：</dt>
+            <dd data-testid="genre-snapshot-count">{snapshot.entryCount} 条</dd>
+          </div>
+          <div className="flex gap-1">
+            <dt>内容哈希：</dt>
+            <dd data-testid="genre-snapshot-hash" className="font-mono">
+              {snapshot.contentHash ?? "未知"}
+            </dd>
+          </div>
+        </dl>
+      ) : (
+        <div className="mt-1">
+          <p data-testid="genre-empty" className="text-xs text-muted-foreground">
+            未生成
+            <span className="sr-only">
+              {projectPath === ""
+                ? "（未指定项目路径）"
+                : "（本项目尚未生成 `.novel/asset-library/genre_base.json`）"}
+            </span>
+          </p>
+          {snapshotError !== null ? (
+            <p data-testid="genre-snapshot-error" className="mt-1 text-xs text-destructive">
+              读取失败：{snapshotError}
+            </p>
+          ) : null}
+        </div>
+      )}
+    </div>
   )
 }

@@ -99,91 +99,24 @@ export function ConversationTabs({ onAbortStream }: { onAbortStream: (convId: st
           </span>
         ) : (
           <div role="tablist" className="flex items-center gap-2">
-            {sorted.map((conv) => {
-            const isActive = conv.id === activeConversationId
-            const isThisStreaming = conv.id in streamingContents
-            const msgCount = getMessageCount(conv.id)
-            return (
-              <div
+            {sorted.map((conv) => (
+              <ConversationTabItem
                 key={conv.id}
-                role="tab"
-                tabIndex={0}
-                aria-selected={isActive}
-                // IS-006/A11Y-008 (odyssey-ui): outer was a <button> with a
-                // nested <span onClick> delete — nested interactive elements
-                // are invalid HTML and the delete was keyboard-unreachable.
-                // Switched to a div[role=tab] so the delete can be a real
-                // focusable <button>. Enter/Space activates the tab (W3C ARIA
-                // Pattern for tabs). focus-visible ring restored.
-                className={`group flex shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring ${
-                  isActive
-                    ? "border-primary/40 bg-background text-foreground elevation-1"
-                    : "border-border bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground"
-                }`}
-                onClick={() => setActiveConversation(conv.id)}
-                onKeyDown={(e) => {
-                  /* v8 ignore next */
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault()
-                    setActiveConversation(conv.id)
-                  }
-                }}
+                conv={conv}
+                isActive={conv.id === activeConversationId}
+                isThisStreaming={conv.id in streamingContents}
+                msgCount={getMessageCount(conv.id)}
+                isHovered={hoveredId === conv.id}
+                armed={confirmDeleteId === conv.id}
+                confirmLabel={t("chat.confirmShort")}
+                onSelect={() => setActiveConversation(conv.id)}
                 onMouseEnter={() => setHoveredId(conv.id)}
                 onMouseLeave={() => setHoveredId(null)}
-                title={conv.title}
-              >
-                {isThisStreaming && <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />}
-                <span className="max-w-[140px] truncate font-medium">
-                  {getConversationTabTitle(conv.title, 10)}
-                </span>
-                <span className="hidden text-xs tabular-nums text-muted-foreground @md:inline">{msgCount}</span>
-                <span className="hidden text-xs tabular-nums text-muted-foreground @md:inline">{formatDate(conv.updatedAt)}</span>
-                {/*
-                 * MI-002/MI-009 (odyssey-ui): delete button.
-                 * - Real <button> with aria-label (was <span onClick> — AT + keyboard blind).
-                 * - Visible on hover AND focus-within AND when active, so touch users
-                 *   who can't hover still get it on the active tab (touch fallback).
-                 * - Two-step confirm: first click arms (icon → "确认?" text), second
-                 *   click within the same tab deletes. Leaving the tab resets.
-                 */}
-                {(() => {
-                  const armed = confirmDeleteId === conv.id
-                  const visible = hoveredId === conv.id || isActive || armed
-                  // ui-audit-20261016 P0-B5（F-A3，WCAG 2.1.1）：旧实现在不可见时直接
-                  // `return null`，键盘用户 Tab 永远到不了删除钮。改为常渲染 + opacity
-                  // 隐藏（隐藏时 pointer-events-none，避免看不见的点击区）；获得焦点
-                  // 或所属行内出现焦点时重新显现。
-                  return (
-                    <button
-                      type="button"
-                      aria-label={armed ? "确认删除该会话" : "删除该会话"}
-                      title={armed ? "再次点击确认删除" : "删除该会话"}
-                      className={`shrink-0 rounded p-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${visible ? "opacity-100" : "pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"} ${
-                        armed
-                          ? "bg-destructive/10 px-1.5 text-destructive"
-                          : "text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                      }`}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        if (armed) {
-                          handleDeleteConversation(conv.id, onAbortStream)
-                        } else {
-                          setConfirmDeleteId(conv.id)
-                        }
-                      }}
-                      onBlur={() => setConfirmDeleteId((cur) => (cur === conv.id ? null : cur))}
-                    >
-                      {armed ? (
-                        <span className="text-xs font-medium">{t("chat.confirmShort")}</span>
-                      ) : (
-                        <Trash2 className="h-3 w-3 shrink-0" />
-                      )}
-                    </button>
-                  )
-                })()}
-              </div>
-            )
-            })}
+                onDeleteClick={() => handleDeleteConversation(conv.id, onAbortStream)}
+                onArmDelete={() => setConfirmDeleteId(conv.id)}
+                onBlurDelete={() => setConfirmDeleteId((cur) => (cur === conv.id ? null : cur))}
+              />
+            ))}
           </div>
         )}
       </div>
@@ -192,6 +125,98 @@ export function ConversationTabs({ onAbortStream }: { onAbortStream: (convId: st
           {deleteFileError}
         </p>
       ) : null}
+    </div>
+  )
+}
+
+interface ConversationTabItemProps {
+  conv: { id: string; title: string; updatedAt: number }
+  isActive: boolean
+  isThisStreaming: boolean
+  msgCount: number
+  isHovered: boolean
+  armed: boolean
+  confirmLabel: string
+  onSelect: () => void
+  onMouseEnter: () => void
+  onMouseLeave: () => void
+  onDeleteClick: () => void
+  onArmDelete: () => void
+  onBlurDelete: () => void
+}
+
+function ConversationTabItem({
+  conv,
+  isActive,
+  isThisStreaming,
+  msgCount,
+  isHovered,
+  armed,
+  confirmLabel,
+  onSelect,
+  onMouseEnter,
+  onMouseLeave,
+  onDeleteClick,
+  onArmDelete,
+  onBlurDelete,
+}: ConversationTabItemProps) {
+  const visible = isHovered || isActive || armed
+  return (
+    <div
+      role="tab"
+      tabIndex={0}
+      aria-selected={isActive}
+      // IS-006/A11Y-008 (odyssey-ui): outer was a <button> with a
+      // nested <span onClick> delete — nested interactive elements
+      // are invalid HTML and the delete was keyboard-unreachable.
+      // Switched to a div[role=tab] so the delete can be a real
+      // focusable <button>. Enter/Space activates the tab (W3C ARIA
+      // Pattern for tabs). focus-visible ring restored.
+      className={`group flex shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring ${
+        isActive
+          ? "border-primary/40 bg-background text-foreground elevation-1"
+          : "border-border bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground"
+      }`}
+      onClick={onSelect}
+      onKeyDown={(e) => {
+        /* v8 ignore next */
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault()
+          onSelect()
+        }
+      }}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+      title={conv.title}
+    >
+      {isThisStreaming && <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />}
+      <span className="max-w-[140px] truncate font-medium">
+        {getConversationTabTitle(conv.title, 10)}
+      </span>
+      <span className="hidden text-xs tabular-nums text-muted-foreground @md:inline">{msgCount}</span>
+      <span className="hidden text-xs tabular-nums text-muted-foreground @md:inline">{formatDate(conv.updatedAt)}</span>
+      <button
+        type="button"
+        aria-label={armed ? "确认删除该会话" : "删除该会话"}
+        title={armed ? "再次点击确认删除" : "删除该会话"}
+        className={`shrink-0 rounded p-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${visible ? "opacity-100" : "pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"} ${
+          armed
+            ? "bg-destructive/10 px-1.5 text-destructive"
+            : "text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+        }`}
+        onClick={(e) => {
+          e.stopPropagation()
+          if (armed) onDeleteClick()
+          else onArmDelete()
+        }}
+        onBlur={onBlurDelete}
+      >
+        {armed ? (
+          <span className="text-xs font-medium">{confirmLabel}</span>
+        ) : (
+          <Trash2 className="h-3 w-3 shrink-0" />
+        )}
+      </button>
     </div>
   )
 }

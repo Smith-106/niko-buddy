@@ -33,11 +33,12 @@ async function boot(page: Page): Promise<void> {
   await expandNavGroups(page)
 }
 
-// 与 ui-walkthrough.spec.ts 同口径的 14 个侧栏视图（横向覆盖面）
+// 与 ui-walkthrough.spec.ts 同口径的 18 个侧栏视图（横向覆盖面）
 const SIDEBAR_VIEWS = [
+  "workbench",
   "wiki",
+  "director",
   "sources",
-  "search",
   "graph",
   "lint",
   "soul",
@@ -46,7 +47,10 @@ const SIDEBAR_VIEWS = [
   "bookAnalysis",
   "canonEditor",
   "backupExport",
+  "diagnosticsCenter",
   "reviewCenter",
+  "dataManager",
+  "search",
   "trash",
   "settings",
 ]
@@ -234,7 +238,7 @@ test.describe("面板滚动与布局回归", () => {
     expect(text).toMatch(/个技能/)
   })
 
-  test("GENERALIZE：全部 14 个 sidebar 视图均无整页泄露", async ({ page }) => {
+  test("GENERALIZE：全部 18 个 sidebar 视图均无整页泄露", async ({ page }) => {
     await boot(page)
     const leaks: string[] = []
     for (const view of SIDEBAR_VIEWS) {

@@ -128,18 +128,7 @@ export function ModuleHeatmapView(props: ModuleHeatmapViewProps = {}) {
 
   const toBuckets = useCallback(
     (ids: readonly string[]): RenderedLaneBucket[] =>
-      ids.flatMap((stageId) => {
-        const stage = MODULE_ATLAS.stages.find((s) => s.id === stageId)
-        if (!stage) return []
-        const candidates = filterAndSortLaneModules(
-          modulesByLane.get(stageId) ?? [],
-          heat,
-          query,
-          statusFilter,
-          activeCutoff,
-        )
-        return candidates.length > 0 ? [{ stageId, stageLabel: stage.label, candidates }] : []
-      }),
+      buildHeatmapLaneBuckets(ids, modulesByLane, heat, query, statusFilter, activeCutoff),
     [modulesByLane, heat, query, statusFilter, activeCutoff],
   )
 
@@ -190,22 +179,74 @@ export function ModuleHeatmapView(props: ModuleHeatmapViewProps = {}) {
           onJumpToPipeline={handleJumpToPipeline}
         />
 
-        <div className="flex flex-col gap-2">
-          <ModuleHeatmapDrill
-            entry={selectedEntry}
-            heat={selectedHeat}
-            stages={MODULE_ATLAS.stages}
-            selectedLog={selectedLog}
-            inboundPaths={selectedEntry ? (reverse.get(selectedEntry.p) ?? []) : []}
-            atlasModules={MODULE_ATLAS.modules}
-            onSelect={handleSelectModule}
-            onJumpToPipeline={handleJumpToPipeline}
-          />
-          <ModuleHeatmapUnwired unwired={unwired} onSelect={handleSelectModule} />
-        </div>
+        <HeatmapRightColumn
+          entry={selectedEntry}
+          heat={selectedHeat}
+          selectedLog={selectedLog}
+          inboundPaths={selectedEntry ? (reverse.get(selectedEntry.p) ?? []) : []}
+          unwired={unwired}
+          onSelect={handleSelectModule}
+          onJumpToPipeline={handleJumpToPipeline}
+        />
       </div>
 
       <HeatmapSessionLog log={log} />
+    </div>
+  )
+}
+
+function buildHeatmapLaneBuckets(
+  ids: readonly string[],
+  modulesByLane: ReturnType<typeof groupAtlasByLane>,
+  heat: ReturnType<typeof aggregateHeat>,
+  query: string,
+  statusFilter: HeatmapStatusFilter,
+  activeCutoff: number,
+): RenderedLaneBucket[] {
+  return ids.flatMap((stageId) => {
+    const stage = MODULE_ATLAS.stages.find((s) => s.id === stageId)
+    if (!stage) return []
+    const candidates = filterAndSortLaneModules(
+      modulesByLane.get(stageId) ?? [],
+      heat,
+      query,
+      statusFilter,
+      activeCutoff,
+    )
+    return candidates.length > 0 ? [{ stageId, stageLabel: stage.label, candidates }] : []
+  })
+}
+
+function HeatmapRightColumn({
+  entry,
+  heat,
+  selectedLog,
+  inboundPaths,
+  unwired,
+  onSelect,
+  onJumpToPipeline,
+}: {
+  entry: Parameters<typeof ModuleHeatmapDrill>[0]["entry"]
+  heat: Parameters<typeof ModuleHeatmapDrill>[0]["heat"]
+  selectedLog: Parameters<typeof ModuleHeatmapDrill>[0]["selectedLog"]
+  inboundPaths: Parameters<typeof ModuleHeatmapDrill>[0]["inboundPaths"]
+  unwired: Parameters<typeof ModuleHeatmapUnwired>[0]["unwired"]
+  onSelect: (path: string) => void
+  onJumpToPipeline: (stageId: string) => void
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <ModuleHeatmapDrill
+        entry={entry}
+        heat={heat}
+        stages={MODULE_ATLAS.stages}
+        selectedLog={selectedLog}
+        inboundPaths={inboundPaths}
+        atlasModules={MODULE_ATLAS.modules}
+        onSelect={onSelect}
+        onJumpToPipeline={onJumpToPipeline}
+      />
+      <ModuleHeatmapUnwired unwired={unwired} onSelect={onSelect} />
     </div>
   )
 }

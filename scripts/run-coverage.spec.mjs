@@ -8,6 +8,7 @@ import {
   SERIAL_SCAN_SPECS,
   TARGET_THRESHOLDS,
   buildCoverageSteps,
+  computeCoverageGapTelemetry,
   extractCoverageMetrics,
   main as runCoverageMain,
   parseRunCoverageArgs,
@@ -162,8 +163,11 @@ describe("run-coverage: writeCoverageBaseline & CLI fail-closed", () => {
       baselinePath: "a.json",
       writeBaseline: true,
       fromSummaryPath: "s.json",
+      strictTarget: false,
       error: null,
     })
+    expect(parseRunCoverageArgs(["--strict-target", "--write-baseline"]).error).toContain("不能同时使用")
+    expect(parseRunCoverageArgs(["--from-summary=s.json"]).error).toContain("需配合")
 
     const missing = join(tmpdir(), "nonexistent-coverage-baseline-xyz.json")
     const origError = console.error
@@ -172,6 +176,46 @@ describe("run-coverage: writeCoverageBaseline & CLI fail-closed", () => {
       expect(runCoverageMain(["--baseline", missing], ROOT)).toBe(1)
     } finally {
       console.error = origError
+    }
+  })
+
+  it("evaluates offline --from-summary with --strict-target and --baseline plus gap telemetry", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cov-strict-"))
+    const logs = []
+    const errors = []
+    const warns = []
+    const origLog = console.log
+    const origError = console.error
+    const origWarn = console.warn
+    console.log = (msg) => logs.push(String(msg))
+    console.error = (msg) => errors.push(String(msg))
+    console.warn = (msg) => warns.push(String(msg))
+    try {
+      const summaryPath = join(dir, "summary.json")
+      const baselinePath = join(dir, "baseline.json")
+      const belowTarget = { statements: 96.6, branches: 91.4, functions: 97.8, lines: 97.5 }
+      writeFileSync(summaryPath, JSON.stringify(makeSummary(belowTarget)), "utf8")
+      writeFileSync(baselinePath, JSON.stringify(belowTarget), "utf8")
+
+      const gaps = computeCoverageGapTelemetry(makeSummary(belowTarget).total)
+      expect(gaps).toHaveLength(4)
+      expect(gaps[0]).toMatchObject({ key: "statements", deltaPct: -3.3, uncoveredToTarget: 33 })
+
+      expect(runCoverageMain(["--strict-target", "--from-summary", summaryPath], dir)).toBe(1)
+      expect(logs.some((m) => m.includes("delta_to_target"))).toBe(true)
+      expect(errors.some((m) => m.includes("未达到严格目标阈值: branches"))).toBe(true)
+
+      expect(runCoverageMain(["--baseline", baselinePath, "--from-summary", summaryPath], dir)).toBe(0)
+      expect(warns.some((m) => m.includes("below target thresholds"))).toBe(true)
+
+      writeFileSync(summaryPath, JSON.stringify(makeSummary(TARGET_THRESHOLDS)), "utf8")
+      expect(runCoverageMain(["--strict-target", "--from-summary", summaryPath], dir)).toBe(0)
+      expect(logs.some((m) => m.includes("PASS: meets full target thresholds"))).toBe(true)
+    } finally {
+      console.log = origLog
+      console.error = origError
+      console.warn = origWarn
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

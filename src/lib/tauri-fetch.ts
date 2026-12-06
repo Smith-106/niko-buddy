@@ -468,6 +468,16 @@ export function getHttpFetch(): Promise<typeof globalThis.fetch> {
   return cachedFetchPromise
 }
 
+/**
+ * Dynamically load `@tauri-apps/plugin-http` and wrap its fetch with SSRF/redirect guards.
+ * Always imports the Tauri HTTP plugin without touching `cachedFetchPromise` so callers
+ * with custom fallback or epoch guards preserve exact propagation semantics.
+ */
+export async function getTauriPluginFetch(): Promise<typeof globalThis.fetch> {
+  const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http")
+  return withUrlGuard(tauriFetch as unknown as typeof globalThis.fetch, true)
+}
+
 /** Obtain a dynamically-bound guarded browser fetch (manual redirects, no SSRF bypass). */
 export function getGuardedBrowserFetch(): typeof globalThis.fetch | undefined {
   if (typeof globalThis.fetch !== "function") return undefined

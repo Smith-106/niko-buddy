@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest"
-import { validateOutlineIoContractTree } from "./outline-io-contract"
+import {
+  tryExtractOutlineModelForIoGate,
+  validateOutlineIoContractNodeShape,
+  validateOutlineIoContractTree,
+} from "./outline-io-contract"
 import {
   OUTLINE_MODEL_SCHEMA_VERSION,
   outlineChapterId,
@@ -190,5 +194,23 @@ describe("MOD-02 卷/弧/章进出口合同树验证", () => {
     const keyBefore = outlineModelContentKey(legacy)
     expect(keyBefore).not.toContain("ioContract")
     expect(validateOutlineModel(legacy)).toEqual({ ok: true, issues: [] })
+
+    expect(validateOutlineIoContractNodeShape([], "第1章")).toHaveLength(1)
+    const shapeIssues = validateOutlineIoContractNodeShape(
+      {
+        entryRequirements: { heldItems: [1], prerequisiteFacts: "bad", presentCharacters: 2 },
+        exitDeliverables: { producedItems: "bad", openedThreads: [2], stateTransitions: false },
+        threadHandovers: [null, { threadId: "", status: "bogus", dueChapter: 0 }],
+      },
+      "第2章",
+    )
+    expect(shapeIssues.length).toBeGreaterThanOrEqual(9)
+    expect(validateOutlineIoContractNodeShape({ entryRequirements: "bad", exitDeliverables: "bad", threadHandovers: "bad" }, "x")).toHaveLength(3)
+
+    expect(tryExtractOutlineModelForIoGate("")).toBeNull()
+    expect(tryExtractOutlineModelForIoGate("plain text")).toBeNull()
+    expect(tryExtractOutlineModelForIoGate("{bad json}")).toBeNull()
+    expect(tryExtractOutlineModelForIoGate("{\"volumes\": {}}")).toBeNull()
+    expect(tryExtractOutlineModelForIoGate("```json\n{\"volumes\": []}\n```")?.volumes).toEqual([])
   })
 })

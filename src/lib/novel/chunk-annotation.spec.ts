@@ -195,5 +195,16 @@ describe("chunk-annotation (64 号实施：hit-rag 标注回注闭环)", () => {
     })
     expect(updatedLegacy.annotations[0]!.reason).toBe("补充原因")
     expect(getAnnotationHistory(legacyStore, fp("旧文本"))).toHaveLength(1)
+
+    const unchangedAlias = mergeAnnotationTagAliases(updatedLegacy, { "": "无效", emptycanon: "", 同名: "同名" }, "2026-12-03T04:00:00.000Z")
+    expect(unchangedAlias).toBe(updatedLegacy)
+    const noTagAnnStore = {
+      version: 1 as const,
+      annotations: [{ chunkId: fp("无标签"), polarity: "positive" as const, chapter: 2, weight: 1 as const, createdAt: "2026-01-01T00:00:00.000Z" }],
+      lastUpdated: "2026-01-01T00:00:00.000Z",
+    }
+    const mergedExistingAlias = mergeAnnotationTagAliases(noTagAnnStore, { 旧Alias: "新Norm" }, "2026-12-03T05:00:00.000Z")
+    expect(mergeAnnotationTagAliases(mergedExistingAlias, { 旧Alias: "新Norm" }, "2026-12-03T06:00:00.000Z")).toBe(mergedExistingAlias)
+    expect(getAnnotationHistory(updatedLegacy, "nonexistent-chunk")).toEqual([])
   })
 })

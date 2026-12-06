@@ -163,5 +163,23 @@ describe("llm-schema-adapter", () => {
     const parsedDirty = parseStructuredJsonOutput<{ summary: string; characters: string[] }>(dirtyWithEmbedded)
     expect(parsedDirty.characters).toEqual(["沈舟"])
     expect(parsedDirty.summary).toContain("const y = 2")
+
+    const noSchemaBody: Record<string, unknown> = { model: "gpt-4o" }
+    expect(applyJsonSchemaOverride("openai", noSchemaBody, undefined)).toBe(noSchemaBody)
+    const unnamedBody: Record<string, unknown> = {}
+    applyJsonSchemaOverride("openai", unnamedBody, { type: "object" }, { name: "   " })
+    expect((unnamedBody.response_format as { json_schema: { name: string } }).json_schema.name).toBe("structured_output")
+    const existingRespBody: Record<string, unknown> = { text: { format: { type: "text" } } }
+    applyJsonSchemaOverride("responses", existingRespBody, sampleSchema)
+    expect((existingRespBody.text as { format: { type: string } }).format.type).toBe("text")
+    const existingOllama: Record<string, unknown> = { format: "json" }
+    applyJsonSchemaOverride("ollama", existingOllama, sampleSchema)
+    expect(existingOllama.format).toBe("json")
+
+    expect(parseStructuredJsonOutput('前言 {"a": "x\\"y", "b": [1,2]} 尾声')).toEqual({ a: 'x"y', b: [1, 2] })
+    expect(parseStructuredJsonOutput("inline ```json {\"k\":1} ``` end")).toEqual({ k: 1 })
+    expect(parseStructuredJsonOutput("```json\n{\"k\":2}\n", (v) => v as { k: number })).toEqual({ k: 2 })
+    expect(() => parseStructuredJsonOutput("{\\}")).toThrow(SyntaxError)
+    expect(() => parseStructuredJsonOutput('{"a":1}', () => false)).toThrow(SyntaxError)
   })
 })

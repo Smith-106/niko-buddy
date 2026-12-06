@@ -3,6 +3,7 @@ import {
   assertSafeUrl,
   getGuardedBrowserFetch,
   getHttpFetch,
+  getTauriPluginFetch,
   isFetchNetworkError,
   isPrivateOrReservedHostname,
   resetHttpFetchForTests,
@@ -581,5 +582,30 @@ describe("manual 3xx redirect SSRF guard", () => {
 
     vi.stubGlobal("fetch", undefined)
     expect(getGuardedBrowserFetch()).toBeUndefined()
+  })
+
+  it("W13 A-20: getTauriPluginFetch loads plugin-http with URL/redirect guard and leaves getHttpFetch cache untouched", async () => {
+    vi.stubGlobal("window", {})
+    pluginFetchMock.mockReset()
+    pluginFetchMock.mockResolvedValueOnce(new Response("plugin-direct", { status: 200 }))
+    const browserSpy = vi.fn(async () => new Response("browser", { status: 200 }))
+    vi.stubGlobal("fetch", browserSpy)
+    resetHttpFetchForTests()
+
+    const directFetch = await getTauriPluginFetch()
+    const res = await directFetch("https://api.example.com/telemetry", { method: "POST" })
+    expect(await res.text()).toBe("plugin-direct")
+    expect(pluginFetchMock).toHaveBeenCalledWith("https://api.example.com/telemetry", {
+      method: "POST",
+      maxRedirections: 0,
+    })
+
+    expect(() => directFetch("http://169.254.169.254/latest/meta-data")).toThrow(/\[SEC-02\]/)
+    expect(() => directFetch("https://127.0.0.1/admin")).toThrow(/\[SEC-02\]/)
+
+    const httpFetch = await getHttpFetch()
+    const browserRes = await httpFetch("https://api.example.com/browser")
+    expect(await browserRes.text()).toBe("browser")
+    expect(browserSpy).toHaveBeenCalledTimes(1)
   })
 })

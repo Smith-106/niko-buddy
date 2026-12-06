@@ -195,6 +195,46 @@ const CASES = [
     filePath: path.join(root, 'src', 'lib', '__boundaries_probe__', 'probe.ts'),
     code: "import { SidebarPanel } from '@/components/layout/sidebar-panel'",
   },
+  {
+    name: 'C17 eslint 豁免白名单封顶（novel-deferred<=21, shared-legacy-store<=29）且零死路径',
+    expectation: 'absent',
+    check: async () => {
+      const { default: eslintConfig } = await import('../eslint.config.js')
+      const boundariesBlock = eslintConfig.find((entry) => entry?.settings?.['boundaries/files'])
+      const groups = boundariesBlock?.settings?.['boundaries/files'] ?? []
+      const deferred = groups.find((g) => g.category === 'novel-deferred')?.pattern ?? []
+      const legacy = groups.find((g) => g.category === 'shared-legacy-store')?.pattern ?? []
+      if (deferred.length > 21) {
+        return `novel-deferred 白名单膨胀至 ${deferred.length}（上限 21）`
+      }
+      if (legacy.length > 29) {
+        return `shared-legacy-store 白名单膨胀至 ${legacy.length}（上限 29）`
+      }
+      const missing = [...deferred, ...legacy].filter((rel) => !fs.existsSync(path.join(root, rel)))
+      if (missing.length > 0) {
+        return `eslint 豁免清单存在失效路径: ${missing.join(', ')}`
+      }
+      return null
+    },
+  },
+  {
+    name: 'C18 禁止在 tauri-fetch.ts 与测试外直接导入 @tauri-apps/plugin-http',
+    expectation: 'absent',
+    check: async (eslint) => {
+      const prodProbe = path.join(root, 'src', '__boundaries_probe__', 'http_probe.ts')
+      const basePath = path.join(root, 'src', 'lib', 'tauri-fetch.ts')
+      const staticRes = await eslint.lintText("import { fetch } from '@tauri-apps/plugin-http'\nexport const f = fetch\n", { filePath: prodProbe })
+      const dynRes = await eslint.lintText("export async function f() { return import('@tauri-apps/plugin-http') }\n", { filePath: prodProbe })
+      const baseRes = await eslint.lintText("export async function f() { return import('@tauri-apps/plugin-http') }\n", { filePath: basePath })
+      const hitStatic = staticRes.flatMap((r) => r.messages).some((m) => m.ruleId === 'no-restricted-imports')
+      const hitDyn = dynRes.flatMap((r) => r.messages).some((m) => m.ruleId === 'no-restricted-syntax')
+      const baseBlocked = baseRes.flatMap((r) => r.messages).some((m) => m.ruleId === 'no-restricted-imports' || m.ruleId === 'no-restricted-syntax')
+      if (!hitStatic || !hitDyn || baseBlocked) {
+        return `HTTP 网关门禁异常 (hitStatic=${hitStatic}, hitDyn=${hitDyn}, baseBlocked=${baseBlocked})`
+      }
+      return null
+    },
+  },
 ]
 
 export async function runBoundariesCheck() {
@@ -203,7 +243,7 @@ export async function runBoundariesCheck() {
 
   for (const testCase of CASES) {
     if (testCase.check) {
-      const err = testCase.check()
+      const err = await testCase.check(eslint)
       const passed = err === null
       console.log(`${passed ? 'PASS' : 'FAIL'}  ${testCase.name} — ${passed ? '无运行时 import' : err}`)
       if (!passed) failures.push(testCase.name)

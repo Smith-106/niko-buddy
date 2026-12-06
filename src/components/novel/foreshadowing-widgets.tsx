@@ -583,63 +583,16 @@ export function ForeshadowingCard({
         <p className="mt-1 text-[11px] italic text-muted-foreground break-words">{f.notes}</p>
       ) : null}
 
-      <div className="mt-1.5 flex flex-wrap items-center gap-1">
-        <button
-          type="button"
-          disabled={saving}
-          onClick={() => onStartEdit(f)}
-          aria-label={t("novel.foreshadowing.editItem", { name: f.name })}
-          title={t("novel.foreshadowing.editItem", { name: f.name })}
-          data-testid={`foreshadowing-edit-${f.id}`}
-          className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] hover:bg-muted/40 disabled:opacity-50"
-        >
-          <Pencil className="h-3 w-3" aria-hidden="true" />
-          <span>{t("novel.foreshadowing.edit")}</span>
-        </button>
-
-        {canResolve ? (
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void onResolve(f.id)}
-            aria-label={t("novel.foreshadowing.resolveItem", { name: f.name })}
-            title={t("novel.foreshadowing.resolveItem", { name: f.name })}
-            data-testid={`foreshadowing-resolve-${f.id}`}
-            className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-success-foreground hover:bg-success/10 disabled:opacity-50"
-          >
-            <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-            <span>{t("novel.foreshadowing.resolveAction")}</span>
-          </button>
-        ) : null}
-
-        {canAbandon ? (
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void onAbandon(f.id)}
-            aria-label={t("novel.foreshadowing.abandonItem", { name: f.name })}
-            title={t("novel.foreshadowing.abandonItem", { name: f.name })}
-            data-testid={`foreshadowing-abandon-${f.id}`}
-            className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted/60 disabled:opacity-50"
-          >
-            <Ban className="h-3 w-3" aria-hidden="true" />
-            <span>{t("novel.foreshadowing.abandonAction")}</span>
-          </button>
-        ) : null}
-
-        <button
-          type="button"
-          disabled={saving}
-          onClick={() => void onDelete(f.id)}
-          aria-label={t("novel.foreshadowing.deleteItem", { name: f.name })}
-          title={t("novel.foreshadowing.deleteItem", { name: f.name })}
-          data-testid={`foreshadowing-delete-${f.id}`}
-          className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-destructive disabled:opacity-50"
-        >
-          <Trash2 className="h-3 w-3" aria-hidden="true" />
-          <span>{t("novel.foreshadowing.delete")}</span>
-        </button>
-      </div>
+      <ForeshadowingCardActions
+        item={f}
+        saving={saving}
+        canResolve={canResolve}
+        canAbandon={canAbandon}
+        onStartEdit={onStartEdit}
+        onResolve={onResolve}
+        onAbandon={onAbandon}
+        onDelete={onDelete}
+      />
 
       {isEditing ? (
         <div className="mt-2">
@@ -656,6 +609,87 @@ export function ForeshadowingCard({
           />
         </div>
       ) : null}
+    </div>
+  )
+}
+
+function ForeshadowingCardActions({
+  item: f,
+  saving,
+  canResolve,
+  canAbandon,
+  onStartEdit,
+  onResolve,
+  onAbandon,
+  onDelete,
+}: {
+  item: Foreshadowing
+  saving: boolean
+  canResolve: boolean
+  canAbandon: boolean
+  onStartEdit: (item: Foreshadowing) => void
+  onResolve: (id: string) => Promise<void>
+  onAbandon: (id: string) => Promise<void>
+  onDelete: (id: string) => Promise<void>
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+      <button
+        type="button"
+        disabled={saving}
+        onClick={() => onStartEdit(f)}
+        aria-label={t("novel.foreshadowing.editItem", { name: f.name })}
+        title={t("novel.foreshadowing.editItem", { name: f.name })}
+        data-testid={`foreshadowing-edit-${f.id}`}
+        className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] hover:bg-muted/40 disabled:opacity-50"
+      >
+        <Pencil className="h-3 w-3" aria-hidden="true" />
+        <span>{t("novel.foreshadowing.edit")}</span>
+      </button>
+
+      {canResolve ? (
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void onResolve(f.id)}
+          aria-label={t("novel.foreshadowing.resolveItem", { name: f.name })}
+          title={t("novel.foreshadowing.resolveItem", { name: f.name })}
+          data-testid={`foreshadowing-resolve-${f.id}`}
+          className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-success-foreground hover:bg-success/10 disabled:opacity-50"
+        >
+          <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+          <span>{t("novel.foreshadowing.resolveAction")}</span>
+        </button>
+      ) : null}
+
+      {canAbandon ? (
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void onAbandon(f.id)}
+          aria-label={t("novel.foreshadowing.abandonItem", { name: f.name })}
+          title={t("novel.foreshadowing.abandonItem", { name: f.name })}
+          data-testid={`foreshadowing-abandon-${f.id}`}
+          className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted/60 disabled:opacity-50"
+        >
+          <Ban className="h-3 w-3" aria-hidden="true" />
+          <span>{t("novel.foreshadowing.abandonAction")}</span>
+        </button>
+      ) : null}
+
+      <button
+        type="button"
+        disabled={saving}
+        onClick={() => void onDelete(f.id)}
+        aria-label={t("novel.foreshadowing.deleteItem", { name: f.name })}
+        title={t("novel.foreshadowing.deleteItem", { name: f.name })}
+        data-testid={`foreshadowing-delete-${f.id}`}
+        className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-destructive disabled:opacity-50"
+      >
+        <Trash2 className="h-3 w-3" aria-hidden="true" />
+        <span>{t("novel.foreshadowing.delete")}</span>
+      </button>
     </div>
   )
 }

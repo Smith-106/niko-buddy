@@ -426,7 +426,7 @@ export function SidebarPanel() {
           key,
           label: t(MEMORY_LABEL_KEYS[key]),
           count: memoryData?.stats.snapshotCount ?? 0,
-          icon: MEMORY_ICONS[key] ?? FileText, /* v8 ignore start */ /* v8 ignore stop */
+          icon: MEMORY_ICONS[key] ?? FileText,
           disabled: (memoryData?.snapshots.length ?? 0) === 0,
         }
       }
@@ -436,7 +436,7 @@ export function SidebarPanel() {
         key,
         label: t(MEMORY_LABEL_KEYS[key]),
         count: countMemoryFileEntries(file),
-        icon: MEMORY_ICONS[key] ?? FileText, /* v8 ignore start */ /* v8 ignore stop */
+        icon: MEMORY_ICONS[key] ?? FileText,
         disabled: !file,
       }
     })

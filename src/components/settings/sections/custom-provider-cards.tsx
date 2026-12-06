@@ -120,23 +120,7 @@ export function CustomProviderCards() {
     // Update store — 用 ?? 回退到 store 已有值，避免 updates 中未指定的字段被 undefined 覆盖
     const latestConfigs = useWikiStore.getState().providerConfigs
     const prev = latestConfigs[id] ?? {}
-    const updatedConfig: ProviderOverride = {
-      ...prev,
-      label: updates.label ?? prev.label,
-      apiMode: updates.apiMode ?? prev.apiMode,
-      baseUrl: updates.baseUrl ?? prev.baseUrl,
-      apiKey: updates.apiKey ?? prev.apiKey,
-      model: updates.model ?? prev.model,
-      maxContextSize: updates.maxContextSize ?? prev.maxContextSize,
-      // HTTP 三档超时可清空回默认: 显式传入 undefined 时落盘 undefined (|| 沿用默认),
-      // 不能用 ?? (会把“清空”误判成“未指定”而回退旧值)。
-      httpConnectTimeoutMs: "httpConnectTimeoutMs" in updates ? updates.httpConnectTimeoutMs : prev.httpConnectTimeoutMs,
-      httpHeaderTimeoutMs: "httpHeaderTimeoutMs" in updates ? updates.httpHeaderTimeoutMs : prev.httpHeaderTimeoutMs,
-      httpStreamIdleMs: "httpStreamIdleMs" in updates ? updates.httpStreamIdleMs : prev.httpStreamIdleMs,
-      reasoning: updates.reasoning ?? prev.reasoning,
-      enabled: updates.enabled ?? prev.enabled ?? true,
-      savedModels: updates.savedModels ?? prev.savedModels,
-    }
+    const updatedConfig = buildUpdatedCustomProviderOverride(prev, updates)
     const newConfigs = {
       ...latestConfigs,
       [id]: updatedConfig,
@@ -175,18 +159,74 @@ export function CustomProviderCards() {
   }
 
   return (
+    <CustomProviderCardsBody
+      cards={cards}
+      title={t("settings.sections.shared.customModel")}
+      addLabel={t("settings.sections.llm.savedModels.addModel")}
+      emptyLabel={t("settings.sections.shared.emptyCustomConfigs")}
+      onAdd={addCard}
+      onUpdate={updateCard}
+      onDelete={(id) => void deleteCard(id)}
+      onToggleEnabled={toggleEnabled}
+    />
+  )
+}
+
+function buildUpdatedCustomProviderOverride(
+  prev: ProviderOverride,
+  updates: Partial<CustomProviderCard>,
+): ProviderOverride {
+  return {
+    ...prev,
+    label: updates.label ?? prev.label,
+    apiMode: updates.apiMode ?? prev.apiMode,
+    baseUrl: updates.baseUrl ?? prev.baseUrl,
+    apiKey: updates.apiKey ?? prev.apiKey,
+    model: updates.model ?? prev.model,
+    maxContextSize: updates.maxContextSize ?? prev.maxContextSize,
+    // HTTP 三档超时可清空回默认: 显式传入 undefined 时落盘 undefined (|| 沿用默认),
+    // 不能用 ?? (会把“清空”误判成“未指定”而回退旧值)。
+    httpConnectTimeoutMs: "httpConnectTimeoutMs" in updates ? updates.httpConnectTimeoutMs : prev.httpConnectTimeoutMs,
+    httpHeaderTimeoutMs: "httpHeaderTimeoutMs" in updates ? updates.httpHeaderTimeoutMs : prev.httpHeaderTimeoutMs,
+    httpStreamIdleMs: "httpStreamIdleMs" in updates ? updates.httpStreamIdleMs : prev.httpStreamIdleMs,
+    reasoning: updates.reasoning ?? prev.reasoning,
+    enabled: updates.enabled ?? prev.enabled ?? true,
+    savedModels: updates.savedModels ?? prev.savedModels,
+  }
+}
+
+function CustomProviderCardsBody({
+  cards,
+  title,
+  addLabel,
+  emptyLabel,
+  onAdd,
+  onUpdate,
+  onDelete,
+  onToggleEnabled,
+}: {
+  cards: CustomProviderCard[]
+  title: string
+  addLabel: string
+  emptyLabel: string
+  onAdd: () => void
+  onUpdate: (id: string, updates: Partial<CustomProviderCard>) => void
+  onDelete: (id: string) => void
+  onToggleEnabled: (id: string) => void
+}) {
+  return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h3 className="text-base font-medium">{t("settings.sections.shared.customModel")}</h3>
-        <Button type="button" variant="outline" size="sm" onClick={addCard}>
+        <h3 className="text-base font-medium">{title}</h3>
+        <Button type="button" variant="outline" size="sm" onClick={onAdd}>
           <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
-          {t("settings.sections.llm.savedModels.addModel")}
+          {addLabel}
         </Button>
       </div>
 
       {cards.length === 0 ? (
         <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
-          {t("settings.sections.shared.emptyCustomConfigs")}
+          {emptyLabel}
         </div>
       ) : (
         <div className="space-y-2">
@@ -195,9 +235,9 @@ export function CustomProviderCards() {
               key={card.id}
               card={card}
               isEnabled={card.enabled}
-              onUpdate={(updates) => updateCard(card.id, updates)}
-              onDelete={() => deleteCard(card.id)}
-              onToggleEnabled={() => toggleEnabled(card.id)}
+              onUpdate={(updates) => onUpdate(card.id, updates)}
+              onDelete={() => onDelete(card.id)}
+              onToggleEnabled={() => onToggleEnabled(card.id)}
             />
           ))}
         </div>

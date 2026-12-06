@@ -94,8 +94,8 @@ export async function runContinuityPreCheck(
   try {
     const chapterNum = currentChapter ?? 0
     const [foreshadowingStore, subplotStore, characterStore, loadedSnapshots] = await Promise.all([
-      loadForeshadowingTracker(projectPath)/* v8 ignore start */ /* v8 ignore stop */.catch(() => ({ items: [], lastUpdated: "" })),
-      loadSubplotBoard(projectPath)/* v8 ignore start */ /* v8 ignore stop */.catch(() => ({ items: [], lastUpdated: "" })),
+      loadForeshadowingTracker(projectPath).catch(() => ({ items: [], lastUpdated: "" })),
+      loadSubplotBoard(projectPath).catch(() => ({ items: [], lastUpdated: "" })),
       loadCharacterStates(projectPath).catch(() => ({ characters: [], lastUpdated: "" })),
       options?.snapshots !== undefined
         ? Promise.resolve(options.snapshots)
@@ -190,8 +190,8 @@ export async function checkContinuityCritical(
   try {
     const chapterNum = currentChapter ?? 0
     const [foreshadowingStore, subplotStore, characterStore, loadedSnapshots] = await Promise.all([
-      loadForeshadowingTracker(projectPath)/* v8 ignore start */ /* v8 ignore stop */.catch(() => ({ items: [], lastUpdated: "" })),
-      loadSubplotBoard(projectPath)/* v8 ignore start */ /* v8 ignore stop */.catch(() => ({ items: [], lastUpdated: "" })),
+      loadForeshadowingTracker(projectPath).catch(() => ({ items: [], lastUpdated: "" })),
+      loadSubplotBoard(projectPath).catch(() => ({ items: [], lastUpdated: "" })),
       loadCharacterStates(projectPath).catch(() => ({ characters: [], lastUpdated: "" })),
       options?.snapshots !== undefined
         ? Promise.resolve(options.snapshots)
