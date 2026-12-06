@@ -47,6 +47,7 @@ type UsableLlmConfig = Pick<LlmConfig, "provider" | "apiKey" | "model"> &
 const mocks = vi.hoisted(() => ({
   resolveNovelModelMock: vi.fn((config: LlmConfig, _novelCfg?: unknown, _task?: string) => config),
   streamChatMock: vi.fn(),
+  streamChatWithFailoverMock: vi.fn(),
   buildContextPackMock: vi.fn(),
   hasUsableLlmMock: vi.fn<(cfg: UsableLlmConfig) => boolean>(() => true),
   novelModeValue: true,
@@ -116,6 +117,7 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
   return {
     ...actual,
       streamChat: mocks.streamChatMock,
+      streamChatWithFailover: mocks.streamChatWithFailoverMock,
       // ISS-20260709-049: runDimensionStage now calls combineAbortSignals to merge
       // the external signal with the internal 120s timeout. Mirror the real
       // implementation so the mock module exports it (spec-mock must mirror new
@@ -180,7 +182,7 @@ vi.mock("@/lib/utils", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/utils")>()
   return {
     ...actual,
-    logger: { error: mocks.loggerErrorMock, warn: mocks.loggerWarnMock },
+    logger: { error: mocks.loggerErrorMock, warn: mocks.loggerWarnMock, info: vi.fn() },
   }
 })
 
@@ -2266,5 +2268,27 @@ describe("R2-W09 & R2-REV-004: continuity 机械短路严重度分级 / CED 真�
     expect(streamChatMock).toHaveBeenCalledTimes(2)
     expect(streamChatMock.mock.calls[0]?.[4]).toMatchObject({ traceRunId: "run-6dim-repair" })
     expect(streamChatMock.mock.calls[1]?.[4]).toMatchObject({ traceRunId: "run-6dim-repair" })
+  })
+
+  it("claudeCliFailoverEnabled=true 时走 streamChatWithFailover 发起维度审稿并透传 onStatus", async () => {
+    mocks.streamChatWithFailoverMock.mockImplementationOnce(
+      async (_cfg: LlmConfig, _msgs: unknown, callbacks: StreamCallbacks) => {
+        callbacks.onStatus?.("维度审稿切换备用线路")
+        callbacks.onToken?.(JSON.stringify({ score: 8.8, status: "pass", summary: "通过", issues: [] }))
+        callbacks.onDone?.()
+      },
+    )
+    const failoverConfig: LlmConfig = { ...llmConfig, claudeCliFailoverEnabled: true }
+    const result = await reviewChapterDimension({
+      dimension: SIX_REVIEW_DIMENSIONS.thrill,
+      chapterContent: "主角推开祠堂木门。",
+      contextPack,
+      novelConfig: { reviewModel: "", consensusEnabled: false } as never,
+      llmConfig: failoverConfig,
+    })
+
+    expect(result.score).toBe(8.8)
+    expect(mocks.streamChatWithFailoverMock).toHaveBeenCalledTimes(1)
+    expect(streamChatMock).not.toHaveBeenCalled()
   })
 })

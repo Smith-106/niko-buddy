@@ -12,6 +12,7 @@ import type { TemporalFact } from "./temporal-memory"
 const mocks = vi.hoisted(() => ({
   resolveNovelModelMock: vi.fn((config: LlmConfig) => config),
   streamChatMock: vi.fn(),
+  streamChatWithFailoverMock: vi.fn(),
   collectContinuityMetricMock: vi.fn(),
   flushContinuityMetricsMock: vi.fn(async () => 0),
   fsWriteFileAtomicMock: vi.fn(async () => undefined),
@@ -133,6 +134,7 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
   return {
     ...actual,
       streamChat: mocks.streamChatMock,
+      streamChatWithFailover: mocks.streamChatWithFailoverMock,
       // TASK-010: collectContinuityMetric mirror — 薄包装层调, 可断言 readOnly 跳过 metric 写盘
       collectContinuityMetric: mocks.collectContinuityMetricMock,
       flushContinuityMetrics: mocks.flushContinuityMetricsMock,
@@ -2479,5 +2481,27 @@ describe("review-adapter — R1 utilityRole & parseJsonResponseWithGate 门控�
     const sentMessages = streamChatMock.mock.calls[0]?.[1] as Array<{ role: string; content: string }>
     expect(sentMessages[0]?.content).toContain('最终审查 JSON 对象（{"issues": [...]}）')
     expect(sentMessages[1]?.content).toContain('最后只输出最终 JSON 对象（{"issues": [...]}）')
+  })
+
+  it("claudeCliFailoverEnabled=true 时 reviewChapter 走 streamChatWithFailover 并处理 onStatus 回调", async () => {
+    mocks.resolveNovelModelMock.mockImplementationOnce((cfg: LlmConfig) => ({
+      ...cfg,
+      claudeCliFailoverEnabled: true,
+    }))
+    mocks.streamChatWithFailoverMock.mockImplementationOnce(async (
+      _config: LlmConfig,
+      _messages: Array<{ role: string; content: string }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      callbacks.onStatus?.("审稿切换到备用路由")
+      callbacks.onToken('{"issues":[]}')
+      callbacks.onDone()
+    })
+
+    const findings = await reviewChapter("E:/Novel", "主角在祠堂停步观察。", 8, { contextPack })
+
+    expect(findings.every((item) => item.type !== "engine_error")).toBe(true)
+    expect(mocks.streamChatWithFailoverMock).toHaveBeenCalledTimes(1)
+    expect(streamChatMock).not.toHaveBeenCalled()
   })
 })

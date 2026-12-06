@@ -621,4 +621,32 @@ describe("P1 返修裁决退化守卫与全量 manualHandoff 诊断透传", () =
     expect(result.properNounInvariance?.invariant).toBe(true)
     expect(result.properNounInvariance?.preserved).toContain("林渊")
   })
+
+  it("7) emotion-ledger 读取抛非 ENOENT 异常时记录 warn 日志并降级继续返修收口", async () => {
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("emotion-ledger.json")) {
+        throw Object.assign(new Error("EIO: disk failure"), { code: "EIO" })
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+    const draft = "林渊沿着石梯走进仓库。"
+    const fixed = "林渊稳步推开铁门走进仓库，手电光扫过空荡的角落。"
+    let calls = 0
+    const { result } = await runCase({
+      chapterNumber: 3,
+      draft,
+      streamOutputs: [fixed],
+      reviewChapter: vi.fn(async (_pp, _c, _ch, opts) => {
+        calls += 1
+        opts?.onSemanticReviewCompleted?.()
+        return calls === 1 ? [P0_CONSISTENCY_ERR] : []
+      }) as unknown as DeepChapterGenerationDeps["reviewChapter"],
+    })
+
+    expect(result.revised).toBe(true)
+    expect(result.manualHandoff).toBe(false)
+    expect(result.currentContent).toBe(fixed)
+  })
 })

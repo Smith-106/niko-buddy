@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   readFile: vi.fn(),
   writeFileAtomic: vi.fn(),
   streamChat: vi.fn(),
+  streamChatWithFailover: vi.fn(),
   resolveUserVisibleReasoning: vi.fn(() => "reasoning"),
   refreshProjectState: vi.fn(),
   setSelectedFile: vi.fn(),
@@ -38,6 +39,7 @@ vi.mock("@/commands/fs", () => ({
 
 vi.mock("@/lib/llm-client", () => ({
   streamChat: mocks.streamChat,
+  streamChatWithFailover: mocks.streamChatWithFailover,
 }))
 
 vi.mock("@/lib/user-visible-reasoning", () => ({
@@ -340,5 +342,62 @@ describe("runChatEditMode", () => {
     if (begin.ok && begin.lease) {
       getChapterWriteCoordinator().releaseAdoption(begin.lease)
     }
+  })
+
+  it("claudeCliFailoverEnabled=true 走 streamChatWithFailover、消费活跃 onStatus 且 readFile 失败降级为空继续写草稿", async () => {
+    mocks.resolveChatEditTarget.mockReturnValue({ ok: true, target: { mode: "single", chapterNumbers: [3] } })
+    mocks.findChapterFileByNumber.mockResolvedValue("D:/novel/第3章.md")
+    mocks.readFile.mockRejectedValueOnce(new Error("read enoent"))
+    mocks.normalizeChapterEditFile.mockReturnValue({ ok: true, content: "改写后正文" })
+    mocks.streamChatWithFailover.mockImplementation(async (_cfg, _msgs, handlers) => {
+      handlers.onStatus?.("切换至备用通道")
+      handlers.onToken("改写后正文")
+      handlers.onDone()
+    })
+    const { ctx, finalizeStream } = makeCtx({
+      effectiveChatLlmConfig: { ...LLM_CONFIG, claudeCliFailoverEnabled: true },
+    })
+
+    await runChatEditMode(ctx)
+
+    expect(mocks.streamChatWithFailover).toHaveBeenCalledTimes(1)
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+    expect(mocks.writeDraft).toHaveBeenCalledTimes(1)
+    expect(finalizeStream).toHaveBeenCalledWith(expect.stringContaining("待审草稿箱"), [], "conv-1")
+  })
+
+  it("onStatus 触发时若会话已中止则静默跳过", async () => {
+    const controller = new AbortController()
+    mocks.resolveChatEditTarget.mockReturnValue({ ok: true, target: { mode: "single", chapterNumbers: [3] } })
+    mocks.findChapterFileByNumber.mockResolvedValue("D:/novel/第3章.md")
+    mocks.readFile.mockResolvedValue("旧正文")
+    mocks.streamChatWithFailover.mockImplementation(async (_cfg, _msgs, handlers) => {
+      controller.abort()
+      handlers.onStatus?.("已中止后状态")
+      handlers.onToken("残片")
+      handlers.onDone()
+    })
+    const { ctx, appendStreamToken, finalizeStream } = makeCtx({
+      controller,
+      effectiveChatLlmConfig: { ...LLM_CONFIG, claudeCliFailoverEnabled: true },
+    })
+
+    await runChatEditMode(ctx)
+
+    expect(appendStreamToken).not.toHaveBeenCalled()
+    expect(mocks.writeDraft).not.toHaveBeenCalled()
+    expect(finalizeStream).not.toHaveBeenCalled()
+  })
+
+  it("入口会话已中止时立即早退不读取章节也不发起流式请求", async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const { ctx, finalizeStream } = makeCtx({ controller })
+
+    await runChatEditMode(ctx)
+
+    expect(mocks.readSelectedChapterNumberForFile).not.toHaveBeenCalled()
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+    expect(finalizeStream).not.toHaveBeenCalled()
   })
 })

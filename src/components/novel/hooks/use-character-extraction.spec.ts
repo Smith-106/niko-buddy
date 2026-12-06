@@ -68,7 +68,7 @@ const mocks = vi.hoisted(() => {
   }
   const wiki: {
     aiChatModel: string
-    llmConfig: { provider: string; apiKey: string; model: string } | null
+    llmConfig: { provider: string; apiKey: string; model: string; claudeCliFailoverEnabled?: boolean } | null
     providerConfigs: Record<string, unknown>
   } = {
     aiChatModel: "",
@@ -103,6 +103,7 @@ const mocks = vi.hoisted(() => {
     persistCharacterToDisk: vi.fn<PersistCharacterToDiskFn>(),
     generateSkillsForCharacters: vi.fn<GenerateSkillsForCharactersFn>(),
     streamChat: vi.fn<StreamChatFn>(),
+    streamChatWithFailover: vi.fn<StreamChatFn>(),
     extractSingleProfile: vi.fn<ExtractSingleProfileFn>(),
   }
 })
@@ -194,6 +195,7 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
   return {
     ...actual,
       streamChat: mocks.streamChat,
+      streamChatWithFailover: mocks.streamChatWithFailover,
     
   }
 })
@@ -972,5 +974,42 @@ describe("useCharacterExtraction", () => {
 
     expect(errorSpy).toHaveBeenCalledWith("[resume] regenerate skills failed:", "llm-down")
     errorSpy.mockRestore()
+  })
+
+  it("resume: claudeCliFailoverEnabled=true 走 streamChatWithFailover 并通过 toast.info 播报 onStatus", async () => {
+    mocks.wiki.llmConfig = {
+      provider: "anthropic",
+      apiKey: "key-1",
+      model: "claude-sonnet-4-5",
+      claudeCliFailoverEnabled: true,
+    }
+    mocks.streamChatWithFailover.mockImplementation(async (_cfg, _msgs, handlers) => {
+      handlers.onStatus?.("切换至备用网关")
+      handlers.onToken("x")
+      handlers.onDone()
+    })
+    mocks.extractSingleProfile.mockImplementation(async ({ _llmCall }: { _llmCall?: (p: string) => Promise<string> }) => {
+      await _llmCall?.("prompt")
+      return successProfile("林烬")
+    })
+    mocks.generateSkillsForCharacters.mockResolvedValue([])
+    mocks.bookAnalysis.tasks = [
+      {
+        id: "task-1",
+        metadata: { failedCharacterNames: ["林烬"], sourceBook: "/books/b1" },
+        characters: [
+          { id: "r1", name: "林烬", aliases: [], importance: 9, category: "protagonist", firstAppearance: 1, lastAppearance: 2, appearanceCount: 3, description: "", personality: "旧", speechStyle: "旧", relationships: [], keyEvents: [] },
+        ],
+      },
+    ]
+    const { result } = renderExtractionHook()
+
+    await act(async () => {
+      await result.current.handleResumeFailedExtraction("task-1")
+    })
+
+    expect(mocks.streamChatWithFailover).toHaveBeenCalledTimes(1)
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+    expect(mocks.toast.info).toHaveBeenCalledWith("切换至备用网关")
   })
 })

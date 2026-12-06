@@ -49,6 +49,7 @@ const mocks = vi.hoisted(() => ({
   resolveResidualCampaignFields: vi.fn(),
   // @/lib/llm-client（回退路径）
   streamChat: vi.fn(),
+  streamChatWithFailover: vi.fn(),
   // stores
   chatState: {
     activeConversationId: "conv-1",
@@ -126,6 +127,7 @@ vi.mock("@/lib/novel/residual-campaign", () => ({
 
 vi.mock("@/lib/llm-client", () => ({
   streamChat: mocks.streamChat,
+  streamChatWithFailover: mocks.streamChatWithFailover,
 }))
 
 vi.mock("@/stores/chat-store", () => ({
@@ -483,6 +485,77 @@ describe("runContinueUnfinished", () => {
     )
     expect(h.finalizeStream).toHaveBeenCalledTimes(1)
     expect(h.finalizeStream.mock.calls[0]![0] as string).toContain("出错：继续未完成失败：已停止生成")
+  })
+
+  it("claudeCliFailoverEnabled=true 走 streamChatWithFailover 并处理活跃 onReasoningToken 与 onStatus", async () => {
+    mocks.buildInterruptedResumeContextPayload.mockReturnValue(null)
+    mocks.extractContinueUnfinishedDeepChapterContext.mockReturnValue(null)
+    mocks.buildContinueUnfinishedDeepChapterPrompt.mockReturnValue("RESUME-PROMPT")
+    mocks.stripContinueUnfinishedDeepChapterContext.mockImplementation((content: string) => content)
+    mocks.routeTask.mockReturnValue(null)
+    mocks.detectGoldenThreeChapterRequest.mockReturnValue(null)
+    mocks.resolveNovelModel.mockReturnValue({ ...LLM_CONFIG, claudeCliFailoverEnabled: true })
+    mocks.streamChatWithFailover.mockImplementation(
+      async (
+        _config,
+        _messages,
+        callbacks: {
+          onStatus?: (msg: string) => void
+          onReasoningToken?: (t: string) => void
+          onToken?: (t: string) => void
+          onDone?: () => void
+        },
+      ) => {
+        callbacks.onReasoningToken?.("先梳理解题")
+        callbacks.onStatus?.("主线路降级重试")
+        callbacks.onToken?.("续写补全正文")
+        callbacks.onDone?.()
+      },
+    )
+    const h = makeHarness({ project: null })
+
+    await runContinueUnfinished(h.ctx)
+
+    expect(mocks.streamChatWithFailover).toHaveBeenCalledTimes(1)
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+    expect(h.setStreamingContent).toHaveBeenCalledWith(expect.stringContaining("主线路降级重试"), "conv-1")
+    const finalized = readManagedDeepChapterDraftMessage(h.finalizeStream.mock.calls[0]![0] as string)
+    expect(finalized).toMatchObject({ body: expect.stringContaining("续写补全正文"), draftStatus: "pending" })
+  })
+
+  it("非活跃会话在回调中静默跳过 onToken / onReasoningToken / onStatus", async () => {
+    mocks.buildInterruptedResumeContextPayload.mockReturnValue(null)
+    mocks.extractContinueUnfinishedDeepChapterContext.mockReturnValue(null)
+    mocks.buildContinueUnfinishedDeepChapterPrompt.mockReturnValue("RESUME-PROMPT")
+    mocks.stripContinueUnfinishedDeepChapterContext.mockImplementation((content: string) => content)
+    mocks.routeTask.mockReturnValue(null)
+    mocks.detectGoldenThreeChapterRequest.mockReturnValue(null)
+    mocks.resolveNovelModel.mockReturnValue({ ...LLM_CONFIG, claudeCliFailoverEnabled: true })
+    const h = makeHarness({ project: null })
+    mocks.streamChatWithFailover.mockImplementation(
+      async (
+        _config,
+        _messages,
+        callbacks: {
+          onStatus?: (msg: string) => void
+          onReasoningToken?: (t: string) => void
+          onToken?: (t: string) => void
+          onDone?: () => void
+        },
+      ) => {
+        h.streamSessionGuardRef.current.start("conv-1")
+        callbacks.onReasoningToken?.("迟到推理")
+        callbacks.onStatus?.("迟到状态")
+        callbacks.onToken?.("迟到正文")
+        callbacks.onDone?.()
+      },
+    )
+
+    await runContinueUnfinished(h.ctx)
+
+    expect(h.setStreamingContent).toHaveBeenCalledTimes(1)
+    expect(h.setStreamingContent).not.toHaveBeenCalledWith(expect.stringContaining("迟到"), "conv-1")
+    expect(h.finalizeStream).not.toHaveBeenCalled()
   })
 })
 
