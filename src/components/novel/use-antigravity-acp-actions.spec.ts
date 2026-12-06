@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, renderHook } from "@testing-library/react"
 import type { i18n as I18nInstance, TFunction } from "i18next"
-import type { AcpConfigOption, AcpRoleSlotId, AcpSessionResult, AcpStatusSnapshot, WriterPluginGlobalResult, WriterPluginStatus } from "@/lib/antigravity-acp-client"
+import type { AcpConfigOption, AcpSessionResult, AcpStatusSnapshot, WriterPluginGlobalResult, WriterPluginStatus } from "@/lib/antigravity-acp-client"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { createInitialDataState } from "@/stores/antigravity-acp-store-helpers"
 import { peekMainControlTabHandoff, clearMainControlTabHandoff } from "./main-control-handoff"
