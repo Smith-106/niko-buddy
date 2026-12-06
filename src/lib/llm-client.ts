@@ -299,11 +299,19 @@ export function combineAbortSignals(
   const activeSignals = signals.filter(Boolean) as AbortSignal[]
   if (activeSignals.length === 0) return undefined
   if (activeSignals.length === 1) return activeSignals[0]
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any(activeSignals)
+  }
   const controller = new AbortController()
-  const abort = () => controller.abort()
+  const abort = () => {
+    for (const s of activeSignals) {
+      s.removeEventListener("abort", abort)
+    }
+    controller.abort()
+  }
   for (const s of activeSignals) {
     if (s.aborted) {
-      controller.abort()
+      abort()
       break
     }
     s.addEventListener("abort", abort, { once: true })
@@ -525,6 +533,8 @@ export interface StreamChatFailoverOptions {
  * the current provider is not already claude-code, and the local
  * `claude` CLI is detected. The switch is announced via
  * `callbacks.onStatus` so the UI can surface it — never silent.
+ *
+ * @public Tested via unit specs and reserved for multi-provider failover wiring.
  */
 export async function streamChatWithFailover(
   config: LlmConfig,
@@ -691,6 +701,7 @@ async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Pro
           url: ctx.providerConfig.url,
           capacityLimit: ctx.capacityLimit,
           signal: ctx.signal,
+          combinedSignal: ctx.combinedSignal,
           slotHandle: ctx.slotHandle,
           onError: ctx.onError,
           makeRequestCancelledError,
@@ -701,6 +712,11 @@ async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Pro
     ctx.onError(new Error(errorDetail))
     return null
   }
+}
+
+function reportStreamSetupError(onError: (error: Error) => void, recordMetric: () => void, err: unknown): void {
+  onError(err instanceof Error ? err : new Error(String(err)))
+  recordMetric()
 }
 
 async function streamChatHeld(
@@ -845,8 +861,7 @@ async function streamChatHeld(
     } catch (err) {
       // BB-0221: pre-stream setup failure must surface through onError,
       // not as a rejection — chat handlers await streamChat without try.
-      callbacks.onError(err instanceof Error ? err : new Error(String(err)))
-      return
+      return reportStreamSetupError(onError, recordMetric, err)
     }
     mutableRuntimeConfig = mod.withCursorProxyEndpoint(mutableRuntimeConfig, endpoint)
   }

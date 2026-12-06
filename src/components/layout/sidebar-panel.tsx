@@ -60,6 +60,74 @@ const MEMORY_ICONS: Record<string, typeof Users> = {
 
 
 
+const WORD_COUNT_READ_CONCURRENCY = 6
+
+async function readFilesWithBoundedConcurrency(
+  files: { name: string; path: string }[],
+  limit = WORD_COUNT_READ_CONCURRENCY,
+): Promise<Array<string | null>> {
+  if (files.length === 0) return []
+  const results: Array<string | null> = Array.from({ length: files.length }, () => null)
+  let nextIdx = 0
+  const workerCount = Math.min(Math.max(limit, 1), files.length)
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const idx = nextIdx++
+      if (idx >= files.length) return
+      results[idx] = await readFile(files[idx].path).catch(() => null)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
+function useSidebarTotalWordCount(project: { path: string } | null, isChapter: boolean, dataVersion: number) {
+  const [sidebarTotalWordCount, setSidebarTotalWordCount] = useState<number | null>(null)
+  const [sidebarWordCountFailed, setSidebarWordCountFailed] = useState(0)
+  const wordCountCacheRef = useRef<{ key: string; total: number; failed: number } | null>(null)
+
+  useEffect(() => {
+    if (!project || !isChapter) {
+      setSidebarTotalWordCount(null)
+      setSidebarWordCountFailed(0)
+      return
+    }
+    const cacheKey = `${normalizePath(project.path)}::${dataVersion}`
+    const cached = wordCountCacheRef.current
+    if (cached && cached.key === cacheKey) {
+      setSidebarTotalWordCount(cached.total)
+      setSidebarWordCountFailed(cached.failed)
+      return
+    }
+    let cancelled = false
+    const loadSidebarTotalWordCount = async () => {
+      try {
+        const chapterNodes = await listDirectory(`${normalizePath(project.path)}/wiki/chapters`)
+        const files = flattenMdFiles(chapterNodes)
+        const contents = await readFilesWithBoundedConcurrency(files)
+        const failed = contents.filter((c) => c === null).length
+        const total = contents.reduce((sum, markdown) => sum + countChapterBodyWords(markdown ?? ""), 0)
+        if (!cancelled) {
+          wordCountCacheRef.current = { key: cacheKey, total, failed }
+          setSidebarTotalWordCount(total)
+          setSidebarWordCountFailed(failed)
+        }
+      } catch {
+        if (!cancelled) {
+          setSidebarTotalWordCount(null)
+          setSidebarWordCountFailed(0)
+        }
+      }
+    }
+    void loadSidebarTotalWordCount()
+    return () => {
+      cancelled = true
+    }
+  }, [dataVersion, isChapter, project])
+
+  return { sidebarTotalWordCount, sidebarWordCountFailed }
+}
+
 export function SidebarPanel() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -82,8 +150,6 @@ export function SidebarPanel() {
   const [memoryData, setMemoryData] = useState<MemoryCenterData | null>(null)
   const [memoryLoading, setMemoryLoading] = useState(false)
   const [memoryError, setMemoryError] = useState<string | null>(null)
-  const [sidebarTotalWordCount, setSidebarTotalWordCount] = useState<number | null>(null)
-  const [sidebarWordCountFailed, setSidebarWordCountFailed] = useState(0)
   const [incubatorOpen, setIncubatorOpen] = useState(false)
   const [batchExtractTrigger, setBatchExtractTrigger] = useState<{ key: number; seedChapter: number | null } | null>(null)
 
@@ -107,41 +173,7 @@ export function SidebarPanel() {
   }, [activeView, selectedFile])
 
   const isChapter = mode === "knowledge"
-
-  useEffect(() => {
-    if (!project || !isChapter) {
-      setSidebarTotalWordCount(null)
-      setSidebarWordCountFailed(0)
-      return
-    }
-
-    let cancelled = false
-
-    const loadSidebarTotalWordCount = async () => {
-      try {
-        const chapterNodes = await listDirectory(`${normalizePath(project.path)}/wiki/chapters`)
-        const files = flattenMdFiles(chapterNodes)
-        const contents = await Promise.all(files.map((file) => readFile(file.path).catch(() => null)))
-        const failed = contents.filter((c) => c === null).length
-        const total = contents.reduce((sum, markdown) => sum + countChapterBodyWords(markdown ?? ""), 0)
-        if (!cancelled) {
-          setSidebarTotalWordCount(total)
-          setSidebarWordCountFailed(failed)
-        }
-      } catch {
-        if (!cancelled) {
-          setSidebarTotalWordCount(null)
-          setSidebarWordCountFailed(0)
-        }
-      }
-    }
-
-    void loadSidebarTotalWordCount()
-
-    return () => {
-      cancelled = true
-    }
-  }, [dataVersion, isChapter, project])
+  const { sidebarTotalWordCount, sidebarWordCountFailed } = useSidebarTotalWordCount(project, isChapter, dataVersion)
 
   useEffect(() => {
     if (!pendingCreate?.kind) return

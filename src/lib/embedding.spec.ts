@@ -960,3 +960,49 @@ describe("K-5 错误保留、局部日志与指纹索引并发 FIFO 队列", () 
     })
   })
 })
+
+describe("W7-1 fetchEmbedding timeout/backoff/abort & embedAllPages signal", () => {
+  it("retries 429 and 503-with-Retry-After using bounded exponential backoff", async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response("rate limited", { status: 429 }))
+      .mockResolvedValueOnce(new Response("busy", { status: 503, headers: { "Retry-After": "0" } }))
+      .mockResolvedValueOnce(okJsonResponse({ data: [{ embedding: [1, 0] }] }))
+
+    const vec = await fetchEmbedding("hello", cfg(), 3, undefined, { retryBaseDelayMs: 1 })
+    expect(vec).toEqual([1, 0])
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it("aborts cleanly on timeoutMs and caller AbortSignal", async () => {
+    fetchMock.mockImplementationOnce(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")))
+        }),
+    )
+    const timedOut = await fetchEmbedding("hello", cfg(), 1, undefined, { timeoutMs: 15 })
+    expect(timedOut).toBeNull()
+    expect(getLastEmbeddingError()).toContain("timed out after 15ms")
+
+    const preAborted = new AbortController()
+    preAborted.abort()
+    const cancelled = await fetchEmbedding("hello", cfg(), 1, undefined, { signal: preAborted.signal })
+    expect(cancelled).toBeNull()
+    expect(getLastEmbeddingError()).toContain("cancelled")
+  })
+
+  it("stops embedAllPages on abort signal and skips destructive vector reconcile", async () => {
+    fsState.listDirectory.mockResolvedValue(wikiTree("/P"))
+    const controller = new AbortController()
+    fsState.readFile.mockImplementationOnce(async () => {
+      controller.abort()
+      return "# Alpha\n\nbody"
+    })
+    fetchMock.mockResolvedValue(okJsonResponse({ data: [{ embedding: [1] }] }))
+
+    const processed = await embedAllPages("/P", cfg(), undefined, { signal: controller.signal })
+    expect(processed).toBe(0)
+    expect(invokeMock.mock.calls.filter((c) => c[0] === "vector_run_startup_reconcile")).toHaveLength(0)
+    expect(getLastReconcileOutcome()).toEqual({ status: "skipped", failedPageIds: [] })
+  })
+})

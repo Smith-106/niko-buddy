@@ -1239,3 +1239,40 @@ describe("hydrateProjectOnOpen 非致命降级分支", () => {
     )
   })
 })
+
+describe("W7-1 initializeApp single-flight 与 pagehide 单次绑定", () => {
+  it("并发 initializeApp() 合并为同一次冷启动加载，结束后允许再次调用", async () => {
+    let releaseTheme!: (value: string | null) => void
+    mocks.loadTheme.mockImplementationOnce(
+      () => new Promise<string | null>((resolve) => { releaseTheme = resolve }),
+    )
+    mocks.checkForAppUpdate.mockResolvedValue(undefined)
+    mocks.initAnalytics.mockResolvedValue(undefined)
+
+    const p1 = initializeApp()
+    const p2 = initializeApp()
+    expect(mocks.loadTheme).toHaveBeenCalledTimes(1)
+
+    releaseTheme("dark")
+    await Promise.all([p1, p2])
+    expect(mocks.loadTheme).toHaveBeenCalledTimes(1)
+
+    mocks.loadTheme.mockResolvedValueOnce("light")
+    await initializeApp()
+    expect(mocks.loadTheme).toHaveBeenCalledTimes(2)
+  })
+
+  it("同一 window 上重复 initializeApp() 只绑定一次 pagehide 监听器", async () => {
+    mocks.checkForAppUpdate.mockResolvedValue(undefined)
+    mocks.initAnalytics.mockResolvedValue(undefined)
+    const addEventListener = vi.fn()
+    vi.stubGlobal("window", { addEventListener })
+
+    await initializeApp()
+    await initializeApp()
+
+    const pagehideCalls = addEventListener.mock.calls.filter((c) => c[0] === "pagehide")
+    expect(pagehideCalls).toHaveLength(1)
+    vi.unstubAllGlobals()
+  })
+})

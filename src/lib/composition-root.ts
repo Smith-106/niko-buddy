@@ -44,40 +44,67 @@ function llmMetricsDateStamp(d: Date = new Date()): string {
   return todayStamp(d)
 }
 
-export async function initializeApp(): Promise<void> {
+let inFlightInit: Promise<void> | null = null
+let boundPagehideWindow: unknown = null
+
+async function runInitializeApp(): Promise<void> {
   registerNovelHostPortsFromStores()
   performance.mark("app-init-start") // bench: startup latency anchor
   try {
-    // 先加载和应用主题
-    const savedTheme = await loadTheme()
+    // 独立读取类 IPC 并发执行，仅按依赖顺序回填 store 与派生预设解析
+    const [
+      savedTheme,
+      savedConfig,
+      savedAiChatModel,
+      savedDefaultLlmModel,
+      savedProviderConfigs,
+      savedActivePreset,
+      savedEmbeddingConfig,
+      savedProxy,
+      savedLang,
+      savedNovelMode,
+      savedMaxHistoryMessages,
+      savedRevisionFeedbackWindowConfig,
+      lastProject,
+    ] = await Promise.all([
+      loadTheme(),
+      loadLlmConfig(),
+      loadAiChatModel(),
+      loadDefaultLlmModel(),
+      loadProviderConfigs(),
+      loadActivePresetId(),
+      loadEmbeddingConfig(),
+      loadProxyConfig(),
+      loadLanguage(),
+      loadNovelMode(),
+      loadMaxHistoryMessages(),
+      loadRevisionFeedbackWindowConfig(),
+      getLastProject(),
+    ])
+
     const themeToUse = savedTheme ?? "system"
     useWikiStore.getState().setTheme(themeToUse)
     applyTheme(themeToUse)
 
     const envLlmDefault = loadEnvLlmDefault()
-    const savedConfig = await loadLlmConfig()
     if (savedConfig) {
       useWikiStore.getState().setLlmConfig(savedConfig)
     } else if (envLlmDefault) {
       useWikiStore.getState().setLlmConfig(envLlmDefault.config)
       await saveLlmConfig(envLlmDefault.config)
     }
-    const savedAiChatModel = await loadAiChatModel()
     if (savedAiChatModel) {
       useWikiStore.getState().setAiChatModel(savedAiChatModel)
     }
-    const savedDefaultLlmModel = await loadDefaultLlmModel()
     if (savedDefaultLlmModel) {
       useWikiStore.getState().setDefaultLlmModel(savedDefaultLlmModel)
     }
-    const savedProviderConfigs = await loadProviderConfigs()
     if (savedProviderConfigs) {
       useWikiStore.getState().setProviderConfigs(savedProviderConfigs)
     } else if (envLlmDefault) {
       useWikiStore.getState().setProviderConfigs(envLlmDefault.providerConfigs)
       await saveProviderConfigs(envLlmDefault.providerConfigs)
     }
-    const savedActivePreset = await loadActivePresetId()
     if (savedActivePreset) {
       useWikiStore.getState().setActivePresetId(savedActivePreset)
       // Re-resolve the active preset's LlmConfig from (preset defaults
@@ -99,29 +126,22 @@ export async function initializeApp(): Promise<void> {
       useWikiStore.getState().setActivePresetId(envLlmDefault.activePresetId)
       await saveActivePresetId(envLlmDefault.activePresetId)
     }
-    const savedEmbeddingConfig = await loadEmbeddingConfig()
     if (savedEmbeddingConfig) {
       useWikiStore.getState().setEmbeddingConfig(savedEmbeddingConfig)
     }
-    const savedProxy = await loadProxyConfig()
     if (savedProxy) {
       useWikiStore.getState().setProxyConfig(savedProxy)
     }
-    const savedLang = await loadLanguage()
     if (savedLang) {
       await i18n.changeLanguage(savedLang)
     }
-    const savedNovelMode = await loadNovelMode()
     if (savedNovelMode !== null) {
       useWikiStore.getState().setNovelMode(savedNovelMode)
     }
-    const savedMaxHistoryMessages = await loadMaxHistoryMessages()
     if (savedMaxHistoryMessages !== null) {
       useChatStore.getState().setMaxHistoryMessages(savedMaxHistoryMessages)
     }
-    const savedRevisionFeedbackWindowConfig = await loadRevisionFeedbackWindowConfig()
     useWikiStore.getState().setRevisionFeedbackWindowConfig(savedRevisionFeedbackWindowConfig)
-    const lastProject = await getLastProject()
     if (lastProject) {
       try {
         const proj = await openProject(lastProject.path)
@@ -131,7 +151,8 @@ export async function initializeApp(): Promise<void> {
       }
     }
     // #34 退出 flush：webview 关闭/刷新时 flush 遥测缓冲 + 90 天清理（非致命）。
-    if (typeof window !== "undefined") {
+    if (typeof window !== "undefined" && boundPagehideWindow !== window) {
+      boundPagehideWindow = window
       window.addEventListener("pagehide", () => {
         void shutdownAntiAiTelemetrySink()
         void flushMetrics()
@@ -148,6 +169,14 @@ export async function initializeApp(): Promise<void> {
     void initAnalytics()
     void cleanupStaleProjectsAndConfigs().catch(() => undefined)
   }
+}
+
+export function initializeApp(): Promise<void> {
+  if (inFlightInit) return inFlightInit
+  inFlightInit = runInitializeApp().finally(() => {
+    inFlightInit = null
+  })
+  return inFlightInit
 }
 
 function scheduleStartupVectorReconcile(projectPath: string): void {

@@ -200,6 +200,58 @@ export function looksLikeOversizeError(httpStatus: number, body: string): boolea
   )
 }
 
+export interface FetchEmbeddingOptions {
+  offlineMode?: boolean
+  signal?: AbortSignal
+  timeoutMs?: number
+  retryBaseDelayMs?: number
+  retryOn503?: boolean
+}
+
+const EMBEDDING_DEFAULT_TIMEOUT_MS = 30_000
+const EMBEDDING_RETRY_BASE_DELAY_MS = 1_000
+const EMBEDDING_MAX_RETRY_DELAY_MS = 15_000
+
+function computeTransientBackoffMs(resp: Response, attempt: number, baseDelayMs: number): number {
+  const rawRetryAfter = resp.headers?.get?.("Retry-After")?.trim()
+  if (rawRetryAfter) {
+    const secs = Number(rawRetryAfter)
+    if (Number.isFinite(secs) && secs >= 0) {
+      return Math.min(EMBEDDING_MAX_RETRY_DELAY_MS, Math.max(0, secs * 1000))
+    }
+    const targetMs = Date.parse(rawRetryAfter)
+    if (Number.isFinite(targetMs)) {
+      return Math.min(EMBEDDING_MAX_RETRY_DELAY_MS, Math.max(0, targetMs - Date.now()))
+    }
+  }
+  const exp = Math.max(0, attempt - 1)
+  return Math.min(EMBEDDING_MAX_RETRY_DELAY_MS, Math.max(0, baseDelayMs * 2 ** exp))
+}
+
+function waitForEmbeddingRetry(delayMs: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false)
+  if (delayMs <= 0) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort)
+      resolve(true)
+    }, delayMs)
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    signal?.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
+function shouldRetryTransientStatus(resp: Response, options?: FetchEmbeddingOptions): boolean {
+  if (resp.status === 429) return true
+  if (resp.status === 503) {
+    return Boolean(options?.retryOn503 || resp.headers?.get?.("Retry-After"))
+  }
+  return false
+}
+
 /**
  * POST one embedding request; on an oversize rejection, halve the text
  * and retry up to `maxRetries` times. Returns null on definitive
@@ -215,7 +267,7 @@ export async function fetchEmbedding(
   cfg: EmbeddingConfig,
   maxRetries = 3,
   onError?: (message: string | null) => void,
-  options?: { offlineMode?: boolean },
+  options?: FetchEmbeddingOptions,
 ): Promise<number[] | null> {
   // 错误归因出口：默认写模块级 lastEmbeddingError；并行调用方可传入采集器
   // 以保证确定性（见 collectPageChunkRows：收尾按原 chunk 序回写最后一条）。
@@ -232,6 +284,10 @@ export async function fetchEmbedding(
   const isOffline = options?.offlineMode ?? useWikiStore.getState().offlineMode
   if (isOffline) return null
   if (!cfg.endpoint) return null
+  if (options?.signal?.aborted) {
+    reportError("Embedding request cancelled")
+    return null
+  }
 
   // Dispatch once, outside the retry loop: endpoint, auth headers, request
   // body shape, response parsing, and the JSON path used in errors are
@@ -240,17 +296,31 @@ export async function fetchEmbedding(
   const adapter = getEmbeddingAdapter(cfg)
   const endpoint = adapter.resolveEndpoint(cfg)
   const headers = adapter.buildHeaders(cfg)
+  const timeoutMs = options?.timeoutMs ?? EMBEDDING_DEFAULT_TIMEOUT_MS
+  const retryBaseDelayMs = options?.retryBaseDelayMs ?? EMBEDDING_RETRY_BASE_DELAY_MS
 
   let current = text
   let attempts = 0
   while (attempts <= maxRetries) {
     attempts++
+    const attemptController = new AbortController()
+    let timedOut = false
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true
+          attemptController.abort()
+        }, timeoutMs)
+      : undefined
+    const onCallerAbort = () => attemptController.abort()
+    options?.signal?.addEventListener("abort", onCallerAbort, { once: true })
+    let transientDelayMs: number | null = null
     try {
       const httpFetch = await getHttpFetch()
       const resp = await httpFetch(endpoint, {
         method: "POST",
         headers,
         body: JSON.stringify(adapter.buildRequest(cfg, current)),
+        signal: attemptController.signal,
       })
 
       if (resp.ok) {
@@ -291,16 +361,40 @@ export async function fetchEmbedding(
         return null
       }
 
-      // Non-oversize definitive failure (auth, rate limit, server down, …).
-      reportError(`API ${resp.status} ${resp.statusText}${bodyText ? ` — ${bodyText.slice(0, 200)}` : ""} at ${endpoint}`)
-      return null
+      if (shouldRetryTransientStatus(resp, options) && attempts <= maxRetries) {
+        transientDelayMs = computeTransientBackoffMs(resp, attempts, retryBaseDelayMs)
+      } else {
+        // Non-oversize definitive failure (auth, rate limit, server down, …).
+        reportError(`API ${resp.status} ${resp.statusText}${bodyText ? ` — ${bodyText.slice(0, 200)}` : ""} at ${endpoint}`)
+        return null
+      }
     } catch (err) {
+      if (options?.signal?.aborted) {
+        reportError("Embedding request cancelled")
+        return null
+      }
+      if (timedOut) {
+        reportError(`Embedding request timed out after ${timeoutMs}ms at ${endpoint}`)
+        return null
+      }
       reportError(
         isFetchNetworkError(err)
           ? `Network error reaching ${endpoint}. Check endpoint URL, API key, and connectivity.`
           : toErrorMessage(err),
       )
       return null
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+      options?.signal?.removeEventListener("abort", onCallerAbort)
+    }
+
+    if (transientDelayMs !== null) {
+      const ok = await waitForEmbeddingRetry(transientDelayMs, options?.signal)
+      if (!ok) {
+        reportError("Embedding request cancelled")
+        return null
+      }
+      continue
     }
   }
 
@@ -607,6 +701,7 @@ async function collectPageChunkRows(
   title: string,
   content: string,
   cfg: EmbeddingConfig,
+  options?: { signal?: AbortSignal; offlineMode?: boolean },
 ): Promise<EmbedPageRows> {
   if (!cfg.enabled || !cfg.model) {
     return { rows: [], failedChunks: 0, dedupedChunks: 0, chunksTotal: 0 }
@@ -651,9 +746,15 @@ async function collectPageChunkRows(
     // 仅全成功且至少上报一次时清空 lastEmbeddingError（全部早退未上报时保持原值不动）。
     const pendingErrors = new Array<string | null | undefined>(pending.length)
     const vecs = await mapWithConcurrency(pending, EMBEDDING_FETCH_CONCURRENCY, (t, i) =>
-      fetchEmbedding(t.embedText, cfg, 3, (message) => {
-        pendingErrors[i] = message
-      }),
+      fetchEmbedding(
+        t.embedText,
+        cfg,
+        3,
+        (message) => {
+          pendingErrors[i] = message
+        },
+        options,
+      ),
     )
     // 单写者阶段 3（串行）：按原 chunk 顺序组装行集 + 指纹落子。
     // 页内同文：每个指纹只保留首条成功行；同文重复取数（先失败后成功或
@@ -864,9 +965,14 @@ export async function embedAllPages(
   projectPath: string,
   cfg: EmbeddingConfig,
   onProgress?: (done: number, total: number) => void,
+  options?: { signal?: AbortSignal; offlineMode?: boolean },
 ): Promise<number> {
   lastReconcileOutcome = null
   if (!cfg.enabled || !cfg.model) return 0
+  if (options?.signal?.aborted) {
+    lastReconcileOutcome = { status: "skipped", failedPageIds: [] }
+    return 0
+  }
 
   const pp = normalizePath(projectPath)
 
@@ -878,14 +984,23 @@ export async function embedAllPages(
 
   const expected: ExpectedChunkInputWire[] = []
   const failedPageIds: string[] = []
+  let aborted = false
   let done = 0
   for (const file of mdFiles) {
+    if (options?.signal?.aborted) {
+      aborted = true
+      break
+    }
     try {
       const content = await readFile(file.path)
       // 收敛 canonical frontmatter 解析（arch-risk W3）——私有 regex → parseFrontmatter
       const { frontmatter } = parseFrontmatter(content)
       const title = (frontmatter?.title as string | undefined)?.trim() || file.id
-      const page = await collectPageChunkRows(pp, file.id, title, content, cfg)
+      const page = await collectPageChunkRows(pp, file.id, title, content, cfg, options)
+      if (options?.signal?.aborted) {
+        aborted = true
+        break
+      }
       if (page.failedChunks > 0) failedPageIds.push(file.id)
       if (page.chunksTotal > 0 && page.rows.length === 0) {
         console.warn(
@@ -911,8 +1026,8 @@ export async function embedAllPages(
     if (onProgress) onProgress(done, mdFiles.length)
   }
 
-  if (failedPageIds.length > 0) {
-    // 清单不完整（失败页可能只是暂时不可用）→ 本批不对账，避免误删其向量。
+  if (failedPageIds.length > 0 || aborted) {
+    // 清单不完整（失败页或中止批可能只是暂时不可用）→ 本批不对账，避免误删其向量。
     lastReconcileOutcome = { status: "skipped", failedPageIds: failedPageIds.slice().sort() }
   } else {
     try {

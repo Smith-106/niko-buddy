@@ -55,9 +55,7 @@ function App() {
   }, [communitySummaryError, setCommunitySummaryError])
 
   // Set up auto-save once on mount
-  useEffect(() => {
-    setupAutoSave()
-  }, [])
+  useEffect(() => setupAutoSave(), [])
 
   // 启动编排（组合根）：加载全部持久化配置并自动打开上次项目
   useEffect(() => {

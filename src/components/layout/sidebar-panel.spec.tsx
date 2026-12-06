@@ -2144,4 +2144,39 @@ describe("SidebarPanel 创建流程", () => {
     fireEvent.click(screen.getByTestId("kt-remove"))
     expect(screen.getByTestId("kt-pending")).toHaveTextContent("[]")
   })
+
+  it("字数统计：切换视图返回时命中项目与 dataVersion 缓存且有界并发读取章节", async () => {
+    const chapterFiles = Array.from({ length: 12 }, (_, i) => ({
+      name: `c${i + 1}.md`,
+      path: `/p/mybook/wiki/chapters/c${i + 1}.md`,
+      is_dir: false,
+    }))
+    mocks.listDirectory.mockImplementation(async (path: string) =>
+      path === "/p/mybook/wiki/chapters" ? chapterFiles : [],
+    )
+    let inFlight = 0
+    let maxInFlight = 0
+    mocks.readFile.mockImplementation(async () => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await Promise.resolve()
+      inFlight -= 1
+      return "body"
+    })
+    mocks.countChapterBodyWords.mockReturnValue(10)
+
+    const { setState } = renderSidebar({ activeView: "wiki", dataVersion: 0 })
+    await waitFor(() => expect(screen.getByText("total:120")).toBeInTheDocument())
+    expect(maxInFlight).toBeLessThanOrEqual(6)
+    expect(mocks.readFile).toHaveBeenCalledTimes(12)
+
+    setState({ activeView: "sources" })
+    await flushAsync()
+    setState({ activeView: "wiki" })
+    await waitFor(() => expect(screen.getByText("total:120")).toBeInTheDocument())
+    expect(mocks.readFile).toHaveBeenCalledTimes(12)
+
+    setState({ dataVersion: 1 })
+    await waitFor(() => expect(mocks.readFile).toHaveBeenCalledTimes(24))
+  })
 })

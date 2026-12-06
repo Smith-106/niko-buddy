@@ -124,7 +124,8 @@ import {
   streamChatWithFailover,
   stripCodeFence,
 } from "./llm-client"
-import { __endpointSlotStateForTest } from "./llm-endpoint-slot"
+import { __endpointSlotStateForTest, acquireEndpointSlot } from "./llm-endpoint-slot"
+import { sendRequestWithRetries } from "./llm-request-attempt"
 
 // ── helpers ───────────────────────────────────────────────────────────────
 
@@ -2879,5 +2880,88 @@ describe("P0-2 Model Gateway Resilience Trio — llm-client 生产接线集成�
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe("W7-1 combinedSignal slot cancellation, combineAbortSignals cleanup & cursor-cli metrics", () => {
+  it("cursor-cli 代理准备失败通过 onError 且记录失败 telemetry 指标", async () => {
+    setMetricsFilePath("/tmp/metrics.jsonl")
+    mocks.fsReadFile.mockRejectedValue(new Error("no file"))
+    mocks.fsWriteFileAtomic.mockResolvedValue(undefined)
+    mocks.ensureCursorProxyRunning.mockRejectedValueOnce(new Error("proxy boot failed"))
+    const callbacks = makeCallbacks()
+
+    await streamChat(
+      llmConfig({ provider: "cursor-cli", apiKey: "" }),
+      [{ role: "user", content: "hi" }],
+      callbacks,
+    )
+
+    expect(callbacks.onError).toHaveBeenCalledWith(expect.objectContaining({ message: "proxy boot failed" }))
+    const flushed = await flushMetrics()
+    expect(flushed).toBe(1)
+    const [, content] = mocks.fsWriteFileAtomic.mock.calls[0] as [string, string]
+    expect(content).toContain('"provider":"cursor-cli"')
+    expect(content).toContain('"success":false')
+  })
+
+  it("combineAbortSignals 回退实现触发时卸载同组信号监听器", () => {
+    const origAny = AbortSignal.any
+    Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true })
+    try {
+      const a = new AbortController()
+      const b = new AbortController()
+      const removeASpy = vi.spyOn(a.signal, "removeEventListener")
+      const removeBSpy = vi.spyOn(b.signal, "removeEventListener")
+      const combined = combineAbortSignals(a.signal, b.signal)
+      expect(combined).toBeDefined()
+      a.abort()
+      expect(combined!.aborted).toBe(true)
+      expect(removeASpy).toHaveBeenCalledWith("abort", expect.any(Function))
+      expect(removeBSpy).toHaveBeenCalledWith("abort", expect.any(Function))
+    } finally {
+      Object.defineProperty(AbortSignal, "any", { value: origAny, configurable: true })
+    }
+  })
+
+  it("sendRequestWithRetries 使用 combinedSignal 取消排队中的并发槽等待", async () => {
+    const endpoint = "https://slot-w7-combined-abort.example.com/v1/chat/completions"
+    const releaseHolder = await acquireEndpointSlot(endpoint, 1, undefined, () => new Error("cancelled"))
+    const combined = new AbortController()
+    const streamIdle = new AbortController()
+    setupHttpFetch(vi.fn() as unknown as typeof fetch)
+
+    const attempt = sendRequestWithRetries(
+      {
+        url: endpoint,
+        capacityLimit: 1,
+        signal: undefined,
+        combinedSignal: combined.signal,
+        timeoutFired: () => true,
+        streamIdleSignal: streamIdle.signal,
+        httpTimeouts: { connectTimeoutMs: 5000, headerTimeoutMs: 5000, streamIdleMs: 5000 },
+        slotHandle: { release: null },
+        capacityRetryDelaysMs: [],
+        networkRetryDelaysMs: [],
+        headerTimeoutErrorName: "HeaderTimeoutError",
+        isCapacityLimitResponse: () => false,
+        combineAbortSignals,
+        waitForRetry: async () => false,
+        makeRequestCancelledError: () => Object.assign(new Error("cancelled"), { name: "AbortError" }),
+        makeNamedError: (name, message) => Object.assign(new Error(message), { name }),
+        createUnreachableError: (msg) => new Error(msg),
+      },
+      { method: "POST" },
+    )
+
+    await vi.waitFor(() => {
+      expect(__endpointSlotStateForTest(endpoint)).toEqual({ inFlight: 1, waiters: 1 })
+    })
+    combined.abort()
+
+    await expect(attempt).rejects.toMatchObject({ name: "AbortError" })
+    expect(__endpointSlotStateForTest(endpoint)).toEqual({ inFlight: 1, waiters: 0 })
+    releaseHolder()
+    expect(__endpointSlotStateForTest(endpoint)).toEqual({ inFlight: 0, waiters: 0 })
   })
 })

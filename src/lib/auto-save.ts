@@ -7,6 +7,10 @@ import { isTauri } from "@/lib/platform"
 let reviewTimer: ReturnType<typeof setTimeout> | null = null
 let chatTimer: ReturnType<typeof setTimeout> | null = null
 let pagehideRegistered = false
+let reviewUnsub: (() => void) | null = null
+let chatUnsub: (() => void) | null = null
+let pagehideHandler: (() => void) | null = null
+let dirtyWhileStreaming = false
 
 /**
  * ISS-20260709-033: 项目路径解析注入点。默认回退直读 UI store
@@ -43,14 +47,41 @@ export async function flushAutoSave(deps?: AutoSaveDeps): Promise<void> {
       chatState.messages,
       chatState.maxHistoryMessages,
     )
+    dirtyWhileStreaming = false
   } catch (err) {
     console.error("自动保存失败:", err)
   }
 }
 
-export function setupAutoSave(deps?: AutoSaveDeps): void {
+function clearAutoSaveState(): void {
+  if (reviewTimer) {
+    clearTimeout(reviewTimer)
+    reviewTimer = null
+  }
+  if (chatTimer) {
+    clearTimeout(chatTimer)
+    chatTimer = null
+  }
+  reviewUnsub?.()
+  reviewUnsub = null
+  chatUnsub?.()
+  chatUnsub = null
+  dirtyWhileStreaming = false
+  if (
+    pagehideHandler &&
+    typeof window !== "undefined" &&
+    typeof window.removeEventListener === "function"
+  ) {
+    window.removeEventListener("pagehide", pagehideHandler)
+  }
+  pagehideHandler = null
+  pagehideRegistered = false
+}
+
+export function setupAutoSave(deps?: AutoSaveDeps): () => void {
+  clearAutoSaveState()
   const getProjectPath = deps?.getProjectPath ?? defaultGetProjectPath
-  useReviewStore.subscribe((state) => {
+  const maybeReviewUnsub = useReviewStore.subscribe((state) => {
     const projectPath = getProjectPath()
     if (reviewTimer) clearTimeout(reviewTimer)
     reviewTimer = setTimeout(() => {
@@ -58,18 +89,29 @@ export function setupAutoSave(deps?: AutoSaveDeps): void {
         saveReviewItems(projectPath, state.items).catch((err) => console.error("自动保存失败:", err))
       }
     }, 1000)
-  })
+  }) as unknown
+  reviewUnsub = typeof maybeReviewUnsub === "function" ? (maybeReviewUnsub as () => void) : null
 
-  useChatStore.subscribe((state) => {
-    if (Object.keys(state.streamingContents).length > 0) return
+  const maybeChatUnsub = useChatStore.subscribe((state) => {
+    if (Object.keys(state.streamingContents).length > 0) {
+      dirtyWhileStreaming = true
+      if (chatTimer) {
+        clearTimeout(chatTimer)
+        chatTimer = null
+      }
+      return
+    }
     const projectPath = getProjectPath()
     if (chatTimer) clearTimeout(chatTimer)
+    const debounceMs = dirtyWhileStreaming ? 500 : 2000
     chatTimer = setTimeout(() => {
+      dirtyWhileStreaming = false
       if (projectPath && isTauri()) {
         saveChatHistory(projectPath, state.conversations, state.messages, useChatStore.getState().maxHistoryMessages).catch((err) => console.error("自动保存失败:", err))
       }
-    }, 2000)
-  })
+    }, debounceMs)
+  }) as unknown
+  chatUnsub = typeof maybeChatUnsub === "function" ? (maybeChatUnsub as () => void) : null
 
   if (
     typeof window !== "undefined" &&
@@ -77,8 +119,11 @@ export function setupAutoSave(deps?: AutoSaveDeps): void {
     !pagehideRegistered
   ) {
     pagehideRegistered = true
-    window.addEventListener("pagehide", () => {
+    pagehideHandler = () => {
       void flushAutoSave(deps)
-    })
+    }
+    window.addEventListener("pagehide", pagehideHandler)
   }
+
+  return clearAutoSaveState
 }

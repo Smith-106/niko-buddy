@@ -76,7 +76,7 @@ export async function sendRequestWithRetries(
     } as RequestInit
     releaseSlotHandle(deps.slotHandle)
     const releaseRaw = deps.capacityLimit
-      ? await acquireEndpointSlot(deps.url, deps.capacityLimit, deps.signal, deps.makeRequestCancelledError)
+      ? await acquireEndpointSlot(deps.url, deps.capacityLimit, deps.combinedSignal, deps.makeRequestCancelledError)
       : null
     let slotReleased = false
     const releaseAttemptSlot = () => {
@@ -157,6 +157,7 @@ export interface BrowserFallbackParams {
   url: string
   capacityLimit?: number
   signal?: AbortSignal
+  combinedSignal?: AbortSignal
   slotHandle: SlotHandle
   onError: (error: Error) => void
   makeRequestCancelledError: () => Error
@@ -171,7 +172,7 @@ export async function fetchWithBrowserFallback(
     assertSafeUrl(params.url)
     releaseSlotHandle(params.slotHandle)
     const fallbackRaw = params.capacityLimit
-      ? await acquireEndpointSlot(params.url, params.capacityLimit, params.signal, params.makeRequestCancelledError)
+      ? await acquireEndpointSlot(params.url, params.capacityLimit, params.combinedSignal ?? params.signal, params.makeRequestCancelledError)
       : null
     let released = false
     const releaseOnce = () => {

@@ -338,3 +338,78 @@ describe("flushAutoSave 崩溃兜底", () => {
     errorSpy.mockRestore()
   })
 })
+
+describe("W7-1 setupAutoSave 幂等清理与流式 dirty guard", () => {
+  it("重复调用 setupAutoSave 会先退订旧监听器且返回 cleanup 释放定时器与 pagehide", async () => {
+    const unsubReview = vi.fn()
+    const unsubChat = vi.fn()
+    mocks.subscribeReview.mockImplementation((fn: (state: { items: unknown[] }) => void) => {
+      mocks.setReviewListener(fn)
+      return unsubReview
+    })
+    mocks.subscribeChat.mockImplementation(
+      (fn: (state: {
+        streamingContents: Record<string, string>
+        conversations: unknown[]
+        messages: unknown[]
+      }) => void) => {
+        mocks.setChatListener(fn)
+        return unsubChat
+      },
+    )
+    const target = new EventTarget()
+    const removeSpy = vi.spyOn(target, "removeEventListener")
+    vi.stubGlobal("window", {
+      addEventListener: target.addEventListener.bind(target),
+      removeEventListener: target.removeEventListener.bind(target),
+      dispatchEvent: target.dispatchEvent.bind(target),
+    })
+
+    const cleanup1 = setupAutoSave()
+    mocks.getProject.mockReturnValue({ path: "E:/Novel" })
+    mocks.reviewListener()?.({ items: [{ id: "pending" }] })
+
+    const cleanup2 = setupAutoSave()
+    expect(unsubReview).toHaveBeenCalledTimes(1)
+    expect(unsubChat).toHaveBeenCalledTimes(1)
+    expect(removeSpy).toHaveBeenCalledWith("pagehide", expect.any(Function))
+
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(mocks.saveReviewItems).not.toHaveBeenCalled()
+
+    cleanup2()
+    cleanup1()
+    expect(unsubReview).toHaveBeenCalledTimes(2)
+    expect(unsubChat).toHaveBeenCalledTimes(2)
+    vi.unstubAllGlobals()
+  })
+
+  it("普通改动后进入 streamingContents 非空时取消旧防抖，流结束后恢复落盘", async () => {
+    mocks.getProject.mockReturnValue({ path: "E:/Novel" })
+    const cleanup = setupAutoSave()
+
+    mocks.chatListener()?.({
+      streamingContents: {},
+      conversations: [{ id: "c1" }],
+      messages: [{ id: "m0" }],
+    })
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    mocks.chatListener()?.({
+      streamingContents: { c1: "streaming..." },
+      conversations: [{ id: "c1" }],
+      messages: [{ id: "m1" }],
+    })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(mocks.saveChatHistory).not.toHaveBeenCalled()
+
+    mocks.chatListener()?.({
+      streamingContents: {},
+      conversations: [{ id: "c1" }],
+      messages: [{ id: "m1" }],
+    })
+    await vi.advanceTimersByTimeAsync(2_050)
+    expect(mocks.saveChatHistory).toHaveBeenCalledTimes(1)
+    cleanup()
+  })
+})
