@@ -11,10 +11,6 @@ import { logger } from "@/lib/utils"
 import { getWikiStorePort } from "./host-port"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { sampleTruthFoldDrift, type ChapterSnapshot } from "./chapter-ingest"
-import { buildRevisionDirectives, type NovelRevisionFeedback } from "./revision-feedback"
-// ISS-20260712-ARCH-1 (Wave 1): 派生 store 文本读取群拆到 context-derived-stores.ts
-// (load* + *ToContextText import 随移)。context-engine 调用点 (buildLoadContext)
-// 改从本 import。
 import {
   readEmotionalArcsText,
   readSubplotBoardText,
@@ -25,7 +21,6 @@ import {
 } from "./context-derived-stores"
 import {
   rerankActiveEntitiesByTemporalFacts,
-  renderTemporalCanonBlock,
   type TemporalFact,
 } from "./temporal-memory"
 import { auditTemporalFactsStatus, temporalEmptySoftGapRef } from "./temporal-facts-audit"
@@ -34,40 +29,20 @@ import { buildCharacterAuraContext } from "./character-aura"
 import { buildReferenceContext, type ReferenceContextResult } from "@/lib/reference/search"
 import { loadHardInjectForContextBuild } from "./context-retrieval"
 import { resolveBuildReferencePackPath } from "./reference-pack-default"
-// P1-IMP-14: 向量检索共享核心（与 search-adapter.runVectorSearch 同形孪生归一）。
 import type { FileNode } from "@/types/wiki"
 import {
-  DataSourceRegistry,
   type ContextBuildSession,
   type ContextGapReason,
   type ContextLoadContext,
   type ContextRawData,
 } from "./context-data-source"
-import { getAllDataSources } from "./context-data-sources"
 import { computeContextBudget, } from "@/lib/context-budget"
-// Wave 5 (v2.5.0): 上下文用量快照装配 — 预算线 + 记忆实测（user-memory 模块是
-// cached leaf，无环依赖；失败降级 null → memoryChars 0，不阻断 build）。
 import { buildContextUsage } from "@/lib/context-usage"
 import { loadUserMemoryForProject } from "@/lib/user-memory/session"
-import { loadWorldBlueprint, worldBlueprintToPromptFragment } from "./world-blueprint"
-import { loadNarrativeState } from "./narrative-state"
-import { loadMarketRadarStore, formatMarketRadarContext } from "./market-radar-store"
 import { loadStyleExemplars, pickTopKExemplars, type StyleExemplar } from "./style-exemplars-loader"
 import { mountDualModeExemplarsToContext } from "./style-drift-guard"
-// EPIC-003 / TASK-008: ROI 遥测经 context-telemetry 分层投递（ISS-20260713-005：
-// engine 只产出样本数据，落盘归 telemetry sink；默认 sink 写 cognition-state.json
-// 既有 key，HARD-1 守恒）。POV 解析仍直引 character-cognition（纯读快照，无环）。
 import { reportRoutingROI } from "./context-telemetry"
-// ISS-20260709-048: 动态 import 显式依赖声明 —— community-summary 为本模块
-// 懒加载依赖（运行时 dynamic import 见 loadCommunitySummaryText），此处
-// type-only import 向打包器/类型系统显式声明依赖边（编译期擦除，零运行时环）。
-import type { loadPersistedCommunitySummaries as loadPersistedCommunitySummariesType } from "./community-summary"
-// P2-IMP-13 (P2-M4): KbMetrics 三项真实采集 — buildContextPackUnlocked 尾部装配
-// （truth_fold_drift ← IMP-06 采样 / hard_injection_budget_usage ← pack.hardInjectUsage /
-// gap_report_rate ← pack.gaps 计数；两评测 gate 项显式 N/A 保留，不伪造）。
 import { collectKbMetricsLive } from "./kb-observability"
-// S2a (roadmap): 四维反查组合导入 — related-chapters 是独立纯函数模块,
-// context-engine 负责组合进 ContextPack (不平行实现, 与 searchRelevantContentUnified 互补)。
 import {
   buildRelatedChapters,
   buildAppearancesFromSnapshots,
@@ -76,46 +51,23 @@ import {
 } from "./related-chapters"
 import * as foreshadowingTracker from "./foreshadowing-tracker"
 import type { ForeshadowingStore } from "./foreshadowing-tracker"
-import { bookRulesToPromptFragment, normalizeBookRules } from "./book-rules"
 import { } from "./chapter-utils"
-// P1-IMP-13 (A1a): reference-binding 素材用途绑定进 ContextPack（additive
-// pack.referenceBindings，零绑定字节级不变）。
 import { loadSanitizedReferenceBindings } from "./reference-binding"
 import { auditContextPackFieldWithGap } from "./prompt-injection-auditor"
-// T25 (A-04.4/F-13): canon 三源并行 — 源2 走 T14 投影读出口（canon_migration ≥ dual
-// 时启用；默认仍走折叠路径），源3 走 T27b 技法离线编译（runtime 唯一合法入口）。
 import { } from "./canon-graph-client"
-// T25: canon 迁移门读取（status.json canon_migration 字段，T09 契约）。
-// loadNovelSessionStatus 自吞错误（缺失/损坏 → null），不向外抛。
-// 无运行时循环依赖：novel-session-status 对 deep-chapter-generation/review-adapter
-// 均为 type-only import（编译期擦除）。
-// T27b/F-19 (W12 注入范围含技法块): 离线编译产物渲染为技法提示块文本。
 import { } from "./craft/technique-compiler"
-// B1 偏好重排（零风险 additive）：读 PreferenceStore + scorePreference 按分重排块顺序，仅改变行顺序不增删块；
-// 读失败/空偏好总分为 0 降级原序（默认行为不变）。novel 域内直引用合法。
 import type { } from "./craft/technique-compiler"
-import {
-  compactContextSections,
-  PROTECTED_COMPACT_FIELDS,
-  type BudgetExceededSinks,
-  type CompactBreakerState,
-} from "./context-compact"
+import type { BudgetExceededSinks, CompactBreakerState } from "./context-compact"
 
-// M7-3: pack/section 纯类型簇下沉至 ./context-engine-types（逐字搬迁，零签名变更）。
-// 本模块 import type 回供内部使用，并 export type 重出保既有 import 面
-// （spec / data-sources / retrieval / prompt / telemetry 等消费方不动）。
 import type {
   BuildContextOptions,
-  ChapterGoalSection,
   ContextEntity,
   ContextPack,
-  DerivedStoreSections,
   ProjectionTexts,
   RawSnapshotView,
   RelatedChaptersContextInput,
   RelatedChaptersContextResult,
   SourceTimingsMs,
-  SummaryBasics,
   TrimResult,
 } from "./context-engine-types"
 export type {
@@ -133,25 +85,48 @@ export type {
   TrimResult,
 } from "./context-engine-types"
 
-// F4 (Round-1 评估)：activeEntities tier 预算截断纯函数已拆至 ./context-entity-budget
-//（巨石拆分第 1 步）。本地 import 供内部调用点使用，并 re-export 保持既有
-// import 面（7 个 spec 不动）。
 import { truncateActiveEntitiesByBudget } from "./context-entity-budget"
 export { truncateActiveEntitiesByBudget, type ContextEntity as ContextEntityBudget } from "./context-entity-budget"
 
-// F4-4（Round-4 评估）：pack 格式化纯函数簇已拆至 ./context-pack-format-helpers
-//（巨石拆分第 4 步）。本地 import 供内部调用点使用，并 re-export 保持既有
-// import 面（trim/droporder/budget 等 spec 不动）。
 import {
   charsPerTokenOfPack,
   extractSceneCharacters,
-  narrativeVisibilitySummary,
 } from "./context-pack-format-helpers"
 export {
   charsPerTokenOfPack,
   extractSceneCharacters,
   narrativeVisibilitySummary,
 } from "./context-pack-format-helpers"
+
+import {
+  applyPass1FieldTruncation,
+  applyPass2CompactFallback,
+  applyTemporalFactsToCanonRules,
+  createDataSourceRegistry,
+  createLazyValidSnapshotsLoader,
+  formatForeshadowingTrackerForChapter,
+  loadBookRulesPromptFragment,
+  loadCommunitySummaryText,
+  normalizeRawSnapshots,
+  rawStrField,
+  resolveAuraMatchingText,
+  resolveChapterGoalSection,
+  resolveDerivedStoreSections,
+  resolveForeshadowingSection,
+  resolveSummaryBasics,
+  resolveTimelineSection,
+} from "./context-engine-sections"
+export {
+  applyTemporalFactsToCanonRules,
+  loadCommunitySummaryText,
+  normalizeRawSnapshots,
+  resolveAuraMatchingText,
+  resolveChapterGoalSection,
+  resolveDerivedStoreSections,
+  resolveForeshadowingSection,
+  resolveSummaryBasics,
+  resolveTimelineSection,
+} from "./context-engine-sections"
 
 /**
  * R2-W09 / 契约 3：构造携带显式 IC-02 `load_failed` gap 的降级空上下文包。
@@ -213,20 +188,16 @@ async function buildContextPackUnlocked(
   options: BuildContextOptions = {},
 ): Promise<ContextPack> {
   const pp = normalizePath(projectPath)
-  // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store（向后兼容）
   const novelMode = options.novelMode ?? getWikiStorePort().getState().novelMode
   if (!novelMode) {
     return emptyPack(task)
   }
 
-  // R2-W06：计算本次 build 专属预算并创建隔离 ContextBuildSession（零模块级共享可变态）
   const resolvedChapterNumber = chapterNumber ?? extractChapterNumberFromTask(task)
   const llmConfig = options.llmConfig ?? getWikiStorePort().getState().llmConfig
   const buildBudget = computeContextBudget(llmConfig.maxContextSize, resolvedChapterNumber)
   const session = createContextBuildSession(buildBudget)
 
-  // 构建加载上下文（注入 session + recordGap + 配置）
-  // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store。
   const novelConfig = options.novelConfig ?? getWikiStorePort().getState().novelConfig
   const resolvedReferencePackPath =
     options.referencePackPath !== undefined || novelConfig.dualKbRoutingEnabled
@@ -238,9 +209,7 @@ async function buildContextPackUnlocked(
       : { ...options, novelConfig }
   const context = buildLoadContext(pp, task, resolvedChapterNumber, contextOptions, session)
 
-  // 创建数据源注册器并加载所有数据
   const registry = createDataSourceRegistry()
-  // ── T25 / A-04.4: 三源真并行（wiki / canon / 技法 单次 Promise.all）───────
   const timings: SourceTimingsMs = { wiki: 0, canon: 0, technique: 0 }
   const timedSource = async <T>(slot: keyof SourceTimingsMs, run: () => Promise<T>): Promise<T> => {
     const startedAt = performance.now()
@@ -255,11 +224,50 @@ async function buildContextPackUnlocked(
     timedSource("canon", () => loadCanonSourceFacts(pp, context.chapterNumber ?? 0)),
     timedSource("technique", () => loadTechniqueBlocks(pp)),
   ])
-  const temporalFactsPreloaded = canonSource.current
-  // telemetry 计时点：每次 build 输出一次三源耗时（毫秒，非整数保留亚毫秒分辨率）。
   logger.info("ContextEngine", "context-pack 三源并行装配计时", { ...timings })
 
-  // 共享单次 foreshadowing-tracker.json 读取 Promise，同时供给 protected foreshadowingStates 与 relatedChaptersPromise
+  const enrichment = await loadPackEnrichmentSources({
+    pp,
+    task,
+    context,
+    options,
+    rawData,
+    temporalFactsPreloaded: canonSource.current,
+    session,
+    novelConfig,
+    resolvedReferencePackPath,
+  })
+  return finalizeBuiltContextPack({
+    pp,
+    context,
+    options,
+    session,
+    novelConfig,
+    canonSource,
+    techniqueText,
+    timings,
+    ...enrichment,
+  })
+}
+
+async function loadPackEnrichmentSources(params: {
+  pp: string
+  task: string
+  context: ContextLoadContext
+  options: BuildContextOptions
+  rawData: Record<string, unknown>
+  temporalFactsPreloaded: TemporalFact[] | null
+  session: ContextBuildSession
+  novelConfig: NonNullable<BuildContextOptions["novelConfig"]>
+  resolvedReferencePackPath: string | undefined
+}): Promise<{
+  pack: ContextPack
+  activeEntities: ContextEntity[]
+  relatedChaptersText: string
+  referencesResult: ReferenceContextResult | null
+  hardInjectResult: Awaited<ReturnType<typeof loadHardInjectForContextBuild>> | null
+}> {
+  const { pp, task, context, options, rawData, temporalFactsPreloaded, session, novelConfig, resolvedReferencePackPath } = params
   const foreshadowingLoadPromise = foreshadowingTracker.loadForeshadowingTracker(pp)
   void foreshadowingLoadPromise.catch(() => undefined)
   const foreshadowingStorePromise: Promise<ForeshadowingStore | null> = foreshadowingLoadPromise.catch((error) => {
@@ -280,7 +288,6 @@ async function buildContextPackUnlocked(
               snapshots,
             }).text
           } catch (error) {
-            // P1-IMP-13: 分级记录（RECOVERABLE — 采源失败重试/隔离）
             logDegradation("related-chapters context build failed, skipping injection", error, { sourceFailed: true })
             return ""
           }
@@ -298,7 +305,6 @@ async function buildContextPackUnlocked(
               ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
             })
           } catch (error) {
-            // P1-IMP-13 + R2-W06 IC-02: 显式记录 references 采源失败 gap
             logDegradation("reference context build failed, skipping injection", error, { sourceFailed: true })
             session.recordGap("references", "datasource_error")
             return null
@@ -318,26 +324,19 @@ async function buildContextPackUnlocked(
       })
     : Promise.resolve(null)
   const [pack, exemplars, activeEntities, relatedChaptersText, referencesResult, hardInjectResult] = await Promise.all([
-    // ISS-20260709-035: loadAll 产出 Record<string, unknown>，经显式 cast
-    // 收敛到 ContextRawData 契约（键集合一致，收窄语义由 normalize 入口保证）。
     buildContextPackFromRawData(rawData as ContextRawData, context, temporalFactsPreloaded, foreshadowingStorePromise),
-    // TASK-004: exemplarEnabled 默认 true；关闭时跳过注入返回 []。
     novelConfig.exemplarEnabled
-      ? loadStyleExemplars(pp).then((all) => pickTopKExemplars(all)) /* token budget: prefer keeping thril/pull exemplar slots when present */.catch((error) => {
-          // P1-IMP-13: 分级记录（RECOVERABLE — 采源失败重试/隔离）
+      ? loadStyleExemplars(pp).then((all) => pickTopKExemplars(all)).catch((error) => {
           logDegradation("style exemplars load failed, skipping injection", error, { sourceFailed: true })
           return [] as StyleExemplar[]
         })
       : Promise.resolve([] as StyleExemplar[]),
-    // TASK-006: conditionalRoutingEnabled 默认 true；关闭时跳过路由返回 []。
-    // 零 entity 优雅降级在 selectActiveEntities 内部处理（回退全量 + warning）。
     novelConfig.conditionalRoutingEnabled
       ? selectActiveEntities(pp, {
           chapterNumber: context.chapterNumber,
           outline: joinNonEmpty([typeof rawData.outline === "string" ? rawData.outline : "", typeof rawData.chapterOutline === "string" ? rawData.chapterOutline : ""], "\n\n"),
           sceneCharacters: extractSceneCharacters(rawData),
         }).catch((error) => {
-          // P1-IMP-13: 分级记录（RECOVERABLE — 采源失败重试/隔离）
           logDegradation("conditional entity routing failed, skipping injection", error, { sourceFailed: true })
           return [] as ContextEntity[]
         })
@@ -346,11 +345,28 @@ async function buildContextPackUnlocked(
     referencesPromise,
     hardInjectPromise,
   ])
-
-  pack.gaps = session.collectGaps()
   mountDualModeExemplarsToContext(pack, exemplars)
+  return { pack, activeEntities, relatedChaptersText, referencesResult, hardInjectResult }
+}
+
+async function finalizeBuiltContextPack(params: {
+  pp: string
+  context: ContextLoadContext
+  options: BuildContextOptions
+  session: ContextBuildSession
+  novelConfig: NonNullable<BuildContextOptions["novelConfig"]>
+  canonSource: Awaited<ReturnType<typeof loadCanonSourceFacts>>
+  techniqueText: string
+  timings: SourceTimingsMs
+  pack: ContextPack
+  activeEntities: ContextEntity[]
+  relatedChaptersText: string
+  referencesResult: ReferenceContextResult | null
+  hardInjectResult: Awaited<ReturnType<typeof loadHardInjectForContextBuild>> | null
+}): Promise<ContextPack> {
+  const { pp, context, options, session, novelConfig, canonSource, techniqueText, timings, pack, activeEntities, relatedChaptersText, referencesResult, hardInjectResult } = params
+  pack.gaps = session.collectGaps()
   pack.relatedChapters = relatedChaptersText
-  // P1-IMP-03 + 层 8 注入审计（截断/失败/注入剥离均显式记账，IC-02 绝不静默）。
   const rawReferencesText = referencesResult?.text ?? ""
   if (referencesResult && referencesResult.truncated) {
     pack.gaps.push({ type: "truncated", ref: "references", reason: "budget_exceeded", originalLength: rawReferencesText.length + 1, retainedLength: rawReferencesText.length })
@@ -365,8 +381,6 @@ async function buildContextPackUnlocked(
       retainedLength: 0,
     })
   }
-  // E-02 (C-9): 硬注入装配 — additive 独立字段。零条目 → undefined（不渲染该段）；
-  // 超 cap 裁剪与路由缺口同步镜像进 pack.gaps（IC-02 主账，绝不静默）。
   if (hardInjectResult) {
     pack.hardInject = hardInjectResult.hardInject.length > 0 ? hardInjectResult.hardInject : undefined
     pack.hardInjectUsage = hardInjectResult.usage
@@ -387,7 +401,6 @@ async function buildContextPackUnlocked(
       pack.kbReferences = hardInjectResult.kbReferences
     }
   }
-  // P1-IMP-13 (A1a) + R2-W06 IC-02 + 层 8 注入审计: reference-binding 素材用途绑定注入
   let referenceBindingsText = ""
   try {
     referenceBindingsText = await loadSanitizedReferenceBindings(pp, context.chapterNumber ?? 0)
@@ -451,26 +464,6 @@ async function buildContextPackUnlocked(
   return pack
 }
 
-/**
- * TASK-006: 构造单次 build / 单次投影预取共享的懒加载记忆快照闭包。
- * - 严格惰性：无合法 `beforeChapter` 消费方时永不触发 `loadValidMemorySnapshots` IO；
- * - 共享 Promise：cognition / emotional_arc / resource_ledger 合并为至多 1 次快照磁盘重放；
- * - 拒绝透传：若底层 IO 失败，相同拒绝 Promise 传播给调用方以触发 `datasource_error`。
- */
-function createLazyValidSnapshotsLoader(
-  projectPath: string,
-): () => Promise<readonly ChapterSnapshot[]> {
-  let pending: Promise<readonly ChapterSnapshot[]> | null = null
-  return () => {
-    if (pending === null) {
-      pending = import("./chapter-ingest-history").then(({ loadValidMemorySnapshots }) =>
-        loadValidMemorySnapshots(projectPath),
-      )
-    }
-    return pending
-  }
-}
-
 /** 构建加载上下文配置 */
 function buildLoadContext(
   projectPath: string,
@@ -505,85 +498,6 @@ function buildLoadContext(
     recordGap: session ? session.recordGap : recordDatasourceLoadFailure,
     getSharedValidSnapshots: createLazyValidSnapshotsLoader(projectPath),
   }
-}
-
-/**
- * 创建并配置数据源注册器
- */
-function createDataSourceRegistry(): DataSourceRegistry {
-  const registry = new DataSourceRegistry()
-  registry.registerAll(getAllDataSources())
-  
-  return registry
-}
-
-/**
- * 从原始数据构建上下文包
- *
- * T25 (A-04.4): temporal 事实改为预载消费 —— `temporalFactsPreloaded` 由
- * buildContextPackUnlocked 的三源并行段（loadCanonSourceFacts：默认折叠路径 /
- * canon_migration ≥ dual 时 T14 读出口 + fromCanonGraph）产出后直传进来，
- * 本函数不再重复加载（D7 避免 PAT-G2 孪生重复 load）。null = 未启用或加载失败 →
- * canonRules 回退 raw（向后兼容；原 catch 降级语义已上移至 loadCanonSourceFacts）。
- */
-// ============================================================================
-// ISS-20260709-034: buildContextPackFromRawData（原单函数 156 行 7 职责）
-// 拆分为以下小函数（本文件内，导出供结构/等价单测）：
-//  1. normalizeRawSnapshots —— 快照入口收窄
-//  2. resolveSummaryBasics —— 摘要/上章结尾/delta 基础段
-//  3. loadProjectionTexts —— 五投影 store 并行预取
-//  4. resolveCharacterStates —— 人物状态拼装
-//  5. resolveTimelineSection / resolveForeshadowingSection —— 时间线/伏笔
-//  6. resolveChapterGoalSection —— 章节目标/大纲/修订指令
-//  7. resolveAuraMatchingText / loadCommunitySummaryText /
-//     applyTemporalFactsToCanonRules / resolveDerivedStoreSections ——
-//     aura 匹配文本 / 社区摘要 / 时序 canon / 派生 stores
-// 编排函数 buildContextPackFromRawData 只负责调用顺序与 Promise.all 并发
-// 结构（字节级行为等价：各 helper 均为原内联代码逐字搬迁）。
-// ISS-20260709-035: 入参改类型化契约 ContextRawData（见 context-data-source.ts）。
-// ============================================================================
-
-function rawStrField(v: unknown): string {
-  return typeof v === "string" ? v : ""
-}
-
-function rawStrArrField(v: unknown): string[] {
-  return Array.isArray(v) ? (v as string[]) : []
-}
-
-/**
- * 职责 1 入口：快照收窄（原内联 snapshots 表达式逐字搬迁）。
- * 非对象/缺失 → 空对象（后继 rawStr/rawStrArr 降级 ""/[]，字节级一致）。
- */
-export function normalizeRawSnapshots(rawData: ContextRawData): RawSnapshotView {
-  return (typeof rawData.snapshots === "object" && rawData.snapshots !== null
-    ? rawData.snapshots
-    : {}) as RawSnapshotView
-}
-
-/**
- * 职责 1 主体：摘要/正文/delta/上章结尾（原内联合并快照与降级数据逐字搬迁）。
- */
-export function resolveSummaryBasics(rawData: ContextRawData, snapshots: RawSnapshotView): SummaryBasics {
-  // 合并快照数据和降级数据
-  const snapshotRecentSummaries = rawStrArrField(snapshots.recentSummaries)
-  const recentSummaries = snapshotRecentSummaries.length > 0
-    ? snapshotRecentSummaries
-    : rawStrArrField(rawData.fallbackRecentSummaries)
-  const recentChapterContents = rawStrArrField(rawData.recentChapterContents)
-  // P2-IMP-10 (M2): stateDelta additive 透传 — snapshotDataSource 经
-  // chapterSummariesToContextText 渲染的键控子表文本。空 store / 无快照时
-  // rawData.snapshots.recentStateDeltas 缺失 → undefined（renderIf 非空才渲染，
-  // recentSummaries 现路径字节级不动）。
-  const recentStateDeltas =
-    typeof snapshots.recentStateDeltas === "string" &&
-    snapshots.recentStateDeltas.length > 0
-      ? snapshots.recentStateDeltas
-      : undefined
-
-  const previousChapterEnding = rawStrField(snapshots.previousChapterEnding)
-    || rawStrField(rawData.fallbackPreviousEnding)
-  return { recentSummaries, recentChapterContents, recentStateDeltas, previousChapterEnding }
 }
 
 /**
@@ -645,188 +559,6 @@ export function resolveCharacterStates(
     projections.subplotText,
     projections.resourceText,
   ], "\n\n")
-}
-
-/** 职责 3a：时间线（原内联 joinNonEmpty 逐字搬迁）。 */
-export function resolveTimelineSection(rawData: ContextRawData, snapshots: RawSnapshotView): string {
-  return joinNonEmpty([
-    rawStrField(snapshots.timeline),
-    rawStrField(rawData.fallbackTimeline)
-  ], "\n\n")
-}
-
-function formatForeshadowingTrackerForChapter(
-  store: ForeshadowingStore | null | undefined,
-  chapterNumber?: number,
-): string {
-  if (!store || !Array.isArray(store.items) || store.items.length === 0) return ""
-  const filteredStore: ForeshadowingStore =
-    typeof chapterNumber === "number" && Number.isFinite(chapterNumber) && chapterNumber > 0
-      ? {
-          ...store,
-          items: store.items.filter(
-            (item) => Number.isFinite(item.plantedChapter) && item.plantedChapter < chapterNumber,
-          ),
-        }
-      : store
-  return typeof foreshadowingTracker.foreshadowingToContextText === "function"
-    ? foreshadowingTracker.foreshadowingToContextText(filteredStore)
-    : ""
-}
-
-async function loadBookRulesPromptFragment(projectPath: string): Promise<string> {
-  try {
-    const raw = await readFile(`${normalizePath(projectPath)}/.novel/book-rules.json`)
-    if (!raw || !raw.trim()) return ""
-    const rules = normalizeBookRules(JSON.parse(raw))
-    return rules ? bookRulesToPromptFragment(rules) : ""
-  } catch {
-    return ""
-  }
-}
-
-/** 职责 3b：伏笔状态（持久化 foreshadowing-tracker + 快照信号/搜索合并）。 */
-export function resolveForeshadowingSection(
-  rawData: ContextRawData,
-  snapshots: RawSnapshotView,
-  trackerText = "",
-): string {
-  const snapshotForeshadowingSignals = rawStrArrField(snapshots.foreshadowingSignals)
-  const mergedSignals = mergeForeshadowingSignals(
-    snapshotForeshadowingSignals.length > 0
-      ? snapshotForeshadowingSignals
-      : [rawStrField(rawData.fallbackForeshadowingStates)].filter(Boolean),
-    rawStrField(rawData.searchResults),
-  )
-  return joinNonEmpty([trackerText, mergedSignals], "\n\n")
-}
-
-/**
- * 职责 4：章节目标/合并大纲/修订指令（原内联三段逐字搬迁）。
- */
-export function resolveChapterGoalSection(
-  rawData: ContextRawData,
-  chapterNumber: number | undefined,
-): ChapterGoalSection {
-  // 构建章节目标
-  const chapterGoal = buildChapterGoal(
-    rawStrField(rawData.outline),
-    joinNonEmpty([rawStrField(rawData.storySimulationBinding), rawStrField(rawData.chapterOutline)], "\n\n"),
-    chapterNumber
-  )
-
-  // 合并大纲信息
-  const mergedOutline = joinNonEmpty([
-    rawStrField(rawData.outline),
-    rawStrField(rawData.volumeContext),
-    rawStrField(rawData.storySimulationBinding),
-    rawStrField(rawData.chapterOutline)
-  ], "\n\n")
-
-  // 构建修订指令
-  const revisionDirectives = buildRevisionDirectives(rawData.revisionFeedback as NovelRevisionFeedback)
-  return { chapterGoal, mergedOutline, revisionDirectives }
-}
-
-/**
- * 职责 5a：角色氛围匹配文本（原 characterAuraPromise matchingText 逐字搬迁）。
- */
-export function resolveAuraMatchingText(
-  rawData: ContextRawData,
-  snapshots: RawSnapshotView,
-  chapterGoal: string,
-): string {
-  return joinNonEmpty([
-    chapterGoal,
-    rawStrField(rawData.chapterOutline),
-    rawStrField(rawData.fallbackCharacterStates),
-    rawStrField(snapshots.characterStates),
-    rawStrField(rawData.cognitionText),
-  ], "\n\n")
-}
-
-/**
- * 职责 5b：社区摘要加载（原 communityPromise IIFE 逐字搬迁）。
- * ISS-20260709-048: community-summary 为显式懒加载依赖 —— 运行时仍走
- * dynamic import（首屏不进主 chunk），类型经顶部 type-only import 声明
- * （CommunitySummaryLoader），打包器/类型系统均可见依赖边。
- * ISS-20260709-033: 配置改为参数注入（缺省回退 store），与 buildLoadContext
- * 的 DC-7 渐进式 DI 同一口径，lib 层不再直接读 UI store。
- */
-export async function loadCommunitySummaryText(
-  projectPath: string,
-  options: Pick<BuildContextOptions, "novelConfig"> = {},
-): Promise<string> {
-  try {
-    const novelConfig = options.novelConfig ?? getWikiStorePort().getState().novelConfig
-    // Default true in wiki-store; only skip when explicitly disabled.
-    if (novelConfig?.communitySummaryEnabled === false) return ""
-    const { loadPersistedCommunitySummaries } = await import("./community-summary")
-    const loader: typeof loadPersistedCommunitySummariesType = loadPersistedCommunitySummaries
-    const loaded = await loader(projectPath, {
-      maxRecords: 6,
-      maxChars: 2000,
-    })
-    return loaded.text
-  } catch {
-    logger.warn("ContextEngine", "silent-degrade: 降级返回空值（吞错已标记）", { line: 1179 })
-    return ""
-  }
-}
-
-/**
- * 职责 5c：时序 canon 合并（原 temporalBlock 内联合并逐字搬迁）。
- * facts 为 null → 回退 raw canon（向后兼容）。
- */
-export function applyTemporalFactsToCanonRules(
-  baseRules: string,
-  temporalFacts: TemporalFact[] | null,
-  targetChapter: number,
-): string {
-  if (temporalFacts) {
-    const temporalBlock = renderTemporalCanonBlock(targetChapter, temporalFacts)
-    if (temporalBlock) {
-      return joinNonEmpty([baseRules, temporalBlock], "\n\n")
-    }
-  }
-  return baseRules
-}
-
-/**
- * 职责 7：派生 stores（世界骨架/叙事可见性，原 return 内联 await 逐字搬迁）。
- */
-export async function resolveDerivedStoreSections(
-  projectPath: string,
-  recordGap?: (ref: string, reason?: ContextGapReason) => void,
-): Promise<DerivedStoreSections> {
-  // MIG-002: 世界骨架接入 context pack — loadWorldBlueprint 非空且有完备层时
-  // 渲染为 prompt 片段注入；null/空骨架 → undefined → 不渲染（字节级不变）。
-  const worldBlueprint = await loadWorldBlueprint(projectPath).then(
-    (bp) => (bp ? worldBlueprintToPromptFragment(bp) || undefined : undefined),
-  ).catch((error) => {
-    logDegradation("world blueprint load failed, skipping", error, { sourceFailed: true })
-    recordGap?.("worldBlueprint", "datasource_error")
-    return undefined
-  })
-  // MIG-003: 叙事信息差可见性——loadNarrativeState 非空且有效声明时
-  // 渲染视角可见性摘要；空 store → undefined → 不渲染。
-  const narrativeVisibility = await loadNarrativeState(projectPath).then(
-    (store) => narrativeVisibilitySummary(store) || undefined,
-  ).catch((error) => {
-    logDegradation("narrative visibility load failed, skipping", error, { sourceFailed: true })
-    recordGap?.("narrativeVisibility", "datasource_error")
-    return undefined
-  })
-  // TASK-W4-01: 市场热点雷达接入 context pack — 仅在 useInContext=true 且有信号时
-  // 按热度与预算渲染；关闭开关或无信号 → undefined → 不渲染（字节级不变）。
-  const marketRadar = await loadMarketRadarStore(projectPath).then(
-    (store) => formatMarketRadarContext(store) || undefined,
-  ).catch((error) => {
-    logDegradation("market radar load failed, skipping", error, { sourceFailed: true })
-    recordGap?.("marketRadar", "datasource_error")
-    return undefined
-  })
-  return { worldBlueprint, narrativeVisibility, marketRadar }
 }
 
 async function buildContextPackFromRawData(
@@ -943,41 +675,12 @@ async function buildContextPackFromRawData(
   }
 }
 
-/**
- * T25 (A-04.4/F-13) 源2 canon：加载时序事实视图（三源并行段专用）。
- *
- * 双路分派（canon_migration 门，T09 会话状态契约）：
- *   - 缺省 / "legacy" → 默认折叠路径 loadTemporalFactsCached（TASK-004 原行为
- *     逐字保留：缓存 + 失败降级 null + 同款 warn 日志 —— 向后兼容，A-04.4
- *     「默认仍 fold」）；
- *   - "dual" / "shadow" → T14 读出口 queryCanonEdges（世界时态过滤当前章有效边 +
- *     仅未归档）→ temporal-memory.fromCanonGraph 视图转换；失败降级 null（不阻断）。
- *
- * 与原 buildContextPackFromRawData 内联加载语义对齐：无章节号（≤0）不加载时序
- * 事实返回 { current: null, former: [] }。loadNovelSessionStatus 自吞错误（缺失/损坏
- * status.json → null），故无需额外 catch 层。
- *
- * ## C（方案 X 全做 M+）：双查询结构
- *   - 第一查询：当前章有效边（旧行为 `is_valid_at` 严格半开区间）→ `current`
- *     （注入 pack.temporalFacts，保护一致性，禁改）。
- *   - 第二查询：`include_invalidated: true` 召回已失效窗口边（"曾以为"），经
- *     `fromCanonGraph(edges, { chapter, includeInvalidated: true })` 打 `former`
- *     标记 → `former`（`former === true` 过滤）。POV 精确归因（见 resolveChapterPovCharacter）：
- *     若解析到本章 POV 角色则叠加 `known_by` 过滤，否则世界层投影（include_invalidated
- *     仍为 true）。former 仅供独立分块（Part 3），绝不并入当前有效时序事实。
- */
-
-// F4-2（Round-2 评估）：任务简报组装纯函数簇已拆至 ./context-task-brief-builders
-//（巨石拆分第 2 步）。本地 import 供内部调用点使用，并 re-export 保持既有
-// import 面（spec 与 context-data-sources 不动）。
 import {
-  buildChapterGoal,
   buildMustAvoid,
   buildMustDo,
   buildNextChapterAdvice,
   extractChapterNumberFromTask,
   joinNonEmpty,
-  mergeForeshadowingSignals,
 } from "./context-task-brief-builders"
 export {
   buildChapterGoal,
@@ -991,36 +694,6 @@ export {
   selectLookbackChapterNumbers,
   type NextChapterAdviceInput,
 } from "./context-task-brief-builders"
-
-/**
- * EPIC-003 / ADR-32 / TASK-006: 从 rawData 提取场景角色文本（双源之一）。
- *
- * 场景角色来源 = snapshots.characterStates（characterStateChanges 渲染文本，
- * 含角色名 + 第N章变更）+ fallbackCharacterStates。与 chapter outline mentions
- * 互补构成 entity 匹配双源（grep 验证 'chapter outline mentions' + 'scene characters'
- * 两 term）。
- */
-
-/**
- * EPIC-003 / ADR-32 / TASK-006: 条件性 entity-tags 路由。
- *
- * 从 `${pp}/wiki/entities` 读取 entity pages（graph-adapter.ts:577 entitiesDir
- * 现存路径，read-only 复用），解析 frontmatter（type/title/tags），按双源匹配：
- *   - chapter outline mentions：outline 文本中出现 entity name
- *   - scene characters：characterStates 文本中出现 entity name
- *
- * 当 conditionalRoutingEnabled && tags 存在时，进一步按 frontmatter tags
- * （`location:chapter-N` / `relevance:high|medium|low`）过滤 + 排序。token 预算
- * 内 entity 优先级（主线 relevance:high > 配角 relevance:medium > 背景 relevance:low）。
- *
- * 零 entity 优雅降级：匹配为空时回退全量 entity 并标 warning（加性原则，MUST NOT
- * 减少现有上下文）。HARD-1：路由仅读 entity-page frontmatter，MUST NOT 写 status.json
- * （本函数无 writeStatus/saveStatus/persistCheckpoint 调用）。
- *
- * 不改 entity pages 数据模型（additive frontmatter only，ADR-32 明确禁止新数据层）。
- *
- * 导出用于 conditional-routing.spec.ts 直接测试（entity 匹配双源 + 零 entity 降级）。
- */
 
 /**
  * 实体名归一（sidecar 字段寻址专用）：NFKC + trim。
@@ -1336,12 +1009,7 @@ export function trimContextPack(
     budgetExceededSinks?: BudgetExceededSinks
   },
 ): TrimResult {
-  // §GAP-103(f): honor excludeOutline（与 contextPackToPrompt 同语义）。
-  // 默认 falsy/缺省时 prompt 组装与旧实现逐位一致（字节级等价）。
   const excludeOutline = Boolean(options?.excludeOutline)
-  // RV-009 量纲归一化（additive）：budgetUnit 缺省 "chars" 时为恒等变换（字节级等价）；
-  // 调用方若传入 token 量级预算，应显式传 budgetUnit: "tokens"，此处按 CJK 加权口径
-  // （与 contextPackToPrompt 同源：纯 ASCII 4 字符/token，纯中文 1.5 字符/token）换算为字符。
   const budget =
     options?.budgetUnit === "tokens" ? Math.floor(budgetChars * charsPerTokenOfPack(pack)) : budgetChars
   const dump = JSON.stringify(pack)
@@ -1360,140 +1028,10 @@ export function trimContextPack(
   }
   const removed: Array<{ kind: string; label: string; chars: number }> = []
   const result: ContextPack = { ...pack }
-  let total = dump.length
-  // §GAP-89-02 dropOrder 有序丢弃（ainovel chapterWriterPrompt dropOrder +
-  // context-compact.ts CONTEXT_DROP_ORDER 同源顺序：键集合完全一致 29 键，
-  // techniqueBlocks 位置对齐 compact 顺序（recentChapterContents=80 →
-  // recentSummaries=90 → characterAuras=100 → cognitionStates=110 →
-  // relatedSettings=120 → techniqueBlocks=130）。超预算时先丢低优先级
-  // 检索/引用段，高优先级（任务/大纲/canon/硬注入/禁区）不在表内永不丢弃。
-  // 力学与旧表一致：数组段保留首元素，字符串段截断至 2000 字符。
-  const fields: Array<[keyof ContextPack, string]> = [
-    ["graphSearchResults", "图谱检索"],
-    ["searchResults", "检索结果"],
-    ["references", "引用检索"],
-    ["referenceBindings", "素材引用绑定"],
-    ["relatedChapters", "关联章节"],
-    ["marketRadar", "市场雷达"],
-    ["communitySummaries", "社区摘要"],
-    ["segmentSummaries", "段摘要"],
-    ["kbReferences", "知识库引用"],
-    ["recentChapterContents", "章节正文"],
-    ["recentSummaries", "摘要"],
-    ["characterAuras", "角色气质"],
-    ["cognitionStates", "认知状态"],
-    ["relatedSettings", "相关设定"],
-    ["techniqueBlocks", "技法块"],
-    ["previousChapterEnding", "上一章结尾"],
-    ["timeline", "时间线"],
-    ["characterStates", "人物状态"],
-    ["foreshadowingStates", "伏笔状态"],
-    ["soulDoc", "灵魂文档"],
-    ["writingStyle", "写作风格"],
-    ["voiceStyleGuide", "语音风格"],
-    ["revisionDirectives", "修订指令"],
-    ["nextChapterAdvice", "下章建议"],
-    ["mustDo", "必须做"],
-    ["chapterGoal", "章节目标"],
-    ["recentStateDeltas", "状态变更"],
-    ["narrativeVisibility", "叙事可见性"],
-    ["worldBlueprint", "世界骨架"],
-  ]
-  // 严格过滤 PROTECTED_COMPACT_FIELDS（含 canonRules/hardInject/outline/mustAvoid 等），绝不参与截断或压缩丢弃
-  const compressibleFields = fields.filter(([key]) => !PROTECTED_COMPACT_FIELDS.has(key as string))
-  const pass1Targets: Array<{
-    key: string
-    isArray: boolean
-    entry: { kind: string; label: string; chars: number }
-  }> = []
-  for (const [key, label] of compressibleFields) {
-    if (total <= budget) break
-    const value = result[key]
-    const anyResult = result as unknown as Record<string, unknown>
-    if (Array.isArray(value) && value.length > 0) {
-      // R4 共识（deepseek+qwen）: 原实现 re-insert 了同一数组（`[value[0], ...dropped]`），
-      // “截断”是空操作，但 total 已被扣减 ⇒ 预算账目与实际内容分离，pack 依旧超限。
-      // STD-W4-13: 同步统一记账量纲为实际移除的 JSON 字符差值（而非元素个数），与 Pass 2 对齐。
-      const beforeLen = JSON.stringify(value).length
-      const nextArr = [key === "recentChapterContents" || key === "recentSummaries" ? value[value.length - 1] : value[0]]
-      const afterLen = JSON.stringify(nextArr).length
-      const removedChars = Math.max(0, beforeLen - afterLen)
-      total -= removedChars
-      const entry = { kind: "array-truncate", label, chars: removedChars }
-      removed.push(entry)
-      pass1Targets.push({ key: key as string, isArray: true, entry })
-      anyResult[key as string] = nextArr
-    } else if (typeof value === "string" && value.length > 0) {
-      const cut = Math.max(0, value.length - 2_000)
-      anyResult[key as string] = value.slice(0, 2_000)
-      total -= cut
-      const entry = { kind: "string-truncate", label, chars: cut }
-      removed.push(entry)
-      pass1Targets.push({ key: key as string, isArray: false, entry })
-    }
-  }
-  // 一轮字段截断后仍超正预算：接入 compactContextSections 执行四级压缩（L1 微压缩→L2 dropOrder→L3 摘要占位→L4 收口），
-  // 仅向其开放可压缩段 + 只读保护参考段（task/canonRules），绝不传入 outline/mustAvoid 以免 L4 触发截断，守卫 PROTECTED_COMPACT_FIELDS 零截断
+  const pass1 = applyPass1FieldTruncation(result, dump.length, budget, removed)
+  let total = pass1.total
   if (total > budget && budget > 0) {
-    const compactInput: Record<string, string | undefined> = {}
-    if (typeof result.task === "string" && result.task.length > 0) {
-      compactInput.task = result.task
-    }
-    if (typeof result.canonRules === "string" && result.canonRules.length > 0) {
-      compactInput.canonRules = result.canonRules
-    }
-    const hasChapterSummaries =
-      Array.isArray(pack.recentSummaries) && pack.recentSummaries.some((s) => s.trim().length > 0)
-    const compactTargets: Array<{
-      key: string
-      beforeVal: string
-      asArray: boolean
-      entry: { kind: string; label: string; chars: number }
-    }> = []
-    for (const { key, isArray, entry } of pass1Targets) {
-      const value = (result as unknown as Record<string, unknown>)[key]
-      if (!isArray) {
-        const text = value as string
-        compactInput[key] = text
-        compactTargets.push({ key, beforeVal: text, asArray: false, entry })
-      } else if (key === "recentChapterContents" && hasChapterSummaries) {
-        const joined = (value as string[]).join("\n")
-        if (joined.length > 0) {
-          compactInput.recentChapterContents = joined
-          compactTargets.push({ key, beforeVal: joined, asArray: true, entry })
-        }
-      }
-    }
-    const tokenBudget = Math.max(1, Math.floor(budget / charsPerTokenOfPack(result)))
-    const compactResult = compactContextSections(compactInput, {
-      tokenBudget,
-      chapterSummaries: hasChapterSummaries ? pack.recentSummaries : undefined,
-      restore: {
-        task: result.task ?? "",
-        outline: excludeOutline ? undefined : result.outline,
-        characterStates: result.characterStates,
-        chapterGoal: result.chapterGoal,
-      },
-      breaker: options?.breaker,
-      canonRulesReserveChars: options?.canonRulesReserveChars,
-      budgetExceededSinks: options?.budgetExceededSinks,
-    })
-    if (!compactResult.skipped && compactResult.level !== "none") {
-      const anyResult = result as unknown as Record<string, unknown>
-      for (const { key, beforeVal, asArray, entry } of compactTargets) {
-        const nextVal = compactResult.sections[key]
-        if (nextVal === beforeVal) continue
-        const afterLen = nextVal === undefined ? 0 : nextVal.length
-        const delta = Math.max(0, beforeVal.length - afterLen)
-        if (nextVal === undefined) {
-          anyResult[key] = asArray ? [] : ""
-        } else {
-          anyResult[key] = asArray ? [nextVal] : nextVal
-        }
-        total -= delta
-        entry.chars += delta
-      }
-    }
+    total = applyPass2CompactFallback(pack, result, pass1.pass1Targets, budget, total, excludeOutline, options)
   }
   const finalDump = JSON.stringify(result)
   return {
