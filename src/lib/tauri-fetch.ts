@@ -304,6 +304,12 @@ export function assertSafeUrl(raw: string | URL | Request): void {
 
   const hostname = url.hostname
 
+  if (url.username || url.password) {
+    throw new Error(
+      `[SEC-02] Blocked URL with embedded credentials (userinfo): ${url.protocol}//${url.host}.`,
+    )
+  }
+
   // LL-1: explicit local endpoints may use plain http:// (Ollama, LM Studio,
   // cursor-cli proxy, LAN gateways). Public http:// remains blocked below.
   if (url.protocol === "http:" && isLocalHttpHostname(hostname)) {
@@ -415,7 +421,7 @@ async function fetchWithSafeRedirects(
  * Wrap a fetch implementation with the SEC-02 URL validation & safe redirect guard.
  * Every outbound hop is checked before being forwarded.
  */
-function withUrlGuard(
+export function withUrlGuard(
   innerFetch: typeof globalThis.fetch,
   disablePluginRedirects = false,
 ): typeof globalThis.fetch {

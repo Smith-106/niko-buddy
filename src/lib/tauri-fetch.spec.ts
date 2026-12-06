@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
+  assertSafeUrl,
   getHttpFetch,
   isFetchNetworkError,
   isPrivateOrReservedHostname,
@@ -141,6 +142,29 @@ describe("getHttpFetch (node runtime)", () => {
     await expect(httpFetch("https://100.63.0.1/x")).resolves.toBeInstanceOf(Response)
     await expect(httpFetch("https://100.128.0.1/x")).resolves.toBeInstanceOf(Response)
     expect(fetchStub).toHaveBeenCalledTimes(2)
+  })
+
+  it("rejects URLs containing embedded credentials even on loopback", async () => {
+    const fetchStub = vi.fn()
+    vi.stubGlobal("fetch", fetchStub)
+
+    expect(() => assertSafeUrl("https://user:pass@example.com/api")).toThrow(
+      /\[SEC-02\] Blocked URL with embedded credentials/,
+    )
+    expect(() => assertSafeUrl("https://token@example.com/api")).toThrow(
+      /\[SEC-02\] Blocked URL with embedded credentials/,
+    )
+
+    setAllowHttpLoopbackForTests(true)
+    try {
+      const httpFetch = await getHttpFetch()
+      expect(() => httpFetch("http://user:pass@localhost:11434/api/tags")).toThrow(
+        /\[SEC-02\] Blocked URL with embedded credentials/,
+      )
+      expect(fetchStub).not.toHaveBeenCalled()
+    } finally {
+      setAllowHttpLoopbackForTests(false)
+    }
   })
 
   it("throws a descriptive error for unparseable URLs", async () => {

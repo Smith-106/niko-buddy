@@ -56,7 +56,12 @@ const mocks = vi.hoisted(() => {
     legacyVectorRowCount: vi.fn(async () => 0),
     getLastEmbeddingError: vi.fn<() => string | null>(() => null),
     embedAllPages: vi.fn<
-      (projectPath: string, cfg: unknown, progress: (done: number, total: number) => void) => Promise<number>
+      (
+        projectPath: string,
+        cfg: unknown,
+        progress: (done: number, total: number) => void,
+        options?: { signal?: AbortSignal },
+      ) => Promise<number>
     >(async () => 0),
     dropLegacyVectorTable: vi.fn(async () => {}),
     testSettingsEmbeddingModel: vi.fn(async () => ({ model: "bge-m3", dimensions: 1024 })),
@@ -430,7 +435,12 @@ describe("EmbeddingSection", () => {
     expect(screen.getByText(/settings.sections.embedding.reindexDone/)).toBeTruthy()
     // 完成后再次刷新统计（第 2 次调用）
     expect(mocks.getEmbeddingCount).toHaveBeenCalledTimes(2)
-    expect(mocks.embedAllPages).toHaveBeenCalledWith("/p/mybook", mocks.state.embeddingConfig, expect.any(Function))
+    expect(mocks.embedAllPages).toHaveBeenCalledWith(
+      "/p/mybook",
+      mocks.state.embeddingConfig,
+      expect.any(Function),
+      { signal: expect.any(AbortSignal) },
+    )
   })
 
   it("reindex 无项目时按钮禁用", async () => {
@@ -496,6 +506,41 @@ describe("EmbeddingSection", () => {
     fireEvent.click(btn)
     await flushAsync()
     expect(mocks.dropLegacyVectorTable).not.toHaveBeenCalled()
+  })
+
+  it("组件卸载时主动中止进行中的 reindex 并忽略后续完成回调", async () => {
+    mocks.state.project = DEFAULT_PROJECT
+    let capturedSignal: AbortSignal | undefined
+    let release!: () => void
+    mocks.embedAllPages.mockImplementation(
+      async (
+        _p: string,
+        _cfg: unknown,
+        _progress: (done: number, total: number) => void,
+        options?: { signal?: AbortSignal },
+      ) => {
+        capturedSignal = options?.signal
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+        return 3
+      },
+    )
+
+    const { unmount } = render(<EmbeddingSection draft={makeDraft()} setDraft={mocks.setDraft} />)
+    await flushAsync()
+    expandPanel()
+
+    fireEvent.click(screen.getByText("settings.sections.embedding.reindexAll"))
+    await flushAsync()
+    expect(capturedSignal).toBeDefined()
+    expect(capturedSignal?.aborted).toBe(false)
+
+    unmount()
+    expect(capturedSignal?.aborted).toBe(true)
+
+    release()
+    await flushAsync()
   })
 
   it("测试模型成功并拉取模型列表", async () => {

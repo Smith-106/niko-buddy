@@ -101,6 +101,10 @@ describe("submitFeedback", () => {
     await submitFeedback(validInput())
 
     expect(mocks.tauriFetch).toHaveBeenCalledTimes(1)
+    expect(mocks.tauriFetch).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ method: "POST", maxRedirections: 0 }),
+    )
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 

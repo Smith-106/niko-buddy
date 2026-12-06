@@ -480,4 +480,87 @@ describe("main-control-reference-tools 边界与默认路径覆盖", () => {
       vi.resetModules()
     }
   })
+
+  it("search_weknora_reference 透传 AbortSignal 至 callWeKnoraTool 与 RealMcpConnector.call", async () => {
+    const weknoraCfg: McpConfig = {
+      servers: [
+        {
+          id: "custom-wiki-mcp",
+          name: "Custom Wiki",
+          enabled: true,
+          transport: "stdio",
+          command: "node",
+          license: "MIT",
+          tools: [
+            {
+              serverId: "custom-wiki-mcp",
+              serverName: "Custom Wiki",
+              name: "search_writing_wiki",
+              description: "search wiki",
+              operation: "read",
+              inputSchema: { type: "object" },
+            },
+          ],
+        },
+      ],
+    }
+
+    const callWeKnoraMock = vi.fn().mockResolvedValue({
+      status: "ok",
+      content: JSON.stringify({ hits: [{ title: "带信号命中" }] }),
+    })
+    const injectedTools = createMainControlReferenceTools("/tmp/book", {
+      loadMcpConfig: vi.fn().mockResolvedValue(weknoraCfg),
+      callWeKnoraTool: callWeKnoraMock,
+    })
+    const controller = new AbortController()
+    const tool = byName(injectedTools, "search_weknora_reference")
+
+    await tool.execute!({ query: "宋词" })
+    expect(callWeKnoraMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "custom-wiki-mcp" }),
+      expect.objectContaining({ toolName: "search_writing_wiki" }),
+      expect.objectContaining({ query: "宋词" }),
+    )
+    expect(callWeKnoraMock.mock.calls[0]).toHaveLength(3)
+
+    await tool.execute!({ query: "唐诗" }, controller.signal)
+    expect(callWeKnoraMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "custom-wiki-mcp" }),
+      expect.objectContaining({ toolName: "search_writing_wiki" }),
+      expect.objectContaining({ query: "唐诗" }),
+      controller.signal,
+    )
+
+    vi.resetModules()
+    const realCallMock = vi.fn().mockResolvedValue({
+      status: "ok",
+      content: JSON.stringify({ hits: [{ title: "默认透传信号命中" }] }),
+    })
+    const realCloseAllMock = vi.fn().mockResolvedValue(undefined)
+    vi.doMock("@/lib/mcp/real-connector", () => ({
+      RealMcpConnector: class MockRealMcpConnector {
+        call = realCallMock
+        closeAll = realCloseAllMock
+      },
+    }))
+
+    try {
+      const freshMod = await import("./main-control-reference-tools")
+      const defaultTools = freshMod.createMainControlReferenceTools("/tmp/book", {
+        loadMcpConfig: vi.fn().mockResolvedValue(weknoraCfg),
+      })
+      const defaultTool = defaultTools.find((t) => t.name === "search_weknora_reference")!
+      await defaultTool.execute!({ query: "词牌" }, controller.signal)
+      expect(realCallMock).toHaveBeenCalledWith(
+        expect.objectContaining({ toolName: expect.any(String) }),
+        expect.objectContaining({ query: "词牌" }),
+        controller.signal,
+      )
+      expect(realCloseAllMock).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.doUnmock("@/lib/mcp/real-connector")
+      vi.resetModules()
+    }
+  })
 })

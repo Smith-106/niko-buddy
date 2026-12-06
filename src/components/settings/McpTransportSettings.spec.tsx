@@ -425,16 +425,25 @@ describe("McpTransportSettings — 挂载回读持久化模式", () => {
     expect((screen.getByTestId("mcp-transport-optin") as HTMLInputElement).checked).toBe(false)
   })
 
-  it("启动时 getTransportMode 失败静默降级，保持默认 stdio", async () => {
+  it("启动时 getTransportMode 失败降级保持默认 stdio 并输出警告", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
     mocks.getTransportMode.mockRejectedValueOnce(new Error("read failed"))
-    renderPanel()
-    await waitFor(() => {
-      expect(mocks.getTransportMode).toHaveBeenCalledWith(PROJECT)
-    })
-    await act(async () => {
-      await Promise.resolve()
-    })
-    expect(modeSelect().value).toBe("stdio")
-    expect(screen.getByTestId("mcp-transport-status").getAttribute("data-status")).toBe("idle")
+    try {
+      renderPanel()
+      await waitFor(() => {
+        expect(mocks.getTransportMode).toHaveBeenCalledWith(PROJECT)
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(modeSelect().value).toBe("stdio")
+      expect(screen.getByTestId("mcp-transport-status").getAttribute("data-status")).toBe("idle")
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("[mcp-transport]"),
+        expect.any(Error),
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

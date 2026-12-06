@@ -48,6 +48,7 @@ export interface MainControlReferenceToolDeps {
     server: McpServerConfig,
     request: McpToolCallRequest,
     params: Record<string, unknown>,
+    signal?: AbortSignal,
   ) => Promise<McpToolCallResult>
 }
 
@@ -250,11 +251,12 @@ async function defaultCallWeKnoraTool(
   server: McpServerConfig,
   request: McpToolCallRequest,
   params: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<McpToolCallResult> {
   const { RealMcpConnector } = await import("@/lib/mcp/real-connector")
   const connector = new RealMcpConnector({ servers: [server] })
   try {
-    return await connector.call(request, params)
+    return await connector.call(request, params, signal)
   } finally {
     await connector.closeAll().catch(() => undefined)
   }
@@ -441,6 +443,7 @@ async function executeWeKnoraReferenceQuery(
   params: Record<string, unknown>,
   maxOutputChars: number | undefined,
   deps?: Partial<MainControlReferenceToolDeps>,
+  signal?: AbortSignal,
 ): Promise<string> {
   const query = typeof params.query === "string" ? params.query.trim() : ""
   if (!query && params.mode !== "index") {
@@ -465,16 +468,16 @@ async function executeWeKnoraReferenceQuery(
 
     const caller = deps?.callWeKnoraTool ?? defaultCallWeKnoraTool
     const rpcArgs = target.normalizedMode === "index" ? target.args : { query, ...target.args }
-    const result = await caller(
-      server,
-      {
-        serverId: server.id,
-        serverName: server.name,
-        toolName: target.toolName,
-        nikoBuddyToolName: `mcp_${server.id}_${target.toolName}`,
-      },
-      rpcArgs,
-    )
+    const requestPayload: McpToolCallRequest = {
+      serverId: server.id,
+      serverName: server.name,
+      toolName: target.toolName,
+      nikoBuddyToolName: `mcp_${server.id}_${target.toolName}`,
+    }
+    const result =
+      signal !== undefined
+        ? await caller(server, requestPayload, rpcArgs, signal)
+        : await caller(server, requestPayload, rpcArgs)
     if (result.status !== "ok") {
       const errText = result.message || "WeKnora MCP 服务当前不可用"
       const blocked = errText.includes("MCP_AUDIT_BLOCKED") || errText.includes("tech 隔离断言失败")
@@ -559,7 +562,7 @@ function buildSearchWeKnoraReferenceTool(
       limit: { type: "integer", description: "返回条数上限（1–20，默认 6）" },
       rerank: { type: "boolean", description: "仅 hybrid 模式生效：是否开启 Qwen3 Reranker 重排" },
     },
-    execute: (params) => executeWeKnoraReferenceQuery(params, maxOutputChars, deps),
+    execute: (params, signal) => executeWeKnoraReferenceQuery(params, maxOutputChars, deps, signal),
   }
 }
 

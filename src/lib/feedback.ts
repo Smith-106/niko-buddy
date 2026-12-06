@@ -1,6 +1,6 @@
 import { isTauri } from "@/lib/platform"
 import { toErrorMessage } from "@/lib/utils"
-import { assertSafeUrl, getHttpFetch } from "@/lib/tauri-fetch"
+import { assertSafeUrl, getHttpFetch, withUrlGuard } from "@/lib/tauri-fetch"
 
 import { resolveAnalyticsBaseUrl } from "@/lib/analytics"
 
@@ -66,5 +66,6 @@ async function sendFeedbackRequest(request: RequestInit): Promise<Response> {
 
 async function sendWithTauri(request: RequestInit): Promise<Response> {
   const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http")
-  return tauriFetch(FEEDBACK_URL, request)
+  const guardedFetch = withUrlGuard(tauriFetch as unknown as typeof globalThis.fetch, true)
+  return guardedFetch(FEEDBACK_URL, request)
 }

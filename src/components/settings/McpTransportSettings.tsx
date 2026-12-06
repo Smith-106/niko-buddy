@@ -148,7 +148,7 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
         if (normalized) setMode(normalized);
         if (typeof persisted.allow_http === "boolean") setAllowHttp(persisted.allow_http);
       })
-      .catch(() => undefined);
+      .catch((err) => { console.warn("[mcp-transport] failed to load persisted mode, using default stdio:", err); });
     return () => {
       cancelled = true;
     };

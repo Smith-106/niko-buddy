@@ -108,7 +108,7 @@ describe("initAnalytics", () => {
 
     expect(mocks.tauriFetch).toHaveBeenCalledWith(
       expect.stringContaining("/open"),
-      expect.objectContaining({ method: "POST" }),
+      expect.objectContaining({ method: "POST", maxRedirections: 0 }),
     )
     expect(fetchSpy).not.toHaveBeenCalled()
   })

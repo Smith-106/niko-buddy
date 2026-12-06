@@ -86,15 +86,19 @@ export async function detectOllamaSlmStatus(
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
 
-    const httpFetch = await getHttpFetch()
-    if (controller.signal.aborted) {
-      throw new Error("The operation was aborted.")
+    let resp: Response
+    try {
+      const httpFetch = await getHttpFetch()
+      if (controller.signal.aborted) {
+        throw new Error("The operation was aborted.")
+      }
+      resp = await httpFetch(`${cleanUrl}/api/tags`, {
+        method: "GET",
+        signal: controller.signal,
+      })
+    } finally {
+      clearTimeout(timer)
     }
-    const resp = await httpFetch(`${cleanUrl}/api/tags`, {
-      method: "GET",
-      signal: controller.signal,
-    })
-    clearTimeout(timer)
 
     if (!resp.ok) {
       return {
@@ -231,26 +235,30 @@ export async function screenDraftWithSlm(options: ScreenDraftOptions): Promise<S
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
 
-    const httpFetch = await getHttpFetch()
-    if (controller.signal.aborted) {
-      throw new Error("The operation was aborted.")
+    let resp: Response
+    try {
+      const httpFetch = await getHttpFetch()
+      if (controller.signal.aborted) {
+        throw new Error("The operation was aborted.")
+      }
+      resp = await httpFetch(`${baseUrl}/api/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: options.slmModel || "qwen2.5:0.5b",
+          prompt,
+          stream: false,
+          format: "json",
+          options: {
+            temperature: 0.1,
+            num_predict: 256,
+          },
+        }),
+        signal: controller.signal,
+      })
+    } finally {
+      clearTimeout(timer)
     }
-    const resp = await httpFetch(`${baseUrl}/api/generate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: options.slmModel || "qwen2.5:0.5b",
-        prompt,
-        stream: false,
-        format: "json",
-        options: {
-          temperature: 0.1,
-          num_predict: 256,
-        },
-      }),
-      signal: controller.signal,
-    })
-    clearTimeout(timer)
 
     if (!resp.ok) {
       return screenDraftWithRuleFallback(options)

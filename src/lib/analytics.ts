@@ -10,7 +10,7 @@
 
 import { getStore } from "@/lib/web-store"
 import { isTauri } from "@/lib/platform"
-import { assertSafeUrl, getHttpFetch } from "@/lib/tauri-fetch"
+import { assertSafeUrl, getHttpFetch, withUrlGuard } from "@/lib/tauri-fetch"
 
 const DEFAULT_ANALYTICS_URL = "https://niko-buddy-analytics.niko-buddy.workers.dev"
 
@@ -147,7 +147,8 @@ async function sendAnalytics(
     if (isTauri()) {
       const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http")
       if (!isEpochActive(expectedEpoch)) return
-      await tauriFetch(targetUrl, {
+      const guardedFetch = withUrlGuard(tauriFetch as unknown as typeof globalThis.fetch, true)
+      await guardedFetch(targetUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ uuid }),

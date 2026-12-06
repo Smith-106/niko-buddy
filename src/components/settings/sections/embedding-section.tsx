@@ -1,7 +1,7 @@
 // MIT License - Copyright (c) 2026 Niko Buddy Contributors
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useId, useState } from "react"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { ChevronDown, ChevronRight } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
@@ -37,6 +37,23 @@ type ReindexState =
   | { kind: "running"; done: number; total: number }
   | { kind: "done"; count: number }
 
+type ProbeStatus = {
+  loading: boolean
+  success: boolean
+  message: string
+} | null
+
+function useReindexAbortController(): () => AbortSignal {
+  const ref = useRef<AbortController | null>(null)
+  useEffect(() => () => { ref.current?.abort() }, [])
+  return useCallback(() => {
+    ref.current?.abort()
+    const next = new AbortController()
+    ref.current = next
+    return next.signal
+  }, [])
+}
+
 function parsePositiveInteger(value: string): number | undefined {
   const trimmed = value.trim()
   if (trimmed === "") return undefined
@@ -62,17 +79,10 @@ export function EmbeddingSection({ draft, setDraft }: Props) {
   /** 重索引尾部的对账结果（B4）；失败/跳过都要可见，不得静默。 */
   const [reconcileOutcome, setReconcileOutcome] = useState<EmbeddingReconcileOutcome | null>(null)
   const [legacyDropped, setLegacyDropped] = useState(false)
-  const [testState, setTestState] = useState<{
-    loading: boolean
-    success: boolean
-    message: string
-  } | null>(null)
+  const [testState, setTestState] = useState<ProbeStatus>(null)
   const [modelOptions, setModelOptions] = useState<string[]>([])
-  const [modelListState, setModelListState] = useState<{
-    loading: boolean
-    success: boolean
-    message: string
-  } | null>(null)
+  const [modelListState, setModelListState] = useState<ProbeStatus>(null)
+  const nextReindexSignal = useReindexAbortController()
 
   const refreshStats = useCallback(async () => {
     if (!project) return
@@ -101,15 +111,20 @@ export function EmbeddingSection({ draft, setDraft }: Props) {
   const handleReindex = useCallback(async () => {
     /* v8 ignore next */
     if (!project) return
+    const signal = nextReindexSignal()
     setReindex({ kind: "running", done: 0, total: 0 })
     setReconcileOutcome(null)
-    const count = await embedAllPages(project.path, embeddingConfig, (done, total) => {
-      setReindex({ kind: "running", done, total })
-    })
+    const count = await embedAllPages(
+      project.path,
+      embeddingConfig,
+      (done, total) => setReindex({ kind: "running", done, total }),
+      { signal },
+    )
+    if (signal.aborted) return
     setReindex({ kind: "done", count })
     setReconcileOutcome(getLastReconcileOutcome())
     await refreshStats()
-  }, [project, embeddingConfig, refreshStats])
+  }, [project, embeddingConfig, nextReindexSignal, refreshStats])
 
   const handleDropLegacy = useCallback(async () => {
     /* v8 ignore next */

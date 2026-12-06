@@ -109,6 +109,18 @@ describe("Ollama SLM Adapter & Lightweight Gatekeeper", () => {
       expect(result.error).toContain("aborted")
       vi.useRealTimers()
     })
+
+    it("should always clear timeout timer when fetch rejects early", async () => {
+      const clearSpy = vi.spyOn(globalThis, "clearTimeout")
+      globalThis.fetch = vi.fn().mockRejectedValue(new Error("connection refused"))
+      try {
+        const result = await detectOllamaSlmStatus("http://localhost:11434", 5000)
+        expect(result.available).toBe(false)
+        expect(clearSpy).toHaveBeenCalledTimes(1)
+      } finally {
+        clearSpy.mockRestore()
+      }
+    })
   })
 
   describe("screenDraftWithRuleFallback", () => {
@@ -182,6 +194,21 @@ describe("Ollama SLM Adapter & Lightweight Gatekeeper", () => {
       const result = await promise
       expect(result.tier).toBe("rule_fallback")
       vi.useRealTimers()
+    })
+
+    it("should always clear timeout timer when screening fetch rejects early", async () => {
+      const clearSpy = vi.spyOn(globalThis, "clearTimeout")
+      globalThis.fetch = vi.fn().mockRejectedValue(new Error("socket hang up"))
+      try {
+        const result = await screenDraftWithSlm({
+          draftText: "一段测试文本",
+          timeoutMs: 5000,
+        })
+        expect(result.tier).toBe("rule_fallback")
+        expect(clearSpy).toHaveBeenCalledTimes(1)
+      } finally {
+        clearSpy.mockRestore()
+      }
     })
 
     it("should successfully parse JSON response from local Ollama", async () => {
