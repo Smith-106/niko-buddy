@@ -1,26 +1,26 @@
 {
   "version": 1,
   "measuredOn": "2026-12-06",
-  "statements": 96.3,
-  "branches": 90.89,
-  "functions": 97.63,
-  "lines": 97.21,
+  "statements": 96.41,
+  "branches": 91.13,
+  "functions": 97.75,
+  "lines": 97.33,
   "counts": {
     "statements": {
-      "covered": 96640,
-      "total": 100347
+      "covered": 97885,
+      "total": 101522
     },
     "branches": {
-      "covered": 71061,
-      "total": 78175
+      "covered": 72188,
+      "total": 79213
     },
     "functions": {
-      "covered": 19723,
-      "total": 20201
+      "covered": 20180,
+      "total": 20644
     },
     "lines": {
-      "covered": 85721,
-      "total": 88180
+      "covered": 86759,
+      "total": 89137
     }
   },
   "targetThresholds": {
