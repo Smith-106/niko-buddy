@@ -2225,7 +2225,8 @@
         "cwd": "Working directory (cwd, optional)",
         "cwdPlaceholder": "Leave empty to inherit default working directory",
         "env": "Environment variables (env key-value object, optional)",
-        "envPlaceholder": "e.g. {\"API_BASE\":\"http://127.0.0.1:8000\"}"
+        "envPlaceholder": "e.g. {\"API_BASE\":\"http://127.0.0.1:8000\"}",
+        "envJsonObjectError": "Environment variables must be a JSON object (string key-value pairs)"
       },
       "externalControl": {
         "title": "External Control",

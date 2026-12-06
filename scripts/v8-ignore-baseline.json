@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "total": 925,
+  "total": 896,
   "files": {
     "src/components/backup/CloudBackupPanel.tsx": 3,
     "src/components/canon-editor/canon-editor.tsx": 1,
@@ -148,7 +148,7 @@
     "src/lib/ingest-queue.ts": 8,
     "src/lib/ingest.ts": 3,
     "src/lib/lint.ts": 2,
-    "src/lib/llm-client.ts": 7,
+    "src/lib/llm-client.ts": 6,
     "src/lib/llm-config/llm-presets.ts": 1,
     "src/lib/llm-providers.ts": 4,
     "src/lib/mcp/draft-actions.ts": 1,
@@ -180,7 +180,7 @@
     "src/lib/novel/character-aura-document.ts": 3,
     "src/lib/novel/character-aura-generation.ts": 2,
     "src/lib/novel/character-aura-research.ts": 13,
-    "src/lib/novel/character-aura.ts": 57,
+    "src/lib/novel/character-aura.ts": 29,
     "src/lib/novel/character-cognition.ts": 1,
     "src/lib/novel/chat-edit-mode.ts": 1,
     "src/lib/novel/closure-projection.ts": 2,

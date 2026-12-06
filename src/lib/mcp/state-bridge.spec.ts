@@ -24,6 +24,7 @@ import {
   type StateBridgeDeps,
   type StateRequestPayload,
 } from "./state-bridge"
+import { collectRulesSnapshotReadOnly } from "./state-bridge-rules"
 import {
   createContextInspectionCache,
   inspectContext as inspectContextFacade,
@@ -3175,5 +3176,55 @@ describe("handleStateRequest — P2-B4 (8 个新操作 / mcp:draft.patch 元数�
     )
     expect(blockedRead.ok).toBe(false)
     expect(onDraftWritten).not.toHaveBeenCalled()
+  })
+})
+
+describe("W6 split coverage — state-bridge-rules planning snapshot", () => {
+  it("collectRulesSnapshotReadOnly 解析 story-compass 与活跃伏笔列表", async () => {
+    const snap = await collectRulesSnapshotReadOnly(
+      "/proj",
+      ["planning"],
+      async (target) => {
+        if (target === "/proj/.novel/story-compass.json") {
+          return JSON.stringify({
+            endingDirection: "终战凯旋",
+            openThreads: ["玉佩之谜", 999],
+            estimatedScale: "80章",
+            finalVolumeDeclared: true,
+            finalVolumeNumber: 4,
+            lastUpdated: "2026-12-06T00:00:00Z",
+          })
+        }
+        if (target === "/proj/.novel/foreshadowing-tracker.json") {
+          return JSON.stringify({
+            items: [
+              {
+                id: "fs-1",
+                name: "青玉佩",
+                description: "身世信物",
+                status: "planted",
+                plantedChapter: 1,
+                advancedChapters: [],
+                relatedCharacters: [],
+                relatedEvents: [],
+                notes: "",
+              },
+            ],
+            lastUpdated: "2026-12-06T00:00:00Z",
+          })
+        }
+        throw new Error(`ENOENT: ${target}`)
+      },
+    )
+    const planning = snap.planning as {
+      storyCompass: { endingDirection: string; openThreads: string[]; finalVolumeNumber?: number }
+      activeForeshadowings: Array<{ id: string; name: string; status: string; plantedChapter: number }>
+    }
+    expect(planning.storyCompass.endingDirection).toBe("终战凯旋")
+    expect(planning.storyCompass.openThreads).toEqual(["玉佩之谜"])
+    expect(planning.storyCompass.finalVolumeNumber).toBe(4)
+    expect(planning.activeForeshadowings).toEqual([
+      { id: "fs-1", name: "青玉佩", status: "planted", plantedChapter: 1 },
+    ])
   })
 })

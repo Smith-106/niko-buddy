@@ -43,6 +43,17 @@ import {
   type PrepareWriteContextDeps,
 } from "./context-inspection"
 import { resolveReviewChapterMaxChars } from "@/lib/novel/chapter"
+import {
+  buildPrepareWriteWorkflowHint,
+  normalizePrepareWriteContextParams,
+  resolveChapterFileNumber,
+  slicePaginatedText,
+} from "./context-inspection-prepare-params"
+import {
+  buildPackMetadata,
+  defaultInspectionRuntimeDeps,
+  projectEffectiveConfig,
+} from "./context-inspection-projection"
 import { fingerprintText } from "@/lib/novel/character"
 import { contextPackToPrompt, type BuildContextOptions, type ChapterPlanView, type ContextPack, type RoutingROISample } from "@/lib/novel/context"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
@@ -2160,5 +2171,238 @@ describe("context.prepare (runPrepareWriteContext) — P2-B4 prepareId 5 分钟�
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe("W6 split coverage — prepare-params / projection / prepare 边界", () => {
+  it("normalizePrepareWriteContextParams 与分页/章号/workflowHint 边界分支", async () => {
+    const invalidInputs: Array<[unknown, string]> = [
+      [null, "必须是对象"],
+      [[], "必须是对象"],
+      [{ unknownFlag: true }, "参数未知"],
+      [{ prepareId: "bad id!" }, "prepareId 非法"],
+      [{ draftId: "bad id!" }, "draftId 非法"],
+      [{ targetChapter: 0 }, "targetChapter 必须是 >= 1"],
+      [{ task: "  " }, "task 必须是非空字符串"],
+      [{ dimension: "nonexistent_dim" }, "dimension 非法"],
+      [{ retrievalMode: "remote" }, "retrievalMode 非法"],
+      [{ includePack: "yes" }, "includePack 必须是 boolean"],
+      [{ offset: -1 }, "offset 必须是 >= 0"],
+      [{ page: 1, offset: 0 }, "不能同时传入"],
+      [{ page: 0 }, "page 必须是 >= 1"],
+      [{ limit: 0 }, "limit 必须在"],
+      [{ limit: MAX_PROMPT_PAGE_CHARS + 1 }, "limit 必须在"],
+      [{ page: Number.MAX_SAFE_INTEGER, limit: 2 }, "超出安全整数范围"],
+      [{ retrievalMode: "local_only", allowRetrievalNetwork: true }, "参数冲突"],
+      [{ retrievalMode: "configured_network", allowRetrievalNetwork: false }, "参数冲突"],
+    ]
+    for (const [raw, msg] of invalidInputs) {
+      expect(() => normalizePrepareWriteContextParams(raw as Record<string, unknown>)).toThrow(msg)
+    }
+
+    const mockDraft: ChapterDraft = {
+      id: "d-hint",
+      chapterName: "第2章",
+      content: "正文",
+      createdAt: 10,
+      status: "draft",
+    }
+    const baseDim = {
+      key: "thrill" as const,
+      label: "爽感",
+      objective: "o",
+      stages: [],
+      checks: [],
+    }
+    expect(buildPrepareWriteWorkflowHint({
+      prepareId: "p1",
+      mode: "draft_review",
+      targetChapter: 2,
+      matchedDraft: mockDraft,
+      promptHasMore: false,
+      promptNextOffset: null,
+      dimensionSection: { ...baseDim, reviewPromptBuilt: true, hasMore: true, nextOffset: 500 },
+    })).toContain("offset=500")
+    expect(buildPrepareWriteWorkflowHint({
+      prepareId: "p1",
+      mode: "draft_review",
+      targetChapter: 2,
+      matchedDraft: mockDraft,
+      promptHasMore: false,
+      promptNextOffset: null,
+      dimensionSection: { ...baseDim, reviewPromptBuilt: true, hasMore: false, nextOffset: null },
+    })).toContain("gate.check_mechanical")
+    expect(buildPrepareWriteWorkflowHint({
+      prepareId: "p1",
+      mode: "draft_review",
+      targetChapter: 2,
+      matchedDraft: mockDraft,
+      promptHasMore: true,
+      promptNextOffset: 300,
+    })).toContain("offset=300")
+    expect(buildPrepareWriteWorkflowHint({
+      prepareId: "p1",
+      mode: "next_chapter",
+      targetChapter: 3,
+      promptHasMore: true,
+      promptNextOffset: 200,
+    })).toContain("offset=200")
+
+    expect(resolveChapterFileNumber("bonus_arc_12.md")).toBe(12)
+    expect(resolveChapterFileNumber("prologue.md")).toBeUndefined()
+    expect(resolveChapterFileNumber("000.md")).toBeUndefined()
+    await expect(slicePaginatedText("abc", 10, 5, "test")).rejects.toThrow("offset 超出长度")
+  })
+
+  it("projection 默认依赖、非数组 consensusReviewModels 与标量字段元数据", async () => {
+    expect(typeof defaultInspectionRuntimeDeps.readProjectPath()).toBe("string")
+    const runtimeCfg = defaultInspectionRuntimeDeps.readRuntimeConfig()
+    expect(typeof runtimeCfg.novelMode).toBe("boolean")
+
+    const cfg = makeConfig({
+      novelConfig: {
+        ...DEFAULT_NOVEL_CONFIG,
+        consensusReviewModels: {
+          plot: ["m1", "m2"],
+          broken: "not-an-array" as unknown as string[],
+        },
+      },
+    })
+    const projected = await projectEffectiveConfig(cfg)
+    const consensus = projected.consensus as { reviewModelGroupSizes: Record<string, number> }
+    expect(consensus.reviewModelGroupSizes.broken).toBe(0)
+    expect(consensus.reviewModelGroupSizes.plot).toBe(2)
+
+    const meta = await buildPackMetadata(
+      { ...makePack(), activeEntities: 42 as unknown as ContextPack["activeEntities"] },
+      { maxContextSize: 64_000, contextTokenBudget: 24_000, chapterNumber: 2 },
+    )
+    expect(meta.fields).toContain("activeEntities")
+  })
+
+  it("runPrepareWriteContext 入口校检、延迟规划视图、参数漂移、终检漂移与过期驱逐", async () => {
+    await expect(runPrepareWriteContext("  ", {})).rejects.toThrow("需要已打开的项目")
+
+    const h0 = makePrepareHarness({
+      chapters: [{ name: "第01章.md", path: "/proj/wiki/chapters/第01章.md" }],
+    })
+    await expect(
+      runPrepareWriteContext("/other", {}, h0.deps),
+    ).rejects.toThrow("不一致")
+    await expect(
+      runPrepareWriteContext("/proj", { draftId: "missing_cold" }, h0.deps),
+    ).rejects.toThrow("找不到草稿")
+
+    // 冷调用 skip planningView -> 缓存命中延迟加载失败并复用 cached warning -> missing/drift 拒绝
+    let nowMs = 1_700_000_000_000
+    const cache = createPrepareWriteCache()
+    const draft2: ChapterDraft = {
+      id: "d_ch2",
+      chapterName: "第02章",
+      content: "第2章草稿正文",
+      createdAt: 10,
+      status: "draft",
+    }
+    let failPlan = true
+    const h = makePrepareHarness({
+      chapters: [{ name: "第01章.md", path: "/proj/wiki/chapters/第01章.md" }],
+      drafts: [draft2],
+      overrides: {
+        prepareCache: cache,
+        now: () => nowMs,
+        buildChapterPlan: async (_pp, ch) => {
+          if (failPlan) throw new Error("plan boom")
+          return makePlanningView(ch)
+        },
+      },
+    })
+    const coldNoPlan = await runPrepareWriteContext(
+      "/proj",
+      { includePlanningView: false, task: "固定任务", draftId: draft2.id },
+      h.deps,
+    )
+    expect(coldNoPlan.planningView).toBeUndefined()
+
+    const lazyWarn1 = await runPrepareWriteContext(
+      "/proj",
+      { prepareId: coldNoPlan.prepareId, includePlanningView: true },
+      h.deps,
+    )
+    expect(lazyWarn1.planningView).toBeNull()
+    expect(lazyWarn1.warning).toContain("规划视图装载失败")
+    const lazyWarn2 = await runPrepareWriteContext(
+      "/proj",
+      { prepareId: coldNoPlan.prepareId, includePlanningView: true },
+      h.deps,
+    )
+    expect(lazyWarn2.warning).toContain("规划视图装载失败")
+
+    await expect(
+      runPrepareWriteContext("/proj", { prepareId: coldNoPlan.prepareId, task: "篡改" }, h.deps),
+    ).rejects.toThrow("冻结 task")
+
+    // 过期清理分支 + 终检三项拒绝分支（config drift / project drift / mid-flight expiry）
+    const cold1 = await runPrepareWriteContext("/proj", { targetChapter: 2, retrievalMode: "local_only" }, h.deps)
+    await expect(
+      runPrepareWriteContext("/proj", { prepareId: cold1.prepareId, retrievalMode: "configured_network" }, h.deps),
+    ).rejects.toThrow("retrievalMode")
+
+    const cold2 = await runPrepareWriteContext("/proj", { targetChapter: 2, draftId: draft2.id }, h.deps)
+    h.state.drafts = []
+    await expect(
+      runPrepareWriteContext("/proj", { prepareId: cold2.prepareId }, h.deps),
+    ).rejects.toThrow("初始草稿")
+
+    const unbound = await runPrepareWriteContext("/proj", { targetChapter: 2 }, h.deps)
+    await expect(
+      runPrepareWriteContext("/proj", { prepareId: unbound.prepareId, draftId: "unknown_id" }, h.deps),
+    ).rejects.toThrow("找不到草稿")
+
+    const hitCfgDrift = await runPrepareWriteContext("/proj", { targetChapter: 2 }, h.deps)
+    let mutateOnList: (() => void) | null = () => {
+      h.state.config = makeConfig({ novelConfig: { ...DEFAULT_NOVEL_CONFIG, recentSummaryWindow: 77 } })
+    }
+    const depsWithListHook: PrepareWriteContextDeps = {
+      ...h.deps,
+      listDrafts: async (pp) => {
+        mutateOnList?.()
+        mutateOnList = null
+        return pp === "/proj" ? [draft2] : []
+      },
+    }
+    await expect(
+      runPrepareWriteContext("/proj", { prepareId: hitCfgDrift.prepareId, draftId: draft2.id }, depsWithListHook),
+    ).rejects.toThrow("准备期间发生变化")
+
+    h.state.config = makeConfig()
+    const hitProjDrift = await runPrepareWriteContext("/proj", { targetChapter: 2 }, h.deps)
+    mutateOnList = () => {
+      h.state.projectPath = "/switched"
+    }
+    await expect(
+      runPrepareWriteContext("/proj", { prepareId: hitProjDrift.prepareId, draftId: draft2.id }, depsWithListHook),
+    ).rejects.toThrow("项目在准备期间发生变化")
+
+    h.state.projectPath = "/proj"
+    const hitMidExpiry = await runPrepareWriteContext("/proj", { targetChapter: 2 }, h.deps)
+    mutateOnList = () => {
+      nowMs += PREPARE_CACHE_TTL_MS + 1
+    }
+    await expect(
+      runPrepareWriteContext("/proj", { prepareId: hitMidExpiry.prepareId, draftId: draft2.id }, depsWithListHook),
+    ).rejects.toThrow("准备期间已过期")
+
+    failPlan = false
+    const lazySuccessCold = await runPrepareWriteContext(
+      "/proj",
+      { targetChapter: 4, includePlanningView: false, retrievalMode: "configured_network" },
+      h.deps,
+    )
+    const lazySuccessHit = await runPrepareWriteContext(
+      "/proj",
+      { prepareId: lazySuccessCold.prepareId, includePlanningView: true },
+      h.deps,
+    )
+    expect(lazySuccessHit.planningView?.chapterNumber).toBe(4)
   })
 })

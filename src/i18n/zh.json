@@ -1579,7 +1579,8 @@
         "cwd": "工作目录（cwd，可选）",
         "cwdPlaceholder": "留空则继承默认工作目录",
         "env": "环境变量（env 键值对象，可选）",
-        "envPlaceholder": "例如：{\"API_BASE\":\"http://127.0.0.1:8000\"}"
+        "envPlaceholder": "例如：{\"API_BASE\":\"http://127.0.0.1:8000\"}",
+        "envJsonObjectError": "环境变量必须是 JSON 对象（键值均为字符串）"
       },
       "externalControl": {
         "title": "外部控制",

@@ -292,7 +292,6 @@ pub async fn adaptive_idle_compaction(
 // 留守原文件：8 个 Tauri 命令（vector_*）、`run_startup_reconcile`（由 `vector_run_startup_reconcile` 命令引用）、
 // `scan_actual_chunks` 等 LanceDB IO 执行层（避碰私有 TABLE_V2 / db_path）。
 #[cfg(test)]
-#[cfg(test)]
 pub(crate) use super::vectorstore_reconcile::{
     append_reconcile_pending, read_reconcile_pending, update_reconcile_pending,
     write_reconcile_pending,

@@ -863,4 +863,15 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
     expect(screen.getByLabelText("settings.sections.mcp.env")).toBeInTheDocument()
     expect(screen.getByPlaceholderText("settings.sections.mcp.envPlaceholder")).toBeInTheDocument()
   })
+
+  it("W6-3: 环境变量输入非对象 JSON 时显示 i18n 报错且不写盘", async () => {
+    render(<McpSection />)
+    fireEvent.change(screen.getByLabelText("settings.sections.mcp.env"), {
+      target: { value: "[1, 2]" },
+    })
+    await waitFor(() => {
+      expect(screen.getByText("settings.sections.mcp.envJsonObjectError")).toBeInTheDocument()
+    })
+    expect(mocks.setMcpConfig).not.toHaveBeenCalled()
+  })
 })

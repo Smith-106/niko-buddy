@@ -136,7 +136,7 @@ export function McpSection() {
     try {
       const parsed = JSON.parse(trimmed)
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("环境变量必须是 JSON 对象（键值均为字符串）")
+        throw new Error(t("settings.sections.mcp.envJsonObjectError"))
       }
       const env: Record<string, string> = {}
       for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
