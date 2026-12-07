@@ -14,11 +14,11 @@ pub(crate) struct RemoteSendOutcome {
     pub(crate) discovered_message_endpoint: Option<String>,
 }
 
-async fn build_pinned_client(
+async fn build_pinned_client_with_timeout(
     endpoint: &str,
     allow_loopback: bool,
     allow_plaintext_http: bool,
-    timeout_ms: u64,
+    timeout_ms: Option<u64>,
 ) -> Result<reqwest::Client, McpError> {
     validate_remote_endpoint_with_policy(endpoint, allow_loopback, allow_plaintext_http)?;
     let validated_url = reqwest::Url::parse(endpoint.trim()).map_err(|_| {
@@ -33,8 +33,10 @@ async fn build_pinned_client(
     let mut builder = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_millis(timeout_ms))
         .redirect(reqwest::redirect::Policy::none());
+    if let Some(ms) = timeout_ms {
+        builder = builder.timeout(std::time::Duration::from_millis(ms));
+    }
 
     if let RemoteHost::Domain(domain) = parse_remote_host(&validated_url)? {
         let resolved: Vec<SocketAddr> = tokio::net::lookup_host((domain.as_str(), port))
@@ -85,6 +87,29 @@ async fn build_pinned_client(
     builder
         .build()
         .map_err(|e| McpError::Transport(format!("client build failed: {e}")))
+}
+
+async fn build_pinned_client(
+    endpoint: &str,
+    allow_loopback: bool,
+    allow_plaintext_http: bool,
+    timeout_ms: u64,
+) -> Result<reqwest::Client, McpError> {
+    build_pinned_client_with_timeout(
+        endpoint,
+        allow_loopback,
+        allow_plaintext_http,
+        Some(timeout_ms),
+    )
+    .await
+}
+
+async fn build_pinned_sse_client(
+    endpoint: &str,
+    allow_loopback: bool,
+    allow_plaintext_http: bool,
+) -> Result<reqwest::Client, McpError> {
+    build_pinned_client_with_timeout(endpoint, allow_loopback, allow_plaintext_http, None).await
 }
 
 async fn read_vault_token(server_id: &str) -> Result<Option<String>, McpError> {
@@ -179,6 +204,117 @@ async fn send_post_request(
     })
 }
 
+async fn ensure_legacy_sse_before_post(
+    stream_key: &str,
+    plan: &RemoteRequestPlan,
+    token_opt: Option<&str>,
+    req_version: &str,
+    allow_loopback: bool,
+    allow_plaintext_http: bool,
+) -> Result<Option<String>, McpError> {
+    if plan.transport != "sse"
+        || plan.message_endpoint.is_none()
+        || plan.session_id.is_some()
+        || !crate::mcp_remote_sse::should_reconnect_legacy_sse_stream(stream_key)
+    {
+        return Ok(None);
+    }
+    let sse_client =
+        build_pinned_sse_client(&plan.endpoint, allow_loopback, allow_plaintext_http).await?;
+    let discovered = crate::mcp_remote_sse::open_legacy_sse_session(
+        stream_key,
+        &sse_client,
+        &plan.endpoint,
+        token_opt,
+        Some(req_version),
+        allow_loopback,
+        allow_plaintext_http,
+        plan.max_response_bytes,
+    )
+    .await?;
+    Ok(Some(discovered))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn discover_and_retry_legacy_sse(
+    stream_key: &str,
+    plan: &RemoteRequestPlan,
+    token_opt: Option<&str>,
+    req_version: &str,
+    allow_loopback: bool,
+    allow_plaintext_http: bool,
+) -> Result<(reqwest::Response, String), McpError> {
+    let sse_client =
+        build_pinned_sse_client(&plan.endpoint, allow_loopback, allow_plaintext_http).await?;
+    let discovered = crate::mcp_remote_sse::open_legacy_sse_session(
+        stream_key,
+        &sse_client,
+        &plan.endpoint,
+        token_opt,
+        Some(req_version),
+        allow_loopback,
+        allow_plaintext_http,
+        plan.max_response_bytes,
+    )
+    .await?;
+    let retry_client = build_pinned_client(
+        &discovered,
+        allow_loopback,
+        allow_plaintext_http,
+        plan.timeout_ms,
+    )
+    .await?;
+    let retry_resp =
+        send_post_request(&retry_client, &discovered, plan, req_version, token_opt).await?;
+    Ok((retry_resp, discovered))
+}
+
+async fn resolve_accepted_response(
+    status: reqwest::StatusCode,
+    response: reqwest::Response,
+    stream_key: &str,
+    plan: &RemoteRequestPlan,
+    new_session_id: Option<String>,
+    discovered_message_endpoint: Option<String>,
+) -> Result<RemoteSendOutcome, McpError> {
+    let body = if status == reqwest::StatusCode::NO_CONTENT || response.content_length() == Some(0)
+    {
+        String::new()
+    } else {
+        read_http_response_body(response, plan.max_response_bytes).await?
+    };
+    if body.trim().is_empty() && plan.transport == "sse" {
+        if let Some(expected_id) = crate::mcp_remote_sse::extract_jsonrpc_id(&plan.body) {
+            if !crate::mcp_remote_sse::has_legacy_sse_entry(stream_key) {
+                return Err(McpError::Transport(
+                    "legacy SSE POST accepted (202/204) with empty body but no active GET SSE stream"
+                        .into(),
+                ));
+            }
+            let sse_body = crate::mcp_remote_sse::wait_legacy_sse_response(
+                stream_key,
+                &expected_id,
+                plan.timeout_ms,
+            )
+            .await?;
+            let negotiated = crate::mcp_remote_sse::extract_negotiated_protocol_version(&sse_body);
+            return Ok(RemoteSendOutcome {
+                body: sse_body,
+                new_session_id,
+                negotiated_protocol_version: negotiated,
+                discovered_message_endpoint,
+            });
+        }
+    }
+    let negotiated = crate::mcp_remote_sse::extract_negotiated_protocol_version(&body);
+    Ok(RemoteSendOutcome {
+        body,
+        new_session_id,
+        negotiated_protocol_version: negotiated,
+        discovered_message_endpoint,
+    })
+}
+
 /// 按计划发送一次请求（强制 SSRF 校验、DNS 钉扎、`no_proxy`、禁重定向、超时、Vault Bearer、限长）。
 pub(crate) async fn send_plan_outcome(
     plan: &RemoteRequestPlan,
@@ -187,7 +323,23 @@ pub(crate) async fn send_plan_outcome(
 ) -> Result<RemoteSendOutcome, McpError> {
     let allow_loopback = plan.allow_loopback || override_loopback;
     let allow_plaintext_http = plan.allow_plaintext_http || override_plaintext_http;
-    let primary_target = plan.message_endpoint.as_deref().unwrap_or(&plan.endpoint);
+    let stream_key = crate::mcp_remote_sse::legacy_stream_key(plan);
+    let token_opt = read_vault_token(&plan.server_id).await?;
+    let req_version = extract_request_protocol_version(&plan.body, &plan.protocol_version);
+
+    let reconnected_endpoint = ensure_legacy_sse_before_post(
+        &stream_key,
+        plan,
+        token_opt.as_deref(),
+        &req_version,
+        allow_loopback,
+        allow_plaintext_http,
+    )
+    .await?;
+    let primary_target = reconnected_endpoint
+        .as_deref()
+        .or(plan.message_endpoint.as_deref())
+        .unwrap_or(&plan.endpoint);
     let client = build_pinned_client(
         primary_target,
         allow_loopback,
@@ -195,8 +347,6 @@ pub(crate) async fn send_plan_outcome(
         plan.timeout_ms,
     )
     .await?;
-    let token_opt = read_vault_token(&plan.server_id).await?;
-    let req_version = extract_request_protocol_version(&plan.body, &plan.protocol_version);
 
     let mut response = send_post_request(
         &client,
@@ -206,7 +356,7 @@ pub(crate) async fn send_plan_outcome(
         token_opt.as_deref(),
     )
     .await?;
-    let mut discovered_message_endpoint: Option<String> = None;
+    let mut discovered_message_endpoint: Option<String> = reconnected_endpoint;
 
     if matches!(
         response.status(),
@@ -215,30 +365,16 @@ pub(crate) async fn send_plan_outcome(
         && plan.message_endpoint.is_none()
         && plan.session_id.is_none()
     {
-        let discovered = crate::mcp_remote_sse::discover_legacy_sse_endpoint(
-            &client,
-            &plan.endpoint,
-            token_opt.as_deref(),
-            Some(&req_version),
-            allow_loopback,
-            allow_plaintext_http,
-        )
-        .await?;
-        let retry_client = build_pinned_client(
-            &discovered,
-            allow_loopback,
-            allow_plaintext_http,
-            plan.timeout_ms,
-        )
-        .await?;
-        response = send_post_request(
-            &retry_client,
-            &discovered,
+        let (retry_resp, discovered) = discover_and_retry_legacy_sse(
+            &stream_key,
             plan,
-            &req_version,
             token_opt.as_deref(),
+            &req_version,
+            allow_loopback,
+            allow_plaintext_http,
         )
         .await?;
+        response = retry_resp;
         discovered_message_endpoint = Some(discovered);
     }
 
@@ -272,22 +408,15 @@ pub(crate) async fn send_plan_outcome(
         status,
         reqwest::StatusCode::ACCEPTED | reqwest::StatusCode::NO_CONTENT
     ) {
-        if response.content_length() == Some(0) {
-            return Ok(RemoteSendOutcome {
-                body: String::new(),
-                new_session_id,
-                negotiated_protocol_version: None,
-                discovered_message_endpoint,
-            });
-        }
-        let body = read_http_response_body(response, plan.max_response_bytes).await?;
-        let negotiated = crate::mcp_remote_sse::extract_negotiated_protocol_version(&body);
-        return Ok(RemoteSendOutcome {
-            body,
+        return resolve_accepted_response(
+            status,
+            response,
+            &stream_key,
+            plan,
             new_session_id,
-            negotiated_protocol_version: negotiated,
             discovered_message_endpoint,
-        });
+        )
+        .await;
     }
     let is_sse = content_type.contains("text/event-stream")
         || (plan.transport == "sse" && !content_type.contains("application/json"));

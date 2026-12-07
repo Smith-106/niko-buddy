@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   t: vi.fn((key: string, _options?: Record<string, unknown>) => key),
   getTransportMode: vi.fn(),
   setTransportMode: vi.fn(),
+  setServerTransportOverride: vi.fn(),
   connectRemote: vi.fn(),
   requestRemote: vi.fn(),
   closeRemote: vi.fn(),
@@ -49,6 +50,7 @@ vi.mock("@/lib/mcp/remote-transport", async (importOriginal) => {
     hasRemoteCredential: mocks.hasRemoteCredential,
     setRemoteCredential: mocks.setRemoteCredential,
     deleteRemoteCredential: mocks.deleteRemoteCredential,
+    setServerTransportOverride: mocks.setServerTransportOverride,
   }
 })
 
@@ -109,6 +111,7 @@ beforeEach(() => {
   mocks.hasRemoteCredential.mockResolvedValue(false)
   mocks.setRemoteCredential.mockResolvedValue(undefined)
   mocks.deleteRemoteCredential.mockResolvedValue(true)
+  mocks.setServerTransportOverride.mockResolvedValue({ transport: "stdio", allow_http: false, servers: {} })
 })
 
 afterEach(() => {
@@ -519,5 +522,85 @@ describe("McpTransportSettings — 策略选项、互斥锁与凭据控件 (R4-A
     expect(screen.getByTestId("mcp-transport-credential-control")).toBeTruthy()
     setMode("stdio")
     expect(screen.queryByTestId("mcp-transport-credential-control")).toBeNull()
+  })
+
+  it("R5-A12: 展示已持久化的单服务覆写并支持新增保存、编辑回填与清除", async () => {
+    mocks.getTransportMode.mockResolvedValueOnce({
+      transport: "stdio",
+      allow_http: false,
+      servers: {
+        legacy: {
+          transport: "sse",
+          allow_http: true,
+          endpoint: "https://legacy.example.com/sse",
+        },
+      },
+    })
+    mocks.setServerTransportOverride
+      .mockResolvedValueOnce({
+        transport: "stdio",
+        allow_http: false,
+        servers: {
+          legacy: {
+            transport: "sse",
+            allow_http: true,
+            endpoint: "https://legacy.example.com/sse",
+          },
+          edge: {
+            transport: "http",
+            allow_http: true,
+            allow_loopback: true,
+            endpoint: "http://127.0.0.1:8765/mcp",
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        transport: "stdio",
+        allow_http: false,
+        servers: {
+          edge: {
+            transport: "http",
+            allow_http: true,
+            allow_loopback: true,
+            endpoint: "http://127.0.0.1:8765/mcp",
+          },
+        },
+      })
+
+    renderPanel()
+    expect(await screen.findByTestId("mcp-override-row-legacy")).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId("mcp-override-edit-legacy"))
+    expect((screen.getByTestId("mcp-override-server-id") as HTMLInputElement).value).toBe("legacy")
+    expect((screen.getByTestId("mcp-override-transport") as HTMLSelectElement).value).toBe("sse")
+    expect((screen.getByTestId("mcp-override-endpoint") as HTMLInputElement).value).toBe(
+      "https://legacy.example.com/sse",
+    )
+
+    fireEvent.change(screen.getByTestId("mcp-override-server-id"), { target: { value: "edge" } })
+    fireEvent.change(screen.getByTestId("mcp-override-transport"), { target: { value: "http" } })
+    fireEvent.change(screen.getByTestId("mcp-override-endpoint"), {
+      target: { value: "http://127.0.0.1:8765/mcp" },
+    })
+    fireEvent.click(screen.getByTestId("mcp-override-allow-loopback"))
+    fireEvent.click(screen.getByTestId("mcp-override-save"))
+
+    await waitFor(() => {
+      expect(mocks.setServerTransportOverride).toHaveBeenCalledWith(PROJECT, "edge", {
+        transport: "http",
+        allow_http: true,
+        allow_loopback: true,
+        endpoint: "http://127.0.0.1:8765/mcp",
+      })
+    })
+    expect(await screen.findByTestId("mcp-override-row-edge")).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId("mcp-override-clear-legacy"))
+    await waitFor(() => {
+      expect(mocks.setServerTransportOverride).toHaveBeenCalledWith(PROJECT, "legacy", null)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId("mcp-override-row-legacy")).toBeNull()
+    })
   })
 })

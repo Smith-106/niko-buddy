@@ -153,23 +153,53 @@ export const MOCK_INIT = `
         case "canon_verify_export": return { success: true, containerChecksumMatches: true, computedChecksum: "mock-sha256", manifestFound: true, fileCount: 5, contentDigestVerified: true, warnings: [], error: null };
         case "canon_auto_backup": return { success: true, backupPath: "C:/mock/proj/backups/auto/mock.zip", checksumSha256: "mock-sha256", warnings: [], error: null };
         case "export_backup": return { success: true, warnings: [], fileCount: 5, totalSize: 1024 };
+        case "mcp_transport_get_mode": {
+          const cur = S.mcpTransport || { transport: "stdio", allow_http: false };
+          return cur;
+        }
         case "mcp_transport_set_mode": {
           const transport = (args && args.transport) || "stdio";
           const allowHttp = !!(args && args.allowHttp);
           if (transport !== "stdio" && !allowHttp) {
             return Promise.reject(new Error("[mcp_transport] remote transport '" + transport + "' requires allow_http = true (explicit opt-in)"));
           }
-          S.mcpTransport = { transport: transport, allow_http: allowHttp };
+          const prevServers = (S.mcpTransport && S.mcpTransport.servers) || undefined;
+          S.mcpTransport = Object.assign(
+            { transport: transport, allow_http: allowHttp },
+            prevServers ? { servers: prevServers } : {},
+          );
+          return S.mcpTransport;
+        }
+        case "mcp_transport_set_server_override": {
+          const serverId = ((args && args.serverId) || "").trim();
+          if (!serverId) {
+            return Promise.reject(new Error("[mcp_transport] server_id must not be empty"));
+          }
+          const cur = S.mcpTransport || { transport: "stdio", allow_http: false };
+          const nextServers = Object.assign({}, cur.servers || {});
+          const ov = args ? args.overrideCfg : null;
+          if (!ov) {
+            delete nextServers[serverId];
+          } else {
+            if ((ov.transport === "http" || ov.transport === "sse") && !(typeof ov.allow_http === "boolean" ? ov.allow_http : cur.allow_http)) {
+              return Promise.reject(new Error("[mcp_transport] server '" + serverId + "' remote transport '" + ov.transport + "' requires allow_http = true"));
+            }
+            nextServers[serverId] = ov;
+          }
+          S.mcpTransport = Object.assign({}, cur, { servers: nextServers });
           return S.mcpTransport;
         }
         case "mcp_remote_connect": {
           const cfg = S.mcpTransport || { transport: "stdio", allow_http: false };
-          if (cfg.transport === "stdio" || !cfg.allow_http) {
-            return Promise.reject(new Error("MCP_NOT_CONNECTED: transport is '" + cfg.transport + "'; remote connect requires http or sse"));
-          }
           const serverId = (args && args.serverId) || "demo";
-          const overrideTransport = args && (args.transport === "http" || args.transport === "sse") ? args.transport : cfg.transport;
-          const overrideEndpoint = args && typeof args.endpoint === "string" && args.endpoint.trim() ? args.endpoint.trim() : "http://127.0.0.1:9/mcp";
+          const ov = (cfg.servers && cfg.servers[serverId]) || null;
+          const effTransport = (args && (args.transport === "http" || args.transport === "sse") ? args.transport : null) || (ov && ov.transport) || cfg.transport;
+          const effAllowHttp = ov && typeof ov.allow_http === "boolean" ? ov.allow_http : cfg.allow_http;
+          if ((ov && ov.transport === "stdio") || effTransport === "stdio" || !effAllowHttp) {
+            return Promise.reject(new Error("MCP_NOT_CONNECTED: transport is '" + ((ov && ov.transport) || cfg.transport) + "'; remote connect requires http or sse"));
+          }
+          const overrideTransport = effTransport === "sse" ? "sse" : "http";
+          const overrideEndpoint = (args && typeof args.endpoint === "string" && args.endpoint.trim()) || (ov && ov.endpoint) || "http://127.0.0.1:9/mcp";
           S.mcpRemoteSessions = S.mcpRemoteSessions || {};
           S.mcpRemoteSessions[serverId] = { transport: overrideTransport, endpoint: overrideEndpoint };
           return { server_id: serverId, transport: overrideTransport, endpoint: overrideEndpoint, credential_present: true, opt_in: true };

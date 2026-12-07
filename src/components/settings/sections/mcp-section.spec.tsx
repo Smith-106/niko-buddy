@@ -1037,4 +1037,25 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
       })
     })
   })
+
+  it("P2: stdio 显示进程参数与环境变量字段，http 与 sse 隐藏这些本地进程字段", () => {
+    render(<McpSection />)
+    expect(screen.getByLabelText("settings.sections.mcp.startupArgs")).toBeInTheDocument()
+    expect(screen.getByLabelText("settings.sections.mcp.cwd")).toBeInTheDocument()
+    expect(screen.getByLabelText("settings.sections.mcp.env")).toBeInTheDocument()
+
+    cleanup()
+    setConfig([{ ...SERVER, transport: "http", endpoint: "https://remote.example.com/mcp" }])
+    render(<McpSection />)
+    expect(screen.queryByLabelText("settings.sections.mcp.startupArgs")).toBeNull()
+    expect(screen.queryByLabelText("settings.sections.mcp.cwd")).toBeNull()
+    expect(screen.queryByLabelText("settings.sections.mcp.env")).toBeNull()
+
+    cleanup()
+    setConfig([{ ...SERVER, transport: "sse", endpoint: "https://remote.example.com/sse" }])
+    render(<McpSection />)
+    expect(screen.queryByLabelText("settings.sections.mcp.startupArgs")).toBeNull()
+    expect(screen.queryByLabelText("settings.sections.mcp.cwd")).toBeNull()
+    expect(screen.queryByLabelText("settings.sections.mcp.env")).toBeNull()
+  })
 })

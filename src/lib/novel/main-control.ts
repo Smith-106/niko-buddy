@@ -701,7 +701,7 @@ async function loadOptInUserMcpTools(
   if (!options.enableUserMcpTools) {
     return { names: [], tools: [], dispose: noop }
   }
-  const [{ buildMcpAgentTools, loadEffectiveMcpConfig }, rawConfig] = await Promise.all([
+  const [{ buildMcpAgentTools, loadEffectiveMcpConfig, resolveDiscoveredMcpTools }, rawConfig] = await Promise.all([
     import("@/lib/mcp/agent-consumer"),
     options.userMcpConfig !== undefined
       ? Promise.resolve(options.userMcpConfig)
@@ -709,12 +709,7 @@ async function loadOptInUserMcpTools(
   ])
   const effectiveConfig = await loadEffectiveMcpConfig(rawConfig, options.projectPath)
   const runtime = buildMcpAgentTools(effectiveConfig, { projectPath: options.projectPath })
-  const discoveredTools =
-    runtime.tools.length > 0
-      ? runtime.tools
-      : typeof runtime.discoverRemoteTools === "function"
-        ? await runtime.discoverRemoteTools()
-        : runtime.tools
+  const discoveredTools = await resolveDiscoveredMcpTools(runtime)
   const names: string[] = []
   const tools: Tool[] = []
   for (const tool of discoveredTools) {

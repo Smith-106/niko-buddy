@@ -905,15 +905,15 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
               <div className="mb-1 flex items-center gap-2">
                 <h3 className="text-sm font-medium">{t("dashboard.section.chapterEcg")}</h3>
                 <span className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
-                  <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: "#10b981" }} aria-hidden="true" />{t("dashboard.ecg.emotionLegend")}</span>
-                  <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: "#f59e0b" }} aria-hidden="true" />{t("dashboard.ecg.foreshadowingLegend")}</span>
+                  <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: "var(--success)" }} aria-hidden="true" />{t("dashboard.ecg.emotionLegend")}</span>
+                  <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: "var(--warning)" }} aria-hidden="true" />{t("dashboard.ecg.foreshadowingLegend")}</span>
                 </span>
               </div>
               <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="chapter-ecg">
                 <line x1={ML} y1={zeroY} x2={W - MR} y2={zeroY} stroke="currentColor" strokeOpacity={0.2} />
-                <polygon points={emoArea} fill="#10b981" fillOpacity={0.18} />
-                <polyline points={emoLine} fill="none" stroke="#10b981" strokeWidth={2} data-testid="chapter-ecg-emotion" />
-                <polyline points={foreLine} fill="none" stroke="#f59e0b" strokeWidth={2} strokeDasharray="5 3" data-testid="chapter-ecg-foreshadowing" />
+                <polygon points={emoArea} fill="var(--success)" fillOpacity={0.18} />
+                <polyline points={emoLine} fill="none" stroke="var(--success)" strokeWidth={2} data-testid="chapter-ecg-emotion" />
+                <polyline points={foreLine} fill="none" stroke="var(--warning)" strokeWidth={2} strokeDasharray="5 3" data-testid="chapter-ecg-foreshadowing" />
                 <text x={ML} y={H - 6} fontSize={10} fill="currentColor" opacity={0.6}>{t("dashboard.ecg.chapter", { chapter: 1 })}</text>
                 <text x={W - MR} y={H - 6} fontSize={10} fill="currentColor" opacity={0.6} textAnchor="end">{t("dashboard.ecg.chapter", { chapter: points.length })}</text>
               </svg>

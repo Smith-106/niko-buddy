@@ -1358,6 +1358,35 @@ describe("generateOutlineFileMultiAgent", () => {
     expect(adapterArg.mcpTools?.map((t) => t.name)).toEqual(["mcp_dyn_ping"])
   })
 
+  it("P2: built.tools 非空时仍调用 discoverRemoteTools 并合并静态与动态发现工具", async () => {
+    mocks.buildContextPack.mockResolvedValue(fullPack())
+    mocks.runOutlineMultiAgentGeneration.mockResolvedValue({
+      mode: "multi-agent",
+      finalText: "# 合并工具大纲\n正文",
+      successfulAgents: ["outline-agent"],
+      failedAgents: [],
+    })
+    const staticTool = { name: "mcp_static_ping", description: "static", inputSchema: {}, run: async () => "ok" }
+    const dynamicTool = { name: "mcp_dyn_extra", description: "dyn", inputSchema: {}, run: async () => "ok" }
+    const discoverRemoteTools = vi.fn(async () => [staticTool, dynamicTool])
+    const dispose = vi.fn(async () => {})
+    mocks.buildMcpAgentTools.mockReturnValueOnce({
+      tools: [staticTool],
+      discoverRemoteTools,
+      dispose,
+    })
+
+    await generateOutlineFileMultiAgent("E:/N", llmConfig, "生成大纲", undefined, {
+      novelConfig: { enableUserMcpTools: true } as never,
+      skipWrite: true,
+    })
+
+    expect(discoverRemoteTools).toHaveBeenCalledTimes(1)
+    expect(dispose).toHaveBeenCalledTimes(1)
+    const adapterArg = mocks.runOutlineMultiAgentGeneration.mock.calls[0][0] as { mcpTools?: Array<{ name: string }> }
+    expect(adapterArg.mcpTools?.map((t) => t.name)).toEqual(["mcp_static_ping", "mcp_dyn_extra"])
+  })
+
   it("R4-A05: finalText 为空时抛出错误且绝不向大纲文件写入占位文案", async () => {
     mocks.buildContextPack.mockResolvedValue(fullPack())
     mocks.runOutlineMultiAgentGeneration.mockResolvedValue({

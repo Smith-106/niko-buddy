@@ -1,6 +1,79 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
+import AxeBuilder from "@axe-core/playwright"
+import { expect, type Page } from "@playwright/test"
+
+export interface AxeAuditOptions {
+  include?: string[]
+  exclude?: string[]
+  disableRules?: string[]
+}
+
+export async function collectSeriousAxeViolations(
+  page: Page,
+  label = "page",
+  options: AxeAuditOptions = {},
+): Promise<string[]> {
+  let builder = new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+  for (const sel of options.include ?? []) builder = builder.include(sel)
+  for (const sel of options.exclude ?? []) builder = builder.exclude(sel)
+  if (options.disableRules && options.disableRules.length > 0) {
+    builder = builder.disableRules(options.disableRules)
+  }
+  const results = await builder.analyze()
+  const serious = results.violations.filter(
+    (v) => v.impact === "critical" || v.impact === "serious",
+  )
+  return serious.map(
+    (v) =>
+      `${label} [${v.impact ?? "unknown"}] ${v.id} (${v.help}): ${v.nodes
+        .slice(0, 3)
+        .map((n) => `${n.target.join(" ")} — ${n.failureSummary ?? ""}`)
+        .join(" ; ")}`,
+  )
+}
+
+export async function assertNoSeriousAxeViolations(
+  page: Page,
+  label = "page",
+  options: AxeAuditOptions = {},
+): Promise<void> {
+  const details = await collectSeriousAxeViolations(page, label, options)
+  expect(details, `[axe WCAG 2.1 AA] ${label}:\n${details.join("\n")}`).toEqual([])
+}
+
+export async function setAuditTheme(page: Page, theme: "light" | "dark"): Promise<void> {
+  await page.evaluate((targetTheme) => {
+    const html = document.documentElement
+    html.classList.remove("dark", "deep-blue", "eye-care")
+    if (targetTheme === "dark") html.classList.add("dark")
+  }, theme)
+  await page.waitForTimeout(200)
+}
+
+export async function collectSeriousAxeInLightAndDark(
+  page: Page,
+  label: string,
+  options: AxeAuditOptions = {},
+): Promise<string[]> {
+  await setAuditTheme(page, "light")
+  const light = await collectSeriousAxeViolations(page, `${label} (light)`, options)
+  await setAuditTheme(page, "dark")
+  const dark = await collectSeriousAxeViolations(page, `${label} (dark)`, options)
+  await setAuditTheme(page, "light")
+  return [...light, ...dark]
+}
+
+export async function assertNoSeriousAxeInLightAndDark(
+  page: Page,
+  label: string,
+  options: AxeAuditOptions = {},
+): Promise<void> {
+  const details = await collectSeriousAxeInLightAndDark(page, label, options)
+  expect(details, `[axe WCAG 2.1 AA] ${label}:\n${details.join("\n")}`).toEqual([])
+}
+
 /** Self-contained DOM accessibility / touch-target evaluator for Playwright `page.evaluate`. */
 export interface ScopeA11yAuditReport {
   controls: number

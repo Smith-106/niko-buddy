@@ -3,6 +3,7 @@
 // Book analysis task lifecycle store — manages ingestion, character extraction and recognition.
 
 import { create } from "zustand"
+import i18n from "@/i18n"
 import type { BookAnalysisTask, BookAnalysisConfig, BookAnalysisProgress, BookAnalysisMetadata, BookAnalysisResult, ExtractedCharacter, CharacterSkill, RecognizedCharacter, BookStyleProfile } from "@/lib/novel/character"
 import { normalizePath } from "@/lib/path-utils"
 
@@ -132,7 +133,7 @@ export const useBookAnalysisStore = create<BookAnalysisState>((set, get) => ({
       config,
       progress: {
         stage: "reading_file",
-        stageLabel: "读取文件中",
+        stageLabel: i18n.t("bookAnalysis.store.stageReadingFile"),
         completed: 0,
         total: 100,
         percentage: 0,
@@ -197,7 +198,7 @@ export const useBookAnalysisStore = create<BookAnalysisState>((set, get) => ({
       return {
         tasks: prev.tasks.map((t) =>
           t.id === taskId
-            ? { ...t, status: "error" as const, error: "用户取消分析", updatedAt: Date.now() }
+            ? { ...t, status: "error" as const, error: i18n.t("bookAnalysis.store.userCancelled"), updatedAt: Date.now() }
             : t
         ),
         currentTaskId: clearIfCurrent(prev.currentTaskId, taskId),
@@ -307,5 +308,8 @@ export const useBookAnalysisStore = create<BookAnalysisState>((set, get) => ({
 }))
 
 export function isRestartInterruptedError(error?: string | null): boolean {
-  return Boolean(error?.includes("应用重启"))
+  if (!error) return false
+  const zhKeyword = i18n.getFixedT("zh")("bookAnalysis.store.restartInterruptedKeyword")
+  const activeKeyword = i18n.t("bookAnalysis.store.restartInterruptedKeyword")
+  return error.includes(zhKeyword) || (Boolean(activeKeyword) && error.includes(activeKeyword))
 }

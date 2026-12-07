@@ -485,8 +485,8 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
               className={`mb-1 w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${selected?.id === aura.id ? "qm-selected" : "text-muted-foreground qm-hover"} ${isGeneratingCustomAura ? "cursor-not-allowed opacity-60" : ""}`}
             >
               <div className="font-medium">{aura.name}</div>
-              <div className="mt-1 text-xs opacity-80">{aura.category ?? "自定义灵魂"}</div>
-              <div className="mt-1 line-clamp-2 text-xs opacity-80">{aura.styleDescription}</div>
+              <div className={`mt-1 text-xs ${selected?.id === aura.id ? "qm-selected-muted" : ""}`}>{aura.category ?? "自定义灵魂"}</div>
+              <div className={`mt-1 line-clamp-2 text-xs ${selected?.id === aura.id ? "qm-selected-muted" : ""}`}>{aura.styleDescription}</div>
             </button>
           ))}
 

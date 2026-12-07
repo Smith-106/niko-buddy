@@ -142,8 +142,7 @@ describe("WelcomeScreen", () => {
   it("F2 (Round-1): quick-start step 1 is clickable and fires onCreateProject", () => {
     const onCreateProject = vi.fn()
     renderWelcome({ onCreateProject })
-    // t mock returns the key; aria-label carries welcome.quickStart1Action
-    fireEvent.click(screen.getByLabelText("welcome.quickStart1Action"))
+    fireEvent.click(screen.getByText("welcome.quickStart1"))
     expect(onCreateProject).toHaveBeenCalledTimes(1)
   })
 

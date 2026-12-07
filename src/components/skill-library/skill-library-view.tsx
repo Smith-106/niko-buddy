@@ -424,7 +424,7 @@ export function SkillLibraryView() {
       <main className="min-h-0 flex-1 overflow-y-auto p-5">
         {loadError ? (
           <div className="w-full min-w-0 rounded-lg border border-destructive/30 bg-destructive/5 p-4">
-            <div className="text-sm font-medium text-destructive">{loadError}</div>
+            <div className="text-sm font-medium text-foreground">{loadError}</div>
             <p className="mt-2 text-sm text-muted-foreground">
               当前项目的技能库配置无法读取。你可以先尝试从备份恢复；如果没有可用备份，再重新创建默认配置。
             </p>
@@ -443,7 +443,7 @@ export function SkillLibraryView() {
                 type="button"
                 onClick={() => void handleRecreateConfig()}
                 disabled={!project || saving}
-                className="rounded-md border px-3 py-1.5 text-sm text-destructive hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-60"
+                className="rounded-md border border-destructive/50 bg-background px-3 py-1.5 text-sm font-medium text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
               >
                 重新创建配置
               </button>

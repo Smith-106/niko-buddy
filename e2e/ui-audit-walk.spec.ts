@@ -14,7 +14,7 @@
  */
 import { test, expect } from "@playwright/test"
 import { assertUsageGuideClearOfSettings, expandNavGroups } from "./nav"
-import { evaluateScopeA11yInBrowser } from "./a11y-audit"
+import { collectSeriousAxeInLightAndDark, evaluateScopeA11yInBrowser } from "./a11y-audit"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
 import fs from "node:fs"
 import path from "node:path"
@@ -169,6 +169,7 @@ test.describe("UI 审计走查", () => {
     await assertUsageGuideClearOfSettings(page)
 
     const metrics: ViewMetrics[] = []
+    const axeFailures: string[] = []
     for (const view of SIDEBAR_VIEWS) {
       const btn = page.locator(`[data-view="${view}"]`)
       await expect(btn).toBeVisible()
@@ -177,6 +178,7 @@ test.describe("UI 审计走查", () => {
       await page.waitForTimeout(400)
       metrics.push(await measureView(page, view))
       await page.screenshot({ path: path.join(SHOT_DIR, `${view}.png`), fullPage: false })
+      axeFailures.push(...(await collectSeriousAxeInLightAndDark(page, `view:${view}`)))
     }
 
     const outFile = path.join(SHOT_DIR, "metrics.json")
@@ -201,5 +203,6 @@ test.describe("UI 审计走查", () => {
     expect(unnamedOffenders, "unnamed interactive controls").toEqual([])
     expect(iconOffenders, "icon-only controls without accessible name").toEqual([])
     expect(orphanOffenders, "orphan <label> elements").toEqual([])
+    expect(axeFailures, `[axe WCAG 2.1 AA] 18 views:\n${axeFailures.join("\n")}`).toEqual([])
   })
 })

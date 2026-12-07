@@ -178,7 +178,7 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
       <section className="flex flex-col gap-3">
         <h3 className="text-sm font-medium">{t("storySimulation.sourceChapters")}</h3>
         <select
-          value={sourceChapters}
+          aria-label={t("storySimulation.sourceChapters")} value={sourceChapters}
           onChange={(e) => setSourceChapters(Number(e.target.value))}
           className="h-8 w-40 rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring"
         >

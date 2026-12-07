@@ -291,6 +291,13 @@ export class RealMcpConnector {
         throw new Error(audit.reason)
       }
       assertStdioJsonNoTechLeak(content)
+      if (isRecord(result) && result.isError === true) {
+        return {
+          status: "error",
+          content: "",
+          message: `MCP 服务“${request.serverName}”调用失败：${content || "MCP tool returned isError=true"}。普通 AI 会话可以继续，本次未使用该 MCP 的外部结果。`,
+        }
+      }
       return {
         status: "ok",
         content,

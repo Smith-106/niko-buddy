@@ -708,7 +708,7 @@ export function SettingsView() {
       </aside>
 
       <div className="flex flex-1 flex-col overflow-hidden">
-        <div className="flex-1 overflow-y-auto px-8 py-6">
+        <div tabIndex={0} className="flex-1 overflow-y-auto px-8 py-6 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
           <div className="w-full min-w-0">{body}</div>
         </div>
 

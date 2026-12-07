@@ -22,6 +22,7 @@ import {
   requestRemote,
   requireOptIn,
   setRemoteCredential,
+  setServerTransportOverride,
   setTransportMode,
 } from "./remote-transport";
 
@@ -233,6 +234,55 @@ describe("MCP 远程命令包装（invoke 转发）", () => {
     await deleteRemoteCredential("srv-1")
     expect(tauriInvoke).toHaveBeenCalledWith("mcp_remote_delete_credential", {
       serverId: "srv-1",
+    })
+  })
+
+  it("R5-A12: setServerTransportOverride 校验参数、透传修剪后覆写并在传 null 时清除", async () => {
+    await expect(setServerTransportOverride("/proj", "   ", { transport: "http" })).rejects.toThrow(
+      "serverId must not be empty",
+    )
+    await expect(
+      setServerTransportOverride("/proj", "srv-override", { transport: "carrier-pigeon" as never }),
+    ).rejects.toThrow("Unknown transport")
+
+    tauriInvoke.mockResolvedValueOnce({
+      transport: "stdio",
+      allow_http: false,
+      servers: {
+        "srv-override": {
+          transport: "sse",
+          allow_http: true,
+          allow_loopback: true,
+          allow_plaintext_http: false,
+          endpoint: "https://mcp.example.com/sse",
+        },
+      },
+    })
+    await setServerTransportOverride("/proj", " srv-override ", {
+      transport: " SSE " as never,
+      allow_http: true,
+      allow_loopback: true,
+      allow_plaintext_http: false,
+      endpoint: " https://mcp.example.com/sse ",
+    })
+    expect(tauriInvoke).toHaveBeenCalledWith("mcp_transport_set_server_override", {
+      projectPath: "/proj",
+      serverId: "srv-override",
+      overrideCfg: {
+        transport: "sse",
+        allow_http: true,
+        allow_loopback: true,
+        allow_plaintext_http: false,
+        endpoint: "https://mcp.example.com/sse",
+      },
+    })
+
+    tauriInvoke.mockResolvedValueOnce({ transport: "stdio", allow_http: false, servers: {} })
+    await setServerTransportOverride("/proj", " srv-override ", null)
+    expect(tauriInvoke).toHaveBeenCalledWith("mcp_transport_set_server_override", {
+      projectPath: "/proj",
+      serverId: "srv-override",
+      overrideCfg: null,
     })
   })
 })

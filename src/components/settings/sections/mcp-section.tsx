@@ -515,31 +515,21 @@ export function McpSection() {
                 onUpdate={(patch) => updateServer(server.id, patch)}
               />
 
-              <div className="mt-3 space-y-1.5">
-                <Label htmlFor={`${fid}-args`}>{t("settings.sections.mcp.startupArgs")}</Label>
-                <Input
-                  id={`${fid}-args`}
-                  value={argsDrafts[server.id] ?? formatArgsDisplay(server.args)}
-                  onChange={(event) => {
-                    const nextVal = event.target.value
+              {server.transport !== "http" && server.transport !== "sse" ? (
+                <McpServerStdioProcessFields
+                  fid={fid}
+                  cwd={server.cwd}
+                  argsValue={argsDrafts[server.id] ?? formatArgsDisplay(server.args)}
+                  envValue={envDrafts[server.id] ?? (server.env ? JSON.stringify(server.env) : "")}
+                  envError={envErrors[server.id]}
+                  onArgsChange={(nextVal) => {
                     setArgsDrafts((prev) => ({ ...prev, [server.id]: nextVal }))
                     updateServer(server.id, { args: parseArgsInput(nextVal) })
                   }}
-                  placeholder={t("settings.sections.mcp.startupArgsHint")}
+                  onCwdChange={(cwd) => updateServer(server.id, { cwd })}
+                  onEnvChange={(val) => updateEnvFromJson(server, val)}
                 />
-                <p className="text-xs text-muted-foreground">
-                  {t("settings.sections.mcp.startupArgsHint")}{t("settings.sections.mcp.startupArgsQuotingNote")}
-                </p>
-              </div>
-
-              <McpServerCwdEnvFields
-                fid={fid}
-                cwd={server.cwd}
-                envValue={envDrafts[server.id] ?? (server.env ? JSON.stringify(server.env) : "")}
-                envError={envErrors[server.id]}
-                onCwdChange={(cwd) => updateServer(server.id, { cwd })}
-                onEnvChange={(val) => updateEnvFromJson(server, val)}
-              />
+              ) : null}
 
               <div className="mt-3 flex items-center gap-2">
                 <Button
@@ -741,6 +731,45 @@ function McpServerCwdEnvFields(props: {
         {envError ? <p className="text-xs text-destructive">{envError}</p> : null}
       </div>
     </div>
+  )
+}
+
+/** 渲染 stdio MCP 服务专属的启动参数、工作目录与环境变量字段。 */
+function McpServerStdioProcessFields(props: {
+  fid: string
+  cwd?: string
+  argsValue: string
+  envValue: string
+  envError?: string
+  onArgsChange: (value: string) => void
+  onCwdChange: (cwd: string | undefined) => void
+  onEnvChange: (value: string) => void
+}) {
+  const { fid, cwd, argsValue, envValue, envError, onArgsChange, onCwdChange, onEnvChange } = props
+  const { t } = useTranslation()
+  return (
+    <>
+      <div className="mt-3 space-y-1.5">
+        <Label htmlFor={`${fid}-args`}>{t("settings.sections.mcp.startupArgs")}</Label>
+        <Input
+          id={`${fid}-args`}
+          value={argsValue}
+          onChange={(event) => onArgsChange(event.target.value)}
+          placeholder={t("settings.sections.mcp.startupArgsHint")}
+        />
+        <p className="text-xs text-muted-foreground">
+          {t("settings.sections.mcp.startupArgsHint")}{t("settings.sections.mcp.startupArgsQuotingNote")}
+        </p>
+      </div>
+      <McpServerCwdEnvFields
+        fid={fid}
+        cwd={cwd}
+        envValue={envValue}
+        envError={envError}
+        onCwdChange={onCwdChange}
+        onEnvChange={onEnvChange}
+      />
+    </>
   )
 }
 

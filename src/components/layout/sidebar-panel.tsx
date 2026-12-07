@@ -535,7 +535,6 @@ export function SidebarPanel() {
                 className="h-7 px-2 text-xs gap-1 text-kind-purple dark:text-kind-purple border-kind-purple/30 hover:bg-kind-purple/10"
                 onClick={() => setIncubatorOpen(true)}
                 title={t("sidebar.incubatorTitle")}
-                aria-label={t("sidebar.incubatorTitle")}
               >
                 <Wand2 className="h-3.5 w-3.5" />
                 <span>{t("sidebar.incubatorShort")}</span>

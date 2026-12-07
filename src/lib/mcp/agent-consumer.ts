@@ -152,7 +152,6 @@ export function buildMcpAgentTools(
     const candidates = (mcpConfig.servers ?? []).filter(
       (server) =>
         server.enabled &&
-        server.tools.length === 0 &&
         (Boolean(server.command?.trim()) || server.transport === "http" || server.transport === "sse"),
     )
     if (candidates.length === 0) {
@@ -169,6 +168,23 @@ export function buildMcpAgentTools(
     dispose,
     discoverRemoteTools,
   }
+}
+
+/**
+ * 执行动态 MCP 工具发现并将结果与构建期静态工具按名合并（避免 static tools > 0 时短路远端发现）。
+ */
+export async function resolveDiscoveredMcpTools(
+  built: Pick<McpAgentTools, "tools" | "discoverRemoteTools">,
+): Promise<McpToolLike[]> {
+  const discovered =
+    typeof built.discoverRemoteTools === "function"
+      ? await built.discoverRemoteTools()
+      : built.tools
+  const seenNames = new Set(discovered.map((t) => t.name))
+  return [
+    ...discovered,
+    ...built.tools.filter((t) => !seenNames.has(t.name)),
+  ]
 }
 
 /** 把 MCP 工具集转成模型可见的 JSON 描述。 */
@@ -307,7 +323,7 @@ export async function runMcpToolLoop(options: RunMcpToolLoopOptions): Promise<Ru
       },
     }
     await chat(llmConfig, history, callbacks, signal)
-    if (streamError && !completed && current.length === 0) {
+    if (streamError && !completed) {
       throw streamError instanceof Error ? streamError : new Error(String(streamError))
     }
     lastOutput = current

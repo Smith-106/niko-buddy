@@ -211,7 +211,7 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
           <div
             role="alert"
             data-testid="confirm-gate-error"
-            className="mt-3 flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-xs text-destructive"
+            className="mt-3 flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-xs text-foreground"
           >
             <span className="break-all">{t("gate.confirm.error", { message: errorMessage })}</span>
             <button
@@ -219,7 +219,7 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
               disabled={busy}
               data-testid="confirm-gate-retry"
               onClick={() => void settle(lastAttempt ?? false)}
-              className="shrink-0 rounded border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-xs hover:bg-destructive/20 disabled:opacity-50"
+              className="shrink-0 rounded border border-destructive/50 bg-background px-2 py-0.5 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-50"
             >
               {t("gate.confirm.retry")}
             </button>
@@ -274,7 +274,7 @@ export function GateHaltBanner({
           type="button"
           onClick={onResume}
           data-testid="gate-halt-resume"
-          className="rounded border border-destructive/30 bg-destructive/10 px-2 py-0.5 text-xs text-destructive hover:bg-destructive/20"
+          className="rounded border border-destructive/50 bg-background px-2 py-0.5 text-xs font-medium text-foreground hover:bg-accent"
         >
           {t("gate.halt.resume")}
         </button>

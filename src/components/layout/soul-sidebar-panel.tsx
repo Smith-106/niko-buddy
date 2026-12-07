@@ -143,7 +143,7 @@ export function SoulSidebarPanel() {
               }`}
             >
               <div className="font-medium">{t("novel.soul.projectSoulItem")}</div>
-              <div className="mt-1 text-xs opacity-80">{t("novel.soul.projectSoulDesc")}</div>
+              <div className={`mt-1 text-xs ${selectedSoulId === "project-soul" ? "qm-selected-muted" : ""}`}>{t("novel.soul.projectSoulDesc")}</div>
             </button>
 
             <button
@@ -154,7 +154,7 @@ export function SoulSidebarPanel() {
               }`}
             >
               <div className="font-medium">{t("novel.soul.deaiSkill")}</div>
-              <div className="mt-1 text-xs opacity-80">{t("novel.soul.deaiGlobalHint")}</div>
+              <div className={`mt-1 text-xs ${selectedSoulId === "de-ai-skill" ? "qm-selected-muted" : ""}`}>{t("novel.soul.deaiGlobalHint")}</div>
             </button>
 
             <div className="mt-3 rounded-md border bg-muted/20 p-3">
@@ -241,7 +241,7 @@ export function SoulSidebarPanel() {
                 }`}
               >
                 <div className="font-medium">{aura.name}</div>
-                <div className="mt-1 text-xs opacity-80">{aura.category ?? (aura.builtIn ? t("novel.soul.builtInSoul") : t("novel.soul.customSoul"))}</div>
+                <div className={`mt-1 text-xs ${selectedSoulId === aura.id ? "qm-selected-muted" : ""}`}>{aura.category ?? (aura.builtIn ? t("novel.soul.builtInSoul") : t("novel.soul.customSoul"))}</div>
               </button>
             ))}
 

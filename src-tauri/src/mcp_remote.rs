@@ -88,6 +88,31 @@ pub fn mcp_transport_set_mode_with_policy(
     .map_err(McpError::Transport)
 }
 
+/// 写入或清除单服务传输覆写；若包含非空 `endpoint`，按有效策略预先执行 SSRF/安全门校验。
+pub fn mcp_transport_set_server_override_checked(
+    project_root: &Path,
+    server_id: &str,
+    override_cfg: Option<mcp_transport::ServerTransportOverride>,
+) -> Result<TransportConfig, McpError> {
+    if let Some(ref ov) = override_cfg {
+        if let Some(raw_ep) = ov
+            .endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let current = mcp_transport::load_config(project_root);
+            let allow_loopback = ov.allow_loopback.unwrap_or(current.allow_loopback);
+            let allow_plaintext_http = ov
+                .allow_plaintext_http
+                .unwrap_or(current.allow_plaintext_http);
+            validate_remote_endpoint_with_policy(raw_ep, allow_loopback, allow_plaintext_http)?;
+        }
+    }
+    mcp_transport::set_server_override(project_root, server_id, override_cfg)
+        .map_err(McpError::Transport)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteSession {
     pub server_id: String,
@@ -214,7 +239,7 @@ pub(crate) fn canonical_project_key(project_root: &Path) -> String {
     }
 }
 
-fn session_key(project_key: &str, server_id: &str) -> String {
+pub(crate) fn session_key(project_key: &str, server_id: &str) -> String {
     format!("{project_key}\0{}", server_id.trim())
 }
 
@@ -499,9 +524,21 @@ pub fn mcp_remote_connect_with_overrides(
         return Err(McpError::NotConnected("server_id must not be empty".into()));
     }
     let config = mcp_transport::load_config(project_root);
-    let policy = config
+    let mut policy = config
         .resolve_for_server(server)
         .map_err(McpError::TransportUnsupported)?;
+    if config.is_server_explicit_stdio(server) {
+        return Err(McpError::NotConnected(format!(
+            "transport is '{}' (pinned for server '{}'); remote connect requires http or sse (enable remote opt-in in MCP Transport Settings first)",
+            policy.transport, server
+        )));
+    }
+    let has_transport_override = transport_override
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if has_transport_override && policy.allow_http {
+        policy.transport = resolve_remote_transport(&policy.transport, transport_override)?;
+    }
     validate_policy_for_connect(&policy)?;
 
     let transport = resolve_remote_transport(&policy.transport, transport_override)?;
@@ -518,6 +555,7 @@ pub fn mcp_remote_connect_with_overrides(
 
     let proj_key = canonical_project_key(project_root);
     let map_key = session_key(&proj_key, server);
+    crate::mcp_remote_sse::close_legacy_sse_stream(&map_key);
     let session = RemoteSession {
         server_id: server.to_string(),
         transport,
@@ -565,7 +603,7 @@ pub fn mcp_remote_request(
             "opt-in was revoked; reopen with allow_http = true".into(),
         ));
     }
-    if !policy.is_remote() {
+    if config.is_server_explicit_stdio(server) || (!policy.is_remote() && !policy.allow_http) {
         return Err(McpError::TransportUnsupported(format!(
             "session transport '{}' no longer matches configured '{}'",
             session.transport, policy.transport
@@ -627,6 +665,7 @@ pub fn mcp_remote_close_in_project(
         return Err(McpError::NotConnected("server_id must not be empty".into()));
     }
     let map_key = session_key(&canonical_project_key(project_root), server);
+    crate::mcp_remote_sse::close_legacy_sse_stream(&map_key);
     Ok(sessions()
         .get_or_insert_with(HashMap::new)
         .remove(&map_key)
@@ -638,6 +677,7 @@ fn close_matching_sessions(server_id: &str) -> Result<Vec<RemoteSession>, McpErr
     if server.is_empty() {
         return Err(McpError::NotConnected("server_id must not be empty".into()));
     }
+    crate::mcp_remote_sse::close_legacy_sse_streams_for_server(server);
     let mut guard = sessions();
     let map = guard.get_or_insert_with(HashMap::new);
     let keys: Vec<String> = map
@@ -852,6 +892,7 @@ pub mod api {
             return;
         };
         let map_key = super::session_key(proj_key, &plan.server_id);
+        crate::mcp_remote_sse::close_legacy_sse_stream(&map_key);
         let mut guard = super::sessions();
         if let Some(map) = guard.as_mut() {
             map.remove(&map_key);
@@ -895,6 +936,28 @@ pub mod api {
         })
         .await
         .map_err(|e| format!("mcp_transport_set_mode blocking task join error: {e}"))?
+    }
+
+    #[tauri::command]
+    pub async fn mcp_transport_set_server_override(
+        project_path: String,
+        server_id: String,
+        override_cfg: Option<crate::mcp_transport::ServerTransportOverride>,
+    ) -> Result<TransportConfig, String> {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("mcp_transport_set_server_override", || {
+                super::mcp_transport_set_server_override_checked(
+                    Path::new(&project_path),
+                    &server_id,
+                    override_cfg,
+                )
+                .map_err(|e| e.to_string())
+            })
+        })
+        .await
+        .map_err(|e| format!("mcp_transport_set_server_override blocking task join error: {e}"))?
     }
 
     #[tauri::command]
@@ -2266,6 +2329,330 @@ mod mcp {
         .expect_err("404 with session_id must evict stale session");
         assert!(expired.contains("MCP_NOT_CONNECTED"), "got {expired}");
         assert_eq!(open_session_count_for_project(&root), 0);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn api_set_server_override_enforces_scope_ssrf_and_roundtrip() {
+        let _vault_lock = crate::credential_vault::vault_test_serial();
+        let _vault_scope =
+            VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+        let root = temp_root("api-server-override");
+        let root_str = root.to_string_lossy().to_string();
+
+        let scope_err = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(api::mcp_transport_set_server_override(
+                root_str.clone(),
+                "srv-1".to_string(),
+                Some(crate::mcp_transport::ServerTransportOverride {
+                    transport: Some("sse".to_string()),
+                    allow_http: Some(true),
+                    allow_loopback: None,
+                    allow_plaintext_http: None,
+                    endpoint: None,
+                }),
+            ))
+        })
+        .expect_err("unregistered workspace must fail fs_scope");
+        assert!(scope_err.contains("FS_SCOPE_DENIED"), "got: {scope_err}");
+
+        let ssrf_err = tauri::async_runtime::block_on(api::mcp_transport_set_server_override(
+            root_str.clone(),
+            "srv-1".to_string(),
+            Some(crate::mcp_transport::ServerTransportOverride {
+                transport: Some("http".to_string()),
+                allow_http: Some(true),
+                allow_loopback: Some(false),
+                allow_plaintext_http: Some(true),
+                endpoint: Some("http://127.0.0.1:9000/mcp".to_string()),
+            }),
+        ))
+        .expect_err("loopback endpoint without allow_loopback must fail SSRF check");
+        assert!(ssrf_err.contains("SSRF"), "got: {ssrf_err}");
+
+        let saved = tauri::async_runtime::block_on(api::mcp_transport_set_server_override(
+            root_str.clone(),
+            "srv-1".to_string(),
+            Some(crate::mcp_transport::ServerTransportOverride {
+                transport: Some("  SSE  ".to_string()),
+                allow_http: Some(true),
+                allow_loopback: Some(true),
+                allow_plaintext_http: Some(true),
+                endpoint: Some("http://127.0.0.1:9000/sse".to_string()),
+            }),
+        ))
+        .expect("valid loopback override should persist");
+        assert_eq!(saved.transport, "stdio");
+        let entry = saved.servers.get("srv-1").expect("srv-1 entry");
+        assert_eq!(entry.transport.as_deref(), Some("sse"));
+        assert_eq!(entry.endpoint.as_deref(), Some("http://127.0.0.1:9000/sse"));
+
+        let cleared = tauri::async_runtime::block_on(api::mcp_transport_set_server_override(
+            root_str,
+            "srv-1".to_string(),
+            None,
+        ))
+        .expect("clearing override should succeed");
+        assert!(!cleared.servers.contains_key("srv-1"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn override_policy_order_allows_per_server_optin_and_blocks_explicit_stdio_pin() {
+        let _vault_lock = crate::credential_vault::vault_test_serial();
+        let _vault_scope =
+            VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+        let _guard = lock();
+        let root = temp_root("override-order-pin");
+
+        crate::mcp_transport::set_server_override(
+            &root,
+            "srv-optin",
+            Some(crate::mcp_transport::ServerTransportOverride {
+                transport: None,
+                allow_http: Some(true),
+                allow_loopback: None,
+                allow_plaintext_http: None,
+                endpoint: Some("https://optin.example.com/sse".to_string()),
+            }),
+        )
+        .expect("set srv-optin");
+        let sess = mcp_remote_connect_with_overrides(&root, "srv-optin", Some("sse"), None).expect(
+            "per-server allow_http + transport_override must succeed even when global=stdio",
+        );
+        assert_eq!(sess.transport, "sse");
+        let plan = mcp_remote_request(&root, "srv-optin", "{}")
+            .expect("request for per-server override session must pass policy check");
+        assert_eq!(plan.transport, "sse");
+
+        set_mode(&root, "http", true).expect("global http");
+        crate::mcp_transport::set_server_override(
+            &root,
+            "srv-pinned-stdio",
+            Some(crate::mcp_transport::ServerTransportOverride {
+                transport: Some("stdio".to_string()),
+                allow_http: Some(true),
+                allow_loopback: None,
+                allow_plaintext_http: None,
+                endpoint: None,
+            }),
+        )
+        .expect("pin stdio");
+        let pin_err = mcp_remote_connect_with_overrides(
+            &root,
+            "srv-pinned-stdio",
+            Some("http"),
+            Some("https://override.example.com/mcp"),
+        )
+        .expect_err("explicit stdio pin must block remote override connect");
+        assert!(
+            matches!(pin_err, McpError::NotConnected(ref m) if m.contains("stdio")),
+            "got {pin_err:?}"
+        );
+
+        mcp_remote_close("srv-optin").unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn legacy_sse_2024_post_202_receives_async_get_sse_response_and_handles_notifications_and_close(
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
+        let _vault_scope =
+            VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+        let root = temp_root("mcp-2024-sse-202");
+        let root_str = root.to_string_lossy().to_string();
+        crate::mcp_transport::set_mode_with_policy(&root, "sse", true, true, true).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (tx_event, mut rx_event) = tokio::sync::mpsc::unbounded_channel::<String>();
+
+            // 1) POST /sse -> 405 Method Not Allowed (triggers legacy GET)
+            if let Ok((mut s1, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = s1.read(&mut buf).await;
+                let _ = s1
+                    .write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                let _ = s1.shutdown().await;
+            }
+            // 2) Persistent GET /sse -> sends endpoint, then streams responses pushed on tx_event
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let mut gbuf = [0u8; 2048];
+            let _ = s2.read(&mut gbuf).await;
+            let _ = s2
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n: keepalive\n\nevent: endpoint\ndata: /messages?sid=live1\n\n")
+                .await;
+            let sse_writer = tokio::spawn(async move {
+                while let Some(frame) = rx_event.recv().await {
+                    if frame == "__DROP__" {
+                        break;
+                    }
+                    if s2.write_all(frame.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = s2.shutdown().await;
+            });
+
+            // 3) POST /messages?sid=live1 (id=1 initialize) -> 202 Accepted (Content-Length: 0)
+            if let Ok((mut s3, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = s3.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req.starts_with("POST /messages?sid=live1"), "got {req}");
+                let _ = s3
+                    .write_all(
+                        b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                let _ = s3.shutdown().await;
+                let _ = tx_event.send(
+                    "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{}}}\n\n"
+                        .to_string(),
+                );
+            }
+
+            // 4) POST /messages?sid=live1 (notifications/initialized, no id) -> 202 Accepted
+            if let Ok((mut s4, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = s4.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req.starts_with("POST /messages?sid=live1"), "got {req}");
+                let _ = s4
+                    .write_all(
+                        b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                let _ = s4.shutdown().await;
+            }
+
+            // 5) POST /messages?sid=live1 (id=2 tools/list) reuses existing GET stream -> 202
+            if let Ok((mut s5, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = s5.read(&mut buf).await;
+                let _ = s5
+                    .write_all(
+                        b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                let _ = s5.shutdown().await;
+                let _ = tx_event.send(
+                    "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"ping\"}]}}\n\n"
+                        .to_string(),
+                );
+            }
+
+            // Drop first GET SSE stream cleanly to verify automatic reconnect on id=3
+            let _ = tx_event.send("__DROP__".to_string());
+            let _ = sse_writer.await;
+
+            // 6) Client detects dropped long-lived GET stream and opens fresh GET /sse
+            let (mut s6, _) = listener.accept().await.unwrap();
+            let mut gbuf2 = [0u8; 2048];
+            let n2 = s6.read(&mut gbuf2).await.unwrap_or(0);
+            let greq2 = String::from_utf8_lossy(&gbuf2[..n2]);
+            assert!(
+                greq2.starts_with("GET /sse"),
+                "expected reconnect GET, got {greq2}"
+            );
+            let (tx_ev2, mut rx_ev2) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let _ = s6
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: endpoint\ndata: /messages?sid=live2\n\n")
+                .await;
+            let sse_writer2 = tokio::spawn(async move {
+                while let Some(frame) = rx_ev2.recv().await {
+                    if s6.write_all(frame.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = s6.shutdown().await;
+            });
+
+            // 7) POST /messages?sid=live2 (id=3 tools/call) -> 202 -> delivered over second GET
+            if let Ok((mut s7, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = s7.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req.starts_with("POST /messages?sid=live2"), "got {req}");
+                let _ = s7
+                    .write_all(
+                        b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                let _ = s7.shutdown().await;
+                let _ = tx_ev2.send(
+                    "data: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"pong\"}]}}\n\n"
+                        .to_string(),
+                );
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            sse_writer2.abort();
+        });
+
+        api::mcp_remote_connect(
+            root_str.clone(),
+            "srv-2024".into(),
+            Some("sse".into()),
+            Some(format!("http://127.0.0.1:{port}/sse")),
+        )
+        .await
+        .expect("connect");
+
+        let init = api::mcp_remote_request(
+            root_str.clone(),
+            "srv-2024".into(),
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#.into(),
+        )
+        .await
+        .expect("legacy 202 + GET SSE initialize must succeed");
+        assert!(init.body.contains("2024-11-05"), "got {}", init.body);
+
+        let notify = api::mcp_remote_request(
+            root_str.clone(),
+            "srv-2024".into(),
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.into(),
+        )
+        .await
+        .expect("notification 202 must return immediately");
+        assert!(notify.body.is_empty(), "got {}", notify.body);
+
+        let list = api::mcp_remote_request(
+            root_str.clone(),
+            "srv-2024".into(),
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.into(),
+        )
+        .await
+        .expect("second request reuses open GET SSE stream");
+        assert!(list.body.contains("ping"), "got {}", list.body);
+
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+
+        let call = api::mcp_remote_request(
+            root_str.clone(),
+            "srv-2024".into(),
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call"}"#.into(),
+        )
+        .await
+        .expect("dropped long-lived GET stream must auto-reconnect before POST");
+        assert!(call.body.contains("pong"), "got {}", call.body);
+
+        assert!(
+            api::mcp_remote_close(Some(root_str.clone()), "srv-2024".into())
+                .await
+                .expect("close")
+        );
+        let proj_key = canonical_project_key(&root);
+        let skey = session_key(&proj_key, "srv-2024");
+        assert!(!crate::mcp_remote_sse::has_legacy_sse_entry(&skey));
 
         server.abort();
         let _ = std::fs::remove_dir_all(&root);

@@ -584,7 +584,7 @@ export const MODE_VISUAL_INFO: Record<SimulationMode, ModeVisualInfo> = {
     roundsLabel: "适中 (0.8x)",
     randomnessLabel: "低 (10%)",
     freedomLabel: "低",
-    color: "bg-info/15 text-info dark:bg-info/20 dark:text-info",
+    color: "bg-info/15 text-foreground dark:bg-info/20 dark:text-foreground",
     icon: "🎯",
   },
   "free-emergence": {
@@ -600,7 +600,7 @@ export const MODE_VISUAL_INFO: Record<SimulationMode, ModeVisualInfo> = {
     roundsLabel: "较多 (1.5x)",
     randomnessLabel: "高 (25%)",
     freedomLabel: "高",
-    color: "bg-kind-purple text-kind-purple dark:bg-kind-purple dark:text-kind-purple",
+    color: "bg-kind-purple/15 text-kind-purple dark:bg-kind-purple/20 dark:text-kind-purple",
     icon: "🌊",
   },
   "decision-tree": {

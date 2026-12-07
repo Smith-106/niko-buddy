@@ -203,7 +203,7 @@ export function ReviewCenterSidebarPanel() {
             {t("reviewCenter.chapterTarget")}
           </div>
           <select
-            value={selectedReviewFilePath}
+            aria-label={t("reviewCenter.chapterTarget")} value={selectedReviewFilePath}
             onChange={(event) => setSelectedReviewFilePath(event.target.value)}
             disabled={chapterOptions.length === 0 || (reviewRun?.running ?? false)}
             className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"

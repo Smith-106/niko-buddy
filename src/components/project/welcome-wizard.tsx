@@ -274,7 +274,7 @@ function WizardQuickStartChecklist({
           type="button"
           onClick={onCreateProject}
           className="text-left leading-relaxed underline decoration-dotted underline-offset-2 hover:text-foreground"
-          aria-label={t("welcome.quickStart1Action", { defaultValue: "新建项目，开始快速上手第一步" })}
+          title={t("welcome.quickStart1Action", { defaultValue: "新建项目，开始快速上手第一步" })}
         >
           {t("welcome.quickStart1", {
             defaultValue: novelMode

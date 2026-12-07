@@ -184,3 +184,41 @@ test.describe("F-005 远程 MCP 传输 / 壳层可达性", () => {
     }
   })
 })
+
+test.describe("R5-A12 单服务传输覆写 E2E", () => {
+  test("设置 → MCP 工具区块支持保存单服务覆写、重载回显、编辑与清除", async ({ page }) => {
+    await boot(page)
+    await page.getByRole("button", { name: "小说目录" }).click()
+    await page.waitForSelector('[data-view="wiki"]', { timeout: 15_000 })
+    await page.click('[data-view="settings"]')
+    await page.getByRole("button", { name: "MCP 工具", exact: true }).click()
+
+    await expect(page.getByTestId("mcp-server-overrides")).toBeVisible()
+    await expect(page.getByTestId("mcp-override-empty")).toBeVisible()
+
+    await page.getByTestId("mcp-override-server-id").fill("edge-sse")
+    await page.getByTestId("mcp-override-transport").selectOption("sse")
+    await page.getByTestId("mcp-override-endpoint").fill("https://edge.example.com/sse")
+    await page.getByTestId("mcp-override-allow-loopback").check()
+    await page.getByTestId("mcp-override-allow-http").check()
+    await page.getByTestId("mcp-override-save").click()
+
+    await expect(page.getByTestId("mcp-override-row-edge-sse")).toBeVisible()
+    await expect(page.getByTestId("mcp-override-row-edge-sse")).toContainText("https://edge.example.com/sse")
+
+    // 切离再切回设置页，验证重新挂载通过 mcp_transport_get_mode 持久化回显
+    await page.click('[data-view="wiki"]')
+    await expect(page.locator('[data-view="wiki"].qm-selected')).toBeVisible()
+    await page.click('[data-view="settings"]')
+    await page.getByRole("button", { name: "MCP 工具", exact: true }).click()
+    await expect(page.getByTestId("mcp-override-row-edge-sse")).toBeVisible()
+
+    await page.getByTestId("mcp-override-edit-edge-sse").click()
+    await expect(page.getByTestId("mcp-override-server-id")).toHaveValue("edge-sse")
+    await expect(page.getByTestId("mcp-override-transport")).toHaveValue("sse")
+
+    await page.getByTestId("mcp-override-clear-edge-sse").click()
+    await expect(page.getByTestId("mcp-override-row-edge-sse")).toHaveCount(0)
+    await expect(page.getByTestId("mcp-override-empty")).toBeVisible()
+  })
+})

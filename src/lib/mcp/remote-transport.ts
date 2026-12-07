@@ -129,6 +129,48 @@ export async function setTransportMode(
   return invoke<TransportConfig>("mcp_transport_set_mode", payload);
 }
 
+/** 写入或清除单服务传输覆写；传 `null` 删除该服务覆写条目。 */
+export async function setServerTransportOverride(
+  projectPath: string,
+  serverId: string,
+  overrideCfg: ServerTransportOverride | null,
+): Promise<TransportConfig> {
+  const id = serverId.trim();
+  if (!id) {
+    throw new Error("serverId must not be empty");
+  }
+  if (overrideCfg === null) {
+    return invoke<TransportConfig>("mcp_transport_set_server_override", {
+      projectPath,
+      serverId: id,
+      overrideCfg: null,
+    });
+  }
+  const cleaned: ServerTransportOverride = {};
+  const rawTransport = overrideCfg.transport?.trim();
+  if (rawTransport) {
+    const normalized = normalizeTransport(rawTransport);
+    if (!normalized) {
+      throw new Error(`Unknown transport '${overrideCfg.transport}'`);
+    }
+    cleaned.transport = normalized;
+  }
+  if (typeof overrideCfg.allow_http === "boolean") cleaned.allow_http = overrideCfg.allow_http;
+  if (typeof overrideCfg.allow_loopback === "boolean") {
+    cleaned.allow_loopback = overrideCfg.allow_loopback;
+  }
+  if (typeof overrideCfg.allow_plaintext_http === "boolean") {
+    cleaned.allow_plaintext_http = overrideCfg.allow_plaintext_http;
+  }
+  const trimmedEndpoint = overrideCfg.endpoint?.trim();
+  if (trimmedEndpoint) cleaned.endpoint = trimmedEndpoint;
+  return invoke<TransportConfig>("mcp_transport_set_server_override", {
+    projectPath,
+    serverId: id,
+    overrideCfg: cleaned,
+  });
+}
+
 export interface ConnectRemoteOptions {
   transport?: Extract<TransportMode, "http" | "sse">;
   endpoint?: string;

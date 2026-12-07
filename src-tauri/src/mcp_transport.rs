@@ -90,6 +90,17 @@ impl TransportConfig {
         !self.is_remote() || self.allow_http
     }
 
+    /// 判断指定 server_id 是否被单服务覆写明确锁定为 `stdio`。
+    pub fn is_server_explicit_stdio(&self, server_id: &str) -> bool {
+        self.servers
+            .get(server_id.trim())
+            .and_then(|ov| ov.transport.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|t| normalize_transport(t).ok())
+            .is_some_and(|t| t == "stdio")
+    }
+
     /// 按 server_id 解析生效策略：单服务覆写与项目全局策略叠加（显式 opt-in 仍为硬门）。
     pub fn resolve_for_server(&self, server_id: &str) -> Result<EffectiveTransportPolicy, String> {
         let base_transport = normalize_transport(&self.transport)?;
@@ -222,7 +233,19 @@ pub fn set_server_override(
     }
     let mut config = load_config(project_root);
     match override_cfg {
-        Some(ov) => {
+        Some(mut ov) => {
+            ov.transport = ov
+                .transport
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            ov.endpoint = ov
+                .endpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
             if let Some(ref tr) = ov.transport {
                 let norm = normalize_transport(tr)?;
                 if is_remote_transport(&norm) && !ov.allow_http.unwrap_or(config.allow_http) {
@@ -231,6 +254,7 @@ pub fn set_server_override(
                         key, norm, ALLOW_HTTP_FLAG
                     ));
                 }
+                ov.transport = Some(norm);
             }
             config.servers.insert(key.to_string(), ov);
         }
@@ -369,6 +393,35 @@ mod mcp {
         assert_eq!(policy_other.transport, "http");
         assert!(!policy_other.allow_loopback);
         assert!(!policy_other.allow_plaintext_http);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn server_override_trims_fields_and_explicit_stdio_pin_is_detectable() {
+        let root = temp_root("override-trim-pin");
+        set_mode_with_policy(&root, "http", true, false, false).expect("opt-in");
+
+        let cfg = set_server_override(
+            &root,
+            "pinned-local",
+            Some(ServerTransportOverride {
+                transport: Some("  Stdio  ".to_string()),
+                allow_http: None,
+                allow_loopback: None,
+                allow_plaintext_http: None,
+                endpoint: Some("   ".to_string()),
+            }),
+        )
+        .expect("trimmed override saved");
+        assert!(cfg.is_server_explicit_stdio("pinned-local"));
+        assert!(!cfg.is_server_explicit_stdio("other"));
+        let stored = cfg.servers.get("pinned-local").expect("entry exists");
+        assert_eq!(stored.transport.as_deref(), Some("stdio"));
+        assert_eq!(stored.endpoint, None);
+
+        let cleared = set_server_override(&root, "pinned-local", None).expect("clear override");
+        assert!(!cleared.is_server_explicit_stdio("pinned-local"));
+        assert!(!cleared.servers.contains_key("pinned-local"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

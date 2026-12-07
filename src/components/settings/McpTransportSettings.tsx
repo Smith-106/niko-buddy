@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import { toErrorMessage } from "@/lib/utils";
 import { McpRemoteCredentialControl } from "@/components/settings/mcp-remote-credential-control";
+import { McpServerOverridesSection } from "@/components/settings/McpServerOverridesSection";
 
 import {
   DEFAULT_TRANSPORT_MODE,
@@ -17,6 +18,7 @@ import {
   requestRemote,
   setTransportMode,
   type RemoteSession,
+  type ServerTransportOverride,
   type TransportMode,
 } from "@/lib/mcp/remote-transport";
 
@@ -376,6 +378,7 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
   const [status, setStatus] = useState<StatusState>({ kind: "idle", text: "" });
   const [phase, setPhase] = useState<ConnectionPhase>("idle");
   const [session, setSession] = useState<RemoteSession | null>(null);
+  const [serverOverrides, setServerOverrides] = useState<Record<string, ServerTransportOverride>>({});
   const [busyAction, setBusyAction] = useState<TransportBusyAction>(null);
   const userEditedTransportRef = useRef(false);
   const policyOptionsTouchedRef = useRef(false);
@@ -407,6 +410,7 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
           setAllowPlaintextHttp(persisted.allow_plaintext_http);
           if (persisted.allow_plaintext_http) policyOptionsTouchedRef.current = true;
         }
+        setServerOverrides(persisted.servers ?? {});
       })
       .catch((err) => { console.warn("[mcp-transport] failed to load persisted mode, using default stdio:", err); });
     return () => {
@@ -420,10 +424,15 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
   const save = async () => {
     setBusyAction("save");
     try {
-      const saved = policyOptionsTouchedRef.current || allowLoopback || allowPlaintextHttp
-        ? await setTransportMode(projectPath, mode, allowHttp, { allowLoopback, allowPlaintextHttp })
-        : await setTransportMode(projectPath, mode, allowHttp);
+      const policyOpts =
+        policyOptionsTouchedRef.current || allowLoopback || allowPlaintextHttp
+          ? { allowLoopback, allowPlaintextHttp }
+          : undefined;
+      const saved = await (policyOpts
+        ? setTransportMode(projectPath, mode, allowHttp, policyOpts)
+        : setTransportMode(projectPath, mode, allowHttp));
       if (!mountedRef.current) return;
+      setServerOverrides(saved.servers ?? {});
       setStatus({
         kind: "ok",
         text: t("mcp.transport.status.saved", {
@@ -499,8 +508,6 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
     <section data-testid="mcp-transport-settings" className="flex flex-col gap-3 p-4">
       <h2 className="text-lg font-semibold">{t("mcp.transport.mode")}</h2>
 
-      {/* 连接状态一等公民：远程会话是进程内的，面板是唯一持有人，
-          所以这里显示的就是 connect/close 的真实返回值（不是探测出的推测）。 */}
       <McpConnectionStatusBanner phase={phase} session={session} t={t} />
 
       <McpTransportControlsSection
@@ -519,30 +526,23 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
           userEditedTransportRef.current = true;
           setMode(normalizeTransport(value) ?? DEFAULT_TRANSPORT_MODE);
         }}
-        onToggleHttp={(checked) => {
-          userEditedTransportRef.current = true;
-          setAllowHttp(checked);
-        }}
-        onToggleLoopback={(checked) => {
-          userEditedTransportRef.current = true;
-          policyOptionsTouchedRef.current = true;
-          setAllowLoopback(checked);
-        }}
-        onTogglePlaintextHttp={(checked) => {
-          userEditedTransportRef.current = true;
-          policyOptionsTouchedRef.current = true;
-          setAllowPlaintextHttp(checked);
-        }}
+        onToggleHttp={(checked) => { userEditedTransportRef.current = true; setAllowHttp(checked); }}
+        onToggleLoopback={(checked) => { userEditedTransportRef.current = true; policyOptionsTouchedRef.current = true; setAllowLoopback(checked); }}
+        onTogglePlaintextHttp={(checked) => { userEditedTransportRef.current = true; policyOptionsTouchedRef.current = true; setAllowPlaintextHttp(checked); }}
         onSave={() => void save()}
         onConnect={() => void connect()}
         onRequest={() => void requestAndAudit()}
         onClose={() => void disconnect()}
         onServerIdChange={setServerId}
         onSourceLicenseChange={setSourceLicense}
-        onCredentialChange={(present) =>
-          setSession((prev) => (prev ? { ...prev, credential_present: present } : prev))
-        }
+        onCredentialChange={(present) => setSession((prev) => (prev ? { ...prev, credential_present: present } : prev))}
         t={t}
+      />
+
+      <McpServerOverridesSection
+        projectPath={projectPath}
+        servers={serverOverrides}
+        onUpdated={(cfg) => setServerOverrides(cfg.servers ?? {})}
       />
     </section>
   );

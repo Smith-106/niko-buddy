@@ -72,7 +72,7 @@ export function CanonFactTable({ edges, maxRevision }: CanonFactTableProps) {
       case "known_by": return t("canon.filterKnownBy")
       case "revealed_at": return t("canon.revealedAtHeader")
       case "confidence": return t("canon.factTableConfidence")
-      case "source → target": return "来源 → 对象"
+      case "source → target": return t("canon.factTableSourceToTarget")
       case "source_chapter": return t("canon.factTableSourceChapter")
       case "digest": return t("canon.factTableDigest")
       /* v8 ignore next -- 台账 canon-fact-table.tsx L77：columnLabel 的入参类型是 (typeof COLUMNS)[number]，10 个成员逐一无遗漏列出，default 是编译期穷尽性的兜底 */
@@ -83,9 +83,9 @@ export function CanonFactTable({ edges, maxRevision }: CanonFactTableProps) {
     <div className="rounded-lg border bg-card elevation-1">
       <div className="flex items-center justify-between border-b px-4 py-3">
         <div className="text-sm font-medium">
-          事实表
+          {t("canon.factTableTitle")}
           <span className="ml-2 text-xs font-normal text-muted-foreground">
-            共 {edges.length} 条
+            {t("canon.factTableEdgeCount", { count: edges.length })}
           </span>
         </div>
         <div
@@ -116,8 +116,8 @@ export function CanonFactTable({ edges, maxRevision }: CanonFactTableProps) {
                   colSpan={COLUMNS.length}
                   className="px-3 py-6 text-center text-muted-foreground"
                 >
-                  当前过滤下暂无事实边。
-                  <div className="mt-1 text-xs">尝试放宽上方的筛选条件。</div>
+                  {t("canon.factTableEmptyTitle")}
+                  <div className="mt-1 text-xs">{t("canon.factTableEmptyHint")}</div>
                 </td>
               </tr>
             ) : (

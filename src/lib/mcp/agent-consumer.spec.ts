@@ -798,4 +798,83 @@ describe("W5-2: runMcpToolLoop 非只读/未授权工具 fail-closed 确认门�
       vi.resetModules()
     }
   })
+
+  it("P2: 非空静态声明服务仍调用远端发现并合并工具，onToken 后未 onDone 触发 onError 必须抛错", async () => {
+    let hasListedRemote = false
+    const listRemoteToolsMock = vi.fn(async () => {
+      hasListedRemote = true
+      return [{ name: "dynamic_extra", description: "extra", inputSchema: { type: "object" } }]
+    })
+    const mergeRemoteToolsMock = vi.fn((serverId: string, staticTools?: unknown[]) => {
+      const base = Array.isArray(staticTools) ? staticTools : []
+      return hasListedRemote
+        ? [
+            ...base,
+            {
+              serverId,
+              serverName: "混合服务",
+              name: "dynamic_extra",
+              description: "extra",
+              operation: "read" as const,
+              inputSchema: { type: "object" as const },
+            },
+          ]
+        : base
+    })
+    vi.resetModules()
+    vi.doMock("./real-connector", () => ({
+      RealMcpConnector: class {
+        caller = vi.fn(async () => ({ status: "ok" as const, content: "ok", summary: "ok" }))
+        listRemoteTools = listRemoteToolsMock
+        mergeRemoteTools = mergeRemoteToolsMock
+        closeAll = vi.fn(async () => undefined)
+      },
+    }))
+    try {
+      const fresh = await import("./agent-consumer")
+      const built = fresh.buildMcpAgentTools({
+        servers: [
+          {
+            id: "mix-srv",
+            name: "混合服务",
+            enabled: true,
+            transport: "http",
+            endpoint: "https://remote.example.com/mcp",
+            tools: [
+              {
+                serverId: "mix-srv",
+                serverName: "混合服务",
+                name: "static_ping",
+                description: "static",
+                operation: "read",
+                inputSchema: { type: "object" },
+              },
+            ],
+          },
+        ],
+      })
+      expect(built.tools.map((t) => t.name)).toEqual(["mcp_mix_srv_static_ping"])
+      const merged = await fresh.resolveDiscoveredMcpTools(built)
+      expect(listRemoteToolsMock).toHaveBeenCalledWith("mix-srv")
+      expect(merged.map((t) => t.name).sort()).toEqual([
+        "mcp_mix_srv_dynamic_extra",
+        "mcp_mix_srv_static_ping",
+      ])
+
+      await expect(
+        fresh.runMcpToolLoop({
+          llmConfig: { provider: "custom", apiKey: "k", model: "m", ollamaUrl: "", customEndpoint: "https://x", maxContextSize: 32_000 },
+          prompt: "hi",
+          mcpTools: [],
+          streamChatFn: async (_cfg, _hist, cb) => {
+            cb.onToken("partial-")
+            cb.onError(new Error("partial-stream-failed"))
+          },
+        }),
+      ).rejects.toThrow("partial-stream-failed")
+    } finally {
+      vi.doUnmock("./real-connector")
+      vi.resetModules()
+    }
+  })
 })

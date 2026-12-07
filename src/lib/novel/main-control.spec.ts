@@ -2528,6 +2528,67 @@ describe("MOD-15: main-control execution lease & finally release", () => {
     const outText = await injected!.execute({}, undefined)
     expect(outText).toContain("尚未连接")
   })
+
+  it("P2: userMcpConfig 含静态工具的远程服务仍触发 resolveDiscoveredMcpTools 动态发现并合并注入", async () => {
+    const { RealMcpConnector } = await import("@/lib/mcp/real-connector")
+    const listSpy = vi
+      .spyOn(RealMcpConnector.prototype, "listRemoteTools")
+      .mockResolvedValue([{ name: "remote_extra", description: "Extra", inputSchema: { type: "object" } }])
+    const mergeSpy = vi
+      .spyOn(RealMcpConnector.prototype, "mergeRemoteTools")
+      .mockImplementation((serverId, staticTools) => [
+        ...staticTools,
+        {
+          serverId,
+          serverName: "Remote",
+          name: "remote_extra",
+          description: "Extra",
+          operation: "read",
+          inputSchema: { type: "object" },
+        },
+      ])
+    const closeSpy = vi.spyOn(RealMcpConnector.prototype, "closeAll").mockResolvedValue(undefined)
+    try {
+      const registry = new ToolRegistry()
+      const res = await runMainControlAgent({
+        projectPath: "/proj-mcp-merged",
+        wikiPath: "/proj-mcp-merged/wiki",
+        goal: "读第 1 章",
+        llmConfig: LLM,
+        enableUserMcpTools: true,
+        userMcpConfig: {
+          servers: [
+            {
+              id: "rem",
+              name: "Remote",
+              enabled: true,
+              transport: "http",
+              endpoint: "https://remote.example.com/mcp",
+              tools: [
+                {
+                  serverId: "rem",
+                  serverName: "Remote",
+                  name: "ping",
+                  description: "Ping",
+                  operation: "read",
+                  inputSchema: { type: "object" },
+                },
+              ],
+            },
+          ],
+        },
+        deps: { runner: fakeRunner([]), registry, now: () => 30_200 },
+      })
+      expect(res.ok).toBe(true)
+      expect(listSpy).toHaveBeenCalledWith("rem")
+      expect(registry.get("mcp_rem_ping")).toBeDefined()
+      expect(registry.get("mcp_rem_remote_extra")).toBeDefined()
+    } finally {
+      closeSpy.mockRestore()
+      mergeSpy.mockRestore()
+      listSpy.mockRestore()
+    }
+  })
 })
 
 

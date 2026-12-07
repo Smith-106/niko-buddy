@@ -362,6 +362,14 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     let _ = (app, event); // suppress unused warnings on non-macOS
 }
 
+fn exit_on_build_error<T>(err: tauri::Error) -> T {
+    // 启动失败时显示友好的错误信息，而非裸 panic
+    let msg = format!("应用程序启动失败: {err}");
+    eprintln!("{msg}");
+    show_startup_error_box(&msg);
+    std::process::exit(1);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     assert_startup_hard_rules();
@@ -408,6 +416,7 @@ pub fn run() {
             batch_replace::api::batch_replace_apply,
             mcp_remote::api::mcp_transport_get_mode,
             mcp_remote::api::mcp_transport_set_mode,
+            mcp_remote::api::mcp_transport_set_server_override,
             mcp_remote::api::mcp_remote_connect,
             mcp_remote::api::mcp_remote_request,
             mcp_remote::api::mcp_remote_close,
@@ -563,12 +572,6 @@ pub fn run() {
         ])
         .on_window_event(handle_window_event)
         .build(tauri::generate_context!())
-        .unwrap_or_else(|e| {
-            // 启动失败时显示友好的错误信息，而非裸 panic
-            let msg = format!("应用程序启动失败: {e}");
-            eprintln!("{msg}");
-            show_startup_error_box(&msg);
-            std::process::exit(1);
-        })
+        .unwrap_or_else(exit_on_build_error)
         .run(handle_run_event);
 }

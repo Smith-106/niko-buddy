@@ -141,12 +141,9 @@ export function TitleBar({ onOpenCommandPalette }: { onOpenCommandPalette?: () =
           }}
           className="soft-button flex h-7 items-center rounded-xl px-2 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground"
           title={t("settings.sections.interface.fontSize")}
-          aria-label={t("titleBar.fontSizeSettings", {
-            percent: Math.round(uiFontSizeScale * 100),
-            defaultValue: `界面字号设置（当前 ${Math.round(uiFontSizeScale * 100)}%）`,
-          })}
         >
-          {Math.round(uiFontSizeScale * 100)}%
+          <span className="sr-only">{t("settings.sections.interface.fontSize")} </span>
+          <span>{Math.round(uiFontSizeScale * 100)}%</span>
         </button>
         <button
           type="button"

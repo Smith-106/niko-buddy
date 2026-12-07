@@ -18,9 +18,13 @@ const ANCHOR_FILES = [
   "src/components/layout/icon-sidebar.tsx",
   "src/components/settings/mcp-remote-credential-control.tsx",
   "src/components/settings/McpTransportSettings.tsx",
+  "src/components/canon-editor/canon-fact-table.tsx",
+  "src/components/canon-editor/book-rules-panel.tsx",
+  "src/components/novel/mcp-manager-view.tsx",
+  "src/stores/book-analysis-store.ts",
 ] as const
 
-const MAX_CJK_COMPONENT_FILES = 222
+const MAX_CJK_COMPONENT_FILES = 219
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/
 const CJK_UNICODE_ESCAPE_RE = /\\u(?:4[eEfF][0-9a-fA-F]{2}|[5-8][0-9a-fA-F]{3}|9[0-9a-fA-F]{3})/
@@ -265,5 +269,10 @@ describe("A-08 i18n hardcoded CJK anchor guard", () => {
       return CJK_CHAR_RE.test(literals) || CJK_UNICODE_ESCAPE_RE.test(literals)
     })
     expect(offenders.length).toBeLessThanOrEqual(MAX_CJK_COMPONENT_FILES)
+  })
+
+  it("ensures en.json contains zero CJK characters", () => {
+    const enRaw = readFileSync(resolve(REPO_ROOT, "src/i18n/en.json"), "utf8")
+    expect(enRaw).not.toMatch(CJK_CHAR_RE)
   })
 })

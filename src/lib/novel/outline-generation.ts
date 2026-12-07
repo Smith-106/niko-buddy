@@ -996,17 +996,12 @@ export async function generateOutlineFileMultiAgent(
   let mcpTools = undefined as import("@/lib/mcp/agent-consumer").McpToolLike[] | undefined
   let disposeMcp: (() => Promise<void>) | undefined
   if (effectiveNovelConfig?.enableUserMcpTools === true) {
-    const { buildMcpAgentTools, loadEffectiveMcpConfig } = await import("@/lib/mcp/agent-consumer")
+    const { buildMcpAgentTools, loadEffectiveMcpConfig, resolveDiscoveredMcpTools } = await import("@/lib/mcp/agent-consumer")
     try {
       const effectiveMcpConfig = await loadEffectiveMcpConfig(wikiState.mcpConfig, projectPath)
       const built = await buildMcpAgentTools(effectiveMcpConfig, { projectPath })
       disposeMcp = built.dispose
-      const resolvedTools =
-        built.tools.length > 0
-          ? built.tools
-          : typeof built.discoverRemoteTools === "function"
-            ? await built.discoverRemoteTools()
-            : built.tools
+      const resolvedTools = await resolveDiscoveredMcpTools(built)
       if (resolvedTools.length > 0) mcpTools = resolvedTools
     } catch (err) {
       // ISS-20260709-025 PAT-IM2: 记诊断，控制流不变（无 MCP 工具继续生成）。

@@ -467,4 +467,23 @@ describe("book analysis store 角色识别 actions (feature/character-recognitio
     expect(isRestartInterruptedError(null)).toBe(false)
     expect(isRestartInterruptedError(undefined)).toBe(false)
   })
+
+  it("R5-A10: 切换至 en 语言环境时 stageLabel/cancelTask 走英文且兼容中文重启关键字", async () => {
+    const i18n = (await import("@/i18n")).default
+    await i18n.changeLanguage("en")
+    try {
+      const id = useBookAnalysisStore.getState().startTask("E:/Novel-En", {
+        sourceType: "file",
+        sourcePath: "E:/Books/en.txt",
+        selectedChapters: [],
+      })
+      expect(useBookAnalysisStore.getState().getTask(id)?.progress.stageLabel).toBe("Reading file")
+      useBookAnalysisStore.getState().cancelTask(id)
+      expect(useBookAnalysisStore.getState().getTask(id)?.error).toBe("Analysis cancelled by user")
+      expect(isRestartInterruptedError("应用重启，任务已中断")).toBe(true)
+      expect(isRestartInterruptedError("Interrupted due to app restart")).toBe(true)
+    } finally {
+      await i18n.changeLanguage("zh")
+    }
+  })
 })

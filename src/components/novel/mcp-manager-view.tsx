@@ -24,6 +24,7 @@
  */
 
 import { useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { Loader2 } from "lucide-react"
 import { ReportPage, ReportSection } from "./report-page"
 import { DEFAULT_MCP_CONFIG, normalizeMcpConfig, type McpConfig } from "@/lib/mcp/config"
@@ -63,6 +64,7 @@ export interface McpManagerViewProps {
 }
 
 export function McpManagerView({ projectPath, config: configOverride }: McpManagerViewProps) {
+  const { t } = useTranslation()
   const [config, setConfig] = useState<McpConfig | null>(configOverride ?? null)
   const [fromStore, setFromStore] = useState(configOverride !== undefined)
   const [loading, setLoading] = useState(configOverride === undefined && projectPath !== "")
@@ -95,7 +97,7 @@ export function McpManagerView({ projectPath, config: configOverride }: McpManag
       .catch((err) => {
         if (cancelled) return
         setConfig(null)
-        setError(err instanceof Error && err.message ? err.message : "MCP 配置加载失败")
+        setError(err instanceof Error && err.message ? err.message : t("mcpManager.loadFailed"))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -103,7 +105,7 @@ export function McpManagerView({ projectPath, config: configOverride }: McpManag
     return () => {
       cancelled = true
     }
-  }, [projectPath, configOverride])
+  }, [projectPath, configOverride, t])
 
   async function handleToggle(serverId: string, nextEnabled: boolean) {
     if (config === null || savingId !== null) return
@@ -115,7 +117,7 @@ export function McpManagerView({ projectPath, config: configOverride }: McpManag
       setConfig(next)
     } catch (err) {
       // 落盘失败不改内存态：开关保持原值，错误可见。
-      setSaveError(err instanceof Error && err.message ? err.message : "MCP 配置保存失败")
+      setSaveError(err instanceof Error && err.message ? err.message : t("mcpManager.saveFailed"))
     } finally {
       setSavingId(null)
     }
@@ -124,53 +126,56 @@ export function McpManagerView({ projectPath, config: configOverride }: McpManag
   return (
     <ReportPage
       testId="mcp-manager-view"
-      title="MCP 服务"
-      description="开关会马上保存。要添加服务，去设置页。"
+      title={t("mcpManager.title")}
+      description={t("mcpManager.description")}
     >
-      <ReportSection title="下一步">
+      <ReportSection title={t("mcpManager.nextStepTitle")}>
         <p className="text-base font-medium">
           {loading
-            ? "正在读取 MCP 配置。"
+            ? t("mcpManager.summaryLoading")
             : error !== null
-              ? "配置读失败。开关没有改动。"
+              ? t("mcpManager.summaryError")
               : config === null
-                ? "先打开一个项目，再看全局配置。"
+                ? t("mcpManager.summaryNoProject")
                 : config.servers.length === 0
-                  ? "还没有服务。要添加，去设置页的 MCP 分区。"
-                  : `${config.servers.filter((server) => server.enabled).length} 个已启用，共 ${config.servers.length} 个。开关会马上保存。`}
+                  ? t("mcpManager.summaryNoServers")
+                  : t("mcpManager.summaryActiveCount", {
+                      enabled: config.servers.filter((server) => server.enabled).length,
+                      total: config.servers.length,
+                    })}
         </p>
       </ReportSection>
 
       {loading ? (
         <p data-testid="mcp-loading" className="flex items-center gap-1 text-xs text-muted-foreground">
           <Loader2 className="h-3 w-3 animate-spin" />
-          正在读取 MCP 配置…
+          {t("mcpManager.loadingText")}
         </p>
       ) : error !== null ? (
         <p data-testid="mcp-error" role="alert" className="text-xs text-destructive">
-          读取失败。配置没有加载，开关没有改动。
+          {t("mcpManager.readErrorNotice")}
           <span className="sr-only">{error}</span>
         </p>
       ) : config === null ? (
         <p data-testid="mcp-empty" className="text-xs text-muted-foreground">
-          未指定项目路径，打开任意项目后查看全局配置
+          {t("mcpManager.noProjectNotice")}
         </p>
       ) : config.servers.length === 0 ? (
         <p data-testid="mcp-empty" className="text-xs text-muted-foreground">
-          暂无 MCP 服务
-          {fromStore ? "" : "（全局配置缺失，已回退默认空配置）"}。请在设置页 MCP 分区添加服务。
+          {fromStore ? t("mcpManager.emptyConfigured") : t("mcpManager.emptyMissingStore")}
         </p>
       ) : (
         <>
           {saveError !== null ? (
             <p data-testid="mcp-save-error" role="alert" className="text-xs text-destructive">
-              保存失败：{saveError}
+              {t("mcpManager.saveErrorLine", { error: saveError })}
             </p>
           ) : null}
           <McpServerListSection
             servers={config.servers}
             savingId={savingId}
             onToggle={handleToggle}
+            t={t}
           />
         </>
       )}
@@ -182,10 +187,12 @@ function McpServerListSection({
   servers,
   savingId,
   onToggle,
+  t,
 }: {
   servers: McpConfig["servers"]
   savingId: string | null
   onToggle: (serverId: string, enabled: boolean) => Promise<void>
+  t: (key: string, opts?: Record<string, unknown>) => string
 }) {
   return (
     <ul data-testid="mcp-server-list" className="flex flex-col gap-2">
@@ -202,7 +209,7 @@ function McpServerListSection({
                 data-testid={`mcp-server-status-${server.id}`}
                 className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
               >
-                {server.enabled ? "已启用" : "已停用"}
+                {server.enabled ? t("mcpManager.statusEnabled") : t("mcpManager.statusDisabled")}
               </span>
             </div>
             <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
@@ -210,26 +217,32 @@ function McpServerListSection({
                 type="checkbox"
                 role="switch"
                 aria-checked={server.enabled}
-                aria-label={`${server.enabled ? "停用" : "启用"} MCP 服务「${server.name}」`}
+                aria-label={t(server.enabled ? "mcpManager.disableAria" : "mcpManager.enableAria", {
+                  name: server.name,
+                })}
                 checked={server.enabled}
                 disabled={savingId !== null}
                 onChange={(event) => void onToggle(server.id, event.target.checked)}
               />
-              {savingId === server.id ? "保存中…" : server.enabled ? "停用" : "启用"}
+              {savingId === server.id
+                ? t("mcpManager.saving")
+                : server.enabled
+                  ? t("mcpManager.disable")
+                  : t("mcpManager.enable")}
             </label>
           </div>
           <dl className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <div className="flex gap-1">
-              <dt>传输：</dt>
+              <dt>{t("mcpManager.transportLabel")}</dt>
               <dd className="font-mono">{server.transport}</dd>
             </div>
             <div className="flex gap-1">
-              <dt>工具：</dt>
-              <dd>{server.tools.length} 个</dd>
+              <dt>{t("mcpManager.toolsLabel")}</dt>
+              <dd>{t("mcpManager.toolsCount", { count: server.tools.length })}</dd>
             </div>
             {server.command ? (
               <div className="flex gap-1">
-                <dt>命令：</dt>
+                <dt>{t("mcpManager.commandLabel")}</dt>
                 <dd className="font-mono">{server.command}</dd>
               </div>
             ) : null}
