@@ -12,6 +12,13 @@ import {
 } from "./chunk-annotation"
 import { loadSnapshot, listSnapshots } from "./chapter-ingest"
 import { decomposeNovelQuery, rankByBm25, tokenizeForBm25 } from "./bm25-ranking"
+import {
+  extractProjectNameFromPath,
+  filterCanonDocsByPovMask,
+  parseDoesNotKnowFromPovText,
+  rankCanonMarkdownFallback,
+  rerankCanonHitsScoped,
+} from "./canon-scope-policy"
 import { loadFtsIndex, searchFtsIndex, searchWikiFtsNative } from "./fts-index"
 import { computeQueryHash, createRetrievalTrace } from "./retrieval-trace"
 import { searchReferencePack } from "./reference-pack-reader"
@@ -825,7 +832,10 @@ async function runCanonSearch(
         (hit): hit is CanonSearchHit => hit !== null && typeof hit === "object",
       )
       if (validHits.length > 0) {
-        return validHits.map((hit, index) => ({
+        const scopedHits = rerankCanonHitsScoped(query, validHits, {
+          project: extractProjectNameFromPath(pp),
+        })
+        return scopedHits.map((hit, index) => ({
           type: "canon" as const,
           path: `${pp}/wiki/canon.md#${hit.kind || "canon"}:${hit.id || String(index)}`,
           title: hit.title || "正史规则",
@@ -839,37 +849,9 @@ async function runCanonSearch(
   const canonPath = `${pp}/wiki/canon.md`
   try {
     const content = await readFile(canonPath)
-    if (!content.trim()) return []
-
-    const queryLower = query.toLowerCase()
-    const lines = content.split("\n")
-    const matchedLines: string[] = []
-
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i].toLowerCase().includes(queryLower)) {
-        const start = Math.max(0, i - 1)
-        const end = Math.min(lines.length, i + 2)
-        matchedLines.push(lines.slice(start, end).join("\n"))
-      }
-    }
-
-    if (matchedLines.length === 0) {
-      return [{
-        type: "canon",
-        path: canonPath,
-        title: "正史规则",
-        snippet: content.slice(0, 500).replace(/\n/g, " "),
-        relevance: 0.5,
-      }]
-    }
-
-    return matchedLines.slice(0, 3).map((snippet, i) => ({
-      type: "canon" as const,
-      path: canonPath,
-      title: "正史规则",
-      snippet: snippet.replace(/\n/g, " ").slice(0, 300),
-      relevance: 1 - i * 0.1,
-    }))
+    return rankCanonMarkdownFallback(query, content, canonPath, {
+      project: extractProjectNameFromPath(pp),
+    })
   } catch {
     return []
   }
@@ -1070,6 +1052,7 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
     })
     hardInjectChars += text.length
   }
+  let forbiddenFacts: string[] = []
   if (params.povCharacter && params.chapterNumber) {
     const rawPovText = await visibleInfoFor(params.projectPath, params.povCharacter, params.chapterNumber).catch(() => "")
     const fwPov = rawPovText
@@ -1077,6 +1060,7 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
       : null
     const povText = fwPov ? (fwPov.strippedCount > 0 ? fwPov.sanitizedText : rawPovText) : ""
     if (povText) {
+      forbiddenFacts = parseDoesNotKnowFromPovText(povText)
       if (hardInjectChars + povText.length > capChars) {
         truncatedCount += 1
       } else {
@@ -1115,12 +1099,35 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
   let filteredHardInject = hardInject
   let filteredRanked = ranked
   let kbReferences = kbReferencesRaw
+  if (forbiddenFacts.length > 0) {
+    const povHardKeep = filteredHardInject.filter((item) => item.source === "process_library")
+    const povHardCheck = filterCanonDocsByPovMask(
+      filteredHardInject.filter((item) => item.source !== "process_library"),
+      { povCharacter: params.povCharacter, forbiddenFacts },
+    )
+    const povRankedCheck = filterCanonDocsByPovMask(filteredRanked, {
+      povCharacter: params.povCharacter,
+      forbiddenFacts,
+    })
+    filteredHardInject = [...povHardCheck.allowed, ...povHardKeep]
+    filteredRanked = povRankedCheck.allowed
+    const povBlockedTotal = povHardCheck.blockedCount + povRankedCheck.blockedCount
+    if (povBlockedTotal > 0) {
+      gaps.push({
+        collection: "canon_pov_mask",
+        impactedIntents: [params.intent ?? "lookup"],
+        message: `pov_mask_blocked: ${povBlockedTotal} 条未知秘密越权条目已过滤`,
+      })
+    }
+  }
   if (params.trustFilterEnabled && params.trustGrades) {
     const grades = params.trustGrades
-    filteredHardInject = hardInject.filter((item) => !isBlockedByTrustGrades(grades, item.origin) && !isBlockedByTrustGrades(grades, item.ref))
-    filteredRanked = ranked.filter((r) => !isBlockedByTrustGrades(grades, r.path))
+    const preTrustHardLen = filteredHardInject.length
+    const preTrustRankedLen = filteredRanked.length
+    filteredHardInject = filteredHardInject.filter((item) => !isBlockedByTrustGrades(grades, item.origin) && !isBlockedByTrustGrades(grades, item.ref))
+    filteredRanked = filteredRanked.filter((r) => !isBlockedByTrustGrades(grades, r.path))
     kbReferences = kbReferencesRaw.filter((ref) => ref.trust !== "blocked" && !isBlockedByTrustGrades(grades, ref.path))
-    const blockedCount = (hardInject.length - filteredHardInject.length) + (ranked.length - filteredRanked.length) + (kbReferencesRaw.length - kbReferences.length)
+    const blockedCount = (preTrustHardLen - filteredHardInject.length) + (preTrustRankedLen - filteredRanked.length) + (kbReferencesRaw.length - kbReferences.length)
     if (blockedCount > 0) {
       gaps.push({ collection: "trust", impactedIntents: [params.intent ?? "lookup"], message: `trust_blocked: ${blockedCount} 条 blocked 条目被过滤（GOV-TRUST-05）` })
     }

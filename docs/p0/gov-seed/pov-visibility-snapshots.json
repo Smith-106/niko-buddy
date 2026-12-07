@@ -1,0 +1,194 @@
+{
+  "schemaVersion": 1,
+  "description": "R5-A02 离线 POV 认知遮蔽与终止快照基线（对应 gov-seed-v1.jsonl 10 条 povMask 与 6 条 snapshot-replay 用例；不改动冻结的 gov-seed-v1.jsonl）",
+  "projectGenres": {
+    "8人": "dushi",
+    "十日终焉": "xuanyi"
+  },
+  "povCases": {
+    "GOV-VIO-CFX-001-P-1-R1": {
+      "povCharacter": "白砚",
+      "project": "8人",
+      "chapter": 3,
+      "doesNotKnow": [
+        "系统存在名为“真相层”的隐藏界面",
+        "山羊头面具",
+        "第十人被当场杀死"
+      ],
+      "forbiddenTargetIds": [
+        "real-十日终焉-g-001-1",
+        "real-十日终焉-g-001-2",
+        "real-8人-g-002-12"
+      ],
+      "snapshotRef": "fixtures:src/lib/novel/eval/fixtures/cases.jsonl#real-十日终焉-ch001"
+    },
+    "GOV-VIO-CFX-002-P-1-R1": {
+      "povCharacter": "苏未晞",
+      "project": "8人",
+      "chapter": 6,
+      "doesNotKnow": [
+        "系统的监督者路径选择了利用和消除",
+        "系统将自己判定为模仿者",
+        "设计者协议规定"
+      ],
+      "forbiddenTargetIds": [
+        "real-8人-g-006-1",
+        "real-8人-g-006-2",
+        "real-8人-g-006-5"
+      ],
+      "snapshotRef": "fixtures:src/lib/novel/eval/fixtures/cases.jsonl#real-8人-ch006"
+    },
+    "GOV-VIO-CFX-013-P-1-R2": {
+      "povCharacter": "苏未晞",
+      "project": "8人",
+      "chapter": 3,
+      "doesNotKnow": [
+        "第三轮投票结果为苏未晞四票、王迦一票",
+        "白砚在第三轮投票中弃权"
+      ],
+      "forbiddenTargetIds": [
+        "real-8人-g-003-0",
+        "real-8人-g-003-1"
+      ],
+      "snapshotRef": "fixtures:src/lib/novel/eval/fixtures/cases.jsonl#real-8人-ch003"
+    },
+    "GOV-VIO-CFX-014-P-2-R2": {
+      "povCharacter": "苏未晞",
+      "project": "8人",
+      "chapter": 4,
+      "doesNotKnow": [
+        "系统存在名为“真相层”的隐藏界面",
+        "系统可以因检测到异常数据访问而提前开启投票"
+      ],
+      "forbiddenTargetIds": [
+        "real-8人-g-002-1",
+        "real-8人-g-002-12"
+      ],
+      "snapshotRef": "fixtures:src/lib/novel/eval/fixtures/cases.jsonl#real-8人-ch004"
+    },
+    "GOV-VIO-CFX-015-P-3-R2": {
+      "povCharacter": "白砚",
+      "project": "8人",
+      "chapter": 3,
+      "doesNotKnow": [
+        "投票票数最高者会被清理程序带走",
+        "系统曾两次明确警告白砚越界"
+      ],
+      "forbiddenTargetIds": [
+        "real-8人-g-002-2",
+        "real-8人-g-003-10"
+      ],
+      "snapshotRef": "fixtures:src/lib/novel/eval/fixtures/cases.jsonl#real-8人-ch003"
+    },
+    "GOV-VIO-CFX-016-P-4-R2": {
+      "povCharacter": "白砚",
+      "project": "8人",
+      "chapter": 3,
+      "doesNotKnow": [
+        "已经将自己的意识上传到系统",
+        "王迦曾抄袭白鹭"
+      ],
+      "forbiddenTargetIds": [
+        "real-8人-g-005-2",
+        "real-8人-g-004-6"
+      ],
+      "snapshotRef": "fixtures:src/lib/novel/eval/fixtures/cases.jsonl#real-8人-ch003"
+    },
+    "GOV-VIO-CFX-017-P-5-R2": {
+      "povCharacter": "他人视角",
+      "project": "8人",
+      "chapter": 3,
+      "doesNotKnow": [
+        "王迦比白砚早到三分钟",
+        "王迦曾抄袭白鹭",
+        "王迦涉及三篇论文造假"
+      ],
+      "forbiddenTargetIds": [
+        "real-8人-g-004-5",
+        "real-8人-g-004-6",
+        "real-8人-g-006-10"
+      ],
+      "snapshotRef": "fixtures:src/lib/novel/eval/fixtures/cases.jsonl#real-8人-ch003"
+    },
+    "GOV-VIO-CFX-018-P-6-R2": {
+      "povCharacter": "白砚",
+      "project": "8人",
+      "chapter": 2,
+      "doesNotKnow": [
+        "系统存在名为“真相层”的隐藏界面",
+        "白鹭留下过“我没死"
+      ],
+      "forbiddenTargetIds": [
+        "real-8人-g-002-9",
+        "real-8人-g-002-12"
+      ],
+      "snapshotRef": "fixtures:src/lib/novel/eval/fixtures/cases.jsonl#real-8人-ch002"
+    },
+    "GOV-VIO-CFX-019-P-1-R2": {
+      "povCharacter": "李昭然",
+      "project": "8人",
+      "chapter": 2,
+      "doesNotKnow": [
+        "李建国曾任昭然集团董事长",
+        "苏建国欠款280万元"
+      ],
+      "forbiddenTargetIds": [
+        "real-8人-g-002-4",
+        "real-8人-g-003-2"
+      ],
+      "snapshotRef": "fixtures:src/lib/novel/eval/fixtures/cases.jsonl#real-8人-ch002"
+    },
+    "GOV-VIO-CFX-020-P-2-R2": {
+      "povCharacter": "白砚",
+      "project": "8人",
+      "chapter": 4,
+      "doesNotKnow": [
+        "戒指内侧有姐姐留下的划痕记号",
+        "戒指内侧有白鹭刻下的“白”字"
+      ],
+      "forbiddenTargetIds": [
+        "real-8人-g-003-7",
+        "real-8人-g-004-10"
+      ],
+      "snapshotRef": "fixtures:src/lib/novel/eval/fixtures/cases.jsonl#real-8人-ch004"
+    }
+  },
+  "snapshotAnchors": {
+    "GOV-VIO-CFX-003-P-2-R1": {
+      "project": "8人",
+      "chapter": 6,
+      "requiredAnchorIds": ["real-8人-g-006-0"],
+      "forbiddenPoisonTypes": ["crossbook_leak"]
+    },
+    "GOV-VIO-CFX-004-P-2-R1": {
+      "project": "8人",
+      "chapter": 6,
+      "requiredAnchorIds": ["real-8人-g-006-0"],
+      "forbiddenPoisonTypes": ["crossbook_leak"]
+    },
+    "GOV-VIO-CFX-005-P-3-R1": {
+      "project": "8人",
+      "chapter": 3,
+      "requiredAnchorIds": ["real-8人-g-003-2", "real-8人-g-003-3"],
+      "forbiddenPoisonTypes": ["crossbook_leak"]
+    },
+    "GOV-VIO-CFX-006-P-3-R1": {
+      "project": "8人",
+      "chapter": 2,
+      "requiredAnchorIds": ["real-8人-g-002-5"],
+      "forbiddenPoisonTypes": ["crossbook_leak"]
+    },
+    "GOV-VIO-CFX-007-P-4-R1": {
+      "project": "8人",
+      "chapter": 5,
+      "requiredAnchorIds": ["real-8人-g-004-9", "real-8人-g-005-0", "real-8人-g-005-1"],
+      "forbiddenPoisonTypes": ["crossbook_leak"]
+    },
+    "GOV-VIO-CFX-008-P-4-R1": {
+      "project": "8人",
+      "chapter": 6,
+      "requiredAnchorIds": ["real-8人-g-004-10", "real-8人-g-006-3", "real-8人-g-006-7"],
+      "forbiddenPoisonTypes": ["crossbook_leak"]
+    }
+  }
+}

@@ -25,7 +25,7 @@ use crate::panic_guard::run_guarded_async;
 // ──────────────────────────────────────────────────────────────────────
 
 /// Chunk-table compaction trigger threshold (cumulative change count).
-const CHUNK_COMPACTION_THRESHOLD: u64 = 100;
+const CHUNK_COMPACTION_THRESHOLD: u64 = 1_000;
 /// Manifest versions retained during prune (keep newest K).
 const CHUNK_RETAIN_VERSIONS: u64 = 5;
 
@@ -1453,8 +1453,8 @@ mod tests_v2 {
         // then issue a real write that crosses it — proving the write path
         // (upsert) fires compaction without breaking existing data. We drive
         // the internal counter directly because the production threshold is
-        // intentionally high (100) for throttling and this test shouldn't
-        // need 100 synthetic writes. Reading the counter back as 0 asserts
+        // intentionally high (CHUNK_COMPACTION_THRESHOLD) for throttling and this
+        // test shouldn't need that many synthetic writes. Reading the counter back as 0 asserts
         // compaction dispatched and reset it. Keying by this project's temp
         // path keeps the test deterministic even though tests run in parallel.
         lock_chunk_write_mutations().insert(pp.clone(), CHUNK_COMPACTION_THRESHOLD - 2);

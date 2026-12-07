@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-07",
+  "note": "R5-A06 non-mock performance gate baseline (max(4 * measuredP95, floorMs) for Node; CHUNK_COMPACTION_THRESHOLD 100->1_000 improved vectorstore_2k_upsert_ms 51142.30ms->7649.20ms)",
+  "benchmarks": {
+    "canon_pool_and_seed_60_obl": {
+      "maxP95Ms": 6460.04,
+      "lastMeasuredP95Ms": 1615.01,
+      "maxHeapDeltaMb": 129.71
+    },
+    "kb_routing_and_craft_rules": {
+      "maxP95Ms": 150,
+      "lastMeasuredP95Ms": 11.954,
+      "maxHeapDeltaMb": 136.89
+    },
+    "seed_corpus_separability_calibration": {
+      "maxP95Ms": 150,
+      "lastMeasuredP95Ms": 6.269,
+      "maxHeapDeltaMb": 64
+    },
+    "cjk_bm25_scale_2000_docs": {
+      "maxP95Ms": 1279.49,
+      "lastMeasuredP95Ms": 319.873,
+      "maxHeapDeltaMb": 130.18
+    }
+  },
+  "rustBenchmarks": {
+    "canon_10k_edges_upsert_ms": {
+      "maxMs": 1950,
+      "lastMeasuredMs": 430.82
+    },
+    "canon_10k_edges_query_paged_ms": {
+      "maxMs": 150,
+      "lastMeasuredMs": 14.76
+    },
+    "canon_10k_edges_query_known_by_ms": {
+      "maxMs": 150,
+      "lastMeasuredMs": 10.23
+    },
+    "wiki_fts_500_rebuild_ms": {
+      "maxMs": 750,
+      "lastMeasuredMs": 160.46
+    },
+    "wiki_fts_500_search_5q_ms": {
+      "maxMs": 150,
+      "lastMeasuredMs": 23.07
+    },
+    "vectorstore_2k_upsert_ms": {
+      "maxMs": 34422,
+      "lastMeasuredMs": 7649.2
+    },
+    "vectorstore_2k_search_5q_ms": {
+      "maxMs": 263,
+      "lastMeasuredMs": 58.27
+    }
+  }
+}

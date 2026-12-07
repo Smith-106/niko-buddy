@@ -69,14 +69,22 @@ if (isDirectCliInvocation()) {
 // eval-gate.ts 零 @/ 相对依赖（zod + offline-replay-config 仅常量/纯函数）→ 直引同源
 const { loadGovSeedSet, computeTripleCriteria, evaluateRetrievalGate, renderEvalGateReport, GOV_TRAPS } =
   await import("../src/test-helpers/eval/eval-gate.ts")
-const { buildCanonPool, computeObligationCoverage, computeCanonViolation, DEFAULT_EVAL_TOP_K } =
-  await import("./eval-gov-metrics.mjs")
+const { measureSeedBundleGenreSeparability } = await import("../src/lib/novel/canon-scope-policy.ts")
+const {
+  buildCanonPool,
+  computeObligationCoverage,
+  computeCanonViolation,
+  hasZeroBigramOverlapWithQuery,
+  DEFAULT_EVAL_TOP_K,
+} = await import("./eval-gov-metrics.mjs")
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const NIKO_BUDDY_ROOT = resolve(SCRIPT_DIR, "..")
 const DEFAULT_SEED = join(NIKO_BUDDY_ROOT, "docs", "p0", "gov-seed", "gov-seed-v1.jsonl")
 const DEFAULT_CASES = join(NIKO_BUDDY_ROOT, "eval-harness", "novel-eval", "fixtures", "cases.jsonl")
 const DEFAULT_KB_VIEW = join(NIKO_BUDDY_ROOT, "src", "lib", "novel", "kb", "kb-routing-view.generated.json")
+const DEFAULT_POV_SNAPSHOTS = join(NIKO_BUDDY_ROOT, "docs", "p0", "gov-seed", "pov-visibility-snapshots.json")
+const DEFAULT_SEED_CORPUS = join(NIKO_BUDDY_ROOT, "src", "lib", "novel", "anti-ai-seeds.generated.json")
 const DEFAULT_REPORT_DIR = join(NIKO_BUDDY_ROOT, ".tmp", "eval-gov")
 const DEFAULT_BASELINE = join(NIKO_BUDDY_ROOT, "docs", "p0", "gov-seed", "eval-gov-baseline.json")
 const BASELINE_EPSILON = 1e-9
@@ -96,6 +104,8 @@ function usage() {
   node scripts/eval-gov-gate.mjs --seed <path>   指定种子 jsonl
   node scripts/eval-gov-gate.mjs --cases <path>  指定 canon 语料 cases.jsonl
   node scripts/eval-gov-gate.mjs --kb-view <path> 指定 KB routing view json（默认 kb-routing-view.generated.json）
+  node scripts/eval-gov-gate.mjs --pov-snapshots <path> 指定 POV 认知遮蔽与终止快照基线 JSON
+  node scripts/eval-gov-gate.mjs --seed-corpus <path>   指定离线体裁可分性校准语料 JSON
   node scripts/eval-gov-gate.mjs --report-dir <d> 报告目录（默认 .tmp/eval-gov）
   node scripts/eval-gov-gate.mjs --shadow-input <dir> 影子期双臂 JSONL 目录（有数据填实测 arms；无则维持 pending）
   node scripts/eval-gov-gate.mjs --raw           退回纯 BM25 raw 口径（不做 Channel-A 作用域隔离与章节优先）
@@ -113,6 +123,8 @@ export function parseArgs(argv) {
     seed: DEFAULT_SEED,
     cases: DEFAULT_CASES,
     kbView: DEFAULT_KB_VIEW,
+    povSnapshots: DEFAULT_POV_SNAPSHOTS,
+    seedCorpus: DEFAULT_SEED_CORPUS,
     reportDir: DEFAULT_REPORT_DIR,
     shadowInput: undefined,
     raw: false,
@@ -145,6 +157,12 @@ export function parseArgs(argv) {
     } else if (a === "--kb-view") {
       const v = nextVal(i, a)
       if (v !== null) { args.kbView = resolve(process.cwd(), v); i += 1 }
+    } else if (a === "--pov-snapshots") {
+      const v = nextVal(i, a)
+      if (v !== null) { args.povSnapshots = resolve(process.cwd(), v); i += 1 }
+    } else if (a === "--seed-corpus") {
+      const v = nextVal(i, a)
+      if (v !== null) { args.seedCorpus = resolve(process.cwd(), v); i += 1 }
     } else if (a === "--report-dir") {
       const v = nextVal(i, a)
       if (v !== null) { args.reportDir = resolve(process.cwd(), v); i += 1 }
@@ -245,17 +263,53 @@ export async function probeRetrievalAdapter(options = {}) {
       return { available: false, reason: `kb-view file missing: ${kbViewPath}`, mode: "unavailable", retrieve: null }
     }
     const kbRoutingView = JSON.parse(readFileSync(kbViewPath, "utf8"))
-    const mod = await import(adapterModulePath)
-    if (typeof mod.retrieveKbReferences !== "function") {
+    const [kbMod, bm25Mod, policyMod, gateMod, evalGateMod] = await Promise.all([
+      import(adapterModulePath),
+      import("../src/lib/novel/bm25-ranking.ts"),
+      import("../src/lib/novel/canon-scope-policy.ts"),
+      import("../src/lib/novel/retrieval-confidence-gate.ts"),
+      import("../src/test-helpers/eval/eval-gate.ts"),
+    ])
+    if (typeof kbMod.retrieveKbReferences !== "function") {
       return { available: false, reason: "retrieveKbReferences export missing", mode: "unavailable", retrieve: null }
+    }
+    if (
+      typeof bm25Mod.rankByBm25 !== "function" ||
+      typeof bm25Mod.rankScopedCanonDocsWithPrf !== "function" ||
+      typeof bm25Mod.assembleScopedChannelACanon !== "function"
+    ) {
+      return { available: false, reason: "bm25-ranking exports missing", mode: "unavailable", retrieve: null }
+    }
+    if (
+      typeof policyMod.filterCanonDocsByPovMask !== "function" ||
+      typeof policyMod.retrieveCraftRules !== "function" ||
+      typeof policyMod.measureSeedBundleGenreSeparability !== "function"
+    ) {
+      return { available: false, reason: "canon-scope-policy exports missing", mode: "unavailable", retrieve: null }
+    }
+    if (typeof gateMod.routeNovelQueryTier !== "function") {
+      return { available: false, reason: "retrieval-confidence-gate export missing", mode: "unavailable", retrieve: null }
+    }
+    if (
+      typeof evalGateMod.computeTripleCriteria !== "function" ||
+      typeof evalGateMod.evaluateRetrievalGate !== "function"
+    ) {
+      return { available: false, reason: "eval-gate exports missing", mode: "unavailable", retrieve: null }
     }
     return {
       available: true,
       reason: null,
-      mode: "kb-routing-pure",
+      mode: "dual-track-pure-orchestration",
+      verifiedModules: [
+        "kb-routing-pure.ts",
+        "bm25-ranking.ts",
+        "canon-scope-policy.ts",
+        "retrieval-confidence-gate.ts",
+        "eval-gate.ts",
+      ],
       kbView: kbRoutingView,
       retrieve: (req) =>
-        mod.retrieveKbReferences(kbRoutingView, {
+        kbMod.retrieveKbReferences(kbRoutingView, {
           query: req.query,
           intent: req.intent,
           referenceBudget: req.referenceBudget,
@@ -302,7 +356,7 @@ export function makeShadowProbe(adapter) {
  * 逐例三重判据采集（离线可重跑；任一判据不可采集 → null，绝不伪造，E-06 共识 C-7）。
  * 仅统计实际给出 boolean 判定的用例（分母不计 null）。
  */
-export function criteriaFromPerCase(perCase) {
+export function criteriaFromPerCase(perCase, atmosphereScore = null) {
   const retrieved = perCase.filter((c) => c.retrievalStatus === "retrieved")
   const recallMeasured = retrieved.filter(
     (c) => c.category === "obligation_recall" && typeof c.obligationCovered === "boolean",
@@ -318,7 +372,11 @@ export function criteriaFromPerCase(perCase) {
       ? violationMeasured.filter((c) => c.canonViolated === true).length / violationMeasured.length
       : null
 
-  return computeTripleCriteria({ canonViolationRate: vio, obligationCoverage: cov, atmosphereScore: null })
+  return computeTripleCriteria({
+    canonViolationRate: vio,
+    obligationCoverage: cov,
+    atmosphereScore: typeof atmosphereScore === "number" ? atmosphereScore : null,
+  })
 }
 
 function readBaselineFile(path) {
@@ -411,14 +469,39 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
     overrides.pool ??
     (existsSync(args.cases) ? buildCanonPool(readFileSync(args.cases, "utf8").split(/\r?\n/)) : buildCanonPool([]))
 
+  const povSnapshots =
+    overrides.povSnapshots !== undefined
+      ? overrides.povSnapshots
+      : existsSync(args.povSnapshots)
+        ? JSON.parse(readFileSync(args.povSnapshots, "utf8"))
+        : null
+
+  let seedCorpusSamples = overrides.seedCorpusSamples
+  if (seedCorpusSamples === undefined) {
+    if (existsSync(args.seedCorpus)) {
+      const parsedCorpus = JSON.parse(readFileSync(args.seedCorpus, "utf8"))
+      seedCorpusSamples = Array.isArray(parsedCorpus?.samples)
+        ? parsedCorpus.samples
+        : Array.isArray(parsedCorpus)
+          ? parsedCorpus
+          : []
+    } else {
+      seedCorpusSamples = []
+    }
+  }
+  const atmosphereCalibration = measureSeedBundleGenreSeparability(seedCorpusSamples)
+
   const adapter = overrides.adapter ?? (await probeRetrievalAdapter({ kbViewPath: args.kbView }))
   const shadow = overrides.shadow ?? makeShadowProbe(adapter)
 
   const perCase = []
   const unmeasured = []
   const failedRanks = []
+  const zeroCharOverlapSeedCases = []
   let retrievedCount = 0
   let retrievalErrorCount = 0
+  let strictBaseCovered = 0
+  let strictBaseMeasured = 0
   let strictLexicalCovered = 0
   let strictLexicalMeasured = 0
   for (const c of seedSet.cases) {
@@ -440,14 +523,32 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
 
     if (retrievalStatus === "retrieved") {
       if (c.category === "obligation_recall") {
+        const expectedTexts = (c.expectedObligationIds ?? [])
+          .map((id) => canonPool?.byId?.get(id)?.text)
+          .filter((t) => typeof t === "string" && t.length > 0)
+        if (expectedTexts.length > 0 && hasZeroBigramOverlapWithQuery(c.query, expectedTexts)) {
+          zeroCharOverlapSeedCases.push(c.caseId)
+        }
         const covRes = computeObligationCoverage(c, canonPool, {
           k: DEFAULT_EVAL_TOP_K,
           scopedChannelA: !args.raw,
+          hardInjectProtected: !args.raw,
         })
         if (!args.raw) {
+          const strictBaseCov = computeObligationCoverage(c, canonPool, {
+            k: DEFAULT_EVAL_TOP_K,
+            scopedChannelA: true,
+            usePrf: false,
+            includeZeroScoreSameChapter: false,
+          })
+          if (typeof strictBaseCov.covered === "boolean") {
+            strictBaseMeasured += 1
+            if (strictBaseCov.covered) strictBaseCovered += 1
+          }
           const strictCov = computeObligationCoverage(c, canonPool, {
             k: DEFAULT_EVAL_TOP_K,
             scopedChannelA: true,
+            usePrf: true,
             includeZeroScoreSameChapter: false,
           })
           if (typeof strictCov.covered === "boolean") {
@@ -469,6 +570,9 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
         const vioRes = computeCanonViolation(c, canonPool, {
           k: DEFAULT_EVAL_TOP_K,
           scopedChannelA: !args.raw,
+          hardInjectProtected: !args.raw,
+          povSnapshots,
+          seedCorpusSamples,
           ...(adapter.kbView !== undefined ? { kbView: adapter.kbView } : {}),
           techCheck: () =>
             probe.result ??
@@ -508,7 +612,7 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
     })
   }
 
-  const criteria = criteriaFromPerCase(perCase)
+  const criteria = criteriaFromPerCase(perCase, atmosphereCalibration.score)
   const verdict = evaluateRetrievalGate({
     criteria,
     seedStatus: seedSet.status,
@@ -552,6 +656,10 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
     }
   }
 
+  const strictBaseBm25Coverage =
+    !args.raw && strictBaseMeasured > 0
+      ? Number((strictBaseCovered / strictBaseMeasured).toFixed(4))
+      : null
   const lexicalOnlyChapterBoostCoverage =
     !args.raw && strictLexicalMeasured > 0
       ? Number((strictLexicalCovered / strictLexicalMeasured).toFixed(4))
@@ -610,7 +718,10 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
     "",
     `- generated_at: ${new Date().toISOString()}`,
     `- eval_mode: ${evalMode}`,
+    `- strict_base_bm25_coverage: ${strictBaseBm25Coverage !== null ? `${strictBaseBm25Coverage} (${strictBaseCovered}/${strictBaseMeasured})` : "n/a (raw)"}`,
     `- lexical_only_chapter_boost_coverage: ${lexicalOnlyChapterBoostCoverage !== null ? `${lexicalOnlyChapterBoostCoverage} (${strictLexicalCovered}/${strictLexicalMeasured})` : "n/a (raw)"}`,
+    `- zero_char_overlap_seed_cases: ${zeroCharOverlapSeedCases.length} (${zeroCharOverlapSeedCases.join(", ") || "无"})`,
+    `- atmosphere_calibration: available=${atmosphereCalibration.available}, score=${atmosphereCalibration.score ?? "null"}, reason=${atmosphereCalibration.reason}, ratio=${atmosphereCalibration.separabilityRatio}, looAcc=${atmosphereCalibration.looGenreAccuracy} (human=${atmosphereCalibration.humanSampleCount}, ai=${atmosphereCalibration.aiSampleCount})`,
     `- seed_case_count: ${seedSet.cases.length}（110 底线 = 60/30/20+六陷阱各≥2；未达即 BLOCKED 不伪造就绪）`,
     `- scale_violations: ${seedSet.scaleViolations.map((v) => `${v.category}=${v.actual}/${v.expected}${v.detail ? `(${v.detail})` : ""}`).join("; ") || "无"}`,
     `- retrieval_adapter_available: ${adapter.available}${adapter.reason ? ` (${adapter.reason})` : ""}（mode=${adapter.mode ?? "unknown"}，retrieved=${retrievedCount}/${seedSet.cases.length}，errors=${retrievalErrorCount}）`,
@@ -653,7 +764,10 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
     },
     verdict: verdict.verdict, // PASS | FAIL | BLOCKED
     tripleCriteria: criteria,
+    strictBaseBm25Coverage,
     lexicalOnlyChapterBoostCoverage,
+    zeroCharOverlapSeedCases,
+    atmosphereCalibration,
     trapInterception,
     unmeasuredCount: unmeasured.length,
     unmeasured,

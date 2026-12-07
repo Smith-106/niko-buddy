@@ -41,6 +41,7 @@ import { selectRelevantNovelVectorResults } from "./vector-relevance"
 import { reorderByEntityBoost } from "./entity-boost"
 import { logDegradation } from "./context-engine-gaps"
 import { searchCanonHybrid, type CanonSearchHit } from "./canon-graph-client"
+import { extractProjectNameFromPath, rerankCanonHitsScoped } from "./canon-scope-policy"
 import type { ContextBuildSession, ContextGapReason } from "./context-data-source"
 import type { BuildContextOptions, ContextEntity, ContextGap, ContextPack } from "./context-engine"
 import { buildTrustGradeMap, isBlockedByTrustGrades, type TrustGrade } from "./trust-grader"
@@ -746,7 +747,10 @@ export async function searchRelevantContentUnified(
     activeCandidates,
   )
 
-  return formatUnifiedContextLines(ordered, canonHits, limit, downstreamTruncationNotice, options, kbReferences)
+  const scopedCanonHits = rerankCanonHitsScoped(canonQuery, canonHits, {
+    project: extractProjectNameFromPath(pp),
+  })
+  return formatUnifiedContextLines(ordered, scopedCanonHits, limit, downstreamTruncationNotice, options, kbReferences)
 }
 
 /**

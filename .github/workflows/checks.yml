@@ -134,7 +134,12 @@ jobs:
           echo "P2-4 naming gate OK (tracked=0 leaked=0)"
 
       - name: Eval gov gate (--verify-adapter)
-        run: node scripts/eval-gov-gate.mjs --report-dir /tmp/eval-gov --verify-adapter --allow-uncalibrated-atmosphere
+        run: node scripts/eval-gov-gate.mjs --report-dir /tmp/eval-gov --verify-adapter
+
+      - name: Node non-mock perf gate
+        env:
+          PERF_GATE_MULTIPLIER: "1.5"
+        run: npm run bench:perf:node
 
       - name: Size ratchet gate
         run: node scripts/check-size-ratchet.mjs
@@ -342,3 +347,43 @@ jobs:
 
       - name: Rust coverage ratchet gate
         run: node scripts/check-rust-coverage.mjs --summary rust-coverage-summary.json --baseline scripts/rust-coverage-baseline.json
+
+  rust-perf-gate:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies (Ubuntu)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            protobuf-compiler
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Ensure Linux PDFium resource placeholder for tauri-build
+        run: mkdir -p src-tauri/pdfium && touch src-tauri/pdfium/libpdfium.so
+
+      - name: Rust non-mock perf gate
+        env:
+          PERF_GATE_MULTIPLIER: "1.5"
+        run: cargo test --manifest-path src-tauri/Cargo.toml --test perf_canon_fts_regression -- --ignored --nocapture

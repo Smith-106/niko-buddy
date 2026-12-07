@@ -8,12 +8,15 @@
 //! `store.rs` 经 `pub(crate) use` 回引，外部 import 面零变化
 //! （外部唯一用到 `crate::canon::store::CanonStore`，原位未动）。
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::{Array, BooleanArray, Int32Array, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 
-use crate::canon::types::{CanonEdge, CanonEntity, CanonEpisode, CanonEvent};
+use crate::canon::types::{
+    validate_edge_temporal, CanonEdge, CanonEntity, CanonEpisode, CanonEvent,
+};
 
 pub(crate) fn db_path(project_path: &str) -> String {
     format!("{}/.niko-buddy/lancedb", project_path.replace('\\', "/"))
@@ -350,32 +353,124 @@ pub(crate) fn entities_batch_many(entities: &[CanonEntity]) -> Result<RecordBatc
 }
 
 pub(crate) fn edges_batch(e: &CanonEdge) -> Result<RecordBatch, String> {
+    edges_batch_many(std::slice::from_ref(e))
+}
+
+pub(crate) fn edges_batch_many(edges: &[CanonEdge]) -> Result<RecordBatch, String> {
     let schema = edges_schema();
-    let fts = edge_fts_text(e);
-    let data = serde_json::to_string(e).map_err(|x| format!("serde: {x}"))?;
+    let mut ids = Vec::with_capacity(edges.len());
+    let mut source_ids = Vec::with_capacity(edges.len());
+    let mut target_ids = Vec::with_capacity(edges.len());
+    let mut predicates = Vec::with_capacity(edges.len());
+    let mut edge_kinds = Vec::with_capacity(edges.len());
+    let mut valid_at = Vec::with_capacity(edges.len());
+    let mut invalid_at = Vec::with_capacity(edges.len());
+    let mut reference_time = Vec::with_capacity(edges.len());
+    let mut revealed_at = Vec::with_capacity(edges.len());
+    let mut confidence = Vec::with_capacity(edges.len());
+    let mut source_chapter = Vec::with_capacity(edges.len());
+    let mut digests = Vec::with_capacity(edges.len());
+    let mut archived = Vec::with_capacity(edges.len());
+    let mut created_at = Vec::with_capacity(edges.len());
+    let mut expired_at = Vec::with_capacity(edges.len());
+    let mut fts_texts = Vec::with_capacity(edges.len());
+    let mut datas = Vec::with_capacity(edges.len());
+
+    for e in edges {
+        let fts = edge_fts_text(e);
+        let data = serde_json::to_string(e).map_err(|x| format!("serde: {x}"))?;
+        ids.push(Some(e.id.as_str()));
+        source_ids.push(Some(e.source_id.as_str()));
+        target_ids.push(Some(e.target_id.as_str()));
+        predicates.push(Some(e.predicate.as_str()));
+        edge_kinds.push(Some(e.edge_kind.as_str()));
+        valid_at.push(e.valid_at);
+        invalid_at.push(e.invalid_at);
+        reference_time.push(e.reference_time);
+        revealed_at.push(e.revealed_at);
+        confidence.push(e.confidence);
+        source_chapter.push(e.source_chapter);
+        digests.push(Some(e.digest.as_str()));
+        archived.push(Some(e.archived));
+        created_at.push(e.created_at);
+        expired_at.push(e.expired_at);
+        fts_texts.push(fts);
+        datas.push(data);
+    }
+
     RecordBatch::try_new(
         schema,
         vec![
-            Arc::new(StringArray::from(vec![Some(e.id.as_str())])),
-            Arc::new(StringArray::from(vec![Some(e.source_id.as_str())])),
-            Arc::new(StringArray::from(vec![Some(e.target_id.as_str())])),
-            Arc::new(StringArray::from(vec![Some(e.predicate.as_str())])),
-            Arc::new(StringArray::from(vec![Some(e.edge_kind.as_str())])),
-            Arc::new(Int32Array::from(vec![e.valid_at])),
-            Arc::new(Int32Array::from(vec![e.invalid_at])),
-            Arc::new(Int32Array::from(vec![e.reference_time])),
-            Arc::new(Int32Array::from(vec![e.revealed_at])),
-            Arc::new(arrow_array::Float32Array::from(vec![e.confidence])),
-            Arc::new(Int32Array::from(vec![e.source_chapter])),
-            Arc::new(StringArray::from(vec![Some(e.digest.as_str())])),
-            Arc::new(BooleanArray::from(vec![Some(e.archived)])),
-            Arc::new(Int64Array::from(vec![e.created_at])),
-            Arc::new(Int64Array::from(vec![e.expired_at])),
-            Arc::new(StringArray::from(vec![Some(fts.as_str())])),
-            Arc::new(StringArray::from(vec![Some(data.as_str())])),
+            Arc::new(StringArray::from(ids)),
+            Arc::new(StringArray::from(source_ids)),
+            Arc::new(StringArray::from(target_ids)),
+            Arc::new(StringArray::from(predicates)),
+            Arc::new(StringArray::from(edge_kinds)),
+            Arc::new(Int32Array::from(valid_at)),
+            Arc::new(Int32Array::from(invalid_at)),
+            Arc::new(Int32Array::from(reference_time)),
+            Arc::new(Int32Array::from(revealed_at)),
+            Arc::new(arrow_array::Float32Array::from(confidence)),
+            Arc::new(Int32Array::from(source_chapter)),
+            Arc::new(StringArray::from(digests)),
+            Arc::new(BooleanArray::from(archived)),
+            Arc::new(Int64Array::from(created_at)),
+            Arc::new(Int64Array::from(expired_at)),
+            Arc::new(StringArray::from(
+                fts_texts
+                    .iter()
+                    .map(|s| Some(s.as_str()))
+                    .collect::<Vec<_>>(),
+            )),
+            Arc::new(StringArray::from(
+                datas.iter().map(|s| Some(s.as_str())).collect::<Vec<_>>(),
+            )),
         ],
     )
     .map_err(|e| format!("batch: {e}"))
+}
+
+pub(crate) fn prepare_edge_upsert_chunks(
+    edges: &[CanonEdge],
+    now_secs: i64,
+    chunk_size: usize,
+) -> Result<Vec<(String, RecordBatch)>, String> {
+    let mut order: Vec<String> = Vec::with_capacity(edges.len());
+    let mut by_id: HashMap<String, CanonEdge> = HashMap::with_capacity(edges.len());
+
+    for raw in edges {
+        validate_edge_temporal(raw)
+            .map_err(|err| format!("invalid edge temporal bounds: {err}"))?;
+        let mut normalized = raw.clone();
+        if normalized.created_at.is_none() {
+            normalized.created_at = Some(now_secs);
+        }
+        if !by_id.contains_key(&normalized.id) {
+            order.push(normalized.id.clone());
+        }
+        by_id.insert(normalized.id.clone(), normalized);
+    }
+
+    let mut deduped: Vec<CanonEdge> = Vec::with_capacity(order.len());
+    for id in &order {
+        if let Some(edge) = by_id.remove(id) {
+            deduped.push(edge);
+        }
+    }
+
+    let size = chunk_size.max(1);
+    let mut prepared = Vec::with_capacity(deduped.len().div_ceil(size));
+    for chunk in deduped.chunks(size) {
+        let id_list = chunk
+            .iter()
+            .map(|e| sql_str(&e.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let delete_filter = format!("id IN ({id_list})");
+        let batch = edges_batch_many(chunk)?;
+        prepared.push((delete_filter, batch));
+    }
+    Ok(prepared)
 }
 
 pub(crate) fn episodes_batch(e: &CanonEpisode) -> Result<RecordBatch, String> {

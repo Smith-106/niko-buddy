@@ -422,3 +422,259 @@ export function buildQueryPlan(
     dualLevel,
   }
 }
+
+// ──────────────────────────────────────────────────────────────────────────
+// R5-A01: 章节前缀剥离 + 仅 bigram/ASCII PRF+RRF 重排 + Channel-A Protected 装配
+// ──────────────────────────────────────────────────────────────────────────
+
+export interface ChannelACanonDoc extends ScopedBm25Doc {
+  tier?: string
+}
+
+export interface ScopedCanonPrfOptions {
+  project?: string
+  scopeIsolation?: boolean
+  chapterPrioritization?: boolean
+  includeZeroScoreSameChapter?: boolean
+  rrfK?: number
+  prfWeight?: number
+  feedbackTopDocs?: number
+  maxExpansionTerms?: number
+  k1?: number
+  b?: number
+}
+
+export interface AssembleChannelAOptions extends ScopedCanonPrfOptions {
+  hardInjectProtected?: boolean
+  limit?: number
+}
+
+const CHAPTER_HINT_STRIP_RE =
+  /[（(]?\s*(?:第\s*[0-9零一二两三四五六七八九十百千]+\s*章|chapter-\d+|ch(?:apter)?\s*\d+)\s*[）)]?/gi
+
+const CROSS_CHAPTER_CONTINUITY_RE = /(伏笔|回收进度|进度核查|前文回顾|线索回顾)/
+
+/** 剥离查询中的显式章节号前缀/标签，防止数字与「章」字产生跨章伪共现。 */
+export function stripChapterHintForScoring(query: string): string {
+  const stripped = query.replace(CHAPTER_HINT_STRIP_RE, " ").replace(/\s+/g, " ").trim()
+  return stripped.length > 0 ? stripped : query.trim()
+}
+
+/** 识别明确要求跨越前文连续性/伏笔追踪的查询（不强制用当章注入压制跨章高相关命中）。 */
+export function isCrossChapterContinuityQuery(query: string): boolean {
+  return CROSS_CHAPTER_CONTINUITY_RE.test(query)
+}
+
+function extractBigramExpansionTerms(
+  feedbackTexts: readonly string[],
+  excludeTerms: ReadonlySet<string>,
+  maxTerms: number,
+): string[] {
+  if (feedbackTexts.length === 0 || maxTerms <= 0) return []
+  const df = new Map<string, number>()
+  const tfTotal = new Map<string, number>()
+  for (const text of feedbackTexts) {
+    const seen = new Set<string>()
+    for (const tok of tokenizeForBm25(text)) {
+      // 严禁将单字 unigram 作为 PRF 扩展词（防「的/在/有/是/者/不」跨文档伪桥接）
+      if (tok.length < 2 || excludeTerms.has(tok)) continue
+      tfTotal.set(tok, (tfTotal.get(tok) ?? 0) + 1)
+      if (!seen.has(tok)) {
+        seen.add(tok)
+        df.set(tok, (df.get(tok) ?? 0) + 1)
+      }
+    }
+  }
+  return Array.from(tfTotal.entries())
+    .sort((a, b) => {
+      const dfDiff = (df.get(b[0]) ?? 0) - (df.get(a[0]) ?? 0)
+      if (dfDiff !== 0) return dfDiff
+      const tfDiff = b[1] - a[1]
+      if (tfDiff !== 0) return tfDiff
+      return a[0].localeCompare(b[0])
+    })
+    .slice(0, maxTerms)
+    .map(([tok]) => tok)
+}
+
+function buildPositiveRankMap(ranked: readonly RankedDoc[]): Map<string, number> {
+  const ranks = new Map<string, number>()
+  let rank = 1
+  for (const item of ranked) {
+    if (item.score > 0) {
+      ranks.set(item.id, rank)
+      rank += 1
+    }
+  }
+  return ranks
+}
+
+function rankByBigramOnlyBm25(
+  terms: readonly string[],
+  docs: readonly ScopedBm25Doc[],
+  k1 = 1.5,
+  b = 0.75,
+): RankedDoc[] {
+  const qSet = Array.from(new Set(terms.filter((t) => t.length >= 2)))
+  if (qSet.length === 0 || docs.length === 0) {
+    return docs.map((d) => ({ id: d.id, score: 0 }))
+  }
+  const docTfs = docs.map((d) => {
+    const tf = new Map<string, number>()
+    let len = 0
+    for (const tok of tokenizeForBm25(d.text)) {
+      if (tok.length < 2) continue
+      len += 1
+      tf.set(tok, (tf.get(tok) ?? 0) + 1)
+    }
+    return { id: d.id, tf, len }
+  })
+  const avgLen = docTfs.reduce((sum, d) => sum + d.len, 0) / docTfs.length || 1
+  const totalDocs = docs.length
+  const idf = new Map<string, number>()
+  for (const term of qSet) {
+    let df = 0
+    for (const d of docTfs) if (d.tf.has(term)) df += 1
+    idf.set(term, Math.log((totalDocs - df + 0.5) / (df + 0.5) + 1))
+  }
+  return docTfs
+    .map((d) => {
+      let score = 0
+      for (const term of qSet) {
+        const f = d.tf.get(term) ?? 0
+        if (f === 0) continue
+        const termIdf = idf.get(term) ?? 0
+        score += termIdf * ((f * (k1 + 1)) / (f + k1 * (1 - b + b * (d.len / avgLen))))
+      }
+      return { id: d.id, score }
+    })
+    .sort((x, y) => y.score - x.score)
+}
+
+/**
+ * R5-A01: 作用域隔离 + bigram/ASCII 1-hop PRF + RRF 重排。
+ * 默认 `includeZeroScoreSameChapter = false`，仅当显式传入 `true` 时提升零分同章项。
+ */
+export function rankScopedCanonDocsWithPrf(
+  query: string,
+  docs: readonly ScopedBm25Doc[],
+  opts: ScopedCanonPrfOptions = {},
+): RankedDoc[] {
+  const scopeIsolation = opts.scopeIsolation !== false
+  const chapterPrioritization = opts.chapterPrioritization !== false
+  const includeZeroScoreSameChapter = opts.includeZeroScoreSameChapter === true
+  const rrfK = opts.rrfK ?? 20
+  const prfWeight = opts.prfWeight ?? 0.25
+  const feedbackTopDocs = opts.feedbackTopDocs ?? 3
+  const maxExpansionTerms = opts.maxExpansionTerms ?? 16
+
+  const scopedDocs =
+    scopeIsolation && opts.project
+      ? docs.filter((d) => isSubjectInProjectScope(d.subject, opts.project))
+      : [...docs]
+  if (scopedDocs.length === 0) return []
+
+  const docById = new Map(scopedDocs.map((d, idx) => [d.id, { doc: d, idx }]))
+  const chapterHint = extractChapterNumberHint(query)
+  const isCrossCh = isCrossChapterContinuityQuery(query)
+  const scoringQuery = stripChapterHintForScoring(query)
+  const bm25Opts = { k1: opts.k1, b: opts.b }
+
+  const baseRanked = rankByBm25(scoringQuery, scopedDocs, bm25Opts)
+  const baseRankMap = buildPositiveRankMap(baseRanked)
+
+  let prfRankMap = new Map<string, number>()
+  if (baseRankMap.size > 0) {
+    const positives = baseRanked.filter((r) => r.score > 0)
+    const feedbackOrdered =
+      chapterHint !== null && !isCrossCh
+        ? [
+            ...positives.filter(
+              (r) => parseSubjectTrailingChapter(docById.get(r.id)?.doc.subject) === chapterHint,
+            ),
+            ...positives.filter(
+              (r) => parseSubjectTrailingChapter(docById.get(r.id)?.doc.subject) !== chapterHint,
+            ),
+          ]
+        : positives
+    const feedbackTexts = feedbackOrdered
+      .slice(0, feedbackTopDocs)
+      .map((r) => docById.get(r.id)?.doc.text ?? "")
+      .filter((t) => t.length > 0)
+    const baseTokens = new Set(tokenizeForBm25(scoringQuery))
+    const expansionTerms = extractBigramExpansionTerms(feedbackTexts, baseTokens, maxExpansionTerms)
+    if (expansionTerms.length > 0) {
+      const prfRanked = rankByBigramOnlyBm25(
+        expansionTerms,
+        scopedDocs,
+        opts.k1 ?? 1.5,
+        opts.b ?? 0.75,
+      )
+      prfRankMap = buildPositiveRankMap(prfRanked)
+    }
+  }
+
+  const fused: RankedDoc[] = scopedDocs.map((doc) => {
+    const bRank = baseRankMap.get(doc.id)
+    const pRank = prfRankMap.get(doc.id)
+    const score =
+      (bRank !== undefined ? 1 / (rrfK + bRank) : 0) +
+      (pRank !== undefined ? prfWeight / (rrfK + pRank) : 0)
+    return { id: doc.id, score }
+  })
+
+  return fused.sort((a, b) => {
+    if (chapterPrioritization && chapterHint !== null && !isCrossCh) {
+      const aSame = parseSubjectTrailingChapter(docById.get(a.id)?.doc.subject) === chapterHint
+      const bSame = parseSubjectTrailingChapter(docById.get(b.id)?.doc.subject) === chapterHint
+      const aBoost = aSame && (includeZeroScoreSameChapter || a.score > 0) ? 1 : 0
+      const bBoost = bSame && (includeZeroScoreSameChapter || b.score > 0) ? 1 : 0
+      if (bBoost !== aBoost) return bBoost - aBoost
+    }
+    const diff = b.score - a.score
+    if (Math.abs(diff) > 1e-12) return diff
+    return (docById.get(a.id)?.idx ?? 0) - (docById.get(b.id)?.idx ?? 0)
+  })
+}
+
+/**
+ * R5-A01 Channel-A 显式装配：当启用 `hardInjectProtected` 时，在同章正得分词汇命中之后
+ * 追加同章 `tier === "protected"` 设定块（跨章伏笔回顾查询不压制跨章正得分命中）。
+ */
+export function assembleScopedChannelACanon(
+  query: string,
+  docs: readonly ChannelACanonDoc[],
+  opts: AssembleChannelAOptions = {},
+): RankedDoc[] {
+  const ranked = rankScopedCanonDocsWithPrf(query, docs, {
+    ...opts,
+    includeZeroScoreSameChapter: false,
+  })
+  const chapterHint = extractChapterNumberHint(query)
+  const isCrossCh = isCrossChapterContinuityQuery(query)
+  const hardInjectProtected = opts.hardInjectProtected === true
+
+  let assembled = ranked
+  if (hardInjectProtected && chapterHint !== null && !isCrossCh && opts.chapterPrioritization !== false) {
+    const docById = new Map(docs.map((d) => [d.id, d]))
+    const isSameChapter = (id: string) =>
+      parseSubjectTrailingChapter(docById.get(id)?.subject) === chapterHint
+    const samePositive: RankedDoc[] = []
+    const sameProtectedZero: RankedDoc[] = []
+    const crossPositive: RankedDoc[] = []
+    const restZero: RankedDoc[] = []
+    for (const r of ranked) {
+      const same = isSameChapter(r.id)
+      const isProtected = docById.get(r.id)?.tier === "protected"
+      if (same && r.score > 0) samePositive.push(r)
+      else if (same && isProtected) sameProtectedZero.push(r)
+      else if (r.score > 0) crossPositive.push(r)
+      else restZero.push(r)
+    }
+    assembled = [...samePositive, ...sameProtectedZero, ...crossPositive, ...restZero]
+  }
+
+  return typeof opts.limit === "number" && opts.limit >= 0
+    ? assembled.slice(0, opts.limit)
+    : assembled
+}

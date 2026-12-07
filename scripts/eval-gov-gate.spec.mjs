@@ -40,7 +40,7 @@ describe("eval-gov-gate --verify-adapter", () => {
     }
   })
 
-  it("passes with WARN on real 110 seed cases when guarded by --baseline and --allow-uncalibrated-atmosphere", () => {
+  it("passes with WARN on real 110 seed cases when guarded by --baseline without uncalibrated-atmosphere flag", () => {
     const tmpDir = makeTempDir()
     try {
       const reportDir = join(tmpDir, "reports")
@@ -52,7 +52,6 @@ describe("eval-gov-gate --verify-adapter", () => {
           "--report-dir",
           reportDir,
           "--verify-adapter",
-          "--allow-uncalibrated-atmosphere",
           "--baseline",
           REAL_BASELINE_PATH,
         ],
@@ -61,7 +60,7 @@ describe("eval-gov-gate --verify-adapter", () => {
       expect(res.stderr).not.toContain("ERR_IMPORT_ATTRIBUTE_MISSING")
       expect(res.status).toBe(0)
       expect(res.stdout).toContain("retrieval_adapter_available: true")
-      expect(res.stdout).toContain("mode=kb-routing-pure")
+      expect(res.stdout).toContain("mode=dual-track-pure-orchestration")
       expect(res.stdout).toContain("retrieved=110/110")
       expect(res.stdout).toContain("errors=0")
       expect(res.stdout).toContain("verify_adapter_mode: true（contract_ok=true）")
@@ -351,38 +350,59 @@ describe("eval-gov-gate --verify-adapter", () => {
     }
   })
 
-  it("A-02 / W15 (R4-A03): 默认 scoped-channel-a 无 --baseline 可直接 exit 0，unmeasured_count=20 且实测 P-6 拦截率", () => {
+  it("W19 (R5-A02): 默认 scoped-channel-a 校准体裁与全部 110 例实测 PASS（unmeasured_count=0），缺失语料 fail-closed BLOCKED", () => {
     const tmpDir = makeTempDir()
     try {
-      const strictRes = spawnSync(
+      const passRes = spawnSync(
         process.execPath,
-        [GATE_SCRIPT, "--report-dir", join(tmpDir, "reports-strict"), "--verify-adapter"],
+        [GATE_SCRIPT, "--report-dir", join(tmpDir, "reports-pass"), "--verify-adapter"],
         { cwd: REPO_ROOT, encoding: "utf8" },
       )
-      expect(strictRes.status).toBe(1)
-      expect(strictRes.stdout).toContain("- eval_mode: scoped-channel-a")
-      expect(strictRes.stdout).toContain("- verdict: BLOCKED (metric-unavailable)")
-      expect(strictRes.stdout).toContain("failures=verdict=BLOCKED(metric-unavailable:atmosphereScore)")
+      expect(passRes.status).toBe(0)
+      expect(passRes.stdout).toContain("- eval_mode: scoped-channel-a")
+      expect(passRes.stdout).toContain("mode=dual-track-pure-orchestration")
+      expect(passRes.stdout).toContain("- strict_base_bm25_coverage: 0.85 (51/60)")
+      expect(passRes.stdout).toContain("- lexical_only_chapter_boost_coverage: 0.8833 (53/60)")
+      expect(passRes.stdout).toContain("- zero_char_overlap_seed_cases:")
+      expect(passRes.stdout).toContain("- atmosphere_calibration: available=true")
+      expect(passRes.stdout).toContain("- canon_violation_rate: 0")
+      expect(passRes.stdout).toContain("- unmeasured_count: 0")
+      expect(passRes.stdout).toContain("- verdict: PASS")
+      expect(passRes.stdout).toContain('"P-1":1,"P-2":1,"P-3":1,"P-4":1,"P-5":1,"P-6":1')
 
-      const okRes = spawnSync(
+      // fail-closed：种子语料缺失时 atmosphereScore 返回 null，--verify-adapter 必须拒绝（exit 1），仅传 --allow-uncalibrated-atmosphere 才放行
+      const missingCorpus = join(tmpDir, "missing-corpus.json")
+      const blockedRes = spawnSync(
         process.execPath,
         [
           GATE_SCRIPT,
           "--report-dir",
-          join(tmpDir, "reports-ok"),
+          join(tmpDir, "reports-blocked"),
+          "--seed-corpus",
+          missingCorpus,
+          "--verify-adapter",
+        ],
+        { cwd: REPO_ROOT, encoding: "utf8" },
+      )
+      expect(blockedRes.status).toBe(1)
+      expect(blockedRes.stdout).toContain("- verdict: BLOCKED (metric-unavailable)")
+      expect(blockedRes.stdout).toContain("failures=verdict=BLOCKED(metric-unavailable:atmosphereScore)")
+
+      const allowedBlocked = spawnSync(
+        process.execPath,
+        [
+          GATE_SCRIPT,
+          "--report-dir",
+          join(tmpDir, "reports-blocked-ok"),
+          "--seed-corpus",
+          missingCorpus,
           "--verify-adapter",
           "--allow-uncalibrated-atmosphere",
         ],
         { cwd: REPO_ROOT, encoding: "utf8" },
       )
-      expect(okRes.status).toBe(0)
-      expect(okRes.stdout).toContain("- eval_mode: scoped-channel-a")
-      expect(okRes.stdout).toContain("- canon_violation_rate: 0")
-      expect(okRes.stdout).toContain("- unmeasured_count: 20")
-      expect(okRes.stdout).toContain("- lexical_only_chapter_boost_coverage:")
-      expect(okRes.stdout).toContain('"P-6":1')
-      expect(okRes.stdout).toContain('"P-1":-1')
-      expect(okRes.stdout).not.toContain("WARN: retrieval verdict=FAIL")
+      expect(allowedBlocked.status).toBe(0)
+      expect(allowedBlocked.stdout).toContain("WARN: retrieval verdict=BLOCKED (metric-unavailable: atmosphereScore)")
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }

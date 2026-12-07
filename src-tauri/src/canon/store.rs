@@ -47,7 +47,8 @@ use lancedb::query::{ExecutableQuery, QueryBase, Select};
 pub(crate) use super::store_state::{
     db_path, derive_event_id, edges_batch, edges_schema, entities_batch, entities_batch_many,
     entities_schema, episodes_batch, episodes_schema, events_batch, events_schema, meta_batch,
-    meta_schema, read_data_column, read_edges, read_episodes, read_events, sql_str,
+    meta_schema, prepare_edge_upsert_chunks, read_data_column, read_edges, read_episodes,
+    read_events, sql_str,
 };
 
 // M14-2：确定性冲突分类（classify_conflict / intervals_overlap）已剥离至 `store_memory.rs`（fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化）。
@@ -596,31 +597,52 @@ impl CanonStore {
         Ok(count)
     }
 
-    /// 幂等 upsert 边：先校验时态不变量并自动填充 bi-temporal `created_at`。
-    pub async fn upsert_edge(&self, mut e: CanonEdge) -> Result<(), String> {
-        canon_types::validate_edge_temporal(&e)
-            .map_err(|err| format!("invalid edge temporal bounds: {err}"))?;
-        if e.created_at.is_none() {
-            e.created_at = Some(now_unix_secs());
+    /// 幂等 upsert 单条边（委托 [`Self::upsert_edges`] 统一校验、自动落戳与批处理路径）。
+    pub async fn upsert_edge(&self, e: CanonEdge) -> Result<(), String> {
+        self.upsert_edges(vec![e]).await.map(|_| ())
+    }
+
+    /// 批量幂等 upsert 边：校验全部时态 bounds、批内同 id 末写覆盖去重、
+    /// 空表直接 bulk add，非空表按 chunk delete+add。
+    pub async fn upsert_edges(&self, edges: Vec<CanonEdge>) -> Result<usize, String> {
+        if edges.is_empty() {
+            return Ok(0);
         }
+        let prepared = prepare_edge_upsert_chunks(&edges, now_unix_secs(), UPSERT_CHUNK_SIZE)?;
+        let count: usize = prepared.iter().map(|(_, b)| b.num_rows()).sum();
         let table = self
             .db
             .open_table(CANON_TABLE_EDGES)
             .execute()
             .await
             .map_err(|x| format!("open edges: {x}"))?;
-        table
-            .delete(&format!("id = {}", sql_str(&e.id)))
+        let has_existing = table
+            .count_rows(None)
             .await
-            .map_err(|x| format!("edges delete: {x}"))?;
-        let batch = edges_batch(&e)?;
-        table
-            .add(vec![batch])
-            .execute()
-            .await
-            .map_err(|x| format!("edges add: {x}"))?;
-        self.ingest_count.fetch_add(1, Ordering::Relaxed);
-        Ok(())
+            .map_err(|x| format!("count edges: {x}"))?
+            > 0;
+        if !has_existing {
+            let batches: Vec<RecordBatch> = prepared.into_iter().map(|(_, b)| b).collect();
+            table
+                .add(batches)
+                .execute()
+                .await
+                .map_err(|x| format!("edges bulk add: {x}"))?;
+        } else {
+            for (delete_filter, batch) in prepared {
+                table
+                    .delete(&delete_filter)
+                    .await
+                    .map_err(|x| format!("edges delete batch: {x}"))?;
+                table
+                    .add(vec![batch])
+                    .execute()
+                    .await
+                    .map_err(|x| format!("edges add batch: {x}"))?;
+            }
+        }
+        self.ingest_count.fetch_add(count as u64, Ordering::Relaxed);
+        Ok(count)
     }
 
     /// 封顶单条边（原地写 invalid_at：delete + 重新 add 带 invalid_at）。
@@ -1603,6 +1625,48 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(all.len(), 1, "no duplicate on re-upsert");
+    }
+
+    #[tokio::test]
+    async fn canon_lancedb_upsert_edges_batch_dedup_idempotent_and_validation() {
+        let p = tmp_project();
+        let store = CanonStore::open(&p.to_string_lossy()).await.unwrap();
+        assert_eq!(store.upsert_edges(vec![]).await.unwrap(), 0);
+
+        let mut e1_first = edge("dup-id", Some(1), None);
+        e1_first.predicate = "old_rel".into();
+        let mut e1_last = edge("dup-id", Some(1), None);
+        e1_last.predicate = "new_rel".into();
+        let e2 = edge("unique-id", Some(2), None);
+        let inserted = store
+            .upsert_edges(vec![e1_first, e2, e1_last.clone()])
+            .await
+            .unwrap();
+        assert_eq!(inserted, 2, "duplicate id within batch must dedup");
+
+        let mut e1_updated = e1_last;
+        e1_updated.predicate = "final_rel".into();
+        let updated = store
+            .upsert_edges(vec![e1_updated, edge("extra-id", Some(3), None)])
+            .await
+            .unwrap();
+        assert_eq!(updated, 2);
+
+        let all = store
+            .query_edges(&CanonEdgeFilter::default())
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 3);
+        let dup_row = all.iter().find(|e| e.id == "dup-id").unwrap();
+        assert_eq!(dup_row.predicate, "final_rel");
+        assert!(dup_row.created_at.is_some());
+
+        let invalid = edge("bad-bounds", Some(10), Some(5));
+        let err = store
+            .upsert_edges(vec![edge("ok-id", Some(1), None), invalid])
+            .await
+            .unwrap_err();
+        assert!(err.contains("invalid edge temporal bounds"), "got: {err}");
     }
 
     #[tokio::test]

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest"
-import { rankByBm25, tokenizeForBm25 } from "./bm25-ranking"
+import {
+  assembleScopedChannelACanon,
+  isCrossChapterContinuityQuery,
+  rankByBm25,
+  rankScopedCanonDocsWithPrf,
+  stripChapterHintForScoring,
+  tokenizeForBm25,
+} from "./bm25-ranking"
 
 describe("tokenizeForBm25（中文 bigram + ASCII 词元混合切分）", () => {
   it("ASCII 连续串按词元保留并小写化", () => {
@@ -290,5 +297,53 @@ describe("A-02: 标点切分与作用域隔离排序 (rankScopedCanonDocs)", () 
       { project: "8人", scopeIsolation: true, chapterPrioritization: true, includeZeroScoreSameChapter: true },
     )
     expect(withZeroBoost.map((r) => r.id)).toEqual(["ch2", "ch5"])
+  })
+
+  it("R5-A01: stripChapterHintForScoring 与 isCrossChapterContinuityQuery 识别跨章伏笔但排除日常物名误触发", () => {
+    expect(stripChapterHintForScoring("第3章 苏家债务核对")).toBe("苏家债务核对")
+    expect(stripChapterHintForScoring("（chapter-6）投票规则")).toBe("投票规则")
+    expect(stripChapterHintForScoring("第5章")).toBe("第5章")
+
+    expect(isCrossChapterContinuityQuery("第五章戒指密钥伏笔回收进度核查")).toBe(true)
+    expect(isCrossChapterContinuityQuery("前文回顾：姐姐下落线索")).toBe(true)
+    // "回收绳" 等含"回收"二字的普通日常物体不能误判为跨章连续性查询
+    expect(isCrossChapterContinuityQuery("第3章 回收绳 长度确认")).toBe(false)
+  })
+
+  it("R5-A01: rankScopedCanonDocsWithPrf 通过 bigram/ASCII 1-hop PRF 提升二跳关联，且禁止单字伪桥接", () => {
+    const docs = [
+      { id: "bridge", subject: "chapter-8人-2", text: "助学金 账本 记录 四万八 凭证 是 不" },
+      { id: "target", subject: "chapter-8人-2", text: "四万八 凭证 由 校务处 转入" },
+      { id: "noise", subject: "chapter-8人-5", text: "今 日 是 非 之 事 不 再 提" },
+    ]
+    const ranked = rankScopedCanonDocsWithPrf("第2章 助学金", docs, {
+      project: "8人",
+      scopeIsolation: true,
+      chapterPrioritization: true,
+    })
+    // target 通过 "四万八/凭证" 2-hop bigram 扩展进入 top-2，noise 虽与 bridge 共现单字 "是/不" 但不触发伪桥接
+    expect(ranked.slice(0, 2).map((r) => r.id)).toEqual(["bridge", "target"])
+    const noiseEntry = ranked.find((r) => r.id === "noise")
+    expect(noiseEntry?.score).toBe(0)
+  })
+
+  it("R5-A01: assembleScopedChannelACanon 在 hardInjectProtected=true 时注入同章零分 protected 设定并兼顾跨章伏笔", () => {
+    const docs = [
+      { id: "same-hit", subject: "chapter-8人-6", tier: "normal", text: "投票流程说明" },
+      { id: "same-prot-zero", subject: "chapter-8人-6", tier: "protected", text: "净土计划已经终止，所有候选人获得释放" },
+      { id: "other-ch", subject: "chapter-8人-4", tier: "protected", text: "第四章 戒指 密钥" },
+    ]
+    const assembled = assembleScopedChannelACanon("第6章 投票", docs, {
+      project: "8人",
+      hardInjectProtected: true,
+    })
+    expect(assembled.map((r) => r.id)).toEqual(["same-hit", "same-prot-zero", "other-ch"])
+
+    // 跨章伏笔回顾查询不应被当章零分 protected 强行压制跨章正得分命中
+    const crossQuery = assembleScopedChannelACanon("第6章 戒指 伏笔回收进度核查", docs, {
+      project: "8人",
+      hardInjectProtected: true,
+    })
+    expect(crossQuery[0]!.id).toBe("other-ch")
   })
 })

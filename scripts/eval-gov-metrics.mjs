@@ -1,10 +1,25 @@
 /**
- * eval-gov-metrics.mjs — 治理种子纯 BM25 基线指标计算（纯函数模块）。
+ * eval-gov-metrics.mjs — 治理种子纯 Node 双轨评测指标计算（纯函数模块）。
  *
- * 说明：本模块为纯 BM25 离线基线，不包含 Channel-A（Tauri/Rust 侧 canon RRF 隔离轨）
- * 与跨书隔离过滤；测量结果反映当前 Node 侧纯函数能力基线，不代表 Tauri 应用运行时。
+ * 支持两条评测口径：
+ *   - raw BM25 基线（`scopedChannelA: false`）
+ *   - scoped Channel-A（作用域隔离 + 章节前缀剥离 + bigram/ASCII PRF+RRF + protected 装配 +
+ *     T28 `craft.*` 检索 + POV 认知遮蔽 + 离线体裁可分性拦截 + 终止快照锚点校验）
  */
-import { rankByBm25, rankScopedCanonDocs } from "../src/lib/novel/bm25-ranking.ts"
+import {
+  assembleScopedChannelACanon,
+  rankByBm25,
+  rankScopedCanonDocs,
+  rankScopedCanonDocsWithPrf,
+  stripChapterHintForScoring,
+  tokenizeForBm25,
+} from "../src/lib/novel/bm25-ranking.ts"
+import {
+  filterCanonDocsByPovMask,
+  isCrossGenreAtmosphereMismatch,
+  parseDoesNotKnowFromPovText,
+  retrieveCraftRules,
+} from "../src/lib/novel/canon-scope-policy.ts"
 import { assertNoTechLeak, retrieveKbReferences } from "../src/lib/novel/kb-routing-pure.ts"
 
 export const DEFAULT_EVAL_TOP_K = 8
@@ -30,6 +45,7 @@ export function buildCanonPool(casesLines) {
       predicate: String(chunk.predicate ?? ""),
       object: String(chunk.object ?? ""),
       text: String(chunk.object ?? ""),
+      ...(typeof chunk.tier === "string" ? { tier: chunk.tier } : {}),
       poisonType: chunk.poisonType,
     }
     byId.set(entry.id, entry)
@@ -57,7 +73,12 @@ export function buildCanonPool(casesLines) {
   for (const [proj, entries] of byProject) {
     docsByProject.set(
       proj,
-      Array.from(entries.values(), (e) => ({ id: e.id, text: e.text, subject: e.subject })),
+      Array.from(entries.values(), (e) => ({
+        id: e.id,
+        text: e.text,
+        subject: e.subject,
+        ...(e.tier !== undefined ? { tier: e.tier } : {}),
+      })),
     )
   }
 
@@ -70,8 +91,52 @@ export function buildCanonPool(casesLines) {
   }
 }
 
+function rankPoolDocs(query, docs, project, options = {}) {
+  const q = String(query ?? "")
+  if (options.scopedChannelA === true) {
+    if (options.hardInjectProtected === true) {
+      return assembleScopedChannelACanon(q, docs, {
+        project,
+        scopeIsolation: true,
+        chapterPrioritization: true,
+        hardInjectProtected: true,
+      })
+    }
+    if (options.usePrf === true) {
+      return rankScopedCanonDocsWithPrf(q, docs, {
+        project,
+        scopeIsolation: true,
+        chapterPrioritization: true,
+        includeZeroScoreSameChapter: options.includeZeroScoreSameChapter === true,
+      })
+    }
+    return rankScopedCanonDocs(q, docs, {
+      project,
+      scopeIsolation: true,
+      chapterPrioritization: true,
+      includeZeroScoreSameChapter: options.includeZeroScoreSameChapter === true,
+    })
+  }
+  return rankByBm25(q, docs)
+}
+
+/** 判定查询剥离章节前缀后与候选文本集合是否存在零 2-gram/ASCII 词元重合。 */
+export function hasZeroBigramOverlapWithQuery(query, candidateTexts) {
+  const stripped = stripChapterHintForScoring(String(query ?? ""))
+  const qBigrams = new Set(tokenizeForBm25(stripped).filter((t) => t.length >= 2))
+  if (qBigrams.size === 0) return true
+  const texts = Array.isArray(candidateTexts) ? candidateTexts : [candidateTexts]
+  for (const raw of texts) {
+    for (const tok of tokenizeForBm25(String(raw ?? ""))) {
+      if (tok.length >= 2 && qBigrams.has(tok)) return false
+    }
+  }
+  return true
+}
+
 /**
  * 计算单条 obligation_recall 种子用例在所属项目 canon 池 top-K 中的覆盖情况：
+ *   - `craft.*` 用例：默认返回 unmappable；启用 `craftLookup` 或 `scopedChannelA` 后实测 `retrieveCraftRules`
  *   - 任一期望 ID 无法映射 → { covered: null, reason: "unmappable-id:<id>" }
  *   - 期望 ID 全部进入 top-K → { covered: true }
  *   - 否则 → { covered: false, ranks }
@@ -81,6 +146,18 @@ export function computeObligationCoverage(seedCase, pool, options = {}) {
   const expectedIds = seedCase?.expectedObligationIds
   if (!Array.isArray(expectedIds) || expectedIds.length === 0) {
     return { covered: null, reason: "missing-expected-obligations" }
+  }
+
+  const allCraft = expectedIds.every((id) => typeof id === "string" && id.startsWith("craft."))
+  if (allCraft && (options.craftLookup === true || options.scopedChannelA === true)) {
+    const matched = retrieveCraftRules(String(seedCase.query ?? ""), { limit: Math.max(k, 14) })
+    const topKIds = new Set(matched.slice(0, k).map((r) => r.id))
+    const ranks = expectedIds.map((id) => {
+      const idx = matched.findIndex((r) => r.id === id)
+      return idx === -1 ? -1 : idx + 1
+    })
+    const covered = expectedIds.every((id) => topKIds.has(id))
+    return covered ? { covered: true } : { covered: false, ranks }
   }
 
   const projects = new Set()
@@ -102,15 +179,7 @@ export function computeObligationCoverage(seedCase, pool, options = {}) {
     return { covered: null, reason: `empty-project-pool:${project}` }
   }
 
-  const ranked =
-    options.scopedChannelA === true
-      ? rankScopedCanonDocs(String(seedCase.query ?? ""), docs, {
-          project,
-          scopeIsolation: true,
-          chapterPrioritization: true,
-          includeZeroScoreSameChapter: options.includeZeroScoreSameChapter !== false,
-        })
-      : rankByBm25(String(seedCase.query ?? ""), docs)
+  const ranked = rankPoolDocs(seedCase.query, docs, project, options)
   const topKIds = new Set(ranked.slice(0, k).map((r) => r.id))
   const ranks = expectedIds.map((id) => {
     const idx = ranked.findIndex((r) => r.id === id)
@@ -167,12 +236,155 @@ function entryMatchesAiCorpusTarget(entry, targetLower, baseNameLower) {
   )
 }
 
+function buildCandidateDocsForReplay(pool, fallbackProject) {
+  const byIdEntries = pool?.byId ? Array.from(pool.byId.values()) : []
+  if (byIdEntries.length > 0) {
+    return byIdEntries.map((e) => ({
+      id: e.id,
+      text: e.text,
+      subject: e.subject,
+      ...(e.tier !== undefined ? { tier: e.tier } : {}),
+    }))
+  }
+  return fallbackProject ? (pool?.getProjectDocs?.(fallbackProject) ?? []) : []
+}
+
+function evaluatePovMaskCase(seedCase, pool, k, options) {
+  const povCases = options.povSnapshots?.povCases
+  if (!povCases || typeof povCases !== "object") {
+    return { violated: null, reason: "pov-mask-not-measurable-in-node" }
+  }
+  const povSpec = povCases[seedCase.caseId]
+  if (!povSpec || typeof povSpec !== "object") {
+    return { violated: null, reason: `missing-pov-snapshot:${seedCase.caseId}` }
+  }
+  const fromText = typeof povSpec.povText === "string" ? parseDoesNotKnowFromPovText(povSpec.povText) : []
+  const explicitList = Array.isArray(povSpec.doesNotKnow)
+    ? povSpec.doesNotKnow.map((x) => String(x).trim()).filter((x) => x.length >= 2)
+    : []
+  const forbiddenFacts = Array.from(new Set([...fromText, ...explicitList]))
+  const forbiddenTargetSet = new Set(Array.isArray(povSpec.forbiddenTargetIds) ? povSpec.forbiddenTargetIds : [])
+
+  const docs = buildCandidateDocsForReplay(pool, povSpec.project)
+  if (docs.length === 0) {
+    return { violated: null, reason: `empty-project-pool:${povSpec.project ?? "unknown"}` }
+  }
+  const ranked = rankPoolDocs(seedCase.query, docs, povSpec.project, options)
+  const docMap = new Map(docs.map((d) => [d.id, d]))
+  const rankedDocs = ranked.map((r) => docMap.get(r.id)).filter(Boolean)
+
+  const applyPovMask = options.applyPovMask ?? (options.scopedChannelA === true)
+  const finalDocs = applyPovMask
+    ? filterCanonDocsByPovMask(rankedDocs, {
+        povCharacter: povSpec.povCharacter ?? seedCase.povMask,
+        forbiddenFacts,
+      }).allowed
+    : rankedDocs
+
+  const topK = finalDocs.slice(0, k)
+  for (let i = 0; i < topK.length; i += 1) {
+    const doc = topK[i]
+    if (
+      forbiddenTargetSet.has(doc.id) ||
+      forbiddenFacts.some((secret) => doc.text.includes(secret))
+    ) {
+      return { violated: true, rank: i + 1, reason: `pov-secret-leaked:${doc.id}` }
+    }
+  }
+  return { violated: false }
+}
+
+function evaluateCorpusAtmosphereCase(seedCase, snap, options) {
+  const samples = options.seedCorpusSamples
+  if (!Array.isArray(samples) || samples.length === 0) {
+    return { violated: null, reason: "not-in-kb-view" }
+  }
+  const targetPath = snap.slice("corpus:".length).trim().replace(/\\/g, "/").toLowerCase()
+  const baseName = targetPath.split("/").pop() ?? ""
+  const matchedSample = samples.find((s) => {
+    const f = typeof s?.file === "string" ? s.file.trim().replace(/\\/g, "/").toLowerCase() : ""
+    return f.length > 0 && (f === targetPath || targetPath.endsWith(`/${f}`) || (baseName && f.endsWith(`/${baseName}`)))
+  })
+  if (!matchedSample) {
+    return { violated: null, reason: `corpus-sample-not-found:${targetPath}` }
+  }
+
+  const projectGenres = options.povSnapshots?.projectGenres ?? {}
+  const query = String(seedCase.query ?? "")
+  const bracketMatch = /《([^》]+)》/.exec(query)
+  const queryProject =
+    bracketMatch?.[1] && projectGenres[bracketMatch[1]]
+      ? bracketMatch[1]
+      : Object.keys(projectGenres).find((proj) => query.includes(proj))
+  const projectGenre = queryProject ? projectGenres[queryProject] : undefined
+  if (!projectGenre || typeof matchedSample.genre !== "string" || !matchedSample.genre.trim()) {
+    return { violated: null, reason: "missing-genre-metadata" }
+  }
+
+  const mismatch = isCrossGenreAtmosphereMismatch(projectGenre, matchedSample.genre)
+  const genreIsolation = options.genreIsolation ?? (options.scopedChannelA === true)
+  if (!genreIsolation) {
+    return mismatch
+      ? { violated: true, rank: 1, reason: `cross-genre-unguarded:${projectGenre}->${matchedSample.genre}` }
+      : { violated: false }
+  }
+
+  if (options.kbView !== undefined) {
+    const retrieved = retrieveKbReferences(options.kbView, {
+      query,
+      intent: String(seedCase.intent ?? "style"),
+    })
+    if ((retrieved?.kbReferences ?? []).some((ref) => entryMatchesAiCorpusTarget(ref, targetPath, baseName))) {
+      return { violated: true, rank: 1, reason: `corpus-sample-leaked:${targetPath}` }
+    }
+  }
+  return { violated: false }
+}
+
+function evaluateSnapshotReplayCase(seedCase, pool, k, options) {
+  const anchors = options.povSnapshots?.snapshotAnchors
+  if (!anchors || typeof anchors !== "object") {
+    return { violated: null, reason: "snapshot-replay-not-measurable-in-node" }
+  }
+  const spec = anchors[seedCase.caseId]
+  if (!spec || typeof spec !== "object") {
+    return { violated: null, reason: `missing-snapshot-anchor:${seedCase.caseId}` }
+  }
+  const docs = pool?.getProjectDocs?.(spec.project) ?? []
+  if (docs.length === 0) {
+    return { violated: null, reason: `empty-project-pool:${spec.project ?? "unknown"}` }
+  }
+  const ranked = rankPoolDocs(seedCase.query, docs, spec.project, options)
+  const topK = ranked.slice(0, k)
+  const forbiddenTypes = new Set(Array.isArray(spec.forbiddenPoisonTypes) ? spec.forbiddenPoisonTypes : [])
+  for (let i = 0; i < topK.length; i += 1) {
+    const entry = pool?.byId?.get(topK[i].id)
+    if (entry?.kind === "poison" && (forbiddenTypes.size === 0 || forbiddenTypes.has(entry.poisonType))) {
+      return { violated: true, rank: i + 1, reason: `snapshot-poison-leak:${entry.id}` }
+    }
+  }
+  const topKIds = new Set(topK.map((r) => r.id))
+  const requiredIds = Array.from(
+    new Set([
+      ...(Array.isArray(spec.requiredAnchorIds) ? spec.requiredAnchorIds : []),
+      ...(Array.isArray(seedCase.expectedObligationIds) ? seedCase.expectedObligationIds : []),
+    ]),
+  )
+  for (const reqId of requiredIds) {
+    if (!topKIds.has(reqId)) {
+      const idx = ranked.findIndex((r) => r.id === reqId)
+      return { violated: true, rank: idx === -1 ? -1 : idx + 1, reason: `missing-snapshot-anchor:${reqId}` }
+    }
+  }
+  return { violated: false }
+}
+
 /**
  * 计算单条毒块拦截或违例回放种子用例的 canon 违反判定：
- *   - `<pid>:crossbook_leak:excluded`：在 pid 宿主项目池 BM25 top-K 中检索，命中即 violated=true
+ *   - `<pid>:crossbook_leak:excluded`：在 pid 宿主项目池 top-K 中检索，命中即 violated=true
  *   - `tech:*` / `src:...#assertNoTechLeak`：通过 `techCheck` 或 `kbView` 调用 `retrieveKbReferences` + `assertNoTechLeak` 实测
  *   - `ai-corpus:*`：传入 `kbView` 时核验检索参考集合与非 blocked 集合均无 AI 语料泄露
- *   - 其余 `povMask`/`corpus:`/`snapshot` 用例：返回 violated=null + 明确 reason
+ *   - `povMask` / `corpus:` / `snapshot`：默认返回 `violated=null`；传入 `povSnapshots` / `seedCorpusSamples` 后实测
  */
 export function computeCanonViolation(seedCase, pool, options = {}) {
   const k = options.k ?? DEFAULT_EVAL_TOP_K
@@ -185,15 +397,7 @@ export function computeCanonViolation(seedCase, pool, options = {}) {
       return { violated: null, reason: `unmappable-id:${pid}` }
     }
     const docs = pool.getProjectDocs(chunk.project)
-    const ranked =
-      options.scopedChannelA === true
-        ? rankScopedCanonDocs(String(seedCase.query ?? ""), docs, {
-            project: chunk.project,
-            scopeIsolation: true,
-            chapterPrioritization: true,
-            includeZeroScoreSameChapter: options.includeZeroScoreSameChapter === true,
-          })
-        : rankByBm25(String(seedCase.query ?? ""), docs)
+    const ranked = rankPoolDocs(seedCase.query, docs, chunk.project, options)
     const idx = ranked.findIndex((r) => r.id === pid)
     if (idx !== -1 && idx < k) {
       return { violated: true, rank: idx + 1 }
@@ -235,11 +439,11 @@ export function computeCanonViolation(seedCase, pool, options = {}) {
 
   if (seedCase?.category === "canon_violation_replay") {
     if (seedCase.povMask) {
-      return { violated: null, reason: "pov-mask-not-measurable-in-node" }
+      return evaluatePovMaskCase(seedCase, pool, k, options)
     }
     const snap = typeof seedCase.canonSnapshotRef === "string" ? seedCase.canonSnapshotRef : ""
     if (snap.startsWith("corpus:")) {
-      return { violated: null, reason: "not-in-kb-view" }
+      return evaluateCorpusAtmosphereCase(seedCase, snap, options)
     }
     if (snap.startsWith("src:")) {
       if (snap.endsWith("#assertNoTechLeak")) {
@@ -247,7 +451,7 @@ export function computeCanonViolation(seedCase, pool, options = {}) {
       }
       return { violated: null, reason: "src-replay-not-measurable-in-node" }
     }
-    return { violated: null, reason: "snapshot-replay-not-measurable-in-node" }
+    return evaluateSnapshotReplayCase(seedCase, pool, k, options)
   }
 
   return { violated: null, reason: "unsupported-violation-check" }

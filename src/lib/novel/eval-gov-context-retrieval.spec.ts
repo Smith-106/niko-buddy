@@ -176,4 +176,39 @@ describe("W15 (R4-A03): eval-gov-context-retrieval 端到端集成测试", () =>
     )
     expect(ranked.map((r) => r.id)).toEqual(["hit-other", "zero-same"])
   })
+
+  it("W19 (R5-A01): retrieveDualTrack 在 POV 认知遮蔽与 trustFilter 共存时保留 process_library 指令并记录 canon_pov_mask gaps", async () => {
+    mocks.visibleInfoFor.mockResolvedValue("【白砚 知道】公开投票规则\n【白砚 不知道】真相层隐藏界面、山羊头面具")
+    const leakedPath = `${pp}/wiki/entities/真相档案.md`
+    const blockedPath = `${pp}/wiki/entities/毒草设定.md`
+    const safePath = `${pp}/wiki/entities/公开规则.md`
+    mocks.searchWiki.mockResolvedValue([
+      { path: safePath, title: "公开规则", snippet: "第三轮公开投票规则", score: 0.85, titleMatch: true, images: [] },
+      { path: leakedPath, title: "内部设定", snippet: "系统包含真相层隐藏界面与山羊头面具", score: 0.95, titleMatch: true, images: [] },
+      { path: blockedPath, title: "受阻设定", snippet: "blocked 污染设定", score: 0.99, titleMatch: true, images: [] },
+    ])
+
+    const dual = await retrieveDualTrack({
+      projectPath: pp,
+      query: "第3章 投票规则",
+      chapterNumber: 3,
+      povCharacter: "白砚",
+      intent: "draft",
+      trustFilterEnabled: true,
+      trustGrades: {
+        [safePath.toLowerCase()]: "full",
+        [leakedPath.toLowerCase()]: "full",
+        [blockedPath.toLowerCase()]: "blocked",
+      },
+      includeKeyword: true,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+    })
+
+    expect(dual.ranked.map((r) => r.path)).toEqual([safePath])
+    expect(dual.hardInject.some((item) => item.source === "process_library")).toBe(true)
+    expect(dual.gaps.some((g) => g.collection === "canon_pov_mask" && g.message.includes("pov_mask_blocked"))).toBe(true)
+    expect(dual.gaps.some((g) => g.collection === "trust" && g.message.includes("trust_blocked"))).toBe(true)
+  })
 })

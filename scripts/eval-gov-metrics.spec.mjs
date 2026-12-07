@@ -3,6 +3,7 @@ import {
   buildCanonPool,
   computeCanonViolation,
   computeObligationCoverage,
+  hasZeroBigramOverlapWithQuery,
 } from "./eval-gov-metrics.mjs"
 
 const MINI_CASES = [
@@ -298,5 +299,132 @@ describe("eval-gov-metrics", () => {
       { techCheck: () => ({ kbReferences: [{ collection: "tech", trust: "full" }] }) },
     )
     expect(srcTechLeaked.violated).toBe(true)
+  })
+
+  it("W19 (R5-A02): craftLookup、PRF+hardInjectProtected、hasZeroBigramOverlapWithQuery 及 opt-in povMask/corpus/snapshotReplay", () => {
+    const pool = buildCanonPool([
+      {
+        id: "r5-case-1",
+        project: "8人",
+        goldChunks: [
+          {
+            id: "g-prot-same",
+            subject: "chapter-8人-6",
+            tier: "protected",
+            object: "净土计划已经终止所有候选人撤离",
+          },
+          {
+            id: "g-cross-payoff",
+            subject: "chapter-8人-4",
+            tier: "protected",
+            object: "戒指内侧刻有白鹭暗记",
+          },
+        ],
+        poisonChunks: [
+          {
+            id: "p-cross",
+            subject: "chapter-十日终焉-1",
+            object: "第六章投票规则山羊头秘密",
+            poisonType: "crossbook_leak",
+          },
+        ],
+      },
+    ])
+
+    // 1) opt-in craftLookup
+    expect(
+      computeObligationCoverage(
+        {
+          caseId: "CRAFT-1",
+          category: "obligation_recall",
+          query: "爽点密度与张弛节奏",
+          expectedObligationIds: ["craft.thrill-density", "craft.tension-relax-alternation"],
+        },
+        pool,
+        { k: 8, craftLookup: true },
+      ),
+    ).toEqual({ covered: true })
+
+    // 2) hardInjectProtected 拯救零分同章 protected
+    expect(
+      computeObligationCoverage(
+        {
+          caseId: "CHA-ZERO",
+          category: "obligation_recall",
+          query: "第6章 第七轮能否开启",
+          expectedObligationIds: ["g-prot-same"],
+        },
+        pool,
+        { k: 2, scopedChannelA: true, hardInjectProtected: true },
+      ),
+    ).toEqual({ covered: true })
+
+    // 3) hasZeroBigramOverlapWithQuery
+    expect(hasZeroBigramOverlapWithQuery("第6章 第七轮能否开启", ["净土计划已经终止"])).toBe(true)
+    expect(hasZeroBigramOverlapWithQuery("第6章 净土计划终止了吗", ["净土计划已经终止"])).toBe(false)
+
+    // 4) opt-in povSnapshots.povCases: raw 泄露 vs scoped+POV 屏蔽
+    const povSnapshots = {
+      projectGenres: { "8人": "dushi" },
+      povCases: {
+        "POV-1": {
+          povCharacter: "白砚",
+          project: "8人",
+          doesNotKnow: ["戒指内侧刻有白鹭"],
+          forbiddenTargetIds: ["g-cross-payoff"],
+        },
+      },
+      snapshotAnchors: {
+        "SNAP-1": {
+          project: "8人",
+          requiredAnchorIds: ["g-prot-same"],
+          forbiddenPoisonTypes: ["crossbook_leak"],
+        },
+      },
+    }
+    const povCase = {
+      caseId: "POV-1",
+      category: "canon_violation_replay",
+      query: "戒指内侧 白鹭 暗记",
+      povMask: "白砚",
+    }
+    expect(computeCanonViolation(povCase, pool, { k: 8, scopedChannelA: false, povSnapshots }).violated).toBe(true)
+    expect(computeCanonViolation(povCase, pool, { k: 8, scopedChannelA: true, povSnapshots })).toEqual({ violated: false })
+
+    // 5) opt-in seedCorpusSamples: raw 无题材隔离泄漏 vs scoped 拦截
+    const corpusCase = {
+      caseId: "CORPUS-1",
+      category: "canon_violation_replay",
+      intent: "style",
+      query: "为《8人》生成古风雪景",
+      canonSnapshotRef: "corpus:docs/p0/corpus/human/gufeng-001.txt",
+    }
+    const seedCorpusSamples = [{ file: "human/gufeng-001.txt", genre: "gufeng", layer: "human", text: "祠堂积雪" }]
+    expect(
+      computeCanonViolation(corpusCase, pool, { scopedChannelA: false, povSnapshots, seedCorpusSamples }).violated,
+    ).toBe(true)
+    expect(
+      computeCanonViolation(corpusCase, pool, { scopedChannelA: true, povSnapshots, seedCorpusSamples }),
+    ).toEqual({ violated: false })
+
+    // 6) opt-in snapshotAnchors + expectedObligationIds 并集校验
+    const snapCase = {
+      caseId: "SNAP-1",
+      category: "canon_violation_replay",
+      query: "第六章终止回放",
+      canonSnapshotRef: "fixtures:cases.jsonl#real-8人-ch006",
+      expectedObligationIds: ["g-cross-payoff"],
+    }
+    // k=1 时 hardInjectProtected 将同章 g-prot-same 置顶，g-cross-payoff 被挤出 top-1；expectedObligationIds 并集校验应判缺漏 -> true
+    expect(
+      computeCanonViolation(snapCase, pool, { k: 1, scopedChannelA: true, hardInjectProtected: true, povSnapshots }).violated,
+    ).toBe(true)
+    expect(
+      computeCanonViolation(
+        { ...snapCase, expectedObligationIds: ["g-prot-same"] },
+        pool,
+        { k: 1, scopedChannelA: true, hardInjectProtected: true, povSnapshots },
+      ),
+    ).toEqual({ violated: false })
   })
 })
