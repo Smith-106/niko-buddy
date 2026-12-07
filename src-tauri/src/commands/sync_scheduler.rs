@@ -548,42 +548,45 @@ pub async fn sync_scheduler_start(
     device_id: String,
     interval_minutes: Option<u32>,
 ) -> Result<SyncSchedulerStatus, String> {
-    let project = PathBuf::from(project_path.trim());
-    if project.as_os_str().is_empty() {
-        return Err("[sync_scheduler] project_path must not be empty".to_string());
-    }
-    crate::fs_scope::assert_path(&project, crate::fs_scope::Access::Write)?;
-    let file = load_config_file(&project)?;
-    let enabled = file.as_ref().map(|file| file.enabled).unwrap_or(false);
-    if !enabled {
-        return Err(
-            "[sync_scheduler] the global sync switch is off; enable it before starting the scheduler"
-                .to_string(),
-        );
-    }
-    let interval = interval_minutes
-        .map(normalize_interval)
-        .unwrap_or_else(|| configured_interval(file.as_ref()));
+    crate::panic_guard::run_guarded_async("sync_scheduler_start", async move {
+        let project = PathBuf::from(project_path.trim());
+        if project.as_os_str().is_empty() {
+            return Err("[sync_scheduler] project_path must not be empty".to_string());
+        }
+        crate::fs_scope::assert_path(&project, crate::fs_scope::Access::Write)?;
+        let file = load_config_file(&project)?;
+        let enabled = file.as_ref().map(|file| file.enabled).unwrap_or(false);
+        if !enabled {
+            return Err(
+                "[sync_scheduler] the global sync switch is off; enable it before starting the scheduler"
+                    .to_string(),
+            );
+        }
+        let interval = interval_minutes
+            .map(normalize_interval)
+            .unwrap_or_else(|| configured_interval(file.as_ref()));
 
-    let generation = {
-        let mut inner = state.lock();
-        inner.generation += 1;
-        inner.running = true;
-        inner.project_path = Some(project.clone());
-        inner.device_id = device_id.clone();
-        inner.interval_minutes = interval;
-        inner.next_run_at = Some(now_plus_minutes(interval));
-        inner.last_outcome = None;
-        inner.generation
-    };
+        let generation = {
+            let mut inner = state.lock();
+            inner.generation += 1;
+            inner.running = true;
+            inner.project_path = Some(project.clone());
+            inner.device_id = device_id.clone();
+            inner.interval_minutes = interval;
+            inner.next_run_at = Some(now_plus_minutes(interval));
+            inner.last_outcome = None;
+            inner.generation
+        };
 
-    let task_state = state.clone_handle();
-    tauri::async_runtime::spawn(scheduler_loop(
-        app, task_state, project, device_id, interval, generation,
-    ));
+        let task_state = state.clone_handle();
+        tauri::async_runtime::spawn(scheduler_loop(
+            app, task_state, project, device_id, interval, generation,
+        ));
 
-    let inner = state.lock();
-    Ok(status_of(&inner, enabled))
+        let inner = state.lock();
+        Ok(status_of(&inner, enabled))
+    })
+    .await
 }
 
 /// 停止后台调度（代际递增 → 旧循环自行退出）。
@@ -591,13 +594,16 @@ pub async fn sync_scheduler_start(
 pub async fn sync_scheduler_stop(
     state: State<'_, SyncSchedulerState>,
 ) -> Result<SyncSchedulerStatus, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let mut inner = state.lock();
-    inner.generation += 1;
-    inner.running = false;
-    inner.next_run_at = None;
-    let enabled = sync_enabled_of(inner.project_path.as_deref());
-    Ok(status_of(&inner, enabled))
+    crate::panic_guard::run_guarded_async("sync_scheduler_stop", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let mut inner = state.lock();
+        inner.generation += 1;
+        inner.running = false;
+        inner.next_run_at = None;
+        let enabled = sync_enabled_of(inner.project_path.as_deref());
+        Ok(status_of(&inner, enabled))
+    })
+    .await
 }
 
 /// 读取调度器状态（不触网、不触盘以外的副作用）。
@@ -605,10 +611,13 @@ pub async fn sync_scheduler_stop(
 pub async fn sync_scheduler_status(
     state: State<'_, SyncSchedulerState>,
 ) -> Result<SyncSchedulerStatus, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let inner = state.lock();
-    let enabled = sync_enabled_of(inner.project_path.as_deref());
-    Ok(status_of(&inner, enabled))
+    crate::panic_guard::run_guarded_async("sync_scheduler_status", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let inner = state.lock();
+        let enabled = sync_enabled_of(inner.project_path.as_deref());
+        Ok(status_of(&inner, enabled))
+    })
+    .await
 }
 
 /// 「立即同步」：手动触发一次完整周期（与后台调度**同一条** [`run_cycle`] 路径）。
@@ -621,24 +630,27 @@ pub async fn sync_now(
     project_path: String,
     device_id: String,
 ) -> Result<SyncTickResult, String> {
-    let project = PathBuf::from(project_path.trim());
-    if project.as_os_str().is_empty() {
-        return Err("[sync_scheduler] project_path must not be empty".to_string());
-    }
-    crate::fs_scope::assert_path(&project, crate::fs_scope::Access::Write)?;
-    let timestamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
-    let result = run_cycle(&project, &device_id, &timestamp).await?;
-    {
-        let mut inner = state.lock();
-        inner.last_outcome = Some(outcome_label(&result));
-        if result.ran {
-            inner.last_run_at = Some(now_rfc3339());
-            if inner.running {
-                inner.next_run_at = Some(now_plus_minutes(inner.interval_minutes));
+    crate::panic_guard::run_guarded_async("sync_now", async move {
+        let project = PathBuf::from(project_path.trim());
+        if project.as_os_str().is_empty() {
+            return Err("[sync_scheduler] project_path must not be empty".to_string());
+        }
+        crate::fs_scope::assert_path(&project, crate::fs_scope::Access::Write)?;
+        let timestamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
+        let result = run_cycle(&project, &device_id, &timestamp).await?;
+        {
+            let mut inner = state.lock();
+            inner.last_outcome = Some(outcome_label(&result));
+            if result.ran {
+                inner.last_run_at = Some(now_rfc3339());
+                if inner.running {
+                    inner.next_run_at = Some(now_plus_minutes(inner.interval_minutes));
+                }
             }
         }
-    }
-    Ok(result)
+        Ok(result)
+    })
+    .await
 }
 
 impl SyncSchedulerState {

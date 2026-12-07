@@ -4,7 +4,7 @@ import {
   buildGenerationPrompt,
   languageRule,
 } from "./ingest-prompts"
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type { LlmConfig, MultimodalConfig } from "@/stores/wiki-store"
 import { captionMarkdownImages } from "@/lib/image-caption-pipeline"
 import type { MergeFn } from "@/lib/page-merge"
@@ -116,7 +116,7 @@ export function buildPageMerger(llmConfig: LlmConfig): MergeFn {
     let result = ""
     let streamError: Error | null = null
     await new Promise<void>((resolve) => {
-      streamChat(
+      streamChatManaged(
         llmConfig,
         [
           { role: "system", content: systemPrompt },
@@ -134,6 +134,7 @@ export function buildPageMerger(llmConfig: LlmConfig): MergeFn {
         },
         signal,
         { temperature: 0.1 },
+        { source: "IngestMerge" },
       ).catch((err) => {
         streamError = err instanceof Error ? err : new Error(String(err))
         resolve()
@@ -200,7 +201,7 @@ export async function runAutoIngestAnalysisStage(params: {
   activityPort.updateItem(activityId, { detail: i18n.t("activity.ingest.analyzingSource") })
 
   let analysis = ""
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     [
       { role: "system", content: buildAnalysisPrompt(purpose, index, truncatedContent) },
@@ -220,6 +221,7 @@ export async function runAutoIngestAnalysisStage(params: {
     },
     signal,
     { temperature: 0.1, reasoning: { mode: "off" }, max_tokens: 4096 },
+    { source: "IngestAnalysis" },
   )
 
   const errDetail = activityPort.findErrorDetail(activityId)
@@ -247,7 +249,7 @@ export async function runAutoIngestGenerationStage(params: {
   activityPort.updateItem(activityId, { detail: i18n.t("activity.ingest.generatingWikiPages") })
 
   let generation = ""
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     [
       { role: "system", content: buildGenerationPrompt(schema, purpose, index, fileName, overview, truncatedContent) },
@@ -287,6 +289,7 @@ export async function runAutoIngestGenerationStage(params: {
     },
     signal,
     { temperature: 0.1, reasoning: { mode: "off" }, max_tokens: 8192 },
+    { source: "IngestGeneration" },
   )
 
   const errDetail = activityPort.findErrorDetail(activityId)

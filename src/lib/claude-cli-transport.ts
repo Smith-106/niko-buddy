@@ -700,7 +700,7 @@ export async function streamClaudeCodeCli(
             }
             try {
               const { streamChat } = await import("./llm-client")
-              const fallbackConfig = { ...config, provider: "anthropic" as const }
+              const fallbackConfig = { ...config, provider: "anthropic" as const } // stream-chat-allow-raw: CLI stall 回退至 anthropic API，禁止反向回切 claude-code
               await streamChat(fallbackConfig, messages, callbacks, signal, overrides)
               return
             } catch (fallbackErr) {

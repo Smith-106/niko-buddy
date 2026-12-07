@@ -13,7 +13,8 @@
 import { readFile } from "@/commands/fs"
 import { isWorkspaceTrusted } from "@/commands/mcp-server"
 import { normalizePath } from "@/lib/path-utils"
-import { streamChat, type StreamCallbacks } from "@/lib/llm-client"
+import type { StreamCallbacks, streamChat } from "@/lib/llm-client"
+import { createManagedStreamChat } from "@/lib/llm-stream"
 import type { ChatMessage } from "@/lib/llm-providers"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { buildMcpRuntime } from "./runtime"
@@ -270,7 +271,7 @@ function isMcpToolErrorResult(result: unknown): boolean {
  */
 export async function runMcpToolLoop(options: RunMcpToolLoopOptions): Promise<RunMcpToolLoopResult> {
   const { llmConfig, prompt, mcpTools, signal } = options
-  const chat = options.streamChatFn ?? streamChat
+  const chat = options.streamChatFn ?? createManagedStreamChat("McpAgentConsumer")
   const maxTurns = Math.min(MAX_MCP_TOOL_LOOP_TURNS, Math.max(1, Math.floor(options.maxTurns ?? 4)))
   const toolByName = new Map(mcpTools.map((tool) => [tool.name, tool]))
 

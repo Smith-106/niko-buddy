@@ -1,11 +1,11 @@
 import { normalizePath } from "@/lib/path-utils"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import {
-  streamChat,
   combineAbortSignals,
   DEFAULT_LLM_REQUEST_TIMEOUT_MS,
   type StreamCallbacks,
 } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { getOutputLanguage, buildLanguageReminder } from "@/lib/output-language"
@@ -299,11 +299,13 @@ export async function streamOutlineSnapshotJson(
     onDone: () => {},
     onError: (error: Error) => { streamError = error },
   }
-  await streamChat(
+  await streamChatManaged(
     runtimeLlmConfig,
     messages,
     callbacks,
     combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)),
+    undefined,
+    { source: "ChapterIngestHelper" },
   )
   if (streamError) throw streamError
   return result

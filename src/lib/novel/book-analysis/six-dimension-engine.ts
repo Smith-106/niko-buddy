@@ -21,7 +21,8 @@ import type {
   SixDimensionResearch,
   SixDimensionStatus,
 } from "./types"
-import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
+import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { logger, toErrorMessage } from "@/lib/utils"
 import {
   ALL_DIMENSIONS,
@@ -116,7 +117,7 @@ async function callLlmForDimension(
 ): Promise<string> {
   const messages: ChatMessage[] = [{ role: "user", content: prompt }]
   let response = ""
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     messages,
     {
@@ -130,6 +131,7 @@ async function callLlmForDimension(
     },
     combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)),
     { utilityRole: "extract" },
+    { source: "SixDimensionEngine" },
   )
   return response.trim()
 }

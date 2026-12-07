@@ -1001,14 +1001,14 @@ async fn execute_monitored_child(
         },
     };
 
+    clear_shared_process_tree(&shared_tree);
+
     let (stdout_res, stderr_res, wait_res) = match wait_outcome {
         WaitOutcome::Cancelled => {
-            clear_shared_process_tree(&shared_tree);
             let _ = child.kill().await;
             return Err(cancelled_error(run_id_label.as_deref()));
         }
         WaitOutcome::TimedOut => {
-            clear_shared_process_tree(&shared_tree);
             let _ = child.kill().await;
             return Err(format!(
                 "Controlled `agy` subagent timed out after {effective_timeout_secs}s (hard guard {}s)",
@@ -1019,8 +1019,6 @@ async fn execute_monitored_child(
             (stdout_res, stderr_res, wait_res)
         }
     };
-
-    clear_shared_process_tree(&shared_tree);
 
     let status = wait_res.map_err(|e| format!("Failed while waiting on `agy` subagent: {e}"))?;
     let (stdout_bytes, stdout_truncated) =
@@ -1066,20 +1064,17 @@ pub async fn do_antigravity_subagent_run(
     let clean_run_id = normalize_run_id(input.run_id.as_deref())?;
     let use_sandbox = input.sandbox.unwrap_or(true);
     let effective_timeout_secs = clamp_timeout_secs(input.timeout_secs);
-    let mut registration = match clean_run_id {
-        Some(id) => Some(input.state.register(id)?),
-        None => None,
-    };
+    let mut registration = clean_run_id
+        .map(|id| input.state.register(id))
+        .transpose()?;
 
     let effective_cwd = resolve_subagent_cwd(
         input.workspace_path.as_deref(),
         input.trusted_workspaces,
         input.active_project_root,
     )?;
-    if let Some(reg) = registration.as_ref() {
-        if reg.is_cancelled() {
-            return Err(cancelled_error(Some(&reg.run_id)));
-        }
+    if let Some(reg) = registration.as_ref().filter(|r| r.is_cancelled()) {
+        return Err(cancelled_error(Some(&reg.run_id)));
     }
 
     let bin = run_cancellable(find_agy_command(), registration.as_mut()).await??;
@@ -1147,35 +1142,35 @@ pub async fn antigravity_subagent_run(
     timeout_secs: Option<u64>,
     run_id: Option<String>,
 ) -> Result<AntigravitySubagentResult, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    if let Some(trimmed) = workspace_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let candidate = std::path::Path::new(trimmed);
-        let is_trusted = trusted_workspaces
-            .inner()
-            .is_path_trusted_or_child(candidate)
-            .unwrap_or(false);
-        if !is_trusted {
-            crate::fs_scope::assert_path(candidate, crate::fs_scope::Access::Read)?;
+    crate::panic_guard::run_guarded_async("antigravity_subagent_run", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        if let Some(trimmed) = workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let candidate = Path::new(trimmed);
+            let tw = trusted_workspaces.inner();
+            if !tw.is_path_trusted_or_child(candidate).unwrap_or(false) {
+                crate::fs_scope::assert_path(candidate, crate::fs_scope::Access::Read)?;
+            }
         }
-    }
-    let active_root = active_gate_project_root();
-    do_antigravity_subagent_run(AntigravitySubagentRunInput {
-        task,
-        role,
-        workspace_path,
-        context_excerpt,
-        model,
-        effort,
-        sandbox,
-        timeout_secs,
-        run_id,
-        state: state.inner(),
-        trusted_workspaces: Some(trusted_workspaces.inner().as_ref()),
-        active_project_root: active_root.as_deref(),
+        let active_root = active_gate_project_root();
+        do_antigravity_subagent_run(AntigravitySubagentRunInput {
+            task,
+            role,
+            workspace_path,
+            context_excerpt,
+            model,
+            effort,
+            sandbox,
+            timeout_secs,
+            run_id,
+            state: state.inner(),
+            trusted_workspaces: Some(trusted_workspaces.inner().as_ref()),
+            active_project_root: active_root.as_deref(),
+        })
+        .await
     })
     .await
 }
@@ -1192,8 +1187,11 @@ pub async fn antigravity_subagent_cancel(
     state: State<'_, AntigravitySubagentState>,
     run_id: String,
 ) -> Result<bool, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    do_antigravity_subagent_cancel(&state, &run_id).await
+    crate::panic_guard::run_guarded_async("antigravity_subagent_cancel", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        do_antigravity_subagent_cancel(&state, &run_id).await
+    })
+    .await
 }
 
 #[cfg(test)]

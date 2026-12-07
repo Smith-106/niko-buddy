@@ -210,8 +210,11 @@ pub async fn do_codex_cli_detect() -> Result<DetectResult, String> {
 
 #[tauri::command]
 pub async fn codex_cli_detect() -> Result<DetectResult, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    do_codex_cli_detect().await
+    crate::panic_guard::run_guarded_async("codex_cli_detect", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        do_codex_cli_detect().await
+    })
+    .await
 }
 
 fn configure_piped_isolated_cmd(cmd: &mut Command) {
@@ -412,17 +415,20 @@ pub async fn codex_cli_spawn(
     isolate_local_config: bool,
     timeout_minutes: Option<u64>,
 ) -> Result<(), String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let emitter = TauriCodexEmitter::new(app);
-    do_codex_cli_spawn(
-        &state,
-        emitter,
-        stream_id,
-        model,
-        prompt,
-        isolate_local_config,
-        timeout_minutes,
-    )
+    crate::panic_guard::run_guarded_async("codex_cli_spawn", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let emitter = TauriCodexEmitter::new(app);
+        do_codex_cli_spawn(
+            &state,
+            emitter,
+            stream_id,
+            model,
+            prompt,
+            isolate_local_config,
+            timeout_minutes,
+        )
+        .await
+    })
     .await
 }
 
@@ -502,8 +508,11 @@ pub async fn codex_cli_kill(
     state: State<'_, CodexCliState>,
     stream_id: String,
 ) -> Result<(), String> {
-    crate::app_lock::require_unlocked_async().await?;
-    do_codex_cli_kill(&state, &stream_id).await
+    crate::panic_guard::run_guarded_async("codex_cli_kill", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        do_codex_cli_kill(&state, &stream_id).await
+    })
+    .await
 }
 
 #[cfg(test)]

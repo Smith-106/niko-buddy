@@ -1,5 +1,6 @@
 import { createDirectory, fileExists, listDirectory, readFile, writeFile } from "@/commands/fs"
-import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS } from "@/lib/llm-client"
+import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { getOutputLanguage, buildLanguageDirective } from "@/lib/output-language"
 import { getFileName, getUniqueOutlinePath, normalizePath } from "@/lib/path-utils"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
@@ -349,7 +350,7 @@ async function streamOutlineSectionContent(
   let content = ""
   let streamError: Error | null = null
 
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     [{ role: "user", content: buildSectionRefinementPrompt(context, config, userRequest, promptOverrides) }],
     {
@@ -363,6 +364,7 @@ async function streamOutlineSectionContent(
     },
     combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)),
     promptCacheKey ? { promptCacheKey } : undefined,
+    { source: "OutlineGeneration" },
   )
 
   if (streamError) throw streamError
@@ -531,7 +533,7 @@ export async function generateOutlineFile(
   const messages: ChatMessage[] = [{ role: "user", content: prompt }]
 
   const pp = normalizePath(projectPath)
-  await streamChat(llmConfig, messages, {
+  await streamChatManaged(llmConfig, messages, {
     onToken: (token) => {
       content += token
     },
@@ -541,10 +543,13 @@ export async function generateOutlineFile(
     },
   }, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)), {
     promptCacheKey: buildPromptCacheKey({ projectPath: pp, scope: "outline_generate" }),
-  })
+  }, { source: "OutlineGeneration" })
 
   if (streamError) {
     throw streamError
+  }
+  if (!content.trim()) {
+    throw new Error("大纲生成未返回有效内容，已中止写盘以避免覆盖正式大纲。")
   }
   const outlinesDir = `${pp}/wiki/outlines`
   await createDirectory(outlinesDir)

@@ -24,7 +24,7 @@ import {
   getCharacterAuraBindings,
   loadCharacterAuraSkillDocument,
 } from "@/lib/novel/character-aura"
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type { LlmConfig } from "@/types/app-config"
 import type {
   ExtractionResult,
@@ -435,7 +435,7 @@ ${chaptersText.slice(0, 15000)}
 
   try {
     let fullText = ""
-    await streamChat(
+    await streamChatManaged(
       llmConfig,
       [
         { role: "system", content: systemPrompt },
@@ -448,6 +448,9 @@ ${chaptersText.slice(0, 15000)}
         onDone: () => {},
         onError: () => {},
       },
+      undefined,
+      undefined,
+      { source: "StorySimExtractor" },
     )
 
     const jsonMatch = fullText.match(/\[[\s\S]*\]/)

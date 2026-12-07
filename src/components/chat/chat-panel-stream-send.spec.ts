@@ -7,6 +7,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { ChatMessage } from "@/lib/llm-client"
+import { logger } from "@/lib/utils"
+import { refreshProjectState } from "@/lib/project-refresh"
 import { createStreamSessionGuard } from "./stream-session"
 
 const mocks = vi.hoisted(() => ({
@@ -74,7 +76,7 @@ vi.mock("@/lib/project-refresh", () => ({
   refreshProjectState: vi.fn(),
 }))
 
-import { runStandardChatStream, sanitizeStreamErrorMessage } from "./chat-panel-stream-send"
+import { runStandardChatStream, runWriteIngestToWiki, sanitizeStreamErrorMessage } from "./chat-panel-stream-send"
 
 function makeConfig(overrides: Partial<LlmConfig> = {}): LlmConfig {
   return {
@@ -203,5 +205,22 @@ describe("chat-panel-stream-send (NB-02)", () => {
     expect(msg).toContain("[url]")
     expect(msg).not.toContain("https://example.com")
     expect(msg).not.toContain("Authorization")
+  })
+
+  it("runWriteIngestToWiki logs a warning and resolves when refreshProjectState fails", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    vi.mocked(refreshProjectState).mockRejectedValueOnce(new Error("refresh boom"))
+
+    await expect(runWriteIngestToWiki({ pp: "/P", llmConfig: makeConfig() })).resolves.toBeUndefined()
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      "ChatPanelStreamSend",
+      "refreshProjectState failed after ingest write",
+      expect.objectContaining({
+        projectPath: "/P",
+        error: expect.stringContaining("refresh boom"),
+      }),
+    )
+    warnSpy.mockRestore()
   })
 })

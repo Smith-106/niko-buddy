@@ -952,11 +952,14 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
 
 #[tauri::command]
 pub fn cancel_backup() {
-    if crate::app_lock::require_unlocked().is_err() {
-        return;
-    }
-    BACKUP_CANCEL.store(true, Ordering::SeqCst);
-    crate::canon::export::request_cancel();
+    let _ = crate::panic_guard::run_guarded("cancel_backup", || {
+        if crate::app_lock::require_unlocked().is_err() {
+            return Ok(());
+        }
+        BACKUP_CANCEL.store(true, Ordering::SeqCst);
+        crate::canon::export::request_cancel();
+        Ok(())
+    });
 }
 
 #[tauri::command]
@@ -964,68 +967,73 @@ pub async fn export_backup(
     app: tauri::AppHandle,
     params: ExportParams,
 ) -> Result<ExportResult, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    crate::fs_scope::assert_path(
-        std::path::Path::new(&params.save_path),
-        crate::fs_scope::Access::Write,
-    )?;
-    for proj in &params.projects {
-        if !proj.path.trim().is_empty() {
-            crate::fs_scope::assert_path(
-                std::path::Path::new(&proj.path),
-                crate::fs_scope::Access::Read,
-            )?;
+    crate::panic_guard::run_guarded_async("export_backup", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(
+            std::path::Path::new(&params.save_path),
+            crate::fs_scope::Access::Write,
+        )?;
+        for proj in &params.projects {
+            if !proj.path.trim().is_empty() {
+                crate::fs_scope::assert_path(
+                    std::path::Path::new(&proj.path),
+                    crate::fs_scope::Access::Read,
+                )?;
+            }
         }
-    }
-    // Reset cancellation flag at the start of each export.
-    BACKUP_CANCEL.store(false, Ordering::SeqCst);
-    // 前置（plugin-store 落盘）：快操作，留 async 侧；panic 仍由 run_guarded 转 Err。
-    let app_state_path = run_guarded("export_backup", || {
-        // Flush the plugin-store to disk first so the zip gets the latest state.
-        let app_data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|err| format!("无法获取 app_data_dir: {err}"))?;
+        // Reset cancellation flag at the start of each export.
+        BACKUP_CANCEL.store(false, Ordering::SeqCst);
+        // 前置（plugin-store 落盘）：快操作，留 async 侧；panic 仍由 run_guarded 转 Err。
+        let app_state_path = run_guarded("export_backup", || {
+            // Flush the plugin-store to disk first so the zip gets the latest state.
+            let app_data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|err| format!("无法获取 app_data_dir: {err}"))?;
 
-        match app.store("app-state.json") {
-            Ok(store) => {
-                if let Err(e) = store.save() {
-                    // 非致命：导出继续，但 zip 内 app-state 可能落后于内存态。
-                    log::warn!("保存 app-state 存储失败: {e}");
+            match app.store("app-state.json") {
+                Ok(store) => {
+                    if let Err(e) = store.save() {
+                        // 非致命：导出继续，但 zip 内 app-state 可能落后于内存态。
+                        log::warn!("保存 app-state 存储失败: {e}");
+                    }
+                    Ok(app_data_dir.join("app-state.json"))
                 }
-                Ok(app_data_dir.join("app-state.json"))
+                Err(e) => {
+                    // 非致命：回退到磁盘上的 app-state.json。
+                    log::warn!("无法获取 app-state 存储句柄: {e}");
+                    Ok(app_data_dir.join("app-state.json"))
+                }
             }
-            Err(e) => {
-                // 非致命：回退到磁盘上的 app-state.json。
-                log::warn!("无法获取 app-state 存储句柄: {e}");
-                Ok(app_data_dir.join("app-state.json"))
-            }
-        }
-    })?;
+        })?;
 
-    let app_clone = app.clone();
-    // P1-12：同步 zip 编解码搬入 spawn_blocking，不再阻塞 async worker；
-    // blocking 侧 panic 经 JoinError 转 Err（命令签名/进度事件不变）。
-    tokio::task::spawn_blocking(move || {
-        do_export_backup(params, &app_state_path, move |payload| {
-            emit_progress(
-                &app_clone,
-                &payload.operation,
-                &payload.stage,
-                payload.current,
-                payload.total,
-                &payload.message,
-            );
+        let app_clone = app.clone();
+        // P1-12：同步 zip 编解码搬入 spawn_blocking，不再阻塞 async worker；
+        // blocking 侧由 run_guarded 捕获并保留原始 panic 载荷，JoinError::is_panic 兜底。
+        tokio::task::spawn_blocking(move || {
+            run_guarded("export_backup", || {
+                do_export_backup(params, &app_state_path, move |payload| {
+                    emit_progress(
+                        &app_clone,
+                        &payload.operation,
+                        &payload.stage,
+                        payload.current,
+                        payload.total,
+                        &payload.message,
+                    );
+                })
+            })
         })
+        .await
+        .map_err(|e| {
+            if e.is_panic() {
+                "Internal error in export_backup: 构建任务 panic".to_string()
+            } else {
+                format!("备份导出失败：构建任务异常: {e}")
+            }
+        })?
     })
     .await
-    .map_err(|e| {
-        if e.is_panic() {
-            "Internal error in export_backup: 构建任务 panic".to_string()
-        } else {
-            format!("备份导出失败：构建任务异常: {e}")
-        }
-    })?
 }
 
 #[tauri::command]
@@ -1033,58 +1041,63 @@ pub async fn import_backup(
     app: tauri::AppHandle,
     params: ImportParams,
 ) -> Result<ImportResult, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    crate::fs_scope::assert_path(
-        std::path::Path::new(&params.zip_path),
-        crate::fs_scope::Access::Read,
-    )?;
-    if let Some(ref projects) = params.projects {
-        for proj in projects {
-            if !proj.target_path.trim().is_empty() {
-                crate::fs_scope::assert_path(
-                    std::path::Path::new(&proj.target_path),
-                    crate::fs_scope::Access::Write,
-                )?;
+    crate::panic_guard::run_guarded_async("import_backup", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(
+            std::path::Path::new(&params.zip_path),
+            crate::fs_scope::Access::Read,
+        )?;
+        if let Some(ref projects) = params.projects {
+            for proj in projects {
+                if !proj.target_path.trim().is_empty() {
+                    crate::fs_scope::assert_path(
+                        std::path::Path::new(&proj.target_path),
+                        crate::fs_scope::Access::Write,
+                    )?;
+                }
             }
         }
-    }
-    // 前置（app_data_dir）：快操作，留 async 侧。
-    let app_data_dir = run_guarded("import_backup", || {
-        app.path()
-            .app_data_dir()
-            .map_err(|err| format!("无法获取 app_data_dir: {err}"))
-    })?;
+        // 前置（app_data_dir）：快操作，留 async 侧。
+        let app_data_dir = run_guarded("import_backup", || {
+            app.path()
+                .app_data_dir()
+                .map_err(|err| format!("无法获取 app_data_dir: {err}"))
+        })?;
 
-    let app_clone = app.clone();
-    // P1-12：同 export，同步 zip 编解码搬入 spawn_blocking。
-    let result = tokio::task::spawn_blocking(move || {
-        do_import_backup(params, &app_data_dir, move |payload| {
-            emit_progress(
-                &app_clone,
-                &payload.operation,
-                &payload.stage,
-                payload.current,
-                payload.total,
-                &payload.message,
-            );
+        let app_clone = app.clone();
+        // P1-12：同 export，同步 zip 编解码搬入 spawn_blocking。
+        let result = tokio::task::spawn_blocking(move || {
+            run_guarded("import_backup", || {
+                do_import_backup(params, &app_data_dir, move |payload| {
+                    emit_progress(
+                        &app_clone,
+                        &payload.operation,
+                        &payload.stage,
+                        payload.current,
+                        payload.total,
+                        &payload.message,
+                    );
+                })
+            })
         })
+        .await
+        .map_err(|e| {
+            if e.is_panic() {
+                "Internal error in import_backup: 构建任务 panic".to_string()
+            } else {
+                format!("备份导入失败：构建任务异常: {e}")
+            }
+        })??;
+
+        // Re-hydrate the in-memory plugin-store so the app doesn't revert to
+        // the old state on next shutdown.
+        if let Some(ref app_state_json) = result.app_state {
+            restore_app_state_via_store(&app, app_state_json)?;
+        }
+
+        Ok(result)
     })
     .await
-    .map_err(|e| {
-        if e.is_panic() {
-            "Internal error in import_backup: 构建任务 panic".to_string()
-        } else {
-            format!("备份导入失败：构建任务异常: {e}")
-        }
-    })??;
-
-    // Re-hydrate the in-memory plugin-store so the app doesn't revert to
-    // the old state on next shutdown.
-    if let Some(ref app_state_json) = result.app_state {
-        restore_app_state_via_store(&app, app_state_json)?;
-    }
-
-    Ok(result)
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────

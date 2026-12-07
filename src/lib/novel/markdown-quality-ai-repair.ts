@@ -1,8 +1,11 @@
-import { streamChat } from "@/lib/llm-client"
+import type { streamChat } from "@/lib/llm-client"
+import { createManagedStreamChat } from "@/lib/llm-stream"
 import {
   buildMarkdownFormatRepairMessages,
   buildMarkdownRepairRequestOverrides,
 } from "./markdown-quality-finalizer"
+
+const defaultStreamChat = createManagedStreamChat("MarkdownQualityAiRepair")
 
 interface RepairMarkdownFormatWithAiOptions {
   content: string
@@ -15,7 +18,7 @@ interface RepairMarkdownFormatWithAiOptions {
 export async function repairMarkdownFormatWithAi(
   options: RepairMarkdownFormatWithAiOptions,
 ): Promise<string> {
-  const stream = options.stream ?? streamChat
+  const stream = options.stream ?? defaultStreamChat
   let result = ""
   let repairError: Error | null = null
   await stream(

@@ -6,7 +6,8 @@
  * 缺点：依赖真实 LLM endpoint（失败时回退到 heuristicRecognizeCharacters）。
  */
 
-import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS } from "@/lib/llm-client"
+import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type { ChatMessage } from "@/lib/llm-client"
 import type { LlmConfig } from "@/types/app-config"
 import { parseLlmJsonArray } from "./llm-json"
@@ -142,7 +143,7 @@ async function callLlmForRecognition(
   const messages: ChatMessage[] = [{ role: "user", content: prompt }]
   let response = ""
   let streamError: Error | null = null
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     messages,
     {
@@ -156,7 +157,9 @@ async function callLlmForRecognition(
         streamError = err
       },
     },
-    combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS))
+    combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)),
+    undefined,
+    { source: "CharacterLlmRecognizer" },
   )
   if (streamError) throw streamError
   return response.trim()

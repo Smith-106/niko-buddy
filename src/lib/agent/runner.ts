@@ -1,4 +1,5 @@
-import { isOutputTruncatedError, streamChat } from "../llm-client"
+import { isOutputTruncatedError } from "../llm-client"
+import { streamChatManaged } from "../llm-stream"
 import type { StreamCallbacks } from "../llm-client"
 import type { AnthropicThinkingBlock } from "../llm-stream-parsers"
 import { isFunctionCallingEnabled, providerUsesTextToolCalls } from "./config"
@@ -463,13 +464,7 @@ export class AgentRunner {
         workingMessages.splice(0, workingMessages.length, ...compacted)
         // Wave 1.2: 多轮工具调用在发送副本上挂滚动尾断点（BP4），不污染 workingMessages 历史状态。
         const messagesForWire = applyRollingTailCacheBreakpoint(workingMessages, round)
-        await streamChat(
-          config.llmConfig,
-          messagesForWire,
-          streamCallbacks,
-          signal,
-          requestOverrides,
-        )
+        await streamChatManaged(config.llmConfig, messagesForWire, streamCallbacks, signal, requestOverrides, { source: "AgentRunner" })
       }
       const retryWithoutTools = async () => {
         attemptedToolsFallback = true

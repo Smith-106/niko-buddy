@@ -26,7 +26,8 @@
 import { fileExists, listDirectory, readFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
-import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, streamChat } from "@/lib/llm-client"
+import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type streamChat } from "@/lib/llm-client"
+import { createManagedStreamChat } from "@/lib/llm-stream"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
@@ -363,7 +364,7 @@ async function runPostAdoptConvenienceTraining(
     const predictor = explicitPredictor ?? createLlmContinuationPredictor(
       input.llmConfig,
       input.signal,
-      deps.streamChat ?? streamChat,
+      deps.streamChat ?? createManagedStreamChat("MainControlContinuationTraining"),
     )
     const trained = await runBlindContinuationTraining({
       chapters,

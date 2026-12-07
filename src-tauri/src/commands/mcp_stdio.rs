@@ -543,24 +543,27 @@ pub async fn mcp_stdio_register(
     app: tauri::AppHandle,
     options: McpStdioSpawnOptions,
 ) -> Result<McpStdioRegisteredEntry, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let registry_path = mcp_stdio_registry_path(&app)?;
-    register_mcp_stdio_with_confirm(&registry_path, options, |prepared| {
-        let message = format_register_dialog_message(prepared);
-        let app_handle = app.clone();
-        async move {
-            let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-            app_handle
-                .dialog()
-                .message(message)
-                .title("确认授权 MCP 本地子进程")
-                .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancel)
-                .show(move |confirmed| {
-                    let _ = tx.send(confirmed);
-                });
-            rx.await.unwrap_or(false)
-        }
+    crate::panic_guard::run_guarded_async("mcp_stdio_register", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let registry_path = mcp_stdio_registry_path(&app)?;
+        register_mcp_stdio_with_confirm(&registry_path, options, |prepared| {
+            let message = format_register_dialog_message(prepared);
+            let app_handle = app.clone();
+            async move {
+                let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+                app_handle
+                    .dialog()
+                    .message(message)
+                    .title("确认授权 MCP 本地子进程")
+                    .kind(MessageDialogKind::Warning)
+                    .buttons(MessageDialogButtons::OkCancel)
+                    .show(move |confirmed| {
+                        let _ = tx.send(confirmed);
+                    });
+                rx.await.unwrap_or(false)
+            }
+        })
+        .await
     })
     .await
 }
@@ -571,18 +574,24 @@ pub async fn mcp_stdio_unregister(
     tuple_sha256: Option<String>,
     options: Option<McpStdioSpawnOptions>,
 ) -> Result<bool, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let registry_path = mcp_stdio_registry_path(&app)?;
-    unregister_mcp_stdio_in_registry(&registry_path, tuple_sha256, options)
+    crate::panic_guard::run_guarded_async("mcp_stdio_unregister", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let registry_path = mcp_stdio_registry_path(&app)?;
+        unregister_mcp_stdio_in_registry(&registry_path, tuple_sha256, options)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn mcp_stdio_list_registered(
     app: tauri::AppHandle,
 ) -> Result<Vec<McpStdioRegisteredEntry>, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let registry_path = mcp_stdio_registry_path(&app)?;
-    list_registered_mcp_stdio(&registry_path)
+    crate::panic_guard::run_guarded_async("mcp_stdio_list_registered", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let registry_path = mcp_stdio_registry_path(&app)?;
+        list_registered_mcp_stdio(&registry_path)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -591,9 +600,12 @@ pub async fn mcp_stdio_spawn(
     state: State<'_, McpStdioState>,
     options: McpStdioSpawnOptions,
 ) -> Result<u32, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let registry_path = mcp_stdio_registry_path(&app)?;
-    spawn_mcp_stdio_process_with_registry(&state, &registry_path, options).await
+    crate::panic_guard::run_guarded_async("mcp_stdio_spawn", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let registry_path = mcp_stdio_registry_path(&app)?;
+        spawn_mcp_stdio_process_with_registry(&state, &registry_path, options).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -602,8 +614,11 @@ pub async fn mcp_stdio_write(
     pid: u32,
     data: String,
 ) -> Result<(), String> {
-    crate::app_lock::require_unlocked_async().await?;
-    write_mcp_stdio_payload(&state, pid, &data).await
+    crate::panic_guard::run_guarded_async("mcp_stdio_write", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        write_mcp_stdio_payload(&state, pid, &data).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -612,62 +627,65 @@ pub async fn mcp_stdio_read(
     pid: u32,
     timeout_ms: Option<u64>,
 ) -> Result<Option<String>, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let timeout = Duration::from_millis(clamp_mcp_read_timeout_ms(timeout_ms));
-    let handle = {
-        let children = state.children.lock().await;
-        children
-            .get(&pid)
-            .cloned()
-            .ok_or_else(|| format!("MCP 读取失败：未找到进程 {pid}"))?
-    };
+    crate::panic_guard::run_guarded_async("mcp_stdio_read", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let timeout = Duration::from_millis(clamp_mcp_read_timeout_ms(timeout_ms));
+        let handle = {
+            let children = state.children.lock().await;
+            children
+                .get(&pid)
+                .cloned()
+                .ok_or_else(|| format!("MCP 读取失败：未找到进程 {pid}"))?
+        };
 
-    let cancel_fut = handle.cancel_read.notified();
-    tokio::pin!(cancel_fut);
-    cancel_fut.as_mut().enable();
-    if handle.killed.load(Ordering::SeqCst) {
-        return Ok(None);
-    }
+        let cancel_fut = handle.cancel_read.notified();
+        tokio::pin!(cancel_fut);
+        cancel_fut.as_mut().enable();
+        if handle.killed.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
 
-    let read_result = tokio::select! {
-        biased;
-        _ = &mut cancel_fut => return Ok(None),
-        res = async {
-            let mut stdout = handle.stdout.lock().await;
-            let McpStdoutReader {
-                reader,
-                partial,
-                discarding_overflow,
-            } = &mut *stdout;
-            tokio::time::timeout(
-                timeout,
-                read_line_bounded(
+        let read_result = tokio::select! {
+            biased;
+            _ = &mut cancel_fut => return Ok(None),
+            res = async {
+                let mut stdout = handle.stdout.lock().await;
+                let McpStdoutReader {
                     reader,
                     partial,
                     discarding_overflow,
-                    MAX_MCP_STDIO_LINE_BYTES,
-                ),
-            )
-            .await
-        } => res,
-    };
+                } = &mut *stdout;
+                tokio::time::timeout(
+                    timeout,
+                    read_line_bounded(
+                        reader,
+                        partial,
+                        discarding_overflow,
+                        MAX_MCP_STDIO_LINE_BYTES,
+                    ),
+                )
+                .await
+            } => res,
+        };
 
-    match read_result {
-        Ok(Ok(Some(line))) => Ok(Some(line)),
-        Ok(Ok(None)) => {
-            cleanup_dead_handle(&state, pid, &handle).await;
-            let stderr_tail = handle.stderr.tail().await;
-            Err(format_mcp_error_with_stderr(
-                "MCP 读取失败：进程已结束",
-                stderr_tail.as_deref(),
-            ))
+        match read_result {
+            Ok(Ok(Some(line))) => Ok(Some(line)),
+            Ok(Ok(None)) => {
+                cleanup_dead_handle(&state, pid, &handle).await;
+                let stderr_tail = handle.stderr.tail().await;
+                Err(format_mcp_error_with_stderr(
+                    "MCP 读取失败：进程已结束",
+                    stderr_tail.as_deref(),
+                ))
+            }
+            Ok(Err(e)) => {
+                let stderr_tail = handle.stderr.tail().await;
+                Err(format_mcp_error_with_stderr(&e, stderr_tail.as_deref()))
+            }
+            Err(_) => Ok(None),
         }
-        Ok(Err(e)) => {
-            let stderr_tail = handle.stderr.tail().await;
-            Err(format_mcp_error_with_stderr(&e, stderr_tail.as_deref()))
-        }
-        Err(_) => Ok(None),
-    }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -675,17 +693,20 @@ pub async fn mcp_stdio_cancel_read(
     state: State<'_, McpStdioState>,
     pid: u32,
 ) -> Result<bool, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let handle = {
-        let children = state.children.lock().await;
-        children.get(&pid).cloned()
-    };
-    if let Some(handle) = handle {
-        handle.cancel_read.notify_waiters();
-        Ok(true)
-    } else {
-        Ok(false)
-    }
+    crate::panic_guard::run_guarded_async("mcp_stdio_cancel_read", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let handle = {
+            let children = state.children.lock().await;
+            children.get(&pid).cloned()
+        };
+        if let Some(handle) = handle {
+            handle.cancel_read.notify_waiters();
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    })
+    .await
 }
 
 impl McpStdioState {
@@ -708,17 +729,20 @@ impl McpStdioState {
 
 #[tauri::command]
 pub async fn mcp_stdio_kill(state: State<'_, McpStdioState>, pid: u32) -> Result<(), String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let handle = {
-        let mut children = state.children.lock().await;
-        children.remove(&pid)
-    };
-    let Some(handle) = handle else {
-        return Ok(());
-    };
-    handle.killed.store(true, Ordering::SeqCst);
-    handle.cancel_read.notify_waiters();
-    terminate_child_process(&handle).await
+    crate::panic_guard::run_guarded_async("mcp_stdio_kill", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let handle = {
+            let mut children = state.children.lock().await;
+            children.remove(&pid)
+        };
+        let Some(handle) = handle else {
+            return Ok(());
+        };
+        handle.killed.store(true, Ordering::SeqCst);
+        handle.cancel_read.notify_waiters();
+        terminate_child_process(&handle).await
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -1445,7 +1469,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
+#[cfg(not(windows))]
 mod unix_tests {
     use super::*;
 

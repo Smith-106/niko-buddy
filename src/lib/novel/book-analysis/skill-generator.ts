@@ -17,7 +17,8 @@ import type {
 } from "./types"
 import { writeFile } from "@/commands/fs"
 import { joinPath } from "@/lib/path-utils"
-import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
+import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { ALL_DIMENSIONS, DIMENSION_LABELS } from "./six-dimension-prompts"
 
@@ -148,11 +149,11 @@ export async function generateCharacterSkill(
   let skillContent = ""
 
   try {
-    await streamChat(llmConfig, messages, {
+    await streamChatManaged(llmConfig, messages, {
       onToken: (text) => { skillContent += text },
       onDone: () => {},
       onError: (err) => { logger.error("Skill Generator", "LLM error", { error: toErrorMessage(err) }) },
-    }, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)))
+    }, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)), undefined, { source: "SkillGenerator" })
 
     // 如果生成的内容没有 frontmatter，添加一个
     if (!skillContent.startsWith("---")) {

@@ -6,7 +6,7 @@
  * the algorithm core stays testable without filesystem or LLM mocks.
  */
 import { listDirectory, readFile, writeFileAtomic, deleteFile } from "@/commands/fs"
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { normalizePath } from "@/lib/path-utils"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
@@ -31,7 +31,7 @@ export function buildDedupLlmCall(llmConfig: LlmConfig): DedupLlmCall {
     let result = ""
     let streamError: Error | null = null
     await new Promise<void>((resolve) => {
-      streamChat(
+      streamChatManaged(
         llmConfig,
         [
           { role: "system", content: systemPrompt },
@@ -44,6 +44,7 @@ export function buildDedupLlmCall(llmConfig: LlmConfig): DedupLlmCall {
         },
         signal,
         { temperature: 0.1 },
+        { source: "DedupRunner" },
       ).catch((err) => {
         streamError = err instanceof Error ? err : new Error(String(err))
         resolve()

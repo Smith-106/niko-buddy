@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => {
     progress,
     wiki,
     streamChat: vi.fn(),
+    streamChatWithFailover: vi.fn(),
     buildContextPack: vi.fn(),
     ingestOutline: vi.fn(),
     getOutputLanguage: vi.fn(),
@@ -76,6 +77,7 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
   return {
     ...actual,
       streamChat: (...args: unknown[]) => mocks.streamChat(...args),
+      streamChatWithFailover: (...args: unknown[]) => mocks.streamChatWithFailover(...args),
       combineAbortSignals: (a?: AbortSignal, b?: AbortSignal) => a ?? b,
       DEFAULT_LLM_REQUEST_TIMEOUT_MS: 1000,
     
@@ -229,6 +231,7 @@ beforeEach(() => {
   mocks.wiki.novelConfig = undefined
   mocks.wiki.mcpConfig = undefined
   mocks.streamChat.mockReset()
+  mocks.streamChatWithFailover.mockReset()
   mocks.buildContextPack.mockReset()
   mocks.ingestOutline.mockReset()
   mocks.getOutputLanguage.mockReset().mockReturnValue("Chinese")
@@ -435,6 +438,41 @@ describe("generateOutlineFile", () => {
     })
 
     await expect(generateOutlineFile("E:/Novel", llmConfig, "gen")).rejects.toThrow("upstream exploded")
+  })
+
+  it.each(["", "   \n\t  "])(
+    "rejects empty or whitespace-only stream output before creating directory or writing file",
+    async (emptyPayload) => {
+      mocks.streamChat.mockImplementation(
+        async (_config: LlmConfig, _messages: ChatMessage[], callbacks: StreamCallbacks) => {
+          callbacks.onToken(emptyPayload)
+          callbacks.onDone()
+        },
+      )
+
+      await expect(generateOutlineFile("E:/Novel", llmConfig, "gen")).rejects.toThrow()
+      expect(mocks.createDirectory).not.toHaveBeenCalled()
+      expect(mocks.writeFile).not.toHaveBeenCalled()
+    },
+  )
+
+  it("routes through streamChatWithFailover when claudeCliFailoverEnabled is true", async () => {
+    mocks.streamChatWithFailover.mockImplementation(
+      async (_config: LlmConfig, _messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        callbacks.onToken("# Failover Outline\n\nBody")
+        callbacks.onDone()
+      },
+    )
+
+    const result = await generateOutlineFile(
+      "E:/Novel",
+      { ...llmConfig, claudeCliFailoverEnabled: true },
+      "gen",
+    )
+
+    expect(mocks.streamChatWithFailover).toHaveBeenCalledTimes(1)
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+    expect(result.content).toContain("# Failover Outline")
   })
 })
 

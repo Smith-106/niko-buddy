@@ -937,8 +937,11 @@ pub async fn fs_pick_open(
     app: tauri::AppHandle,
     options: Option<FsPickOpenOptions>,
 ) -> Result<Option<FsPickOpenResult>, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    do_fs_pick_open(app, options).await
+    crate::panic_guard::run_guarded_async("fs_pick_open", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        do_fs_pick_open(app, options).await
+    })
+    .await
 }
 
 /// 打开系统原生保存文件对话框，并在返回前仅授予选定目标文件精确的读写权限（绝不放行父目录）。
@@ -947,8 +950,11 @@ pub async fn fs_pick_save(
     app: tauri::AppHandle,
     options: Option<FsPickSaveOptions>,
 ) -> Result<Option<String>, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    do_fs_pick_save(app, options).await
+    crate::panic_guard::run_guarded_async("fs_pick_save", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        do_fs_pick_save(app, options).await
+    })
+    .await
 }
 
 #[cfg(test)]

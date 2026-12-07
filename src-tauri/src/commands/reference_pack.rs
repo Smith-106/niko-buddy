@@ -546,9 +546,16 @@ pub(crate) fn search_pack_sync(
 pub async fn reference_pack_inspect(
     pack_path: String,
 ) -> Result<ReferencePackInspectResult, String> {
-    tokio::task::spawn_blocking(move || inspect_pack_sync(&pack_path))
+    crate::panic_guard::run_guarded_async("reference_pack_inspect", async move {
+        tokio::task::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("reference_pack_inspect", || {
+                inspect_pack_sync(&pack_path)
+            })
+        })
         .await
         .map_err(|e| format!("REFERENCE_PACK_TASK_JOIN_ERROR: {e}"))?
+    })
+    .await
 }
 
 /// Search a local read-only SQLite FTS5 reference pack using CJK bigram + ASCII BM25 matching.
@@ -560,11 +567,16 @@ pub async fn reference_pack_search(
     limit: Option<usize>,
     include_drafts: Option<bool>,
 ) -> Result<ReferencePackSearchResult, String> {
-    tokio::task::spawn_blocking(move || {
-        search_pack_sync(&pack_path, &query, collections, limit, include_drafts)
+    crate::panic_guard::run_guarded_async("reference_pack_search", async move {
+        tokio::task::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("reference_pack_search", || {
+                search_pack_sync(&pack_path, &query, collections, limit, include_drafts)
+            })
+        })
+        .await
+        .map_err(|e| format!("REFERENCE_PACK_TASK_JOIN_ERROR: {e}"))?
     })
     .await
-    .map_err(|e| format!("REFERENCE_PACK_TASK_JOIN_ERROR: {e}"))?
 }
 
 #[cfg(test)]

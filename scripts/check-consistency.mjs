@@ -20,6 +20,8 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { runSizeRatchetCheck } from "./check-size-ratchet.mjs"
 import { runV8IgnoreRatchetCheck } from "./check-v8-ignore-ratchet.mjs"
 import { runUxGuardsCheck } from "./check-ux-guards.mjs"
+import { runPanicGuardCheck } from "./check-panic-guard.mjs"
+import { runStreamChatFacadeCheck } from "./check-stream-chat-facade.mjs"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const SRC = join(ROOT, "src")
@@ -1477,6 +1479,32 @@ export function main(argv = process.argv.slice(2)) {
     )
   }
 
+  function checkPanicGuardCoverage() {
+    const report = runPanicGuardCheck(ROOT)
+    record(
+      "rust/panic-guard-coverage",
+      report.ok,
+      report.ok
+        ? [
+            `Rust panic_guard 全覆盖：${report.summary.coveredTotal}/${report.summary.totalRegistered} 个命令已保护（直接 ${report.summary.directGuarded} + 委托 ${report.summary.delegatedGuarded}）`,
+          ]
+        : report.details,
+    )
+  }
+
+  function checkStreamChatFacade() {
+    const report = runStreamChatFacadeCheck(ROOT)
+    record(
+      "ai/stream-chat-facade",
+      report.ok,
+      report.ok
+        ? [
+            `streamChat 门面守卫通过：扫描 ${report.summary.scannedFiles} 个源码文件（允许清单 ${report.summary.allowlistCount}，条件 failover ${report.summary.pairedFailoverCount}）`,
+          ]
+        : report.details,
+    )
+  }
+
   const checks = [
     checkIpcRegistry,
     checkIpcParams,
@@ -1492,6 +1520,8 @@ export function main(argv = process.argv.slice(2)) {
     checkSizeRatchet,
     checkV8IgnoreRatchet,
     checkUxGuards,
+    checkPanicGuardCoverage,
+    checkStreamChatFacade,
   ]
 
   for (const check of checks) {

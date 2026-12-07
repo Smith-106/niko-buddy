@@ -406,33 +406,39 @@ pub async fn do_cursor_cli_detect() -> Result<DetectResult, String> {
 
 #[tauri::command]
 pub async fn cursor_cli_detect() -> Result<DetectResult, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    do_cursor_cli_detect().await
+    crate::panic_guard::run_guarded_async("cursor_cli_detect", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        do_cursor_cli_detect().await
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn cursor_proxy_status(
     state: State<'_, CursorProxyState>,
 ) -> Result<ProxyStatus, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let (base, managed) = {
-        let guard = state.managed.lock().await;
-        (
-            normalize_proxy_base(guard.base_url.clone()),
-            guard.child.is_some(),
-        )
-    };
-    let healthy = ping_health(&base).await;
-    Ok(ProxyStatus {
-        healthy,
-        base_url: base,
-        managed,
-        error: if healthy {
-            None
-        } else {
-            Some("cursor-api-proxy is not reachable".to_string())
-        },
+    crate::panic_guard::run_guarded_async("cursor_proxy_status", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let (base, managed) = {
+            let guard = state.managed.lock().await;
+            (
+                normalize_proxy_base(guard.base_url.clone()),
+                guard.child.is_some(),
+            )
+        };
+        let healthy = ping_health(&base).await;
+        Ok(ProxyStatus {
+            healthy,
+            base_url: base,
+            managed,
+            error: if healthy {
+                None
+            } else {
+                Some("cursor-api-proxy is not reachable".to_string())
+            },
+        })
     })
+    .await
 }
 
 fn read_nonempty_env(keys: &[&str]) -> Option<String> {
@@ -692,63 +698,66 @@ pub async fn cursor_proxy_ensure(
     state: State<'_, CursorProxyState>,
     force_restart: Option<bool>,
 ) -> Result<ProxyStatus, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let force = force_restart.unwrap_or(false);
+    crate::panic_guard::run_guarded_async("cursor_proxy_ensure", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let force = force_restart.unwrap_or(false);
 
-    {
-        let mut guard = state.managed.lock().await;
-        if let Some(child) = guard.child.as_mut() {
-            match child.try_wait() {
-                Ok(None) => {
-                    if !force {
-                        if let Some(base) = guard.base_url.clone() {
-                            drop(guard);
-                            if ping_health(&base).await {
-                                return Ok(ProxyStatus {
-                                    healthy: true,
-                                    base_url: base,
-                                    managed: true,
-                                    error: None,
-                                });
+        {
+            let mut guard = state.managed.lock().await;
+            if let Some(child) = guard.child.as_mut() {
+                match child.try_wait() {
+                    Ok(None) => {
+                        if !force {
+                            if let Some(base) = guard.base_url.clone() {
+                                drop(guard);
+                                if ping_health(&base).await {
+                                    return Ok(ProxyStatus {
+                                        healthy: true,
+                                        base_url: base,
+                                        managed: true,
+                                        error: None,
+                                    });
+                                }
                             }
                         }
                     }
-                }
-                _ => {
-                    guard.child = None;
-                    guard.base_url = None;
+                    _ => {
+                        guard.child = None;
+                        guard.base_url = None;
+                    }
                 }
             }
         }
-    }
 
-    stop_managed_child(&state).await;
+        stop_managed_child(&state).await;
 
-    let port = allocate_proxy_port()?;
-    let base = base_url_for_port(port);
-    let child = spawn_proxy_process(port).await?;
-    // R5: attach process-tree guard (fail-open).
-    let tree = child.id().and_then(process_tree::attach_pid);
-    {
-        let mut guard = state.managed.lock().await;
-        guard.child = Some(child);
-        guard.tree = tree;
-        guard.base_url = Some(base.clone());
-    }
+        let port = allocate_proxy_port()?;
+        let base = base_url_for_port(port);
+        let child = spawn_proxy_process(port).await?;
+        // R5: attach process-tree guard (fail-open).
+        let tree = child.id().and_then(process_tree::attach_pid);
+        {
+            let mut guard = state.managed.lock().await;
+            guard.child = Some(child);
+            guard.tree = tree;
+            guard.base_url = Some(base.clone());
+        }
 
-    if wait_until_healthy(&base).await {
-        return Ok(ProxyStatus {
-            healthy: true,
-            base_url: base,
-            managed: true,
-            error: None,
-        });
-    }
+        if wait_until_healthy(&base).await {
+            return Ok(ProxyStatus {
+                healthy: true,
+                base_url: base,
+                managed: true,
+                error: None,
+            });
+        }
 
-    stop_managed_child(&state).await;
-    Err(format!(
-        "Started cursor-api-proxy on {base} but /health did not become ready within {PROXY_START_TIMEOUT_MS}ms. Ensure Node.js 18+, `agent` CLI, and that CURSOR_API_KEY / AGENT_CLI_CREDENTIAL_STORE are set in ~/.zshrc (or auth.json)."
-    ))
+        stop_managed_child(&state).await;
+        Err(format!(
+            "Started cursor-api-proxy on {base} but /health did not become ready within {PROXY_START_TIMEOUT_MS}ms. Ensure Node.js 18+, `agent` CLI, and that CURSOR_API_KEY / AGENT_CLI_CREDENTIAL_STORE are set in ~/.zshrc (or auth.json)."
+        ))
+    })
+    .await
 }
 
 impl CursorProxyState {
@@ -769,9 +778,12 @@ impl CursorProxyState {
 /// Stop the proxy process if this app started it.
 #[tauri::command]
 pub async fn cursor_proxy_stop(state: State<'_, CursorProxyState>) -> Result<(), String> {
-    crate::app_lock::require_unlocked_async().await?;
-    stop_managed_child(&state).await;
-    Ok(())
+    crate::panic_guard::run_guarded_async("cursor_proxy_stop", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        stop_managed_child(&state).await;
+        Ok(())
+    })
+    .await
 }
 
 #[cfg(test)]

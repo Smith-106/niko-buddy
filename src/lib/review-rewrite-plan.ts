@@ -10,7 +10,7 @@ import {
   type DashboardIssueAnchor,
   type DashboardIssueRewriteBackup,
 } from "@/lib/dashboard-issue-actions"
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type { LlmConfig } from "@/stores/wiki-store"
 
 export interface ReviewRewriteEdit {
@@ -308,7 +308,7 @@ export async function generateReviewRewriteEdits(
   })
 
   let rawResponse = ""
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     messages,
     {
@@ -321,6 +321,8 @@ export async function generateReviewRewriteEdits(
       },
     },
     options.signal,
+    undefined,
+    { source: "ReviewRewritePlan" },
   )
 
   const parsed = parseReviewRewritePlan(rawResponse)

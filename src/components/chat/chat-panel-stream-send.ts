@@ -512,7 +512,7 @@ export function forceStopConversationStream(
   }
 }
 
-/** 执行 ingest 写入 Wiki 并在项目状态刷新失败时静默降级 */
+/** 执行 ingest 写入 Wiki 并在项目状态刷新失败时记录警告并降级 */
 export async function runWriteIngestToWiki(params: {
   pp: string
   llmConfig: WikiState["llmConfig"]
@@ -520,7 +520,10 @@ export async function runWriteIngestToWiki(params: {
   await executeIngestWrites(params.pp, params.llmConfig, undefined, undefined)
   try {
     await refreshProjectState(params.pp)
-  } catch {
-    // ignore
+  } catch (err) {
+    logger.warn("ChatPanelStreamSend", "refreshProjectState failed after ingest write", {
+      projectPath: params.pp,
+      error: toErrorMessage(err),
+    })
   }
 }

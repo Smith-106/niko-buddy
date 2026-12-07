@@ -15,7 +15,7 @@ import { parseFrontmatter } from "./frontmatter"
 import { useReviewStore, type ReviewItem } from "@/stores/review-store"
 import { useActivityStore } from "@/stores/activity-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
 import { normalizeReviewTitle } from "@/lib/review-utils"
@@ -252,7 +252,7 @@ async function judgeBatch(
   let hadError = false
 
   try {
-    await streamChat(
+    await streamChatManaged(
       llmConfig,
       [{ role: "user", content: prompt }],
       {
@@ -266,6 +266,8 @@ async function judgeBatch(
         },
       },
       signal,
+      undefined,
+      { source: "SweepReviews" },
     )
   } catch (err) {
     console.warn("[Sweep Reviews] LLM call failed:", toErrorMessage(err))

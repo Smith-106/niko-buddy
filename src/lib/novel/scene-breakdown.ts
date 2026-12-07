@@ -1,6 +1,7 @@
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { getWikiStorePort } from "./host-port"
-import { streamChat, combineAbortSignals, extractJsonArraySpan, isRequestCancelledError, isTransportInactivityError, type ChatMessage, type StreamCallbacks } from "@/lib/llm-client"
+import { combineAbortSignals, extractJsonArraySpan, isRequestCancelledError, isTransportInactivityError, type ChatMessage, type StreamCallbacks } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { createDirectory, deleteFile, writeFileAtomic, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -311,11 +312,11 @@ export async function runSceneBreakdown(
   const traceRunId = injectedStore?.traceRunId?.trim() || undefined
 
   try {
-    await streamChat(llmConfig, messages, streamCallbacks, combinedSignal, {
+    await streamChatManaged(llmConfig, messages, streamCallbacks, combinedSignal, {
       temperature: getNovelRoleTemperature("planner"),
       reasoning: { mode: (injectedStore?.novelConfig ?? getWikiStorePort().getState().novelConfig).reviewReasoningEffort ?? "high" },
       ...(traceRunId ? { traceRunId } : {}),
-    })
+    }, { source: "SceneBreakdown" })
   } catch (error) {
     // PAT-DC1: sanitize. The thrown error from streamChat may carry provider
     // URL / auth detail; rethrow a generic message-only error so the chat-panel

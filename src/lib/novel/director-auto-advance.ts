@@ -555,10 +555,10 @@ async function defaultProse(
   prompt: string,
   signal?: AbortSignal,
 ): Promise<string> {
-  const { streamChat } = await import("@/lib/llm-client")
+  const { streamChatManaged } = await import("@/lib/llm-stream")
   let text = ""
   let failure: Error | null = null
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     [
       { role: "system", content: DIRECTOR_PROSE_SYSTEM_PROMPT },
@@ -574,6 +574,8 @@ async function defaultProse(
       },
     },
     signal,
+    undefined,
+    { source: "DirectorAutoAdvance" },
   )
   if (failure) throw failure
   return text

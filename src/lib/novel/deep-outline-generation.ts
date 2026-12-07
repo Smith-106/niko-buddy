@@ -1,5 +1,6 @@
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
-import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
+import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
+import { createManagedStreamChat } from "@/lib/llm-stream"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import { formatStageThinking, ensureString } from "./chapter-utils"
 import { resolveTaskExtraPrompt } from "./task-customization"
@@ -48,7 +49,7 @@ export interface DeepOutlineGenerationDeps {
 }
 
 const defaultDeps: DeepOutlineGenerationDeps = {
-  streamChat,
+  streamChat: createManagedStreamChat("DeepOutlineGeneration"),
 }
 
 export async function runDeepOutlineGeneration(

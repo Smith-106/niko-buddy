@@ -13,7 +13,8 @@
  */
 
 import type { LlmConfig } from "@/types/app-config"
-import { streamChat, type ChatMessage } from "@/lib/llm-client"
+import type { ChatMessage } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type {
   ExtractionResult,
   StoryFramework,
@@ -257,7 +258,7 @@ function collectStream(
 ): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     let response = ""
-    streamChat(
+    streamChatManaged(
       llmConfig,
       messages,
       {
@@ -271,6 +272,9 @@ function collectStream(
           reject(err)
         },
       },
+      undefined,
+      undefined,
+      { source: "StorySimFrameworkGenerator" },
     ).catch((err) => {
       reject(err instanceof Error ? err : new Error(String(err)))
     })

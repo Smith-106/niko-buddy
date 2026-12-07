@@ -299,10 +299,12 @@ describe("failover 与错误透传", () => {
   it("onError 回调失败显式抛出并触发单智能体回退，不再静默返回空串", async () => {
     mockStreamChat.mockReset()
     mockStreamChatWithFailover.mockReset()
-    mockStreamChatWithFailover.mockImplementation(async (_config, _messages, callbacks) => {
-      callbacks.onError(new Error("upstream 502"))
-    })
-    mockStreamChat.mockImplementation(async (_config, _messages, callbacks) => {
+    mockStreamChatWithFailover.mockImplementation(async (_config, messages, callbacks) => {
+      const prompt = String(messages[0]?.content ?? "")
+      if (prompt.includes("你是大纲子智能体")) {
+        callbacks.onError(new Error("upstream 502"))
+        return
+      }
       callbacks.onToken("## 回退大纲\n第一卷：容灾恢复")
       callbacks.onDone?.()
     })
@@ -314,7 +316,9 @@ describe("failover 与错误透传", () => {
       plan: makePlan(),
     })
 
-    expect(mockStreamChatWithFailover).toHaveBeenCalledTimes(4)
+    // 多智能体阶段 4 次失败后进入单智能体回退（DeepOutlineGeneration 同样尊重 failover：brief/draft/selfCheck 共 3 次）
+    expect(mockStreamChatWithFailover).toHaveBeenCalledTimes(7)
+    expect(mockStreamChat).not.toHaveBeenCalled()
     expect(result.mode).toBe("single-agent-fallback")
     expect(result.failedAgents).toEqual(["a1", "a2"])
     expect(result.finalText).toContain("容灾恢复")

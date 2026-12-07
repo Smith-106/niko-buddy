@@ -6,7 +6,8 @@ import { flushStreamingContent, useOutlineChatStore, type OutlineChatMessage } f
 import { normalizePath } from "@/lib/path-utils"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { readFile, writeFileAtomic, listDirectory, createDirectory, fileExists } from "@/commands/fs"
-import { streamChat, type ChatMessage } from "@/lib/llm-client"
+import { type ChatMessage } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { finalizeStructuredMarkdownMessage, isDraftChapterFile, repairMarkdownFormatWithAi, OUTLINE_SECTION_GENERATION_CONFIGS, runDeepOutlineGeneration, resolveNovelModel } from "@/lib/novel"
 import { toast } from "@/lib/toast"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
@@ -375,7 +376,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
           appendToResult("</think>")
         }
 
-        await streamChat(effectiveLlmConfig, chatMessages, {
+        await streamChatManaged(effectiveLlmConfig, chatMessages, {
           onToken: (token) => {
             closeReasoning()
             appendToResult(token)
@@ -387,7 +388,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
           onError: () => {
             closeReasoning()
           },
-        }, controller.signal, { reasoning: resolveUserVisibleReasoning(effectiveLlmConfig.reasoning) })
+        }, controller.signal, { reasoning: resolveUserVisibleReasoning(effectiveLlmConfig.reasoning) }, { source: "OutlineChatPanel" })
       } else {
         await runDeepOutlineGeneration(
           {

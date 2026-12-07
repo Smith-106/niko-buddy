@@ -1,5 +1,5 @@
 import type { ChatMessage } from "@/lib/llm-client"
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type { LlmConfig } from "@/types/app-config"
 import type {
   AgentChatMessage,
@@ -221,7 +221,7 @@ export async function interviewAgent(
     let reasoningContent = ""
     let streamError: Error | null = null
 
-    await streamChat(
+    await streamChatManaged(
       llmConfig,
       messages,
       {
@@ -238,6 +238,8 @@ export async function interviewAgent(
         },
       },
       signal,
+      undefined,
+      { source: "StorySimAgentInterview" },
     )
 
     if (streamError) {

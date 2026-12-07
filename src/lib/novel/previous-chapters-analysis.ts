@@ -1,6 +1,7 @@
 import type { LlmConfig } from "@/types/app-config"
 import { readFile } from "@/commands/fs"
-import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS } from "@/lib/llm-client"
+import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { getNovelRoleTemperature } from "./model-resolver"
 
@@ -58,7 +59,7 @@ export async function analyzePreviousChapters(
   let analysis = ""
   const normalizedTraceRunId = traceRunId?.trim() || undefined
 
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     [{ role: "user", content: analysisPrompt }],
     {
@@ -71,6 +72,7 @@ export async function analyzePreviousChapters(
       temperature: getNovelRoleTemperature("planner"),
       ...(normalizedTraceRunId ? { traceRunId: normalizedTraceRunId } : {}),
     },
+    { source: "PreviousChaptersAnalysis" },
   )
 
   return analysis.trim()

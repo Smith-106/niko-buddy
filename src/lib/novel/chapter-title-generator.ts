@@ -1,5 +1,6 @@
 import type { LlmConfig } from "@/types/app-config"
-import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
+import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { isRichChapterTitle, resolveChapterTitle } from "./chapter-typography"
 import { toErrorMessage } from "@/lib/utils"
 
@@ -51,7 +52,7 @@ ${contentPreview}
   const tokens: string[] = []
   let streamError: Error | null = null
 
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     messages,
     {
@@ -67,6 +68,7 @@ ${contentPreview}
       max_tokens: 100,
       ...(traceRunId ? { traceRunId } : {}),
     },
+    { source: "ChapterTitleGenerator" },
   )
 
   if (streamError) {

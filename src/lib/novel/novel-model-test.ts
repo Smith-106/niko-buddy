@@ -51,6 +51,7 @@ export async function testNovelModel(
   let content = ""
   let streamError: Error | null = null
 
+  // stream-chat-allow-raw: 写作角色模型连通性探测，禁止 failover 掩盖目标模型故障
   await streamChat(
     effectiveConfig,
     [{ role: "user", content: TEST_PROMPTS[taskType] }],

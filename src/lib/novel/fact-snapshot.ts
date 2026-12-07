@@ -553,7 +553,8 @@ export async function verifyFactCheckLlm(
 
   try {
     const { resolveNovelModel } = await import("./model-resolver")
-    const { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS } = await import("@/lib/llm-client")
+    const { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS } = await import("@/lib/llm-client")
+    const { streamChatManaged } = await import("@/lib/llm-stream")
     const { hasUsableLlm } = await import("@/lib/has-usable-llm")
 
     // ISS-20260709-023: 注入优先, 缺省回退 store（向后兼容）
@@ -608,7 +609,7 @@ ${itemsText}`
     ]
 
     let response = ""
-    await streamChat(
+    await streamChatManaged(
       llmConfig,
       messages,
       {
@@ -623,6 +624,8 @@ ${itemsText}`
       signal
         ? combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS))
         : AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS),
+      undefined,
+      { source: "FactSnapshot" },
     )
 
     const jsonMatch = response.match(/\[[\s\S]*\]/)

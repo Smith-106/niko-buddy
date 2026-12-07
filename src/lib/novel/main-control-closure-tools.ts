@@ -532,7 +532,7 @@ async function runDefaultIsolatedReview(
       "draft_record_review 缺少可用独立评审模型配置（且未注入 runIsolatedReview），拒绝自证通过",
     )
   }
-  const { streamChat } = await import("@/lib/llm-client")
+  const { streamChatManaged } = await import("@/lib/llm-stream")
   // 硬约束：构造全新的 2 条消息数组，绝不传入任何主控写手历史会话。
   const isolatedMessages: AgentMessage[] = [
     { role: "system", content: ISOLATED_REVIEWER_SYSTEM_PROMPT },
@@ -540,7 +540,7 @@ async function runDefaultIsolatedReview(
   ]
   let responseText = ""
   let streamError: Error | undefined
-  await streamChat(
+  await streamChatManaged(
     input.llmConfig,
     isolatedMessages,
     {
@@ -553,6 +553,8 @@ async function runDefaultIsolatedReview(
       },
     },
     input.signal,
+    undefined,
+    { source: "MainControlIsolatedReview" },
   )
   if (streamError) {
     throw streamError

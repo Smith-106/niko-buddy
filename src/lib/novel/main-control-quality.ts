@@ -14,7 +14,7 @@ import type { RunDeepChapterGeneration } from "@/lib/agent/tools/run-chapter-wor
 import type { LlmConfig } from "@/types/app-config"
 import { runSixDimensionReview, reviewChapterDimension, SIX_REVIEW_DIMENSIONS } from "./dimension-review-adapter"
 import type { ContextPack } from "./context-engine"
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 
 export interface MainControlQualityOptions {
   projectPath: string
@@ -68,7 +68,7 @@ async function realSixDimScore(options: MainControlQualityOptions, content: stri
 async function realRevise(options: MainControlQualityOptions, content: string, brief: string): Promise<string> {
   let text = ""
   let failure: Error | undefined
-  await streamChat(
+  await streamChatManaged(
     options.llmConfig,
     [
       { role: "system", content: REVISE_SYSTEM_PROMPT },
@@ -84,6 +84,8 @@ async function realRevise(options: MainControlQualityOptions, content: string, b
       },
     },
     options.signal,
+    undefined,
+    { source: "MainControlQuality" },
   )
   if (failure) throw failure
   const revised = stripCodeFence(text)

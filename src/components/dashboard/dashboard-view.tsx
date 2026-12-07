@@ -27,7 +27,7 @@ import { DebtBoardView } from "./debt-board-view"
 import { DoctorPanel } from "./doctor-panel"
 import { TextTransformPreviewDialog } from "@/components/novel/text-transform-preview-dialog"
 import { MeterBar, StatusChip } from "@/components/ui/status-visuals"
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import {
   applyDashboardRewriteToMarkdown,
@@ -424,7 +424,7 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
     let rawResponse = ""
 
     try {
-      await streamChat(
+      await streamChatManaged(
         llmConfig,
         item.source === "factcheck"
           ? buildFactCheckInsertMessages(
@@ -494,8 +494,7 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
             setRewriteError(safe || t("dashboard.rewrite.errorFallback"))
             setRewriteBusyId(null)
           },
-        },
-      )
+        }, undefined, undefined, { source: "DashboardView" })
     } catch (err) {
       // F-16 (CWE-532 / PAT-DC1-MSG-UI): catch-path twin of onError above.
       const raw = toErrorMessage(err)

@@ -31,8 +31,10 @@ import {
 } from "./deep-chapter-prompts"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
 import { buildLiteraryContractPromptBlock } from "./literary-contract"
+import { logger } from "@/lib/utils"
 import { runFullReviewWithSixDim } from "./deep-chapter-review"
 import { runReviewAndRepair } from "./deep-chapter-review-repair"
+import { loadCharacterProperNounContext } from "./deep-chapter-review-repair-helpers"
 import { THRILL_PACING_DIRECTIVE_HEADER } from "./thrill-pacing-repair"
 
 // ---- 文件 IO 统一 mock：缺省 ENOENT 空项目（与 deep-chapter-generation.spec 同口径） ----
@@ -438,12 +440,42 @@ describe("runReviewAndRepair 平台期早退", () => {
     expect(thinking.join("\n")).toContain("平台期提前停止")
   })
 
-  it("结构探测器抛错时降级为空信号，不中断返修早退", async () => {
+  it("结构探测器抛错时记录 logger.warn 并降级为空信号，不中断返修早退", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
     slopStub.throwOnChorus = true
     const { result, thinking } = await runRepair({ errCalls: 3 })
     expect(result.retryCount).toBe(3)
     expect(result.manualHandoff).toBe(false)
     expect(thinking.join("\n")).toContain("平台期提前停止")
+    expect(warnSpy).toHaveBeenCalledWith(
+      "DeepChapterReviewRepair",
+      "collectPlateauStructuralFlags failed; degrading to empty flags",
+      expect.objectContaining({ error: expect.stringContaining("detector boom") }),
+    )
+    warnSpy.mockRestore()
+  })
+
+  it("loadCharacterProperNounContext 读取角色状态失败时记录 logger.warn 并降级为 activeEntities", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    fsReadFileMock.mockRejectedValueOnce(new Error("EACCES: character-states locked"))
+    const res = await loadCharacterProperNounContext("/P", 3, {
+      ...CONTEXT_PACK,
+      activeEntities: [{ entityId: "e1", name: "沈照", type: "character" }],
+    } as ContextPack)
+    expect(res).toEqual({
+      plateauCharacterNames: [],
+      knownProperNouns: ["沈照"],
+    })
+    expect(warnSpy).toHaveBeenCalledWith(
+      "DeepChapterReviewRepair",
+      "loadCharacterProperNounContext failed; degrading to activeEntities only",
+      expect.objectContaining({
+        projectPath: "/P",
+        chapterNumber: 3,
+        error: expect.stringContaining("EACCES"),
+      }),
+    )
+    warnSpy.mockRestore()
   })
 })
 

@@ -787,20 +787,25 @@ fn require_home_dir() -> Result<PathBuf, String> {
 pub async fn writer_plugin_status(
     project_path: Option<String>,
 ) -> Result<WriterPluginStatus, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    if let Some(p) = project_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        crate::fs_scope::assert_path(Path::new(p), crate::fs_scope::Access::Read)?;
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        let home = require_home_dir()?;
-        status_in(&home, project_path.as_deref())
+    crate::panic_guard::run_guarded_async("writer_plugin_status", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        if let Some(p) = project_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            crate::fs_scope::assert_path(Path::new(p), crate::fs_scope::Access::Read)?;
+        }
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("writer_plugin_status", || {
+                let home = require_home_dir()?;
+                status_in(&home, project_path.as_deref())
+            })
+        })
+        .await
+        .map_err(|e| format!("writer_plugin_status task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("writer_plugin_status task join error: {e}"))?
 }
 
 #[tauri::command]
@@ -808,28 +813,38 @@ pub async fn writer_plugin_sync_project(
     project_path: String,
     include_claude_md: Option<bool>,
 ) -> Result<WriterPluginSyncResult, String> {
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-    let include_claude = include_claude_md.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || {
-        let home = require_home_dir()?;
-        sync_project_in(&home, &project_path, include_claude)
+    crate::panic_guard::run_guarded_async("writer_plugin_sync_project", async move {
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+        let include_claude = include_claude_md.unwrap_or(false);
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("writer_plugin_sync_project", || {
+                let home = require_home_dir()?;
+                sync_project_in(&home, &project_path, include_claude)
+            })
+        })
+        .await
+        .map_err(|e| format!("writer_plugin_sync_project task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("writer_plugin_sync_project task join error: {e}"))?
 }
 
 #[tauri::command]
 pub async fn writer_plugin_install_global(
     enable: Option<bool>,
 ) -> Result<WriterPluginGlobalResult, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let enabled = enable.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || {
-        let home = require_home_dir()?;
-        install_global_in(&home, enabled)
+    crate::panic_guard::run_guarded_async("writer_plugin_install_global", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let enabled = enable.unwrap_or(false);
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("writer_plugin_install_global", || {
+                let home = require_home_dir()?;
+                install_global_in(&home, enabled)
+            })
+        })
+        .await
+        .map_err(|e| format!("writer_plugin_install_global task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("writer_plugin_install_global task join error: {e}"))?
 }
 
 #[cfg(test)]

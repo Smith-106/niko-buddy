@@ -104,6 +104,7 @@ export async function captionImage(
   const tokens: string[] = []
   let streamError: Error | null = null
 
+  // stream-chat-allow-raw: 多模态 base64 图片识图，claude-code CLI 不等价支持图片块
   await streamChat(
     llmConfig,
     messages,

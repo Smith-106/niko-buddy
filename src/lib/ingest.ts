@@ -57,7 +57,7 @@ import {
   tryReadFile,
   type IngestActivityPort,
 } from "./ingest-helpers"
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useChatStore } from "@/stores/chat-store"
@@ -620,7 +620,7 @@ export async function startIngest(
 
   let accumulated = ""
 
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     [
       { role: "system", content: systemPrompt },
@@ -643,6 +643,8 @@ export async function startIngest(
       },
     },
     signal,
+    undefined,
+    { source: "IngestStart" },
   )
 }
 
@@ -675,7 +677,7 @@ export async function executeIngestWrites(
 
   let accumulated = ""
 
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     [{ role: "system", content: systemPrompt }, ...conversationHistory],
     {
@@ -695,6 +697,8 @@ export async function executeIngestWrites(
       },
     },
     signal,
+    undefined,
+    { source: "IngestWrites" },
   )
 
   const writePlan = buildIngestWritePlan(pp, accumulated)

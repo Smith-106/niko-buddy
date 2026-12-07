@@ -93,6 +93,7 @@ async function runChatTest(config: LlmConfig, prompt: string): Promise<LlmModelT
   let content = ""
   let streamError: Error | null = null
 
+  // stream-chat-allow-raw: 设置页模型连通性探测，禁止 failover 掩盖目标模型故障
   await streamChat(
     resolved.config,
     [{ role: "user", content: prompt }],

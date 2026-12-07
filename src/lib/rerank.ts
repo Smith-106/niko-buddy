@@ -1,4 +1,4 @@
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { useWikiStore, type LlmConfig, type RerankConfig } from "@/stores/wiki-store"
 import { isRerankCapableEndpoint, requestDirectRerank } from "@/lib/rerank-api"
 import { resolveDefaultModel } from "@/lib/novel/model-resolver"
@@ -287,7 +287,7 @@ async function runLlmJsonRerank<T extends RerankCandidate>(
   let content = ""
   let streamErrorMessage: string | null = null
 
-  await streamChat(modelConfig, [{ role: "user", content: prompt }], {
+  await streamChatManaged(modelConfig, [{ role: "user", content: prompt }], {
     onToken: (token) => {
       content += token
     },
@@ -299,6 +299,8 @@ async function runLlmJsonRerank<T extends RerankCandidate>(
     temperature: 0,
     max_tokens: 1200,
     utilityRole: "rerank",
+  }, {
+    source: "Rerank",
   })
 
   if (streamErrorMessage) {

@@ -9,7 +9,8 @@
  */
 
 import { listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
-import { makeRequestCancelledError, streamChat } from "@/lib/llm-client"
+import { makeRequestCancelledError } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { normalizePath } from "@/lib/path-utils"
 import { replaceWholeChapterBodyIfUnchanged } from "@/lib/chapter-selection"
@@ -118,7 +119,7 @@ async function streamChatToText(
 ): Promise<string> {
   let result = ""
   let failure: Error | null = null
-  await streamChat(
+  await streamChatManaged(
     config,
     messages,
     {
@@ -131,6 +132,8 @@ async function streamChatToText(
       },
     },
     signal,
+    undefined,
+    { source: "DeAiBatchScheduler" },
   )
   if (failure) throw failure
   // LL-2: transport 在用户中止时可能仍以 onDone 收尾（HTTP/CLI 两路均见）。

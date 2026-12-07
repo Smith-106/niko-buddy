@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
+import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { resolveDefaultModel } from "@/lib/novel/model-resolver"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { getWikiStorePort } from "./host-port"
@@ -120,11 +121,11 @@ async function runAuraModelPrompt(
     ? combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS))
   /* v8 ignore stop */
     : AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)
-  await streamChat(llmConfig, messages, {
+  await streamChatManaged(llmConfig, messages, {
     onToken: (token) => { result += token },
     onDone: () => {},
     onError: (error) => { streamError = error },
-  }, combinedSignal)
+  }, combinedSignal, undefined, { source: "CharacterAuraResearch" })
   if (streamError) throw streamError
   return result.trim()
 }

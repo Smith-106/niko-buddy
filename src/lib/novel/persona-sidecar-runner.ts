@@ -16,9 +16,9 @@ import { createDirectory, writeFileAtomic } from "@/commands/fs"
 import {
   combineAbortSignals,
   DEFAULT_LLM_REQUEST_TIMEOUT_MS,
-  streamChat,
   type StreamCallbacks,
 } from "@/lib/llm-client"
+import { createManagedStreamChat } from "@/lib/llm-stream"
 import type { LlmConfig } from "@/types/app-config"
 import { normalizePath } from "@/lib/path-utils"
 import {
@@ -175,7 +175,7 @@ async function callPersonaLlm(
       ? AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)
       : undefined,
   )
-  const call = input.llmCall ?? streamChat
+  const call = input.llmCall ?? createManagedStreamChat("PersonaSidecar")
   await call(input.llmConfig, messages, callbacks, combined)
   return acc
 }

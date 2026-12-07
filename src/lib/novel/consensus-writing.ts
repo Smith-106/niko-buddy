@@ -1,6 +1,7 @@
 import type { LlmConfig } from "@/types/app-config"
 import type { ChatMessage } from "@/lib/llm-client"
-import { streamChat, combineAbortSignals, isRequestCancelledError } from "@/lib/llm-client"
+import { combineAbortSignals, isRequestCancelledError } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import {
   runDeepChapterGeneration,
   type DeepChapterGenerationCallbacks,
@@ -138,7 +139,7 @@ async function evaluateDraft(
   ]
   let text = ""
   let streamError: unknown = null
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     messages,
     {
@@ -157,6 +158,7 @@ async function evaluateDraft(
       temperature: getNovelRoleTemperature("review"),
       reasoning: { mode: input.novelConfig.reviewReasoningEffort ?? "high" },
     },
+    { source: "ConsensusWriting" },
   )
   if (signal?.aborted) throw new Error(CONSENSUS_ABORT_MESSAGE)
   const readStreamError = (): unknown => streamError

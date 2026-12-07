@@ -317,10 +317,10 @@ async function defaultComplete(
   messages: Array<{ role: "system" | "user"; content: string }>,
   signal?: AbortSignal,
 ): Promise<string> {
-  const { streamChat } = await import("@/lib/llm-client")
+  const { streamChatManaged } = await import("@/lib/llm-stream")
   let text = ""
   let failure: Error | null = null
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     messages,
     {
@@ -333,6 +333,8 @@ async function defaultComplete(
       },
     },
     signal,
+    undefined,
+    { source: "DirectorStageGeneration" },
   )
   if (failure) throw failure
   return text

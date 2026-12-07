@@ -12,7 +12,7 @@ import {
 import { formatOperationError } from "@/lib/format-operation-error"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { buildDeAiRewriteMessages, resolveDefaultModel } from "@/lib/novel"
 import { toErrorMessage } from "@/lib/utils"
 import { DE_AI_SELECTION_TIMEOUT_MS, selectionTimeoutMessage } from "./preview-panel-helpers"
@@ -111,7 +111,7 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
 
     let result = ""
     try {
-      await streamChat(
+      await streamChatManaged(
         llmConfig,
         action === "polish"
           ? buildPolishSelectionMessages(selection.text)
@@ -155,9 +155,7 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
             const safe = raw.replace(/https?:\/\/[^\s"']+/g, "[url]").replace(/(Bearer|Authorization|api[-_]?key)\s*[:=]?\s*[^\s"']+/gi, "[redacted]")
             setSaveStatus(`${actionLabel}失败：${safe}`)
           },
-        },
-        controller.signal,
-      )
+        }, controller.signal, undefined, { source: "PreviewSelectionTransform" })
     } catch (err) {
       // F-16 (CWE-532 / PAT-DC1-MSG-UI): catch-path twin of onError above.
       clearTimeout(deadline)

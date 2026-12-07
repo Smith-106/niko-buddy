@@ -1,5 +1,5 @@
 import type { ChatMessage } from "@/lib/llm-client"
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type { LlmConfig } from "@/types/app-config"
 import type { StoryNode, TimelineEvent, DirectorScore, DirectorEvaluation } from "./types"
 
@@ -193,7 +193,7 @@ export async function directorEvaluate(
     let result = ""
     let streamError: Error | null = null
 
-    await streamChat(
+    await streamChatManaged(
       llmConfig,
       messages,
       {
@@ -206,6 +206,8 @@ export async function directorEvaluate(
         },
       },
       signal,
+      undefined,
+      { source: "StorySimDirectorAgent" },
     )
 
     if (streamError) throw streamError

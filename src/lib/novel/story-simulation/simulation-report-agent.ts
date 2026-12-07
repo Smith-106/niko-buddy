@@ -1,5 +1,5 @@
 import type { ChatMessage } from "@/lib/llm-client"
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type { LlmConfig } from "@/types/app-config"
 import type {
   CharacterAnalysis,
@@ -31,7 +31,7 @@ async function collectStream(
   let result = ""
   let streamError: Error | null = null
 
-  await streamChat(
+  await streamChatManaged(
     config,
     messages,
     {
@@ -44,6 +44,8 @@ async function collectStream(
       },
     },
     signal,
+    undefined,
+    { source: "StorySimReportAgent" },
   )
 
   if (streamError) throw streamError

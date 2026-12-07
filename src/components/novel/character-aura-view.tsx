@@ -4,7 +4,8 @@ import { AlertTriangle, Link2, Plus, Sparkles, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
-import { streamChat, type ChatMessage } from "@/lib/llm-client"
+import { type ChatMessage } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { bindCharacterAura, buildCharacterAuraContext, BUILT_IN_CHARACTER_AURAS, createCustomCharacterAuraSkill, deleteCustomCharacterAura, forkBuiltInCharacterAura, getCharacterAuraBindings, listBindableNovelCharacters, listCharacterAuras, unbindCharacterAura, updateCustomCharacterAura } from "@/lib/novel/character"
 import { buildContextPack, contextPackToPrompt } from "@/lib/novel/context"
 import { resolveNovelModel } from "@/lib/novel/tools"
@@ -330,7 +331,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
       ]
       let preview = ""
       let streamError: Error | null = null
-      await streamChat(
+      await streamChatManaged(
         effectiveConfig,
         messages,
         {
@@ -341,10 +342,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
           onError: (error) => {
             streamError = error
           },
-        },
-        AbortSignal.timeout(120000),
-        { temperature: 0.7 },
-      )
+        }, AbortSignal.timeout(120000), { temperature: 0.7 }, { source: "CharacterAuraView" })
       if (streamError) throw streamError
       // 项目已切换：丢弃过期预览，避免旧项目灵魂预览写进新项目状态。
       /* v8 ignore next */

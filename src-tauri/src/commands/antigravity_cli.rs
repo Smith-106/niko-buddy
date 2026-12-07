@@ -251,8 +251,11 @@ pub async fn do_antigravity_cli_detect() -> Result<DetectResult, String> {
 
 #[tauri::command]
 pub async fn antigravity_cli_detect() -> Result<DetectResult, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    do_antigravity_cli_detect().await
+    crate::panic_guard::run_guarded_async("antigravity_cli_detect", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        do_antigravity_cli_detect().await
+    })
+    .await
 }
 
 #[cfg(test)]

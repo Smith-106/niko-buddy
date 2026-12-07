@@ -1,4 +1,4 @@
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { toErrorMessage } from "@/lib/utils"
 import type { LlmConfig } from "@/types/app-config"
 import type { ChatMessage } from "@/lib/llm-client"
@@ -132,15 +132,22 @@ ${characters.join("、")}
   let streamError: Error | null = null
 
   try {
-    await streamChat(llmConfig, messages, {
-      onToken: (token) => {
-        result += token
+    await streamChatManaged(
+      llmConfig,
+      messages,
+      {
+        onToken: (token) => {
+          result += token
+        },
+        onDone: () => {},
+        onError: (err) => {
+          streamError = err
+        },
       },
-      onDone: () => {},
-      onError: (err) => {
-        streamError = err
-      },
-    })
+      undefined,
+      undefined,
+      { source: "StorySimEventPool" },
+    )
 
     // TS 控制流将回调赋值的 streamError 收窄为 null（回调未同步执行），经闭包读取保留 Error|null 类型。
     const readStreamError = (): Error | null => streamError

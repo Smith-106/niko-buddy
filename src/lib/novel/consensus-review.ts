@@ -1,7 +1,8 @@
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { getWikiStorePort } from "./host-port"
 import type { ContextPack } from "@/lib/novel/context-engine"
-import { streamChat, combineAbortSignals, isRequestCancelledError, type ChatMessage } from "@/lib/llm-client"
+import { combineAbortSignals, isRequestCancelledError, type ChatMessage } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import {
   buildDimensionReviewPrompt,
   DIMENSION_REVIEW_JSON_SCHEMA,
@@ -100,7 +101,7 @@ async function debateCall(
   ]
   let result = ""
   let streamError: unknown = null
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     messages,
     {
@@ -123,6 +124,7 @@ async function debateCall(
       ...(promptCacheKey ? { promptCacheKey } : {}),
       ...(traceRunId ? { traceRunId } : {}),
     },
+    { source: "ConsensusReview" },
   )
   if (signal?.aborted) throw new Error(CONSENSUS_ABORT_MESSAGE)
   const readStreamError = (): unknown => streamError

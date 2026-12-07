@@ -1,5 +1,5 @@
 import { readFile, listDirectory } from "@/commands/fs"
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
@@ -390,7 +390,7 @@ export async function runSemanticLint(
   let raw = ""
   let hadError = false
 
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     [{ role: "user", content: prompt }],
     {
@@ -411,6 +411,9 @@ export async function runSemanticLint(
         })
       },
     },
+    undefined,
+    undefined,
+    { source: "WikiLint" },
   )
 
   if (hadError) return []

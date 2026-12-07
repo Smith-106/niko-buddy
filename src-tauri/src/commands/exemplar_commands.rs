@@ -162,13 +162,20 @@ pub async fn mark_style_exemplar(
     project_path: String,
     mark: MarkStyleExemplarInput,
 ) -> Result<(), String> {
-    validate_mark_type(&mark.mark_type)?;
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-    let pp = project_path.clone();
-    let mk = mark.clone();
-    tauri::async_runtime::spawn_blocking(move || do_mark_style_exemplar(&pp, &mk))
+    crate::panic_guard::run_guarded_async("mark_style_exemplar", async move {
+        validate_mark_type(&mark.mark_type)?;
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+        let pp = project_path.clone();
+        let mk = mark.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("mark_style_exemplar", || {
+                do_mark_style_exemplar(&pp, &mk)
+            })
+        })
         .await
         .map_err(|e| format!("mark_style_exemplar blocking task join error: {e}"))?
+    })
+    .await
 }
 
 /// Core logic for `load_style_exemplars`, callable from both Tauri commands
@@ -187,11 +194,16 @@ pub fn do_load_style_exemplars(project_path: &str) -> Result<Vec<StyleExemplarRe
 pub async fn load_style_exemplars(
     project_path: String,
 ) -> Result<Vec<StyleExemplarRecord>, String> {
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-    let pp = project_path.clone();
-    tauri::async_runtime::spawn_blocking(move || do_load_style_exemplars(&pp))
+    crate::panic_guard::run_guarded_async("load_style_exemplars", async move {
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+        let pp = project_path.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("load_style_exemplars", || do_load_style_exemplars(&pp))
+        })
         .await
         .map_err(|e| format!("load_style_exemplars blocking task join error: {e}"))?
+    })
+    .await
 }
 
 /// Core logic for `delete_style_exemplar`（③-6 审计补齐：标记后只增不减）。
@@ -235,12 +247,19 @@ pub async fn delete_style_exemplar(
     project_path: String,
     exemplar_id: String,
 ) -> Result<(), String> {
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-    let pp = project_path.clone();
-    let id = exemplar_id.clone();
-    tauri::async_runtime::spawn_blocking(move || do_delete_style_exemplar(&pp, &id))
+    crate::panic_guard::run_guarded_async("delete_style_exemplar", async move {
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+        let pp = project_path.clone();
+        let id = exemplar_id.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("delete_style_exemplar", || {
+                do_delete_style_exemplar(&pp, &id)
+            })
+        })
         .await
         .map_err(|e| format!("delete_style_exemplar blocking task join error: {e}"))?
+    })
+    .await
 }
 
 #[cfg(test)]

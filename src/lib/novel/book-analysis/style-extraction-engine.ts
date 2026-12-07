@@ -9,7 +9,8 @@
 import type { LlmConfig } from "@/types/app-config"
 import { readFile, writeFile } from "@/commands/fs"
 import { joinPath } from "@/lib/path-utils"
-import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
+import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type { BookStyleProfile } from "./types"
 import { loadChapterList, loadMetadata } from "./analysis-engine"
 import {
@@ -119,7 +120,7 @@ export async function analyzeWritingStyle(
 
   let result = ""
   let streamError: Error | null = null
-  await streamChat(
+  await streamChatManaged(
     llmConfig,
     messages,
     {
@@ -129,6 +130,7 @@ export async function analyzeWritingStyle(
     },
     combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)),
     { reasoning: llmConfig.reasoning },
+    { source: "StyleExtractionEngine" },
   )
   if (signal?.aborted) throw new Error("用户取消提取")
   if (streamError) throw streamError

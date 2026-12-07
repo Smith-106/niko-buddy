@@ -1,6 +1,7 @@
 import {createDirectory, fileExists, listDirectory, readFile, writeFilesAtomic} from "@/commands/fs"
 import { buildWikiGraph, type GraphNode, type CommunityInfo } from "@/lib/wiki-graph"
-import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type StreamCallbacks } from "@/lib/llm-client"
+import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type StreamCallbacks } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { resolveNovelModel } from "@/lib/novel/model-resolver"
 import { indexCommunitySummary, searchByEmbedding } from "@/lib/embedding"
@@ -313,7 +314,7 @@ ${memberContents.join("\n\n")}
   const communitySignal = signal
     ? combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS))
     : AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)
-  await streamChat(llmConfig, messages, callbacks, communitySignal)
+  await streamChatManaged(llmConfig, messages, callbacks, communitySignal, undefined, { source: "CommunitySummary" })
   if (streamError) throw streamError
 
   return result.trim() || `社区 ${community.id}：包含 ${community.nodeCount} 个节点（${community.topNodes.join("、")}）。`

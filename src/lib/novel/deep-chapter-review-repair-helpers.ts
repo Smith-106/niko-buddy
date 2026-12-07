@@ -204,7 +204,10 @@ export function collectPlateauStructuralFlags(content: string, characterNames: r
     if (silent.length > 0) {
       flags.push(`静默段×${silent.length}（第${silent.map((s) => `${s.fromPara}-${s.toPara}段`).join("、")}）`)
     }
-  } catch {
+  } catch (err) {
+    logger.warn("DeepChapterReviewRepair", "collectPlateauStructuralFlags failed; degrading to empty flags", {
+      error: toErrorMessage(err),
+    })
     return []
   }
   return flags
@@ -320,7 +323,12 @@ export async function loadCharacterProperNounContext(
     plateauCharacterNames = chars.map((c) => c.characterName).filter((n) => n.length > 0)
     ;({ activeNames: activeCharacterNames, deceasedNames: deceasedCharacterNames } =
       partitionProperNounCharacters(chars, chapterNumber))
-  } catch {
+  } catch (err) {
+    logger.warn("DeepChapterReviewRepair", "loadCharacterProperNounContext failed; degrading to activeEntities only", {
+      projectPath,
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
     plateauCharacterNames = []
   }
   const deceasedSet = new Set(deceasedCharacterNames)

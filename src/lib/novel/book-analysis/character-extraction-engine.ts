@@ -19,7 +19,8 @@ import type {
 import { readFile, writeFile } from "@/commands/fs"
 import { joinPath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
-import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
+import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { analyzeSixDimensions, DEPTH_DESCRIPTIONS } from "./six-dimension-engine"
 import { stableCharacterId } from "./character-recognition-engine"
 
@@ -129,11 +130,11 @@ ${chapterContent.substring(0, 8000)} ${chapterContent.length > 8000 ? "...(内�
   let response = ""
 
   try {
-    await streamChat(llmConfig, messages, {
+    await streamChatManaged(llmConfig, messages, {
       onToken: (text) => { response += text },
       onDone: () => {},
       onError: (err) => { logger.error("Character Extraction", "LLM error", { error: toErrorMessage(err) }) },
-    }, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)))
+    }, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)), undefined, { source: "CharacterExtractionIdentify" })
 
     // 解析 JSON（jsonrepair 容错）
     const data = parseLlmJsonObject(response)
@@ -201,11 +202,11 @@ ${corpus}
   let response = ""
 
   try {
-    await streamChat(llmConfig, messages, {
+    await streamChatManaged(llmConfig, messages, {
       onToken: (text) => { response += text },
       onDone: () => {},
       onError: (err) => { logger.error("Character Extraction", "LLM error", { error: toErrorMessage(err) }) },
-    }, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)))
+    }, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)), undefined, { source: "CharacterExtractionAnalyze" })
 
     // 解析 JSON（jsonrepair 容错）
     const data = parseLlmJsonObject(response)
@@ -500,7 +501,7 @@ export async function extractSingleCharacter(
   // 这里我们额外提供 simple 模式用的 LLM 闭包
   const realLlmCall = async (prompt: string): Promise<string> => {
     let response = ""
-    await streamChat(
+    await streamChatManaged(
       llmConfig,
       [{ role: "user", content: prompt }],
       {
@@ -509,6 +510,8 @@ export async function extractSingleCharacter(
         onError: (err) => { logger.error("single-reextract", "LLM error", { error: toErrorMessage(err) }) },
       },
       combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)),
+      undefined,
+      { source: "CharacterSingleReextract" },
     )
     return response.trim()
   }

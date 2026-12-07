@@ -26,6 +26,8 @@ import {
 import { FILE_MAX_LINES, FUNCTION_MAX_LINES, validateSizeRatchet } from "./check-size-ratchet.mjs"
 import { validateV8IgnoreRatchet } from "./check-v8-ignore-ratchet.mjs"
 import { validateUxGuards } from "./check-ux-guards.mjs"
+import { validatePanicGuardCoverage } from "./check-panic-guard.mjs"
+import { validateStreamChatFacade } from "./check-stream-chat-facade.mjs"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -895,7 +897,7 @@ describe("check-consistency #17: atlas/wave3-ratchet", () => {
 })
 
 describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-ignore-ratchet", () => {
-  it("runs all 20 consistency checks cleanly and passes size-ratchet, v8-ignore-ratchet and ux-guards", () => {
+  it("runs all 22 consistency checks cleanly and passes size-ratchet, v8-ignore-ratchet, ux-guards, panic-guard and stream-chat-facade", () => {
     const logs = []
     const origWrite = process.stdout.write.bind(process.stdout)
     process.stdout.write = (chunk) => {
@@ -911,13 +913,17 @@ describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-i
     const payload = JSON.parse(logs.join(""))
     expect(exitCode).toBe(0)
     expect(payload.ok).toBe(true)
-    expect(payload.results).toHaveLength(20)
+    expect(payload.results).toHaveLength(22)
     const sizeCheck = payload.results.find((r) => r.name === "maintainability/size-ratchet")
     expect(sizeCheck?.ok).toBe(true)
     const v8IgnoreCheck = payload.results.find((r) => r.name === "testing/v8-ignore-ratchet")
     expect(v8IgnoreCheck?.ok).toBe(true)
     const uxCheck = payload.results.find((r) => r.name === "ux/a11y-and-confirm-guards")
     expect(uxCheck?.ok).toBe(true)
+    const panicGuardCheck = payload.results.find((r) => r.name === "rust/panic-guard-coverage")
+    expect(panicGuardCheck?.ok).toBe(true)
+    const streamChatFacadeCheck = payload.results.find((r) => r.name === "ai/stream-chat-facade")
+    expect(streamChatFacadeCheck?.ok).toBe(true)
   }, 120_000)
 
   it("rejects regressions and new violations against limits", () => {
@@ -1021,6 +1027,111 @@ describe("check-consistency #20: ux/a11y-and-confirm-guards", () => {
     expect(res.ok).toBe(false)
     expect(res.details.some((d) => d.includes("data-[state="))).toBe(true)
     expect(res.details.some((d) => d.includes("lang=\"zh-CN\""))).toBe(true)
+  })
+})
+
+describe("check-consistency #21: rust/panic-guard-coverage", () => {
+  it("passes for directly guarded commands and verified delegated helpers", () => {
+    const res = validatePanicGuardCoverage({
+      handlerNames: ["cmd_direct", "cmd_delegated"],
+      delegatedHelpers: { do_delegated: "commands/fs.rs" },
+      rustEntries: [
+        {
+          relPath: "src-tauri/src/commands/fs.rs",
+          content: [
+            "pub async fn do_delegated() -> Result<(), String> { run_guarded_async(\"d\", async { Ok(()) }).await }",
+            "#[tauri::command]",
+            "pub async fn cmd_direct() -> Result<(), String> { run_guarded_async(\"a\", async { Ok(()) }).await }",
+            "#[tauri::command]",
+            "pub async fn cmd_delegated() -> Result<(), String> { do_delegated().await }",
+          ].join("\n"),
+        },
+      ],
+    })
+    expect(res.ok).toBe(true)
+    expect(res.summary.directGuarded).toBe(1)
+    expect(res.summary.delegatedGuarded).toBe(1)
+    expect(res.details).toHaveLength(0)
+  })
+
+  it("rejects unguarded delegated helpers, fake comment/string guards, and missing bodies", () => {
+    const res = validatePanicGuardCoverage({
+      handlerNames: ["cmd_unguarded_helper", "cmd_comment_only", "cmd_missing"],
+      delegatedHelpers: { do_unsafe: "commands/demo.rs" },
+      rustEntries: [
+        {
+          relPath: "src-tauri/src/commands/demo.rs",
+          content: [
+            "fn do_unsafe() -> Result<(), String> { Ok(()) }",
+            "#[tauri::command]",
+            "pub fn cmd_unguarded_helper() -> Result<(), String> { do_unsafe() }",
+            "#[tauri::command]",
+            "pub fn cmd_comment_only() -> Result<(), String> { let _ = \"run_guarded(fake)\"; /* run_guarded(fake) */ Ok(()) }",
+          ].join("\n"),
+        },
+      ],
+    })
+    expect(res.ok).toBe(false)
+    expect(res.details.some((d) => d.includes("cmd_unguarded_helper"))).toBe(true)
+    expect(res.details.some((d) => d.includes("cmd_comment_only"))).toBe(true)
+    expect(res.details.some((d) => d.includes("cmd_missing"))).toBe(true)
+  })
+})
+
+describe("check-consistency #22: ai/stream-chat-facade", () => {
+  it("passes for exempt modules, managed callers, and DI deps.streamChat() calls", () => {
+    const res = validateStreamChatFacade({
+      srcEntries: [
+        { relPath: "src/lib/llm-client.ts", content: "export async function streamChat() {}\nstreamChat()" },
+        { relPath: "src/lib/llm-stream.ts", content: 'import * as llmClient from "./llm-client"\nllmClient.streamChat()' },
+        { relPath: "src/lib/ok-managed.ts", content: 'import { streamChatManaged } from "@/lib/llm-stream"\nstreamChatManaged()' },
+        { relPath: "src/lib/ok-di.ts", content: 'import type { streamChat } from "@/lib/llm-client"\nexport async function f(deps: { streamChat: typeof streamChat }) { await deps.streamChat() }' },
+        {
+          relPath: "src/lib/novel/deep-chapter-generation.ts",
+          content: [
+            'import { streamChat, streamChatWithFailover } from "@/lib/llm-client"',
+            "const run = (config: { claudeCliFailoverEnabled?: boolean }) =>",
+            "  config.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === \"function\"",
+            "    ? streamChatWithFailover()",
+            "    : streamChat()",
+          ].join("\n"),
+        },
+      ],
+    })
+    expect(res.ok).toBe(true)
+    expect(res.details).toHaveLength(0)
+  })
+
+  it("rejects multi-import value imports, dynamic await-import destructuring, bare calls, missing allow-raw comment, and unpaired failover calls", () => {
+    const res = validateStreamChatFacade({
+      srcEntries: [
+        {
+          relPath: "src/lib/bad-multi-import.ts",
+          content: 'import { x } from "./other"\nimport { combineAbortSignals, streamChat } from "@/lib/llm-client"\nexport const y = [x, combineAbortSignals]',
+        },
+        {
+          relPath: "src/lib/bad-dynamic.ts",
+          content: 'export async function go() { const { streamChat } = await import("@/lib/llm-client"); await streamChat() }',
+        },
+        {
+          relPath: "src/lib/vision-caption.ts",
+          content: 'import { streamChat } from "@/lib/llm-client"\nexport const g = streamChat',
+        },
+        {
+          relPath: "src/lib/novel/review-stage-runner.ts",
+          content: [
+            'import { streamChat, streamChatWithFailover } from "@/lib/llm-client"',
+            "export const f = () => streamChat()",
+          ].join("\n"),
+        },
+      ],
+    })
+    expect(res.ok).toBe(false)
+    expect(res.details.some((d) => d.includes("src/lib/bad-multi-import.ts"))).toBe(true)
+    expect(res.details.some((d) => d.includes("src/lib/bad-dynamic.ts:1"))).toBe(true)
+    expect(res.details.some((d) => d.includes("src/lib/vision-caption.ts") && d.includes("stream-chat-allow-raw"))).toBe(true)
+    expect(res.details.some((d) => d.includes("src/lib/novel/review-stage-runner.ts") && d.includes("claudeCliFailoverEnabled"))).toBe(true)
+    expect(res.details.some((d) => d.includes("src/lib/novel/review-stage-runner.ts:2"))).toBe(true)
   })
 })
 

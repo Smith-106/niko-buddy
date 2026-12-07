@@ -21,9 +21,9 @@ import {
   DEFAULT_LLM_REQUEST_TIMEOUT_MS,
   parseJsonResponseWithGate,
   SalvageGateError,
-  streamChat,
   type StreamCallbacks,
 } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import { clearGraphCache } from "@/lib/graph-relevance"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { parseStructuredJsonOutput } from "@/lib/llm-schema-adapter"
@@ -371,10 +371,10 @@ ${sliceChapterForReview(chapterBody)}
         streamError = error
       },
     }
-    await streamChat(llmConfig, messages, callbacks, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)), {
+    await streamChatManaged(llmConfig, messages, callbacks, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)), {
       jsonSchema: SNAPSHOT_EXTRACTION_SCHEMA,
       utilityRole: "extract",
-    })
+    }, { source: "ChapterIngestExtraction" })
     if (streamError) throw streamError
 
     const jsonText = extractJsonObjectFromModelText(result)

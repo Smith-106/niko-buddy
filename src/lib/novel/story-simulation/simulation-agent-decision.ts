@@ -1,5 +1,5 @@
 import type { ChatMessage } from "@/lib/llm-client"
-import { streamChat } from "@/lib/llm-client"
+import { streamChatManaged } from "@/lib/llm-stream"
 import type { LlmConfig } from "@/types/app-config"
 import { buildAgentContext } from "@/lib/novel/story-simulation/agent-profile-builder"
 import { AgentRunner, ModelDoesNotSupportToolsError } from "@/lib/agent/runner"
@@ -144,7 +144,7 @@ export async function collectStream(
   let result = ""
   let streamError: Error | null = null
 
-  await streamChat(
+  await streamChatManaged(
     config,
     messages,
     {
@@ -157,6 +157,8 @@ export async function collectStream(
       },
     },
     signal,
+    undefined,
+    { source: "StorySimAgentDecision" },
   )
 
   if (streamError) throw streamError
