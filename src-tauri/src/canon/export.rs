@@ -173,6 +173,122 @@ fn cleanup_partial_backup(output_zip: &Path) {
     let _ = fs::remove_file(sidecar_path(output_zip));
 }
 
+#[allow(clippy::too_many_arguments)]
+fn pack_entries_and_manifest(
+    app: Option<&AppHandle>,
+    operation: &str,
+    project_name: &str,
+    roots: &ComponentRoots,
+    entries: &[(String, PathBuf)],
+    output_zip: &Path,
+    passphrase: Option<&str>,
+    cancel: Option<&AtomicBool>,
+) -> Result<u64, String> {
+    let is_cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::SeqCst));
+    let file = fs::File::create(output_zip).map_err(|e| {
+        err_ctx(
+            format!("无法创建备份文件 {}", output_zip.display()).as_str(),
+            e,
+        )
+    })?;
+    let mut zip = ZipWriter::new(file);
+
+    // 有口令 → 所有条目 AES-256；无口令 → Deflated 明文。
+    let pass_owned: Option<String> = passphrase.map(str::to_string);
+    let opts = match pass_owned.as_deref() {
+        Some(p) => base_opts().with_aes_encryption(AesMode::Aes256, p),
+        None => base_opts(),
+    };
+
+    // 1) 数据条目（单遍流式：写 zip + per-file sha256，每 64 KiB 轮询取消）
+    let mut digest = Sha256::new();
+    let mut packed: u64 = 0;
+    for (name, path) in entries {
+        if is_cancelled() {
+            return Err(BACKUP_CANCELLED_ERR.to_string());
+        }
+        let mut src = fs::File::open(path)
+            .map_err(|e| err_ctx(format!("打开 {} 失败", path.display()).as_str(), e))?;
+        zip.start_file(name, opts)
+            .map_err(|e| err_ctx(format!("创建 zip 条目 {name} 失败").as_str(), e))?;
+        let (len, file_hex) = copy_and_hash(&mut src, &mut zip, cancel)?;
+        // 内容摘要记录（pack/verify 两端共享此格式）
+        digest.update(name.as_bytes());
+        digest.update(b"\0");
+        digest.update(len.to_le_bytes());
+        digest.update(b"\0");
+        digest.update(file_hex.as_bytes());
+        digest.update(b"\n");
+        packed += 1;
+        emit_canon_progress(app, operation, "pack", packed as usize, entries.len(), name);
+    }
+
+    if is_cancelled() {
+        return Err(BACKUP_CANCELLED_ERR.to_string());
+    }
+
+    // 2) manifest 最后写入（content digest 此时才齐备；zip 读端随机访问不受顺序影响）
+    let manifest = ProjectBackupManifest {
+        kind: MANIFEST_KIND.to_string(),
+        format_version: FORMAT_VERSION,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        project_name: project_name.to_string(),
+        components: ManifestComponents {
+            status: roots.status.is_some(),
+            drafts: roots.drafts.is_some(),
+            canon_lancedb: roots.lancedb.is_some(),
+            wiki: roots.wiki.is_some(),
+            snapshots: roots.snapshots.is_some(),
+            qm_drafts: roots.qm_drafts.is_some(),
+            root_docs: !roots.root_docs.is_empty(),
+        },
+        file_count: packed,
+        content_sha256: hex(&digest.finalize()),
+    };
+    let manifest_json =
+        serde_json::to_string_pretty(&manifest).map_err(|e| err_ctx("序列化 manifest 失败", e))?;
+    zip.start_file(MANIFEST_ENTRY, opts)
+        .map_err(|e| err_ctx("写入 manifest 失败", e))?;
+    zip.write_all(manifest_json.as_bytes())
+        .map_err(|e| err_ctx("写入 manifest 失败", e))?;
+    zip.finish().map_err(|e| err_ctx("完成 zip 写入失败", e))?;
+    Ok(packed)
+}
+
+fn finalize_packed_zip(
+    output_zip: &Path,
+    packed: u64,
+    warnings: Vec<String>,
+    cancel: Option<&AtomicBool>,
+) -> Result<PackOutcome, String> {
+    let checksum_hex = match stream_file_sha256(output_zip) {
+        Ok(h) => h,
+        Err(e) => {
+            cleanup_partial_backup(output_zip);
+            return Err(e);
+        }
+    };
+    if let Err(e) = write_checksum_sidecar(output_zip, &checksum_hex) {
+        cleanup_partial_backup(output_zip);
+        return Err(e);
+    }
+    if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        cleanup_partial_backup(output_zip);
+        return Err(BACKUP_CANCELLED_ERR.to_string());
+    }
+    let total_size = fs::metadata(output_zip)
+        .map(|m| m.len())
+        .map_err(|e| err_ctx("读取备份文件大小失败", e))?;
+
+    Ok(PackOutcome {
+        file_count: packed,
+        total_size,
+        checksum_hex,
+        warnings,
+    })
+}
+
 /// 把项目全量 7 组件打成 v2 zip + 写 `.sha256` sidecar（支持 64 KiB 粒度轮询取消并清理半成品）。
 ///
 /// 被 export / restore 前置自动备份 / auto_backup 三方复用。
@@ -208,103 +324,30 @@ fn pack_project_with_cancel(
     let roots = ComponentRoots::from_project(project_path);
 
     let mut warnings = Vec::new();
-    let has_status = roots.status.is_some();
-    let has_drafts = roots.drafts.is_some();
-    let has_lancedb = roots.lancedb.is_some();
-    let has_wiki = roots.wiki.is_some();
-    let has_snapshots = roots.snapshots.is_some();
-    let has_qm_drafts = roots.qm_drafts.is_some();
-    let has_root_docs = !roots.root_docs.is_empty();
-
-    if !has_status {
+    if roots.status.is_none() {
         warnings.push(format!(
             "缺少 {STATUS_REL}（尚未生成会话状态？），包内将不含 status"
         ));
     }
-    if !has_drafts {
+    if roots.drafts.is_none() {
         warnings.push(format!("缺少 {DRAFTS_REL}，包内不含草稿目录"));
     }
-    if !has_lancedb {
+    if roots.lancedb.is_none() {
         warnings.push(format!("缺少 {LANCEDB_REL}，包内不含 Canon LanceDB 快照"));
     }
 
     let entries = enumerate_entries(&roots);
-
-    // 将 ZipWriter 作用域收敛在块内，确保取消或出错时先关闭文件句柄再删除半成品（Windows 必需）。
-    let pack_res: Result<u64, String> = (|| {
-        let file = fs::File::create(output_zip).map_err(|e| {
-            err_ctx(
-                format!("无法创建备份文件 {}", output_zip.display()).as_str(),
-                e,
-            )
-        })?;
-        let mut zip = ZipWriter::new(file);
-
-        // 有口令 → 所有条目 AES-256；无口令 → Deflated 明文。
-        let pass_owned: Option<String> = passphrase.map(str::to_string);
-        let opts = match pass_owned.as_deref() {
-            Some(p) => base_opts().with_aes_encryption(AesMode::Aes256, p),
-            None => base_opts(),
-        };
-
-        // 1) 数据条目（单遍流式：写 zip + per-file sha256，每 64 KiB 轮询取消）
-        let mut digest = Sha256::new();
-        let mut packed: u64 = 0;
-        for (name, path) in &entries {
-            if is_cancelled() {
-                return Err(BACKUP_CANCELLED_ERR.to_string());
-            }
-            let mut src = fs::File::open(path)
-                .map_err(|e| err_ctx(format!("打开 {} 失败", path.display()).as_str(), e))?;
-            zip.start_file(name, opts)
-                .map_err(|e| err_ctx(format!("创建 zip 条目 {name} 失败").as_str(), e))?;
-            let (len, file_hex) = copy_and_hash(&mut src, &mut zip, cancel)?;
-            // 内容摘要记录（pack/verify 两端共享此格式）
-            digest.update(name.as_bytes());
-            digest.update(b"\0");
-            digest.update(len.to_le_bytes());
-            digest.update(b"\0");
-            digest.update(file_hex.as_bytes());
-            digest.update(b"\n");
-            packed += 1;
-            // ③-3：打包进度（current=已打包条目数, total=条目总数, message=条目名）。
-            emit_canon_progress(app, operation, "pack", packed as usize, entries.len(), name);
-        }
-
-        if is_cancelled() {
-            return Err(BACKUP_CANCELLED_ERR.to_string());
-        }
-
-        // 2) manifest 最后写入（content digest 此时才齐备；zip 读端随机访问不受顺序影响）
-        let manifest = ProjectBackupManifest {
-            kind: MANIFEST_KIND.to_string(),
-            format_version: FORMAT_VERSION,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
-            project_name: project_name.to_string(),
-            components: ManifestComponents {
-                status: has_status,
-                drafts: has_drafts,
-                canon_lancedb: has_lancedb,
-                wiki: has_wiki,
-                snapshots: has_snapshots,
-                qm_drafts: has_qm_drafts,
-                root_docs: has_root_docs,
-            },
-            file_count: packed,
-            content_sha256: hex(&digest.finalize()),
-        };
-        let manifest_json = serde_json::to_string_pretty(&manifest)
-            .map_err(|e| err_ctx("序列化 manifest 失败", e))?;
-        zip.start_file(MANIFEST_ENTRY, opts)
-            .map_err(|e| err_ctx("写入 manifest 失败", e))?;
-        zip.write_all(manifest_json.as_bytes())
-            .map_err(|e| err_ctx("写入 manifest 失败", e))?;
-        zip.finish().map_err(|e| err_ctx("完成 zip 写入失败", e))?;
-        Ok(packed)
-    })();
-
-    let packed = match pack_res {
+    // 将 ZipWriter 作用域收敛在辅助函数内，确保取消或出错时先关闭文件句柄再删除半成品（Windows 必需）。
+    let packed = match pack_entries_and_manifest(
+        app,
+        operation,
+        project_name,
+        &roots,
+        &entries,
+        output_zip,
+        passphrase,
+        cancel,
+    ) {
         Ok(n) => n,
         Err(e) => {
             cleanup_partial_backup(output_zip);
@@ -317,32 +360,7 @@ fn pack_project_with_cancel(
         return Err(BACKUP_CANCELLED_ERR.to_string());
     }
 
-    // 3) 容器 SHA-256 + sidecar
-    let checksum_hex = match stream_file_sha256(output_zip) {
-        Ok(h) => h,
-        Err(e) => {
-            cleanup_partial_backup(output_zip);
-            return Err(e);
-        }
-    };
-    if let Err(e) = write_checksum_sidecar(output_zip, &checksum_hex) {
-        cleanup_partial_backup(output_zip);
-        return Err(e);
-    }
-    if is_cancelled() {
-        cleanup_partial_backup(output_zip);
-        return Err(BACKUP_CANCELLED_ERR.to_string());
-    }
-    let total_size = fs::metadata(output_zip)
-        .map(|m| m.len())
-        .map_err(|e| err_ctx("读取备份文件大小失败", e))?;
-
-    Ok(PackOutcome {
-        file_count: packed,
-        total_size,
-        checksum_hex,
-        warnings,
-    })
+    finalize_packed_zip(output_zip, packed, warnings, cancel)
 }
 
 /// 写标准 `sha256sum` 行格式：`<hex>  <filename>`。

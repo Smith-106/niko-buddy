@@ -203,6 +203,7 @@ static MACOS_WAKE_LOCK: Mutex<WakeRefCounter<keepawake::KeepAwake>> =
 /// other targets (no-op).
 #[tauri::command]
 pub async fn acquire_wake_lock() -> Result<bool, String> {
+    crate::app_lock::require_unlocked()?;
     crate::panic_guard::run_guarded_async("acquire_wake_lock", async move {
         #[cfg(target_os = "windows")]
         {
@@ -241,6 +242,7 @@ pub async fn acquire_wake_lock() -> Result<bool, String> {
 /// permanently keeping the machine awake.
 #[tauri::command]
 pub async fn release_wake_lock() -> Result<bool, String> {
+    crate::app_lock::require_unlocked()?;
     crate::panic_guard::run_guarded_async("release_wake_lock", async move {
         #[cfg(target_os = "windows")]
         {
@@ -403,5 +405,14 @@ mod tests {
         assert_eq!(counter.ref_count(), 1);
         assert!(counter.is_active());
         assert_eq!(created.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn acquire_and_release_wake_lock_reject_when_app_locked() {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let acq_err = acquire_wake_lock().await.unwrap_err();
+        assert!(acq_err.contains("[app_lock]"), "{acq_err}");
+        let rel_err = release_wake_lock().await.unwrap_err();
+        assert!(rel_err.contains("[app_lock]"), "{rel_err}");
     }
 }

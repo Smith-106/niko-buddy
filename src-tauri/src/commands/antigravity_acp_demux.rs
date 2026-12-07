@@ -657,10 +657,17 @@ pub(crate) async fn status_snapshot_from_state(
         };
     }
 
-    let primary = conn_metas
+    let Some(primary) = conn_metas
         .get(&active_slot)
         .or_else(|| AcpRoleSlot::ALL.iter().find_map(|s| conn_metas.get(s)))
-        .expect("non-empty conn_metas has primary entry");
+        .or_else(|| conn_metas.values().next())
+    else {
+        return AcpStatusSnapshot {
+            active_slot: active_slot.as_str().to_string(),
+            resumable_slots,
+            ..Default::default()
+        };
+    };
 
     let connect_cwd = primary
         .connect_cwd

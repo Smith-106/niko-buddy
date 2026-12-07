@@ -24,12 +24,11 @@
 
 import { fileExists } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { loadNovelSessionStatus } from "@/lib/novel/novel-session-status"
+import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 // B2（守门四件套接线 · golden-baseline）：黄金基线门控顺序/结构约束 + truth-file
 // 可读投影幂等门，均在此处接入 diagnostics（检查项 id 见 version/run 健康项）。
 import { structuralFingerprint } from "@/lib/quality/golden-baseline"
-import { loadFtsIndex, rebuildWikiFtsIndex } from "@/lib/novel/fts-index"
-import { getWikiFtsStatsNative } from "@/lib/novel/wiki-fts-native"
+import { getWikiFtsStatsNative, loadFtsIndex, rebuildWikiFtsIndex } from "@/lib/novel/context"
 import { loadExportHistoryView } from "@/lib/export/export-history-view"
 import { assessLlmHealth, type LlmHealthStatus } from "@/lib/llm-health"
 import { isTauri } from "@/lib/platform"

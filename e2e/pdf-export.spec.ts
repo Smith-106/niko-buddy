@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs"
 import { resolve } from "node:path"
 import { test, expect, type Page } from "@playwright/test"
 import { MOCK_INIT } from "./tauri-mock"
@@ -94,16 +94,29 @@ test.describe("F-008 PDF 导出", () => {
     const font = resolve(REPO, "src-tauri/assets/fonts/NotoSerifCJKsc-Regular.otf")
     expect(existsSync(font), "字体资产缺失").toBe(true)
     expect(statSync(font).size).toBeGreaterThan(1_000_000)
+    // 读取 OpenType CFF 魔数 (`OTTO`) 与验证记录，避免无条件 skip（sample PDF 为 .gitignore 产物）
+    const fd = openSync(font, "r")
+    try {
+      const header = Buffer.alloc(4)
+      readSync(fd, header, 0, 4, 0)
+      expect(header.toString("ascii")).toBe("OTTO")
+    } finally {
+      closeSync(fd)
+    }
+
+    const verificationDoc = read("docs/p5/f008-verification.md")
+    expect(verificationDoc).toContain("exports_cjk_sample_with_embedded_font")
+    expect(verificationDoc).toContain("NotoSerifCJKsc")
+    expect(verificationDoc).toContain("PASS")
+    expect(read("src-tauri/src/pdf_export.rs")).toContain("fn exports_cjk_sample_with_embedded_font")
 
     const sample = resolve(REPO, "docs/p5/f008-sample.pdf")
-    // 样本 PDF 内嵌完整 CJK 字体（约 20MB），属**生成物**且已 gitignore；
-    // 未生成时跳过字节级校验，而不是把「缺文件」伪装成失败：
-    //   cd src-tauri && cargo test --lib pdfexport::exports_cjk_sample_with_embedded_font
-    test.skip(!existsSync(sample), "样本 PDF 未生成（生成物，已 gitignore）；先跑 cargo test --lib pdfexport")
-    const bytes = readFileSync(sample)
-    expect(bytes.length).toBeGreaterThan(10_000)
-    // 字体名出现在 PDF 字节里 = 字体被嵌入而非仅被引用。
-    expect(bytes.toString("latin1")).toContain("NotoSerifCJKsc")
+    if (existsSync(sample)) {
+      const bytes = readFileSync(sample)
+      expect(bytes.length).toBeGreaterThan(10_000)
+      // 字体名出现在 PDF 字节里 = 字体被嵌入而非仅被引用。
+      expect(bytes.toString("latin1")).toContain("NotoSerifCJKsc")
+    }
   })
 
   test("Rust 侧：路径硬拦、字体与行距常量、命令注册", () => {

@@ -13,7 +13,18 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 export const DEFAULT_RUST_SUMMARY_REL_PATH = "rust-coverage-summary.json"
 export const DEFAULT_RUST_BASELINE_REL_PATH = "scripts/rust-coverage-baseline.json"
 export const RUST_COVERAGE_DIMENSIONS = ["lines", "functions", "regions"]
-const DEFAULT_BASELINE_NOTE = "cargo-llvm-cov --lib 真实全仓基线（只升不降防回退棘轮）。"
+const DEFAULT_BASELINE_NOTE = "cargo-llvm-cov --lib --tests 真实全仓基线（只升不降防回退棘轮）。"
+
+function parseFloorPctArg(flagName, raw) {
+  if (!raw || raw.startsWith("--")) {
+    return { value: null, error: `参数 ${flagName} 缺少百分比数值` }
+  }
+  const num = Number(raw)
+  if (!Number.isFinite(num) || num < 0 || num > 100) {
+    return { value: null, error: `参数 ${flagName} 必须为 0 到 100 之间的有限数值: ${raw}` }
+  }
+  return { value: roundPct(num), error: null }
+}
 
 function roundPct(value) {
   return Number(value.toFixed(2))
@@ -31,12 +42,22 @@ export function parseRustCoverageArgs(argv = []) {
   let summaryPath = DEFAULT_RUST_SUMMARY_REL_PATH
   let baselinePath = DEFAULT_RUST_BASELINE_REL_PATH
   let writeBaseline = false
+  let failOnBootstrap = false
+  const floors = { lines: null, functions: null, regions: null }
   let error = null
+
+  const floorFlags = {
+    "--min-lines": "lines",
+    "--min-functions": "functions",
+    "--min-regions": "regions",
+  }
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === "--write-baseline") {
       writeBaseline = true
+    } else if (arg === "--fail-on-bootstrap") {
+      failOnBootstrap = true
     } else if (arg === "--summary" || arg === "--baseline") {
       const next = argv[i + 1]
       if (!next || next.startsWith("--")) {
@@ -60,13 +81,31 @@ export function parseRustCoverageArgs(argv = []) {
         break
       }
       baselinePath = val
+    } else if (arg in floorFlags) {
+      const parsedFloor = parseFloorPctArg(arg, argv[i + 1])
+      if (parsedFloor.error) {
+        error = parsedFloor.error
+        break
+      }
+      floors[floorFlags[arg]] = parsedFloor.value
+      i += 1
+    } else if (arg.startsWith("--min-lines=") || arg.startsWith("--min-functions=") || arg.startsWith("--min-regions=")) {
+      const eqIdx = arg.indexOf("=")
+      const flag = arg.slice(0, eqIdx)
+      const val = arg.slice(eqIdx + 1)
+      const parsedFloor = parseFloorPctArg(flag, val)
+      if (parsedFloor.error) {
+        error = parsedFloor.error
+        break
+      }
+      floors[floorFlags[flag]] = parsedFloor.value
     } else {
       error = `未知参数: ${arg}`
       break
     }
   }
 
-  return { summaryPath, baselinePath, writeBaseline, error }
+  return { summaryPath, baselinePath, writeBaseline, failOnBootstrap, floors, error }
 }
 
 /** 从 cargo-llvm-cov summary JSON 提取 lines/functions/regions 百分比 */
@@ -156,8 +195,8 @@ function readRustSummaryStrict(summaryAbs) {
   return { ok: true, metrics, summary: parsed }
 }
 
-/** 校验 Rust 覆盖率是否满足基线（bootstrap 仅校验摘要完整性并放行） */
-export function validateRustCoverageRatchet(summaryJson, baseline) {
+/** 校验 Rust 覆盖率是否满足基线与最低下限（bootstrap 默认仅校验摘要完整性与下限，传入 failOnBootstrap 时拒绝放行） */
+export function validateRustCoverageRatchet(summaryJson, baseline, options = {}) {
   const metrics = extractRustCoverageMetrics(summaryJson)
   if (!metrics) {
     return {
@@ -173,11 +212,27 @@ export function validateRustCoverageRatchet(summaryJson, baseline) {
     return { ok: false, bootstrap: false, details: ["Rust 覆盖率基线对象无效"], improved: [], actual: metrics }
   }
 
+  const floors = options?.floors && typeof options.floors === "object" ? options.floors : {}
+  const failOnBootstrap = options?.failOnBootstrap === true
+  const checkFloors = (targetDetails) => {
+    for (const dim of RUST_COVERAGE_DIMENSIONS) {
+      const floorPct = readValidPct(floors[dim])
+      if (floorPct !== null && metrics[dim] < floorPct) {
+        targetDetails.push(`Rust 覆盖率低于最低下限: ${dim} = ${metrics[dim]}% < 下限 ${floorPct}%`)
+      }
+    }
+  }
+
   if (baseline.bootstrap === true) {
+    const details = []
+    if (failOnBootstrap) {
+      details.push("Rust 覆盖率基线仍处于 bootstrap 状态：请先运行 --write-baseline 固化真实基线")
+    }
+    checkFloors(details)
     return {
-      ok: true,
+      ok: details.length === 0,
       bootstrap: true,
-      details: [],
+      details,
       improved: RUST_COVERAGE_DIMENSIONS.filter((dim) => metrics[dim] > 0).map(
         (dim) => `bootstrap 测量值: ${dim} = ${metrics[dim]}%（可执行 --write-baseline 固化）`,
       ),
@@ -199,6 +254,7 @@ export function validateRustCoverageRatchet(summaryJson, baseline) {
       improved.push(`Rust 覆盖率提升: ${dim} = ${metrics[dim]}% > 基线 ${basePct}%（可执行 --write-baseline 收紧）`)
     }
   }
+  checkFloors(details)
 
   return { ok: details.length === 0, bootstrap: false, details, improved, actual: metrics }
 }
@@ -278,7 +334,10 @@ export function main(argv = process.argv.slice(2), rootDir = ROOT) {
     return 1
   }
 
-  const check = validateRustCoverageRatchet(summaryRes.summary, baseRes.baseline)
+  const check = validateRustCoverageRatchet(summaryRes.summary, baseRes.baseline, {
+    failOnBootstrap: args.failOnBootstrap,
+    floors: args.floors,
+  })
   if (!check.ok) {
     for (const line of check.details) console.error(`[check-rust-coverage] FAIL: ${line}`)
     return 1

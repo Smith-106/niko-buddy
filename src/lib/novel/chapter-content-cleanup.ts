@@ -154,7 +154,7 @@ export function cleanGeneratedChapterContentWithTitle(content: string): CleanedC
   const cleanedLinesAfterMeta = lines.slice(index)
   const finalLines = hasTitleLine
     /* v8 ignore next */
-    ? [allLines.find((l) => l.trim()) /* v8 ignore start */ /* v8 ignore stop */ ?? "", "", ...cleanedLinesAfterMeta]
+    ? [allLines.find((l) => l.trim())?? "", "", ...cleanedLinesAfterMeta]
     : cleanedLinesAfterMeta
 
   // 清理结尾助手提议

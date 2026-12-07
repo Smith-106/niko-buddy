@@ -108,7 +108,7 @@ fn reject_unsafe_storage_path(path: &str) -> Result<(), String> {
         if seg.is_empty()
             || (seg.len() == 2
                 && seg.ends_with(':')
-                && seg.chars().next().unwrap().is_ascii_alphabetic())
+                && seg.chars().next().is_some_and(|c| c.is_ascii_alphabetic()))
         {
             continue;
         }
@@ -3555,6 +3555,18 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn get_executable_dir_and_resource_dir_reject_when_app_locked() {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_sync();
+        let exe_err = get_executable_dir().unwrap_err();
+        assert!(exe_err.contains("[app_lock]"), "{exe_err}");
+        let res_err = get_resource_dir().unwrap_err();
+        assert!(res_err.contains("[app_lock]"), "{res_err}");
+
+        crate::app_lock::__set_unlocked_for_test(true);
+        assert!(get_executable_dir().is_ok());
+    }
 }
 
 /// Core logic for `get_executable_dir`, callable from both Tauri commands and Axum handlers.
@@ -3571,6 +3583,7 @@ pub fn do_get_executable_dir() -> Result<String, String> {
 
 #[tauri::command]
 pub fn get_executable_dir() -> Result<String, String> {
+    crate::app_lock::require_unlocked()?;
     do_get_executable_dir()
 }
 
@@ -3587,5 +3600,6 @@ pub fn do_get_resource_dir() -> Result<String, String> {
 
 #[tauri::command]
 pub fn get_resource_dir() -> Result<String, String> {
+    crate::app_lock::require_unlocked()?;
     do_get_resource_dir()
 }

@@ -167,6 +167,79 @@ impl Drop for TestLockGateGuard {
     }
 }
 
+#[cfg(test)]
+#[derive(Default)]
+struct StubLockedVault {
+    entries: Mutex<Vec<(String, String)>>,
+}
+
+#[cfg(test)]
+impl crate::credential_vault::VaultBackend for StubLockedVault {
+    fn set(&self, _service: &str, account: &str, secret: &str) -> Result<(), String> {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|(a, _)| a != account);
+        guard.push((account.to_string(), secret.to_string()));
+        Ok(())
+    }
+
+    fn get(&self, _service: &str, account: &str) -> Result<Option<String>, String> {
+        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(guard
+            .iter()
+            .find(|(a, _)| a == account)
+            .map(|(_, s)| s.clone()))
+    }
+
+    fn delete(&self, _service: &str, account: &str) -> Result<bool, String> {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let before = guard.len();
+        guard.retain(|(a, _)| a != account);
+        Ok(guard.len() != before)
+    }
+}
+
+/// 仅测试可用：串行化模拟「已配置口令且尚未解锁」的 Locked 状态，并在 Drop 时复位。
+#[cfg(test)]
+pub(crate) struct TestLockedAppGuard {
+    _lock_gate: TestLockGateGuard,
+    _serial: tokio::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl TestLockedAppGuard {
+    fn init(serial: tokio::sync::MutexGuard<'static, ()>) -> Self {
+        let lock_gate = TestLockGateGuard::enable();
+        crate::credential_vault::__set_test_backend(Some(std::sync::Arc::new(
+            StubLockedVault::default(),
+        )));
+        UNLOCKED.store(false, Ordering::SeqCst);
+        let _ = crate::credential_vault::vault_put_secret(
+            APP_LOCK_KEY.to_string(),
+            "stub-verifier".to_string(),
+        );
+        Self {
+            _lock_gate: lock_gate,
+            _serial: serial,
+        }
+    }
+
+    pub(crate) fn locked_sync() -> Self {
+        Self::init(crate::credential_vault::vault_test_serial())
+    }
+
+    pub(crate) async fn locked_async() -> Self {
+        Self::init(crate::credential_vault::vault_test_serial_async().await)
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestLockedAppGuard {
+    fn drop(&mut self) {
+        UNLOCKED.store(false, Ordering::SeqCst);
+        crate::credential_vault::__set_test_backend(None);
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 struct PersistedRateLimit {
     consecutive_failures: u32,

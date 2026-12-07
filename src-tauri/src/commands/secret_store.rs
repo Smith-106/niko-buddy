@@ -467,6 +467,9 @@ pub async fn secret_delete(service: String, account: String) -> Result<bool, Str
 /// OS keyring 是否可用。`false` 时调用方 MUST 关闭该传输目标（禁止明文回退）。
 #[tauri::command]
 pub async fn secret_available() -> bool {
+    if crate::app_lock::require_unlocked().is_err() {
+        return false;
+    }
     available_async_with(default_backend).await
 }
 
@@ -814,4 +817,11 @@ mod tests {
         assert_eq!(get_with(&backend, "", &ref_webdav).unwrap(), "pass-123");
         assert!(delete_with(&backend, "webdav", "proj-1").unwrap());
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn secret_available_returns_false_when_app_locked() {
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    assert!(!secret_available().await);
 }

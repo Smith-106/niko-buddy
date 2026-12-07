@@ -279,7 +279,7 @@ export function tieredSlice(
     contextGaps.push({
       type: "truncated",
       ref,
-      reason: tier === "protected" ? "budget_exceeded" : "tier_compressible", /* v8 ignore start */ /* v8 ignore stop */
+      reason: tier === "protected" ? "budget_exceeded" : "tier_compressible",
       originalLength,
       retainedLength: retained.length,
     })

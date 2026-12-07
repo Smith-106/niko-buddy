@@ -704,7 +704,7 @@ export function summarizeContinuityFindings(
     if (f.severity === "critical") summary.critical++
     else if (f.severity === "warning") summary.warning++
     /* v8 ignore next */
-    else if (f.severity === "info") summary.info++ /* v8 ignore start */ /* v8 ignore stop */
+    else if (f.severity === "info") summary.info++
     if (f.type === "data_gap") summary.data_gap++
   }
   return summary
@@ -815,7 +815,7 @@ export function toConsistencyReviewResult(
       message: f.message,
       evidence: "",
       relatedMemory: "",
-      suggestion: SUGGESTION_BY_TYPE[f.type] ?? "检查状态层一致性", /* v8 ignore start */ /* v8 ignore stop */
+      suggestion: SUGGESTION_BY_TYPE[f.type] ?? "检查状态层一致性",
       continuityMeta: {
         subtype: f.subtype,
         ref: f.ref,

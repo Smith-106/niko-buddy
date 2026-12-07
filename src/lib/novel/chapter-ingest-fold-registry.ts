@@ -109,7 +109,7 @@ export function shouldDeleteSupersededProjectionContent(content: string, snapsho
     && sourceRevision
     && sourceType === currentSnapshot.sourceType
     && sourceSequence === currentSnapshot.sourceSequence
-    && sourceRevision < (currentSnapshot.revision /* v8 ignore start */ /* v8 ignore stop */ ?? 1)
+    && sourceRevision < (currentSnapshot.revision?? 1)
   ) {
     return true
   }

@@ -218,88 +218,101 @@ function ensureResearchMarkdownShape(markdown: string, stage: AuraWorkflowStage,
   return `# ${name} - ${stageDisplayTitle(stage)}\n\n${trimmed}`
 }
 
-export function buildAuraResearchStageFallback(
+function buildAuraStage01WritingsFallback(
+  title: string,
+  input: CustomCharacterAuraGenerationInput,
+): string {
+  return [
+    `# ${input.name} - ${title}`,
+    "",
+    "## 核心结论",
+    `- 角色定位：${input.category?.trim() || "自定义灵魂"}。`,
+    `- 提示词焦点：${input.generationPrompt?.trim() || "未提供，主要依靠用户资料归纳。"}。`,
+    `- 资料来源：${input.enableWebSearch ? "用户资料 + AI 搜索补充" : "仅用户资料"}。`,
+    "",
+    "## 证据线索",
+    buildSourceEvidenceList(input),
+    "",
+    "## 可写入小说的细节",
+    `- 可优先借用的外在细节：${clipText(input.corpus?.trim() || "资料较少，建议补充公开经历、人物关系、代表事件和言行片段。", 260)}。`,
+    input.importedSearchDocuments.length > 0
+      ? `- 联网补充的外部线索显示：${clipText(input.importedSearchDocuments[0]?.content ?? "", 260)}。`
+      : "- 若需要更像真人语感，建议补充公开讲话、采访、回忆录、旁人描述等材料。",
+    "",
+    "## 未确认点",
+    `- 当前仍需补充：${buildMissingInputsHint(input)}。`,
+    input.generationNotes.length > 0 ? input.generationNotes.map((note) => `- ${note}`).join("\n") : "- 若资料不足，后续小节会使用「基于现有资料的推断」进行扩写。",
+    "",
+    customSourceIndexMarkdown(input),
+    "",
+    urlDocumentContentMarkdown(input),
+    "",
+    localDocumentContentMarkdown(input),
+    "",
+    searchDocumentContentMarkdown(input),
+  ].join("\n")
+}
+
+function buildAuraStage02To03Fallback(
   stage: AuraWorkflowStage,
+  title: string,
   input: CustomCharacterAuraGenerationInput,
   previousResearchFiles: Partial<Record<CharacterAuraResearchFileName, string>>,
 ): string {
-  const title = stageDisplayTitle(stage)
+  if (stage.fileName === "02-conversations.md") {
+    return [
+      `# ${input.name} - ${title}`,
+      "",
+      "## 说话节奏",
+      `- 基于现有资料推断，这个角色的语言节奏应围绕「${input.generationPrompt?.trim() || input.name}」展开，优先保持稳定语气、明确立场和可辨识的节奏。`,
+      `- 用户资料中的核心语料显示：${clipText(input.corpus?.trim() || "缺少直接对白素材，因此需要后续补充采访、对话摘录或公开讲话。", 240)}。`,
+      "",
+      "## 常用表达策略",
+      "- 平静场景：先给判断，再给理由，避免空泛抒情。",
+      "- 压迫场景：句子更短，语气更硬，优先表达底线与取舍。",
+      "- 亲近场景：保留角色核心气质，但会露出更细的情绪纹理和关系判断。",
+      "",
+      "## 冲突中的说话方式",
+      "- 不直接乱发火，而是先识别权力关系、利益位置和可承受代价。",
+      previousResearchFiles["01-writings.md"]
+        ? `- 结合公开资料可推断：${clipText(previousResearchFiles["01-writings.md"] ?? "", 220)}。`
+        : "- 当前资料不足，建议后续补充冲突语境下的原始表达样本。",
+      "",
+      "## 示例句式",
+      `- 「先把事情说清楚，再谈感情。」`,
+      `- 「我不是没看见，只是还没到该翻牌的时候。」`,
+      `- 「眼下最重要的，不是好不好听，而是能不能成。」`,
+    ].join("\n")
+  }
+  return [
+    `# ${input.name} - ${title}`,
+    "",
+    "## 词汇偏好",
+    `- 重点围绕提示词「${input.generationPrompt?.trim() || input.name}」构造词汇域，优先保留身份、权力、关系、代价、边界等高辨识度词汇。`,
+    "",
+    "## 情绪显影",
+    "- 情绪不是直接喊出来，而是通过停顿、语序变化、措辞锋利度和信息选择显出来。",
+    "- 资料不足时，可先把情绪线索写成「克制 / 迟疑 / 冷硬 / 温吞 / 试探」等层次，而不是只写「强势」或「温柔」。",
+    "",
+    "## 叙事镜头感",
+    "- 适合抓取动作小细节、语气落点和他人反应来表现气场，而不是单靠概念形容词。",
+    previousResearchFiles["02-conversations.md"]
+      ? `- 对话方式可进一步支撑表达 DNA：${clipText(previousResearchFiles["02-conversations.md"] ?? "", 220)}。`
+      : "- 若后续补充更多对白，可继续把常见句式、停顿习惯和回避话题补全进来。",
+    "",
+    "## 表达禁区",
+    "- 不要把角色写成万能金句机器。",
+    "- 不要让角色在不符合身份和情境时突然使用完全陌生的话语系统。",
+  ].join("\n")
+}
+
+function buildAuraStage04To06Fallback(
+  stage: AuraWorkflowStage,
+  title: string,
+  input: CustomCharacterAuraGenerationInput,
+  previousResearchFiles: Partial<Record<CharacterAuraResearchFileName, string>>,
+): string {
   switch (stage.fileName) {
-    case "01-writings.md":
-      return [
-        `# ${input.name} - ${title}`,
-        "",
-        "## 核心结论",
-        `- 角色定位：${input.category?.trim() || "自定义灵魂"}。`,
-        `- 提示词焦点：${input.generationPrompt?.trim() || "未提供，主要依靠用户资料归纳。"}。`,
-        `- 资料来源：${input.enableWebSearch ? "用户资料 + AI 搜索补充" : "仅用户资料"}。`,
-        "",
-        "## 证据线索",
-        buildSourceEvidenceList(input),
-        "",
-        "## 可写入小说的细节",
-        `- 可优先借用的外在细节：${clipText(input.corpus?.trim() || "资料较少，建议补充公开经历、人物关系、代表事件和言行片段。", 260)}。`,
-        input.importedSearchDocuments.length > 0
-          ? `- 联网补充的外部线索显示：${clipText(input.importedSearchDocuments[0]?.content ?? "", 260)}。`
-          : "- 若需要更像真人语感，建议补充公开讲话、采访、回忆录、旁人描述等材料。",
-        "",
-        "## 未确认点",
-        `- 当前仍需补充：${buildMissingInputsHint(input)}。`,
-        input.generationNotes.length > 0 ? input.generationNotes.map((note) => `- ${note}`).join("\n") : "- 若资料不足，后续小节会使用「基于现有资料的推断」进行扩写。",
-        "",
-        customSourceIndexMarkdown(input),
-        "",
-        urlDocumentContentMarkdown(input),
-        "",
-        localDocumentContentMarkdown(input),
-        "",
-        searchDocumentContentMarkdown(input),
-      ].join("\n")
-    case "02-conversations.md":
-      return [
-        `# ${input.name} - ${title}`,
-        "",
-        "## 说话节奏",
-        `- 基于现有资料推断，这个角色的语言节奏应围绕「${input.generationPrompt?.trim() || input.name}」展开，优先保持稳定语气、明确立场和可辨识的节奏。`,
-        `- 用户资料中的核心语料显示：${clipText(input.corpus?.trim() || "缺少直接对白素材，因此需要后续补充采访、对话摘录或公开讲话。", 240)}。`,
-        "",
-        "## 常用表达策略",
-        "- 平静场景：先给判断，再给理由，避免空泛抒情。",
-        "- 压迫场景：句子更短，语气更硬，优先表达底线与取舍。",
-        "- 亲近场景：保留角色核心气质，但会露出更细的情绪纹理和关系判断。",
-        "",
-        "## 冲突中的说话方式",
-        "- 不直接乱发火，而是先识别权力关系、利益位置和可承受代价。",
-        previousResearchFiles["01-writings.md"]
-          ? `- 结合公开资料可推断：${clipText(previousResearchFiles["01-writings.md"] ?? "", 220)}。`
-          : "- 当前资料不足，建议后续补充冲突语境下的原始表达样本。",
-        "",
-        "## 示例句式",
-        `- 「先把事情说清楚，再谈感情。」`,
-        `- 「我不是没看见，只是还没到该翻牌的时候。」`,
-        `- 「眼下最重要的，不是好不好听，而是能不能成。」`,
-      ].join("\n")
-    case "03-expression-dna.md":
-      return [
-        `# ${input.name} - ${title}`,
-        "",
-        "## 词汇偏好",
-        `- 重点围绕提示词「${input.generationPrompt?.trim() || input.name}」构造词汇域，优先保留身份、权力、关系、代价、边界等高辨识度词汇。`,
-        "",
-        "## 情绪显影",
-        "- 情绪不是直接喊出来，而是通过停顿、语序变化、措辞锋利度和信息选择显出来。",
-        "- 资料不足时，可先把情绪线索写成「克制 / 迟疑 / 冷硬 / 温吞 / 试探」等层次，而不是只写「强势」或「温柔」。",
-        "",
-        "## 叙事镜头感",
-        "- 适合抓取动作小细节、语气落点和他人反应来表现气场，而不是单靠概念形容词。",
-        previousResearchFiles["02-conversations.md"]
-          ? `- 对话方式可进一步支撑表达 DNA：${clipText(previousResearchFiles["02-conversations.md"] ?? "", 220)}。`
-          : "- 若后续补充更多对白，可继续把常见句式、停顿习惯和回避话题补全进来。",
-        "",
-        "## 表达禁区",
-        "- 不要把角色写成万能金句机器。",
-        "- 不要让角色在不符合身份和情境时突然使用完全陌生的话语系统。",
-      ].join("\n")
     case "04-external-views.md":
       return [
         `# ${input.name} - ${title}`,
@@ -370,6 +383,27 @@ export function buildAuraResearchStageFallback(
         "- 为小说写作预留未完成的问题、未兑现的承诺、还没爆发的矛盾和可能回收的旧线索。",
         "- 这部分不是编造事实，而是从现有资料中找「仍然能继续长」的钩子。",
       ].join("\n")
+    default:
+      return `# ${input.name} - ${title}\n\n## 待补充\n- 当前阶段没有可用的默认模板。`
+  }
+}
+
+export function buildAuraResearchStageFallback(
+  stage: AuraWorkflowStage,
+  input: CustomCharacterAuraGenerationInput,
+  previousResearchFiles: Partial<Record<CharacterAuraResearchFileName, string>>,
+): string {
+  const title = stageDisplayTitle(stage)
+  switch (stage.fileName) {
+    case "01-writings.md":
+      return buildAuraStage01WritingsFallback(title, input)
+    case "02-conversations.md":
+    case "03-expression-dna.md":
+      return buildAuraStage02To03Fallback(stage, title, input, previousResearchFiles)
+    case "04-external-views.md":
+    case "05-decisions.md":
+    case "06-timeline.md":
+      return buildAuraStage04To06Fallback(stage, title, input, previousResearchFiles)
     default:
       return `# ${input.name} - ${title}\n\n## 待补充\n- 当前阶段没有可用的默认模板。`
   }

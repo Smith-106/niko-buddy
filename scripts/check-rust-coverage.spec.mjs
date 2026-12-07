@@ -33,8 +33,22 @@ describe("check-rust-coverage: ratchet & fail-closed validation", () => {
       summaryPath: "s.json",
       baselinePath: "b.json",
       writeBaseline: true,
+      failOnBootstrap: false,
+      floors: { lines: null, functions: null, regions: null },
       error: null,
     })
+    expect(
+      parseRustCoverageArgs(["--fail-on-bootstrap", "--min-lines", "45.5", "--min-functions=40", "--min-regions", "35"]),
+    ).toEqual({
+      summaryPath: "rust-coverage-summary.json",
+      baselinePath: "scripts/rust-coverage-baseline.json",
+      writeBaseline: false,
+      failOnBootstrap: true,
+      floors: { lines: 45.5, functions: 40, regions: 35 },
+      error: null,
+    })
+    expect(parseRustCoverageArgs(["--min-lines", "105"]).error).toContain("0 到 100")
+    expect(parseRustCoverageArgs(["--min-regions="]).error).toContain("缺少百分比数值")
     expect(parseRustCoverageArgs(["--summary"]).error).toContain("缺少文件路径")
     expect(parseRustCoverageArgs(["--unknown"]).error).toContain("未知参数")
   })
@@ -101,5 +115,41 @@ describe("check-rust-coverage: ratchet & fail-closed validation", () => {
     )
     expect(parsed.bootstrap).toBe(true)
     expect(validateRustCoverageRatchet(makeRustSummary(), parsed).ok).toBe(true)
+    const strictBootstrap = validateRustCoverageRatchet(makeRustSummary(), parsed, { failOnBootstrap: true })
+    expect(strictBootstrap.ok).toBe(false)
+    expect(strictBootstrap.details[0]).toContain("bootstrap")
+  })
+
+  it("enforces optional --min-lines/--min-functions/--min-regions floor thresholds", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rust-cov-floor-"))
+    try {
+      const summaryPath = join(dir, "summary.json")
+      const baselinePath = join(dir, "baseline.json")
+      writeFileSync(baselinePath, JSON.stringify({ version: 1, bootstrap: false, lines: 30, functions: 30, regions: 30 }))
+      writeFileSync(summaryPath, JSON.stringify(makeRustSummary({ lines: 48, functions: 42, regions: 38 })))
+
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {})
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+      try {
+        expect(
+          checkRustCoverageMain(
+            ["--summary", summaryPath, "--baseline", baselinePath, "--min-lines", "45", "--min-regions=35"],
+            dir,
+          ),
+        ).toBe(0)
+        expect(
+          checkRustCoverageMain(
+            ["--summary", summaryPath, "--baseline", baselinePath, "--min-lines", "50", "--min-functions=45"],
+            dir,
+          ),
+        ).toBe(1)
+        expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("低于最低下限"))
+      } finally {
+        logSpy.mockRestore()
+        errSpy.mockRestore()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

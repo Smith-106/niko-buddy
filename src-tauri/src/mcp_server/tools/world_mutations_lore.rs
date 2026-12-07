@@ -5,6 +5,105 @@ use crate::mcp_server::state_bridge::StateQuery;
 
 use super::shared::*;
 
+fn parse_book_rules_protagonist(raw_protag: &Value, tool: &str) -> Result<Value, ToolError> {
+    let sub = Value::Object(normalize_strict_object_args(
+        raw_protag,
+        tool,
+        &["name", "personalityLock", "behavioralConstraints"],
+        &["name"],
+    )?);
+    let name = sub.get("name").and_then(Value::as_str).ok_or_else(|| {
+        ToolError::invalid_params(format!("{tool}: `protagonist.name` 必须是字符串"))
+    })?;
+    validate_single_line_str(name, tool, "protagonist.name", 1, 128)?;
+    let mut p_out = serde_json::Map::new();
+    p_out.insert("name".to_string(), json!(name.trim()));
+    if let Some(pl) = sub.get("personalityLock") {
+        let items = validate_planning_string_array(
+            pl,
+            tool,
+            "protagonist.personalityLock",
+            100,
+            200,
+            true,
+        )?;
+        p_out.insert("personalityLock".to_string(), json!(items));
+    }
+    if let Some(bc) = sub.get("behavioralConstraints") {
+        let items = validate_planning_string_array(
+            bc,
+            tool,
+            "protagonist.behavioralConstraints",
+            100,
+            200,
+            true,
+        )?;
+        p_out.insert("behavioralConstraints".to_string(), json!(items));
+    }
+    Ok(Value::Object(p_out))
+}
+
+fn parse_book_rules_genre_lock(raw_gl: &Value, tool: &str) -> Result<Value, ToolError> {
+    let sub = Value::Object(normalize_strict_object_args(
+        raw_gl,
+        tool,
+        &["primary", "forbidden"],
+        &["primary"],
+    )?);
+    let primary = sub.get("primary").and_then(Value::as_str).ok_or_else(|| {
+        ToolError::invalid_params(format!("{tool}: `genreLock.primary` 必须是字符串"))
+    })?;
+    validate_single_line_str(primary, tool, "genreLock.primary", 1, 128)?;
+    let mut g_out = serde_json::Map::new();
+    g_out.insert("primary".to_string(), json!(primary.trim()));
+    if let Some(forb) = sub.get("forbidden") {
+        let items =
+            validate_planning_string_array(forb, tool, "genreLock.forbidden", 100, 200, true)?;
+        g_out.insert("forbidden".to_string(), json!(items));
+    }
+    Ok(Value::Object(g_out))
+}
+
+fn parse_book_rules_era_constraints(raw_era: &Value, tool: &str) -> Result<Value, ToolError> {
+    let sub = Value::Object(normalize_strict_object_args(
+        raw_era,
+        tool,
+        &["enabled", "anachronismTerms", "period", "region"],
+        &["enabled"],
+    )?);
+    let enabled = optional_bool(&sub, tool, "enabled")?.ok_or_else(|| {
+        ToolError::invalid_params(format!("{tool}: `eraConstraints.enabled` 必须是 boolean"))
+    })?;
+    let mut e_out = serde_json::Map::new();
+    e_out.insert("enabled".to_string(), json!(enabled));
+    if let Some(terms) = sub.get("anachronismTerms") {
+        let items = validate_planning_string_array(
+            terms,
+            tool,
+            "eraConstraints.anachronismTerms",
+            200,
+            200,
+            true,
+        )?;
+        e_out.insert("anachronismTerms".to_string(), json!(items));
+    }
+    if let Some(raw_period) = sub.get("period") {
+        let period = raw_period.as_str().ok_or_else(|| {
+            ToolError::invalid_params(format!("{tool}: `eraConstraints.period` 必须是字符串"))
+        })?;
+        validate_single_line_str(period, tool, "eraConstraints.period", 1, 128)?;
+        e_out.insert("period".to_string(), json!(period.trim()));
+    }
+    if let Some(raw_region) = sub.get("region") {
+        let region = raw_region.as_str().ok_or_else(|| {
+            ToolError::invalid_params(format!("{tool}: `eraConstraints.region` 必须是字符串"))
+        })?;
+        validate_single_line_str(region, tool, "eraConstraints.region", 1, 128)?;
+        e_out.insert("region".to_string(), json!(region.trim()));
+    }
+    Ok(Value::Object(e_out))
+}
+
 pub(super) fn build_rules_upsert_book_rules_query(args: &Value) -> Result<StateQuery, ToolError> {
     let tool = "rules.upsert_book_rules";
     let normalized = Value::Object(normalize_strict_object_args(
@@ -56,104 +155,26 @@ pub(super) fn build_rules_upsert_book_rules_query(args: &Value) -> Result<StateQ
     }
 
     if let Some(raw_protag) = normalized.get("protagonist") {
-        let sub = Value::Object(normalize_strict_object_args(
-            raw_protag,
-            tool,
-            &["name", "personalityLock", "behavioralConstraints"],
-            &["name"],
-        )?);
-        let name = sub.get("name").and_then(Value::as_str).ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `protagonist.name` 必须是字符串"))
-        })?;
-        validate_single_line_str(name, tool, "protagonist.name", 1, 128)?;
-        let mut p_out = serde_json::Map::new();
-        p_out.insert("name".to_string(), json!(name.trim()));
-        if let Some(pl) = sub.get("personalityLock") {
-            let items = validate_planning_string_array(
-                pl,
-                tool,
-                "protagonist.personalityLock",
-                100,
-                200,
-                true,
-            )?;
-            p_out.insert("personalityLock".to_string(), json!(items));
-        }
-        if let Some(bc) = sub.get("behavioralConstraints") {
-            let items = validate_planning_string_array(
-                bc,
-                tool,
-                "protagonist.behavioralConstraints",
-                100,
-                200,
-                true,
-            )?;
-            p_out.insert("behavioralConstraints".to_string(), json!(items));
-        }
-        params.insert("protagonist".to_string(), Value::Object(p_out));
+        params.insert(
+            "protagonist".to_string(),
+            parse_book_rules_protagonist(raw_protag, tool)?,
+        );
         has_rule_field = true;
     }
 
     if let Some(raw_gl) = normalized.get("genreLock") {
-        let sub = Value::Object(normalize_strict_object_args(
-            raw_gl,
-            tool,
-            &["primary", "forbidden"],
-            &["primary"],
-        )?);
-        let primary = sub.get("primary").and_then(Value::as_str).ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `genreLock.primary` 必须是字符串"))
-        })?;
-        validate_single_line_str(primary, tool, "genreLock.primary", 1, 128)?;
-        let mut g_out = serde_json::Map::new();
-        g_out.insert("primary".to_string(), json!(primary.trim()));
-        if let Some(forb) = sub.get("forbidden") {
-            let items =
-                validate_planning_string_array(forb, tool, "genreLock.forbidden", 100, 200, true)?;
-            g_out.insert("forbidden".to_string(), json!(items));
-        }
-        params.insert("genreLock".to_string(), Value::Object(g_out));
+        params.insert(
+            "genreLock".to_string(),
+            parse_book_rules_genre_lock(raw_gl, tool)?,
+        );
         has_rule_field = true;
     }
 
     if let Some(raw_era) = normalized.get("eraConstraints") {
-        let sub = Value::Object(normalize_strict_object_args(
-            raw_era,
-            tool,
-            &["enabled", "anachronismTerms", "period", "region"],
-            &["enabled"],
-        )?);
-        let enabled = optional_bool(&sub, tool, "enabled")?.ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `eraConstraints.enabled` 必须是 boolean"))
-        })?;
-        let mut e_out = serde_json::Map::new();
-        e_out.insert("enabled".to_string(), json!(enabled));
-        if let Some(terms) = sub.get("anachronismTerms") {
-            let items = validate_planning_string_array(
-                terms,
-                tool,
-                "eraConstraints.anachronismTerms",
-                200,
-                200,
-                true,
-            )?;
-            e_out.insert("anachronismTerms".to_string(), json!(items));
-        }
-        if let Some(raw_period) = sub.get("period") {
-            let period = raw_period.as_str().ok_or_else(|| {
-                ToolError::invalid_params(format!("{tool}: `eraConstraints.period` 必须是字符串"))
-            })?;
-            validate_single_line_str(period, tool, "eraConstraints.period", 1, 128)?;
-            e_out.insert("period".to_string(), json!(period.trim()));
-        }
-        if let Some(raw_region) = sub.get("region") {
-            let region = raw_region.as_str().ok_or_else(|| {
-                ToolError::invalid_params(format!("{tool}: `eraConstraints.region` 必须是字符串"))
-            })?;
-            validate_single_line_str(region, tool, "eraConstraints.region", 1, 128)?;
-            e_out.insert("region".to_string(), json!(region.trim()));
-        }
-        params.insert("eraConstraints".to_string(), Value::Object(e_out));
+        params.insert(
+            "eraConstraints".to_string(),
+            parse_book_rules_era_constraints(raw_era, tool)?,
+        );
         has_rule_field = true;
     }
 

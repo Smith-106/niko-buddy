@@ -6942,4 +6942,17 @@ describe("P1-2 deep-chapter-generation pipeline guard & opt-in timing wiring", (
       { failoverEnabled: true },
     )
   })
+
+  it("W17: DEFAULT_DEEP_CHAPTER_DEPS.getLlmRequestTraceSnapshot 与 subscribeLlmRequestTrace 默认代理正常工作", () => {
+    const getSnap = DEFAULT_DEEP_CHAPTER_DEPS.getLlmRequestTraceSnapshot
+    const subscribe = DEFAULT_DEEP_CHAPTER_DEPS.subscribeLlmRequestTrace
+    expect(typeof getSnap).toBe("function")
+    expect(typeof subscribe).toBe("function")
+    if (!getSnap || !subscribe) return
+    const snap = getSnap()
+    expect(snap).toEqual(expect.objectContaining({ requests: expect.any(Array), omittedRequestCount: expect.any(Number) }))
+    const unsub = subscribe(() => {})
+    expect(typeof unsub).toBe("function")
+    unsub()
+  })
 })

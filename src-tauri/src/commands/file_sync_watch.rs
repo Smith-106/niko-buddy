@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 const DEFAULT_SOURCE_WATCH_CONFIG_JSON: &str =
     include_str!("../../../src/lib/source-watch-defaults.json");
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceWatchConfig {
     #[serde(default = "default_source_watch_enabled")]
@@ -41,10 +41,64 @@ pub struct SourceWatchConfig {
     pub(crate) max_file_size_mb: u64,
 }
 
+impl SourceWatchConfig {
+    fn fallback_defaults() -> Self {
+        Self {
+            enabled: true,
+            auto_ingest: true,
+            include_extensions: [
+                "md", "mdx", "txt", "pdf", "docx", "pptx", "xls", "xlsx", "odt", "odp", "ods",
+                "rtf", "html", "htm", "csv",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+            exclude_extensions: [
+                "tmp",
+                "temp",
+                "bak",
+                "swp",
+                "part",
+                "partial",
+                "crdownload",
+                "exe",
+                "dll",
+                "so",
+                "dylib",
+                "bin",
+                "iso",
+                "dmg",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+            exclude_dirs: [
+                ".git",
+                ".svn",
+                ".hg",
+                ".obsidian",
+                ".idea",
+                ".vscode",
+                "node_modules",
+                ".cache",
+                "__pycache__",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+            exclude_globs: ["~$*", ".~lock.*#", "*.draft.*", "draft-*", "*.private.*"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            max_file_size_mb: 100,
+        }
+    }
+}
+
 impl Default for SourceWatchConfig {
     fn default() -> Self {
         serde_json::from_str(DEFAULT_SOURCE_WATCH_CONFIG_JSON)
-            .expect("source-watch-defaults.json must match SourceWatchConfig")
+            .unwrap_or_else(|_| Self::fallback_defaults())
     }
 }
 
@@ -400,4 +454,16 @@ pub(crate) fn drain_watcher_overflow(
 pub(crate) fn ensure_sync_dir(root: &Path) -> Result<(), String> {
     fs::create_dir_all(root.join(".niko-buddy"))
         .map_err(|e| format!("Failed to create .niko-buddy: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_defaults_matches_embedded_json() {
+        let parsed: Option<SourceWatchConfig> =
+            serde_json::from_str(DEFAULT_SOURCE_WATCH_CONFIG_JSON).ok();
+        assert_eq!(parsed, Some(SourceWatchConfig::fallback_defaults()));
+    }
 }

@@ -701,11 +701,11 @@ export async function runDeepChapterGeneration(
     const recheckStateDelta = (content: string) =>
       runPostDraftStateDeltaLightCheck(input.projectPath, content, input.chapterNumber, novelConfig, callbacks)
     const stage45 = await runReviewAndRepair({
-      input, novelConfig, deps: trackedDeps, signal, callbacks,
-      contextPack: prep.contextPack, draftContent, resumeCheckpoint, writingConfig,
-      outlinePrompt: prep.outlinePrompt, contextPrompt: prep.contextPrompt, taskBrief,
-      lengthSpec, cachePrefix: prep.cachePrefix, notePartial, watchdog,
-      initialStateDeltaResults: stateDeltaReviewResults, recheckStateDelta, traceRunId: llmTraceRunId,
+      generation: { input, novelConfig, writingConfig, contextPack: prep.contextPack, draftContent, resumeCheckpoint },
+      prompts: { outlinePrompt: prep.outlinePrompt, contextPrompt: prep.contextPrompt, taskBrief, lengthSpec, cachePrefix: prep.cachePrefix },
+      runtime: { deps: trackedDeps, signal, notePartial, watchdog, traceRunId: llmTraceRunId },
+      callbacks,
+      stateDelta: { initialResults: stateDeltaReviewResults, recheck: recheckStateDelta },
     })
     pipelineGuard.mark("review_repair")
     const includeInitialStateDelta =
@@ -803,7 +803,7 @@ function runPreWriteOutlineThrillSoftGate(
     return reviewResults
   } catch (error) {
     logger.warn("DeepChapter", "outline thril soft-gate failed (non-fatal)", {
-      error: toErrorMessage(error), /* v8 ignore start */ /* v8 ignore stop */
+      error: toErrorMessage(error),
     })
     return []
   }

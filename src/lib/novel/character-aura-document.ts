@@ -141,7 +141,7 @@ async function readWebSearchDocuments(
       const content = htmlToPlainText(raw)
       if (!content) throw new Error("empty content")
       importedSearchDocuments.push({
-        query: searchQueries.find((query) => result.title.includes(query) || result.snippet.includes(query)) ?? searchQueries[0] /* v8 ignore start */ /* v8 ignore stop */ ?? "",
+        query: searchQueries.find((query) => result.title.includes(query) || result.snippet.includes(query)) ?? searchQueries[0]?? "",
         title: result.title,
         url: result.url,
         source: result.source,

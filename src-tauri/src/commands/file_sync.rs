@@ -326,6 +326,7 @@ pub async fn start_project_file_watcher(
     project_path: String,
     source_watch_config: Option<SourceWatchConfig>,
 ) -> Result<FileChangeQueue, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let app_for_task = app.clone();
     let pid_for_task = project_id.clone();
     let (watcher, root, queue) = run_file_sync_blocking("start_project_file_watcher", move || {
@@ -346,6 +347,7 @@ pub async fn start_project_file_watcher(
 
 #[tauri::command]
 pub fn stop_project_file_watcher(state: State<FileSyncState>) -> Result<(), String> {
+    crate::app_lock::require_unlocked()?;
     run_guarded("stop_project_file_watcher", || {
         WATCHER_GENERATION.fetch_add(1, Ordering::SeqCst);
         // ISS-20260731-002 去孪生收敛：复用 clear_watcher（曾仅被已删 server-facing 孪生簇调用）。
@@ -1757,5 +1759,42 @@ mod tests {
 
         assert!(res.is_ok(), "unexpected error: {res:?}");
         let _ = fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn watcher_commands_enforce_app_lock_gate_in_entry_blocks() {
+        let src = include_str!("file_sync.rs");
+        let prod_section = src.split("\nmod tests {").next().unwrap_or(src);
+        let start_block = prod_section
+            .split("pub async fn start_project_file_watcher(")
+            .nth(1)
+            .and_then(|rest| rest.split("pub fn stop_project_file_watcher(").next())
+            .expect("start_project_file_watcher block");
+        let stop_block = prod_section
+            .split("pub fn stop_project_file_watcher(")
+            .nth(1)
+            .and_then(|rest| rest.split("fn rescan_project_files_inner(").next())
+            .expect("stop_project_file_watcher block");
+        assert!(
+            start_block.contains("crate::app_lock::require_unlocked_async().await?"),
+            "missing require_unlocked_async in start_project_file_watcher"
+        );
+        assert!(
+            stop_block.contains("crate::app_lock::require_unlocked()?"),
+            "missing require_unlocked in stop_project_file_watcher"
+        );
+    }
+
+    #[tokio::test]
+    async fn watcher_app_lock_gates_reject_when_locked_and_allow_when_unlocked() {
+        // start_project_file_watcher / stop_project_file_watcher 直接接收无法裸构造的
+        // tauri::AppHandle 与 tauri::State<'_, FileSyncState>，结合上方入口源码守卫校验其底层门控行为。
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        assert!(crate::app_lock::require_unlocked().is_err());
+        assert!(crate::app_lock::require_unlocked_async().await.is_err());
+
+        crate::app_lock::__set_unlocked_for_test(true);
+        assert!(crate::app_lock::require_unlocked().is_ok());
+        assert!(crate::app_lock::require_unlocked_async().await.is_ok());
     }
 }

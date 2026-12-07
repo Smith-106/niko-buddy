@@ -19,7 +19,6 @@ const SHOT_DIR = path.resolve(HERE, "..", "..", ".workflow", "ui-audit-20261030-
 async function openSettings(page: Page) {
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.addInitScript(MOCK_INIT)
-  await page.addInitScript("localStorage.setItem('niko-buddy-usage-guide-prompt-dismissed','1')")
   await page.goto("/")
   await page.waitForSelector("#root", { state: "attached" })
   await page.getByRole("button", { name: "小说目录" }).click()

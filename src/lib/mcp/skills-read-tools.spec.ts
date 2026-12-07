@@ -4,6 +4,7 @@ import { resolve } from "node:path"
 import { describe, expect, it, vi } from "vitest"
 import { BUILT_IN_DE_AI_SKILLS } from "@/lib/novel/de-ai"
 import { DEFAULT_BUILTIN_WRITING_SKILLS, USER_SKILL_CONFIG_FILE } from "@/lib/novel/skills"
+import { registerNovelHostPorts, resetNovelHostPortsForTest } from "@/lib/novel/host-port"
 import {
   DEFAULT_MAX_CHARS_PER_SKILL,
   DEFAULT_MAX_TOTAL_CHARS,
@@ -30,8 +31,8 @@ function mockFs(files: Record<string, string>) {
 describe("skills-read-tools（零 LLM / 零写盘只读技能桥）", () => {
   it("静态安全边界：零 @/lib/novel/* 深导入且零写前缀导出", async () => {
     const source = readFileSync(resolve(__dirname, "skills-read-tools.ts"), "utf8")
-    // 禁止任何非 14 域公开子 barrel 的 @/lib/novel/... 静态或动态深导入
-    const ALLOWED_NOVEL_BARREL_RE = /^@\/lib\/novel(?:\/(?:canon|chapter|character|context|control-plane|de-ai|director|export-kit|governance|memory|pipeline|review|skills|tools))?$/
+    // 禁止任何非 14 域公开子 barrel 或受控只读 host-port 端口契约入口的 @/lib/novel/... 静态或动态深导入
+    const ALLOWED_NOVEL_BARREL_RE = /^@\/lib\/novel(?:\/(?:canon|chapter|character|context|control-plane|de-ai|director|export-kit|governance|memory|pipeline|review|skills|tools|host-port))?$/
     for (const match of source.matchAll(/from\s+["'](@\/lib\/novel[^"']*)["']/g)) {
       expect(match[1]).toMatch(ALLOWED_NOVEL_BARREL_RE)
     }
@@ -617,5 +618,134 @@ describe("skills-read-tools（零 LLM / 零写盘只读技能桥）", () => {
         p !== `${PROJECT}/de-ai-skill.txt`,
     )
     expect(nonConfigReads).toEqual([])
+  })
+
+  it("W17 覆盖补齐 — includeDeAi=false、未命中选择器、matchesQuery 多字段、hostPort 容错、空外链文件与极小预算截断", async () => {
+    const customConfig = {
+      version: 1,
+      selectedSkillId: "skill:m-desc",
+      disabledSkillIds: [],
+      skills: [
+        {
+          id: "skill:m-desc",
+          name: "字段检索甲",
+          description: "独有摘要令牌DESC_TOK",
+          kind: ["style"],
+          stages: ["drafting"],
+          modes: ["standard"],
+          content: "A".repeat(490),
+          source: "linked",
+          linkedPath: "skills/empty-linked.md",
+          priority: 1,
+          tags: [],
+          categoryId: "cat-alpha",
+        },
+        {
+          id: "skill:m-cat",
+          name: "字段检索乙",
+          description: "普通描述",
+          kind: ["style"],
+          stages: ["drafting"],
+          modes: ["standard"],
+          content: "B".repeat(50),
+          source: "linked",
+          linkedPath: "///",
+          priority: 2,
+          tags: [],
+          categoryId: "CAT_BETA_ONLY",
+        },
+        {
+          id: "skill:m-colon",
+          name: "字段检索丙",
+          description: "普通描述",
+          kind: ["style"],
+          stages: ["drafting"],
+          modes: ["standard"],
+          content: "C".repeat(50),
+          source: "linked",
+          linkedPath: "C:/a:b/SKILL.md",
+          priority: 3,
+          tags: [],
+          categoryId: "cat-gamma",
+        },
+        {
+          id: "skill:m-dot",
+          name: "字段检索丁",
+          description: "普通描述",
+          kind: ["style"],
+          stages: ["drafting"],
+          modes: ["standard"],
+          content: "D".repeat(50),
+          source: "linked",
+          linkedPath: "./.",
+          priority: 4,
+          tags: [],
+          categoryId: "cat-delta",
+        },
+      ],
+      categories: [{ id: "CAT_BETA_ONLY", name: "测试分类", order: 1 }],
+    }
+    const fs = mockFs({
+      [`${PROJECT}/${USER_SKILL_CONFIG_FILE}`]: JSON.stringify(customConfig),
+      [`${PROJECT}/skills/empty-linked.md`]: "   ",
+    })
+
+    const deAiOff = await runSkillsGet(
+      PROJECT,
+      { stage: "outline", includeDeAi: false, names: ["skill:m-desc", "non-existent-skill"] },
+      { readFileText: fs.readFileText, getNovelConfig: () => undefined },
+    )
+    expect(deAiOff.skills.every((s) => s.library !== "de_ai")).toBe(true)
+    expect(deAiOff.notFound).toContain("non-existent-skill")
+    expect(deAiOff.skills[0].content).toBe("A".repeat(490))
+
+    const byDesc = await runSkillsList(PROJECT, { query: "desc_tok" }, { readFileText: fs.readFileText, getNovelConfig: () => undefined })
+    expect(byDesc.items.some((s) => s.id === "skill:m-desc")).toBe(true)
+    const byCat = await runSkillsList(PROJECT, { query: "skill-category:character", limit: 100 }, { readFileText: fs.readFileText, getNovelConfig: () => undefined })
+    expect(byCat.items.some((s) => s.categoryId === "skill-category:character")).toBe(true)
+
+    const tinyCap = await runSkillsGet(
+      PROJECT,
+      { ids: ["skill:m-desc", "skill:m-cat", "skill:m-colon"], maxTotalChars: 500, maxCharsPerSkill: 500 },
+      { readFileText: fs.readFileText, getNovelConfig: () => undefined },
+    )
+    expect(tinyCap.totalTruncated).toBe(true)
+    expect(tinyCap.omittedDueToBudget).toContain("skill:m-colon")
+    expect(tinyCap.skills[1].returnedChars).toBe(10)
+
+    registerNovelHostPorts({
+      wikiStore: {
+        getState: () => {
+          throw new Error("host store unavailable")
+        },
+        setState: vi.fn(),
+      } as never,
+    })
+    try {
+      const safeFallback = await runSkillsList(PROJECT, {}, { readFileText: fs.readFileText })
+      expect(safeFallback.items.length).toBeGreaterThan(0)
+    } finally {
+      resetNovelHostPortsForTest()
+    }
+
+    // W17: 空 projectPath 退回内置默认 / MCP 入口拒空，以及旧版根目录 writing-skills.json 损坏降级
+    const blankDeAi = await loadDeAiSkillConfigReadOnly("   ", fs.readFileText)
+    expect(blankDeAi.source).toBe("built_in_default")
+    expect(blankDeAi.corrupt).toBe(false)
+    const blankWriting = await loadWritingSkillConfigReadOnly("", fs.readFileText)
+    expect(blankWriting.source).toBe("built_in_default")
+    await expect(runSkillsList("", {}, { readFileText: fs.readFileText })).rejects.toThrow("需要已打开的项目")
+    await expect(
+      runSkillsGet("", { ids: ["missing-id"] }, { readFileText: fs.readFileText }),
+    ).rejects.toThrow("需要已打开的项目")
+
+    const corruptLegacyFs = mockFs({ [`${PROJECT}/writing-skills.json`]: "{corrupt-legacy" })
+    const legacyCorruptRes = await runSkillsList(
+      PROJECT,
+      {},
+      { readFileText: corruptLegacyFs.readFileText, getNovelConfig: () => undefined },
+    )
+    expect(legacyCorruptRes.sources.writing).toBe("built_in_default")
+    expect(legacyCorruptRes.sources.writingCorrupt).toBe(true)
   })
 })

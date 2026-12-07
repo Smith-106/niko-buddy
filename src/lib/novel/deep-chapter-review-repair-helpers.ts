@@ -86,26 +86,42 @@ import type { VoiceprintBaselineResult } from "./voiceprint-baseline-resolver"
 import type { WatchdogState } from "./watchdog"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 
-export interface RunReviewAndRepairParams {
+export interface ReviewAndRepairGenerationInput {
   input: DeepChapterGenerationInput
   novelConfig: NovelConfig
-  deps: DeepChapterGenerationDeps
-  signal?: AbortSignal
-  callbacks: DeepChapterGenerationCallbacks
+  writingConfig: LlmConfig
   contextPack: ContextPack
   draftContent: string
   resumeCheckpoint?: DeepChapterGenerationResumeCheckpoint
-  writingConfig: LlmConfig
+}
+
+export interface ReviewAndRepairPromptBundle {
   outlinePrompt: string
   contextPrompt: string
   taskBrief: string
   lengthSpec: ChapterLengthSpec
   cachePrefix?: string
+}
+
+export interface ReviewAndRepairRuntimeContext {
+  deps: DeepChapterGenerationDeps
+  signal?: AbortSignal
   notePartial: (reason: string) => void
   watchdog?: WatchdogState
-  initialStateDeltaResults?: NovelReviewResult[]
-  recheckStateDelta?: (content: string) => Promise<NovelReviewResult[]>
   traceRunId?: string
+}
+
+export interface ReviewAndRepairStateDeltaOptions {
+  initialResults?: NovelReviewResult[]
+  recheck?: (content: string) => Promise<NovelReviewResult[]>
+}
+
+export interface RunReviewAndRepairParams {
+  generation: ReviewAndRepairGenerationInput
+  prompts: ReviewAndRepairPromptBundle
+  runtime: ReviewAndRepairRuntimeContext
+  callbacks: DeepChapterGenerationCallbacks
+  stateDelta?: ReviewAndRepairStateDeltaOptions
 }
 
 /** 阶段4-5 审稿、返修与抛光产出（manualHandoff=true 时由编排器构造人工接管返回）。 */
@@ -319,7 +335,10 @@ export async function runInitialStage4Review(
   ctx: ReviewRepairSharedContext,
   state: ReviewRepairRuntimeState,
 ): Promise<void> {
-  const { input, novelConfig, deps, signal, callbacks, contextPack, draftContent, resumeCheckpoint, taskBrief, traceRunId } = ctx.params
+  const { generation, prompts, runtime, callbacks } = ctx.params
+  const { input, novelConfig, contextPack, draftContent, resumeCheckpoint } = generation
+  const { taskBrief } = prompts
+  const { deps, signal, traceRunId } = runtime
   if (hasCheckpointReview(resumeCheckpoint) || hasCheckpointRevision(resumeCheckpoint)) return
 
   if (!novelConfig.deepChapterReview) {
@@ -378,7 +397,11 @@ export async function runResumedStage55Review(
   ctx: ReviewRepairSharedContext,
   state: ReviewRepairRuntimeState,
 ): Promise<void> {
-  const { input, novelConfig, deps, signal, callbacks, contextPack, draftContent, resumeCheckpoint, taskBrief, recheckStateDelta, traceRunId } = ctx.params
+  const { generation, prompts, runtime, callbacks, stateDelta } = ctx.params
+  const { input, novelConfig, contextPack, draftContent, resumeCheckpoint } = generation
+  const { taskBrief } = prompts
+  const { deps, signal, traceRunId } = runtime
+  const recheckStateDelta = stateDelta?.recheck
   const needsRevisionReview = hasCheckpointRevision(resumeCheckpoint)
     && resumeCheckpoint.stage === "after_revision"
     && resumeCheckpoint.revisionReviewPending !== false
@@ -443,7 +466,9 @@ async function tripCircuitBreaker(
   title: string,
   bodyLines: string[],
 ): Promise<ReviewAndRepairResult> {
-  const { input, callbacks, taskBrief, draftContent } = ctx.params
+  const { generation, prompts, callbacks } = ctx.params
+  const { input, draftContent } = generation
+  const { taskBrief } = prompts
   state.manualReviewRequired = true
   state.decisionGates = buildDecisionGates(
     state.reviewResults, state.retryCount, true, ctx.effectiveGenre, state.semanticallyReviewedContent !== undefined,
@@ -470,7 +495,7 @@ export async function evaluateRepairCircuitBreakers(
   ctx: ReviewRepairSharedContext,
   state: ReviewRepairRuntimeState,
 ): Promise<ReviewAndRepairResult | null> {
-  const { input } = ctx.params
+  const { input } = ctx.params.generation
   if (state.retryCount > 0) {
     try {
       const emotionStore = await loadEmotionLedger(input.projectPath)
@@ -512,7 +537,10 @@ export async function generateAndSelectRevision(
   state: ReviewRepairRuntimeState,
   knownProperNouns: readonly string[],
 ): Promise<{ revisionSnapshot: RevisionSnapshot; revisionAdopted: boolean; plateauEligible: boolean }> {
-  const { input, deps, signal, callbacks, draftContent, outlinePrompt, contextPrompt, taskBrief, lengthSpec, cachePrefix, notePartial, watchdog } = ctx.params
+  const { generation, prompts, runtime, callbacks } = ctx.params
+  const { input, draftContent } = generation
+  const { outlinePrompt, contextPrompt, taskBrief, lengthSpec, cachePrefix } = prompts
+  const { deps, signal, notePartial, watchdog } = runtime
   const nextRetryCount = state.retryCount + 1
   const repairIssues = collectRepairIssues(state.decisionGates, ctx.effectiveGenre)
   const revisionIssues = [
@@ -618,7 +646,11 @@ export async function recheckAfterRevisionAndGuard(
   stepMeta: { revisionSnapshot: RevisionSnapshot; revisionAdopted: boolean; plateauEligible: boolean },
   plateauCharacterNames: readonly string[],
 ): Promise<{ handoff?: ReviewAndRepairResult; shouldBreak: boolean }> {
-  const { input, novelConfig, deps, signal, callbacks, contextPack, draftContent, taskBrief, recheckStateDelta, traceRunId } = ctx.params
+  const { generation, prompts, runtime, callbacks, stateDelta } = ctx.params
+  const { input, novelConfig, contextPack, draftContent } = generation
+  const { taskBrief } = prompts
+  const { deps, signal, traceRunId } = runtime
+  const recheckStateDelta = stateDelta?.recheck
   callbacks.onThinking?.(formatStageThinking("阶段5.5：返修后复审", "正在对返修后的正文重新运行完整门控审查，确认阻断问题是否已经解除。"))
   const stage5 = await runFullReviewWithSixDim(
     state.currentContent, input.chapterNumber, input.projectPath, deps, signal, contextPack, callbacks, ctx.effectiveGenre,
@@ -694,7 +726,11 @@ async function applyTrackBPolishCandidate(
   trackBPolicy: TrackBMultiObjectivePolicy,
   knownProperNouns: readonly string[],
 ): Promise<void> {
-  const { input, novelConfig, deps, signal, callbacks, contextPack, draftContent, taskBrief, recheckStateDelta, traceRunId } = ctx.params
+  const { generation, prompts, runtime, callbacks, stateDelta } = ctx.params
+  const { input, novelConfig, contextPack, draftContent } = generation
+  const { taskBrief } = prompts
+  const { deps, signal, traceRunId } = runtime
+  const recheckStateDelta = stateDelta?.recheck
   const guard = shouldAcceptTrackBPolishText({
     beforeText: state.currentContent, afterText: polishedContent,
     beforeSlop: scoreCandidate(state.currentContent), afterSlop: scoreCandidate(polishedContent), policy: trackBPolicy,
@@ -775,7 +811,10 @@ export async function runTrackBLiteraryPolish(
   state: ReviewRepairRuntimeState,
   knownProperNouns: readonly string[],
 ): Promise<void> {
-  const { input, novelConfig, deps, signal, callbacks, outlinePrompt, contextPrompt, taskBrief, lengthSpec, cachePrefix, notePartial, watchdog } = ctx.params
+  const { generation, prompts, runtime, callbacks } = ctx.params
+  const { input, novelConfig } = generation
+  const { outlinePrompt, contextPrompt, taskBrief, lengthSpec, cachePrefix } = prompts
+  const { deps, signal, notePartial, watchdog } = runtime
   const residualOptIn = hasResidualOptIn(input)
   if (!novelConfig.deepChapterReview || (!novelConfig.literaryPolishAfterGate && !residualOptIn) || state.manualReviewRequired || collectBlockingIssues(state.decisionGates).length > 0) {
     return

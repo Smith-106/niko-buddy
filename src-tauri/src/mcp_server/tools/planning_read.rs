@@ -7,6 +7,81 @@ use crate::mcp_server::state_bridge::StateQuery;
 
 use super::shared::*;
 
+fn apply_context_prepare_retrieval_mode(
+    normalized: &Value,
+    tool: &str,
+    params: &mut Value,
+) -> Result<(), ToolError> {
+    let retrieval_mode = match normalized.get("retrievalMode") {
+        None => None,
+        Some(v) => {
+            let mode = v.as_str().ok_or_else(|| {
+                ToolError::invalid_params(format!(
+                    "{tool}: `retrievalMode` 只接受 local_only / configured_network，收到 {v}"
+                ))
+            })?;
+            if !matches!(mode, "local_only" | "configured_network") {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `retrievalMode` 只接受 local_only / configured_network，收到 {mode}"
+                )));
+            }
+            Some(mode)
+        }
+    };
+    let allow_retrieval_network = optional_bool(normalized, tool, "allowRetrievalNetwork")?;
+
+    if matches!(
+        (retrieval_mode, allow_retrieval_network),
+        (Some("local_only"), Some(true)) | (Some("configured_network"), Some(false))
+    ) {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `retrievalMode={}` 与 `allowRetrievalNetwork={}` 冲突",
+            retrieval_mode.unwrap_or(""),
+            allow_retrieval_network.unwrap_or(false)
+        )));
+    }
+
+    if let Some(flag) = allow_retrieval_network {
+        params["allowRetrievalNetwork"] = json!(flag);
+    }
+    if let Some(mode) = retrieval_mode {
+        params["retrievalMode"] = json!(mode);
+    }
+    Ok(())
+}
+
+fn apply_context_prepare_pagination(
+    normalized: &Value,
+    tool: &str,
+    params: &mut Value,
+) -> Result<(), ToolError> {
+    let explicit_offset =
+        optional_int_in_range(normalized, tool, "offset", 0, JS_MAX_SAFE_INTEGER)?;
+    let page = optional_int_in_range(normalized, tool, "page", 1, CONTEXT_PREPARE_PAGE_MAX)?;
+    let limit = optional_int_in_range(normalized, tool, "limit", 1, CONTEXT_PREPARE_LIMIT_MAX)?
+        .unwrap_or(CONTEXT_PREPARE_DEFAULT_LIMIT);
+
+    if explicit_offset.is_some() && page.is_some() {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `offset` 与 `page` 互斥，不能同时传入"
+        )));
+    }
+
+    if let Some(p) = page {
+        let computed = (p - 1).checked_mul(limit);
+        if computed.is_none_or(|off| off > JS_MAX_SAFE_INTEGER) {
+            return Err(ToolError::invalid_params(format!(
+                "{tool}: (`page` - 1) * `limit` 超出安全整数范围"
+            )));
+        }
+        params["page"] = json!(p);
+    } else {
+        params["offset"] = json!(explicit_offset.unwrap_or(0));
+    }
+    params["limit"] = json!(limit);
+    Ok(())
+}
+
 pub(super) fn build_context_prepare_write_params(args: &Value) -> Result<Value, ToolError> {
     let tool = "context.prepare_write";
     let object = normalize_strict_object_args(
@@ -97,66 +172,8 @@ pub(super) fn build_context_prepare_write_params(args: &Value) -> Result<Value, 
         params["dimension"] = json!(raw);
     }
 
-    let retrieval_mode = match normalized.get("retrievalMode") {
-        None => None,
-        Some(v) => {
-            let mode = v.as_str().ok_or_else(|| {
-                ToolError::invalid_params(format!(
-                    "{tool}: `retrievalMode` 只接受 local_only / configured_network，收到 {v}"
-                ))
-            })?;
-            if !matches!(mode, "local_only" | "configured_network") {
-                return Err(ToolError::invalid_params(format!(
-                    "{tool}: `retrievalMode` 只接受 local_only / configured_network，收到 {mode}"
-                )));
-            }
-            Some(mode)
-        }
-    };
-    let allow_retrieval_network = optional_bool(&normalized, tool, "allowRetrievalNetwork")?;
-
-    if matches!(
-        (retrieval_mode, allow_retrieval_network),
-        (Some("local_only"), Some(true)) | (Some("configured_network"), Some(false))
-    ) {
-        return Err(ToolError::invalid_params(format!(
-            "{tool}: `retrievalMode={}` 与 `allowRetrievalNetwork={}` 冲突",
-            retrieval_mode.unwrap_or(""),
-            allow_retrieval_network.unwrap_or(false)
-        )));
-    }
-
-    if let Some(flag) = allow_retrieval_network {
-        params["allowRetrievalNetwork"] = json!(flag);
-    }
-    if let Some(mode) = retrieval_mode {
-        params["retrievalMode"] = json!(mode);
-    }
-
-    let explicit_offset =
-        optional_int_in_range(&normalized, tool, "offset", 0, JS_MAX_SAFE_INTEGER)?;
-    let page = optional_int_in_range(&normalized, tool, "page", 1, CONTEXT_PREPARE_PAGE_MAX)?;
-    let limit = optional_int_in_range(&normalized, tool, "limit", 1, CONTEXT_PREPARE_LIMIT_MAX)?
-        .unwrap_or(CONTEXT_PREPARE_DEFAULT_LIMIT);
-
-    if explicit_offset.is_some() && page.is_some() {
-        return Err(ToolError::invalid_params(format!(
-            "{tool}: `offset` 与 `page` 互斥，不能同时传入"
-        )));
-    }
-
-    if let Some(p) = page {
-        let computed = (p - 1).checked_mul(limit);
-        if computed.is_none_or(|off| off > JS_MAX_SAFE_INTEGER) {
-            return Err(ToolError::invalid_params(format!(
-                "{tool}: (`page` - 1) * `limit` 超出安全整数范围"
-            )));
-        }
-        params["page"] = json!(p);
-    } else {
-        params["offset"] = json!(explicit_offset.unwrap_or(0));
-    }
-    params["limit"] = json!(limit);
+    apply_context_prepare_retrieval_mode(&normalized, tool, &mut params)?;
+    apply_context_prepare_pagination(&normalized, tool, &mut params)?;
 
     Ok(params)
 }

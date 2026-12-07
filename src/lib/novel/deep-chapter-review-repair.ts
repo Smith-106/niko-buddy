@@ -25,13 +25,24 @@ import {
   runInitialStage4Review,
   runResumedStage55Review,
   runTrackBLiteraryPolish,
+  type ReviewAndRepairGenerationInput,
+  type ReviewAndRepairPromptBundle,
   type ReviewAndRepairResult,
+  type ReviewAndRepairRuntimeContext,
+  type ReviewAndRepairStateDeltaOptions,
   type ReviewRepairRuntimeState,
   type ReviewRepairSharedContext,
   type RunReviewAndRepairParams,
 } from "./deep-chapter-review-repair-helpers"
 
-export type { ReviewAndRepairResult, RunReviewAndRepairParams }
+export type {
+  ReviewAndRepairGenerationInput,
+  ReviewAndRepairPromptBundle,
+  ReviewAndRepairResult,
+  ReviewAndRepairRuntimeContext,
+  ReviewAndRepairStateDeltaOptions,
+  RunReviewAndRepairParams,
+}
 
 /**
  * 阶段4-5：AI 审稿 + 自动返修循环 + 阶段5.7 Track B 可选文学抛光。
@@ -40,7 +51,9 @@ export type { ReviewAndRepairResult, RunReviewAndRepairParams }
 export async function runReviewAndRepair(
   params: RunReviewAndRepairParams,
 ): Promise<ReviewAndRepairResult> {
-  const { input, novelConfig, callbacks, contextPack, draftContent, resumeCheckpoint, writingConfig, taskBrief } = params
+  const { generation, prompts, callbacks, stateDelta } = params
+  const { input, novelConfig, contextPack, draftContent, resumeCheckpoint, writingConfig } = generation
+  const { taskBrief } = prompts
   let revisionOverrideLoaded = false
   let revisionOverride: string | undefined
   let voiceprintBaselinePromise: Promise<VoiceprintBaselineResult> | null = null
@@ -51,7 +64,7 @@ export async function runReviewAndRepair(
     polishConfig: resolveOptionalRoleModel(writingConfig, novelConfig, "polish"),
     writingTaskExtra: resolveTaskExtraPrompt(input.novelConfig, "writing"),
     chapterLiteraryContract: parseLiteraryContractFromTaskBrief(taskBrief),
-    initialStateDeltaResults: params.initialStateDeltaResults ?? [],
+    initialStateDeltaResults: stateDelta?.initialResults ?? [],
     getRevisionOverride: async () => {
       if (!revisionOverrideLoaded) {
         revisionOverrideLoaded = true

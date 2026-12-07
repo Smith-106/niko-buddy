@@ -304,7 +304,7 @@ function buildSectionRefinementPrompt(
     ...(config.key === "chapterOutlines" ? ["", buildThrillChapterOutlinePromptBlock()] : []),
   ].join("\n")
   const normalizedContext =
-    context || "当前暂无可读取的项目记忆，请仅基于已有大纲与本次要求进行细化。" /* v8 ignore start */ /* v8 ignore stop */
+    context || "当前暂无可读取的项目记忆，请仅基于已有大纲与本次要求进行细化。"
   const normalizedRequest =
     userRequest.trim() || "未额外指定，请基于已有大纲与项目记忆完成细化。"
   const refinementOverride = promptOverrides?.overrides.outlineRefinementGeneration

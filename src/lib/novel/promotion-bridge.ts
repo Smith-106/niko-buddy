@@ -485,33 +485,27 @@ export const inMemoryCapabilitySink: CapabilitySink = {
 // 编排（promote：三段短锁 + 补写 sink + 严禁 BLOCK 入重试队列）
 // ──────────────────────────────────────────────────────────────────────────
 
-async function promoteInternal(
+type PromotionPhase1Outcome =
+  | { kind: "replayed"; record: PromotionRecord }
+  | { kind: "backfill"; record: PromotionRecord }
+  | { kind: "blocked"; reason: string }
+  | { kind: "created"; record: PromotionRecord }
+  | { kind: "save_failed"; err: unknown }
+
+async function runPromotionPhase1(
   input: PromoteInput,
-  sink: CapabilitySink,
-  enqueueRetryOnFailure: boolean,
-): Promise<PromoteResult> {
-  const pp = normalizePath(input.projectPath)
-  const lockKey = `promotions:${pp}`
-  const entity = input.entity ?? input.chapterId
-  const replayKey = computePromotionReplayKey(input.channel, input.chapterId, entity, input.revision)
-  const nowIso = new Date().toISOString()
-
-  type Phase1Outcome =
-    | { kind: "replayed"; record: PromotionRecord }
-    | { kind: "backfill"; record: PromotionRecord }
-    | { kind: "blocked"; reason: string }
-    | { kind: "created"; record: PromotionRecord }
-    | { kind: "save_failed"; err: unknown }
-
+  lockKey: string,
+  replayKey: string,
+  nowIso: string,
+): Promise<PromotionPhase1Outcome> {
   // 阶段 1（短锁 promotions:${pp}）：查键幂等 / 门控 / 首次原子落盘，绝不持锁执行外部 sink IO
-  const phase1: Phase1Outcome = await withProjectLock(lockKey, async () => {
+  return withProjectLock(lockKey, async () => {
     const store = await promotionsStore.load(input.projectPath)
     const existing = store.records[replayKey]
     if (existing) {
       if (existing.targetRef?.entryId) {
         return { kind: "replayed" as const, record: existing }
       }
-      // 既有 record 缺 targetRef.entryId → 释放锁后进入阶段 2 补写 sink
       return { kind: "backfill" as const, record: existing }
     }
 
@@ -566,6 +560,64 @@ async function promoteInternal(
     }
     return { kind: "created" as const, record }
   })
+}
+
+async function syncPromotionCapabilitySink(
+  input: PromoteInput,
+  sink: CapabilitySink,
+  targetRecord: PromotionRecord,
+  lockKey: string,
+  replayKey: string,
+  enqueueRetryOnFailure: boolean,
+): Promise<PromotionRecord> {
+  // 阶段 2（锁外）：执行外部 CapabilitySink 写入（失败入队重放，不回滚已落盘 record——凭证先行，C-13）
+  let finalRecord: PromotionRecord = targetRecord
+  let written: { entryId: string; hash: string } | null = null
+  try {
+    written = await sink.write(input.projectPath, targetRecord)
+  } catch (err) {
+    if (enqueueRetryOnFailure) {
+      await enqueuePromotionRetry(input.projectPath, input, `sink-write-failed: ${toErrorMessage(err)}`)
+    }
+  }
+
+  // 阶段 3（短锁 promotions:${pp}）：重读最新 store，仅合并写入该 replayKey 的 targetRef.entryId
+  if (written !== null) {
+    const entryId = written.entryId
+    try {
+      finalRecord = await withProjectLock(lockKey, async () => {
+        const latestStore = await promotionsStore.load(input.projectPath)
+        const latest = latestStore.records[replayKey] ?? targetRecord
+        const merged: PromotionRecord = {
+          ...latest,
+          targetRef: { ...latest.targetRef, entryId },
+        }
+        await promotionsStore.save(input.projectPath, {
+          records: { ...latestStore.records, [replayKey]: merged },
+        })
+        return merged
+      })
+    } catch (err) {
+      if (enqueueRetryOnFailure) {
+        await enqueuePromotionRetry(input.projectPath, input, `sink-ref-save-failed: ${toErrorMessage(err)}`)
+      }
+    }
+  }
+  return finalRecord
+}
+
+async function promoteInternal(
+  input: PromoteInput,
+  sink: CapabilitySink,
+  enqueueRetryOnFailure: boolean,
+): Promise<PromoteResult> {
+  const pp = normalizePath(input.projectPath)
+  const lockKey = `promotions:${pp}`
+  const entity = input.entity ?? input.chapterId
+  const replayKey = computePromotionReplayKey(input.channel, input.chapterId, entity, input.revision)
+  const nowIso = new Date().toISOString()
+
+  const phase1 = await runPromotionPhase1(input, lockKey, replayKey, nowIso)
 
   if (phase1.kind === "replayed") {
     await appendPromotionEvent(input.projectPath, {
@@ -604,40 +656,14 @@ async function promoteInternal(
     throw phase1.err
   }
 
-  // 阶段 2（锁外）：执行外部 CapabilitySink 写入（失败入队重放，不回滚已落盘 record——凭证先行，C-13）
-  const targetRecord = phase1.record
-  let finalRecord: PromotionRecord = targetRecord
-  let written: { entryId: string; hash: string } | null = null
-  try {
-    written = await sink.write(input.projectPath, targetRecord)
-  } catch (err) {
-    if (enqueueRetryOnFailure) {
-      await enqueuePromotionRetry(input.projectPath, input, `sink-write-failed: ${toErrorMessage(err)}`)
-    }
-  }
-
-  // 阶段 3（短锁 promotions:${pp}）：重读最新 store，仅合并写入该 replayKey 的 targetRef.entryId
-  if (written !== null) {
-    const entryId = written.entryId
-    try {
-      finalRecord = await withProjectLock(lockKey, async () => {
-        const latestStore = await promotionsStore.load(input.projectPath)
-        const latest = latestStore.records[replayKey] ?? targetRecord
-        const merged: PromotionRecord = {
-          ...latest,
-          targetRef: { ...latest.targetRef, entryId },
-        }
-        await promotionsStore.save(input.projectPath, {
-          records: { ...latestStore.records, [replayKey]: merged },
-        })
-        return merged
-      })
-    } catch (err) {
-      if (enqueueRetryOnFailure) {
-        await enqueuePromotionRetry(input.projectPath, input, `sink-ref-save-failed: ${toErrorMessage(err)}`)
-      }
-    }
-  }
+  const finalRecord = await syncPromotionCapabilitySink(
+    input,
+    sink,
+    phase1.record,
+    lockKey,
+    replayKey,
+    enqueueRetryOnFailure,
+  )
 
   const isBackfill = phase1.kind === "backfill"
   await appendPromotionEvent(input.projectPath, {

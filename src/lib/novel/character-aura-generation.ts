@@ -134,7 +134,7 @@ export async function createCustomCharacterAuraSkill(
   for (const file of CHARACTER_AURA_RESEARCH_FILES) {
     await writeFileAtomic(
       joinPath(skillFolder, "references", "research", file.fileName),
-      workflowResearchFiles[file.fileName] ?? customResearchMarkdown(aura, generationInput, file.fileName), /* v8 ignore start */ /* v8 ignore stop */
+      workflowResearchFiles[file.fileName] ?? customResearchMarkdown(aura, generationInput, file.fileName),
     )
   }
   store.customAuras.push(aura)

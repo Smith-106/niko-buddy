@@ -117,94 +117,58 @@ function withChapter(chapterNumber: number | null, evidence: string): string {
 
 // ── 投影 ─────────────────────────────────────────────────────────────────────────
 
-/**
- * 诊断「正文有、资产没有」的缺口。
- *
- * 纯函数：不 IO、不写盘、不调模型；同输入必得同输出。
- */
-export function detectAssetExtractionGaps(input: ExtractionGapInput): ExtractionGapProjection {
-  const na: string[] = []
-  const gaps: ExtractionGap[] = []
-  const stateNames = (input.characters ?? [])
-    .map((character) => (character.characterName ?? "").trim())
-    .filter((name) => name.length > 0)
-  const stateNameSet = new Set(stateNames)
-  const wikiNames = (input.wikiCharacterNames ?? [])
-    .map((name) => String(name ?? "").trim())
-    .filter((name) => name.length > 0)
-  const knownNames = [...new Set([...stateNames, ...wikiNames])]
-
-  if (!input.wikiLoaded) {
-    na.push("wiki 人物实体未装载：不判定「正文人物缺状态」，不是「没有缺口」")
-  }
-  if (!input.charactersLoaded) {
-    na.push("角色状态未装载：不判定任何人物/关系缺口，不是「没有缺口」")
-  }
-  const text = input.chapterText ?? ""
-  if (text.trim().length === 0) {
-    na.push("没有可检查的正文（当前章无 draft.md 或内容为空）：本面 N/A")
-  }
-  // 世界构建 / 场景没有结构化真源：显式 N/A，禁止用关键词猜实体。
-  na.push("世界构建与场景：仓库暂无结构化抽取真源，本面 N/A（不猜实体，避免污染资产库）")
-
-  const canCheck = input.charactersLoaded && text.trim().length > 0
-
-  if (!canCheck) {
-    return {
-      gaps,
-      proposals: [],
-      na,
-      checked: false,
-      counts: {
-        mentionedCharacters: 0,
-        wikiCharacters: wikiNames.length,
-        stateCharacters: stateNames.length,
-      },
-    }
-  }
-
-  const sentences = splitSentences(text)
-
-  // ① wiki 有人物实体、正文出现、但角色状态里没有 → 缺角色资产。
+function collectMissingCharacterGaps(
+  input: ExtractionGapInput,
+  sentences: string[],
+  stateNameSet: Set<string>,
+  wikiNames: string[],
+  knownNames: string[],
+  gaps: ExtractionGap[],
+  na: string[],
+): Array<{ name: string; evidence: string }> {
   const missingCharacters: Array<{ name: string; evidence: string }> = []
   const unreliableNames: string[] = []
-  if (input.wikiLoaded) {
-    for (const name of wikiNames) {
-      if (stateNameSet.has(name)) continue
-      // 单字名无法可靠判人（「王」在「王府」里、在「王说」里都出现）：
-      // 报成缺口就是假阳性，跳过并记 N/A。
-      if (isUnreliableName(name)) {
-        unreliableNames.push(name)
-        continue
-      }
-      const hit = sentences.find((sentence) => nameAppears(sentence, name, knownNames))
-      if (!hit) continue
-      missingCharacters.push({ name, evidence: hit })
-    }
-    if (unreliableNames.length > 0) {
-      na.push(
-        `单字名无法可靠判定是否指人，已跳过：${[...unreliableNames].sort(compareCodePoints).join("、")}（不报假缺口）`,
-      )
-    }
-    missingCharacters.sort((a, b) => compareCodePoints(a.name, b.name))
-    for (const item of missingCharacters) {
-      gaps.push({
-        code: "character_not_in_state",
-        subject: item.name,
-        detail: "wiki 有该人物实体且在正文出现，但角色状态里没有 —— 续写会读不到这个人",
-        evidence: withChapter(input.chapterNumber, clip(item.evidence)),
-      })
-    }
-  }
+  if (!input.wikiLoaded) return missingCharacters
 
-  // ② 两个已知角色同句出现，但双方都没有关系条目 → 缺关系资产（候选）。
-  //
-  // 共现只是**候选**：一句「甲、乙、丙都在场」会产出 C(n,2) 条，语义上却可能毫无关系。
-  // 因此：两侧都必须是可靠名（多字）、按句内距离从近到远排、限 `MAX_RELATION_GAPS` 条，
-  // 并在 N/A 里写明不做语义判断——宁可少报，不让路人同框淹没真缺口。
+  for (const name of wikiNames) {
+    if (stateNameSet.has(name)) continue
+    // 单字名无法可靠判人（「王」在「王府」里、在「王说」里都出现）：报成缺口就是假阳性，跳过并记 N/A。
+    if (isUnreliableName(name)) {
+      unreliableNames.push(name)
+      continue
+    }
+    const hit = sentences.find((sentence) => nameAppears(sentence, name, knownNames))
+    if (!hit) continue
+    missingCharacters.push({ name, evidence: hit })
+  }
+  if (unreliableNames.length > 0) {
+    na.push(
+      `单字名无法可靠判定是否指人，已跳过：${[...unreliableNames].sort(compareCodePoints).join("、")}（不报假缺口）`,
+    )
+  }
+  missingCharacters.sort((a, b) => compareCodePoints(a.name, b.name))
+  for (const item of missingCharacters) {
+    gaps.push({
+      code: "character_not_in_state",
+      subject: item.name,
+      detail: "wiki 有该人物实体且在正文出现，但角色状态里没有 —— 续写会读不到这个人",
+      evidence: withChapter(input.chapterNumber, clip(item.evidence)),
+    })
+  }
+  return missingCharacters
+}
+
+function collectCooccurrenceRelationGaps(
+  input: ExtractionGapInput,
+  sentences: string[],
+  stateNames: string[],
+  knownNames: string[],
+  gaps: ExtractionGap[],
+  na: string[],
+): ReadonlyArray<readonly [string, string]> {
   const relatedPairs = new Map<string, { sentence: string; distance: number }>()
   for (const sentence of sentences) {
-    // 按**句内首次出现顺序**排，而不是码点序：缺口是给人读的，「甲→乙」比「乙→甲」更贴原文。
+    // 按句内首次出现顺序排，而不是码点序：缺口是给人读的，「甲→乙」比「乙→甲」更贴原文。
     const present = stateNames
       .filter((name) => !isUnreliableName(name) && nameAppears(sentence, name, knownNames))
       .sort((a, b) => sentence.indexOf(a) - sentence.indexOf(b) || compareCodePoints(a, b))
@@ -248,15 +212,21 @@ export function detectAssetExtractionGaps(input: ExtractionGapInput): Extraction
       evidence: withChapter(input.chapterNumber, clip(sentence)),
     })
   }
+  return pairEntries
+}
 
-  // 建议文本：只给「可以补什么」，不落盘（Draft-first）。
+function buildGapProposals(
+  chapterNumber: number | null,
+  missingCharacters: Array<{ name: string; evidence: string }>,
+  pairEntries: ReadonlyArray<readonly [string, string]>,
+): ExtractionProposal[] {
   const proposals: ExtractionProposal[] = []
   for (const item of missingCharacters) {
     proposals.push({
       kind: "character",
       title: `补角色资产：${item.name}`,
       body: `在角色状态里新增「${item.name}」（来源：wiki 人物实体；正文证据 ${withChapter(
-        input.chapterNumber,
+        chapterNumber,
         clip(item.evidence),
       )}）。请补齐定位、动机与初始关系后 accept，再由 ingest 写回。`,
     })
@@ -271,6 +241,62 @@ export function detectAssetExtractionGaps(input: ExtractionGapInput): Extraction
       )}）。关系描述须写实质内容，避免「友」「敌」这类单字备注。`,
     })
   }
+  return proposals
+}
+
+/**
+ * 诊断「正文有、资产没有」的缺口。
+ *
+ * 纯函数：不 IO、不写盘、不调模型；同输入必得同输出。
+ */
+export function detectAssetExtractionGaps(input: ExtractionGapInput): ExtractionGapProjection {
+  const na: string[] = []
+  const gaps: ExtractionGap[] = []
+  const stateNames = (input.characters ?? [])
+    .map((character) => (character.characterName ?? "").trim())
+    .filter((name) => name.length > 0)
+  const stateNameSet = new Set(stateNames)
+  const wikiNames = (input.wikiCharacterNames ?? [])
+    .map((name) => String(name ?? "").trim())
+    .filter((name) => name.length > 0)
+  const knownNames = [...new Set([...stateNames, ...wikiNames])]
+
+  if (!input.wikiLoaded) {
+    na.push("wiki 人物实体未装载：不判定「正文人物缺状态」，不是「没有缺口」")
+  }
+  if (!input.charactersLoaded) {
+    na.push("角色状态未装载：不判定任何人物/关系缺口，不是「没有缺口」")
+  }
+  const text = input.chapterText ?? ""
+  if (text.trim().length === 0) {
+    na.push("没有可检查的正文（当前章无 draft.md 或内容为空）：本面 N/A")
+  }
+  // 世界构建 / 场景没有结构化真源：显式 N/A，禁止用关键词猜实体。
+  na.push("世界构建与场景：仓库暂无结构化抽取真源，本面 N/A（不猜实体，避免污染资产库）")
+
+  const canCheck = input.charactersLoaded && text.trim().length > 0
+  if (!canCheck) {
+    return {
+      gaps,
+      proposals: [],
+      na,
+      checked: false,
+      counts: {
+        mentionedCharacters: 0,
+        wikiCharacters: wikiNames.length,
+        stateCharacters: stateNames.length,
+      },
+    }
+  }
+
+  const sentences = splitSentences(text)
+  const missingCharacters = collectMissingCharacterGaps(
+    input, sentences, stateNameSet, wikiNames, knownNames, gaps, na,
+  )
+  const pairEntries = collectCooccurrenceRelationGaps(
+    input, sentences, stateNames, knownNames, gaps, na,
+  )
+  const proposals = buildGapProposals(input.chapterNumber, missingCharacters, pairEntries)
 
   const mentioned = new Set<string>()
   for (const name of [...stateNames, ...(input.wikiLoaded ? wikiNames : [])]) {

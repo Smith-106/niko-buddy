@@ -13,10 +13,9 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   return { ...actual, fileExists: vi.fn(async () => true) }
 })
 
-vi.mock("@/lib/novel/novel-session-status", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/novel-session-status")>()
-  return { ...actual, loadNovelSessionStatus: vi.fn(async () => null) }
-})
+vi.mock("@/lib/novel/control-plane", () => ({
+  loadNovelSessionStatus: vi.fn(async () => null),
+}))
 
 vi.mock("@/lib/export/export-history-view", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/export/export-history-view")>()
@@ -29,6 +28,7 @@ vi.mock("@/lib/novel/fts-index", async (importOriginal) => {
     ...actual,
     loadFtsIndex: vi.fn(async () => ({ docs: {}, builtAt: "2026-01-01T00:00:00.000Z" })),
     rebuildWikiFtsIndex: vi.fn(async () => ({ indexed: 5, errors: [] as string[] })),
+    getWikiFtsStatsNative: vi.fn(async () => null),
   }
 })
 
@@ -40,9 +40,9 @@ vi.mock("@/lib/quality/golden-baseline", async (importOriginal) => {
 })
 
 import { fileExists } from "@/commands/fs"
-import { loadNovelSessionStatus } from "@/lib/novel/novel-session-status"
+import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { loadExportHistoryView } from "@/lib/export/export-history-view"
-import { loadFtsIndex, rebuildWikiFtsIndex } from "@/lib/novel/fts-index"
+import { getWikiFtsStatsNative, loadFtsIndex, rebuildWikiFtsIndex } from "@/lib/novel/fts-index"
 import { isTauri } from "@/lib/platform"
 import { structuralFingerprint } from "@/lib/quality/golden-baseline"
 import { collectHealthReport } from "./health-check"
@@ -57,6 +57,7 @@ beforeEach(() => {
   vi.mocked(loadExportHistoryView).mockResolvedValue([])
   vi.mocked(loadFtsIndex).mockResolvedValue({ docs: {}, builtAt: "2026-01-01T00:00:00.000Z" } as never)
   vi.mocked(rebuildWikiFtsIndex).mockResolvedValue({ indexed: 5, errors: [] })
+  vi.mocked(getWikiFtsStatsNative).mockResolvedValue(null)
   vi.mocked(isTauri).mockReturnValue(false)
   vi.mocked(structuralFingerprint).mockImplementation(() => '["Consistency(P0)","Anti-AI(P1)","Quality(P2)"]')
 })
@@ -236,5 +237,60 @@ describe("各检测器读失败 → unknown/unavailable（门禁4）", () => {
     expect(runtime.errorCode).toBe("RUNTIME_UNREACHABLE")
     expect(runtime.technicalDetail).toContain("probeOk=false")
     expect(runtime.recoveries).toHaveLength(1)
+  })
+})
+
+describe("W17 health-check 分支补齐", () => {
+  it("search_index: loadFtsIndex 为 null 时按 nativeStats 判定健康/降级并覆盖 try 内 rebuild 执行体", async () => {
+    vi.mocked(loadFtsIndex).mockResolvedValue(null)
+    vi.mocked(getWikiFtsStatsNative).mockResolvedValueOnce({
+      ready: true,
+      docCount: 12,
+      wikiDir: "/p/book/wiki",
+      dbPath: "/p/book/.niko-buddy/wiki-fts.sqlite",
+      updatedAt: 1,
+    })
+    const nativeHealthy = await collectHealthReport({ projectPath: "/p/book", llmCfg: null })
+    const idxHealthy = itemOf(nativeHealthy, "search_index")
+    expect(idxHealthy.status).toBe("healthy")
+    expect(idxHealthy.evidenceSource).toBe("/p/book/.niko-buddy/wiki-fts.sqlite")
+    expect(idxHealthy.technicalDetail).toContain("nativeSqlite=wiki-fts.sqlite")
+    const recOk = await idxHealthy.recoveries[0]!.run!()
+    expect(recOk).toEqual({ ok: true, detail: "重建完成 indexed=5 errors=0" })
+
+    vi.mocked(rebuildWikiFtsIndex).mockResolvedValueOnce({ indexed: 2, errors: ["err1"] })
+    const recFail = await idxHealthy.recoveries[0]!.run!()
+    expect(recFail).toEqual({ ok: false, detail: "重建完成 indexed=2 errors=1" })
+
+    vi.mocked(getWikiFtsStatsNative).mockResolvedValueOnce({
+      ready: true,
+      docCount: 3,
+      wikiDir: "/p/book/wiki",
+      dbPath: "",
+      updatedAt: 1,
+    })
+    const emptyDbReport = await collectHealthReport({ projectPath: "/p/book", llmCfg: null })
+    expect(itemOf(emptyDbReport, "search_index").evidenceSource).toBe("/p/book/.niko-buddy/fts-index.json")
+
+    vi.mocked(getWikiFtsStatsNative).mockRejectedValueOnce(new Error("native stats failed"))
+    const degradedReport = await collectHealthReport({ projectPath: "/p/book", llmCfg: null })
+    const idxDegraded = itemOf(degradedReport, "search_index")
+    expect(idxDegraded.status).toBe("degraded")
+    expect(idxDegraded.errorCode).toBe("INDEX_STALE_OR_MISSING")
+    expect(idxDegraded.technicalDetail).toBe("index missing/corrupt (loadFtsIndex→null)")
+  })
+
+  it("project_fs 缺 marker 报 attention_required；Tauri runtime probe 成功报 healthy", async () => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(fileExists).mockImplementation(async (p: string) => !p.endsWith("/schema.md"))
+    const report = await collectHealthReport({ projectPath: "/p/book", llmCfg: null })
+    const fs = itemOf(report, "project_fs")
+    expect(fs.status).toBe("attention_required")
+    expect(fs.errorCode).toBe("PROJECT_STRUCTURE_INCOMPLETE")
+    expect(fs.technicalDetail).toContain("schema.md")
+
+    const runtime = itemOf(report, "runtime")
+    expect(runtime.status).toBe("healthy")
+    expect(runtime.technicalDetail).toContain("probeOk=true")
   })
 })

@@ -950,10 +950,11 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
 
 // ── Tauri commands ──────────────────────────────────────────────────────────
 
-// ── Tauri commands ──────────────────────────────────────────────────────────
-
 #[tauri::command]
 pub fn cancel_backup() {
+    if crate::app_lock::require_unlocked().is_err() {
+        return;
+    }
     BACKUP_CANCEL.store(true, Ordering::SeqCst);
     crate::canon::export::request_cancel();
 }
@@ -1094,6 +1095,8 @@ mod tests {
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
 
+    static CANCEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn import_strategy_accepts_camel_and_legacy_kebab() {
         // camel 主名＋旧 kebab alias 双可读（前端现状发 global-only）。
@@ -1178,7 +1181,6 @@ mod tests {
 
     #[test]
     fn do_export_backup_aborts_and_deletes_partial_zip_when_cancelled_mid_pack() {
-        static CANCEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = CANCEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         BACKUP_CANCEL.store(false, Ordering::SeqCst);
 
@@ -1754,5 +1756,19 @@ mod tests {
         assert!(import_res.success);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cancel_backup_noops_when_app_locked() {
+        let _cancel_guard = CANCEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_sync();
+        BACKUP_CANCEL.store(false, Ordering::SeqCst);
+        cancel_backup();
+        assert!(!BACKUP_CANCEL.load(Ordering::SeqCst));
+
+        crate::app_lock::__set_unlocked_for_test(true);
+        cancel_backup();
+        assert!(BACKUP_CANCEL.load(Ordering::SeqCst));
+        BACKUP_CANCEL.store(false, Ordering::SeqCst);
     }
 }

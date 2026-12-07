@@ -7,7 +7,7 @@
 - **种子 110 例已 ready**：`gov-seed-v1.jsonl`（OBL 60 / PSN 30 / VIO 20；trap P-1..P-6 各≥3），`eval-gate.spec` 钉死 `status=ready + 0 scaleViolations + verdict=PASS`，seal 固化 commit `8a019a7a`。
 - **检索精度实测基线（纯 BM25，K=8，Node 侧）**：`obligationCoverage = 0.5862`（34/58 可映射 OBL 全命中）、`canonViolationRate = 0.8929`（25/28，含 crossbook 25/26 违反与 `tech:*` `assertNoTechLeak` 0/2 违反）、`atmosphereScore = null`。unmeasured 共 24 例（`craft.*` 2 例、`ai-corpus:*` 2 例、`canon_violation_replay` 20 例）。
   - **能力缺口说明**：Node 侧纯 `rankByBm25` 基线不含 Channel-A 跨书隔离与章节作用域召回，两项均未达 `EVAL_GATE`（>0.95 / <0.01），真实判定为 `FAIL`（待后续检索增强立项治理）。
-  - **CI 回归棘轮**：CI 使用 `node scripts/eval-gov-gate.mjs --report-dir /tmp/eval-gov --verify-adapter --allow-uncalibrated-atmosphere --baseline docs/p0/gov-seed/eval-gov-baseline.json`（见 `docs/p0/gov-seed/eval-gov-baseline.json`），`BLOCKED` 默认拒绝，已知能力缺口仅在不劣于基线时打印 `WARN` 放行。
+  - **CI 回归棘轮**：CI 使用 `node scripts/eval-gov-gate.mjs --report-dir /tmp/eval-gov --verify-adapter --allow-uncalibrated-atmosphere`（与 `.github/workflows/checks.yml` 及本地 `npm run eval:gov:gate` 一致，报告当前真实 `FAIL`/缺口判定而不静默放行）；原始基线比对模式可通过 `npm run eval:gov:gate:raw`（追加 `--raw --baseline docs/p0/gov-seed/eval-gov-baseline.json`）运行，详见 `package.json`。
 - **影子双臂（shadow arms）**：三 flag（`dualKbRoutingEnabled` / `hardInject` / `usefulnessRerank`）开/关对照报告管线已在 `eval-gov-gate.mjs` 实现；真实双臂数据待 Tauri 运行时采集。
 
 ## 二、触发时机

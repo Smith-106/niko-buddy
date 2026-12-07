@@ -1730,4 +1730,89 @@ describe("IC-02 gaps 恰好一次 (P0)", () => {
     expect(recordGap).toHaveBeenCalledTimes(1)
     expect(recordGap).toHaveBeenCalledWith("fallbackCharacterStates", "datasource_error")
   })
+
+  it("W17: snapshotDataSource / fallbackCharacterStates / storySimulationBinding / segmentSummaries 补齐未覆盖分支", async () => {
+    const recordGap = vi.fn()
+    mocks.listSnapshots.mockResolvedValueOnce([1])
+    mocks.selectLookbackChapterNumbers.mockReturnValueOnce([1])
+    mocks.loadSnapshot.mockResolvedValue(snapshot(1))
+    mocks.loadChapterSummaries.mockRejectedValueOnce(new Error("summaries read failed"))
+    const snapResult = await snapshotDataSource.load({ ...context, chapterNumber: 2, recordGap })
+    expect(snapResult.recentStateDeltas).toBe("")
+    expect(snapResult.recentSummaries).toEqual(["第1章：第1章摘要"])
+
+    await expect(
+      fallbackCharacterStatesDataSource.load({ ...context, chapterNumber: 0, recordGap }),
+    ).resolves.toBe("")
+    expect(recordGap).toHaveBeenCalledWith("fallbackCharacterStates", "temporal_history_unavailable")
+
+    mocks.loadCharacterStates.mockResolvedValueOnce({
+      characters: [
+        { characterName: "林夜", status: "清醒", currentLocation: "旧城", equipment: [], abilities: [], relationships: {}, lastUpdatedChapter: 1, lastSeenChapter: 1, lastUpdatedAt: "t" },
+        { characterName: "反派", status: "未知", currentLocation: "禁地", equipment: [], abilities: [], relationships: {}, lastUpdatedChapter: 5, lastSeenChapter: 5, lastUpdatedAt: "t" },
+      ],
+      updatedAt: "t",
+    })
+    mocks.characterStatesToContextText.mockReturnValueOnce("林夜：清醒")
+    const filteredChars = await fallbackCharacterStatesDataSource.load({ ...context, chapterNumber: 3, recordGap })
+    expect(filteredChars).toBe("林夜：清醒")
+    expect(mocks.characterStatesToContextText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        characters: [expect.objectContaining({ characterName: "林夜", lastUpdatedChapter: 1 })],
+      }),
+    )
+
+    const fwMd = [
+      "---",
+      "id: fw-1",
+      "title: 逆天反击战",
+      "simulationMode: hybrid",
+      "---",
+      "",
+      "## 故事节点",
+      "",
+      "### 节点 1 【承】 深渊苏醒",
+      "- 核心冲突：双强对峙",
+      "- 涉及角色：林夜、苏清",
+      "- 目标：揭破密室机关",
+      "- 承接前因：收到匿名血书",
+      "- 预期结果：夺回残卷",
+    ].join("\n")
+    const mockBinding = JSON.stringify({
+      frameworkId: "fw-1",
+      frameworkTitle: "逆天反击战",
+      targetChapterCount: 10,
+      chapterAllocation: [{ nodeIndex: 1, nodeTitle: "深渊苏醒", startChapter: 1, endChapter: 3 }],
+      boundAt: "2026-09-29T00:00:00Z",
+    })
+    mocks.listDirectory.mockImplementation(async (dir: string) =>
+      dir.includes("simulations/frameworks")
+        ? [{ name: "fw-1.md", path: "E:/Novel/.niko-buddy/simulations/frameworks/fw-1.md", is_dir: false }]
+        : [],
+    )
+    mocks.readFile.mockImplementation(async (filePath: string) => {
+      if (filePath.includes("active-binding.json")) return mockBinding
+      if (filePath.includes("fw-1.md")) return fwMd
+      throw new Error(`ENOENT: ${filePath}`)
+    })
+    const guidance = await storySimulationBindingDataSource.load({ ...context, chapterNumber: 2, recordGap })
+    expect(guidance).toContain("故事阶段：【承】")
+    expect(guidance).toContain("节点任务：深渊苏醒")
+    expect(guidance).toContain("涉及角色：林夜、苏清")
+    expect(guidance).toContain("阶段目标：揭破密室机关")
+    expect(guidance).toContain("承接前因：收到匿名血书")
+    expect(guidance).toContain("预期结果：夺回残卷")
+
+    const summaryPayload = JSON.stringify({
+      "volume:1": "卷一收束：启程前往王都。",
+      "volume:2": "未来第二卷终局：决战皇城。",
+    })
+    mocks.readFile.mockImplementation(async (filePath: string) => {
+      if (filePath.includes("segment-summaries.json")) return summaryPayload
+      throw new Error("EACCES: outline error")
+    })
+    mocks.getChapterVolumes.mockRejectedValueOnce(new Error("vol store error"))
+    const segFallback = await segmentSummariesDataSource.load({ ...context, chapterNumber: 4, recordGap })
+    expect(segFallback).not.toContain("未来第二卷终局")
+  })
 })

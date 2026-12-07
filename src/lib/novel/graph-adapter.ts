@@ -734,8 +734,8 @@ export async function writeSnapshotToWiki(
 
         const relationLines = (edgesByNode.get(node.id) ?? []).map((e) => {
           const otherSlug = e.source === node.id
-            ? (slugMap.get(e.target) ?? sanitizeEntitySlug(nodeIdToSlug(e.target))) /* v8 ignore start */ /* v8 ignore stop */
-            : (slugMap.get(e.source) ?? sanitizeEntitySlug(nodeIdToSlug(e.source))) /* v8 ignore start */ /* v8 ignore stop */
+            ? (slugMap.get(e.target) ?? sanitizeEntitySlug(nodeIdToSlug(e.target)))
+            : (slugMap.get(e.source) ?? sanitizeEntitySlug(nodeIdToSlug(e.source)))
           /* v8 ignore next */
           const label = NOVEL_RELATION_LABELS[e.relation] ?? e.relation
           return `- [[${otherSlug}]] — ${label}`

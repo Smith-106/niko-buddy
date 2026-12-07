@@ -32,12 +32,17 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 
 import {
   appendFoldConflictLog,
+  appendPromotionEvent,
   enqueuePromotionRetry,
   evaluateGate,
   inMemoryCapabilitySink,
   promote,
   promotionReplaySuccessRate,
+  replayPromotionRetryQueue,
+  resolveNextPromotionRevision,
   resolvePromotionEntity,
+  sha256Prefix,
+  type CapabilitySink,
   type GateContext,
   type PromoteInput,
 } from "./promotion-bridge"
@@ -166,5 +171,189 @@ describe("promotion-bridge / 重放成功率空口径", () => {
       total: 0,
       rate: 1,
     })
+  })
+})
+
+describe("promotion-bridge / sha256Prefix 与 replayPromotionRetryQueue 全分支", () => {
+  const retryPath = `${PROJECT}/.novel/promotion-retry.jsonl`
+  const promotionsPath = `${PROJECT}/.novel/promotions.json`
+
+  it("sha256Prefix 支持默认 16 位与自定义长度", async () => {
+    const full16 = await sha256Prefix("chapter final prose")
+    const short8 = await sha256Prefix("chapter final prose", 8)
+    expect(full16).toHaveLength(16)
+    expect(short8).toBe(full16.slice(0, 8))
+  })
+
+  it("replayPromotionRetryQueue 覆盖空白队列、Phase A 非缺失异常与 blocked/incomplete/catch/deferred/Phase C 路径", async () => {
+    resetFs()
+    fsMocks.readFile.mockRejectedValueOnce(new Error("EACCES: read retry"))
+    await expect(replayPromotionRetryQueue(PROJECT)).rejects.toThrow("EACCES")
+
+    resetFs()
+    fsMocks.readFile.mockResolvedValueOnce("   \n  ")
+    await expect(replayPromotionRetryQueue(PROJECT)).resolves.toEqual({
+      attempted: 0, succeeded: 0, failed: 0, deferred: 0, deadLettered: 0, remaining: 0,
+    })
+
+    const now = 1_700_000_000_000
+    const mkLine = (
+      replaySuffix: string,
+      opts: { attempts?: number; nextRetryAt?: number; draftStatus?: string } = {},
+    ) => JSON.stringify({
+      replayKey: `formal-writeback:${replaySuffix}:e:1`,
+      input: makeInput({
+        chapterId: replaySuffix,
+        entity: "e",
+        gateContext: { draftStatus: opts.draftStatus ?? "accepted", decisionGatesPass: true },
+      }),
+      attempts: opts.attempts ?? 1,
+      nextRetryAt: opts.nextRetryAt ?? 0,
+      enqueuedAt: 100,
+    })
+
+    const queueBody = [
+      mkLine("c-predead", { attempts: 3 }),
+      mkLine("c-deferred", { attempts: 1, nextRetryAt: now + 60_000 }),
+      mkLine("c-blocked", { attempts: 1, draftStatus: "draft" }),
+      mkLine("c-incomp-resched", { attempts: 1 }),
+      mkLine("c-incomp-dead", { attempts: 2 }),
+      mkLine("c-throw-resched", { attempts: 1 }),
+      mkLine("c-throw-dead", { attempts: 2 }),
+    ].join("\n")
+
+    const partialSink: CapabilitySink = {
+      async write(_pp, record) {
+        if (record.sourceRef.chapterId.startsWith("c-incomp")) return { entryId: "", hash: "h" }
+        throw new Error("sink down")
+      },
+      async reset() {},
+      async fingerprint() { return "partial-sink" },
+    }
+
+    resetFs()
+    let retryReads = 0
+    fsMocks.readFile.mockImplementation(async (p: unknown) => {
+      if (String(p) === retryPath) {
+        retryReads += 1
+        if (retryReads === 1) return queueBody
+        throw new Error("ENOENT: removed by peer")
+      }
+      if (String(p) === promotionsPath) return JSON.stringify({ records: {} })
+      throw new Error(`ENOENT: ${String(p)}`)
+    })
+
+    const report = await replayPromotionRetryQueue(PROJECT, partialSink, { now, maxAttempts: 3 })
+    expect(report).toEqual({
+      attempted: 5,
+      succeeded: 0,
+      failed: 4,
+      deferred: 1,
+      deadLettered: 4,
+      remaining: 3,
+    })
+
+    resetFs()
+    let phaseCReads = 0
+    fsMocks.readFile.mockImplementation(async (p: unknown) => {
+      if (String(p) === retryPath) {
+        phaseCReads += 1
+        if (phaseCReads === 1) return mkLine("c-reread-fail", { attempts: 1, draftStatus: "draft" })
+        throw new Error("EACCES: locked")
+      }
+      if (String(p) === promotionsPath) return JSON.stringify({ records: {} })
+      throw new Error(`ENOENT: ${String(p)}`)
+    })
+    await expect(replayPromotionRetryQueue(PROJECT, partialSink, { now, maxAttempts: 3 })).rejects.toThrow("EACCES")
+  })
+
+  it("W17: appendPromotionEvent 失败降级、enqueuePromotionRetry 缺省嵌套、resolveNextPromotionRevision 筛选与 Stage3 save 失败入队", async () => {
+    resetFs()
+    fsMocks.readFile.mockRejectedValue(new Error("EACCES: event log denied"))
+    await appendPromotionEvent(PROJECT, {
+      type: "promote_success",
+      replayKey: "k1",
+      channel: "canon-backfill",
+      ts: "2026-12-07T00:00:00Z",
+    })
+
+    resetFs()
+    fsMocks.readFile.mockRejectedValue(Object.assign(new Error("ENOENT"), { code: "ENOENT" }))
+    await enqueuePromotionRetry(
+      PROJECT,
+      {
+        channel: "canon-backfill",
+        chapterId: "ch-1",
+        chapterNumber: 1,
+        projectPath: PROJECT,
+        revision: 1,
+      },
+      "manual-enqueue",
+    )
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+
+    resetFs()
+    const promotionsPath = `${PROJECT}/.novel/promotions.json`
+    fsMocks.readFile.mockImplementation(async (p: unknown) => {
+      if (String(p) === promotionsPath) {
+        return JSON.stringify({
+          records: {
+            otherChan: {
+              channel: "formal-writeback",
+              replayKey: "formal-writeback:ch-2:entityA:1",
+              sourceRef: { revision: 9 },
+              finalSnapshot: { contentDigestPrefix: "abc" },
+            },
+            otherEntity: {
+              channel: "canon-backfill",
+              replayKey: "canon-backfill:ch-9:entityB:5",
+              sourceRef: { revision: 5 },
+              finalSnapshot: { contentDigestPrefix: "abc" },
+            },
+            oldRev: {
+              channel: "canon-backfill",
+              replayKey: "canon-backfill:ch-2:entityA:2",
+              sourceRef: { revision: 2 },
+              finalSnapshot: { contentDigestPrefix: "old-digest" },
+            },
+          },
+        })
+      }
+      throw new Error(`ENOENT: ${String(p)}`)
+    })
+    const nextRev = await resolveNextPromotionRevision(PROJECT, "canon-backfill", "ch-2", "entityA", "new-digest")
+    expect(nextRev).toBe(3)
+
+    // promote Stage 3 保存失败 → non-fatal 入重试队列，且覆盖缺省 acceptTimestamp 分支
+    resetFs()
+    let storeWrites = 0
+    fsMocks.readFile.mockRejectedValue(Object.assign(new Error("ENOENT"), { code: "ENOENT" }))
+    fsMocks.writeFileAtomic.mockImplementation(async (p: unknown) => {
+      if (String(p) === promotionsPath) {
+        storeWrites += 1
+        if (storeWrites >= 2) throw new Error("EACCES: stage3 write denied")
+      }
+    })
+    const okSink: CapabilitySink = {
+      async write() { return { entryId: "entry-stage3", hash: "h" } },
+      async reset() {},
+      async fingerprint() { return "ok-sink" },
+    }
+    const stage3FailRes = await promote(
+      {
+        channel: "canon-backfill",
+        chapterId: "ch-3",
+        chapterNumber: 3,
+        projectPath: PROJECT,
+        revision: 1,
+        gateContext: { consistencyP0: true, decisionGatesPass: true },
+      },
+      okSink,
+    )
+    expect(stage3FailRes.replayed).toBe(false)
+    expect(stage3FailRes.record.status).toBe("promoted")
+    const retryWritten = fsMocks.writeFileAtomic.mock.calls.find((c) => String(c[0]).endsWith("promotion-retry.jsonl"))
+    expect(retryWritten).toBeDefined()
+    expect(String(retryWritten![1])).toContain("sink-ref-save-failed")
   })
 })

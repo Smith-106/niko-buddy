@@ -23,7 +23,8 @@
 import { readFile, listDirectory } from "@/commands/fs"
 import { parseFrontmatter } from "./frontmatter"
 import { invoke } from "@tauri-apps/api/core"
-import { useWikiStore, type EmbeddingConfig } from "@/stores/wiki-store"
+import { getNovelHostPorts, isNovelHostPortsRegistered } from "@/lib/novel/host-port"
+import type { EmbeddingConfig } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
 import { getHttpFetch, isFetchNetworkError } from "@/lib/tauri-fetch"
@@ -281,7 +282,9 @@ export async function fetchEmbedding(
     console.warn(`[Embedding] ${message}`)
   }
   // G10 (39 号修复) + W2-2: 显式 offlineMode DI 优先，缺省回退 store
-  const isOffline = options?.offlineMode ?? useWikiStore.getState().offlineMode
+  const isOffline =
+    options?.offlineMode ??
+    (isNovelHostPortsRegistered() ? (getNovelHostPorts().wikiStore?.getState().offlineMode ?? false) : false)
   if (isOffline) return null
   if (!cfg.endpoint) return null
   if (options?.signal?.aborted) {

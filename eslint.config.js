@@ -213,7 +213,7 @@ export default tseslint.config(
       //   novel-deferred —— 受控的「延迟公开面」：T18 决策明文「动态 await import() 保留
       //     叶子模块」（走 barrel 会把 145 模块图拖进延迟路径，实测单次冷加载 8.4s），
       //     故显式声明允许按需加载的叶子模块。
-      //   novel-port     —— host-port 端口注册入口，仅 stores 层可引入注入具体实现。
+      //   novel-port     —— host-port 端口契约入口，供 stores 层注册实现及 shared 层只读访问宿主状态，app 层禁止直连。
       'boundaries/files': [
         {
           category: 'novel-barrel',
@@ -261,18 +261,14 @@ export default tseslint.config(
             'src/lib/backup/import.ts',
             'src/lib/composition-root.ts',
             'src/lib/dedup-queue.ts',
-            'src/lib/embedding.ts',
             'src/lib/endpoint-probe.ts',
             'src/lib/ingest-prompts.ts',
             'src/lib/ingest-queue.ts',
             'src/lib/ingest.ts',
             'src/lib/lint.ts',
             'src/lib/mcp/context-inspection-projection.ts',
-            'src/lib/mcp/mechanical-gate.ts',
             'src/lib/mcp/pipeline-tasks.ts',
             'src/lib/mcp/settings-writers.ts',
-            'src/lib/mcp/skills-read-tools.ts',
-            'src/lib/mcp/state-bridge-rules.ts',
             'src/lib/mcp/state-bridge.ts',
             'src/lib/project-activation.ts',
             'src/lib/project-file-sync.ts',
@@ -282,7 +278,27 @@ export default tseslint.config(
             'src/lib/scheduled-import.ts',
             'src/lib/search.ts',
             'src/lib/sweep-reviews.ts',
-            'src/lib/web-search.ts',
+            'src/lib/wiki-graph.ts',
+          ],
+        },
+        {
+          category: 'shared-legacy-novel',
+          pattern: [
+            'src/lib/agent/required-tools-gate.ts',
+            'src/lib/agent/tool-executor.ts',
+            'src/lib/agent/tools/outline-list-helpers.ts',
+            'src/lib/doctor-extras.ts',
+            'src/lib/export/pdf-export-gate.ts',
+            'src/lib/graph-node-page.ts',
+            'src/lib/graph-relevance.ts',
+            'src/lib/llm-metrics.ts',
+            'src/lib/project-mutex.ts',
+            'src/lib/project-store.ts',
+            'src/lib/reference/search.ts',
+            'src/lib/rerank.ts',
+            'src/lib/search.ts',
+            'src/lib/user-memory/rules-weight.ts',
+            'src/lib/wiki-fts-sync.ts',
             'src/lib/wiki-graph.ts',
           ],
         },
@@ -326,7 +342,7 @@ export default tseslint.config(
                 { to: { element: { type: 'novel' } } },
               ],
             },
-            // shared：维持非 novel 共享工具闭包；对 stores 仅允许纯 type import 与锁定历史白名单，禁止逆向依赖 app。
+            // shared：维持非 novel 共享工具闭包；对 stores 仅允许纯 type import 与锁定历史白名单，对 novel 仅允许 barrel / deferred / host-port、纯 type import 与锁定历史白名单，禁止逆向依赖 app。
             {
               from: { element: { type: 'shared' } },
               allow: [
@@ -334,7 +350,13 @@ export default tseslint.config(
                 { to: { element: { type: 'i18n' } } },
                 { to: { element: { type: 'infra' } } },
                 { to: { element: { type: 'shared' } } },
-                { to: { element: { type: 'novel' } } },
+                {
+                  to: {
+                    element: { type: 'novel' },
+                    file: { categories: ['novel-barrel', 'novel-deferred', 'novel-port'] },
+                  },
+                },
+                { to: { element: { type: 'novel' } }, dependency: { kind: 'type' } },
                 { to: { element: { type: 'stores' } }, dependency: { kind: 'type' } },
               ],
             },
@@ -342,6 +364,12 @@ export default tseslint.config(
               from: { element: { type: 'shared' }, file: { categories: ['shared-legacy-store'] } },
               allow: [
                 { to: { element: { type: 'stores' } } },
+              ],
+            },
+            {
+              from: { element: { type: 'shared' }, file: { categories: ['shared-legacy-novel'] } },
+              allow: [
+                { to: { element: { type: 'novel' } } },
               ],
             },
             // stores 允许注入 host-port 并按窄接口使用 novel-barrel / novel-deferred。

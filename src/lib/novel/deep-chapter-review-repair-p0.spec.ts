@@ -162,17 +162,24 @@ async function runCase(params: {
     streamChat,
   } as unknown as DeepChapterGenerationDeps
   const result = await runReviewAndRepair({
-    input: makeInput(novelConfig, { chapterNumber: params.chapterNumber, genre: params.genre }),
-    novelConfig: novelConfig as DeepChapterGenerationInput["novelConfig"],
-    deps, callbacks,
-    contextPack: params.contextPack ?? ({ task: "生成章节" } as unknown as ContextPack),
-    draftContent: params.draft,
-    writingConfig: LLM,
-    outlinePrompt: "大纲提示",
-    contextPrompt: "上下文提示",
-    taskBrief: "任务书",
-    lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
-    notePartial: vi.fn(),
+    generation: {
+      input: makeInput(novelConfig, { chapterNumber: params.chapterNumber, genre: params.genre }),
+      novelConfig: novelConfig as DeepChapterGenerationInput["novelConfig"],
+      writingConfig: LLM,
+      contextPack: params.contextPack ?? ({ task: "生成章节" } as unknown as ContextPack),
+      draftContent: params.draft,
+    },
+    prompts: {
+      outlinePrompt: "大纲提示",
+      contextPrompt: "上下文提示",
+      taskBrief: "任务书",
+      lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+    },
+    runtime: {
+      deps,
+      notePartial: vi.fn(),
+    },
+    callbacks,
   })
   return { result, thinking, checkpoints, streamChat }
 }

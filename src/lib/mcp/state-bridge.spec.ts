@@ -24,7 +24,8 @@ import {
   type StateBridgeDeps,
   type StateRequestPayload,
 } from "./state-bridge"
-import { collectRulesSnapshotReadOnly } from "./state-bridge-rules"
+import { collectRulesSnapshotReadOnly, parseRulesSections } from "./state-bridge-rules"
+import { registerNovelHostPorts, resetNovelHostPortsForTest } from "@/lib/novel/host-port"
 import {
   createContextInspectionCache,
   inspectContext as inspectContextFacade,
@@ -3254,6 +3255,66 @@ describe("W6 split coverage — state-bridge-rules planning snapshot", () => {
     for (const [op, params] of badOps) {
       const res = await handleStateRequest(request({ op, params }), base)
       expect(res.ok).toBe(false)
+    }
+  })
+
+  it("W17 覆盖补齐 — parseRulesSections 与 collectRulesSnapshotReadOnly 全分支", async () => {
+    expect(parseRulesSections(undefined)).toEqual(["writingStyle", "antiAi", "bookRules", "planning"])
+    expect(() => parseRulesSections([])).toThrow("必须是非空数组")
+    expect(() => parseRulesSections(["unknown_section"])).toThrow("不支持的 section")
+
+    const compactEmpty = await collectRulesSnapshotReadOnly(
+      "/proj",
+      ["writingStyle", "antiAi", "bookRules", "planning"],
+      async () => {
+        throw new Error("ENOENT")
+      },
+      { compact: true },
+    )
+    expect(compactEmpty.compact).toBe(true)
+    expect((compactEmpty.bookRules as { loaded: boolean }).loaded).toBe(false)
+
+    registerNovelHostPorts({
+      wikiStore: {
+        getState: () => ({
+          novelMode: true,
+          novelConfig: { ...DEFAULT_NOVEL_CONFIG, genre: "   " },
+        }),
+        setState: vi.fn(),
+      } as never,
+    })
+    try {
+      const badPrefSnap = await collectRulesSnapshotReadOnly(
+        "/proj",
+        ["writingStyle", "antiAi", "bookRules", "planning"],
+        async (target) => {
+          if (target.endsWith("user-memory.json")) return JSON.stringify({ preferences: "not-array" })
+          if (target.endsWith("writing-style.json")) return JSON.stringify({ styles: "bad" })
+          if (target.endsWith("book-rules.json")) return JSON.stringify(null)
+          if (target.endsWith("story-compass.json")) {
+            return JSON.stringify({ endingDirection: 1, openThreads: "bad", estimatedScale: 2, lastUpdated: 3 })
+          }
+          if (target.endsWith("soul.md")) return "灵魂基调正文"
+          throw new Error("ENOENT")
+        },
+        { compact: false },
+      )
+      expect((badPrefSnap.writingStyle as { soulDoc: string; enabledPreset: unknown }).soulDoc).toBe("灵魂基调正文")
+      expect((badPrefSnap.writingStyle as { enabledPreset: unknown }).enabledPreset).toBeNull()
+      expect((badPrefSnap.bookRules as { loaded: boolean }).loaded).toBe(false)
+
+      const partialMemSnap = await collectRulesSnapshotReadOnly(
+        "/proj",
+        ["antiAi"],
+        async (target) => {
+          if (target.endsWith("user-memory.json")) return JSON.stringify({ preferences: [] })
+          throw new Error("ENOENT")
+        },
+        { compact: true },
+      )
+      expect((partialMemSnap.antiAi as { avoidWords: string[] }).avoidWords).toEqual([])
+    } finally {
+      resetNovelHostPortsForTest()
     }
   })
 })

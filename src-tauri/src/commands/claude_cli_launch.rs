@@ -346,7 +346,7 @@ pub(crate) fn build_claude_cli_args(
     json_schema: Option<&serde_json::Value>,
     mcp_config_path: Option<&Path>,
     input_mode: &ClaudeCliInputMode,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
     let mut args = vec!["-p".to_string()];
     args.extend(["--output-format".to_string(), "stream-json".to_string()]);
     match input_mode {
@@ -369,8 +369,9 @@ pub(crate) fn build_claude_cli_args(
     args.push("--include-partial-messages".to_string());
 
     if isolate_local_config {
-        let mcp_config_path = mcp_config_path
-            .expect("isolated Claude CLI launch requires a temporary MCP config file");
+        let mcp_config_path = mcp_config_path.ok_or_else(|| {
+            "isolated Claude CLI launch requires a temporary MCP config file".to_string()
+        })?;
         args.extend([
             "--strict-mcp-config".to_string(),
             "--mcp-config".to_string(),
@@ -392,7 +393,7 @@ pub(crate) fn build_claude_cli_args(
             args.extend(["--json-schema".to_string(), text]);
         }
     }
-    args
+    Ok(args)
 }
 
 pub(crate) fn prepare_claude_cli_launch(
@@ -419,7 +420,7 @@ pub(crate) fn prepare_claude_cli_launch(
             json_schema,
             mcp_config_path.as_deref(),
             input_mode,
-        ),
+        )?,
         temp_files,
     })
 }

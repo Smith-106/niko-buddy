@@ -30,7 +30,8 @@ import {
   loadUserMemory,
   type UserMemoryStore,
 } from "@/lib/user-memory"
-import { useWikiStore } from "@/stores/wiki-store"
+import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
+import { getNovelHostPorts, isNovelHostPortsRegistered } from "@/lib/novel/host-port"
 
 /** 单次机械报告（full 模式）返回 pinpoint 命中条目硬上限，防止超大草稿撑爆 MCP 响应。 */
 export const MAX_PINPOINT_HITS = 200
@@ -298,8 +299,12 @@ const defaultDeps: MechanicalGateDeps = {
       return null
     }
   },
-  readDefaultTargetChars: () => useWikiStore.getState().novelConfig.chapterTargetChars,
-  readDefaultGenre: () => useWikiStore.getState().novelConfig.genre,
+  readDefaultTargetChars: () =>
+    (isNovelHostPortsRegistered() ? getNovelHostPorts().wikiStore?.getState().novelConfig.chapterTargetChars : undefined)
+    ?? DEFAULT_NOVEL_CONFIG.chapterTargetChars,
+  readDefaultGenre: () =>
+    (isNovelHostPortsRegistered() ? getNovelHostPorts().wikiStore?.getState().novelConfig.genre : undefined)
+    ?? DEFAULT_NOVEL_CONFIG.genre,
 }
 
 /** 构造行起始偏移索引，供 O(log L) 计算 1-based 行列号。 */

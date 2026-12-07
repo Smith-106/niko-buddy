@@ -183,20 +183,26 @@ async function runRepair(options: {
   const deps = makeDeps(reviewChapter as ReturnType<typeof makeReviewChapter>, streamChat as ReturnType<typeof makeStreamChat>)
   const { callbacks, thinking, checkpoints } = makeCallbacks()
   const result = await runReviewAndRepair({
-    input: makeInput(novelConfig, options.genre, options.chapterNumber),
-    novelConfig: novelConfig as DeepChapterGenerationInput["novelConfig"],
-    deps,
-    signal: options.signal,
+    generation: {
+      input: makeInput(novelConfig, options.genre, options.chapterNumber),
+      novelConfig: novelConfig as DeepChapterGenerationInput["novelConfig"],
+      writingConfig: LLM,
+      contextPack: CONTEXT_PACK,
+      draftContent: draft,
+      resumeCheckpoint: options.resumeCheckpoint,
+    },
+    prompts: {
+      outlinePrompt: "大纲提示",
+      contextPrompt: "上下文提示",
+      taskBrief: "任务书正文（无契约段）",
+      lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+    },
+    runtime: {
+      deps,
+      signal: options.signal,
+      notePartial: vi.fn(),
+    },
     callbacks,
-    contextPack: CONTEXT_PACK,
-    draftContent: draft,
-    resumeCheckpoint: options.resumeCheckpoint,
-    writingConfig: LLM,
-    outlinePrompt: "大纲提示",
-    contextPrompt: "上下文提示",
-    taskBrief: "任务书正文（无契约段）",
-    lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
-    notePartial: vi.fn(),
   })
   return { result, reviewChapter, streamChat, thinking, checkpoints, revised }
 }
@@ -1169,20 +1175,28 @@ describe("N-1/3v2 semanticReviewCompleted 透传与 ReviewParseError / 熔断对
       makeStreamChat(revisedText),
     )
     const out = await runReviewAndRepair({
-      input: makeInput(novelConfig, "mystery", 3),
-      novelConfig: novelConfig as DeepChapterGenerationInput["novelConfig"],
-      deps,
+      generation: {
+        input: makeInput(novelConfig, "mystery", 3),
+        novelConfig: novelConfig as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: draft,
+      },
+      prompts: {
+        outlinePrompt: "大纲",
+        contextPrompt: "上下文",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps,
+        notePartial: vi.fn(),
+      },
       callbacks,
-      contextPack: CONTEXT_PACK,
-      draftContent: draft,
-      writingConfig: LLM,
-      outlinePrompt: "大纲",
-      contextPrompt: "上下文",
-      taskBrief: "任务书",
-      lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
-      notePartial: vi.fn(),
-      initialStateDeltaResults: [stateDeltaError],
-      recheckStateDelta,
+      stateDelta: {
+        initialResults: [stateDeltaError],
+        recheck: recheckStateDelta,
+      },
     })
     expect(out.revised).toBe(true)
     expect(out.retryCount).toBe(1)
@@ -1647,18 +1661,24 @@ describe("G4 Stage 5 & Stage 5.7 爽感节奏专项提分指令集成", () => {
     } as unknown as DeepChapterGenerationDeps
 
     const lowResult = await runReviewAndRepair({
-      input: makeInput(novelConfig),
-      novelConfig: novelConfig as DeepChapterGenerationInput["novelConfig"],
-      deps,
+      generation: {
+        input: makeInput(novelConfig),
+        novelConfig: novelConfig as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: draft,
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: taskBriefWithContract,
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps,
+        notePartial: vi.fn(),
+      },
       callbacks,
-      contextPack: CONTEXT_PACK,
-      draftContent: draft,
-      writingConfig: LLM,
-      outlinePrompt: "大纲提示",
-      contextPrompt: "上下文提示",
-      taskBrief: taskBriefWithContract,
-      lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
-      notePartial: vi.fn(),
     })
 
     expect(lowResult.revised).toBe(true)
@@ -1676,28 +1696,34 @@ describe("G4 Stage 5 & Stage 5.7 爽感节奏专项提分指令集成", () => {
     // 对照组：当 thrill / pacing 双达标（>=8.5）时，Stage 5 提示词绝不注入专项提分块
     const highPrompts: string[] = []
     const highResult = await runReviewAndRepair({
-      input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
-      novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
-      deps: {
-        buildContextPack: vi.fn(async () => ({})),
-        contextPackToPrompt: vi.fn(() => ""),
-        reviewChapter: makeReviewChapter(1),
-        runSixDimensionReview: vi.fn(async () => makeSixDimResult(8.9, 8.8)),
-        streamChat: vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], cbs: StreamCallbacks) => {
-          highPrompts.push(flattenMessages(messages))
-          cbs.onToken(`${draft}\n高分段仅修复 P0。`)
-          cbs.onDone()
-        }),
-      } as unknown as DeepChapterGenerationDeps,
+      generation: {
+        input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+        novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: draft,
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: taskBriefWithContract,
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: {
+          buildContextPack: vi.fn(async () => ({})),
+          contextPackToPrompt: vi.fn(() => ""),
+          reviewChapter: makeReviewChapter(1),
+          runSixDimensionReview: vi.fn(async () => makeSixDimResult(8.9, 8.8)),
+          streamChat: vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], cbs: StreamCallbacks) => {
+            highPrompts.push(flattenMessages(messages))
+            cbs.onToken(`${draft}\n高分段仅修复 P0。`)
+            cbs.onDone()
+          }),
+        } as unknown as DeepChapterGenerationDeps,
+        notePartial: vi.fn(),
+      },
       callbacks: makeCallbacks().callbacks,
-      contextPack: CONTEXT_PACK,
-      draftContent: draft,
-      writingConfig: LLM,
-      outlinePrompt: "大纲提示",
-      contextPrompt: "上下文提示",
-      taskBrief: taskBriefWithContract,
-      lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
-      notePartial: vi.fn(),
     })
     expect(highResult.revised).toBe(true)
     expect(highPrompts).toHaveLength(1)
@@ -1720,27 +1746,33 @@ describe("MOD-09 Stage 5 Arbiter hot_fix vs revise 分诊路由", () => {
     const hotPrompts: string[] = []
     const hotCallbacks = makeCallbacks()
     const hotRes = await runReviewAndRepair({
-      input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
-      novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
-      deps: {
-        buildContextPack: vi.fn(async () => ({})),
-        contextPackToPrompt: vi.fn(() => ""),
-        reviewChapter: vi.fn(async () => (stage4Calls++ === 0 ? [antiAiError] : [])),
-        streamChat: vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], cbs: StreamCallbacks) => {
-          hotPrompts.push(messages.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n"))
-          cbs.onToken(`${draft}\n第2段微调完成。`)
-          cbs.onDone()
-        }),
-      } as unknown as DeepChapterGenerationDeps,
+      generation: {
+        input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+        novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: draft,
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: {
+          buildContextPack: vi.fn(async () => ({})),
+          contextPackToPrompt: vi.fn(() => ""),
+          reviewChapter: vi.fn(async () => (stage4Calls++ === 0 ? [antiAiError] : [])),
+          streamChat: vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], cbs: StreamCallbacks) => {
+            hotPrompts.push(messages.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n"))
+            cbs.onToken(`${draft}\n第2段微调完成。`)
+            cbs.onDone()
+          }),
+        } as unknown as DeepChapterGenerationDeps,
+        notePartial: vi.fn(),
+      },
       callbacks: hotCallbacks.callbacks,
-      contextPack: CONTEXT_PACK,
-      draftContent: draft,
-      writingConfig: LLM,
-      outlinePrompt: "大纲提示",
-      contextPrompt: "上下文提示",
-      taskBrief: "任务书",
-      lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
-      notePartial: vi.fn(),
     })
 
     expect(hotRes.repairScope).toBe("hot_fix")
@@ -1804,26 +1836,32 @@ describe("SPEC-4(a): MOD-03 阶段5声纹漂移门控与章节文风漂移检测
       ],
     } as unknown as ContextPack
     const res = await runReviewAndRepair({
-      input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
-      novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
-      deps: {
-        buildContextPack: vi.fn(async () => ({})),
-        contextPackToPrompt: vi.fn(() => ""),
-        reviewChapter: vi.fn(async () => (reviewCount++ === 0 ? [blockingError] : [])),
-        streamChat: vi.fn(async (_cfg: LlmConfig, _msgs: ChatMessage[], streamCbs: StreamCallbacks) => {
-          streamCbs.onToken(driftedRewrite)
-          streamCbs.onDone()
-        }),
-      } as unknown as DeepChapterGenerationDeps,
+      generation: {
+        input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+        novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: contextWithBaseline,
+        draftContent: baselineDraft,
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: {
+          buildContextPack: vi.fn(async () => ({})),
+          contextPackToPrompt: vi.fn(() => ""),
+          reviewChapter: vi.fn(async () => (reviewCount++ === 0 ? [blockingError] : [])),
+          streamChat: vi.fn(async (_cfg: LlmConfig, _msgs: ChatMessage[], streamCbs: StreamCallbacks) => {
+            streamCbs.onToken(driftedRewrite)
+            streamCbs.onDone()
+          }),
+        } as unknown as DeepChapterGenerationDeps,
+        notePartial: vi.fn(),
+      },
       callbacks: cb.callbacks,
-      contextPack: contextWithBaseline,
-      draftContent: baselineDraft,
-      writingConfig: LLM,
-      outlinePrompt: "大纲提示",
-      contextPrompt: "上下文提示",
-      taskBrief: "任务书",
-      lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
-      notePartial: vi.fn(),
     })
 
     expect(res.revised).toBe(true)
@@ -1856,26 +1894,32 @@ describe("SPEC-4(a): MOD-03 阶段5声纹漂移门控与章节文风漂移检测
     let callsA = 0
     const cbA = makeCallbacks()
     const driftedRes = await runReviewAndRepair({
-      input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
-      novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
-      deps: {
-        buildContextPack: vi.fn(async () => ({})),
-        contextPackToPrompt: vi.fn(() => ""),
-        reviewChapter: vi.fn(async () => (callsA++ === 0 ? [blockingError] : [])),
-        streamChat: vi.fn(async (_cfg: LlmConfig, _msgs: ChatMessage[], streamCbs: StreamCallbacks) => {
-          streamCbs.onToken(mutatedAfter)
-          streamCbs.onDone()
-        }),
-      } as unknown as DeepChapterGenerationDeps,
+      generation: {
+        input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+        novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: contextWithEntities,
+        draftContent: before,
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: {
+          buildContextPack: vi.fn(async () => ({})),
+          contextPackToPrompt: vi.fn(() => ""),
+          reviewChapter: vi.fn(async () => (callsA++ === 0 ? [blockingError] : [])),
+          streamChat: vi.fn(async (_cfg: LlmConfig, _msgs: ChatMessage[], streamCbs: StreamCallbacks) => {
+            streamCbs.onToken(mutatedAfter)
+            streamCbs.onDone()
+          }),
+        } as unknown as DeepChapterGenerationDeps,
+        notePartial: vi.fn(),
+      },
       callbacks: cbA.callbacks,
-      contextPack: contextWithEntities,
-      draftContent: before,
-      writingConfig: LLM,
-      outlinePrompt: "大纲提示",
-      contextPrompt: "上下文提示",
-      taskBrief: "任务书",
-      lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
-      notePartial: vi.fn(),
     })
 
     expect(driftedRes.properNounInvariance).toBeDefined()
@@ -1889,30 +1933,105 @@ describe("SPEC-4(a): MOD-03 阶段5声纹漂移门控与章节文风漂移检测
     const cbB = makeCallbacks()
     const preservedAfter = "林渊撑起油纸伞，踩过黑石镇湿滑的青石路。"
     const preservedRes = await runReviewAndRepair({
-      input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
-      novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
-      deps: {
-        buildContextPack: vi.fn(async () => ({})),
-        contextPackToPrompt: vi.fn(() => ""),
-        reviewChapter: vi.fn(async () => (callsB++ === 0 ? [blockingError] : [])),
-        streamChat: vi.fn(async (_cfg: LlmConfig, _msgs: ChatMessage[], streamCbs: StreamCallbacks) => {
-          streamCbs.onToken(preservedAfter)
-          streamCbs.onDone()
-        }),
-      } as unknown as DeepChapterGenerationDeps,
+      generation: {
+        input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+        novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: contextWithEntities,
+        draftContent: before,
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: {
+          buildContextPack: vi.fn(async () => ({})),
+          contextPackToPrompt: vi.fn(() => ""),
+          reviewChapter: vi.fn(async () => (callsB++ === 0 ? [blockingError] : [])),
+          streamChat: vi.fn(async (_cfg: LlmConfig, _msgs: ChatMessage[], streamCbs: StreamCallbacks) => {
+            streamCbs.onToken(preservedAfter)
+            streamCbs.onDone()
+          }),
+        } as unknown as DeepChapterGenerationDeps,
+        notePartial: vi.fn(),
+      },
       callbacks: cbB.callbacks,
-      contextPack: contextWithEntities,
-      draftContent: before,
-      writingConfig: LLM,
-      outlinePrompt: "大纲提示",
-      contextPrompt: "上下文提示",
-      taskBrief: "任务书",
-      lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
-      notePartial: vi.fn(),
     })
 
     expect(preservedRes.properNounInvariance?.invariant).toBe(true)
     expect(preservedRes.properNounInvariance?.preserved).toEqual(expect.arrayContaining(["林渊", "黑石镇"]))
     expect(cbB.thinking.some((t) => t.includes("专名不变性违背"))).toBe(false)
+  })
+
+  it("W17: deepChapterReview=false 合并 stateDelta.initialResults；Track B 无文学提示早退与 residual opt-in 空白早退", async () => {
+    const cfgOff = makeNovelConfig({ deepChapterReview: false })
+    const cbOff = makeCallbacks()
+    const offRes = await runReviewAndRepair({
+      generation: {
+        input: makeInput(cfgOff),
+        novelConfig: cfgOff as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: chapterText("初稿"),
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: "任务书正文",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: makeDeps(makeReviewChapter(0), makeStreamChat("")),
+        notePartial: vi.fn(),
+      },
+      callbacks: cbOff.callbacks,
+      stateDelta: { initialResults: [ERR_FINDING] },
+    })
+    expect(offRes.reviewResults).toHaveLength(1)
+    expect(offRes.decisionGates.consistency.status).toBe("failed")
+    expect(offRes.decisionGates.overall).toBe("fail")
+
+    // Track B: literaryPolishAfterGate=true 且无任何 thril/pacing 问题、无 residual opt-in → 跳过抛光调用
+    const cfgPolishClean = makeNovelConfig({ literaryPolishAfterGate: true, deepChapterReview: true })
+    const cleanRes = await runRepair({
+      novelConfig: cfgPolishClean,
+      errCalls: 0,
+    })
+    expect(cleanRes.streamChat).not.toHaveBeenCalled()
+
+    // residual opt-in 开启但无 literaryIssues，模型返回空白 → 早退保持原稿且触发 residual thinking
+    const cbResidual = makeCallbacks()
+    const emptyPolishStream = makeStreamChat("   \n  ")
+    const residualInput: DeepChapterGenerationInput = {
+      ...makeInput(cfgPolishClean),
+      residualRewriteMode: "structure_thril_pacing",
+      residualOverallMedian: 8.6,
+    }
+    const residualRes = await runReviewAndRepair({
+      generation: {
+        input: residualInput,
+        novelConfig: cfgPolishClean as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: chapterText("残差抛光原稿"),
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: "任务书正文",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: makeDeps(makeReviewChapter(0), emptyPolishStream),
+        notePartial: vi.fn(),
+      },
+      callbacks: cbResidual.callbacks,
+    })
+    expect(emptyPolishStream).toHaveBeenCalledTimes(1)
+    expect(cbResidual.thinking.some((t) => t.includes("Residual structure 抛光"))).toBe(true)
+    expect(residualRes.currentContent).toContain("残差抛光原稿")
   })
 })

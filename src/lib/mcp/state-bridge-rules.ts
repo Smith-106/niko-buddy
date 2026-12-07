@@ -29,7 +29,9 @@ import {
   getDefaultUserMemoryPath,
   type UserMemoryStore,
 } from "@/lib/user-memory"
-import { useWikiStore, type NovelConfig } from "@/stores/wiki-store"
+import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
+import { getNovelHostPorts, isNovelHostPortsRegistered } from "@/lib/novel/host-port"
+import type { NovelConfig } from "@/stores/wiki-store"
 
 import { loadDeAiSkillConfigReadOnly, loadWritingSkillConfigReadOnly } from "./skills-read-tools"
 import {
@@ -315,9 +317,9 @@ export async function collectRulesSnapshotReadOnly(
 ): Promise<Record<string, unknown>> {
   const compact = options?.compact === true
   const root = projectRoot(projectPath)
-  const state = useWikiStore.getState()
+  const state = isNovelHostPortsRegistered() ? getNovelHostPorts().wikiStore?.getState() : undefined
   // 严格标量白名单：严禁 spread novelConfig / llmConfig / providerConfigs / 任何凭据字段。
-  const publicNovelConfig = projectPublicNovelConfig(state.novelConfig)
+  const publicNovelConfig = projectPublicNovelConfig(state?.novelConfig ?? DEFAULT_NOVEL_CONFIG)
   const genre = typeof publicNovelConfig.genre === "string" && publicNovelConfig.genre.trim()
     ? publicNovelConfig.genre.trim()
     : null
@@ -357,7 +359,7 @@ export async function collectRulesSnapshotReadOnly(
     out.bookRules = await collectBookRulesSection(root, readFileText)
   }
   if (wanted.has("planning")) {
-    out.planning = await collectPlanningSection(root, readFileText, state.novelMode, chapterLengthSpec)
+    out.planning = await collectPlanningSection(root, readFileText, state?.novelMode ?? false, chapterLengthSpec)
   }
 
   return out

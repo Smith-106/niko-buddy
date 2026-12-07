@@ -152,7 +152,10 @@ fn pick_split_byte(text: &str, start_byte: usize, target_end: usize, max_end: us
     let mut i = 0usize;
     while i < bytes.len() {
         while i + 8 <= bytes.len() {
-            let word = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+            let Ok(chunk) = <[u8; 8]>::try_from(&bytes[i..i + 8]) else {
+                break;
+            };
+            let word = u64::from_le_bytes(chunk);
             if word_can_skip_ascii_swar(word) {
                 i += 8;
             } else {

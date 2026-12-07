@@ -598,7 +598,7 @@ function getTextareaSelectionToolbarPosition(
   start: number,
   end: number,
 ): FloatingToolbarPosition | null {
-  const text = textarea.value.slice(start, end) /* v8 ignore start */ /* v8 ignore stop */ || "\u200b"
+  const text = textarea.value.slice(start, end)|| "\u200b"
   /* v8 ignore start */
   if (!text) return null
   /* v8 ignore stop */

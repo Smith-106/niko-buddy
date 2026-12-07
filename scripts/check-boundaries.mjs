@@ -196,7 +196,7 @@ const CASES = [
     code: "import { SidebarPanel } from '@/components/layout/sidebar-panel'",
   },
   {
-    name: 'C17 eslint 豁免白名单封顶（novel-deferred<=21, shared-legacy-store<=29）且零死路径',
+    name: 'C17 eslint 豁免白名单封顶（novel-deferred<=21, shared-legacy-store<=24, shared-legacy-novel<=16）且零死路径',
     expectation: 'absent',
     check: async () => {
       const { default: eslintConfig } = await import('../eslint.config.js')
@@ -204,13 +204,17 @@ const CASES = [
       const groups = boundariesBlock?.settings?.['boundaries/files'] ?? []
       const deferred = groups.find((g) => g.category === 'novel-deferred')?.pattern ?? []
       const legacy = groups.find((g) => g.category === 'shared-legacy-store')?.pattern ?? []
+      const legacyNovel = groups.find((g) => g.category === 'shared-legacy-novel')?.pattern ?? []
       if (deferred.length > 21) {
         return `novel-deferred 白名单膨胀至 ${deferred.length}（上限 21）`
       }
-      if (legacy.length > 29) {
-        return `shared-legacy-store 白名单膨胀至 ${legacy.length}（上限 29）`
+      if (legacy.length > 24) {
+        return `shared-legacy-store 白名单膨胀至 ${legacy.length}（上限 24）`
       }
-      const missing = [...deferred, ...legacy].filter((rel) => !fs.existsSync(path.join(root, rel)))
+      if (legacyNovel.length > 16) {
+        return `shared-legacy-novel 白名单膨胀至 ${legacyNovel.length}（上限 16）`
+      }
+      const missing = [...deferred, ...legacy, ...legacyNovel].filter((rel) => !fs.existsSync(path.join(root, rel)))
       if (missing.length > 0) {
         return `eslint 豁免清单存在失效路径: ${missing.join(', ')}`
       }
@@ -234,6 +238,12 @@ const CASES = [
       }
       return null
     },
+  },
+  {
+    name: 'C19 shared 非豁免文件不得运行时深导入 novel 内部模块',
+    expectation: 'disallow',
+    filePath: path.join(root, 'src', 'lib', '__boundaries_probe__', 'probe.ts'),
+    code: "import { loadFtsIndex } from '@/lib/novel/fts-index'",
   },
 ]
 

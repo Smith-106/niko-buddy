@@ -418,7 +418,7 @@ export function applyForeshadowingChangesToStore(existingForeshadows: Foreshadow
         matched.notes = appendFoldNote(matched.notes, snapshot.chapterNumber, "推进", parsed.desc)
       }
     /* v8 ignore next */
-    } else if (parsed.kind === "resolve") { /* v8 ignore start */ /* v8 ignore stop */
+    } else if (parsed.kind === "resolve") {
       const matched = existingForeshadows.items.find(
         f => foreshadowNamesMatch(f.name, parsed.name)
       )

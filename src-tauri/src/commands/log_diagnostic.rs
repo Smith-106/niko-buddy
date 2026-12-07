@@ -9,11 +9,37 @@
 //! 的 debug 级被过滤，避免「每个 agent 轮次写一条」的刷屏问题（②-1 防刷屏
 //! 要求；排查时打开 debug 级日志即可恢复完整桥接）。
 
+#[cfg(test)]
+static TEST_LOGGED_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// 桥接前端诊断消息到 tauri-plugin-log（debug 级，防刷屏）。
 #[tauri::command]
 pub fn log_diagnostic(message: String) {
+    if crate::app_lock::require_unlocked().is_err() {
+        return;
+    }
     let _ = crate::panic_guard::run_guarded("log_diagnostic", || {
         log::debug!("[diagnostic] {message}");
+        #[cfg(test)]
+        TEST_LOGGED_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn log_diagnostic_noops_when_app_locked_and_logs_when_unlocked() {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_sync();
+        let before = TEST_LOGGED_COUNT.load(Ordering::SeqCst);
+        log_diagnostic("locked message".into());
+        assert_eq!(TEST_LOGGED_COUNT.load(Ordering::SeqCst), before);
+
+        crate::app_lock::__set_unlocked_for_test(true);
+        log_diagnostic("unlocked message".into());
+        assert_eq!(TEST_LOGGED_COUNT.load(Ordering::SeqCst), before + 1);
+    }
 }

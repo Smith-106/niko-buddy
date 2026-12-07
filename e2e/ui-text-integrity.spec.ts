@@ -18,9 +18,6 @@ import { MOCK_INIT } from "./tauri-mock"
  * 判据取真实渲染后的 `innerText` 与 `aria-label`，不是源码字符串匹配。
  */
 
-/** 未渲染的插值占位符（i18next 缺参 / 名不符）。 */
-const PLACEHOLDER = /\{\{|\}\}/
-
 /**
  * 原始键名判据 = 可见文本里出现了**真实存在的 i18n 键**。
  *
@@ -72,8 +69,6 @@ const SIDEBAR_VIEWS = [
 
 async function boot(page: Page): Promise<void> {
   await page.addInitScript(MOCK_INIT)
-  // #208: 关使用引导弹窗（fixed left-48 z-50，会在 CI 视口下遮挡底部 settings 行）
-  await page.addInitScript("localStorage.setItem('niko-buddy-usage-guide-prompt-dismissed','1')")
   await page.goto("/")
   await page.waitForSelector("#root", { state: "attached" })
   await page.getByRole("button", { name: "小说目录" }).click()
@@ -92,7 +87,7 @@ async function scan(page: Page): Promise<Leaks> {
     ({ keySource }) => {
       const re = new RegExp(keySource, "g")
       const leaks = (text: string): string[] => {
-        const out = text.match(re) ?? []
+        const out: string[] = [...(text.match(re) ?? [])]
         if (/\{\{|\}\}/.test(text)) out.push(`[placeholder] ${text.slice(0, 120)}`)
         return out
       }

@@ -594,6 +594,81 @@ export interface ParsedRulesUpsertBookRulesParams {
  * 同步校验并规范化 `rules.upsert_book_rules` / Stage 2 `rules_upsert_book_rules` 参数，
  * 供预览、执行与门面工具共享。
  */
+function parseBookRulesProtagonistPatch(
+  raw: unknown,
+  toolName: string,
+): NonNullable<ParsedRulesUpsertBookRulesParams["protagonistPatch"]> {
+  const p = normalizeStrictObject(raw, PROTAGONIST_KEYS, new Set(["name"]), toolName, "protagonist")
+  return {
+    name: validateSingleLineString(p.name, toolName, "protagonist.name", 1, 128),
+    ...("personalityLock" in p
+      ? {
+          personalityLock: validateStringArray(
+            p.personalityLock,
+            toolName,
+            "protagonist.personalityLock",
+            { maxItems: 100, maxItemChars: 200, singleLine: true },
+          ),
+        }
+      : {}),
+    ...("behavioralConstraints" in p
+      ? {
+          behavioralConstraints: validateStringArray(
+            p.behavioralConstraints,
+            toolName,
+            "protagonist.behavioralConstraints",
+            { maxItems: 100, maxItemChars: 200, singleLine: true },
+          ),
+        }
+      : {}),
+  }
+}
+
+function parseBookRulesGenreLockPatch(
+  raw: unknown,
+  toolName: string,
+): NonNullable<ParsedRulesUpsertBookRulesParams["genreLockPatch"]> {
+  const g = normalizeStrictObject(raw, GENRE_LOCK_KEYS, new Set(["primary"]), toolName, "genreLock")
+  return {
+    primary: validateSingleLineString(g.primary, toolName, "genreLock.primary", 1, 128),
+    ...("forbidden" in g
+      ? {
+          forbidden: validateStringArray(g.forbidden, toolName, "genreLock.forbidden", {
+            maxItems: 100,
+            maxItemChars: 200,
+            singleLine: true,
+          }),
+        }
+      : {}),
+  }
+}
+
+function parseBookRulesEraConstraintsPatch(
+  raw: unknown,
+  toolName: string,
+): NonNullable<ParsedRulesUpsertBookRulesParams["eraConstraintsPatch"]> {
+  const e = normalizeStrictObject(raw, ERA_CONSTRAINTS_KEYS, new Set(["enabled"]), toolName, "eraConstraints")
+  return {
+    enabled: validateBoolean(e.enabled, toolName, "eraConstraints.enabled"),
+    ...("anachronismTerms" in e
+      ? {
+          anachronismTerms: validateStringArray(
+            e.anachronismTerms,
+            toolName,
+            "eraConstraints.anachronismTerms",
+            { maxItems: 200, maxItemChars: 200, singleLine: true },
+          ),
+        }
+      : {}),
+    ...("period" in e
+      ? { period: validateSingleLineString(e.period, toolName, "eraConstraints.period", 1, 128) }
+      : {}),
+    ...("region" in e
+      ? { region: validateSingleLineString(e.region, toolName, "eraConstraints.region", 1, 128) }
+      : {}),
+  }
+}
+
 export function parseRulesUpsertBookRulesParams(
   params: unknown,
   options?: PlanningWriteParseOptions,
@@ -623,100 +698,15 @@ export function parseRulesUpsertBookRulesParams(
         })
       : undefined
 
-  let protagonistPatch:
-    | { name: string; personalityLock?: string[]; behavioralConstraints?: string[] }
-    | undefined
-  if ("protagonist" in clean) {
-    const p = normalizeStrictObject(
-      clean.protagonist,
-      PROTAGONIST_KEYS,
-      new Set(["name"]),
-      toolName,
-      "protagonist",
-    )
-    protagonistPatch = {
-      name: validateSingleLineString(p.name, toolName, "protagonist.name", 1, 128),
-      ...("personalityLock" in p
-        ? {
-            personalityLock: validateStringArray(
-              p.personalityLock,
-              toolName,
-              "protagonist.personalityLock",
-              { maxItems: 100, maxItemChars: 200, singleLine: true },
-            ),
-          }
-        : {}),
-      ...("behavioralConstraints" in p
-        ? {
-            behavioralConstraints: validateStringArray(
-              p.behavioralConstraints,
-              toolName,
-              "protagonist.behavioralConstraints",
-              { maxItems: 100, maxItemChars: 200, singleLine: true },
-            ),
-          }
-        : {}),
-    }
-  }
-
-  let genreLockPatch: { primary: string; forbidden?: string[] } | undefined
-  if ("genreLock" in clean) {
-    const g = normalizeStrictObject(
-      clean.genreLock,
-      GENRE_LOCK_KEYS,
-      new Set(["primary"]),
-      toolName,
-      "genreLock",
-    )
-    genreLockPatch = {
-      primary: validateSingleLineString(g.primary, toolName, "genreLock.primary", 1, 128),
-      ...("forbidden" in g
-        ? {
-            forbidden: validateStringArray(g.forbidden, toolName, "genreLock.forbidden", {
-              maxItems: 100,
-              maxItemChars: 200,
-              singleLine: true,
-            }),
-          }
-        : {}),
-    }
-  }
-
-  let eraConstraintsPatch:
-    | { enabled: boolean; anachronismTerms?: string[]; period?: string; region?: string }
-    | undefined
-  if ("eraConstraints" in clean) {
-    const e = normalizeStrictObject(
-      clean.eraConstraints,
-      ERA_CONSTRAINTS_KEYS,
-      new Set(["enabled"]),
-      toolName,
-      "eraConstraints",
-    )
-    eraConstraintsPatch = {
-      enabled: validateBoolean(e.enabled, toolName, "eraConstraints.enabled"),
-      ...("anachronismTerms" in e
-        ? {
-            anachronismTerms: validateStringArray(
-              e.anachronismTerms,
-              toolName,
-              "eraConstraints.anachronismTerms",
-              { maxItems: 200, maxItemChars: 200, singleLine: true },
-            ),
-          }
-        : {}),
-      ...("period" in e
-        ? {
-            period: validateSingleLineString(e.period, toolName, "eraConstraints.period", 1, 128),
-          }
-        : {}),
-      ...("region" in e
-        ? {
-            region: validateSingleLineString(e.region, toolName, "eraConstraints.region", 1, 128),
-          }
-        : {}),
-    }
-  }
+  const protagonistPatch = "protagonist" in clean
+    ? parseBookRulesProtagonistPatch(clean.protagonist, toolName)
+    : undefined
+  const genreLockPatch = "genreLock" in clean
+    ? parseBookRulesGenreLockPatch(clean.genreLock, toolName)
+    : undefined
+  const eraConstraintsPatch = "eraConstraints" in clean
+    ? parseBookRulesEraConstraintsPatch(clean.eraConstraints, toolName)
+    : undefined
 
   let fanficMode: FanficMode | undefined
   if ("fanficMode" in clean) {

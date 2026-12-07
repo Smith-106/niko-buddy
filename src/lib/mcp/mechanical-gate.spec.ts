@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createDefaultStore, type UserMemoryStore } from "@/lib/user-memory"
 import type { AntiAiAnalysisReport } from "@/lib/novel/de-ai"
+import { registerNovelHostPorts, resetNovelHostPortsForTest } from "@/lib/novel/host-port"
 import type { NovelReviewResult } from "@/lib/novel/review"
 import {
   COMPACT_MAX_PINPOINT_HITS,
@@ -773,5 +774,94 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
     expect(compactReport.metricsSummary.repeatedOpeningCount).toBeGreaterThan(0)
     expect(compactReport.metricsSummary.distanceRepetitionCount).toBeGreaterThan(0)
     expect(compactReport.issues.some((i) => i.priority === "P1" && i.severity === "warning" && i.type === "anti_ai")).toBe(true)
+  })
+
+  it("W17 覆盖补齐 — defaultDeps hostPorts 分支、overrides 降级与 info 级别去重", async () => {
+    resetNovelHostPortsForTest()
+    const cleanText = buildCleanChapterProse(46)
+
+    const defaultReport = await runMechanicalGateForMcp({
+      projectPath: "/nonexistent-w17-gate",
+      text: cleanText,
+    })
+    expect(["mechanical_pass_pending_semantic", "warning"]).toContain(defaultReport.verdict)
+
+    registerNovelHostPorts({
+      wikiStore: {
+        getState: () => ({ novelConfig: { chapterTargetChars: 2400, genre: "悬疑" } }),
+        setState: vi.fn(),
+      } as never,
+    })
+    try {
+      const hostPortReport = await runMechanicalGateForMcp({
+        projectPath: "/nonexistent-w17-gate",
+        text: cleanText,
+      })
+      expect(["mechanical_pass_pending_semantic", "warning"]).toContain(hostPortReport.verdict)
+      expect(hostPortReport.bodyStats.lengthSpec.targetChars).toBe(2400)
+    } finally {
+      resetNovelHostPortsForTest()
+    }
+
+    const emptyOverrides = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanText },
+      makeDeps({ readFileText: async () => "   " }),
+    )
+    expect(emptyOverrides.verdict).toBe("mechanical_pass_pending_semantic")
+
+    const noOpOverrides = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanText },
+      makeDeps({ readFileText: async (p) => (p.endsWith("de-ai-tiered-overrides.json") ? "{}" : Promise.reject(new Error("ENOENT"))) }),
+    )
+    expect(noOpOverrides.verdict).toBe("mechanical_pass_pending_semantic")
+
+    const activeOverrides = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanText },
+      makeDeps({
+        readFileText: async (p) =>
+          p.endsWith("de-ai-tiered-overrides.json")
+            ? JSON.stringify({ disabledTerms: ["总而言之"] })
+            : Promise.reject(new Error("ENOENT")),
+      }),
+    )
+    expect(activeOverrides.verdict).toBe("mechanical_pass_pending_semantic")
+
+    const deduped = dedupeMechanicalIssues([
+      { priority: "P1", gate: "anti_ai", severity: "info", type: "style_tip", message: "提示", evidence: "段1", suggestion: "" },
+      { priority: "P1", gate: "anti_ai", severity: "warning", type: "style_tip", message: "提示", evidence: "段1", suggestion: "" },
+      { priority: "P0", gate: "consistency", severity: "error", type: "canon", message: "冲突", evidence: "段2", suggestion: "" },
+    ])
+    expect(deduped).toHaveLength(2)
+    expect(deduped[0].severity).toBe("error")
+    expect(deduped[1].severity).toBe("warning")
+
+    const emptyTextReport = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: undefined as unknown as string,
+        characterNames: ["  林夜  ", ""],
+      },
+      makeDeps({
+        runContinuityPreflight: vi.fn(async () => [
+          {
+            severity: "warning" as const,
+            type: "continuity",
+            message: "连续性提示",
+            evidence: "第1段",
+            relatedMemory: "",
+            suggestion: "核对",
+            continuityMeta: { ruleId: "T-01" } as never,
+          },
+        ]),
+      }),
+    )
+    expect(emptyTextReport.bodyStats.lineCount).toBe(0)
+    expect(emptyTextReport.bodyStats.lengthStatus).toBe("under_min")
+
+    const overMaxReport = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanText, targetChars: 100 },
+      makeDeps(),
+    )
+    expect(overMaxReport.bodyStats.lengthStatus).toBe("over_draft_max")
   })
 })

@@ -221,7 +221,7 @@ export function deduplicateResults(
         bestContribution: contribution,
         bestRelevance: r.relevance,
         bestRank: sourceRank,
-        bestTypePriority: SOURCE_TIE_PRIORITY[r.type] ?? 9, /* v8 ignore start */ /* v8 ignore stop */
+        bestTypePriority: SOURCE_TIE_PRIORITY[r.type] ?? 9,
         tainted: taint.isTainted,
       })
       continue
@@ -244,7 +244,7 @@ export function deduplicateResults(
       existing.bestContribution = contribution
       existing.bestRelevance = r.relevance
       existing.bestRank = sourceRank
-      existing.bestTypePriority = SOURCE_TIE_PRIORITY[r.type] ?? 9 /* v8 ignore start */ /* v8 ignore stop */
+      existing.bestTypePriority = SOURCE_TIE_PRIORITY[r.type] ?? 9
     }
   }
 

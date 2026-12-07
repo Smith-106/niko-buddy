@@ -66,7 +66,7 @@ Niko Buddy（原 niko-hub / QMAI）是桌面优先、中文优先的长篇写作
 - **本地优先架构**：所有数据存储在本地，无需联网（LLM 调用除外）
 - **草稿隔离机制**：未确认内容不会污染正式记忆库
 - **角色一致性闭环**：从别名拼音/简繁模糊匹配到分段并行审查再到返修复审
-- **依赖边界与容错隔离**：前端通过 `eslint-plugin-boundaries` + `check-boundaries.mjs`（C1–C18）+ `NovelWikiStatePort` 解耦状态层、`SidebarPanel` / `ActivityPanel` / `CommandPalette` 均包裹 `<ErrorBoundary>`；Rust 后端 `commands/mod.rs` 将内部子模块收敛为 `pub(crate)`，并在 `canon/{store,search,types}.rs` 消除 `#![allow(dead_code)]` 豁免
+- **依赖边界与容错隔离**：前端通过 `eslint-plugin-boundaries` + `check-boundaries.mjs`（C1–C19）+ `NovelWikiStatePort` 解耦状态层、`SidebarPanel` / `ActivityPanel` / `CommandPalette` 均包裹 `<ErrorBoundary>`；Rust 后端 `commands/mod.rs` 将内部子模块收敛为 `pub(crate)`，并在 `canon/{store,search,types}.rs` 消除 `#![allow(dead_code)]` 豁免
 
 ## 设计基线
 

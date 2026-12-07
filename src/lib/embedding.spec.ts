@@ -32,6 +32,7 @@ import {
   getEmbeddingCount,
   getLastEmbeddingError,
   getLastReconcileOutcome,
+  indexCommunitySummary,
   legacyVectorRowCount,
   listExpectedVectorPageIds,
   looksLikeOversizeError,
@@ -1003,6 +1004,68 @@ describe("W7-1 fetchEmbedding timeout/backoff/abort & embedAllPages signal", () 
     const processed = await embedAllPages("/P", cfg(), undefined, { signal: controller.signal })
     expect(processed).toBe(0)
     expect(invokeMock.mock.calls.filter((c) => c[0] === "vector_run_startup_reconcile")).toHaveLength(0)
+    expect(getLastReconcileOutcome()).toEqual({ status: "skipped", failedPageIds: [] })
+  })
+})
+
+describe("W17 coverage — indexCommunitySummary & Retry-After / abort branches", () => {
+  it("indexCommunitySummary indexes summary vector and throws when embedding is null", async () => {
+    fetchMock.mockResolvedValueOnce(okJsonResponse({ data: [{ embedding: [0.6, 0.8] }] }))
+    invokeMock.mockResolvedValueOnce(undefined)
+
+    await indexCommunitySummary("/P", "community-1", "伏笔脉络", "三方势力围绕古玉展开暗斗", cfg())
+    expect(invokeMock).toHaveBeenCalledWith("vector_upsert_chunks", {
+      projectPath: "/P",
+      pageId: "community-1",
+      chunks: [
+        {
+          chunk_index: 0,
+          chunk_text: "三方势力围绕古玉展开暗斗",
+          heading_path: "",
+          embedding: expect.arrayContaining([expect.any(Number)]),
+        },
+      ],
+    })
+
+    fetchMock.mockResolvedValueOnce(new Response("unauthorized", { status: 401, statusText: "Unauthorized" }))
+    await expect(
+      indexCommunitySummary("/P", "community-2", "标题", "摘要", cfg()),
+    ).rejects.toThrow("Community summary embedding unavailable.")
+  })
+
+  it("handles HTTP-date Retry-After, invalid Retry-After fallback, mid-request abort and retry-sleep abort", async () => {
+    const futureDate = new Date(Date.now() + 15).toUTCString()
+    fetchMock
+      .mockResolvedValueOnce(new Response("rate limited", { status: 429, headers: { "Retry-After": futureDate } }))
+      .mockResolvedValueOnce(new Response("busy", { status: 503, headers: { "Retry-After": "not-a-date" } }))
+      .mockResolvedValueOnce(okJsonResponse({ data: [{ embedding: [1, 0] }] }))
+
+    const okVec = await fetchEmbedding("hello", cfg(), 3, undefined, { retryBaseDelayMs: 1 })
+    expect(okVec).toEqual([1, 0])
+
+    const midController = new AbortController()
+    fetchMock.mockImplementationOnce(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")))
+        }),
+    )
+    setTimeout(() => midController.abort(), 5)
+    expect(await fetchEmbedding("hello", cfg(), 1, undefined, { signal: midController.signal, timeoutMs: 0 })).toBeNull()
+    expect(getLastEmbeddingError()).toBe("Embedding request cancelled")
+
+    const sleepController = new AbortController()
+    fetchMock.mockResolvedValueOnce(new Response("rate limited", { status: 429, headers: { "Retry-After": "5" } }))
+    setTimeout(() => sleepController.abort(), 10)
+    expect(await fetchEmbedding("hello", cfg(), 2, undefined, { signal: sleepController.signal })).toBeNull()
+    expect(getLastEmbeddingError()).toBe("Embedding request cancelled")
+  })
+
+  it("skips embedAllPages immediately when signal is already aborted", async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const processed = await embedAllPages("/P", cfg(), undefined, { signal: controller.signal })
+    expect(processed).toBe(0)
     expect(getLastReconcileOutcome()).toEqual({ status: "skipped", failedPageIds: [] })
   })
 })

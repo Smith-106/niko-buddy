@@ -180,7 +180,7 @@ export function useReviewRewrite({
       setFileContent(applyResult.markdown)
       setPendingEditorHighlight({
         path: rewriteDialog.targetPath,
-        text: activeEdits[0]?.replacementText ?? "", /* v8 ignore start */ /* v8 ignore stop */
+        text: activeEdits[0]?.replacementText ?? "",
         nonce: Date.now(),
       })
     }

@@ -24,7 +24,8 @@ import { getAllDeAiSkills, normalizeDeAiSkillConfig, type DeAiSkill, type DeAiSk
 import { resolveTaskSkillNames } from "@/lib/novel/pipeline"
 import { DEFAULT_SKILL_PRIORITY, USER_SKILL_CONFIG_FILE, ensureBuiltinSkills, normalizeUserSkillConfig, resolveSkillReference, type SkillKind, type SkillMode, type SkillStage, type UserSkill, type UserSkillConfig } from "@/lib/novel/skills"
 import { isPathInside, normalizePath } from "@/lib/path-utils"
-import { useWikiStore, type NovelConfig, type TaskPromptKey } from "@/stores/wiki-store"
+import { getNovelHostPorts, isNovelHostPortsRegistered } from "@/lib/novel/host-port"
+import type { NovelConfig, TaskPromptKey } from "@/stores/wiki-store"
 
 const READ_ONLY_META = {
   readOnly: true as const,
@@ -694,7 +695,7 @@ function matchesQuery(record: UnifiedSkillRecord, needleLower: string): boolean 
 function resolveNovelConfig(deps?: SkillsReadDeps): Pick<NovelConfig, "taskSkillNames"> | undefined {
   if (deps?.getNovelConfig) return deps.getNovelConfig()
   try {
-    return useWikiStore.getState().novelConfig
+    return isNovelHostPortsRegistered() ? getNovelHostPorts().wikiStore?.getState().novelConfig : undefined
   } catch {
     return undefined
   }

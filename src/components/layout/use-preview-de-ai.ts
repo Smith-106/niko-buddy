@@ -527,7 +527,7 @@ export function usePreviewDeAi(params: UsePreviewDeAiParams) {
     if (!selectedFile || !project) return
     const normalizedPath = selectedFile.replace(/\\/g, "/")
     const dir = normalizedPath.substring(0, normalizedPath.lastIndexOf("/") + 1)
-    const fileName = normalizedPath.split("/").pop() || "file" /* v8 ignore start */ /* v8 ignore stop */
+    const fileName = normalizedPath.split("/").pop() || "file"
     const baseName = fileName.replace(/\.md$/, "")
     const draftPath = normalizePath(`${dir}${baseName}${DRAFT_FILENAME_SUFFIX}`)
     const projectRoot = normalizePath(project.path)

@@ -211,9 +211,9 @@ function createDismantlingChapterHeadingPattern(): RegExp {
 
 function collectDismantlingChapterStarts(text: string): { index: number }[] {
   const lineMatches = [...text.matchAll(createDismantlingChapterHeadingPattern())]
-    .map((match) => ({ index: match.index ?? 0 })) /* v8 ignore start */ /* v8 ignore stop */
+    .map((match) => ({ index: match.index ?? 0 }))
   const inlineMatches = [...text.matchAll(createDismantlingInlineChapterPattern())]
-    .map((match) => ({ index: (match.index ?? 0) + (match[1]?.length ?? 0) })) /* v8 ignore start */ /* v8 ignore stop */
+    .map((match) => ({ index: (match.index ?? 0) + (match[1]?.length ?? 0) }))
   return inlineMatches.length > lineMatches.length ? inlineMatches : lineMatches
 }
 

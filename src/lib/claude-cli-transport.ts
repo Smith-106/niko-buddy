@@ -751,7 +751,7 @@ export function buildExitError(
       "Please open a terminal and run `claude` to complete the OAuth login,",
       "then retry. (LLM Wiki only spawns the binary - it can't run the",
       "login flow on your behalf.)",
-      authText ? `\n\nCLI output:\n${authText}` : "", /* v8 ignore start */ /* v8 ignore stop */
+      authText ? `\n\nCLI output:\n${authText}` : "",
     ].join(" ").trim()
   }
   if (stderr) {

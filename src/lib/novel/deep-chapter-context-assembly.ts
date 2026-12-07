@@ -193,38 +193,15 @@ function applyStagePromptBudget(params: {
   }
 }
 
-export async function assembleContext(
-  deps: DeepChapterGenerationDeps,
+async function buildOutlinePromptPrefix(
   input: DeepChapterGenerationInput,
-  callbacks: DeepChapterGenerationCallbacks,
-  resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined,
-  signal: AbortSignal | undefined,
-  previousChaptersAnalysis: string,
-  loadSmartDeAiSkill: (projectPath: string, userRequest: string, contextPack: ContextPack) => Promise<string | null>,
-): Promise<AssembledContext> {
-  const contextPack = await safeBuildChapterContextPack(
-    deps,
-    input.projectPath,
-    input.userRequest,
-    input.chapterNumber,
-    {
-      buildOptions: {
-        novelConfig: input.novelConfig,
-        llmConfig: input.llmConfig,
-        novelMode: true,
-      },
-      onThinking: (msg) => callbacks.onThinking?.(formatStageThinking("阶段1：上下文装配降级告警", msg)),
-    },
-  )
-  assertNotAborted(signal, USER_ABORT_MESSAGE)
-
-  // 阶段1后：加载智能skill（传递contextPack用于场景检测）
-  const customDeAiSkill = await loadSmartDeAiSkill(input.projectPath, input.userRequest, contextPack)
-
-  // 阶段1后：加载用户记忆 store（Wave 1 接线；无文件时返回默认空 store）
-  const userMemoryStore = await loadUserMemoryForProject(input.projectPath)
-
-  // 独立提取大纲，不通过contextPackToPrompt；R2-W06 按需启用 G6 稳定前缀（canonRulesBase）
+  contextPack: ContextPack,
+  stableCanonPrefix: string,
+): Promise<{
+  outlinePrompt: string
+  effectiveContextBudget: number
+  tierBudgets: Record<string, number>
+}> {
   const baseOutlinePrompt = contextPack.outline
     ? [
         "# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
@@ -241,11 +218,7 @@ export async function assembleContext(
         "",
       ].join("\n")
     : ""
-  const stableCanonPrefix = renderCanonRulesBaseForStablePrefix(contextPack)
 
-  // Phase 1：经单一权威 runtime-skill-resolver 解析任务自定义技能（按需 linked 水合 + 过滤禁用 + 同名优先级 + 独立预算）。
-  // 放入不可压缩稳定前缀 outlinePrompt，彻底防止 64k 窗口下 fitStagePromptToWindow 尾切裁掉用户技能；
-  // 零配置（taskSkillNames.writing 为空）时直接短路为空串，outlinePrompt/contextPrompt/cachePrefix 逐字节不变。
   const {
     resolveRuntimeSkillsForStage,
     computeEffectiveContextTokenBudget,
@@ -283,8 +256,26 @@ export async function assembleContext(
     resolvedWritingSkills.renderedText,
     extraSkillsPrompt,
   ].filter(Boolean).join("\n\n")
+  const effectiveContextBudget = computeEffectiveContextTokenBudget(
+    input.novelConfig,
+    input.llmConfig,
+    resolvedWritingSkills.usedTokens,
+    32000,
+  )
+  return {
+    outlinePrompt,
+    effectiveContextBudget,
+    tierBudgets: DEFAULT_TIERED_SECTION_CHAR_BUDGETS,
+  }
+}
 
-  // TASK-003 (ANL-013 S4): pre-generation community-summary generate side.
+async function loadOptionalPromptEnrichments(
+  input: DeepChapterGenerationInput,
+): Promise<{
+  communitySummaryInjection: string
+  skillHookFragments: string
+  dismantlingDirectives: string[]
+}> {
   let communitySummaryInjection = ""
   try {
     const { generateCommunitySummariesForChapter } = await import("./community-summary")
@@ -295,11 +286,9 @@ export async function assembleContext(
       input.llmConfig,
     )
   } catch (err) {
-    // F-16 (CWE-532): message-only.
     logger.warn("Deep Chapter", "社区摘要生成失败（非阻断）", { error: toErrorMessage(err) })
   }
 
-  // Track B skill hooks at pre_write_prompt (soft; empty registry = no-op).
   let skillHookFragments = ""
   try {
     const hookCtx = await runNovelSkillHooks("pre_write_prompt", {
@@ -315,14 +304,6 @@ export async function assembleContext(
     })
   }
 
-  // 其他上下文可以进行token预算管理，但大纲与稳定技能段已被纳入 outlinePrompt 保护；
-  // 预算尊重 novelConfig.contextTokenBudget 并按窗口与已用技能预算自适应扣减。
-  const effectiveContextBudget = computeEffectiveContextTokenBudget(
-    input.novelConfig,
-    input.llmConfig,
-    resolvedWritingSkills.usedTokens,
-    32000,
-  )
   const dismantlingDirectives: string[] = []
   for (const candidate of [input.dismantlingStructureDirective, input.dismantlingReferenceDirective]) {
     const trimmed = candidate ? candidate.trim() : ""
@@ -330,16 +311,54 @@ export async function assembleContext(
       dismantlingDirectives.push(trimmed)
     }
   }
+  return { communitySummaryInjection, skillHookFragments, dismantlingDirectives }
+}
+
+export async function assembleContext(
+  deps: DeepChapterGenerationDeps,
+  input: DeepChapterGenerationInput,
+  callbacks: DeepChapterGenerationCallbacks,
+  resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined,
+  signal: AbortSignal | undefined,
+  previousChaptersAnalysis: string,
+  loadSmartDeAiSkill: (projectPath: string, userRequest: string, contextPack: ContextPack) => Promise<string | null>,
+): Promise<AssembledContext> {
+  const contextPack = await safeBuildChapterContextPack(
+    deps,
+    input.projectPath,
+    input.userRequest,
+    input.chapterNumber,
+    {
+      buildOptions: {
+        novelConfig: input.novelConfig,
+        llmConfig: input.llmConfig,
+        novelMode: true,
+      },
+      onThinking: (msg) => callbacks.onThinking?.(formatStageThinking("阶段1：上下文装配降级告警", msg)),
+    },
+  )
+  assertNotAborted(signal, USER_ABORT_MESSAGE)
+
+  const customDeAiSkill = await loadSmartDeAiSkill(input.projectPath, input.userRequest, contextPack)
+  const userMemoryStore = await loadUserMemoryForProject(input.projectPath)
+  const stableCanonPrefix = renderCanonRulesBaseForStablePrefix(contextPack)
+
+  const { outlinePrompt, effectiveContextBudget, tierBudgets } = await buildOutlinePromptPrefix(
+    input,
+    contextPack,
+    stableCanonPrefix,
+  )
+  const { communitySummaryInjection, skillHookFragments, dismantlingDirectives } =
+    await loadOptionalPromptEnrichments(input)
 
   const contextPrompt = [
     previousChaptersAnalysis ? `## 前情分析\n\n${previousChaptersAnalysis}` : "",
     deps.contextPackToPrompt(contextPack, effectiveContextBudget, {
       excludeOutline: true,
       ...(stableCanonPrefix ? { excludeCanonRulesBase: true } : {}),
-      // U4: default layered recall (L2+L3 first; L0 bodies only on full)
       layeredRecall: "default",
       sectionCharBudget: 4000,
-      sectionCharBudgets: DEFAULT_TIERED_SECTION_CHAR_BUDGETS,
+      sectionCharBudgets: tierBudgets,
       hardInjectEnabled: input.novelConfig.hardInjectEnabled,
     }),
     communitySummaryInjection ? `## 相关社区摘要\n\n${communitySummaryInjection}` : "",
@@ -347,9 +366,6 @@ export async function assembleContext(
     ...dismantlingDirectives,
   ].filter(Boolean).join("\n\n")
 
-  // 稳定上下文前缀：与任务书/初稿/扩写/返修/去AI味各阶段提示词开头逐字节一致。
-  // 作为显式 prompt 缓存断点传入（Anthropic/MiniMax 走 cache_control；
-  // OpenAI/DeepSeek 该断点被折叠回字符串、由其自动前缀缓存命中）。
   const cachePrefix = buildStableContextPrefix(outlinePrompt, contextPrompt)
 
   if (!resumeCheckpoint) {

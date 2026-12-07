@@ -43,6 +43,20 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
+const tauriEventMocks = vi.hoisted(() => ({
+  isTauri: vi.fn(() => false),
+  listen: vi.fn<typeof import("@tauri-apps/api/event").listen>(async () => () => {}),
+}))
+
+vi.mock("@/lib/platform", () => ({
+  isTauri: () => tauriEventMocks.isTauri(),
+}))
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (...args: Parameters<typeof import("@tauri-apps/api/event").listen>) =>
+    tauriEventMocks.listen(...args),
+}))
+
 import {
   acceptDeepChapterDraft,
   appendStageMetric,
@@ -67,6 +81,7 @@ import {
   resolveStatusResumeCheckpoint,
   saveNovelSessionStatus,
   startDeepChapterSession,
+  subscribeStatusJson,
   updateNovelSessionStatus,
   computeChaseDebtState,
   accrueChaseDebtInterest,
@@ -3328,5 +3343,45 @@ describe("N-5b: acceptDeepChapterDraft chase_debt 正式结算与 parseNovelDraf
     })
     expect(blocked.llm_cache_telemetry?.totalRequests).toBe(3)
     expect((readJson(statusPath).llm_cache_telemetry as { totalRequests: number }).totalRequests).toBe(3)
+  })
+
+  it("W17: subscribeStatusJson 覆盖非 Tauri 降级、事件重载通知与回调异常 non-fatal warn", async () => {
+    tauriEventMocks.isTauri.mockReturnValue(false)
+    const noopUnsub = await subscribeStatusJson(projectPath, vi.fn())
+    expect(tauriEventMocks.listen).not.toHaveBeenCalled()
+    noopUnsub()
+
+    let listener: (() => void) | undefined
+    const unlisten = vi.fn()
+    tauriEventMocks.isTauri.mockReturnValue(true)
+    tauriEventMocks.listen.mockImplementationOnce(async (_event, cb) => {
+      listener = () => (cb as (ev: unknown) => void)({ payload: null })
+      return unlisten
+    })
+
+    const onStatus = vi.fn<(_: NovelSessionStatus | null) => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("watcher callback boom"))
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    try {
+      const unsub = await subscribeStatusJson(projectPath, onStatus)
+      expect(listener).toBeTypeOf("function")
+      listener?.()
+      await vi.waitFor(() => expect(onStatus).toHaveBeenCalledTimes(1))
+
+      listener?.()
+      await vi.waitFor(() =>
+        expect(warnSpy).toHaveBeenCalledWith(
+          "Novel Session",
+          "status.json watcher reload failed (non-fatal)",
+          { error: "watcher callback boom" },
+        ),
+      )
+      unsub()
+      expect(unlisten).toHaveBeenCalledTimes(1)
+    } finally {
+      warnSpy.mockRestore()
+      tauriEventMocks.isTauri.mockReturnValue(false)
+    }
   })
 })

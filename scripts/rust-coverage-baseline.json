@@ -4,5 +4,5 @@
   "lines": 0,
   "functions": 0,
   "regions": 0,
-  "note": "Bootstrap baseline pending first ubuntu-22.04 cargo-llvm-cov run in checks.yml; tighten with --write-baseline."
+  "note": "Bootstrap baseline pending first ubuntu-22.04 cargo-llvm-cov (--lib --tests) artifact in checks.yml (or authorized local cargo-llvm-cov run); tighten with --write-baseline."
 }

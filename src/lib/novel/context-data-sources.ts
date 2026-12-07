@@ -190,7 +190,7 @@ function draftEndingExcerpt(body: string): string {
 
 function draftSummaryLine(chapterNumber: number, body: string): string {
   const head = body.trim().replace(/\s+/g, " ").slice(0, DRAFT_SUMMARY_HEAD_CHARS)
-  return head ? `第${chapterNumber}章（draft 节选）：${head}` /* v8 ignore start */ /* v8 ignore stop */ : ""
+  return head ? `第${chapterNumber}章（draft 节选）：${head}`: ""
 }
 
 /**

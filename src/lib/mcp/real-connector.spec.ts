@@ -801,4 +801,142 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
       ])
     })
   })
+
+  it("W17: 覆盖 signal mid-flight abort / closeAll 竞态 / mergeRemoteTools 缺省字段 / list_changed 去重与驱逐防护", async () => {
+    clientMocks.notify.mockResolvedValue(undefined)
+    clientMocks.close.mockResolvedValue(undefined)
+
+    // 1. ensureConnected: pre-aborted 直接 AbortError
+    const c1 = new RealMcpConnector(config)
+    const acPre = new AbortController()
+    acPre.abort()
+    await expect(c1.ensureConnected("graph", acPre.signal)).rejects.toMatchObject({ name: "AbortError" })
+
+    // 2. 并发 ensureConnected：等待 inflight 期间次调用方自己的 signal 被 abort
+    let resolveInit!: (v: unknown) => void
+    clientMocks.call.mockImplementation((method: string) => {
+      if (method === "initialize") return new Promise((resolve) => { resolveInit = resolve })
+      if (method === "tools/list") return Promise.resolve({ tools: "invalid-shape" })
+      return Promise.resolve({})
+    })
+    const inflight1 = c1.ensureConnected("graph")
+    const acSecond = new AbortController()
+    const inflight2 = c1.ensureConnected("graph", acSecond.signal)
+    acSecond.abort()
+    resolveInit({})
+    await expect(inflight1).resolves.toBeDefined()
+    await expect(inflight2).rejects.toMatchObject({ name: "AbortError" })
+
+    // 3. mergeRemoteTools: 仅远端工具空 description 回退 remoteName，非法 schema 回退 object，并触发 fetchTools 非数组回退
+    clientMocks.call.mockImplementation(async (method: string) => {
+      if (method === "initialize") return {}
+      if (method === "tools/list") {
+        return {
+          tools: [
+            { name: "remote_only", description: "   ", inputSchema: { type: "array" } },
+          ],
+        }
+      }
+      return {}
+    })
+    const cMerge = new RealMcpConnector(config)
+    await cMerge.ensureConnected("graph")
+    const merged = cMerge.mergeRemoteTools("graph", [])
+    expect(merged).toEqual([
+      {
+        serverId: "graph",
+        serverName: "图谱 MCP",
+        name: "remote_only",
+        description: "remote_only",
+        operation: "read",
+        inputSchema: { type: "object" },
+      },
+    ])
+
+    // 4. connectServer 阶段性 abort（initialize 之后 / notify 之后）以及 catch 吞掉 close 异常
+    clientMocks.close.mockRejectedValue(new Error("close ignored"))
+    const cAbortInit = new RealMcpConnector(config)
+    const acAfterInit = new AbortController()
+    clientMocks.call.mockImplementationOnce(async () => {
+      acAfterInit.abort()
+      return {}
+    })
+    await expect(cAbortInit.ensureConnected("graph", acAfterInit.signal)).rejects.toMatchObject({ name: "AbortError" })
+
+    const cAbortNotify = new RealMcpConnector(config)
+    const acAfterNotify = new AbortController()
+    clientMocks.call.mockResolvedValue({})
+    clientMocks.notify.mockImplementationOnce(async () => {
+      acAfterNotify.abort()
+    })
+    await expect(cAbortNotify.ensureConnected("graph", acAfterNotify.signal)).rejects.toMatchObject({ name: "AbortError" })
+
+    // 5. fetchTools 期间 closeAll() 使 generation 变更 → 拒绝入池
+    const cGenRace = new RealMcpConnector(config)
+    clientMocks.call.mockImplementation(async (method: string) => {
+      if (method === "initialize") return {}
+      if (method === "tools/list") {
+        await cGenRace.closeAll()
+        return { tools: [] }
+      }
+      return {}
+    })
+    await expect(cGenRace.ensureConnected("graph")).rejects.toThrow("握手期间关闭")
+
+    // 6. notifications/tools/list_changed 去重、非数组 tools、抛错容错、断连后忽略以及 evictClient 防误删新客户端
+    let onNotify: ((n: { method: string; params?: unknown }) => void) | undefined
+    const clientA = { call: clientMocks.call, notify: clientMocks.notify, close: clientMocks.close }
+    const clientB = { call: clientMocks.call, notify: clientMocks.notify, close: clientMocks.close }
+    let clientSeq = 0
+    clientMocks.JsonRpcClient.mockImplementation(function (
+      _t: unknown,
+      opts?: { onNotification?: (n: { method: string; params?: unknown }) => void },
+    ) {
+      if (clientSeq === 0) onNotify = opts?.onNotification
+      return clientSeq++ === 0 ? clientA : clientB
+    })
+    let listRefreshResolve!: (v: unknown) => void
+    let listCount = 0
+    clientMocks.call.mockImplementation((method: string) => {
+      if (method === "initialize") return Promise.resolve({})
+      if (method === "tools/list") {
+        listCount += 1
+        if (listCount === 1) return Promise.resolve({ tools: [{ name: "ping" }] })
+        if (listCount === 2) return new Promise((resolve) => { listRefreshResolve = resolve })
+        return Promise.reject(new Error("transient list err"))
+      }
+      if (method === "tools/call") {
+        return new Promise((_resolve, reject) => {
+          setTimeout(() => reject(new Error("late call failure")), 25)
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    const cNotify = new RealMcpConnector(config)
+    await cNotify.ensureConnected("graph")
+    // 发起迟到的 tools/call（将在重建新连接之后 reject，触发 targetClient !== entry.client 保护）
+    const staleCall = cNotify.call(
+      { serverId: "graph", serverName: "图谱 MCP", toolName: "ping", nikoBuddyToolName: "mcp_graph_ping" },
+      {},
+    )
+    onNotify?.({ method: "notifications/tools/list_changed" })
+    onNotify?.({ method: "notifications/tools/list_changed" }) // 第二次命中 refreshingTools.has(serverId)
+    listRefreshResolve({ tools: "not-array" })
+    await Promise.resolve()
+    // 再触发一次失败刷新 + closeAll() 后触发 !entry 早退并重连 clientB
+    onNotify?.({ method: "notifications/tools/list_changed" })
+    await cNotify.closeAll()
+    onNotify?.({ method: "notifications/tools/list_changed" })
+    clientMocks.call.mockImplementation(async (method: string) => {
+      if (method === "initialize") return {}
+      if (method === "tools/list") return { tools: [{ name: "new_ping" }] }
+      return {}
+    })
+    await cNotify.ensureConnected("graph")
+    const staleRes = await staleCall
+    expect(staleRes.status).toBe("error")
+    // clientB 未被 stale call 误驱逐，tools 仍可命中缓存
+    expect((await cNotify.listRemoteTools("graph")).map((t) => t.name)).toEqual(["new_ping"])
+  })
 })

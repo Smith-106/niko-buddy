@@ -387,7 +387,7 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
   // 空态快捷入口：文件树投影，不触发新 IO
   const recentChapterFiles = useMemo(() => collectRecentChapterFiles(fileTree ?? []), [fileTree])
   const chapterDisplayTitle = chapterHeader
-    ? chapterHeader.heading || (selectedFile ? getChapterTitleFromPath(selectedFile) : "") /* v8 ignore start */ /* v8 ignore stop */
+    ? chapterHeader.heading || (selectedFile ? getChapterTitleFromPath(selectedFile) : "")
     : ""
   const chapterTitleMeasureText = (() => {
     const text = chapterTitleEditing ? chapterTitleDraft : chapterDisplayTitle

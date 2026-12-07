@@ -865,7 +865,8 @@ mod tests {
     #[test]
     fn claude_args_do_not_isolate_local_config_by_default() {
         let args =
-            build_claude_cli_args("sonnet", false, None, None, &ClaudeCliInputMode::StreamJson);
+            build_claude_cli_args("sonnet", false, None, None, &ClaudeCliInputMode::StreamJson)
+                .expect("valid cli args");
 
         assert!(args.contains(&"--model".to_string()));
         assert!(args.contains(&"sonnet".to_string()));
@@ -891,16 +892,19 @@ mod tests {
             None,
             Some(std::path::Path::new("ignored")),
             &ClaudeCliInputMode::StreamJson,
-        );
+        )
+        .expect("valid isolated cli args");
         let plain =
-            build_claude_cli_args("sonnet", false, None, None, &ClaudeCliInputMode::StreamJson);
+            build_claude_cli_args("sonnet", false, None, None, &ClaudeCliInputMode::StreamJson)
+                .expect("valid plain cli args");
         let text_stdin = build_claude_cli_args(
             "sonnet",
             false,
             None,
             None,
             &ClaudeCliInputMode::TextStdin("hi".to_string()),
-        );
+        )
+        .expect("valid text-stdin cli args");
         for (label, args) in [
             ("isolated", &isolated),
             ("plain", &plain),
@@ -924,7 +928,8 @@ mod tests {
             None,
             Some(temp.path()),
             &ClaudeCliInputMode::StreamJson,
-        );
+        )
+        .expect("valid isolated cli args");
 
         assert!(!args.contains(&"--setting-sources".to_string()));
         assert!(args.contains(&"--strict-mcp-config".to_string()));
@@ -943,7 +948,8 @@ mod tests {
 
     #[test]
     fn claude_args_skip_model_flag_when_model_is_empty() {
-        let args = build_claude_cli_args("", false, None, None, &ClaudeCliInputMode::StreamJson);
+        let args = build_claude_cli_args("", false, None, None, &ClaudeCliInputMode::StreamJson)
+            .expect("valid empty-model cli args");
         assert!(!args.contains(&"--model".to_string()));
     }
 
@@ -957,7 +963,8 @@ mod tests {
             Some(&schema),
             None,
             &ClaudeCliInputMode::StreamJson,
-        );
+        )
+        .expect("valid schema cli args");
 
         assert!(args
             .windows(2)
@@ -972,7 +979,8 @@ mod tests {
             None,
             None,
             &ClaudeCliInputMode::TextStdin("Reply with OK only.".to_string()),
-        );
+        )
+        .expect("valid text-stdin cli args");
 
         assert!(args.len() >= 5);
         assert_eq!(args[0], "-p");

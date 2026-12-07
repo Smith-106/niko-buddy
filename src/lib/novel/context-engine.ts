@@ -834,7 +834,7 @@ export async function selectActiveEntities(
   // 同时用 location:chapter-N tag 提升当前章节关联的 entity。
   const relevanceRank = (e: ContextEntity): number => {
     let rank = 1 // 默认配角层级
-    const tagStr = (e.tags ?? []).join(" ") /* v8 ignore start */ /* v8 ignore stop */
+    const tagStr = (e.tags ?? []).join(" ")
     if (tagStr.includes("relevance:high")) rank = 0 // 主线
     else if (tagStr.includes("relevance:low")) rank = 2 // 背景
     // location:chapter-N 匹配当前章节 → 提升至主线层级。

@@ -33,3 +33,4 @@ export type { RetrievalBudget, RetrievalBudgetLedger, RetrievalBudgetPath, Retri
 export type { RoutingROISample, RoutingTelemetrySink } from "../context-telemetry"
 export { readChapterOutlineDirect } from "../context-engine-outline"
 export { flattenOutlineMarkdownFiles, selectOutlineSources } from "../context-engine-outline-helpers"
+export { getWikiFtsStatsNative, loadFtsIndex, rebuildWikiFtsIndex } from "../fts-index"

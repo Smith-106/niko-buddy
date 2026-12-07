@@ -896,8 +896,8 @@ async function acceptDeepChapterDraftWithinLock(
   const checkpoint = draft.checkpoint
     ?? (baseCheckpoint?.chapterNumber === undefined || baseCheckpoint.chapterNumber === chapterNumber ? baseCheckpoint : undefined)
     ?? input.resumeCheckpoint
-  const reviewResults = draft?.review_results ?? checkpoint?.reviewResults ?? [] /* v8 ignore start */ /* v8 ignore stop */
-  const decisionGates = draft?.decision_gates ?? checkpoint?.decisionGates ?? base.decision_gates /* v8 ignore start */ /* v8 ignore stop */
+  const reviewResults = draft?.review_results ?? checkpoint?.reviewResults ?? []
+  const decisionGates = draft?.decision_gates ?? checkpoint?.decisionGates ?? base.decision_gates
   const prepared = await prepareDraftWrites(
     {
       ...input,
@@ -958,9 +958,9 @@ async function rejectDeepChapterDraftWithinLock(
   }
   const base = resolveDecisionBaseStatus(existing, decisionInput, now)
   const checkpoint = draft?.checkpoint ?? base.resume_checkpoint ?? input.resumeCheckpoint
-  const chapterNumber = draft?.chapter_number ?? checkpoint?.chapterNumber ?? base.current_task.chapter_number ?? input.chapterNumber /* v8 ignore start */ /* v8 ignore stop */
-  const reviewResults = draft?.review_results ?? checkpoint?.reviewResults ?? [] /* v8 ignore start */ /* v8 ignore stop */
-  const decisionGates = draft?.decision_gates ?? checkpoint?.decisionGates ?? base.decision_gates /* v8 ignore start */ /* v8 ignore stop */
+  const chapterNumber = draft?.chapter_number ?? checkpoint?.chapterNumber ?? base.current_task.chapter_number ?? input.chapterNumber
+  const reviewResults = draft?.review_results ?? checkpoint?.reviewResults ?? []
+  const decisionGates = draft?.decision_gates ?? checkpoint?.decisionGates ?? base.decision_gates
   const prepared = await prepareDraftWrites(
     {
       ...input,

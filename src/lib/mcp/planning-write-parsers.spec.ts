@@ -36,10 +36,13 @@ import {
   parseForeshadowingUpsertParams,
   parseRulesUpsertBookRulesParams,
   parseSubplotUpsertParams,
+  parseUpsertMode,
   validateAsciiId,
+  validateMultilineString,
   validatePositiveInt,
   validatePositiveIntArray,
   validateSingleLineString,
+  validateStringArray,
 } from "./planning-write-parsers"
 
 const PARSERS_PATH = resolve(process.cwd(), "src/lib/mcp/planning-write-parsers.ts")
@@ -435,5 +438,32 @@ describe("planning-write-parsers — 6 大解析器", () => {
       progress: ["第五章报名", "第十五章暗查"],
       notes: "牵涉药王谷旧案",
     })
+  })
+
+  it("W17 覆盖补齐 — 原语类型守卫、parseUpsertMode 与 world layers/crossRefs 错误分支", () => {
+    expect(() => validateSingleLineString(123, "tool", "f", 1, 10)).toThrow("必须是字符串")
+    expect(() => validateMultilineString(123, "tool", "f", 1, 10)).toThrow("必须是字符串")
+    expect(() => validateAsciiId(123, "tool", "id")).toThrow("ASCII")
+    expect(() => parseUpsertMode({ mode: "append" }, "tool")).toThrow("merge | replace")
+    expect(() => validateStringArray("not-array", "tool", "items", { maxItems: 2, maxItemChars: 10 })).toThrow("字符串数组")
+    expect(() => validateStringArray(["a", "b"], "tool", "items", { maxItems: 1, maxItemChars: 10 })).toThrow("最多 1 项")
+    expect(() => validatePositiveIntArray("not-array", "tool", "nums", 2, 10)).toThrow("整数数组")
+    expect(() => validatePositiveIntArray([1, 2], "tool", "nums", 1, 10)).toThrow("最多 1 项")
+
+    expect(() => parseDirectorUpsertWorldParams({ layers: [] })).toThrow("必须是对象")
+    expect(() => parseDirectorUpsertWorldParams({ crossRefs: "not-array" })).toThrow("必须是数组")
+    const overRefs = Array.from({ length: 201 }, () => ({ from: "geography", to: "society", term: "x" }))
+    expect(() => parseDirectorUpsertWorldParams({ crossRefs: overRefs })).toThrow("最多 200 项")
+    expect(() =>
+      parseDirectorUpsertWorldParams({ crossRefs: [{ from: "unknown", to: "geography", term: "x" }] }),
+    ).toThrow("from 必须是合法世界层")
+    expect(() =>
+      parseDirectorUpsertWorldParams({ crossRefs: [{ from: "geography", to: "unknown", term: "x" }] }),
+    ).toThrow("to 必须是合法世界层")
+
+    const withNullLayer = parseDirectorUpsertWorldParams({
+      layers: { geography: null, history: ["旧朝遗迹"] },
+    })
+    expect(withNullLayer.layers).toEqual({ history: ["旧朝遗迹"] })
   })
 })

@@ -72,5 +72,5 @@ run kind 扩展至 8 种：既有（生成/修订）+ `lint` / `review` / `snaps
 
 ## 工程边界与质量棘轮（v2.41.0 / W7 加固）
 
-- **单向依赖边界（`check-boundaries.mjs` C1–C18）**：`shared -> stores` 仅允许 `import type`（运行时状态通过 `NovelWikiStatePort` 注入），`src/lib/novel/*/index.ts` 禁止 `export *`，`src-tauri/src/commands/` 内部子模块按 `pub(crate)` 收敛可见性。
+- **单向依赖边界（`check-boundaries.mjs` C1–C19）**：`shared -> stores` 仅允许 `import type`（运行时状态通过 `NovelWikiStatePort` 注入），`shared -> novel` 仅允许公开 barrel / `novel-deferred` / `host-port` 与 `import type`，`src/lib/novel/*/index.ts` 禁止 `export *`，`src-tauri/src/commands/` 内部子模块按 `pub(crate)` 收敛可见性。
 - **零静默门禁**：ESLint 启用 `reportUnusedDisableDirectives: 'error'`；Rust 工作区通过 `cargo clippy --all-targets -- -D warnings`；治理门禁提供 `npm run eval:gov:gate` 与 `scripts/verify-governance-anchors.mjs` 做机读核验。

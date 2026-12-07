@@ -252,7 +252,7 @@ function buildWikiUpdatePatch(snapshot: ChapterSnapshot, chapterFields: ChapterW
         latestChangeSource: snapshot.chapterId,
       }, source)),
       ...snapshot.timelineEvents.map((event) => entry(`timeline:${event}`, "timeline", event, {
-        timePoint: event.split(/[：:]/)[0] ?? "", /* v8 ignore start */ /* v8 ignore stop */
+        timePoint: event.split(/[：:]/)[0] ?? "",
         chapterNumber: snapshot.chapterNumber,
         eventSummary: event,
         participants: snapshot.characters,
