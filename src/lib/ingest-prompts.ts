@@ -11,7 +11,7 @@
 import { buildLanguageDirective } from "@/lib/output-language"
 import { sanitizeFileStem } from "@/lib/path-utils"
 import type { ReviewItem } from "@/stores/review-store"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getOptionalWikiState } from "@/lib/novel/host-port"
 
 // Local mirror of ingest.ts parseFileBlocks' FENCE_LINE (one-line regex;
 // lint.ts LINT_FENCE_LINE mirrors it too). Kept local so this module
@@ -196,7 +196,7 @@ export function buildAnalysisPrompt(purpose: string, index: string, sourceConten
 export function buildGenerationPrompt(schema: string, purpose: string, index: string, sourceFileName: string, overview?: string, sourceContent: string = ""): string {
   // Use original filename (without extension) as the source summary page name
   const sourceBaseName = sanitizeFileStem(sourceFileName.replace(/\.[^.]+$/, ""))
-  const novelMode = useWikiStore.getState().novelMode
+  const novelMode = getOptionalWikiState()?.novelMode ?? false
 
   return [
     "You are a wiki maintainer. Based on the analysis provided, generate wiki files.",

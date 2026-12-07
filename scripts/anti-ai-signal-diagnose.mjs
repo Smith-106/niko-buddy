@@ -12,7 +12,7 @@ import { readFileSync, existsSync, readdirSync } from "node:fs"
 import { resolve, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
-  buildCorpusIndexes, runDetection, mean, stddev,
+  buildCorpusIndexes, runDetection, mean,
 } from "./lib/anti-ai-factors.mjs"
 
 const __dirname = dirname(fileURLToPath(import.meta.url))

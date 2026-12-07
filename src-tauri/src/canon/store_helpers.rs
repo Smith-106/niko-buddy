@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+//! CanonStore cache LRU、schema manifest/pre-migrate 持久化与 edge SQL 扫描辅助。
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::OnceLock;
+
+use arrow_array::{Array, RecordBatch, StringArray};
+use arrow_schema::SchemaRef;
+use futures::TryStreamExt;
+use lancedb::query::{ExecutableQuery, QueryBase, Select};
+
+use super::store::CanonStore;
+use super::store_state::{meta_batch, sql_str};
+use crate::canon::types::{CanonEdgeFilter, SchemaManifest, CANON_TABLE_META};
+
+const META_KEY_SCHEMA: &str = "schema_version";
+const META_KEY_LANCE_PRE: &str = "lance_pre_migrate";
+
+/// A-17：进程级 per-project `CanonStore` 缓存上限；A8 独立 T5 叶锁（短持有、不跨 `.await`）。
+pub(super) const CANON_STORE_CACHE_CAPACITY: usize = 32;
+
+#[derive(Clone)]
+pub(super) struct CachedCanonEntry {
+    pub(super) db: lancedb::Connection,
+    pub(super) manifest: SchemaManifest,
+}
+
+pub(super) struct CanonStoreCache {
+    pub(super) entries: HashMap<String, CachedCanonEntry>,
+    order: VecDeque<String>,
+}
+
+impl CanonStoreCache {
+    pub(super) fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    pub(super) fn get(&mut self, key: &str) -> Option<CachedCanonEntry> {
+        let entry = self.entries.get(key)?.clone();
+        self.order.retain(|existing| existing != key);
+        self.order.push_back(key.to_string());
+        Some(entry)
+    }
+
+    pub(super) fn insert(&mut self, key: String, entry: CachedCanonEntry) {
+        if !self.entries.contains_key(&key) && self.entries.len() >= CANON_STORE_CACHE_CAPACITY {
+            if let Some(evicted) = self.order.pop_front() {
+                self.entries.remove(&evicted);
+            }
+        } else {
+            self.order.retain(|existing| existing != &key);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, entry);
+    }
+
+    pub(super) fn invalidate(&mut self, key: &str) {
+        self.order.retain(|existing| existing != key);
+        self.entries.remove(key);
+    }
+}
+
+/// A8 独立 T5 叶锁：严禁跨 `.await` 持有，严禁与 `CanonCommandState` 任意锁嵌套。
+static CANON_STORE_CACHE: OnceLock<std::sync::Mutex<CanonStoreCache>> = OnceLock::new();
+
+pub(super) fn canon_store_cache() -> &'static std::sync::Mutex<CanonStoreCache> {
+    CANON_STORE_CACHE.get_or_init(|| std::sync::Mutex::new(CanonStoreCache::new()))
+}
+
+impl CanonStore {
+    // ── manifest 持久化 ──
+
+    pub(super) async fn load_manifest(
+        db: &lancedb::Connection,
+    ) -> Result<Option<SchemaManifest>, String> {
+        let table = db
+            .open_table(CANON_TABLE_META)
+            .execute()
+            .await
+            .map_err(|e| format!("open meta: {e}"))?;
+        let batches = table
+            .query()
+            .only_if(format!("key = {}", sql_str(META_KEY_SCHEMA)))
+            .execute()
+            .await
+            .map_err(|e| format!("query meta: {e}"))?
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(|e| format!("collect meta: {e}"))?;
+        for b in &batches {
+            let val = b
+                .column_by_name("value")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            if let Some(arr) = val {
+                for i in 0..arr.len() {
+                    if arr.is_null(i) {
+                        continue;
+                    }
+                    let m: SchemaManifest = serde_json::from_str(arr.value(i))
+                        .map_err(|e| format!("deserialize manifest: {e}"))?;
+                    return Ok(Some(m));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) async fn save_manifest(
+        db: &lancedb::Connection,
+        m: &SchemaManifest,
+    ) -> Result<(), String> {
+        let json = serde_json::to_string(m).map_err(|e| format!("serde manifest: {e}"))?;
+        // delete-then-insert（幂等替换 key 行）
+        let table = db
+            .open_table(CANON_TABLE_META)
+            .execute()
+            .await
+            .map_err(|e| format!("open meta: {e}"))?;
+        table
+            .delete(&format!("key = {}", sql_str(META_KEY_SCHEMA)))
+            .await
+            .map_err(|e| format!("meta delete: {e}"))?;
+        let batch = meta_batch(META_KEY_SCHEMA, &json)?;
+        table
+            .add(vec![batch])
+            .execute()
+            .await
+            .map_err(|e| format!("meta add: {e}"))?;
+        Ok(())
+    }
+
+    pub(super) async fn load_lance_pre_migrate(
+        db: &lancedb::Connection,
+    ) -> Result<HashMap<String, u64>, String> {
+        let table = db
+            .open_table(CANON_TABLE_META)
+            .execute()
+            .await
+            .map_err(|e| format!("open meta: {e}"))?;
+        let batches = table
+            .query()
+            .only_if(format!("key = {}", sql_str(META_KEY_LANCE_PRE)))
+            .execute()
+            .await
+            .map_err(|e| format!("query pre-migrate: {e}"))?
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(|e| format!("collect pre-migrate: {e}"))?;
+        for b in &batches {
+            if let Some(arr) = b
+                .column_by_name("value")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+            {
+                for i in 0..arr.len() {
+                    if arr.is_null(i) {
+                        continue;
+                    }
+                    let map: HashMap<String, u64> = serde_json::from_str(arr.value(i))
+                        .map_err(|e| format!("deserialize pre-migrate: {e}"))?;
+                    return Ok(map);
+                }
+            }
+        }
+        Ok(HashMap::new())
+    }
+
+    pub(super) async fn save_lance_pre_migrate(
+        db: &lancedb::Connection,
+        map: &HashMap<String, u64>,
+    ) -> Result<(), String> {
+        let json = serde_json::to_string(map).map_err(|e| format!("serde pre-migrate: {e}"))?;
+        let table = db
+            .open_table(CANON_TABLE_META)
+            .execute()
+            .await
+            .map_err(|e| format!("open meta: {e}"))?;
+        table
+            .delete(&format!("key = {}", sql_str(META_KEY_LANCE_PRE)))
+            .await
+            .map_err(|e| format!("meta delete pre-migrate: {e}"))?;
+        let batch = meta_batch(META_KEY_LANCE_PRE, &json)?;
+        table
+            .add(vec![batch])
+            .execute()
+            .await
+            .map_err(|e| format!("meta add pre-migrate: {e}"))?;
+        Ok(())
+    }
+}
+
+pub(super) async fn scan_edge_json_stream<F>(
+    table: &lancedb::Table,
+    sql: String,
+    mut on_json: F,
+) -> Result<(), String>
+where
+    F: FnMut(&str) -> Result<bool, String>,
+{
+    let mut stream = table
+        .query()
+        .only_if(sql)
+        .select(Select::columns(&["data"]))
+        .execute()
+        .await
+        .map_err(|x| format!("query edges: {x}"))?;
+    while let Some(batch) = stream
+        .try_next()
+        .await
+        .map_err(|x| format!("collect edges: {x}"))?
+    {
+        let col = batch.column_by_name("data").ok_or("missing data column")?;
+        let arr = col
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .ok_or("data column not Utf8")?;
+        for i in 0..arr.len() {
+            if arr.is_null(i) {
+                continue;
+            }
+            let json = arr.value(i);
+            if json.is_empty() {
+                continue;
+            }
+            if !on_json(json)? {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn has_empty_edge_filter(filter: &CanonEdgeFilter) -> bool {
+    // 与 CanonEdgeFilter::matches 一致：digest 空列表语义为不过滤。
+    filter.edge_kinds.as_ref().is_some_and(Vec::is_empty)
+        || filter.predicates.as_ref().is_some_and(Vec::is_empty)
+        || filter.entity_ids.as_ref().is_some_and(Vec::is_empty)
+        || filter.modalities.as_ref().is_some_and(Vec::is_empty)
+}
+
+pub(super) fn has_rust_only_edge_filters(filter: &CanonEdgeFilter) -> bool {
+    filter.known_by.is_some()
+        || filter.modalities.is_some()
+        || filter.max_recorded_revision.is_some()
+}
+
+pub(super) async fn edges_table_has_txn_cols(table: &lancedb::Table) -> Result<bool, String> {
+    let schema = table
+        .schema()
+        .await
+        .map_err(|x| format!("schema edges: {x}"))?;
+    Ok(
+        schema.field_with_name("created_at").is_ok()
+            && schema.field_with_name("expired_at").is_ok(),
+    )
+}
+
+pub(super) fn build_edge_sql_filter(filter: &CanonEdgeFilter, has_txn_cols: bool) -> String {
+    let mut clauses: Vec<String> = Vec::new();
+    let want_archived = filter.archived.unwrap_or(false);
+    if want_archived {
+        clauses.push("archived = true".to_string());
+    } else {
+        clauses.push("(archived = false OR archived IS NULL)".to_string());
+    }
+    if let Some(ref kinds) = filter.edge_kinds {
+        if !kinds.is_empty() {
+            let in_list: Vec<String> = kinds.iter().map(|k| sql_str(k.as_str())).collect();
+            clauses.push(format!("edge_kind IN ({})", in_list.join(", ")));
+        }
+    }
+    if let Some(ref preds) = filter.predicates {
+        if !preds.is_empty() {
+            let in_list: Vec<String> = preds.iter().map(|p| sql_str(p)).collect();
+            clauses.push(format!("predicate IN ({})", in_list.join(", ")));
+        }
+    }
+    if let Some(ref ids) = filter.entity_ids {
+        if !ids.is_empty() {
+            let in_list: Vec<String> = ids.iter().map(|id| sql_str(id)).collect();
+            let joined = in_list.join(", ");
+            clauses.push(format!(
+                "(source_id IN ({joined}) OR target_id IN ({joined}))"
+            ));
+        }
+    }
+    if let Some(ch) = filter.valid_at_chapter {
+        if filter.include_invalidated == Some(true) {
+            clauses.push(format!("(valid_at IS NULL OR valid_at <= {ch})"));
+        } else {
+            clauses.push(format!(
+                "(valid_at IS NULL OR valid_at <= {ch}) AND (invalid_at IS NULL OR invalid_at > {ch})"
+            ));
+        }
+    }
+    if let Some(ref digests) = filter.digest {
+        if !digests.is_empty() {
+            let in_list: Vec<String> = digests.iter().map(|d| sql_str(d)).collect();
+            clauses.push(format!("digest IN ({})", in_list.join(", ")));
+        }
+    }
+    if has_txn_cols {
+        if let Some(t) = filter.as_of_txn_time {
+            clauses.push(format!("(created_at IS NULL OR created_at <= {t})"));
+        }
+        if filter.include_txn_retracted != Some(true) {
+            match filter.as_of_txn_time {
+                None => clauses.push("expired_at IS NULL".to_string()),
+                Some(t) => clauses.push(format!("(expired_at IS NULL OR expired_at > {t})")),
+            }
+        }
+    }
+    clauses.join(" AND ")
+}
+
+pub(super) async fn ensure_table(
+    db: &lancedb::Connection,
+    name: &str,
+    schema: SchemaRef,
+    existing: &[String],
+) -> Result<(), String> {
+    if existing.contains(&name.to_string()) {
+        return Ok(());
+    }
+    let batch = RecordBatch::new_empty(schema);
+    db.create_table(name, vec![batch])
+        .execute()
+        .await
+        .map_err(|e| format!("create {name}: {e}"))?;
+    Ok(())
+}

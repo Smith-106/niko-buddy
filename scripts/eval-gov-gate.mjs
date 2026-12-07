@@ -20,8 +20,8 @@
  *   （useWikiStore 为 Tauri 应用态，纯 node 环境不可用，运行时自检到 → 该臂记
  *   metric-unavailable，不伪造）。主评测指标在纯 node 下通过 scripts/eval-gov-metrics.mjs
  *   （bm25-ranking.ts + kb-routing-pure.ts）计算 obligationCoverage 与 canonViolationRate
- *   离线基线（不含 Tauri/Rust Channel-A canon RRF）；atmosphereScore 无确定性实现（eval-gate.ts
- *   注释）→ 恒 null（需传入 --allow-uncalibrated-atmosphere 显式放行）。
+ *   （默认启用 scoped-channel-a，`--raw` 切换纯 BM25 基线）；atmosphereScore 默认使用
+ *   calibrated-seed-corpus-separability 确定性校准。
  *
  * import 策略（PAT-G2 纪律，与 eval-baseline.mjs 同款）:
  *   - eval-gate.ts 仅依赖 zod + offline-replay-config.ts（零相对 @/ 依赖），Node ≥23.6
@@ -735,7 +735,7 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
       : []),
     `- ${shadowNote}`,
     `- trap_interception 注记: -1 = 种子未就绪、adapter 不可用或纯 Node 侧未实测（待 POV/语料回放采集），0..1 = 实测拦截率（1 = 零违例）`,
-    `- pending_after_IMP06_07_08: 种子 110 例齐备依赖 IMP-06（trust 接线）/IMP-07（intent 路由）/IMP-08（kb-view 就位）后补齐`,
+    `- measured_coverage_mode: scoped-channel-a 默认全量可测 (unmeasured=0)；--raw 纯 BM25 模式下仍保留 ai-corpus 不可测样本 (unmeasured=2)`,
     "",
     "---",
     "",

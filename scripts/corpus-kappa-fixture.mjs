@@ -12,8 +12,6 @@
  *
  * 用法：node scripts/corpus-kappa-fixture.mjs [--json]
  */
-import { createRequire } from "node:module"
-const require = createRequire(import.meta.url)
 
 // corpus-kappa.ts 是 TS——用 vitest 跑更稳；此处 fallback 到内联算术验证
 function cohenKappa(pairs) {

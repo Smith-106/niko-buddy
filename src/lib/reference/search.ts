@@ -16,7 +16,7 @@ import { loadAllReferenceCandidates } from "./providers"
 import { novelMixedSearch } from "@/lib/novel/search-adapter"
 import { getUserPreferenceText } from "@/lib/user-memory/store"
 import { loadUserMemoryForProject } from "@/lib/user-memory/session"
-import { clipText } from "@/lib/novel/character-aura-utils"
+import { clipText } from "@/lib/novel/kernel"
 
 /** 引用段字符上限（与 relatedChapters 同量级） */
 export const REFERENCE_SECTION_CAP = 2000

@@ -471,6 +471,7 @@ pub mod api {
         files: Vec<String>,
         rule: ReplaceRule,
     ) -> Result<Vec<FileDiff>, String> {
+        crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
         tauri::async_runtime::spawn_blocking(move || {
             run_guarded("batch_replace_preview", || {
@@ -488,6 +489,7 @@ pub mod api {
         files: Vec<String>,
         rule: ReplaceRule,
     ) -> Result<ApplyReport, String> {
+        crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
         tauri::async_runtime::spawn_blocking(move || {
             run_guarded("batch_replace_apply", || {
@@ -821,5 +823,39 @@ mod batchreplace {
         .expect_err("unregistered apply root must fail fs_scope");
         assert!(err_apply.contains("FS_SCOPE_DENIED"), "got: {err_apply}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn batch_replace_api_rejects_when_app_locked() {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let rule = ReplaceRule {
+            find: "foo".to_string(),
+            replace: "bar".to_string(),
+            case_sensitive: false,
+        };
+        let preview_err = api::batch_replace_preview(
+            "nonexistent-project".to_string(),
+            vec!["chapters/ch001.md".to_string()],
+            rule.clone(),
+        )
+        .await
+        .err()
+        .unwrap_or_default();
+        assert!(
+            preview_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+            "batch_replace_preview unexpected error: {preview_err:?}"
+        );
+        let apply_err = api::batch_replace_apply(
+            "nonexistent-project".to_string(),
+            vec!["chapters/ch001.md".to_string()],
+            rule,
+        )
+        .await
+        .err()
+        .unwrap_or_default();
+        assert!(
+            apply_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+            "batch_replace_apply unexpected error: {apply_err:?}"
+        );
     }
 }

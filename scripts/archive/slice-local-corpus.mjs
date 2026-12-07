@@ -52,27 +52,6 @@ function splitChapters(text) {
   return parts
 }
 
-function cutSegments(chapters, targetLen = 500) {
-  const pieces = []
-  for (const ch of chapters) {
-    const paras = ch.split(/\n+/).map(p => p.trim()).filter(p => p.length >= 30)
-    let buf = ""
-    let fromThisChapter = 0
-    for (const p of paras) {
-      if ((buf + p).length > targetLen && buf.length > 200) {
-        pieces.push(buf)
-        buf = p
-        fromThisChapter++
-        if (fromThisChapter >= 3) break
-      } else {
-        buf += (buf ? "\n\n" : "") + p
-      }
-    }
-    if (buf.length > 200 && fromThisChapter < 3) pieces.push(buf)
-  }
-  return pieces.filter(p => p.length >= 200)
-}
-
 function walkTxt(dir, acc = []) {
   for (const f of readdirSync(dir)) {
     const p = join(dir, f)

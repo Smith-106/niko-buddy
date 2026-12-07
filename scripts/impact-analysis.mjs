@@ -9,7 +9,7 @@
 //        ③符号级引用（grep 调用点）④影响面评分（扇入/扇出/层级深度）。
 
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
-import { join, resolve, relative, extname } from 'node:path'
+import { join, resolve, relative } from 'node:path'
 
 const ROOT = resolve(process.cwd())
 const SRC = join(ROOT, 'src')

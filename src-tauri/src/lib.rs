@@ -370,23 +370,9 @@ fn exit_on_build_error<T>(err: tauri::Error) -> T {
     std::process::exit(1);
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    assert_startup_hard_rules();
-    let builder = register_core_plugins(tauri::Builder::default());
-
-    // MCP Bridge（受控测试控制面）：经 WebSocket 9223 暴露 webview 控制+IPC monitor,
-    // 供 GATE-I3 真链路验收驱动真实 webview。
-    // 仅 feature=mcp-test 编译(dev/release-test 显式开启);Production release 无此
-    // feature→optional dep 不进二进制,测试控制面物理不可启用,最小攻击面。
-    #[cfg(feature = "mcp-test")]
-    let builder = builder.plugin(tauri_plugin_mcp_bridge::init_with_config(
-        tauri_plugin_mcp_bridge::Config::localhost_only(),
-    ));
-
-    builder
-        .setup(setup_app)
-        .invoke_handler(tauri::generate_handler![
+macro_rules! register_app_commands {
+    ($builder:expr) => {
+        $builder.invoke_handler(tauri::generate_handler![
             agent_gate::confirm_gate_classify,
             agent_gate::confirm_gate_pending,
             agent_gate::confirm_gate_resolve,
@@ -570,6 +556,25 @@ pub fn run() {
             commands::wiki_fts::wiki_fts_search,
             commands::wiki_fts::wiki_fts_stats,
         ])
+    };
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    assert_startup_hard_rules();
+    let builder = register_core_plugins(tauri::Builder::default());
+
+    // MCP Bridge（受控测试控制面）：经 WebSocket 9223 暴露 webview 控制+IPC monitor,
+    // 供 GATE-I3 真链路验收驱动真实 webview。
+    // 仅 feature=mcp-test 编译(dev/release-test 显式开启);Production release 无此
+    // feature→optional dep 不进二进制,测试控制面物理不可启用,最小攻击面。
+    #[cfg(feature = "mcp-test")]
+    let builder = builder.plugin(tauri_plugin_mcp_bridge::init_with_config(
+        tauri_plugin_mcp_bridge::Config::localhost_only(),
+    ));
+
+    let builder = builder.setup(setup_app);
+    register_app_commands!(builder)
         .on_window_event(handle_window_event)
         .build(tauri::generate_context!())
         .unwrap_or_else(exit_on_build_error)

@@ -1,6 +1,7 @@
 import type { Tool } from "../types"
 import { contextPackToPrompt } from "@/lib/novel/context"
 import type { ContextPack } from "@/lib/novel/context"
+import { getOptionalWikiState } from "@/lib/novel/host-port"
 import { toErrorMessage } from "@/lib/utils"
 
 /**
@@ -24,7 +25,7 @@ export function createTrimContextTool(contextPack: ContextPack, tokenBudget: num
         // ISS-20260709-033: 注入优先（deps.hardInjectEnabled），缺省沿用原惰性
         // store 读取（向后兼容，行为等价）。
         const hardInjectEnabled = deps?.hardInjectEnabled
-          ?? (await import("@/stores/wiki-store")).useWikiStore.getState().novelConfig.hardInjectEnabled
+          ?? getOptionalWikiState()?.novelConfig.hardInjectEnabled
         return contextPackToPrompt(contextPack, tokenBudget, { hardInjectEnabled })
       } catch (e) {
         return `错误：裁剪上下文失败 - ${toErrorMessage(e)}`

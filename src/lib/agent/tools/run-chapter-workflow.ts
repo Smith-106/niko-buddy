@@ -2,6 +2,7 @@ import type { LlmConfig } from "@/stores/wiki-store"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { decideDraftAdoptionGate, writeDraft as defaultWriteDraft, type DeepChapterGenerationCallbacks, type DeepChapterGenerationDeps, type DeepChapterGenerationInput, type DeepChapterGenerationResult } from "@/lib/novel/chapter"
 import { saveConfirmedPlan, type DraftGateStatus } from "@/lib/novel/control-plane"
+import { getWikiStorePort } from "@/lib/novel/host-port"
 import { loadWorkflowConfig, resolveEffectiveWorkflowNovelConfig, type ConsensusTrace, type StageJournalRuntime } from "@/lib/novel/pipeline"
 import { toErrorMessage } from "@/lib/utils"
 import i18n from "@/i18n"
@@ -297,7 +298,7 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
       // store 读取（向后兼容，行为等价）。
       const injectedNovelConfig = options.getNovelConfig
         ? options.getNovelConfig()
-        : (await import("@/stores/wiki-store")).useWikiStore.getState().novelConfig
+        : getWikiStorePort().getState().novelConfig
       const workflowConfig = options.projectPath
         ? await loadWorkflowConfig(options.projectPath).catch(() => null)
         : null

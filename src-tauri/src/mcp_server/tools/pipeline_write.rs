@@ -358,142 +358,12 @@ pub(super) fn build_draft_patch_query(args: &Value) -> Result<StateQuery, ToolEr
     let mut total_chars: usize = 0;
 
     for (idx, item) in edits_arr.iter().enumerate() {
-        let obj = item.as_object().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `edits[{idx}]` 必须是 object"))
-        })?;
-        for key in obj.keys() {
-            if !matches!(
-                key.as_str(),
-                "find" | "replace" | "occurrence" | "startLine" | "endLine" | "replacement"
-            ) {
-                return Err(ToolError::invalid_params(format!(
-                    "{tool}: `edits[{idx}]` 包含未知字段 `{key}`"
-                )));
-            }
-        }
-
-        let has_find_family = obj.contains_key("find")
-            || obj.contains_key("replace")
-            || obj.contains_key("occurrence");
-        let has_line_family = obj.contains_key("startLine")
-            || obj.contains_key("endLine")
-            || obj.contains_key("replacement");
-
-        if has_find_family && has_line_family {
-            return Err(ToolError::invalid_params(format!(
-                "{tool}: `edits[{idx}]` 不能混用 find/replace 与 startLine/endLine/replacement"
-            )));
-        }
-        if !has_find_family && !has_line_family {
-            return Err(ToolError::invalid_params(format!(
-                "{tool}: `edits[{idx}]` 必须提供 find/replace 或 startLine/endLine/replacement"
-            )));
-        }
-
-        let item_label = format!("{tool}.edits[{idx}]");
-        if has_find_family {
-            let clean = Value::Object(normalize_strict_object_args(
-                item,
-                &item_label,
-                &["find", "replace", "occurrence"],
-                &["find", "replace"],
-            )?);
-            let find = clean.get("find").and_then(Value::as_str).ok_or_else(|| {
-                ToolError::invalid_params(format!("{item_label}: 缺少字符串参数 `find`"))
-            })?;
-            if find.is_empty() {
-                return Err(ToolError::invalid_params(format!(
-                    "{item_label}: `find` 不能为空字符串"
-                )));
-            }
-            if find.contains('\0') {
-                return Err(ToolError::invalid_params(format!(
-                    "{item_label}: `find` 不得包含 NUL 字节"
-                )));
-            }
-            let replace = clean
-                .get("replace")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    ToolError::invalid_params(format!("{item_label}: 缺少字符串参数 `replace`"))
-                })?;
-            if replace.contains('\0') {
-                return Err(ToolError::invalid_params(format!(
-                    "{item_label}: `replace` 不得包含 NUL 字节"
-                )));
-            }
-            let occurrence = optional_int_in_range(
-                &clean,
-                &item_label,
-                "occurrence",
-                1,
-                DRAFT_PATCH_MAX_OCCURRENCE,
-            )?;
-
-            total_chars = total_chars
-                .saturating_add(find.chars().count())
-                .saturating_add(replace.chars().count());
-            if total_chars > DRAFT_PATCH_MAX_TOTAL_CHARS {
-                return Err(ToolError::invalid_params(format!(
-                    "{tool}: 所有 edits 的 find/replace/replacement 总字符数不能超过 {DRAFT_PATCH_MAX_TOTAL_CHARS}"
-                )));
-            }
-
-            let mut edit_val = json!({
-                "find": find,
-                "replace": replace,
-            });
-            if let Some(occ) = occurrence {
-                edit_val["occurrence"] = json!(occ);
-            }
-            normalized_edits.push(edit_val);
-        } else {
-            let clean = Value::Object(normalize_strict_object_args(
-                item,
-                &item_label,
-                &["startLine", "endLine", "replacement"],
-                &["startLine", "endLine", "replacement"],
-            )?);
-            let start_line =
-                optional_int_in_range(&clean, &item_label, "startLine", 1, DRAFT_PATCH_MAX_LINE)?
-                    .ok_or_else(|| {
-                    ToolError::invalid_params(format!("{item_label}: 缺少整数参数 `startLine`"))
-                })?;
-            let end_line =
-                optional_int_in_range(&clean, &item_label, "endLine", 1, DRAFT_PATCH_MAX_LINE)?
-                    .ok_or_else(|| {
-                        ToolError::invalid_params(format!("{item_label}: 缺少整数参数 `endLine`"))
-                    })?;
-            if end_line < start_line {
-                return Err(ToolError::invalid_params(format!(
-                    "{item_label}: `endLine` ({end_line}) 不能小于 `startLine` ({start_line})"
-                )));
-            }
-            let replacement = clean
-                .get("replacement")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    ToolError::invalid_params(format!("{item_label}: 缺少字符串参数 `replacement`"))
-                })?;
-            if replacement.contains('\0') {
-                return Err(ToolError::invalid_params(format!(
-                    "{item_label}: `replacement` 不得包含 NUL 字节"
-                )));
-            }
-
-            total_chars = total_chars.saturating_add(replacement.chars().count());
-            if total_chars > DRAFT_PATCH_MAX_TOTAL_CHARS {
-                return Err(ToolError::invalid_params(format!(
-                    "{tool}: 所有 edits 的 find/replace/replacement 总字符数不能超过 {DRAFT_PATCH_MAX_TOTAL_CHARS}"
-                )));
-            }
-
-            normalized_edits.push(json!({
-                "startLine": start_line,
-                "endLine": end_line,
-                "replacement": replacement,
-            }));
-        }
+        normalized_edits.push(normalize_draft_patch_edit(
+            tool,
+            idx,
+            item,
+            &mut total_chars,
+        )?);
     }
 
     let mut params = json!({
@@ -511,6 +381,167 @@ pub(super) fn build_draft_patch_query(args: &Value) -> Result<StateQuery, ToolEr
     }
 
     Ok(StateQuery::new("draft-patch").with_params(params))
+}
+
+fn normalize_draft_patch_edit(
+    tool: &str,
+    idx: usize,
+    item: &Value,
+    total_chars: &mut usize,
+) -> Result<Value, ToolError> {
+    let obj = item.as_object().ok_or_else(|| {
+        ToolError::invalid_params(format!("{tool}: `edits[{idx}]` 必须是 object"))
+    })?;
+    for key in obj.keys() {
+        if !matches!(
+            key.as_str(),
+            "find" | "replace" | "occurrence" | "startLine" | "endLine" | "replacement"
+        ) {
+            return Err(ToolError::invalid_params(format!(
+                "{tool}: `edits[{idx}]` 包含未知字段 `{key}`"
+            )));
+        }
+    }
+
+    let has_find_family =
+        obj.contains_key("find") || obj.contains_key("replace") || obj.contains_key("occurrence");
+    let has_line_family = obj.contains_key("startLine")
+        || obj.contains_key("endLine")
+        || obj.contains_key("replacement");
+
+    if has_find_family && has_line_family {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `edits[{idx}]` 不能混用 find/replace 与 startLine/endLine/replacement"
+        )));
+    }
+    if !has_find_family && !has_line_family {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `edits[{idx}]` 必须提供 find/replace 或 startLine/endLine/replacement"
+        )));
+    }
+
+    let item_label = format!("{tool}.edits[{idx}]");
+    if has_find_family {
+        normalize_find_replace_edit(tool, &item_label, item, total_chars)
+    } else {
+        normalize_line_range_edit(tool, &item_label, item, total_chars)
+    }
+}
+
+fn normalize_find_replace_edit(
+    tool: &str,
+    item_label: &str,
+    item: &Value,
+    total_chars: &mut usize,
+) -> Result<Value, ToolError> {
+    let clean = Value::Object(normalize_strict_object_args(
+        item,
+        item_label,
+        &["find", "replace", "occurrence"],
+        &["find", "replace"],
+    )?);
+    let find = clean
+        .get("find")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ToolError::invalid_params(format!("{item_label}: 缺少字符串参数 `find`")))?;
+    if find.is_empty() {
+        return Err(ToolError::invalid_params(format!(
+            "{item_label}: `find` 不能为空字符串"
+        )));
+    }
+    if find.contains('\0') {
+        return Err(ToolError::invalid_params(format!(
+            "{item_label}: `find` 不得包含 NUL 字节"
+        )));
+    }
+    let replace = clean
+        .get("replace")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ToolError::invalid_params(format!("{item_label}: 缺少字符串参数 `replace`"))
+        })?;
+    if replace.contains('\0') {
+        return Err(ToolError::invalid_params(format!(
+            "{item_label}: `replace` 不得包含 NUL 字节"
+        )));
+    }
+    let occurrence = optional_int_in_range(
+        &clean,
+        item_label,
+        "occurrence",
+        1,
+        DRAFT_PATCH_MAX_OCCURRENCE,
+    )?;
+
+    *total_chars = total_chars
+        .saturating_add(find.chars().count())
+        .saturating_add(replace.chars().count());
+    if *total_chars > DRAFT_PATCH_MAX_TOTAL_CHARS {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: 所有 edits 的 find/replace/replacement 总字符数不能超过 {DRAFT_PATCH_MAX_TOTAL_CHARS}"
+        )));
+    }
+
+    let mut edit_val = json!({
+        "find": find,
+        "replace": replace,
+    });
+    if let Some(occ) = occurrence {
+        edit_val["occurrence"] = json!(occ);
+    }
+    Ok(edit_val)
+}
+
+fn normalize_line_range_edit(
+    tool: &str,
+    item_label: &str,
+    item: &Value,
+    total_chars: &mut usize,
+) -> Result<Value, ToolError> {
+    let clean = Value::Object(normalize_strict_object_args(
+        item,
+        item_label,
+        &["startLine", "endLine", "replacement"],
+        &["startLine", "endLine", "replacement"],
+    )?);
+    let start_line =
+        optional_int_in_range(&clean, item_label, "startLine", 1, DRAFT_PATCH_MAX_LINE)?
+            .ok_or_else(|| {
+                ToolError::invalid_params(format!("{item_label}: 缺少整数参数 `startLine`"))
+            })?;
+    let end_line = optional_int_in_range(&clean, item_label, "endLine", 1, DRAFT_PATCH_MAX_LINE)?
+        .ok_or_else(|| {
+        ToolError::invalid_params(format!("{item_label}: 缺少整数参数 `endLine`"))
+    })?;
+    if end_line < start_line {
+        return Err(ToolError::invalid_params(format!(
+            "{item_label}: `endLine` ({end_line}) 不能小于 `startLine` ({start_line})"
+        )));
+    }
+    let replacement = clean
+        .get("replacement")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ToolError::invalid_params(format!("{item_label}: 缺少字符串参数 `replacement`"))
+        })?;
+    if replacement.contains('\0') {
+        return Err(ToolError::invalid_params(format!(
+            "{item_label}: `replacement` 不得包含 NUL 字节"
+        )));
+    }
+
+    *total_chars = total_chars.saturating_add(replacement.chars().count());
+    if *total_chars > DRAFT_PATCH_MAX_TOTAL_CHARS {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: 所有 edits 的 find/replace/replacement 总字符数不能超过 {DRAFT_PATCH_MAX_TOTAL_CHARS}"
+        )));
+    }
+
+    Ok(json!({
+        "startLine": start_line,
+        "endLine": end_line,
+        "replacement": replacement,
+    }))
 }
 
 /// `draft.patch` —— 基于乐观锁与硬熔断的手术式草稿修订（Draft-first，绝不写正式章节）。
@@ -643,6 +674,53 @@ pub(super) fn build_draft_record_review_query(args: &Value) -> Result<StateQuery
         })?;
     let expected_sha256 = validate_sha256_hex(sha_raw, tool, "expectedSha256")?;
 
+    let gates_out = parse_review_gates_param(tool, &normalized)?;
+
+    let mut params = json!({
+        "draftId": draft_id,
+        "expectedSha256": expected_sha256,
+        "gates": gates_out,
+    });
+
+    if let Some(score) = optional_finite_f64_in_range(&normalized, tool, "overallScore", 0.0, 10.0)?
+    {
+        params["overallScore"] = json!(score);
+    }
+
+    if let Some(v) = normalized.get("dimensionScores") {
+        params["dimensionScores"] = parse_review_dimension_scores(tool, v)?;
+    }
+
+    if let Some(v) = normalized.get("summary") {
+        let raw = v.as_str().ok_or_else(|| {
+            ToolError::invalid_params(format!("{tool}: `summary` 必须是字符串，收到 {v}"))
+        })?;
+        let summary =
+            validate_multiline_no_nul(raw, tool, "summary", 1, DRAFT_REVIEW_MAX_SUMMARY_CHARS)?;
+        params["summary"] = json!(summary);
+    }
+
+    if let Some(v) = normalized.get("blockingIssues") {
+        params["blockingIssues"] = Value::Array(parse_review_blocking_issues(tool, v)?);
+    }
+
+    if let Some(v) = normalized.get("reviewerRole") {
+        let raw = v.as_str().ok_or_else(|| {
+            ToolError::invalid_params(format!("{tool}: `reviewerRole` 必须是字符串，收到 {v}"))
+        })?;
+        let role =
+            validate_single_line_str(raw, tool, "reviewerRole", 1, DRAFT_REVIEW_MAX_ROLE_CHARS)?;
+        params["reviewerRole"] = json!(role);
+    }
+
+    if let Some(flag) = optional_bool(&normalized, tool, "autoArmEnabled")? {
+        params["autoArmEnabled"] = json!(flag);
+    }
+
+    Ok(StateQuery::new("draft-record-review").with_params(params))
+}
+
+fn parse_review_gates_param(tool: &str, normalized: &Value) -> Result<Value, ToolError> {
     let gates_raw = normalized
         .get("gates")
         .ok_or_else(|| ToolError::invalid_params(format!("{tool}: 缺少 object 参数 `gates`")))?;
@@ -681,104 +759,70 @@ pub(super) fn build_draft_record_review_query(args: &Value) -> Result<StateQuery
     if let Some(q) = quality {
         gates_out["quality"] = json!(q);
     }
+    Ok(gates_out)
+}
 
-    let mut params = json!({
-        "draftId": draft_id,
-        "expectedSha256": expected_sha256,
-        "gates": gates_out,
-    });
-
-    if let Some(score) = optional_finite_f64_in_range(&normalized, tool, "overallScore", 0.0, 10.0)?
-    {
-        params["overallScore"] = json!(score);
+fn parse_review_dimension_scores(tool: &str, v: &Value) -> Result<Value, ToolError> {
+    let map = v.as_object().ok_or_else(|| {
+        ToolError::invalid_params(format!("{tool}: `dimensionScores` 必须是 object"))
+    })?;
+    if map.len() > DRAFT_REVIEW_MAX_DIMENSIONS {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `dimensionScores` 最多 {DRAFT_REVIEW_MAX_DIMENSIONS} 项，收到 {}",
+            map.len()
+        )));
     }
-
-    if let Some(v) = normalized.get("dimensionScores") {
-        let map = v.as_object().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `dimensionScores` 必须是 object"))
+    let mut clean_scores = serde_json::Map::with_capacity(map.len());
+    for (k, score_val) in map {
+        let key = validate_single_line_str(
+            k,
+            tool,
+            "dimensionScores key",
+            1,
+            DRAFT_REVIEW_MAX_DIMENSION_KEY_CHARS,
+        )?;
+        let n = score_val.as_f64().ok_or_else(|| {
+            ToolError::invalid_params(format!(
+                "{tool}: `dimensionScores[{key}]` 必须是 0.0..=10.0 的有限数字，收到 {score_val}"
+            ))
         })?;
-        if map.len() > DRAFT_REVIEW_MAX_DIMENSIONS {
+        if !n.is_finite() || !(0.0..=10.0).contains(&n) {
             return Err(ToolError::invalid_params(format!(
-                "{tool}: `dimensionScores` 最多 {DRAFT_REVIEW_MAX_DIMENSIONS} 项，收到 {}",
-                map.len()
+                "{tool}: `dimensionScores[{key}]` 必须是 0.0..=10.0 的有限数字，收到 {score_val}"
             )));
         }
-        let mut clean_scores = serde_json::Map::with_capacity(map.len());
-        for (k, score_val) in map {
-            let key = validate_single_line_str(
-                k,
-                tool,
-                "dimensionScores key",
-                1,
-                DRAFT_REVIEW_MAX_DIMENSION_KEY_CHARS,
-            )?;
-            let n = score_val.as_f64().ok_or_else(|| {
-                ToolError::invalid_params(format!(
-                    "{tool}: `dimensionScores[{key}]` 必须是 0.0..=10.0 的有限数字，收到 {score_val}"
-                ))
-            })?;
-            if !n.is_finite() || !(0.0..=10.0).contains(&n) {
-                return Err(ToolError::invalid_params(format!(
-                    "{tool}: `dimensionScores[{key}]` 必须是 0.0..=10.0 的有限数字，收到 {score_val}"
-                )));
-            }
-            clean_scores.insert(key.to_string(), json!(n));
-        }
-        params["dimensionScores"] = Value::Object(clean_scores);
+        clean_scores.insert(key.to_string(), json!(n));
     }
+    Ok(Value::Object(clean_scores))
+}
 
-    if let Some(v) = normalized.get("summary") {
-        let raw = v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `summary` 必须是字符串，收到 {v}"))
+fn parse_review_blocking_issues(tool: &str, v: &Value) -> Result<Vec<Value>, ToolError> {
+    let arr = v.as_array().ok_or_else(|| {
+        ToolError::invalid_params(format!("{tool}: `blockingIssues` 必须是字符串数组"))
+    })?;
+    if arr.len() > DRAFT_REVIEW_MAX_BLOCKING_ISSUES {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `blockingIssues` 最多 {DRAFT_REVIEW_MAX_BLOCKING_ISSUES} 项，收到 {}",
+            arr.len()
+        )));
+    }
+    let mut clean_issues = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let raw = item.as_str().ok_or_else(|| {
+            ToolError::invalid_params(format!(
+                "{tool}: `blockingIssues[{idx}]` 必须是字符串，收到 {item}"
+            ))
         })?;
-        let summary =
-            validate_multiline_no_nul(raw, tool, "summary", 1, DRAFT_REVIEW_MAX_SUMMARY_CHARS)?;
-        params["summary"] = json!(summary);
+        let issue = validate_multiline_no_nul(
+            raw,
+            tool,
+            &format!("blockingIssues[{idx}]"),
+            1,
+            DRAFT_REVIEW_MAX_ISSUE_CHARS,
+        )?;
+        clean_issues.push(json!(issue));
     }
-
-    if let Some(v) = normalized.get("blockingIssues") {
-        let arr = v.as_array().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `blockingIssues` 必须是字符串数组"))
-        })?;
-        if arr.len() > DRAFT_REVIEW_MAX_BLOCKING_ISSUES {
-            return Err(ToolError::invalid_params(format!(
-                "{tool}: `blockingIssues` 最多 {DRAFT_REVIEW_MAX_BLOCKING_ISSUES} 项，收到 {}",
-                arr.len()
-            )));
-        }
-        let mut clean_issues = Vec::with_capacity(arr.len());
-        for (idx, item) in arr.iter().enumerate() {
-            let raw = item.as_str().ok_or_else(|| {
-                ToolError::invalid_params(format!(
-                    "{tool}: `blockingIssues[{idx}]` 必须是字符串，收到 {item}"
-                ))
-            })?;
-            let issue = validate_multiline_no_nul(
-                raw,
-                tool,
-                &format!("blockingIssues[{idx}]"),
-                1,
-                DRAFT_REVIEW_MAX_ISSUE_CHARS,
-            )?;
-            clean_issues.push(json!(issue));
-        }
-        params["blockingIssues"] = Value::Array(clean_issues);
-    }
-
-    if let Some(v) = normalized.get("reviewerRole") {
-        let raw = v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `reviewerRole` 必须是字符串，收到 {v}"))
-        })?;
-        let role =
-            validate_single_line_str(raw, tool, "reviewerRole", 1, DRAFT_REVIEW_MAX_ROLE_CHARS)?;
-        params["reviewerRole"] = json!(role);
-    }
-
-    if let Some(flag) = optional_bool(&normalized, tool, "autoArmEnabled")? {
-        params["autoArmEnabled"] = json!(flag);
-    }
-
-    Ok(StateQuery::new("draft-record-review").with_params(params))
+    Ok(clean_issues)
 }
 
 pub(super) fn build_draft_record_review_bridge_query(

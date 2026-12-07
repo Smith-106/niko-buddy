@@ -19,7 +19,7 @@
  *   控制台分布报告（P5/P50/P95 + FPR/TPR + echo 重叠 + weightedScore 归一）。
  *   退出码 0 = 不变式满足；非 0 = 语料迭代跑飞（FPR>0 或 max slop≥warn）。
  */
-import { readdirSync, readFileSync, existsSync, statSync } from "node:fs"
+import { readdirSync, readFileSync, existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { registerHooks } from "node:module"

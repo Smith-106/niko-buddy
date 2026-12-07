@@ -223,37 +223,6 @@ function runAcceptance(evidenceOut) {
 // --ab 模式：T36 精品模式 A/B 验收（五门逐项评估）
 // ──────────────────────────────────────────────────────────────────────────
 
-/**
- * T36 精品模式 A/B 验收 五门项定义（同蓝图 T36 顺序）
- */
-const AB_GATES = [
-  {
-    id: "gate1-six-dim-median-diff",
-    title: "门槛① 六维 overall 中位差（精品臂−基线臂 ≥+0.5 且 95%CI 不含 0）",
-    nature: "fixture-statistical",
-  },
-  {
-    id: "gate2-consistency-non-inferior",
-    title: "门槛② 一致性非劣（Track A 机械门两臂全 PASS）",
-    nature: "mechanical",
-  },
-  {
-    id: "gate3-blind-kappa",
-    title: "门槛③ 盲评 κ≥0.6",
-    nature: "human-evaluation",
-  },
-  {
-    id: "gate4-wallclock",
-    title: "门槛④ 墙钟 ≤45min/章（per-stage 预算表推演）",
-    nature: "mechanical",
-  },
-  {
-    id: "gate5-write-storm-budget",
-    title: "门槛⑤ 无写入风暴/预算违例（status-write-merge 合并写验证）",
-    nature: "mechanical",
-  },
-]
-
 function runAbMode(args) {
   if (!existsSync(VITEST_ENTRY)) {
     console.error("[t36] FATAL: 未找到 vitest 入口（先在 本仓库内 npm install）:")
@@ -282,7 +251,6 @@ function runAbMode(args) {
       env: { ...process.env, T36_AB_EVIDENCE_PATH: evidenceFile },
     },
   )
-  const vitestOk = res.status === 0
 
   console.log("")
   console.log("[t36] 步骤 2/2 — 五门逐项评估")

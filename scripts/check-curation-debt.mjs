@@ -243,7 +243,7 @@ function resolveSource(explicit, expectedBuiltFrom) {
   return resolveFixtureSnapshot(join(ROOT, "src", "lib", "novel", "__fixtures__"), expectedBuiltFrom)
 }
 
-function collectEntries(view, sourcePath) {
+function collectEntries(view, _sourcePath) {
   const collections = view.collections ?? {}
   const out = []
   if (view.entries && Array.isArray(view.entries)) {

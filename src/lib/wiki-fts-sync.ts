@@ -77,7 +77,7 @@ async function syncWikiFtsBatch(
 
   let handler: ((pp: string, fp: string) => Promise<unknown>) | undefined
   try {
-    const mod = await import("@/lib/novel/wiki-fts-native")
+    const mod = await import("@/lib/novel/kernel")
     handler = mod?.[op]
   } catch (err) {
     const errMsg = toErrorMessage(err)

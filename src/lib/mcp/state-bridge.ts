@@ -17,7 +17,7 @@ import { listChapterDrafts } from "@/lib/novel/chapter"
 import { listScopeFiles } from "@/lib/novel/tools"
 import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { toErrorMessage } from "@/lib/utils"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getWikiStorePort } from "@/lib/novel/host-port"
 
 import { inspectContext } from "./context-inspection"
 import { resolveFormalPath, writeChapterDraft } from "./draft-actions"
@@ -66,7 +66,7 @@ export {
 }
 
 const defaultDeps: StateBridgeDeps = {
-  readProjectPath: () => useWikiStore.getState().project?.path ?? "",
+  readProjectPath: () => getWikiStorePort().getState().project?.path ?? "",
   loadStatus: (projectPath) => loadNovelSessionStatus(projectPath),
   listChapters: (projectPath) => listScopeFiles(projectPath, "chapters"),
   readFileText: (path) => readFile(path),
@@ -83,7 +83,7 @@ const defaultDeps: StateBridgeDeps = {
   upsertCharacter: (projectPath, params) => upsertCharacterEntityFromParams(projectPath, params),
   readPipeline: (taskId) => getPipelineTask(taskId),
   writeChapterDraft: (projectPath, params) => writeChapterDraft(projectPath, params),
-  onDraftWritten: () => useWikiStore.getState().bumpDataVersion(),
+  onDraftWritten: () => getWikiStorePort().getState().bumpDataVersion(),
   listDrafts: (projectPath) => listChapterDrafts(projectPath),
   resolveFormalPath: (projectPath, params) => resolveFormalPath(projectPath, params),
   inspectContext: (request) => inspectContext(request),

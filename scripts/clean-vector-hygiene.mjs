@@ -9,7 +9,7 @@
  *    且必须执行前置备份归档到 .workflow/backups/，杜绝硬删！
  */
 
-import { readFileSync, writeFileSync, readdirSync, unlinkSync, existsSync, mkdirSync, copyFileSync } from 'node:fs';
+import { readFileSync, readdirSync, unlinkSync, existsSync, mkdirSync, copyFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 

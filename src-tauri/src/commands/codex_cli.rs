@@ -306,17 +306,33 @@ pub async fn do_codex_cli_spawn<E: CodexEmitter>(
     }
     state.children.lock().await.insert(stream_id.clone(), child);
 
-    let children = Arc::clone(&state.children);
-    let jobs = Arc::clone(&state.jobs);
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let timeout_minutes = codex_spawn_timeout_minutes(timeout_minutes);
+    spawn_codex_timeout_task(state, &stream_id, timeout_minutes, &timed_out);
+    spawn_codex_output_task(
+        state,
+        emitter,
+        stream_id,
+        stdout,
+        stderr,
+        timed_out,
+        timeout_minutes,
+    );
+
+    Ok(())
+}
+
+fn spawn_codex_timeout_task(
+    state: &CodexCliState,
+    stream_id: &str,
+    timeout_minutes: u64,
+    timed_out: &Arc<AtomicBool>,
+) {
     let timeout_children = Arc::clone(&state.children);
     let timeout_jobs = Arc::clone(&state.jobs);
-    let timed_out = Arc::new(AtomicBool::new(false));
-    let timeout_flag = Arc::clone(&timed_out);
-    let timeout_stream_id = stream_id.clone();
-    let timeout_minutes = codex_spawn_timeout_minutes(timeout_minutes);
+    let timeout_flag = Arc::clone(timed_out);
+    let timeout_stream_id = stream_id.to_string();
     let timeout_duration = Duration::from_secs(timeout_minutes * 60);
-    let stream_id_task = stream_id.clone();
-    let emitter_task = emitter.clone();
 
     tokio::spawn(async move {
         tokio::time::sleep(timeout_duration).await;
@@ -327,7 +343,23 @@ pub async fn do_codex_cli_spawn<E: CodexEmitter>(
             let _ = child.start_kill();
         }
     });
+}
 
+fn spawn_codex_output_task<E, R1, R2>(
+    state: &CodexCliState,
+    emitter_task: E,
+    stream_id_task: String,
+    stdout: R1,
+    stderr: R2,
+    timed_out: Arc<AtomicBool>,
+    timeout_minutes: u64,
+) where
+    E: CodexEmitter,
+    R1: tokio::io::AsyncRead + Unpin + Send + 'static,
+    R2: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    let children = Arc::clone(&state.children);
+    let jobs = Arc::clone(&state.jobs);
     tokio::spawn(async move {
         let mut reader = BufReader::new(stdout).lines();
         let mut stderr_reader = BufReader::new(stderr).lines();
@@ -401,8 +433,6 @@ pub async fn do_codex_cli_spawn<E: CodexEmitter>(
 
         emitter_task.emit_done(&stream_id_task, code, stderr_text, stdout_text);
     });
-
-    Ok(())
 }
 
 #[tauri::command]

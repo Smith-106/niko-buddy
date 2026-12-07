@@ -557,6 +557,121 @@ pub fn verify_export_impl(request: &CanonVerifyRequest) -> Result<CanonVerifyRes
     }
 }
 
+fn validate_restore_roots(
+    project: &Path,
+    backups_root: &Path,
+    staging: &Path,
+    auto_dir: &Path,
+    warnings: Vec<String>,
+) -> Option<CanonRestoreResult> {
+    if is_symlink_or_reparse_point(project) {
+        return Some(failed_restore(
+            format!(
+                "安全拦截：项目根目录 {} 为符号链接或重解析点，已中止恢复",
+                project.display()
+            ),
+            None,
+            None,
+            warnings,
+            0,
+        ));
+    }
+    for (label, path) in [
+        ("backups 根目录", backups_root),
+        ("staging 目录", staging),
+        ("自动备份目录", auto_dir),
+    ] {
+        if is_symlink_or_reparse_point(path)
+            || assert_no_symlink_in_ancestors(project, path).is_err()
+        {
+            return Some(failed_restore(
+                format!(
+                    "安全拦截：{label} ({}) 或其祖先链含符号链接或重解析点，已中止恢复",
+                    path.display()
+                ),
+                None,
+                None,
+                warnings,
+                0,
+            ));
+        }
+    }
+    None
+}
+
+enum PreRestoreBackup {
+    Done(Option<String>),
+    Abort(CanonRestoreResult),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn auto_backup_before_restore(
+    app: Option<&AppHandle>,
+    project: &Path,
+    staging: &Path,
+    auto_dir: &Path,
+    stamp: &str,
+    checksum_verified: Option<bool>,
+    manifest_version: u32,
+    warnings: &mut Vec<String>,
+) -> Result<PreRestoreBackup, String> {
+    if !ComponentRoots::from_project(project).has_any() {
+        warnings.push("当前项目无可备份状态，跳过恢复前自动备份".to_string());
+        return Ok(PreRestoreBackup::Done(None));
+    }
+    if let Err(e) = assert_no_symlink_in_ancestors(project, auto_dir) {
+        let _ = fs::remove_dir_all(staging);
+        return Ok(PreRestoreBackup::Abort(failed_restore(
+            format!(
+                "安全拦截：自动备份目录 ({}) 或其祖先链含符号链接或重解析点，已中止恢复 ({e})",
+                auto_dir.display()
+            ),
+            checksum_verified,
+            None,
+            std::mem::take(warnings),
+            manifest_version,
+        )));
+    }
+    fs::create_dir_all(auto_dir).map_err(|e| err_ctx("创建自动备份目录失败", e))?;
+    let auto_zip = auto_dir.join(format!("pre-restore-{stamp}.zip"));
+    let current_name = project
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "project".to_string());
+    match pack_project_with_cancel(
+        app,
+        "canon_restore",
+        project,
+        &auto_zip,
+        None,
+        &current_name,
+        None,
+    ) {
+        Ok(outcome) => {
+            warnings.extend(
+                outcome
+                    .warnings
+                    .into_iter()
+                    .map(|w| format!("[自动备份] {w}")),
+            );
+            Ok(PreRestoreBackup::Done(Some(
+                auto_zip.to_string_lossy().to_string(),
+            )))
+        }
+        Err(e) => {
+            // 数据安全原则：有现存状态但备份失败 → 不允许破坏性替换
+            let _ = fs::remove_dir_all(staging);
+            Ok(PreRestoreBackup::Abort(failed_restore(
+                format!("替换前自动备份失败，已中止恢复以保护现有数据: {e}"),
+                checksum_verified,
+                None,
+                std::mem::take(warnings),
+                manifest_version,
+            )))
+        }
+    }
+}
+
 /// 恢复：校验 → 自动备份现状 → staging → 两阶段原子替换（失败逆序回滚）。
 /// 恢复项目备份包（③-3：可选进度回调，command 包装层传入 AppHandle；
 /// 测试/纯逻辑调用传 `None` 不发进度事件）。
@@ -576,37 +691,14 @@ pub fn restore_project_impl_with_progress(
     let auto_dir = project.join(AUTO_BACKUP_DIR);
 
     // BLOCKING-R2-02：在解压 staging、自动备份或换位前校验 project、backups_root、staging、auto_dir 及其祖先链。
-    if is_symlink_or_reparse_point(project) {
-        return Ok(failed_restore(
-            format!(
-                "安全拦截：项目根目录 {} 为符号链接或重解析点，已中止恢复",
-                project.display()
-            ),
-            None,
-            None,
-            warnings,
-            0,
-        ));
-    }
-    for (label, path) in [
-        ("backups 根目录", backups_root.as_path()),
-        ("staging 目录", staging.as_path()),
-        ("自动备份目录", auto_dir.as_path()),
-    ] {
-        if is_symlink_or_reparse_point(path)
-            || assert_no_symlink_in_ancestors(project, path).is_err()
-        {
-            return Ok(failed_restore(
-                format!(
-                    "安全拦截：{label} ({}) 或其祖先链含符号链接或重解析点，已中止恢复",
-                    path.display()
-                ),
-                None,
-                None,
-                warnings,
-                0,
-            ));
-        }
+    if let Some(early) = validate_restore_roots(
+        project,
+        &backups_root,
+        &staging,
+        &auto_dir,
+        warnings.clone(),
+    ) {
+        return Ok(early);
     }
 
     let mut container_verified: Option<bool> = None;
@@ -631,61 +723,19 @@ pub fn restore_project_impl_with_progress(
     let manifest_version = staged.manifest.format_version;
 
     // ── 2. 替换前自动备份（supersede 保护，覆盖全部 7 组件）──
-    let mut auto_backup_path: Option<String> = None;
-    let has_current_state = ComponentRoots::from_project(project).has_any();
-    if has_current_state {
-        if let Err(e) = assert_no_symlink_in_ancestors(project, &auto_dir) {
-            let _ = fs::remove_dir_all(&staging);
-            return Ok(failed_restore(
-                format!(
-                    "安全拦截：自动备份目录 ({}) 或其祖先链含符号链接或重解析点，已中止恢复 ({e})",
-                    auto_dir.display()
-                ),
-                staged.container_checksum_verified,
-                None,
-                warnings,
-                manifest_version,
-            ));
-        }
-        fs::create_dir_all(&auto_dir).map_err(|e| err_ctx("创建自动备份目录失败", e))?;
-        let auto_zip = auto_dir.join(format!("pre-restore-{}.zip", stamp));
-        let current_name = project
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "project".to_string());
-        match pack_project_with_cancel(
-            app,
-            "canon_restore",
-            project,
-            &auto_zip,
-            None,
-            &current_name,
-            None,
-        ) {
-            Ok(outcome) => {
-                auto_backup_path = Some(auto_zip.to_string_lossy().to_string());
-                warnings.extend(
-                    outcome
-                        .warnings
-                        .into_iter()
-                        .map(|w| format!("[自动备份] {w}")),
-                );
-            }
-            Err(e) => {
-                // 数据安全原则：有现存状态但备份失败 → 不允许破坏性替换
-                let _ = fs::remove_dir_all(&staging);
-                return Ok(failed_restore(
-                    format!("替换前自动备份失败，已中止恢复以保护现有数据: {e}"),
-                    staged.container_checksum_verified,
-                    None,
-                    warnings,
-                    manifest_version,
-                ));
-            }
-        }
-    } else {
-        warnings.push("当前项目无可备份状态，跳过恢复前自动备份".to_string());
-    }
+    let auto_backup_path = match auto_backup_before_restore(
+        app,
+        project,
+        &staging,
+        &auto_dir,
+        &stamp,
+        staged.container_checksum_verified,
+        manifest_version,
+        &mut warnings,
+    )? {
+        PreRestoreBackup::Done(path) => path,
+        PreRestoreBackup::Abort(abort) => return Ok(abort),
+    };
 
     // ── 3. 两阶段原子替换（任一步失败 → 逆序回滚并如实回报每个 restored_* 状态）──
     let components = staged.manifest.components.clone();
@@ -703,35 +753,17 @@ pub fn restore_project_impl_with_progress(
     // ── 4. 清理 staging ──
     let _ = fs::remove_dir_all(&staging);
 
-    if let Some(err) = replace_outcome.error {
-        return Ok(CanonRestoreResult {
-            success: false,
-            restored_status: replace_outcome.restored_status,
-            restored_drafts: replace_outcome.restored_drafts,
-            restored_canon_lancedb: replace_outcome.restored_canon_lancedb,
-            restored_files: 0,
-            checksum_verified: staged.container_checksum_verified,
-            auto_backup_path,
-            warnings,
-            error: Some(err),
-            format_version: manifest_version,
-            restored_wiki: replace_outcome.restored_wiki,
-            restored_snapshots: replace_outcome.restored_snapshots,
-            restored_qm_drafts: replace_outcome.restored_qm_drafts,
-            restored_root_docs: replace_outcome.restored_root_docs,
-        });
-    }
-
+    let success = replace_outcome.error.is_none();
     Ok(CanonRestoreResult {
-        success: true,
+        success,
         restored_status: replace_outcome.restored_status,
         restored_drafts: replace_outcome.restored_drafts,
         restored_canon_lancedb: replace_outcome.restored_canon_lancedb,
-        restored_files: staged_files,
+        restored_files: if success { staged_files } else { 0 },
         checksum_verified: staged.container_checksum_verified,
         auto_backup_path,
         warnings,
-        error: None,
+        error: replace_outcome.error,
         format_version: manifest_version,
         restored_wiki: replace_outcome.restored_wiki,
         restored_snapshots: replace_outcome.restored_snapshots,

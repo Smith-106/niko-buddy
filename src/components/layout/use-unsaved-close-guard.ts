@@ -151,6 +151,7 @@ export function useUnsavedCloseGuard({
   const hasUnsavedRef = useRef(hasUnsavedChanges)
   hasUnsavedRef.current = hasUnsavedChanges
   const allowCloseRef = useRef(false)
+  const flushedForCloseRef = useRef(false)
   const isTauriEnvRef = useRef(isTauriEnv)
   isTauriEnvRef.current = isTauriEnv
   const getWindowRef = useRef(getWindow)
@@ -161,6 +162,7 @@ export function useUnsavedCloseGuard({
   useEffect(() => {
     if (hasUnsavedChanges) {
       allowCloseRef.current = false
+      flushedForCloseRef.current = false
     } else {
       setCloseConfirmOpen(false)
     }
@@ -191,6 +193,10 @@ export function useUnsavedCloseGuard({
       .then((win) =>
         win.onCloseRequested(async (event) => {
           if (allowCloseRef.current || !hasUnsavedRef.current) {
+            if (allowCloseRef.current && flushedForCloseRef.current) {
+              flushedForCloseRef.current = false
+              return
+            }
             await runLifecycleFlushes()
             return
           }
@@ -217,6 +223,7 @@ export function useUnsavedCloseGuard({
 
   const executeAllowedClose = useCallback(async () => {
     allowCloseRef.current = true
+    flushedForCloseRef.current = true
     setCloseConfirmOpen(false)
     try {
       const [confirmResult] = await Promise.allSettled([
@@ -233,6 +240,7 @@ export function useUnsavedCloseGuard({
       }
     } catch {
       allowCloseRef.current = false
+      flushedForCloseRef.current = false
     }
   }, [])
 
@@ -246,6 +254,7 @@ export function useUnsavedCloseGuard({
 
   const cancelClose = useCallback(() => {
     allowCloseRef.current = false
+    flushedForCloseRef.current = false
     setCloseConfirmOpen(false)
   }, [])
 

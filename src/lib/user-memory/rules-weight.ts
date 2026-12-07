@@ -10,14 +10,14 @@
  */
 
 import type { UserMemoryStore, DeAiWeights } from "./types"
-import type { DeAiSeverity, DeAiStructuredRule } from "../novel/de-ai-rules"
+import type { DeAiSeverity, DeAiStructuredRule } from "@/lib/novel/kernel"
 import {
   DE_AI_STRUCTURED_RULES,
   DE_AI_CATEGORIES as _DE_AI_CATEGORIES,
   filterRulesBySeverity,
   getGenreBaseline,
   buildStructuredDeAiRules,
-} from "../novel/de-ai-rules"
+} from "@/lib/novel/kernel"
 import { getPreferences } from "./store"
 
 /** de-ai 类别 → 偏好分类映射 */

@@ -9,9 +9,11 @@
  */
 
 import { pauseQueue as pauseIngestQueue } from "@/lib/ingest-queue"
-import { useActivityStore } from "@/stores/activity-store"
-import { useChatStore } from "@/stores/chat-store"
-import { useReviewStore } from "@/stores/review-store"
+import {
+  getActivityStorePort,
+  getChatStorePort,
+  getReviewStorePort,
+} from "@/lib/novel/host-port"
 // clearTemporalFactsCache 经函数内动态 import（与本文件其他 background
 // subsystem 一致）：context-engine 是巨型模块，静态 import 会把它的传递闭包
 // （llm-client/wiki-store/graph-adapter/projection-status-ledger…）拉进本模块
@@ -19,7 +21,7 @@ import { useReviewStore } from "@/stores/review-store"
 // 才加载（reset 本就是项目切换时的后台动作，无首屏成本）。
 
 export function resetProjectStores(): void {
-  useChatStore.setState({
+  getChatStorePort().setState({
     conversations: [],
     messages: [],
     activeConversationId: null,
@@ -28,11 +30,11 @@ export function resetProjectStores(): void {
     streamingContents: {},
   })
 
-  useReviewStore.setState({
+  getReviewStorePort().setState({
     items: [],
   })
 
-  useActivityStore.setState({
+  getActivityStorePort().setState({
     items: [],
   })
 }

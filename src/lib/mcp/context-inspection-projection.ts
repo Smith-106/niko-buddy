@@ -21,14 +21,14 @@ import {
 } from "@/lib/novel/pipeline"
 import { TASK_PROMPT_KEYS } from "@/lib/novel-config-defaults"
 import { SIX_REVIEW_DIMENSION_ORDER, type SixReviewDimensionKey } from "@/lib/novel/review"
-import {
-  useWikiStore,
-  type EmbeddingConfig,
-  type LlmConfig,
-  type NovelConfig,
-  type RerankConfig,
-  type RevisionFeedbackWindowConfig,
+import type {
+  EmbeddingConfig,
+  LlmConfig,
+  NovelConfig,
+  RerankConfig,
+  RevisionFeedbackWindowConfig,
 } from "@/stores/wiki-store"
+import { getWikiStorePort } from "@/lib/novel/host-port"
 
 // ── 六维真源（禁止手写字面量） ────────────────────────────────────────────────
 
@@ -102,10 +102,10 @@ export interface InspectionRuntimeBaseDeps {
 }
 
 export const defaultInspectionRuntimeDeps: InspectionRuntimeBaseDeps = {
-  readProjectPath: () => useWikiStore.getState().project?.path ?? "",
+  readProjectPath: () => getWikiStorePort().getState().project?.path ?? "",
   readFileText: (path) => readFile(path),
   readRuntimeConfig: () => {
-    const state = useWikiStore.getState()
+    const state = getWikiStorePort().getState()
     return {
       novelMode: state.novelMode,
       novelConfig: state.novelConfig,

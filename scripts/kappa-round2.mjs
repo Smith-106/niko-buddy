@@ -9,7 +9,7 @@
  */
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { computeCohenKappa, toLabelPairs, isGoldQualified, kappaLevel, GOLD_QUALIFIED_KAPPA } from "../src/test-helpers/eval/corpus-kappa.ts"
+import { computeCohenKappa, toLabelPairs, isGoldQualified, GOLD_QUALIFIED_KAPPA } from "../src/test-helpers/eval/corpus-kappa.ts"
 
 const args = process.argv.slice(2)
 const i1 = args.indexOf("--round1")

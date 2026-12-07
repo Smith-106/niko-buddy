@@ -3690,7 +3690,7 @@ function extractRustCallArgList(code, openParenIdx) {
  */
 export function parseNovelJsonWriteTargetsFromRustSource(
   source,
-  fileRel = "<memory>",
+  _fileRel = "<memory>",
   rustConstMap = collectRustConstants([{ code: source }]),
   sharedFnMap = new Map(),
   variantFieldMap = new Map(),

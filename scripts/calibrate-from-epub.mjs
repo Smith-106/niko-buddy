@@ -138,7 +138,6 @@ function main() {
 
   console.log(`Loaded ${totalChapters} 正文章 from ${perVolumeChapters.length} 卷 (每卷内独立统计 gap, 不跨卷)`)
 
-  const allChapters = perVolumeChapters.flat().sort((a, b) => a.chapter - b.chapter)
   console.log(`校准角色 (${names.length}): ${names.join(", ")}`)
 
   // absent gap 分布: 每卷内独立算. 对每卷, 对每角色 × 每章,

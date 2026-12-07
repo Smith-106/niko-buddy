@@ -33,10 +33,6 @@ function arg(name, fallback = undefined) {
   return process.argv[i + 1] ?? fallback
 }
 
-function flag(name) {
-  return process.argv.includes(`--${name}`)
-}
-
 const project = arg("project")
 const chapter = Number(arg("chapter", "0"))
 const chapterFile = arg("chapter-file")

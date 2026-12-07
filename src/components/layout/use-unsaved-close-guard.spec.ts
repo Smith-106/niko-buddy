@@ -269,4 +269,43 @@ describe("useUnsavedCloseGuard", () => {
     expect(flushOrder).toEqual(["confirm-flush-ran"])
     expect(closeSpy).not.toHaveBeenCalled()
   })
+
+  it("confirmClose 调用 win.close 重入 onCloseRequested 时仅执行一次 lifecycle flush（flushedForCloseRef 去重）", async () => {
+    let registeredHandler: ((event: CloseRequestedEventLike) => Promise<void> | void) | null = null
+    const flushSpy = vi.fn()
+    registerLifecycleFlush("reentrant-dedup", flushSpy)
+    const win: ClosableWindowHandle = {
+      onCloseRequested: vi.fn(async (handler) => {
+        registeredHandler = handler
+        return () => undefined
+      }),
+      close: vi.fn(async () => {
+        await registeredHandler?.({ preventDefault: vi.fn() })
+      }),
+    }
+
+    const { result } = renderHook(() =>
+      useUnsavedCloseGuard({
+        hasUnsavedChanges: true,
+        isTauriEnv: () => true,
+        getWindow: () => win,
+      }),
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    const promptEvent = { preventDefault: vi.fn() }
+    act(() => {
+      void registeredHandler?.(promptEvent)
+    })
+    expect(promptEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(flushSpy).not.toHaveBeenCalled()
+
+    await act(async () => {
+      await result.current.confirmClose()
+    })
+    expect(win.close).toHaveBeenCalledTimes(1)
+    expect(flushSpy).toHaveBeenCalledTimes(1)
+  })
 })

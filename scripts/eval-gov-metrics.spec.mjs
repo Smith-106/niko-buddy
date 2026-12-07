@@ -407,6 +407,47 @@ describe("eval-gov-metrics", () => {
       computeCanonViolation(corpusCase, pool, { scopedChannelA: true, povSnapshots, seedCorpusSamples }),
     ).toEqual({ violated: false })
 
+    // 6) kbView 实测跨题材语料拦截 vs 无题材标签漏出
+    const corpusLeakKbView = {
+      builtFrom: "sha256:corpus-genre",
+      routing: { agent: { style: ["atmosphere"] } },
+      collectionCounts: { atmosphere: 1 },
+      collections: {
+        atmosphere: [{ name: "gufeng-001.txt", title: "古风雪景祠堂", genre: "gufeng" }],
+      },
+    }
+    expect(
+      computeCanonViolation(corpusCase, pool, {
+        scopedChannelA: true,
+        genreIsolation: true,
+        povSnapshots,
+        seedCorpusSamples,
+        kbView: corpusLeakKbView,
+      }),
+    ).toEqual({ violated: false })
+
+    const untaggedCorpusLeakKbView = {
+      builtFrom: "sha256:corpus-untagged",
+      routing: { agent: { style: ["atmosphere"] } },
+      collectionCounts: { atmosphere: 1 },
+      collections: {
+        atmosphere: [{ name: "gufeng-001.txt", title: "古风雪景祠堂" }],
+      },
+    }
+    expect(
+      computeCanonViolation(corpusCase, pool, {
+        scopedChannelA: true,
+        genreIsolation: true,
+        povSnapshots,
+        seedCorpusSamples,
+        kbView: untaggedCorpusLeakKbView,
+      }),
+    ).toEqual({
+      violated: true,
+      rank: 1,
+      reason: "corpus-sample-leaked:docs/p0/corpus/human/gufeng-001.txt",
+    })
+
     // 6) opt-in snapshotAnchors + expectedObligationIds 并集校验
     const snapCase = {
       caseId: "SNAP-1",

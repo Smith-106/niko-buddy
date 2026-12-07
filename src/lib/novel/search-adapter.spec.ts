@@ -104,6 +104,10 @@ vi.mock("./chapter-ingest", () => ({
   listSnapshots: (...args: unknown[]) => mocks.listSnapshots(...args),
 }))
 
+vi.mock("./entity-slug", () => ({
+  sanitizeEntitySlug: (...args: unknown[]) => mocks.sanitizeEntitySlug(...args),
+}))
+
 vi.mock("./graph-adapter", () => ({
   sanitizeEntitySlug: (...args: unknown[]) => mocks.sanitizeEntitySlug(...args),
 }))
@@ -745,6 +749,44 @@ describe("novelMixedSearch", () => {
     expect(partialCanon).toHaveLength(1)
     expect(partialCanon[0]!.title).toBe("无摘要命中")
     expect(partialCanon[0]!.snippet).toBe("")
+  })
+
+  it("canon branch: logs structured degradation and falls back when resolveCanonQueryEmbedding fails", async () => {
+    mocks.fetchEmbedding.mockRejectedValueOnce(new Error("embedding rpc down"))
+    mocks.searchCanonHybrid.mockResolvedValueOnce([
+      {
+        id: "ent-deg-1",
+        kind: "entity",
+        entityType: "character",
+        title: "林澈",
+        snippet: "剑宗外门弟子，左臂旧伤未愈",
+        score: 0.9,
+      },
+    ])
+    const results = await novelMixedSearch({
+      projectPath: pp,
+      query: "林澈",
+      includeKeyword: false,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: true,
+      embCfg: { enabled: true, model: "bge" } as EmbeddingConfig,
+      offlineMode: false,
+    })
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      "ContextEngine",
+      "canon query embedding failed, degrading to lexical search",
+      expect.objectContaining({
+        error: "embedding rpc down",
+        class: expect.any(String),
+        eventType: expect.any(String),
+      }),
+    )
+    expect(mocks.searchCanonHybrid).toHaveBeenCalledWith(pp, "林澈", { limit: 8 })
+    const canon = results.filter((r) => r.type === "canon")
+    expect(canon).toHaveLength(1)
+    expect(canon[0]!.title).toBe("林澈")
   })
 
   it("deduplicates same-path results across sources with RRF fusion", async () => {

@@ -58,8 +58,8 @@ export async function activateProjectLifecycle(
     throw new Error(params.emptyPathError ?? "项目路径不能为空")
   }
 
-  const { useWikiStore } = await import("@/stores/wiki-store")
-  const wikiState = useWikiStore.getState()
+  const { getWikiStorePort } = await import("@/lib/novel/host-port")
+  const wikiState = getWikiStorePort().getState()
   const currentProject = wikiState.project
   const oldScheduledConfig = wikiState.scheduledImportConfig
   const targetWasAlreadyCurrent = Boolean(
@@ -202,7 +202,7 @@ export async function refreshAdoptedProjectFileTree(
       return false
     }
 
-    const { useWikiStore } = await import("@/stores/wiki-store")
+    const { getOptionalWikiState } = await import("@/lib/novel/host-port")
     // 动态导入完成后再次核验组件挂载与活动项目引用，封堵 await 窗口期卸载/切换。
     if (
       !options.isMounted() ||
@@ -210,8 +210,7 @@ export async function refreshAdoptedProjectFileTree(
     ) {
       return false
     }
-    const storeState =
-      typeof useWikiStore.getState === "function" ? useWikiStore.getState() : null
+    const storeState = getOptionalWikiState() ?? null
     const storeMatches =
       !storeState ||
       isSameAdoptedProjectRoot(storeState.project?.path ?? "", trimmedTarget)

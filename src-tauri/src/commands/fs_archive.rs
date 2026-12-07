@@ -72,6 +72,166 @@ pub(crate) fn decode_xml_entities(text: &str) -> String {
         .replace("&#13;", "")
 }
 
+struct DocxMarkdownState {
+    result: String,
+    paragraph_text: String,
+    is_heading: bool,
+    heading_level: u8,
+    is_bold: bool,
+    is_italic: bool,
+    in_table: bool,
+    table_row: Vec<String>,
+    table_cell_text: String,
+    in_cell: bool,
+    is_first_table_row: bool,
+    in_list_item: bool,
+}
+
+impl DocxMarkdownState {
+    fn new() -> Self {
+        Self {
+            result: String::new(),
+            paragraph_text: String::new(),
+            is_heading: false,
+            heading_level: 1,
+            is_bold: false,
+            is_italic: false,
+            in_table: false,
+            table_row: Vec::new(),
+            table_cell_text: String::new(),
+            in_cell: false,
+            is_first_table_row: true,
+            in_list_item: false,
+        }
+    }
+
+    fn flush_paragraph(&mut self) {
+        let text = self.paragraph_text.trim().to_string();
+        if !text.is_empty() {
+            if self.in_table && self.in_cell {
+                self.table_cell_text = text;
+            } else if self.is_heading {
+                let prefix = "#".repeat(self.heading_level as usize);
+                self.result.push_str(&format!("{} {}\n\n", prefix, text));
+            } else if self.in_list_item {
+                self.result.push_str(&format!("- {}\n", text));
+            } else {
+                self.result.push_str(&text);
+                self.result.push_str("\n\n");
+            }
+        }
+        self.paragraph_text.clear();
+    }
+
+    fn flush_table_row(&mut self) {
+        if self.table_row.is_empty() {
+            return;
+        }
+        self.result.push_str("| ");
+        self.result.push_str(&self.table_row.join(" | "));
+        self.result.push_str(" |\n");
+        if self.is_first_table_row {
+            self.result.push('|');
+            for _ in &self.table_row {
+                self.result.push_str(" --- |");
+            }
+            self.result.push('\n');
+            self.is_first_table_row = false;
+        }
+    }
+}
+
+fn handle_docx_tag(
+    state: &mut DocxMarkdownState,
+    tag_name: &str,
+    tag_content: &str,
+    is_closing: bool,
+    chars: &[char],
+    i: &mut usize,
+) {
+    let len = chars.len();
+    match tag_name {
+        "w:p" if !is_closing => {
+            state.paragraph_text.clear();
+            state.is_heading = false;
+            state.in_list_item = false;
+        }
+        "w:p" if is_closing => state.flush_paragraph(),
+        "w:pStyle" if !is_closing => {
+            if tag_content.contains("Heading") || tag_content.contains("heading") {
+                state.is_heading = true;
+                if let Some(pos) = tag_content.find("Heading") {
+                    if let Some(ch) = tag_content[pos + 7..].chars().next() {
+                        if ch.is_ascii_digit() {
+                            state.heading_level = ch.to_digit(10).unwrap_or(1) as u8;
+                        }
+                    }
+                }
+            }
+            if tag_content.contains("ListParagraph") || tag_content.contains("listParagraph") {
+                state.in_list_item = true;
+            }
+        }
+        "w:b"
+            if !is_closing
+                && !tag_content.contains("w:val=\"0\"")
+                && !tag_content.contains("w:val=\"false\"") =>
+        {
+            state.is_bold = true;
+        }
+        "w:i"
+            if !is_closing
+                && !tag_content.contains("w:val=\"0\"")
+                && !tag_content.contains("w:val=\"false\"") =>
+        {
+            state.is_italic = true;
+        }
+        "w:r" if is_closing => {
+            state.is_bold = false;
+            state.is_italic = false;
+        }
+        "w:t" if !is_closing => {
+            let mut text = String::new();
+            while *i < len && chars[*i] != '<' {
+                text.push(chars[*i]);
+                *i += 1;
+            }
+            let decoded = decode_xml_entities(&text);
+            if state.is_bold && state.is_italic {
+                state.paragraph_text.push_str(&format!("***{}***", decoded));
+            } else if state.is_bold {
+                state.paragraph_text.push_str(&format!("**{}**", decoded));
+            } else if state.is_italic {
+                state.paragraph_text.push_str(&format!("*{}*", decoded));
+            } else {
+                state.paragraph_text.push_str(&decoded);
+            }
+        }
+        "w:tbl" if !is_closing => {
+            state.in_table = true;
+            state.is_first_table_row = true;
+        }
+        "w:tbl" if is_closing => {
+            state.in_table = false;
+            state.result.push('\n');
+        }
+        "w:tr" if !is_closing => state.table_row.clear(),
+        "w:tr" if is_closing => state.flush_table_row(),
+        "w:tc" if !is_closing => {
+            state.in_cell = true;
+            state.table_cell_text.clear();
+        }
+        "w:tc" if is_closing => {
+            state
+                .table_row
+                .push(state.table_cell_text.trim().to_string());
+            state.in_cell = false;
+            state.table_cell_text.clear();
+        }
+        _ => {}
+    }
+}
+
 /// Extract DOCX to Markdown preserving headings, paragraphs, lists, tables, bold/italic.
 pub(crate) fn extract_docx_markdown(
     archive: &mut zip::ZipArchive<fs::File>,
@@ -92,39 +252,23 @@ pub(crate) fn extract_docx_markdown(
     )?
     .ok_or_else(|| "No document.xml found".to_string())?;
 
-    let mut result = String::new();
     let mut i = 0;
     let chars: Vec<char> = xml.chars().collect();
     let len = chars.len();
-
-    let mut paragraph_text = String::new();
-    let mut is_heading = false;
-    let mut heading_level: u8 = 1;
-    let mut is_bold = false;
-    let mut is_italic = false;
-    let mut in_table = false;
-    let mut table_row: Vec<String> = Vec::new();
-    let mut table_cell_text = String::new();
-    let mut in_cell = false;
-    let mut is_first_table_row = true;
-    let mut in_list_item = false;
+    let mut state = DocxMarkdownState::new();
 
     while i < len {
         if chars[i] == '<' {
-            // Read tag name
             i += 1;
             let is_closing = i < len && chars[i] == '/';
             if is_closing {
                 i += 1;
             }
-
             let mut tag_name = String::new();
             while i < len && chars[i] != '>' && chars[i] != ' ' && chars[i] != '/' {
                 tag_name.push(chars[i]);
                 i += 1;
             }
-
-            // Read rest of tag to find attributes
             let mut tag_content = String::new();
             while i < len && chars[i] != '>' {
                 tag_content.push(chars[i]);
@@ -132,143 +276,24 @@ pub(crate) fn extract_docx_markdown(
             }
             if i < len {
                 i += 1;
-            } // skip >
-
-            match tag_name.as_str() {
-                // Paragraph start
-                "w:p" if !is_closing => {
-                    paragraph_text.clear();
-                    is_heading = false;
-                    in_list_item = false;
-                }
-                // Paragraph end — flush
-                "w:p" if is_closing => {
-                    let text = paragraph_text.trim().to_string();
-                    if !text.is_empty() {
-                        if in_table && in_cell {
-                            table_cell_text = text;
-                        } else if is_heading {
-                            let prefix = "#".repeat(heading_level as usize);
-                            result.push_str(&format!("{} {}\n\n", prefix, text));
-                        } else if in_list_item {
-                            result.push_str(&format!("- {}\n", text));
-                        } else {
-                            result.push_str(&text);
-                            result.push_str("\n\n");
-                        }
-                    }
-                    paragraph_text.clear();
-                }
-                // Heading style detection
-                "w:pStyle" if !is_closing => {
-                    if tag_content.contains("Heading") || tag_content.contains("heading") {
-                        is_heading = true;
-                        // Try to extract heading level from val="Heading1" etc.
-                        if let Some(pos) = tag_content.find("Heading") {
-                            let after = &tag_content[pos + 7..];
-                            if let Some(ch) = after.chars().next() {
-                                if ch.is_ascii_digit() {
-                                    heading_level = ch.to_digit(10).unwrap_or(1) as u8;
-                                }
-                            }
-                        }
-                    }
-                    if tag_content.contains("ListParagraph")
-                        || tag_content.contains("listParagraph")
-                    {
-                        in_list_item = true;
-                    }
-                }
-                // Bold
-                "w:b"
-                    if !is_closing
-                        && !tag_content.contains("w:val=\"0\"")
-                        && !tag_content.contains("w:val=\"false\"") =>
-                {
-                    is_bold = true;
-                }
-                // Italic
-                "w:i"
-                    if !is_closing
-                        && !tag_content.contains("w:val=\"0\"")
-                        && !tag_content.contains("w:val=\"false\"") =>
-                {
-                    is_italic = true;
-                }
-                // Run end — apply formatting
-                "w:r" if is_closing => {
-                    is_bold = false;
-                    is_italic = false;
-                }
-                // Text content
-                "w:t" if !is_closing => {
-                    // Read text until </w:t>
-                    let mut text = String::new();
-                    while i < len {
-                        if chars[i] == '<' {
-                            break;
-                        }
-                        text.push(chars[i]);
-                        i += 1;
-                    }
-                    let decoded = decode_xml_entities(&text);
-                    if is_bold && is_italic {
-                        paragraph_text.push_str(&format!("***{}***", decoded));
-                    } else if is_bold {
-                        paragraph_text.push_str(&format!("**{}**", decoded));
-                    } else if is_italic {
-                        paragraph_text.push_str(&format!("*{}*", decoded));
-                    } else {
-                        paragraph_text.push_str(&decoded);
-                    }
-                }
-                // Table handling
-                "w:tbl" if !is_closing => {
-                    in_table = true;
-                    is_first_table_row = true;
-                }
-                "w:tbl" if is_closing => {
-                    in_table = false;
-                    result.push('\n');
-                }
-                "w:tr" if !is_closing => {
-                    table_row.clear();
-                }
-                "w:tr" if is_closing => {
-                    if !table_row.is_empty() {
-                        result.push_str("| ");
-                        result.push_str(&table_row.join(" | "));
-                        result.push_str(" |\n");
-                        if is_first_table_row {
-                            result.push('|');
-                            for _ in &table_row {
-                                result.push_str(" --- |");
-                            }
-                            result.push('\n');
-                            is_first_table_row = false;
-                        }
-                    }
-                }
-                "w:tc" if !is_closing => {
-                    in_cell = true;
-                    table_cell_text.clear();
-                }
-                "w:tc" if is_closing => {
-                    table_row.push(table_cell_text.trim().to_string());
-                    in_cell = false;
-                    table_cell_text.clear();
-                }
-                _ => {}
             }
+            handle_docx_tag(
+                &mut state,
+                &tag_name,
+                &tag_content,
+                is_closing,
+                &chars,
+                &mut i,
+            );
         } else {
             i += 1;
         }
     }
 
-    if result.trim().is_empty() {
+    if state.result.trim().is_empty() {
         Ok("[Could not extract structured text from DOCX]".to_string())
     } else {
-        Ok(result)
+        Ok(state.result)
     }
 }
 

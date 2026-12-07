@@ -1,12 +1,13 @@
 /**
  * KB 路由与 Channel-B 检索纯函数层（零副作用叶子模块）。
  *
- * 运行时导入严格限于 `zod` 与 `./bm25-ranking`，禁止任何静态 `.json`、
+ * 运行时导入严格限于 `zod`、`./bm25-ranking` 与 `./canon-scope-policy`，禁止任何静态 `.json`、
  * `@/` 路径别名、Store、Tauri IPC 或 `node:fs` 导入，确保同时运行在
  * Vite/Vitest 浏览器构建与 Node 24 原生 ESM/TS 类型剥离环境中。
  */
 import { z } from "zod"
 import { tokenizeForBm25 } from "./bm25-ranking"
+import { isCrossGenreAtmosphereMismatch } from "./canon-scope-policy"
 
 const KB_ROUTING_AGENT_SCHEMA = z.record(
   z.string(),
@@ -40,6 +41,7 @@ export interface RetrieveKbReferencesParams {
   query: string
   intent: string
   referenceBudget?: number
+  projectGenre?: string
 }
 
 export interface RetrieveKbReferencesResult {
@@ -144,6 +146,26 @@ export function tokensForKbMatch(query: string, cap = 32): string[] {
   return out
 }
 
+function isEntryCrossGenreMismatch(
+  entry: Record<string, unknown>,
+  projectGenre: string | undefined,
+): boolean {
+  const pg = projectGenre?.trim()
+  if (!pg) return false
+  const single = entry["genre"]
+  if (typeof single === "string" && single.trim().length > 0) {
+    return isCrossGenreAtmosphereMismatch(pg, single)
+  }
+  const multi = entry["genres"]
+  if (Array.isArray(multi)) {
+    const genres = multi.filter((g): g is string => typeof g === "string" && g.trim().length > 0)
+    if (genres.length > 0) {
+      return genres.every((g) => isCrossGenreAtmosphereMismatch(pg, g))
+    }
+  }
+  return false
+}
+
 /** 基于显式传入的 KB 视图执行纯函数版 Channel-B 参考条目检索。 */
 export function retrieveKbReferences(
   kbRoutingView: unknown,
@@ -160,6 +182,7 @@ export function retrieveKbReferences(
   for (const collection of routed.collections) {
     const entries = cols[collection] ?? []
     for (const entry of entries) {
+      if (isEntryCrossGenreMismatch(entry, params.projectGenre)) continue
       const name = String(entry["name"] ?? "")
       const title = String(entry["title"] ?? "")
       const domain = Array.isArray(entry["domain"]) ? (entry["domain"] as string[]).join(" ") : ""

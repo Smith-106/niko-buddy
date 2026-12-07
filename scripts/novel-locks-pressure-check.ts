@@ -15,7 +15,6 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const iterations = Number(process.argv[2] ?? 200)
-const concurrency = Number(process.argv[3] ?? 10)
 
 const dir = mkdtempSync(join(tmpdir(), "novel-locks-pressure-"))
 const file = join(dir, "counter.json")

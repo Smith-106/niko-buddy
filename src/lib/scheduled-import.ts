@@ -17,7 +17,7 @@ import {
 } from "@/commands/fs"
 import type { FileNode, WikiProject } from "@/types/wiki"
 import { isAbsolutePath, normalizePath } from "@/lib/path-utils"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getOptionalWikiState, getWikiStorePort } from "@/lib/novel/host-port"
 import { resolveDefaultModel } from "@/lib/novel"
 import type { ScheduledImportConfig } from "@/stores/wiki-store"
 // ISS-20260708-001（依赖倒置）：lib 热路径只依赖抽象/类型。
@@ -201,7 +201,7 @@ async function saveDb(pp: string, importPath: string, db: ImportDb): Promise<voi
 }
 
 function isCurrentProject(projectId: string): boolean {
-  return useWikiStore.getState().project?.id === projectId
+  return getOptionalWikiState()?.project?.id === projectId
 }
 
 function isCurrentRun(projectId: string, runId?: number): boolean {
@@ -227,7 +227,7 @@ export async function scanAndImport(
     const tree = await listDirectory(importRoot)
     const db = await loadDb(pp, importRoot)
     const nextDb: ImportDb = { files: {}, lastScan: Date.now() }
-    const llmConfig = resolveDefaultModel(useWikiStore.getState().llmConfig)
+    const llmConfig = resolveDefaultModel(getWikiStorePort().getState().llmConfig)
     const changed: Array<{ key: string; md5: string; destPath: string }> = []
 
     for (const file of collectFiles(tree)) {
@@ -272,8 +272,8 @@ export async function scanAndImport(
           for (const c of changed) nextDb.files[c.key] = c.md5
           summary.imported = changed.length
           const projectTree = await listDirectory(pp)
-          useWikiStore.getState().setFileTree(projectTree)
-          useWikiStore.getState().bumpDataVersion()
+          getWikiStorePort().getState().setFileTree(projectTree)
+          getWikiStorePort().getState().bumpDataVersion()
         } else {
           console.warn("[scheduled-import] LLM is not configured; changed files were not marked imported")
         }
@@ -287,7 +287,7 @@ export async function scanAndImport(
       await configPort.saveScheduledImportConfig(pp, { ...currentConfig, lastScan: nextDb.lastScan })
     }
     if (isCurrentProject(project.id) && currentConfig) {
-      useWikiStore.getState().setScheduledImportConfig({ ...currentConfig, lastScan: nextDb.lastScan })
+      getWikiStorePort().getState().setScheduledImportConfig({ ...currentConfig, lastScan: nextDb.lastScan })
     }
   } catch (err) {
     console.error("Scheduled import scan failed:", err)

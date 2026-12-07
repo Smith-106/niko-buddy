@@ -1,25 +1,22 @@
 import { listDirectory } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { getCanonRevision } from "@/lib/novel/canon-dual-write"
-import { loadFtsIndex } from "@/lib/novel/fts-index"
-import { getWikiFtsStatsNative } from "@/lib/novel/wiki-fts-native"
-import { loadFanficMergeProposal } from "@/lib/novel/fanfic-canon-import"
-import { loadInteractiveGraph } from "@/lib/novel/interactive-io"
-import { validateInteractiveGraph } from "@/lib/novel/interactive-film-graph"
-import { loadNovelSessionStatus } from "@/lib/novel/novel-session-status"
-import { lintProjectOpenKbWiki, type OpenKbLintReport } from "@/lib/novel/openkb-linter"
+import { getCanonRevision, loadFanficMergeProposal } from "@/lib/novel/canon"
+import { getWikiFtsStatsNative, loadFtsIndex } from "@/lib/novel/context"
+import { loadInteractiveGraph, validateInteractiveGraph } from "@/lib/novel/export-kit"
+import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
+import { lintProjectOpenKbWiki, type OpenKbLintReport } from "@/lib/novel/governance"
 import {
   allocateVolumeArc,
   arcSegmentForChapter,
   getChapterVolumes,
-} from "@/lib/novel/volume"
+} from "@/lib/novel/director"
 import { toErrorMessage } from "@/lib/utils"
 import {
   buildRedactedDiagnosticBundle,
   DiagnosticBundleAuthorizationError,
   type RedactedDiagnosticBundle,
-} from "@/lib/novel/diagnostic-bundle"
-import type { PipelineTimingSummary } from "@/lib/novel/pipeline-concurrency"
+} from "@/lib/novel/tools"
+import type { PipelineTimingSummary } from "@/lib/novel/pipeline"
 
 export interface VectorPathExistenceStats {
   expectedCount: number
@@ -142,7 +139,7 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
 
 export async function safeRebuildFtsIndex(projectPath: string): Promise<{ indexed: number; errors: string[] }> {
   try {
-    const mod = await import("@/lib/novel/fts-index")
+    const mod = await import("@/lib/novel/context")
     return await mod.rebuildWikiFtsIndex(projectPath)
   } catch (err) {
     return { indexed: 0, errors: [toErrorMessage(err)] }

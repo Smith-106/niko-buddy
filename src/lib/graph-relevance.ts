@@ -8,7 +8,7 @@ import { readFile, listDirectory } from "@/commands/fs"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
 import { parseFrontmatter as parseFrontmatterCanonical } from "@/lib/frontmatter"
-import { NOVEL_RELATION_LABELS } from "@/lib/novel/graph-adapter"
+import { NOVEL_RELATION_LABELS } from "@/lib/novel/kernel"
 
 // ── Types ──────────────────────────────────────────────────────────
 

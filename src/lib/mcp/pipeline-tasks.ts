@@ -37,7 +37,7 @@ import type { DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import type { DraftGateStatus } from "@/lib/novel/control-plane"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { writeChapterDraft } from "./draft-actions"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getWikiStorePort, type NovelWikiStatePort } from "@/lib/novel/host-port"
 import { toErrorMessage } from "@/lib/utils"
 
 export type PipelineTaskStatus = "running" | "done" | "failed"
@@ -224,9 +224,9 @@ function normalizeChapterParams(
 
 /** 生成所需的两份配置（与 chat-panel / campaign-runner 同一来源）。 */
 function requireGenerationContext():
-  | { ok: true; projectPath: string; llmConfig: NonNullable<ReturnType<typeof useWikiStore.getState>["llmConfig"]>; novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"] }
+  | { ok: true; projectPath: string; llmConfig: NonNullable<NovelWikiStatePort["llmConfig"]>; novelConfig: NovelWikiStatePort["novelConfig"] }
   | { ok: false; error: string } {
-  const state = useWikiStore.getState()
+  const state = getWikiStorePort().getState()
   const projectPath = state.project?.path
   if (!projectPath) {
     return { ok: false, error: "没有打开的项目，无法生成章节" }
@@ -395,7 +395,7 @@ export function startDirectorAdvanceTask(
     targetVolumes = n
   }
 
-  const state = useWikiStore.getState()
+  const state = getWikiStorePort().getState()
   const projectPath = state.project?.path
   if (!projectPath) {
     return { ok: false, error: "没有打开的项目，无法推进导演管线" }
@@ -449,7 +449,7 @@ export function startOutlineGenerationTask(
     return { ok: false, error: "outline.generate 需要非空字符串参数 prompt" }
   }
 
-  const state = useWikiStore.getState()
+  const state = getWikiStorePort().getState()
   const projectPath = state.project?.path
   if (!projectPath) {
     return { ok: false, error: "没有打开的项目，无法生成大纲" }

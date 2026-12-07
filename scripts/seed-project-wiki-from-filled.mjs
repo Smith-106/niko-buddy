@@ -7,7 +7,7 @@
  *   node scripts/seed-project-wiki-from-filled.mjs --project "E:/写作/8人" [--force]
  */
 import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, copyFileSync } from "node:fs"
-import { join, resolve, basename } from "node:path"
+import { join, resolve } from "node:path"
 
 function arg(name, fallback = "") {
   const i = process.argv.indexOf(name)

@@ -38,10 +38,6 @@ function pageHeader(memoryType, title) {
   ].join("\n");
 }
 
-function unique(items) {
-  return Array.from(new Set(items.filter(Boolean)));
-}
-
 function chapterLabel(chapterNumber) {
   return `第${chapterNumber}章`;
 }
@@ -111,12 +107,6 @@ function ensureMapEntry(map, key, createValue) {
     map.set(key, createValue());
   }
   return map.get(key);
-}
-
-function addAll(targetSet, items) {
-  for (const item of items) {
-    if (item) targetSet.add(item);
-  }
 }
 
 function appendCandidateSection(lines, candidates) {

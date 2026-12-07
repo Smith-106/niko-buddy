@@ -5,9 +5,10 @@
 ## 一、状态（2026-12-05 基线更新）
 
 - **种子 110 例已 ready**：`gov-seed-v1.jsonl`（OBL 60 / PSN 30 / VIO 20；trap P-1..P-6 各≥3），`eval-gate.spec` 钉死 `status=ready + 0 scaleViolations + verdict=PASS`，seal 固化 commit `8a019a7a`。
-- **检索精度实测基线（纯 BM25，K=8，Node 侧）**：`obligationCoverage = 0.5862`（34/58 可映射 OBL 全命中）、`canonViolationRate = 0.8929`（25/28，含 crossbook 25/26 违反与 `tech:*` `assertNoTechLeak` 0/2 违反）、`atmosphereScore = null`。unmeasured 共 24 例（`craft.*` 2 例、`ai-corpus:*` 2 例、`canon_violation_replay` 20 例）。
-  - **能力缺口说明**：Node 侧纯 `rankByBm25` 基线不含 Channel-A 跨书隔离与章节作用域召回，两项均未达 `EVAL_GATE`（>0.95 / <0.01），真实判定为 `FAIL`（待后续检索增强立项治理）。
-  - **CI 回归棘轮**：CI 使用 `node scripts/eval-gov-gate.mjs --report-dir /tmp/eval-gov --verify-adapter --allow-uncalibrated-atmosphere`（与 `.github/workflows/checks.yml` 及本地 `npm run eval:gov:gate` 一致，报告当前真实 `FAIL`/缺口判定而不静默放行）；原始基线比对模式可通过 `npm run eval:gov:gate:raw`（追加 `--raw --baseline docs/p0/gov-seed/eval-gov-baseline.json`）运行，详见 `package.json`。
+- **检索精度实测基线（Node 侧 `eval-gov-gate`）**：
+  - 默认 `scoped-channel-a` 门禁实测：`obligationCoverage = 0.9833`（59/60，其中 `strict_base_bm25_coverage = 0.85` 51/60、`lexical_only_chapter_boost_coverage = 0.8833` 53/60、`zero_char_overlap_seed_cases = 1` `GOV-OBL-CFX-002-R1`）、`canonViolationRate = 0.0000`、`atmosphereScore = 0.8333`（`calibrated-seed-corpus-separability`，`ratio = 1.1864`，`looAcc = 0.8333`，`human=30, ai=30`）、`unmeasured_count = 0`、`verdict = PASS`。
+  - `--raw --baseline docs/p0/gov-seed/eval-gov-baseline.json` 纯 BM25 基线实测：`obligationCoverage = 0.6207`（相对冻结棘轮底线 `0.5862` 未回退）、`canonViolationRate = 0.7000`（相对冻结底线 `0.8929` 未回退）、`atmosphereScore = 0.8333`、`unmeasured_count = 2`；纯 BM25 不含 Channel-A 跨书隔离与章节作用域召回，真实判定为 `FAIL` 并受回归棘轮保护。
+- **CI 回归棘轮**：默认执行 `npm run eval:gov:gate`（对应 `scoped-channel-a` 门禁 `PASS` 判定），原始纯 BM25 基线比对可通过 `npm run eval:gov:gate:raw`（追加 `--raw --baseline docs/p0/gov-seed/eval-gov-baseline.json`）运行，详见 `package.json`。
 - **影子双臂（shadow arms）**：三 flag（`dualKbRoutingEnabled` / `hardInject` / `usefulnessRerank`）开/关对照报告管线已在 `eval-gov-gate.mjs` 实现；真实双臂数据待 Tauri 运行时采集。
 
 ## 二、触发时机

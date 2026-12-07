@@ -127,38 +127,23 @@ fn audit_path_key(path: &Path) -> PathBuf {
 /// * 若悬挂 `direct_write_intent` 对应磁盘（或后续已提交写入的 `before_hash`）已到达其 `after_hash`，
 ///   则将其按原写入顺序恢复进可回滚队列，避免崩溃后失去 `undo_last` 能力；
 /// * 若磁盘仍停留在变更前或路径校验失败（fail-closed），绝不把未落地意图误认作已提交。
-pub(super) fn read_direct_writes(project: &Path) -> Result<Vec<PendingDirectWrite>, ToolError> {
-    let audit_path =
-        crate::mcp_server::writes::external_audit_path(project).map_err(ToolError::internal)?;
-    let text = match std::fs::read_to_string(&audit_path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(ToolError::internal(
-                "还没有任何外部直写记录（审计文件不存在），没有可回滚的内容".to_string(),
-            ))
-        }
-        Err(e) => {
-            return Err(ToolError::internal(format!(
-                "审计文件不可读 {}: {e}",
-                audit_path.display()
-            )))
-        }
-    };
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuditEventKind {
+    DirectWrite,
+    DirectWriteIntent,
+    Undo,
+    UndoIntent,
+}
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum AuditEventKind {
-        DirectWrite,
-        DirectWriteIntent,
-        Undo,
-        UndoIntent,
-    }
+struct ParsedAuditEvent {
+    kind: AuditEventKind,
+    entry: Value,
+    identity: Result<UndoAuditIdentity, serde_json::Error>,
+}
 
-    struct ParsedAuditEvent {
-        kind: AuditEventKind,
-        entry: Value,
-        identity: Result<UndoAuditIdentity, serde_json::Error>,
-    }
-
+fn parse_direct_write_audit_events(
+    text: &str,
+) -> (Vec<ParsedAuditEvent>, HashSet<String>, HashSet<String>) {
     let mut events = Vec::new();
     let mut committed_direct_refs = HashSet::new();
     let mut committed_undo_refs = HashSet::new();
@@ -205,7 +190,113 @@ pub(super) fn read_direct_writes(project: &Path) -> Result<Vec<PendingDirectWrit
             identity,
         });
     }
+    (events, committed_direct_refs, committed_undo_refs)
+}
 
+fn check_intent_matches_expected_state(
+    canonical_proj: &Path,
+    id: &UndoAuditIdentity,
+    expected_state_by_path: &mut HashMap<PathBuf, Option<String>>,
+) -> Option<(PathBuf, Option<String>)> {
+    let physical = crate::mcp_server::writes::resolve_external_truth_target(
+        canonical_proj,
+        Path::new(&id.path),
+    )
+    .ok()?;
+    let key = audit_path_key(&physical);
+    if !expected_state_by_path.contains_key(&key) {
+        let disk = file_hash(&physical).ok()?;
+        expected_state_by_path.insert(key.clone(), disk.map(|h| h.to_ascii_lowercase()));
+    }
+    let want_after = normalize_audit_hash(&id.after_hash);
+    let want_before = normalize_audit_hash(&id.before_hash);
+    if want_before != want_after && expected_state_by_path.get(&key) == Some(&want_after) {
+        Some((key, want_before))
+    } else {
+        None
+    }
+}
+
+fn reconcile_dangling_audit_intents(
+    project: &Path,
+    events: &[ParsedAuditEvent],
+    committed_direct_refs: &HashSet<String>,
+    undone: &mut HashSet<String>,
+) -> HashSet<usize> {
+    let mut recovered_direct_indices = HashSet::new();
+    let Ok(canonical_proj) = crate::mcp_server::writes::canonical_project(project) else {
+        return recovered_direct_indices;
+    };
+    let mut expected_state_by_path: HashMap<PathBuf, Option<String>> = HashMap::new();
+    let mut recovered_direct_refs = HashSet::new();
+
+    for (idx, ev) in events.iter().enumerate().rev() {
+        let Ok(ref id) = ev.identity else {
+            continue;
+        };
+        match ev.kind {
+            AuditEventKind::DirectWrite | AuditEventKind::Undo => {
+                if let Ok(physical) = crate::mcp_server::writes::resolve_external_truth_target(
+                    &canonical_proj,
+                    Path::new(&id.path),
+                ) {
+                    expected_state_by_path.insert(
+                        audit_path_key(&physical),
+                        normalize_audit_hash(&id.before_hash),
+                    );
+                }
+            }
+            AuditEventKind::UndoIntent => {
+                if !undone.contains(&id.snapshot_ref) {
+                    if let Some((key, want_before)) = check_intent_matches_expected_state(
+                        &canonical_proj,
+                        id,
+                        &mut expected_state_by_path,
+                    ) {
+                        undone.insert(id.snapshot_ref.clone());
+                        expected_state_by_path.insert(key, want_before);
+                    }
+                }
+            }
+            AuditEventKind::DirectWriteIntent => {
+                if !committed_direct_refs.contains(&id.snapshot_ref)
+                    && !recovered_direct_refs.contains(&id.snapshot_ref)
+                {
+                    if let Some((key, want_before)) = check_intent_matches_expected_state(
+                        &canonical_proj,
+                        id,
+                        &mut expected_state_by_path,
+                    ) {
+                        recovered_direct_indices.insert(idx);
+                        recovered_direct_refs.insert(id.snapshot_ref.clone());
+                        expected_state_by_path.insert(key, want_before);
+                    }
+                }
+            }
+        }
+    }
+    recovered_direct_indices
+}
+
+pub(super) fn read_direct_writes(project: &Path) -> Result<Vec<PendingDirectWrite>, ToolError> {
+    let audit_path =
+        crate::mcp_server::writes::external_audit_path(project).map_err(ToolError::internal)?;
+    let text = match std::fs::read_to_string(&audit_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ToolError::internal(
+                "还没有任何外部直写记录（审计文件不存在），没有可回滚的内容".to_string(),
+            ))
+        }
+        Err(e) => {
+            return Err(ToolError::internal(format!(
+                "审计文件不可读 {}: {e}",
+                audit_path.display()
+            )))
+        }
+    };
+
+    let (events, committed_direct_refs, mut undone) = parse_direct_write_audit_events(&text);
     let has_dangling_intent = events.iter().any(|ev| match ev.kind {
         AuditEventKind::DirectWriteIntent => ev
             .identity
@@ -214,97 +305,15 @@ pub(super) fn read_direct_writes(project: &Path) -> Result<Vec<PendingDirectWrit
         AuditEventKind::UndoIntent => ev
             .identity
             .as_ref()
-            .is_ok_and(|id| !committed_undo_refs.contains(&id.snapshot_ref)),
+            .is_ok_and(|id| !undone.contains(&id.snapshot_ref)),
         AuditEventKind::DirectWrite | AuditEventKind::Undo => false,
     });
 
-    let mut undone = committed_undo_refs;
-    let mut recovered_direct_indices = HashSet::new();
-
-    if has_dangling_intent {
-        if let Ok(canonical_proj) = crate::mcp_server::writes::canonical_project(project) {
-            let mut expected_state_by_path: HashMap<PathBuf, Option<String>> = HashMap::new();
-            let mut recovered_direct_refs = HashSet::new();
-
-            for (idx, ev) in events.iter().enumerate().rev() {
-                let Ok(ref id) = ev.identity else {
-                    continue;
-                };
-                match ev.kind {
-                    AuditEventKind::DirectWrite | AuditEventKind::Undo => {
-                        if let Ok(physical) =
-                            crate::mcp_server::writes::resolve_external_truth_target(
-                                &canonical_proj,
-                                Path::new(&id.path),
-                            )
-                        {
-                            expected_state_by_path.insert(
-                                audit_path_key(&physical),
-                                normalize_audit_hash(&id.before_hash),
-                            );
-                        }
-                    }
-                    AuditEventKind::UndoIntent => {
-                        if undone.contains(&id.snapshot_ref) {
-                            continue;
-                        }
-                        let Ok(physical) = crate::mcp_server::writes::resolve_external_truth_target(
-                            &canonical_proj,
-                            Path::new(&id.path),
-                        ) else {
-                            continue;
-                        };
-                        let key = audit_path_key(&physical);
-                        if !expected_state_by_path.contains_key(&key) {
-                            let Ok(disk) = file_hash(&physical) else {
-                                continue;
-                            };
-                            expected_state_by_path
-                                .insert(key.clone(), disk.map(|h| h.to_ascii_lowercase()));
-                        }
-                        let want_after = normalize_audit_hash(&id.after_hash);
-                        let want_before = normalize_audit_hash(&id.before_hash);
-                        if want_before != want_after
-                            && expected_state_by_path.get(&key) == Some(&want_after)
-                        {
-                            undone.insert(id.snapshot_ref.clone());
-                            expected_state_by_path.insert(key, want_before);
-                        }
-                    }
-                    AuditEventKind::DirectWriteIntent => {
-                        if committed_direct_refs.contains(&id.snapshot_ref)
-                            || recovered_direct_refs.contains(&id.snapshot_ref)
-                        {
-                            continue;
-                        }
-                        let Ok(physical) = crate::mcp_server::writes::resolve_external_truth_target(
-                            &canonical_proj,
-                            Path::new(&id.path),
-                        ) else {
-                            continue;
-                        };
-                        let key = audit_path_key(&physical);
-                        if !expected_state_by_path.contains_key(&key) {
-                            let Ok(disk) = file_hash(&physical) else {
-                                continue;
-                            };
-                            expected_state_by_path
-                                .insert(key.clone(), disk.map(|h| h.to_ascii_lowercase()));
-                        }
-                        let want_after = normalize_audit_hash(&id.after_hash);
-                        let want_before = normalize_audit_hash(&id.before_hash);
-                        if want_before != want_after
-                            && expected_state_by_path.get(&key) == Some(&want_after)
-                        {
-                            recovered_direct_indices.insert(idx);
-                            recovered_direct_refs.insert(id.snapshot_ref.clone());
-                            expected_state_by_path.insert(key, want_before);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let recovered_direct_indices = if has_dangling_intent {
+        reconcile_dangling_audit_intents(project, &events, &committed_direct_refs, &mut undone)
+    } else {
+        HashSet::new()
+    };
 
     // 保持写入顺序，只留下已提交（或经磁盘哈希对账恢复）且还没被撤销的。
     Ok(events

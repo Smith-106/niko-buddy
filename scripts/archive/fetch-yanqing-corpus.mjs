@@ -7,7 +7,7 @@
  *
  * 用法：node scripts/fetch-yanqing-corpus.mjs --books 107155,<id2> [--per-book 6] [--out <dir>]
  */
-import { writeFileSync, existsSync, mkdirSync, readdirSync } from "node:fs"
+import { writeFileSync, mkdirSync, readdirSync } from "node:fs"
 import { join, resolve } from "node:path"
 
 const args = process.argv.slice(2)

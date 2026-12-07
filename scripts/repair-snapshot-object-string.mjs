@@ -24,11 +24,8 @@
  *
  * 退出码: 0 = 成功（dry-run/apply/rollback）；1 = 校验失败/硬错误。
  */
-import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, readdirSync, rmSync } from "node:fs"
-import { join, resolve, dirname, basename } from "node:path"
-import { fileURLToPath } from "node:url"
-
-const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
+import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, readdirSync } from "node:fs"
+import { join, dirname, basename } from "node:path"
 
 /** 文本字段（零改动，T0 保护）。ch002 events 实测损坏（LLM 返回对象），故 events 归对象字段类。 */
 const TEXT_FIELDS = [
@@ -85,7 +82,7 @@ function repairField(mainArr, seedArr) {
 }
 
 /** 逐章修复：主快照 + 种子 → 修复件 + 报告。 */
-function repairChapter(mainPath, seedPath, ch) {
+function repairChapter(mainPath, seedPath, _ch) {
   const main = readJson(mainPath)
   const seed = seedPath && existsSync(seedPath) ? readJson(seedPath) : null
   const out = { ...main }

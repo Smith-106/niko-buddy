@@ -1,6 +1,6 @@
 import { listDirectory } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getWikiStorePort } from "@/lib/novel/host-port"
 
 /**
  * 重新加载项目文件树并 bump 数据版本，用于 AI 生成/保存文件后
@@ -11,11 +11,11 @@ export async function refreshProjectState(projectPath: string | undefined | null
   const pp = normalizePath(projectPath)
   try {
     const tree = await listDirectory(pp)
-    const store = useWikiStore.getState()
+    const store = getWikiStorePort().getState()
     store.setFileTree(tree)
     store.bumpDataVersion()
   } catch (err) {
-    useWikiStore.getState().bumpDataVersion()
+    getWikiStorePort().getState().bumpDataVersion()
     console.error("[refreshProjectState] 刷新文件树失败:", err)
   }
 }

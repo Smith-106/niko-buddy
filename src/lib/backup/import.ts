@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { pickOpen } from "@/commands/fs"
 import { loadRegistry, upsertProjectInfo } from "@/lib/project-identity"
 import { refreshProjectState } from "@/lib/project-refresh"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getOptionalWikiState } from "@/lib/novel/host-port"
 import { normalizePath } from "@/lib/path-utils"
 import type {
   ImportParams,
@@ -18,7 +18,7 @@ import type {
  * 让知识树等组件自动重新加载，无需用户手动重启或重新打开项目。
  */
 async function refreshCurrentProjectIfNeeded(restoredProjects: Array<{ path: string; success: boolean }>): Promise<void> {
-  const currentProject = useWikiStore.getState().project
+  const currentProject = getOptionalWikiState()?.project
   if (!currentProject) return
 
   const currentPath = normalizePath(currentProject.path)

@@ -3,7 +3,7 @@ import type { AgentRunCallbacks, AgentRunRecord, ToolCall } from "./types"
 import { TOOL_EXECUTE_TIMEOUT_MS } from "./types"
 import { isToolErrorResult } from "./tool-result"
 import { toErrorMessage } from "@/lib/utils"
-import { recordModuleHit } from "@/lib/novel/module-heat"
+import { recordModuleHit } from "@/lib/novel/kernel"
 
 function withToolTimeout<T>(operation: Promise<T>, timeoutMs: number | undefined): Promise<T> {
   const resolvedTimeoutMs = timeoutMs ?? TOOL_EXECUTE_TIMEOUT_MS

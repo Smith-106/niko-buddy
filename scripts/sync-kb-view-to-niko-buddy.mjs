@@ -49,7 +49,6 @@ const DEFAULT_OUT = resolve(REPO_ROOT, "src/lib/novel/kb/kb-routing-view.generat
 /** collections / byQueryIntent 条目投影字段（content 类大字段永不入包）。
  * F4（2026-09-07）：collections 面补 title/domain/query_intent —— 通道 B
  * hay=name+title+domain 中文匹配依赖这些字段（F1 分词后无 hay 即零命中）。 */
-const TRUST_ENTRY_FIELDS = ["collection", "name", "trust"]
 const COLLECTION_ENTRY_FIELDS = ["collection", "name", "title", "domain", "trust", "query_intent", "purpose"]
 const INTENT_ENTRY_FIELDS = ["collection", "name", "title", "trust", "query_intent", "purpose"]
 

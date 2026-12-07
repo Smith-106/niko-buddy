@@ -1,6 +1,4 @@
-import { useReviewStore } from "@/stores/review-store"
-import { useChatStore } from "@/stores/chat-store"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getChatStorePort, getOptionalWikiState, getReviewStorePort } from "@/lib/novel/host-port"
 import { saveReviewItems, saveChatHistory } from "./persist"
 import { isTauri } from "@/lib/platform"
 import { registerLifecycleFlush, runLifecycleFlushes } from "@/lib/lifecycle-flush"
@@ -26,7 +24,7 @@ export interface AutoSaveDeps {
 }
 
 function defaultGetProjectPath(): string | undefined {
-  return useWikiStore.getState().project?.path
+  return getOptionalWikiState()?.project?.path
 }
 
 /**
@@ -42,11 +40,11 @@ export async function flushAutoSave(
   const projectPath = getProjectPath()
   if (!projectPath || !isTauri()) return
   try {
-    await saveReviewItems(projectPath, useReviewStore.getState().items)
+    await saveReviewItems(projectPath, getReviewStorePort().getState().items)
   } catch (err) {
     console.error("自动保存失败:", err)
   }
-  const chatState = useChatStore.getState()
+  const chatState = getChatStorePort().getState()
   const isStreaming = Object.keys(chatState.streamingContents).length > 0
   if (isStreaming && options?.skipChatWhileStreaming) return
   try {
@@ -102,7 +100,7 @@ function clearAutoSaveState(): void {
 export function setupAutoSave(deps?: AutoSaveDeps): () => void {
   clearAutoSaveState()
   const getProjectPath = deps?.getProjectPath ?? defaultGetProjectPath
-  const maybeReviewUnsub = useReviewStore.subscribe((state) => {
+  const maybeReviewUnsub = getReviewStorePort().subscribe((state) => {
     const projectPath = getProjectPath()
     if (reviewTimer) clearTimeout(reviewTimer)
     reviewTimer = setTimeout(() => {
@@ -113,7 +111,7 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
   }) as unknown
   reviewUnsub = typeof maybeReviewUnsub === "function" ? (maybeReviewUnsub as () => void) : null
 
-  const maybeChatUnsub = useChatStore.subscribe((state) => {
+  const maybeChatUnsub = getChatStorePort().subscribe((state) => {
     if (Object.keys(state.streamingContents).length > 0) {
       dirtyWhileStreaming = true
       if (chatTimer) {
@@ -124,7 +122,7 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
         streamingCheckpointTimer = setInterval(() => {
           const currentProjectPath = getProjectPath()
           if (!currentProjectPath || !isTauri()) return
-          const currentChat = useChatStore.getState()
+          const currentChat = getChatStorePort().getState()
           if (Object.keys(currentChat.streamingContents).length === 0) {
             clearStreamingCheckpoint()
             return
@@ -146,7 +144,7 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
     chatTimer = setTimeout(() => {
       dirtyWhileStreaming = false
       if (projectPath && isTauri()) {
-        saveChatHistory(projectPath, state.conversations, state.messages, useChatStore.getState().maxHistoryMessages).catch((err) => console.error("自动保存失败:", err))
+        saveChatHistory(projectPath, state.conversations, state.messages, getChatStorePort().getState().maxHistoryMessages).catch((err) => console.error("自动保存失败:", err))
       }
     }, debounceMs)
   }) as unknown

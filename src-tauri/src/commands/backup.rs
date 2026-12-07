@@ -562,110 +562,22 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
 
     // ── 5. Per-project data ─────────────────────────────────────────────────
     for (idx, project) in params.projects.iter().enumerate() {
-        if BACKUP_CANCEL.load(Ordering::SeqCst) {
-            // Release the zip/file handle before deletion so Windows allows remove_file
-            // (otherwise the open handle blocks deletion and leaves a partial zip on disk).
-            drop(zip);
-            let _ = fs::remove_file(save_path);
-            return Err("备份已取消".into());
-        }
-        let project_path = Path::new(&project.path);
-        if !project_path.exists() {
-            warnings.push(format!(
-                "项目路径不存在，已跳过: {} ({})",
-                project.name, project.path
-            ));
-            continue;
-        }
-
-        on_progress(&BackupProgressPayload {
-            operation: "export".into(),
-            stage: "packing".into(),
-            current: idx + 2,
-            total: total_steps,
-            message: format!("正在打包项目: {}", project.name),
-        });
-
-        let zip_prefix = format!("projects/{}", project.id);
-
-        // Knowledge directory (prefer QM, fall back to wiki; stored as wiki).
-        for candidate in KNOWLEDGE_DIR_CANDIDATES {
-            let candidate_path = project_path.join(candidate);
-            if candidate_path.is_dir() {
-                let sub_prefix = format!("{}/{}", zip_prefix, KNOWLEDGE_ZIP_NAME);
-                if let Err(e) = add_dir_to_zip(
-                    &mut zip,
-                    &candidate_path,
-                    &sub_prefix,
-                    &mut file_count,
-                    &mut warnings,
-                    &BACKUP_CANCEL,
-                ) {
-                    if BACKUP_CANCEL.load(Ordering::SeqCst) {
-                        drop(zip);
-                        let _ = fs::remove_file(save_path);
-                        return Err("备份已取消".into());
-                    }
-                    warnings.push(format!(
-                        "复制项目 {} 的知识目录({})失败: {}",
-                        project.name, candidate, e
-                    ));
-                }
-                break; // only pack the first one found
-            }
-        }
-
-        // Other project subdirectories.
-        for subdir in PROJECT_SUBDIRS {
-            if BACKUP_CANCEL.load(Ordering::SeqCst) {
+        if let Err(err) = pack_backup_project(
+            &mut zip,
+            opts,
+            idx,
+            total_steps,
+            project,
+            &mut file_count,
+            &mut warnings,
+            &on_progress,
+        ) {
+            if err == "备份已取消" || BACKUP_CANCEL.load(Ordering::SeqCst) {
+                // Release the zip/file handle before deletion so Windows allows remove_file.
                 drop(zip);
                 let _ = fs::remove_file(save_path);
-                return Err("备份已取消".into());
             }
-            let subdir_path = project_path.join(subdir);
-            if subdir_path.is_dir() {
-                let sub_prefix = format!("{}/{}", zip_prefix, subdir);
-                if let Err(e) = add_dir_to_zip(
-                    &mut zip,
-                    &subdir_path,
-                    &sub_prefix,
-                    &mut file_count,
-                    &mut warnings,
-                    &BACKUP_CANCEL,
-                ) {
-                    if BACKUP_CANCEL.load(Ordering::SeqCst) {
-                        drop(zip);
-                        let _ = fs::remove_file(save_path);
-                        return Err("备份已取消".into());
-                    }
-                    warnings.push(format!(
-                        "复制项目 {} 的 {} 目录失败: {}",
-                        project.name, subdir, e
-                    ));
-                }
-            }
-        }
-
-        // Top-level project files.
-        for file_name in PROJECT_FILES {
-            if BACKUP_CANCEL.load(Ordering::SeqCst) {
-                drop(zip);
-                let _ = fs::remove_file(save_path);
-                return Err("备份已取消".into());
-            }
-            let file_path = project_path.join(file_name);
-            if file_path.is_file()
-                && !crate::agent_gate_policy::is_symlink_or_reparse_point(&file_path)
-            {
-                let data = fs::read(&file_path)
-                    .map_err(|e| format!("读取文件失败 {}: {e}", file_path.display()))?;
-                let entry_name = format!("{}/{}", zip_prefix, file_name);
-                zip.start_file(&entry_name, opts)
-                    .map_err(|e| format!("创建 zip 文件条目失败: {e}"))?;
-                zip.write_all(&data)
-                    .map_err(|e| format!("写入 zip 失败: {e}"))?;
-                file_count += 1;
-            }
+            return Err(err);
         }
     }
 
@@ -702,6 +614,110 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
         total_size,
         error: None,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pack_backup_project<F: Fn(&BackupProgressPayload)>(
+    zip: &mut ZipWriter<fs::File>,
+    opts: zip::write::SimpleFileOptions,
+    idx: usize,
+    total_steps: usize,
+    project: &ProjectBackupInfo,
+    file_count: &mut usize,
+    warnings: &mut Vec<String>,
+    on_progress: &F,
+) -> Result<(), String> {
+    if BACKUP_CANCEL.load(Ordering::SeqCst) {
+        return Err("备份已取消".into());
+    }
+    let project_path = Path::new(&project.path);
+    if !project_path.exists() {
+        warnings.push(format!(
+            "项目路径不存在，已跳过: {} ({})",
+            project.name, project.path
+        ));
+        return Ok(());
+    }
+
+    on_progress(&BackupProgressPayload {
+        operation: "export".into(),
+        stage: "packing".into(),
+        current: idx + 2,
+        total: total_steps,
+        message: format!("正在打包项目: {}", project.name),
+    });
+
+    let zip_prefix = format!("projects/{}", project.id);
+
+    for candidate in KNOWLEDGE_DIR_CANDIDATES {
+        let candidate_path = project_path.join(candidate);
+        if candidate_path.is_dir() {
+            let sub_prefix = format!("{}/{}", zip_prefix, KNOWLEDGE_ZIP_NAME);
+            if let Err(e) = add_dir_to_zip(
+                zip,
+                &candidate_path,
+                &sub_prefix,
+                file_count,
+                warnings,
+                &BACKUP_CANCEL,
+            ) {
+                if BACKUP_CANCEL.load(Ordering::SeqCst) {
+                    return Err("备份已取消".into());
+                }
+                warnings.push(format!(
+                    "复制项目 {} 的知识目录({})失败: {}",
+                    project.name, candidate, e
+                ));
+            }
+            break;
+        }
+    }
+
+    for subdir in PROJECT_SUBDIRS {
+        if BACKUP_CANCEL.load(Ordering::SeqCst) {
+            return Err("备份已取消".into());
+        }
+        let subdir_path = project_path.join(subdir);
+        if subdir_path.is_dir() {
+            let sub_prefix = format!("{}/{}", zip_prefix, subdir);
+            if let Err(e) = add_dir_to_zip(
+                zip,
+                &subdir_path,
+                &sub_prefix,
+                file_count,
+                warnings,
+                &BACKUP_CANCEL,
+            ) {
+                if BACKUP_CANCEL.load(Ordering::SeqCst) {
+                    return Err("备份已取消".into());
+                }
+                warnings.push(format!(
+                    "复制项目 {} 的 {} 目录失败: {}",
+                    project.name, subdir, e
+                ));
+            }
+        }
+    }
+
+    for file_name in PROJECT_FILES {
+        if BACKUP_CANCEL.load(Ordering::SeqCst) {
+            return Err("备份已取消".into());
+        }
+        let file_path = project_path.join(file_name);
+        if file_path.is_file() && !crate::agent_gate_policy::is_symlink_or_reparse_point(&file_path)
+        {
+            let data = fs::read(&file_path)
+                .map_err(|e| format!("读取文件失败 {}: {e}", file_path.display()))?;
+            let entry_name = format!("{}/{}", zip_prefix, file_name);
+            zip.start_file(&entry_name, opts)
+                .map_err(|e| format!("创建 zip 文件条目失败: {e}"))?;
+            zip.write_all(&data)
+                .map_err(|e| format!("写入 zip 失败: {e}"))?;
+            *file_count += 1;
+        }
+    }
+
+    Ok(())
 }
 
 // ── Core import logic (Tauri-agnostic) ──────────────────────────────────────
@@ -801,10 +817,6 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
     }
 
     let mut warnings: Vec<String> = Vec::new();
-    let mut app_state: Option<serde_json::Value> = None;
-    let mut local_storage_data: Option<serde_json::Value> = None;
-    let mut project_results: Vec<ProjectRestoreResult> = Vec::new();
-    let mut extracted_for_migration: Vec<(PathBuf, String)> = Vec::new();
 
     // ── Read manifest ───────────────────────────────────────────────────────
     let manifest_projects = if let Some(manifest_bytes) =
@@ -836,86 +848,15 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
     }
 
     // ── Global restore ──────────────────────────────────────────────────────
-    if need_global {
-        on_progress(&BackupProgressPayload {
-            operation: "import".into(),
-            stage: "restoring".into(),
-            current: 0,
-            total: 1,
-            message: "正在恢复全局配置...".into(),
-        });
-
-        // app-state.json
-        if let Some(state_bytes) = extract_file_from_zip(
-            &mut archive,
-            "global/app-state.json",
-            MAX_BACKUP_METADATA_BYTES,
-        )? {
-            let state_json: serde_json::Value = serde_json::from_slice(&state_bytes)
-                .map_err(|e| format!("解析 app-state.json 失败: {e}"))?;
-
-            fs::create_dir_all(app_state_dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
-            let state_path = app_state_dir.join("app-state.json");
-            assert_path_chain_has_no_symlink(&state_path, "应用状态文件")?;
-            let state_str = serde_json::to_string_pretty(&state_json)
-                .map_err(|e| format!("序列化 app-state 失败: {e}"))?;
-            crate::commands::fs::write_atomic_physical_bytes(&state_path, state_str.as_bytes())
-                .map_err(|e| format!("写入 app-state.json 失败: {e}"))?;
-
-            app_state = Some(state_json);
-        }
-
-        // local-storage.json
-        if let Some(ls_bytes) = extract_file_from_zip(
-            &mut archive,
-            "global/local-storage.json",
-            MAX_BACKUP_METADATA_BYTES,
-        )? {
-            let ls_json: serde_json::Value = serde_json::from_slice(&ls_bytes)
-                .map_err(|e| format!("解析 local-storage.json 失败: {e}"))?;
-            local_storage_data = Some(ls_json);
-        }
-    }
+    let (app_state, local_storage_data) = if need_global {
+        restore_global_backup_data(&mut archive, app_state_dir, &on_progress)?
+    } else {
+        (None, None)
+    };
 
     // ── Project restore ─────────────────────────────────────────────────────
-    if !restore_targets.is_empty() {
-        let total = restore_targets.len();
-
-        for (idx, (project_id, target_path, project_name)) in restore_targets.iter().enumerate() {
-            on_progress(&BackupProgressPayload {
-                operation: "import".into(),
-                stage: "restoring".into(),
-                current: idx + 1,
-                total: total.max(1),
-                message: format!("正在恢复项目: {}", project_name),
-            });
-
-            let zip_prefix = format!("projects/{}/", project_id);
-            let target = validate_and_prepare_restore_target(target_path)?;
-
-            match extract_dir_from_zip(&mut archive, &zip_prefix, &target) {
-                Ok(_count) => {
-                    extracted_for_migration.push((target, project_name.clone()));
-                    project_results.push(ProjectRestoreResult {
-                        id: project_id.clone(),
-                        path: target_path.clone(),
-                        name: project_name.clone(),
-                        success: true,
-                        error: None,
-                    });
-                }
-                Err(e) => {
-                    project_results.push(ProjectRestoreResult {
-                        id: project_id.clone(),
-                        path: target_path.clone(),
-                        name: project_name.clone(),
-                        success: false,
-                        error: Some(e),
-                    });
-                }
-            }
-        }
-    }
+    let (project_results, extracted_for_migration) =
+        restore_projects_from_zip(&mut archive, &restore_targets, &on_progress)?;
 
     // 严格遵守全局锁序 T3 (MIGRATE_LOCK) -> T4 (FILE_MUTATION_LOCK)：
     // 必须显式释放 T4 后再调用获取 T3 的 `migrate_project_dirs`，杜绝锁序反转死锁。
@@ -946,6 +887,97 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
         warnings,
         error: None,
     })
+}
+
+fn restore_global_backup_data<F: Fn(&BackupProgressPayload)>(
+    archive: &mut zip::ZipArchive<fs::File>,
+    app_state_dir: &Path,
+    on_progress: &F,
+) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>), String> {
+    on_progress(&BackupProgressPayload {
+        operation: "import".into(),
+        stage: "restoring".into(),
+        current: 0,
+        total: 1,
+        message: "正在恢复全局配置...".into(),
+    });
+
+    let mut app_state = None;
+    if let Some(state_bytes) =
+        extract_file_from_zip(archive, "global/app-state.json", MAX_BACKUP_METADATA_BYTES)?
+    {
+        let state_json: serde_json::Value = serde_json::from_slice(&state_bytes)
+            .map_err(|e| format!("解析 app-state.json 失败: {e}"))?;
+        fs::create_dir_all(app_state_dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
+        let state_path = app_state_dir.join("app-state.json");
+        assert_path_chain_has_no_symlink(&state_path, "应用状态文件")?;
+        let state_str = serde_json::to_string_pretty(&state_json)
+            .map_err(|e| format!("序列化 app-state 失败: {e}"))?;
+        crate::commands::fs::write_atomic_physical_bytes(&state_path, state_str.as_bytes())
+            .map_err(|e| format!("写入 app-state.json 失败: {e}"))?;
+        app_state = Some(state_json);
+    }
+
+    let mut local_storage_data = None;
+    if let Some(ls_bytes) = extract_file_from_zip(
+        archive,
+        "global/local-storage.json",
+        MAX_BACKUP_METADATA_BYTES,
+    )? {
+        let ls_json: serde_json::Value = serde_json::from_slice(&ls_bytes)
+            .map_err(|e| format!("解析 local-storage.json 失败: {e}"))?;
+        local_storage_data = Some(ls_json);
+    }
+
+    Ok((app_state, local_storage_data))
+}
+
+type RestoredProjectsBatch = (Vec<ProjectRestoreResult>, Vec<(PathBuf, String)>);
+
+fn restore_projects_from_zip<F: Fn(&BackupProgressPayload)>(
+    archive: &mut zip::ZipArchive<fs::File>,
+    restore_targets: &[(String, String, String)],
+    on_progress: &F,
+) -> Result<RestoredProjectsBatch, String> {
+    let mut project_results = Vec::new();
+    let mut extracted_for_migration = Vec::new();
+    let total = restore_targets.len().max(1);
+
+    for (idx, (project_id, target_path, project_name)) in restore_targets.iter().enumerate() {
+        on_progress(&BackupProgressPayload {
+            operation: "import".into(),
+            stage: "restoring".into(),
+            current: idx + 1,
+            total,
+            message: format!("正在恢复项目: {}", project_name),
+        });
+
+        let zip_prefix = format!("projects/{}/", project_id);
+        let target = validate_and_prepare_restore_target(target_path)?;
+        match extract_dir_from_zip(archive, &zip_prefix, &target) {
+            Ok(_count) => {
+                extracted_for_migration.push((target, project_name.clone()));
+                project_results.push(ProjectRestoreResult {
+                    id: project_id.clone(),
+                    path: target_path.clone(),
+                    name: project_name.clone(),
+                    success: true,
+                    error: None,
+                });
+            }
+            Err(e) => {
+                project_results.push(ProjectRestoreResult {
+                    id: project_id.clone(),
+                    path: target_path.clone(),
+                    name: project_name.clone(),
+                    success: false,
+                    error: Some(e),
+                });
+            }
+        }
+    }
+
+    Ok((project_results, extracted_for_migration))
 }
 
 // ── Tauri commands ──────────────────────────────────────────────────────────

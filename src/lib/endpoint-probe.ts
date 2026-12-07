@@ -15,6 +15,7 @@
  */
 
 import { getHttpFetch } from "./tauri-fetch"
+import { getOptionalWikiState } from "@/lib/novel/host-port"
 
 export interface EndpointProbeOptions {
   /** Overall deadline for the probe request. Default 8s. */
@@ -79,10 +80,7 @@ export function deriveProbeUrl(requestUrl: string): string | null {
  */
 async function resolveProxyState(): Promise<string> {
   try {
-    const mod = (await import("@/stores/wiki-store")) as {
-      useWikiStore?: { getState?: () => { proxyConfig?: { enabled?: boolean; url?: string } } }
-    }
-    const proxy = mod.useWikiStore?.getState?.().proxyConfig
+    const proxy = getOptionalWikiState()?.proxyConfig
     if (proxy?.enabled && proxy.url) return `proxy:${proxy.url}`
   } catch {
     // Store unavailable (tests / non-app runtime) — treat as direct.

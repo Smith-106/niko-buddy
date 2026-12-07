@@ -48,7 +48,6 @@ const novelConfig = {
 const { useWikiStore } = await import("../src/stores/wiki-store.ts")
 useWikiStore.setState({ novelMode: true, llmConfig, novelConfig } as any)
 const { runAutonomousDraftCampaign } = await import("../src/lib/novel/campaign-runner.ts")
-const { buildContextPack } = await import("../src/lib/novel/context-engine.ts")
 const { resolveResidualCampaignFields } = await import("../src/lib/novel/residual-campaign.ts")
 
 const baseline = JSON.parse(readFileSync(BASELINE_PATH, "utf8")) as { results: Record<string, any> }

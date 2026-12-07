@@ -13,8 +13,7 @@ import {
   stopProjectFileWatcher,
   type FileSyncPayload,
 } from "@/commands/file-sync"
-import { useFileSyncStore } from "@/stores/file-sync-store"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getFileSyncStorePort, getWikiStorePort } from "@/lib/novel/host-port"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 import { resolveDefaultModel } from "@/lib/novel"
@@ -44,31 +43,31 @@ export async function startProjectFileSync(
   await stopProjectFileSync()
   const seq = ++startSeq
   activeWatchConfig = normalizeSourceWatchConfig(sourceWatchConfig)
-  useFileSyncStore.getState().setRunning(true)
-  useFileSyncStore.getState().setLastError(null)
+  getFileSyncStorePort().getState().setRunning(true)
+  getFileSyncStorePort().getState().setLastError(null)
 
   unlistenQueue = await listen<FileSyncPayload>("file-sync://queue-updated", (event) => {
-    if (event.payload.projectId !== useWikiStore.getState().project?.id) return
-    useFileSyncStore.getState().setTasks(event.payload.tasks)
+    if (event.payload.projectId !== getWikiStorePort().getState().project?.id) return
+    getFileSyncStorePort().getState().setTasks(event.payload.tasks)
   })
 
   unlistenChanged = await listen<FileSyncPayload>("file-sync://changed", (event) => {
-    const current = useWikiStore.getState().project
+    const current = getWikiStorePort().getState().project
     if (!current || event.payload.projectId !== current.id) return
     scheduleRefresh(event.payload.tasks)
   })
 
   try {
     const queue = await startProjectFileWatcher(project.id, normalizePath(project.path), activeWatchConfig)
-    if (seq !== startSeq || project.id !== useWikiStore.getState().project?.id) return
-    useFileSyncStore.getState().setTasks(queue.tasks)
+    if (seq !== startSeq || project.id !== getWikiStorePort().getState().project?.id) return
+    getFileSyncStorePort().getState().setTasks(queue.tasks)
   } catch (err) {
     unlistenQueue?.(); unlistenChanged?.()
     unlistenQueue = null; unlistenChanged = null
-    useFileSyncStore.getState().setLastError(String(err))
+    getFileSyncStorePort().getState().setLastError(String(err))
     throw err
   } finally {
-    if (seq === startSeq) useFileSyncStore.getState().setRunning(false)
+    if (seq === startSeq) getFileSyncStorePort().getState().setRunning(false)
   }
 }
 
@@ -78,7 +77,7 @@ export async function stopProjectFileSync(): Promise<void> {
   unlistenQueue = null; unlistenChanged = null
   if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null }
   pendingPaths.clear(); pendingTasks.clear()
-  useFileSyncStore.getState().clear()
+  getFileSyncStorePort().getState().clear()
   try { await stopProjectFileWatcher() } catch { /* stale watcher */ }
 }
 
@@ -86,14 +85,14 @@ export async function rescanProjectFileSync(
   project: WikiProject,
   sourceWatchConfig?: SourceWatchConfig,
 ): Promise<void> {
-  const config = normalizeSourceWatchConfig(sourceWatchConfig ?? useWikiStore.getState().sourceWatchConfig)
+  const config = normalizeSourceWatchConfig(sourceWatchConfig ?? getWikiStorePort().getState().sourceWatchConfig)
   activeWatchConfig = config
 
   const result = await rescanProjectFiles(project.id, normalizePath(project.path), config)
-  if (useWikiStore.getState().project?.id !== project.id) return
-  useFileSyncStore.getState().setTasks(result.queue.tasks)
+  if (getWikiStorePort().getState().project?.id !== project.id) return
+  getFileSyncStorePort().getState().setTasks(result.queue.tasks)
 
-  if (useWikiStore.getState().project?.id !== project.id) return
+  if (getWikiStorePort().getState().project?.id !== project.id) return
   if (result.changedTasks.length > 0) {
     const paths = [...new Set(result.changedTasks.map((t) => t.path))]
     await processBatch(project, paths, result.changedTasks)
@@ -110,7 +109,7 @@ function scheduleRefresh(tasks: FileChangeTask[]): void {
   if (refreshTimer) return
   refreshTimer = setTimeout(() => {
     refreshTimer = null
-    const project = useWikiStore.getState().project
+    const project = getWikiStorePort().getState().project
     if (!project) { pendingPaths.clear(); pendingTasks.clear(); return }
     const paths = [...pendingPaths]
     const tasks = [...pendingTasks.values()]
@@ -127,10 +126,10 @@ async function processBatch(project: WikiProject, paths: string[], tasks: FileCh
 
 async function refreshTree(project: WikiProject, relativePaths: string[]): Promise<void> {
   const pp = normalizePath(project.path)
-  const store = useWikiStore.getState()
+  const store = getWikiStorePort().getState()
   try {
     const tree = await listDirectory(pp)
-    useWikiStore.getState().setFileTree(tree)
+    getWikiStorePort().getState().setFileTree(tree)
   } catch (err) { console.warn("[file-sync] failed to refresh file tree:", err) }
 
   store.bumpDataVersion()
@@ -143,15 +142,15 @@ async function refreshTree(project: WikiProject, relativePaths: string[]): Promi
 
   try {
     const content = await readFile(selected)
-    const current = useWikiStore.getState().fileContent
+    const current = getWikiStorePort().getState().fileContent
     if (current && current !== content) {
       console.warn("[file-sync] 检测到编辑器有未保存内容，跳过文件刷新:", selected)
       return
     }
-    useWikiStore.getState().setFileContent(content)
+    getWikiStorePort().getState().setFileContent(content)
   } catch {
-    useWikiStore.getState().setSelectedFile(null)
-    useWikiStore.getState().setFileContent("")
+    getWikiStorePort().getState().setSelectedFile(null)
+    getWikiStorePort().getState().setFileContent("")
   }
 }
 
@@ -169,7 +168,7 @@ async function enqueueRawChanges(project: WikiProject, tasks: FileChangeTask[]):
   if (paths.length === 0) return
 
   try {
-    await enqueueSourceIngest(project, paths, resolveDefaultModel(useWikiStore.getState().llmConfig))
+    await enqueueSourceIngest(project, paths, resolveDefaultModel(getWikiStorePort().getState().llmConfig))
   } catch (err) { console.error("[file-sync] failed to enqueue raw source ingest:", err instanceof Error ? `${err.name}: ${err.message}` : toErrorMessage(err)) }
 }
 

@@ -97,25 +97,79 @@ pub fn build_and_write_epub(
     )
 }
 
-/// 构建并写出 EPUB3 包（前端可注入 title/author/language/identifier）。
-/// `progress` 为构建侧分片进度回调（P1-11）：每写完一章上报 `(current, total)`，
-/// 由命令层接入后转 `epub-export-progress` 事件；`None` 时不报（单测/旧调用）。
-pub fn build_and_write_epub_with_meta(
+fn build_epub_opf_and_nav(chapters: &[NovelChapter], meta: &EpubMeta) -> (String, String) {
+    let manifest: String = chapters
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            format!(
+                r#"<item id="ch{i}" href="chapters/ch{i}.xhtml" media-type="application/xhtml+xml"/>"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n    ");
+    let nav_items: String = chapters
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let title = escape_xml(&c.title);
+            format!(r#"<li><a href="chapters/ch{i}.xhtml">{title}</a></li>"#)
+        })
+        .collect::<Vec<_>>()
+        .join("\n      ");
+    let spine: String = chapters
+        .iter()
+        .enumerate()
+        .map(|(i, _)| format!(r#"<itemref idref="ch{i}"/>"#))
+        .collect::<Vec<_>>()
+        .join("\n    ");
+    let book_title = escape_xml(&meta.title());
+    let book_lang = escape_xml(&meta.language());
+    let book_id = escape_xml(&meta.identifier());
+    let author_el = match meta.author() {
+        Some(a) => format!("\n    <dc:creator>{}</dc:creator>", escape_xml(&a)),
+        None => String::new(),
+    };
+    let opf = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">{book_id}</dc:identifier>
+    <dc:title>{book_title}</dc:title>{author_el}
+    <dc:language>{book_lang}</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    {manifest}
+  </manifest>
+  <spine>
+    {spine}
+  </spine>
+</package>"#
+    );
+    let nav = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="zh-CN">
+<head><title>目录</title></head>
+<body>
+<nav epub:type="toc" id="toc">
+  <h1>目录</h1>
+  <ol>
+      {nav_items}
+  </ol>
+</nav>
+</body>
+</html>"#
+    );
+    (opf, nav)
+}
+
+fn build_epub_zip_bytes(
     chapters: &[NovelChapter],
-    export_path: &str,
     meta: &EpubMeta,
     progress: Option<&dyn Fn(usize, usize)>,
-) -> Result<EpubExportResult, String> {
-    if chapters.is_empty() {
-        return Err("EPUB 导出失败：章节列表为空".to_string());
-    }
-    if export_path.trim().is_empty() {
-        return Err("EPUB 导出失败：导出路径不能为空".to_string());
-    }
-    let target = Path::new(export_path);
-    crate::pdf_export::assert_standalone_export_path_safe(target)
-        .map_err(|e| format!("EPUB 导出失败：{e}"))?;
-
+) -> Result<Vec<u8>, String> {
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut cursor);
@@ -143,77 +197,12 @@ pub fn build_and_write_epub_with_meta(
         )
         .map_err(|e| format!("EPUB 导出失败：container.xml 写入错误: {e}"))?;
 
-        // 3) content.opf（manifest + spine 按章节顺序；nav 文档满足 EPUB3 规范）
-        let manifest: String = chapters
-            .iter()
-            .enumerate()
-            .map(|(i, _)| {
-                format!(
-                    r#"<item id="ch{i}" href="chapters/ch{i}.xhtml" media-type="application/xhtml+xml"/>"#
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n    ");
-        let nav_items: String = chapters
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let title = escape_xml(&c.title);
-                format!(r#"<li><a href="chapters/ch{i}.xhtml">{title}</a></li>"#)
-            })
-            .collect::<Vec<_>>()
-            .join("\n      ");
-        let spine: String = chapters
-            .iter()
-            .enumerate()
-            .map(|(i, _)| format!(r#"<itemref idref="ch{i}"/>"#))
-            .collect::<Vec<_>>()
-            .join("\n    ");
-        let book_title = escape_xml(&meta.title());
-        let book_lang = escape_xml(&meta.language());
-        let book_id = escape_xml(&meta.identifier());
-        let author_el = match meta.author() {
-            Some(a) => format!("\n    <dc:creator>{}</dc:creator>", escape_xml(&a)),
-            None => String::new(),
-        };
-        let opf = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="bookid">{book_id}</dc:identifier>
-    <dc:title>{book_title}</dc:title>{author_el}
-    <dc:language>{book_lang}</dc:language>
-  </metadata>
-  <manifest>
-    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
-    {manifest}
-  </manifest>
-  <spine>
-    {spine}
-  </spine>
-</package>"#
-        );
+        // 3) content.opf + nav.xhtml（manifest + spine 按章节顺序；nav 文档满足 EPUB3 规范）
+        let (opf, nav) = build_epub_opf_and_nav(chapters, meta);
         zip.start_file("OEBPS/content.opf", options)
             .map_err(|e| format!("EPUB 导出失败：content.opf 写入错误: {e}"))?;
         zip.write_all(opf.as_bytes())
             .map_err(|e| format!("EPUB 导出失败：content.opf 写入错误: {e}"))?;
-
-        // 3b) nav.xhtml（EPUB3 规范要求 manifest 含 nav 文档，epubcheck 否则报 ERROR）
-        let nav = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="zh-CN">
-<head><title>目录</title></head>
-<body>
-<nav epub:type="toc" id="toc">
-  <h1>目录</h1>
-  <ol>
-      {nav_items}
-  </ol>
-</nav>
-</body>
-</html>"#
-        );
         zip.start_file("OEBPS/nav.xhtml", options)
             .map_err(|e| format!("EPUB 导出失败：nav.xhtml 写入错误: {e}"))?;
         zip.write_all(nav.as_bytes())
@@ -250,8 +239,29 @@ pub fn build_and_write_epub_with_meta(
         zip.finish()
             .map_err(|e| format!("EPUB 导出失败：ZIP 收尾错误: {e}"))?;
     }
+    Ok(cursor.into_inner())
+}
 
-    let bytes = cursor.into_inner();
+/// 构建并写出 EPUB3 包（前端可注入 title/author/language/identifier）。
+/// `progress` 为构建侧分片进度回调（P1-11）：每写完一章上报 `(current, total)`，
+/// 由命令层接入后转 `epub-export-progress` 事件；`None` 时不报（单测/旧调用）。
+pub fn build_and_write_epub_with_meta(
+    chapters: &[NovelChapter],
+    export_path: &str,
+    meta: &EpubMeta,
+    progress: Option<&dyn Fn(usize, usize)>,
+) -> Result<EpubExportResult, String> {
+    if chapters.is_empty() {
+        return Err("EPUB 导出失败：章节列表为空".to_string());
+    }
+    if export_path.trim().is_empty() {
+        return Err("EPUB 导出失败：导出路径不能为空".to_string());
+    }
+    let target = Path::new(export_path);
+    crate::pdf_export::assert_standalone_export_path_safe(target)
+        .map_err(|e| format!("EPUB 导出失败：{e}"))?;
+
+    let bytes = build_epub_zip_bytes(chapters, meta, progress)?;
     {
         let _mutation = crate::commands::fs::lock_file_mutations()
             .map_err(|e| format!("EPUB 导出失败：{e}"))?;

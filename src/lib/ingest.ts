@@ -59,11 +59,13 @@ import {
 } from "./ingest-helpers"
 import { streamChatManaged } from "@/lib/llm-stream"
 import type { LlmConfig } from "@/stores/wiki-store"
-import { useWikiStore } from "@/stores/wiki-store"
-import { useChatStore } from "@/stores/chat-store"
+import {
+  getActivityStorePort,
+  getChatStorePort,
+  getReviewStorePort,
+  getWikiStorePort,
+} from "@/lib/novel/host-port"
 import i18n from "@/i18n"
-import { useActivityStore } from "@/stores/activity-store"
-import { useReviewStore } from "@/stores/review-store"
 import { getFileName, normalizePath, sanitizeFileStem } from "@/lib/path-utils"
 import { checkIngestCache, saveIngestCache } from "@/lib/ingest-cache"
 import { sanitizeIngestedFileContent } from "@/lib/ingest-sanitize"
@@ -101,7 +103,7 @@ export interface ExecuteIngestWritesDeps {
 }
 
 function getStore() {
-  return useChatStore.getState()
+  return getChatStorePort().getState()
 }
 
 /**
@@ -131,11 +133,11 @@ async function handleAutoIngestCacheHit(params: {
   signal?: AbortSignal
 }): Promise<string[]> {
   const { pp, sp, fileName, sourceContent, cachedFiles, llmConfig, activityId, signal } = params
-  const activity = useActivityStore.getState()
+  const activity = getActivityStorePort().getState()
   try {
     const savedImages = await extractAndSaveSourceImages(pp, sp)
     if (savedImages.length > 0) {
-      const mmCfg = useWikiStore.getState().multimodalConfig
+      const mmCfg = getWikiStorePort().getState().multimodalConfig
       if (mmCfg.enabled) {
         const captionLlm = resolveCaptionConfig(mmCfg, llmConfig)
         if (captionLlm) {
@@ -205,8 +207,8 @@ async function refreshWikiTreeAndCache(
   if (writtenPaths.length > 0) {
     try {
       const tree = await listDirectory(pp)
-      useWikiStore.getState().setFileTree(tree)
-      useWikiStore.getState().bumpDataVersion()
+      getWikiStorePort().getState().setFileTree(tree)
+      getWikiStorePort().getState().bumpDataVersion()
     } catch {
       // ignore
     }
@@ -214,7 +216,7 @@ async function refreshWikiTreeAndCache(
 
   const reviewItems = parseReviewBlocks(generation, sp)
   if (reviewItems.length > 0) {
-    useReviewStore.getState().addItems(reviewItems)
+    getReviewStorePort().getState().addItems(reviewItems)
   }
 
   if (writtenPaths.length > 0 && hardFailures.length === 0) {
@@ -230,7 +232,7 @@ async function refreshWikiTreeAndCache(
 }
 
 async function embedAutoIngestedPages(pp: string, writtenPaths: string[]): Promise<void> {
-  const embCfg = useWikiStore.getState().embeddingConfig
+  const embCfg = getWikiStorePort().getState().embeddingConfig
   if (!embCfg.enabled || !embCfg.model || writtenPaths.length === 0) return
   try {
     // ISS-20260709-048: embedding 为显式懒加载依赖（首屏不进主 chunk）。
@@ -268,7 +270,7 @@ function finalizeAutoIngestActivity(
         : i18n.t("activity.ingest.filesWritten", { count: writtenPaths.length }))
     : i18n.t("activity.ingest.noFilesGenerated")
 
-  useActivityStore.getState().updateItem(activityId, {
+  getActivityStorePort().getState().updateItem(activityId, {
     status: writtenPaths.length > 0 ? "done" : "error",
     detail,
     filesWritten: writtenPaths,
@@ -284,7 +286,7 @@ async function autoIngestImpl(
 ): Promise<string[]> {
   const pp = normalizePath(projectPath)
   const sp = normalizePath(sourcePath)
-  const activity = useActivityStore.getState()
+  const activity = getActivityStorePort().getState()
   const fileName = getFileName(sp)
   const activityId = activity.addItem({
     type: "ingest",
@@ -311,14 +313,14 @@ async function autoIngestImpl(
 
   activity.updateItem(activityId, { detail: i18n.t("activity.ingest.extractingImages") })
   const activityPort: IngestActivityPort = {
-    updateItem: (id, patch) => useActivityStore.getState().updateItem(id, patch),
+    updateItem: (id, patch) => getActivityStorePort().getState().updateItem(id, patch),
     findErrorDetail: (id) => {
-      const item = useActivityStore.getState().items.find((entry) => entry.id === id)
+      const item = getActivityStorePort().getState().items.find((entry) => entry.id === id)
       return item?.status === "error" ? (item.detail ?? "") : undefined
     },
   }
   const savedImages = await extractAndSaveSourceImages(pp, sp)
-  const mmCfg = useWikiStore.getState().multimodalConfig
+  const mmCfg = getWikiStorePort().getState().multimodalConfig
   const captionLlm = resolveCaptionConfig(mmCfg, llmConfig)
   const enrichedSourceContent = await captionExtractedSourceImages({
     pp,
@@ -473,7 +475,7 @@ export async function writeFileBlocks(
   const warnings = [...parseWarnings]
   const writtenPaths: string[] = []
   const hardFailures: string[] = []
-  const targetLang = useWikiStore.getState().outputLanguage
+  const targetLang = getWikiStorePort().getState().outputLanguage
 
   const { pending, softDropByIndex } = preparePendingFileBlocks(blocks, projectPath, targetLang)
   const groups = groupPendingBlocksByPath(pending)
@@ -557,7 +559,7 @@ async function injectImagesIntoSourceSummary(
 }
 
 async function reembedSourceSummary(pp: string, fileName: string): Promise<void> {
-  const embCfg = useWikiStore.getState().embeddingConfig
+  const embCfg = getWikiStorePort().getState().embeddingConfig
   if (!embCfg.enabled || !embCfg.model) return
   const sourceBaseName = sanitizeFileStem(fileName.replace(/\.[^.]+$/, ""))
   const sourceSummaryFullPath = `${pp}/wiki/sources/${sourceBaseName}.md`
@@ -709,7 +711,7 @@ export async function executeIngestWrites(
 
   const ingestSource = deps?.ingestSource !== undefined ? deps.ingestSource : getStore().ingestSource
   const multimodalEnabled = deps?.multimodalEnabled
-    ?? useWikiStore.getState().multimodalConfig.enabled
+    ?? getWikiStorePort().getState().multimodalConfig.enabled
   if (ingestSource && multimodalEnabled) {
     try {
       const savedImages = await extractAndSaveSourceImages(pp, ingestSource)

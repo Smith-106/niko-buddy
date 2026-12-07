@@ -61,11 +61,7 @@ const GOLD_ROOT = resolve(CORPUS_ROOT, "gold")
 assertBatchesIndexed(CORPUS_ROOT, ALL_BATCHES)
 
 import {
-  splitSentences, splitParagraphs, tokenize, extractWordNGrams,
-  mean, stddev, coefficientOfVariation, entropy,
-  computePunctuationFingerprint, buildCorpusIndexes,
-  rawNGramOverlap, rawSentenceEntropy, rawPunctuationFingerprint, rawParagraphLengthDist,
-  runDetection,
+  mean, stddev, buildCorpusIndexes, runDetection,
 } from "./lib/anti-ai-factors.mjs"
 
 // ============================================================================
@@ -290,7 +286,6 @@ function printConsoleReport(results, humanSamples, aiSamples, combined) {
   console.log("  block 档: pending-real-corpus（真实≥100语料成熟后重跑）")
   console.log()
 
-  let allPass = true
   for (const genre of genres) {
     const genreResults = results.filter(r => r.genre === genre)
     const genreHuman = humanSamples.filter(s => s.genre === genre)
@@ -298,7 +293,6 @@ function printConsoleReport(results, humanSamples, aiSamples, combined) {
     console.log(`── ${genreLabels[genre] || genre} (${genreHuman.length} human + ${genreAi.length} AI) ──`)
     for (const r of genreResults) {
       const passIcon = r.warnPass ? "✅" : "❌"
-      if (!r.warnPass) allPass = false
       console.log(`  ${passIcon} ${factorLabels[r.factor] || r.factor}`)
       console.log(`    FPR:   ${fmtWilson(r.fpr)}`)
       console.log(`    召回:  ${fmtWilson(r.recall)}`)
@@ -321,7 +315,7 @@ function printConsoleReport(results, humanSamples, aiSamples, combined) {
   }
 }
 
-function generateMarkdownReport(results, humanSamples, aiSamples, combined, scans, thresholdConfig) {
+function generateMarkdownReport(results, humanSamples, aiSamples, combined, _scans, _thresholdConfig) {
   const allPass = combined.fpr === 0 && combined.recall >= 0.6
   const genres = ["yanqing", "gufeng", "xuanhuan", "xuanyi", "dushi"]
   const genreLabels = { yanqing: "言情", gufeng: "古风", xuanhuan: "玄幻", xuanyi: "悬疑", dushi: "都市" }
@@ -543,9 +537,7 @@ function main() {
         const sd = stddev(values)
         const sorted = [...values].sort((a, b) => a - b)
         const p5 = sorted[Math.floor(sorted.length * 0.05)]
-        const p25 = sorted[Math.floor(sorted.length * 0.25)]
         const p50 = sorted[Math.floor(sorted.length * 0.50)]
-        const p75 = sorted[Math.floor(sorted.length * 0.75)]
         const p95 = sorted[Math.floor(sorted.length * 0.95)]
         console.log(`    ${fd.label}: 均值=${m.toFixed(3)} SD=${sd.toFixed(3)} P50=${p50.toFixed(3)} P5=${p5.toFixed(3)}-P95=${p95.toFixed(3)}`)
       }

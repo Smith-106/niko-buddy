@@ -9,10 +9,6 @@
  */
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { createRequire } from "node:module"
-import { pathToFileURL } from "node:url"
-
-const require = createRequire(import.meta.url)
 
 function arg(name, fallback = "") {
   const i = process.argv.indexOf(name)

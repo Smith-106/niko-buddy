@@ -1,7 +1,8 @@
 import { streamChatManaged } from "@/lib/llm-stream"
-import { useWikiStore, type LlmConfig, type RerankConfig } from "@/stores/wiki-store"
+import type { LlmConfig, RerankConfig } from "@/stores/wiki-store"
+import { getOptionalWikiState } from "@/lib/novel/host-port"
 import { isRerankCapableEndpoint, requestDirectRerank } from "@/lib/rerank-api"
-import { resolveDefaultModel } from "@/lib/novel/model-resolver"
+import { resolveDefaultModel } from "@/lib/novel/kernel"
 import { isTauri } from "@/lib/platform"
 import { canonRerankLocal } from "@/commands/canon"
 import { toErrorMessage } from "@/lib/utils"
@@ -356,8 +357,8 @@ export async function rerankCandidatesWithMeta<T extends RerankCandidate>(
     return buildRrfFallbackResult(candidates, options.topK)
   }
 
-  const offlineMode = options.offlineMode ?? useWikiStore.getState().offlineMode
-  const storeState = options.llmConfig && options.rerankConfig ? null : useWikiStore.getState()
+  const offlineMode = options.offlineMode ?? getOptionalWikiState()?.offlineMode ?? false
+  const storeState = options.llmConfig && options.rerankConfig ? null : (getOptionalWikiState() ?? null)
   const rerankConfig = options.rerankConfig ?? storeState?.rerankConfig
   const tauriRuntime = isTauri()
 
@@ -375,7 +376,7 @@ export async function rerankCandidatesWithMeta<T extends RerankCandidate>(
     return buildRrfFallbackResult(candidates, options.topK)
   }
 
-  const dataVersion = useWikiStore.getState().dataVersion
+  const dataVersion = getOptionalWikiState()?.dataVersion ?? 0
   if (dataVersion !== rerankCacheDataVersion) {
     invalidateRerankCache()
     rerankCacheDataVersion = dataVersion

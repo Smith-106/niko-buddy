@@ -212,6 +212,225 @@ fn verify_controlled_subdir_chain(
 /// 安全不变量：
 /// - 默认路径落在 `<root>/backups/exports/niko-buddy-backup-<secs>-<uuid8>.zip`（绝不写 `temp_dir`）；
 /// - 拒绝控制字符、ADS `:`、`..`、半相对路径、符号链接/Windows 重解析点、项目外或非受控目录；
+fn validate_raw_export_input(raw: &str) -> Result<&Path, ToolError> {
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(ToolError::invalid_params(
+            "export.run: `outputZipPath` 不允许包含控制字符",
+        ));
+    }
+    if raw.ends_with('/') || raw.ends_with('\\') {
+        return Err(ToolError::invalid_params(
+            "export.run: `outputZipPath` 必须指向具体 .zip 文件而非目录",
+        ));
+    }
+    if raw.replace('\\', "/").split('/').any(|seg| seg == "..") {
+        return Err(ToolError::invalid_params(
+            "export.run: `outputZipPath` 不允许包含 `..`",
+        ));
+    }
+    let raw_path = Path::new(raw);
+    if !raw_path.is_absolute()
+        && (raw_path.has_root()
+            || raw.starts_with('\\')
+            || matches!(raw_path.components().next(), Some(Component::Prefix(_))))
+    {
+        return Err(ToolError::invalid_params(
+            "export.run: `outputZipPath` 不允许使用半相对路径",
+        ));
+    }
+    for comp in raw_path.components() {
+        match comp {
+            Component::ParentDir => {
+                return Err(ToolError::invalid_params(
+                    "export.run: `outputZipPath` 不允许包含 `..`",
+                ));
+            }
+            Component::Normal(seg) => {
+                let seg_str = seg.to_string_lossy();
+                if seg_str.contains(':') {
+                    return Err(ToolError::invalid_params(
+                        "export.run: `outputZipPath` 不允许包含冒号或 NTFS 数据流（ADS）",
+                    ));
+                }
+                if crate::agent_gate_policy::is_windows_reserved_device_name(&seg_str) {
+                    return Err(ToolError::invalid_params(format!(
+                        "export.run: `outputZipPath` 不允许使用 Windows 保留设备名：{seg_str}"
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(raw_path)
+}
+
+fn resolve_absolute_export_path(
+    root: &Path,
+    exports_dir: &Path,
+    raw: &str,
+    raw_path: &Path,
+) -> Result<PathBuf, ToolError> {
+    let (Some(raw_parent), Some(raw_file_name)) = (raw_path.parent(), raw_path.file_name()) else {
+        return Err(ToolError::invalid_params(
+            "export.run: `outputZipPath` 缺少有效文件名或父目录",
+        ));
+    };
+
+    let mut existing = raw_parent;
+    let mut missing_tail = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(existing) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
+                    return Err(ToolError::permission(format!(
+                        "export.run: 输出路径不在活动项目的受控导出目录内：{raw}"
+                    )));
+                };
+                missing_tail.push(name);
+                existing = parent;
+            }
+            Err(e) => {
+                return Err(ToolError::internal(format!(
+                    "export.run: 无法检查输出路径 {}: {e}",
+                    existing.display()
+                )));
+            }
+        }
+    }
+
+    let existing_canon = std::fs::canonicalize(existing).map_err(|e| {
+        ToolError::internal(format!(
+            "export.run: 无法解析输出路径祖先 {}: {e}",
+            existing.display()
+        ))
+    })?;
+    if !existing_canon.is_dir() {
+        return Err(ToolError::invalid_params(format!(
+            "export.run: 导出路径的父级不是目录：{}",
+            existing.display()
+        )));
+    }
+    if !existing_canon.starts_with(root) {
+        return Err(ToolError::permission(format!(
+            "export.run: 绝对输出路径必须位于活动项目的 backups/exports 目录内：{raw}"
+        )));
+    }
+
+    // 从已存在祖先逐级回溯到活动项目根，拒绝项目内任何符号链接或重解析点。
+    let mut walk = existing;
+    loop {
+        let walk_canon = std::fs::canonicalize(walk).map_err(|e| {
+            ToolError::internal(format!(
+                "export.run: 无法解析输出路径 {}: {e}",
+                walk.display()
+            ))
+        })?;
+        let meta = std::fs::symlink_metadata(walk).map_err(|e| {
+            ToolError::internal(format!(
+                "export.run: 无法检查输出路径 {}: {e}",
+                walk.display()
+            ))
+        })?;
+        if walk_canon == root {
+            if is_symlink_or_reparse_point(&meta)
+                && walk
+                    .parent()
+                    .and_then(|p| std::fs::canonicalize(p).ok())
+                    .is_some_and(|p_canon| p_canon.starts_with(root))
+            {
+                return Err(ToolError::permission(format!(
+                    "export.run: 导出路径包含符号链接或重解析点：{}",
+                    walk.display()
+                )));
+            }
+            break;
+        }
+        if is_symlink_or_reparse_point(&meta) {
+            return Err(ToolError::permission(format!(
+                "export.run: 导出路径包含符号链接或重解析点：{}",
+                walk.display()
+            )));
+        }
+        let Some(parent) = walk.parent() else {
+            return Err(ToolError::permission(format!(
+                "export.run: 输出路径不在活动项目的受控导出目录内：{raw}"
+            )));
+        };
+        walk = parent;
+    }
+
+    let mut resolved_parent = existing_canon;
+    for part in missing_tail.into_iter().rev() {
+        resolved_parent.push(part);
+    }
+    let rel_from_root = resolved_parent.strip_prefix(root).map_err(|_| {
+        ToolError::permission(format!(
+            "export.run: 绝对输出路径必须位于活动项目的 backups/exports 目录内：{raw}"
+        ))
+    })?;
+    let mut rel_comps = rel_from_root.components();
+    let in_backups = component_matches_dir_name(rel_comps.next(), "backups");
+    let in_exports = component_matches_dir_name(rel_comps.next(), "exports");
+    if !in_backups || !in_exports {
+        return Err(ToolError::permission(format!(
+            "export.run: 绝对输出路径必须位于活动项目的 backups/exports 目录内：{raw}"
+        )));
+    }
+    let sub_parts: Vec<&std::ffi::OsStr> = rel_comps
+        .filter_map(|comp| match comp {
+            Component::Normal(seg) => Some(seg),
+            _ => None,
+        })
+        .collect();
+    let parent_dir = verify_controlled_subdir_chain(exports_dir, &sub_parts)?;
+    Ok(parent_dir.join(raw_file_name))
+}
+
+fn verify_export_target_filename_and_freshness(candidate: &Path) -> Result<(), ToolError> {
+    let file_name = candidate
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| ToolError::invalid_params("export.run: 输出路径缺少有效文件名"))?;
+    if crate::agent_gate_policy::is_windows_reserved_device_name(file_name) {
+        return Err(ToolError::invalid_params(format!(
+            "export.run: 输出文件名不允许使用 Windows 保留设备名：{file_name}"
+        )));
+    }
+    let ext = candidate.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if !ext.eq_ignore_ascii_case("zip") {
+        return Err(ToolError::invalid_params(
+            "export.run: 输出文件必须使用 .zip 扩展名",
+        ));
+    }
+    let stem = file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or("");
+    if stem.trim().is_empty() {
+        return Err(ToolError::invalid_params(
+            "export.run: 输出文件名主干（stem）不能为空",
+        ));
+    }
+
+    let sidecar = crate::canon::export::sidecar_path(candidate);
+    for (label, target) in [("导出目标", candidate), ("校验和文件", sidecar.as_path())] {
+        match std::fs::symlink_metadata(target) {
+            Ok(_) => {
+                return Err(ToolError::invalid_params(format!(
+                    "export.run: {label}已存在，禁止覆写：{}",
+                    target.display()
+                )));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(ToolError::internal(format!(
+                    "export.run: 无法检查{label} {}: {e}",
+                    target.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// - 强制有效文件名、非空 stem、`.zip` 扩展名；
 /// - 目标 `.zip` 与 `.zip.sha256` sidecar 均通过 `symlink_metadata` 禁止覆写已存在文件或符号链接。
 pub(super) fn resolve_controlled_export_path(
@@ -243,55 +462,7 @@ pub(super) fn resolve_controlled_export_path(
             exports_dir.join(format!("niko-buddy-backup-{secs}-{uuid8}.zip"))
         }
         Some(raw) => {
-            if raw.chars().any(|c| c.is_control()) {
-                return Err(ToolError::invalid_params(
-                    "export.run: `outputZipPath` 不允许包含控制字符",
-                ));
-            }
-            if raw.ends_with('/') || raw.ends_with('\\') {
-                return Err(ToolError::invalid_params(
-                    "export.run: `outputZipPath` 必须指向具体 .zip 文件而非目录",
-                ));
-            }
-            if raw.replace('\\', "/").split('/').any(|seg| seg == "..") {
-                return Err(ToolError::invalid_params(
-                    "export.run: `outputZipPath` 不允许包含 `..`",
-                ));
-            }
-            let raw_path = Path::new(raw);
-            if !raw_path.is_absolute()
-                && (raw_path.has_root()
-                    || raw.starts_with('\\')
-                    || matches!(raw_path.components().next(), Some(Component::Prefix(_))))
-            {
-                return Err(ToolError::invalid_params(
-                    "export.run: `outputZipPath` 不允许使用半相对路径",
-                ));
-            }
-            for comp in raw_path.components() {
-                match comp {
-                    Component::ParentDir => {
-                        return Err(ToolError::invalid_params(
-                            "export.run: `outputZipPath` 不允许包含 `..`",
-                        ));
-                    }
-                    Component::Normal(seg) => {
-                        let seg_str = seg.to_string_lossy();
-                        if seg_str.contains(':') {
-                            return Err(ToolError::invalid_params(
-                                "export.run: `outputZipPath` 不允许包含冒号或 NTFS 数据流（ADS）",
-                            ));
-                        }
-                        if crate::agent_gate_policy::is_windows_reserved_device_name(&seg_str) {
-                            return Err(ToolError::invalid_params(format!(
-                                "export.run: `outputZipPath` 不允许使用 Windows 保留设备名：{seg_str}"
-                            )));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
+            let raw_path = validate_raw_export_input(raw)?;
             if !raw_path.is_absolute() {
                 let rel_parts: Vec<&std::ffi::OsStr> = raw_path
                     .components()
@@ -309,173 +480,12 @@ pub(super) fn resolve_controlled_export_path(
                 let parent_dir = verify_controlled_subdir_chain(&exports_dir, parent_parts)?;
                 parent_dir.join(file_name)
             } else {
-                let (Some(raw_parent), Some(raw_file_name)) =
-                    (raw_path.parent(), raw_path.file_name())
-                else {
-                    return Err(ToolError::invalid_params(
-                        "export.run: `outputZipPath` 缺少有效文件名或父目录",
-                    ));
-                };
-
-                let mut existing = raw_parent;
-                let mut missing_tail = Vec::new();
-                loop {
-                    match std::fs::symlink_metadata(existing) {
-                        Ok(_) => break,
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                            let (Some(name), Some(parent)) =
-                                (existing.file_name(), existing.parent())
-                            else {
-                                return Err(ToolError::permission(format!(
-                                    "export.run: 输出路径不在活动项目的受控导出目录内：{raw}"
-                                )));
-                            };
-                            missing_tail.push(name);
-                            existing = parent;
-                        }
-                        Err(e) => {
-                            return Err(ToolError::internal(format!(
-                                "export.run: 无法检查输出路径 {}: {e}",
-                                existing.display()
-                            )));
-                        }
-                    }
-                }
-
-                let existing_canon = std::fs::canonicalize(existing).map_err(|e| {
-                    ToolError::internal(format!(
-                        "export.run: 无法解析输出路径祖先 {}: {e}",
-                        existing.display()
-                    ))
-                })?;
-                if !existing_canon.is_dir() {
-                    return Err(ToolError::invalid_params(format!(
-                        "export.run: 导出路径的父级不是目录：{}",
-                        existing.display()
-                    )));
-                }
-                if !existing_canon.starts_with(&root) {
-                    return Err(ToolError::permission(format!(
-                        "export.run: 绝对输出路径必须位于活动项目的 backups/exports 目录内：{raw}"
-                    )));
-                }
-
-                // 从已存在祖先逐级回溯到活动项目根，拒绝项目内任何符号链接或重解析点。
-                let mut walk = existing;
-                loop {
-                    let walk_canon = std::fs::canonicalize(walk).map_err(|e| {
-                        ToolError::internal(format!(
-                            "export.run: 无法解析输出路径 {}: {e}",
-                            walk.display()
-                        ))
-                    })?;
-                    let meta = std::fs::symlink_metadata(walk).map_err(|e| {
-                        ToolError::internal(format!(
-                            "export.run: 无法检查输出路径 {}: {e}",
-                            walk.display()
-                        ))
-                    })?;
-                    if walk_canon == root {
-                        if is_symlink_or_reparse_point(&meta)
-                            && walk
-                                .parent()
-                                .and_then(|p| std::fs::canonicalize(p).ok())
-                                .is_some_and(|p_canon| p_canon.starts_with(&root))
-                        {
-                            return Err(ToolError::permission(format!(
-                                "export.run: 导出路径包含符号链接或重解析点：{}",
-                                walk.display()
-                            )));
-                        }
-                        break;
-                    }
-                    if is_symlink_or_reparse_point(&meta) {
-                        return Err(ToolError::permission(format!(
-                            "export.run: 导出路径包含符号链接或重解析点：{}",
-                            walk.display()
-                        )));
-                    }
-                    let Some(parent) = walk.parent() else {
-                        return Err(ToolError::permission(format!(
-                            "export.run: 输出路径不在活动项目的受控导出目录内：{raw}"
-                        )));
-                    };
-                    walk = parent;
-                }
-
-                let mut resolved_parent = existing_canon;
-                for part in missing_tail.into_iter().rev() {
-                    resolved_parent.push(part);
-                }
-                let rel_from_root = resolved_parent.strip_prefix(&root).map_err(|_| {
-                    ToolError::permission(format!(
-                        "export.run: 绝对输出路径必须位于活动项目的 backups/exports 目录内：{raw}"
-                    ))
-                })?;
-                let mut rel_comps = rel_from_root.components();
-                let in_backups = component_matches_dir_name(rel_comps.next(), "backups");
-                let in_exports = component_matches_dir_name(rel_comps.next(), "exports");
-                if !in_backups || !in_exports {
-                    return Err(ToolError::permission(format!(
-                        "export.run: 绝对输出路径必须位于活动项目的 backups/exports 目录内：{raw}"
-                    )));
-                }
-                let sub_parts: Vec<&std::ffi::OsStr> = rel_comps
-                    .filter_map(|comp| match comp {
-                        Component::Normal(seg) => Some(seg),
-                        _ => None,
-                    })
-                    .collect();
-                let parent_dir = verify_controlled_subdir_chain(&exports_dir, &sub_parts)?;
-                parent_dir.join(raw_file_name)
+                resolve_absolute_export_path(&root, &exports_dir, raw, raw_path)?
             }
         }
     };
 
-    let file_name = candidate
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| ToolError::invalid_params("export.run: 输出路径缺少有效文件名"))?;
-    if crate::agent_gate_policy::is_windows_reserved_device_name(file_name) {
-        return Err(ToolError::invalid_params(format!(
-            "export.run: 输出文件名不允许使用 Windows 保留设备名：{file_name}"
-        )));
-    }
-    let ext = candidate.extension().and_then(|e| e.to_str()).unwrap_or("");
-    if !ext.eq_ignore_ascii_case("zip") {
-        return Err(ToolError::invalid_params(
-            "export.run: 输出文件必须使用 .zip 扩展名",
-        ));
-    }
-    let stem = file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or("");
-    if stem.trim().is_empty() {
-        return Err(ToolError::invalid_params(
-            "export.run: 输出文件名主干（stem）不能为空",
-        ));
-    }
-
-    let sidecar = crate::canon::export::sidecar_path(&candidate);
-    for (label, target) in [
-        ("导出目标", candidate.as_path()),
-        ("校验和文件", sidecar.as_path()),
-    ] {
-        match std::fs::symlink_metadata(target) {
-            Ok(_) => {
-                return Err(ToolError::invalid_params(format!(
-                    "export.run: {label}已存在，禁止覆写：{}",
-                    target.display()
-                )));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(ToolError::internal(format!(
-                    "export.run: 无法检查{label} {}: {e}",
-                    target.display()
-                )));
-            }
-        }
-    }
-
+    verify_export_target_filename_and_freshness(&candidate)?;
     Ok(candidate)
 }
 

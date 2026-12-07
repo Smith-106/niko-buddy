@@ -55,9 +55,17 @@ describe("lifecycle-flush", () => {
     })
     registerLifecycleFlush("good", okTask)
 
-    const result = await runLifecycleFlushes()
-    expect(result).toEqual({ total: 3, settled: 3, failed: 2, timedOut: false })
-    expect(okTask).toHaveBeenCalledTimes(1)
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+    try {
+      const result = await runLifecycleFlushes()
+      expect(result).toEqual({ total: 3, settled: 3, failed: 2, timedOut: false })
+      expect(okTask).toHaveBeenCalledTimes(1)
+      expect(warnSpy).toHaveBeenCalledTimes(2)
+      expect(warnSpy.mock.calls[0]?.[0]).toBe('[lifecycle-flush] task "bad-sync" failed:')
+      expect(warnSpy.mock.calls[1]?.[0]).toBe('[lifecycle-flush] task "bad-async" failed:')
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 
   it("并发调用去重复用同一次在途 Promise，结束后允许再次执行", async () => {
@@ -88,17 +96,24 @@ describe("lifecycle-flush", () => {
     registerLifecycleFlush("fast", async () => undefined)
     registerLifecycleFlush("hang", () => new Promise<void>(() => {}))
 
-    const flushPromise = runLifecycleFlushes({ timeoutMs: 250 })
-    await vi.advanceTimersByTimeAsync(250)
-    const timedOutResult = await flushPromise
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+    try {
+      const flushPromise = runLifecycleFlushes({ timeoutMs: 250 })
+      await vi.advanceTimersByTimeAsync(250)
+      const timedOutResult = await flushPromise
 
-    expect(timedOutResult).toEqual({
-      total: 2,
-      settled: 1,
-      failed: 0,
-      timedOut: true,
-    })
-    expect(clearSpy).toHaveBeenCalled()
+      expect(timedOutResult).toEqual({
+        total: 2,
+        settled: 1,
+        failed: 0,
+        timedOut: true,
+      })
+      expect(clearSpy).toHaveBeenCalled()
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      expect(warnSpy).toHaveBeenCalledWith("[lifecycle-flush] timed out after 250ms (1/2 settled, 0 failed)")
+    } finally {
+      warnSpy.mockRestore()
+    }
 
     // 若未超时即全部完成，同样应清理定时器且 timedOut=false
     __resetLifecycleFlushesForTest()

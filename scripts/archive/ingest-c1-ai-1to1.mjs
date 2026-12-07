@@ -10,7 +10,7 @@
  * 用法：node scripts/ingest-c1-ai-1to1.mjs  （在 hub 根执行，路径硬编码）
  * 幂等：重跑前先清 ai/batch-20260910-c1-ai 与 manifest 中该批条目。
  */
-import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, statSync } from "node:fs"
+import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 
 const HUB = resolve(process.cwd())

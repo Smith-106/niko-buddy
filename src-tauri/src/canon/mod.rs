@@ -19,6 +19,7 @@ pub mod rerank_local;
 pub mod search;
 pub mod search_scoring;
 pub mod store;
+pub mod store_helpers;
 pub mod store_in_memory;
 pub mod store_memory;
 pub mod store_merge;

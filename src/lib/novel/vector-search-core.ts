@@ -4,9 +4,11 @@ import type { EmbeddingConfig } from "@/types/app-config"
 import { getWikiStorePort } from "./host-port"
 import { getFileStem } from "@/lib/path-utils"
 import { flattenMdFilesBase, isDraftChapterFile } from "./chapter-utils"
-import { ENTITY_SUBDIRS } from "./entity-subdir-resolver"
-import { sanitizeEntitySlug } from "./graph-adapter"
+import { sanitizeEntitySlug } from "./entity-slug"
+import { VECTOR_WIKI_DIRS } from "./vector-wiki-dirs"
 import { parseFrontmatter } from "@/lib/frontmatter"
+
+export { VECTOR_WIKI_DIRS } from "./vector-wiki-dirs"
 
 /**
  * P1-IMP-14 (PAT-G2 孪生归一): 向量检索共享核心。
@@ -30,23 +32,6 @@ import { parseFrontmatter } from "@/lib/frontmatter"
  * 若核心挂在 search-adapter 导出面上，两处既有 spec 会拿到 undefined。
  * 本模块无既有 mock 覆盖，两侧孪生共用同一份真实实现。
  */
-
-/**
- * probe 候选目录（声明序即优先级；14 目录 = entities 顶层 + 5 个实体子目录 + chapters + memory + outlines + 5 个通用目录）——
- * 两孪生与 searchWiki 共享单一常量，避免对 entities/<subdir>、chapters、memory 与 outlines 失明。
- */
-export const VECTOR_WIKI_DIRS: readonly string[] = [
-  "entities",
-  ...ENTITY_SUBDIRS.map((sub) => `entities/${sub}`),
-  "chapters",
-  "memory",
-  "outlines",
-  "concepts",
-  "sources",
-  "synthesis",
-  "comparison",
-  "queries",
-]
 
 /** 标题三级回退：Markdown H1 → frontmatter title → 兜底 slug。 */
 export function extractTitle(content: string, fallback: string): string {

@@ -46,8 +46,8 @@ export async function runLifecycleFlushes(
     return inFlightPromise
   }
 
-  const tasks = Array.from(registry.values())
-  const total = tasks.length
+  const entries = Array.from(registry.entries())
+  const total = entries.length
   const timeoutMs = Math.max(0, options?.timeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS)
 
   const execute = (async (): Promise<LifecycleFlushResult> => {
@@ -57,11 +57,12 @@ export async function runLifecycleFlushes(
     let timer: ReturnType<typeof setTimeout> | null = null
 
     const allWork = Promise.allSettled(
-      tasks.map(async (fn) => {
+      entries.map(async ([id, fn]) => {
         try {
           await fn()
           settledCount += 1
-        } catch {
+        } catch (err) {
+          console.warn(`[lifecycle-flush] task "${id}" failed:`, err)
           settledCount += 1
           failedCount += 1
         }
@@ -78,6 +79,11 @@ export async function runLifecycleFlushes(
 
     const timeoutPromise = new Promise<LifecycleFlushResult>((resolve) => {
       timer = setTimeout(() => {
+        if (!finished) {
+          console.warn(
+            `[lifecycle-flush] timed out after ${timeoutMs}ms (${settledCount}/${total} settled, ${failedCount} failed)`,
+          )
+        }
         resolve({
           total,
           settled: settledCount,

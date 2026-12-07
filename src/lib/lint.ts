@@ -3,10 +3,9 @@ import { streamChatManaged } from "@/lib/llm-stream"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
-import { useActivityStore } from "@/stores/activity-store"
 import { getFileName, getRelativePath, normalizePath } from "@/lib/path-utils"
 import { buildLanguageDirective } from "@/lib/output-language"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getActivityStorePort, getOptionalWikiState } from "@/lib/novel/host-port"
 import { buildContextPack, contextPackToPrompt } from "@/lib/novel/context-engine"
 import i18n from "@/i18n"
 
@@ -325,7 +324,7 @@ export async function runSemanticLint(
   options: SemanticLintOptions = {},
 ): Promise<LintResult[]> {
   const pp = normalizePath(projectPath)
-  const activity = useActivityStore.getState()
+  const activity = getActivityStorePort().getState()
   const activityId = activity.addItem({
     type: "lint",
     title: "语义连贯性检查",
@@ -380,9 +379,10 @@ export async function runSemanticLint(
 
   activity.updateItem(activityId, { detail: "正在进行语义分析..." })
 
-  const novelMode = useWikiStore.getState().novelMode
+  const wikiState = getOptionalWikiState()
+  const novelMode = wikiState?.novelMode ?? false
   // P2-IMP-07: hardInject 渲染门穿参（flag 默认 false → 缺省即关，零行为变化）。
-  const hardInjectEnabled = useWikiStore.getState().novelConfig.hardInjectEnabled
+  const hardInjectEnabled = wikiState?.novelConfig.hardInjectEnabled
   const prompt = novelMode && options.chapterContent?.trim()
     ? await buildSemanticNovelPrompt(pp, options.chapterContent, options.chapterNumber, hardInjectEnabled)
     : buildSemanticWikiPrompt(summaries)

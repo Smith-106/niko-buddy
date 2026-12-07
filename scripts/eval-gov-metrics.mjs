@@ -333,6 +333,7 @@ function evaluateCorpusAtmosphereCase(seedCase, snap, options) {
     const retrieved = retrieveKbReferences(options.kbView, {
       query,
       intent: String(seedCase.intent ?? "style"),
+      projectGenre,
     })
     if ((retrieved?.kbReferences ?? []).some((ref) => entryMatchesAiCorpusTarget(ref, targetPath, baseName))) {
       return { violated: true, rank: 1, reason: `corpus-sample-leaked:${targetPath}` }

@@ -5,6 +5,8 @@ import { logger, toErrorMessage, uniqueNonEmpty } from "@/lib/utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import { withProjectLock } from "./novel-locks"
 import { resolveEntityPath } from "./entity-subdir-resolver"
+import { sanitizeEntitySlug } from "./entity-slug"
+import { NOVEL_RELATION_LABELS, type NovelNodeType } from "./graph-labels"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import type { NarrativeEvent } from "./event-causality"
 import type { WikiUpdatePatch, WikiUpdateEntry } from "./chapter-ingest-output"
@@ -24,20 +26,8 @@ export interface NovelGraphEdge {
   confidence?: number
 }
 
-export type NovelNodeType =
-  | "character"
-  | "location"
-  | "organization"
-  | "item"
-  | "event"
-  | "chapter"
-  | "outline"
-  | "foreshadowing"
-  | "secret"
-  | "conflict"
-  | "timeline-point"
-  | "canon-rule"
-  | "concept"
+export { sanitizeEntitySlug } from "./entity-slug"
+export { NOVEL_NODE_TYPE_LABELS, NOVEL_RELATION_LABELS, type NovelNodeType } from "./graph-labels"
 
 function normalizeCharacterAliases(snapshot: ChapterSnapshot): Record<string, string[]> | undefined {
   if (!snapshot.characterAliases) return undefined
@@ -123,43 +113,6 @@ export function canonicalizeSnapshotCharacters(snapshot: ChapterSnapshot): Chapt
     characterDetails,
     graphNodes: uniqueNonEmpty(snapshot.graphNodes.map((node) => canonicalizeGraphNodeId(snapshot, node))),
   }
-}
-
-export const NOVEL_NODE_TYPE_LABELS: Record<NovelNodeType, string> = {
-  character: "人物",
-  location: "地点",
-  organization: "组织",
-  item: "物品",
-  event: "事件",
-  chapter: "章节",
-  outline: "大纲",
-  foreshadowing: "伏笔",
-  secret: "秘密",
-  conflict: "冲突",
-  "timeline-point": "时间点",
-  "canon-rule": "正史规则",
-  concept: "概念",
-}
-
-export const NOVEL_RELATION_LABELS: Record<string, string> = {
-  APPEARS_IN: "出场于",
-  HAPPENS_IN: "发生于",
-  BELONGS_TO: "属于",
-  HAS_ITEM: "持有",
-  ENEMY_OF: "敌对",
-  ALLY_OF: "合作",
-  SUSPECTS: "怀疑",
-  HIDES_FROM: "隐瞒",
-  KNOWS: "知道",
-  DOES_NOT_KNOW: "不知道",
-  ADVANCES_FORESHADOWING: "推进伏笔",
-  RESOLVES_FORESHADOWING: "回收伏笔",
-  CREATES_FORESHADOWING: "新增伏笔",
-  CAUSES: "导致",
-  REVEALS: "揭示",
-  AFFECTS: "影响",
-  LOCATED_AT: "位于",
-  INVOLVES: "涉及",
 }
 
 export function snapshotToGraphNodes(snapshot: ChapterSnapshot): NovelGraphNode[] {
@@ -466,23 +419,7 @@ function nodeIdToSlug(nodeId: string): string {
  * Defense-in-depth (the Rust-side containment guard, SEC-005) is tracked
  * separately; this is the TS-side boundary.
  */
-export function sanitizeEntitySlug(raw: string): string {
-  let slug = (raw ?? "").trim()
-  // Strip path separators, parent-dir traversal, null bytes, and control chars.
-  slug = slug.replace(/[\/\\]/g, "").replace(/\.\.+/g, ".").replace(/[\x00-\x1f]/g, "")
-  // Strip a leading Windows drive-letter prefix (e.g. "C:" / "D:") so it cannot
-  // form an absolute path after a later segment is appended.
-  slug = slug.replace(/^[a-zA-Z]:/, "")
-  // Collapse any residual leading dots/colons that could still trick a path join.
-  slug = slug.replace(/^[.:]+/, "")
-  // Map empty/whitespace-only (or names that were entirely path chars) to a
-  // stable fallback so the file path is never `${entitiesDir}/.md`.
-  if (!slug) {
-    slug = "unnamed-entity"
-  }
-  return slug
-}
-
+// sanitizeEntitySlug 已下沉至 `./entity-slug`（与 kernel/index.ts 共享无环实现），上方重导出保持兼容。
 function snapshotSourceFileName(chapterNumber: number): string {
   if (chapterNumber < 0) {
     return `outline-${String(Math.abs(chapterNumber)).padStart(3, "0")}.snapshot.json`

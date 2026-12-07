@@ -1,11 +1,10 @@
 import { readFile, listDirectory } from "@/commands/fs"
 import { parseFrontmatter } from "./frontmatter"
-import { useWikiStore, type EmbeddingConfig, type LlmConfig, type RerankConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig, LlmConfig, RerankConfig } from "@/stores/wiki-store"
+import { getOptionalWikiState } from "@/lib/novel/host-port"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath, getFileStem } from "@/lib/path-utils"
-import { isDraftChapterFile } from "./novel/chapter-utils"
-import { sanitizeEntitySlug } from "./novel/graph-adapter"
-import { VECTOR_WIKI_DIRS } from "./novel/vector-search-core"
+import { isDraftChapterFile, sanitizeEntitySlug, VECTOR_WIKI_DIRS } from "./novel/kernel"
 import { toErrorMessage } from "@/lib/utils"
 
 /**
@@ -410,7 +409,7 @@ export async function searchWiki(
   let wikiFiles: FileNode[] = []
   try {
     // G8 (39 号修复): dataVersion 变化 (应用内写 wiki) → 整体失效
-    const dataVersion = useWikiStore.getState().dataVersion
+    const dataVersion = getOptionalWikiState()?.dataVersion ?? 0
     if (dataVersion !== wikiCacheDataVersion) {
       wikiContentCache.clear()
       wikiTreeCache.clear()
@@ -438,11 +437,11 @@ export async function searchWiki(
   //    pages that token search missed. We do NOT add to results' score
   //    here — that's done in the RRF step below.
   let vectorRank = new Map<string, number>()
-  const offlineMode = options.offlineMode ?? useWikiStore.getState().offlineMode
+  const offlineMode = options.offlineMode ?? getOptionalWikiState()?.offlineMode ?? false
   if (options.includeVector !== false && !offlineMode) {
     try {
-      const embCfg = options.embeddingConfig ?? useWikiStore.getState().embeddingConfig
-      if (embCfg.enabled && embCfg.model) {
+      const embCfg = options.embeddingConfig ?? getOptionalWikiState()?.embeddingConfig
+      if (embCfg?.enabled && embCfg.model) {
         const { searchByEmbedding } = await import("@/lib/embedding")
         const vectorResults = options.offlineMode !== undefined
           ? await searchByEmbedding(pp, query, embCfg, 10, { offlineMode })

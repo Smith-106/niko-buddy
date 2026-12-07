@@ -12,7 +12,7 @@ export { buildDeAiRewriteMessages, buildDeAiEditMessages, buildQmQuaiSystemPromp
 export type { DeAiMode, DeAiDetectionHit, DeAiDetectResult, DeAiSpanEdit, DeAiSpanApplyResult, DeAiEditPlanParseResult, DeAiEditError, UnifiedDeAiRuntimeResult } from "../de-ai-adapter"
 export { acceptAllDeAiBatchDrafts, acceptDeAiBatchDraft, loadDeAiBatchState, rejectDeAiBatchDraft, runDeAiBatch } from "../de-ai-batch"
 export type { DeAiBatchOptions, DeAiBatchProgress, DeAiBatchSummary } from "../de-ai-batch"
-export { CHINESE_NOVEL_DE_AI_RULES, DE_AI_CATEGORIES, DE_AI_SEVERITIES, DE_AI_STRUCTURED_RULES, HUMANIZER_CAVITY_GUARD, filterRulesBySeverity, getGenreBaseline } from "../de-ai-rules"
+export { CHINESE_NOVEL_DE_AI_RULES, DE_AI_CATEGORIES, DE_AI_SEVERITIES, DE_AI_STRUCTURED_RULES, HUMANIZER_CAVITY_GUARD, buildStructuredDeAiRules, filterRulesBySeverity, getGenreBaseline } from "../de-ai-rules"
 export type { DeAiCategory, DeAiSeverity, DeAiStructuredRule, GenreBaseline, WebNovelGenre } from "../de-ai-rules"
 export { BUILT_IN_DE_AI_SKILLS, createBlankProjectDeAiSkill, deAiSkillToUserSkill, deleteProjectDeAiSkill, getAllDeAiSkills, isDeAiSkillConfigCorruptError, loadDeAiSkillConfig, normalizeDeAiSkillConfig, recreateDeAiSkillConfig, resetBuiltInDeAiSkill, resolveAvailableDeAiSkills, resolveEffectiveDeAiSkill, restoreDeAiSkillConfigFromBackup, saveDeAiSkillConfig, setDeAiSkillEnabled, setDefaultDeAiSkill, updateDeAiSkill } from "../de-ai-skill-library"
 export type { DeAiSkill, DeAiSkillConfig } from "../de-ai-skill-library"

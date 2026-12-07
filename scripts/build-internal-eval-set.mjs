@@ -172,7 +172,6 @@ function assertSet(queries, view) {
   )
   for (const row of queries) {
     if (corpusNames.has(row.gold)) fail(1, `gold 落 corpus 集合（禁止）：${row.gold}`)
-    const q = row.query.toLowerCase()
     if (goldenCollision(row.query, goldenTexts) !== null) {
       fail(1, `query 与 golden-34 文本重叠（非同源性破坏）：${row.query}`)
     }

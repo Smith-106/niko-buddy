@@ -13,7 +13,7 @@
  */
 
 import { readFile, writeFileAtomic } from "@/commands/fs"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getWikiStorePort } from "@/lib/novel/host-port"
 import { normalizePath } from "@/lib/path-utils"
 import { getProjectPathById } from "@/lib/project-identity"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
@@ -300,7 +300,7 @@ async function processNext(projectId: string): Promise<void> {
   await saveQueue(pp)
   if (currentProjectId !== projectId) return
 
-  const llmConfig = resolveDefaultModel(useWikiStore.getState().llmConfig)
+  const llmConfig = resolveDefaultModel(getWikiStorePort().getState().llmConfig)
 
   if (!hasUsableLlm(llmConfig)) {
     next.status = "failed"
@@ -323,7 +323,7 @@ async function processNext(projectId: string): Promise<void> {
     queue = queue.filter((t) => t.id !== next.id)
     await saveQueue(pp)
     // Notify rest of app that wiki tree changed.
-    useWikiStore.getState().bumpDataVersion()
+    getWikiStorePort().getState().bumpDataVersion()
 
   } catch (err) {
     if (currentProjectId !== projectId) return

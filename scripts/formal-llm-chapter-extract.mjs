@@ -13,7 +13,7 @@
  * Env:
  *   STEP0_REAL_LLM_KEY / STEP0_REAL_LLM_BASE / STEP0_REAL_LLM_MODEL
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, copyFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs"
 import { join, resolve, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 

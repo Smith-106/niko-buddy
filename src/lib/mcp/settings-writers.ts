@@ -17,7 +17,7 @@
  * 没有写入器，就是登记错了——`assertWritersCoverWritableKeys` 会在模块加载时炸。
  */
 
-import { useWikiStore } from "@/stores/wiki-store"
+import { getWikiStorePort } from "@/lib/novel/host-port"
 import {
   saveAiChatModel,
   saveDefaultLlmModel,
@@ -56,82 +56,82 @@ const WRITERS: ReadonlyMap<string, SettingWriter> = new Map<string, SettingWrite
   [
     "niko-buddy-ui-font-size-scale",
     {
-      read: () => useWikiStore.getState().uiFontSizeScale,
+      read: () => getWikiStorePort().getState().uiFontSizeScale,
       write: async (value) => {
         const scale = asNumber(value)
         // 与设置页保存路径一致：先落 app-state 镜像，再走 store setter
         // （后者同时写 localStorage 并更新内存态）。
         await saveUiFontSizeScale(scale)
-        useWikiStore.getState().setUiFontSizeScale(scale)
-        return useWikiStore.getState().uiFontSizeScale
+        getWikiStorePort().getState().setUiFontSizeScale(scale)
+        return getWikiStorePort().getState().uiFontSizeScale
       },
     },
   ],
   [
     "niko-buddy-focus-mode",
     {
-      read: () => useWikiStore.getState().focusMode,
+      read: () => getWikiStorePort().getState().focusMode,
       write: async (value) => {
-        useWikiStore.getState().setFocusMode(asBoolean(value))
-        return useWikiStore.getState().focusMode
+        getWikiStorePort().getState().setFocusMode(asBoolean(value))
+        return getWikiStorePort().getState().focusMode
       },
     },
   ],
   [
     "niko-buddy-chat-dock-position",
     {
-      read: () => useWikiStore.getState().chatDockPosition,
+      read: () => getWikiStorePort().getState().chatDockPosition,
       write: async (value) => {
-        useWikiStore.getState().setChatDockPosition(asString(value) as "bottom" | "right")
-        return useWikiStore.getState().chatDockPosition
+        getWikiStorePort().getState().setChatDockPosition(asString(value) as "bottom" | "right")
+        return getWikiStorePort().getState().chatDockPosition
       },
     },
   ],
   [
     "niko-buddy-offline-mode",
     {
-      read: () => useWikiStore.getState().offlineMode,
+      read: () => getWikiStorePort().getState().offlineMode,
       write: async (value) => {
-        useWikiStore.getState().setOfflineMode(asBoolean(value))
-        return useWikiStore.getState().offlineMode
+        getWikiStorePort().getState().setOfflineMode(asBoolean(value))
+        return getWikiStorePort().getState().offlineMode
       },
     },
   ],
   [
     "theme",
     {
-      read: () => useWikiStore.getState().theme,
+      read: () => getWikiStorePort().getState().theme,
       write: async (value) => {
         const theme = asString(value) as ThemeMode
         await saveTheme(theme)
-        useWikiStore.getState().setTheme(theme)
+        getWikiStorePort().getState().setTheme(theme)
         // 只改 store 不改 DOM 等于没生效——applyTheme 才是让界面真正换肤的那一步。
         applyTheme(theme)
-        return useWikiStore.getState().theme
+        return getWikiStorePort().getState().theme
       },
     },
   ],
   [
     "defaultLlmModel",
     {
-      read: () => useWikiStore.getState().defaultLlmModel,
+      read: () => getWikiStorePort().getState().defaultLlmModel,
       write: async (value) => {
         const model = asString(value)
         await saveDefaultLlmModel(model)
-        useWikiStore.getState().setDefaultLlmModel(model)
-        return useWikiStore.getState().defaultLlmModel
+        getWikiStorePort().getState().setDefaultLlmModel(model)
+        return getWikiStorePort().getState().defaultLlmModel
       },
     },
   ],
   [
     "aiChatModel",
     {
-      read: () => useWikiStore.getState().aiChatModel,
+      read: () => getWikiStorePort().getState().aiChatModel,
       write: async (value) => {
         const model = asString(value)
         await saveAiChatModel(model)
-        useWikiStore.getState().setAiChatModel(model)
-        return useWikiStore.getState().aiChatModel
+        getWikiStorePort().getState().setAiChatModel(model)
+        return getWikiStorePort().getState().aiChatModel
       },
     },
   ],

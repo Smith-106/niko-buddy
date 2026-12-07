@@ -122,7 +122,7 @@ async function doFlushJsonlBuffer<T>(
   const toFlush = buffer.splice(0, buffer.length)
   try {
     const fs = await import("@/commands/fs")
-    const { splitJsonlLines, writeJsonlWithRotation } = await import("@/lib/novel/jsonl-rotation")
+    const { splitJsonlLines, writeJsonlWithRotation } = await import("@/lib/novel/kernel")
     let baseLines = cachedActiveLines.get(key)
     if (baseLines === undefined) {
       let existing = ""

@@ -11,11 +11,8 @@
  *
  * 只生成骨架，不调用 LLM；快照由 formal-llm-chapter-extract.mjs 后续生成。
  */
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs"
-import { join, resolve, dirname, basename } from "node:path"
-import { fileURLToPath } from "node:url"
-import { createRequire } from "node:module"
-const require = createRequire(import.meta.url)
+import { writeFileSync, existsSync, mkdirSync } from "node:fs"
+import { join, resolve, basename } from "node:path"
 
 // 用 node:zlib 不需要额外依赖；epub 是 zip。用内置无 zip 库时回退到命令行？
 // 直接用纯 JS：读 epub 需要 unzip —— 用 python 子进程更稳（Windows 环境 zip 库可用）。

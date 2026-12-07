@@ -290,6 +290,7 @@ pub fn journal_line(entry: &SyncJournalEntry) -> Result<String, String> {
 /// `nb:github:<account>`，否则**配置期**即拒绝（[`validate_github_config`]）。
 #[tauri::command]
 pub async fn sync_configure(project_path: String, config: SyncConfigFile) -> Result<(), String> {
+    crate::app_lock::require_unlocked_async().await?;
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     if config.is_local() {
         let local = config
@@ -320,6 +321,7 @@ pub async fn sync_configure(project_path: String, config: SyncConfigFile) -> Res
 /// 可选，只接受 15 / 30 / 60 三档（[`validate_schedule`]）。
 #[tauri::command]
 pub async fn sync_config_read(project_path: String) -> Result<Option<SyncConfigFile>, String> {
+    crate::app_lock::require_unlocked_async().await?;
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("sync_config_read", || {
@@ -333,6 +335,7 @@ pub async fn sync_config_read(project_path: String) -> Result<Option<SyncConfigF
 /// 连接测试。凭据不可用时**不降级**：直接回报不可用并要求关闭该目标。
 #[tauri::command]
 pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
+    crate::app_lock::require_unlocked_async().await?;
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     crate::panic_guard::run_guarded_async("sync_test", async move {
         let project_for_load = PathBuf::from(&project_path);
@@ -404,6 +407,7 @@ pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
 /// 传输状态（不触网）。
 #[tauri::command]
 pub async fn sync_status(project_path: String) -> Result<SyncStatus, String> {
+    crate::app_lock::require_unlocked_async().await?;
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("sync_status", || status_impl(Path::new(&project_path)))
@@ -427,6 +431,7 @@ pub async fn sync_push(
     artifact_path: String,
     device_id: String,
 ) -> Result<SyncPushResult, String> {
+    crate::app_lock::require_unlocked_async().await?;
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     crate::fs_scope::assert_path(Path::new(&artifact_path), crate::fs_scope::Access::Read)?;
     crate::panic_guard::run_guarded_async("sync_push", async move {
@@ -700,6 +705,7 @@ pub async fn sync_pull(
     manifest_id: String,
     device_id: String,
 ) -> Result<SyncPullResult, String> {
+    crate::app_lock::require_unlocked_async().await?;
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     crate::panic_guard::run_guarded_async("sync_pull", async move {
         let timestamp = now_ts();
@@ -1062,6 +1068,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 /// 列出本地冲突副本（默认裁决恒为「保留两者」）。
 #[tauri::command]
 pub async fn sync_conflicts(project_path: String) -> Result<Vec<SyncConflict>, String> {
+    crate::app_lock::require_unlocked_async().await?;
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("sync_conflicts", || {
@@ -1083,6 +1090,7 @@ pub const BATCH_DETAIL_LIMIT: usize = 20;
 /// → `base_available = false`（**不迁移、不重写历史批次**）。
 #[tauri::command]
 pub async fn sync_batches(project_path: String) -> Result<Vec<SyncBatch>, String> {
+    crate::app_lock::require_unlocked_async().await?;
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("sync_batches", || {
@@ -1110,6 +1118,7 @@ pub async fn sync_apply_per_item_decision(
     actor: String,
     items: Vec<SyncItemDecisionRequest>,
 ) -> Result<Vec<SyncItemDecisionResult>, String> {
+    crate::app_lock::require_unlocked_async().await?;
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("sync_apply_per_item_decision", || {
@@ -2648,6 +2657,59 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[tokio::test]
+    async fn sync_commands_reject_when_app_locked() {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let cfg = SyncConfigFile {
+            endpoint: "local".to_string(),
+            root: String::new(),
+            credential_ref: String::new(),
+            enabled: true,
+            github: None,
+            local: None,
+            schedule: None,
+        };
+        let p = "nonexistent-project-path".to_string();
+        let results: [(&str, Option<String>); 9] = [
+            ("sync_configure", sync_configure(p.clone(), cfg).await.err()),
+            ("sync_config_read", sync_config_read(p.clone()).await.err()),
+            ("sync_test", sync_test(p.clone()).await.err()),
+            ("sync_status", sync_status(p.clone()).await.err()),
+            (
+                "sync_push",
+                sync_push(p.clone(), "a".into(), "d".into()).await.err(),
+            ),
+            (
+                "sync_pull",
+                sync_pull(p.clone(), "m".into(), "d".into()).await.err(),
+            ),
+            ("sync_conflicts", sync_conflicts(p.clone()).await.err()),
+            ("sync_batches", sync_batches(p.clone()).await.err()),
+            (
+                "sync_apply_per_item_decision",
+                sync_apply_per_item_decision(
+                    p,
+                    "m".into(),
+                    1,
+                    "pull".into(),
+                    "2026-01-01T00:00:00Z".into(),
+                    "d".into(),
+                    "a".into(),
+                    vec![],
+                )
+                .await
+                .err(),
+            ),
+        ];
+        for (name, err_opt) in results {
+            let err = err_opt.unwrap_or_default();
+            assert!(
+                err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+                "{name} must reject with APP_LOCK_LOCKED_ERR, got: {err:?}"
+            );
+        }
     }
 }
 

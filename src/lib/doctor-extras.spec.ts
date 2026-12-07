@@ -7,49 +7,79 @@ const fsMocks = vi.hoisted(() => ({
   readFile: vi.fn<(p: string) => Promise<string>>(async () => ""),
 }))
 
-vi.mock("@/commands/fs", () => ({
-  listDirectory: fsMocks.listDirectory,
-  readFile: fsMocks.readFile,
-}))
-vi.mock("@/lib/novel/canon-dual-write", () => ({ getCanonRevision: vi.fn(async () => 3) }))
-vi.mock("@/lib/novel/fts-index", () => ({
-  loadFtsIndex: vi.fn(async () => ({ version: 1, docs: {}, postings: {} })),
-  rebuildWikiFtsIndex: vi.fn(async () => ({ indexed: 2, errors: [] as string[] })),
-}))
-vi.mock("@/lib/novel/fanfic-canon-import", () => ({
-  loadFanficMergeProposal: vi.fn(async () => null),
-}))
-vi.mock("@/lib/novel/interactive-io", () => ({ loadInteractiveGraph: vi.fn(async () => null) }))
-vi.mock("@/lib/novel/interactive-film-graph", () => ({ validateInteractiveGraph: vi.fn(() => []) }))
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    listDirectory: fsMocks.listDirectory,
+    readFile: fsMocks.readFile,
+  }
+})
+vi.mock("@/lib/novel/canon-dual-write", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon-dual-write")>()
+  return { ...actual, getCanonRevision: vi.fn(async () => 3) }
+})
+vi.mock("@/lib/novel/fts-index", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/fts-index")>()
+  return {
+    ...actual,
+    loadFtsIndex: vi.fn(async () => ({ version: 1, docs: {}, postings: {} })),
+    rebuildWikiFtsIndex: vi.fn(async () => ({ indexed: 2, errors: [] as string[] })),
+  }
+})
+vi.mock("@/lib/novel/fanfic-canon-import", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/fanfic-canon-import")>()
+  return { ...actual, loadFanficMergeProposal: vi.fn(async () => null) }
+})
+vi.mock("@/lib/novel/interactive-io", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/interactive-io")>()
+  return { ...actual, loadInteractiveGraph: vi.fn(async () => null) }
+})
+vi.mock("@/lib/novel/interactive-film-graph", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/interactive-film-graph")>()
+  return { ...actual, validateInteractiveGraph: vi.fn(() => []) }
+})
 vi.mock("@/lib/novel/volume", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/volume")>()
   return { ...actual, getChapterVolumes: vi.fn(async () => [{ volumeNumber: 2, title: "卷二", summary: "", chapterRangeStart: 1, chapterRangeEnd: 10 }]) }
 })
-vi.mock("@/lib/novel/novel-session-status", () => ({
-  loadNovelSessionStatus: vi.fn(async () => ({
-    current_task: { task_id: "t1", status: "running", chapter_number: 5 },
-    stage_metrics: [
-      { stage: "write_llm", tokenCost: 100, latencyMs: 50 },
-      { stage: "six_dim", tokenCost: 200, latencyMs: 70 },
-    ],
-  })),
-}))
-vi.mock("@/lib/embedding", () => ({
-  triggerIdleCompaction: vi.fn(async () => ({ chunks_compacted: 1, old_fragments_cleared: 0 })),
-  listExpectedVectorPageIds: vi.fn(async () => []),
-  vectorReconcilePages: vi.fn(async () => ({
-    deleted_pages: [],
-    missing_pages: [],
-    unchanged_pages: [],
-    failed_pages: [],
-    drifted: 0,
-    pending_consumed: 0,
-    skipped: true,
-  })),
-}))
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async () => ({ skipped: true, deleted_pages: [], upserted_pages: [], failed_pages: [] })),
-}))
+vi.mock("@/lib/novel/novel-session-status", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/novel-session-status")>()
+  return {
+    ...actual,
+    loadNovelSessionStatus: vi.fn(async () => ({
+      current_task: { task_id: "t1", status: "running", chapter_number: 5 },
+      stage_metrics: [
+        { stage: "write_llm", tokenCost: 100, latencyMs: 50 },
+        { stage: "six_dim", tokenCost: 200, latencyMs: 70 },
+      ],
+    })),
+  }
+})
+vi.mock("@/lib/embedding", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/embedding")>()
+  return {
+    ...actual,
+    triggerIdleCompaction: vi.fn(async () => ({ chunks_compacted: 1, old_fragments_cleared: 0 })),
+    listExpectedVectorPageIds: vi.fn(async () => []),
+    vectorReconcilePages: vi.fn(async () => ({
+      deleted_pages: [],
+      missing_pages: [],
+      unchanged_pages: [],
+      failed_pages: [],
+      drifted: 0,
+      pending_consumed: 0,
+      skipped: true,
+    })),
+  }
+})
+vi.mock("@tauri-apps/api/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tauri-apps/api/core")>()
+  return {
+    ...actual,
+    invoke: vi.fn(async () => ({ skipped: true, deleted_pages: [], upserted_pages: [], failed_pages: [] })),
+  }
+})
 
 import {
   collectDoctorExtras,

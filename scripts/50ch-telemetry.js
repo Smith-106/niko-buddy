@@ -33,7 +33,6 @@
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
 import process from "node:process"
 import {
   DEFAULT_TOKEN_HARD_CAP_TOKENS,
@@ -44,8 +43,6 @@ import {
   compareStageBudgets,
   checkChapterWallclockGate,
 } from "../src/test-helpers/eval/budget-counters.ts"
-
-const SCRIPT_DIR = fileURLToPath(new URL(".", import.meta.url))
 
 function parseArgs(argv) {
   const args = { inputs: [], project: null, budgets: null, json: null, strict: false, help: false }

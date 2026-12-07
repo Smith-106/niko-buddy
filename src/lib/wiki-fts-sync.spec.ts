@@ -6,11 +6,7 @@ const mocks = vi.hoisted(() => ({
   failImport: false,
 }))
 
-vi.mock("@/lib/novel/wiki-fts-native", () => {
-  const target = {
-    upsertWikiFtsNative: mocks.upsertWikiFtsNative,
-    deleteWikiFtsNative: mocks.deleteWikiFtsNative,
-  }
+function createWikiFtsNativeProxy<T extends Record<string, unknown>>(target: T): T {
   return new Proxy(target, {
     get(t, prop) {
       if (prop === "then") return undefined
@@ -23,9 +19,23 @@ vi.mock("@/lib/novel/wiki-fts-native", () => {
       ) {
         return "not-a-function"
       }
-      return (t as Record<string, unknown>)[prop as string]
+      if (prop === "upsertWikiFtsNative") return mocks.upsertWikiFtsNative
+      if (prop === "deleteWikiFtsNative") return mocks.deleteWikiFtsNative
+      return Reflect.get(t, prop)
     },
   })
+}
+
+vi.mock("@/lib/novel/wiki-fts-native", () =>
+  createWikiFtsNativeProxy({
+    upsertWikiFtsNative: mocks.upsertWikiFtsNative,
+    deleteWikiFtsNative: mocks.deleteWikiFtsNative,
+  }),
+)
+
+vi.mock("@/lib/novel/kernel", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>()
+  return createWikiFtsNativeProxy(actual)
 })
 
 import {

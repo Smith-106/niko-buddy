@@ -14,7 +14,7 @@ import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 // `await import("@/lib/project-store")` from UI; routing it through domain
 // barrels (@/lib/novel/governance or @/lib/novel/pipeline) pulls heavy graphs
 // (e.g. accept-draft-with-ingest / draft-manager / openkb-linter) into the deferred path.
-import { assertInvariantsNotDisabled, pickInvariantOverrides } from "@/lib/novel/kb-governance"
+import { assertInvariantsNotDisabled, pickInvariantOverrides, sanitizeJournalTtlMs } from "@/lib/novel/kernel"
 import { createDirectory, readFile, writeFile, writeFileAtomic, fileExists } from "@/commands/fs"
 import {
   isOsVaultAvailable,
@@ -22,8 +22,6 @@ import {
   resolveApiKeysInObject,
   sealApiKeysInObject,
 } from "@/lib/credential-ref-helpers"
-// F12：TTL sanitize 真源收敛到 stage-output-journal（与全局 setter 同一谓词，消灭双链不对称；保持叶子导入避免拉入 pipeline barrel）。
-import { sanitizeJournalTtlMs } from "@/lib/novel/stage-output-journal"
 import { canonicalProjectPath, removeProjectFromRegistry } from "@/lib/project-identity"
 import {
   LAST_PROJECT_KEY,
@@ -888,7 +886,7 @@ export async function loadMaxHistoryMessages(_projectId?: string, _projectPath?:
 
 // F12：sanitizeJournalTtlMs 真源已迁至 stage-output-journal（全局/per-project 同谓词）。
 // 本地 re-export 保留既有导入面零破坏（project-store.spec 既有引用不改）。
-export { sanitizeJournalTtlMs } from "@/lib/novel/stage-output-journal"
+export { sanitizeJournalTtlMs } from "@/lib/novel/kernel"
 
 /**
  * 已发出过 `writingModel` 废弃提示的作用域集合（进程内去重）。

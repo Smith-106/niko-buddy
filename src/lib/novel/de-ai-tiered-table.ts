@@ -17,8 +17,12 @@
  */
 
 import { readFile, writeFileAtomic, createDirectory } from "@/commands/fs"
-import { join } from "@tauri-apps/api/path"
 import { logger, toErrorMessage } from "@/lib/utils"
+
+async function joinTauriPath(...paths: string[]): Promise<string> {
+  const { join } = await import("@tauri-apps/api/path")
+  return join(...paths)
+}
 
 /** 3 档分级: 1A 高权重 / 1B 低权重 / 3 弱提示 */
 export type TieredDeAiTier = "1A" | "1B" | "3"
@@ -414,7 +418,7 @@ export function mergeTieredDeAiTable(
 export async function loadDeAiTieredOverrides(projectPath: string | null | undefined): Promise<DeAiTieredOverrides | null> {
   if (!projectPath) return null
   try {
-    const filePath = await join(projectPath, DE_AI_TIERED_OVERRIDES_FILE)
+    const filePath = await joinTauriPath(projectPath, DE_AI_TIERED_OVERRIDES_FILE)
     const raw = await readFile(filePath)
     if (!raw.trim()) return null
     return normalizeDeAiTieredOverrides(JSON.parse(raw))
@@ -428,13 +432,13 @@ export async function saveDeAiTieredOverrides(
   overrides: DeAiTieredOverrides,
 ): Promise<DeAiTieredOverrides> {
   const normalized = normalizeDeAiTieredOverrides({ ...overrides, updatedAt: Date.now() })
-  const dirPath = await join(projectPath, ".niko-buddy")
+  const dirPath = await joinTauriPath(projectPath, ".niko-buddy")
   try {
     await createDirectory(dirPath)
   } catch {
     // 目录已存在时忽略
   }
-  const filePath = await join(projectPath, DE_AI_TIERED_OVERRIDES_FILE)
+  const filePath = await joinTauriPath(projectPath, DE_AI_TIERED_OVERRIDES_FILE)
   await writeFileAtomic(filePath, JSON.stringify(normalized, null, 2))
   return normalized
 }

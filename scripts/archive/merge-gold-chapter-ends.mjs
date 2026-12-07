@@ -4,7 +4,7 @@
  * 读取 tmp-annot-b*.mjs（ANNOT_BN 数组）追加生成 gold/batch-20260826-t01b-chapter-ends/
  * 用法：node scripts/merge-gold-chapter-ends.mjs [b1|b2|...]
  */
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync } from "node:fs"
+import { writeFileSync, mkdirSync, readdirSync, existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 

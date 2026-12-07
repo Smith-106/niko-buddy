@@ -1,6 +1,6 @@
 import { readFile, writeFileAtomic } from "@/commands/fs"
 import { autoIngest } from "./ingest"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getWikiStorePort } from "@/lib/novel/host-port"
 import { normalizePath, isAbsolutePath } from "@/lib/path-utils"
 import { getProjectPathById } from "@/lib/project-identity"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
@@ -517,7 +517,7 @@ async function processNext(projectId: string): Promise<void> {
   await saveQueue(pp)
   if (currentProjectId !== projectId) return
 
-  const llmConfig = resolveDefaultModel(useWikiStore.getState().llmConfig)
+  const llmConfig = resolveDefaultModel(getWikiStorePort().getState().llmConfig)
 
   // Check if LLM is configured
   if (!hasUsableLlm(llmConfig)) {

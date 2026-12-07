@@ -24,11 +24,9 @@
 
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { exportPdf, validateExportTarget, LINE_HEIGHT_RATIO, type PdfExportReport } from "./pdf-client"
-import { computeCheckpointDigest } from "@/lib/novel/checkpoint-digest"
 import { parseFrontmatter } from "@/lib/frontmatter"
-import { isFinalChapter } from "@/lib/novel/chapter-meta"
-import { withProjectLock } from "@/lib/novel/novel-locks"
-import { loadNovelSessionStatus } from "@/lib/novel/novel-session-status"
+import { computeCheckpointDigest, isFinalChapter, withProjectLock } from "@/lib/novel/kernel"
+import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { normalizePath } from "@/lib/path-utils"
 
 export const EXPORT_HISTORY_FILE = "export-history.json"

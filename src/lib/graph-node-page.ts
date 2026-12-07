@@ -1,5 +1,5 @@
 import { normalizePath } from "./path-utils"
-import { entitySubdirOf } from "./novel/entity-subdir-resolver"
+import { entitySubdirOf } from "./novel/kernel"
 import type { GraphNode } from "./wiki-graph"
 import { makeSafeFileSlug } from "./wiki-filename"
 import { todayStamp } from "./utils"

@@ -359,6 +359,81 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
     // the first user turn rather than using a CLI flag, because
     // --system-prompt / --append-system-prompt availability varies
     // across claude CLI versions. Inlining works on every version.
+    let (turns, input_mode) = build_claude_cli_turns(&messages)?;
+
+    let claude = find_claude_command().await?;
+    let launch_config = prepare_claude_cli_launch(
+        &model,
+        isolate_local_config,
+        json_schema.as_ref(),
+        &input_mode,
+    )?;
+    let local_config = read_current_claude_local_config();
+    let launch_debug = format_launch_debug_context(
+        &claude,
+        &launch_config.args,
+        &input_mode,
+        isolate_local_config,
+        Some(working_dir.as_path()),
+        &local_config,
+    );
+    let mut cmd = Command::new(&claude);
+    suppress_windows_console(&mut cmd);
+    apply_local_cli_environment(&mut cmd);
+    cmd.current_dir(&working_dir);
+    cmd.args(&launch_config.args);
+
+    configure_piped_isolated_cmd(&mut cmd);
+
+    let child = cmd.spawn().map_err(|e| {
+        append_launch_debug_context(format!("Failed to spawn claude: {e}"), &launch_debug)
+    })?;
+
+    let mut child = write_claude_cli_stdin(child, &input_mode, &turns, &launch_debug).await?;
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Missing stdout handle".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "Missing stderr handle".to_string())?;
+
+    // R5：挂进程树守卫（fail-open：挂载失败仍按原语义只杀直接子进程）。
+    if let Some(tree) = child.id().and_then(process_tree::attach_pid) {
+        state.jobs.lock().await.insert(stream_id.clone(), tree);
+    }
+    // Register the child so `claude_cli_kill` can reach it.
+    state.children.lock().await.insert(
+        stream_id.clone(),
+        RunningClaudeCli {
+            child,
+            _temp_files: launch_config.temp_files,
+        },
+    );
+
+    let saw_startup_output = Arc::new(AtomicBool::new(false));
+    let startup_timed_out = Arc::new(AtomicBool::new(false));
+    spawn_claude_startup_timeout_task(state, &stream_id, &saw_startup_output, &startup_timed_out);
+    spawn_claude_output_task(
+        state,
+        emitter,
+        stream_id,
+        stdout,
+        stderr,
+        saw_startup_output,
+        startup_timed_out,
+    );
+
+    Ok(())
+}
+
+type ClaudeCliTurn = (String, Vec<serde_json::Value>);
+
+fn build_claude_cli_turns(
+    messages: &[ClaudeMessage],
+) -> Result<(Vec<ClaudeCliTurn>, ClaudeCliInputMode), String> {
     let system_preamble: String = messages
         .iter()
         .filter(|m| m.role == "system")
@@ -393,40 +468,20 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
         })
         .collect();
     let input_mode = select_claude_cli_input_mode(&turns);
+    Ok((turns, input_mode))
+}
 
-    let claude = find_claude_command().await?;
-    let launch_config = prepare_claude_cli_launch(
-        &model,
-        isolate_local_config,
-        json_schema.as_ref(),
-        &input_mode,
-    )?;
-    let local_config = read_current_claude_local_config();
-    let launch_debug = format_launch_debug_context(
-        &claude,
-        &launch_config.args,
-        &input_mode,
-        isolate_local_config,
-        Some(working_dir.as_path()),
-        &local_config,
-    );
-    let mut cmd = Command::new(&claude);
-    suppress_windows_console(&mut cmd);
-    apply_local_cli_environment(&mut cmd);
-    cmd.current_dir(&working_dir);
-    cmd.args(&launch_config.args);
-
-    configure_piped_isolated_cmd(&mut cmd);
-
-    let mut child = cmd.spawn().map_err(|e| {
-        append_launch_debug_context(format!("Failed to spawn claude: {e}"), &launch_debug)
-    })?;
-
+async fn write_claude_cli_stdin(
+    mut child: Child,
+    input_mode: &ClaudeCliInputMode,
+    turns: &[(String, Vec<serde_json::Value>)],
+    launch_debug: &str,
+) -> Result<Child, String> {
     let mut stdin = child
         .stdin
         .take()
         .ok_or_else(|| "Missing stdin handle".to_string())?;
-    match &input_mode {
+    match input_mode {
         ClaudeCliInputMode::StreamJson => {
             // Serialize turns to stdin then close. stream-json input format
             // expects one JSON event per line. Conversation history is laid out
@@ -438,7 +493,7 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
             // encounters a raw string. User turns silently tolerated a string
             // in light testing, but assistant turns reject it immediately, so
             // we normalize both roles to the block-array form.
-            for (role, content) in &turns {
+            for (role, content) in turns {
                 let event = serde_json::json!({
                     "type": role,
                     "message": {
@@ -452,7 +507,7 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
                         child,
                         "write to claude stdin",
                         error,
-                        &launch_debug,
+                        launch_debug,
                     )
                     .await);
                 }
@@ -464,7 +519,7 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
                     child,
                     "write to claude stdin",
                     error,
-                    &launch_debug,
+                    launch_debug,
                 )
                 .await);
             }
@@ -472,44 +527,24 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
     }
     if let Err(error) = stdin.flush().await {
         return Err(
-            collect_startup_io_failure(child, "flush claude stdin", error, &launch_debug).await,
+            collect_startup_io_failure(child, "flush claude stdin", error, launch_debug).await,
         );
     }
     drop(stdin);
+    Ok(child)
+}
 
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "Missing stdout handle".to_string())?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| "Missing stderr handle".to_string())?;
-
-    // R5：挂进程树守卫（fail-open：挂载失败仍按原语义只杀直接子进程）。
-    if let Some(tree) = child.id().and_then(process_tree::attach_pid) {
-        state.jobs.lock().await.insert(stream_id.clone(), tree);
-    }
-    // Register the child so `claude_cli_kill` can reach it.
-    state.children.lock().await.insert(
-        stream_id.clone(),
-        RunningClaudeCli {
-            child,
-            _temp_files: launch_config.temp_files,
-        },
-    );
-
-    let children = Arc::clone(&state.children);
-    let jobs = Arc::clone(&state.jobs);
+fn spawn_claude_startup_timeout_task(
+    state: &ClaudeCliState,
+    stream_id: &str,
+    saw_startup_output: &Arc<AtomicBool>,
+    startup_timed_out: &Arc<AtomicBool>,
+) {
     let timeout_children = Arc::clone(&state.children);
     let timeout_jobs = Arc::clone(&state.jobs);
-    let stream_id_task = stream_id.clone();
-    let timeout_stream_id = stream_id.clone();
-    let emitter_task = emitter.clone();
-    let saw_startup_output = Arc::new(AtomicBool::new(false));
-    let saw_output_for_timeout = Arc::clone(&saw_startup_output);
-    let startup_timed_out = Arc::new(AtomicBool::new(false));
-    let timeout_flag = Arc::clone(&startup_timed_out);
+    let timeout_stream_id = stream_id.to_string();
+    let saw_output_for_timeout = Arc::clone(saw_startup_output);
+    let timeout_flag = Arc::clone(startup_timed_out);
     let startup_timeout_secs = resolve_startup_output_timeout_secs();
 
     tokio::spawn(async move {
@@ -524,6 +559,62 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
             let _ = running.child.start_kill();
         }
     });
+}
+
+fn emit_claude_cli_done<E: CliEmitter>(
+    emitter_task: &E,
+    stream_id_task: &str,
+    mut stderr_text: String,
+    timeout_hit: &AtomicBool,
+    stdout_overflowed: bool,
+    exit_code: Option<i32>,
+) {
+    if timeout_hit.load(Ordering::SeqCst) {
+        if !stderr_text.is_empty() {
+            stderr_text.push('\n');
+        }
+        stderr_text.push_str(
+            "Claude Code CLI produced no output within 30 seconds (process stuck before first byte; MCP is disabled by Niko Buddy so this is not an MCP-bootstrap hang). The transport will retry with backoff; if this persists, switch provider in Settings (e.g. to Codex), or set QMAI_CLAUDE_STARTUP_TIMEOUT_SECS for slow/portable/cold-start environments, or run `claude -p ... --verbose` in a terminal to inspect the environment.",
+        );
+    } else if stderr_text.len() >= CLAUDE_STDERR_LIMIT_BYTES {
+        stderr_text.push_str("\n[stderr truncated]");
+    }
+
+    // F-001 (ANL-010 C1): surface the stdout-buffer-overflow in the final
+    // done event so the TS transport can detect it (the stream was
+    // truncated because stdout exceeded CLAUDE_STDOUT_LIMIT_BYTES — a
+    // pipe-buffer-deadlock symptom) and trigger SessionTransportFallback.
+    if stdout_overflowed {
+        if !stderr_text.is_empty() {
+            stderr_text.push('\n');
+        }
+        stderr_text.push_str("stdout-buffer-overflow: stdout exceeded CLAUDE_STDOUT_LIMIT_BYTES, stream truncated. The CLI transport will retry with backoff; if this persists, switch provider in Settings.");
+    }
+
+    let code = if timeout_hit.load(Ordering::SeqCst) {
+        Some(-1)
+    } else {
+        exit_code
+    };
+
+    emitter_task.emit_done(stream_id_task, code, stderr_text);
+}
+
+fn spawn_claude_output_task<E, R1, R2>(
+    state: &ClaudeCliState,
+    emitter_task: E,
+    stream_id_task: String,
+    stdout: R1,
+    stderr: R2,
+    saw_startup_output: Arc<AtomicBool>,
+    startup_timed_out: Arc<AtomicBool>,
+) where
+    E: CliEmitter,
+    R1: tokio::io::AsyncRead + Unpin + Send + 'static,
+    R2: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    let children = Arc::clone(&state.children);
+    let jobs = Arc::clone(&state.jobs);
 
     // Drain stdout line-by-line in a background task, emitting each
     // line as an event. Completes when stdout closes (child exited).
@@ -531,15 +622,9 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
         let mut reader = BufReader::new(stdout).lines();
         let mut stderr_reader = BufReader::new(stderr).lines();
         let saw_output_for_stderr = Arc::clone(&saw_startup_output);
-        let timeout_hit = Arc::clone(&startup_timed_out);
         let stderr_stream_id = stream_id_task.clone();
         let stderr_emitter = emitter_task.clone();
 
-        // Collect stderr in a background task so we can ship it with the
-        // final :done event — otherwise a non-zero exit produces only
-        // "exited with code N" with no diagnostic info on the frontend.
-        // Also echo each line to the tauri dev terminal so the developer
-        // can watch the CLI's stderr live while iterating.
         let stderr_task = tokio::spawn(async move {
             let mut collected = String::new();
             while let Ok(Some(line)) = stderr_reader.next_line().await {
@@ -558,12 +643,6 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
             collected
         });
 
-        // F-001 (ANL-010 C1): bounded stdout buffer. Track accumulated stdout
-        // bytes; on overflow (pipe-buffer-deadlock would otherwise grow this
-        // unbounded and stall) emit a final `stdout-buffer-overflow` marker
-        // line to the stream and break the drain. The marker lets the TS
-        // transport surface the failure (and trigger SessionTransportFallback)
-        // instead of hanging forever on a full pipe.
         let mut stdout_bytes: usize = 0;
         let mut stdout_overflowed = false;
         // P1-10：24ms/8KB 聚合刷（控制标记行仍即时 emit，不经 batcher）。
@@ -577,15 +656,10 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
                         stdout_bytes = stdout_bytes.saturating_add(line.len() + 1);
                         if stdout_bytes >= CLAUDE_STDOUT_LIMIT_BYTES {
                             stdout_overflowed = true;
-                            // Emit the overflow marker as a final stdout line
-                            // so the TS parser can detect it and fall back.
                             emitter_task.emit_data(
                                 &stream_id_task,
                                 "{\"type\":\"stdout-buffer-overflow\"}".to_string(),
                             );
-                            // Continue draining (don't hard-break) so the child
-                            // can still exit cleanly, but stop accumulating —
-                            // further lines are discarded to bound memory.
                         }
                     }
                     batcher.push(&line);
@@ -621,39 +695,16 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
             None
         };
 
-        let mut stderr_text = stderr_task.await.unwrap_or_default();
-        if timeout_hit.load(Ordering::SeqCst) {
-            if !stderr_text.is_empty() {
-                stderr_text.push('\n');
-            }
-            stderr_text.push_str(
-                "Claude Code CLI produced no output within 30 seconds (process stuck before first byte; MCP is disabled by Niko Buddy so this is not an MCP-bootstrap hang). The transport will retry with backoff; if this persists, switch provider in Settings (e.g. to Codex), or set QMAI_CLAUDE_STARTUP_TIMEOUT_SECS for slow/portable/cold-start environments, or run `claude -p ... --verbose` in a terminal to inspect the environment.",
-            );
-        } else if stderr_text.len() >= CLAUDE_STDERR_LIMIT_BYTES {
-            stderr_text.push_str("\n[stderr truncated]");
-        }
-
-        // F-001 (ANL-010 C1): surface the stdout-buffer-overflow in the final
-        // done event so the TS transport can detect it (the stream was
-        // truncated because stdout exceeded CLAUDE_STDOUT_LIMIT_BYTES — a
-        // pipe-buffer-deadlock symptom) and trigger SessionTransportFallback.
-        if stdout_overflowed {
-            if !stderr_text.is_empty() {
-                stderr_text.push('\n');
-            }
-            stderr_text.push_str("stdout-buffer-overflow: stdout exceeded CLAUDE_STDOUT_LIMIT_BYTES, stream truncated. The CLI transport will retry with backoff; if this persists, switch provider in Settings.");
-        }
-
-        let code = if timeout_hit.load(Ordering::SeqCst) {
-            Some(-1)
-        } else {
-            exit_code
-        };
-
-        emitter_task.emit_done(&stream_id_task, code, stderr_text);
+        let stderr_text = stderr_task.await.unwrap_or_default();
+        emit_claude_cli_done(
+            &emitter_task,
+            &stream_id_task,
+            stderr_text,
+            &startup_timed_out,
+            stdout_overflowed,
+            exit_code,
+        );
     });
-
-    Ok(())
 }
 
 // Tauri IPC commands require flat argument signatures matching frontend invoke payloads.

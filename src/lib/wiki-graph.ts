@@ -1,10 +1,10 @@
 import { readFile, listDirectory } from "@/commands/fs"
 import { parseFrontmatter } from "./frontmatter"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getOptionalWikiState } from "@/lib/novel/host-port"
 import type { FileNode } from "@/types/wiki"
 import { buildRetrievalGraph, calculateRelevance } from "./graph-relevance"
 import { normalizePath } from "@/lib/path-utils"
-import { NOVEL_NODE_TYPE_LABELS, NOVEL_RELATION_LABELS } from "@/lib/novel/graph-adapter"
+import { NOVEL_NODE_TYPE_LABELS, NOVEL_RELATION_LABELS } from "@/lib/novel/kernel"
 import { UndirectedGraph } from "graphology"
 import louvain from "graphology-communities-louvain"
 
@@ -433,7 +433,7 @@ export async function buildWikiGraph(
   // Calculate relevance weights using the retrieval graph
   let retrievalGraph: Awaited<ReturnType<typeof buildRetrievalGraph>> | null = null
   try {
-    const dv = useWikiStore.getState().dataVersion
+    const dv = getOptionalWikiState()?.dataVersion ?? 0
     retrievalGraph = await buildRetrievalGraph(normalizePath(projectPath), dv)
   } catch {
     // ignore — weights will default to 1

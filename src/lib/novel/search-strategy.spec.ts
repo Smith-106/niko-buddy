@@ -1604,5 +1604,34 @@ describe("kb-routing-pure 纯函数独立导出", () => {
     expect(() => retrieveKbReferences(poisonedView, { query: "测试对白", intent: "draft" })).toThrow(
       /tech 隔离断言失败/,
     )
+
+    const genreView = {
+      builtFrom: "sha256:genre",
+      routing: { agent: { style: ["atmosphere"] } },
+      collectionCounts: { atmosphere: 5 },
+      collections: {
+        atmosphere: [
+          { name: "g-mismatch", title: "古风积雪描写", genre: "gufeng" },
+          { name: "g-all-mismatch", title: "玄幻积雪描写", genres: ["xuanhuan", "gufeng"] },
+          { name: "g-partial-match", title: "跨族积雪描写", genres: ["gufeng", "dushi"] },
+          { name: "g-exact-match", title: "都市积雪描写", genre: "dushi" },
+          { name: "g-untagged", title: "通用积雪描写" },
+        ],
+      },
+    }
+    const scopedNames = retrieveKbReferences(genreView, {
+      query: "积雪描写",
+      intent: "style",
+      projectGenre: "dushi",
+    }).kbReferences.map((e) => e.name)
+    expect(scopedNames).not.toContain("g-mismatch")
+    expect(scopedNames).not.toContain("g-all-mismatch")
+    expect(scopedNames).toEqual(expect.arrayContaining(["g-partial-match", "g-exact-match", "g-untagged"]))
+
+    const unguardedNames = retrieveKbReferences(genreView, {
+      query: "积雪描写",
+      intent: "style",
+    }).kbReferences.map((e) => e.name)
+    expect(unguardedNames).toEqual(expect.arrayContaining(["g-mismatch", "g-all-mismatch", "g-exact-match"]))
   })
 })

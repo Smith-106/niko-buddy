@@ -558,138 +558,127 @@ fn do_restore_atomic(
 
     static SNAP_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
-    let mut restored: Vec<String> = Vec::new();
-    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new(); // (path, backup)
-    let mut created_targets: Vec<PathBuf> = Vec::new();
-    let mut created_tmps: Vec<PathBuf> = Vec::new();
-    let mut failure: Option<(PathBuf, String)> = None;
+    let mut tracker = AtomicRestoreTracker::default();
 
     for (source, target) in &targets {
-        let Some(parent) = target.parent() else {
-            failure = Some((target.clone(), "restore target has no parent".to_string()));
-            break;
-        };
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            failure = Some((target.clone(), format!("create parent dir failed: {e}")));
-            break;
-        }
-        if let Err(e) =
-            crate::agent_gate_policy::assert_no_symlink_in_ancestors(&canonical_root, parent)
+        if let Err(reason) =
+            tracker.apply_target(&canonical_root, source, target, pid, &SNAP_TMP_SEQ)
         {
-            failure = Some((target.clone(), e));
-            break;
+            tracker.rollback();
+            return Err(format!(
+                "restore aborted at {}: {} (rolled back)",
+                target.to_string_lossy(),
+                reason
+            ));
         }
+    }
+
+    tracker.cleanup_staging();
+
+    Ok(RestoreOutcome {
+        snapshot_id: snapshot_id.to_string(),
+        restored: tracker.restored,
+        rolled_back: false,
+        gate_decision: gate.decision.as_str().to_string(),
+        verify: None,
+        message: "restored atomically".to_string(),
+    })
+}
+
+#[derive(Default)]
+struct AtomicRestoreTracker {
+    restored: Vec<String>,
+    staged: Vec<(PathBuf, PathBuf)>,
+    created_targets: Vec<PathBuf>,
+    created_tmps: Vec<PathBuf>,
+}
+
+impl AtomicRestoreTracker {
+    fn apply_target(
+        &mut self,
+        canonical_root: &Path,
+        source: &Path,
+        target: &Path,
+        pid: u32,
+        tmp_seq: &AtomicU64,
+    ) -> Result<(), String> {
+        let parent = target
+            .parent()
+            .ok_or_else(|| "restore target has no parent".to_string())?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("create parent dir failed: {e}"))?;
+        crate::agent_gate_policy::assert_no_symlink_in_ancestors(canonical_root, parent)?;
+
         let target_is_regular = match std::fs::symlink_metadata(target) {
             Ok(meta) => {
                 if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
-                    failure = Some((
-                        target.clone(),
-                        "restore target is a symlink or reparse point".to_string(),
-                    ));
-                    break;
+                    return Err("restore target is a symlink or reparse point".to_string());
                 }
                 meta.is_file()
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => {
-                failure = Some((target.clone(), format!("inspect target failed: {e}")));
-                break;
-            }
+            Err(e) => return Err(format!("inspect target failed: {e}")),
         };
 
-        let seq = SNAP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let seq = tmp_seq.fetch_add(1, Ordering::Relaxed);
         let tmp = parent.join(format!(".nb-snap-{pid}-{seq}.tmp"));
         let backup = parent.join(format!(".nb-snap-{pid}-{seq}.bak"));
 
-        let body = match std::fs::read(source) {
-            Ok(b) => b,
-            Err(e) => {
-                failure = Some((target.clone(), format!("read snapshot file failed: {}", e)));
-                break;
-            }
-        };
+        let body = std::fs::read(source).map_err(|e| format!("read snapshot file failed: {e}"))?;
         if target_is_regular {
-            let existing_bytes = match std::fs::read(target) {
-                Ok(b) => b,
-                Err(e) => {
-                    failure = Some((target.clone(), format!("read existing target failed: {e}")));
-                    break;
-                }
-            };
+            let existing_bytes =
+                std::fs::read(target).map_err(|e| format!("read existing target failed: {e}"))?;
             if let Err(e) = write_unique_file_synced(&backup, &existing_bytes) {
                 let _ = std::fs::remove_file(&backup);
-                failure = Some((target.clone(), format!("backup failed: {}", e)));
-                break;
+                return Err(format!("backup failed: {e}"));
             }
-            staged.push((target.clone(), backup.clone()));
+            self.staged.push((target.to_path_buf(), backup));
         }
         if let Err(e) = write_unique_file_synced(&tmp, &body) {
             let _ = std::fs::remove_file(&tmp);
-            failure = Some((target.clone(), format!("stage failed: {}", e)));
-            break;
+            return Err(format!("stage failed: {e}"));
         }
-        created_tmps.push(tmp.clone());
+        self.created_tmps.push(tmp.clone());
 
         crate::commands::file_sync::mark_app_write_path(target);
-        if let Err(e) = std::fs::rename(&tmp, target) {
-            failure = Some((target.clone(), format!("rename failed: {}", e)));
-            break;
-        }
+        std::fs::rename(&tmp, target).map_err(|e| format!("rename failed: {e}"))?;
         if !target_is_regular {
-            created_targets.push(target.clone());
+            self.created_targets.push(target.to_path_buf());
         }
         crate::commands::file_sync::mark_app_write_path(target);
-        restored.push(
+        self.restored.push(
             target
-                .strip_prefix(&canonical_root)
+                .strip_prefix(canonical_root)
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_else(|_| target.to_string_lossy().to_string()),
         );
+        Ok(())
     }
 
-    let rolled_back = failure.is_some();
-    if let Some((failed_path, reason)) = failure {
+    fn rollback(&self) {
         // 逆序还原已覆盖的文件，并逆序清理此前不存在而本次新建的目标文件。
-        for (path, backup) in staged.iter().rev() {
+        for (path, backup) in self.staged.iter().rev() {
             if is_safe_regular_file(backup) {
                 crate::commands::file_sync::mark_app_write_path(path);
                 let _ = std::fs::rename(backup, path);
                 crate::commands::file_sync::mark_app_write_path(path);
             }
         }
-        for path in created_targets.iter().rev() {
+        for path in self.created_targets.iter().rev() {
             crate::commands::file_sync::mark_app_write_path(path);
             let _ = std::fs::remove_file(path);
             crate::commands::file_sync::mark_app_write_path(path);
         }
-        for tmp in &created_tmps {
-            let _ = std::fs::remove_file(tmp);
-        }
-        for (_, backup) in &staged {
+        self.cleanup_staging();
+    }
+
+    fn cleanup_staging(&self) {
+        for (_, backup) in &self.staged {
             let _ = std::fs::remove_file(backup);
         }
-        return Err(format!(
-            "restore aborted at {}: {} (rolled back)",
-            failed_path.to_string_lossy(),
-            reason
-        ));
+        for tmp in &self.created_tmps {
+            let _ = std::fs::remove_file(tmp);
+        }
     }
-
-    for (_, backup) in &staged {
-        let _ = std::fs::remove_file(backup);
-    }
-    for tmp in &created_tmps {
-        let _ = std::fs::remove_file(tmp);
-    }
-
-    Ok(RestoreOutcome {
-        snapshot_id: snapshot_id.to_string(),
-        restored,
-        rolled_back,
-        gate_decision: gate.decision.as_str().to_string(),
-        verify: None,
-        message: "restored atomically".to_string(),
-    })
 }
 
 /// 回滚后强制复验：复用既有 canon 校验命令，不新建任何历史存储。
@@ -775,6 +764,7 @@ pub async fn snapshot_list_chain(
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<SnapshotChain, String> {
+    crate::app_lock::require_unlocked_async().await?;
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("snapshot_list_chain", || {
@@ -794,6 +784,7 @@ pub async fn snapshot_preview_point(
     project_path: String,
     snapshot_id: String,
 ) -> Result<SnapshotDiff, String> {
+    crate::app_lock::require_unlocked_async().await?;
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("snapshot_preview_point", || {
@@ -814,6 +805,7 @@ pub async fn snapshot_restore_atomic(
     snapshot_id: String,
     confirm_token: String,
 ) -> Result<RestoreOutcome, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let root = PathBuf::from(&project_path);
     crate::fs_scope::assert_path(&root, crate::fs_scope::Access::Write)?;
     let root_for_restore = root.clone();
@@ -1155,5 +1147,37 @@ pub mod snapshot {
             .expect_err("unregistered snapshot_restore_atomic must fail fs_scope");
             assert!(err_rest.contains("FS_SCOPE_DENIED"), "got: {err_rest}");
         }
+    }
+
+    #[tokio::test]
+    async fn snapshot_commands_reject_when_app_locked() {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let p = "nonexistent-project".to_string();
+        let list_err = crate::snapshot_timemachine::snapshot_list_chain(p.clone(), None, None)
+            .await
+            .err()
+            .unwrap_or_default();
+        assert!(
+            list_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+            "snapshot_list_chain unexpected error: {list_err:?}"
+        );
+        let preview_err =
+            crate::snapshot_timemachine::snapshot_preview_point(p.clone(), "ch-1-0".into())
+                .await
+                .err()
+                .unwrap_or_default();
+        assert!(
+            preview_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+            "snapshot_preview_point unexpected error: {preview_err:?}"
+        );
+        let restore_err =
+            crate::snapshot_timemachine::snapshot_restore_atomic(p, "ch-1-0".into(), "tok".into())
+                .await
+                .err()
+                .unwrap_or_default();
+        assert!(
+            restore_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+            "snapshot_restore_atomic unexpected error: {restore_err:?}"
+        );
     }
 }

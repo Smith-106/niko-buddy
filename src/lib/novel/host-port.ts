@@ -1,15 +1,22 @@
+import type { FileChangeTask } from "@/commands/file-sync"
 import type { McpConfig } from "@/lib/mcp/config"
 import type {
   AppActiveView,
+  ChatDockPosition,
   EmbeddingConfig,
   LlmConfig,
+  MultimodalConfig,
   NovelConfig,
   OutputLanguage,
   ProviderConfigs,
+  ProxyConfig,
   RerankConfig,
   RevisionFeedbackWindowConfig,
+  ScheduledImportConfig,
   SearchApiConfig,
+  SourceWatchConfig,
 } from "@/types/app-config"
+import type { FileNode, WikiProject } from "@/types/wiki"
 import type { BookAnalysisTask } from "./book-analysis/types"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
 import type { MeasurementFingerprint } from "./measurement-fingerprint"
@@ -37,6 +44,15 @@ export type NovelReviewRunFinishState = Omit<
 >
 
 export interface NovelWikiStatePort {
+  project: WikiProject | null
+  fileTree: FileNode[]
+  selectedFile: string | null
+  fileContent: string
+  dataVersion: number
+  chatDockPosition: ChatDockPosition
+  focusMode: boolean
+  theme: "light" | "dark" | "deep-blue" | "eye-care" | "system"
+  uiFontSizeScale: number
   aiChatModel: string
   defaultLlmModel: string
   offlineMode: boolean
@@ -46,6 +62,10 @@ export interface NovelWikiStatePort {
   embeddingConfig: EmbeddingConfig
   rerankConfig: RerankConfig
   searchApiConfig: SearchApiConfig
+  multimodalConfig: MultimodalConfig
+  proxyConfig: ProxyConfig
+  scheduledImportConfig: ScheduledImportConfig
+  sourceWatchConfig: SourceWatchConfig
   novelConfig: NovelConfig
   revisionFeedbackWindowConfig: RevisionFeedbackWindowConfig
   providerConfigs: ProviderConfigs
@@ -53,9 +73,18 @@ export interface NovelWikiStatePort {
   reviewRun: NovelReviewRunState | null
   reviewRunAbortController: AbortController | null
   thrilSoftGateAcknowledgedByChapter: Record<string, boolean>
+  setFileTree: (tree: FileNode[]) => void
   setActiveView: (view: AppActiveView) => void
   setSelectedFile: (path: string | null) => void
   setFileContent: (content: string) => void
+  setChatDockPosition: (position: ChatDockPosition) => void
+  setFocusMode: (enabled: boolean) => void
+  setTheme: (theme: "light" | "dark" | "deep-blue" | "eye-care" | "system") => void
+  setUiFontSizeScale: (scale: number) => void
+  setOfflineMode: (enabled: boolean) => void
+  setDefaultLlmModel: (model: string) => void
+  setAiChatModel: (model: string) => void
+  setScheduledImportConfig: (config: ScheduledImportConfig) => void
   setNovelConfig: (config: Partial<NovelConfig>) => void
   setCommunitySummaryError: (error: string | null) => void
   setReviewRun: (reviewRun: NovelReviewRunState | null) => void
@@ -205,12 +234,150 @@ export interface NovelImportProgressStorePort {
   getState: () => NovelImportProgressStatePort
 }
 
+export interface NovelReviewOptionPort {
+  label: string
+  action: string
+}
+
+export interface NovelReviewItemPort {
+  id: string
+  type: "contradiction" | "duplicate" | "missing-page" | "confirm" | "suggestion"
+  title: string
+  description: string
+  sourcePath?: string
+  affectedPages?: string[]
+  searchQueries?: string[]
+  options: NovelReviewOptionPort[]
+  resolved: boolean
+  resolvedAction?: string
+  createdAt: number
+}
+
+export interface NovelReviewStatePort {
+  items: NovelReviewItemPort[]
+  addItem: (item: Omit<NovelReviewItemPort, "id" | "resolved" | "createdAt">) => void
+  addItems: (items: Omit<NovelReviewItemPort, "id" | "resolved" | "createdAt">[]) => void
+  setItems: (items: NovelReviewItemPort[]) => void
+  resolveItem: (id: string, action: string) => void
+  dismissItem: (id: string) => void
+  clearResolved: () => void
+}
+
+export interface NovelReviewStorePort {
+  getState: () => NovelReviewStatePort
+  setState: (
+    partial:
+      | Partial<NovelReviewStatePort>
+      | ((state: NovelReviewStatePort) => Partial<NovelReviewStatePort>),
+  ) => void
+  subscribe: (listener: (state: NovelReviewStatePort, prevState: NovelReviewStatePort) => void) => () => void
+}
+
+export interface NovelChatConversationPort {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  deAiMode: boolean
+  inputDraft?: string
+}
+
+export interface NovelMessageReferencePort {
+  title: string
+  path: string
+}
+
+export interface NovelChatDisplayMessagePort {
+  id: string
+  role: "user" | "assistant" | "system"
+  content: string
+  timestamp: number
+  conversationId: string
+  references?: NovelMessageReferencePort[]
+  discarded?: boolean
+}
+
+export interface NovelChatStatePort {
+  conversations: NovelChatConversationPort[]
+  activeConversationId: string | null
+  messages: NovelChatDisplayMessagePort[]
+  streamingContents: Record<string, string>
+  mode: "chat" | "ingest"
+  ingestSource: string | null
+  maxHistoryMessages: number
+  setMode: (mode: "chat" | "ingest") => void
+  setIngestSource: (path: string | null) => void
+  clearMessages: () => void
+  clearStreaming: (conversationId: string) => void
+  addMessage: (role: "user" | "assistant" | "system", content: string) => void
+  startStreaming: (conversationId: string) => void
+  appendStreamToken: (token: string, conversationId: string) => void
+  finalizeStream: (content: string, references?: NovelMessageReferencePort[] | undefined, targetConvId?: string) => void
+  setMessages: (messages: NovelChatDisplayMessagePort[]) => void
+  setConversations: (conversations: NovelChatConversationPort[]) => void
+}
+
+export interface NovelChatStorePort {
+  getState: () => NovelChatStatePort
+  setState: (
+    partial:
+      | Partial<NovelChatStatePort>
+      | ((state: NovelChatStatePort) => Partial<NovelChatStatePort>),
+  ) => void
+  subscribe: (listener: (state: NovelChatStatePort, prevState: NovelChatStatePort) => void) => () => void
+}
+
+export interface NovelActivityItemPort {
+  id: string
+  type: "ingest" | "lint" | "query"
+  title: string
+  status: "running" | "done" | "error"
+  detail: string
+  filesWritten: string[]
+  createdAt: number
+}
+
+export interface NovelActivityStatePort {
+  items: NovelActivityItemPort[]
+  addItem: (item: Omit<NovelActivityItemPort, "id" | "createdAt">) => string
+  updateItem: (id: string, updates: Partial<Pick<NovelActivityItemPort, "status" | "detail" | "filesWritten">>) => void
+  appendDetail: (id: string, text: string) => void
+  clearDone: () => void
+}
+
+export interface NovelActivityStorePort {
+  getState: () => NovelActivityStatePort
+  setState: (
+    partial:
+      | Partial<NovelActivityStatePort>
+      | ((state: NovelActivityStatePort) => Partial<NovelActivityStatePort>),
+  ) => void
+}
+
+export interface NovelFileSyncStatePort {
+  tasks: FileChangeTask[]
+  running: boolean
+  lastError: string | null
+  setTasks: (tasks: FileChangeTask[]) => void
+  setRunning: (running: boolean) => void
+  setLastError: (error: string | null) => void
+  clear: () => void
+}
+
+export interface NovelFileSyncStorePort {
+  getState: () => NovelFileSyncStatePort
+}
+
 export interface NovelHostPorts {
   wikiStore: NovelWikiStorePort
   bookAnalysisStore: NovelBookAnalysisStorePort
   outlineChatStore: NovelOutlineChatStorePort
   outlineGenerationStore: NovelOutlineGenerationStorePort
   importProgressStore: NovelImportProgressStorePort
+  chatStore: NovelChatStorePort
+  reviewStore: NovelReviewStorePort
+  activityStore: NovelActivityStorePort
+  fileSyncStore: NovelFileSyncStorePort
 }
 
 const HOST_PORTS_SYMBOL = Symbol.for("qmai.novelHostPorts")
@@ -278,4 +445,26 @@ export function getOutlineGenerationStorePort(): NovelOutlineGenerationStorePort
 
 export function getImportProgressStorePort(): NovelImportProgressStorePort {
   return requirePort("importProgressStore")
+}
+
+export function getOptionalWikiState(): NovelWikiStatePort | undefined {
+  if (!isNovelHostPortsRegistered()) return undefined
+  const wikiStore = getNovelHostPorts().wikiStore
+  return typeof wikiStore?.getState === "function" ? wikiStore.getState() : undefined
+}
+
+export function getChatStorePort(): NovelChatStorePort {
+  return requirePort("chatStore")
+}
+
+export function getReviewStorePort(): NovelReviewStorePort {
+  return requirePort("reviewStore")
+}
+
+export function getActivityStorePort(): NovelActivityStorePort {
+  return requirePort("activityStore")
+}
+
+export function getFileSyncStorePort(): NovelFileSyncStorePort {
+  return requirePort("fileSyncStore")
 }

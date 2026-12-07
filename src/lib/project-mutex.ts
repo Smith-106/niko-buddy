@@ -20,4 +20,4 @@ export {
   canonicalLockKey,
   withProjectLock,
   __resetLocksForTest as __resetProjectLocksForTesting,
-} from "@/lib/novel/novel-locks"
+} from "@/lib/novel/kernel"

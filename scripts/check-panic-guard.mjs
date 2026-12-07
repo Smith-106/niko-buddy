@@ -17,7 +17,6 @@ import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
-const RUST = join(ROOT, "src-tauri", "src")
 const EXCLUDED_DIRS = new Set(["node_modules", ".git", "target", "dist"])
 
 const toPosixRel = (rootDir, absPath) => relative(rootDir, absPath).split("\\").join("/")
