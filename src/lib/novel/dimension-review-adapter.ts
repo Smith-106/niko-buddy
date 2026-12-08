@@ -406,59 +406,14 @@ export async function reviewChapterDimension({
   return parseDimensionReviewResult(dimension, finalText, singleStepText)
 }
 
-export async function runSixDimensionReview({
-  projectPath,
-  chapterContent,
-  chapterNumber,
-  dimensionKeys,
-  callbacks = {},
-  signal,
-  llmConfig,
-  novelConfig,
-  novelMode,
-  priorReviewResults,
-  contextPack: injectedContextPack,
-  traceRunId,
-}: {
-  projectPath: string
-  chapterContent: string
-  chapterNumber?: number
-  dimensionKeys?: SixReviewDimensionKey[]
-  callbacks?: SixDimensionReviewCallbacks
-  signal?: AbortSignal
-  /**
-   * ISS-20260709-023 (DC-7) 渐进式 DI: store 字段注入。缺省回退 useWikiStore
-   * 保持向后兼容。
-   */
-  llmConfig?: LlmConfig
-  novelConfig?: NovelConfig
-  novelMode?: boolean
-  priorReviewResults?: NovelReviewResult[]
-  contextPack?: ContextPack
-  traceRunId?: string
-}): Promise<Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>> {
-  const injectedNovelConfig = novelConfig ?? getWikiStorePort().getState().novelConfig
-  const resolvedBaseLlmConfig = llmConfig ?? getWikiStorePort().getState().llmConfig
-  const llmConfigResolved = resolveNovelModel(
-    resolvedBaseLlmConfig,
-    injectedNovelConfig,
-    "review",
-  )
-  const resolvedNovelMode = novelMode ?? getWikiStorePort().getState().novelMode
-  if (!hasUsableLlm(llmConfigResolved) || !resolvedNovelMode) return {}
-
-  // ISS-20260713-002 + R2-W09: 复用调用方已传包；缺省现场构建时补全 DI 透传。
-  const contextPack = injectedContextPack ?? await buildContextPack(
-    projectPath,
-    `六维审查第${chapterNumber || "?"}章`,
-    chapterNumber,
-    {
-      novelConfig: injectedNovelConfig,
-      llmConfig: resolvedBaseLlmConfig,
-      novelMode: novelMode ?? true,
-    },
-  )
-
+function emitSixDimMeasurementFingerprint(
+  injectedNovelConfig: NovelConfig,
+  llmConfigResolved: LlmConfig,
+  contextPack: ContextPack,
+  chapterContent: string,
+  chapterNumber: number | undefined,
+  callbacks: SixDimensionReviewCallbacks,
+): void {
   // M0: attach measurement fingerprint for UI / logs (Track B instrument identity)
   try {
     const protocol = createLiteraryExperimentProtocol({
@@ -477,12 +432,21 @@ export async function runSixDimensionReview({
     })
     callbacks.onMeasurementFingerprint?.(measurementFingerprint)
   } catch (err) {
-    // non-fatal
     // ISS-20260709-025 PAT-IM2: 记诊断，控制流不变（指纹失败不阻断六维）。
     logger.warn("SixDim", "measurement fingerprint failed (non-fatal)", { error: toErrorMessage(err) })
   }
+}
 
-  // Track B: gold scale materials + local skill hooks at pre_six_dim_review (soft).
+async function runSixDimPreReviewHooks(
+  projectPath: string,
+  chapterContent: string,
+  chapterNumber: number | undefined,
+  priorReviewResults?: NovelReviewResult[],
+): Promise<{
+  goldAnchors: LiteraryGoldAnchor[]
+  goldReadinessHint?: string
+  skillHookPromptFragments: string[]
+}> {
   let goldAnchors: LiteraryGoldAnchor[] = []
   let goldReadinessHint: string | undefined
   let skillHookPromptFragments: string[] = []
@@ -499,7 +463,6 @@ export async function runSixDimensionReview({
       try {
         localHooks.push(factory())
       } catch (err) {
-        // ISS-20260709-025 PAT-IM2: 记诊断，控制流不变。
         logger.warn("SixDim", `${label} hook build skipped (non-fatal)`, { error: toErrorMessage(err) })
       }
     }
@@ -535,7 +498,15 @@ export async function runSixDimensionReview({
       error: toErrorMessage(err),
     })
   }
+  return { goldAnchors, goldReadinessHint, skillHookPromptFragments }
+}
 
+async function resolveSixDimRuntimeSkills(
+  projectPath: string,
+  injectedNovelConfig: NovelConfig,
+  llmConfigResolved: LlmConfig,
+  contextPack: ContextPack,
+): Promise<{ reviewSkillsPrompt: string; reviewContextTokenBudget?: number }> {
   // Phase 1：在六维并行审查前单次解析审查阶段运行时技能，复用到全部维度与共识席位（零配置时短路为空串）
   let reviewSkillsPrompt = ""
   let reviewContextTokenBudget: number | undefined
@@ -568,12 +539,227 @@ export async function runSixDimensionReview({
       error: toErrorMessage(err),
     })
   }
+  return { reviewSkillsPrompt, reviewContextTokenBudget }
+}
 
-  const reviewCacheKey = buildPromptCacheKey({
+function buildMechanicalContinuityShortCircuit(
+  dimension: SixReviewDimensionDefinition,
+  validMechanicalEntries: NovelReviewResult[],
+  callbacks: SixDimensionReviewCallbacks,
+) {
+  const errorCount = validMechanicalEntries.filter((i) => i.severity === "error").length
+  const warnCount = validMechanicalEntries.filter((i) => i.severity === "warning").length
+  const mappedIssues: DimensionReviewIssue[] = validMechanicalEntries
+    .filter((i) => i.severity === "error" || i.severity === "warning")
+    .map((item) => ({ ...item, dimensionKey: "continuity" }))
+  let shortCircuitScore = 10
+  let shortCircuitStatus: DimensionReviewStatus = "pass"
+  let shortCircuitSummary =
+    "机械连续性引擎已前置检测 (consistency_mechanical), LLM continuity 维度短路省 token; 机械覆盖外语义矛盾仍需人工复核"
+  if (errorCount > 0) {
+    shortCircuitScore = Math.min(4, Math.max(0, 10 - errorCount * 3 - warnCount * 1))
+    shortCircuitStatus = "error"
+    shortCircuitSummary = `机械连续性引擎检出 ${errorCount} 处阻断级错误（另含 ${warnCount} 处警告），触发 Track A P0 阻断（score ${shortCircuitScore}）。`
+  } else if (warnCount > 0) {
+    shortCircuitScore = Math.max(5, Math.round((10 - warnCount * 1.5) * 10) / 10)
+    shortCircuitStatus = shortCircuitScore > 7 ? "low" : "medium"
+    shortCircuitSummary = `机械连续性引擎检出 ${warnCount} 处连续性警告，已按规则扣分（score ${shortCircuitScore}）。`
+  }
+  const shortCircuitResult: DimensionReviewResult = {
+    dimensionKey: "continuity",
+    score: shortCircuitScore,
+    status: shortCircuitStatus,
+    summary: shortCircuitSummary,
+    thinking: formatDimensionThinking(
+      dimension,
+      `机械短路: 引擎已检休眠/缺席/逾期/死亡活跃 subtype（error=${errorCount}, warning=${warnCount}）`,
+    ),
+    issues: mappedIssues,
+    model: MECHANICAL_SCORER_LABEL,
+  }
+  callbacks.onDimensionResult?.("continuity", shortCircuitResult)
+  callbacks.onDimensionThinking?.("continuity", shortCircuitResult.thinking)
+  return {
+    key: "continuity" as SixReviewDimensionKey,
+    result: shortCircuitResult,
+    error: null as Error | null,
+    model: MECHANICAL_SCORER_LABEL,
+  }
+}
+
+async function evaluateSingleSixDimension(params: {
+  key: SixReviewDimensionKey
+  hasMechanicalContinuity: boolean
+  validMechanicalEntries: NovelReviewResult[]
+  injectedNovelConfig: NovelConfig
+  resolvedBaseLlmConfig: LlmConfig
+  llmConfigResolved: LlmConfig
+  contextPack: ContextPack
+  chapterContent: string
+  signal?: AbortSignal
+  goldAnchors: LiteraryGoldAnchor[]
+  goldReadinessHint?: string
+  skillHookPromptFragments: string[]
+  reviewSkillsPrompt: string
+  reviewContextTokenBudget?: number
+  reviewCacheKey: string
+  traceRunId?: string
+  callbacks: SixDimensionReviewCallbacks
+}) {
+  const {
+    key,
+    hasMechanicalContinuity,
+    validMechanicalEntries,
+    injectedNovelConfig,
+    resolvedBaseLlmConfig,
+    llmConfigResolved,
+    contextPack,
+    chapterContent,
+    signal,
+    goldAnchors,
+    goldReadinessHint,
+    skillHookPromptFragments,
+    reviewSkillsPrompt,
+    reviewContextTokenBudget,
+    reviewCacheKey,
+    traceRunId,
+    callbacks,
+  } = params
+  const dimension = SIX_REVIEW_DIMENSIONS[key]
+  if (key === "continuity" && hasMechanicalContinuity) {
+    return buildMechanicalContinuityShortCircuit(dimension, validMechanicalEntries, callbacks)
+  }
+  let dimModelLabel = llmConfigResolved.model || "unknown"
+  try {
+    // 多模型共识旁路（consensusEnabled 且该维明确配置了模型组才启用；关闭/空配置 = 单模型现状路径）
+    const consensusConfigured =
+      injectedNovelConfig.consensusEnabled && (injectedNovelConfig.consensusReviewModels[key]?.length ?? 0) > 0
+    if (consensusConfigured) {
+      const consensusModels = resolveConsensusModels(
+        injectedNovelConfig.consensusReviewModels[key] ?? [],
+        llmConfigResolved,
+        injectedNovelConfig,
+      )
+      const outcome = await runDimensionConsensus({
+        models: consensusModels,
+        dimension,
+        contextPack,
+        chapterContent,
+        debateRounds: injectedNovelConfig.consensusDebateRounds,
+        signal,
+        novelConfig: injectedNovelConfig,
+        goldAnchors,
+        goldReadinessHint,
+        skillHookPromptFragments,
+        ...(reviewSkillsPrompt ? { reviewSkillsPrompt } : {}),
+        ...(reviewContextTokenBudget !== undefined ? { contextTokenBudget: reviewContextTokenBudget } : {}),
+        promptCacheKey: reviewCacheKey,
+        ...(traceRunId ? { traceRunId } : {}),
+      })
+      callbacks.onDimensionThinking?.(key, outcome.result.thinking)
+      const consensusLabel = `consensus:${consensusModels.map((m) => m.model || "unknown").join("+")}`
+      return { key, result: { ...outcome.result, model: consensusLabel }, error: null as Error | null, model: consensusLabel }
+    }
+    const dimLlmConfig = isCanonAuditDimension(key)
+      ? (injectedNovelConfig.canonAuditModel?.trim()
+          ? resolveNovelModel(resolvedBaseLlmConfig, injectedNovelConfig, "canon_audit")
+          : resolveOptionalRoleModel(llmConfigResolved, injectedNovelConfig, "canon_audit"))
+      : llmConfigResolved
+    dimModelLabel = dimLlmConfig.model || "unknown"
+    const result = await reviewChapterDimension({
+      llmConfig: dimLlmConfig,
+      contextPack,
+      chapterContent,
+      dimension,
+      signal,
+      novelConfig: injectedNovelConfig,
+      goldAnchors,
+      goldReadinessHint,
+      skillHookPromptFragments,
+      ...(reviewSkillsPrompt ? { reviewSkillsPrompt } : {}),
+      ...(reviewContextTokenBudget !== undefined ? { contextTokenBudget: reviewContextTokenBudget } : {}),
+      promptCacheKey: reviewCacheKey,
+      ...(traceRunId ? { traceRunId } : {}),
+      callbacks: {
+        onThinking: (dimensionKey, thinking) => {
+          callbacks.onDimensionThinking?.(dimensionKey, thinking)
+        },
+      },
+    })
+    return { key, result: { ...result, model: dimModelLabel }, error: null as Error | null, model: dimModelLabel }
+  } catch (error) {
+    // F-003 (ISS-20260705-020): distinguish JSON parse failure from runtime/stream error.
+    return { key, result: null, error: error as Error, model: dimModelLabel }
+  }
+}
+
+export async function runSixDimensionReview({
+  projectPath,
+  chapterContent,
+  chapterNumber,
+  dimensionKeys,
+  callbacks = {},
+  signal,
+  llmConfig,
+  novelConfig,
+  novelMode,
+  priorReviewResults,
+  contextPack: injectedContextPack,
+  traceRunId,
+}: {
+  projectPath: string
+  chapterContent: string
+  chapterNumber?: number
+  dimensionKeys?: SixReviewDimensionKey[]
+  callbacks?: SixDimensionReviewCallbacks
+  signal?: AbortSignal
+  /**
+   * ISS-20260709-023 (DC-7) 渐进式 DI: store 字段注入。缺省回退 useWikiStore
+   * 保持向后兼容。
+   */
+  llmConfig?: LlmConfig
+  novelConfig?: NovelConfig
+  novelMode?: boolean
+  priorReviewResults?: NovelReviewResult[]
+  contextPack?: ContextPack
+  traceRunId?: string
+}): Promise<Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>> {
+  const injectedNovelConfig = novelConfig ?? getWikiStorePort().getState().novelConfig
+  const resolvedBaseLlmConfig = llmConfig ?? getWikiStorePort().getState().llmConfig
+  const llmConfigResolved = resolveNovelModel(resolvedBaseLlmConfig, injectedNovelConfig, "review")
+  const resolvedNovelMode = novelMode ?? getWikiStorePort().getState().novelMode
+  if (!hasUsableLlm(llmConfigResolved) || !resolvedNovelMode) return {}
+
+  // ISS-20260713-002 + R2-W09: 复用调用方已传包；缺省现场构建时补全 DI 透传。
+  const contextPack = injectedContextPack ?? await buildContextPack(
     projectPath,
-    scope: "review_6dim",
+    `六维审查第${chapterNumber || "?"}章`,
     chapterNumber,
-  })
+    { novelConfig: injectedNovelConfig, llmConfig: resolvedBaseLlmConfig, novelMode: novelMode ?? true },
+  )
+
+  emitSixDimMeasurementFingerprint(
+    injectedNovelConfig,
+    llmConfigResolved,
+    contextPack,
+    chapterContent,
+    chapterNumber,
+    callbacks,
+  )
+  const { goldAnchors, goldReadinessHint, skillHookPromptFragments } = await runSixDimPreReviewHooks(
+    projectPath,
+    chapterContent,
+    chapterNumber,
+    priorReviewResults,
+  )
+  const { reviewSkillsPrompt, reviewContextTokenBudget } = await resolveSixDimRuntimeSkills(
+    projectPath,
+    injectedNovelConfig,
+    llmConfigResolved,
+    contextPack,
+  )
+
+  const reviewCacheKey = buildPromptCacheKey({ projectPath, scope: "review_6dim", chapterNumber })
   const results: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {}
   const keys = dimensionKeys ?? SIX_REVIEW_DIMENSION_ORDER
   callbacks.onDimensionProgress?.(keys[0], "六维审查并行启动")
@@ -592,115 +778,29 @@ export async function runSixDimensionReview({
       && r.continuityMeta?.subtype !== "data_gap",
   )
   const hasMechanicalContinuity = !hasMechanicalDegraded && validMechanicalEntries.length > 0
+
   const settled = await Promise.all(
-    keys.map(async (key) => {
-      const dimension = SIX_REVIEW_DIMENSIONS[key]
-      // continuity 维度机械短路 (Decision 4.2 + R2-W09): 仅零 error/warning 时记 10/pass；
-      // 存在真实 error/warning 时按严重度扣分并携带完整 issues，触发 Track A P0 阻断/告警。
-      if (key === "continuity" && hasMechanicalContinuity) {
-        const errorCount = validMechanicalEntries.filter((i) => i.severity === "error").length
-        const warnCount = validMechanicalEntries.filter((i) => i.severity === "warning").length
-        const mappedIssues: DimensionReviewIssue[] = validMechanicalEntries
-          .filter((i) => i.severity === "error" || i.severity === "warning")
-          .map((item) => ({
-            ...item,
-            dimensionKey: "continuity",
-          }))
-        let shortCircuitScore = 10
-        let shortCircuitStatus: DimensionReviewStatus = "pass"
-        let shortCircuitSummary =
-          "机械连续性引擎已前置检测 (consistency_mechanical), LLM continuity 维度短路省 token; 机械覆盖外语义矛盾仍需人工复核"
-        if (errorCount > 0) {
-          shortCircuitScore = Math.min(4, Math.max(0, 10 - errorCount * 3 - warnCount * 1))
-          shortCircuitStatus = "error"
-          shortCircuitSummary = `机械连续性引擎检出 ${errorCount} 处阻断级错误（另含 ${warnCount} 处警告），触发 Track A P0 阻断（score ${shortCircuitScore}）。`
-        } else if (warnCount > 0) {
-          shortCircuitScore = Math.max(5, Math.round((10 - warnCount * 1.5) * 10) / 10)
-          shortCircuitStatus = shortCircuitScore > 7 ? "low" : "medium"
-          shortCircuitSummary = `机械连续性引擎检出 ${warnCount} 处连续性警告，已按规则扣分（score ${shortCircuitScore}）。`
-        }
-        const shortCircuitResult: DimensionReviewResult = {
-          dimensionKey: "continuity",
-          score: shortCircuitScore,
-          status: shortCircuitStatus,
-          summary: shortCircuitSummary,
-          thinking: formatDimensionThinking(
-            dimension,
-            `机械短路: 引擎已检休眠/缺席/逾期/死亡活跃 subtype（error=${errorCount}, warning=${warnCount}）`,
-          ),
-          issues: mappedIssues,
-          model: MECHANICAL_SCORER_LABEL,
-        }
-        callbacks.onDimensionResult?.(key, shortCircuitResult)
-        callbacks.onDimensionThinking?.(key, shortCircuitResult.thinking)
-        return { key, result: shortCircuitResult, error: null as Error | null, model: MECHANICAL_SCORER_LABEL }
-      }
-      let dimModelLabel = llmConfigResolved.model || "unknown"
-      try {
-        // 多模型共识旁路（consensusEnabled 且该维明确配置了模型组才启用；关闭/空配置 = 单模型现状路径）
-        const consensusConfigured =
-          injectedNovelConfig.consensusEnabled && (injectedNovelConfig.consensusReviewModels[key]?.length ?? 0) > 0
-        if (consensusConfigured) {
-          const consensusModels = resolveConsensusModels(
-            injectedNovelConfig.consensusReviewModels[key] ?? [],
-            llmConfigResolved,
-            injectedNovelConfig,
-          )
-          const outcome = await runDimensionConsensus({
-            models: consensusModels,
-            dimension,
-            contextPack,
-            chapterContent,
-            debateRounds: injectedNovelConfig.consensusDebateRounds,
-            signal,
-            novelConfig: injectedNovelConfig,
-            goldAnchors,
-            goldReadinessHint,
-            skillHookPromptFragments,
-            ...(reviewSkillsPrompt ? { reviewSkillsPrompt } : {}),
-            ...(reviewContextTokenBudget !== undefined ? { contextTokenBudget: reviewContextTokenBudget } : {}),
-            promptCacheKey: reviewCacheKey,
-            ...(traceRunId ? { traceRunId } : {}),
-          })
-          callbacks.onDimensionThinking?.(key, outcome.result.thinking)
-          const consensusLabel = `consensus:${consensusModels.map((m) => m.model || "unknown").join("+")}`
-          return { key, result: { ...outcome.result, model: consensusLabel }, error: null as Error | null, model: consensusLabel }
-        }
-        const dimLlmConfig = isCanonAuditDimension(key)
-          ? (injectedNovelConfig.canonAuditModel?.trim()
-              ? resolveNovelModel(resolvedBaseLlmConfig, injectedNovelConfig, "canon_audit")
-              : resolveOptionalRoleModel(llmConfigResolved, injectedNovelConfig, "canon_audit"))
-          : llmConfigResolved
-        dimModelLabel = dimLlmConfig.model || "unknown"
-        const result = await reviewChapterDimension({
-          llmConfig: dimLlmConfig,
-          contextPack,
-          chapterContent,
-          dimension,
-          signal,
-          novelConfig: injectedNovelConfig,
-          goldAnchors,
-          goldReadinessHint,
-          skillHookPromptFragments,
-          ...(reviewSkillsPrompt ? { reviewSkillsPrompt } : {}),
-          ...(reviewContextTokenBudget !== undefined ? { contextTokenBudget: reviewContextTokenBudget } : {}),
-          promptCacheKey: reviewCacheKey,
-          ...(traceRunId ? { traceRunId } : {}),
-          callbacks: {
-            onThinking: (dimensionKey, thinking) => {
-              callbacks.onDimensionThinking?.(dimensionKey, thinking)
-            },
-          },
-        })
-        return { key, result: { ...result, model: dimModelLabel }, error: null as Error | null, model: dimModelLabel }
-      } catch (error) {
-        // F-003 (ISS-20260705-020): distinguish a JSON parse failure
-        // (DimParseError / SyntaxError — the model emitted malformed JSON)
-        // from a runtime/stream error, so the failed-dimension result records
-        // the actual failure mode instead of an opaque "未知错误".
-        return { key, result: null, error: error as Error, model: dimModelLabel }
-      }
-    }),
+    keys.map((key) =>
+      evaluateSingleSixDimension({
+        key,
+        hasMechanicalContinuity,
+        validMechanicalEntries,
+        injectedNovelConfig,
+        resolvedBaseLlmConfig,
+        llmConfigResolved,
+        contextPack,
+        chapterContent,
+        signal,
+        goldAnchors,
+        goldReadinessHint,
+        skillHookPromptFragments,
+        reviewSkillsPrompt,
+        reviewContextTokenBudget,
+        reviewCacheKey,
+        traceRunId,
+        callbacks,
+      }),
+    ),
   )
   for (const { key, result, error, model } of settled) {
     if (result) {

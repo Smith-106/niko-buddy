@@ -712,9 +712,7 @@ export async function discardBatchExtractionDrafts(projectPath: string, expected
  * 逐章：定位章节文件 → prepareChapterIngest（纯抽取）→ 草稿置 ready。
  * 超预算章号只记账（skippedByBudget），不发任何 LLM 请求。
  */
-export async function runBatchMemoryExtraction(
-  input: BatchExtractionRunInput,
-): Promise<BatchExtractionRunResult> {
+async function prepareBatchExtractionState(input: BatchExtractionRunInput) {
   const projectPath = batchProjectKey(input.projectPath)
   const scanner = await import("@/lib/novel/snapshot-scanner")
   const { prepareChapterIngest } = await import("@/lib/novel/chapter-ingest")
@@ -731,13 +729,66 @@ export async function runBatchMemoryExtraction(
   }
   const plan = scanner.applyDesktopBatchExtractBudget(input.chapters, input.budget)
   const ledger = scanner.buildBatchBudgetLedger(plan)
-  let queue: BatchExtractQueueState = {
+  const queue: BatchExtractQueueState = {
     ...scanner.createBatchExtractQueue({ projectPath, plan }),
     previousOutcomes: [
       ...(previous?.previousOutcomes ?? []),
       ...(previous?.drafts.flatMap(draft => draft.outcome ? [draft.outcome] : []) ?? []),
     ],
   }
+  return { projectPath, scanner, prepareChapterIngest, plan, ledger, queue }
+}
+
+async function runSingleBatchChapterExtraction({
+  projectPath,
+  chapter,
+  input,
+  scanner,
+  prepareChapterIngest,
+  abortSignal,
+  queue,
+  errors,
+}: {
+  projectPath: string
+  chapter: number
+  input: BatchExtractionRunInput
+  scanner: typeof import("@/lib/novel/snapshot-scanner")
+  prepareChapterIngest: (typeof import("@/lib/novel/chapter-ingest"))["prepareChapterIngest"]
+  abortSignal: AbortSignal
+  queue: BatchExtractQueueState
+  errors: string[]
+}): Promise<{ next: BatchExtractQueueState; cancelled: boolean }> {
+  let next = queue
+  try {
+    // 扫描发现的正式章路径优先（免 findChapterFileByNumber 的标题二查）；
+    // 缺省仍走既有查找（引擎端有 exact chapter/final 校验兜底）。
+    const chapterPath = input.paths
+      ? input.paths[chapter]
+      : await findChapterFileByNumber(projectPath, chapter)
+    if (!chapterPath) throw new Error("chapter_file_missing")
+    const prepared = await prepareChapterIngest(projectPath, chapterPath, chapter, abortSignal)
+    if (abortSignal.aborted) {
+      return { next: scanner.cancelBatchExtractQueue(queue), cancelled: true }
+    }
+    // Draft-first：只落 ready 草稿（含源绑定），accept 才回填正式记忆。
+    next = scanner.completeBatchChapter(queue, chapter, prepared.snapshot, undefined, prepared.source)
+    return { next, cancelled: false }
+  } catch (error) {
+    if (abortSignal.aborted) {
+      return { next: scanner.cancelBatchExtractQueue(queue), cancelled: true }
+    }
+    errors.push(`第 ${chapter} 章：${toErrorMessage(error)}`)
+    next = scanner.failBatchChapter(queue, chapter, toErrorMessage(error))
+    return { next, cancelled: false }
+  }
+}
+
+export async function runBatchMemoryExtraction(
+  input: BatchExtractionRunInput,
+): Promise<BatchExtractionRunResult> {
+  const { projectPath, scanner, prepareChapterIngest, plan, ledger, queue: initialQueue } =
+    await prepareBatchExtractionState(input)
+  let queue = initialQueue
 
   const total = plan.admitted.length
   // startTask 先取（其 throw 不得楔死 Map/controller 状态）。
@@ -790,34 +841,22 @@ export async function runBatchMemoryExtraction(
       }
       queue = scanner.startBatchChapter(queue, chapter)
       publish(chapter)
-      let next = queue
-      try {
-        // 扫描发现的正式章路径优先（免 findChapterFileByNumber 的标题二查）；
-        // 缺省仍走既有查找（引擎端有 exact chapter/final 校验兜底）。
-        const chapterPath = input.paths
-          ? input.paths[chapter]
-          : await findChapterFileByNumber(projectPath, chapter)
-        if (!chapterPath) throw new Error("chapter_file_missing")
-        const prepared = await prepareChapterIngest(projectPath, chapterPath, chapter, abortController.signal)
-        if (abortController.signal.aborted) {
-          cancelled = true
-          queue = scanner.cancelBatchExtractQueue(queue)
-          break
-        }
-        // Draft-first：只落 ready 草稿（含源绑定），accept 才回填正式记忆。
-        next = scanner.completeBatchChapter(queue, chapter, prepared.snapshot, undefined, prepared.source)
-      } catch (error) {
-        if (abortController.signal.aborted) {
-          cancelled = true
-          next = scanner.cancelBatchExtractQueue(queue)
-          break
-        }
-        errors.push(`第 ${chapter} 章：${toErrorMessage(error)}`)
-        next = scanner.failBatchChapter(queue, chapter, toErrorMessage(error))
-      }
+      const outcome = await runSingleBatchChapterExtraction({
+        projectPath,
+        chapter,
+        input,
+        scanner,
+        prepareChapterIngest,
+        abortSignal: abortController.signal,
+        queue,
+        errors,
+      })
+      const next = outcome.next
+      if (outcome.cancelled) cancelled = true
       await checkpoint(next)
       queue = next
       publish(chapter)
+      if (outcome.cancelled) break
     }
   } catch (error) {
     // 观察者/意外错误：未处理 pending 一律 failed（abort 时留给 cancel 通道），不假报成功。

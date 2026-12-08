@@ -33,10 +33,12 @@ import { normalizePath } from "@/lib/path-utils"
 import { recordModuleHit } from "./module-heat"
 import { createDirectory } from "@/commands/fs"
 import { logger, toErrorMessage } from "@/lib/utils"
-
-function countWords(text: string): number {
-  return text.replace(/\s/g, "").length
-}
+import {
+  buildCampaignFinalReport,
+  countWords,
+  notifyCruiseDraftOnlyMode,
+  runCampaignChapterIteration,
+} from "./campaign-runner-helpers"
 import { buildCarryoverContext } from "./campaign-memory"
 // C6 接线（B2 段摘要滚动最小版）：最新段摘要文本来源；load 失败降级 "" 不阻断巡航。
 import { getLatestSegmentSummaryText, loadSegmentSummaries } from "./segment-summary"
@@ -655,9 +657,8 @@ export async function runAutonomousDraftCampaign(
   assertNoSalvageFailedGate(options, "runAutonomousDraftCampaign")
   const {
     projectPath, startChapter, chapterCount, llmConfig, novelConfig = CRUISE_FULL_CONFIG,
-    cruiseMode = false, confirmAutoAccept = false, arcEndChapters, incubationSkeletons,
-    arbitrationProvider, buildChapterRequest, enableEventPool = false,
-    onChapterStart, onChapterComplete, onProgress, signal,
+    cruiseMode = false, confirmAutoAccept = false, buildChapterRequest, enableEventPool = false,
+    onProgress, signal,
   } = options
 
   const pp = normalizePath(projectPath)
@@ -676,17 +677,7 @@ export async function runAutonomousDraftCampaign(
   const canAutoAccept = cruiseMode === true && confirmAutoAccept === true
 
   if (cruiseMode && !canAutoAccept) {
-    logger.warn(
-      "campaign-runner",
-      "cruiseMode requested without confirmAutoAccept; keeping campaign drafts in ready state",
-      { projectPath: pp, startChapter, chapterCount: total },
-    )
-    onProgress?.({
-      stage: "cruise-draft-only",
-      current: 0,
-      total,
-      message: "已开启巡航但未提供 confirmAutoAccept 二次确认，Draft-first 边界已降级为草稿模式：通过门控的章节仅保持 ready 待审态，不自动写入正式章节。",
-    })
+    notifyCruiseDraftOnlyMode(pp, startChapter, total, onProgress)
   }
 
   const outlineModel = await loadOutlineModelSafe(pp)
@@ -698,274 +689,63 @@ export async function runAutonomousDraftCampaign(
     if (signal?.aborted) {
       throw new Error("批量战役已被用户取消")
     }
-
-    const currentChapterNum = startChapter + idx
-    onChapterStart?.(currentChapterNum, idx + 1, total)
-    onProgress?.({
-      stage: "generating",
-      current: idx + 1,
-      total,
-      message: `正在调度生成第 ${currentChapterNum} 章 (${idx + 1}/${total})...`,
-    })
-    // R3：章起始墙钟（enrichWithEventPool 与 auto-accept 耗时计入本章，不单列）
-    const chapterT0 = Date.now()
-
-    const { userRequest, dismantlingDirective, dismantlingStructureDirective } = await resolveCampaignChapterInputs(
-      pp, currentChapterNum, endChapter, previousDraftSummary,
-      { ...options, buildChapterRequest, enableEventPool, llmConfig },
+    const iter = await runCampaignChapterIteration(
+      {
+        pp,
+        idx,
+        currentChapterNum: startChapter + idx,
+        endChapter,
+        total,
+        previousDraftSummary,
+        options: { ...options, buildChapterRequest, enableEventPool, llmConfig },
+        llmConfig,
+        novelConfig,
+        cruiseMode,
+        canAutoAccept,
+        outlineModel,
+        arcSettlementChapters,
+        results,
+        timing,
+        onWordsCounted: (words) => {
+          totalWords += words
+        },
+      },
+      {
+        batchAccept: batchAcceptCampaignDrafts,
+        persistPendingDraft: persistCampaignPendingDraft,
+        recordStageMetric: recordCampaignStageMetricSafe,
+        resolveArbitration: resolveArbitrationDecisionSafe,
+        describePause: describeCruisePause,
+        resolveInputs: resolveCampaignChapterInputs,
+        loadLatestSummary: loadLatestSegmentSummarySafe,
+        buildCarryover: buildCarryoverContext,
+        evaluateArcSettlement: evaluateChapterArcSettlement,
+        recordHit: recordModuleHit,
+      },
     )
-    // F3：本章是否已用仲裁 revisedBrief 重跑过（单章最多重跑一次，第二次仍失败则 paused）
-    let retriedOnce = false
-
-    // F3：单章生成尝试（含门控映射与巡航自动晋升），首跑与仲裁 retry 重跑共用。
-    const attemptChapter = async (requestText: string): Promise<CampaignChapterResult> => {
-      const effectiveGenre = options.genre ?? novelConfig.genre
-      const genResult = await runDeepChapterGeneration(
-        {
-          projectPath: pp,
-          userRequest: requestText,
-          chapterNumber: currentChapterNum,
-          ...(effectiveGenre ? { genre: effectiveGenre } : {}),
-          llmConfig,
-          novelConfig,
-          dismantlingStructureDirective,
-          dismantlingReferenceDirective: dismantlingDirective,
-          ...(options.enableTimingTrace ? { enableTimingTrace: true, timingCollector: timing } : {}),
-        },
-        {
-          onThinking: (thinking) => {
-            onProgress?.({
-              stage: "thinking",
-              current: idx + 1,
-              total,
-              message: `[第 ${currentChapterNum} 章] ${thinking.slice(0, 80)}`,
-            })
-          },
-        },
-        undefined,
-        signal,
-      )
-
-      const finalTxt = genResult.finalContent
-      const words = countWords(finalTxt)
-      totalWords += words
-
-      const attemptStatus: CampaignChapterResult["status"] = genResult.manualReviewRequired
-        ? "blocked"
-        : genResult.partial
-          ? "partial"
-          : "ready"
-      const reviewedBodySha256 = attemptStatus === "ready"
-        && finalTxt.trim().length > 0
-        && decideDraftAdoptionGate(genResult.decisionGates, { reviewed: genResult.finalConsistencyReviewed === true }) === "passed"
-        ? await digestManagedDraftBody(currentChapterNum, finalTxt)
-        : undefined
-
-      let isAutoAccepted = false
-      let isAutoIngested = false
-      // 全自动巡航推进：仅在同时满足 cruiseMode === true && confirmAutoAccept === true 且门控全绿时自动提交晋升
-      if (canAutoAccept && reviewedBodySha256) {
-        onProgress?.({
-          stage: "auto-accepting",
-          current: idx + 1,
-          total,
-          message: `[第 ${currentChapterNum} 章] 门控全绿，全自动巡航正在提交晋升并摄取事实库...`,
-        })
-        try {
-          const acceptRes = await batchAcceptCampaignDrafts(
-            pp,
-            [
-              {
-                chapterNumber: currentChapterNum,
-                content: finalTxt,
-                taskBrief: genResult.taskBrief,
-                draftContent: genResult.draftContent,
-                reviewResults: genResult.reviewResults,
-                decisionGates: genResult.decisionGates,
-                reviewedBodySha256,
-                revised: genResult.revised,
-                wordCount: words,
-                status: "ready",
-              },
-            ],
-            {
-              autoIngest: true,
-              llmConfig,
-              novelConfig,
-              incubationSkeletons,
-            },
-          )
-          isAutoAccepted = acceptRes.acceptedCount > 0
-          isAutoIngested = acceptRes.ingestedCount > 0
-        } catch (acceptErr) {
-          console.warn(`[campaign-runner] 第 ${currentChapterNum} 章全自动巡航晋升失败:`, acceptErr)
-        }
-      }
-
-      const { draftId, draftPath } = isAutoAccepted
-        ? {}
-        : await persistCampaignPendingDraft(pp, currentChapterNum, genResult, attemptStatus, reviewedBodySha256)
-
-      const realTokenCost =
-        genResult.llmCacheTelemetry
-        && Number.isFinite(genResult.llmCacheTelemetry.totalTokens)
-        && genResult.llmCacheTelemetry.totalTokens > 0
-          ? genResult.llmCacheTelemetry.totalTokens
-          : undefined
-
-      return {
-        chapterNumber: currentChapterNum,
-        content: finalTxt,
-        taskBrief: genResult.taskBrief,
-        draftContent: genResult.draftContent,
-        decisionGates: genResult.decisionGates,
-        reviewedBodySha256,
-        reviewResults: genResult.reviewResults,
-        revised: genResult.revised,
-        wordCount: words,
-        ...(realTokenCost !== undefined ? { tokenCost: realTokenCost } : {}),
-        ...(genResult.llmCacheTelemetry ? { llmCacheTelemetry: genResult.llmCacheTelemetry } : {}),
-        status: attemptStatus,
-        autoAccepted: isAutoAccepted,
-        autoIngested: isAutoIngested,
-        ...(draftId ? { draftId } : {}),
-        ...(draftPath ? { draftPath } : {}),
-      }
-    }
-
-    try {
-      let activeResult = await attemptChapter(userRequest)
-      let stageMetricRecorded = false
-      recordModuleHit({
-        path: "src/lib/novel/campaign-runner.ts",
-        at: Date.now(),
-        ok: activeResult.status === "ready",
-        detail: `巡航第${currentChapterNum}章 ${activeResult.status}`,
-      })
-
-      results.push(activeResult)
-      onChapterComplete?.(currentChapterNum, activeResult)
-
-      // 草稿生成就绪不等于正式落盘。已确认自动落盘时未采纳即暂停；草稿巡航模式下就绪草稿保持 ready 继续推进。
-      if (
-        (canAutoAccept && (activeResult.status !== "ready" || activeResult.autoAccepted !== true))
-        || (cruiseMode && !canAutoAccept && activeResult.status !== "ready")
-      ) {
-        let retrySucceeded = false
-        if (activeResult.status !== "ready") {
-          const decision = await resolveArbitrationDecisionSafe(
-            currentChapterNum, idx + 1, total, activeResult, arbitrationProvider, onProgress,
-          )
-          // retry：本章用 revisedBrief 重跑一次；成功则继续下一章，仍失败则 paused
-          if (decision?.disposition === "retry" && decision.taskBrief !== undefined && !retriedOnce) {
-            retriedOnce = true
-            onProgress?.({ stage: "arbitration-retry", current: idx + 1, total, message: `[第 ${currentChapterNum} 章] 仲裁指令 retry，正在用修订任务书重跑本章...` })
-            const retryResult = await attemptChapter(decision.taskBrief)
-            results[results.length - 1] = retryResult
-            onChapterComplete?.(currentChapterNum, retryResult)
-            stageMetricRecorded = true
-            await recordCampaignStageMetricSafe(pp, currentChapterNum, retryResult, chapterT0)
-            if (retryResult.status === "ready" && (!canAutoAccept || retryResult.autoAccepted === true)) {
-              activeResult = retryResult
-              retrySucceeded = true
-            } else {
-              onProgress?.({ stage: "cruise-paused", current: idx + 1, total, message: `[第 ${currentChapterNum} 章] 重跑后：${describeCruisePause(retryResult)}，全自动巡航已安全挂起并等待人工审阅。` })
-              break
-            }
-          }
-          // skip：标记跳过并继续下一章（跳过章不污染后章前情承接）
-          if (!retrySucceeded && decision?.disposition === "skip") {
-            const skippedResult: CampaignChapterResult = { ...activeResult, skipped: true, autoAccepted: false }
-            results[results.length - 1] = skippedResult
-            onChapterComplete?.(currentChapterNum, skippedResult)
-            stageMetricRecorded = true
-            await recordCampaignStageMetricSafe(pp, currentChapterNum, skippedResult, chapterT0)
-            onProgress?.({ stage: "arbitration-skip", current: idx + 1, total, message: `[第 ${currentChapterNum} 章] 仲裁指令 skip，本章已标记跳过，全自动巡航继续推进下一章。` })
-            continue
-          }
-        }
-
-        if (!retrySucceeded) {
-          onProgress?.({
-            stage: "cruise-paused",
-            current: idx + 1,
-            total,
-            message: `[第 ${currentChapterNum} 章] ${describeCruisePause(activeResult)}，全自动巡航已安全挂起并等待人工审阅。`,
-          })
-          // R3：暂停挂起章终局 1 条（原始 activeResult 为终局；retry/skip 已写过的不重复；吞错永不阻断主链）
-          stageMetricRecorded = true
-          await recordCampaignStageMetricSafe(pp, currentChapterNum, activeResult, chapterT0)
-          break
-        }
-      }
-
-      // R3：直通章终局 1 条（cruise ready + 非 cruise 全量；仲裁改写章已记终局的不重复写；吞错永不阻断主链）
-      if (!stageMetricRecorded) {
-        await recordCampaignStageMetricSafe(pp, currentChapterNum, activeResult, chapterT0)
-      }
-
-      // 更新前情记忆给下一章沙箱消费（结构化承接：承接章号 + 任务简报? + 远期段摘要? + 末段收束 + 开端锚点；
-      // C6 接线：最新段摘要 best-effort 读入，失败/为空时直通不断链）。
-      const latestSegmentSummary = await loadLatestSegmentSummarySafe(pp)
-      previousDraftSummary = buildCarryoverContext({
-        chapterNumber: currentChapterNum,
-        content: activeResult.content,
-        segmentSummary: latestSegmentSummary,
-      })
-      // B2 弧结算真实边界接线（显式 arcEndChapters → outlineModel → 卷册元数据，读取失败非致命降级）。
-      await evaluateChapterArcSettlement(
-        pp, currentChapterNum, idx + 1, total, activeResult, outlineModel, arcEndChapters, arcSettlementChapters, onProgress,
-      )
-    } catch (err) {
-      const errorMsg = toErrorMessage(err)
-      const failedResult: CampaignChapterResult = {
-        chapterNumber: currentChapterNum,
-        content: "",
-        taskBrief: "",
-        draftContent: "",
-        reviewResults: [],
-        revised: false,
-        wordCount: 0,
-        status: "failed",
-        error: errorMsg,
-      }
-      results.push(failedResult)
-      onChapterComplete?.(currentChapterNum, failedResult)
-      // R3：catch failed 终局 1 条（wordCount=0，partial:true；吞错永不阻断主链）
-      await recordCampaignStageMetricSafe(pp, currentChapterNum, failedResult, chapterT0)
-      // 若出现不可恢复的异常（例如用户手动中断或巡航遇到系统错误），跳出
-      if (signal?.aborted || cruiseMode) break
-    }
+    previousDraftSummary = iter.previousDraftSummary
+    if (iter.control === "break") break
   }
 
   const endTime = new Date().toISOString()
-  const readyCount = results.filter((r) => r.status === "ready").length
-  const failedCount = results.filter((r) => r.status === "failed" || r.status === "blocked").length
-  const allPassed = failedCount === 0 && readyCount === total
-    && (!canAutoAccept || results.every((result) => result.autoAccepted === true))
+  const { allPassed, report } = buildCampaignFinalReport({
+    pp,
+    startChapter,
+    endChapter,
+    total,
+    totalWords,
+    startTime,
+    endTime,
+    canAutoAccept,
+    results,
+    arcSettlementChapters,
+    timing,
+  })
 
   // R3：战役收笔顶层指针（completed/blocked + active_step_index=endChapter；paused 仍由人工挂起路径写入，本轮只用二值）
   await updateCampaignSessionPointerSafe(pp, endTime, allPassed ? "completed" : "blocked", endChapter, "end")
 
-  return {
-    projectPath: pp,
-    startChapter,
-    endChapter,
-    totalChapters: total,
-    completedChapters: results.length,
-    totalWords,
-    startTime,
-    endTime,
-    results,
-    arcSettlementTriggered: arcSettlementChapters.length > 0,
-    arcSettlementChapters,
-    ...(timing.isEnabled() ? { pipelineTimings: timing.snapshot() } : {}),
-    summary: {
-      allPassed,
-      readyCount,
-      failedCount,
-    },
-  }
+  return report
 }
 
 /**

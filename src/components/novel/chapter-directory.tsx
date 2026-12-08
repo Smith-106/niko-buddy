@@ -164,6 +164,63 @@ export interface ChapterDirectoryProps {
   loader?: ChapterDirectoryLoader
 }
 
+type DirectoryTranslate = ReturnType<typeof useTranslation>["t"]
+
+function ChapterDirectorySection({
+  testId,
+  summary,
+  rows,
+  defaultOpen,
+  onOpen,
+  t,
+}: {
+  testId: string
+  summary: string
+  rows: ChapterDirectoryRow[]
+  defaultOpen?: boolean
+  onOpen: (filePath: string | null) => void
+  t: DirectoryTranslate
+}) {
+  return (
+    <details open={defaultOpen} data-testid={testId}>
+      <summary className="cursor-pointer text-xs font-medium">{summary}</summary>
+      <table className="w-full text-left text-xs">
+        <thead className="text-muted-foreground">
+          <tr>
+            <th className="py-1 pr-2 font-normal">{t("novel.chapterDirectory.colChapter")}</th>
+            <th className="py-1 pr-2 font-normal">{t("novel.chapterDirectory.colTitle")}</th>
+            <th className="py-1 pr-2 font-normal">{t("novel.chapterDirectory.colWords")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr
+              key={`${row.isOutline ? "outline" : "chapter"}-${row.chapterNumber}`}
+              data-testid={`chapter-directory-row-${row.chapterNumber}`}
+              className={cn("border-t border-border/50", row.filePath ? "hover:bg-muted/40" : "opacity-60")}
+              onClick={() => onOpen(row.filePath)}
+            >
+              <td className="py-1 pr-2 tabular-nums">
+                {row.isOutline ? t("novel.chapterDirectory.outline") : Math.abs(row.chapterNumber)}
+              </td>
+              <td
+                className="max-w-40 truncate py-1 pr-2"
+                title={row.title ?? undefined}
+                data-testid={`chapter-directory-title-${row.chapterNumber}`}
+              >
+                {row.title ?? t("novel.chapterDirectory.na")}
+              </td>
+              <td className="py-1 pr-2 tabular-nums" data-testid={`chapter-directory-words-${row.chapterNumber}`}>
+                {row.wordCount === null ? t("novel.chapterDirectory.na") : row.wordCount}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </details>
+  )
+}
+
 export function ChapterDirectory({ loader = loadChapterDirectory }: ChapterDirectoryProps) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -213,33 +270,6 @@ export function ChapterDirectory({ loader = loadChapterDirectory }: ChapterDirec
     [setSelectedFile],
   )
 
-  const renderRows = (rows: ChapterDirectoryRow[]) => (
-    <tbody>
-      {rows.map((row) => (
-        <tr
-          key={`${row.isOutline ? "outline" : "chapter"}-${row.chapterNumber}`}
-          data-testid={`chapter-directory-row-${row.chapterNumber}`}
-          className={cn("border-t border-border/50", row.filePath ? "hover:bg-muted/40" : "opacity-60")}
-          onClick={() => handleOpen(row.filePath)}
-        >
-          <td className="py-1 pr-2 tabular-nums">
-            {row.isOutline ? t("novel.chapterDirectory.outline") : Math.abs(row.chapterNumber)}
-          </td>
-          <td
-            className="max-w-40 truncate py-1 pr-2"
-            title={row.title ?? undefined}
-            data-testid={`chapter-directory-title-${row.chapterNumber}`}
-          >
-            {row.title ?? t("novel.chapterDirectory.na")}
-          </td>
-          <td className="py-1 pr-2 tabular-nums" data-testid={`chapter-directory-words-${row.chapterNumber}`}>
-            {row.wordCount === null ? t("novel.chapterDirectory.na") : row.wordCount}
-          </td>
-        </tr>
-      ))}
-    </tbody>
-  )
-
   return (
     <div className="flex h-full flex-col gap-2 overflow-y-auto p-3" data-testid="chapter-directory">
       <div className="flex items-center gap-2">
@@ -282,41 +312,28 @@ export function ChapterDirectory({ loader = loadChapterDirectory }: ChapterDirec
             {t("novel.chapterDirectory.total", { count: total })}
           </p>
           {data.outlines.length > 0 && (
-            <details open data-testid="chapter-directory-outline-track">
-              <summary className="cursor-pointer text-xs font-medium">大纲轨（{data.outlines.length}）</summary>
-              <table className="w-full text-left text-xs">
-                <thead className="text-muted-foreground">
-                  <tr>
-                    <th className="py-1 pr-2 font-normal">{t("novel.chapterDirectory.colChapter")}</th>
-                    <th className="py-1 pr-2 font-normal">{t("novel.chapterDirectory.colTitle")}</th>
-                    <th className="py-1 pr-2 font-normal">{t("novel.chapterDirectory.colWords")}</th>
-                  </tr>
-                </thead>
-                {renderRows(data.outlines)}
-              </table>
-            </details>
+            <ChapterDirectorySection
+              testId="chapter-directory-outline-track"
+              summary={`大纲轨（${data.outlines.length}）`}
+              rows={data.outlines}
+              defaultOpen
+              onOpen={handleOpen}
+              t={t}
+            />
           )}
           {data.volumes.map((g) => (
-            <details
+            <ChapterDirectorySection
               key={g.meta ? `volume-${g.meta.volumeNumber}` : "volume-ungrouped"}
-              data-testid={
+              testId={
                 g.meta ? `chapter-directory-volume-${g.meta.volumeNumber}` : "chapter-directory-volume-ungrouped"
               }
-            >
-              <summary className="cursor-pointer text-xs font-medium">
-                {g.meta ? `第${g.meta.volumeNumber}卷 ${g.meta.title}（${g.rows.length}章）` : `未分卷（${g.rows.length}章）`}
-              </summary>
-              <table className="w-full text-left text-xs">
-                <thead className="text-muted-foreground">
-                  <tr>
-                    <th className="py-1 pr-2 font-normal">{t("novel.chapterDirectory.colChapter")}</th>
-                    <th className="py-1 pr-2 font-normal">{t("novel.chapterDirectory.colTitle")}</th>
-                    <th className="py-1 pr-2 font-normal">{t("novel.chapterDirectory.colWords")}</th>
-                  </tr>
-                </thead>
-                {renderRows(g.rows)}
-              </table>
-            </details>
+              summary={
+                g.meta ? `第${g.meta.volumeNumber}卷 ${g.meta.title}（${g.rows.length}章）` : `未分卷（${g.rows.length}章）`
+              }
+              rows={g.rows}
+              onOpen={handleOpen}
+              t={t}
+            />
           ))}
           <p className="text-xs text-muted-foreground" data-testid="chapter-directory-hint">
             {t("novel.chapterDirectory.hint")}

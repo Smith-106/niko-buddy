@@ -501,6 +501,316 @@ function gradeConfidence(
 }
 
 /** 解析 Markdown 大纲为模型。 */
+interface OutlineMarkdownParseState {
+  updatedAt: string
+  volumes: OutlineModelVolume[]
+  warnings: string[]
+  structured: OutlineModelChapter | null
+  currentVolume: OutlineModelVolume | null
+  currentChapter: OutlineModelChapter | null
+  currentSection: { label: string; body: string[] } | null
+  pendingTitle: { volume: OutlineModelVolume | null }
+  volumeHeadings: number
+  chapterHeadings: number
+  syntheticChapters: Set<OutlineModelChapter>
+  summarySlot: { open: boolean }
+  volumeFallbackWarned: boolean
+}
+
+function parseInlineFrontmatterOutlineModel(
+  inlineModel: Record<string, unknown>,
+  updatedAt: string,
+): ParsedOutlineModel {
+  const model = readModelObject(inlineModel, updatedAt)
+  const inlineWarnings =
+    model.volumes.length > 0 ? [] : ["frontmatter.outline_model 未包含任何卷"]
+  const signals = buildSignals(model, {
+    volumeHeadings: model.volumes.length,
+    chapterHeadings: flattenOutlineChapters(model).length,
+    warnings: inlineWarnings.length,
+  })
+  // 该分支无 heading 信号：字段全空只能是 low（分数固定 1 或 0.3）。
+  const confident = signals.filledSections > 0 && inlineWarnings.length === 0
+  return {
+    model,
+    confidence: confident ? "high" : "low",
+    confidenceScore: confident ? 1 : 0.3,
+    signals,
+    warnings: inlineWarnings,
+    source: "frontmatter",
+  }
+}
+
+function flushOutlineSection(state: OutlineMarkdownParseState): void {
+  if (state.currentSection) {
+    if (state.currentChapter) {
+      applySection(state.currentChapter, state.currentSection.label, state.currentSection.body)
+    } else if (state.currentVolume && matchKey(state.currentSection.label, ARC_KEYS)) {
+      state.currentVolume.arc = appendText(
+        state.currentVolume.arc,
+        sectionText(state.currentSection.body),
+      )
+    } else if (state.currentVolume && matchKey(state.currentSection.label, VOLUME_GOAL_KEYS)) {
+      // 卷级目标在 OutlineModel 里无独立字段（用户锁定「只加 pov」）→ 只能进 volume.arc。
+      state.currentVolume.arc = appendText(
+        state.currentVolume.arc,
+        sectionText(state.currentSection.body),
+      )
+    }
+  }
+  state.currentSection = null
+}
+
+function ensureOutlineVolume(
+  state: OutlineMarkdownParseState,
+  number: number,
+  title: string,
+): OutlineModelVolume {
+  const existing = state.volumes.find((volume) => volume.number === number)
+  if (existing) return existing
+  const created: OutlineModelVolume = { number, title, arc: "", chapters: [] }
+  state.volumes.push(created)
+  return created
+}
+
+function clampOutlineNumber(
+  warnings: string[],
+  raw: number | null,
+  fallback: number,
+  kind: string,
+): number {
+  if (raw === null) return fallback
+  if (raw <= 0 || raw > 999) {
+    warnings.push(`${kind}非法：${raw}，已回落为 ${fallback}`)
+    return fallback
+  }
+  return raw
+}
+
+function warnOutlineVolumeFallback(state: OutlineMarkdownParseState): void {
+  if (state.volumeFallbackWarned) return
+  state.volumeFallbackWarned = true
+  state.warnings.push("未识别到卷标题，全部章节归入第 1 卷")
+}
+
+function openOutlineVolume(
+  state: OutlineMarkdownParseState,
+  numberRaw: number | null,
+  rawTitle: string,
+): void {
+  flushOutlineSection(state)
+  state.pendingTitle.volume = null
+  const number = clampOutlineNumber(state.warnings, numberRaw, state.volumes.length + 1, "卷号")
+  const title = rawTitle.trim()
+  state.currentVolume = ensureOutlineVolume(state, number, title || `第${number}卷`)
+  if (!title) state.pendingTitle.volume = state.currentVolume
+  state.currentChapter = null
+  state.volumeHeadings += 1
+}
+
+function openOutlineChapter(
+  state: OutlineMarkdownParseState,
+  numberRaw: number | null,
+  rawTitle: string,
+  options: { special?: string } = {},
+): void {
+  flushOutlineSection(state)
+  state.pendingTitle.volume = null
+  const title = rawTitle.trim()
+  if (!state.currentVolume) {
+    state.currentVolume = ensureOutlineVolume(state, 1, "第1卷")
+    warnOutlineVolumeFallback(state)
+  }
+  const volume = state.currentVolume
+  const maxChapter = volume.chapters.reduce((max, item) => Math.max(max, item.chapter), 0)
+  const explicit =
+    numberRaw !== null && Number.isInteger(numberRaw) && numberRaw > 0 && numberRaw <= 999
+
+  if (!explicit) {
+    const number = maxChapter + 1
+    state.warnings.push(
+      options.special
+        ? `未识别到章号：${options.special}，已按顺序编号为 ${number}`
+        : `章号非法：${String(numberRaw)}，已按顺序编号为 ${number}`,
+    )
+    const created = createChapter(volume.number, number, title, state.updatedAt)
+    state.syntheticChapters.add(created)
+    volume.chapters.push(created)
+    state.currentChapter = created
+    state.chapterHeadings += 1
+    return
+  }
+
+  const sameNumber = volume.chapters.find((item) => item.chapter === numberRaw)
+  if (sameNumber && sameNumber === state.structured) {
+    state.currentChapter = sameNumber
+    if (title && !sameNumber.title.trim()) sameNumber.title = title
+    return
+  }
+
+  if (sameNumber && state.syntheticChapters.has(sameNumber)) {
+    const renumber = volume.chapters.reduce((max, item) => Math.max(max, item.chapter), 0) + 1
+    sameNumber.chapter = renumber
+    sameNumber.id = outlineChapterId(volume.number, renumber)
+    state.warnings.push(`章号冲突：合成章已重编号为 ${sameNumber.id}（${numberRaw} 归显式章）`)
+  }
+
+  const duplicated = volume.chapters.find((item) => item.chapter === numberRaw)
+  if (duplicated) {
+    const renumber = volume.chapters.reduce((max, item) => Math.max(max, item.chapter), 0) + 1
+    state.warnings.push(`章号重复：第${numberRaw}章 重复出现，后一章重编号为 ${renumber}`)
+    const created = createChapter(volume.number, renumber, title, state.updatedAt)
+    volume.chapters.push(created)
+    state.currentChapter = created
+    state.chapterHeadings += 1
+    return
+  }
+
+  const created = createChapter(volume.number, numberRaw, title, state.updatedAt)
+  volume.chapters.push(created)
+  state.currentChapter = created
+  state.chapterHeadings += 1
+}
+
+function isOutlineVolumeTitleContinuation(line: string): boolean {
+  if (line.length > 30) return false
+  if (line.endsWith("。") || line.endsWith("；")) return false
+  /* v8 ignore next -- 台账 outline-model-parse.ts：被上游遮蔽 —— isVolumeTitleContinuation 唯一调用点 L674 的行，在到达前已被 L644 VOLUME_HEADING_RE / L653 CHAPTER_HEADING_RE 的 exec 分支命中并 continue（两分支已消费所有卷/章 heading），故此处恒 false */
+  if (VOLUME_HEADING_RE.test(line) || CHAPTER_HEADING_RE.test(line)) return false
+  if (SECTION_HEADING_RE.test(line)) return false
+  // R-12：不得把粗体台词 / 引用块 / 表格 / 列表条目 / 行内标签写进 volumes[].title。
+  if (/^\*\*.+\*\*\s*[:：]/.test(line)) return false
+  if (/^[>|]/.test(line)) return false
+  if (/^[-*+]\s+/.test(line) || /^\d+[.、)]\s+/.test(line)) return false
+  /* v8 ignore next -- 台账 outline-model-parse.ts：被同函数上方 /^\*\*.+\*\*\s*[:：]/ 遮蔽 —— 该式无 $ 锚点，匹配范围严格包含 INLINE_SECTION_RE(/^\*\*(.+?)\*\*\s*[:：]\s*(.*)$/) 的同一前缀，能走到本行的行必已在上方 return false */
+  if (INLINE_SECTION_RE.test(line)) return false
+  const stripped = stripLineMarkup(line)
+  if (VOLUME_TEXT_RE.test(stripped.text) || CHAPTER_TEXT_RE.test(stripped.text)) return false
+  if (isSectionLabel(stripped.text)) return false
+  if (/[：:]/.test(stripped.text)) return false
+  return true
+}
+
+function tryConsumeOutlineTextHeading(
+  state: OutlineMarkdownParseState,
+  trimmed: string,
+  strippedText: string,
+  prefixed: boolean,
+  summarySlotWasOpen: boolean,
+): boolean {
+  const textCandidate =
+    prefixed || (trimmed.length <= 50 && !trimmed.endsWith("。") && !trimmed.endsWith("；"))
+  if (!textCandidate) return false
+
+  const volumeText = VOLUME_TEXT_RE.exec(strippedText)
+  if (volumeText) {
+    openOutlineVolume(
+      state,
+      numberFromLabel(volumeText[1] ?? volumeText[2] ?? volumeText[3]),
+      volumeText[4] ?? "",
+    )
+    return true
+  }
+  const chapterText = CHAPTER_TEXT_RE.exec(strippedText)
+  if (chapterText) {
+    openOutlineChapter(state, numberFromLabel(chapterText[1] ?? chapterText[2]), chapterText[3] ?? "")
+    state.summarySlot.open = true
+    return true
+  }
+  const specialChapterText = SPECIAL_CHAPTER_TEXT_RE.exec(strippedText)
+  if (specialChapterText && (state.currentChapter === null || summarySlotWasOpen)) {
+    openOutlineChapter(state, null, specialChapterText[2] ?? specialChapterText[1], {
+      special: specialChapterText[1],
+    })
+    state.summarySlot.open = true
+    return true
+  }
+  return false
+}
+
+function processOutlineMarkdownLine(state: OutlineMarkdownParseState, line: string): void {
+  const trimmed = line.trim()
+  if (!trimmed) {
+    if (state.currentSection) state.currentSection.body.push("")
+    return
+  }
+  // 槽只对「紧邻章标题的第一个非空行」开放：先取快照再用掉（N-02）。
+  const summarySlotWasOpen = state.summarySlot.open
+  state.summarySlot.open = false
+
+  // ① heading 优先（`# 第N卷` / `# 第N章`）
+  const volumeMatched = VOLUME_HEADING_RE.exec(trimmed)
+  if (volumeMatched) {
+    openOutlineVolume(
+      state,
+      numberFromLabel(volumeMatched[1] ?? volumeMatched[2] ?? volumeMatched[3]),
+      volumeMatched[4] ?? "",
+    )
+    return
+  }
+  const chapterMatched = CHAPTER_HEADING_RE.exec(trimmed)
+  if (chapterMatched) {
+    openOutlineChapter(state, numberFromLabel(chapterMatched[1] ?? chapterMatched[2]), chapterMatched[3] ?? "")
+    state.summarySlot.open = true
+    return
+  }
+  const specialChapterMatched = SPECIAL_CHAPTER_RE.exec(trimmed)
+  if (specialChapterMatched) {
+    openOutlineChapter(state, null, specialChapterMatched[2] ?? specialChapterMatched[1], {
+      special: specialChapterMatched[1],
+    })
+    state.summarySlot.open = true
+    return
+  }
+
+  // 卷标题续行：只在卷标题为空时生效，取首个合格行，不合格就放弃（不向后漂）。
+  if (state.pendingTitle.volume) {
+    const target = state.pendingTitle.volume
+    state.pendingTitle.volume = null
+    if (isOutlineVolumeTitleContinuation(trimmed)) {
+      target.title = stripLineMarkup(trimmed).text || trimmed
+      return
+    }
+  }
+
+  // ② / ③ 非 heading 形态
+  const strippedLine = stripLineMarkup(trimmed)
+  if (tryConsumeOutlineTextHeading(state, trimmed, strippedLine.text, strippedLine.prefixed, summarySlotWasOpen)) {
+    return
+  }
+
+  // ④ 小节（`### 本章目标` 等）
+  const sectionMatched = SECTION_HEADING_RE.exec(trimmed)
+  if (sectionMatched && (state.currentChapter || state.currentVolume)) {
+    flushOutlineSection(state)
+    state.currentSection = { label: sectionMatched[1], body: [] }
+    return
+  }
+
+  // ④' 粗体行内标签（`**本章目标**：内容`）
+  const inlineSection = INLINE_SECTION_RE.exec(trimmed)
+  if (inlineSection && state.currentChapter && isSectionLabel(inlineSection[1])) {
+    flushOutlineSection(state)
+    applySection(state.currentChapter, inlineSection[1], [inlineSection[2]])
+    return
+  }
+
+  // ④'' 章标题后的无键摘要
+  if (
+    summarySlotWasOpen &&
+    state.currentChapter &&
+    !state.currentSection &&
+    !strippedLine.prefixed &&
+    strippedLine.text &&
+    isBareSummaryLine(trimmed)
+  ) {
+    state.currentChapter.prose.goal = appendText(state.currentChapter.prose.goal, strippedLine.text)
+    return
+  }
+
+  if (state.currentSection) state.currentSection.body.push(line)
+}
+
 export function parseOutlineMarkdownToModel(
   content: string,
   options: ParseOutlineModelOptions = {},
@@ -508,346 +818,68 @@ export function parseOutlineMarkdownToModel(
   const { frontmatter, body } = parseFrontmatter(content)
   const fm = (frontmatter ?? {}) as Record<string, unknown>
   const updatedAt = readString(fm.outline_updated_at) || options.updatedAt || ""
-  const warnings: string[] = []
 
   const inlineModel = fm.outline_model
   if (inlineModel && typeof inlineModel === "object" && !Array.isArray(inlineModel)) {
-    const model = readModelObject(inlineModel as Record<string, unknown>, updatedAt)
-    const inlineWarnings =
-      model.volumes.length > 0 ? [] : ["frontmatter.outline_model 未包含任何卷"]
-    const signals = buildSignals(model, {
-      volumeHeadings: model.volumes.length,
-      chapterHeadings: flattenOutlineChapters(model).length,
-      warnings: inlineWarnings.length,
-    })
-    // 该分支无 heading 信号：字段全空只能是 low（分数固定 1 或 0.3）。
-    const confident = signals.filledSections > 0 && inlineWarnings.length === 0
-    return {
-      model,
-      confidence: confident ? "high" : "low",
-      confidenceScore: confident ? 1 : 0.3,
-      signals,
-      warnings: inlineWarnings,
-      source: "frontmatter",
-    }
+    return parseInlineFrontmatterOutlineModel(inlineModel as Record<string, unknown>, updatedAt)
   }
 
   const lines = body.split(/\r?\n/)
   const titleFromBody = lines.find((line) => /^#\s+\S/.test(line.trim()))?.replace(/^#\s+/, "").trim()
   const structured = readStructuredChapter(fm, titleFromBody ?? "", updatedAt)
 
-  const volumes: OutlineModelVolume[] = []
-  let currentVolume: OutlineModelVolume | null = null
-  let currentChapter: OutlineModelChapter | null = null
-  let currentSection: { label: string; body: string[] } | null = null
-  // 用持有对象而非裸 let：裸 let 在闭包内赋值会被 TS 的 CFA 窄化成 never。
-  const pendingTitle: { volume: OutlineModelVolume | null } = { volume: null }
-  let volumeHeadings = 0
-  let chapterHeadings = 0
-  /** 合成编号章（无编号/非法编号）：被显式「第N章」夺回号时让位重编号（R-02/BG-1）。 */
-  const syntheticChapters = new Set<OutlineModelChapter>()
-  /**
-   * 章后裸摘要槽（N-02 / N-04）：只对「章标题后紧邻的第一个非空行」开放，
-   * 任何非空行都会先用掉它（无论最终落进 goal、小节还是被丢弃）。
-   */
-  const summarySlot = { open: false }
-
-  const flushSection = (): void => {
-    if (currentSection) {
-      if (currentChapter) {
-        applySection(currentChapter, currentSection.label, currentSection.body)
-      } else if (currentVolume && matchKey(currentSection.label, ARC_KEYS)) {
-        currentVolume.arc = appendText(currentVolume.arc, sectionText(currentSection.body))
-      } else if (currentVolume && matchKey(currentSection.label, VOLUME_GOAL_KEYS)) {
-        // 卷级目标在 OutlineModel 里无独立字段（用户锁定「只加 pov」）→ 只能进 volume.arc。
-        currentVolume.arc = appendText(currentVolume.arc, sectionText(currentSection.body))
-      }
-    }
-    currentSection = null
-  }
-
-  const ensureVolume = (number: number, title: string): OutlineModelVolume => {
-    const existing = volumes.find((volume) => volume.number === number)
-    if (existing) return existing
-    const created: OutlineModelVolume = { number, title, arc: "", chapters: [] }
-    volumes.push(created)
-    return created
-  }
-
-  /** 卷号/章号夹取：0 与超大值都会造出不可寻址的锚点，回落并记 warning。 */
-  const clampNumber = (raw: number | null, fallback: number, kind: string): number => {
-    if (raw === null) return fallback
-    if (raw <= 0 || raw > 999) {
-      warnings.push(`${kind}非法：${raw}，已回落为 ${fallback}`)
-      return fallback
-    }
-    return raw
-  }
-
-  /** R-24：同一卷标题缺陷只扣一次 0.05（openChapter 与末尾分支共用一条文案）。 */
-  const volumeFallback = { warned: false }
-  const warnVolumeFallback = (): void => {
-    if (volumeFallback.warned) return
-    volumeFallback.warned = true
-    warnings.push("未识别到卷标题，全部章节归入第 1 卷")
-  }
-
-  const openVolume = (numberRaw: number | null, rawTitle: string): void => {
-    flushSection()
-    pendingTitle.volume = null
-    const number = clampNumber(numberRaw, volumes.length + 1, "卷号")
-    const title = rawTitle.trim()
-    currentVolume = ensureVolume(number, title || `第${number}卷`)
-    // 卷标题为空时记下待续行：孵化器会把卷名写在 heading 的下一行。
-    if (!title) pendingTitle.volume = currentVolume
-    currentChapter = null
-    volumeHeadings += 1
-  }
-
-  /**
-   * 开章（R-02 + R-10 + BG-1）：显式编号与合成编号两态。
-   *
-   * 「第N章」的字面 N 永远拿 N（显式号）；无编号（序章/楔子…）与非法编号（0 / >999）
-   * 只拿合成号。合成章被后续显式编号夺回时自动让位重编号，不再静默合并同号章。
-   */
-  const openChapter = (
-    numberRaw: number | null,
-    rawTitle: string,
-    options: { special?: string } = {},
-  ): void => {
-    flushSection()
-    pendingTitle.volume = null
-    const title = rawTitle.trim()
-    if (!currentVolume) {
-      currentVolume = ensureVolume(1, "第1卷")
-      warnVolumeFallback()
-    }
-    const volume = currentVolume
-    const maxChapter = volume.chapters.reduce((max, item) => Math.max(max, item.chapter), 0)
-    const explicit =
-      numberRaw !== null && Number.isInteger(numberRaw) && numberRaw > 0 && numberRaw <= 999
-
-    if (!explicit) {
-      const number = maxChapter + 1
-      warnings.push(
-        options.special
-          ? `未识别到章号：${options.special}，已按顺序编号为 ${number}`
-          : `章号非法：${String(numberRaw)}，已按顺序编号为 ${number}`,
-      )
-      const created = createChapter(volume.number, number, title, updatedAt)
-      syntheticChapters.add(created)
-      volume.chapters.push(created)
-      currentChapter = created
-      chapterHeadings += 1
-      return
-    }
-
-    const sameNumber = volume.chapters.find((item) => item.chapter === numberRaw)
-    if (sameNumber && sameNumber === structured) {
-      // 单章文件既有 frontmatter 卷章字段又有「第N章」标题：复用已挂载的章，
-      // 避免同一章被解析成两份。**不增 chapterHeadings**（R-09：结构化复用不是新 heading）。
-      // 只对 structured 成立：正文里重复出现的同号章属于 (c) 重复，必须重编号而不是合并。
-      currentChapter = sameNumber
-      if (title && !sameNumber.title.trim()) sameNumber.title = title
-      return
-    }
-
-    if (sameNumber && syntheticChapters.has(sameNumber)) {
-      // 合成章占了显式号 → 合成章让位重编号（BG-1：第N章 ⇒ chapter === N 永不被合成章夺走）。
-      // N-03：让位后**保留** synthetic 身份。旧写法在这里 delete，合成章就只让位一次：
-      // 其后的显式章把它当成普通同号章，走「重复」分支逐章 +1 位移（第2章→3、第3章→4）。
-      const renumber = volume.chapters.reduce((max, item) => Math.max(max, item.chapter), 0) + 1
-      sameNumber.chapter = renumber
-      sameNumber.id = outlineChapterId(volume.number, renumber)
-      warnings.push(`章号冲突：合成章已重编号为 ${sameNumber.id}（${numberRaw} 归显式章）`)
-    }
-
-    const duplicated = volume.chapters.find((item) => item.chapter === numberRaw)
-    if (duplicated) {
-      // 显式号重复：后一章让位到 max+1，不再与同号章合并（R-02：静默合并会销毁正文）。
-      const renumber = volume.chapters.reduce((max, item) => Math.max(max, item.chapter), 0) + 1
-      warnings.push(`章号重复：第${numberRaw}章 重复出现，后一章重编号为 ${renumber}`)
-      const created = createChapter(volume.number, renumber, title, updatedAt)
-      volume.chapters.push(created)
-      currentChapter = created
-      chapterHeadings += 1
-      return
-    }
-
-    const created = createChapter(volume.number, numberRaw, title, updatedAt)
-    volume.chapters.push(created)
-    currentChapter = created
-    chapterHeadings += 1
-  }
-
-  /** 卷标题续行判定：短、不成句、不是 heading / 卷章标题 / 小节标签 / 台词 / 引用。 */
-  const isVolumeTitleContinuation = (line: string): boolean => {
-    if (line.length > 30) return false
-    if (line.endsWith("。") || line.endsWith("；")) return false
-    /* v8 ignore next -- 台账 outline-model-parse.ts：被上游遮蔽 —— isVolumeTitleContinuation 唯一调用点 L674 的行，在到达前已被 L644 VOLUME_HEADING_RE / L653 CHAPTER_HEADING_RE 的 exec 分支命中并 continue（两分支已消费所有卷/章 heading），故此处恒 false */
-    if (VOLUME_HEADING_RE.test(line) || CHAPTER_HEADING_RE.test(line)) return false
-    if (SECTION_HEADING_RE.test(line)) return false
-    // R-12：不得把粗体台词 / 引用块 / 表格 / 列表条目 / 行内标签写进 volumes[].title。
-    if (/^\*\*.+\*\*\s*[:：]/.test(line)) return false
-    if (/^[>|]/.test(line)) return false
-    if (/^[-*+]\s+/.test(line) || /^\d+[.、)]\s+/.test(line)) return false
-    /* v8 ignore next -- 台账 outline-model-parse.ts：被同函数上方 /^\*\*.+\*\*\s*[:：]/ 遮蔽 —— 该式无 $ 锚点，匹配范围严格包含 INLINE_SECTION_RE(/^\*\*(.+?)\*\*\s*[:：]\s*(.*)$/) 的同一前缀，能走到本行的行必已在上方 return false */
-    if (INLINE_SECTION_RE.test(line)) return false
-    const stripped = stripLineMarkup(line)
-    if (VOLUME_TEXT_RE.test(stripped.text) || CHAPTER_TEXT_RE.test(stripped.text)) return false
-    if (isSectionLabel(stripped.text)) return false
-    if (/[：:]/.test(stripped.text)) return false
-    return true
+  const state: OutlineMarkdownParseState = {
+    updatedAt,
+    volumes: [],
+    warnings: [],
+    structured,
+    currentVolume: null,
+    currentChapter: null,
+    currentSection: null,
+    pendingTitle: { volume: null },
+    volumeHeadings: 0,
+    chapterHeadings: 0,
+    syntheticChapters: new Set<OutlineModelChapter>(),
+    summarySlot: { open: false },
+    volumeFallbackWarned: false,
   }
 
   // 单章文件（frontmatter 带 volume/chapter）：先挂载，让正文小节能附着到它。
   if (structured) {
     const volumeTitle = readString(fm.volume_title) || `第${structured.volume}卷`
-    currentVolume = ensureVolume(structured.volume, volumeTitle)
-    currentVolume.chapters.push(structured)
-    currentChapter = structured
-    summarySlot.open = true
+    state.currentVolume = ensureOutlineVolume(state, structured.volume, volumeTitle)
+    state.currentVolume.chapters.push(structured)
+    state.currentChapter = structured
+    state.summarySlot.open = true
   }
 
   for (const line of lines) {
-    const trimmed = line.trim()
-    if (!trimmed) {
-      if (currentSection) currentSection.body.push("")
-      continue
-    }
-    // 槽只对「紧邻章标题的第一个非空行」开放：先取快照再用掉（N-02）。
-    const summarySlotWasOpen = summarySlot.open
-    summarySlot.open = false
-
-    // ① heading 优先（`# 第N卷` / `# 第N章`）
-    const volumeMatched = VOLUME_HEADING_RE.exec(trimmed)
-    if (volumeMatched) {
-      openVolume(
-        numberFromLabel(volumeMatched[1] ?? volumeMatched[2] ?? volumeMatched[3]),
-        volumeMatched[4] ?? "",
-      )
-      continue
-    }
-
-    const chapterMatched = CHAPTER_HEADING_RE.exec(trimmed)
-    if (chapterMatched) {
-      openChapter(numberFromLabel(chapterMatched[1] ?? chapterMatched[2]), chapterMatched[3] ?? "")
-      summarySlot.open = true
-      continue
-    }
-
-    // ①' 无编号章标题（序章/楔子…）：合成编号，不夺走显式「第N章」的 N（R-10 / N-01）。
-    const specialChapterMatched = SPECIAL_CHAPTER_RE.exec(trimmed)
-    if (specialChapterMatched) {
-      openChapter(null, specialChapterMatched[2] ?? specialChapterMatched[1], {
-        special: specialChapterMatched[1],
-      })
-      summarySlot.open = true
-      continue
-    }
-
-    // 卷标题续行：只在卷标题为空时生效，取首个合格行，不合格就放弃（不向后漂）。
-    if (pendingTitle.volume) {
-      const target = pendingTitle.volume
-      pendingTitle.volume = null
-      if (isVolumeTitleContinuation(trimmed)) {
-        target.title = stripLineMarkup(trimmed).text || trimmed
-        continue
-      }
-    }
-
-    // ② / ③ 非 heading 形态：粗体 / 列表 / 有序序号（prefixed）直接试，
-    // 裸文本必须先过护栏（与 outline-chapter-unpack.ts:99 同款），否则正文散文会被切成章。
-    const strippedLine = stripLineMarkup(trimmed)
-    const textCandidate =
-      strippedLine.prefixed ||
-      (trimmed.length <= 50 && !trimmed.endsWith("。") && !trimmed.endsWith("；"))
-    if (textCandidate) {
-      const volumeText = VOLUME_TEXT_RE.exec(strippedLine.text)
-      if (volumeText) {
-        openVolume(
-          numberFromLabel(volumeText[1] ?? volumeText[2] ?? volumeText[3]),
-          volumeText[4] ?? "",
-        )
-        continue
-      }
-      const chapterText = CHAPTER_TEXT_RE.exec(strippedLine.text)
-      if (chapterText) {
-        openChapter(numberFromLabel(chapterText[1] ?? chapterText[2]), chapterText[3] ?? "")
-        summarySlot.open = true
-        continue
-      }
-      const specialChapterText = SPECIAL_CHAPTER_TEXT_RE.exec(strippedLine.text)
-      // N-04：裸文本（无粗体/列表前缀）的「引子/番外/楔子」只有站在结构位（尚无章，
-      // 或它就是章标题后首个非空行）时才当章 —— 否则正文里单独成段的一行会截断当前小节。
-      if (specialChapterText && (currentChapter === null || summarySlotWasOpen)) {
-        openChapter(null, specialChapterText[2] ?? specialChapterText[1], {
-          special: specialChapterText[1],
-        })
-        summarySlot.open = true
-        continue
-      }
-    }
-
-    // ④ 小节（`### 本章目标` 等）
-    const sectionMatched = SECTION_HEADING_RE.exec(trimmed)
-    if (sectionMatched && (currentChapter || currentVolume)) {
-      flushSection()
-      currentSection = { label: sectionMatched[1], body: [] }
-      continue
-    }
-
-    // ④' 粗体行内标签（`**本章目标**：内容`）：只在标签命中已知字段时才采信，
-    // 避免把任意「**人名**：台词」误当字段。
-    const inlineSection = INLINE_SECTION_RE.exec(trimmed)
-    if (inlineSection && currentChapter && isSectionLabel(inlineSection[1])) {
-      flushSection()
-      applySection(currentChapter, inlineSection[1], [inlineSection[2]])
-      continue
-    }
-
-    // ④'' 章标题后的无键摘要（R-10 + N-02）：孵化器真实形态是「### 第N章 标题」下一行直接写
-    // 剧情摘要，没有字段标签。只消费「紧邻章标题的第一个非空行」，并排除表格行/代码围栏/
-    // 分隔线/单级标题/引用块 —— 不设界就会把台词、引用、多行正文全吸进 prose.goal，
-    // 顺带把 confidence 抬成假 high。
-    if (
-      summarySlotWasOpen &&
-      currentChapter &&
-      !currentSection &&
-      !strippedLine.prefixed &&
-      strippedLine.text &&
-      isBareSummaryLine(trimmed)
-    ) {
-      currentChapter.prose.goal = appendText(currentChapter.prose.goal, strippedLine.text)
-      continue
-    }
-
-    if (currentSection) currentSection.body.push(line)
+    processOutlineMarkdownLine(state, line)
   }
-  flushSection()
+  flushOutlineSection(state)
 
-  if (chapterHeadings === 0 && !structured) {
-    warnings.push("未识别到任何章标题，模型为空")
+  if (state.chapterHeadings === 0 && !structured) {
+    state.warnings.push("未识别到任何章标题，模型为空")
   }
 
-  if (!structured && volumeHeadings === 0 && chapterHeadings > 0) {
-    warnVolumeFallback()
+  if (!structured && state.volumeHeadings === 0 && state.chapterHeadings > 0) {
+    warnOutlineVolumeFallback(state)
   }
 
   const model = normalizeOutlineModel({
     schemaVersion: OUTLINE_MODEL_SCHEMA_VERSION,
-    volumes: volumes.sort((a, b) => a.number - b.number),
+    volumes: state.volumes.sort((a, b) => a.number - b.number),
     updatedAt,
   })
 
   const signals = buildSignals(model, {
-    volumeHeadings,
-    chapterHeadings,
-    warnings: warnings.length,
+    volumeHeadings: state.volumeHeadings,
+    chapterHeadings: state.chapterHeadings,
+    warnings: state.warnings.length,
   })
-  const { confidence, confidenceScore } = gradeConfidence(signals, warnings)
+  const { confidence, confidenceScore } = gradeConfidence(signals, state.warnings)
 
-  return { model, confidence, confidenceScore, signals, warnings, source: "heading" }
+  return { model, confidence, confidenceScore, signals, warnings: state.warnings, source: "heading" }
 }
 
 function readModelObject(raw: Record<string, unknown>, updatedAt: string): OutlineModel {

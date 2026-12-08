@@ -437,7 +437,6 @@ export async function streamClaudeCodeCli(
       const captureUnparsed = (line: string) => {
         if (unparsedSize >= UNPARSED_BUFFER_CAP) return
         const trimmed = line.trim()
-        /* v8 ignore next */
         if (trimmed.length === 0) return
         unparsedLines.push(line)
         unparsedSize += line.length + 1

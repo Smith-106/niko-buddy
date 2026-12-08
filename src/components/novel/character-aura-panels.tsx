@@ -222,44 +222,86 @@ export function AuraDetails({
       <Detail label={t("novel.soul.howRefuse")} value={aura.valueAntiPatterns ?? aura.notes} />
       <Detail label={t("novel.soul.howLimit")} value={aura.honestyBoundaries ?? aura.boundaries} />
 
-      <div className="mt-5 rounded-md border bg-muted/20 p-4">
-        <div className="mb-2 text-sm font-medium">{t("novel.soul.docPreview")}</div>
-        {skillLoading && <div className="text-sm text-muted-foreground">{t("novel.soul.readingDoc")}</div>}
-        {skillError && <div className="text-sm text-destructive">{skillError}</div>}
-        {!skillLoading && !skillError && skillDocument && (
-          <div className="max-h-96 overflow-auto rounded-md border bg-background p-3">
-            <WikiReader body={skillDocument} />
-          </div>
-        )}
-        {!skillLoading && !skillError && !skillDocument && <div className="text-sm text-muted-foreground">{t("novel.soul.noDoc")}</div>}
-      </div>
+      <AuraSkillDocPreview t={t} skillLoading={skillLoading} skillError={skillError} skillDocument={skillDocument} />
+      <AuraResearchFilesPreview
+        t={t}
+        researchFile={researchFile}
+        onSelectFile={setResearchFile}
+        researchLoading={researchLoading}
+        researchError={researchError}
+        researchDocument={researchDocument}
+      />
+    </div>
+  )
+}
 
-      <div className="mt-5 rounded-md border bg-muted/20 p-4">
-        <div className="mb-3 text-sm font-medium">{t("novel.soul.researchFiles")}</div>
-        <div className="mb-3 flex flex-wrap gap-2">
-          {CHARACTER_AURA_RESEARCH_FILES.map((file) => (
-            <button
-              key={file.fileName}
-              type="button"
-              onClick={() => setResearchFile(file.fileName)}
-              className={`rounded-md border px-2 py-1 text-xs ${researchFile === file.fileName ? "bg-primary text-primary-foreground" : "bg-background text-muted-foreground hover:bg-accent"}`}
-            >
-              {file.label}
-            </button>
-          ))}
+function AuraSkillDocPreview({
+  t,
+  skillLoading,
+  skillError,
+  skillDocument,
+}: {
+  t: ReturnType<typeof useTranslation>["t"]
+  skillLoading: boolean
+  skillError: string
+  skillDocument: string
+}) {
+  return (
+    <div className="mt-5 rounded-md border bg-muted/20 p-4">
+      <div className="mb-2 text-sm font-medium">{t("novel.soul.docPreview")}</div>
+      {skillLoading && <div className="text-sm text-muted-foreground">{t("novel.soul.readingDoc")}</div>}
+      {skillError && <div className="text-sm text-destructive">{skillError}</div>}
+      {!skillLoading && !skillError && skillDocument && (
+        <div className="max-h-96 overflow-auto rounded-md border bg-background p-3">
+          <WikiReader body={skillDocument} />
         </div>
-        <div className="mb-2 text-xs text-muted-foreground" title={researchFile}>
-          {CHARACTER_AURA_RESEARCH_FILES.find((file) => file.fileName === researchFile)?.label ?? researchFile}
-        </div>
-        {researchLoading && <div className="text-sm text-muted-foreground">{t("novel.soul.readingResearch")}</div>}
-        {researchError && <div className="text-sm text-destructive">{researchError}</div>}
-        {!researchLoading && !researchError && researchDocument && (
-          <div className="max-h-80 overflow-auto rounded-md border bg-background p-3">
-            <WikiReader body={researchDocument} />
-          </div>
-        )}
-        {!researchLoading && !researchError && !researchDocument && <div className="text-sm text-muted-foreground">{t("novel.soul.noResearch")}</div>}
+      )}
+      {!skillLoading && !skillError && !skillDocument && <div className="text-sm text-muted-foreground">{t("novel.soul.noDoc")}</div>}
+    </div>
+  )
+}
+
+function AuraResearchFilesPreview({
+  t,
+  researchFile,
+  onSelectFile,
+  researchLoading,
+  researchError,
+  researchDocument,
+}: {
+  t: ReturnType<typeof useTranslation>["t"]
+  researchFile: CharacterAuraResearchFileName
+  onSelectFile: (file: CharacterAuraResearchFileName) => void
+  researchLoading: boolean
+  researchError: string
+  researchDocument: string
+}) {
+  return (
+    <div className="mt-5 rounded-md border bg-muted/20 p-4">
+      <div className="mb-3 text-sm font-medium">{t("novel.soul.researchFiles")}</div>
+      <div className="mb-3 flex flex-wrap gap-2">
+        {CHARACTER_AURA_RESEARCH_FILES.map((file) => (
+          <button
+            key={file.fileName}
+            type="button"
+            onClick={() => onSelectFile(file.fileName)}
+            className={`rounded-md border px-2 py-1 text-xs ${researchFile === file.fileName ? "bg-primary text-primary-foreground" : "bg-background text-muted-foreground hover:bg-accent"}`}
+          >
+            {file.label}
+          </button>
+        ))}
       </div>
+      <div className="mb-2 text-xs text-muted-foreground" title={researchFile}>
+        {CHARACTER_AURA_RESEARCH_FILES.find((file) => file.fileName === researchFile)?.label ?? researchFile}
+      </div>
+      {researchLoading && <div className="text-sm text-muted-foreground">{t("novel.soul.readingResearch")}</div>}
+      {researchError && <div className="text-sm text-destructive">{researchError}</div>}
+      {!researchLoading && !researchError && researchDocument && (
+        <div className="max-h-80 overflow-auto rounded-md border bg-background p-3">
+          <WikiReader body={researchDocument} />
+        </div>
+      )}
+      {!researchLoading && !researchError && !researchDocument && <div className="text-sm text-muted-foreground">{t("novel.soul.noResearch")}</div>}
     </div>
   )
 }
@@ -336,68 +378,11 @@ export function CustomAuraForm({
           </div>
         </section>
 
-        {mode === "create" && (
-          <section className="rounded-md border bg-muted/10 p-4">
-            <h3 className="mb-2 text-sm font-medium">{t("novel.soul.flowPreview")}</h3>
-            <p className="mb-3 text-xs leading-5 text-muted-foreground">
-              点击“从资料生成角色灵魂”后，会先整理资料，再依次生成 6 份研究文件，最后汇总成角色灵魂。生成中会锁定切换，避免导出半成品。
-            </p>
-            {generationProgress ? (
-              <div className="rounded-md border bg-background/80 p-3">
-                <div className="text-sm font-medium">
-                  {generationProgress.stage}（{generationProgress.step}/{generationProgress.total}）
-                </div>
-                <div className="mt-2 text-sm text-muted-foreground">{generationProgress.detail}</div>
-                {generationProgress.researchFileName && (
-                  <div className="mt-2 text-xs text-muted-foreground">
-                    当前研究文件：{generationProgress.researchFileName}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="rounded-md border border-dashed bg-background/50 px-3 py-3 text-sm text-muted-foreground">
-                角色灵魂会按“公开资料 → 对话方式 → 表达特征 → 外部评价 → 决策记录 → 时间线”的顺序生成，再汇总成最终灵魂信息。
-              </div>
-            )}
-          </section>
-        )}
-
+        {mode === "create" && <AuraFlowPreviewSection t={t} generationProgress={generationProgress} />}
         {mode === "edit" ? (
-          <>
-            <section className="rounded-md border bg-muted/10 p-4">
-              <h3 className="mb-2 text-sm font-medium">{t("novel.soul.currentInfo")}</h3>
-              <p className="mb-3 text-xs text-muted-foreground">{t("novel.soul.editHint")}</p>
-              <div className="grid gap-4">
-                <TextField label={t("novel.soul.auraNote")} value={form.sourceNote} onChange={(value) => setField("sourceNote", value)} />
-                <TextField label={t("novel.soul.soulSummary")} value={form.styleDescription} onChange={(value) => setField("styleDescription", value)} />
-                <TextField label={t("novel.soul.howSpeak")} value={form.expressionDna} onChange={(value) => setField("expressionDna", value)} />
-                <TextField label={t("novel.soul.howThink")} value={form.mentalModel} onChange={(value) => setField("mentalModel", value)} />
-                <TextField label={t("novel.soul.howDecide")} value={form.decisionHeuristics} onChange={(value) => setField("decisionHeuristics", value)} />
-                <TextField label={t("novel.soul.howRefuse")} value={form.valueAntiPatterns} onChange={(value) => setField("valueAntiPatterns", value)} />
-                <TextField label={t("novel.soul.howLimit")} value={form.honestyBoundaries} onChange={(value) => setField("honestyBoundaries", value)} />
-                <TextField label={t("novel.soul.sourceSummary")} value={form.corpus} onChange={(value) => setField("corpus", value)} />
-              </div>
-            </section>
-
-            <section className="rounded-md border bg-muted/10 p-4">
-              <h3 className="mb-2 text-sm font-medium">{t("novel.soul.sourceIndex")}</h3>
-              <p className="mb-3 text-xs text-muted-foreground">{t("novel.soul.sourceMaintainHint")}</p>
-              <div className="grid gap-4">
-                <TextField label={t("novel.soul.webSourceUrl")} helper="一行一个网页地址" value={form.sourceUrls} onChange={(value) => setField("sourceUrls", value)} />
-                <TextField label={t("novel.soul.localDocPath")} helper="一行一个本地文档路径" value={form.localDocumentPaths} onChange={(value) => setField("localDocumentPaths", value)} />
-              </div>
-            </section>
-          </>
+          <AuraEditContentSections t={t} form={form} setField={setField} />
         ) : (
-          <section className="rounded-md border bg-muted/10 p-4">
-            <h3 className="mb-2 text-sm font-medium">{t("novel.soul.importSettings")}</h3>
-            <p className="mb-3 text-xs text-muted-foreground">{t("novel.soul.importHint")}</p>
-            <div className="grid gap-4">
-              <TextField label={t("novel.soul.sourceText")} value={form.corpus} onChange={(value) => setField("corpus", value)} />
-              <TextField label={t("novel.soul.webSourceUrl")} helper="一行一个网页地址" value={form.sourceUrls} onChange={(value) => setField("sourceUrls", value)} />
-              <TextField label={t("novel.soul.localDocPath")} helper="一行一个本地文档路径" value={form.localDocumentPaths} onChange={(value) => setField("localDocumentPaths", value)} />
-            </div>
-          </section>
+          <AuraCreateImportSection t={t} form={form} setField={setField} />
         )}
       </div>
 
@@ -421,6 +406,100 @@ export function CustomAuraForm({
         )}
       </div>
     </div>
+  )
+}
+
+function AuraFlowPreviewSection({
+  t,
+  generationProgress,
+}: {
+  t: ReturnType<typeof useTranslation>["t"]
+  generationProgress: CharacterAuraGenerationProgress | null
+}) {
+  return (
+    <section className="rounded-md border bg-muted/10 p-4">
+      <h3 className="mb-2 text-sm font-medium">{t("novel.soul.flowPreview")}</h3>
+      <p className="mb-3 text-xs leading-5 text-muted-foreground">
+        点击“从资料生成角色灵魂”后，会先整理资料，再依次生成 6 份研究文件，最后汇总成角色灵魂。生成中会锁定切换，避免导出半成品。
+      </p>
+      {generationProgress ? (
+        <div className="rounded-md border bg-background/80 p-3">
+          <div className="text-sm font-medium">
+            {generationProgress.stage}（{generationProgress.step}/{generationProgress.total}）
+          </div>
+          <div className="mt-2 text-sm text-muted-foreground">{generationProgress.detail}</div>
+          {generationProgress.researchFileName && (
+            <div className="mt-2 text-xs text-muted-foreground">
+              当前研究文件：{generationProgress.researchFileName}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="rounded-md border border-dashed bg-background/50 px-3 py-3 text-sm text-muted-foreground">
+          角色灵魂会按“公开资料 → 对话方式 → 表达特征 → 外部评价 → 决策记录 → 时间线”的顺序生成，再汇总成最终灵魂信息。
+        </div>
+      )}
+    </section>
+  )
+}
+
+function AuraEditContentSections({
+  t,
+  form,
+  setField,
+}: {
+  t: ReturnType<typeof useTranslation>["t"]
+  form: AuraFormState
+  setField: (key: Exclude<keyof AuraFormState, "enableWebSearch">, value: string) => void
+}) {
+  return (
+    <>
+      <section className="rounded-md border bg-muted/10 p-4">
+        <h3 className="mb-2 text-sm font-medium">{t("novel.soul.currentInfo")}</h3>
+        <p className="mb-3 text-xs text-muted-foreground">{t("novel.soul.editHint")}</p>
+        <div className="grid gap-4">
+          <TextField label={t("novel.soul.auraNote")} value={form.sourceNote} onChange={(value) => setField("sourceNote", value)} />
+          <TextField label={t("novel.soul.soulSummary")} value={form.styleDescription} onChange={(value) => setField("styleDescription", value)} />
+          <TextField label={t("novel.soul.howSpeak")} value={form.expressionDna} onChange={(value) => setField("expressionDna", value)} />
+          <TextField label={t("novel.soul.howThink")} value={form.mentalModel} onChange={(value) => setField("mentalModel", value)} />
+          <TextField label={t("novel.soul.howDecide")} value={form.decisionHeuristics} onChange={(value) => setField("decisionHeuristics", value)} />
+          <TextField label={t("novel.soul.howRefuse")} value={form.valueAntiPatterns} onChange={(value) => setField("valueAntiPatterns", value)} />
+          <TextField label={t("novel.soul.howLimit")} value={form.honestyBoundaries} onChange={(value) => setField("honestyBoundaries", value)} />
+          <TextField label={t("novel.soul.sourceSummary")} value={form.corpus} onChange={(value) => setField("corpus", value)} />
+        </div>
+      </section>
+
+      <section className="rounded-md border bg-muted/10 p-4">
+        <h3 className="mb-2 text-sm font-medium">{t("novel.soul.sourceIndex")}</h3>
+        <p className="mb-3 text-xs text-muted-foreground">{t("novel.soul.sourceMaintainHint")}</p>
+        <div className="grid gap-4">
+          <TextField label={t("novel.soul.webSourceUrl")} helper="一行一个网页地址" value={form.sourceUrls} onChange={(value) => setField("sourceUrls", value)} />
+          <TextField label={t("novel.soul.localDocPath")} helper="一行一个本地文档路径" value={form.localDocumentPaths} onChange={(value) => setField("localDocumentPaths", value)} />
+        </div>
+      </section>
+    </>
+  )
+}
+
+function AuraCreateImportSection({
+  t,
+  form,
+  setField,
+}: {
+  t: ReturnType<typeof useTranslation>["t"]
+  form: AuraFormState
+  setField: (key: Exclude<keyof AuraFormState, "enableWebSearch">, value: string) => void
+}) {
+  return (
+    <section className="rounded-md border bg-muted/10 p-4">
+      <h3 className="mb-2 text-sm font-medium">{t("novel.soul.importSettings")}</h3>
+      <p className="mb-3 text-xs text-muted-foreground">{t("novel.soul.importHint")}</p>
+      <div className="grid gap-4">
+        <TextField label={t("novel.soul.sourceText")} value={form.corpus} onChange={(value) => setField("corpus", value)} />
+        <TextField label={t("novel.soul.webSourceUrl")} helper="一行一个网页地址" value={form.sourceUrls} onChange={(value) => setField("sourceUrls", value)} />
+        <TextField label={t("novel.soul.localDocPath")} helper="一行一个本地文档路径" value={form.localDocumentPaths} onChange={(value) => setField("localDocumentPaths", value)} />
+      </div>
+    </section>
   )
 }
 

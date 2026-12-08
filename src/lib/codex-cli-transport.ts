@@ -127,6 +127,77 @@ type SpawnPayload = Record<string, unknown> & {
  * 4. Handle completion/error via onDone/onError callbacks
  * 5. Cleanup listeners on finish/abort
  */
+function warnUnsupportedCodexOverrides(overrides?: RequestOverrides): void {
+  if (!import.meta.env?.DEV || !overrides) return
+  for (const key of ["temperature", "top_p", "top_k", "max_tokens", "stop"] as const) {
+    if (overrides[key] !== undefined) {
+      console.warn(`[codex-cli] ignoring unsupported override "${key}": CLI has no equivalent flag`)
+    }
+  }
+}
+
+function replayCodexStdoutMessages(stdout: string | undefined, onToken: (token: string) => void): boolean {
+  if (!stdout) return false
+  let emitted = false
+  for (const line of stdout.split(/\r?\n/)) {
+    const token = parseCodexCliLine(line)
+    if (token !== null) {
+      emitted = true
+      onToken(token)
+    }
+  }
+  return emitted
+}
+
+function handleCodexCliDoneEvent(opts: {
+  payload: { code: number | null; stderr: string; stdout?: string } | undefined
+  unparsedLines: string[]
+  emittedAgentMessage: boolean
+  onToken: (token: string) => void
+  onDone: () => void
+  onError: (err: Error) => void
+  finishWith: (cb: () => void) => void
+}): void {
+  const code = opts.payload?.code
+  const stderr = opts.payload?.stderr?.trim() ?? ""
+  const stdout = opts.payload?.stdout ?? ""
+  if (code !== null && code !== undefined && code !== 0) {
+    const details = stderr || extractCodexCliError(stdout) || extractCodexCliError(opts.unparsedLines.join("\n"))
+    opts.finishWith(() =>
+      opts.onError(new Error(
+        details
+          ? `Codex CLI exited with code ${code}:\n${details}`
+          : `Codex CLI exited with code ${code}. Run \`codex\` in a terminal to inspect the problem.`,
+      )),
+    )
+    return
+  }
+  const emitted = opts.emittedAgentMessage || replayCodexStdoutMessages(stdout, opts.onToken)
+  if (!emitted) {
+    const details = stdout.trim() || opts.unparsedLines.join("\n").trim()
+    opts.finishWith(() =>
+      opts.onError(new Error(
+        details
+          ? `Codex CLI completed but did not emit an agent_message. Raw output:\n${details}`
+          : "Codex CLI completed but did not emit an agent_message. Run `codex exec --json` in a terminal to inspect the provider output.",
+      )),
+    )
+    return
+  }
+  opts.finishWith(opts.onDone)
+}
+
+function reportCodexSpawnError(err: unknown, onError: (err: Error) => void): void {
+  const message = toErrorMessage(err)
+  if (/not found|No such file|executable file not found/i.test(message)) {
+    onError(new Error(
+      "Codex CLI not found. Install `codex` with `npm install -g @openai/codex` or pick a different provider.",
+    ))
+  } else {
+    onError(err instanceof Error ? err : new Error(message))
+  }
+}
+
 export async function streamCodexCli(
   config: LlmConfig,
   messages: ChatMessage[],
@@ -136,14 +207,7 @@ export async function streamCodexCli(
 ): Promise<void> {
   const { onToken, onDone, onError } = callbacks
 
-  // Warn about unsupported overrides in dev mode
-  if (import.meta.env?.DEV && overrides) {
-    for (const key of ["temperature", "top_p", "top_k", "max_tokens", "stop"] as const) {
-      if (overrides[key] !== undefined) {
-        console.warn(`[codex-cli] ignoring unsupported override "${key}": CLI has no equivalent flag`)
-      }
-    }
-  }
+  warnUnsupportedCodexOverrides(overrides)
 
   const streamId = crypto.randomUUID()
   let unlistenData: UnlistenFn | (() => void) | undefined
@@ -183,18 +247,6 @@ export async function streamCodexCli(
     resolveCompletion()
   }
 
-  // Replay any agent messages from stdout on completion
-  const replayAgentMessagesFromStdout = (stdout: string | undefined) => {
-    if (!stdout) return
-    for (const line of stdout.split(/\r?\n/)) {
-      const token = parseCodexCliLine(line)
-      if (token !== null) {
-        emittedAgentMessage = true
-        onToken(token)
-      }
-    }
-  }
-
   // Abort handler
   const abortListener = () => {
     aborted = true
@@ -230,33 +282,15 @@ export async function streamCodexCli(
     unlistenDone = await listen<{ code: number | null; stderr: string; stdout?: string }>(
       `codex-cli:${streamId}:done`,
       (event) => {
-        const code = event.payload?.code
-        const stderr = event.payload?.stderr?.trim() ?? ""
-        const stdout = event.payload?.stdout ?? ""
-        if (code !== null && code !== undefined && code !== 0) {
-          const details = stderr || extractCodexCliError(stdout) || extractCodexCliError(unparsedLines.join("\n"))
-          finishWith(() =>
-            onError(new Error(
-              details
-                ? `Codex CLI exited with code ${code}:\n${details}`
-                : `Codex CLI exited with code ${code}. Run \`codex\` in a terminal to inspect the problem.`,
-            )),
-          )
-        } else {
-          if (!emittedAgentMessage) replayAgentMessagesFromStdout(stdout)
-          if (!emittedAgentMessage) {
-            const details = stdout.trim() || unparsedLines.join("\n").trim()
-            finishWith(() =>
-              onError(new Error(
-                details
-                  ? `Codex CLI completed but did not emit an agent_message. Raw output:\n${details}`
-                  : "Codex CLI completed but did not emit an agent_message. Run `codex exec --json` in a terminal to inspect the provider output.",
-              )),
-            )
-          } else {
-            finishWith(onDone)
-          }
-        }
+        handleCodexCliDoneEvent({
+          payload: event.payload,
+          unparsedLines,
+          emittedAgentMessage,
+          onToken,
+          onDone,
+          onError,
+          finishWith,
+        })
       },
     )
     if (aborted || finished) {
@@ -282,16 +316,7 @@ export async function streamCodexCli(
     }
     await completion
   } catch (err) {
-    finishWith(() => {
-      const message = toErrorMessage(err)
-      if (/not found|No such file|executable file not found/i.test(message)) {
-        onError(new Error(
-          "Codex CLI not found. Install `codex` with `npm install -g @openai/codex` or pick a different provider.",
-        ))
-      } else {
-        onError(err instanceof Error ? err : new Error(message))
-      }
-    })
+    finishWith(() => reportCodexSpawnError(err, onError))
   } finally {
     signal?.removeEventListener("abort", abortListener)
   }

@@ -13,8 +13,10 @@ describe("F-002 ingest atomicity — structural invariants (grep-verifiable)", (
     const ingest = readSource("chapter-ingest.ts")
     const projections = readSource("chapter-ingest-projections.ts")
     expect(ingest).toMatch(/const commitResult[^=]*= await commitIngestSnapshot\([\s\S]*?if \(commitResult\.status !== "committed"\)[\s\S]*?return runIngestProjections\(/)
-    expect(projections).toMatch(/Object\.entries\(PROJECTION_REGISTRY\)[\s\S]*?await runProjection\(projection,/)
-    expect(projections).toMatch(/\} finally \{[\s\S]*?await saveProjectionLedgerWithSingleRetry\(pp, projectionDelta\)/)
+    // W24 拆分后投影包装器命名为 executeTrackedProjection，账本增量收口到 state.projectionDelta，
+    // 且 runSnapshotProjectionSuite 必须在 runIngestProjections 的 try...finally 内执行。
+    expect(projections).toMatch(/Object\.entries\(PROJECTION_REGISTRY\)[\s\S]*?await executeTrackedProjection\(state, projection,/)
+    expect(projections).toMatch(/export async function runIngestProjections[\s\S]*?try \{[\s\S]*?await runSnapshotProjectionSuite\(params, state\)[\s\S]*?\} finally \{[\s\S]*?await saveProjectionLedgerWithSingleRetry\(pp, state\.projectionDelta\)/)
   })
 
   it("character-state.ts 经 createAtomicJsonStore 工厂原子写（E-03 迁移，ANL-010 C5 语义保留）", () => {

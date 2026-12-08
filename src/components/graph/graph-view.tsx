@@ -276,20 +276,16 @@ function GraphFilterPanel(props: GraphFilterPanelProps) {
       <div className="space-y-3">
         <div className="space-y-1.5">
           <div className="font-medium text-muted-foreground">{t("graph.quickFilters")}</div>
-          {/* v8 ignore start */}
           <label className={`flex items-center gap-2 ${modeControlsStructural ? "opacity-50 cursor-not-allowed" : ""}`}>
             <input type="checkbox" checked={effectiveFilters.hideStructural} disabled={modeControlsStructural} onChange={(e) => onChangeFilters((prev) => ({ ...prev, hideStructural: e.target.checked }))} />
             <span>{t("graph.hideIndexOverview")}</span>
             {modeControlsStructural && <span className="text-xs text-muted-foreground">({t("novel.graph.modeControlHint", { mode: t(`novel.graph.modeLabels.${graphMode}`, { defaultValue: GRAPH_MODE_LABELS[graphMode] }) })})</span>}
           </label>
-          {/* v8 ignore stop */}
-          {/* v8 ignore start */}
           <label className={`flex items-center gap-2 ${modeControlsIsolated ? "opacity-50 cursor-not-allowed" : ""}`}>
             <input type="checkbox" checked={effectiveFilters.hideIsolated} disabled={modeControlsIsolated} onChange={(e) => onChangeFilters((prev) => ({ ...prev, hideIsolated: e.target.checked }))} />
             <span>{t("graph.hideIsolated")}</span>
             {modeControlsIsolated && <span className="text-xs text-muted-foreground">({t("novel.graph.modeControlHint", { mode: t(`novel.graph.modeLabels.${graphMode}`, { defaultValue: GRAPH_MODE_LABELS[graphMode] }) })})</span>}
           </label>
-          {/* v8 ignore stop */}
         </div>
         <div className="space-y-1.5">
           <div className="font-medium text-muted-foreground">{t("graph.layoutPreset.label", { defaultValue: "布局预设" })}</div>

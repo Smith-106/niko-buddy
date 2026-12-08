@@ -189,39 +189,23 @@ function buildWorkflowNextHint(input: {
   }
 }
 
-function resolveArcAndFinaleState(input: {
-  lastCompletedChapter: number
-  outlineModel: OutlineModel | null
-  chapterVolumes: readonly VolumeMeta[]
-  segmentSummaries: SegmentSummaries
-  storyCompass: StoryCompass | null
-  status: NovelSessionStatus | null
-}): {
-  arcBoundary?: ArcBoundary
-  hasArcReview: boolean
-  hasArcSummary: boolean
-  hasVolumeSummary: boolean
+interface DetectedArcVolumeBoundary {
+  isArcEnd: boolean
+  isVolumeEnd: boolean
+  hasNextVolume: boolean
+  needsExpansion: boolean
+  nextArc: number
+  currentVolumeNumber?: number
+  arcLabel: string
+  matchedVolumeMeta?: VolumeMeta
   finaleAutoCompleted: boolean
-} {
-  const { lastCompletedChapter, outlineModel, chapterVolumes, segmentSummaries, storyCompass, status } = input
-  if (lastCompletedChapter <= 0) {
-    return {
-      hasArcReview: false,
-      hasArcSummary: false,
-      hasVolumeSummary: false,
-      finaleAutoCompleted: false,
-    }
-  }
+}
 
-  let isArcEnd = false
-  let isVolumeEnd = false
-  let hasNextVolume = false
-  let needsExpansion = false
-  let nextArc = 0
-  let currentVolumeNumber: number | undefined
-  let arcLabel = ""
-
-  const matchedVolumeMeta =
+function findMatchedVolumeMeta(
+  chapterVolumes: readonly VolumeMeta[],
+  lastCompletedChapter: number,
+): VolumeMeta | undefined {
+  return (
     chapterVolumes.find((v) => v.chapterRangeEnd === lastCompletedChapter)
     ?? chapterVolumes.find(
       (v) =>
@@ -230,6 +214,23 @@ function resolveArcAndFinaleState(input: {
         && lastCompletedChapter >= v.chapterRangeStart
         && lastCompletedChapter <= v.chapterRangeEnd,
     )
+  )
+}
+
+function detectOutlineArcAndVolumeBoundary(
+  lastCompletedChapter: number,
+  outlineModel: OutlineModel | null,
+  chapterVolumes: readonly VolumeMeta[],
+  storyCompass: StoryCompass | null,
+): DetectedArcVolumeBoundary {
+  let isArcEnd = false
+  let isVolumeEnd = false
+  let hasNextVolume = false
+  let needsExpansion = false
+  let nextArc = 0
+  let currentVolumeNumber: number | undefined
+  let arcLabel = ""
+  const matchedVolumeMeta = findMatchedVolumeMeta(chapterVolumes, lastCompletedChapter)
 
   if (outlineModel && outlineModel.volumes.length > 0) {
     const sortedVolumes = [...outlineModel.volumes].sort((a, b) => a.number - b.number)
@@ -306,15 +307,29 @@ function resolveArcAndFinaleState(input: {
     finaleAutoCompleted = finale.completed
   }
 
-  if (!isArcEnd) {
-    return {
-      hasArcReview: false,
-      hasArcSummary: false,
-      hasVolumeSummary: false,
-      finaleAutoCompleted,
-    }
+  return {
+    isArcEnd,
+    isVolumeEnd,
+    hasNextVolume,
+    needsExpansion,
+    nextArc,
+    currentVolumeNumber,
+    arcLabel,
+    matchedVolumeMeta,
+    finaleAutoCompleted,
   }
+}
 
+function collectArcSettlementFlags(input: {
+  lastCompletedChapter: number
+  currentVolumeNumber?: number
+  isVolumeEnd: boolean
+  arcLabel: string
+  segmentSummaries: SegmentSummaries
+  status: NovelSessionStatus | null
+  matchedVolumeMeta?: VolumeMeta
+}) {
+  const { lastCompletedChapter, currentVolumeNumber, isVolumeEnd, arcLabel, segmentSummaries, status, matchedVolumeMeta } = input
   const candidateKeys = [
     `chapter:${lastCompletedChapter}`,
     ...(currentVolumeNumber !== undefined && arcLabel ? [`v${currentVolumeNumber}:${arcLabel}`] : []),
@@ -349,32 +364,84 @@ function resolveArcAndFinaleState(input: {
         || segmentSummaries[`v${currentVolumeNumber}`]?.trim()),
   )
 
-  const hasArcReview = settledReview
-  const hasArcSummary = settledSummary || segHasArcSummary
-  const hasVolumeSummary =
-    settledVolumeSummary || segHasVolumeSummary || Boolean(matchedVolumeMeta?.summary?.trim())
-  const needsNewVolume = isVolumeEnd && !hasNextVolume && !finaleAutoCompleted
+  return {
+    hasArcReview: settledReview,
+    hasArcSummary: settledSummary || segHasArcSummary,
+    hasVolumeSummary:
+      settledVolumeSummary || segHasVolumeSummary || Boolean(matchedVolumeMeta?.summary?.trim()),
+  }
+}
+
+function resolveArcAndFinaleState(input: {
+  lastCompletedChapter: number
+  outlineModel: OutlineModel | null
+  chapterVolumes: readonly VolumeMeta[]
+  segmentSummaries: SegmentSummaries
+  storyCompass: StoryCompass | null
+  status: NovelSessionStatus | null
+}): {
+  arcBoundary?: ArcBoundary
+  hasArcReview: boolean
+  hasArcSummary: boolean
+  hasVolumeSummary: boolean
+  finaleAutoCompleted: boolean
+} {
+  const { lastCompletedChapter, outlineModel, chapterVolumes, segmentSummaries, storyCompass, status } = input
+  if (lastCompletedChapter <= 0) {
+    return {
+      hasArcReview: false,
+      hasArcSummary: false,
+      hasVolumeSummary: false,
+      finaleAutoCompleted: false,
+    }
+  }
+
+  const boundary = detectOutlineArcAndVolumeBoundary(
+    lastCompletedChapter,
+    outlineModel,
+    chapterVolumes,
+    storyCompass,
+  )
+  if (!boundary.isArcEnd) {
+    return {
+      hasArcReview: false,
+      hasArcSummary: false,
+      hasVolumeSummary: false,
+      finaleAutoCompleted: boundary.finaleAutoCompleted,
+    }
+  }
+
+  const settlement = collectArcSettlementFlags({
+    lastCompletedChapter,
+    currentVolumeNumber: boundary.currentVolumeNumber,
+    isVolumeEnd: boundary.isVolumeEnd,
+    arcLabel: boundary.arcLabel,
+    segmentSummaries,
+    status,
+    matchedVolumeMeta: boundary.matchedVolumeMeta,
+  })
+  const needsNewVolume =
+    boundary.isVolumeEnd && !boundary.hasNextVolume && !boundary.finaleAutoCompleted
 
   return {
     arcBoundary: {
       isArcEnd: true,
-      isVolumeEnd,
-      needsExpansion,
+      isVolumeEnd: boundary.isVolumeEnd,
+      needsExpansion: boundary.needsExpansion,
       needsNewVolume,
-      nextArc,
+      nextArc: boundary.nextArc,
     },
-    hasArcReview,
-    hasArcSummary,
-    hasVolumeSummary,
-    finaleAutoCompleted,
+    hasArcReview: settlement.hasArcReview,
+    hasArcSummary: settlement.hasArcSummary,
+    hasVolumeSummary: settlement.hasVolumeSummary,
+    finaleAutoCompleted: boundary.finaleAutoCompleted,
   }
 }
 
-export async function runWorkflowNext(
+function parseWorkflowNextParams(
   projectPath: string,
-  params: Record<string, unknown> = {},
-  depsOverrides?: Partial<WorkflowNextDeps>,
-): Promise<WorkflowNextResult> {
+  params: Record<string, unknown>,
+): { explicitTargetChapter?: number; explicitDraftId?: string } {
   const toolName = "workflow.next"
   assertProjectPath(projectPath, toolName)
   assertObjectParams(params, WORKFLOW_NEXT_KEYS, toolName)
@@ -399,6 +466,14 @@ export async function runWorkflowNext(
     explicitDraftId = params.draftId.trim()
   }
 
+  return { explicitTargetChapter, explicitDraftId }
+}
+
+async function loadWorkflowNextProjectState(
+  projectPath: string,
+  parsed: { explicitTargetChapter?: number; explicitDraftId?: string },
+  depsOverrides?: Partial<WorkflowNextDeps>,
+) {
   const deps: Required<WorkflowNextDeps> = {
     loadStatus: depsOverrides?.loadStatus ?? loadNovelSessionStatus,
     listChapters: depsOverrides?.listChapters ?? ((pp) => listScopeFiles(pp, "chapters")),
@@ -449,14 +524,14 @@ export async function runWorkflowNext(
     .sort((a, b) => b.createdAt - a.createdAt || (b.revisionRound ?? 0) - (a.revisionRound ?? 0))
 
   let activeDraft: ChapterDraft | undefined
-  if (explicitDraftId !== undefined) {
-    activeDraft = drafts.find((d) => d.id === explicitDraftId)
+  if (parsed.explicitDraftId !== undefined) {
+    activeDraft = drafts.find((d) => d.id === parsed.explicitDraftId)
     if (!activeDraft) {
-      throw new Error(`找不到草稿：${explicitDraftId}`)
+      throw new Error(`找不到草稿：${parsed.explicitDraftId}`)
     }
-  } else if (explicitTargetChapter !== undefined) {
+  } else if (parsed.explicitTargetChapter !== undefined) {
     activeDraft = activeDrafts.find(
-      (d) => readDraftChapterNumber(d.chapterName) === explicitTargetChapter,
+      (d) => readDraftChapterNumber(d.chapterName) === parsed.explicitTargetChapter,
     )
   } else {
     activeDraft = activeDrafts[0]
@@ -476,83 +551,66 @@ export async function runWorkflowNext(
       : ([] as VolumeMeta[])
 
   const draftChapterNum = activeDraft ? readDraftChapterNumber(activeDraft.chapterName) : undefined
-  const targetChapter = explicitTargetChapter ?? draftChapterNum ?? defaultNextChapter
+  const targetChapter = parsed.explicitTargetChapter ?? draftChapterNum ?? defaultNextChapter
 
-  // 合并草稿自身轮次、external_draft_states 轮次与章节级持久熔断计数
-  const activeDraftTargetKey = activeDraft
-    ? externalDraftTargetKey(projectPath, activeDraft.chapterName)
-    : undefined
-  const primaryMatchesActiveDraft = Boolean(
-    status && activeDraft && status.draft.draft_id === activeDraft.id,
-  )
-  const externalDraftState: ExternalDraftStatusEntry | undefined =
-    activeDraft && !primaryMatchesActiveDraft
-      ? status?.external_draft_states?.[activeDraft.id]
-      : undefined
-  const persistedChapterRound = activeDraftTargetKey
-    ? getExternalDraftRevisionCount(status, activeDraftTargetKey)
-    : 0
-  const revisionRound = Math.max(
-    activeDraft?.revisionRound ?? 0,
-    externalDraftState?.revision_round ?? 0,
-    persistedChapterRound,
-  )
-  const hardFuseTripped = revisionRound >= HARD_FUSE_LIMIT
+  return {
+    status,
+    hasDirector,
+    worldBlueprint,
+    outlineModel: outlineModelLoad?.model ?? null,
+    segmentSummaries,
+    storyCompass,
+    completedChapters,
+    lastCompletedChapter,
+    activeDrafts,
+    activeDraft,
+    directorSnapshot,
+    chapterVolumes,
+    targetChapter,
+  }
+}
 
-  // 规划期缺项探测：
-  // 1. 已初始化 director-pipeline.json 时校验 6 项完整开书前置；
-  // 2. 空白新项目（0 章无草稿且无 director-pipeline.json）仍按真实产物探针检测 world/protagonist/outline，
-  //    避免空白项目跳过 foundation_fill 直接开写第 1 章。
-  const outlineModel = outlineModelLoad?.model ?? null
+function detectFoundationMissing(params: {
+  completedChapters: number
+  activeDraft?: ChapterDraft
+  hasDirector: boolean
+  directorSnapshot: DirectorSnapshot | null
+  worldBlueprint: WorldBlueprint | null
+  outlineModel: OutlineModel | null
+}): string[] {
+  // 规划期缺项探测：空白新项目（0 章无草稿且无 director-pipeline.json）仍检测 world/protagonist/outline。
+  const { completedChapters, activeDraft, hasDirector, directorSnapshot, worldBlueprint, outlineModel } = params
   const foundationMissing: string[] = []
-  if (completedChapters === 0 && !activeDraft) {
-    if (hasDirector && directorSnapshot) {
-      if (!directorSnapshot.idea.title.trim()) foundationMissing.push("title")
-      if (!directorSnapshot.idea.genre.trim()) foundationMissing.push("genre")
-      if (!directorSnapshot.idea.coreConflict.trim()) foundationMissing.push("coreConflict")
-      if (!directorSnapshot.worldComplete && !worldBlueprint?.layers) foundationMissing.push("world")
-      if (!directorSnapshot.protagonistNamed) foundationMissing.push("protagonist")
-      if (!directorSnapshot.frameworkChosen && !(outlineModel && outlineModel.volumes.length > 0)) {
-        foundationMissing.push("outline")
-      }
-    } else if (!hasDirector) {
-      if (!directorSnapshot?.worldComplete && !worldBlueprint?.layers) foundationMissing.push("world")
-      if (!directorSnapshot?.protagonistNamed) foundationMissing.push("protagonist")
-      if (!directorSnapshot?.frameworkChosen && !(outlineModel && outlineModel.volumes.length > 0)) {
-        foundationMissing.push("outline")
-      }
+  if (completedChapters !== 0 || activeDraft) return foundationMissing
+
+  if (hasDirector && directorSnapshot) {
+    if (!directorSnapshot.idea.title.trim()) foundationMissing.push("title")
+    if (!directorSnapshot.idea.genre.trim()) foundationMissing.push("genre")
+    if (!directorSnapshot.idea.coreConflict.trim()) foundationMissing.push("coreConflict")
+    if (!directorSnapshot.worldComplete && !worldBlueprint?.layers) foundationMissing.push("world")
+    if (!directorSnapshot.protagonistNamed) foundationMissing.push("protagonist")
+    if (!directorSnapshot.frameworkChosen && !(outlineModel && outlineModel.volumes.length > 0)) {
+      foundationMissing.push("outline")
+    }
+  } else if (!hasDirector) {
+    if (!directorSnapshot?.worldComplete && !worldBlueprint?.layers) foundationMissing.push("world")
+    if (!directorSnapshot?.protagonistNamed) foundationMissing.push("protagonist")
+    if (!directorSnapshot?.frameworkChosen && !(outlineModel && outlineModel.volumes.length > 0)) {
+      foundationMissing.push("outline")
     }
   }
+  return foundationMissing
+}
 
-  // 弧末边界与终局自动完结判定（仅在无在途未采纳草稿且已有成章时检测）
-  const arcAndFinale =
-    completedChapters > 0 && !activeDraft
-      ? resolveArcAndFinaleState({
-          lastCompletedChapter,
-          outlineModel,
-          chapterVolumes,
-          segmentSummaries,
-          storyCompass,
-          status,
-        })
-      : {
-          arcBoundary: undefined,
-          hasArcReview: false,
-          hasArcSummary: false,
-          hasVolumeSummary: false,
-          finaleAutoCompleted: false,
-        }
-
-  const bookCompleted = Boolean(
-    status?.book_completed === true || (!activeDraft && arcAndFinale.finaleAutoCompleted),
-  )
-
-  const phase: RouteControlState["phase"] = bookCompleted
-    ? "complete"
-    : foundationMissing.length > 0
-      ? "planning"
-      : "writing"
-
+function resolveWorkflowStageAndGates(params: {
+  status: NovelSessionStatus | null
+  activeDraft?: ChapterDraft
+  primaryMatchesActiveDraft: boolean
+  externalDraftState?: ExternalDraftStatusEntry
+  hardFuseTripped: boolean
+  targetChapter: number
+}) {
+  const { status, activeDraft, primaryMatchesActiveDraft, externalDraftState, hardFuseTripped, targetChapter } = params
   const resolvedDecisionGates: DeepChapterDecisionGates | undefined = primaryMatchesActiveDraft
     ? status?.decision_gates
     : externalDraftState?.decision_gates
@@ -627,6 +685,42 @@ export async function runWorkflowNext(
     stage = "context"
   }
 
+  return {
+    resolvedDraftStatus,
+    gates,
+    antiAiMode,
+    hasPendingMandatoryGate,
+    manualReviewRequired,
+    stage,
+  }
+}
+
+function buildRoutingControlState(params: {
+  status: NovelSessionStatus | null
+  phase: RouteControlState["phase"]
+  stage: RouteControlState["stage"]
+  targetChapter: number
+  completedChapters: number
+  gates: RouteGates
+  antiAiMode: KernelAntiAiMode
+  manualReviewRequired: boolean
+  foundationMissing: string[]
+  arcAndFinale: ReturnType<typeof resolveArcAndFinaleState>
+  hasPendingMandatoryGate: boolean
+}): { controlState: RouteControlState; routingControlState: RouteControlState } {
+  const {
+    status,
+    phase,
+    stage,
+    targetChapter,
+    completedChapters,
+    gates,
+    antiAiMode,
+    manualReviewRequired,
+    foundationMissing,
+    arcAndFinale,
+    hasPendingMandatoryGate,
+  } = params
   const pendingRewrites: number[] = Array.isArray(status?.pending_rewrites)
     ? status.pending_rewrites.filter(
         (n): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1,
@@ -680,6 +774,111 @@ export async function runWorkflowNext(
         }
       : controlState
 
+  return { controlState, routingControlState }
+}
+
+export async function runWorkflowNext(
+  projectPath: string,
+  params: Record<string, unknown> = {},
+  depsOverrides?: Partial<WorkflowNextDeps>,
+): Promise<WorkflowNextResult> {
+  const parsed = parseWorkflowNextParams(projectPath, params)
+  const loaded = await loadWorkflowNextProjectState(projectPath, parsed, depsOverrides)
+  const {
+    status,
+    hasDirector,
+    worldBlueprint,
+    outlineModel,
+    segmentSummaries,
+    storyCompass,
+    completedChapters,
+    lastCompletedChapter,
+    activeDrafts,
+    activeDraft,
+    directorSnapshot,
+    chapterVolumes,
+    targetChapter,
+  } = loaded
+
+  // 合并草稿自身轮次、external_draft_states 轮次与章节级持久熔断计数
+  const activeDraftTargetKey = activeDraft
+    ? externalDraftTargetKey(projectPath, activeDraft.chapterName)
+    : undefined
+  const primaryMatchesActiveDraft = Boolean(
+    status && activeDraft && status.draft.draft_id === activeDraft.id,
+  )
+  const externalDraftState: ExternalDraftStatusEntry | undefined =
+    activeDraft && !primaryMatchesActiveDraft
+      ? status?.external_draft_states?.[activeDraft.id]
+      : undefined
+  const persistedChapterRound = activeDraftTargetKey
+    ? getExternalDraftRevisionCount(status, activeDraftTargetKey)
+    : 0
+  const revisionRound = Math.max(
+    activeDraft?.revisionRound ?? 0,
+    externalDraftState?.revision_round ?? 0,
+    persistedChapterRound,
+  )
+  const hardFuseTripped = revisionRound >= HARD_FUSE_LIMIT
+
+  const foundationMissing = detectFoundationMissing({
+    completedChapters,
+    activeDraft,
+    hasDirector,
+    directorSnapshot,
+    worldBlueprint,
+    outlineModel,
+  })
+
+  // 弧末边界与终局自动完结判定（仅在无在途未采纳草稿且已有成章时检测）
+  const arcAndFinale =
+    completedChapters > 0 && !activeDraft
+      ? resolveArcAndFinaleState({
+          lastCompletedChapter,
+          outlineModel,
+          chapterVolumes,
+          segmentSummaries,
+          storyCompass,
+          status,
+        })
+      : {
+          hasArcReview: false,
+          hasArcSummary: false,
+          hasVolumeSummary: false,
+          finaleAutoCompleted: false,
+        }
+
+  const bookCompleted = Boolean(
+    status?.book_completed === true || (!activeDraft && arcAndFinale.finaleAutoCompleted),
+  )
+  const phase: RouteControlState["phase"] = bookCompleted
+    ? "complete"
+    : foundationMissing.length > 0
+      ? "planning"
+      : "writing"
+
+  const stageAndGates = resolveWorkflowStageAndGates({
+    status,
+    activeDraft,
+    primaryMatchesActiveDraft,
+    externalDraftState,
+    hardFuseTripped,
+    targetChapter,
+  })
+  const { controlState, routingControlState } = buildRoutingControlState({
+    status,
+    phase,
+    stage: stageAndGates.stage,
+    targetChapter,
+    completedChapters,
+    gates: stageAndGates.gates,
+    antiAiMode: stageAndGates.antiAiMode,
+    manualReviewRequired: stageAndGates.manualReviewRequired,
+    foundationMissing,
+    arcAndFinale,
+    hasPendingMandatoryGate: stageAndGates.hasPendingMandatoryGate,
+  })
+
   const instruction = routeControlState(routingControlState)
   const failedGate = firstFailedGate(controlState.gates)
   const recommendedProfile = resolveRecommendedProfile(instruction)
@@ -715,7 +914,7 @@ export async function runWorkflowNext(
       activeDraftCount: activeDrafts.length,
       hasSessionStatus: status !== null,
       sessionStatus: status?.status ?? null,
-      draftStatus: resolvedDraftStatus,
+      draftStatus: stageAndGates.resolvedDraftStatus,
     },
     meta: {
       readOnly: true,

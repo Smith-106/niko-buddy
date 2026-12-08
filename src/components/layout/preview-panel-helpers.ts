@@ -43,21 +43,15 @@ export function isOutlinePath(path: string): boolean {
 export function getDirName(path: string): string {
   const normalized = normalizePath(path)
   const index = normalized.lastIndexOf("/")
-  /* v8 ignore start */
   return index >= 0 ? normalized.slice(0, index) : ""
-  /* v8 ignore stop */
 }
 
 export async function getUniqueSiblingPath(dir: string, fileName: string, currentPath: string): Promise<string> {
   const firstPath = `${dir}/${fileName}`
   if (firstPath === currentPath || !(await fileExists(firstPath))) return firstPath
   const extensionIndex = fileName.lastIndexOf(".")
-  /* v8 ignore start */
   const stem = extensionIndex > 0 ? fileName.slice(0, extensionIndex) : fileName
-  /* v8 ignore stop */
-  /* v8 ignore start */
   const extension = extensionIndex > 0 ? fileName.slice(extensionIndex) : ""
-  /* v8 ignore stop */
   for (let i = 2; i <= 99; i++) {
     const candidate = `${dir}/${stem}-${i}${extension}`
     if (candidate === currentPath || !(await fileExists(candidate))) return candidate
@@ -110,11 +104,9 @@ export function updateChapterHeading(markdown: string, nextTitle: string): strin
   const { rawBlock, body } = parseFrontmatter(markdown)
   const normalizedTitle = nextTitle.trim()
   const bodyWithoutHeading = body.replace(/^#\s+.+$(\r?\n)?/m, "").replace(/^\n+/, "")
-  /* v8 ignore start */
   const nextBody = normalizedTitle
     ? `# ${normalizedTitle}${bodyWithoutHeading ? `\n\n${bodyWithoutHeading}` : "\n"}`
     : bodyWithoutHeading
-  /* v8 ignore stop */
   return rawBlock + nextBody
 }
 
@@ -133,8 +125,9 @@ export function syncChapterFrontmatterTitle(markdown: string): string {
 }
 
 export function getChapterTitleFromPath(path: string): string {
-  /* v8 ignore next */
-  const fileName = normalizePath(path).split("/").pop() ?? ""
+  const normalized = normalizePath(path)
+  const slashIndex = normalized.lastIndexOf("/")
+  const fileName = slashIndex >= 0 ? normalized.slice(slashIndex + 1) : normalized
   return fileName.replace(/\.md$/i, "").trim()
 }
 

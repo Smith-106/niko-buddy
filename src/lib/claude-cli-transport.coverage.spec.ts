@@ -1317,6 +1317,7 @@ describe("bounded diagnostic buffers", () => {
       listeners.get(dataEventName)!({ payload: `garbage-line-${i}-${"x".repeat(580)}` })
     }
     // A fresh unknown line after the cap is dropped, stream still completes.
+    listeners.get(dataEventName)!({ payload: "   " })
     listeners.get(dataEventName)!({ payload: "after-cap-line" })
     listeners.get(dataEventName)!({
       payload: '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"final"}}}',

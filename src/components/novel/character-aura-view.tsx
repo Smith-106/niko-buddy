@@ -139,7 +139,6 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
       getCharacterAuraBindings(project.path),
     ])
     // 项目已切换：丢弃过期响应，避免旧项目数据覆盖新项目状态。
-    /* v8 ignore next */
     if (projectPathRef.current !== requestPath) return
     setAuras(loaded)
     setCharacterOptions(loadedCharacters)
@@ -345,7 +344,6 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
         }, AbortSignal.timeout(120000), { temperature: 0.7 }, { source: "CharacterAuraView" })
       if (streamError) throw streamError
       // 项目已切换：丢弃过期预览，避免旧项目灵魂预览写进新项目状态。
-      /* v8 ignore next */
       if (projectPathRef.current !== requestPath) return
       setAuraPreview(preview.trim() ? preview.trim() : EMPTY_AURA_PREVIEW_MESSAGE)
     }, "灵魂注入预览失败，请稍后重试")

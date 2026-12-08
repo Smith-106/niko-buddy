@@ -482,9 +482,7 @@ function recursiveSplit(text: string, baseOffset: number, targetChars: number): 
   let cursor = baseOffset
   for (const chunk of paraPieces) {
     /* v8 ignore next */
-    /* v8 ignore next */
     if (chunk.length === 0) continue
-    /* v8 ignore next */
     if (chunk.length <= targetChars) {
       out.push({ text: chunk, offset: cursor })
       cursor += chunk.length
@@ -503,28 +501,6 @@ function recursiveSplit(text: string, baseOffset: number, targetChars: number): 
         }
         cursor += chunk.length
         break
-      }
-      // Try descending into the subs that are still too long.
-      let anyTooBig = false
-      let subCursor = cursor
-      const subOut: Piece[] = []
-      for (const s of subs) {
-        /* v8 ignore next */
-        if (s.length === 0) continue
-        if (s.length <= targetChars) {
-          subOut.push({ text: s, offset: subCursor })
-        /* v8 ignore next */
-        } else {
-          /* v8 ignore next */
-          anyTooBig = true
-        /* v8 ignore next */
-        }
-        subCursor += s.length
-      }
-      if (!anyTooBig && subs.length > 1) { /* v8 ignore start */
-        out.push(...subOut)
-        cursor += chunk.length
-        break /* v8 ignore stop */
       }
       // Otherwise keep trying smaller separators in the next loop iter.
     }

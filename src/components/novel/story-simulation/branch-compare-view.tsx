@@ -407,74 +407,15 @@ function KeyDifferencesTab({ branches }: { branches: SimulationBranch[] }) {
 
   return (
     <div className="space-y-6">
-      <div className="grid gap-4 md:grid-cols-2">
-        <div className="rounded-lg border bg-muted/20 p-4">
-          <h3 className="mb-3 text-sm font-medium">{t("storySimulation.topDimensionDiffs")}</h3>
-          <div className="space-y-2">
-            {dimensionDiffs.map((d, idx) => (
-              <div key={d.key} className="flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">
-                  {idx + 1}. {d.label}
-                </span>
-                <span className="font-medium">
-                  {t("storySimulation.dimensionLeader", {
-                    branch: d.maxBranchName,
-                    max: d.maxValue.toFixed(1),
-                    min: d.minValue.toFixed(1),
-                  })}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
+      <KeyDifferenceSummaryGrid
+        t={t}
+        dimensionDiffs={dimensionDiffs}
+        eventCounts={eventCounts}
+        characterCounts={characterCounts}
+        divergenceRound={divergenceRound}
+      />
 
-        <div className="rounded-lg border bg-muted/20 p-4">
-          <h3 className="mb-3 text-sm font-medium">{t("storySimulation.basicDataCompare")}</h3>
-          <div className="space-y-2 text-sm">
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">{t("storySimulation.eventCountLabel")}</span>
-              <span className="font-medium">
-                {t("storySimulation.countItems", { count: eventCounts.join(" / ") })}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">{t("storySimulation.characterCountLabel")}</span>
-              <span className="font-medium">
-                {t("storySimulation.countPeople", { count: characterCounts.join(" / ") })}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">{t("storySimulation.divergenceRoundLabel")}</span>
-              <span className="font-medium">
-                {divergenceRound > 0 ? t("storySimulation.divergenceFrom", { round: divergenceRound }) : t("storySimulation.noDivergence")}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="rounded-lg border bg-muted/20 p-4">
-        <h3 className="mb-3 text-sm font-medium">{t("storySimulation.topSentimentDiffsTitle")}</h3>
-        {topSentimentDiffs.length === 0 ? (
-          <div className="text-sm text-muted-foreground">{t("storySimulation.noData")}</div>
-        ) : (
-          <div className="space-y-2">
-            {topSentimentDiffs.map((d, idx) => (
-              <div key={d.charId} className="flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">
-                  {idx + 1}. {d.charName}
-                </span>
-                <span className="font-medium">
-                  {t("storySimulation.sentimentHighest", {
-                    branch: d.maxBranch,
-                    values: d.values.map((v) => v.toFixed(0)).join(" / "),
-                  })}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      <SentimentDiffCard t={t} topSentimentDiffs={topSentimentDiffs} />
 
       <div className="rounded-lg border border-primary/30 bg-primary/5 p-4">
         <h3 className="mb-2 text-sm font-medium text-primary">
@@ -504,6 +445,101 @@ function KeyDifferencesTab({ branches }: { branches: SimulationBranch[] }) {
           </div>
         </div>
       </div>
+    </div>
+  )
+}
+
+function KeyDifferenceSummaryGrid({
+  t,
+  dimensionDiffs,
+  eventCounts,
+  characterCounts,
+  divergenceRound,
+}: {
+  t: ReturnType<typeof useTranslation>["t"]
+  dimensionDiffs: { key: string; label: string; maxBranchName: string; maxValue: number; minValue: number }[]
+  eventCounts: number[]
+  characterCounts: number[]
+  divergenceRound: number
+}) {
+  return (
+    <div className="grid gap-4 md:grid-cols-2">
+      <div className="rounded-lg border bg-muted/20 p-4">
+        <h3 className="mb-3 text-sm font-medium">{t("storySimulation.topDimensionDiffs")}</h3>
+        <div className="space-y-2">
+          {dimensionDiffs.map((d, idx) => (
+            <div key={d.key} className="flex items-center justify-between text-sm">
+              <span className="text-muted-foreground">
+                {idx + 1}. {d.label}
+              </span>
+              <span className="font-medium">
+                {t("storySimulation.dimensionLeader", {
+                  branch: d.maxBranchName,
+                  max: d.maxValue.toFixed(1),
+                  min: d.minValue.toFixed(1),
+                })}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="rounded-lg border bg-muted/20 p-4">
+        <h3 className="mb-3 text-sm font-medium">{t("storySimulation.basicDataCompare")}</h3>
+        <div className="space-y-2 text-sm">
+          <div className="flex justify-between">
+            <span className="text-muted-foreground">{t("storySimulation.eventCountLabel")}</span>
+            <span className="font-medium">
+              {t("storySimulation.countItems", { count: eventCounts.join(" / ") })}
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-muted-foreground">{t("storySimulation.characterCountLabel")}</span>
+            <span className="font-medium">
+              {t("storySimulation.countPeople", { count: characterCounts.join(" / ") })}
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-muted-foreground">{t("storySimulation.divergenceRoundLabel")}</span>
+            <span className="font-medium">
+              {divergenceRound > 0 ? t("storySimulation.divergenceFrom", { round: divergenceRound }) : t("storySimulation.noDivergence")}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function SentimentDiffCard({
+  t,
+  topSentimentDiffs,
+}: {
+  t: ReturnType<typeof useTranslation>["t"]
+  topSentimentDiffs: { charId: string; charName: string; maxDiff: number; maxBranch: string; values: number[] }[]
+}) {
+  return (
+    <div className="rounded-lg border bg-muted/20 p-4">
+      <h3 className="mb-3 text-sm font-medium">{t("storySimulation.topSentimentDiffsTitle")}</h3>
+      {topSentimentDiffs.length === 0 ? (
+        <div className="text-sm text-muted-foreground">{t("storySimulation.noData")}</div>
+      ) : (
+        <div className="space-y-2">
+          {topSentimentDiffs.map((d, idx) => (
+            <div key={d.charId} className="flex items-center justify-between text-sm">
+              <span className="text-muted-foreground">
+                {idx + 1}. {d.charName}
+              </span>
+              <span className="font-medium">
+                {t("storySimulation.sentimentHighest", {
+                  branch: d.maxBranch,
+                  values: d.values.map((v) => v.toFixed(0)).join(" / "),
+                })}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

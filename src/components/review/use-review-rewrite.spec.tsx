@@ -150,4 +150,83 @@ describe("useReviewRewrite handleApplyRewrite 落盘失败", () => {
     expect(hook.result.current.rewriteError).toBeNull()
     expect(hook.result.current.rewriteDialog).toBeNull()
   })
+
+  it("覆盖 dialog 为空与无备份时的所有安全早退路径", async () => {
+    const options = makeOptions()
+    const hook = renderHook(() => useReviewRewrite(options))
+
+    await act(async () => {
+      await hook.result.current.handleApplyRewrite()
+      await hook.result.current.handleRegenerateAllRewrite()
+      await hook.result.current.handleRegenerateOneRewrite("e1")
+      await hook.result.current.handleRestoreRewrite(ITEM)
+      await hook.result.current.handleViewRewrite(ITEM)
+      hook.result.current.handleRewriteEditReplacementChange("e1", "x")
+      hook.result.current.handleRewriteEditIgnoredChange("e1", true)
+      hook.result.current.handleIgnoreAllRewriteEdits()
+      hook.result.current.handleEditAllRewriteEdits()
+    })
+
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(mocks.generateReviewRewriteEdits).not.toHaveBeenCalled()
+    expect(hook.result.current.rewriteDialog).toBeNull()
+  })
+
+  it("覆盖忙态拦截、空有效编辑、全部忽略、重生成单条缺失及陈旧框竞态", async () => {
+    const options = makeOptions()
+    let resolvePending!: (v: unknown[]) => void
+    mocks.generateReviewRewriteEdits.mockImplementationOnce(
+      () => new Promise<unknown[]>((resolve) => { resolvePending = resolve }),
+    )
+
+    const hook = renderHook(() => useReviewRewrite(options))
+    let runPromise!: Promise<void>
+    await act(async () => {
+      runPromise = hook.result.current.runNovelReviewAiRewrite(ITEM)
+      await Promise.resolve()
+    })
+
+    // rewriteBusyId === ITEM.id 时 handleApplyRewrite 应早退
+    await act(async () => {
+      await hook.result.current.handleApplyRewrite()
+    })
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    resolvePending([{ id: "e1", originalText: "第二段。", replacementText: "第二段，新改写。" }])
+    await act(async () => { await runPromise })
+
+    const editId = hook.result.current.rewriteDialog!.edits[0]!.id
+    act(() => {
+      hook.result.current.handleRewriteEditReplacementChange(editId, "调整后")
+      hook.result.current.handleRewriteEditIgnoredChange(editId, true)
+      hook.result.current.handleRewriteEditIgnoredChange(editId, false)
+      hook.result.current.handleEditAllRewriteEdits()
+      hook.result.current.handleIgnoreAllRewriteEdits()
+    })
+
+    await act(async () => {
+      await hook.result.current.handleApplyRewrite()
+    })
+    expect(hook.result.current.rewriteError).toBe("review.rewrite.errorNoActiveEdits")
+
+    // 不存在的 editId 早退
+    await act(async () => {
+      await hook.result.current.handleRegenerateOneRewrite("missing-edit")
+    })
+
+    // 重生成单条期间被关闭弹窗 → setRewriteDialog 命中陈旧分支
+    let resolveSingle!: (v: unknown[]) => void
+    mocks.generateReviewRewriteEdits.mockImplementationOnce(
+      () => new Promise<unknown[]>((resolve) => { resolveSingle = resolve }),
+    )
+    let singlePromise!: Promise<void>
+    await act(async () => {
+      singlePromise = hook.result.current.handleRegenerateOneRewrite(editId)
+      await Promise.resolve()
+      hook.result.current.setRewriteDialog(null)
+    })
+    resolveSingle([{ id: "e1", originalText: "第二段。", replacementText: "单条结果" }])
+    await act(async () => { await singlePromise })
+    expect(hook.result.current.rewriteDialog).toBeNull()
+  })
 })

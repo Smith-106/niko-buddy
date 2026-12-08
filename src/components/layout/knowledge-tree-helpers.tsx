@@ -285,9 +285,7 @@ export function extractChapterNumberFromContent(content: string): number | null 
 export function getDirName(path: string): string {
   const normalized = normalizePath(path)
   const index = normalized.lastIndexOf("/")
-  /* v8 ignore start */
   return index >= 0 ? normalized.slice(0, index) : ""
-  /* v8 ignore stop */
 }
 
 export async function getUniquePagePath(dir: string, fileName: string, excludePath?: string): Promise<string> {
@@ -295,12 +293,8 @@ export async function getUniquePagePath(dir: string, fileName: string, excludePa
   if (firstPath === excludePath || !(await fileExists(firstPath))) return firstPath
 
   const extensionIndex = fileName.lastIndexOf(".")
-  /* v8 ignore start */
   const stem = extensionIndex > 0 ? fileName.slice(0, extensionIndex) : fileName
-  /* v8 ignore stop */
-  /* v8 ignore start */
   const extension = extensionIndex > 0 ? fileName.slice(extensionIndex) : ""
-  /* v8 ignore stop */
   for (let index = 2; index <= 99; index += 1) {
     const candidate = `${dir}/${stem}-${index}${extension}`
     if (candidate === excludePath || !(await fileExists(candidate))) return candidate
@@ -437,7 +431,7 @@ export function findNodeByPath(nodes: FileNode[], targetPath: string): FileNode 
 export function sortFileNodes(
   nodes: readonly FileNode[],
   pageInfoByPath: Map<string, WikiPageInfo>,
-  filterType: "chapter" | "outline",
+  _filterType: "chapter" | "outline",
 ): FileNode[] {
   return [...nodes].sort((left, right) => {
     if (left.is_dir && !right.is_dir) return -1
@@ -446,16 +440,13 @@ export function sortFileNodes(
 
     const leftInfo = pageInfoByPath.get(normalizePath(left.path))
     const rightInfo = pageInfoByPath.get(normalizePath(right.path))
-    /* v8 ignore next */
-    if (filterType === "chapter" || filterType === "outline") {
-      const leftOrder = leftInfo?.chapterNumber ?? extractPageOrderFromTitle(leftInfo?.title ?? left.name)
-      const rightOrder = rightInfo?.chapterNumber ?? extractPageOrderFromTitle(rightInfo?.title ?? right.name)
-      if (leftOrder !== null && rightOrder !== null && leftOrder !== rightOrder) {
-        return leftOrder - rightOrder
-      }
-      if (leftOrder !== null && rightOrder === null) return -1
-      if (leftOrder === null && rightOrder !== null) return 1
+    const leftOrder = leftInfo?.chapterNumber ?? extractPageOrderFromTitle(leftInfo?.title ?? left.name)
+    const rightOrder = rightInfo?.chapterNumber ?? extractPageOrderFromTitle(rightInfo?.title ?? right.name)
+    if (leftOrder !== null && rightOrder !== null && leftOrder !== rightOrder) {
+      return leftOrder - rightOrder
     }
+    if (leftOrder !== null && rightOrder === null) return -1
+    if (leftOrder === null && rightOrder !== null) return 1
 
     return (leftInfo?.title ?? left.name).localeCompare(rightInfo?.title ?? right.name, "zh-CN")
   })

@@ -2400,4 +2400,30 @@ describe("ReviewView — 保存前审稿待处理条目（P1-01 / BLOCKING-7）"
     expect(screen.queryByTestId("novel-review-entries-section")).toBeNull()
     expect(screen.getByText("novel.review.allClear")).toBeInTheDocument()
   })
+
+  it("无 project 点击 ignore 不持久化，定位无锚点不高亮", async () => {
+    mocks.state.project = null
+    setRun({
+      runId: "r1",
+      filePath: "E:/Novel/chapter-8.md",
+      results: [makeResult()],
+      running: false,
+      error: null,
+    })
+    mocks.buildVisibleNovelReviewActionItems.mockReturnValue([makeActionItem({ id: "a1" })])
+    mocks.findReviewRewriteAnchors.mockReturnValue([])
+    renderView()
+
+    fireEvent.click(within(actionItemCard("行动项消息")).getByText("dashboard.actions.ignore"))
+    await act(async () => {})
+    expect(mocks.saveDashboardIssueState).not.toHaveBeenCalled()
+
+    // 当前列表恢复为未忽略（仅本地临时 state 变化）；再测无锚点定位（恢复非 ignored 先重新渲染）
+    cleanup()
+    mocks.state.project = { path: "E:/Novel" }
+    renderView()
+    fireEvent.click(within(actionItemCard("行动项消息")).getByText("dashboard.actions.edit"))
+    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/chapter-8.md"))
+    expect(mocks.state.setPendingEditorHighlight).not.toHaveBeenCalled()
+  })
 })

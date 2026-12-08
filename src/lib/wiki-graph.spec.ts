@@ -457,6 +457,23 @@ describe("buildWikiGraph — snapshot-based APPEARS_IN edges", () => {
     expect(graph.edges.some((e) => e.source === "plain")).toBe(false)
     expect(graph.edges.some((e) => e.source === "busy" && e.relation === "APPEARS_IN")).toBe(false)
   })
+
+  it("covers multi-chapter APPEARS_IN and shared plain/relation linkCounts branches", async () => {
+    installWiki({
+      "entities/a.md": "---\ntype: entity\n---\n[[b]] [[c]]\n",
+      "entities/d.md": "---\ntype: entity\n---\n[[b]]\n- [[c]] — 同盟\n- [[b]] — 挚友\n",
+      "entities/b.md": "---\ntype: entity\n---\n",
+      "entities/c.md": "---\ntype: entity\n---\n",
+      "entities/draco.md": "---\ntype: entity\ntags: [character]\nsnapshot: snap-1\n---\n",
+      "entities/busy.md": "---\ntype: entity\ntags: [location]\nsnapshot: snap-1\n---\n[[ch1]]\n",
+      "chapters/ch1.md": "---\nchapter_number: 1\nsnapshot: snap-1\n---\n",
+      "chapters/ch2.md": "---\nchapter_number: 2\nsnapshot: snap-1\n---\n",
+    })
+
+    const graph = await buildWikiGraph("/P")
+    const dracoAppears = graph.edges.filter((e) => e.source === "draco" && e.relation === "APPEARS_IN")
+    expect(dracoAppears.map((e) => e.target).sort()).toEqual(["ch1", "ch2"])
+  })
 })
 
 describe("buildWikiGraph — community detection", () => {

@@ -502,6 +502,20 @@ describe("queue introspection", () => {
     gate.reject(new Error("aborted"))
     await flush()
   })
+
+  it("clearQueueState aborts an in-flight review sweep", async () => {
+    await restoreQueue("pid", "/proj")
+    const sweepGate = deferred<void>()
+    mocks.sweepResolvedReviews.mockReturnValue(sweepGate.promise)
+    await enqueueIngest("pid", "raw/sources/a.pdf")
+    await vi.waitFor(() => expect(mocks.sweepResolvedReviews).toHaveBeenCalled())
+    const signal = mocks.sweepResolvedReviews.mock.calls[0][1] as AbortSignal
+    expect(signal.aborted).toBe(false)
+    clearQueueState()
+    expect(signal.aborted).toBe(true)
+    sweepGate.resolve()
+    await flush()
+  })
 })
 
 // ── pauseQueue ───────────────────────────────────────────────────────────────

@@ -374,9 +374,7 @@ export async function buildWikiGraph(
         sources: nodeData.sources,
       })
 
-      /* v8 ignore next */
       linkCounts.set(sourceId, (linkCounts.get(sourceId) ?? 0) + 1)
-      /* v8 ignore next */
       linkCounts.set(targetId, (linkCounts.get(targetId) ?? 0) + 1)
     }
 
@@ -393,9 +391,7 @@ export async function buildWikiGraph(
         sources: nodeData.sources,
       })
 
-      /* v8 ignore next */
       linkCounts.set(sourceId, (linkCounts.get(sourceId) ?? 0) + 1)
-      /* v8 ignore next */
       linkCounts.set(targetId, (linkCounts.get(targetId) ?? 0) + 1)
     }
   }
@@ -403,7 +399,6 @@ export async function buildWikiGraph(
   for (const [sourceId, nodeData] of nodeMap) {
     if (!NOVEL_ENTITY_TYPES.has(nodeData.type)) continue
     if (!nodeData.snapshotId) continue
-    /* v8 ignore next */
     if ((linkCounts.get(sourceId) ?? 0) > 0) continue
 
     const chapterIds = Array.from(nodeMap.values())
@@ -412,9 +407,7 @@ export async function buildWikiGraph(
 
     for (const targetId of chapterIds) {
       rawEdges.push({ source: sourceId, target: targetId, weight: 0.5, relation: "APPEARS_IN", confidence: 0.5, sources: nodeData.sources })
-      /* v8 ignore next */
       linkCounts.set(sourceId, (linkCounts.get(sourceId) ?? 0) + 1)
-      /* v8 ignore next */
       linkCounts.set(targetId, (linkCounts.get(targetId) ?? 0) + 1)
     }
   }

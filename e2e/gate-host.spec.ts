@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test"
-import { assertNoSeriousAxeInLightAndDark, evaluateScopeA11yInBrowser } from "./a11y-audit"
+import { assertNoSeriousAxeAcrossThemes, evaluateScopeA11yInBrowser } from "./a11y-audit"
 import { MOCK_INIT } from "./tauri-mock"
 
 /**
@@ -59,7 +59,7 @@ test.describe("门与锁的壳层宿主", () => {
     expect(lockA11y.unnamed).toEqual([])
     expect(lockA11y.iconOnlyWithoutLabel).toEqual([])
     expect(lockA11y.orphanLabels).toEqual([])
-    await assertNoSeriousAxeInLightAndDark(page, "gate-host:lock-overlay")
+    await assertNoSeriousAxeAcrossThemes(page, "gate-host:lock-overlay")
 
     await page.getByTestId("app-lock-input").fill("wrong-horse")
     await page.getByTestId("app-lock-unlock").click()
@@ -97,7 +97,7 @@ test.describe("门与锁的壳层宿主", () => {
     await expect(dialog).toBeVisible({ timeout: 15_000 })
     await expect(page.getByTestId("confirm-gate-target")).toContainText("QM/memory/facts.md")
     await expect(page.getByTestId("confirm-gate-criteria")).toContainText("受保护区真源面")
-    await assertNoSeriousAxeInLightAndDark(page, "gate-host:confirm-gate-dialog")
+    await assertNoSeriousAxeAcrossThemes(page, "gate-host:confirm-gate-dialog")
 
     await page.getByTestId("confirm-gate-reject").click()
     const resolved = await page.evaluate(
@@ -123,7 +123,7 @@ test.describe("门与锁的壳层宿主", () => {
     await expect(banner).toBeVisible({ timeout: 15_000 })
     // 文案源自 zh.json:4410 loop.banner
     await expect(banner).toContainText("循环熔断已触发，需人工解除后才能继续")
-    await assertNoSeriousAxeInLightAndDark(page, "gate-host:gate-halt-banner")
+    await assertNoSeriousAxeAcrossThemes(page, "gate-host:gate-halt-banner")
 
     await page.getByTestId("gate-halt-resume").click()
     const resolved = await page.evaluate(

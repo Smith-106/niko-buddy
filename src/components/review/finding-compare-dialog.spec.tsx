@@ -45,12 +45,14 @@ vi.mock("@/lib/novel/novel-session-status", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/review-adapter", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/review-adapter")>()
+// finding-compare-dialog.tsx 从领域公开子入口 @/lib/novel/review 导入 reviewChapter；
+// 直接 mock 公开入口避免 control-plane -> campaign-runner-helpers -> review-adapter
+// 的 importOriginal 重入窗口导致 review/index.ts 绑定到未 mock 的真实 reviewChapter。
+vi.mock("@/lib/novel/review", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review")>()
   return {
     ...actual,
-      reviewChapter: mocks.reviewChapter,
-    
+    reviewChapter: mocks.reviewChapter,
   }
 })
 

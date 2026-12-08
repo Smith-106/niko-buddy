@@ -75,7 +75,6 @@ function computeNovelReviewActionItems(params: {
         ignored,
         dimensionKey,
       )
-    /* v8 ignore start */
     : dimensionScoped
     ? buildVisibleNovelReviewActionItemsForScoreDimensions(
         reviewRun?.filePath,
@@ -85,7 +84,6 @@ function computeNovelReviewActionItems(params: {
         projectPath ? getUserMemoryStore(projectPath) ?? undefined : undefined,
       )
     : buildVisibleNovelReviewActionItems(reviewRun?.filePath, novelReviewResults, ignored)
-    /* v8 ignore stop */
 }
 
 async function fetchReviewHistoryForProject(params: {
@@ -96,7 +94,7 @@ async function fetchReviewHistoryForProject(params: {
   setRewriteError: (msg: string | null) => void
 }): Promise<void> {
   const { project, reviewHistoryPathRef, t, setReviewHistory, setRewriteError } = params
-  /* v8 ignore next */
+  /* v8 ignore next 4 -- 上游 useReviewHistoryUiState/runNovelReviewAction 均已守卫 project 非空 */
   if (!project) {
     setReviewHistory([])
     return
@@ -119,7 +117,6 @@ async function persistDashboardIssueState(
   setIssueState: (state: DashboardIssueState) => void,
 ): Promise<void> {
   setIssueState(nextState)
-  /* v8 ignore next */
   if (projectPath) {
     await saveDashboardIssueState(projectPath, nextState)
   }
@@ -139,10 +136,8 @@ async function openActionItemInEditor(params: {
     setSelectedFile(item.targetPath)
     setFileContent(content)
     setActiveView("wiki")
-    /* v8 ignore next */
     if (highlight) {
       const anchor = findReviewRewriteAnchors(content, [item.evidence, item.secondaryEvidence])[0]
-      /* v8 ignore next */
       if (anchor) {
         setPendingEditorHighlight({
           path: item.targetPath,
@@ -410,7 +405,6 @@ export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dime
         onRegenerateOne={(editId) => void rewrite.handleRegenerateOneRewrite(editId)} onRegenerateAll={() => void rewrite.handleRegenerateAllRewrite()}
         onIgnoreAll={rewrite.handleIgnoreAllRewriteEdits} onEditAll={rewrite.handleEditAllRewriteEdits} onApply={() => void rewrite.handleApplyRewrite()}
         onClose={() => {
-          /* v8 ignore next */
           if (rewrite.rewriteBusyId === rewrite.rewriteDialog?.item.id) return
           rewrite.setRewriteError(null)
           rewrite.setRewriteDialog(null)

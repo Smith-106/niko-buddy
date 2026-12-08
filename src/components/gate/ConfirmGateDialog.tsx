@@ -159,21 +159,21 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
 
         <dl className="mt-3 space-y-1 text-sm">
           <div className="flex gap-2">
-            <dt className="w-20 shrink-0 opacity-60">op</dt>
+            <dt className="w-20 shrink-0 text-muted-foreground">op</dt>
             <dd className="font-mono">{pending.op}</dd>
           </div>
           <div className="flex gap-2">
-            <dt className="w-20 shrink-0 opacity-60">target</dt>
+            <dt className="w-20 shrink-0 text-muted-foreground">target</dt>
             <dd className="break-all font-mono" data-testid="confirm-gate-target">
               {pending.target}
             </dd>
           </div>
           <div className="flex gap-2">
-            <dt className="w-20 shrink-0 opacity-60">{t("gate.confirm.classLabel")}</dt>
+            <dt className="w-20 shrink-0 text-muted-foreground">{t("gate.confirm.classLabel")}</dt>
             <dd data-testid="confirm-gate-class">{t(CLASS_LABEL[pending.class])}</dd>
           </div>
           <div className="flex gap-2">
-            <dt className="w-20 shrink-0 opacity-60">{t("gate.confirm.criteriaLabel")}</dt>
+            <dt className="w-20 shrink-0 text-muted-foreground">{t("gate.confirm.criteriaLabel")}</dt>
             <dd className="flex min-w-0 flex-col gap-1" data-testid="confirm-gate-criteria">
               <MeterBar
                 label={t("gate.confirm.criteriaLabel")}

@@ -16,18 +16,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { useTranslation } from "react-i18next"
-import {
-  Bot,
-  CheckCircle2,
-  ChevronDown,
-  FileText,
-  Loader2,
-  Plug,
-  PlugZap,
-  RefreshCw,
-  Trash2,
-} from "lucide-react"
-import { Button } from "@/components/ui/button"
 import { useWikiStore } from "@/stores/wiki-store"
 import { ensureAcpEventListener, useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { isTauri } from "@/lib/platform"
@@ -45,10 +33,18 @@ import {
 } from "@/lib/antigravity-acp-client"
 import { inferChapterContext } from "./antigravity-acp-quick-actions"
 import { AntigravityAcpSlotBar } from "./antigravity-acp-slot-bar"
-import { extractSnapshotJsonCandidate, type SnapshotJsonCandidate } from "./antigravity-acp-snapshot-helpers"
 import { AntigravitySnapshotIngestDialog } from "./antigravity-snapshot-ingest-dialog"
 import { AntigravityAcpOpsPanel } from "./antigravity-acp-ops-strips"
 import { AntigravityAcpTranscriptPane } from "./antigravity-acp-transcript-pane"
+import {
+  AntigravityAcpHeader,
+  AntigravityAcpStatusCapsule,
+  collectSnapshotCandidates,
+  computeAcpOpsStatusMeta,
+  resolveStopReasonBadge,
+  type AcpOpsProps,
+  type AcpTranscriptProps,
+} from "./antigravity-acp-view-sections"
 import {
   ACP_CONTEXT_MAX_CHARS,
   isValidLocalMcpStatus,
@@ -63,68 +59,70 @@ import {
 
 export { ACP_CONTEXT_MAX_CHARS, truncateSurrogateSafe }
 
-export function AntigravityAcpView() {
-  const { t, i18n } = useTranslation()
-  const project = useWikiStore((s) => s.project)
-  const fileTree = useWikiStore((s) => s.fileTree)
-  const selectedFile = useWikiStore((s) => s.selectedFile)
-  const fileContent = useWikiStore((s) => s.fileContent)
-  const dataVersion = useWikiStore((s) => s.dataVersion)
-  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
-  const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
-  const setFileTree = useWikiStore((s) => s.setFileTree)
-  const setActiveView = useWikiStore((s) => s.setActiveView)
-  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
-  const llmConfig = useWikiStore((s) => s.llmConfig)
-  const novelConfig = useWikiStore((s) => s.novelConfig)
-  const embeddingConfig = useWikiStore((s) => s.embeddingConfig)
-  const providerConfigs = useWikiStore((s) => s.providerConfigs)
-  const defaultLlmModel = useWikiStore((s) => s.defaultLlmModel)
-  const aiChatModel = useWikiStore((s) => s.aiChatModel)
+function useAcpStoreSubscriptions() {
+  const wiki = {
+    project: useWikiStore((s) => s.project),
+    fileTree: useWikiStore((s) => s.fileTree),
+    selectedFile: useWikiStore((s) => s.selectedFile),
+    fileContent: useWikiStore((s) => s.fileContent),
+    dataVersion: useWikiStore((s) => s.dataVersion),
+    bumpDataVersion: useWikiStore((s) => s.bumpDataVersion),
+    setSelectedFile: useWikiStore((s) => s.setSelectedFile),
+    setFileTree: useWikiStore((s) => s.setFileTree),
+    setActiveView: useWikiStore((s) => s.setActiveView),
+    setActiveSettingsCategory: useWikiStore((s) => s.setActiveSettingsCategory),
+    llmConfig: useWikiStore((s) => s.llmConfig),
+    novelConfig: useWikiStore((s) => s.novelConfig),
+    embeddingConfig: useWikiStore((s) => s.embeddingConfig),
+    providerConfigs: useWikiStore((s) => s.providerConfigs),
+    defaultLlmModel: useWikiStore((s) => s.defaultLlmModel),
+    aiChatModel: useWikiStore((s) => s.aiChatModel),
+  }
+  const acp = {
+    status: useAntigravityAcpStore((s) => s.status),
+    activeSlot: useAntigravityAcpStore((s) => s.activeSlot),
+    slots: useAntigravityAcpStore((s) => s.slots),
+    transcript: useAntigravityAcpStore((s) => s.transcript),
+    composerText: useAntigravityAcpStore((s) => s.composerText),
+    prompting: useAntigravityAcpStore((s) => s.prompting),
+    stderrLogs: useAntigravityAcpStore((s) => s.stderrLogs),
+    pendingPermissions: useAntigravityAcpStore((s) => s.pendingPermissions),
+    configOptions: useAntigravityAcpStore((s) => s.configOptions),
+    lastStopReason: useAntigravityAcpStore((s) => s.lastStopReason),
+    hasRecentDraftWrite: useAntigravityAcpStore((s) => s.hasRecentDraftWrite),
+    recentDraftWriteSummary: useAntigravityAcpStore((s) => s.recentDraftWriteSummary),
+    lastLocalMcpSkipReason: useAntigravityAcpStore((s) => s.lastLocalMcpSkipReason),
+    activeSessionId: useAntigravityAcpStore((s) => s.activeSessionId),
+    activeAssistantId: useAntigravityAcpStore((s) => s.activeAssistantId),
+    authRequired: useAntigravityAcpStore((s) => s.authRequired),
+    error: useAntigravityAcpStore((s) => s.error),
+    mcpProfile: useAntigravityAcpStore((s) => s.mcpProfile),
+    localMcpProfile: useAntigravityAcpStore((s) => s.localMcpProfile),
+    parentCodeRepoWarning: useAntigravityAcpStore((s) => s.parentCodeRepoWarning),
+    resumableSessionId: useAntigravityAcpStore((s) => s.resumableSessionId),
+    resumableCwd: useAntigravityAcpStore((s) => s.resumableCwd),
+    applyStatusSnapshot: useAntigravityAcpStore((s) => s.applyStatusSnapshot),
+    applySessionCreated: useAntigravityAcpStore((s) => s.applySessionCreated),
+    beginPromptTurn: useAntigravityAcpStore((s) => s.beginPromptTurn),
+    finishPromptTurn: useAntigravityAcpStore((s) => s.finishPromptTurn),
+    setActiveSlot: useAntigravityAcpStore((s) => s.setActiveSlot),
+    setSlotComposerText: useAntigravityAcpStore((s) => s.setSlotComposerText),
+    setComposerText: useAntigravityAcpStore((s) => s.setComposerText),
+    setConfigOptions: useAntigravityAcpStore((s) => s.setConfigOptions),
+    setMcpProfile: useAntigravityAcpStore((s) => s.setMcpProfile),
+    setAuthRequired: useAntigravityAcpStore((s) => s.setAuthRequired),
+    setError: useAntigravityAcpStore((s) => s.setError),
+    clearTranscript: useAntigravityAcpStore((s) => s.clearTranscript),
+    clearStderr: useAntigravityAcpStore((s) => s.clearStderr),
+    dismissDraftWriteBanner: useAntigravityAcpStore((s) => s.dismissDraftWriteBanner),
+    markRecentDraftWrite: useAntigravityAcpStore((s) => s.markRecentDraftWrite),
+    appendSystemMessage: useAntigravityAcpStore((s) => s.appendSystemMessage),
+    handleAcpEvent: useAntigravityAcpStore((s) => s.handleAcpEvent),
+  }
+  return { wiki, acp }
+}
 
-  const status = useAntigravityAcpStore((s) => s.status)
-  const activeSlot = useAntigravityAcpStore((s) => s.activeSlot)
-  const slots = useAntigravityAcpStore((s) => s.slots)
-  const transcript = useAntigravityAcpStore((s) => s.transcript)
-  const composerText = useAntigravityAcpStore((s) => s.composerText)
-  const prompting = useAntigravityAcpStore((s) => s.prompting)
-  const stderrLogs = useAntigravityAcpStore((s) => s.stderrLogs)
-  const pendingPermissions = useAntigravityAcpStore((s) => s.pendingPermissions)
-  const configOptions = useAntigravityAcpStore((s) => s.configOptions)
-  const lastStopReason = useAntigravityAcpStore((s) => s.lastStopReason)
-  const hasRecentDraftWrite = useAntigravityAcpStore((s) => s.hasRecentDraftWrite)
-  const recentDraftWriteSummary = useAntigravityAcpStore((s) => s.recentDraftWriteSummary)
-  const lastLocalMcpSkipReason = useAntigravityAcpStore((s) => s.lastLocalMcpSkipReason)
-  const activeSessionId = useAntigravityAcpStore((s) => s.activeSessionId)
-  const activeAssistantId = useAntigravityAcpStore((s) => s.activeAssistantId)
-  const authRequired = useAntigravityAcpStore((s) => s.authRequired)
-  const error = useAntigravityAcpStore((s) => s.error)
-  const mcpProfile = useAntigravityAcpStore((s) => s.mcpProfile)
-  const localMcpProfile = useAntigravityAcpStore((s) => s.localMcpProfile)
-  const parentCodeRepoWarning = useAntigravityAcpStore((s) => s.parentCodeRepoWarning)
-  const resumableSessionId = useAntigravityAcpStore((s) => s.resumableSessionId)
-  const resumableCwd = useAntigravityAcpStore((s) => s.resumableCwd)
-
-  const applyStatusSnapshot = useAntigravityAcpStore((s) => s.applyStatusSnapshot)
-  const applySessionCreated = useAntigravityAcpStore((s) => s.applySessionCreated)
-  const beginPromptTurn = useAntigravityAcpStore((s) => s.beginPromptTurn)
-  const finishPromptTurn = useAntigravityAcpStore((s) => s.finishPromptTurn)
-  const setActiveSlot = useAntigravityAcpStore((s) => s.setActiveSlot)
-  const setSlotComposerText = useAntigravityAcpStore((s) => s.setSlotComposerText)
-  const setComposerText = useAntigravityAcpStore((s) => s.setComposerText)
-  const setConfigOptions = useAntigravityAcpStore((s) => s.setConfigOptions)
-  const setMcpProfile = useAntigravityAcpStore((s) => s.setMcpProfile)
-  const setAuthRequired = useAntigravityAcpStore((s) => s.setAuthRequired)
-  const setError = useAntigravityAcpStore((s) => s.setError)
-  const clearTranscript = useAntigravityAcpStore((s) => s.clearTranscript)
-  const clearStderr = useAntigravityAcpStore((s) => s.clearStderr)
-  const dismissDraftWriteBanner = useAntigravityAcpStore((s) => s.dismissDraftWriteBanner)
-  const markRecentDraftWrite = useAntigravityAcpStore((s) => s.markRecentDraftWrite)
-  const appendSystemMessage = useAntigravityAcpStore((s) => s.appendSystemMessage)
-  const handleAcpEvent = useAntigravityAcpStore((s) => s.handleAcpEvent)
-
-  const pendingDraftCount = usePendingDraftCount(project?.path ?? "", dataVersion)
-
+function useAcpViewLocalState(initialHttpMcp: boolean, initialCwd: string, projectPath: string) {
   const [detect, setDetect] = useState<DetectResult | null>(null)
   const [detecting, setDetecting] = useState(false)
   const [mcpStatus, setMcpStatus] = useState<LocalMcpStatus | null>(null)
@@ -135,12 +133,11 @@ export function AntigravityAcpView() {
   const [pluginGlobalBusy, setPluginGlobalBusy] = useState(false)
   const [pluginFeedback, setPluginFeedback] = useState<string | null>(null)
   const [pluginError, setPluginError] = useState<string | null>(null)
-  const [globalInstallResult, setGlobalInstallResult] =
-    useState<WriterPluginGlobalResult | null>(null)
+  const [globalInstallResult, setGlobalInstallResult] = useState<WriterPluginGlobalResult | null>(null)
   const [busy, setBusy] = useState(false)
-  const [enableHttpMcp, setEnableHttpMcp] = useState(status?.httpMcpEnabled ?? false)
+  const [enableHttpMcp, setEnableHttpMcp] = useState(initialHttpMcp)
   const [attachContext, setAttachContext] = useState(false)
-  const [workspacePath, setWorkspacePath] = useState(status?.cwd ?? project?.path ?? "")
+  const [workspacePath, setWorkspacePath] = useState(initialCwd)
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
   const [savingDraftMsgId, setSavingDraftMsgId] = useState<string | null>(null)
   const [savedDraftMsgMap, setSavedDraftMsgMap] = useState<Record<string, string>>({})
@@ -149,15 +146,11 @@ export function AntigravityAcpView() {
   const [draftDrawerOpen, setDraftDrawerOpen] = useState(false)
   const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
   const [opsExpanded, setOpsExpanded] = useState(false)
-  const [snapshotIngestPreset, setSnapshotIngestPreset] = useState<{
-    rawJson: string
-    chapterNumber: number | null
-    autoPreview: boolean
-  } | null>(null)
+  const [snapshotIngestPreset, setSnapshotIngestPreset] = useState<{ rawJson: string; chapterNumber: number | null; autoPreview: boolean } | null>(null)
 
   const mountedRef = useRef(true)
-  const projectPathRef = useRef(project?.path ?? "")
-  projectPathRef.current = project?.path ?? ""
+  const projectPathRef = useRef(projectPath)
+  projectPathRef.current = projectPath
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const transcriptRef = useRef<HTMLDivElement | null>(null)
   const isNearBottomRef = useRef(true)
@@ -165,19 +158,43 @@ export function AntigravityAcpView() {
 
   useEffect(() => {
     mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
+    return () => { mountedRef.current = false }
   }, [])
-
   useEffect(() => {
-    if (project?.path) {
-      setWorkspacePath(project.path)
-    }
+    if (projectPath) setWorkspacePath(projectPath)
     setSnapshotIngestOpen(false)
     setSnapshotIngestPreset(null)
     setDraftDrawerOpen(false)
-  }, [project?.path])
+  }, [projectPath])
+
+  return {
+    detect, setDetect, detecting, setDetecting, mcpStatus, setMcpStatus, mcpBusy, setMcpBusy,
+    writerPluginStatus, setWriterPluginStatus, includeClaudeMd, setIncludeClaudeMd,
+    pluginSyncBusy, setPluginSyncBusy, pluginGlobalBusy, setPluginGlobalBusy,
+    pluginFeedback, setPluginFeedback, pluginError, setPluginError,
+    globalInstallResult, setGlobalInstallResult, busy, setBusy,
+    enableHttpMcp, setEnableHttpMcp, attachContext, setAttachContext,
+    workspacePath, setWorkspacePath, copiedMsgId, setCopiedMsgId,
+    savingDraftMsgId, setSavingDraftMsgId, savedDraftMsgMap, setSavedDraftMsgMap,
+    submittingPermIds, setSubmittingPermIds, showJumpToLatest, setShowJumpToLatest,
+    draftDrawerOpen, setDraftDrawerOpen, snapshotIngestOpen, setSnapshotIngestOpen,
+    opsExpanded, setOpsExpanded, snapshotIngestPreset, setSnapshotIngestPreset,
+    mountedRef, projectPathRef, copiedTimerRef, transcriptRef, isNearBottomRef, promptInputRef,
+  }
+}
+
+function useAcpLifecycleSync(params: {
+  projectPath: string | undefined
+  transcript: AcpTranscriptProps["transcript"]
+  state: ReturnType<typeof useAcpViewLocalState>
+  applyStatusSnapshot: ReturnType<typeof useAcpStoreSubscriptions>["acp"]["applyStatusSnapshot"]
+  setError: ReturnType<typeof useAcpStoreSubscriptions>["acp"]["setError"]
+}) {
+  const { projectPath, transcript, state, applyStatusSnapshot, setError } = params
+  const {
+    mountedRef, copiedTimerRef, transcriptRef, isNearBottomRef, setPluginFeedback, setPluginError,
+    setWriterPluginStatus, setIncludeClaudeMd, setDetecting, setDetect, setEnableHttpMcp, setWorkspacePath, setMcpStatus,
+  } = state
 
   const fetchMcpStatus = useCallback(async (): Promise<LocalMcpStatus | null> => {
     if (!isTauri()) return null
@@ -189,34 +206,27 @@ export function AntigravityAcpView() {
     }
   }, [])
 
-  const fetchWriterPluginStatus = useCallback(
-    async (syncClaudeMdDefault = false) => {
-      if (!isTauri()) return
-      try {
-        const raw = await getWriterPluginStatus(project?.path ?? null)
-        if (!mountedRef.current) return
-        if (isWriterPluginStatus(raw)) {
-          setWriterPluginStatus(raw)
-          if (syncClaudeMdDefault) {
-            setIncludeClaudeMd(raw.projectHasClaudeMd)
-          }
-        } else {
-          setWriterPluginStatus(null)
-        }
-      } catch {
-        if (mountedRef.current) {
-          setWriterPluginStatus(null)
-        }
+  const fetchWriterPluginStatus = useCallback(async (syncClaudeMdDefault = false) => {
+    if (!isTauri()) return
+    try {
+      const raw = await getWriterPluginStatus(projectPath ?? null)
+      if (!mountedRef.current) return
+      if (isWriterPluginStatus(raw)) {
+        setWriterPluginStatus(raw)
+        if (syncClaudeMdDefault) setIncludeClaudeMd(raw.projectHasClaudeMd)
+      } else {
+        setWriterPluginStatus(null)
       }
-    },
-    [project?.path],
-  )
+    } catch {
+      if (mountedRef.current) setWriterPluginStatus(null)
+    }
+  }, [mountedRef, projectPath, setIncludeClaudeMd, setWriterPluginStatus])
 
   useEffect(() => {
     setPluginFeedback(null)
     setPluginError(null)
     void fetchWriterPluginStatus(true)
-  }, [fetchWriterPluginStatus])
+  }, [fetchWriterPluginStatus, setPluginError, setPluginFeedback])
 
   const refreshState = useCallback(async () => {
     if (!isTauri()) return
@@ -234,43 +244,33 @@ export function AntigravityAcpView() {
         setEnableHttpMcp(st.httpMcpEnabled)
         if (st.cwd) setWorkspacePath(st.cwd)
       }
-      if (mcp) {
-        setMcpStatus(mcp)
-      }
+      if (mcp) setMcpStatus(mcp)
     } catch (e) {
       if (mountedRef.current) setError(toErrorMessage(e))
     } finally {
       if (mountedRef.current) setDetecting(false)
     }
-  }, [applyStatusSnapshot, fetchMcpStatus, setError])
+  }, [applyStatusSnapshot, fetchMcpStatus, mountedRef, setDetect, setDetecting, setEnableHttpMcp, setError, setMcpStatus, setWorkspacePath])
 
   useEffect(() => {
     void refreshState()
-
     if (isTauri()) {
       void ensureAcpEventListener().catch((e) => {
         if (mountedRef.current) setError(toErrorMessage(e))
       })
     }
-
     const handleWindowFocus = () => {
       if (!isTauri()) return
-      void Promise.all([
-        fetchMcpStatus(),
-        getAntigravityAcpStatus().catch(() => null),
-      ]).then(([nextMcp, nextStatus]) => {
+      void Promise.all([fetchMcpStatus(), getAntigravityAcpStatus().catch(() => null)]).then(([nextMcp, nextStatus]) => {
         if (!mountedRef.current) return
         if (nextMcp) setMcpStatus(nextMcp)
         if (nextStatus) {
           applyStatusSnapshot(nextStatus)
-          if (nextStatus.connected) {
-            setEnableHttpMcp(nextStatus.httpMcpEnabled)
-          }
+          if (nextStatus.connected) setEnableHttpMcp(nextStatus.httpMcpEnabled)
         }
       })
     }
     window.addEventListener("focus", handleWindowFocus)
-
     return () => {
       window.removeEventListener("focus", handleWindowFocus)
       if (copiedTimerRef.current !== null) {
@@ -278,638 +278,230 @@ export function AntigravityAcpView() {
         copiedTimerRef.current = null
       }
     }
-  }, [applyStatusSnapshot, fetchMcpStatus, refreshState, setError])
+  }, [applyStatusSnapshot, copiedTimerRef, fetchMcpStatus, mountedRef, refreshState, setEnableHttpMcp, setError, setMcpStatus])
 
-  // Smart auto-scroll: follow new streaming chunks only when user is near the bottom.
   useEffect(() => {
     const el = transcriptRef.current
-    if (!el) return
-    if (isNearBottomRef.current) {
-      el.scrollTop = el.scrollHeight
-    }
-  }, [transcript])
+    if (el && isNearBottomRef.current) el.scrollTop = el.scrollHeight
+  }, [isNearBottomRef, transcript, transcriptRef])
 
-  const connected = status?.connected === true
-  const inFlight = prompting || status?.inFlightPrompt === true
-  const authMethods = useMemo(() => status?.authMethods ?? [], [status?.authMethods])
-  const acpUnsupported = detect?.installed === true && detect?.acp_supported === false
-  const canConnect =
-    !busy && isTauri() && detect?.installed !== false && !acpUnsupported
+  return { fetchMcpStatus, fetchWriterPluginStatus, refreshState }
+}
 
-  const chapterContext = useMemo(
-    () => inferChapterContext(fileTree ?? [], selectedFile),
-    [fileTree, selectedFile],
+function useAcpViewActionsFacade(params: {
+  wiki: ReturnType<typeof useAcpStoreSubscriptions>["wiki"]
+  acp: ReturnType<typeof useAcpStoreSubscriptions>["acp"]
+  local: ReturnType<typeof useAcpViewLocalState>
+  sync: ReturnType<typeof useAcpLifecycleSync>
+  canConnect: boolean
+  connected: boolean
+  chapterContext: ReturnType<typeof inferChapterContext>
+  t: ReturnType<typeof useTranslation>["t"]
+  i18n: ReturnType<typeof useTranslation>["i18n"]
+}) {
+  const { wiki, acp, local, sync, canConnect, connected, chapterContext, t, i18n } = params
+  const sessionActions = useAntigravityAcpSessionActions({
+    activeSessionId: acp.activeSessionId, activeSlot: acp.activeSlot, appendSystemMessage: acp.appendSystemMessage,
+    applySessionCreated: acp.applySessionCreated, applyStatusSnapshot: acp.applyStatusSnapshot,
+    busy: local.busy, canConnect, connected, enableHttpMcp: local.enableHttpMcp,
+    fetchMcpStatus: sync.fetchMcpStatus, fetchWriterPluginStatus: sync.fetchWriterPluginStatus,
+    handleAcpEvent: acp.handleAcpEvent, i18n, includeClaudeMd: local.includeClaudeMd,
+    mcpBusy: local.mcpBusy, mcpProfile: acp.mcpProfile, mountedRef: local.mountedRef,
+    pluginGlobalBusy: local.pluginGlobalBusy, pluginSyncBusy: local.pluginSyncBusy, project: wiki.project,
+    promptInputRef: local.promptInputRef, prompting: acp.prompting, setActiveSlot: acp.setActiveSlot,
+    setAuthRequired: acp.setAuthRequired, setBusy: local.setBusy, setConfigOptions: acp.setConfigOptions,
+    setEnableHttpMcp: local.setEnableHttpMcp, setError: acp.setError,
+    setGlobalInstallResult: local.setGlobalInstallResult, setMcpBusy: local.setMcpBusy,
+    setMcpStatus: local.setMcpStatus, setPluginError: local.setPluginError,
+    setPluginFeedback: local.setPluginFeedback, setPluginGlobalBusy: local.setPluginGlobalBusy,
+    setPluginSyncBusy: local.setPluginSyncBusy, setSavedDraftMsgMap: local.setSavedDraftMsgMap,
+    setSlotComposerText: acp.setSlotComposerText, setWorkspacePath: local.setWorkspacePath,
+    setWriterPluginStatus: local.setWriterPluginStatus, slots: acp.slots, status: acp.status,
+    t, transcript: acp.transcript, workspacePath: local.workspacePath,
+  })
+  const messageActions = useAntigravityAcpMessageActions({
+    activeSessionId: acp.activeSessionId, activeSlot: acp.activeSlot, attachContext: local.attachContext,
+    beginPromptTurn: acp.beginPromptTurn, bumpDataVersion: wiki.bumpDataVersion, chapterContext,
+    composerText: acp.composerText, copiedTimerRef: local.copiedTimerRef,
+    dismissDraftWriteBanner: acp.dismissDraftWriteBanner, fileContent: wiki.fileContent,
+    finishPromptTurn: acp.finishPromptTurn, isNearBottomRef: local.isNearBottomRef,
+    markRecentDraftWrite: acp.markRecentDraftWrite, mountedRef: local.mountedRef, project: wiki.project,
+    projectPathRef: local.projectPathRef, promptInputRef: local.promptInputRef, prompting: acp.prompting,
+    savingDraftMsgId: local.savingDraftMsgId, selectedFile: wiki.selectedFile,
+    setActiveSettingsCategory: wiki.setActiveSettingsCategory, setActiveView: wiki.setActiveView,
+    setAuthRequired: acp.setAuthRequired, setComposerText: acp.setComposerText,
+    setCopiedMsgId: local.setCopiedMsgId, setError: acp.setError, setFileTree: wiki.setFileTree,
+    setSavedDraftMsgMap: local.setSavedDraftMsgMap, setSavingDraftMsgId: local.setSavingDraftMsgId,
+    setSelectedFile: wiki.setSelectedFile, setShowJumpToLatest: local.setShowJumpToLatest,
+    setSlotComposerText: acp.setSlotComposerText, setSnapshotIngestOpen: local.setSnapshotIngestOpen,
+    setSnapshotIngestPreset: local.setSnapshotIngestPreset, setSubmittingPermIds: local.setSubmittingPermIds,
+    status: acp.status, t, transcript: acp.transcript, transcriptRef: local.transcriptRef,
+  })
+  return { sessionActions, messageActions }
+}
+
+function buildAcpViewPanelProps(params: {
+  wiki: ReturnType<typeof useAcpStoreSubscriptions>["wiki"]
+  acp: ReturnType<typeof useAcpStoreSubscriptions>["acp"]
+  local: ReturnType<typeof useAcpViewLocalState>
+  sessionActions: ReturnType<typeof useAntigravityAcpSessionActions>
+  messageActions: ReturnType<typeof useAntigravityAcpMessageActions>
+  meta: ReturnType<typeof computeAcpOpsStatusMeta>
+  handleMcpProfileChange: (nextProfile: McpToolProfile) => void
+  connected: boolean
+  inFlight: boolean
+  acpUnsupported: boolean
+  pendingDraftCount: number | null
+  chapterContext: ReturnType<typeof inferChapterContext>
+  memoryModeInfo: ReturnType<typeof detectAntigravityMemoryMode>
+  selectedFileDisplayName: string
+  attachedSnippet: { text: string; truncated: boolean } | null
+  snapshotCandidateByItemId: ReturnType<typeof collectSnapshotCandidates>
+  authMethods: NonNullable<ReturnType<typeof useAcpStoreSubscriptions>["acp"]["status"]>["authMethods"]
+  t: ReturnType<typeof useTranslation>["t"]
+}) {
+  const { wiki, acp, local, sessionActions, messageActions, meta, handleMcpProfileChange, connected, inFlight, acpUnsupported, pendingDraftCount, chapterContext, memoryModeInfo, selectedFileDisplayName, attachedSnippet, snapshotCandidateByItemId, authMethods, t } = params
+  const opsPanelProps: AcpOpsProps = {
+    acpUnsupported, activeSessionId: acp.activeSessionId, busy: local.busy, connected, detect: local.detect,
+    displayedMcpProfile: meta.displayedMcpProfile, effectiveParentRepoWarning: meta.effectiveParentRepoWarning,
+    enableHttpMcp: local.enableHttpMcp,
+    globalDisableCommand: local.globalInstallResult?.disableCommand || "agy plugin disable niko-buddy-writer",
+    globalEnableCommand: local.globalInstallResult?.enableCommand || "agy plugin enable niko-buddy-writer",
+    globalInstallResult: local.globalInstallResult, handleInstallGlobalWriterPlugin: sessionActions.handleInstallGlobalWriterPlugin,
+    handleMcpProfileChange, handleNewSession: sessionActions.handleNewSession,
+    handlePickWorkspace: sessionActions.handlePickWorkspace, handleRebuildSessionWithMcp: sessionActions.handleRebuildSessionWithMcp,
+    handleStartLocalMcp: sessionActions.handleStartLocalMcp, handleStartMcpAndRebuildSession: sessionActions.handleStartMcpAndRebuildSession,
+    handleSyncProjectWriterPlugin: sessionActions.handleSyncProjectWriterPlugin, includeClaudeMd: local.includeClaudeMd,
+    isArchitectSlot: meta.isArchitectSlot, isProfileLockedSlot: meta.isProfileLockedSlot, isReviewerSlot: meta.isReviewerSlot,
+    lastLocalMcpSkipReason: acp.lastLocalMcpSkipReason, localMcpProfile: acp.localMcpProfile, mcpBusy: local.mcpBusy,
+    mcpProfile: acp.mcpProfile, mcpStatus: local.mcpStatus, memoryModeInfo,
+    openExternalControlSettings: messageActions.openExternalControlSettings, openManualSnapshotIngest: messageActions.openManualSnapshotIngest,
+    openNovelExtractSettings: messageActions.openNovelExtractSettings, opsExpanded: local.opsExpanded,
+    pluginError: local.pluginError, pluginFeedback: local.pluginFeedback, pluginGlobalBusy: local.pluginGlobalBusy,
+    pluginSyncBusy: local.pluginSyncBusy, profileChangePending: meta.profileChangePending, project: wiki.project,
+    prompting: acp.prompting, setEnableHttpMcp: local.setEnableHttpMcp, setIncludeClaudeMd: local.setIncludeClaudeMd,
+    setWorkspacePath: local.setWorkspacePath, status: acp.status, t, workspacePath: local.workspacePath,
+    writerPluginStatus: local.writerPluginStatus,
+  }
+  const transcriptPaneProps: AcpTranscriptProps = {
+    activeAssistantId: acp.activeAssistantId, activeSessionId: acp.activeSessionId, activeSlot: acp.activeSlot,
+    attachContext: local.attachContext, attachedSnippet, authMethods, authRequired: acp.authRequired, busy: local.busy,
+    chapterContext, clearStderr: acp.clearStderr, composerText: acp.composerText, configOptions: acp.configOptions,
+    connected, copiedMsgId: local.copiedMsgId, dismissDraftWriteBanner: acp.dismissDraftWriteBanner,
+    displayedMcpProfile: meta.displayedMcpProfile, draftDrawerOpen: local.draftDrawerOpen, error: acp.error,
+    fileContent: wiki.fileContent, handleAuthenticate: sessionActions.handleAuthenticate,
+    handleCancel: messageActions.handleCancel, handleConfigChange: sessionActions.handleConfigChange,
+    handleCopyMessage: messageActions.handleCopyMessage, handleDraftAdopted: messageActions.handleDraftAdopted,
+    handlePermissionDecision: messageActions.handlePermissionDecision, handleResumeSession: sessionActions.handleResumeSession,
+    handleSaveMessageAsDraft: messageActions.handleSaveMessageAsDraft,
+    handleSelectQuickActionPrompt: messageActions.handleSelectQuickActionPrompt, handleSend: messageActions.handleSend,
+    handleTranscriptScroll: messageActions.handleTranscriptScroll, hasRecentDraftWrite: acp.hasRecentDraftWrite, inFlight,
+    isProfileLockedSlot: meta.isProfileLockedSlot, jumpToLatest: messageActions.jumpToLatest, localMcpProfile: acp.localMcpProfile,
+    openMainControlDrafts: messageActions.openMainControlDrafts, openMainControlGateRerun: messageActions.openMainControlGateRerun,
+    openManualSnapshotIngest: messageActions.openManualSnapshotIngest, openMemoryCenter: messageActions.openMemoryCenter,
+    openMessageSnapshotPreview: messageActions.openMessageSnapshotPreview, openNovelExtractSettings: messageActions.openNovelExtractSettings,
+    openReviewCenter: messageActions.openReviewCenter, pendingDraftCount, pendingPermissions: acp.pendingPermissions,
+    project: wiki.project, promptInputRef: local.promptInputRef, prompting: acp.prompting,
+    recentDraftWriteSummary: acp.recentDraftWriteSummary, resumableCwd: acp.resumableCwd,
+    resumableSessionId: acp.resumableSessionId, savedDraftMsgMap: local.savedDraftMsgMap,
+    savingDraftMsgId: local.savingDraftMsgId, selectedFile: wiki.selectedFile, selectedFileDisplayName,
+    setAttachContext: local.setAttachContext, setComposerText: acp.setComposerText,
+    setDraftDrawerOpen: local.setDraftDrawerOpen, showJumpToLatest: local.showJumpToLatest,
+    snapshotCandidateByItemId, status: acp.status, stderrLogs: acp.stderrLogs,
+    submittingPermIds: local.submittingPermIds, t, transcript: acp.transcript,
+    transcriptRef: local.transcriptRef, workspacePath: local.workspacePath,
+  }
+  return { opsPanelProps, transcriptPaneProps }
+}
+
+export function AntigravityAcpView() {
+  const { t, i18n } = useTranslation()
+  const { wiki, acp } = useAcpStoreSubscriptions()
+  const pendingDraftCount = usePendingDraftCount(wiki.project?.path ?? "", wiki.dataVersion)
+  const local = useAcpViewLocalState(
+    acp.status?.httpMcpEnabled ?? false,
+    acp.status?.cwd ?? wiki.project?.path ?? "",
+    wiki.project?.path ?? "",
   )
+  const sync = useAcpLifecycleSync({
+    projectPath: wiki.project?.path, transcript: acp.transcript, state: local,
+    applyStatusSnapshot: acp.applyStatusSnapshot, setError: acp.setError,
+  })
 
+  const connected = acp.status?.connected === true
+  const inFlight = acp.prompting || acp.status?.inFlightPrompt === true
+  const authMethods = useMemo(() => acp.status?.authMethods ?? [], [acp.status?.authMethods])
+  const acpUnsupported = local.detect?.installed === true && local.detect?.acp_supported === false
+  const canConnect = !local.busy && isTauri() && local.detect?.installed !== false && !acpUnsupported
+  const chapterContext = useMemo(() => inferChapterContext(wiki.fileTree ?? [], wiki.selectedFile), [wiki.fileTree, wiki.selectedFile])
   const memoryModeInfo = useMemo(
-    () =>
-      detectAntigravityMemoryMode(llmConfig, novelConfig, embeddingConfig, {
-        providerConfigs: providerConfigs ?? {},
-        defaultLlmModel: defaultLlmModel ?? "",
-        aiChatModel: aiChatModel ?? "",
-      }),
-    [aiChatModel, defaultLlmModel, embeddingConfig, llmConfig, novelConfig, providerConfigs],
+    () => detectAntigravityMemoryMode(wiki.llmConfig, wiki.novelConfig, wiki.embeddingConfig, {
+      providerConfigs: wiki.providerConfigs ?? {}, defaultLlmModel: wiki.defaultLlmModel ?? "", aiChatModel: wiki.aiChatModel ?? "",
+    }),
+    [wiki.aiChatModel, wiki.defaultLlmModel, wiki.embeddingConfig, wiki.llmConfig, wiki.novelConfig, wiki.providerConfigs],
   )
+  const selectedFileDisplayName = useMemo(() => (wiki.selectedFile ? getFileName(wiki.selectedFile) : ""), [wiki.selectedFile])
+  const attachedSnippet = useMemo(() => (!local.attachContext || !wiki.selectedFile || !wiki.fileContent ? null : truncateSurrogateSafe(wiki.fileContent, ACP_CONTEXT_MAX_CHARS)), [local.attachContext, wiki.fileContent, wiki.selectedFile])
+  const snapshotCandidateByItemId = useMemo(() => collectSnapshotCandidates(wiki.project?.path, acp.transcript, acp.prompting, acp.activeAssistantId), [acp.activeAssistantId, acp.prompting, acp.transcript, wiki.project?.path])
+  const { label: stopReasonLabel, highlighted: stopReasonIsHighlighted } = useMemo(() => resolveStopReasonBadge(acp.lastStopReason, t), [acp.lastStopReason, t])
 
-  const selectedFileDisplayName = useMemo(
-    () => (selectedFile ? getFileName(selectedFile) : ""),
-    [selectedFile],
-  )
-
-  const attachedSnippet = useMemo(() => {
-    if (!attachContext || !selectedFile || !fileContent) return null
-    return truncateSurrogateSafe(fileContent, ACP_CONTEXT_MAX_CHARS)
-  }, [attachContext, fileContent, selectedFile])
-
-
-  const {
-    handleStartLocalMcp,
-    clearSavedDraftsForSlot,
-    handleRebuildSessionWithMcp,
-    handleStartMcpAndRebuildSession,
-    handleConnect,
-    handleDisconnect,
-    handleAuthenticate,
-    handleNewSession,
-    handleResumeSession,
-    handleSwitchSlot,
-    handleHandOffToReviewerSlot,
-    handleSyncProjectWriterPlugin,
-    handleInstallGlobalWriterPlugin,
-    handleConnectAndStart,
-    handlePickWorkspace,
-    handleConfigChange,
-  } = useAntigravityAcpSessionActions({
-    activeSessionId,
-    activeSlot,
-    appendSystemMessage,
-    applySessionCreated,
-    applyStatusSnapshot,
-    busy,
-    canConnect,
-    connected,
-    enableHttpMcp,
-    fetchMcpStatus,
-    fetchWriterPluginStatus,
-    handleAcpEvent,
-    i18n,
-    includeClaudeMd,
-    mcpBusy,
-    mcpProfile,
-    mountedRef,
-    pluginGlobalBusy,
-    pluginSyncBusy,
-    project,
-    promptInputRef,
-    prompting,
-    setActiveSlot,
-    setAuthRequired,
-    setBusy,
-    setConfigOptions,
-    setEnableHttpMcp,
-    setError,
-    setGlobalInstallResult,
-    setMcpBusy,
-    setMcpStatus,
-    setPluginError,
-    setPluginFeedback,
-    setPluginGlobalBusy,
-    setPluginSyncBusy,
-    setSavedDraftMsgMap,
-    setSlotComposerText,
-    setWorkspacePath,
-    setWriterPluginStatus,
-    slots,
-    status,
-    t,
-    transcript,
-    workspacePath,
+  const { sessionActions, messageActions } = useAcpViewActionsFacade({ wiki, acp, local, sync, canConnect, connected, chapterContext, t, i18n })
+  const meta = computeAcpOpsStatusMeta({
+    activeSlot: acp.activeSlot, mcpProfile: acp.mcpProfile, localMcpProfile: acp.localMcpProfile,
+    activeSessionId: acp.activeSessionId, connected, status: acp.status, detect: local.detect,
+    acpUnsupported, pluginError: local.pluginError, mcpStatus: local.mcpStatus,
+    parentCodeRepoWarning: acp.parentCodeRepoWarning, writerPluginStatus: local.writerPluginStatus, t,
   })
-
-  const {
-    handleSend,
-    handleCancel,
-    handlePermissionDecision,
-    handleSelectQuickActionPrompt,
-    handleSaveMessageAsDraft,
-    handleCopyMessage,
-    handleTranscriptScroll,
-    jumpToLatest,
-    openExternalControlSettings,
-    openNovelExtractSettings,
-    openMainControlDrafts,
-    openMainControlGateRerun,
-    openMemoryCenter,
-    openReviewCenter,
-    openManualSnapshotIngest,
-    openMessageSnapshotPreview,
-    handleSnapshotIngestOpenChange,
-    handleDraftAdopted,
-  } = useAntigravityAcpMessageActions({
-    activeSessionId,
-    activeSlot,
-    attachContext,
-    beginPromptTurn,
-    bumpDataVersion,
-    chapterContext,
-    composerText,
-    copiedTimerRef,
-    dismissDraftWriteBanner,
-    fileContent,
-    finishPromptTurn,
-    isNearBottomRef,
-    markRecentDraftWrite,
-    mountedRef,
-    project,
-    projectPathRef,
-    promptInputRef,
-    prompting,
-    savingDraftMsgId,
-    selectedFile,
-    setActiveSettingsCategory,
-    setActiveView,
-    setAuthRequired,
-    setComposerText,
-    setCopiedMsgId,
-    setError,
-    setFileTree,
-    setSavedDraftMsgMap,
-    setSavingDraftMsgId,
-    setSelectedFile,
-    setShowJumpToLatest,
-    setSlotComposerText,
-    setSnapshotIngestOpen,
-    setSnapshotIngestPreset,
-    setSubmittingPermIds,
-    status,
-    t,
-    transcript,
-    transcriptRef,
+  const handleMcpProfileChange = useCallback((nextProfile: McpToolProfile) => {
+    if (!meta.isProfileLockedSlot) acp.setMcpProfile(nextProfile)
+  }, [acp, meta.isProfileLockedSlot])
+  const { opsPanelProps, transcriptPaneProps } = buildAcpViewPanelProps({
+    wiki, acp, local, sessionActions, messageActions, meta, handleMcpProfileChange,
+    connected, inFlight, acpUnsupported, pendingDraftCount, chapterContext, memoryModeInfo,
+    selectedFileDisplayName, attachedSnippet, snapshotCandidateByItemId, authMethods, t,
   })
-
-  const stopReasonIsHighlighted =
-    lastStopReason === "max_tokens" ||
-    lastStopReason === "refusal" ||
-    lastStopReason === "cancelled"
-
-  const stopReasonLabel = useMemo(() => {
-    if (!lastStopReason) return null
-    if (
-      lastStopReason === "end_turn" ||
-      lastStopReason === "max_tokens" ||
-      lastStopReason === "refusal" ||
-      lastStopReason === "cancelled"
-    ) {
-      return t(`antigravityAcp.stopReason.${lastStopReason}`)
-    }
-    return t("antigravityAcp.stopReason.label", { reason: lastStopReason })
-  }, [lastStopReason, t])
-
-  const snapshotCandidateByItemId = useMemo(() => {
-    const map = new Map<string, SnapshotJsonCandidate>()
-    if (!project?.path?.trim()) return map
-    for (const item of transcript) {
-      const isStreamingMessage = prompting && activeAssistantId === item.id
-      if (item.role !== "assistant" || isStreamingMessage || item.text.trim().length === 0) {
-        continue
-      }
-      const candidate = extractSnapshotJsonCandidate(item.text)
-      if (candidate) {
-        map.set(item.id, candidate)
-      }
-    }
-    return map
-  }, [transcript, prompting, activeAssistantId, project?.path])
-
-  const effectiveParentRepoWarning = activeSessionId
-    ? parentCodeRepoWarning?.trim() || null
-    : parentCodeRepoWarning?.trim() || writerPluginStatus?.parentCodeRepoWarning?.trim() || null
-
-  const isReviewerSlot = activeSlot === "reviewer"
-  const isArchitectSlot = activeSlot === "architect"
-  const isProfileLockedSlot = isReviewerSlot || isArchitectSlot
-  const displayedMcpProfile: McpToolProfile = isReviewerSlot
-    ? "reviewer"
-    : isArchitectSlot
-      ? "architect"
-      : mcpProfile
-  const handleMcpProfileChange = useCallback(
-    (nextProfile: McpToolProfile) => {
-      if (isProfileLockedSlot) return
-      setMcpProfile(nextProfile)
-    },
-    [isProfileLockedSlot, setMcpProfile],
-  )
-  const profileChangePending =
-    !isProfileLockedSlot &&
-    connected &&
-    Boolean(activeSessionId) &&
-    Boolean(localMcpProfile) &&
-    mcpProfile !== localMcpProfile
-
-  const mcpStale = Boolean(connected && activeSessionId && status?.localMcpStale)
-  const opsAttentionCount = [
-    mcpStale,
-    Boolean(pluginError),
-    profileChangePending,
-    !mcpStale && Boolean(connected && activeSessionId && mcpStatus && !mcpStatus.running),
-    Boolean(detect?.installed === false || acpUnsupported),
-  ].filter(Boolean).length
-
-  const capsuleStatusText = connected
-    ? opsAttentionCount > 0
-      ? t("antigravityAcp.statusCapsule.connectedWithAttention", { count: opsAttentionCount })
-      : t("antigravityAcp.statusCapsule.connectedReady")
-    : opsAttentionCount > 0
-      ? t("antigravityAcp.statusCapsule.attentionRequired", { count: opsAttentionCount })
-      : t("antigravityAcp.statusCapsule.disconnected")
-
-  const globalEnableCommand =
-    globalInstallResult?.enableCommand || "agy plugin enable niko-buddy-writer"
-  const globalDisableCommand =
-    globalInstallResult?.disableCommand || "agy plugin disable niko-buddy-writer"
 
   return (
-    <div
-      className="flex h-full flex-col gap-3 overflow-hidden p-4"
-      data-testid="antigravity-acp-view"
-    >
-      {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/60 pb-3">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Bot className="h-5 w-5 text-primary" aria-hidden="true" />
-            <h1 className="text-lg font-semibold">{t("antigravityAcp.title")}</h1>
-            {connected && (
-              <span
-                className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-xs text-success-foreground"
-                data-testid="acp-connected-badge"
-              >
-                <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                {status?.agentName ?? "Antigravity ACP"}
-                {status?.agentVersion ? ` v${status.agentVersion}` : ""}
-              </span>
-            )}
-            {stopReasonLabel && (
-              <span
-                data-testid="acp-stop-reason-badge"
-                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                  stopReasonIsHighlighted
-                    ? "border border-warning/50 bg-warning/15 text-warning-foreground"
-                    : "bg-muted text-muted-foreground"
-                }`}
-              >
-                {stopReasonLabel}
-              </span>
-            )}
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {t("antigravityAcp.subtitle")}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {pendingDraftCount !== null && pendingDraftCount > 0 && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={openMainControlDrafts}
-              data-testid="acp-pending-drafts-badge"
-              className="border-warning/50 bg-warning/10 text-warning-foreground hover:bg-warning/20"
-            >
-              <FileText className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-              {t("antigravityAcp.pendingDraftsBadge", { count: pendingDraftCount })}
-            </Button>
-          )}
-          <Button
-            type="button"
-            variant={draftDrawerOpen ? "secondary" : "outline"}
-            size="sm"
-            disabled={!project?.path?.trim()}
-            aria-pressed={draftDrawerOpen}
-            onClick={() => setDraftDrawerOpen((prev) => !prev)}
-            data-testid="acp-toggle-draft-drawer-btn"
-          >
-            <FileText className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-            {draftDrawerOpen
-              ? t("antigravityAcp.draftDrawer.hideBtn")
-              : pendingDraftCount !== null && pendingDraftCount > 0
-                ? t("antigravityAcp.draftDrawer.showBtnWithCount", { count: pendingDraftCount })
-                : t("antigravityAcp.draftDrawer.showBtn")}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={openExternalControlSettings}
-            data-testid="acp-open-mcp-settings"
-          >
-            {t("antigravityAcp.openMcpSettings")}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              clearSavedDraftsForSlot(transcript)
-              clearTranscript(activeSlot)
-            }}
-            disabled={transcript.length === 0 || prompting}
-            data-testid="acp-clear-transcript-btn"
-          >
-            <Trash2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-            {t("antigravityAcp.clearTranscript")}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              void refreshState()
-              void fetchWriterPluginStatus(false)
-            }}
-            disabled={detecting || busy}
-            data-testid="acp-refresh-btn"
-          >
-            <RefreshCw
-              className={`mr-1 h-3.5 w-3.5 ${detecting ? "animate-spin" : ""}`}
-              aria-hidden="true"
-            />
-            {t("antigravityAcp.recheck")}
-          </Button>
-          {connected ? (
-            <Button
-              type="button"
-              variant="destructive"
-              size="sm"
-              onClick={() => void handleDisconnect()}
-              disabled={busy}
-              data-testid="acp-disconnect-btn"
-            >
-              <Plug className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-              {t("antigravityAcp.disconnect")}
-            </Button>
-          ) : (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void handleConnect()}
-                disabled={!canConnect}
-                data-testid="acp-connect-btn"
-              >
-                {busy ? (
-                  <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <PlugZap className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                {t("antigravityAcp.connect")}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => void handleConnectAndStart()}
-                disabled={!canConnect || prompting || !workspacePath.trim()}
-                data-testid="acp-connect-and-start-btn"
-              >
-                {busy ? (
-                  <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <PlugZap className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                {t("antigravityAcp.connectAndStart")}
-              </Button>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Collapsible Connection Status Capsule (hides 6-layer ops strips by default) */}
-      <div
-        data-testid="acp-status-capsule"
-        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            aria-hidden="true"
-            className={`h-2 w-2 rounded-full ${
-              opsAttentionCount > 0
-                ? "bg-warning"
-                : connected
-                  ? "bg-success"
-                  : "bg-muted-foreground/50"
-            }`}
-          />
-          <span className="font-medium text-foreground">{capsuleStatusText}</span>
-          {opsAttentionCount > 0 && (
-            <span
-              data-testid="acp-ops-attention-badge"
-              className="rounded-full bg-warning/20 px-2 py-0.5 text-[10px] font-medium text-warning-foreground"
-            >
-              {opsAttentionCount}
-            </span>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {mcpStale && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-6 border-warning/50 px-2 text-[11px] text-warning-foreground"
-              disabled={busy || mcpBusy || prompting || !workspacePath.trim()}
-              onClick={() => {
-                if (status?.localMcpStaleReason === "mcp_server_stopped" || !mcpStatus?.running) {
-                  void handleStartMcpAndRebuildSession()
-                } else {
-                  void handleRebuildSessionWithMcp()
-                }
-              }}
-              data-testid="acp-capsule-quick-fix-btn"
-            >
-              {status?.localMcpStaleReason === "mcp_server_stopped" || !mcpStatus?.running
-                ? t("antigravityAcp.mcpStrip.restartMcpAndRebuild")
-                : t("antigravityAcp.mcpStrip.rebuildSession")}
-            </Button>
-          )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-6 gap-1 px-2 text-[11px]"
-            aria-expanded={opsExpanded}
-            aria-controls="acp-ops-panel"
-            onClick={() => setOpsExpanded((prev) => !prev)}
-            data-testid="acp-ops-details-toggle"
-          >
-            <span>
-              {opsExpanded
-                ? t("antigravityAcp.statusCapsule.hideDetails")
-                : opsAttentionCount > 0
-                  ? t("antigravityAcp.statusCapsule.showDetailsWithCount", {
-                      count: opsAttentionCount,
-                    })
-                  : t("antigravityAcp.statusCapsule.showDetails")}
-            </span>
-            <ChevronDown
-              className={`h-3.5 w-3.5 transition-transform ${opsExpanded ? "rotate-180" : ""}`}
-              aria-hidden="true"
-            />
-          </Button>
-        </div>
-      </div>
-
-      <AntigravityAcpOpsPanel
-        acpUnsupported={acpUnsupported}
-        activeSessionId={activeSessionId}
-        busy={busy}
-        connected={connected}
-        detect={detect}
-        displayedMcpProfile={displayedMcpProfile}
-        effectiveParentRepoWarning={effectiveParentRepoWarning}
-        enableHttpMcp={enableHttpMcp}
-        globalDisableCommand={globalDisableCommand}
-        globalEnableCommand={globalEnableCommand}
-        globalInstallResult={globalInstallResult}
-        handleInstallGlobalWriterPlugin={handleInstallGlobalWriterPlugin}
-        handleMcpProfileChange={handleMcpProfileChange}
-        handleNewSession={handleNewSession}
-        handlePickWorkspace={handlePickWorkspace}
-        handleRebuildSessionWithMcp={handleRebuildSessionWithMcp}
-        handleStartLocalMcp={handleStartLocalMcp}
-        handleStartMcpAndRebuildSession={handleStartMcpAndRebuildSession}
-        handleSyncProjectWriterPlugin={handleSyncProjectWriterPlugin}
-        includeClaudeMd={includeClaudeMd}
-        isArchitectSlot={isArchitectSlot}
-        isProfileLockedSlot={isProfileLockedSlot}
-        isReviewerSlot={isReviewerSlot}
-        lastLocalMcpSkipReason={lastLocalMcpSkipReason}
-        localMcpProfile={localMcpProfile}
-        mcpBusy={mcpBusy}
-        mcpProfile={mcpProfile}
-        mcpStatus={mcpStatus}
-        memoryModeInfo={memoryModeInfo}
-        openExternalControlSettings={openExternalControlSettings}
-        openManualSnapshotIngest={openManualSnapshotIngest}
-        openNovelExtractSettings={openNovelExtractSettings}
-        opsExpanded={opsExpanded}
-        pluginError={pluginError}
-        pluginFeedback={pluginFeedback}
-        pluginGlobalBusy={pluginGlobalBusy}
-        pluginSyncBusy={pluginSyncBusy}
-        profileChangePending={profileChangePending}
-        project={project}
-        prompting={prompting}
-        setEnableHttpMcp={setEnableHttpMcp}
-        setIncludeClaudeMd={setIncludeClaudeMd}
-        setWorkspacePath={setWorkspacePath}
-        status={status}
-        t={t}
-        workspacePath={workspacePath}
-        writerPluginStatus={writerPluginStatus}
+    <div className="flex h-full flex-col gap-3 overflow-hidden p-4" data-testid="antigravity-acp-view">
+      <AntigravityAcpHeader
+        t={t} connected={connected} status={acp.status} stopReasonLabel={stopReasonLabel}
+        stopReasonIsHighlighted={stopReasonIsHighlighted} pendingDraftCount={pendingDraftCount}
+        draftDrawerOpen={local.draftDrawerOpen} projectHasPath={Boolean(wiki.project?.path?.trim())}
+        transcriptEmpty={acp.transcript.length === 0} prompting={acp.prompting} detecting={local.detecting}
+        busy={local.busy} canConnect={canConnect} workspacePath={local.workspacePath}
+        onOpenMainControlDrafts={messageActions.openMainControlDrafts}
+        onToggleDraftDrawer={() => local.setDraftDrawerOpen((prev) => !prev)}
+        onOpenExternalSettings={messageActions.openExternalControlSettings}
+        onClearTranscript={() => { sessionActions.clearSavedDraftsForSlot(acp.transcript); acp.clearTranscript(acp.activeSlot) }}
+        onRefresh={() => { void sync.refreshState(); void sync.fetchWriterPluginStatus(false) }}
+        onDisconnect={() => void sessionActions.handleDisconnect()}
+        onConnect={() => void sessionActions.handleConnect()}
+        onConnectAndStart={() => void sessionActions.handleConnectAndStart()}
       />
-
-      <p className="px-1 text-[11px] text-muted-foreground" data-testid="acp-compliance-notice">
-        {t("antigravityAcp.complianceNotice")}
-      </p>
-
-      {/* Multi-role ACP slot switcher & non-destructive Reviewer [RO] handoff bar */}
+      <AntigravityAcpStatusCapsule
+        t={t} connected={connected} opsAttentionCount={meta.opsAttentionCount} capsuleStatusText={meta.capsuleStatusText}
+        mcpStale={meta.mcpStale} busy={local.busy} mcpBusy={local.mcpBusy} prompting={acp.prompting}
+        workspacePath={local.workspacePath} localMcpStaleReason={acp.status?.localMcpStaleReason}
+        mcpRunning={local.mcpStatus?.running} opsExpanded={local.opsExpanded}
+        onStartMcpAndRebuild={() => void sessionActions.handleStartMcpAndRebuildSession()}
+        onRebuildSession={() => void sessionActions.handleRebuildSessionWithMcp()}
+        onToggleOpsExpanded={() => local.setOpsExpanded((prev) => !prev)}
+      />
+      <AntigravityAcpOpsPanel {...opsPanelProps} />
+      <p className="px-1 text-[11px] text-muted-foreground" data-testid="acp-compliance-notice">{t("antigravityAcp.complianceNotice")}</p>
       <AntigravityAcpSlotBar
-        activeSlot={activeSlot}
-        slots={slots}
-        connected={connected}
-        busy={busy}
-        workspaceReady={Boolean(workspacePath.trim())}
-        hasRecentDraftWrite={slots.writer.hasRecentDraftWrite}
-        onSwitchSlot={(slot) => void handleSwitchSlot(slot)}
-        onHandOffToReviewer={() => void handleHandOffToReviewerSlot()}
+        activeSlot={acp.activeSlot} slots={acp.slots} connected={connected} busy={local.busy}
+        workspaceReady={Boolean(local.workspacePath.trim())} hasRecentDraftWrite={acp.slots.writer.hasRecentDraftWrite}
+        onSwitchSlot={(slot) => void sessionActions.handleSwitchSlot(slot)}
+        onHandOffToReviewer={() => void sessionActions.handleHandOffToReviewerSlot()}
       />
-
-      <AntigravityAcpTranscriptPane
-        activeAssistantId={activeAssistantId}
-        activeSessionId={activeSessionId}
-        activeSlot={activeSlot}
-        attachContext={attachContext}
-        attachedSnippet={attachedSnippet}
-        authMethods={authMethods}
-        authRequired={authRequired}
-        busy={busy}
-        chapterContext={chapterContext}
-        clearStderr={clearStderr}
-        composerText={composerText}
-        configOptions={configOptions}
-        connected={connected}
-        copiedMsgId={copiedMsgId}
-        dismissDraftWriteBanner={dismissDraftWriteBanner}
-        displayedMcpProfile={displayedMcpProfile}
-        draftDrawerOpen={draftDrawerOpen}
-        error={error}
-        fileContent={fileContent}
-        handleAuthenticate={handleAuthenticate}
-        handleCancel={handleCancel}
-        handleConfigChange={handleConfigChange}
-        handleCopyMessage={handleCopyMessage}
-        handleDraftAdopted={handleDraftAdopted}
-        handlePermissionDecision={handlePermissionDecision}
-        handleResumeSession={handleResumeSession}
-        handleSaveMessageAsDraft={handleSaveMessageAsDraft}
-        handleSelectQuickActionPrompt={handleSelectQuickActionPrompt}
-        handleSend={handleSend}
-        handleTranscriptScroll={handleTranscriptScroll}
-        hasRecentDraftWrite={hasRecentDraftWrite}
-        inFlight={inFlight}
-        isProfileLockedSlot={isProfileLockedSlot}
-        jumpToLatest={jumpToLatest}
-        localMcpProfile={localMcpProfile}
-        openMainControlDrafts={openMainControlDrafts}
-        openMainControlGateRerun={openMainControlGateRerun}
-        openManualSnapshotIngest={openManualSnapshotIngest}
-        openMemoryCenter={openMemoryCenter}
-        openMessageSnapshotPreview={openMessageSnapshotPreview}
-        openNovelExtractSettings={openNovelExtractSettings}
-        openReviewCenter={openReviewCenter}
-        pendingDraftCount={pendingDraftCount}
-        pendingPermissions={pendingPermissions}
-        project={project}
-        promptInputRef={promptInputRef}
-        prompting={prompting}
-        recentDraftWriteSummary={recentDraftWriteSummary}
-        resumableCwd={resumableCwd}
-        resumableSessionId={resumableSessionId}
-        savedDraftMsgMap={savedDraftMsgMap}
-        savingDraftMsgId={savingDraftMsgId}
-        selectedFile={selectedFile}
-        selectedFileDisplayName={selectedFileDisplayName}
-        setAttachContext={setAttachContext}
-        setComposerText={setComposerText}
-        setDraftDrawerOpen={setDraftDrawerOpen}
-        showJumpToLatest={showJumpToLatest}
-        snapshotCandidateByItemId={snapshotCandidateByItemId}
-        status={status}
-        stderrLogs={stderrLogs}
-        submittingPermIds={submittingPermIds}
-        t={t}
-        transcript={transcript}
-        transcriptRef={transcriptRef}
-        workspacePath={workspacePath}
-      />
-
+      <AntigravityAcpTranscriptPane {...transcriptPaneProps} />
       <AntigravitySnapshotIngestDialog
-        key={project?.path ?? ""}
-        open={snapshotIngestOpen}
-        onOpenChange={handleSnapshotIngestOpenChange}
-        projectPath={project?.path ?? ""}
-        fileTree={fileTree ?? []}
-        defaultChapterPath={selectedFile}
-        initialRawJson={snapshotIngestPreset?.rawJson ?? null}
-        initialChapterNumber={snapshotIngestPreset?.chapterNumber ?? null}
-        autoPreview={Boolean(snapshotIngestPreset?.autoPreview)}
-        onPrefillPrompt={handleSelectQuickActionPrompt}
-        onCommitted={() => {
-          bumpDataVersion()
-        }}
+        key={wiki.project?.path ?? ""} open={local.snapshotIngestOpen} onOpenChange={messageActions.handleSnapshotIngestOpenChange}
+        projectPath={wiki.project?.path ?? ""} fileTree={wiki.fileTree ?? []} defaultChapterPath={wiki.selectedFile}
+        initialRawJson={local.snapshotIngestPreset?.rawJson ?? null} initialChapterNumber={local.snapshotIngestPreset?.chapterNumber ?? null}
+        autoPreview={Boolean(local.snapshotIngestPreset?.autoPreview)} onPrefillPrompt={messageActions.handleSelectQuickActionPrompt}
+        onCommitted={() => { wiki.bumpDataVersion() }}
       />
     </div>
   )

@@ -211,7 +211,7 @@ async function configureProjectMetricsPaths(projectPath: string): Promise<void> 
  * 抽取自 App.tsx 的 handleProjectOpened：重置项目状态、写入项目相关 store、
  * 恢复队列/定时导入/文件同步、加载文件树/审查项/聊天历史（含中断深度章节恢复）。
  */
-export async function hydrateProjectOnOpen(
+async function hydrateProjectCoreSettings(
   proj: WikiProject,
   opts?: { fromCreate?: boolean; landingView?: WikiState["activeView"] },
 ): Promise<void> {
@@ -243,7 +243,9 @@ export async function hydrateProjectOnOpen(
   useWikiStore.getState().setActiveView(landingView)
   useWikiStore.getState().bumpDataVersion()
   await saveLastProject(proj)
+}
 
+async function hydrateProjectBackgroundSync(proj: WikiProject): Promise<void> {
   if (isTauri()) {
     try {
       await restoreIngestQueue(proj.id, proj.path)
@@ -303,21 +305,9 @@ export async function hydrateProjectOnOpen(
     }).catch((err) => console.error("配置项目文件同步失败:", err))
     scheduleStartupVectorReconcile(proj.path)
   }
+}
 
-  try {
-    const tree = await listDirectory(proj.path)
-    useWikiStore.getState().setFileTree(tree)
-  } catch (err) {
-    console.error("加载文件树失败:", err)
-  }
-  try {
-    const savedReview = await loadReviewItems(proj.path)
-    if (savedReview.length > 0) {
-      useReviewStore.getState().setItems(savedReview)
-    }
-  } catch (err) {
-    console.error("加载审查项失败:", err)
-  }
+async function hydrateProjectChatAndTasks(proj: WikiProject): Promise<void> {
   try {
     const savedChat = await loadChatHistory(proj.path)
     const interruptedStatus = await loadNovelSessionStatus(proj.path).catch((err) => { logger.warn("composition-root", "loadNovelSessionStatus fallback null", { error: toErrorMessage(err) }); return null })
@@ -368,4 +358,27 @@ export async function hydrateProjectOnOpen(
   } catch (err) {
     console.error("加载拆书任务失败:", err)
   }
+}
+
+export async function hydrateProjectOnOpen(
+  proj: WikiProject,
+  opts?: { fromCreate?: boolean; landingView?: WikiState["activeView"] },
+): Promise<void> {
+  await hydrateProjectCoreSettings(proj, opts)
+  await hydrateProjectBackgroundSync(proj)
+  try {
+    const tree = await listDirectory(proj.path)
+    useWikiStore.getState().setFileTree(tree)
+  } catch (err) {
+    console.error("加载文件树失败:", err)
+  }
+  try {
+    const savedReview = await loadReviewItems(proj.path)
+    if (savedReview.length > 0) {
+      useReviewStore.getState().setItems(savedReview)
+    }
+  } catch (err) {
+    console.error("加载审查项失败:", err)
+  }
+  await hydrateProjectChatAndTasks(proj)
 }

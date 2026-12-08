@@ -37,6 +37,100 @@ const PREFERENCE_PRESETS: Array<{ labelKey: string; key: string; category: UserP
   { labelKey: "settings.sections.novel.writingPreference.presets.avoidWords", key: "avoid_words", category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.avoidWordsHint" },
 ]
 
+function WritingPreferenceCard({
+  t,
+  selectedPreset,
+  setSelectedPreset,
+  preset,
+  value,
+  setValue,
+  busy,
+  prefs,
+  onAdd,
+  onDelete,
+}: {
+  t: ReturnType<typeof useTranslation>["t"]
+  selectedPreset: string
+  setSelectedPreset: (value: string) => void
+  preset: (typeof PREFERENCE_PRESETS)[number]
+  value: string
+  setValue: (value: string) => void
+  busy: boolean
+  prefs: UserPreference[]
+  onAdd: () => void
+  onDelete: (id: string) => void
+}) {
+  return (
+    <div className="grid gap-4 rounded-lg border p-4">
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="min-w-40 flex-1 space-y-1">
+          <Label htmlFor="writing-preference-preset" className="text-xs">
+            {t("settings.sections.novel.writingPreference.preset", { defaultValue: "偏好类型" })}
+          </Label>
+          <select
+            id="writing-preference-preset"
+            className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+            value={selectedPreset}
+            onChange={(e) => setSelectedPreset(e.target.value)}
+          >
+            {PREFERENCE_PRESETS.map((p) => (
+              <option key={p.key} value={p.key}>{t(p.labelKey)}</option>
+            ))}
+          </select>
+          <p className="text-xs text-muted-foreground">{t(preset.hintKey)}</p>
+        </div>
+        <div className="min-w-40 flex-1 space-y-1">
+          <Label htmlFor="writing-preference-value" className="text-xs">
+            {t("settings.sections.novel.writingPreference.value", { defaultValue: "取值" })}
+          </Label>
+          <Input
+            id="writing-preference-value"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder={
+              preset.category === "review"
+                ? "0.3"
+                : t("settings.sections.novel.writingPreference.wordsPlaceholder", { defaultValue: "仿佛、不禁" })
+            }
+          />
+        </div>
+        <Button type="button" size="sm" onClick={onAdd} disabled={busy || !value.trim()}>
+          <Plus className="mr-1 h-4 w-4" />
+          {t("settings.sections.novel.writingPreference.add", { defaultValue: "添加" })}
+        </Button>
+      </div>
+
+      {prefs.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          {t("settings.sections.novel.writingPreference.empty", { defaultValue: "暂无写作偏好，添加一条开始个性化。" })}
+        </p>
+      ) : (
+        <ul className="divide-y rounded-md border">
+          {prefs.map((p) => (
+            <li key={p.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm">
+              <div className="min-w-0">
+                <span className="font-medium">{p.label ?? p.key}</span>
+                <span className="ml-2 text-muted-foreground">{p.value}</span>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7"
+                disabled={busy}
+                onClick={() => onDelete(p.id)}
+                aria-label={t("settings.sections.novel.writingPreference.delete", { defaultValue: "删除" })}
+              >
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 /** 写作偏好区块：平铺列表 + 新增/删除（编辑降级为删后重建，GLM Q2 最小形态）。 */
 export function WritingPreferenceSection() {
   const { t } = useTranslation()
@@ -137,73 +231,18 @@ export function WritingPreferenceSection() {
         </p>
       </div>
 
-      <div className="grid gap-4 rounded-lg border p-4">
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="min-w-40 flex-1 space-y-1">
-            <Label htmlFor="writing-preference-preset" className="text-xs">
-              {t("settings.sections.novel.writingPreference.preset", { defaultValue: "偏好类型" })}
-            </Label>
-            <select
-              id="writing-preference-preset"
-              className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-              value={selectedPreset}
-              onChange={(e) => setSelectedPreset(e.target.value)}
-            >
-              {PREFERENCE_PRESETS.map((p) => (
-                <option key={p.key} value={p.key}>{t(p.labelKey)}</option>
-              ))}
-            </select>
-            <p className="text-xs text-muted-foreground">{t(preset.hintKey)}</p>
-          </div>
-          <div className="min-w-40 flex-1 space-y-1">
-            <Label htmlFor="writing-preference-value" className="text-xs">
-              {t("settings.sections.novel.writingPreference.value", { defaultValue: "取值" })}
-            </Label>
-            <Input
-              id="writing-preference-value"
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              placeholder={
-                preset.category === "review"
-                  ? "0.3"
-                  : t("settings.sections.novel.writingPreference.wordsPlaceholder", { defaultValue: "仿佛、不禁" })
-              }
-            />
-          </div>
-          <Button type="button" size="sm" onClick={() => void handleAdd()} disabled={busy || !value.trim()}>
-            <Plus className="mr-1 h-4 w-4" />
-            {t("settings.sections.novel.writingPreference.add", { defaultValue: "添加" })}
-          </Button>
-        </div>
-
-        {prefs.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            {t("settings.sections.novel.writingPreference.empty", { defaultValue: "暂无写作偏好，添加一条开始个性化。" })}
-          </p>
-        ) : (
-          <ul className="divide-y rounded-md border">
-            {prefs.map((p) => (
-              <li key={p.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm">
-                <div className="min-w-0">
-                  <span className="font-medium">{p.label ?? p.key}</span>
-                  <span className="ml-2 text-muted-foreground">{p.value}</span>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7"
-                  disabled={busy}
-                  onClick={() => void handleDelete(p.id)}
-                  aria-label={t("settings.sections.novel.writingPreference.delete", { defaultValue: "删除" })}
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      <WritingPreferenceCard
+        t={t}
+        selectedPreset={selectedPreset}
+        setSelectedPreset={setSelectedPreset}
+        preset={preset}
+        value={value}
+        setValue={setValue}
+        busy={busy}
+        prefs={prefs}
+        onAdd={() => void handleAdd()}
+        onDelete={(id) => void handleDelete(id)}
+      />
     </div>
   )
 }

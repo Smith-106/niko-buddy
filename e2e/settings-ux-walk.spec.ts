@@ -8,7 +8,7 @@
  */
 import { test, expect } from "@playwright/test"
 import { assertUsageGuideClearOfSettings, expandNavGroups } from "./nav"
-import { assertNoSeriousAxeInLightAndDark, evaluateScopeA11yInBrowser } from "./a11y-audit"
+import { assertNoSeriousAxeAcrossThemes, evaluateScopeA11yInBrowser } from "./a11y-audit"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
 import fs from "node:fs"
 import path from "node:path"
@@ -53,7 +53,7 @@ test("设置页逐分类度量 + 截图", async ({ page }) => {
     allOrphanLabels.push(...m.orphanLabels.map((d) => `${name}: ${d}`))
     const file = String(i).padStart(2, "0") + ".png"
     await page.screenshot({ path: path.join(SHOT_DIR, file), fullPage: false })
-    await assertNoSeriousAxeInLightAndDark(page, `settings:${name}`)
+    await assertNoSeriousAxeAcrossThemes(page, `settings:${name}`)
     rows.push(`${file}\t${name}\t${JSON.stringify(m)}`)
   }
   expect(rows.length).toBeGreaterThan(0)

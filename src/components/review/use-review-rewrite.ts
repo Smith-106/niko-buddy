@@ -141,9 +141,7 @@ export function useReviewRewrite({
   }, [generateNovelReviewRewriteEdits, project, showAiRewriteAlert, t])
 
   const handleApplyRewrite = useCallback(async () => {
-    /* v8 ignore next */
     if (!rewriteDialog) return
-    /* v8 ignore next */
     if (rewriteBusyId === rewriteDialog.item.id) return
     if (rewriteError) return
     const activeEdits = rewriteDialog.edits
@@ -154,7 +152,6 @@ export function useReviewRewrite({
         replacementText: edit.replacementText,
         note: edit.note,
       }))
-    /* v8 ignore next */
     if (activeEdits.length === 0) {
       setRewriteError(t("review.rewrite.errorNoActiveEdits"))
       return
@@ -203,17 +200,14 @@ export function useReviewRewrite({
   }, [bumpDataVersion, issueState, persistIssueState, rewriteBusyId, rewriteDialog, rewriteError, selectedFile, setFileContent, setPendingEditorHighlight, t])
 
   const handleRegenerateAllRewrite = useCallback(async () => {
-    /* v8 ignore next */
     if (!rewriteDialog) return
     setRewriteError(null)
     await runNovelReviewAiRewrite(rewriteDialog.item)
   }, [rewriteDialog, runNovelReviewAiRewrite])
 
   const handleRegenerateOneRewrite = useCallback(async (editId: string) => {
-    /* v8 ignore next */
     if (!rewriteDialog) return
     const edit = rewriteDialog.edits.find((item) => item.id === editId)
-    /* v8 ignore next */
     if (!edit) return
 
     setRewriteBusyId(editId)
@@ -227,7 +221,6 @@ export function useReviewRewrite({
         return
       }
       setRewriteDialog((current) => {
-        /* v8 ignore next */
         if (!current || current.item.id !== rewriteDialog.item.id) return current
         return {
           ...current,
@@ -257,7 +250,6 @@ export function useReviewRewrite({
     const backupEntries = Object.entries(issueState.rewrites)
       .filter(([key]) => key === item.id || key.startsWith(`${item.id}:`))
       .reverse()
-    /* v8 ignore next */
     if (backupEntries.length === 0) return
 
     const firstBackup = backupEntries[0][1]
@@ -296,7 +288,6 @@ export function useReviewRewrite({
       .filter(([key]) => key === item.id || key.startsWith(`${item.id}:`))
       .map(([, backup]) => backup)
     const firstBackup = backupEntries[0]
-    /* v8 ignore next */
     if (!firstBackup) return
     const latestMarkdown = await readFile(firstBackup.targetPath).catch(() => "")
     if (!latestMarkdown) return
@@ -317,7 +308,6 @@ export function useReviewRewrite({
   }, [issueState.rewrites, setActiveView, setFileContent, setPendingEditorHighlight, setSelectedFile])
 
   const handleRewriteEditReplacementChange = useCallback((editId: string, replacementText: string) => {
-    /* v8 ignore next */
     setRewriteDialog((current) => current
       ? {
         ...current,
@@ -329,7 +319,6 @@ export function useReviewRewrite({
   }, [])
 
   const handleRewriteEditIgnoredChange = useCallback((editId: string, ignored: boolean) => {
-    /* v8 ignore next */
     setRewriteDialog((current) => current
       ? {
         ...current,
@@ -341,7 +330,6 @@ export function useReviewRewrite({
   }, [])
 
   const handleIgnoreAllRewriteEdits = useCallback(() => {
-    /* v8 ignore next */
     setRewriteDialog((current) => current
       ? {
         ...current,
@@ -351,7 +339,6 @@ export function useReviewRewrite({
   }, [])
 
   const handleEditAllRewriteEdits = useCallback(() => {
-    /* v8 ignore next */
     setRewriteDialog((current) => current
       ? {
         ...current,

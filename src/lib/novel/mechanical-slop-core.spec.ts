@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import {
+  coefficientOfVariation,
+  countOccurrences,
   isNearMatchAlteration,
   verifyProperNounInvariance,
   type ProperNounInvarianceResult,
@@ -62,5 +64,12 @@ describe("mechanical-slop-core — 零 @/ 边界与专名频次守恒", () => {
     expect(isNearMatchAlteration("青铜钥匙", "他取出红铜钥匙。")).toBe(true)
     expect(isNearMatchAlteration("青铜钥匙", "他取出青铜钥。")).toBe(true)
     expect(isNearMatchAlteration("单", "单独行动")).toBe(false)
+  })
+
+  it("countOccurrences 空串与 coefficientOfVariation 零/负/正均值边界", () => {
+    expect(countOccurrences("abc", "")).toBe(0)
+    expect(coefficientOfVariation([0, 0])).toBe(0)
+    expect(coefficientOfVariation([-2, -4])).toBe(0)
+    expect(coefficientOfVariation([2, 4])).toBeGreaterThan(0)
   })
 })

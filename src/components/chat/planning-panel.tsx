@@ -102,6 +102,76 @@ function DimensionSection<TItem>({
   )
 }
 
+type PlanningTranslate = ReturnType<typeof useTranslation>["t"]
+type LoadedPlan = NonNullable<PlanningPanelProps["plan"]>
+
+function PlanningForeshadowingSection({ plan, t }: { plan: LoadedPlan; t: PlanningTranslate }) {
+  return (
+    <section>
+      <h4 className="mb-1 text-xs font-medium text-muted-foreground">
+        {t("novel.planning.foreshadowing", { defaultValue: "伏笔债务" })}
+      </h4>
+      {plan.foreshadowing.status === "degraded" ? (
+        <p className="text-xs text-warning-foreground">{t("novel.planning.degraded", { defaultValue: "数据源不可用" })}</p>
+      ) : plan.foreshadowing.report && plan.foreshadowing.report.items.length > 0 ? (
+        <ul className="space-y-1">
+          {plan.foreshadowing.report.items.slice(0, 5).map((item) => (
+            <li key={item.name} className="flex items-center gap-2 min-w-0">
+              <span className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${DEBT_LEVEL_STYLES[item.debtLevel] ?? DEBT_LEVEL_STYLES.normal}`}>
+                {item.debtLevel}
+              </span>
+              <span className="min-w-0 truncate">{item.name}</span>
+              <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                {t("novel.planning.chaptersSince", { defaultValue: "已 {{n}} 章未推进", n: item.chaptersSincePlanted })}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-xs text-muted-foreground">{t("novel.planning.emptyForeshadow", { defaultValue: "无未回收伏笔" })}</p>
+      )}
+    </section>
+  )
+}
+
+function PlanningCharactersSection({ plan, t }: { plan: LoadedPlan; t: PlanningTranslate }) {
+  return (
+    <section>
+      <h4 className="mb-1 text-xs font-medium text-muted-foreground">
+        {t("novel.planning.characters", { defaultValue: "角色出场" })}
+      </h4>
+      {plan.characters.status === "degraded" ? (
+        <p className="text-xs text-warning-foreground">{t("novel.planning.degraded", { defaultValue: "数据源不可用" })}</p>
+      ) : plan.characters.items.length > 0 ? (
+        <ul className="space-y-1">
+          {plan.characters.items.slice(0, 6).map((c) => (
+            <li key={c.name} className="flex items-center gap-2 min-w-0">
+              <span className="min-w-0 truncate">{c.name}</span>
+              {c.inCurrentOutline && (
+                <span className="shrink-0 rounded bg-accent/10 px-1.5 py-0.5 text-xs text-primary">
+                  {t("novel.planning.inOutline", { defaultValue: "本章出场" })}
+                </span>
+              )}
+              {c.isAlive === false && (
+                <span className="shrink-0 rounded bg-destructive/10 px-1.5 py-0.5 text-xs text-destructive">
+                  {t("novel.planning.dead", { defaultValue: "已退场" })}
+                </span>
+              )}
+              {c.chaptersSinceSeen !== undefined && c.chaptersSinceSeen >= 10 && !c.inCurrentOutline && (
+                <span className="shrink-0 rounded bg-warning/10 px-1.5 py-0.5 text-xs text-warning-foreground">
+                  {t("novel.planning.dormant", { defaultValue: "已 {{n}} 章未出场", n: c.chaptersSinceSeen })}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-xs text-muted-foreground">{t("novel.planning.emptyCharacters", { defaultValue: "无角色数据" })}</p>
+      )}
+    </section>
+  )
+}
+
 export function PlanningPanel({ plan, loading, error, onRefresh, onStartWriting, onClose }: PlanningPanelProps) {
   const { t } = useTranslation()
 
@@ -132,66 +202,8 @@ export function PlanningPanel({ plan, loading, error, onRefresh, onStartWriting,
         <p className="text-sm text-destructive">{error}</p>
       ) : plan ? (
         <div className="grid gap-3 text-sm sm:grid-cols-2">
-          {/* 伏笔债务 */}
-          <section>
-            <h4 className="mb-1 text-xs font-medium text-muted-foreground">
-              {t("novel.planning.foreshadowing", { defaultValue: "伏笔债务" })}
-            </h4>
-            {plan.foreshadowing.status === "degraded" ? (
-              <p className="text-xs text-warning-foreground">{t("novel.planning.degraded", { defaultValue: "数据源不可用" })}</p>
-            ) : plan.foreshadowing.report && plan.foreshadowing.report.items.length > 0 ? (
-              <ul className="space-y-1">
-                {plan.foreshadowing.report.items.slice(0, 5).map((item) => (
-                  <li key={item.name} className="flex items-center gap-2 min-w-0">
-                    <span className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${DEBT_LEVEL_STYLES[item.debtLevel] ?? DEBT_LEVEL_STYLES.normal}`}>
-                      {item.debtLevel}
-                    </span>
-                    <span className="min-w-0 truncate">{item.name}</span>
-                    <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-                      {t("novel.planning.chaptersSince", { defaultValue: "已 {{n}} 章未推进", n: item.chaptersSincePlanted })}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-xs text-muted-foreground">{t("novel.planning.emptyForeshadow", { defaultValue: "无未回收伏笔" })}</p>
-            )}
-          </section>
-
-          {/* 角色出场 */}
-          <section>
-            <h4 className="mb-1 text-xs font-medium text-muted-foreground">
-              {t("novel.planning.characters", { defaultValue: "角色出场" })}
-            </h4>
-            {plan.characters.status === "degraded" ? (
-              <p className="text-xs text-warning-foreground">{t("novel.planning.degraded", { defaultValue: "数据源不可用" })}</p>
-            ) : plan.characters.items.length > 0 ? (
-              <ul className="space-y-1">
-                {plan.characters.items.slice(0, 6).map((c) => (
-                  <li key={c.name} className="flex items-center gap-2 min-w-0">
-                    <span className="min-w-0 truncate">{c.name}</span>
-                    {c.inCurrentOutline && (
-                      <span className="shrink-0 rounded bg-accent/10 px-1.5 py-0.5 text-xs text-primary">
-                        {t("novel.planning.inOutline", { defaultValue: "本章出场" })}
-                      </span>
-                    )}
-                    {c.isAlive === false && (
-                      <span className="shrink-0 rounded bg-destructive/10 px-1.5 py-0.5 text-xs text-destructive">
-                        {t("novel.planning.dead", { defaultValue: "已退场" })}
-                      </span>
-                    )}
-                    {c.chaptersSinceSeen !== undefined && c.chaptersSinceSeen >= 10 && !c.inCurrentOutline && (
-                      <span className="shrink-0 rounded bg-warning/10 px-1.5 py-0.5 text-xs text-warning-foreground">
-                        {t("novel.planning.dormant", { defaultValue: "已 {{n}} 章未出场", n: c.chaptersSinceSeen })}
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-xs text-muted-foreground">{t("novel.planning.emptyCharacters", { defaultValue: "无角色数据" })}</p>
-            )}
-          </section>
+          <PlanningForeshadowingSection plan={plan} t={t} />
+          <PlanningCharactersSection plan={plan} t={t} />
 
           {/* 支线推进 */}
           <section>

@@ -185,6 +185,65 @@ async function readNormalizedAnalysisSource(sourcePath: string): Promise<string>
 /**
  * 读取并拆分小说章节
  */
+async function writeSplitChaptersToDisk(
+  splitChapters: SplitNovelTextChapter[],
+  bookPath: string,
+  onProgress?: (progress: Partial<BookAnalysisProgress>) => void,
+  signal?: AbortSignal,
+): Promise<{
+  chapters: Array<{ id: string; title: string; order: number; wordCount: number; path: string }>
+  totalWords: number
+}> {
+  const chapters: Array<{ id: string; title: string; order: number; wordCount: number; path: string }> = []
+  const totalChapters = splitChapters.length
+  let totalWords = 0
+
+  for (let i = 0; i < splitChapters.length; i++) {
+    if (signal?.aborted) {
+      throw new Error("用户取消分析")
+    }
+
+    const split = splitChapters[i]!
+    const title = split.title
+    const chapterContent = split.body ? `${title}\n${split.body}` : title
+    const wordCount = chapterContent.length
+    totalWords += wordCount
+
+    const chapterId = `ch-${String(i + 1).padStart(4, "0")}`
+    const chapterPath = joinPath(bookPath, "chapters", `${chapterId}.md`)
+    const markdown = `---
+id: ${chapterId}
+title: ${title}
+order: ${i + 1}
+wordCount: ${wordCount}
+---
+
+${chapterContent}
+`
+    await writeFile(chapterPath, markdown)
+
+    chapters.push({
+      id: chapterId,
+      title,
+      order: i + 1,
+      wordCount,
+      path: chapterPath,
+    })
+
+    const progress = Math.floor(10 + ((i + 1) / totalChapters) * 20)
+    onProgress?.({
+      stage: "splitting_chapters",
+      stageLabel: "拆分章节中",
+      completed: i + 1,
+      total: totalChapters,
+      percentage: progress,
+      currentItem: title,
+    })
+  }
+
+  return { chapters, totalWords }
+}
+
 export async function splitNovelIntoChapters(
   sourcePath: string,
   projectPath: string,
@@ -245,63 +304,13 @@ export async function splitNovelIntoChapters(
     throw new Error("未能识别到章节标记，请确保小说文件包含\"第X章\"格式的章节标题")
   }
 
-  const chapters: Array<{
-    id: string
-    title: string
-    order: number
-    wordCount: number
-    path: string
-  }> = []
-
   const totalChapters = splitChapters.length
-  let totalWords = 0
-
-  for (let i = 0; i < splitChapters.length; i++) {
-    if (signal?.aborted) {
-      throw new Error("用户取消分析")
-    }
-
-    const split = splitChapters[i]!
-    const title = split.title
-    const chapterContent = split.body ? `${title}\n${split.body}` : title
-    const wordCount = chapterContent.length
-    totalWords += wordCount
-
-    const chapterId = `ch-${String(i + 1).padStart(4, "0")}`
-    const chapterPath = joinPath(bookPath, "chapters", `${chapterId}.md`)
-
-    // 生成 markdown 格式
-    const markdown = `---
-id: ${chapterId}
-title: ${title}
-order: ${i + 1}
-wordCount: ${wordCount}
----
-
-${chapterContent}
-`
-
-    await writeFile(chapterPath, markdown)
-
-    chapters.push({
-      id: chapterId,
-      title,
-      order: i + 1,
-      wordCount,
-      path: chapterPath,
-    })
-
-    // 更新进度
-    const progress = Math.floor(10 + (i + 1) / totalChapters * 20)
-    onProgress?.({
-      stage: "splitting_chapters",
-      stageLabel: "拆分章节中",
-      completed: i + 1,
-      total: totalChapters,
-      percentage: progress,
-      currentItem: title,
-    })
-  }
+  const { chapters, totalWords } = await writeSplitChaptersToDisk(
+    splitChapters,
+    bookPath,
+    onProgress,
+    signal,
+  )
 
   // 提取书名（从文件名或第一章）
   const sourceFileName = sourcePath.split(/[/\\]/).pop()?.replace(/\.txt$/i, "") || "未命名作品"

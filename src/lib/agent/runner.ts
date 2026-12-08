@@ -15,7 +15,7 @@ import {
   saveTaskBreakpoint,
   updateBreakpointStage,
 } from "./task-breakpoint"
-import { getEffectiveMaxContextSize, type ChatMessage } from "../llm-providers"
+import { getEffectiveMaxContextSize, type ChatMessage, type ToolCall as LlmToolCall } from "../llm-providers"
 import { isReasoningDisabled, isReasoningOnlyResponseError, withReasoningDisabled } from "../reasoning-retry"
 import { addLlmUsage, mergeLlmUsageSnapshot, type LlmUsage } from "../llm-usage"
 import { trimChatMessagesToTokenBudget } from "../chat-request-budget"
@@ -171,6 +171,665 @@ function collectThinkingBlocks(blocks: AnthropicThinkingBlock[]): AnthropicThink
   return result
 }
 
+interface AgentRunContext {
+  config: AgentConfig
+  registry: ToolRegistry
+  callbacks: AgentRunCallbacks
+  signal?: AbortSignal
+  record: AgentRunRecord
+  workingMessages: AgentMessage[]
+  finalText: string
+  maxRounds: number
+  projectPath?: string
+  taskGoal: string
+  requiredTools: string[]
+  satisfiedRequiredTools: Set<string>
+  fallbackConvergenceChecked: boolean
+  requiredToolNudgesUsed: number
+  evidenceLedger: ToolEvidenceLedger
+  taskBreakpoint: TaskBreakpoint | null
+}
+
+interface RoundStreamState {
+  toolCallDeltas: ToolCallDelta[]
+  roundThinkingBlocks: AnthropicThinkingBlock[]
+  roundText: string
+  roundReasoningContent: string
+  streamError?: Error
+  roundUsage?: LlmUsage
+}
+
+async function persistTaskBreakpointSafely(
+  projectPath: string | undefined,
+  taskBreakpoint: TaskBreakpoint | null,
+): Promise<void> {
+  /* v8 ignore next -- 台账 runner.ts L155：唯一调用点在 taskBreakpoint 为真时进入，而 taskBreakpoint 仅由 projectPath 为真时创建，故两个操作数在调用时恒为真 */
+  if (!projectPath || !taskBreakpoint) return
+  try {
+    await saveTaskBreakpoint(projectPath, taskBreakpoint)
+  } catch {
+    // 断点保存失败不应中断当前 AI 会话
+  }
+}
+
+async function clearPersistedBreakpointSafely(projectPath: string | undefined): Promise<void> {
+  if (!projectPath) return
+  try {
+    await clearTaskBreakpoint(projectPath)
+  } catch {
+    // clearTaskBreakpoint 内部已吞掉错误，这里保持双保险
+  }
+}
+
+function refreshRequiredToolDiagnostics(ctx: AgentRunContext): void {
+  const diagnostics = ctx.record.requiredToolDiagnostics
+  if (!diagnostics) return
+  diagnostics.satisfiedTools = [...ctx.satisfiedRequiredTools]
+  diagnostics.missingTools = ctx.requiredTools.filter(
+    (name) => !ctx.satisfiedRequiredTools.has(name),
+  )
+}
+
+function missingRequiredToolsForContext(ctx: AgentRunContext, toolsEnabled: boolean): string[] {
+  return missingRequiredToolsOnce({
+    requiredToolsOnce: ctx.requiredTools,
+    availableToolNames: ctx.config.tools
+      .filter((tool) => tool.category !== "virtual")
+      .map((tool) => tool.name),
+    calledToolNames: ctx.satisfiedRequiredTools,
+    toolsEnabled,
+  })
+}
+
+function cancelAbortedAgentRun(record: AgentRunRecord, callbacks: AgentRunCallbacks): AgentRunRecord {
+  for (const tc of record.toolCalls) {
+    if (tc.status === "running") {
+      tc.status = "cancelled"
+      tc.finishedAt = Date.now()
+      callbacks.onToolEvent?.({
+        type: "cancelled",
+        callId: tc.id,
+        name: tc.name,
+        params: tc.params,
+        timestamp: tc.finishedAt,
+      })
+    }
+  }
+  callbacks.onError(new Error("操作已取消"))
+  return record
+}
+
+async function attemptRequiredToolFallbackForRun(
+  ctx: AgentRunContext,
+): Promise<"success" | "error" | "unavailable"> {
+  if (ctx.fallbackConvergenceChecked) return "unavailable"
+  ctx.fallbackConvergenceChecked = true
+  const toolsEnabled = ctx.config.tools.some((tool) => tool.category !== "virtual")
+  const missing = missingRequiredToolsForContext(ctx, toolsEnabled)
+  refreshRequiredToolDiagnostics(ctx)
+  if (missing.length === 0) return "success"
+
+  const fallback = await executeRequiredToolFallback({
+    missingTools: missing,
+    taskGoal: ctx.taskGoal,
+    registry: ctx.registry,
+    callbacks: { ...ctx.callbacks },
+    record: ctx.record,
+    signal: ctx.signal,
+  })
+  const diagnostics = ctx.record.requiredToolDiagnostics
+  if (!fallback.attempted) {
+    if (diagnostics) diagnostics.fallbackStatus = "unavailable"
+    return "unavailable"
+  }
+  if (diagnostics) {
+    diagnostics.fallbackAttempted = true
+    diagnostics.fallbackTool = fallback.toolName
+  }
+  if (fallback.error) {
+    if (diagnostics) {
+      diagnostics.fallbackStatus = "error"
+      diagnostics.fallbackError = fallback.error.message
+    }
+    refreshRequiredToolDiagnostics(ctx)
+    await clearPersistedBreakpointSafely(ctx.projectPath)
+    ctx.callbacks.onError(fallback.error)
+    return "error"
+  }
+
+  fallback.satisfiedTools.forEach((name) => ctx.satisfiedRequiredTools.add(name))
+  refreshRequiredToolDiagnostics(ctx)
+  if (diagnostics) diagnostics.fallbackStatus = "success"
+  if (fallback.finalContent) {
+    ctx.finalText = fallback.finalContent
+    ctx.record.finalText = ctx.finalText
+    await clearPersistedBreakpointSafely(ctx.projectPath)
+    ctx.callbacks.onDone()
+    return "success"
+  }
+  return missingRequiredToolsForContext(ctx, toolsEnabled).length === 0 ? "success" : "unavailable"
+}
+
+function initAgentRunContext(
+  config: AgentConfig,
+  registry: ToolRegistry,
+  messages: AgentMessage[],
+  callbacks: AgentRunCallbacks,
+  signal?: AbortSignal,
+): AgentRunContext {
+  const record: AgentRunRecord = { toolCalls: [], roundsUsed: 0, finalText: "" }
+  const workingMessages = [...messages]
+  const maxRounds = config.maxRounds || DEFAULT_MAX_ROUNDS
+  const projectPath = config.projectPath
+  const taskGoal =
+    config.taskGoal ||
+    messageContentText([...messages].reverse().find((m) => m.role === "user")?.content ?? "") ||
+    "未命名任务"
+  const taskContract = `## 任务契约\n初始任务目标：${taskGoal.slice(0, 1800)}\n执行过程中不得因历史裁剪丢失该目标；当前用户新要求优先。`
+  const requiredTools = [...new Set((config.requiredToolsOnce ?? []).filter((name) => name.trim()))]
+  if (requiredTools.length > 0) {
+    record.requiredToolDiagnostics = {
+      requiredTools,
+      satisfiedTools: [],
+      missingTools: [...requiredTools],
+      fallbackAttempted: false,
+      provider: config.llmConfig.provider,
+      model: config.modelId?.trim() || config.llmConfig.model,
+      reasoningMode: config.requestOverrides?.reasoning?.mode ?? config.llmConfig.reasoning?.mode ?? "auto",
+      roundsUsed: 0,
+      finishReasons: [],
+      observedToolCalls: [],
+    }
+  }
+  // Wave 1.2: 任务契约下沉到首条 user 消息，保持 static system 前缀逐字节稳定。
+  injectTaskContractIntoFirstUser(workingMessages, taskContract)
+  const evidenceLedger = new ToolEvidenceLedger(config.toolResultContextLimit ?? DEFAULT_TOOL_RESULT_CONTEXT_LIMIT)
+  const taskBreakpoint: TaskBreakpoint | null = projectPath
+    ? createTaskBreakpoint({ taskGoal, currentStage: "agent_round_1" })
+    : null
+
+  return {
+    config,
+    registry,
+    callbacks,
+    signal,
+    record,
+    workingMessages,
+    finalText: "",
+    maxRounds,
+    projectPath,
+    taskGoal,
+    requiredTools,
+    satisfiedRequiredTools: new Set<string>(),
+    fallbackConvergenceChecked: false,
+    requiredToolNudgesUsed: 0,
+    evidenceLedger,
+    taskBreakpoint,
+  }
+}
+
+function buildRoundStreamCallbacks(
+  round: number,
+  ctx: AgentRunContext,
+): { state: RoundStreamState; streamCallbacks: StreamCallbacks } {
+  const state: RoundStreamState = {
+    toolCallDeltas: [],
+    roundThinkingBlocks: [],
+    roundText: "",
+    roundReasoningContent: "",
+  }
+  const streamCallbacks: StreamCallbacks = {
+    onToken: (t: string) => {
+      state.roundText += t
+    },
+    onReasoningToken: (t: string) => {
+      state.roundReasoningContent += t
+      ctx.callbacks.onReasoningToken?.(t)
+    },
+    onToolCallDelta: (delta: ToolCallDelta) => {
+      state.toolCallDeltas.push(delta)
+      const diagnostics = ctx.record.requiredToolDiagnostics
+      if (!diagnostics) return
+      const existing = diagnostics.observedToolCalls.find(
+        (item) => item.round === round + 1 && item.index === delta.index,
+      )
+      if (existing) {
+        if (delta.name) existing.name = delta.name
+      } else {
+        diagnostics.observedToolCalls.push({
+          round: round + 1,
+          index: delta.index,
+          ...(delta.name ? { name: delta.name } : {}),
+        })
+      }
+    },
+    // 思考块按 content block 的 index 累积：start 建块，text/signature 追加。
+    // signature 可能分多片到达，必须拼完整才能回放。
+    onThinkingDelta: (delta) => {
+      const existing = state.roundThinkingBlocks[delta.index]
+      if (delta.kind === "block_start") {
+        state.roundThinkingBlocks[delta.index] = { ...delta.block }
+        return
+      }
+      if (!existing) return
+      if (delta.kind === "text") {
+        existing.thinking = (existing.thinking ?? "") + delta.text
+        return
+      }
+      existing.signature = (existing.signature ?? "") + delta.signature
+    },
+    onFinishReason: (reason: string) => {
+      const finishReasons = ctx.record.requiredToolDiagnostics?.finishReasons
+      if (finishReasons && finishReasons[finishReasons.length - 1] !== reason) {
+        finishReasons.push(reason)
+      }
+    },
+    onUsage: (usage) => {
+      const snapshot: LlmUsage = {
+        inputTokens: usage.input,
+        outputTokens: usage.output,
+        totalTokens: usage.input + usage.output,
+        ...(usage.cachedInput !== undefined && usage.cachedInput > 0
+          ? { cachedInputTokens: usage.cachedInput }
+          : {}),
+        ...(usage.cacheWriteInput !== undefined && usage.cacheWriteInput > 0
+          ? { cacheWriteInputTokens: usage.cacheWriteInput }
+          : {}),
+      }
+      state.roundUsage = mergeLlmUsageSnapshot(state.roundUsage, snapshot)
+    },
+    onUserMemoryDecision: (decision: { memoryKey: string; action: "accept" | "reject" }) => {
+      if (ctx.record.userMemoryDecision === undefined) {
+        ctx.record.userMemoryDecision = decision as never
+        ctx.callbacks.onUserMemoryDecision?.(decision as never)
+      }
+    },
+    onDone: () => {
+      // stream finished
+    },
+    onError: (err: Error) => {
+      state.streamError = err
+    },
+  }
+  return { state, streamCallbacks }
+}
+
+function isToolUnsupportedError(err: unknown): boolean {
+  const msg = toErrorMessage(err)
+  return /function[\s_.-]*call|tool_choice|tools?\s+(?:is|are)\s+not\s+supported|does\s+not\s+support\s+(?:function|tools?)|unsupported\s+(?:function|tools?|tool_choice)|不支持\s*(?:工具|function\s*call|FunctionCall)/i.test(msg)
+}
+
+async function invokeStreamRoundOnce(
+  ctx: AgentRunContext,
+  round: number,
+  streamCallbacks: StreamCallbacks,
+  requestOverrides: AgentConfig["requestOverrides"],
+): Promise<void> {
+  // maxContextSize is already a token count; the remaining quarter of the
+  // window covers the response and prompt scaffolding.
+  const effectiveContext = getEffectiveMaxContextSize(ctx.config.llmConfig)
+  const internalBudget = Math.max(1, Math.floor(effectiveContext * 0.75))
+  let compacted: AgentMessage[]
+  try {
+    compacted = trimChatMessagesToTokenBudget(
+      ctx.workingMessages as ChatMessage[],
+      internalBudget,
+    ) as AgentMessage[]
+  } catch {
+    // streamChat retries with a 512-token output floor before giving up;
+    // surface a readable reason instead of the bare budget error.
+    throw new Error(
+      "模型上下文不足：当前对话即使压缩后仍放不下系统提示与最新请求。请缩短输入，或在设置中调高该模型的上下文窗口。",
+    )
+  }
+  ctx.workingMessages.splice(0, ctx.workingMessages.length, ...compacted)
+  // Wave 1.2: 多轮工具调用在发送副本上挂滚动尾断点（BP4），不污染 workingMessages 历史状态。
+  const messagesForWire = applyRollingTailCacheBreakpoint(ctx.workingMessages, round)
+  await streamChatManaged(
+    ctx.config.llmConfig,
+    messagesForWire,
+    streamCallbacks,
+    ctx.signal,
+    requestOverrides,
+    { source: "AgentRunner" },
+  )
+}
+
+async function streamRoundWithFallbacks(
+  ctx: AgentRunContext,
+  round: number,
+  state: RoundStreamState,
+  streamCallbacks: StreamCallbacks,
+): Promise<{ terminatedRecord?: AgentRunRecord; hasOpenaiTools: boolean }> {
+  const toolsAllowed = isFunctionCallingEnabled(ctx.config.llmConfig) && ctx.config.tools.length > 0
+  const wireTools = toolsAllowed ? toOpenAITools(ctx.config.tools) : []
+  let openaiTools = wireTools.length > 0 ? wireTools : undefined
+  let attemptedToolsFallback = false
+  const buildRequestOverrides = (baseOverrides = ctx.config.requestOverrides) =>
+    openaiTools
+      ? { ...baseOverrides, tools: openaiTools, toolChoice: "auto" as const }
+      : baseOverrides
+  let requestOverrides = buildRequestOverrides()
+
+  const failToolsUnsupported = () => {
+    ctx.callbacks.onError(new ModelDoesNotSupportToolsError())
+    return { terminatedRecord: ctx.record, hasOpenaiTools: Boolean(openaiTools) }
+  }
+  const resetRoundBuffer = () => {
+    state.roundText = ""
+    state.roundReasoningContent = ""
+    state.roundThinkingBlocks.length = 0
+    state.toolCallDeltas.length = 0
+    state.streamError = undefined
+    state.roundUsage = undefined
+  }
+  const retryWithoutTools = async () => {
+    attemptedToolsFallback = true
+    openaiTools = undefined
+    resetRoundBuffer()
+    requestOverrides = buildRequestOverrides(ctx.config.requestOverrides)
+    await invokeStreamRoundOnce(ctx, round, streamCallbacks, requestOverrides)
+  }
+
+  try {
+    await invokeStreamRoundOnce(ctx, round, streamCallbacks, requestOverrides)
+  } catch (err) {
+    if (openaiTools && isToolUnsupportedError(err)) {
+      try {
+        await retryWithoutTools()
+      } catch {
+        return failToolsUnsupported()
+      }
+    } else {
+      ctx.callbacks.onError(err instanceof Error ? err : new Error(String(err)))
+      return { terminatedRecord: ctx.record, hasOpenaiTools: Boolean(openaiTools) }
+    }
+  }
+
+  if (state.streamError && openaiTools && isToolUnsupportedError(state.streamError)) {
+    try {
+      await retryWithoutTools()
+    } catch {
+      return failToolsUnsupported()
+    }
+  }
+
+  if (
+    state.streamError &&
+    isReasoningOnlyResponseError(state.streamError) &&
+    !isReasoningDisabled(ctx.config.llmConfig, requestOverrides)
+  ) {
+    state.roundText = ""
+    state.roundReasoningContent = ""
+    state.toolCallDeltas.length = 0
+    state.streamError = undefined
+    state.roundUsage = undefined
+    requestOverrides = buildRequestOverrides(withReasoningDisabled(ctx.config.requestOverrides))
+    try {
+      await invokeStreamRoundOnce(ctx, round, streamCallbacks, requestOverrides)
+    } catch (err) {
+      ctx.callbacks.onError(err instanceof Error ? err : new Error(String(err)))
+      return { terminatedRecord: ctx.record, hasOpenaiTools: Boolean(openaiTools) }
+    }
+  }
+
+  if (state.roundUsage) {
+    ctx.record.lastRequestUsage = { ...state.roundUsage }
+    ctx.record.usage = addLlmUsage(ctx.record.usage, state.roundUsage)
+  }
+
+  if (state.streamError) {
+    if (attemptedToolsFallback) {
+      return failToolsUnsupported()
+    }
+    // Token-limit truncation: keep the partial round text so callers
+    // can show it and offer continuation, instead of dropping the
+    // whole round on the floor.
+    if (
+      isOutputTruncatedError(state.streamError) &&
+      state.toolCallDeltas.length === 0 &&
+      state.roundText.trim()
+    ) {
+      ctx.finalText = state.roundText
+      ctx.record.finalText = ctx.finalText
+      ctx.callbacks.onText(state.roundText)
+    }
+    ctx.callbacks.onError(state.streamError)
+    return { terminatedRecord: ctx.record, hasOpenaiTools: Boolean(openaiTools) }
+  }
+
+  return { hasOpenaiTools: Boolean(openaiTools) }
+}
+
+function parseRoundToolCalls(
+  ctx: AgentRunContext,
+  state: RoundStreamState,
+  hasOpenaiTools: boolean,
+): LlmToolCall[] {
+  // Check for tool calls (native deltas, or text JSON for cursor-cli bridge)
+  let toolCalls = accumulateToolCalls(state.toolCallDeltas)
+  if (
+    toolCalls.length === 0 &&
+    hasOpenaiTools &&
+    providerUsesTextToolCalls(ctx.config.llmConfig.provider)
+  ) {
+    const parsed = parseTextToolCalls(
+      state.roundText,
+      new Set(
+        ctx.config.tools
+          .filter((tool) => tool.category !== "virtual")
+          .map((tool) => tool.name),
+      ),
+    )
+    if (parsed.toolCalls.length > 0) {
+      toolCalls = parsed.toolCalls
+      state.roundText = parsed.residualText
+    }
+  }
+  return toolCalls
+}
+
+async function handleNoToolCallsRound(
+  ctx: AgentRunContext,
+  state: RoundStreamState,
+  round: number,
+  hasOpenaiTools: boolean,
+): Promise<AgentRunRecord | null> {
+  const missingRequired = missingRequiredToolsForContext(ctx, hasOpenaiTools)
+  refreshRequiredToolDiagnostics(ctx)
+  if (missingRequired.length > 0) {
+    // DEC-R1=A + RVF-02：nudge 先、兜底后，但 nudge 有预算上限。
+    const isLastRound = round >= ctx.maxRounds - 1
+    const nudgeBudgetExhausted = ctx.requiredToolNudgesUsed >= REQUIRED_TOOL_NUDGE_MAX
+    if (isLastRound || nudgeBudgetExhausted) {
+      const fallbackOutcome = await attemptRequiredToolFallbackForRun(ctx)
+      if (fallbackOutcome === "success" || fallbackOutcome === "error") return ctx.record
+      await clearPersistedBreakpointSafely(ctx.projectPath)
+      ctx.callbacks.onError(new RequiredToolsNotCalledError(missingRequired))
+      return ctx.record
+    }
+    const nudgeThinking = collectThinkingBlocks(state.roundThinkingBlocks)
+    if (state.roundText.trim() || state.roundReasoningContent.trim() || nudgeThinking.length > 0) {
+      ctx.workingMessages.push({
+        role: "assistant",
+        content: state.roundText || "",
+        ...(state.roundReasoningContent.trim() ? { reasoning_content: state.roundReasoningContent } : {}),
+        ...(nudgeThinking.length > 0 ? { thinking_blocks: nudgeThinking } : {}),
+      })
+    }
+    // nudge 尽量并入尾部已有的 system，保证协议级不变量「system 不紧跟 system」。
+    const nudgeContent = buildRequiredToolNudgeMessage(missingRequired)
+    const lastMessage = ctx.workingMessages[ctx.workingMessages.length - 1]
+    if (lastMessage && lastMessage.role === "system" && typeof lastMessage.content === "string") {
+      lastMessage.content = `${lastMessage.content}\n\n${nudgeContent}`
+    } else {
+      ctx.workingMessages.push({ role: "system", content: nudgeContent })
+    }
+    ctx.requiredToolNudgesUsed += 1
+    return null
+  }
+
+  ctx.finalText = state.roundText
+  ctx.record.finalText = ctx.finalText
+  if (state.roundText) ctx.callbacks.onText(state.roundText)
+  await clearPersistedBreakpointSafely(ctx.projectPath)
+  ctx.callbacks.onDone()
+  return ctx.record
+}
+
+function recordAssistantToolCallMessage(
+  ctx: AgentRunContext,
+  state: RoundStreamState,
+  toolCalls: LlmToolCall[],
+  round: number,
+): void {
+  // Add assistant message with tool calls.
+  // 只回传非空思考：DeepSeek thinking 把空串当成没传，会 400。
+  const thinkingBlocks = collectThinkingBlocks(state.roundThinkingBlocks)
+  const assistantMsg: AgentMessage = {
+    role: "assistant",
+    content: state.roundText || "",
+    tool_calls: toolCalls.map((c) => ({
+      id: c.id ?? `tc-${Date.now()}-${c.function.name}`,
+      type: "function" as const,
+      function: c.function,
+    })),
+    ...(state.roundReasoningContent.trim() ? { reasoning_content: state.roundReasoningContent } : {}),
+    ...(thinkingBlocks.length > 0 ? { thinking_blocks: thinkingBlocks } : {}),
+  }
+  logReasoningReplay("agent.round.tool_assistant", {
+    round: round + 1,
+    contentLen: (state.roundText || "").length,
+    reasoningLen: state.roundReasoningContent.length,
+    toolNames: toolCalls.map((call) => call.function.name),
+    workingMessageCount: ctx.workingMessages.length + 1,
+  })
+  ctx.workingMessages.push(assistantMsg)
+}
+
+function prepareRoundToolCalls(toolCalls: LlmToolCall[], registry: ToolRegistry) {
+  return toolCalls.map((tc) => {
+    const toolName = tc.function.name
+    let params: Record<string, unknown> = {}
+    let argumentError = ""
+    try {
+      const parsed = JSON.parse(tc.function.arguments || "{}")
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        argumentError = "工具参数必须是 JSON 对象"
+      } else {
+        params = parsed as Record<string, unknown>
+      }
+    } catch (error) {
+      argumentError = `工具参数不是合法 JSON：${toErrorMessage(error)}`
+    }
+    const registeredTool = registry.get(toolName)
+    const parallelSafeRead = Boolean(
+      !argumentError
+      && registeredTool
+      && registeredTool.category === "read"
+      && registeredTool.permission !== "confirm"
+      && !registeredTool.finalizesRun,
+    )
+    return { tc, toolName, params, argumentError, registeredTool, parallelSafeRead }
+  })
+}
+
+async function executePreparedToolCalls(
+  ctx: AgentRunContext,
+  toolCalls: LlmToolCall[],
+  round: number,
+): Promise<string> {
+  // Execute tool calls: 连续只读且免确认非终结工具并发调度（并发度 <= 4），
+  // 其余工具与边界保持严格串行 barrier，结果按原始调用顺序提交。
+  const preparedCalls = prepareRoundToolCalls(toolCalls, ctx.registry)
+  let deliveredFinalContent = ""
+
+  const commitExecuted = async (
+    item: (typeof preparedCalls)[number],
+    executed: Awaited<ReturnType<typeof executeAgentTool>>,
+  ) => {
+    ctx.record.toolCalls.push(executed.record)
+    if (ctx.taskBreakpoint) {
+      const usedTools = ctx.taskBreakpoint.usedTools.includes(item.toolName)
+        ? ctx.taskBreakpoint.usedTools
+        : [...ctx.taskBreakpoint.usedTools, item.toolName]
+      ctx.taskBreakpoint = updateBreakpointStage(
+        { ...ctx.taskBreakpoint, usedTools },
+        `agent_round_${round + 1}`,
+        `tool:${item.toolName}`,
+      )
+      await persistTaskBreakpointSafely(ctx.projectPath, ctx.taskBreakpoint)
+    }
+    if (isRequiredToolExecutionFulfilled(item.registeredTool, executed)) {
+      ctx.satisfiedRequiredTools.add(item.toolName)
+      refreshRequiredToolDiagnostics(ctx)
+    }
+    if (
+      executed.record.status === "done"
+      && executed.finalContent?.trim()
+      && item.registeredTool?.finalizesRun
+    ) {
+      deliveredFinalContent = executed.finalContent.trim()
+    }
+    ctx.workingMessages.push({
+      role: "tool",
+      content: ctx.evidenceLedger.format(item.toolName, item.params, executed.responseText),
+      tool_call_id: item.tc.id,
+      name: item.toolName,
+    })
+  }
+
+  for (let i = 0; i < preparedCalls.length;) {
+    const head = preparedCalls[i]!
+    if (!head.parallelSafeRead) {
+      const executed = head.argumentError
+        ? rejectAgentToolCall(
+            { id: head.tc.id ?? "", name: head.toolName },
+            `错误: ${head.argumentError}`,
+            ctx.callbacks,
+          )
+        : await executeAgentTool(
+            { id: head.tc.id ?? "", name: head.toolName, arguments: head.params } satisfies ToolCall,
+            ctx.registry,
+            { ...ctx.callbacks },
+            ctx.signal,
+          )
+      await commitExecuted(head, executed)
+      i += 1
+      continue
+    }
+
+    let end = i + 1
+    while (end < preparedCalls.length && preparedCalls[end]!.parallelSafeRead) {
+      end += 1
+    }
+    const batch = preparedCalls.slice(i, end)
+    const executedBatch = batch.length === 1
+      ? [
+          await executeAgentTool(
+            { id: batch[0]!.tc.id ?? "", name: batch[0]!.toolName, arguments: batch[0]!.params } satisfies ToolCall,
+            ctx.registry,
+            { ...ctx.callbacks },
+            ctx.signal,
+          ),
+        ]
+      : await runWithConcurrencyLimit(batch, MAX_READ_TOOL_CONCURRENCY, (item) =>
+          executeAgentTool(
+            { id: item.tc.id ?? "", name: item.toolName, arguments: item.params } satisfies ToolCall,
+            ctx.registry,
+            { ...ctx.callbacks },
+            ctx.signal,
+          ),
+        )
+    for (let k = 0; k < batch.length; k += 1) {
+      await commitExecuted(batch[k]!, executedBatch[k]!)
+    }
+    i = end
+  }
+
+  return deliveredFinalContent
+}
+
 export class AgentRunner {
   async run(
     config: AgentConfig,
@@ -189,635 +848,70 @@ export class AgentRunner {
     callbacks: AgentRunCallbacks,
     signal?: AbortSignal,
   ): Promise<AgentRunRecord> {
-    const record: AgentRunRecord = { toolCalls: [], roundsUsed: 0, finalText: "" }
-    const workingMessages = [...messages]
-    let finalText = ""
-    const maxRounds = config.maxRounds || DEFAULT_MAX_ROUNDS
-    const projectPath = config.projectPath
-    const taskGoal =
-      config.taskGoal ||
-      messageContentText([...messages].reverse().find((m) => m.role === "user")?.content ?? "") ||
-      "未命名任务"
-    const taskContract = `## 任务契约\n初始任务目标：${taskGoal.slice(0, 1800)}\n执行过程中不得因历史裁剪丢失该目标；当前用户新要求优先。`
-    const requiredTools = [...new Set((config.requiredToolsOnce ?? []).filter((name) => name.trim()))]
-    const satisfiedRequiredTools = new Set<string>()
-    let fallbackConvergenceChecked = false
-    /** 已注入的必调工具 nudge 次数；受 REQUIRED_TOOL_NUDGE_MAX 约束。 */
-    let requiredToolNudgesUsed = 0
-    if (requiredTools.length > 0) {
-      record.requiredToolDiagnostics = {
-        requiredTools,
-        satisfiedTools: [],
-        missingTools: [...requiredTools],
-        fallbackAttempted: false,
-        provider: config.llmConfig.provider,
-        model: config.modelId?.trim() || config.llmConfig.model,
-        reasoningMode: config.requestOverrides?.reasoning?.mode ?? config.llmConfig.reasoning?.mode ?? "auto",
-        roundsUsed: 0,
-        finishReasons: [],
-        observedToolCalls: [],
-      }
-    }
-    // Wave 1.2: 任务契约下沉到首条 user 消息，保持 static system 前缀逐字节稳定。
-    injectTaskContractIntoFirstUser(workingMessages, taskContract)
-    const evidenceLedger = new ToolEvidenceLedger(config.toolResultContextLimit ?? DEFAULT_TOOL_RESULT_CONTEXT_LIMIT)
-    let taskBreakpoint: TaskBreakpoint | null = projectPath
-      ? createTaskBreakpoint({
-          taskGoal,
-          currentStage: "agent_round_1",
-        })
-      : null
+    const ctx = initAgentRunContext(config, registry, messages, callbacks, signal)
 
-    const persistTaskBreakpoint = async () => {
-      /* v8 ignore next -- 台账 runner.ts L155：唯一调用点在 L234 的 `if (taskBreakpoint)` 内，而 taskBreakpoint 仅由 projectPath 为真时创建（L147），故两个操作数在调用时恒为真 */
-      if (!projectPath || !taskBreakpoint) return
-      try {
-        await saveTaskBreakpoint(projectPath, taskBreakpoint)
-      } catch {
-        // 断点保存失败不应中断当前 AI 会话
-      }
+    if (ctx.taskBreakpoint) {
+      await persistTaskBreakpointSafely(ctx.projectPath, ctx.taskBreakpoint)
     }
 
-    const clearPersistedBreakpoint = async () => {
-      if (!projectPath) return
-      try {
-        await clearTaskBreakpoint(projectPath)
-      } catch {
-        // clearTaskBreakpoint 内部已吞掉错误，这里保持双保险
-      }
+    if (ctx.config.forceRequiredToolsImmediately && ctx.requiredTools.length > 0) {
+      const outcome = await attemptRequiredToolFallbackForRun(ctx)
+      if (outcome === "success" || outcome === "error") return ctx.record
     }
 
-    const refreshRequiredToolDiagnostics = () => {
-      const diagnostics = record.requiredToolDiagnostics
-      if (!diagnostics) return
-      diagnostics.satisfiedTools = [...satisfiedRequiredTools]
-      diagnostics.missingTools = requiredTools.filter((name) => !satisfiedRequiredTools.has(name))
-    }
-
-    const missingRequiredTools = () => missingRequiredToolsOnce({
-      requiredToolsOnce: requiredTools,
-      availableToolNames: config.tools
-        .filter((tool) => tool.category !== "virtual")
-        .map((tool) => tool.name),
-      calledToolNames: satisfiedRequiredTools,
-      toolsEnabled: config.tools.some((tool) => tool.category !== "virtual"),
-    })
-
-    const attemptRequiredToolFallback = async (): Promise<"success" | "error" | "unavailable"> => {
-      if (fallbackConvergenceChecked) return "unavailable"
-      fallbackConvergenceChecked = true
-      const missing = missingRequiredTools()
-      refreshRequiredToolDiagnostics()
-      if (missing.length === 0) return "success"
-
-      const fallback = await executeRequiredToolFallback({
-        missingTools: missing,
-        taskGoal,
-        registry,
-        callbacks: { ...callbacks },
-        record,
-        signal,
-      })
-      const diagnostics = record.requiredToolDiagnostics
-      if (!fallback.attempted) {
-        if (diagnostics) diagnostics.fallbackStatus = "unavailable"
-        return "unavailable"
-      }
-      if (diagnostics) {
-        diagnostics.fallbackAttempted = true
-        diagnostics.fallbackTool = fallback.toolName
-      }
-      if (fallback.error) {
-        if (diagnostics) {
-          diagnostics.fallbackStatus = "error"
-          diagnostics.fallbackError = fallback.error.message
-        }
-        refreshRequiredToolDiagnostics()
-        await clearPersistedBreakpoint()
-        callbacks.onError(fallback.error)
-        return "error"
+    for (let round = 0; round < ctx.maxRounds; round++) {
+      ctx.record.roundsUsed = round + 1
+      if (ctx.record.requiredToolDiagnostics) {
+        ctx.record.requiredToolDiagnostics.roundsUsed = ctx.record.roundsUsed
       }
 
-      fallback.satisfiedTools.forEach((name) => satisfiedRequiredTools.add(name))
-      refreshRequiredToolDiagnostics()
-      if (diagnostics) diagnostics.fallbackStatus = "success"
-      if (fallback.finalContent) {
-        finalText = fallback.finalContent
-        record.finalText = finalText
-        await clearPersistedBreakpoint()
-        callbacks.onDone()
-        return "success"
-      }
-      return missingRequiredTools().length === 0 ? "success" : "unavailable"
-    }
-
-    if (taskBreakpoint) {
-      await persistTaskBreakpoint()
-    }
-
-    if (config.forceRequiredToolsImmediately && requiredTools.length > 0) {
-      const outcome = await attemptRequiredToolFallback()
-      if (outcome === "success" || outcome === "error") return record
-    }
-
-    for (let round = 0; round < maxRounds; round++) {
-      record.roundsUsed = round + 1
-      if (record.requiredToolDiagnostics) {
-        record.requiredToolDiagnostics.roundsUsed = record.roundsUsed
+      if (ctx.signal?.aborted) {
+        return cancelAbortedAgentRun(ctx.record, ctx.callbacks)
       }
 
-      if (signal?.aborted) {
-        for (const tc of record.toolCalls) {
-          if (tc.status === "running") {
-            tc.status = "cancelled"
-            tc.finishedAt = Date.now()
-            callbacks.onToolEvent?.({
-              type: "cancelled",
-              callId: tc.id,
-              name: tc.name,
-              params: tc.params,
-              timestamp: tc.finishedAt,
-            })
-          }
-        }
-        callbacks.onError(new Error("操作已取消"))
-        return record
+      const { state, streamCallbacks } = buildRoundStreamCallbacks(round, ctx)
+      const streamResult = await streamRoundWithFallbacks(ctx, round, state, streamCallbacks)
+      if (streamResult.terminatedRecord) {
+        return streamResult.terminatedRecord
       }
 
-      const toolCallDeltas: ToolCallDelta[] = []
-      const roundThinkingBlocks: AnthropicThinkingBlock[] = []
-      let roundText = ""
-      let roundReasoningContent = ""
-      let streamError: Error | undefined
-      let roundUsage: LlmUsage | undefined
-
-      const streamCallbacks: StreamCallbacks = {
-        onToken: (t: string) => {
-          roundText += t
-        },
-        onReasoningToken: (t: string) => {
-          roundReasoningContent += t
-          callbacks.onReasoningToken?.(t)
-        },
-        onToolCallDelta: (delta: ToolCallDelta) => {
-          toolCallDeltas.push(delta)
-          const diagnostics = record.requiredToolDiagnostics
-          if (diagnostics) {
-            const existing = diagnostics.observedToolCalls.find(
-              (item) => item.round === round + 1 && item.index === delta.index,
-            )
-            if (existing) {
-              if (delta.name) existing.name = delta.name
-            } else {
-              diagnostics.observedToolCalls.push({
-                round: round + 1,
-                index: delta.index,
-                ...(delta.name ? { name: delta.name } : {}),
-              })
-            }
-          }
-        },
-        // 思考块按 content block 的 index 累积：start 建块，text/signature 追加。
-        // signature 可能分多片到达，必须拼完整才能回放。
-        onThinkingDelta: (delta) => {
-          const existing = roundThinkingBlocks[delta.index]
-          if (delta.kind === "block_start") {
-            roundThinkingBlocks[delta.index] = { ...delta.block }
-            return
-          }
-          if (!existing) return
-          if (delta.kind === "text") {
-            existing.thinking = (existing.thinking ?? "") + delta.text
-            return
-          }
-          existing.signature = (existing.signature ?? "") + delta.signature
-        },
-        onFinishReason: (reason: string) => {
-          const finishReasons = record.requiredToolDiagnostics?.finishReasons
-          if (finishReasons && finishReasons[finishReasons.length - 1] !== reason) {
-            finishReasons.push(reason)
-          }
-        },
-        onUsage: (usage) => {
-          const snapshot: import("../llm-usage").LlmUsage = {
-            inputTokens: usage.input,
-            outputTokens: usage.output,
-            totalTokens: usage.input + usage.output,
-            ...(usage.cachedInput !== undefined && usage.cachedInput > 0
-              ? { cachedInputTokens: usage.cachedInput }
-              : {}),
-            ...(usage.cacheWriteInput !== undefined && usage.cacheWriteInput > 0
-              ? { cacheWriteInputTokens: usage.cacheWriteInput }
-              : {}),
-          }
-          roundUsage = mergeLlmUsageSnapshot(roundUsage, snapshot)
-        },
-        onUserMemoryDecision: (decision: { memoryKey: string; action: "accept" | "reject" }) => {
-          if (record.userMemoryDecision === undefined) {
-            record.userMemoryDecision = decision as never
-            callbacks.onUserMemoryDecision?.(decision as never)
-          }
-        },
-        onDone: () => {
-          // stream finished
-        },
-        onError: (err: Error) => {
-          streamError = err
-        },
-      }
-
-      const toolsAllowed = isFunctionCallingEnabled(config.llmConfig) && config.tools.length > 0
-      const wireTools = toolsAllowed ? toOpenAITools(config.tools) : []
-      let openaiTools = wireTools.length > 0 ? wireTools : undefined
-      let attemptedToolsFallback = false
-      const buildRequestOverrides = (baseOverrides = config.requestOverrides) =>
-        openaiTools
-          ? { ...baseOverrides, tools: openaiTools, toolChoice: "auto" as const }
-          : baseOverrides
-      let requestOverrides = buildRequestOverrides()
-      const isToolUnsupportedError = (err: unknown) => {
-        const msg = toErrorMessage(err)
-        return /function[\s_.-]*call|tool_choice|tools?\s+(?:is|are)\s+not\s+supported|does\s+not\s+support\s+(?:function|tools?)|unsupported\s+(?:function|tools?|tool_choice)|不支持\s*(?:工具|function\s*call|FunctionCall)/i.test(msg)
-      }
-      const failToolsUnsupported = () => {
-        callbacks.onError(new ModelDoesNotSupportToolsError())
-        return record
-      }
-      const streamRound = async () => {
-        // maxContextSize is already a token count; the remaining quarter of the
-        // window covers the response and prompt scaffolding.
-        const effectiveContext = getEffectiveMaxContextSize(config.llmConfig)
-        const internalBudget = Math.max(1, Math.floor(effectiveContext * 0.75))
-        let compacted: AgentMessage[]
-        try {
-          compacted = trimChatMessagesToTokenBudget(
-            workingMessages as ChatMessage[],
-            internalBudget,
-          ) as AgentMessage[]
-        } catch {
-          // streamChat retries with a 512-token output floor before giving up;
-          // surface a readable reason instead of the bare budget error.
-          throw new Error(
-            "模型上下文不足：当前对话即使压缩后仍放不下系统提示与最新请求。请缩短输入，或在设置中调高该模型的上下文窗口。",
-          )
-        }
-        workingMessages.splice(0, workingMessages.length, ...compacted)
-        // Wave 1.2: 多轮工具调用在发送副本上挂滚动尾断点（BP4），不污染 workingMessages 历史状态。
-        const messagesForWire = applyRollingTailCacheBreakpoint(workingMessages, round)
-        await streamChatManaged(config.llmConfig, messagesForWire, streamCallbacks, signal, requestOverrides, { source: "AgentRunner" })
-      }
-      const retryWithoutTools = async () => {
-        attemptedToolsFallback = true
-        openaiTools = undefined
-        roundText = ""
-        roundReasoningContent = ""
-        roundThinkingBlocks.length = 0
-        toolCallDeltas.length = 0
-        streamError = undefined
-        roundUsage = undefined
-        requestOverrides = buildRequestOverrides(config.requestOverrides)
-        await streamRound()
-      }
-      try {
-        await streamRound()
-      } catch (err) {
-        if (openaiTools && isToolUnsupportedError(err)) {
-          try {
-            await retryWithoutTools()
-          } catch {
-            return failToolsUnsupported()
-          }
-        } else {
-          callbacks.onError(err instanceof Error ? err : new Error(String(err)))
-          return record
-        }
-      }
-
-      if (
-        streamError &&
-        openaiTools &&
-        isToolUnsupportedError(streamError)
-      ) {
-        try {
-          await retryWithoutTools()
-        } catch {
-          return failToolsUnsupported()
-        }
-      }
-
-      if (
-        streamError &&
-        isReasoningOnlyResponseError(streamError) &&
-        !isReasoningDisabled(config.llmConfig, requestOverrides)
-      ) {
-        roundText = ""
-        roundReasoningContent = ""
-        toolCallDeltas.length = 0
-        streamError = undefined
-        roundUsage = undefined
-        requestOverrides = buildRequestOverrides(withReasoningDisabled(config.requestOverrides))
-        try {
-          await streamRound()
-        } catch (err) {
-          callbacks.onError(err instanceof Error ? err : new Error(String(err)))
-          return record
-        }
-      }
-
-      if (roundUsage) {
-        record.lastRequestUsage = { ...roundUsage }
-        record.usage = addLlmUsage(record.usage, roundUsage)
-      }
-
-      if (streamError) {
-        if (attemptedToolsFallback) {
-          return failToolsUnsupported()
-        }
-        // Token-limit truncation: keep the partial round text so callers
-        // can show it and offer continuation, instead of dropping the
-        // whole round on the floor.
-        if (
-          isOutputTruncatedError(streamError) &&
-          toolCallDeltas.length === 0 &&
-          roundText.trim()
-        ) {
-          finalText = roundText
-          record.finalText = finalText
-          callbacks.onText(roundText)
-        }
-        callbacks.onError(streamError)
-        return record
-      }
-
-      // Check for tool calls (native deltas, or text JSON for cursor-cli bridge)
-      let toolCalls = accumulateToolCalls(toolCallDeltas)
-      if (
-        toolCalls.length === 0 &&
-        openaiTools &&
-        providerUsesTextToolCalls(config.llmConfig.provider)
-      ) {
-        const parsed = parseTextToolCalls(
-          roundText,
-          new Set(
-            config.tools
-              .filter((tool) => tool.category !== "virtual")
-              .map((tool) => tool.name),
-          ),
-        )
-        if (parsed.toolCalls.length > 0) {
-          toolCalls = parsed.toolCalls
-          roundText = parsed.residualText
-        }
-      }
-
+      const toolCalls = parseRoundToolCalls(ctx, state, streamResult.hasOpenaiTools)
       if (toolCalls.length === 0) {
-        const missingRequired = missingRequiredToolsOnce({
-          requiredToolsOnce: requiredTools,
-          availableToolNames: config.tools
-            .filter((tool) => tool.category !== "virtual")
-            .map((tool) => tool.name),
-          calledToolNames: satisfiedRequiredTools,
-          toolsEnabled: Boolean(openaiTools),
-        })
-        refreshRequiredToolDiagnostics()
-        if (missingRequired.length > 0) {
-          // DEC-R1=A + RVF-02：nudge 先、兜底后，但 nudge 有预算上限。
-          //
-          // 还有 nudge 预算、且还有下一轮可用时，先把模型这一轮的散文交回对话并注入
-          // nudge，让它在下一轮自己补上必调工具；确定性兜底不在这一轮抢先执行 —— 否则
-          // 模型那句散文只进 workingMessages、从不 onText，用户看到的就是「静默代跑」。
-          //
-          // 预算用尽（requiredToolNudgesUsed >= REQUIRED_TOOL_NUDGE_MAX）或确实没有
-          // 下一轮可用（isLastRound）时，才把终稿交给确定性兜底：兜底路径一条都没删，
-          // 只是从「每轮零调用都先兜底」收紧到「预算内先 nudge、预算用尽 / 末轮兜底」。
-          //
-          // 为什么必须封顶：nudge 的下一轮是整章级生成（run_chapter_workflow 的
-          // executeTimeoutMs: 0，无轮内截止）。不封顶时，一个始终零工具调用的模型会白跑
-          // maxRounds 次全量正文（chat 15 轮 / main-control 8 轮），把失败成本从
-          // 「1 轮 + 兜底」放大到「maxRounds 轮 + 兜底」。
-          //
-          // 轮数语义不变：nudge 走的是 continue，仍受 maxRounds 约束，不会多跑一轮；
-          // 兜底也仍然存在，只是提前发生。
-          const isLastRound = round >= maxRounds - 1
-          const nudgeBudgetExhausted = requiredToolNudgesUsed >= REQUIRED_TOOL_NUDGE_MAX
-          if (isLastRound || nudgeBudgetExhausted) {
-            const fallbackOutcome = await attemptRequiredToolFallback()
-            if (fallbackOutcome === "success" || fallbackOutcome === "error") return record
-            await clearPersistedBreakpoint()
-            callbacks.onError(new RequiredToolsNotCalledError(missingRequired))
-            return record
-          }
-          const nudgeThinking = collectThinkingBlocks(roundThinkingBlocks)
-          if (roundText.trim() || roundReasoningContent.trim() || nudgeThinking.length > 0) {
-            workingMessages.push({
-              role: "assistant",
-              content: roundText || "",
-              ...(roundReasoningContent.trim() ? { reasoning_content: roundReasoningContent } : {}),
-              ...(nudgeThinking.length > 0 ? { thinking_blocks: nudgeThinking } : {}),
-            })
-          }
-          // nudge 尽量**并入**尾部已有的 system，而不是无条件再 push 一条。
-          //
-          // 必要性：上面的 assistant push 是有条件的（本轮有文本 / 推理 / 思考块才 push），
-          // 但 nudge 原本无条件 push。模型连续两轮返回空文本且零工具调用时，就会产生
-          // 「…, system, system」。真实 provider 目前不会因此报错（适配层会上提/合并 system），
-          // 但我们保证的协议级不变量「system 不紧跟 system」必须真的成立——
-          // 断言一条会被自己实现打破的不变量，比不写更糟。
-          const nudgeContent = buildRequiredToolNudgeMessage(missingRequired)
-          const lastMessage = workingMessages[workingMessages.length - 1]
-          if (lastMessage && lastMessage.role === "system" && typeof lastMessage.content === "string") {
-            lastMessage.content = `${lastMessage.content}\n\n${nudgeContent}`
-          } else {
-            workingMessages.push({ role: "system", content: nudgeContent })
-          }
-          requiredToolNudgesUsed += 1
-          continue
-        }
-
-        finalText = roundText
-        record.finalText = finalText
-        if (roundText) callbacks.onText(roundText)
-        await clearPersistedBreakpoint()
-        callbacks.onDone()
-        return record
+        const doneRecord = await handleNoToolCallsRound(ctx, state, round, streamResult.hasOpenaiTools)
+        if (doneRecord) return doneRecord
+        continue
       }
 
-      // Add assistant message with tool calls.
-      // 只回传非空思考：DeepSeek thinking 把空串当成没传，会 400。
-      const assistantMsg: AgentMessage = {
-        role: "assistant",
-        content: roundText || "",
-        tool_calls: toolCalls.map((c) => ({ id: c.id ?? `tc-${Date.now()}-${c.function.name}`, type: "function" as const, function: c.function })),
-        ...(roundReasoningContent.trim() ? { reasoning_content: roundReasoningContent } : {}),
-        ...(collectThinkingBlocks(roundThinkingBlocks).length > 0
-          ? { thinking_blocks: collectThinkingBlocks(roundThinkingBlocks) }
-          : {}),
-      }
-      logReasoningReplay("agent.round.tool_assistant", {
-        round: round + 1,
-        contentLen: (roundText || "").length,
-        reasoningLen: roundReasoningContent.length,
-        toolNames: toolCalls.map((call) => call.function.name),
-        workingMessageCount: workingMessages.length + 1,
-      })
-      workingMessages.push(assistantMsg)
-
-      // Execute tool calls: 连续只读且免确认非终结工具并发调度（并发度 <= 4），
-      // 其余工具与边界保持严格串行 barrier，结果按原始调用顺序提交。
-      const saveToolProgress = async (toolName: string) => {
-        if (!taskBreakpoint) return
-        const usedTools = taskBreakpoint.usedTools.includes(toolName)
-          ? taskBreakpoint.usedTools
-          : [...taskBreakpoint.usedTools, toolName]
-        taskBreakpoint = updateBreakpointStage(
-          { ...taskBreakpoint, usedTools },
-          `agent_round_${round + 1}`,
-          `tool:${toolName}`,
-        )
-        await persistTaskBreakpoint()
-      }
-
-      const preparedCalls = toolCalls.map((tc) => {
-        const toolName = tc.function.name
-        let params: Record<string, unknown> = {}
-        let argumentError = ""
-        try {
-          const parsed = JSON.parse(tc.function.arguments || "{}")
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-            argumentError = "工具参数必须是 JSON 对象"
-          } else {
-            params = parsed as Record<string, unknown>
-          }
-        } catch (error) {
-          argumentError = `工具参数不是合法 JSON：${toErrorMessage(error)}`
-        }
-        const registeredTool = registry.get(toolName)
-        const parallelSafeRead = Boolean(
-          !argumentError
-          && registeredTool
-          && registeredTool.category === "read"
-          && registeredTool.permission !== "confirm"
-          && !registeredTool.finalizesRun,
-        )
-        return { tc, toolName, params, argumentError, registeredTool, parallelSafeRead }
-      })
-
-      let deliveredFinalContent = ""
-      const commitExecuted = async (
-        item: (typeof preparedCalls)[number],
-        executed: Awaited<ReturnType<typeof executeAgentTool>>,
-      ) => {
-        record.toolCalls.push(executed.record)
-        await saveToolProgress(item.toolName)
-        if (isRequiredToolExecutionFulfilled(item.registeredTool, executed)) {
-          satisfiedRequiredTools.add(item.toolName)
-          refreshRequiredToolDiagnostics()
-        }
-        if (
-          executed.record.status === "done"
-          && executed.finalContent?.trim()
-          && item.registeredTool?.finalizesRun
-        ) {
-          deliveredFinalContent = executed.finalContent.trim()
-        }
-        workingMessages.push({
-          role: "tool",
-          content: evidenceLedger.format(item.toolName, item.params, executed.responseText),
-          tool_call_id: item.tc.id,
-          name: item.toolName,
-        })
-      }
-
-      for (let i = 0; i < preparedCalls.length;) {
-        const head = preparedCalls[i]!
-        if (!head.parallelSafeRead) {
-          const executed = head.argumentError
-            ? rejectAgentToolCall(
-                { id: head.tc.id ?? "", name: head.toolName },
-                `错误: ${head.argumentError}`,
-                callbacks,
-              )
-            : await executeAgentTool(
-                { id: head.tc.id ?? "", name: head.toolName, arguments: head.params } satisfies ToolCall,
-                registry,
-                { ...callbacks },
-                signal,
-              )
-          await commitExecuted(head, executed)
-          i += 1
-          continue
-        }
-
-        let end = i + 1
-        while (end < preparedCalls.length && preparedCalls[end]!.parallelSafeRead) {
-          end += 1
-        }
-        const batch = preparedCalls.slice(i, end)
-        const executedBatch = batch.length === 1
-          ? [
-              await executeAgentTool(
-                { id: batch[0]!.tc.id ?? "", name: batch[0]!.toolName, arguments: batch[0]!.params } satisfies ToolCall,
-                registry,
-                { ...callbacks },
-                signal,
-              ),
-            ]
-          : await runWithConcurrencyLimit(batch, MAX_READ_TOOL_CONCURRENCY, (item) =>
-              executeAgentTool(
-                { id: item.tc.id ?? "", name: item.toolName, arguments: item.params } satisfies ToolCall,
-                registry,
-                { ...callbacks },
-                signal,
-              ),
-            )
-        for (let k = 0; k < batch.length; k += 1) {
-          await commitExecuted(batch[k]!, executedBatch[k]!)
-        }
-        i = end
-      }
+      recordAssistantToolCallMessage(ctx, state, toolCalls, round)
+      const deliveredFinalContent = await executePreparedToolCalls(ctx, toolCalls, round)
 
       // 优先检查取消信号：即使用户中止前工具已产出终稿事件，仍须严格返回中止态，不得伪装为完成态。
-      if (signal?.aborted) {
-        for (const tc of record.toolCalls) {
-          if (tc.status === "running") {
-            tc.status = "cancelled"
-            tc.finishedAt = Date.now()
-            callbacks.onToolEvent?.({
-              type: "cancelled",
-              callId: tc.id,
-              name: tc.name,
-              params: tc.params,
-              timestamp: tc.finishedAt,
-            })
-          }
-        }
-        callbacks.onError(new Error("操作已取消"))
-        return record
+      if (ctx.signal?.aborted) {
+        return cancelAbortedAgentRun(ctx.record, ctx.callbacks)
       }
 
       // 终结型工具已把终稿交付给用户，再让模型复述一遍只会拖时间并可能改坏正文。
       if (deliveredFinalContent) {
-        finalText = deliveredFinalContent
-        record.finalText = finalText
-        await clearPersistedBreakpoint()
-        callbacks.onDone()
-        return record
+        ctx.finalText = deliveredFinalContent
+        ctx.record.finalText = ctx.finalText
+        await clearPersistedBreakpointSafely(ctx.projectPath)
+        ctx.callbacks.onDone()
+        return ctx.record
       }
-
-      // Continue loop
     }
 
     // Exceeded max rounds
-    const missingAtLimit = missingRequiredTools()
-    refreshRequiredToolDiagnostics()
+    const toolsEnabled = ctx.config.tools.some((tool) => tool.category !== "virtual")
+    const missingAtLimit = missingRequiredToolsForContext(ctx, toolsEnabled)
+    refreshRequiredToolDiagnostics(ctx)
     if (missingAtLimit.length > 0) {
-      const fallbackOutcome = await attemptRequiredToolFallback()
-      if (fallbackOutcome === "success" || fallbackOutcome === "error") return record
-      await clearPersistedBreakpoint()
-      callbacks.onError(new RequiredToolsNotCalledError(missingAtLimit))
-      return record
+      const fallbackOutcome = await attemptRequiredToolFallbackForRun(ctx)
+      if (fallbackOutcome === "success" || fallbackOutcome === "error") return ctx.record
+      await clearPersistedBreakpointSafely(ctx.projectPath)
+      ctx.callbacks.onError(new RequiredToolsNotCalledError(missingAtLimit))
+      return ctx.record
     }
-    callbacks.onError(new Error(`Agent 已达到最大调用轮次（${maxRounds}），请尝试减少引用内容或拆分任务`))
-    return record
+    ctx.callbacks.onError(new Error(`Agent 已达到最大调用轮次（${ctx.maxRounds}），请尝试减少引用内容或拆分任务`))
+    return ctx.record
   }
 }

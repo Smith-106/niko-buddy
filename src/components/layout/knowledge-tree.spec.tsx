@@ -180,7 +180,7 @@ vi.mock("@/lib/novel/delete-source-memory", async (importOriginal) => {
 })
 
 import { KnowledgeTree, RawSourcesSection, BatchExtractScopeDialog } from "./knowledge-tree"
-import { getChapterWriteCoordinator, resetChapterWriteCoordinatorForTests } from "./knowledge-tree-helpers"
+import { getChapterWriteCoordinator, getDirName, getUniquePagePath, resetChapterWriteCoordinatorForTests } from "./knowledge-tree-helpers"
 import { CorruptBatchDraftArtifactError, type BatchExtractQueueState } from "@/lib/novel/snapshot-scanner"
 import zhLocale from "@/i18n/zh.json"
 
@@ -2598,5 +2598,13 @@ describe("KnowledgeTree — U4-02 章节重命名/移卷协调与围栏", () => 
     view.rerender(<BatchExtractScopeDialog open projectPath="/proj" onClose={onClose} />)
     expect(screen.getByTestId("batch-extract-cancel")).toBeDisabled()
     view.unmount()
+  })
+
+  it("knowledge-tree-helpers getDirName 与 getUniquePagePath 覆盖无斜杠及无扩展名冲突", async () => {
+    expect(getDirName("/proj/wiki/a.md")).toBe("/proj/wiki")
+    expect(getDirName("a.md")).toBe("")
+
+    mocks.fileExists.mockImplementation(async (p: string) => p === "/dir/README")
+    await expect(getUniquePagePath("/dir", "README", "/dir/other")).resolves.toBe("/dir/README-2")
   })
 })

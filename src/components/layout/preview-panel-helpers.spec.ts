@@ -1,11 +1,24 @@
 import { describe, expect, it, vi } from "vitest"
 
+const fileExistsMock = vi.hoisted(() => vi.fn(async () => false))
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    fileExists: fileExistsMock,
+  }
+})
+
 import type { FileNode } from "@/types/wiki"
 import {
   CHAPTER_WRITE_KINDS,
   ChapterAdoptionUnavailableError,
   collectRecentChapterFiles,
   createChapterWriteCoordinator,
+  getChapterTitleFromPath,
+  getDirName,
+  getUniqueSiblingPath,
+  updateChapterHeading,
 } from "./preview-panel-helpers"
 
 function node(overrides: Partial<FileNode> & { name: string; path: string }): FileNode {
@@ -188,5 +201,43 @@ describe("ChapterWriteCoordinator — U4-02 重定位协调与 observedSeq 守�
       await expect(staleAAdm.result).rejects.toMatchObject({ reason: "relocated" })
     }
     expect(staleARun).not.toHaveBeenCalled()
+  })
+})
+
+describe("preview-panel-helpers 路径与标题辅助", () => {
+  it("getDirName 处理带目录与无目录路径", () => {
+    expect(getDirName("/p/wiki/chapters/ch1.md")).toBe("/p/wiki/chapters")
+    expect(getDirName("ch1.md")).toBe("")
+  })
+
+  it("getUniqueSiblingPath 覆盖扩展名、无扩展名与全占满回退", async () => {
+    fileExistsMock.mockReset()
+    fileExistsMock.mockResolvedValueOnce(false)
+    await expect(getUniqueSiblingPath("/dir", "ch1.md", "/dir/other.md")).resolves.toBe("/dir/ch1.md")
+
+    await expect(getUniqueSiblingPath("/dir", "ch1.md", "/dir/ch1.md")).resolves.toBe("/dir/ch1.md")
+
+    // 有扩展名且首名被占用 -> 返回 -2
+    fileExistsMock.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    await expect(getUniqueSiblingPath("/dir", "ch1.md", "/dir/other.md")).resolves.toBe("/dir/ch1-2.md")
+
+    // 无扩展名且全数占用 -> 命中时间戳兜底
+    fileExistsMock.mockResolvedValue(true)
+    const fallback = await getUniqueSiblingPath("/dir", "README", "/dir/other")
+    expect(fallback).toMatch(/^\/dir\/README-\d+$/)
+  })
+
+  it("updateChapterHeading 覆盖非空正文、空正文与空标题", () => {
+    expect(updateChapterHeading("---\ntitle: A\n---\n# 旧题\n\n正文段落", "新标题")).toBe(
+      "---\ntitle: A\n---\n# 新标题\n\n正文段落",
+    )
+    expect(updateChapterHeading("# 旧题\n", "新标题")).toBe("# 新标题\n")
+    expect(updateChapterHeading("# 旧题\n\n保留正文", "   ")).toBe("保留正文")
+  })
+
+  it("getChapterTitleFromPath 提取带目录与纯文件名的章节名", () => {
+    expect(getChapterTitleFromPath("/p/chapters/第一章.md")).toBe("第一章")
+    expect(getChapterTitleFromPath("第二章.MD")).toBe("第二章")
+    expect(getChapterTitleFromPath("")).toBe("")
   })
 })

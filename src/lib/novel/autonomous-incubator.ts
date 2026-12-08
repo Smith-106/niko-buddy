@@ -821,6 +821,37 @@ function buildOutlineStageProgress(enableMultiAgent?: boolean) {
   }
 }
 
+async function persistIncubatedDirectorState(
+  pp: string,
+  title: string,
+  genre: string,
+  idea: string,
+  worldBlueprint: WorldBlueprint,
+  characters: IncubatedCharacter[],
+): Promise<void> {
+  // 导演管线持久化兼容：确定性推进 idea → world → character → outline 并落盘 .novel/director-pipeline.json（非致命）
+  const directorIdeaInput: DirectorIdeaInput = {
+    title,
+    genre,
+    coreConflict:
+      worldBlueprint.layers.conflicts?.find((item) => item.trim().length > 0)?.trim()
+      || idea.trim()
+      || `${title}核心冲突`,
+  }
+  const directorState = buildIncubatedDirectorState(directorIdeaInput, worldBlueprint, characters)
+  try {
+    await saveDirectorPersisted(pp, {
+      fileVersion: 1,
+      state: directorState,
+      ideaInput: directorIdeaInput,
+    })
+  } catch (err) {
+    logger.warn("autonomous-incubator", "persist director-pipeline.json failed (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+  }
+}
+
 export async function runAutonomousNovelIncubator(
   options: NovelIncubatorOptions,
 ): Promise<NovelIncubatorResult> {
@@ -949,27 +980,7 @@ export async function runAutonomousNovelIncubator(
   await appendStageMetric(pp, { stage: "incubator:framework-binding", tokenCost: incubatorTokenCost(activeBinding), latencyMs: stageLatencyMs(t0Binding), partial: false, timestamp: new Date().toISOString() })
   recordModuleHit({ path: "src/lib/novel/story-simulation/framework-binding.ts", at: Date.now(), ok: true, detail: `孵化 6/6 框架绑定 ${title}` })
 
-  // 导演管线持久化兼容：确定性推进 idea → world → character → outline 并落盘 .novel/director-pipeline.json（非致命）
-  const directorIdeaInput: DirectorIdeaInput = {
-    title,
-    genre,
-    coreConflict:
-      worldBlueprint.layers.conflicts?.find((item) => item.trim().length > 0)?.trim()
-      || idea.trim()
-      || `${title}核心冲突`,
-  }
-  const directorState = buildIncubatedDirectorState(directorIdeaInput, worldBlueprint, characters)
-  try {
-    await saveDirectorPersisted(pp, {
-      fileVersion: 1,
-      state: directorState,
-      ideaInput: directorIdeaInput,
-    })
-  } catch (err) {
-    logger.warn("autonomous-incubator", "persist director-pipeline.json failed (non-fatal)", {
-      error: toErrorMessage(err),
-    })
-  }
+  await persistIncubatedDirectorState(pp, title, genre, idea, worldBlueprint, characters)
 
   onProgress?.({
     stage: "complete",

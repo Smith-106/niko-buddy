@@ -122,7 +122,7 @@ describe("CORR-001/002: fold_rebuildable colon-parity (ingest == rebuild) — st
     const ingestSrc = readIngestSource()
     expect(ingestSrc).toMatch(/applyCharacterStateChangesToStore\(store, snapshot, registryAliasMaps\(ctx, snapshot\), ctx\)/)
     // E-03 (C-3): fold 纯性 — 调用点注入 foldCtx（显式时间戳全链下传）。
-    expect(ingestSrc).toMatch(/const foldCtx: ProjectionFoldContext = \{[\s\S]*?now: options\.now \?\? new Date\(\)\.toISOString\(\),[\s\S]*?aliasMaps,\r?\n      \}/)
+    expect(ingestSrc).toMatch(/const foldCtx: ProjectionFoldContext = \{[\s\S]*?now: options\.now \?\? new Date\(\)\.toISOString\(\),[\s\S]*?aliasMaps,\r?\n[ \t]*\}/)
   })
 
   it("live ingest foreshadow fold calls applyForeshadowingChangesToStore (no inline fold)", () => {
@@ -257,14 +257,27 @@ describe("CORR-001/002: fold_rebuildable contract — ingest path delegates to s
     // change.search(/[:：]/) inside a for-loop (it now delegates via the registry).
     // arch-risk W4：live ingest 块在 chapter-ingest.ts（非 store-apply）。
     const ingestSrc = readIngestSource()
-    const ingestIdx = ingestSrc.indexOf("const runProjection = async")
-    expect(ingestIdx).toBeGreaterThan(-1)
-    const ingestBlock = ingestSrc.slice(ingestIdx, ingestSrc.indexOf("finally {", ingestIdx))
+    // W24 拆分后快照投影循环迁入 runSnapshotProjectionSuite，并经 executeTrackedProjection
+    // 在 runIngestProjections 的 try...finally 内调用（不变量不变）。
+    const suiteStart = ingestSrc.indexOf("async function runSnapshotProjectionSuite(")
+    const suiteEnd = ingestSrc.indexOf("function resolveCommunitySummaryConfig(", suiteStart)
+    expect(suiteStart).toBeGreaterThan(-1)
+    expect(suiteEnd).toBeGreaterThan(suiteStart)
+    const suiteBlock = ingestSrc.slice(suiteStart, suiteEnd)
+
+    const runStart = ingestSrc.indexOf("export async function runIngestProjections(")
+    const runFinally = ingestSrc.indexOf("finally {", runStart)
+    expect(runStart).toBeGreaterThan(-1)
+    expect(runFinally).toBeGreaterThan(runStart)
+    const runTryBlock = ingestSrc.slice(runStart, runFinally)
+    expect(runTryBlock).toMatch(/await runSnapshotProjectionSuite\(params, state\)/)
+
+    const ingestBlock = `${suiteBlock}\n${runTryBlock}`
     // No inline for-loop with change.search in the live ingest block
     expect(ingestBlock).not.toMatch(/for \(const change of snapshot\.characterStateChanges\)[\s\S]*?change\.search\(\/\[:：\]\/\)/)
     // No inline for-loop with /^(新增伏笔|新增)[:：]/.test in the live ingest block
     expect(ingestBlock).not.toMatch(/for \(const change of snapshot\.foreshadowingChanges\)[\s\S]*?\^\(新增伏笔\|新增\)\[:：\]\.test/)
     // 四路径同源：ingest 遍历块存在且引用注册表
-    expect(ingestBlock).toMatch(/Object\.entries\(PROJECTION_REGISTRY\)/)
+    expect(suiteBlock).toMatch(/Object\.entries\(PROJECTION_REGISTRY\)/)
   })
 })

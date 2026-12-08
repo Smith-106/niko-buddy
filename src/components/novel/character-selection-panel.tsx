@@ -40,6 +40,58 @@ export interface CharacterSelectionPanelProps {
   sortBy?: "importance" | "appearances"
 }
 
+function CharacterSelectionRow({
+  character: c,
+  checked,
+  onToggle,
+}: {
+  character: CharacterSelectionPanelProps["characters"][number]
+  checked: boolean
+  onToggle: (id: string) => void
+}) {
+  return (
+    <li
+      tabIndex={0}
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={c.name}
+      className="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      onClick={() => onToggle(c.id)}
+      onKeyDown={(e) => {
+        // UX-G3-D6: 整行此前鼠标独占；Enter/Space 与 mindmap-views 同口径可达。
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault()
+          onToggle(c.id)
+        }
+      }}
+      data-testid={`character-row-${c.id}`}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={() => onToggle(c.id)}
+        onClick={(e) => e.stopPropagation()}
+        className="h-4 w-4"
+      />
+      <span className="font-medium">{c.name}</span>
+      <span
+        className={`text-xs px-2 py-0.5 rounded ${
+          c.category === "主角"
+            ? "bg-primary text-primary-foreground"
+            : c.category === "配角"
+            ? "bg-secondary text-secondary-foreground"
+            : "bg-muted text-muted-foreground"
+        }`}
+      >
+        {c.category}
+      </span>
+      <span className="text-xs text-muted-foreground ml-auto">
+        {c.appearances} 章 · 重要度 {c.importanceScore}
+      </span>
+    </li>
+  )
+}
+
 export function CharacterSelectionPanel(props: CharacterSelectionPanelProps) {
   const { t } = useTranslation()
   const {
@@ -127,51 +179,14 @@ export function CharacterSelectionPanel(props: CharacterSelectionPanelProps) {
             <p className="p-4 text-center text-muted-foreground">{t("novel.noMatchingCharacter")}</p>
           ) : (
             <ul>
-              {filtered.map((c) => {
-                const checked = selectedIds.includes(c.id)
-                return (
-                  <li
-                    key={c.id}
-                    tabIndex={0}
-                    role="checkbox"
-                    aria-checked={checked}
-                    aria-label={c.name}
-                    className="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                    onClick={() => onToggle(c.id)}
-                    onKeyDown={(e) => {
-                      // UX-G3-D6: 整行此前鼠标独占；Enter/Space 与 mindmap-views 同口径可达。
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault()
-                        onToggle(c.id)
-                      }
-                    }}
-                    data-testid={`character-row-${c.id}`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => onToggle(c.id)}
-                      onClick={(e) => e.stopPropagation()}
-                      className="h-4 w-4"
-                    />
-                    <span className="font-medium">{c.name}</span>
-                    <span
-                      className={`text-xs px-2 py-0.5 rounded ${
-                        c.category === "主角"
-                          ? "bg-primary text-primary-foreground"
-                          : c.category === "配角"
-                          ? "bg-secondary text-secondary-foreground"
-                          : "bg-muted text-muted-foreground"
-                      }`}
-                    >
-                      {c.category}
-                    </span>
-                    <span className="text-xs text-muted-foreground ml-auto">
-                      {c.appearances} 章 · 重要度 {c.importanceScore}
-                    </span>
-                  </li>
-                )
-              })}
+              {filtered.map((c) => (
+                <CharacterSelectionRow
+                  key={c.id}
+                  character={c}
+                  checked={selectedIds.includes(c.id)}
+                  onToggle={onToggle}
+                />
+              ))}
             </ul>
           )}
         </div>

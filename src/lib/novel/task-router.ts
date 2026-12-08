@@ -340,7 +340,6 @@ export function routeTask(userInput: string): TaskRouteResult {
   if (isOpeningChapterRequest(trimmed)) {
     const chapterNumber = extractOpeningChapterNumber(trimmed)
     const extractedParams: Record<string, string> = {}
-    /* v8 ignore next */
     if (hasChapterNumber(chapterNumber)) {
       extractedParams.chapterNumber = String(chapterNumber)
     }

@@ -200,22 +200,32 @@ describe("P2-IMP-14 注册表三方键集等值（CI fail-loud）", () => {
   it("runProjection 实际调用 id 集 ⊆ 注册表键集（字面调用点扫描 + 注册表遍历循环结构）", () => {
     const src = readSource()
     const called = new Set<string>()
-    for (const m of src.matchAll(/runProjection\("([^"]+)"/g)) called.add(m[1]!)
+    // W24 拆分后投影执行器提取为 executeTrackedProjection(state, projection, fn)
+    for (const m of src.matchAll(/executeTrackedProjection\(\s*state,\s*"([^"]+)"/g)) called.add(m[1]!)
     // 字面调用集（非 store 投影：vector/graph/patch/summary/sync）全部入表。
-    expect(called.size).toBeGreaterThan(0)
+    expect(called.size).toBeGreaterThanOrEqual(5)
     for (const id of called) {
-      expect(PROJECTION_REGISTRY[id], `runProjection("${id}") 未入注册表`).toBeTruthy()
+      expect(PROJECTION_REGISTRY[id], `executeTrackedProjection(state, "${id}") 未入注册表`).toBeTruthy()
     }
-    // 9 个 store-fold id 改由注册表遍历循环调用（runProjection(projection, …)）——
+    // 9 个 store-fold id 改由注册表遍历循环调用（executeTrackedProjection(state, projection, …)）——
     // 遍历循环必须存在且以 store 能力四件套为门槛（注册即被 ingest 调用，
     // F5 反向分叉「注册了但没人跑」结构上不可能）。
-    const ingestIdx = src.indexOf("const runProjection = async")
-    expect(ingestIdx).toBeGreaterThan(-1)
-    const ingestBlock = src.slice(ingestIdx, src.indexOf("finally {", ingestIdx))
-    expect(ingestBlock).toMatch(/Object\.entries\(PROJECTION_REGISTRY\)/)
-    expect(ingestBlock).toMatch(/const \{ load, createEmpty, applyToStore, save \} = entry/)
-    expect(ingestBlock).toMatch(/if \(!load \|\| !createEmpty \|\| !applyToStore \|\| !save\) continue/)
-    expect(ingestBlock).toMatch(/await runProjection\(projection, /)
+    const suiteStart = src.indexOf("async function runSnapshotProjectionSuite(")
+    const suiteEnd = src.indexOf("function resolveCommunitySummaryConfig(", suiteStart)
+    expect(suiteStart).toBeGreaterThan(-1)
+    expect(suiteEnd).toBeGreaterThan(suiteStart)
+    const suiteBlock = src.slice(suiteStart, suiteEnd)
+
+    const runStart = src.indexOf("export async function runIngestProjections(")
+    const runFinally = src.indexOf("finally {", runStart)
+    expect(runStart).toBeGreaterThan(-1)
+    expect(runFinally).toBeGreaterThan(runStart)
+    expect(src.slice(runStart, runFinally)).toMatch(/await runSnapshotProjectionSuite\(params, state\)/)
+
+    expect(suiteBlock).toMatch(/Object\.entries\(PROJECTION_REGISTRY\)/)
+    expect(suiteBlock).toMatch(/const \{ load, createEmpty, applyToStore, save \} = entry/)
+    expect(suiteBlock).toMatch(/if \(!load \|\| !createEmpty \|\| !applyToStore \|\| !save\) continue/)
+    expect(suiteBlock).toMatch(/await executeTrackedProjection\(state, projection, /)
     // 行为等值（ingest 实跑账本 ⊇ 9 fold id）见 projection-self-heal.spec.ts 集成用例。
   })
 
@@ -331,13 +341,26 @@ describe("P2-IMP-14 四路径同源遍历注册表（行为等值）", () => {
 
   it("ingest 增量路径遍历注册表（源码扫描：runProjection 循环引用 PROJECTION_REGISTRY 且不再内联 9 段）", () => {
     const src = readSource()
-    const ingestIdx = src.indexOf("const runProjection = async")
-    expect(ingestIdx).toBeGreaterThan(-1)
-    const ingestBlock = src.slice(ingestIdx, src.indexOf("finally {", ingestIdx))
-    expect(ingestBlock).toMatch(/Object\.entries\(PROJECTION_REGISTRY\)/)
-    // 旧版 9 段硬编码 runProjection("cognition"...) 等内联块已收敛到注册表遍历。
+    // W24 拆分后快照投影遍历块位于 runSnapshotProjectionSuite，并在 runIngestProjections try 内调用。
+    const suiteStart = src.indexOf("async function runSnapshotProjectionSuite(")
+    const suiteEnd = src.indexOf("function resolveCommunitySummaryConfig(", suiteStart)
+    expect(suiteStart).toBeGreaterThan(-1)
+    expect(suiteEnd).toBeGreaterThan(suiteStart)
+    const suiteBlock = src.slice(suiteStart, suiteEnd)
+
+    const runStart = src.indexOf("export async function runIngestProjections(")
+    const runFinally = src.indexOf("finally {", runStart)
+    expect(runStart).toBeGreaterThan(-1)
+    expect(runFinally).toBeGreaterThan(runStart)
+    const runTryBlock = src.slice(runStart, runFinally)
+    expect(runTryBlock).toMatch(/await runSnapshotProjectionSuite\(params, state\)/)
+    expect(suiteBlock).toMatch(/Object\.entries\(PROJECTION_REGISTRY\)/)
+
+    const ingestBlock = `${suiteBlock}\n${runTryBlock}`
+    // 旧版 9 段硬编码 runProjection/executeTrackedProjection("cognition"...) 等内联块已收敛到注册表遍历。
     for (const id of ["cognition", "character", "foreshadow", "emotional_arc", "resource_ledger", "subplot_board", "encounter_matrix", "chapter_summaries", "particle_ledger"]) {
       expect(ingestBlock.includes(`runProjection("${id}"`), `ingest 仍内联 ${id} 硬编码块`).toBe(false)
+      expect(ingestBlock.includes(`executeTrackedProjection(state, "${id}"`), `ingest 仍内联 ${id} 硬编码块`).toBe(false)
     }
   })
 

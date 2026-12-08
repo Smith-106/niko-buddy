@@ -1099,3 +1099,59 @@ describe("角色灵魂分页", () => {
     await waitFor(() => expect(screen.getByTestId("pagination-prev")).toBeDisabled())
   })
 })
+
+describe("CharacterAuraView 竞态守卫", () => {
+  it("refresh 途中切换项目会丢弃旧项目灵魂列表响应", async () => {
+    let resolveOldAuras!: (v: CharacterAura[]) => void
+    auraLib.listCharacterAuras.mockImplementationOnce(
+      () => new Promise<CharacterAura[]>((resolve) => { resolveOldAuras = resolve }),
+    )
+    const view = render(<CharacterAuraView />)
+    await switchToCharacterTab()
+    await waitFor(() => expect(auraLib.listCharacterAuras).toHaveBeenCalledWith("E:/Novel"))
+
+    wiki.state.project = { id: "p2", name: "Novel2", path: "E:/Novel2" }
+    auraLib.listCharacterAuras.mockResolvedValueOnce([...auraLib.builtInAuras])
+    view.rerender(<CharacterAuraView />)
+    await waitFor(() => expect(auraLib.listCharacterAuras).toHaveBeenCalledWith("E:/Novel2"))
+
+    await act(async () => {
+      resolveOldAuras([{
+        id: "stale-aura", builtIn: false, name: "旧项目过期魂", category: "旧",
+        sourceNote: "", corpus: "", styleDescription: "旧", behaviorRules: "", boundaries: "", notes: "",
+      }])
+      await Promise.resolve()
+    })
+    expect(screen.queryByText("旧项目过期魂")).not.toBeInTheDocument()
+  })
+
+  it("预览流式返回途中切换项目会丢弃旧项目预览输出", async () => {
+    let finishPreview!: () => void
+    llm.streamChat.mockImplementationOnce(
+      (_c: unknown, _m: unknown, callbacks: { onToken: (t: string) => void; onDone: () => void }) =>
+        new Promise<void>((resolve) => {
+          finishPreview = () => {
+            callbacks.onToken("旧项目过期预览")
+            callbacks.onDone()
+            resolve()
+          }
+        }),
+    )
+    const view = render(<CharacterAuraView />)
+    await switchToCharacterTab()
+    fireEvent.change(screen.getByPlaceholderText("例如：写林烬进入皇城，与太子第一次交锋"), {
+      target: { value: "触发预览" },
+    })
+    fireEvent.click(screen.getByText("预览本次注入"))
+    await waitFor(() => expect(llm.streamChat).toHaveBeenCalledTimes(1))
+
+    wiki.state.project = { id: "p2", name: "Novel2", path: "E:/Novel2" }
+    view.rerender(<CharacterAuraView />)
+
+    await act(async () => {
+      finishPreview()
+      await Promise.resolve()
+    })
+    expect(screen.queryByText("旧项目过期预览")).not.toBeInTheDocument()
+  })
+})

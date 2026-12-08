@@ -501,4 +501,13 @@ describe("invariants", () => {
     expect(chunks[0].headingPath).toBe("# First Top Section")
     expect(chunks[1].headingPath).toBe("# Second Top Section")
   })
+
+  it("keeps a short paragraph intact alongside an oversized paragraph inside one large section", () => {
+    const shortPara = "Short opening paragraph."
+    const oversizedPara = "Sentence one with enough words to force sentence splitting. ".repeat(15).trim()
+    const doc = `# Mixed Section\n${shortPara}\n\n${oversizedPara}`
+    const chunks = chunkMarkdown(doc, { targetChars: 180, maxChars: 240, minChars: 10, overlapChars: 0 })
+    expect(chunks.length).toBeGreaterThan(2)
+    expect(chunks[0].text).toContain(shortPara)
+  })
 })

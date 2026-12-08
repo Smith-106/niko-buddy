@@ -137,35 +137,7 @@ export function BookAnalysisInputDialog({
             </div>
           )}
 
-          {/* 分析深度选择 */}
-          <div className="space-y-2">
-            <Label id="book-analysis-depth-label">{t("bookAnalysis.depth.label")}</Label>
-            <div
-              role="radiogroup"
-              aria-labelledby="book-analysis-depth-label"
-              className="grid grid-cols-1 gap-2 sm:grid-cols-3"
-            >
-              {(["fast", "standard", "deep"] as const).map((option) => {
-                const selected = depth === option
-                return (
-                  <button
-                    key={option}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => handleDepthChange(option)}
-                    className={`rounded-md border px-3 py-2 text-left text-xs transition-colors ${
-                      selected
-                        ? "border-primary bg-primary/10 font-medium text-foreground"
-                        : "border-border bg-background text-muted-foreground hover:bg-muted/60"
-                    }`}
-                  >
-                    {t(`bookAnalysis.depth.${option}`)}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
+          <BookAnalysisDepthSelector depth={depth} onSelect={handleDepthChange} t={t} />
 
           <BookAnalysisCapabilityNote />
         </div>
@@ -178,6 +150,47 @@ export function BookAnalysisInputDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function BookAnalysisDepthSelector({
+  depth,
+  onSelect,
+  t,
+}: {
+  depth: AnalysisDepth
+  onSelect: (nextDepth: AnalysisDepth) => void
+  t: (key: string) => string
+}) {
+  return (
+    <div className="space-y-2">
+      <Label id="book-analysis-depth-label">{t("bookAnalysis.depth.label")}</Label>
+      <div
+        role="radiogroup"
+        aria-labelledby="book-analysis-depth-label"
+        className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+      >
+        {(["fast", "standard", "deep"] as const).map((option) => {
+          const selected = depth === option
+          return (
+            <button
+              key={option}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              onClick={() => onSelect(option)}
+              className={`rounded-md border px-3 py-2 text-left text-xs transition-colors ${
+                selected
+                  ? "border-primary bg-primary/10 font-medium text-foreground"
+                  : "border-border bg-background text-muted-foreground hover:bg-muted/60"
+              }`}
+            >
+              {t(`bookAnalysis.depth.${option}`)}
+            </button>
+          )
+        })}
+      </div>
+    </div>
   )
 }
 

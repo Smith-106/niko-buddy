@@ -368,6 +368,13 @@ describe("RVF-06 章节号取号：标题里的「首章」二字不得劫持目
     expect(routeTask("写开篇，不要写第二章").chapterNumber).toBe(1)
     expect(routeTask("写开篇，不要写第三章").chapterNumber).toBe(1)
   })
+
+  it("写开篇：前置第四章被否定导致取号返回 undefined 时不填充 chapterNumber", () => {
+    const result = routeTask("不要写第四章，先把后面全部节奏彻底理顺后再写开篇")
+    expect(result.intent).toBe("write_chapter")
+    expect(result.chapterNumber).toBeUndefined()
+    expect(result.extractedParams).toEqual({})
+  })
 })
 
 describe("classifyMainControlIntent 主控固定掩码归档", () => {

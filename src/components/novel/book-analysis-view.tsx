@@ -1,6 +1,4 @@
 import { useEffect, useMemo, useState } from "react"
-import { useTranslation } from "react-i18next"
-import { Button } from "@/components/ui/button"
 import { BookAnalysisInputDialog } from "./book-analysis-input-dialog"
 import { BookAnalysisLibraryLayout } from "./book-analysis-library-layout"
 import { BookAnalysisResultViewer } from "./book-analysis-result-viewer"
@@ -10,50 +8,14 @@ import { useBookAnalysisStore } from "@/stores/book-analysis-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { loadDepthPreference, loadDismantlingLibrary, normalizeDismantlingLibrary, saveDepthPreference, saveDismantlingLibrary, toBookAnalysisResult } from "@/lib/novel/character"
 import { resolveModelConfig } from "@/lib/novel/tools"
-import type { BookAnalysisLibraryState, AnalysisDepth, BookAnalysisStage, DismantlingLibrary, SixDimensionProgressItem, SixDimensionStatus, RecognizedCharacter } from "@/lib/novel/character"
+import type { BookAnalysisLibraryState, AnalysisDepth, BookAnalysisStage, DismantlingLibrary, RecognizedCharacter } from "@/lib/novel/character"
 import { toast } from "@/lib/toast"
 import { toErrorMessage } from "@/lib/utils"
-import { BookOpen, Check, Loader2, Plus, X } from "lucide-react"
 import { useCharacterExtraction, type ChapterSelectionData } from "./hooks/use-character-extraction"
 import { useCharacterRecognition } from "./hooks/use-character-recognition"
 import { useLibraryOperations } from "./hooks/use-library-operations"
 
-/** 6 维度状态图标的视觉映射 */
-{/* v8 ignore start */}
-function DimensionStatusIcon({ status }: { status: SixDimensionStatus }) {
-  /* v8 ignore next */
-  if (status === "done") {
-    return <Check className="h-3.5 w-3.5 text-success" />
-  }
-  /* v8 ignore next */
-  if (status === "failed") {
-    return <X className="h-3.5 w-3.5 text-destructive" />
-  }
-  /* v8 ignore next */
-  if (status === "running") {
-    return <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-  }
-  return <span className="h-3.5 w-3.5 inline-block rounded-full border border-muted-foreground/40" />
-}
-{/* v8 ignore stop */}
-
-/** 6 维度状态文字颜色 */
-{/* v8 ignore start */}
-function dimensionTextClass(
-  status: SixDimensionStatus,
-  isCurrent: boolean
-): string {
-  if (status === "running" || isCurrent) return "text-foreground font-medium"
-  /* v8 ignore next */
-  if (status === "done") return "text-muted-foreground"
-  /* v8 ignore next */
-  if (status === "failed") return "text-destructive"
-  return "text-muted-foreground"
-{/* v8 ignore stop */}
-}
-
 export function BookAnalysisView() {
-  const { t } = useTranslation()
   const [inputDialogOpen, setInputDialogOpen] = useState(false)
   const [viewingResultPath, setViewingResultPath] = useState<string | null>(null)
   const [chapterSelectionData, setChapterSelectionData] = useState<ChapterSelectionData | null>(null)
@@ -152,7 +114,6 @@ export function BookAnalysisView() {
   const {
     handleDeepExtract,
     handleSimpleExtract,
-    handleResumeFailedExtraction,
   } = useCharacterExtraction({
     chapterSelectionData,
     setChapterSelectionData,
@@ -423,69 +384,6 @@ export function BookAnalysisView() {
       <>
         {libraryLayout}
         <BookAnalysisVersionHistory projectPath={currentProject?.path ?? ""} />
-        {/* v8 ignore start */}
-        {false && (
-        <div className="flex h-full items-center justify-center p-8">
-        <div className="max-w-md text-center space-y-6">
-          <div className="flex justify-center">
-            <div className="rounded-full bg-primary/10 p-6">
-              <BookOpen className="h-12 w-12 text-primary" />
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <h2 className="text-2xl font-bold">{t("bookAnalysis.title")}</h2>
-            <p className="text-muted-foreground">
-              从小说中提取角色信息，生成可复用的角色技能，添加到自定义灵魂库
-            </p>
-          </div>
-
-          <div className="space-y-3">
-            <div className="text-sm text-muted-foreground space-y-2">
-              <div className="flex items-start gap-2">
-                <div className="rounded-full bg-primary/20 w-6 h-6 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <span className="text-xs font-medium">1</span>
-                </div>
-                <div className="text-left">
-                  <div className="font-medium text-foreground">{t("bookAnalysis.uploadNovel")}</div>
-                  <div>{t("bookAnalysis.uploadHint")}</div>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-2">
-                <div className="rounded-full bg-primary/20 w-6 h-6 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <span className="text-xs font-medium">2</span>
-                </div>
-                <div className="text-left">
-                  <div className="font-medium text-foreground">{t("bookAnalysis.selectScope")}</div>
-                  <div>{t("bookAnalysis.scopeHint")}</div>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-2">
-                <div className="rounded-full bg-primary/20 w-6 h-6 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <span className="text-xs font-medium">3</span>
-                </div>
-                <div className="text-left">
-                  <div className="font-medium text-foreground">{t("bookAnalysis.extractSkills")}</div>
-                  <div>{t("bookAnalysis.extractSkillsHint")}</div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <Button onClick={() => setInputDialogOpen(true)} size="lg" className="w-full">
-            <Plus className="mr-2 h-4 w-4" />
-            选择小说并拆书
-          </Button>
-
-          <div className="text-xs text-muted-foreground">
-            支持本地TXT文件，自动识别章节结构
-          </div>
-        </div>
-        </div>
-        )}
-        {/* v8 ignore stop */}
 
         <BookAnalysisInputDialog
           open={inputDialogOpen}
@@ -513,154 +411,6 @@ export function BookAnalysisView() {
     <div className="flex h-full flex-col">
       {libraryLayout}
       <BookAnalysisVersionHistory projectPath={currentProject?.path ?? ""} />
-      {/* v8 ignore start */}
-      {false && (
-      <div className="hidden">
-      <div className="flex items-center justify-between mb-6">
-        <h2 className="text-2xl font-bold">{t("bookAnalysis.title")}</h2>
-        <Button onClick={() => setInputDialogOpen(true)}>
-          <Plus className="mr-2 h-4 w-4" />
-          拆书作品
-        </Button>
-      </div>
-
-      <div className="space-y-4">
-        {tasks.map((task) => (
-          <div
-            key={task.id}
-            className="border rounded-lg p-4 space-y-3 transition-colors hover:bg-muted/40"
-          >
-            <div
-              role="button"
-              tabIndex={0}
-              className="flex items-start justify-between cursor-pointer focus:outline-none focus:ring-2 focus:ring-primary/30 rounded"
-              onClick={() => setViewingResultPath(task.projectPath)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault()
-                  setViewingResultPath(task.projectPath)
-                }
-              }}
-            >
-              <div>
-                <div className="font-medium">
-                  {task.metadata?.title || t("bookAnalysis.untitledWork", { defaultValue: "未命名作品" })}
-                </div>
-                <div className="text-sm text-muted-foreground">
-                  {t("bookAnalysis.roleExtractAndSkill", { defaultValue: "角色提取与Skill生成" })}
-                </div>
-              </div>
-              <div className="text-sm text-muted-foreground">
-                {task.status === "running" && t("bookAnalysis.statusRunning", { defaultValue: "进行中" })}
-                {task.status === "paused" && t("bookAnalysis.statusPaused", { defaultValue: "已暂停" })}
-                {task.status === "completed" && t("bookAnalysis.statusCompleted", { defaultValue: "已完成" })}
-                {task.status === "error" && t("bookAnalysis.statusError", { defaultValue: "出错" })}
-              </div>
-            </div>
-
-            {task.status === "running" && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">{task.progress.stageLabel}</span>
-                  <span className="font-medium">{task.progress.percentage}%</span>
-                </div>
-                <div className="h-2 bg-secondary rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-primary transition-all duration-300"
-                    style={{ width: `${task.progress.percentage}%` }}
-                  />
-                </div>
-                {task.progress.currentItem && (
-                  <div className="text-xs text-muted-foreground">
-                    {task.progress.currentItem}
-                  </div>
-                )}
-                {/* 6 维度细粒度进度清单（feature/book-analysis-6d-skill） */}
-                {task.progress.dimensions && task.progress.dimensions.length > 0 && (
-                  <div className="mt-2 rounded-md border bg-muted/30 p-2 space-y-1">
-                    <div className="text-xs text-muted-foreground">
-                      {task.progress.currentCharacter
-                        ? `角色「${task.progress.currentCharacter}」的 6 维度`
-                        : "6 维度进度"}
-                    </div>
-                    <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1">
-                      {task.progress.dimensions.map((d: SixDimensionProgressItem) => (
-                        <li
-                          key={d.key}
-                          className={`flex items-center gap-1.5 text-xs ${dimensionTextClass(
-                            d.status,
-                            d.key === task.progress.currentDimension
-                          )}`}
-                        >
-                          <DimensionStatusIcon status={d.status} />
-                          <span className="truncate">{d.label}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {/* 角色识别阶段状态（feature/character-recognition-and-simple-mode） */}
-                {task.progress.recognitionStatus === "heuristic" && (
-                  <p className="text-sm text-muted-foreground">{t("bookAnalysis.heuristicDetecting")}</p>
-                )}
-                {task.progress.recognitionStatus === "llm_scoring" && (
-                  <p className="text-sm text-muted-foreground">{t("bookAnalysis.llmScoring")}</p>
-                )}
-                {task.progress.recognitionStatus === "done" && (
-                  <p className="text-sm text-muted-foreground">
-                    识别出 {task.progress.recognizedCharactersCount ?? 0} 个角色
-                  </p>
-                )}
-                {/* 停止按钮 */}
-                <div className="flex gap-2 mt-3">
-                  <button
-                    onClick={() => cancelTask(task.id)}
-                    className="flex-1 px-3 py-1.5 bg-destructive/10 text-destructive rounded-md hover:bg-destructive/20 transition-colors text-sm font-medium"
-                  >
-                    停止分析
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {task.status === "error" && task.error && (
-              <div className="text-sm text-destructive">
-                {task.error}
-              </div>
-            )}
-
-            {task.status === "completed" && (
-              <div className="flex gap-2 mt-3">
-                <button
-                  type="button"
-                  className="flex-1 px-4 py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors text-sm font-medium"
-                  onClick={() => setViewingResultPath(task.projectPath)}
-                >
-                  {t("bookAnalysis.viewResult", { defaultValue: "查看分析结果" })}
-                </button>
-                {/* feature/network-error-resume：失败角色时显示"继续生成"按钮 */}
-                {(() => {
-                  const failedNames = task.metadata?.failedCharacterNames as string[] | undefined
-                  if (!failedNames || failedNames.length === 0) return null
-                  return (
-                    <button
-                      type="button"
-                      onClick={() => handleResumeFailedExtraction(task.id)}
-                      className="px-4 py-2 bg-warning text-white rounded-md hover:bg-warning/80 transition-colors text-sm font-medium"
-                    >
-                      {t("bookAnalysis.continueGen", { defaultValue: "继续生成" })}（{failedNames.length}）
-                    </button>
-                  )
-                })()}
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-
-      </div>
-      )}
-      {/* v8 ignore stop */}
 
       <BookAnalysisInputDialog
         open={inputDialogOpen}

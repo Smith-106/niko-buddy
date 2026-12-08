@@ -63,8 +63,9 @@ function splitRenderableMarkdown(markdown: string): { rawBlock: string; body: st
 }
 
 function snapshotNumberFromMarkdownPath(path: string): number | null {
-  /* v8 ignore next */
-  const fileName = path.replace(/\\/g, "/").split("/").pop() ?? ""
+  const normalized = path.replace(/\\/g, "/")
+  const slashIndex = normalized.lastIndexOf("/")
+  const fileName = slashIndex >= 0 ? normalized.slice(slashIndex + 1) : normalized
   const outlineMatch = fileName.match(/^outline-(\d+)\.snapshot\.md$/i)
   if (outlineMatch) return -Number(outlineMatch[1])
   const chapterMatch = fileName.match(/^(\d+)\.snapshot\.md$/i)
@@ -365,7 +366,6 @@ export function MemoryCenterView() {
   ) => {
     const token = ++detailTokenRef.current
     const isActive = () => mountedRef.current && detailTokenRef.current === token
-    /* v8 ignore next */
     const parentView = detailView?.kind === "snapshotList" ? detailView : null
     rememberOpenLocation(focusId)
     setError(null)
@@ -446,13 +446,11 @@ export function MemoryCenterView() {
         const { deleteChapterSnapshots } = await import("@/lib/novel/chapter-ingest")
         await deleteChapterSnapshots(project.path, pendingDelete.chapterNumber)
       } else {
-        /* v8 ignore start */
         if (pendingDelete.kind === "file" && pendingDelete.path) {
           await deleteFile(pendingDelete.path)
           setDetailView(null)
           setSelectedMemoryCenterEntry(null)
         }
-        /* v8 ignore stop */
       }
       bumpDataVersion()
       if (pendingDelete.kind === "snapshot") {
@@ -499,9 +497,7 @@ export function MemoryCenterView() {
           </Button>
         ) : (
           <Button size="sm" variant="outline" onClick={() => void refresh()} disabled={loading}>
-            {/* v8 ignore start */}
             <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            {/* v8 ignore stop */}
             {t("novel.memoryCenter.refresh")}
           </Button>
         )}

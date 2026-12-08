@@ -278,6 +278,60 @@ export interface DraftPhaseViewProps {
  * 草稿阶段整列：Tab 条 + 各 Tab 内容体（草稿/报告/时间线/过程观察/传闻/线索）。
  * 纯展示组件：数据与回调全由 props 注入，不订阅 store。
  */
+const DRAFT_PHASE_TABS: readonly { id: DraftViewTab; label: string }[] = [
+  { id: "draft", label: "故事草稿" },
+  { id: "report", label: "推演报告" },
+  { id: "timeline", label: "时间线" },
+  { id: "overview", label: "过程观察" },
+  { id: "rumors", label: "传闻" },
+  { id: "clues", label: "线索" },
+];
+
+function DraftTimelineTab({
+  timelineEvents,
+  t,
+}: {
+  timelineEvents: DraftPhaseViewProps["timelineEvents"];
+  t: ReturnType<typeof useTranslation>["t"];
+}) {
+  return (
+    <div className="h-full overflow-y-auto p-3">
+      <div className="mb-2 text-xs text-muted-foreground">
+        共 {timelineEvents.length} 条事件
+      </div>
+      <div className="space-y-2">
+        {timelineEvents.map((ev) => (
+          <div
+            key={ev.id}
+            className="rounded-md border bg-background/70 p-3 text-sm"
+          >
+            <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
+              <span className="rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary">
+                节点{ev.nodeIndex + 1} · 第{ev.round}轮
+              </span>
+              <span className="text-muted-foreground">
+                {ev.actorName || t("storySimulation.system")}
+              </span>
+              <span className="text-muted-foreground">·</span>
+              <span className="text-muted-foreground">
+                {actionTypeShortLabel(ev.actionType)}
+              </span>
+            </div>
+            <div className="text-sm">
+              {ev.content || t("storySimulation.noContent")}
+            </div>
+          </div>
+        ))}
+        {timelineEvents.length === 0 && (
+          <div className="py-12 text-center text-sm text-muted-foreground">
+            暂无事件
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function DraftPhaseView({
   tab,
   onTabChange,
@@ -298,72 +352,20 @@ export function DraftPhaseView({
     <div className="flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden">
       <div className="shrink-0 border-b px-3 py-2">
         <div className="inline-flex flex-wrap rounded-md border bg-muted/40 p-0.5 text-xs">
-          <button
-            type="button"
-            className={`rounded px-3 py-1.5 ${
-              tab === "draft"
-                ? "bg-background text-foreground elevation-1"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => onTabChange("draft")}
-          >
-            故事草稿
-          </button>
-          <button
-            type="button"
-            className={`rounded px-3 py-1.5 ${
-              tab === "report"
-                ? "bg-background text-foreground elevation-1"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => onTabChange("report")}
-          >
-            推演报告
-          </button>
-          <button
-            type="button"
-            className={`rounded px-3 py-1.5 ${
-              tab === "timeline"
-                ? "bg-background text-foreground elevation-1"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => onTabChange("timeline")}
-          >
-            时间线
-          </button>
-          <button
-            type="button"
-            className={`rounded px-3 py-1.5 ${
-              tab === "overview"
-                ? "bg-background text-foreground elevation-1"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => onTabChange("overview")}
-          >
-            过程观察
-          </button>
-          <button
-            type="button"
-            className={`rounded px-3 py-1.5 ${
-              tab === "rumors"
-                ? "bg-background text-foreground elevation-1"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => onTabChange("rumors")}
-          >
-            传闻
-          </button>
-          <button
-            type="button"
-            className={`rounded px-3 py-1.5 ${
-              tab === "clues"
-                ? "bg-background text-foreground elevation-1"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => onTabChange("clues")}
-          >
-            线索
-          </button>
+          {DRAFT_PHASE_TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`rounded px-3 py-1.5 ${
+                tab === item.id
+                  ? "bg-background text-foreground elevation-1"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              onClick={() => onTabChange(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
@@ -381,40 +383,7 @@ export function DraftPhaseView({
             onViewInterviewHistory={onViewInterviewHistory}
           />
         ) : tab === "timeline" ? (
-          <div className="h-full overflow-y-auto p-3">
-            <div className="mb-2 text-xs text-muted-foreground">
-              共 {timelineEvents.length} 条事件
-            </div>
-            <div className="space-y-2">
-              {timelineEvents.map((ev) => (
-                <div
-                  key={ev.id}
-                  className="rounded-md border bg-background/70 p-3 text-sm"
-                >
-                  <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
-                    <span className="rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary">
-                      节点{ev.nodeIndex + 1} · 第{ev.round}轮
-                    </span>
-                    <span className="text-muted-foreground">
-                      {ev.actorName || t("storySimulation.system")}
-                    </span>
-                    <span className="text-muted-foreground">·</span>
-                    <span className="text-muted-foreground">
-                      {actionTypeShortLabel(ev.actionType)}
-                    </span>
-                  </div>
-                  <div className="text-sm">
-                    {ev.content || t("storySimulation.noContent")}
-                  </div>
-                </div>
-              ))}
-              {timelineEvents.length === 0 && (
-                <div className="py-12 text-center text-sm text-muted-foreground">
-                  暂无事件
-                </div>
-              )}
-            </div>
-          </div>
+          <DraftTimelineTab timelineEvents={timelineEvents} t={t} />
         ) : tab === "overview" ? (
           <div className="h-full overflow-hidden">
             <ProcessDebugPanel debugTraces={debugTraces} />

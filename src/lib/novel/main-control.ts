@@ -42,9 +42,14 @@ import { recordModuleHit } from "./module-heat"
 import {
   DEFAULT_MAX_POST_APPROVAL_CONTINUATIONS,
   createMainControlConfirmController,
-  resolveUniqueContinuationCallId,
   type MainControlConfirmOutcome,
 } from "./main-control-confirm"
+import {
+  buildMainControlContinuationHandler,
+  buildMainControlFinalResult,
+  resolveMainControlEnabledToolNames,
+  resolveMainControlFallbackContext,
+} from "./main-control-helpers"
 import {
   classifyMainControlIntent,
   routeTask,
@@ -808,247 +813,21 @@ function acquireOrVerifyMainControlLease(options: RunMainControlOptions, nowMs: 
   })
 }
 
-export async function runMainControlAgent(options: RunMainControlOptions): Promise<MainControlResult> {
-  const goal = options.goal.trim()
-  if (!goal) {
-    return { ok: false, finalText: "", steps: [], drafts: [], roundsUsed: 0, error: "目标为空" }
-  }
-  const now = options.deps?.now ?? Date.now
-  let ownedLease: LeaseToken | null = null
-  try {
-    ownedLease = acquireOrVerifyMainControlLease(options, now())
-  } catch (err) {
-    return { ok: false, finalText: "", steps: [], drafts: [], roundsUsed: 0, error: toErrorMessage(err) }
-  }
-  let userMcpDispose: (() => Promise<void>) | undefined
-  try {
-  const taskRoute = routeTask(goal)
-  const { outlineConversations, getSkillConfig, getUserSkills, getSelectedSkillsPrompt } =
-    await preloadMainControlRuntimeInputs(options, taskRoute, goal)
-  const { optInNames, optInMcpTools } = assembleOptInMainControlTools(options)
-  const reservedBaseNames = new Set<string>([
-    ...MAIN_CONTROL_TOOLS,
-    ...(options.quality ? MAIN_CONTROL_QUALITY_TOOLS : []),
-    ...(options.runDeepChapterGeneration ? MAIN_CONTROL_DEEP_TOOLS : []),
-    ...optInNames,
-  ])
-  const userMcpRuntime = await loadOptInUserMcpTools(options, reservedBaseNames)
-  userMcpDispose = userMcpRuntime.dispose
-  const registry = options.deps?.registry ?? new ToolRegistry()
-  const runner = options.deps?.runner ?? new AgentRunner()
-  let runConfig: AgentConfig | undefined
-  let runMessages: AgentMessage[] = []
-  let initialCollector!: ReturnType<typeof createMainControlRunCollector>
-
-  const confirmController = createMainControlConfirmController({
-    registry,
-    steps: [],
-    drafts: [],
-    now,
-    onStep: options.onStep,
-    onActivityEvent: (event) => {
-      initialCollector.activities.push(event)
-    },
-    extractDrafts: parseDraftReceipts,
-    continueAfterApproval: options.continueAfterApproval ?? false,
-    maxPostApprovalContinuations:
-      options.maxPostApprovalContinuations ?? DEFAULT_MAX_POST_APPROVAL_CONTINUATIONS,
-    onContinueAfterApproval: async (input) => {
-      if (!runConfig) {
-        return { ok: false, error: "主控续推上下文未就绪" }
-      }
-      const continuationConfig: AgentConfig = {
-        ...runConfig,
-        requiredToolsOnce: undefined,
-        forceRequiredToolsImmediately: undefined,
-      }
-      const priorToolSummaries = input.steps
-        .filter((s) => s.callId !== input.executedStep.callId && (s.status === "done" || s.status === "error"))
-        .slice(-8)
-        .map((s) => `- ${s.name} (${s.status}): ${(s.result ?? s.error ?? "").slice(0, 600)}`)
-        .join("\n")
-      const continuationMessages: AgentMessage[] = [
-        ...runMessages,
-        {
-          role: "user",
-          content: [
-            `用户已批准执行工具 \`${input.call.name}\`（callId: ${input.call.id}），以下是执行结果：`,
-            "",
-            input.executedStep.result ?? "(无输出)",
-            ...(priorToolSummaries ? ["", "此前已完成工具调用上下文：", priorToolSummaries] : []),
-            "",
-            "请基于上述批准执行结果向用户合成清晰的最终分析/答复；如需写入草稿或发起进一步确认操作，仍必须经 confirm 工具发起并遵守 Draft-first，严禁假设自动批准或直写正式章节/正式记忆。",
-          ].join("\n"),
-        },
-      ]
-      const priorStepIds = new Set(input.steps.map((s) => s.callId))
-      const contIdMap = new Map<string, string>()
-      const mapContId = (rawId: string): string => {
-        const mapped = contIdMap.get(rawId)
-        if (mapped) return mapped
-        const unique = resolveUniqueContinuationCallId(
-          rawId,
-          input.continuationIndex,
-          priorStepIds,
-        )
-        priorStepIds.add(unique)
-        contIdMap.set(rawId, unique)
-        return unique
-      }
-      const contCollector = createMainControlRunCollector({
-        now,
-        onStep: options.onStep,
-        onApprovalRequired: (pendingCall) => confirmController.registerPendingCall(pendingCall),
-      })
-      const wrappedCallbacks: AgentRunCallbacks = {
-        ...contCollector.callbacks,
-        onToolCall: (call) => {
-          const mappedId = mapContId(call.id)
-          contCollector.callbacks.onToolCall(
-            mappedId === call.id ? call : { ...call, id: mappedId },
-          )
-        },
-        onToolResult: (toolCallId, result) => {
-          contCollector.callbacks.onToolResult(mapContId(toolCallId), result)
-        },
-        onToolError: (toolCallId, errMsg) => {
-          contCollector.callbacks.onToolError(mapContId(toolCallId), errMsg)
-        },
-        onToolEvent: (event) => {
-          const mappedId = mapContId(event.callId)
-          const mappedParentId = event.parentCallId ? mapContId(event.parentCallId) : undefined
-          contCollector.callbacks.onToolEvent?.({
-            ...event,
-            callId: mappedId,
-            ...(mappedParentId ? { parentCallId: mappedParentId } : {}),
-          })
-        },
-      }
-      const effectiveSignal = input.signal ?? options.signal
-      let contRecord: AgentRunRecord | undefined
-      try {
-        contRecord = await runner.run(
-          continuationConfig,
-          registry,
-          continuationMessages,
-          wrappedCallbacks,
-          effectiveSignal,
-        )
-      } catch (err) {
-        contCollector.markError(err)
-      }
-      const mappedContRecord = contRecord
-        ? {
-            ...contRecord,
-            toolCalls: contRecord.toolCalls.map((tc) => {
-              const mappedId = mapContId(tc.id)
-              const mappedParentId = tc.parentCallId ? mapContId(tc.parentCallId) : undefined
-              return {
-                ...tc,
-                id: mappedId,
-                ...(mappedParentId ? { parentCallId: mappedParentId } : {}),
-              }
-            }),
-          }
-        : undefined
-      const contFinalized = contCollector.finalize(mappedContRecord, effectiveSignal)
-      const contDrafts = parseDraftReceipts(
-        contFinalized.steps.filter((s) => s.status === "done").map((s) => s.result ?? ""),
-      )
-      const hasContPending = contFinalized.steps.some(
-        (s) => s.status === "approval_required" || s.status === "running",
-      )
-      return {
-        ok: !contFinalized.error && !effectiveSignal?.aborted && !hasContPending,
-        finalText: contFinalized.finalText,
-        steps: contFinalized.steps,
-        drafts: contDrafts,
-        roundsUsed: contFinalized.roundsUsed,
-        activities: contFinalized.activities,
-        ...(contFinalized.error ? { error: contFinalized.error } : {}),
-      }
-    },
-  })
-
-  initialCollector = createMainControlRunCollector({
-    now,
-    onStep: options.onStep,
-    onApprovalRequired: (call) => confirmController.registerPendingCall(call),
-  })
-  const callbacks = initialCollector.callbacks
-  const deepTools = options.runDeepChapterGeneration ? [...MAIN_CONTROL_DEEP_TOOLS] : []
-  const qualityTools = options.quality ? [...MAIN_CONTROL_QUALITY_TOOLS] : []
-  const allowed = new Set<string>(
-    [
-      ...MAIN_CONTROL_TOOLS,
-      ...qualityTools,
-      ...deepTools,
-      ...optInNames,
-      ...userMcpRuntime.names,
-    ].filter((name) => !DISALLOWED_MAIN_CONTROL_TOOL_SET.has(name)),
-  )
-  // 可选收窄（不扩大）：调用方点名要用的工具子集，未注册的依赖工具自动剔除，
-  // 因此 Draft-first 边界不会被这个参数放宽。目标写入体较小时能显著降低上下文压力。
-  const derivedMask = !options.enabledToolNames && options.intentToolMask
-    ? resolveMainControlToolMask(
-        classifyMainControlIntent(options.goal, { explicitIntent: options.gateIntent }),
-        {
-          enableStage2WriteTools: options.enableStage2WriteTools,
-          enableProjectLifecycleTools: options.enableProjectLifecycleTools,
-          enableAntigravitySubagentTool: options.enableAntigravitySubagentTool,
-          enableClosureTools: options.enableClosureTools,
-          enableReferenceTools: options.enableReferenceTools,
-        },
-      )
-    : undefined
-  const requested = (options.enabledToolNames ?? derivedMask)?.filter((name) => allowed.has(name))
-  const enabledToolNames = options.enabledToolNames
-    ? (requested && requested.length > 0 ? requested : [...allowed])
-    : (requested && requested.length > 0 ? [...requested, ...userMcpRuntime.names] : [...allowed])
-  /**
-   * RV-02：必调兜底的**结构化**来源。
-   *
-   * - 章号：`getFallbackParams().chapterNumber` 优先，缺省回落到装配层已算出的
-   *   `taskRoute.chapterNumber`（路由结构化值，不是文本推断）。
-   * - 计划：`getFallbackParams().planBlueprint` 优先，缺省回落到 `getPlanBlueprint`。
-   * 两个字段都只在有值时才带，避免用 `undefined`/`0` 假填（下游 `chapterNumber ?? 0` 会跑错章）。
-   */
-  const resolveFallbackContext = (): RunChapterWorkflowFallbackContext => {
-    const explicit = options.getFallbackParams?.()
-    const chapterNumber = explicit?.chapterNumber ?? taskRoute.chapterNumber
-    const planBlueprint = explicit?.planBlueprint ?? options.getPlanBlueprint?.()
-    return {
-      ...(typeof chapterNumber === "number" && Number.isFinite(chapterNumber) && chapterNumber > 0
-        ? { chapterNumber }
-        : {}),
-      ...(typeof planBlueprint === "string" && planBlueprint ? { planBlueprint } : {}),
-    }
-  }
-  // NF-01：武装确定性门控。runner 侧四道接线（nudge / 拒绝终稿 / 兜底重试 / 诊断记录）
-  // 早已就绪，缺的一直是这里的输入——`config.requiredToolsOnce` 此前全仓无赋值点。
-  //
-  // 必须走 `resolveRequiredToolsOnce()` 而不是硬编码 ["run_chapter_workflow"]：
-  // 该函数负责 intent（只认 OUTLINE_FIND_CHAPTER_INTENTS 四类章节写作意图）/ mode
-  // （fast 不要求）/ enabledToolNames（工具没注册就不要求）/ novelMode / 计划阶段
-  // 的折算，硬编码会把「审稿」「读第 3 章」这类非写作目标也一并拦住。
-  //
-  // RV-01：intent **只认结构化输入**——`options.gateIntent ?? taskRoute.intent`。
-  // 旧实现在装配层用正则（草稿生成动词 + 章节引用 + 否定前缀）猜自由文本，实测 13/30 反例误命中
-  // （「不需要生成本章草稿」「为什么要生成本章草稿？」等），一旦误武装，兜底会真的跑完整条
-  // 深章流水线并把正文当答案交付。本层不再做任何形式的文本意图推断（正则/关键词表/启发式均无）。
-  // TASK-002：章节页交接模板「为「第N章 X」生成本章草稿」自 TASK-001 起由路由本体识别
-  // （`write_chapter.patterns` 里锚定模板形状的那条正则），不再需要调用方替路由补意图；
-  // `gateIntent` 仍然保留——路由判不出、而调用方确知意图时用它显式给，不改变「不做文本推断」。
-  //
-  // 入参来源：
-  // - intent：`options.gateIntent ?? taskRoute.intent`（结构化；不改写 taskRoute 本身）。
-  // - mode：调用方传入的 aiWorkflowMode（main-control-view 传 resolveAiWorkflowMode）。
-  // - enabledToolNames：上面算出的白名单；未注入 runDeepChapterGeneration 时它不含
-  //   run_chapter_workflow，折算结果为 undefined，门控自然不武装。
-  // - novelMode（RV-08）：单一真源。显式选项优先，缺省回落到「是否注入深章流水线」——
-  //   工具是否注册与门控是否武装从此同一个信号，不再另读全局 wiki store（两份状态可不一致）。
-  // - planExecuteActive（RV-07）：透传调用方给的阶段状态。主控当前无计划确认阶段（缺省 false）；
-  //   接线计划链时必须同时接线此字段，否则计划收集阶段会被错误武装。
+function prepareMainControlAgentSetup(params: {
+  options: RunMainControlOptions
+  goal: string
+  taskRoute: ReturnType<typeof routeTask>
+  registry: ToolRegistry
+  enabledToolNames: string[]
+  callbacks: AgentRunCallbacks
+  optInMcpTools: Tool[]
+  userMcpTools: Tool[]
+  preloaded: Awaited<ReturnType<typeof preloadMainControlRuntimeInputs>>
+}): { config: AgentConfig; messages: AgentMessage[] } {
+  const { options, goal, taskRoute, registry, enabledToolNames, callbacks, optInMcpTools, userMcpTools, preloaded } = params
+  const { outlineConversations, getSkillConfig, getUserSkills, getSelectedSkillsPrompt } = preloaded
+  const resolveFallbackContext = () => resolveMainControlFallbackContext(options, taskRoute)
+  // NF-01：武装确定性门控；RV-01：intent 只认结构化输入；RV-08：novelMode 同源于注入深章流水线。
   const forwardedNovelMode =
     options.novelMode ?? (options.runDeepChapterGeneration ? true : undefined)
   const requiredToolsOnce = resolveRequiredToolsOnce({
@@ -1058,8 +837,6 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
     planExecuteActive: options.planExecuteActive ?? false,
     enabledToolNames,
   })
-  // 走既有 agent 配置装配：清空并注册内置工具（尊重 function-calling 开关与 provider 差异），
-  // 主控阶段只用 enabledToolNames 白名单里的只读工具 + 草稿写入（+ 不落盘的生成/评分工具）。
   const config = buildAgentConfig(
     options.modelId ?? options.llmConfig.model,
     MAIN_CONTROL_SYSTEM_PROMPT,
@@ -1074,17 +851,9 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       aiWorkflowMode: options.aiWorkflowMode,
       chapterWritingLlmConfig: options.chapterWritingLlmConfig ?? options.llmConfig,
       enabledToolNames,
-      // G3：深章工具与主控共用同一个 activities 收集器（callbacks 早于本处定义）。
       onActivityEvent: callbacks.onActivityEvent,
       stageJournal: options.stageJournal,
-      // RV-03：接通会话层兜底计划。此前全仓零生产赋值 → run-chapter-workflow 的
-      // `options.getPlanBlueprint?.()` 恒 undefined，兜底是死代码。长度来源校验在工具侧
-      // `normalizePlanBlueprint`（>20000 字符截断 + 显式标记），三条来源一次覆盖。
       getPlanBlueprint: options.getPlanBlueprint,
-      // RVF-03：计划**落盘键**走装配层的结构化章号（`resolveFallbackContext` 已把
-      // 显式选项 > 路由结构化值兜好），而不是只信模型 tool_call 里的 chapterNumber。
-      // 否则写键（模型参数，可省略）与读键（UI 当前章）会分叉成两个文件，
-      // 表现为「写了永远读不回」且用户无法诊断。
       getFallbackParams: resolveFallbackContext,
       llmConfig: options.llmConfig,
       ...(forwardedNovelMode !== undefined ? { novelMode: forwardedNovelMode } : {}),
@@ -1093,7 +862,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       mcpTools: [
         ...createMainControlMcpTools(options.projectPath),
         ...optInMcpTools,
-        ...userMcpRuntime.tools,
+        ...userMcpTools,
       ],
       getSkillConfig,
       getUserSkills,
@@ -1117,12 +886,6 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   }
 
   // RV-02：把结构化兜底上下文（章号 + 已确认计划）接到已注册的 run_chapter_workflow 上。
-  //
-  // 为什么在注册后接线、而不是经 buildAgentConfig 透传：`ToolFactoryOptions`
-  // （src/lib/agent/tools/index.ts）没有这个通道，本任务不允许改该文件；而必调兜底执行走
-  // `registry.get(toolName)`（required-tool-fallback.ts），所以替换注册表里的工具实例即可让
-  // `buildRequiredToolFallbackParams` 的第二参真正带上值。`config.tools` 同步替换，
-  // 保证注册表与模型可见的工具表是同一个对象（参数 schema 由展开保留）。
   applyWorkflowFallbackToRegistry(registry, config, resolveFallbackContext)
 
   const selectedSkillsPrompt = getSelectedSkillsPrompt()?.trim()
@@ -1133,53 +896,120 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       content: selectedSkillsPrompt ? `${selectedSkillsPrompt}\n\n${goal}` : goal,
     },
   ]
+  return { config, messages }
+}
 
-  runConfig = config
-  runMessages = messages
-
-  let record: AgentRunRecord | undefined
+export async function runMainControlAgent(options: RunMainControlOptions): Promise<MainControlResult> {
+  const goal = options.goal.trim()
+  if (!goal) {
+    return { ok: false, finalText: "", steps: [], drafts: [], roundsUsed: 0, error: "目标为空" }
+  }
+  const now = options.deps?.now ?? Date.now
+  let ownedLease: LeaseToken | null = null
   try {
-    record = await runner.run(config, registry, messages, callbacks, options.signal)
+    ownedLease = acquireOrVerifyMainControlLease(options, now())
   } catch (err) {
-    initialCollector.markError(err)
+    return { ok: false, finalText: "", steps: [], drafts: [], roundsUsed: 0, error: toErrorMessage(err) }
   }
+  let userMcpDispose: (() => Promise<void>) | undefined
+  try {
+    const taskRoute = routeTask(goal)
+    const preloaded = await preloadMainControlRuntimeInputs(options, taskRoute, goal)
+    const { optInNames, optInMcpTools } = assembleOptInMainControlTools(options)
+    const reservedBaseNames = new Set<string>([
+      ...MAIN_CONTROL_TOOLS,
+      ...(options.quality ? MAIN_CONTROL_QUALITY_TOOLS : []),
+      ...(options.runDeepChapterGeneration ? MAIN_CONTROL_DEEP_TOOLS : []),
+      ...optInNames,
+    ])
+    const userMcpRuntime = await loadOptInUserMcpTools(options, reservedBaseNames)
+    userMcpDispose = userMcpRuntime.dispose
+    const registry = options.deps?.registry ?? new ToolRegistry()
+    const runner = options.deps?.runner ?? new AgentRunner()
+    let runConfig: AgentConfig | undefined
+    let runMessages: AgentMessage[] = []
+    let initialCollector!: ReturnType<typeof createMainControlRunCollector>
 
-  const finalized = initialCollector.finalize(record, options.signal)
-  const steps2 = finalized.steps
-  const runError = finalized.error
-  const drafts = parseDraftReceipts(
-    steps2.filter((s) => s.status === "done").map((s) => s.result ?? ""),
-  )
-  confirmController.syncStepsAndDrafts(steps2, drafts)
+    const confirmController = createMainControlConfirmController({
+      registry,
+      steps: [],
+      drafts: [],
+      now,
+      onStep: options.onStep,
+      onActivityEvent: (event) => {
+        initialCollector.activities.push(event)
+      },
+      extractDrafts: parseDraftReceipts,
+      continueAfterApproval: options.continueAfterApproval ?? false,
+      maxPostApprovalContinuations:
+        options.maxPostApprovalContinuations ?? DEFAULT_MAX_POST_APPROVAL_CONTINUATIONS,
+      onContinueAfterApproval: buildMainControlContinuationHandler({
+        registry,
+        runner,
+        now,
+        options,
+        parseDraftReceipts,
+        onApprovalRequired: (pendingCall) => confirmController.registerPendingCall(pendingCall),
+        getExecutionContext: () => ({ runConfig, runMessages }),
+        createRunCollector: createMainControlRunCollector,
+      }),
+    })
 
-  const hasPendingControlSteps = steps2.some(
-    (step) => step.status === "approval_required" || step.status === "running",
-  )
-  const final = finalized.finalText
-  const ok =
-    !runError
-    && !options.signal?.aborted
-    && !hasPendingControlSteps
-    && (final.length > 0 || drafts.length > 0)
+    initialCollector = createMainControlRunCollector({
+      now,
+      onStep: options.onStep,
+      onApprovalRequired: (call) => confirmController.registerPendingCall(call),
+    })
+    const enabledToolNames = resolveMainControlEnabledToolNames(
+      options,
+      MAIN_CONTROL_TOOLS,
+      options.quality ? MAIN_CONTROL_QUALITY_TOOLS : [],
+      options.runDeepChapterGeneration ? MAIN_CONTROL_DEEP_TOOLS : [],
+      optInNames,
+      userMcpRuntime.names,
+      DISALLOWED_MAIN_CONTROL_TOOL_SET,
+      resolveMainControlToolMask,
+    )
+    const { config, messages } = prepareMainControlAgentSetup({
+      options,
+      goal,
+      taskRoute,
+      registry,
+      enabledToolNames,
+      callbacks: initialCollector.callbacks,
+      optInMcpTools,
+      userMcpTools: userMcpRuntime.tools,
+      preloaded,
+    })
+    runConfig = config
+    runMessages = messages
 
-  recordModuleHit({
-    path: "src/lib/novel/main-control.ts",
-    at: now(),
-    ok,
-    detail: `主控 Agent：${steps2.length} 次工具调用 · ${drafts.length} 份草稿`,
-  })
+    let record: AgentRunRecord | undefined
+    try {
+      record = await runner.run(config, registry, messages, initialCollector.callbacks, options.signal)
+    } catch (err) {
+      initialCollector.markError(err)
+    }
 
-  return {
-    ok,
-    finalText: final,
-    steps: steps2,
-    drafts,
-    roundsUsed: finalized.roundsUsed,
-    error: runError,
-    approveToolCall: confirmController.approveToolCall,
-    rejectToolCall: confirmController.rejectToolCall,
-    ...(finalized.activities.length > 0 ? { activities: finalized.activities } : {}),
-  }
+    const finalized = initialCollector.finalize(record, options.signal)
+    const drafts = parseDraftReceipts(
+      finalized.steps.filter((s) => s.status === "done").map((s) => s.result ?? ""),
+    )
+    confirmController.syncStepsAndDrafts(finalized.steps, drafts)
+    const result = buildMainControlFinalResult({
+      finalized,
+      drafts,
+      signal: options.signal,
+      confirmController,
+    })
+
+    recordModuleHit({
+      path: "src/lib/novel/main-control.ts",
+      at: now(),
+      ok: result.ok,
+      detail: `主控 Agent：${finalized.steps.length} 次工具调用 · ${drafts.length} 份草稿`,
+    })
+    return result
   } finally {
     if (userMcpDispose) await userMcpDispose().catch(() => undefined)
     if (ownedLease) releaseProjectRunLease(ownedLease)
