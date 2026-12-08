@@ -22,9 +22,9 @@ export function ConfirmDialogHost() {
 
   useEffect(() => subscribeConfirmDialog(setActive), [])
 
-  const title = active?.title ?? t("common.confirmTitle", { defaultValue: "确认操作" })
-  const cancelLabel = active?.cancelLabel ?? t("common.cancel", { defaultValue: "取消" })
-  const confirmLabel = active?.confirmLabel ?? t("common.confirm", { defaultValue: "确定" })
+  const title = active?.title ?? t("common.confirmTitle")
+  const cancelLabel = active?.cancelLabel ?? t("common.cancel")
+  const confirmLabel = active?.confirmLabel ?? t("common.confirmOk")
   const confirmVariant = active?.variant === "destructive" ? "destructive" : "default"
 
   return (

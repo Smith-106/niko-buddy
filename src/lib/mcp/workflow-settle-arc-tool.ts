@@ -14,7 +14,7 @@ import { recordArcSettlement, withProjectLock, type NovelSessionStatus } from "@
 import { checkCompleteBookAllowed, collectCompletionChecklistInput, evaluateCompletionChecklist, getChapterVolumes, loadOutlineModel, loadStoryCompass, type CompleteBookVerdict, type CompletionChecklistItem, type CompletionChecklistResult, type OutlineModelLoadResult, type StoryCompass, type VolumeMeta } from "@/lib/novel/director"
 import { listScopeFiles } from "@/lib/novel/tools"
 import { normalizePath } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   assertObjectParams,
   assertProjectPath,
@@ -99,6 +99,19 @@ function parseEstimatedScaleRange(text: string): { min: number; max: number } | 
   return { min, max }
 }
 
+async function readOptionalSettleDep<T, F = T>(
+  label: string,
+  promise: Promise<T>,
+  fallback: F,
+): Promise<T | F> {
+  return promise.catch((err) => {
+    logger.warn("mcp:workflow.settle_arc", `${label} fallback`, {
+      error: toErrorMessage(err),
+    })
+    return fallback
+  })
+}
+
 async function resolveArcBoundaryMeta(
   projectPath: string,
   explicitChapter: number | undefined,
@@ -112,7 +125,11 @@ async function resolveArcBoundaryMeta(
 }> {
   let resolvedChapter = explicitChapter
   if (resolvedChapter === undefined) {
-    const chapters = await deps.listChapters(projectPath).catch(() => [] as Array<{ name: string; path: string }>)
+    const chapters = await readOptionalSettleDep(
+      "listChapters",
+      deps.listChapters(projectPath),
+      [] as Array<{ name: string; path: string }>,
+    )
     let maxCh = 0
     for (const ch of chapters) {
       const n = resolveChapterFileNumber(ch.name)
@@ -128,9 +145,11 @@ async function resolveArcBoundaryMeta(
   let resolvedVolume = explicitVolume
   let resolvedArcLabel = explicitArcLabel ?? ""
   if (resolvedVolume === undefined || resolvedArcLabel === "") {
-    const outlineLoad = await deps
-      .loadOutlineModel(projectPath)
-      .catch(() => ({ model: null, migratedFrom: null } as OutlineModelLoadResult))
+    const outlineLoad = await readOptionalSettleDep(
+      "loadOutlineModel",
+      deps.loadOutlineModel(projectPath),
+      { model: null, migratedFrom: null } as OutlineModelLoadResult,
+    )
     const model = outlineLoad?.model ?? null
     if (model && resolvedChapter !== undefined) {
       for (const vol of model.volumes) {
@@ -142,7 +161,11 @@ async function resolveArcBoundaryMeta(
       }
     }
     if (resolvedVolume === undefined && resolvedChapter !== undefined) {
-      const metas = await deps.getChapterVolumes(projectPath, resolvedChapter).catch(() => [] as VolumeMeta[])
+      const metas = await readOptionalSettleDep(
+        "getChapterVolumes",
+        deps.getChapterVolumes(projectPath, resolvedChapter),
+        [] as VolumeMeta[],
+      )
       const hit =
         metas.find((v) => v.chapterRangeEnd === resolvedChapter)
         ?? metas.find(
@@ -180,7 +203,11 @@ async function persistSettlementSummaries(
   }
   let updated = false
   await withProjectLock(`segment-summaries:${normalizePath(projectPath)}`, async () => {
-    const existingSummaries = await deps.loadSegmentSummaries(projectPath).catch(() => ({} as SegmentSummaries))
+    const existingSummaries = await readOptionalSettleDep(
+      "loadSegmentSummaries",
+      deps.loadSegmentSummaries(projectPath),
+      {} as SegmentSummaries,
+    )
     const nextSummaries: SegmentSummaries = { ...existingSummaries }
     let wroteSummaryKey = false
     if (arcSummaryText !== undefined) {

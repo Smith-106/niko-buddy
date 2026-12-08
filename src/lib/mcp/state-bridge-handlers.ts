@@ -5,7 +5,7 @@
 import { readDraftChapterNumber, recordDraftAdoptionGate } from "@/lib/novel/chapter"
 import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 import {
   runChapterSearch,
@@ -577,7 +577,9 @@ async function handleInspectionOp(
           inspectJobs.set(jobId, { kind: "inspect", status: "done", startedAt, finishedAt: Date.now(), value })
         })
         .catch((err: unknown) => {
-          inspectJobs.set(jobId, { kind: "inspect", status: "failed", startedAt, finishedAt: Date.now(), error: toErrorMessage(err) })
+          const message = toErrorMessage(err)
+          logger.warn("mcp:state-bridge", `context-inspect job ${jobId} failed`, { error: message })
+          inspectJobs.set(jobId, { kind: "inspect", status: "failed", startedAt, finishedAt: Date.now(), error: message })
         })
       return { ok: true, value: { status: "running", jobId } }
     }
@@ -626,7 +628,9 @@ async function handleInspectionOp(
           inspectJobs.set(jobId, { kind: "prepare", status: "done", startedAt, finishedAt: Date.now(), value })
         })
         .catch((err: unknown) => {
-          inspectJobs.set(jobId, { kind: "prepare", status: "failed", startedAt, finishedAt: Date.now(), error: toErrorMessage(err) })
+          const message = toErrorMessage(err)
+          logger.warn("mcp:state-bridge", `context-prepare job ${jobId} failed`, { error: message })
+          inspectJobs.set(jobId, { kind: "prepare", status: "failed", startedAt, finishedAt: Date.now(), error: message })
         })
       return { ok: true, value: { status: "running", jobId } }
     }

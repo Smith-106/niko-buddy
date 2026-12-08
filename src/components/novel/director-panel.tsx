@@ -177,12 +177,12 @@ export function DirectorPanel({ state, gap, busy = false, progress, onAdvance, o
             ) : (
               <Play className="mr-1 h-3.5 w-3.5" />
             )}
-            {busy ? t("directorPanel.advancing", { defaultValue: "推进中…" }) : t("directorPanel.advance")}
+            {busy ? t("directorPanel.advancing") : t("directorPanel.advance")}
           </Button>
           {onTerminate ? (
             <Button size="sm" variant="destructive" onClick={onTerminate} data-testid="director-terminate">
               <CircleX className="mr-1 h-3.5 w-3.5" />
-              {t("directorPanel.terminate", { defaultValue: "终止推演" })}
+              {t("directorPanel.terminate")}
             </Button>
           ) : null}
         </div>

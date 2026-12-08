@@ -27,6 +27,7 @@ import {
 import {
   normalizePath,
 } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type {
   FileNode,
 } from "@/types/wiki"
@@ -126,7 +127,7 @@ async function extractSnapshotEntriesWithMtime(
   // 仅未携带 mtime 的节点走回退路径（正常项目上为空）。
   await Promise.all(
     fallbackPaths.map(async (filePath) => {
-      const mtime = await getFileModifiedTime(filePath).catch(() => 0)
+      const mtime = await getFileModifiedTime(filePath).catch((err) => { logger.warn("ContextEngineTemporal", "getFileModifiedTime failed", { filePath, error: toErrorMessage(err) }); return 0 })
       mtimeByPath.set(filePath, mtime)
     }),
   )
@@ -139,7 +140,7 @@ async function extractSnapshotEntriesWithMtime(
 async function resolveFileNodeMtime(node: FileNode | undefined): Promise<number> {
   if (!node || node.is_dir) return 0
   if (typeof node.mtime_ms === "number") return node.mtime_ms
-  return getFileModifiedTime(node.path).catch(() => 0)
+  return getFileModifiedTime(node.path).catch((err) => { logger.warn("ContextEngineTemporal", "resolveFileNodeMtime failed", { path: node.path, error: toErrorMessage(err) }); return 0 })
 }
 
 /**
@@ -158,7 +159,8 @@ export async function listSnapshotEntriesWithMtime(
   try {
     const tree = await listDirectory(snapshotDir)
     return await extractSnapshotEntriesWithMtime(tree)
-  } catch {
+  } catch (err) {
+    logger.warn("ContextEngineTemporal", "listDirectory snapshots failed", { snapshotDir, error: toErrorMessage(err) })
     return []
   }
 }
@@ -196,7 +198,7 @@ async function loadTemporalFactsCachedInner(pp: string): Promise<TemporalFact[]>
   // （独享 20,000 节点配额）。若 snapshots 直读为空但 .novel 树含 snapshots.children（兼容旧 mock），
   // 仍回退提取 snapshotsDir.children；仅节点存在但缺 mtime_ms 时回退 getFileModifiedTime。
   const [novelTree, directEntries] = await Promise.all([
-    listDirectory(`${pp}/.novel`, { maxDepth: 1 }).catch(() => null),
+    listDirectory(`${pp}/.novel`, { maxDepth: 1 }).catch((err) => { logger.warn("ContextEngineTemporal", "listDirectory .novel failed", { error: toErrorMessage(err) }); return null }),
     listSnapshotEntriesWithMtime(pp),
   ])
 
@@ -234,13 +236,14 @@ async function loadTemporalFactsCachedInner(pp: string): Promise<TemporalFact[]>
     // 54 ③ 读侧：无 snapshots 但 facts.json 存在（如快照被清理）→ 仍投影事实表
     const factsPath = `${pp}/.novel/facts.json`
     const factsRaw =
-      typeof readFile === "function" ? await Promise.resolve(readFile(factsPath)).catch(() => null) : null
+      typeof readFile === "function" ? await Promise.resolve(readFile(factsPath)).catch((err) => { logger.warn("ContextEngineTemporal", "readFile facts.json failed (empty entries)", { error: toErrorMessage(err) }); return null }) : null
     let facts: TemporalFact[] = []
     if (factsRaw != null && factsRaw.trim().length > 0) {
       try {
         const { loadFactsFile } = await import("./facts-store")
         facts = factsFromFactsFile(loadFactsFile(factsRaw))
-      } catch {
+      } catch (err) {
+        logger.warn("ContextEngineTemporal", "loadFactsFile failed (empty entries)", { error: toErrorMessage(err) })
         facts = []
       }
     }
@@ -264,13 +267,14 @@ async function loadTemporalFactsCachedInner(pp: string): Promise<TemporalFact[]>
   let facts: TemporalFact[]
   // perf/mock 环境可能未注入 readFile → 防御式降级到 snapshot 折叠
   const factsRaw =
-      typeof readFile === "function" ? await Promise.resolve(readFile(factsPath)).catch(() => null) : null
+      typeof readFile === "function" ? await Promise.resolve(readFile(factsPath)).catch((err) => { logger.warn("ContextEngineTemporal", "readFile facts.json failed", { error: toErrorMessage(err) }); return null }) : null
   if (factsRaw != null && factsRaw.trim().length > 0) {
     try {
       const { loadFactsFile } = await import("./facts-store")
       facts = factsFromFactsFile(loadFactsFile(factsRaw))
-    } catch {
+    } catch (err) {
       // 解析失败/损坏 → 回退 snapshot 折叠（additive 安全，不因坏表阻断）
+      logger.warn("ContextEngineTemporal", "loadFactsFile failed, falling back to snapshots", { error: toErrorMessage(err) })
       facts = factsFromCommittedSnapshots(await loadAllSnapshots(pp), await loadProjectionStatusLedger(pp))
     }
   } else {

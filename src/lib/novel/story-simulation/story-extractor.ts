@@ -9,6 +9,7 @@
 import { readFile, listDirectory } from "@/commands/fs"
 import { resolveEntityPath } from "../entity-subdir-resolver"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { readSoulDoc } from "@/lib/novel/soul-doc"
 import { loadCognitionState } from "@/lib/novel/character-cognition"
@@ -128,7 +129,8 @@ async function readOutlines(pp: string): Promise<string> {
   let nodes
   try {
     nodes = await listDirectory(outlinesDir)
-  } catch {
+  } catch (err) {
+    logger.warn("StoryExtractor", "readOutlines listDirectory failed", { error: toErrorMessage(err) })
     return ""
   }
 
@@ -141,7 +143,7 @@ async function readOutlines(pp: string): Promise<string> {
   const outlineContents = await Promise.all(
     mdFiles.map((node) => readFile(node.path).then(
       (content) => ({ ok: true as const, content }),
-      () => ({ ok: false as const, content: "" }),
+      (err) => { logger.warn("StoryExtractor", "readOutlines readFile failed", { path: node.path, error: toErrorMessage(err) }); return { ok: false as const, content: "" } },
     )),
   )
   for (let outlineIndex = 0; outlineIndex < mdFiles.length; outlineIndex += 1) {
@@ -149,8 +151,8 @@ async function readOutlines(pp: string): Promise<string> {
     if (!read.ok) continue
     try {
       contents.push(read.content)
-    } catch {
-      // 单个文件读取失败，跳过
+    } catch (err) {
+      logger.warn("StoryExtractor", "readOutlines push failed", { error: toErrorMessage(err) })
     }
   }
   return contents.join("\n\n---\n\n")
@@ -168,7 +170,8 @@ async function readRecentChapters(
   let nodes
   try {
     nodes = await listDirectory(chaptersDir)
-  } catch {
+  } catch (err) {
+    logger.warn("StoryExtractor", "readRecentChapters listDirectory failed", { error: toErrorMessage(err) })
     return []
   }
 
@@ -180,7 +183,7 @@ async function readRecentChapters(
   const recentContents = await Promise.all(
     mdFiles.map((node) => readFile(node.path).then(
       (raw) => ({ ok: true as const, raw }),
-      () => ({ ok: false as const, raw: "" }),
+      (err) => { logger.warn("StoryExtractor", "readRecentChapters readFile failed", { path: node.path, error: toErrorMessage(err) }); return { ok: false as const, raw: "" } },
     )),
   )
   for (let recentIndex = 0; recentIndex < mdFiles.length; recentIndex += 1) {
@@ -194,8 +197,8 @@ async function readRecentChapters(
       if (!Number.isFinite(chapterNumber)) continue
       const title = fmString(fm?.title) || node.name.replace(/\.md$/, "")
       parsed.push({ number: chapterNumber, title, content: result.body })
-    } catch {
-      // 单个章节解析失败，跳过
+    } catch (err) {
+      logger.warn("StoryExtractor", "readRecentChapters parseFrontmatter failed", { path: node.path, error: toErrorMessage(err) })
     }
   }
 
@@ -212,8 +215,8 @@ async function readRecentChapters(
     try {
       const snapshot = await loadSnapshot(pp, ch.number)
       if (snapshot) summary = snapshot.summary
-    } catch {
-      // 无快照，摘要留空
+    } catch (err) {
+      logger.warn("StoryExtractor", "readRecentChapters loadSnapshot failed", { chapterNumber: ch.number, error: toErrorMessage(err) })
     }
     results.push({
       chapterNumber: ch.number,
@@ -233,30 +236,30 @@ async function readMemoryData(pp: string): Promise<ExtractedMemoryData> {
   // 角色状态 → 转为文本
   const characterStates = await loadCharacterStates(pp)
     .then((store) => characterStatesToContextText(store))
-    .catch(() => "")
+    .catch((err) => { logger.warn("StoryExtractor", "loadCharacterStates failed", { error: toErrorMessage(err) }); return "" })
 
   // 角色认知状态
-  const characterCognition = await loadCognitionState(pp).catch(() => null)
+  const characterCognition = await loadCognitionState(pp).catch((err) => { logger.warn("StoryExtractor", "loadCognitionState failed", { error: toErrorMessage(err) }); return null })
 
   // 伏笔追踪
   const foreshadowingTracker = await loadForeshadowingTracker(pp).catch(
-    () => null,
+    (err) => { logger.warn("StoryExtractor", "loadForeshadowingTracker failed", { error: toErrorMessage(err) }); return null },
   )
 
   // 时间线 → 提取事件文本
   const timeline: string[] = await getTimelineEvents(pp)
     .then((entries) => entries.map((e) => e.event))
-    .catch(() => [])
+    .catch((err) => { logger.warn("StoryExtractor", "getTimelineEvents failed", { error: toErrorMessage(err) }); return [] })
 
   // 正史设定
   const canonFacts = await readFile(
     `${pp}/wiki/memory/canon-facts.md`,
-  ).catch(() => "")
+  ).catch((err) => { logger.warn("StoryExtractor", "readFile canon-facts.md failed", { error: toErrorMessage(err) }); return "" })
 
   // 冲突记录
   const conflicts = await readFile(
     `${pp}/wiki/memory/conflicts.md`,
-  ).catch(() => "")
+  ).catch((err) => { logger.warn("StoryExtractor", "readFile conflicts.md failed", { error: toErrorMessage(err) }); return "" })
 
   return {
     characterStates,
@@ -293,7 +296,8 @@ async function extractCharactersFromIngestOutput(
   let nodes
   try {
     nodes = await listDirectory(outputDir)
-  } catch {
+  } catch (err) {
+    logger.warn("StoryExtractor", "extractCharactersFromIngestOutput listDirectory failed", { error: toErrorMessage(err) })
     return new Map()
   }
   const outputFiles = nodes.filter(
@@ -318,7 +322,7 @@ async function extractCharactersFromIngestOutput(
   const outputContents = await Promise.all(
     outputFiles.map((node) => readFile(node.path).then(
       (raw) => ({ ok: true as const, raw }),
-      () => ({ ok: false as const, raw: "" }),
+      (err) => { logger.warn("StoryExtractor", "extractCharactersFromIngestOutput readFile failed", { path: node.path, error: toErrorMessage(err) }); return { ok: false as const, raw: "" } },
     )),
   )
   for (let outputIndex = 0; outputIndex < outputFiles.length; outputIndex += 1) {
@@ -371,8 +375,8 @@ async function extractCharactersFromIngestOutput(
           appearanceChapters,
         })
       }
-    } catch {
-      // 单个摄入产物解析失败，跳过
+    } catch (err) {
+      logger.warn("StoryExtractor", "extractCharactersFromIngestOutput parse failed", { error: toErrorMessage(err) })
     }
   }
 
@@ -495,7 +499,8 @@ ${chaptersText.slice(0, 15000)}
     }
 
     return characterMap
-  } catch {
+  } catch (err) {
+    logger.warn("StoryExtractor", "extractCharactersFromChapters LLM extraction failed", { error: toErrorMessage(err) })
     return new Map()
   }
 }
@@ -526,11 +531,11 @@ async function extractCharacters(
   if (ingestCharacters.size === 0) return []
 
   // 2. 加载光环数据和绑定关系（补充源）
-  const auras = await listCharacterAuras(pp).catch(() => [])
-  const bindings = await getCharacterAuraBindings(pp).catch(() => [])
+  const auras = await listCharacterAuras(pp).catch((err) => { logger.warn("StoryExtractor", "listCharacterAuras failed", { error: toErrorMessage(err) }); return [] })
+  const bindings = await getCharacterAuraBindings(pp).catch((err) => { logger.warn("StoryExtractor", "getCharacterAuraBindings failed", { error: toErrorMessage(err) }); return [] })
 
   // 3. 加载角色认知状态（补充源）
-  const cognitionState = await loadCognitionState(pp).catch(() => null)
+  const cognitionState = await loadCognitionState(pp).catch((err) => { logger.warn("StoryExtractor", "loadCognitionState failed in extractCharacters", { error: toErrorMessage(err) }); return null })
 
   const characters: ExtractedCharacter[] = []
   for (const [name, info] of ingestCharacters) {
@@ -559,8 +564,8 @@ async function extractCharacters(
     if (aura) {
       try {
         skillContent = await loadCharacterAuraSkillDocument(aura, pp)
-      } catch {
-        // 技能文档读取失败，留空
+      } catch (err) {
+        logger.warn("StoryExtractor", "loadCharacterAuraSkillDocument failed", { error: toErrorMessage(err) })
       }
     }
 
@@ -571,8 +576,8 @@ async function extractCharacters(
       if (fileProfile) {
         profile = profile ? `${profile}\n\n${fileProfile}` : fileProfile
       }
-    } catch {
-      // 无角色档案页，留空
+    } catch (err) {
+      logger.warn("StoryExtractor", "readFile entity profile failed", { name, error: toErrorMessage(err) })
     }
 
     characters.push({

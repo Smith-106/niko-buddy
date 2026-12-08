@@ -43,7 +43,7 @@ export function InterviewHistoryView() {
         }
       })
       .catch((err) => {
-        console.error("加载采访历史失败:", err)
+        console.error("[InterviewHistory] Failed to load interview history:", err)
       })
       .finally(() => {
         if (!cancelled) setLoading(false)

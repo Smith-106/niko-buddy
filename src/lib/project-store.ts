@@ -9,6 +9,7 @@ import { DEFAULT_NOVEL_CONFIG, DEFAULT_RERANK_CONFIG, isSearchRecipeId } from "@
 import { normalizeSourceWatchConfig } from "@/lib/source-watch-config"
 import { normalizeMcpConfig, type McpConfig } from "@/lib/mcp/config"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 // Leaf import on purpose: this module is loaded through a deferred
 // `await import("@/lib/project-store")` from UI; routing it through domain
@@ -348,8 +349,8 @@ export async function saveSourceWatchConfig(config: SourceWatchConfig, projectId
   if (projectPath) {
     try {
       await writeFile(sourceWatchConfigFilePath(projectPath), JSON.stringify(normalized, null, 2))
-    } catch {
-      // non-critical
+    } catch (err) {
+      logger.warn("ProjectStore", "saveSourceWatchConfig file write failed", { error: toErrorMessage(err) })
     }
   }
 }
@@ -363,8 +364,8 @@ export async function loadSourceWatchConfig(projectId?: string, projectPath?: st
         const config = JSON.parse(raw)
         return normalizeSourceWatchConfig(config)
       }
-    } catch {
-      // fall through to global store
+    } catch (err) {
+      logger.warn("ProjectStore", "loadSourceWatchConfig file read failed, falling back to store", { error: toErrorMessage(err) })
     }
   }
   const store = await getStore()
@@ -383,8 +384,8 @@ export async function loadSourceWatchConfig(projectId?: string, projectPath?: st
   if (config && projectPath) {
     try {
       await writeFile(sourceWatchConfigFilePath(projectPath), JSON.stringify(config, null, 2))
-    } catch {
-      // non-critical migration
+    } catch (err) {
+      logger.warn("ProjectStore", "loadSourceWatchConfig migration write failed", { error: toErrorMessage(err) })
     }
   }
   return config
@@ -407,8 +408,8 @@ export async function saveNovelMode(mode: boolean, projectId?: string, projectPa
       if (existing) {
         await saveNovelProjectMeta(projectPath, { ...existing, novelMode: mode })
       }
-    } catch {
-      // non-critical
+    } catch (err) {
+      logger.warn("ProjectStore", "saveNovelMode project-meta sync failed", { error: toErrorMessage(err) })
     }
   }
 }
@@ -421,8 +422,8 @@ export async function loadNovelMode(projectId?: string, projectPath?: string): P
       if (meta && typeof meta.novelMode === "boolean") {
         return meta.novelMode
       }
-    } catch {
-      // fall through to global store
+    } catch (err) {
+      logger.warn("ProjectStore", "loadNovelMode project-meta read failed, falling back to store", { error: toErrorMessage(err) })
     }
   }
   const store = await getStore()
@@ -470,8 +471,8 @@ export async function saveRevisionFeedbackWindowConfig(
   if (projectPath) {
     try {
       await writeFile(revisionFeedbackConfigFilePath(projectPath), JSON.stringify(config, null, 2))
-    } catch {
-      // non-critical
+    } catch (err) {
+      logger.warn("ProjectStore", "saveRevisionFeedbackWindowConfig file write failed", { error: toErrorMessage(err) })
     }
   }
 }
@@ -488,8 +489,8 @@ export async function loadRevisionFeedbackWindowConfig(
         const config = JSON.parse(raw)
         return normalizeRevisionFeedbackWindowConfig(config)
       }
-    } catch {
-      // fall through to global store
+    } catch (err) {
+      logger.warn("ProjectStore", "loadRevisionFeedbackWindowConfig file read failed, falling back to store", { error: toErrorMessage(err) })
     }
   }
   const store = await getStore()
@@ -507,8 +508,8 @@ export async function loadRevisionFeedbackWindowConfig(
   if (config && projectPath) {
     try {
       await writeFile(revisionFeedbackConfigFilePath(projectPath), JSON.stringify(config, null, 2))
-    } catch {
-      // non-critical migration
+    } catch (err) {
+      logger.warn("ProjectStore", "loadRevisionFeedbackWindowConfig migration write failed", { error: toErrorMessage(err) })
     }
   }
   return config
@@ -551,7 +552,7 @@ export async function saveNovelConfig(
   }
   if (projectPath) {
     try {
-      await createDirectory(`${normalizePath(projectPath)}/.niko-buddy`).catch(() => undefined)
+      await createDirectory(`${normalizePath(projectPath)}/.niko-buddy`).catch((err) => { logger.warn("ProjectStore", "saveNovelConfig createDirectory failed", { error: toErrorMessage(err) }); return undefined })
       await writeFileAtomic(novelConfigFilePath(projectPath), JSON.stringify(config, null, 2))
     } catch (err) {
       if (options?.strictFileWrite) {
@@ -571,8 +572,8 @@ export async function loadNovelConfig(projectId?: string, projectPath?: string):
         const config = JSON.parse(raw)
         return normalizeNovelConfig(config, `项目文件 ${filePath}`, projectPath)
       }
-    } catch {
-      // fall through to global store
+    } catch (err) {
+      logger.warn("ProjectStore", "loadNovelConfig file read failed, falling back to store", { error: toErrorMessage(err) })
     }
   }
   const store = await getStore()
@@ -593,8 +594,8 @@ export async function loadNovelConfig(projectId?: string, projectPath?: string):
   if (config && projectPath) {
     try {
       await writeFile(novelConfigFilePath(projectPath), JSON.stringify(config, null, 2))
-    } catch {
-      // non-critical migration
+    } catch (err) {
+      logger.warn("ProjectStore", "loadNovelConfig migration write failed", { error: toErrorMessage(err) })
     }
   }
   return config
@@ -625,7 +626,7 @@ function nonEmptyApiKey(value: unknown): string | undefined {
 }
 
 async function writeRerankNonSecretFile(projectPath: string, config: RerankConfig | Record<string, unknown>): Promise<void> {
-  await Promise.resolve(createDirectory(rerankConfigDirPath(projectPath))).catch(() => undefined)
+  await Promise.resolve(createDirectory(rerankConfigDirPath(projectPath))).catch((err) => { logger.warn("ProjectStore", "writeRerankNonSecretFile createDirectory failed", { error: toErrorMessage(err) }); return undefined })
   await writeFileAtomic(
     rerankConfigFilePath(projectPath),
     JSON.stringify(stripRerankSecret(config), null, 2),
@@ -685,8 +686,9 @@ async function migrateLegacyRerankFile(input: {
         await store.set(RERANK_CONFIG_KEY, encryptedEntry)
       }
       storePersisted = true
-    } catch {
+    } catch (err) {
       // store 写入失败时保留磁盘旧文件，绝不剥离导致项目密钥丢失
+      logger.warn("ProjectStore", "migrateLegacyRerankFile store persist failed", { error: toErrorMessage(err) })
       storePersisted = false
     }
   }
@@ -694,8 +696,8 @@ async function migrateLegacyRerankFile(input: {
   if (storePersisted) {
     try {
       await writeRerankNonSecretFile(projectPath, parsed)
-    } catch {
-      // non-critical secret strip
+    } catch (err) {
+      logger.warn("ProjectStore", "migrateLegacyRerankFile strip write failed", { error: toErrorMessage(err) })
     }
   }
 }
@@ -714,8 +716,8 @@ export async function saveRerankConfig(config: RerankConfig, projectId?: string,
   if (projectPath) {
     try {
       await writeRerankNonSecretFile(projectPath, config)
-    } catch {
-      // non-critical
+    } catch (err) {
+      logger.warn("ProjectStore", "saveRerankConfig file write failed", { error: toErrorMessage(err) })
     }
   }
 }
@@ -753,8 +755,8 @@ export async function loadRerankConfig(projectId?: string, projectPath?: string)
           ...(mergedApiKey !== undefined ? { apiKey: mergedApiKey } : {}),
         })
       }
-    } catch {
-      // fall through to global store
+    } catch (err) {
+      logger.warn("ProjectStore", "loadRerankConfig file read failed, falling back to store", { error: toErrorMessage(err) })
     }
   }
 
@@ -778,8 +780,8 @@ export async function loadRerankConfig(projectId?: string, projectPath?: string)
   if (config && projectPath) {
     try {
       await writeRerankNonSecretFile(projectPath, config)
-    } catch {
-      // non-critical migration
+    } catch (err) {
+      logger.warn("ProjectStore", "loadRerankConfig migration write failed", { error: toErrorMessage(err) })
     }
   }
   return config

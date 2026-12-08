@@ -32,6 +32,7 @@ import {
 import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import { getNovelHostPorts, isNovelHostPortsRegistered } from "@/lib/novel/host-port"
 import type { NovelConfig } from "@/stores/wiki-store"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 import { loadDeAiSkillConfigReadOnly, loadWritingSkillConfigReadOnly } from "./skills-read-tools"
 import {
@@ -129,7 +130,10 @@ async function readUserMemoryStoreReadOnly(
       reviewCalibration: parsed.reviewCalibration ?? { dimensionWeights: {}, severityDeductions: {} },
       updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
     }
-  } catch {
+  } catch (err) {
+    logger.warn("mcp:state-bridge-rules", "readUserMemoryStoreReadOnly fallback to default", {
+      error: toErrorMessage(err),
+    })
     return createDefaultStore()
   }
 }
@@ -165,7 +169,10 @@ async function collectWritingStyleSection(input: {
   let soulDoc = ""
   try {
     soulDoc = await readFileText(`${root}/soul.md`)
-  } catch {
+  } catch (err) {
+    logger.warn("mcp:state-bridge-rules", "soul.md unreadable, fallback to empty", {
+      error: toErrorMessage(err),
+    })
     soulDoc = ""
   }
   let enabledPreset: WritingStylePreset | null = null
@@ -175,7 +182,10 @@ async function collectWritingStyleSection(input: {
     const enabledId = typeof parsedStyle.enabledStyleId === "string" ? parsedStyle.enabledStyleId : null
     const styles = Array.isArray(parsedStyle.styles) ? parsedStyle.styles : []
     enabledPreset = enabledId ? (styles.find((s) => s.id === enabledId) ?? null) : null
-  } catch {
+  } catch (err) {
+    logger.warn("mcp:state-bridge-rules", "writing-style.json unreadable, fallback to null", {
+      error: toErrorMessage(err),
+    })
     enabledPreset = null
   }
   return {
@@ -242,7 +252,10 @@ async function collectBookRulesSection(
       loaded = true
       rules = parsed
     }
-  } catch {
+  } catch (err) {
+    logger.warn("mcp:state-bridge-rules", "book-rules.json unreadable, fallback to empty", {
+      error: toErrorMessage(err),
+    })
     loaded = false
     rules = EMPTY_BOOK_RULES
   }
@@ -277,7 +290,10 @@ async function collectPlanningSection(
         lastUpdated: typeof parsedCompass.lastUpdated === "string" ? parsedCompass.lastUpdated : "",
       }
     }
-  } catch {
+  } catch (err) {
+    logger.warn("mcp:state-bridge-rules", "story-compass.json unreadable, fallback to empty", {
+      error: toErrorMessage(err),
+    })
     storyCompass = createEmptyStoryCompass("")
   }
 
@@ -297,7 +313,10 @@ async function collectPlanningSection(
         plantedChapter: item.plantedChapter,
       }))
     }
-  } catch {
+  } catch (err) {
+    logger.warn("mcp:state-bridge-rules", "foreshadowing-tracker.json unreadable, fallback to empty", {
+      error: toErrorMessage(err),
+    })
     activeForeshadowings = []
   }
 

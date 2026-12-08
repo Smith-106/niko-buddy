@@ -19,6 +19,7 @@ import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { diffLines } from "@/lib/novel/review"
 import { computeMyersDiff, listScopeFiles, type DiffChange } from "@/lib/novel/tools"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   assertObjectParams,
   assertProjectPath,
@@ -512,7 +513,12 @@ async function resolveDraftDiffSides(
     throw new Error(`${toolName}: 无法从草稿 "${targetDraft.chapterName}" 推断正式章号，请显式传入 chapterNumber`)
   }
 
-  const chapters = await deps.listChapters(projectPath).catch(() => [] as Array<{ name: string; path: string }>)
+  const chapters = await deps.listChapters(projectPath).catch((err) => {
+    logger.warn("mcp:draft.diff", "listChapters fallback to empty", {
+      error: toErrorMessage(err),
+    })
+    return [] as Array<{ name: string; path: string }>
+  })
   const matchedFormal = chapters
     .filter((ch) => !isDraftChapterFile(ch.name))
     .find((ch) => resolveChapterFileNumber(ch.name) === formalChapterNumber)
@@ -528,8 +534,12 @@ async function resolveDraftDiffSides(
     const rawFormal = await deps.readFileText(candidateFormalPath)
     formalBody = parseFrontmatter(rawFormal).body
     formalExists = true
-  } catch {
+  } catch (err) {
     // 正式章尚未落盘时按不存在处理，与空串 "" 比对，不抛错。
+    logger.warn("mcp:draft.diff", "formal chapter unreadable, comparing against empty string", {
+      path: candidateFormalPath,
+      error: toErrorMessage(err),
+    })
     formalExists = false
     formalBody = ""
   }

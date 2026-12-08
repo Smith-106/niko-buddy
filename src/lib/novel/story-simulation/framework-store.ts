@@ -14,6 +14,7 @@ import {
   writeFileAtomic,
 } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import type { FileNode } from "@/types/wiki"
 import type {
@@ -278,7 +279,8 @@ function markdownToFramework(
       nodes,
       createdAt,
     }
-  } catch {
+  } catch (err) {
+    logger.warn("FrameworkStore", "markdownToFramework parse failed", { fallbackId, error: toErrorMessage(err) })
     return null
   }
 }
@@ -302,7 +304,8 @@ export async function loadFrameworks(
   let entries: FileNode[]
   try {
     entries = await listDirectory(frameworksDir(projectPath))
-  } catch {
+  } catch (err) {
+    logger.warn("FrameworkStore", "loadFrameworks listDirectory failed", { error: toErrorMessage(err) })
     return []
   }
 
@@ -315,8 +318,8 @@ export async function loadFrameworks(
       const id = entry.name.replace(/\.md$/i, "")
       const fw = markdownToFramework(content, id)
       if (fw) frameworks.push(fw)
-    } catch {
-      // 跳过无法读取的文件
+    } catch (err) {
+      logger.warn("FrameworkStore", "loadFrameworks readFile failed", { path: entry.path, error: toErrorMessage(err) })
     }
   }
 
@@ -335,8 +338,8 @@ export async function deleteFramework(
 ): Promise<void> {
   try {
     await deleteFile(frameworkFilePath(projectPath, frameworkId))
-  } catch {
-    // 框架文件可能不存在
+  } catch (err) {
+    logger.warn("FrameworkStore", "deleteFramework deleteFile failed", { frameworkId, error: toErrorMessage(err) })
   }
 
   // 删除该框架下的所有推演结果文件
@@ -347,13 +350,13 @@ export async function deleteFramework(
       if (!entry.is_dir) {
         try {
           await deleteFile(entry.path)
-        } catch {
-          // 跳过无法删除的文件
+        } catch (err) {
+          logger.warn("FrameworkStore", "deleteFramework result file delete failed", { path: entry.path, error: toErrorMessage(err) })
         }
       }
     }
-  } catch {
-    // 结果目录可能不存在
+  } catch (err) {
+    logger.warn("FrameworkStore", "deleteFramework list results failed", { resultsPath, error: toErrorMessage(err) })
   }
 }
 
@@ -449,13 +452,13 @@ export async function deleteSimulationResult(
   const dir = frameworkResultsDir(projectPath, frameworkId)
   try {
     await deleteFile(`${dir}/${resultId}.json`)
-  } catch {
-    // 文件可能不存在
+  } catch (err) {
+    logger.warn("FrameworkStore", "deleteSimulationResult json delete failed", { resultId, error: toErrorMessage(err) })
   }
   try {
     await deleteFile(`${dir}/${resultId}.md`)
-  } catch {
-    // 文件可能不存在
+  } catch (err) {
+    logger.warn("FrameworkStore", "deleteSimulationResult md delete failed", { resultId, error: toErrorMessage(err) })
   }
 }
 
@@ -479,7 +482,8 @@ export async function loadSimulationResults(
   let entries: FileNode[]
   try {
     entries = await listDirectory(dir)
-  } catch {
+  } catch (err) {
+    logger.warn("FrameworkStore", "loadSimulationResults listDirectory failed", { dir, error: toErrorMessage(err) })
     return []
   }
 
@@ -525,8 +529,8 @@ export async function loadSimulationResults(
           resume: parsed.resume ?? null,
         })
       }
-    } catch {
-      // 跳过无法解析的文件
+    } catch (err) {
+      logger.warn("FrameworkStore", "loadSimulationResults read/parse failed", { path: entry.path, error: toErrorMessage(err) })
     }
   }
 

@@ -20,6 +20,7 @@ import {
   stableCheckpointStringify,
 } from "@/lib/novel/pipeline"
 import { TASK_PROMPT_KEYS } from "@/lib/novel-config-defaults"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { SIX_REVIEW_DIMENSION_ORDER, type SixReviewDimensionKey } from "@/lib/novel/review"
 import type {
   EmbeddingConfig,
@@ -141,8 +142,12 @@ export async function loadInspectionGold(
       exemplars: materials.exemplars,
     })
     return { materials, promptHint: readiness.promptHint, softFailed: false, diagnostic: null }
-  } catch {
+  } catch (err) {
     // 与生产一样 soft-fail；保留稳定阶段诊断，不泄漏 loader 的私密错误内容。
+    logger.warn("mcp:context-inspection", "loadInspectionGold soft-failed", {
+      diagnostic,
+      error: toErrorMessage(err),
+    })
     return {
       materials: { anchors: [], exemplars: [], merged: [] },
       promptHint: "",

@@ -19,6 +19,7 @@ import {
   type OutlineModelChapter,
 } from "@/lib/novel/director"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
 import {
   assertObjectParams,
@@ -176,7 +177,13 @@ async function readOutlineChapterWindowMode(
   const hasMore = opts.offset + paged.length < matched.length
   const directMarkdown = opts.includeSummaryOnly
     ? null
-    : (await deps.readChapterOutlineDirect(ctx.root, opts.chapterNumber).catch(() => "")) || null
+    : (await deps.readChapterOutlineDirect(ctx.root, opts.chapterNumber).catch((err) => {
+        logger.warn("mcp:outline.read", "readChapterOutlineDirect fallback to null", {
+          chapterNumber: opts.chapterNumber,
+          error: toErrorMessage(err),
+        })
+        return ""
+      })) || null
 
   return {
     projectPath: ctx.projectPath,
@@ -236,7 +243,13 @@ async function readOutlineVolumeOrOverviewMode(
   const paged = allChapters.slice(opts.offset, opts.offset + opts.limit)
   let primaryMarkdown: string | null = null
   if (!ctx.modelLoaded && !opts.includeSummaryOnly && ctx.outlineFiles.length > 0) {
-    const rawPrimary = await deps.readFileText(ctx.outlineFiles[0]!.path).catch(() => "")
+    const rawPrimary = await deps.readFileText(ctx.outlineFiles[0]!.path).catch((err) => {
+      logger.warn("mcp:outline.read", "read primary outline markdown failed", {
+        path: ctx.outlineFiles[0]!.path,
+        error: toErrorMessage(err),
+      })
+      return ""
+    })
     if (rawPrimary) {
       primaryMarkdown =
         rawPrimary.length > DEFAULT_OUTLINE_FILE_LIMIT
@@ -301,12 +314,22 @@ export async function runOutlineRead(
 
   // 绝不调用 searchWiki（零外网保证）：只读本地 outline-model.json 与 wiki/outlines 目录。
   const [modelResult, outlineTree] = await Promise.all([
-    deps.loadOutlineModel(projectPath).catch(() => ({
-      model: null,
-      migratedFrom: null,
-      error: "outline-model.json 读取失败",
-    })),
-    deps.listDirectory(`${root}/wiki/outlines`).catch(() => [] as FileNode[]),
+    deps.loadOutlineModel(projectPath).catch((err) => {
+      logger.warn("mcp:outline.read", "loadOutlineModel fallback to null", {
+        error: toErrorMessage(err),
+      })
+      return {
+        model: null,
+        migratedFrom: null,
+        error: "outline-model.json 读取失败",
+      }
+    }),
+    deps.listDirectory(`${root}/wiki/outlines`).catch((err) => {
+      logger.warn("mcp:outline.read", "listDirectory wiki/outlines fallback to empty", {
+        error: toErrorMessage(err),
+      })
+      return [] as FileNode[]
+    }),
   ])
 
   const outlineFiles = selectOutlineSources(flattenOutlineMarkdownFiles(outlineTree)).map((f) => ({

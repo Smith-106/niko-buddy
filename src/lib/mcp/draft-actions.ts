@@ -73,7 +73,12 @@ export async function writeChapterDraft(
 
   // 章节级持久硬熔断检查（HARD_FUSE_LIMIT = 5）：阻止通过重调 chapter.write 重置修订计数绕过熔断。
   const targetKey = externalDraftTargetKey(projectPath, chapterName)
-  const existingStatus = await loadNovelSessionStatus(projectPath).catch(() => null)
+  const existingStatus = await loadNovelSessionStatus(projectPath).catch((err) => {
+    logger.warn("mcp:draft-actions", "loadNovelSessionStatus fallback to null", {
+      error: toErrorMessage(err),
+    })
+    return null
+  })
   const persistedCount = getExternalDraftRevisionCount(existingStatus, targetKey)
   const hasPriorRevisionRecord = Boolean(
     existingStatus?.external_draft_revisions

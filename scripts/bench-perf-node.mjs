@@ -130,6 +130,7 @@ export function percentile(samples, q) {
 
 function measureSeries(name, fn, iterations, warmup) {
   for (let w = 0; w < warmup; w += 1) fn()
+  if (typeof globalThis.gc === "function") globalThis.gc()
   const heapBefore = process.memoryUsage().heapUsed
   const durations = []
   let lastMeta = {}
@@ -138,6 +139,7 @@ function measureSeries(name, fn, iterations, warmup) {
     lastMeta = fn() ?? {}
     durations.push(performance.now() - t0)
   }
+  if (typeof globalThis.gc === "function") globalThis.gc()
   const heapAfter = process.memoryUsage().heapUsed
   const sum = durations.reduce((acc, v) => acc + v, 0)
   return {

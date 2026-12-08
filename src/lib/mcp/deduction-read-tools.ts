@@ -12,7 +12,7 @@ import {
   isPathInside,
   normalizeLexicalPath,
 } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
 
 export const DEDUCTION_SIMULATIONS_SUBDIR = ".niko-buddy/simulations" as const
@@ -449,8 +449,12 @@ async function collectSafeEntries(
             ? node.mtime_ms
             : null,
       })
-    } catch {
+    } catch (err) {
       // 跳过非白名单扩展名或非法命名条目
+      logger.warn("mcp:deduction-read", "skip unsafe simulation path entry", {
+        relativePath: rel,
+        error: toErrorMessage(err),
+      })
     }
   }
 

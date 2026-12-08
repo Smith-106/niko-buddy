@@ -7,7 +7,7 @@ import { loadOutlineModel } from "./outline-model-store"
 import { flattenOutlineChapters } from "./outline-model"
 import { } from "@/lib/search"
 import { normalizePath } from "@/lib/path-utils"
-import { logger } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { getWikiStorePort } from "./host-port"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { sampleTruthFoldDrift, type ChapterSnapshot } from "./chapter-ingest"
@@ -268,7 +268,7 @@ async function loadPackEnrichmentSources(params: {
 }> {
   const { pp, task, context, options, rawData, temporalFactsPreloaded, session, novelConfig, resolvedReferencePackPath } = params
   const foreshadowingLoadPromise = foreshadowingTracker.loadForeshadowingTracker(pp)
-  void foreshadowingLoadPromise.catch(() => undefined)
+  void foreshadowingLoadPromise.catch((err) => { logger.warn("ContextEngine", "foreshadowing tracker preload failed", { error: toErrorMessage(err) }); return undefined })
   const foreshadowingStorePromise: Promise<ForeshadowingStore | null> = foreshadowingLoadPromise.catch((error) => {
     logDegradation("foreshadowing tracker load failed, skipping structured injection", error, { sourceFailed: true })
     session.recordGap("foreshadowingStates", "datasource_error")
@@ -279,7 +279,7 @@ async function loadPackEnrichmentSources(params: {
       ? (async (): Promise<string> => {
           try {
             const foreshadowing = await foreshadowingLoadPromise
-            const snapshots = await loadAllSnapshots(pp).catch(() => [] as ChapterSnapshot[])
+            const snapshots = await loadAllSnapshots(pp).catch((err) => { logger.warn("ContextEngine", "loadAllSnapshots failed in related-chapters build", { error: toErrorMessage(err) }); return [] as ChapterSnapshot[] })
             return buildRelatedChaptersContext({
               currentChapter: context.chapterNumber ?? 0,
               chapterOutline: typeof rawData.chapterOutline === "string" ? rawData.chapterOutline : "",
@@ -326,6 +326,7 @@ async function loadPackEnrichmentSources(params: {
     buildContextPackFromRawData(rawData as ContextRawData, context, temporalFactsPreloaded, foreshadowingStorePromise),
     novelConfig.exemplarEnabled
       ? loadStyleExemplars(pp).then((all) => pickTopKExemplars(all)).catch((error) => {
+          logger.warn("ContextEngine", "style exemplars load failed", { error: toErrorMessage(error) })
           logDegradation("style exemplars load failed, skipping injection", error, { sourceFailed: true })
           return [] as StyleExemplar[]
         })
@@ -336,6 +337,7 @@ async function loadPackEnrichmentSources(params: {
           outline: joinNonEmpty([typeof rawData.outline === "string" ? rawData.outline : "", typeof rawData.chapterOutline === "string" ? rawData.chapterOutline : ""], "\n\n"),
           sceneCharacters: extractSceneCharacters(rawData),
         }).catch((error) => {
+          logger.warn("ContextEngine", "conditional entity routing failed", { error: toErrorMessage(error) })
           logDegradation("conditional entity routing failed, skipping injection", error, { sourceFailed: true })
           return [] as ContextEntity[]
         })
@@ -446,14 +448,15 @@ async function finalizeBuiltContextPack(params: {
     conditionalRoutingEnabled: novelConfig.conditionalRoutingEnabled,
   }, options.telemetrySink)
   /* v8 ignore next -- 台账 context-engine.ts L491：loadUserMemoryForProject（user-memory/session.ts L39-51）内部 loadUserMemory（store.ts L15-35）自带 try/catch，读失败/解析失败一律返回 createDefaultStore，从不 reject */
-  const userMemoryStore = await loadUserMemoryForProject(pp).catch(() => null)
+  const userMemoryStore = await loadUserMemoryForProject(pp).catch((err) => { logger.warn("ContextEngine", "loadUserMemoryForProject failed", { error: toErrorMessage(err) }); return null })
   if (session.budget) {
     pack.contextUsage = buildContextUsage(session.budget, userMemoryStore)
   }
   let driftSample: { driftCount: number; driftedFiles: string[] } | null = null
   try {
     driftSample = await sampleTruthFoldDrift(pp)
-  } catch {
+  } catch (err) {
+    logger.warn("ContextEngine", "sampleTruthFoldDrift failed", { error: toErrorMessage(err) })
     driftSample = null
   }
   pack.kbMetrics = await collectKbMetricsLive({
@@ -713,8 +716,9 @@ export async function selectActiveEntities(
     // listEntityFiles 聚合 entities/ 子目录+顶层散装（物理分层双态兼容），
     // 返回 {name:slug, path}；包回 FileNode 形状供下游读取。
     files = (await listEntityFiles(pp)).map((f) => ({ name: `${f.name}.md`, path: f.path, is_dir: false }))
-  } catch {
+  } catch (err) {
     // entities 目录不存在（项目未摄取过任何章节）— 优雅降级返回空。
+    logger.warn("ContextEngine", "selectActiveEntities listEntityFiles failed", { error: toErrorMessage(err) })
     return []
   }
 
@@ -774,8 +778,9 @@ export async function selectActiveEntities(
           })
         }
       }
-    } catch {
+    } catch (err) {
       // sidecar 读取/解析异常不得抛到 buildContextPack（也不能新增 status.json 写路径）。
+      logger.warn("ContextEngine", "selectActiveEntities loadOutlineModel failed", { error: toErrorMessage(err) })
       chapterEntities = null
     }
   }

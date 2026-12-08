@@ -76,7 +76,8 @@
 - **L437-438 外层 catch `return null`**（loadBlueprintForGate）：try 体两项全量兜底——① `import("./world-blueprint")` 目标静态存在，导入永不失败；② `loadWorldBlueprint` 内部自带 try/catch（world-blueprint.ts:134-140），异常返回 null 永不 reject。故外层 catch 不可达。防御性代码（判例模式 2）。
 
 ### lib/novel/campaign-runner.ts
-- **L595-602 arc-settlement 可观测事件块**：守卫 `shouldTriggerArcSettlement(currentChapterNum, null)` 的 `arcEndChapter` 实参是字面量 `null`；被调函数首行即 `if (arcEndChapter === null) return false`（arc-settlement.ts:41-46）→ 恒假 → 事件体不可达。待 `TODO(B2-arc)` 接入真实弧边界来源后自然可达。占位可观测代码。
+- **arc-settlement 可观测事件块（原 L595-602，已接线转活）**：原占位字面量 `null` 与 `TODO(B2-arc)` 已清除；现由 `evaluateChapterArcSettlement`（L483-501）在 `runOverlappedCampaignMode`（L615）与 `runAutonomousDraftCampaign`（L722）中实接 `resolveArcEndChapterForChapter`（L495）与 `shouldTriggerArcSettlement`（L496），`result.arcSettlementTriggered`、`arcSettlementChapters` 与 `stage: "arc-settlement"` 事件块（L497-500）均已可达且有单测覆盖（原 L595-602 现为 `runOverlappedChapterPipeline` 的 `runWriter` 主体）。
+- **L498 `if (arcEndChapter !== null)` false 侧（残余不可达分支）**：L496 已由 `shouldTriggerArcSettlement(chapterNum, arcEndChapter)`（`arc-settlement.ts:149-155`）在 `arcEndChapter === null` 时返回 `false` 并早退，故到达 L498 时 `arcEndChapter` 恒非 `null`；该判空仅作 TypeScript 非空收窄，false 侧在真实调用下不可达。防御性类型收窄代码。
 
 ### lib/diagnostics/health-check.ts
 - **L107 `return "healthy"` 尾部兜底**（worst）：`worst` 模块私有，唯一调用方 `collectHealthReport` 传入固定 7 元检测器数组（L578，非空）；`SEVERITY_ORDER` 穷举 `HealthStatus` 全部 5 值，循环内必命中 `return` → 尾部兜底不可达。防御性代码。

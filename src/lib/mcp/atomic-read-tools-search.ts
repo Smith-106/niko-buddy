@@ -25,6 +25,7 @@ import {
 } from "@/lib/novel/de-ai"
 import { listScopeFiles } from "@/lib/novel/tools"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { searchWiki, tokenizeQuery, type SearchResult } from "@/lib/search"
 import {
   assertObjectParams,
@@ -457,7 +458,12 @@ async function mergeLocalChapterHits(
 ): Promise<void> {
   // scope === "chapters" 时以本地章节文件扫描补全，避免 searchWiki 的全库 topK 截断导致指定章号范围漏召回，
   // 并在应用 limit 前按 chapterStart..=chapterEnd 与 contextChars 精确裁剪。
-  const chapters = await deps.listChapters(projectPath).catch(() => [])
+  const chapters = await deps.listChapters(projectPath).catch((err) => {
+    logger.warn("mcp:chapter.search", "listChapters fallback to empty", {
+      error: toErrorMessage(err),
+    })
+    return []
+  })
   const scopedChapters = chapters
     .filter((ch) => !isDraftChapterFile(ch.name))
     .map((ch) => ({
@@ -473,7 +479,11 @@ async function mergeLocalChapterHits(
       try {
         const content = await deps.readFileText(ch.path)
         return { ch, content }
-      } catch {
+      } catch (err) {
+        logger.warn("mcp:chapter.search", "readFileText skipped unreadable chapter", {
+          path: ch.path,
+          error: toErrorMessage(err),
+        })
         return null
       }
     }),
@@ -522,7 +532,12 @@ async function searchWikiChapterHits(
   const wikiTopK = Math.max(limit * 4, 100)
   const wikiResults = await deps
     .searchWiki(projectPath, query, { includeVector: false, rerank: false, topK: wikiTopK })
-    .catch(() => [] as SearchResult[])
+    .catch((err) => {
+      logger.warn("mcp:chapter.search", "searchWiki fallback to empty", {
+        error: toErrorMessage(err),
+      })
+      return [] as SearchResult[]
+    })
 
   const hitsByPath = new Map<string, ChapterSearchHit>()
   for (const result of wikiResults) {

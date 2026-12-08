@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next"
 import {
   Dialog,
   DialogContent,
@@ -44,6 +45,7 @@ export function TextTransformPreviewDialog({
   onSecondaryAction,
   onClose,
 }: TextTransformPreviewDialogProps) {
+  const { t } = useTranslation()
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
       <DialogContent className="sm:max-w-3xl">
@@ -74,7 +76,7 @@ export function TextTransformPreviewDialog({
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>取消</Button>
+          <Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button>
           {secondaryActionLabel && onSecondaryAction ? (
             <Button variant="outline" onClick={onSecondaryAction} disabled={secondaryActionDisabled}>{secondaryActionLabel}</Button>
           ) : null}

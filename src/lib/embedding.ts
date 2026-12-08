@@ -37,7 +37,7 @@ import {
   normalizeMatryoshkaVector,
   resolveEmbeddingTargetDim,
 } from "@/lib/vector-index-filter"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 // ── Error surfacing ──────────────────────────────────────────────────────
 
@@ -342,8 +342,8 @@ export async function fetchEmbedding(
       let bodyText = ""
       try {
         bodyText = await resp.text()
-      } catch {
-        // ignore — some servers return empty bodies on error
+      } catch (err) {
+        logger.warn("Embedding", "failed to read non-OK response body", { status: resp.status, error: toErrorMessage(err) })
       }
 
       if (looksLikeOversizeError(resp.status, bodyText)) {
@@ -457,7 +457,8 @@ function stripGoogleApiKeyQuery(endpoint: string): string {
     const url = new URL(endpoint)
     url.searchParams.delete("key")
     return url.toString()
-  } catch {
+  } catch (err) {
+    logger.warn("Embedding", "invalid Google endpoint URL when stripping key", { error: toErrorMessage(err) })
     return endpoint.replace(/([?&])key=[^&]*&?/i, (_, prefix: string) => prefix === "?" ? "?" : "&")
       .replace(/[?&]$/, "")
       .replace("?&", "?")
@@ -587,7 +588,8 @@ export async function legacyVectorRowCount(projectPath: string): Promise<number>
     return await invoke("vector_legacy_row_count", {
       projectPath: pp,
     })
-  } catch {
+  } catch (err) {
+    logger.warn("Embedding", "legacyVectorRowCount failed", { error: toErrorMessage(err) })
     return 0
   }
 }
@@ -659,7 +661,7 @@ function withFingerprintIndexQueue<T>(projectPath: string, task: () => Promise<T
   const run = prev.then(task)
   const settled = run.then(
     () => undefined,
-    () => undefined,
+    (err) => { logger.warn("Embedding", "fingerprint index queue task failed", { error: toErrorMessage(err) }); return undefined },
   )
   const tail = settled.finally(() => {
     if (fingerprintIndexQueues.get(key) === tail) {
@@ -877,14 +879,15 @@ async function listActiveWikiTree(pp: string): Promise<FileNode[] | null> {
   try {
     const wikiTree = await listDirectory(`${pp}/wiki`)
     if (Array.isArray(wikiTree) && wikiTree.length > 0) return wikiTree
-  } catch {
+  } catch (err) {
     // Fall back to external QM/ root when internal wiki/ is absent or empty.
+    logger.warn("Embedding", "listDirectory wiki root failed, falling back to QM/", { error: toErrorMessage(err) })
   }
   try {
     const qmTree = await listDirectory(`${pp}/QM`)
     if (Array.isArray(qmTree) && qmTree.length > 0) return qmTree
-  } catch {
-    // ignore
+  } catch (err) {
+    logger.warn("Embedding", "listDirectory QM root failed", { error: toErrorMessage(err) })
   }
   return null
 }
@@ -1021,8 +1024,9 @@ export async function embedAllPages(
         }
         await vectorUpsertChunks(pp, file.id, page.rows)
       }
-    } catch {
+    } catch (err) {
       // skip — individual file failure doesn't halt the batch
+      logger.warn("Embedding", "reconcile page embedding failed", { pageId: file.id, error: toErrorMessage(err) })
       failedPageIds.push(file.id)
     }
     done++
@@ -1142,8 +1146,8 @@ export async function removePageEmbedding(
 ): Promise<void> {
   try {
     await vectorDeletePage(projectPath, pageId)
-  } catch {
-    // non-critical
+  } catch (err) {
+    logger.warn("Embedding", "vectorDeletePage failed", { pageId, error: toErrorMessage(err) })
   }
   // Drop the page's fingerprints (A12) so its freed chunks can re-embed
   // elsewhere; vector deletion frees the slot regardless.
@@ -1153,8 +1157,8 @@ export async function removePageEmbedding(
       index.removeByPage(pageId)
       await index.save(projectPath)
     })
-  } catch {
-    // non-critical
+  } catch (err) {
+    logger.warn("Embedding", "fingerprint index removeByPage failed", { pageId, error: toErrorMessage(err) })
   }
 }
 
@@ -1165,7 +1169,8 @@ export async function removePageEmbedding(
 export async function getEmbeddingCount(projectPath: string): Promise<number> {
   try {
     return await countVectorChunks(projectPath)
-  } catch {
+  } catch (err) {
+    logger.warn("Embedding", "getEmbeddingCount failed", { error: toErrorMessage(err) })
     return 0
   }
 }

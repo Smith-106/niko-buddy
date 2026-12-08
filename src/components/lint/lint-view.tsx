@@ -152,7 +152,7 @@ export function LintView() {
         )
       }
     } catch (err) {
-      console.error("检查失败:", toErrorMessage(err))
+      console.error("[LintView] Failed to run lint check:", toErrorMessage(err))
       useWikiStore.getState().finishLintRun(runId, { running: false, hasRun: true, error: t("lint.messages.runFailed") })
     } finally {
       const current = useWikiStore.getState().lintRun
@@ -269,7 +269,7 @@ export function LintView() {
       setFileTree(tree)
       bumpDataVersion()
     } catch (err) {
-      console.error("修复失败:", err)
+      console.error("[LintView] Failed to fix lint issue:", err)
     } finally {
       setFixingId(null)
     }
@@ -298,7 +298,7 @@ export function LintView() {
       setFileTree(tree)
       bumpDataVersion()
     } catch (err) {
-      console.error("删除失败:", err)
+      console.error("[LintView] Failed to delete orphan page:", err)
     }
   }
 

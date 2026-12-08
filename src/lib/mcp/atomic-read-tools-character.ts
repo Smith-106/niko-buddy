@@ -21,6 +21,7 @@ import {
   type EmotionState,
 } from "@/lib/novel/character"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   assertObjectParams,
   assertProjectPath,
@@ -195,7 +196,12 @@ async function loadCharacterReadInputs(
           return [] as CharacterAura[]
         })
       : Promise.resolve([] as CharacterAura[]),
-    deps.listEntityFiles(projectPath).catch(() => [] as Array<{ name: string; path: string }>),
+    deps.listEntityFiles(projectPath).catch((err) => {
+      logger.warn("mcp:character.read", "listEntityFiles fallback to empty", {
+        error: toErrorMessage(err),
+      })
+      return [] as Array<{ name: string; path: string }>
+    }),
   ])
 }
 

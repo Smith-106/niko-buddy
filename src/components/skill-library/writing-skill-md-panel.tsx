@@ -214,7 +214,7 @@ export function SkillClassificationFields({
   return (
     <>
       <div className="grid gap-2 text-sm">
-        <span className="font-medium">类型</span>
+        <span className="font-medium">{t("skillLibrary.kindLabel")}</span>
         <div className="flex flex-wrap gap-2">
           {WRITING_SKILL_KIND_OPTIONS.map((kind) => (
             <OptionCheckbox
@@ -289,7 +289,7 @@ export function SkillTagEditorField({
 
   return (
     <div className="grid gap-2 text-sm">
-      <span className="font-medium">标签</span>
+      <span className="font-medium">{t("skillLibrary.tagsLabel")}</span>
       <div className="flex flex-wrap items-center gap-2">
         {tags.map((tag) => (
           <span

@@ -44,9 +44,23 @@ const ANCHOR_FILES = [
   "src/components/settings/sections/novel-section-panels.tsx",
   "src/components/canon-editor/canon-revision-viewer.tsx",
   "src/components/settings/model-select-input.tsx",
+  "src/components/novel/cognition-panel.tsx",
+  "src/components/novel/pipeline-motion-panel.tsx",
+  "src/components/novel/story-simulation/interview-history-view.tsx",
+  "src/components/novel/story-simulation/progress-panel.tsx",
+  "src/components/novel/text-transform-preview-dialog.tsx",
+  "src/components/novel/director-panel.tsx",
+  "src/components/novel/evidence-dashboard-section.tsx",
+  "src/components/novel/market-radar-view.tsx",
+  "src/components/novel/story-simulation/agent-chat-panel.tsx",
+  "src/components/novel/story-simulation/simulation-view-body.tsx",
+  "src/components/skill-library/writing-skill-md-panel.tsx",
+  "src/components/ui/confirm-dialog-host.tsx",
+  "src/components/lint/lint-view.tsx",
+  "src/components/novel/book-analysis-result-viewer.tsx",
 ] as const
 
-const MAX_CJK_COMPONENT_FILES = 198
+const MAX_CJK_COMPONENT_FILES = 184
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/
 const CJK_UNICODE_ESCAPE_RE = /\\u(?:4[eEfF][0-9a-fA-F]{2}|[5-8][0-9a-fA-F]{3}|9[0-9a-fA-F]{3})/
@@ -298,6 +312,89 @@ const WAVE23_I18N_KEYS = [
   "knowledgeTree.renameFailed",
 ] as const
 
+const WAVE26_I18N_KEYS = [
+  "common.confirmOk",
+  "common.unknownError",
+  "novel.gateEvidenceLoadFailed",
+  "novel.gateEvidenceLoading",
+  "storySimulation.liveLines",
+  "storySimulation.waitingEvents",
+  "pipelineMotion.emptyNotice",
+  "skillLibrary.kindLabel",
+  "skillLibrary.tagsLabel",
+  "bookAnalysis.untitledWork",
+  "bookAnalysis.viewer.categories.protagonist",
+  "bookAnalysis.viewer.categories.antagonist",
+  "bookAnalysis.viewer.categories.supporting",
+  "bookAnalysis.viewer.categories.minor",
+  "bookAnalysis.viewer.reextractBatchSuccess",
+  "bookAnalysis.viewer.reextractBatchFailed",
+  "bookAnalysis.viewer.missingBookId",
+  "bookAnalysis.viewer.missingLlmConfig",
+  "bookAnalysis.viewer.styleExtractedToast",
+  "bookAnalysis.viewer.styleExtractFailed",
+  "bookAnalysis.viewer.styleDisabledToast",
+  "bookAnalysis.viewer.stylePresetName",
+  "bookAnalysis.viewer.styleEnabledToast",
+  "bookAnalysis.viewer.operationFailed",
+  "bookAnalysis.viewer.missingProjectInfo",
+  "bookAnalysis.viewer.singleReextractStarted",
+  "bookAnalysis.viewer.singleReextractDone",
+  "bookAnalysis.viewer.singleReextractFailed",
+  "bookAnalysis.viewer.modeSimple",
+  "bookAnalysis.viewer.modeDeep",
+  "bookAnalysis.viewer.missingProjectOrResult",
+  "bookAnalysis.viewer.selectCharacterToAdd",
+  "bookAnalysis.viewer.addedSkillsToSoul",
+  "bookAnalysis.viewer.addFailed",
+  "bookAnalysis.viewer.selectSoulAndCharacter",
+  "bookAnalysis.viewer.defaultAuraName",
+  "bookAnalysis.viewer.bindAllSucceeded",
+  "bookAnalysis.viewer.bindPartialSummary",
+  "bookAnalysis.viewer.notFoundResult",
+  "bookAnalysis.viewer.extracting",
+  "bookAnalysis.viewer.reextractCharacters",
+  "bookAnalysis.viewer.simpleExtractOption",
+  "bookAnalysis.viewer.deepExtractOption",
+  "bookAnalysis.viewer.start",
+  "bookAnalysis.viewer.styleExtractedFallback",
+  "bookAnalysis.viewer.styleNotExtractedHint",
+  "bookAnalysis.viewer.styleEnabledBtn",
+  "bookAnalysis.viewer.styleEnableBtn",
+  "bookAnalysis.viewer.reextractStyleBtn",
+  "bookAnalysis.viewer.extractStyleBtn",
+  "bookAnalysis.viewer.manageInLibraryHint",
+  "bookAnalysis.viewer.styleEnabledBanner",
+  "bookAnalysis.viewer.bindEmptyHint",
+  "bookAnalysis.viewer.bindNovelTitle",
+  "bookAnalysis.viewer.selectedCount",
+  "bookAnalysis.viewer.bindAndAdd",
+  "bookAnalysis.viewer.bindAndAddCount",
+  "bookAnalysis.viewer.noCharacters",
+  "bookAnalysis.viewer.noCharactersHint",
+  "bookAnalysis.viewer.totalCharacters",
+  "bookAnalysis.viewer.sortedByImportanceTag",
+  "bookAnalysis.viewer.selectedCountDot",
+  "bookAnalysis.viewer.restoreOriginalOrder",
+  "bookAnalysis.viewer.sortByImportanceBtn",
+  "bookAnalysis.viewer.selectAll",
+  "bookAnalysis.viewer.clear",
+  "bookAnalysis.viewer.aliasPrefix",
+  "bookAnalysis.viewer.aliasSrOnly",
+  "bookAnalysis.viewer.importanceMetric",
+  "bookAnalysis.viewer.appearancesMetric",
+  "bookAnalysis.viewer.singleReextractingHint",
+  "bookAnalysis.viewer.retrySimpleBtn",
+  "bookAnalysis.viewer.noDescription",
+  "bookAnalysis.viewer.noneYet",
+  "bookAnalysis.viewer.chapterOrdinal",
+  "bookAnalysis.viewer.timesCount",
+  "bookAnalysis.viewer.selectCharacterPrompt",
+  "bookAnalysis.viewer.charactersTabCount",
+  "bookAnalysis.viewer.adding",
+  "bookAnalysis.viewer.addSelectedToSoul",
+] as const
+
 function assertKeysSynchronized(keys: readonly string[]) {
   const zh = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/zh.json"), "utf8")) as Record<string, unknown>
   const en = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/en.json"), "utf8")) as Record<string, unknown>
@@ -332,6 +429,10 @@ describe("A-08 i18n hardcoded CJK anchor guard", () => {
 
   it("keeps Wave 23 zh.json / en.json keys synchronized with zero CJK in en.json", () => {
     assertKeysSynchronized(WAVE23_I18N_KEYS)
+  })
+
+  it("keeps Wave 26 zh.json / en.json keys synchronized with zero CJK in en.json", () => {
+    assertKeysSynchronized(WAVE26_I18N_KEYS)
   })
 
   it("ratchets src/components files containing non-comment CJK literals", () => {

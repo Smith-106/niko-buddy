@@ -1,7 +1,7 @@
 // MIT License - Copyright (c) 2026 Niko Buddy Contributors
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Plus, Trash2 } from "lucide-react"
 import { Label } from "@/components/ui/label"
@@ -153,25 +153,27 @@ export function WritingPreferenceSection() {
     }
   }, [])
 
-  const refresh = async (targetPath: string | undefined = projectPath) => {
-    const seq = ++requestSeqRef.current
-    if (!targetPath) {
-      if (mountedRef.current) setPrefs([])
-      return
-    }
-    try {
-      const items = await listPreferences(targetPath)
-      if (!mountedRef.current || requestSeqRef.current !== seq) return
-      setPrefs(items)
-    } catch (error) {
-      logger.warn("WritingPreferenceSection", "listPreferences failed", { error: toErrorMessage(error) })
-    }
-  }
+  const refresh = useCallback(
+    async (targetPath: string | undefined = projectPath) => {
+      const seq = ++requestSeqRef.current
+      if (!targetPath) {
+        if (mountedRef.current) setPrefs([])
+        return
+      }
+      try {
+        const items = await listPreferences(targetPath)
+        if (!mountedRef.current || requestSeqRef.current !== seq) return
+        setPrefs(items)
+      } catch (error) {
+        logger.warn("WritingPreferenceSection", "listPreferences failed", { error: toErrorMessage(error) })
+      }
+    },
+    [projectPath],
+  )
 
   useEffect(() => {
     void refresh(projectPath)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectPath])
+  }, [projectPath, refresh])
 
   const preset = useMemo(
     /* v8 ignore next -- select 选项恒来自 PREFERENCE_PRESETS，find 恒命中 */

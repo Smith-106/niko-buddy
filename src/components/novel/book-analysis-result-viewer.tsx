@@ -34,8 +34,13 @@ interface BookAnalysisResultViewerProps {
   onClose: () => void
 }
 
-function getCategoryLabel(category: string): string {
-  const labels: Record<string, string> = { protagonist: "主角", antagonist: "反派", supporting: "配角", minor: "龙套" }
+function getCategoryLabel(category: string, t: TFunction): string {
+  const labels: Record<string, string> = {
+    protagonist: t("bookAnalysis.viewer.categories.protagonist"),
+    antagonist: t("bookAnalysis.viewer.categories.antagonist"),
+    supporting: t("bookAnalysis.viewer.categories.supporting"),
+    minor: t("bookAnalysis.viewer.categories.minor"),
+  }
   return labels[category] || category
 }
 
@@ -57,6 +62,7 @@ function resolveViewerLlmConfig() {
 }
 
 async function runBatchCharacterReextract(params: {
+  t: TFunction
   projectPath?: string
   effectiveResult: EffectiveBookAnalysisResult | null | undefined
   reextractRunning: boolean
@@ -90,16 +96,17 @@ async function runBatchCharacterReextract(params: {
         t.projectPath === normalizedProjectPath && t.status === "completed" ? { ...t, characters: updated, updatedAt: Date.now() } : t,
       ),
     }))
-    toast.success(`已重新提取 ${updated.length} 个角色`)
+    toast.success(params.t("bookAnalysis.viewer.reextractBatchSuccess", { count: updated.length }))
     params.setReextractOpen(false)
   } catch (err) {
-    toast.error(`重新提取失败：${toErrorMessage(err)}`)
+    toast.error(params.t("bookAnalysis.viewer.reextractBatchFailed", { message: toErrorMessage(err) }))
   } finally {
     params.setReextractRunning(false)
   }
 }
 
 async function runWorkStyleExtraction(params: {
+  t: TFunction
   projectPath?: string
   styleExtracting: boolean
   taskId?: string
@@ -108,9 +115,9 @@ async function runWorkStyleExtraction(params: {
 }) {
   const { projectPath, styleExtracting, taskId, bookId } = params
   if (!projectPath || styleExtracting) return
-  if (!bookId) { toast.error("未找到作品标识"); return }
+  if (!bookId) { toast.error(params.t("bookAnalysis.viewer.missingBookId")); return }
   const storeState = useWikiStore.getState()
-  if (!storeState.llmConfig) { toast.error("未配置 LLM，请先在设置中配置"); return }
+  if (!storeState.llmConfig) { toast.error(params.t("bookAnalysis.viewer.missingLlmConfig")); return }
   const llmConfig = resolveViewerLlmConfig()
   const bookPath = joinPath(projectPath, "book-analysis", bookId)
   params.setStyleExtracting(true)
@@ -119,15 +126,16 @@ async function runWorkStyleExtraction(params: {
     if (taskId) useBookAnalysisStore.getState().updateTaskStyleProfile(taskId, profile)
     const cur = useBookAnalysisStore.getState().currentResult
     if (cur) useBookAnalysisStore.getState().setCurrentResult({ ...cur, styleProfile: profile })
-    toast.success("已提取作品文风")
+    toast.success(params.t("bookAnalysis.viewer.styleExtractedToast"))
   } catch (err) {
-    toast.error(`提取文风失败：${toErrorMessage(err)}`)
+    toast.error(params.t("bookAnalysis.viewer.styleExtractFailed", { message: toErrorMessage(err) }))
   } finally {
     params.setStyleExtracting(false)
   }
 }
 
 async function runToggleWorkStyle(params: {
+  t: TFunction
   projectPath?: string
   styleProfile?: BookStyleProfile
   styleEnabled: boolean
@@ -140,19 +148,24 @@ async function runToggleWorkStyle(params: {
     if (styleEnabled) {
       await setEnabledWritingStyle(projectPath, null)
       setStyleEnabledSourceBook(null)
-      toast.success("已取消启用该文风")
+      toast.success(params.t("bookAnalysis.viewer.styleDisabledToast"))
     } else {
-      const preset = await upsertWritingStylePreset(projectPath, { name: `${bookTitle} · 文风`, sourceBook: bookTitle, profile: styleProfile })
+      const preset = await upsertWritingStylePreset(projectPath, {
+        name: params.t("bookAnalysis.viewer.stylePresetName", { title: bookTitle }),
+        sourceBook: bookTitle,
+        profile: styleProfile,
+      })
       await setEnabledWritingStyle(projectPath, preset.id)
       setStyleEnabledSourceBook(bookTitle)
-      toast.success("已启用该文风，生成时会按此文风写作")
+      toast.success(params.t("bookAnalysis.viewer.styleEnabledToast"))
     }
   } catch (err) {
-    toast.error(`操作失败：${toErrorMessage(err)}`)
+    toast.error(params.t("bookAnalysis.viewer.operationFailed", { message: toErrorMessage(err) }))
   }
 }
 
 function runSingleCharacterReextract(params: {
+  t: TFunction
   projectPath?: string
   effectiveResult: EffectiveBookAnalysisResult | null | undefined
   taskBookId?: string
@@ -163,17 +176,18 @@ function runSingleCharacterReextract(params: {
   setSelectedCharacter: Dispatch<SetStateAction<ExtractedCharacter | null>>
 }) {
   const { projectPath, effectiveResult, taskBookId, normalizedProjectPath, character, mode } = params
-  if (!projectPath || !effectiveResult) { toast.error("缺少项目信息"); return }
+  if (!projectPath || !effectiveResult) { toast.error(params.t("bookAnalysis.viewer.missingProjectInfo")); return }
   const baseLlmConfig = useWikiStore.getState().llmConfig
-  if (!baseLlmConfig) { toast.error("未配置 LLM，请先在设置中配置"); return }
+  if (!baseLlmConfig) { toast.error(params.t("bookAnalysis.viewer.missingLlmConfig")); return }
   const llmConfig = resolveViewerLlmConfig()
-  if (!taskBookId) { toast.error("未找到作品标识"); return }
+  if (!taskBookId) { toast.error(params.t("bookAnalysis.viewer.missingBookId")); return }
 
+  const modeLabel = mode === "simple" ? params.t("bookAnalysis.viewer.modeSimple") : params.t("bookAnalysis.viewer.modeDeep")
   const bookPath = joinPath(projectPath, "book-analysis", taskBookId)
   const bookTitle = effectiveResult?.metadata?.title
   const bookAuthor = effectiveResult?.metadata?.author
   params.setSingleReextractingIds((prev) => new Set(prev).add(character.id))
-  toast.success(`已开始后台${mode === "simple" ? "简单" : "深度"}提取「${character.name}」，可切换到其他角色或关闭此页面`)
+  toast.success(params.t("bookAnalysis.viewer.singleReextractStarted", { mode: modeLabel, name: character.name }))
 
   ;(async () => {
     try {
@@ -197,12 +211,12 @@ function runSingleCharacterReextract(params: {
         ),
       }))
       params.setSelectedCharacter((prev) => (prev?.id === fresh.id ? fresh : prev))
-      toast.success(`「${character.name}」${mode === "simple" ? "简单" : "深度"}提取完成`)
+      toast.success(params.t("bookAnalysis.viewer.singleReextractDone", { mode: modeLabel, name: character.name }))
     } catch (err) {
       const raw = toErrorMessage(err)
-      console.error("[单角色提取] 错误:", raw)
+      console.error("[SingleCharacterExtract] error:", raw)
       const safe = raw.replace(/https?:\/\/[^\s"']+/g, "[url]").replace(/(Bearer|Authorization|api[-_]?key)\s*[:=]?\s*[^\s"']+/gi, "[redacted]")
-      toast.error(`「${character.name}」${mode === "simple" ? "简单" : "深度"}提取失败：${safe}`)
+      toast.error(params.t("bookAnalysis.viewer.singleReextractFailed", { mode: modeLabel, name: character.name, message: safe }))
     } finally {
       params.setSingleReextractingIds((prev) => {
         const next = new Set(prev)
@@ -214,6 +228,7 @@ function runSingleCharacterReextract(params: {
 }
 
 async function runAddSkillsToSoul(params: {
+  t: TFunction
   projectPath?: string
   effectiveResult: EffectiveBookAnalysisResult | null | undefined
   characters: ExtractedCharacter[]
@@ -225,9 +240,9 @@ async function runAddSkillsToSoul(params: {
   setSelectedCharacterIds: Dispatch<SetStateAction<Set<string>>>
 }) {
   const { projectPath, effectiveResult, characters, skills, selectedCharacterIds } = params
-  if (!projectPath || !effectiveResult) { toast.error("未找到当前项目或分析结果"); return }
+  if (!projectPath || !effectiveResult) { toast.error(params.t("bookAnalysis.viewer.missingProjectOrResult")); return }
   const selectedSkillIds = skills.filter((skill) => selectedCharacterIds.has(skill.characterId)).map((skill) => skill.id)
-  if (selectedSkillIds.length === 0) { toast.info("请先勾选要添加的角色"); return }
+  if (selectedSkillIds.length === 0) { toast.info(params.t("bookAnalysis.viewer.selectCharacterToAdd")); return }
   params.setAddingToSoul(true)
   try {
     const imported = await importBookAnalysisSkillsAsAuras(
@@ -237,15 +252,16 @@ async function runAddSkillsToSoul(params: {
     params.setSelectedAuraId((current) => current || imported[0]?.auraId || "")
     params.setSelectedCharacterIds(new Set())
     await refreshProjectState(projectPath)
-    toast.success(`已添加 ${imported.length} 个角色技能到自定义灵魂`)
+    toast.success(params.t("bookAnalysis.viewer.addedSkillsToSoul", { count: imported.length }))
   } catch (err) {
-    toast.error(`添加失败：${err instanceof Error && err.message ? err.message : "未知错误"}`)
+    toast.error(params.t("bookAnalysis.viewer.addFailed", { message: err instanceof Error && err.message ? err.message : params.t("common.unknownError") }))
   } finally {
     params.setAddingToSoul(false)
   }
 }
 
 async function runBindImportedAura(params: {
+  t: TFunction
   projectPath?: string
   selectedAuraId: string
   selectedNovelCharacterIds: Set<string>
@@ -254,7 +270,7 @@ async function runBindImportedAura(params: {
 }) {
   const { projectPath, selectedAuraId, selectedNovelCharacterIds, importedAuras } = params
   if (!projectPath || !selectedAuraId || selectedNovelCharacterIds.size === 0) {
-    toast.error("请先选择自定义灵魂和至少一个小说人物")
+    toast.error(params.t("bookAnalysis.viewer.selectSoulAndCharacter"))
     return
   }
   const names = Array.from(selectedNovelCharacterIds)
@@ -265,18 +281,19 @@ async function runBindImportedAura(params: {
       await bindCharacterAura(projectPath, { characterName: name, auraId: selectedAuraId })
       succeeded++
     } catch (err) {
-      console.error(`[bind] 失败：${name}`, err)
+      console.error(`[bind] failed: ${name}`, err)
       failed++
     }
   }
   await refreshProjectState(projectPath)
-  const auraName = importedAuras.find((item) => item.auraId === selectedAuraId)?.auraName ?? "角色灵魂"
-  if (failed === 0) toast.success(`已将「${auraName}」绑定到 ${succeeded} 个小说人物`)
-  else toast.info(`绑定完成：成功 ${succeeded}，失败 ${failed}`)
+  const auraName = importedAuras.find((item) => item.auraId === selectedAuraId)?.auraName ?? params.t("bookAnalysis.viewer.defaultAuraName")
+  if (failed === 0) toast.success(params.t("bookAnalysis.viewer.bindAllSucceeded", { aura: auraName, count: succeeded }))
+  else toast.info(params.t("bookAnalysis.viewer.bindPartialSummary", { succeeded, failed }))
   params.setSelectedNovelCharacterIds(new Set())
 }
 
 function useBookAnalysisViewerEffects(params: {
+  t: TFunction
   currentProjectPath?: string
   projectPath: string
   result?: BookAnalysisResult | null
@@ -301,11 +318,11 @@ function useBookAnalysisViewerEffects(params: {
     [params.result, task],
   )
 
-  const { currentProjectPath, setError, setBindableCharacters, setSelectedNovelCharacterIds, setStyleEnabledSourceBook } = params
+  const { t, currentProjectPath, setError, setBindableCharacters, setSelectedNovelCharacterIds, setStyleEnabledSourceBook } = params
 
   useEffect(() => {
-    setError(effectiveResult ? "" : "未找到分析结果")
-  }, [effectiveResult, setError])
+    setError(effectiveResult ? "" : t("bookAnalysis.viewer.notFoundResult"))
+  }, [effectiveResult, setError, t])
 
   useEffect(() => {
     let cancelled = false
@@ -369,24 +386,24 @@ function ViewerHeaderBar(props: {
       <div className="flex items-center gap-2">
         <div className="relative">
           <Button variant="outline" size="sm" onClick={() => props.setReextractOpen((v) => !v)} disabled={props.reextractRunning || props.charactersCount === 0}>
-            {props.reextractRunning ? "提取中..." : "重新提取角色"}
+            {props.reextractRunning ? props.t("bookAnalysis.viewer.extracting") : props.t("bookAnalysis.viewer.reextractCharacters")}
           </Button>
           {props.reextractOpen && (
             <div className="absolute right-0 top-full mt-1 z-10 w-56 rounded-md border bg-background p-2 elevation-2 space-y-2">
               <div className="text-xs text-muted-foreground px-1">{props.t("bookAnalysis.extractMethod")}</div>
               <label className="flex items-center gap-2 px-1 text-sm">
                 <input type="radio" name="reextract" checked={props.reextractDepth === "simple"} onChange={() => props.setReextractDepth("simple")} />
-                简单提取(快速)
+                {props.t("bookAnalysis.viewer.simpleExtractOption")}
               </label>
               <label className="flex items-center gap-2 px-1 text-sm">
                 <input type="radio" name="reextract" checked={props.reextractDepth === "six-dimension"} onChange={() => props.setReextractDepth("six-dimension")} />
-                深度提取(6 维)
+                {props.t("bookAnalysis.viewer.deepExtractOption")}
               </label>
-              <Button size="sm" className="w-full" onClick={props.onReextractAll} disabled={props.reextractRunning}>开始</Button>
+              <Button size="sm" className="w-full" onClick={props.onReextractAll} disabled={props.reextractRunning}>{props.t("bookAnalysis.viewer.start")}</Button>
             </div>
           )}
         </div>
-        <Button variant="ghost" size="icon" onClick={props.onClose} aria-label="关闭">
+        <Button variant="ghost" size="icon" onClick={props.onClose} aria-label={props.t("common.close")}>
           <X className="h-5 w-5 shrink-0" />
         </Button>
       </div>
@@ -410,21 +427,21 @@ function WorkStyleSummarySection(props: {
           <Feather className="h-4 w-4 text-muted-foreground shrink-0" />
           <span className="text-sm font-medium shrink-0">{t("bookAnalysis.workStyle")}</span>
           <span className="text-xs text-muted-foreground truncate">
-            {styleProfile ? (styleProfile.narrativeDensity || "已提取") : "尚未提取叙事文风（与角色灵魂相互独立）"}
+            {styleProfile ? (styleProfile.narrativeDensity || t("bookAnalysis.viewer.styleExtractedFallback")) : t("bookAnalysis.viewer.styleNotExtractedHint")}
           </span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {styleProfile && (
             <Button variant={styleEnabled ? "default" : "outline"} size="sm" onClick={props.onToggleStyleEnabled}>
-              {styleEnabled ? "已启用 ✓" : "启用此文风"}
+              {styleEnabled ? t("bookAnalysis.viewer.styleEnabledBtn") : t("bookAnalysis.viewer.styleEnableBtn")}
             </Button>
           )}
           <Button variant="outline" size="sm" onClick={props.onExtractStyle} disabled={styleExtracting}>
-            {styleExtracting ? "提取中..." : styleProfile ? "重新提取文风" : "提取文风"}
+            {styleExtracting ? t("bookAnalysis.viewer.extracting") : styleProfile ? t("bookAnalysis.viewer.reextractStyleBtn") : t("bookAnalysis.viewer.extractStyleBtn")}
           </Button>
         </div>
       </div>
-      <div className="mt-2 text-xs text-muted-foreground">也可以在拆文库主界面统一管理文风、角色技能和绑定关系。</div>
+      <div className="mt-2 text-xs text-muted-foreground">{t("bookAnalysis.viewer.manageInLibraryHint")}</div>
       {styleProfile && (
         <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-muted-foreground">
           {STYLE_DIMENSIONS.map((d) => (
@@ -452,13 +469,14 @@ function WorkStyleSummarySection(props: {
         </div>
       )}
       {styleEnabled && (
-        <div className="mt-1.5 text-xs text-primary">已启用：生成时会按此文风写作（只模仿写法，不借用样本中的人物 / 剧情 / 设定）</div>
+        <div className="mt-1.5 text-xs text-primary">{t("bookAnalysis.viewer.styleEnabledBanner")}</div>
       )}
     </div>
   )
 }
 
 function BindImportedAuraBox(props: {
+  t: TFunction
   importedAuras: ImportedBookAnalysisAura[]
   bindableCharacters: string[]
   selectedNovelCharacterIds: Set<string>
@@ -470,7 +488,7 @@ function BindImportedAuraBox(props: {
   if (props.importedAuras.length === 0) {
     return (
       <div className="mt-4 rounded-lg border border-dashed bg-muted/10 p-3 text-xs text-muted-foreground">
-        先在上方勾选角色并点击「添加所选角色到自定义灵魂」，再回到这里绑定小说人物。
+        {props.t("bookAnalysis.viewer.bindEmptyHint")}
       </div>
     )
   }
@@ -478,9 +496,9 @@ function BindImportedAuraBox(props: {
   return (
     <div className="mt-4 rounded-lg border bg-muted/10 p-3 space-y-2">
       <div className="flex items-center justify-between">
-        <div className="text-xs font-medium text-muted-foreground">绑定小说人物（多选）</div>
+        <div className="text-xs font-medium text-muted-foreground">{props.t("bookAnalysis.viewer.bindNovelTitle")}</div>
         {props.selectedNovelCharacterIds.size > 0 && (
-          <span className="text-xs text-muted-foreground">已选 {props.selectedNovelCharacterIds.size}</span>
+          <span className="text-xs text-muted-foreground">{props.t("bookAnalysis.viewer.selectedCount", { count: props.selectedNovelCharacterIds.size })}</span>
         )}
       </div>
       <div className="flex flex-col gap-1 max-h-40 overflow-y-auto">
@@ -510,7 +528,7 @@ function BindImportedAuraBox(props: {
           {props.importedAuras.map((item) => (<option key={item.auraId} value={item.auraId}>{item.auraName}</option>))}
         </select>
         <Button size="sm" variant="outline" onClick={props.onBindImportedAura} disabled={props.selectedNovelCharacterIds.size === 0 || !props.selectedAuraId}>
-          绑定 {props.selectedNovelCharacterIds.size > 0 ? `(${props.selectedNovelCharacterIds.size})` : ""} 并加入灵魂
+          {props.selectedNovelCharacterIds.size > 0 ? props.t("bookAnalysis.viewer.bindAndAddCount", { count: props.selectedNovelCharacterIds.size }) : props.t("bookAnalysis.viewer.bindAndAdd")}
         </Button>
       </div>
     </div>
@@ -518,6 +536,7 @@ function BindImportedAuraBox(props: {
 }
 
 function CharacterListPanel(props: {
+  t: TFunction
   sortedCharacters: ExtractedCharacter[]
   sortByImportance: boolean
   setSortByImportance: Dispatch<SetStateAction<boolean>>
@@ -539,23 +558,23 @@ function CharacterListPanel(props: {
       <div className="p-4 space-y-2">
         {props.sortedCharacters.length === 0 ? (
           <div className="text-center py-8 text-muted-foreground">
-            <div>暂无角色数据</div>
-            <div className="mt-2 text-xs">拆文完成后，提取到的角色会显示在这里。</div>
+            <div>{props.t("bookAnalysis.viewer.noCharacters")}</div>
+            <div className="mt-2 text-xs">{props.t("bookAnalysis.viewer.noCharactersHint")}</div>
           </div>
         ) : (
           <>
             <div className="flex items-center justify-between rounded-md border bg-muted/20 px-3 py-2 text-xs">
               <span className="text-muted-foreground">
-                共 {props.sortedCharacters.length} 个角色
-                {props.sortByImportance && " · 按重要性排序"}
-                {props.selectedCharacterIds.size > 0 && ` · 已选 ${props.selectedCharacterIds.size}`}
+                {props.t("bookAnalysis.viewer.totalCharacters", { count: props.sortedCharacters.length })}
+                {props.sortByImportance && props.t("bookAnalysis.viewer.sortedByImportanceTag")}
+                {props.selectedCharacterIds.size > 0 && props.t("bookAnalysis.viewer.selectedCountDot", { count: props.selectedCharacterIds.size })}
               </span>
               <div className="flex gap-1">
                 <button type="button" onClick={() => props.setSortByImportance((current) => !current)} className="rounded border px-2 py-0.5 text-foreground hover:bg-muted">
-                  {props.sortByImportance ? "恢复原序" : "按重要性排序"}
+                  {props.sortByImportance ? props.t("bookAnalysis.viewer.restoreOriginalOrder") : props.t("bookAnalysis.viewer.sortByImportanceBtn")}
                 </button>
-                <button type="button" onClick={props.onSelectAllSkills} className="rounded border px-2 py-0.5 text-foreground hover:bg-muted">全选</button>
-                <button type="button" onClick={props.onClearSkillSelection} className="rounded border px-2 py-0.5 text-foreground hover:bg-muted">清空</button>
+                <button type="button" onClick={props.onSelectAllSkills} className="rounded border px-2 py-0.5 text-foreground hover:bg-muted">{props.t("bookAnalysis.viewer.selectAll")}</button>
+                <button type="button" onClick={props.onClearSkillSelection} className="rounded border px-2 py-0.5 text-foreground hover:bg-muted">{props.t("bookAnalysis.viewer.clear")}</button>
               </div>
             </div>
             {props.sortedCharacters.map((character) => {
@@ -582,22 +601,22 @@ function CharacterListPanel(props: {
                           <div className="font-medium min-w-0 truncate">{character.name}</div>
                           {character.aliases.length > 0 && (
                             <div className="text-xs text-muted-foreground mt-1 min-w-0">
-                              <span>别名：</span>
+                              <span>{props.t("bookAnalysis.viewer.aliasPrefix")}</span>
                               <span className="inline-flex flex-wrap items-center gap-1">
                                 {character.aliases?.map((a, i) => (
                                   <span key={`${a}-${i}`} className="inline-flex items-center rounded-full border border-border/60 bg-muted/40 px-2 py-0.5 text-xs text-foreground">{a}</span>
                                 ))}
                               </span>
-                              <span className="sr-only">{`别名：${character.aliases?.join("、")}`}</span>
+                              <span className="sr-only">{props.t("bookAnalysis.viewer.aliasSrOnly", { aliases: character.aliases?.join("、") })}</span>
                             </div>
                           )}
                         </div>
                         <span className={`text-xs px-2 py-0.5 rounded-full border shrink-0 ${getCategoryColor(character.category)}`}>
-                          {getCategoryLabel(character.category)}
+                          {getCategoryLabel(character.category, props.t)}
                         </span>
                       </div>
                       <div className="flex items-center gap-3 mt-2 text-xs text-muted-foreground">
-                        <span>重要性: {character.importance}/10</span><span>•</span><span>出现: {character.appearanceCount}次</span>
+                        <span>{props.t("bookAnalysis.viewer.importanceMetric", { value: character.importance })}</span><span>•</span><span>{props.t("bookAnalysis.viewer.appearancesMetric", { count: character.appearanceCount })}</span>
                       </div>
                     </button>
                   </div>
@@ -608,6 +627,7 @@ function CharacterListPanel(props: {
         )}
       </div>
       <BindImportedAuraBox
+        t={props.t}
         importedAuras={props.importedAuras} bindableCharacters={props.bindableCharacters}
         selectedNovelCharacterIds={props.selectedNovelCharacterIds} setSelectedNovelCharacterIds={props.setSelectedNovelCharacterIds}
         selectedAuraId={props.selectedAuraId} setSelectedAuraId={props.setSelectedAuraId} onBindImportedAura={props.onBindImportedAura}
@@ -629,7 +649,7 @@ function SingleCharacterReextractSection(props: {
       <div className="text-xs text-muted-foreground mb-2">{t("bookAnalysis.singleCharacterRetry")}</div>
       {singleReextractingIds.has(selectedCharacter.id) && (
         <div className="text-xs text-primary mb-2">
-          当前角色「{selectedCharacter.name}」正在后台提取，可切换到其他角色或关闭此页面
+          {t("bookAnalysis.viewer.singleReextractingHint", { name: selectedCharacter.name })}
         </div>
       )}
       <div className="flex gap-2">
@@ -641,7 +661,7 @@ function SingleCharacterReextractSection(props: {
             onSingleReextract(selectedCharacter, "simple")
           }}
         >
-          {singleReextractingIds.has(selectedCharacter.id) ? "提取中..." : "再次提取(简单)"}
+          {singleReextractingIds.has(selectedCharacter.id) ? t("bookAnalysis.viewer.extracting") : t("bookAnalysis.viewer.retrySimpleBtn")}
         </Button>
         <Button
           size="sm" variant="outline"
@@ -651,7 +671,7 @@ function SingleCharacterReextractSection(props: {
             onSingleReextract(selectedCharacter, "six-dimension")
           }}
         >
-          {singleReextractingIds.has(selectedCharacter.id) ? "提取中..." : "深度提取(6 维)"}
+          {singleReextractingIds.has(selectedCharacter.id) ? t("bookAnalysis.viewer.extracting") : t("bookAnalysis.viewer.deepExtractOption")}
         </Button>
       </div>
     </div>
@@ -674,19 +694,19 @@ function CharacterDetailPanel(props: {
             <h3 className="text-2xl font-bold">{selectedCharacter.name}</h3>
             {selectedCharacter.aliases.length > 0 && (
               <p className="text-muted-foreground mt-1">
-                <span>别名：</span>
+                <span>{t("bookAnalysis.viewer.aliasPrefix")}</span>
                 <span className="inline-flex flex-wrap items-center gap-1">
                   {selectedCharacter.aliases?.map((a, i) => (
                     <span key={`${a}-${i}`} className="inline-flex items-center rounded-full border border-border/60 bg-muted/40 px-2 py-0.5 text-xs text-foreground">{a}</span>
                   ))}
                 </span>
-                <span className="sr-only">{`别名：${selectedCharacter.aliases?.join("、")}`}</span>
+                <span className="sr-only">{t("bookAnalysis.viewer.aliasSrOnly", { aliases: selectedCharacter.aliases?.join("、") })}</span>
               </p>
             )}
           </div>
-          <div><h4 className="font-semibold mb-2">{t("bookAnalysis.characterDescription")}</h4><p className="text-sm leading-relaxed">{selectedCharacter.description || "暂无描述"}</p></div>
-          <div><h4 className="font-semibold mb-2">{t("bookAnalysis.personalityTraits")}</h4><p className="text-sm leading-relaxed">{selectedCharacter.personality || "暂无"}</p></div>
-          <div><h4 className="font-semibold mb-2">{t("bookAnalysis.speakingManner")}</h4><p className="text-sm leading-relaxed">{selectedCharacter.speechStyle || "暂无"}</p></div>
+          <div><h4 className="font-semibold mb-2">{t("bookAnalysis.characterDescription")}</h4><p className="text-sm leading-relaxed">{selectedCharacter.description || t("bookAnalysis.viewer.noDescription")}</p></div>
+          <div><h4 className="font-semibold mb-2">{t("bookAnalysis.personalityTraits")}</h4><p className="text-sm leading-relaxed">{selectedCharacter.personality || t("bookAnalysis.viewer.noneYet")}</p></div>
+          <div><h4 className="font-semibold mb-2">{t("bookAnalysis.speakingManner")}</h4><p className="text-sm leading-relaxed">{selectedCharacter.speechStyle || t("bookAnalysis.viewer.noneYet")}</p></div>
           {selectedCharacter.personalityProfile && !selectedCharacter.sixDimensionResearch && (
             <SimpleProfileCard profile={selectedCharacter.personalityProfile} />
           )}
@@ -705,9 +725,9 @@ function CharacterDetailPanel(props: {
           )}
           <div className="pt-4 border-t">
             <div className="grid grid-cols-2 gap-4 text-sm">
-              <div><span className="text-muted-foreground">{t("bookAnalysis.firstAppearance")}</span><span className="ml-2 font-medium">第 {selectedCharacter.firstAppearance} 章</span></div>
-              <div><span className="text-muted-foreground">{t("bookAnalysis.lastAppearance")}</span><span className="ml-2 font-medium">第 {selectedCharacter.lastAppearance} 章</span></div>
-              <div><span className="text-muted-foreground">{t("bookAnalysis.appearanceCount")}</span><span className="ml-2 font-medium">{selectedCharacter.appearanceCount} 次</span></div>
+              <div><span className="text-muted-foreground">{t("bookAnalysis.firstAppearance")}</span><span className="ml-2 font-medium">{t("bookAnalysis.viewer.chapterOrdinal", { chapter: selectedCharacter.firstAppearance })}</span></div>
+              <div><span className="text-muted-foreground">{t("bookAnalysis.lastAppearance")}</span><span className="ml-2 font-medium">{t("bookAnalysis.viewer.chapterOrdinal", { chapter: selectedCharacter.lastAppearance })}</span></div>
+              <div><span className="text-muted-foreground">{t("bookAnalysis.appearanceCount")}</span><span className="ml-2 font-medium">{t("bookAnalysis.viewer.timesCount", { count: selectedCharacter.appearanceCount })}</span></div>
               <div><span className="text-muted-foreground">{t("bookAnalysis.importance")}</span><span className="ml-2 font-medium">{selectedCharacter.importance}/10</span></div>
             </div>
           </div>
@@ -717,7 +737,7 @@ function CharacterDetailPanel(props: {
           />
         </div>
       ) : (
-        <div className="flex items-center justify-center h-full text-muted-foreground">请从左侧选择角色查看详情</div>
+        <div className="flex items-center justify-center h-full text-muted-foreground">{t("bookAnalysis.viewer.selectCharacterPrompt")}</div>
       )}
     </div>
   )
@@ -743,14 +763,14 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
 
   const currentProject = useWikiStore((s) => s.project)
   const { normalizedProjectPath, task, effectiveResult } = useBookAnalysisViewerEffects({
-    currentProjectPath: currentProject?.path, projectPath, result,
+    t, currentProjectPath: currentProject?.path, projectPath, result,
     setError, setBindableCharacters, setSelectedNovelCharacterIds, setStyleEnabledSourceBook,
   })
 
   const characters = effectiveResult?.characters || []
   const skills = effectiveResult?.skills || []
   const styleProfile = effectiveResult?.styleProfile
-  const bookTitle = effectiveResult?.metadata?.title || "未命名作品"
+  const bookTitle = effectiveResult?.metadata?.title || t("bookAnalysis.untitledWork")
   const styleEnabled = styleEnabledSourceBook != null && styleEnabledSourceBook === bookTitle
   const sortedCharacters = sortByImportance
     ? [...characters].sort((a, b) => b.importance - a.importance || a.name.localeCompare(b.name, "zh-CN"))
@@ -761,7 +781,7 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
         <div role="alertdialog" aria-modal="true" aria-label={t("bookAnalysis.resultLoadFailed")} className="bg-background rounded-lg p-6 outline-none">
           <div className="text-center text-destructive">{error}</div>
-          <Button onClick={onClose} className="mt-4 w-full">关闭</Button>
+          <Button onClick={onClose} className="mt-4 w-full">{t("common.close")}</Button>
         </div>
       </div>
     )
@@ -785,7 +805,7 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
               reextractOpen={reextractOpen} setReextractOpen={setReextractOpen}
               reextractDepth={reextractDepth} setReextractDepth={setReextractDepth} reextractRunning={reextractRunning}
               onReextractAll={() => void runBatchCharacterReextract({
-                projectPath: currentProject?.path, effectiveResult, reextractRunning,
+                t, projectPath: currentProject?.path, effectiveResult, reextractRunning,
                 normalizedProjectPath, bookId: task?.bookId, characters, reextractDepth, setReextractRunning, setReextractOpen,
               })}
               onClose={onClose}
@@ -793,21 +813,22 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
             <div className="flex border-b">
               <div className="flex items-center gap-2 px-6 py-3 border-b-2 border-primary text-foreground font-medium">
                 <User className="h-4 w-4 shrink-0" />
-                角色列表 ({characters.length})
+                {t("bookAnalysis.viewer.charactersTabCount", { count: characters.length })}
               </div>
             </div>
             <div className="flex-1 overflow-hidden flex flex-col min-h-0">
               <WorkStyleSummarySection
                 t={t} styleProfile={styleProfile} styleEnabled={styleEnabled} styleExtracting={styleExtracting}
                 onToggleStyleEnabled={() => void runToggleWorkStyle({
-                  projectPath: currentProject?.path, styleProfile, styleEnabled, bookTitle, setStyleEnabledSourceBook,
+                  t, projectPath: currentProject?.path, styleProfile, styleEnabled, bookTitle, setStyleEnabledSourceBook,
                 })}
                 onExtractStyle={() => void runWorkStyleExtraction({
-                  projectPath: currentProject?.path, styleExtracting, taskId: task?.id, bookId: task?.bookId, setStyleExtracting,
+                  t, projectPath: currentProject?.path, styleExtracting, taskId: task?.id, bookId: task?.bookId, setStyleExtracting,
                 })}
               />
               <div className="flex-1 flex min-h-0">
                 <CharacterListPanel
+                  t={t}
                   sortedCharacters={sortedCharacters} sortByImportance={sortByImportance} setSortByImportance={setSortByImportance}
                   selectedCharacterIds={selectedCharacterIds} setSelectedCharacterIds={setSelectedCharacterIds}
                   onSelectCharacter={setSelectedCharacter}
@@ -817,14 +838,14 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
                   selectedNovelCharacterIds={selectedNovelCharacterIds} setSelectedNovelCharacterIds={setSelectedNovelCharacterIds}
                   selectedAuraId={selectedAuraId} setSelectedAuraId={setSelectedAuraId}
                   onBindImportedAura={() => void runBindImportedAura({
-                    projectPath: currentProject?.path, selectedAuraId, selectedNovelCharacterIds, importedAuras, setSelectedNovelCharacterIds,
+                    t, projectPath: currentProject?.path, selectedAuraId, selectedNovelCharacterIds, importedAuras, setSelectedNovelCharacterIds,
                   })}
                 />
                 <CharacterDetailPanel
                   t={t} selectedCharacter={selectedCharacter} reextractRunning={reextractRunning}
                   singleReextractingIds={singleReextractingIds}
                   onSingleReextract={(character, mode) => runSingleCharacterReextract({
-                    projectPath: currentProject?.path, effectiveResult, taskBookId: task?.bookId,
+                    t, projectPath: currentProject?.path, effectiveResult, taskBookId: task?.bookId,
                     normalizedProjectPath, character, mode, setSingleReextractingIds, setSelectedCharacter,
                   })}
                 />
@@ -835,15 +856,15 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
                 <Button
                   variant="outline" disabled={addingToSoul || selectedCharacterIds.size === 0}
                   onClick={() => void runAddSkillsToSoul({
-                    projectPath: currentProject?.path, effectiveResult, characters, skills, selectedCharacterIds,
+                    t, projectPath: currentProject?.path, effectiveResult, characters, skills, selectedCharacterIds,
                     setAddingToSoul, setImportedAuras, setSelectedAuraId, setSelectedCharacterIds,
                   })}
                 >
                   <Plus className="h-4 w-4 mr-2 shrink-0" />
-                  {addingToSoul ? "添加中..." : `添加所选角色到自定义灵魂 (${selectedCharacterIds.size})`}
+                  {addingToSoul ? t("bookAnalysis.viewer.adding") : t("bookAnalysis.viewer.addSelectedToSoul", { count: selectedCharacterIds.size })}
                 </Button>
               )}
-              <Button onClick={onClose}>关闭</Button>
+              <Button onClick={onClose}>{t("common.close")}</Button>
             </div>
           </div>
         </DialogContent>

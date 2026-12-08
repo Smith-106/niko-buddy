@@ -431,8 +431,11 @@ function getGateGbkReverseMap(): Map<number, [number, number]> {
         }
       }
     }
-  } catch {
+  } catch (err) {
     // 非 ICU 运行时优雅退化为空表
+    console.warn("[DocumentQualityGate] gbk TextDecoder unavailable, falling back to empty map", {
+      error: err instanceof Error ? err.message : String(err),
+    })
   }
   cachedGateGbkReverseMap = rev
   return rev
@@ -448,6 +451,57 @@ function isDecodedCjkOrPrintable(decoded: string): boolean {
     if (!isCjk && !isCjkPunct && !isPrintableAscii) return false
   }
   return /[\u4e00-\u9fff]/.test(decoded)
+}
+
+function isValidUtf8Bytes(bytes: readonly number[]): boolean {
+  let i = 0
+  while (i < bytes.length) {
+    const b0 = bytes[i]!
+    if (b0 <= 0x7f) {
+      i += 1
+      continue
+    }
+    if (b0 >= 0xc2 && b0 <= 0xdf) {
+      if (i + 1 >= bytes.length) return false
+      const b1 = bytes[i + 1]!
+      if (b1 < 0x80 || b1 > 0xbf) return false
+      i += 2
+      continue
+    }
+    if (b0 >= 0xe0 && b0 <= 0xef) {
+      if (i + 2 >= bytes.length) return false
+      const b1 = bytes[i + 1]!
+      const b2 = bytes[i + 2]!
+      if (b0 === 0xe0) {
+        if (b1 < 0xa0 || b1 > 0xbf) return false
+      } else if (b0 === 0xed) {
+        if (b1 < 0x80 || b1 > 0x9f) return false
+      } else if (b1 < 0x80 || b1 > 0xbf) {
+        return false
+      }
+      if (b2 < 0x80 || b2 > 0xbf) return false
+      i += 3
+      continue
+    }
+    if (b0 >= 0xf0 && b0 <= 0xf4) {
+      if (i + 3 >= bytes.length) return false
+      const b1 = bytes[i + 1]!
+      const b2 = bytes[i + 2]!
+      const b3 = bytes[i + 3]!
+      if (b0 === 0xf0) {
+        if (b1 < 0x90 || b1 > 0xbf) return false
+      } else if (b0 === 0xf4) {
+        if (b1 < 0x80 || b1 > 0x8f) return false
+      } else if (b1 < 0x80 || b1 > 0xbf) {
+        return false
+      }
+      if (b2 < 0x80 || b2 > 0xbf || b3 < 0x80 || b3 > 0xbf) return false
+      i += 4
+      continue
+    }
+    return false
+  }
+  return true
 }
 
 function hasUtf8AsGbkMojibake(text: string): boolean {
@@ -466,13 +520,9 @@ function hasUtf8AsGbkMojibake(text: string): boolean {
         const pair = rev.get(chars[end]!.codePointAt(0) ?? -1)
         if (!pair) break
         bytes.push(pair[0], pair[1])
-        if (bytes.length % 3 === 0) {
-          try {
-            const decoded = utf8Dec.decode(new Uint8Array(bytes))
-            if (end - idx + 1 >= 3 && isDecodedCjkOrPrintable(decoded)) return true
-          } catch {
-            // 继续探测更长子串
-          }
+        if (bytes.length % 3 === 0 && isValidUtf8Bytes(bytes)) {
+          const decoded = utf8Dec.decode(new Uint8Array(bytes))
+          if (end - idx + 1 >= 3 && isDecodedCjkOrPrintable(decoded)) return true
         }
       }
     }

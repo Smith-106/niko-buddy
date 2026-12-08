@@ -202,7 +202,7 @@ export function CognitionPanel({ projectPath, onClose }: Props) {
                       )}
                       {relationshipEntries.length > 0 && (
                         <div className="rounded-md border p-2">
-                          <div className="text-xs text-muted-foreground">{t("novel.character.relationships", { defaultValue: "人际关系" })}</div>
+                          <div className="text-xs text-muted-foreground">{t("novel.character.relationships")}</div>
                           <ul className="mt-1 space-y-0.5 text-xs">
                             {relationshipEntries.map(([other, relation]) => (
                               <li key={other}>{other}：{relation}</li>

@@ -41,11 +41,12 @@ import { selectRelevantNovelVectorResults } from "./vector-relevance"
 import { reorderByEntityBoost } from "./entity-boost"
 import { logDegradation } from "./context-engine-gaps"
 import { searchCanonHybrid, type CanonSearchHit } from "./canon-graph-client"
-import { extractProjectNameFromPath, rerankCanonHitsScoped } from "./canon-scope-policy"
+import { extractProjectNameFromPath, filterCanonDocsByPovMask, parseDoesNotKnowFromPovText, rerankCanonHitsScoped } from "./canon-scope-policy"
 import type { ContextBuildSession, ContextGapReason } from "./context-data-source"
 import type { BuildContextOptions, ContextEntity, ContextGap, ContextPack } from "./context-engine"
 import { buildTrustGradeMap, isBlockedByTrustGrades, type TrustGrade } from "./trust-grader"
 import { resolveChapterPovCharacter } from "./character-cognition"
+import { visibleInfoFor } from "./process-library"
 
 import {
   sanitizeContextWithFirewall,
@@ -88,6 +89,8 @@ export interface ContextRetrievalOptions extends BuildContextOptions {
   intent?: string
   /** R6-A06: 可选项目体裁标签，透传 retrieveDualTrack 过滤跨题材参照。 */
   projectGenre?: string
+  /** R7-A04: 可选 POV 禁用未知事实列表（省略时按章节 POV 从过程库解析）。 */
+  forbiddenFacts?: readonly string[]
 }
 
 /**
@@ -395,7 +398,8 @@ async function runUnifiedRerankWithConfidenceGate(
     ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
     ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
     ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
-  }).catch(() => {
+  }).catch((err: unknown) => {
+    logger.warn("ContextRetrieval", "rerankCandidates failed, rolling back to deduped candidates", { error: String(err) })
     budgetLedger.check(RETRIEVAL_BUDGET_PATHS.contextRerank, Date.now() - rerankStartedAt)
     return budgetLedger.rollback<UnifiedCandidateItem[], UnifiedCandidateItem[]>(
       RETRIEVAL_BUDGET_PATHS.contextRerank,
@@ -543,7 +547,12 @@ async function loadUnifiedSemanticCandidates(params: {
   excludeTainted: boolean
   trustGrades: Record<string, TrustGrade> | undefined
   anchors: string[]
-}): Promise<{ semanticResults: NovelSearchResult[]; truncationNotice: string; kbReferences: KbReferenceEntry[] }> {
+}): Promise<{
+  semanticResults: NovelSearchResult[]
+  truncationNotice: string
+  kbReferences: KbReferenceEntry[]
+  resolvedPovCharacter: string | undefined
+}> {
   const { pp, task, query, chapterNumber, limit, novelConfig, options, excludeTainted, trustGrades, anchors } = params
   const rerankConfig = options.rerankConfig ?? getWikiStorePort().getState().rerankConfig
   const recipe = rerankConfig?.recipe
@@ -553,7 +562,13 @@ async function loadUnifiedSemanticCandidates(params: {
     const povCharacter =
       options.povCharacter ??
       (chapterNumber && chapterNumber > 0
-        ? (await resolveChapterPovCharacter(pp, chapterNumber).catch(() => null)) ?? undefined
+        ? (await resolveChapterPovCharacter(pp, chapterNumber).catch((err: unknown) => {
+            logger.warn("ContextRetrieval", "resolveChapterPovCharacter failed in dual-track mode", {
+              chapterNumber,
+              error: String(err),
+            })
+            return null
+          })) ?? undefined
         : undefined)
     const projectGenre = options.projectGenre ?? (novelConfig.genre?.trim() || undefined)
     const dual = await retrieveDualTrack({
@@ -582,6 +597,7 @@ async function loadUnifiedSemanticCandidates(params: {
       recipe,
       anchors,
     }).catch((err: unknown) => {
+      logger.warn("ContextRetrieval", "dual-track semantic retrieval failed, degrading to empty", { error: String(err) })
       logDegradation("dual-track semantic retrieval failed, degrading to empty", err, { retrievalFailed: true })
       recordRetrievalGap(options, "searchResults:semantic", "datasource_error")
       return null
@@ -613,6 +629,7 @@ async function loadUnifiedSemanticCandidates(params: {
       semanticResults: dual ? dual.ranked : [],
       truncationNotice,
       kbReferences: dual?.kbReferences ?? [],
+      resolvedPovCharacter: povCharacter,
     }
   }
   const semanticResults = await novelMixedSearch({
@@ -636,11 +653,67 @@ async function loadUnifiedSemanticCandidates(params: {
     recipe,
     anchors,
   }).catch((err: unknown) => {
+    logger.warn("ContextRetrieval", "mixed semantic retrieval failed, degrading to empty", { error: String(err) })
     logDegradation("mixed semantic retrieval failed, degrading to empty", err, { retrievalFailed: true })
     recordRetrievalGap(options, "searchResults:semantic", "datasource_error")
     return []
   })
-  return { semanticResults, truncationNotice: "", kbReferences: [] }
+  return { semanticResults, truncationNotice: "", kbReferences: [], resolvedPovCharacter: undefined }
+}
+
+async function filterCanonHitsWithPovMask(params: {
+  pp: string
+  chapterNumber: number | undefined
+  canonHits: readonly CanonSearchHit[]
+  novelConfig: NovelConfig
+  options: ContextRetrievalOptions
+  resolvedPovCharacter: string | undefined
+}): Promise<CanonSearchHit[]> {
+  const { pp, chapterNumber, canonHits, novelConfig, options, resolvedPovCharacter } = params
+  if (canonHits.length === 0) return [...canonHits]
+
+  const povCharacter =
+    options.povCharacter ??
+    resolvedPovCharacter ??
+    (!novelConfig.dualKbRoutingEnabled && chapterNumber && chapterNumber > 0
+      ? (await resolveChapterPovCharacter(pp, chapterNumber).catch((err: unknown) => {
+          logger.warn("ContextRetrieval", "resolveChapterPovCharacter failed during canon POV mask filter", {
+            chapterNumber,
+            error: String(err),
+          })
+          return null
+        })) ?? undefined
+      : undefined)
+
+  let forbiddenFacts: readonly string[] = options.forbiddenFacts ?? []
+  if (options.forbiddenFacts === undefined && povCharacter && chapterNumber && chapterNumber > 0) {
+    const rawPovText = await visibleInfoFor(pp, povCharacter, chapterNumber).catch((err: unknown) => {
+      logger.warn("ContextRetrieval", "visibleInfoFor failed during canon POV mask filter", {
+        povCharacter,
+        chapterNumber,
+        error: String(err),
+      })
+      return ""
+    })
+    const fwPov = rawPovText
+      ? sanitizeContextWithFirewall(rawPovText, { sourceType: "process_library" })
+      : null
+    const povText = fwPov ? (fwPov.strippedCount > 0 ? fwPov.sanitizedText : rawPovText) : ""
+    forbiddenFacts = povText ? parseDoesNotKnowFromPovText(povText) : []
+  }
+
+  if (!povCharacter && forbiddenFacts.length === 0) {
+    return [...canonHits]
+  }
+
+  const masked = filterCanonDocsByPovMask(canonHits, {
+    ...(povCharacter ? { povCharacter } : {}),
+    ...(forbiddenFacts.length > 0 ? { forbiddenFacts } : {}),
+  })
+  if (masked.blockedCount > 0) {
+    recordRetrievalGap(options, "canonHits:pov_mask", "tier_compressible")
+  }
+  return masked.allowed
 }
 
 export async function searchRelevantContentUnified(
@@ -674,7 +747,7 @@ export async function searchRelevantContentUnified(
   const canonQuery = task.trim() || entityHints.join(" ")
   const excludeTainted = options.excludeTaintedFromDirectPool !== false
 
-  const [{ semanticResults, truncationNotice: downstreamTruncationNotice, kbReferences }, indexResults, canonHits] = await Promise.all([
+  const [{ semanticResults, truncationNotice: downstreamTruncationNotice, kbReferences, resolvedPovCharacter }, indexResults, canonHits] = await Promise.all([
     loadUnifiedSemanticCandidates({
       pp,
       task,
@@ -696,6 +769,7 @@ export async function searchRelevantContentUnified(
       ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
       ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
     }).catch((err: unknown) => {
+      logger.warn("ContextRetrieval", "keyword index retrieval failed, degrading to empty", { error: String(err) })
       logDegradation("keyword index retrieval failed, degrading to empty", err, { retrievalFailed: true })
       recordRetrievalGap(options, "searchResults:keyword", "datasource_error")
       return []
@@ -708,6 +782,7 @@ export async function searchRelevantContentUnified(
         limit: Math.max(Math.min(limit, 6), 3),
         ...(queryEmbedding ? { queryEmbedding } : {}),
       }).catch((err: unknown): CanonSearchHit[] => {
+        logger.warn("ContextRetrieval", "canon hybrid search failed, degrading to empty", { error: String(err) })
         logDegradation("canon hybrid search failed, degrading to empty", err)
         return []
       })
@@ -716,6 +791,7 @@ export async function searchRelevantContentUnified(
   const vectorResults = semanticResults.some((r) => r.type === "vector")
     ? []
     : await runVectorSearchForContext(pp, query, limit, options).catch((err: unknown) => {
+        logger.warn("ContextRetrieval", "vector retrieval failed, degrading to empty", { error: String(err) })
         logDegradation("vector retrieval failed, degrading to empty", err, { retrievalFailed: true })
         recordRetrievalGap(options, "searchResults:vector", "datasource_error")
         return []
@@ -757,7 +833,15 @@ export async function searchRelevantContentUnified(
     activeCandidates,
   )
 
-  const scopedCanonHits = rerankCanonHitsScoped(canonQuery, canonHits, {
+  const filteredCanonHits = await filterCanonHitsWithPovMask({
+    pp,
+    chapterNumber,
+    canonHits,
+    novelConfig,
+    options,
+    resolvedPovCharacter,
+  })
+  const scopedCanonHits = rerankCanonHitsScoped(canonQuery, filteredCanonHits, {
     project: extractProjectNameFromPath(pp),
   })
   return formatUnifiedContextLines(ordered, scopedCanonHits, limit, downstreamTruncationNotice, options, kbReferences)
@@ -930,7 +1014,10 @@ export async function searchGraphRelevantContent(
         ...(options?.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
         ...(options?.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
       },
-    ).catch(() => slicedNodes)
+    ).catch((err: unknown) => {
+      logger.warn("ContextRetrieval", "graph context rerank failed, falling back to unreranked nodes", { error: String(err) })
+      return slicedNodes
+    })
 
     const safeNodes = sanitizeRetrievalBatchWithFirewall(
       topNodes.map((n) => ({ ...n, source: "graph" })),
@@ -993,7 +1080,13 @@ export async function loadHardInjectForContextBuild(params: {
   try {
     const povCharacter =
       options.povCharacter ??
-      (await resolveChapterPovCharacter(pp, chapterNumber ?? 0).catch(() => null)) ??
+      (await resolveChapterPovCharacter(pp, chapterNumber ?? 0).catch((err: unknown) => {
+        logger.warn("ContextRetrieval", "resolveChapterPovCharacter failed during hard-inject build", {
+          chapterNumber,
+          error: String(err),
+        })
+        return null
+      })) ??
       undefined
     const projectGenre = options.projectGenre ?? (novelConfig.genre?.trim() || undefined)
     return await retrieveDualTrack({

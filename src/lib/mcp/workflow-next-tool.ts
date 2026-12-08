@@ -14,6 +14,7 @@ import { loadSegmentSummaries, segmentIndexForChapter, type SegmentSummaries } f
 import { ARBITER_CONSULT_LIMIT, GATE_PRIORITY, HARD_FUSE_LIMIT, firstFailedGate, getExternalDraftRevisionCount, loadNovelSessionStatus, routeControlState, type ArcBoundary, type ChapterDraft, type ExternalDraftStatusEntry, type GateVerdict, type KernelAntiAiMode, type KernelRouteShellMode, type NovelDraftStatus, type NovelSessionStatus, type RouteControlState, type RouteGates, type RouteInstruction } from "@/lib/novel/control-plane"
 import { checkFinaleAutoComplete, collectProjectSnapshot, getChapterVolumes, hasPersistedDirectorState, loadDirectorPersisted, loadOutlineModel, loadStoryCompass, type DirectorPersistedFile, type DirectorSnapshot, type OutlineModel, type OutlineModelLoadResult, type StoryCompass, type VolumeMeta } from "@/lib/novel/director"
 import { listScopeFiles } from "@/lib/novel/tools"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   DRAFT_ID_PATTERN,
   assertObjectParams,
@@ -469,6 +470,19 @@ function parseWorkflowNextParams(
   return { explicitTargetChapter, explicitDraftId }
 }
 
+async function readOptionalWorkflowDep<T, F = T>(
+  label: string,
+  promise: Promise<T>,
+  fallback: F,
+): Promise<T | F> {
+  return promise.catch((err) => {
+    logger.warn("mcp:workflow.next", `${label} fallback`, {
+      error: toErrorMessage(err),
+    })
+    return fallback
+  })
+}
+
 async function loadWorkflowNextProjectState(
   projectPath: string,
   parsed: { explicitTargetChapter?: number; explicitDraftId?: string },
@@ -499,15 +513,15 @@ async function loadWorkflowNextProjectState(
     segmentSummaries,
     storyCompass,
   ] = await Promise.all([
-    deps.loadStatus(projectPath).catch(() => null),
-    deps.listChapters(projectPath).catch(() => [] as Array<{ name: string; path: string }>),
-    deps.listDrafts(projectPath).catch(() => [] as ChapterDraft[]),
-    deps.hasPersistedDirectorState(projectPath).catch(() => false),
-    deps.loadDirectorPersisted(projectPath).catch(() => null),
-    deps.loadWorldBlueprint(projectPath).catch(() => null),
-    deps.loadOutlineModel(projectPath).catch(() => ({ model: null, migratedFrom: null } as OutlineModelLoadResult)),
-    deps.loadSegmentSummaries(projectPath).catch(() => ({} as SegmentSummaries)),
-    deps.loadStoryCompass(projectPath).catch(() => null),
+    readOptionalWorkflowDep("loadStatus", deps.loadStatus(projectPath), null),
+    readOptionalWorkflowDep("listChapters", deps.listChapters(projectPath), [] as Array<{ name: string; path: string }>),
+    readOptionalWorkflowDep("listDrafts", deps.listDrafts(projectPath), [] as ChapterDraft[]),
+    readOptionalWorkflowDep("hasPersistedDirectorState", deps.hasPersistedDirectorState(projectPath), false),
+    readOptionalWorkflowDep("loadDirectorPersisted", deps.loadDirectorPersisted(projectPath), null),
+    readOptionalWorkflowDep("loadWorldBlueprint", deps.loadWorldBlueprint(projectPath), null),
+    readOptionalWorkflowDep("loadOutlineModel", deps.loadOutlineModel(projectPath), { model: null, migratedFrom: null } as OutlineModelLoadResult),
+    readOptionalWorkflowDep("loadSegmentSummaries", deps.loadSegmentSummaries(projectPath), {} as SegmentSummaries),
+    readOptionalWorkflowDep("loadStoryCompass", deps.loadStoryCompass(projectPath), null),
   ])
 
   let maxFormalChapter = 0
@@ -540,14 +554,20 @@ async function loadWorkflowNextProjectState(
   let directorSnapshot: DirectorSnapshot | null = null
   if (completedChapters === 0 && !activeDraft) {
     const ideaInput = persistedDirector?.ideaInput ?? { title: "", genre: "", coreConflict: "" }
-    directorSnapshot = await deps
-      .collectProjectSnapshot(projectPath, ideaInput)
-      .catch(() => null)
+    directorSnapshot = await readOptionalWorkflowDep(
+      "collectProjectSnapshot",
+      deps.collectProjectSnapshot(projectPath, ideaInput),
+      null,
+    )
   }
 
   const chapterVolumes =
     completedChapters > 0 && !activeDraft && lastCompletedChapter > 0
-      ? await deps.getChapterVolumes(projectPath, lastCompletedChapter).catch(() => [] as VolumeMeta[])
+      ? await readOptionalWorkflowDep(
+          "getChapterVolumes",
+          deps.getChapterVolumes(projectPath, lastCompletedChapter),
+          [] as VolumeMeta[],
+        )
       : ([] as VolumeMeta[])
 
   const draftChapterNum = activeDraft ? readDraftChapterNumber(activeDraft.chapterName) : undefined

@@ -134,9 +134,9 @@ describe("check-silent-catch (R6-A05)", () => {
     expect(improved.decreased.length).toBe(3)
   })
 
-  it("passes on the live repository with 21 zero-catch anchor files", () => {
+  it("passes on the live repository with 77 zero-catch anchor files", () => {
     const report = runSilentCatchCheck(ROOT)
     expect(report.ok, report.details.join("\n")).toBe(true)
-    expect(report.summary.anchorCount).toBe(21)
+    expect(report.summary.anchorCount).toBe(77)
   })
 })

@@ -10,6 +10,7 @@
  */
 
 import { useState } from "react"
+import { useTranslation } from "react-i18next"
 import type { PipelineMotionInput, PipelineMotionProjection } from "@/lib/novel/control-plane"
 import {
   usePipelineReplay,
@@ -43,6 +44,7 @@ export function PipelineMotionPanel({
   onClearFocus,
   onJumpToHeatmap,
 }: PipelineMotionPanelProps) {
+  const { t } = useTranslation()
   const [route, setRoute] = useState<PipelineRouteId>("A")
   const [morph, setMorph] = useState<MorphBranchId>("morph-chapter")
   const [chapterId, setChapterId] = useState<number | null>(null)
@@ -102,7 +104,7 @@ export function PipelineMotionPanel({
 
       {isEmpty ? (
         <p data-testid="motion-empty" className="py-8 text-center text-xs text-muted-foreground">
-          尚无运行事件：主控跑过一次章节工作流，蓝色当前路径才会亮起（不播演示动画）。
+          {t("pipelineMotion.emptyNotice")}
         </p>
       ) : (
         <PipelineMotionSvg

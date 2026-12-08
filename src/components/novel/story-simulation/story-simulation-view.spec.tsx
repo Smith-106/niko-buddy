@@ -415,7 +415,7 @@ describe("StorySimulationView 渲染分支", () => {
     resetViewStore()
     useStorySimulationStore.setState({ phase: "simulating", timelineEvents: [], debugTraces: [], currentFramework: makeFrameworkWithNodes(), branches: [], activeBranchId: null, compareBranchIds: [], isCompareMode: false })
     render(<StorySimulationView />)
-    expect(screen.getByText(/等待推演事件/)).toBeTruthy()
+    expect(screen.getByText(/storySimulation\.waitingEvents/)).toBeTruthy()
   })
 
   it("simulating 对比模式渲染 BranchCompareView", async () => {
@@ -1186,7 +1186,7 @@ describe("StorySimulationView 续聊恢复与取消", () => {
     // 无控制器：进度页取消不报错
     useStorySimulationStore.setState({ phase: "extracting", progress: 10, progressLabel: "x" })
     render(<StorySimulationView />)
-    fireEvent.click(screen.getByText("取消"))
+    fireEvent.click(screen.getByText("common.cancel"))
     expect(useStorySimulationStore.getState().error).toBeNull()
     cleanup()
     resetViewStore()
@@ -1326,8 +1326,8 @@ describe("StorySimulationView 中断与回调全覆盖", () => {
     render(<StorySimulationView />)
     fireEvent.click(screen.getByText("storySimulation.confirmFramework"))
     // 等待进入 report-generating（进度 80% + 取消按钮“取消”）后取消
-    await waitFor(() => expect(screen.queryByText("取消")).toBeTruthy(), { timeout: 5000 })
-    fireEvent.click(screen.getByText("取消"))
+    await waitFor(() => expect(screen.queryByText("common.cancel")).toBeTruthy(), { timeout: 5000 })
+    fireEvent.click(screen.getByText("common.cancel"))
     await waitFor(() => expect(useStorySimulationStore.getState().phase).toBe("framework-confirming"), { timeout: 6000 })
     expect(String(useStorySimulationStore.getState().error)).toContain("storySimulation.cancelled")
   })
@@ -1349,8 +1349,8 @@ describe("StorySimulationView 中断与回调全覆盖", () => {
     novelMocks.generateStoryDraft.mockImplementation(async () => { await new Promise((r) => setTimeout(r, 400)); return draft })
     render(<StorySimulationView />)
     fireEvent.click(screen.getAllByText("storySimulation.generateDraft")[0])
-    await waitFor(() => expect(screen.queryByText("取消")).toBeTruthy(), { timeout: 5000 })
-    fireEvent.click(screen.getByText("取消"))
+    await waitFor(() => expect(screen.queryByText("common.cancel")).toBeTruthy(), { timeout: 5000 })
+    fireEvent.click(screen.getByText("common.cancel"))
     await waitFor(() => expect(useStorySimulationStore.getState().phase).toBe("report-viewing"), { timeout: 6000 })
     expect(String(useStorySimulationStore.getState().error)).toContain("storySimulation.draftCancelled")
   })
@@ -1373,8 +1373,8 @@ describe("StorySimulationView 中断与回调全覆盖", () => {
     })
     render(<StorySimulationView />)
     fireEvent.click(screen.getAllByText("storySimulation.generateDraft")[0])
-    await waitFor(() => expect(screen.queryByText("取消")).toBeTruthy(), { timeout: 5000 })
-    fireEvent.click(screen.getByText("取消"))
+    await waitFor(() => expect(screen.queryByText("common.cancel")).toBeTruthy(), { timeout: 5000 })
+    fireEvent.click(screen.getByText("common.cancel"))
     await waitFor(() => expect(String(useStorySimulationStore.getState().error)).toContain("storySimulation.draftCancelled"), { timeout: 6000 })
   })
 
@@ -1835,8 +1835,8 @@ describe("StorySimulationView 横幅自动清除（确定性计时）", () => {
 
     render(<StorySimulationView />)
     fireEvent.click(screen.getAllByText("storySimulation.generateDraft")[0])
-    await waitFor(() => expect(screen.queryByText("取消")).toBeTruthy(), { timeout: 5000 })
-    fireEvent.click(screen.getByText("取消"))
+    await waitFor(() => expect(screen.queryByText("common.cancel")).toBeTruthy(), { timeout: 5000 })
+    fireEvent.click(screen.getByText("common.cancel"))
 
     await waitFor(
       () => expect(String(useStorySimulationStore.getState().error)).toContain("storySimulation.draftCancelled"),
@@ -1866,8 +1866,8 @@ describe("StorySimulationView 横幅自动清除（确定性计时）", () => {
 
     render(<StorySimulationView />)
     fireEvent.click(screen.getAllByText("storySimulation.generateDraft")[0])
-    await waitFor(() => expect(screen.queryByText("取消")).toBeTruthy(), { timeout: 5000 })
-    fireEvent.click(screen.getByText("取消"))
+    await waitFor(() => expect(screen.queryByText("common.cancel")).toBeTruthy(), { timeout: 5000 })
+    fireEvent.click(screen.getByText("common.cancel"))
 
     await waitFor(
       () => expect(String(useStorySimulationStore.getState().error)).toContain("storySimulation.draftCancelled"),
@@ -1944,8 +1944,8 @@ describe("StorySimulationView 横幅自动清除（确定性计时）", () => {
 
     render(<StorySimulationView />)
     fireEvent.click(screen.getByText("storySimulation.confirmFramework"))
-    await waitFor(() => expect(screen.queryByText("取消")).toBeTruthy(), { timeout: 5000 })
-    fireEvent.click(screen.getByText("取消"))
+    await waitFor(() => expect(screen.queryByText("common.cancel")).toBeTruthy(), { timeout: 5000 })
+    fireEvent.click(screen.getByText("common.cancel"))
 
     await waitFor(
       () => expect(String(useStorySimulationStore.getState().error)).toContain("storySimulation.cancelled"),
@@ -2069,10 +2069,10 @@ describe("StorySimulationView 横幅自动清除（确定性计时）", () => {
     })
 
     fireEvent.click(screen.getAllByText("storySimulation.generateDraft")[0])
-    await waitFor(() => expect(screen.queryByText("取消")).toBeTruthy())
+    await waitFor(() => expect(screen.queryByText("common.cancel")).toBeTruthy())
     expect(pending.some((timer) => timer.id === previousTimer.id)).toBe(false)
     expect(useStorySimulationStore.getState().error).toBeNull()
-    fireEvent.click(screen.getByText("取消"))
+    fireEvent.click(screen.getByText("common.cancel"))
     await waitFor(() => {
       const state = useStorySimulationStore.getState()
       expect(state.phase).toBe("report-viewing")

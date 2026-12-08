@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   ),
   fetchEmbedding: vi.fn(async (): Promise<number[] | null> => null),
   resolveChapterPovCharacter: vi.fn<(...args: unknown[]) => Promise<string | null>>(),
+  visibleInfoFor: vi.fn<(...args: unknown[]) => Promise<string>>(),
 }))
 
 vi.mock("./search-adapter", async (importOriginal) => {
@@ -76,6 +77,17 @@ vi.mock("./character-cognition", async (importOriginal) => {
       mocks.resolveChapterPovCharacter.getMockImplementation()
         ? (mocks.resolveChapterPovCharacter(...args) as ReturnType<typeof actual.resolveChapterPovCharacter>)
         : actual.resolveChapterPovCharacter(...(args as Parameters<typeof actual.resolveChapterPovCharacter>)),
+  }
+})
+
+vi.mock("./process-library", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./process-library")>()
+  return {
+    ...actual,
+    visibleInfoFor: (...args: unknown[]) =>
+      mocks.visibleInfoFor.getMockImplementation()
+        ? (mocks.visibleInfoFor(...args) as ReturnType<typeof actual.visibleInfoFor>)
+        : actual.visibleInfoFor(...(args as Parameters<typeof actual.visibleInfoFor>)),
   }
 })
 
@@ -1017,5 +1029,118 @@ describe("W17: context-retrieval 分支与不相关率统计补齐", () => {
       }),
     )
     mocks.resolveChapterPovCharacter.mockReset()
+  })
+})
+
+describe("R7-A04: context-retrieval 统一路径 POV 认知遮蔽守卫", () => {
+  beforeEach(() => {
+    mocks.retrieveDualTrack.mockReset()
+    mocks.novelMixedSearch.mockReset()
+    mocks.searchWiki.mockReset()
+    mocks.rerankCandidates.mockReset()
+    mocks.runVectorSearchShared.mockReset()
+    mocks.searchCanonHybrid.mockReset()
+    mocks.fetchEmbedding.mockReset()
+    mocks.resolveChapterPovCharacter.mockReset()
+    mocks.visibleInfoFor.mockReset()
+
+    mocks.retrieveDualTrack.mockResolvedValue({
+      hardInject: [],
+      ranked: [],
+      gaps: [],
+      kbReferences: [],
+    })
+    mocks.novelMixedSearch.mockResolvedValue([])
+    mocks.searchWiki.mockResolvedValue([])
+    mocks.runVectorSearchShared.mockResolvedValue([])
+    mocks.searchCanonHybrid.mockResolvedValue([])
+    mocks.fetchEmbedding.mockResolvedValue(null)
+    mocks.rerankCandidates.mockImplementation(async (_q: string, candidates: unknown[]) => candidates)
+    mocks.resolveChapterPovCharacter.mockResolvedValue(null)
+    mocks.visibleInfoFor.mockResolvedValue("")
+  })
+
+  it("显式 options.povCharacter 过滤 restricted knownBy 命中并放行通配符与同 POV 命中", async () => {
+    mocks.searchCanonHybrid.mockResolvedValueOnce([
+      { id: "c-pov", kind: "fact", entityType: "rule", title: "林渊公开密信", snippet: "密信归林渊保管", score: 0.9, knownBy: ["林渊"] } as never,
+      { id: "c-wild", kind: "fact", entityType: "rule", title: "全员公知", snippet: "宗门大比日期", score: 0.85, knownBy: ["*"] } as never,
+      { id: "c-secret", kind: "fact", entityType: "rule", title: "反派私密计划", snippet: "幕后真凶暗号", score: 0.95, knownBy: ["白砚"] } as never,
+    ])
+    const recorded: Array<{ ref: string; reason?: string }> = []
+    const out = await searchRelevantContentUnified("/p/book", "密信", 3, 5, {
+      novelConfig: DUAL_OFF,
+      povCharacter: "林渊",
+      recordGap: (ref, reason) => recorded.push({ ref, reason }),
+    })
+
+    expect(out).toContain("林渊公开密信")
+    expect(out).toContain("全员公知")
+    expect(out).not.toContain("反派私密计划")
+    expect(recorded).toContainEqual({ ref: "canonHits:pov_mask", reason: "tier_compressible" })
+  })
+
+  it("dualKbRoutingEnabled=false 时按章节解析 POV 与 visibleInfoFor 并过滤未知秘密", async () => {
+    mocks.resolveChapterPovCharacter.mockResolvedValueOnce("林渊")
+    mocks.visibleInfoFor.mockResolvedValueOnce("【林渊 知道】玄铁令\n【林渊 不知道】青铜面具、守门人身份")
+    mocks.searchCanonHybrid.mockResolvedValueOnce([
+      { id: "c-safe", kind: "fact", entityType: "rule", title: "玄铁令线索", snippet: "玄铁令已在北境现世", score: 0.88 },
+      { id: "c-leak", kind: "fact", entityType: "rule", title: "秘闻", snippet: "青铜面具背后的秘密", score: 0.92 },
+    ])
+
+    const out = await searchRelevantContentUnified("/p/book", "北境", 5, 5, {
+      novelConfig: DUAL_OFF,
+    })
+
+    expect(mocks.resolveChapterPovCharacter).toHaveBeenCalledTimes(1)
+    expect(mocks.visibleInfoFor).toHaveBeenCalledWith("/p/book", "林渊", 5)
+    expect(out).toContain("玄铁令线索")
+    expect(out).not.toContain("青铜面具")
+  })
+
+  it("显式 options.forbiddenFacts 在双轨关闭与开启时均生效且不额外查 visibleInfoFor", async () => {
+    const hits: CanonSearchHit[] = [
+      { id: "c-keep", kind: "fact", entityType: "rule", title: "公开卷宗", snippet: "城门守卫名单", score: 0.8 },
+      { id: "c-ban", kind: "fact", entityType: "rule", title: "绝密暗道", snippet: "王府地牢密匙藏在祠堂", score: 0.95 },
+    ]
+    mocks.searchCanonHybrid.mockResolvedValueOnce(hits)
+    const outOff = await searchRelevantContentUnified("/p/book", "城门", 4, 5, {
+      novelConfig: DUAL_OFF,
+      povCharacter: "苏七",
+      forbiddenFacts: ["地牢密匙"],
+    })
+    expect(outOff).toContain("公开卷宗")
+    expect(outOff).not.toContain("地牢密匙")
+    expect(mocks.visibleInfoFor).not.toHaveBeenCalled()
+
+    mocks.searchCanonHybrid.mockResolvedValueOnce(hits)
+    const outOn = await searchRelevantContentUnified("/p/book", "城门", 4, 5, {
+      novelConfig: DUAL_ON,
+      forbiddenFacts: ["地牢密匙"],
+    })
+    expect(outOn).toContain("公开卷宗")
+    expect(outOn).not.toContain("地牢密匙")
+    expect(mocks.visibleInfoFor).not.toHaveBeenCalled()
+  })
+
+  it("canonHits 为空时在 dualKbRoutingEnabled=false 下零额外 POV/visibleInfoFor 异步调用", async () => {
+    mocks.searchCanonHybrid.mockResolvedValueOnce([])
+    await searchRelevantContentUnified("/p/book", "日常", 2, 5, {
+      novelConfig: DUAL_OFF,
+    })
+    expect(mocks.resolveChapterPovCharacter).not.toHaveBeenCalled()
+    expect(mocks.visibleInfoFor).not.toHaveBeenCalled()
+  })
+
+  it("visibleInfoFor 抛错时安全降级并保留合法 Canon 命中", async () => {
+    mocks.resolveChapterPovCharacter.mockResolvedValueOnce("林渊")
+    mocks.visibleInfoFor.mockRejectedValueOnce(new Error("process-library down"))
+    mocks.searchCanonHybrid.mockResolvedValueOnce([
+      { id: "c-ok", kind: "fact", entityType: "rule", title: "正史规则", snippet: "不可违背的正史", score: 0.9 },
+    ])
+
+    const out = await searchRelevantContentUnified("/p/book", "正史", 3, 5, {
+      novelConfig: DUAL_OFF,
+    })
+    expect(out).toContain("正史规则")
   })
 })

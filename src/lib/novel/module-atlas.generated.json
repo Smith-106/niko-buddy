@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6286,
-  "loc": 370637
+  "edges": 6307,
+  "loc": 371203
  },
  "modules": [
   {
@@ -2664,14 +2664,15 @@
   {
    "p": "src/components/layout/use-unsaved-close-guard.ts",
    "s": 16,
-   "l": 268,
+   "l": 275,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     512,
-    1126
+    1126,
+    1184
    ],
    "e": [
     "@tauri-apps/api",
@@ -3379,7 +3380,7 @@
   {
    "p": "src/components/novel/book-analysis-result-viewer.tsx",
    "s": 16,
-   "l": 854,
+   "l": 875,
    "r": true,
    "o": false,
    "x": false,
@@ -4718,7 +4719,7 @@
   {
    "p": "src/components/novel/market-radar-view.tsx",
    "s": 16,
-   "l": 442,
+   "l": 440,
    "r": true,
    "o": false,
    "x": false,
@@ -4994,7 +4995,7 @@
   {
    "p": "src/components/novel/pipeline-motion-panel.tsx",
    "s": 16,
-   "l": 132,
+   "l": 134,
    "r": true,
    "o": false,
    "x": false,
@@ -5007,7 +5008,8 @@
     746
    ],
    "e": [
-    "react"
+    "react",
+    "react-i18next"
    ]
   },
   {
@@ -5239,7 +5241,7 @@
   {
    "p": "src/components/novel/status-dashboard-view.tsx",
    "s": 16,
-   "l": 552,
+   "l": 566,
    "r": true,
    "o": false,
    "x": false,
@@ -5600,7 +5602,7 @@
   {
    "p": "src/components/novel/story-simulation/simulation-view-body.tsx",
    "s": 16,
-   "l": 431,
+   "l": 432,
    "r": true,
    "o": false,
    "x": false,
@@ -5821,7 +5823,7 @@
   {
    "p": "src/components/novel/text-transform-preview-dialog.tsx",
    "s": 16,
-   "l": 87,
+   "l": 89,
    "r": true,
    "o": false,
    "x": false,
@@ -5830,6 +5832,9 @@
     372,
     374,
     381
+   ],
+   "e": [
+    "react-i18next"
    ]
   },
   {
@@ -7046,7 +7051,7 @@
   {
    "p": "src/components/settings/sections/maintenance-section.tsx",
    "s": 16,
-   "l": 857,
+   "l": 846,
    "r": true,
    "o": false,
    "x": false,
@@ -7073,7 +7078,7 @@
   {
    "p": "src/components/settings/sections/mcp-section.tsx",
    "s": 16,
-   "l": 819,
+   "l": 836,
    "r": true,
    "o": false,
    "x": false,
@@ -7435,7 +7440,7 @@
   {
    "p": "src/components/settings/sections/writing-preference-section.tsx",
    "s": 16,
-   "l": 249,
+   "l": 251,
    "r": true,
    "o": false,
    "x": false,
@@ -9124,7 +9129,7 @@
   {
    "p": "src/lib/claude-cli-transport.ts",
    "s": 18,
-   "l": 777,
+   "l": 779,
    "r": true,
    "o": false,
    "x": false,
@@ -9481,7 +9486,7 @@
   {
    "p": "src/lib/doctor-extras.ts",
    "s": 18,
-   "l": 227,
+   "l": 228,
    "r": true,
    "o": false,
    "x": false,
@@ -9514,7 +9519,7 @@
   {
    "p": "src/lib/embedding.ts",
    "s": 18,
-   "l": 1172,
+   "l": 1177,
    "r": true,
    "o": false,
    "x": false,
@@ -10301,7 +10306,7 @@
   {
    "p": "src/lib/llm-stream-parsers.ts",
    "s": 18,
-   "l": 586,
+   "l": 597,
    "r": true,
    "o": false,
    "x": false,
@@ -10428,7 +10433,7 @@
   {
    "p": "src/lib/mcp/atomic-read-tools-character.ts",
    "s": 18,
-   "l": 455,
+   "l": 461,
    "r": true,
    "o": false,
    "x": false,
@@ -10438,13 +10443,14 @@
     542,
     658,
     708,
-    1124
+    1124,
+    1184
    ]
   },
   {
    "p": "src/lib/mcp/atomic-read-tools-outline.ts",
    "s": 18,
-   "l": 361,
+   "l": 384,
    "r": true,
    "o": false,
    "x": false,
@@ -10455,13 +10461,14 @@
     742,
     814,
     1124,
+    1184,
     1221
    ]
   },
   {
    "p": "src/lib/mcp/atomic-read-tools-search.ts",
    "s": 18,
-   "l": 661,
+   "l": 676,
    "r": true,
    "o": false,
    "x": false,
@@ -10475,7 +10482,8 @@
     777,
     1090,
     1124,
-    1155
+    1155,
+    1184
    ]
   },
   {
@@ -10559,7 +10567,7 @@
   {
    "p": "src/lib/mcp/context-inspection-projection.ts",
    "s": 18,
-   "l": 511,
+   "l": 516,
    "r": true,
    "o": false,
    "x": false,
@@ -10574,6 +10582,7 @@
     851,
     950,
     998,
+    1184,
     1218
    ]
   },
@@ -10598,7 +10607,7 @@
   {
    "p": "src/lib/mcp/deduction-read-tools.ts",
    "s": 18,
-   "l": 599,
+   "l": 603,
    "r": true,
    "o": false,
    "x": false,
@@ -10613,7 +10622,7 @@
   {
    "p": "src/lib/mcp/draft-actions.ts",
    "s": 18,
-   "l": 162,
+   "l": 167,
    "r": true,
    "o": false,
    "x": false,
@@ -10628,7 +10637,7 @@
   {
    "p": "src/lib/mcp/draft-patch-tool.ts",
    "s": 18,
-   "l": 403,
+   "l": 408,
    "r": true,
    "o": false,
    "x": false,
@@ -10663,7 +10672,7 @@
   {
    "p": "src/lib/mcp/mechanical-gate.ts",
    "s": 18,
-   "l": 1095,
+   "l": 1112,
    "r": true,
    "o": false,
    "x": false,
@@ -10678,13 +10687,14 @@
     851,
     998,
     1124,
-    1177
+    1177,
+    1184
    ]
   },
   {
    "p": "src/lib/mcp/phase3-read-tools-diff.ts",
    "s": 18,
-   "l": 624,
+   "l": 634,
    "r": true,
    "o": false,
    "x": false,
@@ -10698,7 +10708,8 @@
     950,
     998,
     1090,
-    1124
+    1124,
+    1184
    ]
   },
   {
@@ -10758,7 +10769,7 @@
   {
    "p": "src/lib/mcp/pipeline-tasks.ts",
    "s": 18,
-   "l": 497,
+   "l": 505,
    "r": true,
    "o": false,
    "x": false,
@@ -10790,7 +10801,7 @@
   {
    "p": "src/lib/mcp/planning-write-tools.ts",
    "s": 18,
-   "l": 834,
+   "l": 845,
    "r": true,
    "o": false,
    "x": false,
@@ -10802,13 +10813,14 @@
     814,
     896,
     950,
-    1124
+    1124,
+    1184
    ]
   },
   {
    "p": "src/lib/mcp/real-connector.ts",
    "s": 18,
-   "l": 449,
+   "l": 477,
    "r": true,
    "o": false,
    "x": false,
@@ -10882,7 +10894,7 @@
   {
    "p": "src/lib/mcp/skills-read-tools.ts",
    "s": 18,
-   "l": 1110,
+   "l": 1103,
    "r": true,
    "o": false,
    "x": false,
@@ -10895,13 +10907,14 @@
     950,
     1032,
     1124,
+    1184,
     1218
    ]
   },
   {
    "p": "src/lib/mcp/state-bridge-handlers.ts",
    "s": 18,
-   "l": 897,
+   "l": 901,
    "r": true,
    "o": false,
    "x": false,
@@ -10929,7 +10942,7 @@
   {
    "p": "src/lib/mcp/state-bridge-ops.ts",
    "s": 18,
-   "l": 494,
+   "l": 500,
    "r": true,
    "o": false,
    "x": false,
@@ -10944,13 +10957,14 @@
     746,
     814,
     950,
-    1127
+    1127,
+    1184
    ]
   },
   {
    "p": "src/lib/mcp/state-bridge-rules.ts",
    "s": 18,
-   "l": 367,
+   "l": 386,
    "r": true,
    "o": false,
    "x": false,
@@ -10967,6 +10981,7 @@
     896,
     1032,
     1177,
+    1184,
     1218
    ]
   },
@@ -11019,7 +11034,7 @@
   {
    "p": "src/lib/mcp/stdio-audit-guard.ts",
    "s": 18,
-   "l": 166,
+   "l": 170,
    "r": true,
    "o": false,
    "x": false,
@@ -11027,13 +11042,14 @@
    "i": [
     562,
     847,
-    896
+    896,
+    1184
    ]
   },
   {
    "p": "src/lib/mcp/transport/json-rpc.ts",
    "s": 18,
-   "l": 240,
+   "l": 250,
    "r": true,
    "o": false,
    "x": false,
@@ -11045,26 +11061,28 @@
   {
    "p": "src/lib/mcp/transport/remote.ts",
    "s": 18,
-   "l": 161,
+   "l": 175,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     562,
-    573
+    573,
+    1184
    ]
   },
   {
    "p": "src/lib/mcp/transport/stdio.ts",
    "s": 18,
-   "l": 122,
+   "l": 139,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
-    573
+    573,
+    1184
    ],
    "e": [
     "@tauri-apps/api"
@@ -11111,7 +11129,7 @@
   {
    "p": "src/lib/mcp/workflow-next-tool.ts",
    "s": 18,
-   "l": 926,
+   "l": 946,
    "r": true,
    "o": false,
    "x": false,
@@ -11123,13 +11141,14 @@
     742,
     746,
     814,
-    1090
+    1090,
+    1184
    ]
   },
   {
    "p": "src/lib/mcp/workflow-settle-arc-tool.ts",
    "s": 18,
-   "l": 535,
+   "l": 562,
    "r": true,
    "o": false,
    "x": false,
@@ -12412,7 +12431,7 @@
   {
    "p": "src/lib/novel/chapter-import.ts",
    "s": 6,
-   "l": 994,
+   "l": 1007,
    "r": true,
    "o": false,
    "x": false,
@@ -13547,7 +13566,7 @@
   {
    "p": "src/lib/novel/context-data-sources.ts",
    "s": 5,
-   "l": 1074,
+   "l": 1121,
    "r": true,
    "o": false,
    "x": false,
@@ -13575,7 +13594,8 @@
     1106,
     1117,
     1124,
-    1155
+    1155,
+    1184
    ],
    "e": [
     "js-yaml"
@@ -13723,7 +13743,7 @@
   {
    "p": "src/lib/novel/context-engine-temporal.ts",
    "s": 5,
-   "l": 342,
+   "l": 346,
    "r": true,
    "o": false,
    "x": false,
@@ -13735,6 +13755,7 @@
     962,
     1084,
     1124,
+    1184,
     1221
    ]
   },
@@ -13764,7 +13785,7 @@
   {
    "p": "src/lib/novel/context-engine.ts",
    "s": 5,
-   "l": 1076,
+   "l": 1081,
    "r": true,
    "o": false,
    "x": false,
@@ -13858,7 +13879,7 @@
   {
    "p": "src/lib/novel/context-retrieval.ts",
    "s": 5,
-   "l": 1025,
+   "l": 1118,
    "r": true,
    "o": false,
    "x": false,
@@ -13877,6 +13898,7 @@
     823,
     850,
     851,
+    958,
     966,
     970,
     982,
@@ -15324,7 +15346,7 @@
   {
    "p": "src/lib/novel/document-quality-gate.ts",
    "s": 7,
-   "l": 515,
+   "l": 565,
    "r": true,
    "o": false,
    "x": false,
@@ -16412,7 +16434,7 @@
   {
    "p": "src/lib/novel/main-control.ts",
    "s": 18,
-   "l": 1018,
+   "l": 1038,
    "r": true,
    "o": false,
    "x": false,
@@ -19046,7 +19068,7 @@
   {
    "p": "src/lib/novel/story-simulation/framework-store.ts",
    "s": 14,
-   "l": 540,
+   "l": 544,
    "r": true,
    "o": false,
    "x": false,
@@ -19057,6 +19079,7 @@
     1064,
     1068,
     1124,
+    1184,
     1221
    ]
   },
@@ -19250,7 +19273,7 @@
   {
    "p": "src/lib/novel/story-simulation/story-extractor.ts",
    "s": 14,
-   "l": 659,
+   "l": 664,
    "r": true,
    "o": false,
    "x": false,
@@ -19269,6 +19292,7 @@
     1068,
     1088,
     1124,
+    1184,
     1219
    ]
   },
@@ -20217,7 +20241,7 @@
   {
    "p": "src/lib/project-store.ts",
    "s": 18,
-   "l": 1079,
+   "l": 1081,
    "r": true,
    "o": false,
    "x": false,
@@ -20235,6 +20259,7 @@
     1128,
     1130,
     1161,
+    1184,
     1189,
     1219,
     1221

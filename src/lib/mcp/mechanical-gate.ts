@@ -18,6 +18,7 @@
 
 import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { evaluateBookRulesMechanicalPreflight, loadBookRulesReadOnly, type RuleFinding } from "@/lib/novel/canon"
 import { buildDecisionGates, resolveChapterLengthSpec, type ChapterLengthSpec, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import { loadCharacterStates } from "@/lib/novel/character"
@@ -262,7 +263,10 @@ async function getLazyCandidatePool(): Promise<AntiAiCandidatePool | null> {
         const pool = new AntiAiCandidatePool()
         await pool.loadCorpus()
         return pool.loaded ? pool : null
-      } catch {
+      } catch (err) {
+        logger.warn("mcp:mechanical-gate", "AntiAiCandidatePool loadCorpus fallback to null", {
+          error: toErrorMessage(err),
+        })
         return null
       }
     })()
@@ -280,14 +284,20 @@ const defaultDeps: MechanicalGateDeps = {
       return (store.characters ?? [])
         .map((c) => c.characterName.trim())
         .filter((name) => name.length > 0)
-    } catch {
+    } catch (err) {
+      logger.warn("mcp:mechanical-gate", "loadCharacterNames fallback to empty", {
+        error: toErrorMessage(err),
+      })
       return []
     }
   },
   loadUserMemory: async (projectPath) => {
     try {
       return await loadUserMemory(getDefaultUserMemoryPath(projectPath))
-    } catch {
+    } catch (err) {
+      logger.warn("mcp:mechanical-gate", "loadUserMemory fallback to default store", {
+        error: toErrorMessage(err),
+      })
       return createDefaultStore()
     }
   },
@@ -295,7 +305,10 @@ const defaultDeps: MechanicalGateDeps = {
     try {
       const pool = await getLazyCandidatePool()
       return pool ? pool.analyze(body) : null
-    } catch {
+    } catch (err) {
+      logger.warn("mcp:mechanical-gate", "analyzeStatisticalFactors fallback to null", {
+        error: toErrorMessage(err),
+      })
       return null
     }
   },
@@ -372,7 +385,11 @@ async function loadTieredDeAiTableReadOnly(
       || overrides.disabledTerms.length > 0
       || Object.keys(overrides.tierOverrides).length > 0
     return hasOverride ? mergeTieredDeAiTable(TIERED_DEAI_TABLE, overrides) : undefined
-  } catch {
+  } catch (err) {
+    logger.warn("mcp:mechanical-gate", "loadTieredDeAiTableReadOnly fallback to undefined", {
+      path: overridesPath,
+      error: toErrorMessage(err),
+    })
     return undefined
   }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Wrench,
@@ -203,6 +203,9 @@ export function MaintenanceSection() {
   const [recentlyMergedKeys, setRecentlyMergedKeys] = useState<Set<string>>(
     () => new Set(),
   )
+  const lastSeenTaskKeysRef = useRef<Set<string> | null>(null)
+  const groupsRef = useRef(groups)
+  groupsRef.current = groups
 
   useEffect(() => {
     // Detect transitions out of the queue: a slug-set we saw last
@@ -210,11 +213,12 @@ export function MaintenanceSection() {
     // but only with explicit user action that re-renders separately).
     setRecentlyMergedKeys((prev) => {
       const currentKeys = new Set(tasks.map((t) => groupKey(t.group.slugs)))
+      const lastSeen = lastSeenTaskKeysRef.current
       let changed = false
       const next = new Set(prev)
-      for (const g of groups) {
+      for (const g of groupsRef.current) {
         const k = groupKey(g.group.slugs)
-        const wasInFlight = lastSeenTaskKeysRef.current.has(k)
+        const wasInFlight = lastSeen?.has(k) ?? false
         if (wasInFlight && !currentKeys.has(k) && !next.has(k)) {
           next.add(k)
           changed = true
@@ -223,12 +227,7 @@ export function MaintenanceSection() {
       lastSeenTaskKeysRef.current = currentKeys
       return changed ? next : prev
     })
-    // We intentionally only re-run when tasks change — the closure
-    // over `groups` is fine because newly-scanned groups can't be
-    // "recently merged" until they've been observed in-flight first.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tasks])
-  const lastSeenTaskKeysRef = useRefInit<Set<string>>(() => new Set())
 
   // Pending position helper: "queued (N ahead)" — count pending tasks
   // before this one in arrival order.
@@ -373,16 +372,6 @@ export function MaintenanceSection() {
 }
 
 // --- helpers ---------------------------------------------------------------
-
-/** A useRef variant that initializes lazily — avoids constructing a new
- *  Set on every render. Kept inline since it's only used here. */
-function useRefInit<T>(init: () => T): { current: T } {
-  // `useState` returning a ref-shaped object lets us mutate `.current`
-  // without triggering re-renders, which is exactly the ref semantics
-  // we want for the "last seen task keys" tracking above.
-  const [ref] = useState<{ current: T }>(() => ({ current: init() }))
-  return ref
-}
 
 interface QueueOrphanListProps {
   tasks: readonly DedupTask[]

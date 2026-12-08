@@ -1,4 +1,4 @@
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface StdioTransport {
   send(data: string): Promise<void>
@@ -93,7 +93,12 @@ export class JsonRpcClient {
     const next = this.serialTail.then(fn, fn)
     this.serialTail = next.then(
       () => undefined,
-      () => undefined,
+      (err) => {
+        logger.warn("MCP/JsonRpc", "serialTail swallowed prior call error to preserve queue", {
+          error: toErrorMessage(err),
+        })
+        return undefined
+      },
     )
     return next
   }
@@ -152,7 +157,12 @@ export class JsonRpcClient {
                   return
                 }
                 abortListener = () => {
-                  void this.transport.cancelRead?.()?.catch?.(() => undefined)
+                  void this.transport.cancelRead?.()?.catch?.((err) => {
+                    logger.warn("MCP/JsonRpc", "transport.cancelRead failed during abort", {
+                      method,
+                      error: toErrorMessage(err),
+                    })
+                  })
                   reject(this.createAbortError(method))
                 }
                 signal.addEventListener("abort", abortListener, { once: true })

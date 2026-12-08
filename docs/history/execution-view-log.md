@@ -2,9 +2,10 @@
 
 > 本文件归档自 `CLAUDE.md` 的「当前执行视图」历史演进长记录，供追溯主干各版本里程碑与阶段脉络。
 
-## 版本演进摘要（v2.29.0 – v2.40.0）
+## 版本演进摘要（v2.29.0 – v2.41.0）
 
-- **当前主干版本**：`v2.40.0`（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 三处 manifest 与 `src/lib/changelog.ts`、`CHANGELOG.md` 保持单源一致，由 `npm run consistency` 机械校验）。近期主干演进新增：
+- **当前主干版本**：`v2.41.0`（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src/lib/changelog.ts`、`CHANGELOG.md`、`README.md`、`docs-site/src/content/docs/download.md`、`docs-site/README.md` 8 处保持单源一致，由 `npm run consistency` 23/23 机械校验）。近期主干演进新增：
+  - **v2.41.0（2026-12-05，含 2026-12-08 Waves 22–25 收口）**：里程碑合流与全链收口正式版——正式汇总发布未独立发版的 `v2.40.0`（Hybrid A+B 检索架构、SQLite FTS5 参考包与 Rust `wiki_fts`）及 Wave 2–5（`MOD-01..20`：`@xyflow/react` 可视化画布、真双时态 Canon、场景边界切分、`text_chunk_simd.rs` 与 Schema/RuleStack/CAS 检查体系）、StoryForge/Benchmark 超越合流（`SPEC-4` / `Track A` / `Track B` / `D3–D4`、`pdf_subset.rs`、`SKILL.md` 打包与双源 OTA）、`GAP-01..07` 可靠性与完本 fail-closed 门禁；参考知识库视图指纹同步至 `sha256:a99de1f6cbb29183`（220 仓 / 102 篇写作参考面 / `N=361` 评测集）、`tauri-commands-reference.md` 恢复 `170` 命令 / `0` 死命令，并清零 `dompurify`/`i18next`/`calamine`/`rusqlite` 依赖漏洞与发布 CI 门禁。发版后主干推进 Waves 22–25（`6e553601`..`d5292d05`）：Wave 22 完成 RAG 接线、Node/Rust 性能堆门槛（`bench-perf-node.mjs`）与 Rust 覆盖率基线；Wave 23 上线 `check-silent-catch.mjs` 静默 catch AST 棘轮（一致门禁升至 23/23）与默认主路径 i18n 迁移及 E2E 验证；Wave 24 完成四主题对比度修复、大文件/长函数模块化拆分及 `v8-ignore` 棘轮收紧；Wave 25 完成高缺口模块分支覆盖率冲刺（全局实测升至 statements `97.59%` / branches `93.06%` / functions `98.36%` / lines `98.34%`）与审计台账收口。
   - **v2.40.0（2026-12-03）**：Hybrid A+B 跨系统知识架构与本地检索瘦身（离线参考包 SQLite FTS5 只读通道与两阶段 `WITH top_fts AS MATERIALIZED` 加速、`src-tauri/src/commands/wiki_paths.rs` 与 `wiki_fts.rs` 原生全文检索、LanceDB `Float16 x 1024` + `IvfPq Cosine` 及 Canon RRF 联合召回、`main-control-reference-tools.ts` 3 项只读参考检索工具与 `stdio-audit-guard.ts` C6+K-11 出口审计），并落地 StoryForge Surpass 质量门（文风基线解析、阶段 6 润色与退化守卫、来源污染追踪与上下文防火墙、物理连贯性与 OpenKB/JSON Canvas 互操作）、`jsonl-rotation.ts` JSONL 有界轮转及 `workflow.settle_arc` `bookCompleted` 检查清单门控。
   - **v2.39.0（2026-12-02）**：主控闭环三工具（`workflow_settle_arc` / `draft_record_review` / `export_book`）、防剧透段摘要注入、`stub-LLM` E2E、大纲/Brief 四契约与前置事实拦截、多评分器校准、第 18 项 `maintainability/size-ratchet` 门禁、默认 6 核心视图「作家模式」、Rust MCP 工具与三大前端巨组件拆分，以及 `STD-004`/备份恢复沙箱收敛。
   - **v2.38.1 / v2.38.0（2026-12-02）**：7 步 `FsScope` 路径作用域与原生 `fs_pick_open`/`fs_pick_save`、`mcp_stdio` 四元组 SHA-256 登记制、默认 `ToolProfile::WriterSub` 双层隔离、受控 `antigravity_subagent` 进程树取消与沙箱、ACP 合规声明与按槽隔离、`Module Atlas` `unwired=0`/`specOnly=0` 收敛。

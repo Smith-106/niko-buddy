@@ -14,7 +14,7 @@
  */
 import { test, expect } from "@playwright/test"
 import { assertUsageGuideClearOfSettings, expandNavGroups } from "./nav"
-import { collectSeriousAxeInLightAndDark, evaluateScopeA11yInBrowser } from "./a11y-audit"
+import { collectSeriousAxeAcrossThemes, evaluateScopeA11yInBrowser } from "./a11y-audit"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
 import fs from "node:fs"
 import path from "node:path"
@@ -155,7 +155,7 @@ test.describe("UI 审计走查", () => {
   })
 
   test("18 视图逐屏度量 + 截图", async ({ page }) => {
-    test.setTimeout(180_000)
+    test.setTimeout(360_000)
     fs.mkdirSync(SHOT_DIR, { recursive: true })
     await page.addInitScript(MOCK_INIT)
     const errors = collectErrors(page)
@@ -178,7 +178,7 @@ test.describe("UI 审计走查", () => {
       await page.waitForTimeout(400)
       metrics.push(await measureView(page, view))
       await page.screenshot({ path: path.join(SHOT_DIR, `${view}.png`), fullPage: false })
-      axeFailures.push(...(await collectSeriousAxeInLightAndDark(page, `view:${view}`)))
+      axeFailures.push(...(await collectSeriousAxeAcrossThemes(page, `view:${view}`)))
     }
 
     const outFile = path.join(SHOT_DIR, "metrics.json")

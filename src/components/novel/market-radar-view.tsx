@@ -297,16 +297,14 @@ export function MarketRadarView({ projectPath }: MarketRadarViewProps) {
               <option value="tsv">{t("novel.marketRadar.formatTsv")}</option>
             </select>
             <Label htmlFor="market-radar-source-ref">
-              {t("novel.marketRadar.sourceRefLabel", { defaultValue: "来源引用" })}
+              {t("novel.marketRadar.sourceRefLabel")}
             </Label>
             <Input
               id="market-radar-source-ref"
               data-testid="market-radar-source-ref"
               value={sourceRefInput}
               onChange={(e) => setSourceRefInput(e.target.value)}
-              placeholder={t("novel.marketRadar.sourceRefPlaceholder", {
-                defaultValue: "可选：例如 local:manual-import / https://...",
-              })}
+              placeholder={t("novel.marketRadar.sourceRefPlaceholder")}
               disabled={controlsDisabled}
               className="max-w-xs"
             />

@@ -1,3 +1,4 @@
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { StdioTransport } from "./json-rpc"
 import { closeRemote, connectRemote, requestRemote, type RemoteSession } from "../remote-transport"
 
@@ -18,7 +19,10 @@ function hasJsonRpcId(payload: string): boolean {
   try {
     const parsed: unknown = JSON.parse(payload)
     return typeof parsed === "object" && parsed !== null && "id" in parsed && (parsed as { id?: unknown }).id !== undefined
-  } catch {
+  } catch (err) {
+    logger.warn("MCP/Remote", "hasJsonRpcId failed to parse outgoing payload", {
+      error: toErrorMessage(err),
+    })
     return false
   }
 }
@@ -58,7 +62,12 @@ export class TauriRemoteMcpTransport implements StdioTransport {
       })
         .then(async (session) => {
           if (this.closed) {
-            await closeRemote(this.options.serverId, this.options.projectPath).catch(() => undefined)
+            await closeRemote(this.options.serverId, this.options.projectPath).catch((err) => {
+              logger.warn("MCP/Remote", "closeRemote cleanup after closed connect failed", {
+                serverId: this.options.serverId,
+                error: toErrorMessage(err),
+              })
+            })
             throw new Error("MCP 远程传输已关闭")
           }
           this.connected = true
@@ -148,7 +157,12 @@ export class TauriRemoteMcpTransport implements StdioTransport {
       }
       const pendingConnect = this.connectPromise
       if (pendingConnect) {
-        await pendingConnect.catch(() => undefined)
+        await pendingConnect.catch((err) => {
+          logger.warn("MCP/Remote", "pending connect failed during close", {
+            serverId: this.options.serverId,
+            error: toErrorMessage(err),
+          })
+        })
       }
       if (this.connected) {
         this.connected = false

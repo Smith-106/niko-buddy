@@ -32,7 +32,7 @@
  * 永不伪造 0（Q2 ruling）。
  */
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import { applyGraphFilters, DEFAULT_GRAPH_FILTERS } from "@/lib/graph-filters"
@@ -245,6 +245,44 @@ interface DashboardData {
   canonCapped: boolean
 }
 
+function buildDashboardDerivedMetrics(data: DashboardData | null, anchor: number | null) {
+  if (!data) {
+    return {
+      characterRows: { matched: [] as CharacterState[], unmodeledCount: 0 },
+      foreshadowingView: null,
+      canonJoin: { ruleCount: 0, timelineCount: 0 },
+    }
+  }
+  const nodeIds = new Set(data.nodes.map((n) => n.id))
+  const matched: CharacterState[] = []
+  let unmodeledCount = 0
+  for (const c of data.characters) {
+    if (nodeIds.has(`character:${c.characterName}`)) matched.push(c)
+    else unmodeledCount += 1
+  }
+
+  const items = data.foreshadowing.items
+  const statusCounts: Record<string, number> = {}
+  for (const item of items) statusCounts[item.status] = (statusCounts[item.status] ?? 0) + 1
+  const watermark = anchor ?? getForeshadowingWatermark(items)
+  const debt = analyzeForeshadowingDebt(data.foreshadowing, watermark)
+  const sorted = [...items].sort((a, b) => a.plantedChapter - b.plantedChapter)
+  const foreshadowingView = { statusCounts, debt, ...truncateRows(sorted, FORESHADOWING_LIST_LIMIT), total: items.length }
+
+  let ruleCount = 0
+  let timelineCount = 0
+  for (const n of data.nodes) {
+    if (n.type === "canon-rule") ruleCount += 1
+    else if (n.type === "timeline-point" || n.type === "timeline") timelineCount += 1
+  }
+
+  return {
+    characterRows: { matched, unmodeledCount },
+    foreshadowingView,
+    canonJoin: { ruleCount, timelineCount },
+  }
+}
+
 export function StatusDashboardView(props: StatusDashboardViewProps) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -254,6 +292,8 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
     () => ({ ...defaultLoaders, ...(props.loaders ?? {}) }),
     [props.loaders],
   )
+  const loadersRef = useRef(loaders)
+  loadersRef.current = loaders
   const tauriHost = props.hostIsTauri ?? isTauri()
 
   const [dimHidden, setDimHidden] = useState<Set<string>>(() => loadDashboardHiddenTypes())
@@ -271,8 +311,12 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
     }
   }, [])
 
+  const projectPath = project?.path ?? null
+  const projectId = project?.id
+
   useEffect(() => {
-    if (!project) {
+    void projectId
+    if (!projectPath) {
       setData(null)
       setLoading(false)
       return
@@ -280,17 +324,17 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
     let cancelled = false
     setLoading(true)
     setLoadError(null)
-    const projectPath = project.path
     void (async () => {
       try {
+        const activeLoaders = loadersRef.current
         const [graph, characters, foreshadowing] = await Promise.all([
-          loaders.loadGraph(projectPath),
-          loaders.loadCharacters(projectPath),
-          loaders.loadForeshadowing(projectPath),
+          activeLoaders.loadGraph(projectPath),
+          activeLoaders.loadCharacters(projectPath),
+          activeLoaders.loadForeshadowing(projectPath),
         ])
         const anchor = maxChapterFromNodes(graph.nodes)
         // canon 只读：非 Tauri 宿主直接 degraded-empty，不发起查询、不伪造零事实。
-        const canonFacts = tauriHost ? await loaders.loadCanonFacts(projectPath, anchor) : []
+        const canonFacts = tauriHost ? await activeLoaders.loadCanonFacts(projectPath, anchor) : []
         if (cancelled) return
         setData({
           nodes: graph.nodes,
@@ -311,8 +355,7 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project?.path, project?.id, dataVersion, tauriHost])
+  }, [projectPath, projectId, dataVersion, tauriHost])
 
   const fullCounts = useMemo(() => (data ? countNodesByType(data.nodes) : {}), [data])
   const edgeGroups = useMemo(() => (data ? groupEdgesByRelation(data.edges) : {}), [data])
@@ -323,39 +366,10 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
     return applyGraphFilters(data.nodes, data.edges, { ...DEFAULT_GRAPH_FILTERS, hiddenTypes: dimHidden })
   }, [data, dimHidden])
 
-  const characterRows = useMemo(() => {
-    if (!data) return { matched: [], unmodeledCount: 0 }
-    const nodeIds = new Set(data.nodes.map((n) => n.id))
-    const matched: CharacterState[] = []
-    let unmodeledCount = 0
-    for (const c of data.characters) {
-      if (nodeIds.has(`character:${c.characterName}`)) matched.push(c)
-      else unmodeledCount += 1
-    }
-    return { matched, unmodeledCount }
-  }, [data])
-
-  const foreshadowingView = useMemo(() => {
-    if (!data) return null
-    const items = data.foreshadowing.items
-    const statusCounts: Record<string, number> = {}
-    for (const item of items) statusCounts[item.status] = (statusCounts[item.status] ?? 0) + 1
-    const watermark = anchor ?? getForeshadowingWatermark(items)
-    const debt = analyzeForeshadowingDebt(data.foreshadowing, watermark)
-    const sorted = [...items].sort((a, b) => a.plantedChapter - b.plantedChapter)
-    return { statusCounts, debt, ...truncateRows(sorted, FORESHADOWING_LIST_LIMIT), total: items.length }
-  }, [data, anchor])
-
-  const canonJoin = useMemo(() => {
-    if (!data) return { ruleCount: 0, timelineCount: 0 }
-    let ruleCount = 0
-    let timelineCount = 0
-    for (const n of data.nodes) {
-      if (n.type === "canon-rule") ruleCount += 1
-      else if (n.type === "timeline-point" || n.type === "timeline") timelineCount += 1
-    }
-    return { ruleCount, timelineCount }
-  }, [data])
+  const { characterRows, foreshadowingView, canonJoin } = useMemo(
+    () => buildDashboardDerivedMetrics(data, anchor),
+    [data, anchor],
+  )
 
   if (!project) {
     return (

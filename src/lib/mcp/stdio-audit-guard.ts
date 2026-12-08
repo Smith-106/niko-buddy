@@ -8,6 +8,7 @@
 
 import type { RagTrustInput } from "@/lib/novel/governance"
 import { assertNoTechLeak } from "@/lib/novel/memory"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { AUDIT_BLOCKED_PREFIX, auditRemotePayload, type AuditGateResult } from "./remote-transport"
 
 export interface StdioPayloadAuditResult {
@@ -107,7 +108,10 @@ export function extractStructuredJsonSegments(text: string): StructuredJsonSegme
       const value = JSON.parse(text.slice(i, end))
       segments.push({ start: i, end, value })
       i = end
-    } catch {
+    } catch (err) {
+      logger.warn("mcp:stdio-audit-guard", "skip non-JSON candidate segment", {
+        error: toErrorMessage(err),
+      })
       i += 1
     }
   }

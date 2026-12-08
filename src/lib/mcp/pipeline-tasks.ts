@@ -38,7 +38,7 @@ import type { DraftGateStatus } from "@/lib/novel/control-plane"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { writeChapterDraft } from "./draft-actions"
 import { getWikiStorePort, type NovelWikiStatePort } from "@/lib/novel/host-port"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export type PipelineTaskStatus = "running" | "done" | "failed"
 
@@ -123,6 +123,9 @@ function registerTask(
       }
     })
     .catch((err: unknown) => {
+      logger.warn("mcp:pipeline-tasks", `pipeline task ${taskId} (${kind}) failed at ${record.snapshot.stage}`, {
+        error: toErrorMessage(err),
+      })
       record.snapshot = {
         ...record.snapshot,
         status: "failed",
@@ -257,7 +260,12 @@ export function startPipelineTask(
 
   if (!hasRunningTaskCapacity()) return { ok: false, error: TASK_CAPACITY_ERROR }
   const { taskId, stage } = registerTask("chapter", "queued", async (record) => {
-    const workflowConfig = await loadWorkflowConfig(projectPath).catch(() => null)
+    const workflowConfig = await loadWorkflowConfig(projectPath).catch((err) => {
+      logger.warn("mcp:pipeline-tasks", "loadWorkflowConfig fallback to null", {
+        error: toErrorMessage(err),
+      })
+      return null
+    })
     // DEBT-20261108-01 + W4-03：先应用项目级 .novel/workflow-config.json 覆写，
     // 再尊重显式 workflowMode（两者均缺省/standard 时原引用直通，P0 Consistency 不可关闭）。
     const depthConfig = resolveEffectiveWorkflowNovelConfig(novelConfig, workflowConfig, workflowMode)

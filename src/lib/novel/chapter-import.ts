@@ -308,7 +308,11 @@ async function findImportByFingerprint(chaptersDir: string, stem: string, finger
     let exists = false
     try {
       exists = await fileExists(candidate)
-    } catch {
+    } catch (err) {
+      logger.warn("Chapter Import", "fileExists check failed in fingerprint scan", {
+        candidate,
+        error: toErrorMessage(err),
+      })
       continue
     }
     if (!exists) {
@@ -318,7 +322,11 @@ async function findImportByFingerprint(chaptersDir: string, stem: string, finger
     try {
       const existing = await readFile(candidate)
       if (extractImportFingerprint(existing) === fingerprint) return candidate
-    } catch {
+    } catch (err) {
+      logger.warn("Chapter Import", "readFile failed in fingerprint scan", {
+        candidate,
+        error: toErrorMessage(err),
+      })
       continue
     }
   }
@@ -642,7 +650,12 @@ async function importChapterCandidates(
 ): Promise<ImportedChapter[]> {
   const pp = normalizePath(projectPath)
   const chaptersDir = `${pp}/wiki/chapters`
-  await createDirectory(chaptersDir).catch(() => {})
+  await createDirectory(chaptersDir).catch((err) => {
+    logger.warn("Chapter Import", "create chapters directory skipped (continuing)", {
+      chaptersDir,
+      error: toErrorMessage(err),
+    })
+  })
 
   const imported: ImportedChapter[] = []
   const sorted = sortChapterImportCandidates(candidates)

@@ -8,6 +8,7 @@ import { listDirectory, readFile } from "@/commands/fs"
 import { searchWiki, type SearchWikiOptions } from "@/lib/search"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { parseChapterMeta } from "./chapter-meta"
 import { extractChapterNumber, flattenMdFiles } from "./chapter-utils"
 import { listSnapshots, loadSnapshot, type ChapterSnapshot } from "./chapter-ingest"
@@ -178,7 +179,11 @@ async function readNovelDraftBody(projectPath: string, chapterNumber: number): P
   try {
     const raw = await readFile(novelDraftPath(projectPath, chapterNumber))
     return stripFrontmatterBody(raw)
-  } catch {
+  } catch (err) {
+    logger.warn("ContextDataSources", "readNovelDraftBody fallback to empty", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
     return ""
   }
 }
@@ -191,6 +196,24 @@ function draftEndingExcerpt(body: string): string {
 function draftSummaryLine(chapterNumber: number, body: string): string {
   const head = body.trim().replace(/\s+/g, " ").slice(0, DRAFT_SUMMARY_HEAD_CHARS)
   return head ? `第${chapterNumber}章（draft 节选）：${head}`: ""
+}
+
+async function readWikiResultContents(
+  results: ReadonlyArray<{ path: string }>,
+  limit: number,
+  sourceName: string,
+): Promise<string[]> {
+  return Promise.all(
+    results.slice(0, limit).map((r) =>
+      readFile(r.path).catch((err) => {
+        logger.warn("ContextDataSources", `${sourceName} wiki read failed`, {
+          path: r.path,
+          error: toErrorMessage(err),
+        })
+        return ""
+      }),
+    ),
+  )
 }
 
 /**
@@ -298,7 +321,12 @@ export const snapshotDataSource: DataSource<{
     // chapterSummariesToContextText 近 N 章键控子表（空 store → ''）；加载失败
     // 降级空 store（投影 fold_rebuildable，缺失不阻断主链）。窗口与
     // recentSummaryWindow 对齐（无效/缺省回退函数默认 3）。
-    const summariesStore = await loadChapterSummaries(projectPath).catch(() => null)
+    const summariesStore = await loadChapterSummaries(projectPath).catch((err) => {
+      logger.warn("ContextDataSources", "loadChapterSummaries fallback to null", {
+        error: toErrorMessage(err),
+      })
+      return null
+    })
     const summariesBeforeChapter = summariesStore && chapterNumber
       ? {
         ...summariesStore,
@@ -422,7 +450,11 @@ export const fallbackRecentSummariesDataSource: DataSource<string[]> = {
               return { chapter: meta.chapterNumber, text: `第${meta.chapterNumber}章 (${meta.status}): ${body.slice(0, 800)}` }
             }
             return null
-          } catch {
+          } catch (err) {
+            logger.warn("ContextDataSources", "fallbackRecentSummaries item read failed", {
+              path: r.path,
+              error: toErrorMessage(err),
+            })
             itemLoadFailed = true
             return null
           }
@@ -637,7 +669,7 @@ export const fallbackCharacterStatesDataSource: DataSource<string> = {
         ? await searchWiki(context.projectPath, "type:entity character", wikiOpts)
         : await searchWiki(context.projectPath, "type:entity character")
       if (results.length > 0) {
-        const contents = await Promise.all(results.slice(0, 5).map(r => readFile(r.path).catch(() => "")))
+        const contents = await readWikiResultContents(results, 5, "fallbackCharacterStates")
         const joined = contents.filter(Boolean).join("\n---\n")
         return tieredSlice(
           joined,
@@ -667,7 +699,7 @@ export const fallbackForeshadowingStatesDataSource: DataSource<string> = {
         ? await searchWiki(context.projectPath, "伏笔 foreshadowing", wikiOpts)
         : await searchWiki(context.projectPath, "伏笔 foreshadowing")
       if (results.length > 0) {
-        const contents = await Promise.all(results.slice(0, 3).map(r => readFile(r.path).catch(() => "")))
+        const contents = await readWikiResultContents(results, 3, "fallbackForeshadowingStates")
         return contents.filter(Boolean).join("\n---\n").slice(0, 2000)
       }
     } catch {
@@ -713,7 +745,7 @@ export const relatedSettingsDataSource: DataSource<string> = {
         ? await searchWiki(context.projectPath, "setting 设定 location 地点", wikiOpts)
         : await searchWiki(context.projectPath, "setting 设定 location 地点")
       if (results.length > 0) {
-        const contents = await Promise.all(results.slice(0, 3).map(r => readFile(r.path).catch(() => "")))
+        const contents = await readWikiResultContents(results, 3, "relatedSettings")
         return contents.filter(Boolean).join("\n---\n").slice(0, 2000)
       }
     } catch {
@@ -947,8 +979,12 @@ export const storySimulationBindingDataSource: DataSource<string> = {
             ].filter(Boolean).join("\n")
           }
         }
-      } catch {
+      } catch (err) {
         // 容错降级
+        logger.warn("ContextDataSources", "loadFrameworks failed for storySimulationBinding", {
+          frameworkId: binding.frameworkId,
+          error: toErrorMessage(err),
+        })
       }
 
       const lines = [
@@ -992,7 +1028,12 @@ export const segmentSummariesDataSource: DataSource<string> = {
       const arcEndChapters: Record<string, number> = {}
       let beforeVolume: number | undefined
 
-      const { model } = await loadOutlineModel(context.projectPath).catch(() => ({ model: null }))
+      const { model } = await loadOutlineModel(context.projectPath).catch((err) => {
+        logger.warn("ContextDataSources", "loadOutlineModel fallback to null in segmentSummaries", {
+          error: toErrorMessage(err),
+        })
+        return { model: null }
+      })
       if (model) {
         for (const vol of model.volumes) {
           let maxCh = 0
@@ -1017,7 +1058,13 @@ export const segmentSummariesDataSource: DataSource<string> = {
       }
 
       if (beforeVolume === undefined) {
-        const volumes = await getChapterVolumes(context.projectPath, beforeChapter).catch(() => [])
+        const volumes = await getChapterVolumes(context.projectPath, beforeChapter).catch((err) => {
+          logger.warn("ContextDataSources", "getChapterVolumes fallback to empty in segmentSummaries", {
+            chapterNumber: beforeChapter,
+            error: toErrorMessage(err),
+          })
+          return []
+        })
         for (const vol of volumes) {
           beforeVolume = beforeVolume === undefined ? vol.volumeNumber : Math.min(beforeVolume, vol.volumeNumber)
           if (typeof vol.chapterRangeEnd === "number" && Number.isFinite(vol.chapterRangeEnd)) {

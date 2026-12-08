@@ -21,7 +21,7 @@ import {
 import { buildMcpRuntime } from "@/lib/mcp/runtime"
 import { RealMcpConnector } from "@/lib/mcp/real-connector"
 import type { McpStdioRegisteredEntry } from "@/lib/mcp/transport/stdio"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { requestConfirm } from "@/lib/confirm-dialog"
 
 interface TestState {
@@ -51,6 +51,37 @@ async function revokeMcpStdioEntry(
   if (!(await requestConfirm(confirmMsg))) return "cancelled"
   await invoke<boolean>("mcp_stdio_unregister", { tupleSha256: entry.tuple_sha256 })
   return "revoked"
+}
+
+function parseArgsInput(raw: string): string[] | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (Array.isArray(parsed)) {
+        return parsed.filter((v): v is string => typeof v === "string" && v.length > 0)
+      }
+    } catch (err) {
+      // 非完整 JSON 数组时退回带引号 token 解析
+      logger.warn("McpSection", "args input JSON parse fallback to token split", {
+        error: toErrorMessage(err),
+      })
+    }
+  }
+  const tokens: string[] = []
+  const regex = /"([^"]*)"|'([^']*)'|(\S+)/g
+  let match: RegExpExecArray | null
+  while ((match = regex.exec(trimmed)) !== null) {
+    const value = match[1] ?? match[2] ?? match[3]
+    if (value) tokens.push(value)
+  }
+  return tokens.length > 0 ? tokens : undefined
+}
+
+function formatArgsDisplay(args?: string[]): string {
+  if (!args || args.length === 0) return ""
+  return args.some((a) => /\s/.test(a)) ? JSON.stringify(args) : args.join(" ")
 }
 
 export function McpSection() {
@@ -116,34 +147,6 @@ export function McpSection() {
   useEffect(() => {
     void refreshRegistered()
   }, [refreshRegistered])
-
-  function parseArgsInput(raw: string): string[] | undefined {
-    const trimmed = raw.trim()
-    if (!trimmed) return undefined
-    if (trimmed.startsWith("[")) {
-      try {
-        const parsed = JSON.parse(trimmed)
-        if (Array.isArray(parsed)) {
-          return parsed.filter((v): v is string => typeof v === "string" && v.length > 0)
-        }
-      } catch {
-        // 非完整 JSON 数组时退回带引号 token 解析
-      }
-    }
-    const tokens: string[] = []
-    const regex = /"([^"]*)"|'([^']*)'|(\S+)/g
-    let match: RegExpExecArray | null
-    while ((match = regex.exec(trimmed)) !== null) {
-      const value = match[1] ?? match[2] ?? match[3]
-      if (value) tokens.push(value)
-    }
-    return tokens.length > 0 ? tokens : undefined
-  }
-
-  function formatArgsDisplay(args?: string[]): string {
-    if (!args || args.length === 0) return ""
-    return args.some((a) => /\s/.test(a)) ? JSON.stringify(args) : args.join(" ")
-  }
 
   function updateEnvFromJson(server: McpServerConfig, value: string) {
     setEnvDrafts((prev) => ({ ...prev, [server.id]: value }))
@@ -265,14 +268,23 @@ export function McpSection() {
             },
           }),
         )
-          .catch(() => undefined)
+          .catch((err) => {
+            logger.warn("McpSection", "mcp_stdio_unregister failed during server removal", {
+              serverId,
+              error: toErrorMessage(err),
+            })
+          })
           .finally(() => {
             if (mountedRef.current) {
               void refreshRegistered()
             }
           })
-      } catch {
+      } catch (err) {
         // best-effort 注销白名单，不阻塞 UI 删除
+        logger.warn("McpSection", "mcp_stdio_unregister sync invoke threw during server removal", {
+          serverId,
+          error: toErrorMessage(err),
+        })
       }
     }
     testReqIdsRef.current[serverId] = (testReqIdsRef.current[serverId] ?? 0) + 1
@@ -361,7 +373,12 @@ export function McpSection() {
         },
       }))
     } finally {
-      await connector.closeAll().catch(() => undefined)
+      await connector.closeAll().catch((err) => {
+        logger.warn("McpSection", "connector.closeAll failed after testConnection", {
+          serverId: server.id,
+          error: toErrorMessage(err),
+        })
+      })
       if (mountedRef.current) {
         void refreshRegistered()
       }

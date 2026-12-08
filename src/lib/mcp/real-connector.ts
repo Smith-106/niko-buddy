@@ -8,7 +8,7 @@ import {
 } from "./transport/json-rpc"
 import { TauriRemoteMcpTransport } from "./transport/remote"
 import { TauriStdioTransport } from "./transport/stdio"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export const DEFAULT_MCP_CALL_TIMEOUT_MS =
   typeof DEFAULT_JSON_RPC_TIMEOUT_MS === "number" ? DEFAULT_JSON_RPC_TIMEOUT_MS : 90_000
@@ -161,7 +161,12 @@ export class RealMcpConnector {
       this.clients.set(serverId, { client, remoteTools, remoteTransport })
       return client
     } catch (error) {
-      await client.close().catch(() => undefined)
+      await client.close().catch((closeErr) => {
+        logger.warn("MCP", "client.close failed during connect rollback", {
+          serverId,
+          error: toErrorMessage(closeErr),
+        })
+      })
       throw error
     }
   }
@@ -318,7 +323,15 @@ export class RealMcpConnector {
     this.clients.clear()
     this.connecting.clear()
     this.refreshingTools.clear()
-    await Promise.all(clients.map(({ client }) => client.close().catch(() => undefined)))
+    await Promise.all(
+      clients.map(({ client }) =>
+        client.close().catch((err) => {
+          logger.warn("MCP", "client.close failed during closeAll", {
+            error: toErrorMessage(err),
+          })
+        }),
+      ),
+    )
   }
 
   private handleNotification(serverId: string, notification: JsonRpcNotification): void {
@@ -348,8 +361,12 @@ export class RealMcpConnector {
         if (refreshed && this.generation === gen && current && current.client === entry.client) {
           current.remoteTools = refreshed
         }
-      } catch {
+      } catch (err) {
         // 后台刷新失败不驱逐已握手客户端，并保留现有工具缓存。
+        logger.warn("MCP", "refreshToolsOnNotification failed, keeping cached tools", {
+          serverId,
+          error: toErrorMessage(err),
+        })
       }
     }
     const task = runRefresh()
@@ -369,7 +386,12 @@ export class RealMcpConnector {
     if (targetClient && entry.client !== targetClient) return
     this.clients.delete(serverId)
     this.refreshingTools.delete(serverId)
-    await entry.client.close().catch(() => undefined)
+    await entry.client.close().catch((err) => {
+      logger.warn("MCP", "client.close failed during evictClient", {
+        serverId,
+        error: toErrorMessage(err),
+      })
+    })
   }
 
   private findServer(serverId: string): McpServerConfig | null {
@@ -393,8 +415,11 @@ export class RealMcpConnector {
           ? await client.call<{ tools?: RemoteToolInfo[] }>("tools/list", {}, timeoutMs)
           : await client.call<{ tools?: RemoteToolInfo[] }>("tools/list", {})
       return Array.isArray(result?.tools) ? result.tools : []
-    } catch {
+    } catch (err) {
       // tools/list 失败不阻断握手；descriptor 继续以本地配置为准。
+      logger.warn("MCP", "fetchTools failed, falling back to local descriptors", {
+        error: toErrorMessage(err),
+      })
       return []
     }
   }
@@ -433,7 +458,10 @@ function stringifyResult(result: unknown): string {
   if (typeof result === "string") return result
   try {
     return JSON.stringify(result)
-  } catch {
+  } catch (err) {
+    logger.warn("MCP", "stringifyResult JSON.stringify failed, using String()", {
+      error: toErrorMessage(err),
+    })
     return String(result)
   }
 }

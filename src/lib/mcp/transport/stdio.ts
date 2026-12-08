@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { StdioTransport } from "./json-rpc"
 
 interface TauriStdioTransportOptions {
@@ -65,7 +66,12 @@ export class TauriStdioTransport implements StdioTransport {
       const attempt = this.spawnWithAutoRegister()
         .then(async (pid) => {
           if (this.closed) {
-            await invoke<void>("mcp_stdio_kill", { pid }).catch(() => undefined)
+            await invoke<void>("mcp_stdio_kill", { pid }).catch((err) => {
+              logger.warn("MCP/Stdio", "mcp_stdio_kill cleanup after closed start failed", {
+                pid,
+                error: toErrorMessage(err),
+              })
+            })
             throw new Error("MCP stdio 传输已关闭")
           }
           this.pid = pid
@@ -106,7 +112,12 @@ export class TauriStdioTransport implements StdioTransport {
     this.closed = true
     const pendingStart = this.startPromise
     if (this.pid === null && pendingStart !== null) {
-      await pendingStart.catch(() => null)
+      await pendingStart.catch((err) => {
+        logger.warn("MCP/Stdio", "pending start failed during close", {
+          error: toErrorMessage(err),
+        })
+        return null
+      })
     }
     if (this.pid === null) return
     const pid = this.pid
@@ -114,7 +125,13 @@ export class TauriStdioTransport implements StdioTransport {
     this.pid = null
     this.startPromise = null
     if (hadActiveReads) {
-      await invoke<boolean>("mcp_stdio_cancel_read", { pid }).catch(() => false)
+      await invoke<boolean>("mcp_stdio_cancel_read", { pid }).catch((err) => {
+        logger.warn("MCP/Stdio", "mcp_stdio_cancel_read failed during close", {
+          pid,
+          error: toErrorMessage(err),
+        })
+        return false
+      })
     }
     await invoke<void>("mcp_stdio_kill", { pid })
   }

@@ -341,9 +341,9 @@ pub async fn sync_config_read(project_path: String) -> Result<Option<SyncConfigF
 /// 连接测试。凭据不可用时**不降级**：直接回报不可用并要求关闭该目标。
 #[tauri::command]
 pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     crate::panic_guard::run_guarded_async("sync_test", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
         let project_for_load = PathBuf::from(&project_path);
         let (file_opt, credential_available) = tokio::task::spawn_blocking(move || {
             let file = load_config_file(&project_for_load)?;
@@ -413,13 +413,16 @@ pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
 /// 传输状态（不触网）。
 #[tauri::command]
 pub async fn sync_status(project_path: String) -> Result<SyncStatus, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("sync_status", || status_impl(Path::new(&project_path)))
+    crate::panic_guard::run_guarded_async("sync_status", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("sync_status", || status_impl(Path::new(&project_path)))
+        })
+        .await
+        .map_err(|e| format!("[sync_target] sync_status blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("[sync_target] sync_status blocking task join error: {e}"))?
 }
 
 // ── 推送 ───────────────────────────────────────────────────────────────────
@@ -437,10 +440,10 @@ pub async fn sync_push(
     artifact_path: String,
     device_id: String,
 ) -> Result<SyncPushResult, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-    crate::fs_scope::assert_path(Path::new(&artifact_path), crate::fs_scope::Access::Read)?;
     crate::panic_guard::run_guarded_async("sync_push", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+        crate::fs_scope::assert_path(Path::new(&artifact_path), crate::fs_scope::Access::Read)?;
         let timestamp = now_ts();
         push_configured(
             Path::new(&project_path),
@@ -711,9 +714,9 @@ pub async fn sync_pull(
     manifest_id: String,
     device_id: String,
 ) -> Result<SyncPullResult, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     crate::panic_guard::run_guarded_async("sync_pull", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
         let timestamp = now_ts();
         pull_configured(
             Path::new(&project_path),
@@ -1074,15 +1077,18 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 /// 列出本地冲突副本（默认裁决恒为「保留两者」）。
 #[tauri::command]
 pub async fn sync_conflicts(project_path: String) -> Result<Vec<SyncConflict>, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("sync_conflicts", || {
-            conflicts_impl(Path::new(&project_path))
+    crate::panic_guard::run_guarded_async("sync_conflicts", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("sync_conflicts", || {
+                conflicts_impl(Path::new(&project_path))
+            })
         })
+        .await
+        .map_err(|e| format!("[sync_target] sync_conflicts blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("[sync_target] sync_conflicts blocking task join error: {e}"))?
 }
 
 /// 批次明细默认回看批数（UI 首屏足够；超过即截断，不扫全部历史）。
@@ -1096,15 +1102,18 @@ pub const BATCH_DETAIL_LIMIT: usize = 20;
 /// → `base_available = false`（**不迁移、不重写历史批次**）。
 #[tauri::command]
 pub async fn sync_batches(project_path: String) -> Result<Vec<SyncBatch>, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("sync_batches", || {
-            batches_impl(Path::new(&project_path), BATCH_DETAIL_LIMIT)
+    crate::panic_guard::run_guarded_async("sync_batches", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("sync_batches", || {
+                batches_impl(Path::new(&project_path), BATCH_DETAIL_LIMIT)
+            })
         })
+        .await
+        .map_err(|e| format!("[sync_target] sync_batches blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("[sync_target] sync_batches blocking task join error: {e}"))?
 }
 
 /// 逐项裁决落盘（pick-and-apply）：每项独立落盘 + 回写逐项 journal。
@@ -1124,27 +1133,30 @@ pub async fn sync_apply_per_item_decision(
     actor: String,
     items: Vec<SyncItemDecisionRequest>,
 ) -> Result<Vec<SyncItemDecisionResult>, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("sync_apply_per_item_decision", || {
-            apply_item_decisions_impl(
-                Path::new(&project_path),
-                &manifest_id,
-                revision,
-                &direction,
-                &ts,
-                &device_id,
-                &actor,
-                &items,
-                &now_ts(),
-            )
+    crate::panic_guard::run_guarded_async("sync_apply_per_item_decision", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("sync_apply_per_item_decision", || {
+                apply_item_decisions_impl(
+                    Path::new(&project_path),
+                    &manifest_id,
+                    revision,
+                    &direction,
+                    &ts,
+                    &device_id,
+                    &actor,
+                    &items,
+                    &now_ts(),
+                )
+            })
         })
+        .await
+        .map_err(|e| {
+            format!("[sync_target] sync_apply_per_item_decision blocking task join error: {e}")
+        })?
     })
     .await
-    .map_err(|e| {
-        format!("[sync_target] sync_apply_per_item_decision blocking task join error: {e}")
-    })?
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────

@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react"
 import { isTauri } from "@/lib/platform"
 import { runLifecycleFlushes } from "@/lib/lifecycle-flush"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface CloseRequestedEventLike {
   preventDefault: () => void
@@ -211,8 +212,11 @@ export function useUnsavedCloseGuard({
           unlisten = stop
         }
       })
-      .catch(() => {
+      .catch((err) => {
         /* 非桌面环境或测试窗口桩未就绪时安全降级 */
+        logger.warn("UnsavedCloseGuard", "onCloseRequested registration degraded", {
+          error: toErrorMessage(err),
+        })
       })
 
     return () => {
@@ -238,7 +242,10 @@ export function useUnsavedCloseGuard({
         const win = await resolveCurrentWindow(getWindowRef.current)
         await win.close()
       }
-    } catch {
+    } catch (err) {
+      logger.warn("UnsavedCloseGuard", "confirmClose failed, reverting allowClose guard", {
+        error: toErrorMessage(err),
+      })
       allowCloseRef.current = false
       flushedForCloseRef.current = false
     }

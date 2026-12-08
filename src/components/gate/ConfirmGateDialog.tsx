@@ -203,7 +203,7 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
           </pre>
         </details>
 
-        <p className="mt-2 text-xs opacity-70" data-testid="confirm-gate-timeout">
+        <p className="mt-2 text-xs text-muted-foreground" data-testid="confirm-gate-timeout">
           {expired ? t("gate.confirm.timeout") : t("gate.confirm.windowNotice", { seconds })}
         </p>
 

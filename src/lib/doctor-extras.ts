@@ -10,7 +10,7 @@ import {
   arcSegmentForChapter,
   getChapterVolumes,
 } from "@/lib/novel/director"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   buildRedactedDiagnosticBundle,
   DiagnosticBundleAuthorizationError,
@@ -53,16 +53,16 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
   const pp = normalizePath(projectPath)
   // 首 tick 并行派发全部 IO：避免串行 await 把读盘拖到测试 mockClear() 之后（dashboard-view 竞态）且更快。
   const [canonRev, ftsIdx, ftsNativeStats, status, proposal, drafts, graph, openKbLint] = await Promise.all([
-    getCanonRevision(pp).catch(() => 0),
-    loadFtsIndex(pp).catch(() => null),
-    getWikiFtsStatsNative(pp).catch(() => null),
-    loadNovelSessionStatus(pp).catch(() => null),
-    loadFanficMergeProposal(pp).catch(() => null),
+    getCanonRevision(pp).catch((err) => { logger.warn("DoctorExtras", "getCanonRevision failed", { error: toErrorMessage(err) }); return 0 }),
+    loadFtsIndex(pp).catch((err) => { logger.warn("DoctorExtras", "loadFtsIndex failed", { error: toErrorMessage(err) }); return null }),
+    getWikiFtsStatsNative(pp).catch((err) => { logger.warn("DoctorExtras", "getWikiFtsStatsNative failed", { error: toErrorMessage(err) }); return null }),
+    loadNovelSessionStatus(pp).catch((err) => { logger.warn("DoctorExtras", "loadNovelSessionStatus failed", { error: toErrorMessage(err) }); return null }),
+    loadFanficMergeProposal(pp).catch((err) => { logger.warn("DoctorExtras", "loadFanficMergeProposal failed", { error: toErrorMessage(err) }); return null }),
     listDirectory(`${pp}/.novel/translation-drafts`)
       .then((tree) => tree.filter((n) => !n.is_dir).length)
-      .catch(() => 0),
-    loadInteractiveGraph(pp).catch(() => null),
-    lintProjectOpenKbWiki(pp).catch(() => null),
+      .catch((err) => { logger.warn("DoctorExtras", "listDirectory translation-drafts failed", { error: toErrorMessage(err) }); return 0 }),
+    loadInteractiveGraph(pp).catch((err) => { logger.warn("DoctorExtras", "loadInteractiveGraph failed", { error: toErrorMessage(err) }); return null }),
+    lintProjectOpenKbWiki(pp).catch((err) => { logger.warn("DoctorExtras", "lintProjectOpenKbWiki failed", { error: toErrorMessage(err) }); return null }),
   ])
   const canonDualWriteEnabled = canonRev > 0
   const ftsIndexReady = ftsIdx !== null || Boolean(ftsNativeStats?.ready)
@@ -101,7 +101,8 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
           completedInVolume: Math.max(0, chapterNumber - start + 1),
         }
       }
-    } catch {
+    } catch (err) {
+      logger.warn("DoctorExtras", "getChapterVolumes failed", { error: toErrorMessage(err) })
       volumeArc = null
     }
   }

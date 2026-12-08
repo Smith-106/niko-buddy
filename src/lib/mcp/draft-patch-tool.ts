@@ -329,7 +329,12 @@ export async function runDraftPatch(
     // 章节级持久硬熔断保护（HARD_FUSE_LIMIT = 5）：取草稿自身轮次与 status.json 持久计数最大值，
     // 防止回退旧 draftId 或重调 chapter.write 绕过硬熔断。
     const targetKey = externalDraftTargetKey(projectPath, parent.chapterName)
-    const existingStatus = await deps.loadStatus(projectPath).catch(() => null)
+    const existingStatus = await deps.loadStatus(projectPath).catch((err) => {
+      logger.warn("mcp:draft.patch", "loadStatus fallback to null", {
+        error: toErrorMessage(err),
+      })
+      return null
+    })
     const persistedRound = getExternalDraftRevisionCount(existingStatus, targetKey)
     const prevRound = Math.max(parent.revisionRound ?? 0, persistedRound)
     if (prevRound >= HARD_FUSE_LIMIT) {

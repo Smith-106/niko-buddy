@@ -23,6 +23,7 @@ import {
 } from "@/lib/novel/director"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { activateProjectLifecycle } from "@/lib/project-activation"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 import { sameInspectedChapter, type InspectedChapter } from "./context-inspection"
 import {
@@ -245,7 +246,12 @@ export async function runDirectorCheckReadOnly(
   const [hasPersistedState, persisted, worldBlueprint] = await Promise.all([
     hasPersistedFn(projectPath),
     loadPersistedFn(projectPath),
-    loadWorldFn(projectPath).catch(() => null),
+    loadWorldFn(projectPath).catch((err) => {
+      logger.warn("mcp:state-bridge", "loadWorldBlueprint fallback to null", {
+        error: toErrorMessage(err),
+      })
+      return null
+    }),
   ])
 
   const snapshot = await collectSnapshotFn(projectPath, persisted.ideaInput)

@@ -134,8 +134,8 @@ export function AgentChatPanel({
             className="h-8 w-8"
             onClick={onSend}
             disabled={sending || !input.trim()}
-            title={t("chat.send", { defaultValue: "发送" })}
-            aria-label={t("chat.send", { defaultValue: "发送" })}
+            title={t("chat.send")}
+            aria-label={t("chat.send")}
           >
             <Send className="h-4 w-4" />
           </Button>

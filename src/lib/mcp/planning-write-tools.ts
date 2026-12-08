@@ -21,6 +21,7 @@ import { assertIrreversible, collectProjectSnapshot, isPipelineCompleted, loadDi
 import { getActiveForeshadowings, loadForeshadowingTracker, markAbandoned, saveForeshadowingTracker, type Foreshadowing, type ForeshadowingStore } from "@/lib/novel/memory"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   COMMIT_PHASE_KEYS,
   COMPASS_UPDATE_KEYS,
@@ -172,7 +173,12 @@ export async function runDirectorUpsertWorld(
     const effectiveWorldType = worldType ?? existing?.worldType ?? "fantasy"
     const idea =
       deriveFromEntities || fillMissingRequired
-        ? (await loadDirector(root).catch(() => null))?.ideaInput
+        ? (await loadDirector(root).catch((err) => {
+            logger.warn("mcp:planning-write", "loadDirectorPersisted fallback to null", {
+              error: toErrorMessage(err),
+            })
+            return null
+          }))?.ideaInput
         : undefined
 
     const base = deriveFromEntities
@@ -285,7 +291,12 @@ export async function runDirectorCommitPhase(
       || mergedIdea.coreConflict !== persisted.ideaInput.coreConflict
 
     const snapshot = await collectSnap(root, mergedIdea)
-    const blueprint = await loadBp(root).catch(() => null)
+    const blueprint = await loadBp(root).catch((err) => {
+      logger.warn("mcp:planning-write", "loadWorldBlueprint fallback to null", {
+        error: toErrorMessage(err),
+      })
+      return null
+    })
 
     if (isPipelineCompleted(persisted.state)) {
       if (ideaChanged) {

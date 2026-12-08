@@ -7,7 +7,7 @@ import type { ChatMessage, RequestOverrides } from "./llm-providers"
 import type { StreamCallbacks } from "./llm-client"
 import { classifyTransportError, type TransportError } from "./transport-error"
 import { hasAnthropicApiKey } from "@/lib/llm-config/preset-resolver"
-import { toErrorMessage, todayStamp } from "@/lib/utils"
+import { logger, toErrorMessage, todayStamp } from "@/lib/utils"
 
 export type ClaudeCodeStreamParseResult =
   | { kind: "token"; text: string }
@@ -64,8 +64,8 @@ export async function warmClaudeCliTimeouts(): Promise<void> {
       midConversationHeartbeatMs: clampPositive(midConv, DEFAULT_CLAUDE_CLI_MID_CONVERSATION_HEARTBEAT_MS),
       sigtermGraceMs: clampGrace(grace, DEFAULT_CLAUDE_CLI_SIGTERM_GRACE_MS),
     }
-  } catch {
-    // keep defaults
+  } catch (err) {
+    logger.warn("ClaudeCliTransport", "warmClaudeCliTimeouts failed, keeping defaults", { error: toErrorMessage(err) })
   }
 }
 
@@ -89,8 +89,8 @@ async function spoolStalledStreamToDisk(
     )
     if (prior.length > 64) prior.splice(0, prior.length - 64)
     await store.set(key, prior)
-  } catch {
-    // Store unavailable — best-effort diagnostic
+  } catch (err) {
+    logger.warn("ClaudeCliTransport", "spoolStalledStreamToDisk failed", { streamId, attempt, error: toErrorMessage(err) })
   }
 }
 
@@ -114,16 +114,16 @@ export async function forceKillAll(): Promise<void> {
 export async function gracefulAbortStream(streamId: string, graceMs: number): Promise<void> {
   try {
     await invoke("claude_cli_terminate", { streamId })
-  } catch {
-    // Rust command may be absent on older builds
+  } catch (err) {
+    logger.warn("ClaudeCliTransport", "claude_cli_terminate failed", { streamId, error: toErrorMessage(err) })
   }
   if (graceMs > 0) {
     await new Promise<void>((resolve) => setTimeout(resolve, graceMs))
   }
   try {
     await invoke("claude_cli_kill", { streamId })
-  } catch {
-    // Already exited or command absent
+  } catch (err) {
+    logger.warn("ClaudeCliTransport", "claude_cli_kill failed", { streamId, error: toErrorMessage(err) })
   }
 }
 
@@ -185,7 +185,8 @@ function unwrapStructuredToolInput(input: unknown): unknown {
   if (typeof nested !== "string") return input
   try {
     return JSON.parse(nested)
-  } catch {
+  } catch (err) {
+    logger.warn("ClaudeCliTransport", "unwrapStructuredToolInput JSON.parse failed", { error: toErrorMessage(err) })
     return input
   }
 }
@@ -278,7 +279,8 @@ export function createClaudeCodeStreamParser() {
     let evt: unknown
     try {
       evt = JSON.parse(line)
-    } catch {
+    } catch (err) {
+      logger.warn("ClaudeCliTransport", "parseLine JSON.parse failed", { error: toErrorMessage(err) })
       return { kind: "unknown" }
     }
 
@@ -485,7 +487,7 @@ export async function streamClaudeCodeCli(
           }
         }
         const failForInactivity = () => {
-          void invoke("claude_cli_kill", { streamId }).catch(() => {})
+          void invoke("claude_cli_kill", { streamId }).catch((err) => { logger.warn("ClaudeCliTransport", "inactivity kill failed", { streamId, error: toErrorMessage(err) }) })
           settle({
             kind: "error",
             message: buildClaudeCliInactivityError(sawMeaningfulOutput, sawProgressOutput, firstMeaningfulMs, inactivityMs),
@@ -641,7 +643,7 @@ export async function streamClaudeCodeCli(
             await invoke("claude_cli_spawn", payload)
 
             if (settled || aborted || signal?.aborted) {
-              void invoke("claude_cli_kill", { streamId }).catch(() => {})
+              void invoke("claude_cli_kill", { streamId }).catch((err) => { logger.warn("ClaudeCliTransport", "abort kill failed", { streamId, error: toErrorMessage(err) }) })
             }
           } catch (err) {
             if (settled) return
@@ -694,8 +696,8 @@ export async function streamClaudeCodeCli(
             const fallbackNote = "[SessionTransportFallback] Claude Code CLI stalled twice; rerouting to the Anthropic API (HTTP) using your saved API key. The CLI transport will retry on the next request."
             try {
               onToken(fallbackNote + "\n\n")
-            } catch {
-              // best-effort diagnostic
+            } catch (err) {
+              logger.warn("ClaudeCliTransport", "onToken fallback note failed", { error: toErrorMessage(err) })
             }
             try {
               const { streamChat } = await import("./llm-client")

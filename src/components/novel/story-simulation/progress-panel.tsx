@@ -36,7 +36,7 @@ export function ProgressPanel({
           disabled={cancelling}
           className="mt-2"
         >
-          {cancelling ? t("storySimulation.cancelling") : "取消"}
+          {cancelling ? t("storySimulation.cancelling") : t("common.cancel")}
         </Button>
       )}
     </div>

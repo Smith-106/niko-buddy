@@ -57,7 +57,7 @@ import {
   type NovelTaskIntent,
 } from "./task-router"
 
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { loadDeAiSkillConfig, type DeAiSkillConfig } from "./de-ai-skill-library"
 import { loadUserSkillConfig, resolveEnabledWritingSkills } from "./user-skill-store"
 import { resolveRuntimeSkillsForStage } from "./runtime-skill-resolver"
@@ -710,7 +710,12 @@ async function loadOptInUserMcpTools(
     import("@/lib/mcp/agent-consumer"),
     options.userMcpConfig !== undefined
       ? Promise.resolve(options.userMcpConfig)
-      : import("@/lib/project-store").then((m) => m.loadMcpConfig().catch(() => null)),
+      : import("@/lib/project-store").then((m) =>
+          m.loadMcpConfig().catch((err) => {
+            logger.warn("MainControl", "loadMcpConfig fallback to null", { error: toErrorMessage(err) })
+            return null
+          }),
+        ),
   ])
   const effectiveConfig = await loadEffectiveMcpConfig(rawConfig, options.projectPath)
   const runtime = buildMcpAgentTools(effectiveConfig, { projectPath: options.projectPath })
@@ -772,12 +777,18 @@ async function preloadMainControlRuntimeInputs(
       loadOutlineConversations(),
       options.getSkillConfig
         ? Promise.resolve<DeAiSkillConfig | null>(null)
-        : loadDeAiSkillConfig(options.projectPath).catch(() => null),
+        : loadDeAiSkillConfig(options.projectPath).catch((err) => {
+            logger.warn("MainControl", "loadDeAiSkillConfig fallback to null", { error: toErrorMessage(err) })
+            return null
+          }),
       options.getUserSkills
         ? Promise.resolve<UserSkill[] | null>(null)
         : loadUserSkillConfig(options.projectPath)
             .then(resolveEnabledWritingSkills)
-            .catch(() => [] as UserSkill[]),
+            .catch((err) => {
+              logger.warn("MainControl", "loadUserSkillConfig fallback to empty", { error: toErrorMessage(err) })
+              return [] as UserSkill[]
+            }),
       !options.getSelectedSkillsPrompt && options.novelConfig
         ? resolveRuntimeSkillsForStage({
             projectPath: options.projectPath,
@@ -788,7 +799,12 @@ async function preloadMainControlRuntimeInputs(
             windowTokens: options.llmConfig.maxContextSize,
           })
             .then((resolved) => resolved.renderedText.trim() || undefined)
-            .catch(() => undefined)
+            .catch((err) => {
+              logger.warn("MainControl", "resolveRuntimeSkillsForStage fallback to undefined", {
+                error: toErrorMessage(err),
+              })
+              return undefined
+            })
         : Promise.resolve<string | undefined>(undefined),
     ])
   return {
@@ -1011,7 +1027,11 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
     })
     return result
   } finally {
-    if (userMcpDispose) await userMcpDispose().catch(() => undefined)
+    if (userMcpDispose) {
+      await userMcpDispose().catch((err) => {
+        logger.warn("MainControl", "userMcpDispose failed during cleanup", { error: toErrorMessage(err) })
+      })
+    }
     if (ownedLease) releaseProjectRunLease(ownedLease)
   }
 }

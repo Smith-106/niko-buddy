@@ -24,6 +24,7 @@ import { getAllDeAiSkills, normalizeDeAiSkillConfig, type DeAiSkill, type DeAiSk
 import { resolveTaskSkillNames } from "@/lib/novel/pipeline"
 import { DEFAULT_SKILL_PRIORITY, USER_SKILL_CONFIG_FILE, ensureBuiltinSkills, normalizeUserSkillConfig, resolveSkillReference, type SkillKind, type SkillMode, type SkillStage, type UserSkill, type UserSkillConfig } from "@/lib/novel/skills"
 import { isPathInside, normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { getNovelHostPorts, isNovelHostPortsRegistered } from "@/lib/novel/host-port"
 import type { NovelConfig, TaskPromptKey } from "@/stores/wiki-store"
 
@@ -412,6 +413,38 @@ function isFileByPath(path: string): boolean {
   return lower.endsWith(".md") || lower.endsWith(".txt") || lower.endsWith(".json")
 }
 
+async function loadJsonSkillConfigWithFallbacks<T, S extends string>(
+  root: string,
+  readFileText: (path: string) => Promise<string>,
+  candidates: ReadonlyArray<readonly [relPath: string, source: S]>,
+  label: string,
+  buildConfig: (parsed: unknown) => T,
+): Promise<{ config: T; source: S | "built_in_default"; corrupt: boolean } | null> {
+  for (const [relPath, source] of candidates) {
+    const filePath = `${root}/${relPath}`
+    let raw: string
+    try {
+      raw = await readFileText(filePath)
+    } catch (err) {
+      logger.warn("mcp:skills-read", `${label} unreadable, trying fallback`, {
+        path: filePath,
+        error: toErrorMessage(err),
+      })
+      continue
+    }
+    try {
+      return { config: buildConfig(JSON.parse(raw)), source, corrupt: false }
+    } catch (err) {
+      logger.warn("mcp:skills-read", `${label} invalid JSON/config, falling back to defaults`, {
+        path: filePath,
+        error: toErrorMessage(err),
+      })
+      return { config: buildConfig(null), source: "built_in_default", corrupt: true }
+    }
+  }
+  return null
+}
+
 /**
  * 严格只读加载项目写作技能配置（绝不调用带惰性迁移写盘的 `loadUserSkillConfig`）。
  *
@@ -422,55 +455,30 @@ export async function loadWritingSkillConfigReadOnly(
   projectPath: string,
   readFileText: (path: string) => Promise<string> = readFile,
 ): Promise<ReadOnlyWritingSkillLoadResult> {
+  const buildConfig = (parsed: unknown) => ensureBuiltinSkills(normalizeUserSkillConfig(parsed))
   const root = projectRoot(projectPath)
   if (!root) {
     return {
-      config: ensureBuiltinSkills(normalizeUserSkillConfig(null)),
+      config: buildConfig(null),
       source: "built_in_default",
       corrupt: false,
     }
   }
 
-  try {
-    const raw = await readFileText(`${root}/${USER_SKILL_CONFIG_FILE}`)
-    try {
-      return {
-        config: ensureBuiltinSkills(normalizeUserSkillConfig(JSON.parse(raw))),
-        source: "project_v2",
-        corrupt: false,
-      }
-    } catch {
-      return {
-        config: ensureBuiltinSkills(normalizeUserSkillConfig(null)),
-        source: "built_in_default",
-        corrupt: true,
-      }
-    }
-  } catch {
-    // 主配置文件不存在，只读回退旧根路径（严禁迁移落盘）
-  }
-
-  try {
-    const legacyRaw = await readFileText(`${root}/${USER_SKILL_LEGACY_ROOT_FILE}`)
-    try {
-      return {
-        config: ensureBuiltinSkills(normalizeUserSkillConfig(JSON.parse(legacyRaw))),
-        source: "legacy_json",
-        corrupt: false,
-      }
-    } catch {
-      return {
-        config: ensureBuiltinSkills(normalizeUserSkillConfig(null)),
-        source: "built_in_default",
-        corrupt: true,
-      }
-    }
-  } catch {
-    // 旧根路径同样不存在，回退内置默认
-  }
+  const loaded = await loadJsonSkillConfigWithFallbacks(
+    root,
+    readFileText,
+    [
+      [USER_SKILL_CONFIG_FILE, "project_v2"],
+      [USER_SKILL_LEGACY_ROOT_FILE, "legacy_json"],
+    ] as const,
+    "writing-skills",
+    buildConfig,
+  )
+  if (loaded) return loaded
 
   return {
-    config: ensureBuiltinSkills(normalizeUserSkillConfig(null)),
+    config: buildConfig(null),
     source: "built_in_default",
     corrupt: false,
   }
@@ -494,43 +502,17 @@ export async function loadDeAiSkillConfigReadOnly(
     }
   }
 
-  try {
-    const raw = await readFileText(`${root}/${DE_AI_SKILL_CONFIG_FILE}`)
-    try {
-      return {
-        config: normalizeDeAiSkillConfig(JSON.parse(raw)),
-        source: "project_v2",
-        corrupt: false,
-      }
-    } catch {
-      return {
-        config: normalizeDeAiSkillConfig(null),
-        source: "built_in_default",
-        corrupt: true,
-      }
-    }
-  } catch {
-    // 新路径不存在，只读回退旧路径（不迁移落盘）
-  }
-
-  try {
-    const legacyRaw = await readFileText(`${root}/${DE_AI_SKILL_LEGACY_ROOT_FILE}`)
-    try {
-      return {
-        config: normalizeDeAiSkillConfig(JSON.parse(legacyRaw)),
-        source: "legacy_json",
-        corrupt: false,
-      }
-    } catch {
-      return {
-        config: normalizeDeAiSkillConfig(null),
-        source: "built_in_default",
-        corrupt: true,
-      }
-    }
-  } catch {
-    // 无旧 JSON，回退旧 txt
-  }
+  const loaded = await loadJsonSkillConfigWithFallbacks(
+    root,
+    readFileText,
+    [
+      [DE_AI_SKILL_CONFIG_FILE, "project_v2"],
+      [DE_AI_SKILL_LEGACY_ROOT_FILE, "legacy_json"],
+    ] as const,
+    "de-ai-skills",
+    normalizeDeAiSkillConfig,
+  )
+  if (loaded) return loaded
 
   try {
     const legacyTxt = (await readFileText(`${root}/${DE_AI_SKILL_LEGACY_TXT_FILE}`)).trim()
@@ -552,8 +534,12 @@ export async function loadDeAiSkillConfigReadOnly(
         corrupt: false,
       }
     }
-  } catch {
+  } catch (err) {
     // 无旧 txt，回退内置默认
+    logger.warn("mcp:skills-read", "legacy de-ai-skill.txt unreadable, falling back to defaults", {
+      path: `${root}/${DE_AI_SKILL_LEGACY_TXT_FILE}`,
+      error: toErrorMessage(err),
+    })
   }
 
   return {
@@ -696,7 +682,10 @@ function resolveNovelConfig(deps?: SkillsReadDeps): Pick<NovelConfig, "taskSkill
   if (deps?.getNovelConfig) return deps.getNovelConfig()
   try {
     return isNovelHostPortsRegistered() ? getNovelHostPorts().wikiStore?.getState().novelConfig : undefined
-  } catch {
+  } catch (err) {
+    logger.warn("mcp:skills-read", "resolveNovelConfig fallback to undefined", {
+      error: toErrorMessage(err),
+    })
     return undefined
   }
 }
@@ -760,8 +749,12 @@ async function readLinkedSkillSingleFileReadOnly(
   try {
     const content = await readFileText(targetPath)
     return content.trim().length > 0 ? content : record.content
-  } catch {
+  } catch (err) {
     // 严格只读且单文件失败不抛出，平滑回退已缓存正文
+    logger.warn("mcp:skills-read", "readLinkedSkillSingleFileReadOnly fallback to cached content", {
+      path: targetPath,
+      error: toErrorMessage(err),
+    })
     return record.content
   }
 }

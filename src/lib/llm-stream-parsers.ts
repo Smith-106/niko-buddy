@@ -44,7 +44,8 @@ export function parseOpenAiLine(line: string): string | null {
       choices: Array<{ delta: { content?: string } }>
     }
     return parsed.choices?.[0]?.delta?.content ?? null
-  } catch {
+  } catch (err) {
+    console.warn("[llm-stream-parsers] parseOpenAiLine failed:", err instanceof Error ? err.message : String(err))
     return null
   }
 }
@@ -78,7 +79,8 @@ export function parseOpenAiToolDelta(line: string): StreamToolCallDelta[] | null
       ...(call.function?.name ? { name: call.function.name } : {}),
       ...(typeof call.function?.arguments === "string" ? { arguments: call.function.arguments } : {}),
     }))
-  } catch {
+  } catch (err) {
+    console.warn("[llm-stream-parsers] parseOpenAiToolDelta failed:", err instanceof Error ? err.message : String(err))
     return null
   }
 }
@@ -145,7 +147,8 @@ export function extractOpenAiUsage(line: string): StreamUsage | null {
       }
     }
     return null
-  } catch {
+  } catch (err) {
+    console.warn("[llm-stream-parsers] extractOpenAiUsage failed:", err instanceof Error ? err.message : String(err))
     return null
   }
 }
@@ -199,7 +202,8 @@ export function createResponsesTextParser(): (line: string) => string | null {
         return text
       }
       return null
-    } catch {
+    } catch (err) {
+      console.warn("[llm-stream-parsers] createResponsesTextParser failed:", err instanceof Error ? err.message : String(err))
       return null
     }
   }
@@ -315,7 +319,8 @@ export function createResponsesToolDeltaParser(): (line: string) => StreamToolCa
         return [{ index, arguments: parsed.arguments }]
       }
       return null
-    } catch {
+    } catch (err) {
+      console.warn("[llm-stream-parsers] createResponsesToolDeltaParser failed:", err instanceof Error ? err.message : String(err))
       return null
     }
   }
@@ -348,7 +353,8 @@ export function extractResponsesUsage(line: string): StreamUsage | null {
       }
     }
     return null
-  } catch {
+  } catch (err) {
+    console.warn("[llm-stream-parsers] extractResponsesUsage failed:", err instanceof Error ? err.message : String(err))
     return null
   }
 }
@@ -368,7 +374,8 @@ export function parseAnthropicLine(line: string): string | null {
       return parsed.delta.text ?? null
     }
     return null
-  } catch {
+  } catch (err) {
+    console.warn("[llm-stream-parsers] parseAnthropicLine failed:", err instanceof Error ? err.message : String(err))
     return null
   }
 }
@@ -400,7 +407,8 @@ export function extractAnthropicUsage(line: string): StreamUsage | null {
       return { input: parsed.usage.input_tokens ?? 0, output: parsed.usage.output_tokens ?? 0 }
     }
     return null
-  } catch {
+  } catch (err) {
+    console.warn("[llm-stream-parsers] extractAnthropicUsage failed:", err instanceof Error ? err.message : String(err))
     return null
   }
 }
@@ -452,7 +460,8 @@ export function parseAnthropicToolDelta(line: string): StreamToolCallDelta[] | n
     }
 
     return null
-  } catch {
+  } catch (err) {
+    console.warn("[llm-stream-parsers] parseAnthropicToolDelta failed:", err instanceof Error ? err.message : String(err))
     return null
   }
 }
@@ -497,7 +506,8 @@ export function parseGoogleToolDelta(line: string): StreamToolCallDelta[] | null
       })
     }
     return deltas.length > 0 ? deltas : null
-  } catch {
+  } catch (err) {
+    console.warn("[llm-stream-parsers] parseGoogleToolDelta failed:", err instanceof Error ? err.message : String(err))
     return null
   }
 }
@@ -579,7 +589,8 @@ export function parseAnthropicThinkingDelta(line: string): StreamThinkingDelta[]
     }
 
     return null
-  } catch {
+  } catch (err) {
+    console.warn("[llm-stream-parsers] parseAnthropicThinkingDelta failed:", err instanceof Error ? err.message : String(err))
     return null
   }
 }

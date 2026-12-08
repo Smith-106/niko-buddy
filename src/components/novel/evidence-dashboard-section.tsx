@@ -83,7 +83,7 @@ export function EvidenceDashboardSection({ projectId, ledger, deps }: EvidenceDa
         failed ? (
           <>
             <p className="mb-1 text-xs text-muted-foreground" data-testid="evidence-dashboard-failed">
-              证据装载失败（断网/账本不可读）：以下为未评估诚实面
+              {t("novel.gateEvidenceLoadFailed")}
             </p>
             <EvidenceGateCards snapshot={snapshot} />
           </>
@@ -92,7 +92,7 @@ export function EvidenceDashboardSection({ projectId, ledger, deps }: EvidenceDa
         )
       ) : (
         <p className="text-xs text-muted-foreground" data-testid="evidence-dashboard-loading">
-          证据装载中…
+          {t("novel.gateEvidenceLoading")}
         </p>
       )}
     </section>

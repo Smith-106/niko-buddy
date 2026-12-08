@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use arrow_array::{
@@ -31,8 +32,35 @@ use super::vectorstore::ChunkUpsertInput;
 /// Minimum rows required before training an 8-bit IVF-PQ vector index.
 pub const IVF_PQ_MIN_ROWS: usize = 256;
 
-static DB_CONN_CACHE: LazyLock<RwLock<HashMap<String, Connection>>> =
+/// Maximum cached per-project LanceDB connections retained before LRU eviction.
+pub const MAX_DB_CONN_CACHE_ENTRIES: usize = 32;
+
+static DB_CONN_CACHE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct CachedConnection {
+    conn: Connection,
+    last_used: AtomicU64,
+}
+
+static DB_CONN_CACHE: LazyLock<RwLock<HashMap<String, CachedConnection>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
+
+fn evict_lru_if_full<V>(
+    map: &mut HashMap<String, V>,
+    max_entries: usize,
+    incoming_key: &str,
+    seq_of: impl Fn(&V) -> u64,
+) -> Option<String> {
+    if map.contains_key(incoming_key) || map.len() < max_entries {
+        return None;
+    }
+    let victim = map
+        .iter()
+        .min_by(|(ka, va), (kb, vb)| seq_of(va).cmp(&seq_of(vb)).then_with(|| ka.cmp(kb)))
+        .map(|(k, _)| k.clone())?;
+    map.remove(&victim);
+    Some(victim)
+}
 
 fn strip_verbatim_prefix(raw: &str) -> String {
     if let Some(rest) = raw
@@ -133,8 +161,10 @@ pub async fn get_or_connect_db(project_path: &str) -> Result<Connection, String>
     let cache_key = canonical_cache_key(project_path);
     {
         let guard = DB_CONN_CACHE.read().await;
-        if let Some(conn) = guard.get(&cache_key) {
-            return Ok(conn.clone());
+        if let Some(entry) = guard.get(&cache_key) {
+            let next_seq = DB_CONN_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
+            entry.last_used.store(next_seq, Ordering::Relaxed);
+            return Ok(entry.conn.clone());
         }
     }
     let uri = normalized_db_path(project_path);
@@ -143,7 +173,26 @@ pub async fn get_or_connect_db(project_path: &str) -> Result<Connection, String>
         .await
         .map_err(|e| format!("DB connect error: {e}"))?;
     let mut guard = DB_CONN_CACHE.write().await;
-    Ok(guard.entry(cache_key).or_insert(conn).clone())
+    let next_seq = DB_CONN_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
+    if !guard.contains_key(&cache_key) && guard.len() >= MAX_DB_CONN_CACHE_ENTRIES {
+        evict_lru_if_full(&mut guard, MAX_DB_CONN_CACHE_ENTRIES, &cache_key, |e| {
+            e.last_used.load(Ordering::Relaxed)
+        });
+    }
+    match guard.entry(cache_key) {
+        std::collections::hash_map::Entry::Occupied(entry) => {
+            let existing = entry.get();
+            existing.last_used.store(next_seq, Ordering::Relaxed);
+            Ok(existing.conn.clone())
+        }
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            entry.insert(CachedConnection {
+                conn: conn.clone(),
+                last_used: AtomicU64::new(next_seq),
+            });
+            Ok(conn)
+        }
+    }
 }
 
 /// Drop a cached connection when a table is recreated or dropped.
@@ -727,5 +776,41 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn evict_lru_if_full_bounds_capacity_and_preserves_existing_keys() {
+        assert_eq!(MAX_DB_CONN_CACHE_ENTRIES, 32);
+
+        let mut map: HashMap<String, u64> = HashMap::new();
+        let max_entries = 3usize;
+        map.insert("a".to_string(), 10);
+        map.insert("b".to_string(), 20);
+
+        // Below capacity: no eviction.
+        assert_eq!(evict_lru_if_full(&mut map, max_entries, "c", |&s| s), None);
+        map.insert("c".to_string(), 30);
+        assert_eq!(map.len(), 3);
+
+        // Existing key at capacity: no eviction.
+        assert_eq!(evict_lru_if_full(&mut map, max_entries, "b", |&s| s), None);
+        map.insert("b".to_string(), 40);
+        assert_eq!(map.len(), 3);
+
+        // New key at capacity: evicts lowest sequence ("a", seq=10).
+        let evicted = evict_lru_if_full(&mut map, max_entries, "d", |&s| s);
+        assert_eq!(evicted.as_deref(), Some("a"));
+        assert!(!map.contains_key("a"));
+        map.insert("d".to_string(), 50);
+        assert!(map.len() <= max_entries);
+
+        // Subsequent new key at capacity: evicts next lowest sequence ("c", seq=30).
+        let evicted_next = evict_lru_if_full(&mut map, max_entries, "e", |&s| s);
+        assert_eq!(evicted_next.as_deref(), Some("c"));
+        map.insert("e".to_string(), 60);
+        assert!(map.len() <= max_entries);
+        assert!(map.contains_key("b"));
+        assert!(map.contains_key("d"));
+        assert!(map.contains_key("e"));
     }
 }
