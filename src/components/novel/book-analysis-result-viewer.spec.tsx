@@ -1530,7 +1530,7 @@ describe("BookAnalysisResultViewer", () => {
     // 取消勾选已预选的林烬（else next.delete 分支）→ 无选中 → 绑定按钮禁用
     fireEvent.click(bindCheckboxes[0]!)
     expect(bindCheckboxes[0]!.checked).toBe(false)
-    expect(screen.getByRole("button", { name: /绑定 并加入灵魂/ })).toBeDisabled()
+    expect(screen.getByRole("button", { name: /绑定并加入灵魂/ })).toBeDisabled()
     // 切换到沈微的 aura
     fireEvent.change(document.querySelector("select") as HTMLSelectElement, {
       target: { value: "aura-2" },

@@ -607,7 +607,7 @@ function CharacterListPanel(props: {
                                   <span key={`${a}-${i}`} className="inline-flex items-center rounded-full border border-border/60 bg-muted/40 px-2 py-0.5 text-xs text-foreground">{a}</span>
                                 ))}
                               </span>
-                              <span className="sr-only">{props.t("bookAnalysis.viewer.aliasSrOnly", { aliases: character.aliases?.join("、") })}</span>
+                              <span className="sr-only">{props.t("bookAnalysis.viewer.aliasSrOnly", { aliases: character.aliases?.join(props.t("bookAnalysis.viewer.aliasSeparator")) })}</span>
                             </div>
                           )}
                         </div>
@@ -700,7 +700,7 @@ function CharacterDetailPanel(props: {
                     <span key={`${a}-${i}`} className="inline-flex items-center rounded-full border border-border/60 bg-muted/40 px-2 py-0.5 text-xs text-foreground">{a}</span>
                   ))}
                 </span>
-                <span className="sr-only">{t("bookAnalysis.viewer.aliasSrOnly", { aliases: selectedCharacter.aliases?.join("、") })}</span>
+                <span className="sr-only">{t("bookAnalysis.viewer.aliasSrOnly", { aliases: selectedCharacter.aliases?.join(t("bookAnalysis.viewer.aliasSeparator")) })}</span>
               </p>
             )}
           </div>

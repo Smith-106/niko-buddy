@@ -11,13 +11,18 @@ import { isTauri } from "@/lib/platform"
 
 const THEME_ORDER: ThemeMode[] = ["system", "light", "dark", "deep-blue", "eye-care"]
 
-/**
- * 应用顶栏：logo+项目名（左）· 主题/字号快捷入口（中）· 窗口控制（右，仅 Tauri）。
- * 收纳 icon-sidebar 底部操作组的高频项，缓解窄栏拥挤；原底部按钮保留（不删入口）。
- */
-export function TitleBar({ onOpenCommandPalette }: { onOpenCommandPalette?: () => void } = {}) {
+function renderThemeIcon(theme: ThemeMode) {
+  switch (theme) {
+    case "light": return <Sun className="h-4 w-4" />
+    case "dark": return <Moon className="h-4 w-4" />
+    case "deep-blue": return <Monitor className="h-4 w-4" />
+    case "eye-care": return <Eye className="h-4 w-4" />
+    default: return <ArrowLeftRight className="h-4 w-4" />
+  }
+}
+
+function TitleBarQuickActions() {
   const { t } = useTranslation()
-  const project = useWikiStore((s) => s.project)
   const theme = useWikiStore((s) => s.theme)
   const setTheme = useWikiStore((s) => s.setTheme)
   const uiFontSizeScale = useWikiStore((s) => s.uiFontSizeScale)
@@ -35,21 +40,76 @@ export function TitleBar({ onOpenCommandPalette }: { onOpenCommandPalette?: () =
     applyTheme(next)
   }
 
-  const themeIcon = () => {
-    switch (theme) {
-      case "light": return <Sun className="h-4 w-4" />
-      case "dark": return <Moon className="h-4 w-4" />
-      case "deep-blue": return <Monitor className="h-4 w-4" />
-      case "eye-care": return <Eye className="h-4 w-4" />
-      default: return <ArrowLeftRight className="h-4 w-4" />
-    }
-  }
-
   const bumpFont = (delta: number) => {
     const next = Math.round((uiFontSizeScale + delta) * 100) / 100
     setUiFontSizeScale(next)
   }
 
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      <button
+        type="button"
+        onClick={() => setFocusMode(!focusMode)}
+        data-testid="focus-mode-toggle"
+        aria-pressed={focusMode ?? false}
+        title={`${t(focusMode ? "layout.focusMode.exit" : "layout.focusMode.enter", { defaultValue: focusMode ? "退出专注模式" : "进入专注模式" })} (${t("layout.focusMode.shortcut", { defaultValue: "Ctrl+\\" })})`}
+        aria-label={t(focusMode ? "layout.focusMode.exit" : "layout.focusMode.enter", { defaultValue: focusMode ? "退出专注模式" : "进入专注模式" })}
+        className={`soft-button flex h-7 shrink-0 items-center gap-1.5 rounded-xl px-2 text-xs transition-colors hover:bg-accent/60 hover:text-foreground ${
+          focusMode ? "bg-accent text-foreground" : "text-muted-foreground"
+        }`}
+      >
+        {focusMode ? <Shrink className="h-3.5 w-3.5" /> : <Expand className="h-3.5 w-3.5" />}
+        <span className="hidden sm:inline">{t("layout.focusMode.label", { defaultValue: "专注" })}</span>
+      </button>
+      <button
+        type="button"
+        onClick={cycleTheme}
+        className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+        title={t("theme.switch")}
+        aria-label={t("theme.switch")}
+      >
+        {renderThemeIcon(theme)}
+      </button>
+      <button
+        type="button"
+        onClick={() => bumpFont(-0.05)}
+        disabled={uiFontSizeScale <= 0.85}
+        className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+        title={t("titleBar.decreaseFont", { defaultValue: "减小字号" })}
+        aria-label={t("titleBar.decreaseFont", { defaultValue: "减小字号" })}
+      >
+        <Type className="h-3.5 w-3.5" />
+        <span className="text-xs">−</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setActiveSettingsCategory("interface")
+          setActiveView("settings")
+        }}
+        className="soft-button flex h-7 items-center rounded-xl px-2 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+        title={t("settings.sections.interface.fontSize")}
+      >
+        <span className="sr-only">{t("settings.sections.interface.fontSize")} </span>
+        <span>{Math.round(uiFontSizeScale * 100)}%</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => bumpFont(0.05)}
+        disabled={uiFontSizeScale >= 1.3}
+        className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+        title={t("titleBar.increaseFont", { defaultValue: "增大字号" })}
+        aria-label={t("titleBar.increaseFont", { defaultValue: "增大字号" })}
+      >
+        <Type className="h-3.5 w-3.5" />
+        <span className="text-xs">＋</span>
+      </button>
+    </div>
+  )
+}
+
+function WindowControlButtons() {
+  const { t } = useTranslation()
   const win = async (op: "min" | "max" | "close") => {
     if (!isTauri()) return
     try {
@@ -61,6 +121,47 @@ export function TitleBar({ onOpenCommandPalette }: { onOpenCommandPalette?: () =
       /* 窗口控制失败静默：不阻塞顶栏其余功能 */
     }
   }
+
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      <button
+        type="button"
+        onClick={() => win("min")}
+        className="soft-button flex h-7 w-9 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+        title={t("titleBar.minimize", { defaultValue: "最小化" })}
+        aria-label={t("titleBar.minimize", { defaultValue: "最小化" })}
+      >
+        <Minus className="h-4 w-4" />
+      </button>
+      <button
+        type="button"
+        onClick={() => win("max")}
+        className="soft-button flex h-7 w-9 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+        title={t("titleBar.toggleMaximize", { defaultValue: "最大化/还原" })}
+        aria-label={t("titleBar.toggleMaximize", { defaultValue: "最大化/还原" })}
+      >
+        <Square className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => win("close")}
+        className="soft-button flex h-7 w-9 items-center justify-center rounded-xl text-muted-foreground hover:bg-destructive/80 hover:text-destructive-foreground"
+        title={t("common.close", { defaultValue: "关闭" })}
+        aria-label={t("common.close", { defaultValue: "关闭" })}
+      >
+        <X className="h-4 w-4" />
+      </button>
+    </div>
+  )
+}
+
+/**
+ * 应用顶栏：logo+项目名（左）· 主题/字号快捷入口（中）· 窗口控制（右，仅 Tauri）。
+ * 收纳 icon-sidebar 底部操作组的高频项，缓解窄栏拥挤；原底部按钮保留（不删入口）。
+ */
+export function TitleBar({ onOpenCommandPalette }: { onOpenCommandPalette?: () => void } = {}) {
+  const { t } = useTranslation()
+  const project = useWikiStore((s) => s.project)
 
   return (
     <header
@@ -98,97 +199,9 @@ export function TitleBar({ onOpenCommandPalette }: { onOpenCommandPalette?: () =
       </button>
       <div className="flex-1" />
       {/* 中：主题 / 专注 / 字号快捷入口 */}
-      <div className="flex shrink-0 items-center gap-1">
-        <button
-          type="button"
-          onClick={() => setFocusMode(!focusMode)}
-          data-testid="focus-mode-toggle"
-          aria-pressed={focusMode ?? false}
-          title={`${t(focusMode ? "layout.focusMode.exit" : "layout.focusMode.enter", { defaultValue: focusMode ? "退出专注模式" : "进入专注模式" })} (${t("layout.focusMode.shortcut", { defaultValue: "Ctrl+\\" })})`}
-          aria-label={t(focusMode ? "layout.focusMode.exit" : "layout.focusMode.enter", { defaultValue: focusMode ? "退出专注模式" : "进入专注模式" })}
-          className={`soft-button flex h-7 shrink-0 items-center gap-1.5 rounded-xl px-2 text-xs transition-colors hover:bg-accent/60 hover:text-foreground ${
-            focusMode ? "bg-accent text-foreground" : "text-muted-foreground"
-          }`}
-        >
-          {focusMode ? <Shrink className="h-3.5 w-3.5" /> : <Expand className="h-3.5 w-3.5" />}
-          <span className="hidden sm:inline">{t("layout.focusMode.label", { defaultValue: "专注" })}</span>
-        </button>
-        <button
-          type="button"
-          onClick={cycleTheme}
-          className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-          title={t("theme.switch")}
-          aria-label={t("theme.switch")}
-        >
-          {themeIcon()}
-        </button>
-        <button
-          type="button"
-          onClick={() => bumpFont(-0.05)}
-          disabled={uiFontSizeScale <= 0.85}
-          className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-          title={t("titleBar.decreaseFont", { defaultValue: "减小字号" })}
-          aria-label={t("titleBar.decreaseFont", { defaultValue: "减小字号" })}
-        >
-          <Type className="h-3.5 w-3.5" />
-          <span className="text-xs">−</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveSettingsCategory("interface")
-            setActiveView("settings")
-          }}
-          className="soft-button flex h-7 items-center rounded-xl px-2 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-          title={t("settings.sections.interface.fontSize")}
-        >
-          <span className="sr-only">{t("settings.sections.interface.fontSize")} </span>
-          <span>{Math.round(uiFontSizeScale * 100)}%</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => bumpFont(0.05)}
-          disabled={uiFontSizeScale >= 1.3}
-          className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-          title={t("titleBar.increaseFont", { defaultValue: "增大字号" })}
-          aria-label={t("titleBar.increaseFont", { defaultValue: "增大字号" })}
-        >
-          <Type className="h-3.5 w-3.5" />
-          <span className="text-xs">＋</span>
-        </button>
-      </div>
+      <TitleBarQuickActions />
       {/* 右：窗口控制（仅桌面端） */}
-      {isTauri() && (
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={() => win("min")}
-            className="soft-button flex h-7 w-9 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-            title={t("titleBar.minimize", { defaultValue: "最小化" })}
-            aria-label={t("titleBar.minimize", { defaultValue: "最小化" })}
-          >
-            <Minus className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => win("max")}
-            className="soft-button flex h-7 w-9 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-            title={t("titleBar.toggleMaximize", { defaultValue: "最大化/还原" })}
-            aria-label={t("titleBar.toggleMaximize", { defaultValue: "最大化/还原" })}
-          >
-            <Square className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => win("close")}
-            className="soft-button flex h-7 w-9 items-center justify-center rounded-xl text-muted-foreground hover:bg-destructive/80 hover:text-destructive-foreground"
-            title={t("common.close", { defaultValue: "关闭" })}
-            aria-label={t("common.close", { defaultValue: "关闭" })}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+      {isTauri() && <WindowControlButtons />}
     </header>
   )
 }

@@ -47,6 +47,116 @@ function ringPoints(
   })
 }
 
+function StyleRadarChart({
+  axes,
+  plottedAxes,
+  plottedIndexes,
+  polygon,
+}: {
+  axes: StyleRadarProjection["axes"]
+  plottedAxes: StyleRadarProjection["axes"]
+  plottedIndexes: readonly number[]
+  polygon: string
+}) {
+  return (
+    <svg
+      data-testid="style-radar-svg"
+      viewBox={`0 0 ${SIZE} ${SIZE}`}
+      width={SIZE}
+      height={SIZE}
+      role="img"
+      aria-label="风格与节奏机械代理指标雷达图"
+    >
+      {[0.25, 0.5, 0.75, 1].map((ratio) => (
+        <polygon
+          key={ratio}
+          points={toPointsAttr(ringPoints(ratio, plottedIndexes, axes.length))}
+          className="fill-none stroke-border"
+          strokeWidth={1}
+        />
+      ))}
+      {plottedAxes.map((axis, i) => {
+        // stable key: 辐线按原始轴位，plottedAxes[i].key 唯一
+        // 辐线按**原始轴位**取角度，与 radarPoints 的顶点角度一致。
+        const originalIndex = plottedIndexes[i]!
+        const angle = (Math.PI * 2 * originalIndex) / axes.length - Math.PI / 2
+        const x = CENTER + Math.cos(angle) * RADIUS
+        const y = CENTER + Math.sin(angle) * RADIUS
+        return (
+          <line
+            key={`axis-line-${axis.key}`}
+            x1={CENTER}
+            y1={CENTER}
+            x2={x}
+            y2={y}
+            className="stroke-border"
+            strokeWidth={1}
+          />
+        )
+      })}
+      <polygon
+        data-testid="style-radar-polygon"
+        points={polygon}
+        className="fill-success/25 stroke-success"
+        strokeWidth={2}
+      />
+      {plottedAxes.map((axis, i) => {
+        const originalIndex = plottedIndexes[i]!
+        const angle = (Math.PI * 2 * originalIndex) / axes.length - Math.PI / 2
+        const lx = CENTER + Math.cos(angle) * (RADIUS + 20)
+        const ly = CENTER + Math.sin(angle) * (RADIUS + 20)
+        return (
+          <text
+            key={axis.key}
+            x={lx}
+            y={ly}
+            textAnchor="middle"
+            dominantBaseline="middle"
+            className="fill-muted-foreground text-xs"
+          >
+            {axis.label}
+          </text>
+        )
+      })}
+    </svg>
+  )
+}
+
+function StyleRadarTargetCards({
+  target,
+  targetStyleText,
+}: {
+  target: StyleRadarProjection["target"]
+  targetStyleText: StyleRadarProjection["targetStyleText"]
+}) {
+  return (
+    <div className="grid gap-2 sm:grid-cols-2">
+      <div className="rounded border border-border p-2" data-testid="style-radar-target">
+        <p className="text-xs font-medium text-foreground">目标节奏（章纲定位 · 不同量纲）</p>
+        <p className="text-xs text-muted-foreground">
+          章节：<b className="text-foreground">{target.chapterLabel ?? "暂无"}</b> · 压力级：
+          <b className="text-foreground">{target.pressureLevel ?? "暂无"}</b> · 情绪强度：
+          <b className="text-foreground">{target.emotionIntensity ?? "暂无"}</b>
+        </p>
+      </div>
+      <div className="rounded border border-border p-2" data-testid="style-radar-target-style">
+        <p className="text-xs font-medium text-foreground">目标风格（无数值，不进半径）</p>
+        {targetStyleText.length === 0 ? (
+          <p className="text-xs text-muted-foreground">暂无：未选定作品库风格画像</p>
+        ) : (
+          <ul className="text-xs text-muted-foreground">
+            {targetStyleText.map((item) => (
+              <li key={item.label}>
+                {item.label}：{item.value}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export function StyleRadarPanel({ projection, input, loader }: StyleRadarPanelProps) {
   const [loaded, setLoaded] = useState<StyleRadarInput | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -68,8 +178,6 @@ export function StyleRadarPanel({ projection, input, loader }: StyleRadarPanelPr
 
   const resolved: StyleRadarProjection = projection ?? projectStyleRadar(input ?? loaded ?? {})
   // 只画**有值**的轴：缺值轴既不落圆心、也不画辐线/标签（否则弦会跨过空轴切出假半径）。
-  const valueless = resolved.axes.filter((axis) => axis.value === null)
-  const axisCount = resolved.axes.length - valueless.length
   const plotted = radarPoints(resolved.axes, RADIUS, { x: CENTER, y: CENTER })
   const drawable = plotted.length >= 3
   const polygon = drawable ? toPointsAttr(plotted) : ""
@@ -100,66 +208,12 @@ export function StyleRadarPanel({ projection, input, loader }: StyleRadarPanelPr
 
       {drawable ? (
         <div className="flex flex-wrap items-start gap-4">
-          <svg
-            data-testid="style-radar-svg"
-            viewBox={`0 0 ${SIZE} ${SIZE}`}
-            width={SIZE}
-            height={SIZE}
-            role="img"
-            aria-label="风格与节奏机械代理指标雷达图"
-          >
-            {[0.25, 0.5, 0.75, 1].map((ratio) => (
-              <polygon
-                key={ratio}
-                points={toPointsAttr(ringPoints(ratio, plottedIndexes, resolved.axes.length))}
-                className="fill-none stroke-border"
-                strokeWidth={1}
-              />
-            ))}
-            {Array.from({ length: axisCount }, (_, i) => {
-              // stable key: 辐线按原始轴位，plottedAxes[i].key 唯一
-              // 辐线按**原始轴位**取角度，与 radarPoints 的顶点角度一致。
-              const originalIndex = resolved.axes.indexOf(plottedAxes[i]!)
-              const angle = (Math.PI * 2 * originalIndex) / resolved.axes.length - Math.PI / 2
-              const x = CENTER + Math.cos(angle) * RADIUS
-              const y = CENTER + Math.sin(angle) * RADIUS
-              return (
-                <line
-                  key={`axis-line-${plottedAxes[i]!.key}`}
-                  x1={CENTER}
-                  y1={CENTER}
-                  x2={x}
-                  y2={y}
-                  className="stroke-border"
-                  strokeWidth={1}
-                />
-              )
-            })}
-            <polygon
-              data-testid="style-radar-polygon"
-              points={polygon}
-              className="fill-success/25 stroke-success"
-              strokeWidth={2}
-            />
-            {plottedAxes.map((axis) => {
-              const originalIndex = resolved.axes.indexOf(axis)
-              const angle = (Math.PI * 2 * originalIndex) / resolved.axes.length - Math.PI / 2
-              const lx = CENTER + Math.cos(angle) * (RADIUS + 20)
-              const ly = CENTER + Math.sin(angle) * (RADIUS + 20)
-              return (
-                <text
-                  key={axis.key}
-                  x={lx}
-                  y={ly}
-                  textAnchor="middle"
-                  dominantBaseline="middle"
-                  className="fill-muted-foreground text-xs"
-                >
-                  {axis.label}
-                </text>
-              )
-            })}
-          </svg>
+          <StyleRadarChart
+            axes={resolved.axes}
+            plottedAxes={plottedAxes}
+            plottedIndexes={plottedIndexes}
+            polygon={polygon}
+          />
 
           <ul className="space-y-0.5 text-xs text-muted-foreground" data-testid="style-radar-axes">
             {resolved.axes.map((axis) => (
@@ -179,30 +233,7 @@ export function StyleRadarPanel({ projection, input, loader }: StyleRadarPanelPr
         </p>
       )}
 
-      <div className="grid gap-2 sm:grid-cols-2">
-        <div className="rounded border border-border p-2" data-testid="style-radar-target">
-          <p className="text-xs font-medium text-foreground">目标节奏（章纲定位 · 不同量纲）</p>
-          <p className="text-xs text-muted-foreground">
-            章节：<b className="text-foreground">{resolved.target.chapterLabel ?? "暂无"}</b> · 压力级：
-            <b className="text-foreground">{resolved.target.pressureLevel ?? "暂无"}</b> · 情绪强度：
-            <b className="text-foreground">{resolved.target.emotionIntensity ?? "暂无"}</b>
-          </p>
-        </div>
-        <div className="rounded border border-border p-2" data-testid="style-radar-target-style">
-          <p className="text-xs font-medium text-foreground">目标风格（无数值，不进半径）</p>
-          {resolved.targetStyleText.length === 0 ? (
-            <p className="text-xs text-muted-foreground">暂无：未选定作品库风格画像</p>
-          ) : (
-            <ul className="text-xs text-muted-foreground">
-              {resolved.targetStyleText.map((item) => (
-                <li key={item.label}>
-                  {item.label}：{item.value}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </div>
+      <StyleRadarTargetCards target={resolved.target} targetStyleText={resolved.targetStyleText} />
 
       <ul className="space-y-0.5 text-xs text-muted-foreground" data-testid="style-radar-na">
         <li className="font-medium text-foreground">明确不适用（防造假）</li>

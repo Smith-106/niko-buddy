@@ -603,4 +603,146 @@ describe("McpTransportSettings — 策略选项、互斥锁与凭据控件 (R4-A
       expect(screen.queryByTestId("mcp-override-row-legacy")).toBeNull()
     })
   })
+
+  it("空 projectPath 跳过挂载回读；回读 undefined 与 allow_loopback/allow_plaintext_http/servers 缺失兜底", async () => {
+    render(<McpTransportSettings projectPath="" />)
+    expect(mocks.getTransportMode).not.toHaveBeenCalled()
+    expect(DefaultExport).toBe(McpTransportSettings)
+    cleanup()
+
+    mocks.getTransportMode.mockResolvedValueOnce(undefined)
+    renderPanel()
+    await waitFor(() => expect(mocks.getTransportMode).toHaveBeenCalledWith(PROJECT))
+    expect(modeSelect().value).toBe("stdio")
+    cleanup()
+
+    mocks.getTransportMode.mockResolvedValueOnce({
+      transport: "sse",
+      allow_http: true,
+      allow_loopback: true,
+      allow_plaintext_http: true,
+      servers: undefined,
+    })
+    mocks.setTransportMode.mockResolvedValueOnce({
+      transport: "sse",
+      allow_http: true,
+      allow_loopback: true,
+      allow_plaintext_http: true,
+    })
+    renderPanel()
+    await waitFor(() => expect(modeSelect().value).toBe("sse"))
+    expect((screen.getByTestId("mcp-transport-optin") as HTMLInputElement).checked).toBe(true)
+    expect((screen.getByTestId("mcp-transport-optin-loopback") as HTMLInputElement).checked).toBe(true)
+    expect((screen.getByTestId("mcp-transport-optin-plaintext") as HTMLInputElement).checked).toBe(true)
+    fireEvent.click(saveButton())
+    await waitFor(() =>
+      expect(mocks.setTransportMode).toHaveBeenCalledWith(PROJECT, "sse", true, {
+        allowLoopback: true,
+        allowPlaintextHttp: true,
+      }),
+    )
+  })
+
+  it("onCredentialChange 在未连接(null)与已连接(session)双分支正确同步 credential_present", async () => {
+    mocks.hasRemoteCredential.mockResolvedValue(false)
+    mocks.setRemoteCredential.mockResolvedValue(true)
+    mocks.deleteRemoteCredential.mockResolvedValue(true)
+    renderPanel()
+    setMode("http")
+    setServerId("s1")
+    const input = screen.getByPlaceholderText("mcp.transport.credential.placeholder")
+    fireEvent.change(input, { target: { value: "secret-1" } })
+    fireEvent.click(screen.getByTestId("mcp-transport-credential-save"))
+    await waitFor(() => expect(mocks.setRemoteCredential).toHaveBeenCalledWith("s1", "secret-1"))
+
+    fireEvent.click(screen.getByTestId("mcp-transport-connect"))
+    await waitFor(() => expect(connectionState()).toBe("connected"))
+
+    fireEvent.change(input, { target: { value: "secret-2" } })
+    fireEvent.click(screen.getByTestId("mcp-transport-credential-save"))
+    await waitFor(() => expect(mocks.setRemoteCredential).toHaveBeenCalledWith("s1", "secret-2"))
+
+    fireEvent.click(screen.getByTestId("mcp-transport-credential-clear"))
+    await waitFor(() => expect(mocks.deleteRemoteCredential).toHaveBeenCalledWith("s1"))
+    expect(screen.getByTestId("mcp-transport-connection").textContent).toContain("mcp.transport.credential.absent")
+  })
+
+  it("save/override 返回缺省 servers 走 ?? {}，且 unmount 后 pending 异步操作不更新状态", async () => {
+    mocks.setTransportMode.mockResolvedValueOnce({ transport: "stdio", allow_http: false })
+    mocks.setServerTransportOverride.mockResolvedValueOnce({ transport: "stdio", allow_http: false })
+    const { unmount } = renderPanel()
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(mocks.setTransportMode).toHaveBeenCalled())
+    fireEvent.change(screen.getByTestId("mcp-override-server-id"), { target: { value: "s-none" } })
+    fireEvent.click(screen.getByTestId("mcp-override-save"))
+    await waitFor(() => expect(mocks.setServerTransportOverride).toHaveBeenCalled())
+    unmount()
+
+    const cases: Array<() => () => void> = [
+      () => {
+        let res!: (v: { transport: string; allow_http: boolean }) => void
+        mocks.setTransportMode.mockImplementationOnce(() => new Promise((r) => { res = r }))
+        const view = renderPanel()
+        fireEvent.click(saveButton())
+        view.unmount()
+        return () => res({ transport: "stdio", allow_http: false })
+      },
+      () => {
+        let rej!: (e: unknown) => void
+        mocks.setTransportMode.mockImplementationOnce(() => new Promise((_r, j) => { rej = j }))
+        const view = renderPanel()
+        fireEvent.click(saveButton())
+        view.unmount()
+        return () => rej(new Error("late save err"))
+      },
+      () => {
+        let res!: (v: { server_id: string; transport: string; endpoint: string; credential_present: boolean; opt_in: boolean }) => void
+        mocks.connectRemote.mockImplementationOnce(() => new Promise((r) => { res = r }))
+        const view = renderPanel()
+        fireEvent.click(screen.getByTestId("mcp-transport-connect"))
+        view.unmount()
+        return () => res({ server_id: "s1", transport: "http", endpoint: "https://e", credential_present: false, opt_in: true })
+      },
+      () => {
+        let rej!: (e: unknown) => void
+        mocks.connectRemote.mockImplementationOnce(() => new Promise((_r, j) => { rej = j }))
+        const view = renderPanel()
+        fireEvent.click(screen.getByTestId("mcp-transport-connect"))
+        view.unmount()
+        return () => rej(new Error("late connect err"))
+      },
+      () => {
+        let res!: (v: boolean) => void
+        mocks.closeRemote.mockImplementationOnce(() => new Promise((r) => { res = r }))
+        const view = renderPanel()
+        fireEvent.click(screen.getByTestId("mcp-transport-close"))
+        view.unmount()
+        return () => res(true)
+      },
+      () => {
+        let rej!: (e: unknown) => void
+        mocks.closeRemote.mockImplementationOnce(() => new Promise((_r, j) => { rej = j }))
+        const view = renderPanel()
+        fireEvent.click(screen.getByTestId("mcp-transport-close"))
+        view.unmount()
+        return () => rej(new Error("late close err"))
+      },
+      () => {
+        let res!: (v: { server_id: string; transport: string; body: string; audit_pending: boolean; origin: string }) => void
+        mocks.requestRemote.mockImplementationOnce(() => new Promise((r) => { res = r }))
+        const view = renderPanel()
+        fireEvent.click(screen.getByTestId("mcp-transport-request"))
+        view.unmount()
+        return () => res({ server_id: "s1", transport: "http", body: "ok", audit_pending: true, origin: "remote" })
+      },
+    ]
+    for (const runCase of cases) {
+      const finish = runCase()
+      await act(async () => {
+        finish()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+    }
+  })
 })

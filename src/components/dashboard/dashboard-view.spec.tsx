@@ -2,7 +2,7 @@
 import { act, fireEvent, render, screen, waitFor, within, setupDomGlobals } from "@/test-helpers/component-test-utils"
 import { cleanup } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { DashboardView } from "./dashboard-view"
+import { buildChapterEcg, DashboardView } from "./dashboard-view"
 import type { ChapterSnapshot } from "@/lib/novel/chapter"
 import type { FactCheckReport, FactCheckResult, ForeshadowingDebtReport } from "@/lib/novel/memory"
 import type { NovelReviewResult } from "@/lib/novel/review"
@@ -1483,5 +1483,27 @@ describe("DashboardView — 订阅/结账/证据开关补齐", () => {
     expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
     // 面板仍在（早退不抛错、不卸载）
     expect(screen.getByTestId("debt-board-view")).toBeTruthy()
+  })
+
+  it("buildChapterEcg 缺失 history 兜底 + subscribeStatusJson(null) + 结账幂等未变更不写盘", async () => {
+    expect(buildChapterEcg([], [], 0)).toEqual([])
+    expect(
+      buildChapterEcg([], [{ history: undefined as unknown as ReadonlyArray<{ chapter: number; delta: number }> }], 1),
+    ).toEqual([{ chapter: 1, emotion: 0, foreshadowing: 0 }])
+
+    let cb: ((s: unknown) => void) | null = null
+    mocks.subscribeStatusJson.mockImplementationOnce(async (_pp: string, fn: (s: unknown) => void) => {
+      cb = fn
+      return () => {}
+    })
+    mocks.loadNovelSessionStatus.mockResolvedValue({} as never)
+    mocks.writeFileAtomic.mockClear()
+    render(<DashboardView />)
+    await waitFor(() => expect(cb).not.toBeNull())
+    await act(async () => { cb!(null) })
+
+    fireEvent.click(screen.getByTestId("debt-settle"))
+    await act(async () => { await Promise.resolve() })
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 })

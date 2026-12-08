@@ -10,7 +10,8 @@
  *   - 增加"已提取角色"按钮，加载以前提取过的角色
  */
 
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useRef, type MutableRefObject } from "react"
+import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { Root as DialogRoot, Content as DialogContent, Title as DialogTitle, Overlay as DialogOverlay } from "@radix-ui/react-dialog"
 import { Button } from "@/components/ui/button"
@@ -24,14 +25,16 @@ import { CharacterSelectionPanel } from "./character-selection-panel"
 import { CharacterWorkstationView } from "./character-workstation-view"
 import type { CharacterWorkstationItem } from "./character-workstation-view"
 
+interface ChapterItem {
+  id: string
+  title: string
+  order: number
+  wordCount: number
+  path: string
+}
+
 interface ChapterSelectionPanelProps {
-  chapters: Array<{
-    id: string
-    title: string
-    order: number
-    wordCount: number
-    path: string
-  }>
+  chapters: ChapterItem[]
   onConfirm: (selectedChapterIds: string[]) => void
   onCancel: () => void
   /** 后台运行：只关闭面板，不取消任务 */
@@ -64,47 +67,16 @@ interface ChapterSelectionPanelProps {
   hasExtractedCharacters?: boolean
 }
 
-export function ChapterSelectionPanel({
-  chapters,
-  onConfirm,
-  onCancel,
-  onBackground,
-  recognitionStatus = "idle",
-  recognizedCharacters = [],
-  selectedCharacterIds = [],
-  recognitionError: _recognitionError,
-  onToggleCharacter,
-  onSelectAllMain,
-  onClearSelection,
-  onDeepExtract,
-  onSimpleExtract,
-  onCharacterPickerClose,
-  onAnalyzingChange,
-  extractionPhase,
-  extractionProgress,
-  onLoadExtractedCharacters,
-  hasExtractedCharacters,
-}: ChapterSelectionPanelProps) {
-  const { t } = useTranslation()
-  const [selectedChapters, setSelectedChapters] = useState<Set<string>>(new Set())
-  const [selectAll, setSelectAll] = useState(false)
-  const [isAnalyzing, setIsAnalyzing] = useState(false)
-  const [isBackgrounded, setIsBackgrounded] = useState(false)
-  const [showWorkstation, setShowWorkstation] = useState(false)
-  // UAT C7-1：用户关闭“角色选择”弹窗后本地隐藏（识别完成态保留，工作台入口不消失）。
-  // 新一轮识别开始时复位，弹窗随识别完成再次自动弹出。
-  const [pickerDismissed, setPickerDismissed] = useState(false)
-  // UAT C7-2：工作台（Radix 栈）Esc 关闭时置位；同一次 keydown 中 Base UI 弹窗的独立
-  // Esc 监听会后触发——ref 标志使弹窗本次不关闭（渲染外读写，不受同步重渲染影响）。
-  const suppressPickerEscapeRef = useRef(false)
-  // UAT C7-2 反向：Base UI 弹窗因 Esc 关闭时置位；同一次 keydown 派发中 Radix 外层面板
-  // 不再级联取消（cancelTask 会清识别态致入口消失）。setTimeout(0) 在派发完成后自动清理。
-  const panelEscSuppressRef = useRef(false)
+async function fetchWorkstationDraftMapForProject(targetPath: string): Promise<Record<string, string>> {
+  const loaded = await loadCharacterWorkstationStore(targetPath)
+  const resolved =
+    Object.keys(loaded.entries).length === 0
+      ? await migrateLegacyWorkstationDrafts(targetPath)
+      : loaded
+  return toCharacterWorkstationDraftMap(resolved)
+}
 
-  // C7 角色工作台：按当前项目 `.novel/character-workstation.json` 隔离持久化；无项目时纯内存降级，绝不读写全局键。
-  const project = useWikiStore((s) => s.project)
-  const projectPath = project ? normalizePath(project.path).trim() || null : null
-
+function useWorkstationPersistence(projectPath: string | null, t: TFunction) {
   const mountedRef = useRef(true)
   const activeProjectPathRef = useRef<string | null>(projectPath)
   activeProjectPathRef.current = projectPath
@@ -115,6 +87,11 @@ export function ChapterSelectionPanel({
   const [committingCharacterId, setCommittingCharacterId] = useState<string | null>(null)
   const [commitNotice, setCommitNotice] = useState<string | null>(null)
   const [commitError, setCommitError] = useState<string | null>(null)
+
+  const isCurrentEpoch = (startEpoch: number, targetPath: string) =>
+    mountedRef.current &&
+    projectEpochRef.current === startEpoch &&
+    activeProjectPathRef.current === targetPath
 
   useEffect(() => {
     mountedRef.current = true
@@ -132,46 +109,162 @@ export function ChapterSelectionPanel({
     setCommittingCharacterId(null)
     setCommitNotice(null)
     setCommitError(null)
-    if (!projectPath) {
-      return
-    }
+    if (!projectPath) return
     const targetPath = projectPath
     let cancelled = false
 
-    const loadWorkstationDrafts = async () => {
-      try {
-        const loaded = await loadCharacterWorkstationStore(targetPath)
-        const resolved =
-          Object.keys(loaded.entries).length === 0
-            ? await migrateLegacyWorkstationDrafts(targetPath)
-            : loaded
-        if (
-          cancelled ||
-          !mountedRef.current ||
-          projectEpochRef.current !== startEpoch ||
-          activeProjectPathRef.current !== targetPath
-        ) {
-          return
+    void fetchWorkstationDraftMapForProject(targetPath)
+      .then((loadedMap) => {
+        if (!cancelled && isCurrentEpoch(startEpoch, targetPath)) {
+          setWorkstationDrafts((prev) => ({ ...loadedMap, ...prev }))
         }
-        const loadedMap = toCharacterWorkstationDraftMap(resolved)
-        setWorkstationDrafts((prev) => ({ ...loadedMap, ...prev }))
-      } catch (err: unknown) {
-        if (
-          !cancelled &&
-          mountedRef.current &&
-          projectEpochRef.current === startEpoch &&
-          activeProjectPathRef.current === targetPath
-        ) {
+      })
+      .catch((err: unknown) => {
+        console.warn("[chapter-selection-panel] fetchWorkstationDraftMapForProject failed:", err)
+        if (!cancelled && isCurrentEpoch(startEpoch, targetPath)) {
           setCommitError(toErrorMessage(err))
         }
-      }
-    }
+      })
 
-    void loadWorkstationDrafts()
     return () => {
       cancelled = true
     }
   }, [projectPath])
+
+  /** 工作台草稿变更：受控态更新 + 有 projectPath 时原子落盘项目私有存储。 */
+  const handleWorkstationDraft = (id: string, draft: string) => {
+    setWorkstationDrafts((prev) => ({ ...prev, [id]: draft }))
+    setCommitNotice(null)
+    setCommitError(null)
+    const targetPath = activeProjectPathRef.current
+    if (!targetPath) return
+    const startEpoch = projectEpochRef.current
+    void saveCharacterWorkstationDraft(targetPath, id, draft).catch((err: unknown) => {
+      console.warn("[chapter-selection-panel] saveCharacterWorkstationDraft failed:", err)
+      if (isCurrentEpoch(startEpoch, targetPath)) setCommitError(toErrorMessage(err))
+    })
+  }
+
+  /** Draft-first 显式写入：将角色草稿同步至正典角色设定实体并刷新项目数据版本与文件树。 */
+  const handleCommitWorkstationToCharacter = async (
+    character: CharacterWorkstationItem,
+    draftText: string,
+  ): Promise<void> => {
+    const targetPath = activeProjectPathRef.current
+    if (!targetPath || committingRef.current) return
+    const startEpoch = projectEpochRef.current
+    committingRef.current = true
+    setCommittingCharacterId(character.id)
+    setCommitNotice(null)
+    setCommitError(null)
+    try {
+      const result = await syncWorkstationDraftToCanonicalEntity(targetPath, character, draftText)
+      if (!isCurrentEpoch(startEpoch, targetPath)) return
+      setCommitNotice(t("novel.workstation.commitSuccess", { name: character.name, path: result.entityPath }))
+      useWikiStore.getState().bumpDataVersion?.()
+      await refreshAdoptedProjectFileTree({
+        targetRoot: targetPath,
+        getActiveProjectPath: () => useWikiStore.getState().project?.path ?? "",
+        isMounted: () => mountedRef.current && projectEpochRef.current === startEpoch,
+        setFileTree: useWikiStore.getState().setFileTree,
+      })
+    } catch (err: unknown) {
+      if (isCurrentEpoch(startEpoch, targetPath)) setCommitError(toErrorMessage(err))
+    } finally {
+      if (mountedRef.current && projectEpochRef.current === startEpoch) {
+        committingRef.current = false
+        setCommittingCharacterId(null)
+      }
+    }
+  }
+
+  const clearCommitFeedback = () => {
+    setCommitNotice(null)
+    setCommitError(null)
+  }
+
+  return {
+    workstationDrafts, committingCharacterId, commitNotice, commitError,
+    handleWorkstationDraft, handleCommitWorkstationToCharacter, clearCommitFeedback,
+  }
+}
+
+function useChapterListSelection(chapters: ChapterItem[]) {
+  const [selectedChapters, setSelectedChapters] = useState<Set<string>>(new Set())
+  const [selectAll, setSelectAll] = useState(false)
+
+  // 初始化：默认全选
+  useEffect(() => {
+    const allIds = new Set(chapters.map((ch) => ch.id))
+    setSelectedChapters(allIds)
+    setSelectAll(true)
+  }, [chapters])
+
+  const handleToggleChapter = (chapterId: string) => {
+    setSelectedChapters((prev) => {
+      const next = new Set(prev)
+      if (next.has(chapterId)) {
+        next.delete(chapterId)
+      } else {
+        next.add(chapterId)
+      }
+      return next
+    })
+    setSelectAll(false)
+  }
+
+  const handleSelectAll = () => {
+    if (selectAll) {
+      setSelectedChapters(new Set())
+      setSelectAll(false)
+    } else {
+      const allIds = new Set(chapters.map((ch) => ch.id))
+      setSelectedChapters(allIds)
+      setSelectAll(true)
+    }
+  }
+
+  const handleSelectRange = (start: number, end: number) => {
+    const rangeIds = chapters
+      .filter((ch) => ch.order >= start && ch.order <= end)
+      .map((ch) => ch.id)
+    setSelectedChapters(new Set(rangeIds))
+    setSelectAll(false)
+  }
+
+  const selectedCount = selectedChapters.size
+  const totalWords = chapters
+    .filter((ch) => selectedChapters.has(ch.id))
+    .reduce((sum, ch) => sum + ch.wordCount, 0)
+
+  return {
+    selectedChapters,
+    selectAll,
+    selectedCount,
+    totalWords,
+    canConfirm: selectedCount > 0,
+    handleToggleChapter,
+    handleSelectAll,
+    handleSelectRange,
+  }
+}
+
+function useChapterDialogSync(
+  recognitionStatus: NonNullable<ChapterSelectionPanelProps["recognitionStatus"]>,
+  onAnalyzingChange?: (analyzing: boolean) => void,
+) {
+  const [isAnalyzing, setIsAnalyzing] = useState(false)
+  const [isBackgrounded, setIsBackgrounded] = useState(false)
+  const [showWorkstation, setShowWorkstation] = useState(false)
+  // UAT C7-1：用户关闭“角色选择”弹窗后本地隐藏（识别完成态保留，工作台入口不消失）。
+  // 新一轮识别开始时复位，弹窗随识别完成再次自动弹出。
+  const [pickerDismissed, setPickerDismissed] = useState(false)
+  // UAT C7-2：工作台（Radix 栈）Esc 关闭时置位；同一次 keydown 中 Base UI 弹窗的独立
+  // Esc 监听会后触发——ref 标志使弹窗本次不关闭（渲染外读写，不受同步重渲染影响）。
+  const suppressPickerEscapeRef = useRef(false)
+  // UAT C7-2 反向：Base UI 弹窗因 Esc 关闭时置位；同一次 keydown 派发中 Radix 外层面板
+  // 不再级联取消（cancelTask 会清识别态致入口消失）。setTimeout(0) 在派发完成后自动清理。
+  const panelEscSuppressRef = useRef(false)
 
   // 同步 isAnalyzing 到父组件
   useEffect(() => {
@@ -196,13 +289,6 @@ export function ChapterSelectionPanel({
     }
   }, [recognitionStatus])
 
-  // 初始化：默认全选
-  useEffect(() => {
-    const allIds = new Set(chapters.map(ch => ch.id))
-    setSelectedChapters(allIds)
-    setSelectAll(true)
-  }, [chapters])
-
   // TASK-LE-5 (ISS-20260715-001): 迁移到 @radix-ui/react-dialog。
   // Radix 内建：role=dialog/aria-modal、Escape 关闭、focus trap(Tab 循环)、
   // scroll lock(打开时锁定 body 滚动)、背景 aria-hidden(inert)。
@@ -219,64 +305,49 @@ export function ChapterSelectionPanel({
     }
   }, [])
 
-  const handleToggleChapter = (chapterId: string) => {
-    setSelectedChapters(prev => {
-      const next = new Set(prev)
-      if (next.has(chapterId)) {
-        next.delete(chapterId)
-      } else {
-        next.add(chapterId)
-      }
-      return next
-    })
-    setSelectAll(false)
+  return {
+    isAnalyzing, setIsAnalyzing,
+    isBackgrounded, setIsBackgrounded,
+    showWorkstation, setShowWorkstation,
+    pickerDismissed, setPickerDismissed,
+    suppressPickerEscapeRef,
+    panelEscSuppressRef,
   }
+}
 
-  const handleSelectAll = () => {
-    if (selectAll) {
-      setSelectedChapters(new Set())
-      setSelectAll(false)
-    } else {
-      const allIds = new Set(chapters.map(ch => ch.id))
-      setSelectedChapters(allIds)
-      setSelectAll(true)
-    }
-  }
+export function ChapterSelectionPanel(props: ChapterSelectionPanelProps) {
+  const {
+    chapters, onConfirm, onCancel, onBackground,
+    recognitionStatus = "idle", recognizedCharacters = [], selectedCharacterIds = [],
+    recognitionError: _recognitionError,
+    onToggleCharacter, onSelectAllMain, onClearSelection, onDeepExtract, onSimpleExtract,
+    onCharacterPickerClose, onAnalyzingChange, extractionPhase, extractionProgress,
+    onLoadExtractedCharacters, hasExtractedCharacters,
+  } = props
+  const { t } = useTranslation()
+  // C7 角色工作台：按当前项目 `.novel/character-workstation.json` 隔离持久化；无项目时纯内存降级，绝不读写全局键。
+  const project = useWikiStore((s) => s.project)
+  const projectPath = project ? normalizePath(project.path).trim() || null : null
 
-  const handleSelectRange = (start: number, end: number) => {
-    const rangeIds = chapters
-      .filter(ch => ch.order >= start && ch.order <= end)
-      .map(ch => ch.id)
-    setSelectedChapters(new Set(rangeIds))
-    setSelectAll(false)
-  }
-
-  const selectedCount = selectedChapters.size
-  const totalWords = chapters
-    .filter(ch => selectedChapters.has(ch.id))
-    .reduce((sum, ch) => sum + ch.wordCount, 0)
-
-  const canConfirm = selectedCount > 0
+  const workstation = useWorkstationPersistence(projectPath, t)
+  const selection = useChapterListSelection(chapters)
+  const uiSync = useChapterDialogSync(recognitionStatus, onAnalyzingChange)
 
   // 识别完成时弹出"角色选择"弹窗
   const showCharacterPicker =
     recognitionStatus === "done" &&
     recognizedCharacters.length > 0 &&
     !extractionPhase &&
-    !pickerDismissed &&
+    !uiSync.pickerDismissed &&
     !!onToggleCharacter &&
     !!onSelectAllMain &&
     !!onClearSelection &&
     !!onDeepExtract &&
     !!onSimpleExtract
 
-  // 是否正在提取中
   const isExtracting = !!extractionPhase && !extractionProgress?.isCompleted
-
   // C7 工作台可见条件：识别完成且存在已识别角色，且非提取阶段。
   const canOpenWorkstation = recognitionStatus === "done" && recognizedCharacters.length > 0 && !extractionPhase
-
-  // 将已识别角色映射为工作台条目。
   const workstationItems: CharacterWorkstationItem[] = recognizedCharacters.map((c) => ({
     id: c.id,
     name: c.name,
@@ -285,415 +356,185 @@ export function ChapterSelectionPanel({
     appearances: c.appearances,
   }))
 
-  /** 工作台草稿变更：受控态更新 + 有 projectPath 时原子落盘项目私有存储。 */
-  const handleWorkstationDraft = (id: string, draft: string) => {
-    setWorkstationDrafts((prev) => ({ ...prev, [id]: draft }))
-    setCommitNotice(null)
-    setCommitError(null)
-    const targetPath = activeProjectPathRef.current
-    if (!targetPath) return
-    const startEpoch = projectEpochRef.current
-    void saveCharacterWorkstationDraft(targetPath, id, draft).catch((err: unknown) => {
-      if (
-        mountedRef.current &&
-        projectEpochRef.current === startEpoch &&
-        activeProjectPathRef.current === targetPath
-      ) {
-        setCommitError(toErrorMessage(err))
-      }
-    })
-  }
-
-  /** Draft-first 显式写入：将角色草稿同步至正典角色设定实体并刷新项目数据版本与文件树。 */
-  const handleCommitWorkstationToCharacter = async (
-    character: CharacterWorkstationItem,
-    draftText: string,
-  ): Promise<void> => {
-    const targetPath = activeProjectPathRef.current
-    if (!targetPath || committingRef.current) return
-    const startEpoch = projectEpochRef.current
-    committingRef.current = true
-    setCommittingCharacterId(character.id)
-    setCommitNotice(null)
-    setCommitError(null)
-    try {
-      const result = await syncWorkstationDraftToCanonicalEntity(targetPath, character, draftText)
-      if (
-        !mountedRef.current ||
-        projectEpochRef.current !== startEpoch ||
-        activeProjectPathRef.current !== targetPath
-      ) {
-        return
-      }
-      setCommitNotice(
-        t("novel.workstation.commitSuccess", {
-          name: character.name,
-          path: result.entityPath,
-        }),
-      )
-      useWikiStore.getState().bumpDataVersion?.()
-      await refreshAdoptedProjectFileTree({
-        targetRoot: targetPath,
-        getActiveProjectPath: () => useWikiStore.getState().project?.path ?? "",
-        isMounted: () => mountedRef.current && projectEpochRef.current === startEpoch,
-        setFileTree: useWikiStore.getState().setFileTree,
-      })
-    } catch (err: unknown) {
-      if (
-        mountedRef.current &&
-        projectEpochRef.current === startEpoch &&
-        activeProjectPathRef.current === targetPath
-      ) {
-        setCommitError(toErrorMessage(err))
-      }
-    } finally {
-      if (mountedRef.current && projectEpochRef.current === startEpoch) {
-        committingRef.current = false
-        setCommittingCharacterId(null)
-      }
-    }
-  }
-
   return (
     <DialogRoot
       open
       // 角色弹窗或角色工作台任一打开时外层切非模态：释放焦点陷阱与 scroll lock，
       // 避免与顶层模态层抢焦点（UAT C7-2：仅查 showCharacterPicker 会把焦点拽回被遮挡的后层）。
-      modal={!showCharacterPicker && !showWorkstation}
+      modal={!showCharacterPicker && !uiSync.showWorkstation}
       onOpenChange={(open) => {
         if (!open) onCancel()
       }}
     >
-    <DialogOverlay asChild>
-      <div className="fixed inset-0 z-50 bg-black/50" />
-    </DialogOverlay>
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      {/* 角色选择弹窗/工作台打开时外层切非模态（modal=false）：释放焦点陷阱与 scroll lock，
-          避免与内层 Radix 弹窗抢焦点；Escape/遮罩交互仍由各自层处理。 */}
-      <DialogContent
-        asChild
-        aria-describedby={undefined}
-        // Radix 1.1.x 不再自动写入 aria-modal（依赖背景 aria-hidden）；保持原手写实现的 AT 语义。
-        // 角色选择弹窗/工作台打开时外层切非模态，aria-modal 同步撤除。
-        aria-modal={!showCharacterPicker && !showWorkstation || undefined}
-        onOpenAutoFocus={(event) => {
-          // 保持原行为：初始焦点落在模态容器而非第一个可聚焦元素
+      <DialogOverlay asChild>
+        <div className="fixed inset-0 z-50 bg-black/50" />
+      </DialogOverlay>
+      <div className="fixed inset-0 z-50 flex items-center justify-center">
+        <ChapterPanelMainContent
+          chapters={chapters}
+          isExtracting={isExtracting}
+          extractionPhase={extractionPhase}
+          extractionProgress={extractionProgress}
+          recognitionStatus={recognitionStatus}
+          canOpenWorkstation={canOpenWorkstation}
+          hasExtractedCharacters={hasExtractedCharacters}
+          showCharacterPicker={showCharacterPicker}
+          selection={selection}
+          uiSync={uiSync}
+          onConfirm={onConfirm}
+          onCancel={onCancel}
+          onBackground={onBackground}
+          onLoadExtractedCharacters={onLoadExtractedCharacters}
+          t={t}
+        />
+        <ChapterPanelNestedOverlays
+          showCharacterPicker={showCharacterPicker}
+          showWorkstation={uiSync.showWorkstation}
+          recognizedCharacters={recognizedCharacters}
+          selectedCharacterIds={selectedCharacterIds}
+          onToggleCharacter={onToggleCharacter}
+          onSelectAllMain={onSelectAllMain}
+          onClearSelection={onClearSelection}
+          onDeepExtract={onDeepExtract}
+          onSimpleExtract={onSimpleExtract}
+          onCancel={onCancel}
+          suppressPickerEscapeRef={uiSync.suppressPickerEscapeRef}
+          panelEscSuppressRef={uiSync.panelEscSuppressRef}
+          onDismissPicker={() => {
+            uiSync.setPickerDismissed(true)
+            onCharacterPickerClose?.()
+          }}
+          onCloseWorkstation={() => {
+            // UAT C7-2：工作台 Esc 关闭（含 Radix 级联触发时）置位抑制标志，
+            // 同一 keydown 中角色弹窗不再响应 Esc（消费后复位）。
+            uiSync.suppressPickerEscapeRef.current = true
+            uiSync.setShowWorkstation(false)
+          }}
+          workstationItems={workstationItems}
+          workstation={workstation}
+          projectPath={projectPath}
+        />
+      </div>
+    </DialogRoot>
+  )
+}
+
+function ChapterPanelMainContent(props: {
+  chapters: ChapterItem[]
+  isExtracting: boolean
+  extractionPhase?: "deep" | "simple" | null
+  extractionProgress?: ChapterSelectionPanelProps["extractionProgress"]
+  recognitionStatus: NonNullable<ChapterSelectionPanelProps["recognitionStatus"]>
+  canOpenWorkstation: boolean
+  hasExtractedCharacters?: boolean
+  showCharacterPicker: boolean
+  selection: ReturnType<typeof useChapterListSelection>
+  uiSync: ReturnType<typeof useChapterDialogSync>
+  onConfirm: (selectedChapterIds: string[]) => void
+  onCancel: () => void
+  onBackground?: () => void
+  onLoadExtractedCharacters?: (selectedChapterIds: string[]) => void
+  t: TFunction
+}) {
+  const {
+    chapters, isExtracting, extractionPhase, extractionProgress, recognitionStatus,
+    canOpenWorkstation, hasExtractedCharacters, showCharacterPicker,
+    selection, uiSync, onConfirm, onCancel, onBackground, onLoadExtractedCharacters, t,
+  } = props
+  return (
+    /* 角色选择弹窗/工作台打开时外层切非模态（modal=false）：释放焦点陷阱与 scroll lock，
+        避免与内层 Radix 弹窗抢焦点；Escape/遮罩交互仍由各自层处理。 */
+    <DialogContent
+      asChild
+      aria-describedby={undefined}
+      // Radix 1.1.x 不自动写入 aria-modal（依赖背景 aria-hidden）；保持原手写实现的 AT 语义。
+      // 角色选择弹窗/工作台打开时外层切非模态，aria-modal 同步撤除。
+      aria-modal={!showCharacterPicker && !uiSync.showWorkstation || undefined}
+      onOpenAutoFocus={(event) => {
+        // 保持原行为：初始焦点落在模态容器而非第一个可聚焦元素
+        event.preventDefault()
+        /* v8 ignore next -- 事件派发时 currentTarget 恒为模态容器 */
+        ;(event.currentTarget as HTMLElement | null)?.focus()
+      }}
+      onInteractOutside={(event) => {
+        // 原实现不响应点击遮罩关闭；同时避免嵌套角色弹窗的交互误关本面板
+        event.preventDefault()
+      }}
+      onEscapeKeyDown={(event) => {
+        // UAT C7-2 反向：弹窗 Esc 关闭的同次派发中，面板不级联关闭（消费后复位）
+        if (uiSync.panelEscSuppressRef.current) {
+          uiSync.panelEscSuppressRef.current = false
           event.preventDefault()
-          /* v8 ignore next -- 事件派发时 currentTarget 恒为模态容器 */
-          ;(event.currentTarget as HTMLElement | null)?.focus()
-        }}
-        onInteractOutside={(event) => {
-          // 原实现不响应点击遮罩关闭；同时避免嵌套角色弹窗的交互误关本面板
-          event.preventDefault()
-        }}
-        onEscapeKeyDown={(event) => {
-          // UAT C7-2 反向：弹窗 Esc 关闭的同次派发中，面板不级联关闭（消费后复位）
-          if (panelEscSuppressRef.current) {
-            panelEscSuppressRef.current = false
-            event.preventDefault()
-            return
-          }
-          // 角色选择弹窗/工作台打开时，Escape 只作用于顶层模态层，不级联取消整个任务（UAT C7-2）
-          /* v8 ignore next -- 台账 chapter-selection-panel.tsx L283：Radix DismissableLayer 把 Escape 派发给最顶层层；角色弹窗/工作台打开时二者即最顶层并自行消费（工作台用例已证 onCancel 不触发），本外层 onEscapeKeyDown 收不到派发 */
-          if (showCharacterPicker || showWorkstation) event.preventDefault()
-        }}
-      >
+          return
+        }
+        // 角色选择弹窗/工作台打开时，Escape 只作用于顶层模态层，不级联取消整个任务（UAT C7-2）
+        /* v8 ignore next -- 台账 chapter-selection-panel.tsx L283：Radix DismissableLayer 把 Escape 派发给最顶层层；角色弹窗/工作台打开时二者即最顶层并自行消费（工作台用例已证 onCancel 不触发），本外层 onEscapeKeyDown 收不到派发 */
+        if (showCharacterPicker || uiSync.showWorkstation) event.preventDefault()
+      }}
+    >
       <div className="w-full max-w-4xl mx-4 bg-background rounded-lg elevation-3 flex flex-col max-h-[90vh] outline-none" tabIndex={-1}>
-        {/* 标题栏 */}
-        <div className="flex shrink-0 items-center justify-between border-b px-6 py-4">
-          <div>
-            <DialogTitle asChild>
-              <h2 className="text-xl font-semibold">
-                {isExtracting
-                  ? extractionPhase === "deep"
-                    ? "深度 6 维提取中"
-                    : "简单提取中"
-                  : extractionProgress?.isCompleted
-                    ? "提取完成"
-                    : "选择分析章节"}
-              </h2>
-            </DialogTitle>
-            <p className="text-sm text-muted-foreground mt-1">
-              {isExtracting
-                ? "正在提取角色特征，请耐心等待"
-                : extractionProgress?.isCompleted
-                  ? "角色特征提取已完成"
-                  : `已识别 ${chapters.length} 章，请选择需要分析的章节`}
-            </p>
-          </div>
-          <Button variant="ghost" size="icon" onClick={onCancel} aria-label={t("common.close")} title={t("common.close")}>
-            <X className="h-5 w-5 shrink-0" />
-          </Button>
-        </div>
-
-        {/* 提取进度显示 */}
-        {isExtracting && (
-          <div className="shrink-0 mx-6 mt-4 rounded-md border border-primary/40 bg-primary/5 px-4 py-4 space-y-3">
-            <div className="flex items-center gap-2 text-sm">
-              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
-              <span className="font-medium text-foreground">
-                {extractionProgress?.stageLabel || "准备中..."}
-              </span>
-            </div>
-            {/* 进度条 */}
-            <div className="h-2 bg-secondary rounded-full overflow-hidden">
-              <div
-                className="h-full bg-primary transition-all duration-300"
-                style={{ width: `${extractionProgress?.percentage ?? 0}%` }}
-              />
-            </div>
-            {extractionProgress?.currentItem && (
-              <div className="text-xs text-muted-foreground">
-                {extractionProgress.currentItem}
-              </div>
-            )}
-            {/* 后台运行按钮 */}
-            <div className="flex justify-end">
-              {!isBackgrounded && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    setIsBackgrounded(true)
-                    if (onBackground) {
-                      onBackground()
-                    }
-                  }}
-                >
-                  <Minimize2 className="h-4 w-4 shrink-0 mr-1" />
-                  后台运行
-                </Button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* 提取完成提示 */}
-        {extractionProgress?.isCompleted && (
-          <div className="shrink-0 mx-6 mt-4 rounded-md border border-success/40 bg-success/5 px-4 py-4 space-y-2">
-            <div className="flex items-center gap-2 text-sm">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
-              <span className="font-medium text-foreground">{t("novel.extractDone")}</span>
-            </div>
-            {extractionProgress.error && (
-              <div className="text-xs text-warning-foreground">{extractionProgress.error}</div>
-            )}
-            <div className="flex justify-end">
-              <Button size="sm" onClick={onCancel}>
-                关闭
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {/* 提取错误提示 */}
-        {extractionPhase && extractionProgress?.error && !extractionProgress.isCompleted && (
-          <div className="shrink-0 mx-6 mt-4 rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3">
-            <div className="text-sm text-destructive">{extractionProgress.error}</div>
-          </div>
-        )}
-
-        {/* 分析中提示条（角色识别阶段） */}
-        {isAnalyzing && !extractionPhase && (
-          <div className="shrink-0 mx-6 mt-3 rounded-md border border-primary/40 bg-primary/5 px-4 py-3 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-sm min-w-0">
-              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
-              <span className="font-medium text-foreground shrink-0">{t("novel.analyzing")}</span>
-              <span className="text-muted-foreground shrink-0">·</span>
-              <span className="text-muted-foreground truncate">
-                {recognitionStatus === "heuristic" && "读取章节中"}
-                {recognitionStatus === "llm_scoring" && "LLM 评分中"}
-                {recognitionStatus === "llm_recognizing" && "AI 识别角色中（可能需要较长时间，请耐心等待）"}
-                {recognitionStatus === "idle" && "准备中"}
-                {recognitionStatus === "done" && "识别完成"}
-                {recognitionStatus === "error" && "识别失败"}
-              </span>
-            </div>
-            {!isBackgrounded && (
-              <Button
-                variant="outline"
-                size="sm"
-                className="shrink-0"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setIsBackgrounded(true)
-                  if (onBackground) {
-                    onBackground()
-                  }
-                }}
-              >
-                <Minimize2 className="h-4 w-4 shrink-0 mr-1" />
-                后台运行
-              </Button>
-            )}
-          </div>
-        )}
-
-        {/* 工具栏 + 章节列表（非提取阶段显示） */}
+        <ChapterPanelHeader
+          isExtracting={isExtracting}
+          extractionPhase={extractionPhase}
+          isCompleted={Boolean(extractionProgress?.isCompleted)}
+          chapterCount={chapters.length}
+          onCancel={onCancel}
+          t={t}
+        />
+        <ChapterPanelStatusBanners
+          isExtracting={isExtracting}
+          isAnalyzing={uiSync.isAnalyzing}
+          isBackgrounded={uiSync.isBackgrounded}
+          extractionPhase={extractionPhase}
+          extractionProgress={extractionProgress}
+          recognitionStatus={recognitionStatus}
+          onBackground={() => {
+            uiSync.setIsBackgrounded(true)
+            onBackground?.()
+          }}
+          onCancel={onCancel}
+          t={t}
+        />
         {!isExtracting && !extractionProgress?.isCompleted && (
           <>
-            {/* 工具栏 */}
-            <div className="flex shrink-0 items-center justify-between gap-3 border-b px-6 py-3">
-              <div className="flex items-center gap-3">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleSelectAll}
-                >
-                  {selectAll ? (
-                    <>
-                      <Square className="h-4 w-4 shrink-0 mr-2" />
-                      取消全选
-                    </>
-                  ) : (
-                    <>
-                      <CheckSquare className="h-4 w-4 shrink-0 mr-2" />
-                      全选
-                    </>
-                  )}
-                </Button>
-
-                <div className="flex items-center gap-2 text-sm">
-                  <span className="text-muted-foreground">{t("novel.quickSelect")}</span>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handleSelectRange(1, 10)}
-                  >
-                    前10章
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handleSelectRange(1, 50)}
-                  >
-                    前50章
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handleSelectRange(1, 100)}
-                  >
-                    前100章
-                  </Button>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                {/* C7 角色工作台：识别完成后提供独立工作台入口 */}
-                {canOpenWorkstation && (
-                  <Button
-                    variant="outline"
-                    size="default"
-                    onClick={() => setShowWorkstation(true)}
-                  >
-                    <Workflow className="h-4 w-4 shrink-0 mr-2" />
-                    进入角色工作台
-                  </Button>
-                )}
-                {/* 已提取角色按钮 */}
-                {hasExtractedCharacters && onLoadExtractedCharacters && (
-                  <Button
-                    variant="outline"
-                    size="default"
-                    onClick={() => onLoadExtractedCharacters(Array.from(selectedChapters))}
-                  >
-                    <Users className="h-4 w-4 shrink-0 mr-2" />
-                    已提取角色
-                  </Button>
-                )}
-                {/* 开始分析按钮 */}
-                <Button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    /* v8 ignore next */
-                    if (!canConfirm) return
-                    setIsAnalyzing(true)
-                    try {
-                      onConfirm(Array.from(selectedChapters))
-                    } catch (err) {
-                      console.error('[开始分析] onConfirm 调用出错:', err)
-                      setIsAnalyzing(false)
-                    }
-                  }}
-                  disabled={!canConfirm || isAnalyzing}
-                  size="default"
-                >
-                  {isAnalyzing ? (
-                    <Loader2 className="h-4 w-4 shrink-0 mr-2 animate-spin" />
-                  ) : (
-                    <Play className="h-4 w-4 shrink-0 mr-2" />
-                  )}
-                  {isAnalyzing ? "分析中..." : `开始分析（${selectedCount} 章）`}
-                </Button>
-              </div>
-            </div>
-
-            {/* 统计信息 */}
-            <div className="shrink-0 px-6 py-3 bg-muted/50">
-              <div className="flex items-center justify-between text-sm">
-                <div>
-                  <span className="font-medium">{t("novel.selectedCount")}</span>
-                  <span className="ml-2 text-primary font-semibold">{selectedCount}</span>
-                  <span className="ml-1 text-muted-foreground">章</span>
-                  <span className="mx-3 text-muted-foreground">|</span>
-                  <span className="font-medium">{t("novel.totalChars")}</span>
-                  <span className="ml-2 text-primary font-semibold">
-                    {totalWords.toLocaleString()}
-                  </span>
-                  <span className="ml-1 text-muted-foreground">{t("novel.charUnit")}</span>
-                </div>
-                <div className="text-muted-foreground">
-                  提示：分析大量章节会消耗较多时间和 token，建议先选择部分章节测试
-                </div>
-              </div>
-            </div>
-
-            {/* 章节列表 */}
-            <div className="min-h-0 flex-1 overflow-y-auto px-6">
-              {chapters.length === 0 ? (
-                <div className="py-8 text-center text-xs text-muted-foreground">{t("novel.noChaptersToAnalyze")}</div>
-              ) : (
-              <div className="py-4 space-y-2">
-                {chapters.map((chapter) => {
-                  const isSelected = selectedChapters.has(chapter.id)
-                  return (
-                    <label
-                      key={chapter.id}
-                      className={`flex items-center gap-3 p-3 rounded-md border cursor-pointer transition-colors ${
-                        isSelected
-                          ? "border-primary bg-primary/5"
-                          : "border-border hover:bg-muted"
-                      }`}
-                      onClick={() => handleToggleChapter(chapter.id)}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={() => {}}
-                        className="h-4 w-4 shrink-0"
-                      />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-mono text-muted-foreground">
-                            #{chapter.order}
-                          </span>
-                          <span className="font-medium truncate">{chapter.title}</span>
-                        </div>
-                        <div className="text-xs text-muted-foreground mt-1">
-                          {chapter.wordCount.toLocaleString()} 字
-                        </div>
-                      </div>
-                    </label>
-                  )
-                })}
-              </div>
-              )}
-            </div>
+            <ChapterPanelToolbar
+              selectAll={selection.selectAll}
+              selectedCount={selection.selectedCount}
+              canConfirm={selection.canConfirm}
+              isAnalyzing={uiSync.isAnalyzing}
+              canOpenWorkstation={canOpenWorkstation}
+              hasExtractedCharacters={hasExtractedCharacters}
+              onSelectAll={selection.handleSelectAll}
+              onSelectRange={selection.handleSelectRange}
+              onOpenWorkstation={() => uiSync.setShowWorkstation(true)}
+              onLoadExtractedCharacters={
+                onLoadExtractedCharacters
+                  ? () => onLoadExtractedCharacters(Array.from(selection.selectedChapters))
+                  : undefined
+              }
+              onConfirmStart={() => {
+                /* v8 ignore next */
+                if (!selection.canConfirm) return
+                uiSync.setIsAnalyzing(true)
+                try {
+                  onConfirm(Array.from(selection.selectedChapters))
+                } catch (err) {
+                  console.error('[开始分析] onConfirm 调用出错:', err)
+                  uiSync.setIsAnalyzing(false)
+                }
+              }}
+              t={t}
+            />
+            <ChapterPanelListSection
+              chapters={chapters}
+              selectedChapters={selection.selectedChapters}
+              selectedCount={selection.selectedCount}
+              totalWords={selection.totalWords}
+              onToggleChapter={selection.handleToggleChapter}
+              t={t}
+            />
           </>
         )}
-
         {/* 底部操作栏 */}
         <div className="shrink-0 border-t px-6 py-4 flex justify-end">
           <Button variant="outline" onClick={onCancel}>
@@ -701,8 +542,383 @@ export function ChapterSelectionPanel({
           </Button>
         </div>
       </div>
-      </DialogContent>
+    </DialogContent>
+  )
+}
 
+function ChapterPanelHeader({
+  isExtracting,
+  extractionPhase,
+  isCompleted,
+  chapterCount,
+  onCancel,
+  t,
+}: {
+  isExtracting: boolean
+  extractionPhase?: "deep" | "simple" | null
+  isCompleted: boolean
+  chapterCount: number
+  onCancel: () => void
+  t: TFunction
+}) {
+  return (
+    <div className="flex shrink-0 items-center justify-between border-b px-6 py-4">
+      <div>
+        <DialogTitle asChild>
+          <h2 className="text-xl font-semibold">
+            {isExtracting
+              ? extractionPhase === "deep"
+                ? "深度 6 维提取中"
+                : "简单提取中"
+              : isCompleted
+                ? "提取完成"
+                : "选择分析章节"}
+          </h2>
+        </DialogTitle>
+        <p className="text-sm text-muted-foreground mt-1">
+          {isExtracting
+            ? "正在提取角色特征，请耐心等待"
+            : isCompleted
+              ? "角色特征提取已完成"
+              : `已识别 ${chapterCount} 章，请选择需要分析的章节`}
+        </p>
+      </div>
+      <Button variant="ghost" size="icon" onClick={onCancel} aria-label={t("common.close")} title={t("common.close")}>
+        <X className="h-5 w-5 shrink-0" />
+      </Button>
+    </div>
+  )
+}
+
+function ChapterPanelStatusBanners({
+  isExtracting,
+  isAnalyzing,
+  isBackgrounded,
+  extractionPhase,
+  extractionProgress,
+  recognitionStatus,
+  onBackground,
+  onCancel,
+  t,
+}: {
+  isExtracting: boolean
+  isAnalyzing: boolean
+  isBackgrounded: boolean
+  extractionPhase?: "deep" | "simple" | null
+  extractionProgress?: ChapterSelectionPanelProps["extractionProgress"]
+  recognitionStatus: NonNullable<ChapterSelectionPanelProps["recognitionStatus"]>
+  onBackground: () => void
+  onCancel: () => void
+  t: TFunction
+}) {
+  return (
+    <>
+      {/* 提取进度显示 */}
+      {isExtracting && (
+        <div className="shrink-0 mx-6 mt-4 rounded-md border border-primary/40 bg-primary/5 px-4 py-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm">
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
+            <span className="font-medium text-foreground">
+              {extractionProgress?.stageLabel || "准备中..."}
+            </span>
+          </div>
+          {/* 进度条 */}
+          <div className="h-2 bg-secondary rounded-full overflow-hidden">
+            <div
+              className="h-full bg-primary transition-all duration-300"
+              style={{ width: `${extractionProgress?.percentage ?? 0}%` }}
+            />
+          </div>
+          {extractionProgress?.currentItem && (
+            <div className="text-xs text-muted-foreground">
+              {extractionProgress.currentItem}
+            </div>
+          )}
+          {/* 后台运行按钮 */}
+          <div className="flex justify-end">
+            {!isBackgrounded && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onBackground()
+                }}
+              >
+                <Minimize2 className="h-4 w-4 shrink-0 mr-1" />
+                后台运行
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      {/* 提取完成提示 */}
+      {extractionProgress?.isCompleted && (
+        <div className="shrink-0 mx-6 mt-4 rounded-md border border-success/40 bg-success/5 px-4 py-4 space-y-2">
+          <div className="flex items-center gap-2 text-sm">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
+            <span className="font-medium text-foreground">{t("novel.extractDone")}</span>
+          </div>
+          {extractionProgress.error && (
+            <div className="text-xs text-warning-foreground">{extractionProgress.error}</div>
+          )}
+          <div className="flex justify-end">
+            <Button size="sm" onClick={onCancel}>
+              关闭
+            </Button>
+          </div>
+        </div>
+      )}
+      {/* 提取错误提示 */}
+      {extractionPhase && extractionProgress?.error && !extractionProgress.isCompleted && (
+        <div className="shrink-0 mx-6 mt-4 rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3">
+          <div className="text-sm text-destructive">{extractionProgress.error}</div>
+        </div>
+      )}
+      {/* 分析中提示条（角色识别阶段） */}
+      {isAnalyzing && !extractionPhase && (
+        <div className="shrink-0 mx-6 mt-3 rounded-md border border-primary/40 bg-primary/5 px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm min-w-0">
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
+            <span className="font-medium text-foreground shrink-0">{t("novel.analyzing")}</span>
+            <span className="text-muted-foreground shrink-0">·</span>
+            <span className="text-muted-foreground truncate">
+              {recognitionStatus === "heuristic" && "读取章节中"}
+              {recognitionStatus === "llm_scoring" && "LLM 评分中"}
+              {recognitionStatus === "llm_recognizing" && "AI 识别角色中（可能需要较长时间，请耐心等待）"}
+              {recognitionStatus === "idle" && "准备中"}
+              {recognitionStatus === "done" && "识别完成"}
+              {recognitionStatus === "error" && "识别失败"}
+            </span>
+          </div>
+          {!isBackgrounded && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="shrink-0"
+              onClick={(e) => {
+                e.stopPropagation()
+                onBackground()
+              }}
+            >
+              <Minimize2 className="h-4 w-4 shrink-0 mr-1" />
+              后台运行
+            </Button>
+          )}
+        </div>
+      )}
+    </>
+  )
+}
+
+function ChapterPanelToolbar({
+  selectAll,
+  selectedCount,
+  canConfirm,
+  isAnalyzing,
+  canOpenWorkstation,
+  hasExtractedCharacters,
+  onSelectAll,
+  onSelectRange,
+  onOpenWorkstation,
+  onLoadExtractedCharacters,
+  onConfirmStart,
+  t,
+}: {
+  selectAll: boolean
+  selectedCount: number
+  canConfirm: boolean
+  isAnalyzing: boolean
+  canOpenWorkstation: boolean
+  hasExtractedCharacters?: boolean
+  onSelectAll: () => void
+  onSelectRange: (start: number, end: number) => void
+  onOpenWorkstation: () => void
+  onLoadExtractedCharacters?: () => void
+  onConfirmStart: () => void
+  t: TFunction
+}) {
+  return (
+    <div className="flex shrink-0 items-center justify-between gap-3 border-b px-6 py-3">
+      <div className="flex items-center gap-3">
+        <Button variant="outline" size="sm" onClick={onSelectAll}>
+          {selectAll ? (
+            <>
+              <Square className="h-4 w-4 shrink-0 mr-2" />
+              取消全选
+            </>
+          ) : (
+            <>
+              <CheckSquare className="h-4 w-4 shrink-0 mr-2" />
+              全选
+            </>
+          )}
+        </Button>
+        <div className="flex items-center gap-2 text-sm">
+          <span className="text-muted-foreground">{t("novel.quickSelect")}</span>
+          <Button variant="ghost" size="sm" onClick={() => onSelectRange(1, 10)}>
+            前10章
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => onSelectRange(1, 50)}>
+            前50章
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => onSelectRange(1, 100)}>
+            前100章
+          </Button>
+        </div>
+      </div>
+      <div className="flex items-center gap-3">
+        {/* C7 角色工作台：识别完成后提供独立工作台入口 */}
+        {canOpenWorkstation && (
+          <Button variant="outline" size="default" onClick={onOpenWorkstation}>
+            <Workflow className="h-4 w-4 shrink-0 mr-2" />
+            进入角色工作台
+          </Button>
+        )}
+        {/* 已提取角色按钮 */}
+        {hasExtractedCharacters && onLoadExtractedCharacters && (
+          <Button variant="outline" size="default" onClick={onLoadExtractedCharacters}>
+            <Users className="h-4 w-4 shrink-0 mr-2" />
+            已提取角色
+          </Button>
+        )}
+        {/* 开始分析按钮 */}
+        <Button
+          onClick={(e) => {
+            e.stopPropagation()
+            onConfirmStart()
+          }}
+          disabled={!canConfirm || isAnalyzing}
+          size="default"
+        >
+          {isAnalyzing ? (
+            <Loader2 className="h-4 w-4 shrink-0 mr-2 animate-spin" />
+          ) : (
+            <Play className="h-4 w-4 shrink-0 mr-2" />
+          )}
+          {isAnalyzing ? "分析中..." : `开始分析（${selectedCount} 章）`}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function ChapterPanelListSection({
+  chapters,
+  selectedChapters,
+  selectedCount,
+  totalWords,
+  onToggleChapter,
+  t,
+}: {
+  chapters: ChapterItem[]
+  selectedChapters: Set<string>
+  selectedCount: number
+  totalWords: number
+  onToggleChapter: (chapterId: string) => void
+  t: TFunction
+}) {
+  return (
+    <>
+      {/* 统计信息 */}
+      <div className="shrink-0 px-6 py-3 bg-muted/50">
+        <div className="flex items-center justify-between text-sm">
+          <div>
+            <span className="font-medium">{t("novel.selectedCount")}</span>
+            <span className="ml-2 text-primary font-semibold">{selectedCount}</span>
+            <span className="ml-1 text-muted-foreground">章</span>
+            <span className="mx-3 text-muted-foreground">|</span>
+            <span className="font-medium">{t("novel.totalChars")}</span>
+            <span className="ml-2 text-primary font-semibold">{totalWords.toLocaleString()}</span>
+            <span className="ml-1 text-muted-foreground">{t("novel.charUnit")}</span>
+          </div>
+          <div className="text-muted-foreground">
+            提示：分析大量章节会消耗较多时间和 token，建议先选择部分章节测试
+          </div>
+        </div>
+      </div>
+      {/* 章节列表 */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-6">
+        {chapters.length === 0 ? (
+          <div className="py-8 text-center text-xs text-muted-foreground">{t("novel.noChaptersToAnalyze")}</div>
+        ) : (
+          <div className="py-4 space-y-2">
+            {chapters.map((chapter) => {
+              const isSelected = selectedChapters.has(chapter.id)
+              return (
+                <label
+                  key={chapter.id}
+                  className={`flex items-center gap-3 p-3 rounded-md border cursor-pointer transition-colors ${
+                    isSelected
+                      ? "border-primary bg-primary/5"
+                      : "border-border hover:bg-muted"
+                  }`}
+                  onClick={() => onToggleChapter(chapter.id)}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    onChange={() => {}}
+                    className="h-4 w-4 shrink-0"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-mono text-muted-foreground">#{chapter.order}</span>
+                      <span className="font-medium truncate">{chapter.title}</span>
+                    </div>
+                    <div className="text-xs text-muted-foreground mt-1">
+                      {chapter.wordCount.toLocaleString()} 字
+                    </div>
+                  </div>
+                </label>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+function ChapterPanelNestedOverlays({
+  showCharacterPicker,
+  showWorkstation,
+  recognizedCharacters,
+  selectedCharacterIds,
+  onToggleCharacter,
+  onSelectAllMain,
+  onClearSelection,
+  onDeepExtract,
+  onSimpleExtract,
+  onCancel,
+  suppressPickerEscapeRef,
+  panelEscSuppressRef,
+  onDismissPicker,
+  onCloseWorkstation,
+  workstationItems,
+  workstation,
+  projectPath,
+}: {
+  showCharacterPicker: boolean
+  showWorkstation: boolean
+  recognizedCharacters: RecognizedCharacter[]
+  selectedCharacterIds: string[]
+  onToggleCharacter?: (id: string) => void
+  onSelectAllMain?: () => void
+  onClearSelection?: () => void
+  onDeepExtract?: () => void
+  onSimpleExtract?: () => void
+  onCancel: () => void
+  suppressPickerEscapeRef: MutableRefObject<boolean>
+  panelEscSuppressRef: MutableRefObject<boolean>
+  onDismissPicker: () => void
+  onCloseWorkstation: () => void
+  workstationItems: CharacterWorkstationItem[]
+  workstation: ReturnType<typeof useWorkstationPersistence>
+  projectPath: string | null
+}) {
+  return (
+    <>
       {/* 角色选择弹窗 */}
       {showCharacterPicker && (
         <CharacterSelectionPanel
@@ -722,37 +938,24 @@ export function ChapterSelectionPanel({
               panelEscSuppressRef.current = false
             }, 0)
           }}
-          onClose={() => {
-            setPickerDismissed(true)
-            onCharacterPickerClose?.()
-          }}
+          onClose={onDismissPicker}
         />
       )}
-
       {/* C7 角色分离工作台：识别完成后独立叠加层，不改变既有弹窗选择流程 */}
       {showWorkstation && (
         <CharacterWorkstationOverlay
           items={workstationItems}
-          drafts={workstationDrafts}
-          onClose={() => {
-            // UAT C7-2：工作台 Esc 关闭（含 Radix 级联触发时）置位抑制标志，
-            // 同一 keydown 中角色弹窗不再响应 Esc（消费后复位）。
-            suppressPickerEscapeRef.current = true
-            setShowWorkstation(false)
-          }}
-          onDraftChange={handleWorkstationDraft}
-          onActiveCharacterChange={() => {
-            setCommitNotice(null)
-            setCommitError(null)
-          }}
-          onCommitToCharacter={projectPath ? handleCommitWorkstationToCharacter : undefined}
-          committingId={committingCharacterId}
-          commitNotice={commitNotice}
-          commitError={commitError}
+          drafts={workstation.workstationDrafts}
+          onClose={onCloseWorkstation}
+          onDraftChange={workstation.handleWorkstationDraft}
+          onActiveCharacterChange={workstation.clearCommitFeedback}
+          onCommitToCharacter={projectPath ? workstation.handleCommitWorkstationToCharacter : undefined}
+          committingId={workstation.committingCharacterId}
+          commitNotice={workstation.commitNotice}
+          commitError={workstation.commitError}
         />
       )}
-    </div>
-    </DialogRoot>
+    </>
   )
 }
 

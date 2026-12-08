@@ -81,9 +81,7 @@ export function parseReviewRewritePlan(raw: string): ReviewRewriteEdit[] {
   if (!jsonText) return []
 
   try {
-    const parsed = JSON.parse(jsonText) as unknown
-    /* v8 ignore next */
-    if (!Array.isArray(parsed)) return []
+    const parsed = JSON.parse(jsonText) as unknown[]
     const edits: ReviewRewriteEdit[] = []
     parsed.forEach((item, index) => {
       if (!item || typeof item !== "object") return
@@ -135,14 +133,16 @@ export function applyReviewRewriteEditsToMarkdown(markdown: string, edits: Revie
       continue
     }
 
-    const nextMarkdown = replaceReviewRewriteAnchor(currentMarkdown, anchor, edit.replacementText)
+    const { rawBlock, body: markdownBody } = parseFrontmatter(currentMarkdown)
+    const { heading, body } = splitChapterHeading(markdownBody)
+    const replaced = replaceChapterBodySelection(body, anchor.selection, edit.replacementText)
     /* v8 ignore next */
-    if (!nextMarkdown) {
+    if (!replaced.ok) {
       failed.push(edit)
       continue
     }
 
-    currentMarkdown = nextMarkdown
+    currentMarkdown = rawBlock + rebuildChapterBody(heading, replaced.body)
     applied.push({
       edit,
       backup: {
@@ -213,8 +213,6 @@ function findUniqueExactReviewRewriteAnchor(markdown: string, originalText: stri
 function findUniqueWhitespaceInsensitiveReviewRewriteAnchor(body: string, needle: string): DashboardIssueAnchor | null {
   const normalizedBody = compactTextWithSourceMap(body)
   const normalizedNeedle = compactText(needle)
-  /* v8 ignore next */
-  if (!normalizedNeedle) return null
 
   const first = normalizedBody.text.indexOf(normalizedNeedle)
   if (first < 0) return null
@@ -223,8 +221,6 @@ function findUniqueWhitespaceInsensitiveReviewRewriteAnchor(body: string, needle
 
   const start = normalizedBody.sourceIndexes[first]
   const lastSourceIndex = normalizedBody.sourceIndexes[first + normalizedNeedle.length - 1]
-  /* v8 ignore next */
-  if (start === undefined || lastSourceIndex === undefined) return null
   const end = lastSourceIndex + 1
 
   return {
@@ -251,19 +247,6 @@ function compactTextWithSourceMap(text: string): { text: string; sourceIndexes: 
 
 function compactText(text: string): string {
   return text.replace(/\s+/g, "")
-}
-
-function replaceReviewRewriteAnchor(
-  markdown: string,
-  anchor: DashboardIssueAnchor,
-  replacement: string,
-): string | null {
-  const { rawBlock, body: markdownBody } = parseFrontmatter(markdown)
-  const { heading, body } = splitChapterHeading(markdownBody)
-  const replaced = replaceChapterBodySelection(body, anchor.selection, replacement)
-  /* v8 ignore next */
-  if (!replaced.ok) return null
-  return rawBlock + rebuildChapterBody(heading, replaced.body)
 }
 
 export interface GenerateReviewRewriteEditsOptions {

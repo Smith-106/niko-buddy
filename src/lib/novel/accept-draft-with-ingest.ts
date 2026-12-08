@@ -29,7 +29,6 @@ import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { recordModuleHit } from "./module-heat"
 import { recordPipelineRunEvents, resolvePositiveChapterNumber } from "./pipeline-event-recorder"
-import { withProjectLock } from "./novel-locks"
 import type { Foreshadowing } from "./foreshadowing-tracker"
 import type { IngestFailReason, IngestResult } from "./chapter-ingest"
 import { ingestChapter, type IngestProjectionReceipt } from "./chapter-ingest"
@@ -52,16 +51,40 @@ import {
   type EditImpactStores,
 } from "./edit-impact-analyzer"
 import {
-  acceptPendingTrainingRule,
-  assertSafeTrainingRulePayload,
-  rejectPendingTrainingRule,
   runBlindContinuationTraining,
   type AcceptedLearnedTrainingRule,
   type BlindContinuationTrainingInput,
   type PendingTrainingRuleCandidate,
-  type RejectedTrainingRuleCandidate,
 } from "./continuation-training"
-import { createLearnedTrainingRulePack, type RulePackDefinition } from "./rule-stack"
+import { withProjectLock } from "./novel-locks"
+import type { RulePackDefinition } from "./rule-stack"
+import {
+  applyTrainingRuleReviewDecisions,
+  computeJudgeHumanAgreement,
+  computePostAcceptProposalSignature,
+  extractAcceptedTrainingRulePack,
+  extractCandidateWritingRulesFromAgreement,
+  prepareStagedTrainingProposalEntry,
+  type AgreementFindingInput,
+  type CandidateWritingRulesDraft,
+  type JudgeHumanAgreementReport,
+  type PostAcceptProposalEntry,
+} from "./accept-draft-training-rules"
+
+export {
+  computeJudgeHumanAgreement,
+  extractCandidateWritingRulesFromAgreement,
+} from "./accept-draft-training-rules"
+export type {
+  AgreementFindingInput,
+  CandidateWritingRuleDraft,
+  CandidateWritingRulesDraft,
+  FindingAgreementItem,
+  HumanEditedDiffInput,
+  JudgeHumanAgreementReport,
+  PostAcceptProposalEntry,
+  StagedTrainingRuleRecord,
+} from "./accept-draft-training-rules"
 
 export type AcceptDraftIngestStatus = "ok" | "skipped-config" | "skipped-no-model" | "skipped-not-final" | "pending" | "partial" | "failed"
 type MemoryIngestReason = IngestFailReason | "memory_incomplete" | "memory_pending" | "ingest_error"
@@ -317,16 +340,6 @@ export function buildIngestActivity(
   }
 }
 
-async function safeReadJson<T>(filePath: string): Promise<T | null> {
-  try {
-    const raw = await readFile(filePath)
-    return JSON.parse(raw.replace(/^\uFEFF/, "")) as T
-  } catch (err) {
-    logger.warn("accept-draft-with-ingest", "safeReadJson failed (fallback null)", { filePath, error: toErrorMessage(err) })
-    return null
-  }
-}
-
 async function hydrateEditImpactStores(
   projectPath: string,
   provided?: EditImpactStores,
@@ -443,27 +456,6 @@ async function hydrateReviewFindings(
   return out
 }
 
-const POST_ACCEPT_PROPOSALS_CAP = 50
-
-export type StagedTrainingRuleRecord =
-  | PendingTrainingRuleCandidate
-  | AcceptedLearnedTrainingRule
-  | RejectedTrainingRuleCandidate
-
-export interface PostAcceptProposalEntry {
-  id: string
-  status: "pending_review" | "reviewed"
-  draftOnly: boolean
-  createdAt: string
-  formalChapterPath?: string
-  chapterNumber?: number
-  kind?: "continuation_training_rules" | "mixed_post_accept"
-  replanDraft?: BoundedReplanDraft
-  judgeAgreement?: JudgeHumanAgreementReport
-  candidateWritingRules?: CandidateWritingRulesDraft
-  continuationTrainingRules?: StagedTrainingRuleRecord[]
-}
-
 type PostAcceptAnalysisPayload = Pick<
   AcceptDraftAndIngestResult,
   "replanDraft" | "judgeAgreement" | "candidateWritingRules" | "continuationTrainingRules"
@@ -476,6 +468,18 @@ function hasExplicitPostAcceptInput(input: AcceptDraftAndIngestInput): boolean {
     || (input.reviewFindings?.length ?? 0) > 0
     || (input.continuationTraining?.chapters.length ?? 0) > 0
   )
+}
+
+const POST_ACCEPT_PROPOSALS_CAP = 50
+
+async function safeReadJson<T>(filePath: string): Promise<T | null> {
+  try {
+    const raw = await readFile(filePath)
+    return JSON.parse(raw.replace(/^\uFEFF/, "")) as T
+  } catch (err) {
+    logger.warn("accept-draft-with-ingest", "safeReadJson failed (fallback null)", { filePath, error: toErrorMessage(err) })
+    return null
+  }
 }
 
 async function mutatePostAcceptProposals<T>(
@@ -499,27 +503,51 @@ async function mutatePostAcceptProposals<T>(
   })
 }
 
-function computePostAcceptProposalSignature(raw: unknown): string | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
-  const r = raw as Record<string, unknown>
-  const formalChapterPath = typeof r.formalChapterPath === "string" ? normalizePath(r.formalChapterPath) : ""
-  const chapterKey = typeof r.chapterNumber === "number" && Number.isFinite(r.chapterNumber) ? String(r.chapterNumber) : ""
-  const rawReplan = r.replanDraft && typeof r.replanDraft === "object" ? (r.replanDraft as Record<string, unknown>) : null
-  const itemSigs = (Array.isArray(rawReplan?.items) ? rawReplan.items : [])
-    .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === "object" && !Array.isArray(x))
-    .map((it) => `${String(it.chapterNumber ?? "")}:${String(it.action ?? "")}:${String(it.reason ?? "")}:${Array.isArray(it.affectedEntities) ? it.affectedEntities.filter((e): e is string => typeof e === "string").slice().sort().join(",") : ""}`)
-    .sort()
-  const rawRulesObj = r.candidateWritingRules && typeof r.candidateWritingRules === "object" ? (r.candidateWritingRules as Record<string, unknown>) : null
-  const ruleSigs = (Array.isArray(rawRulesObj?.rules) ? rawRulesObj.rules : [])
-    .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === "object" && !Array.isArray(x))
-    .map((rl) => `${String(rl.category ?? "")}:${String(rl.ruleText ?? "")}`)
-    .sort()
-  const trainingSigs = (Array.isArray(r.continuationTrainingRules) ? r.continuationTrainingRules : [])
-    .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === "object" && !Array.isArray(x))
-    .map((tr) => `${String(tr.id ?? "")}:${String(tr.dimension ?? tr.category ?? "")}:${String(tr.pattern ?? tr.rule ?? tr.ruleText ?? tr.summary ?? "")}:${String(tr.directive ?? "")}:${String(tr.status ?? "")}`)
-    .sort()
-  if (!formalChapterPath && !chapterKey && itemSigs.length === 0 && ruleSigs.length === 0 && trainingSigs.length === 0) return null
-  return JSON.stringify(trainingSigs.length > 0 ? [formalChapterPath, chapterKey, itemSigs, ruleSigs, trainingSigs] : [formalChapterPath, chapterKey, itemSigs, ruleSigs])
+/**
+ * 将盲续写训练提取的 `pending` 候选规则暂存至 `.novel/post-accept-proposals.json`（Draft-first 单写入口）。
+ * 严禁直接写入正式规则库或注入未确认规则。
+ */
+export async function stagePendingTrainingRulesToProposals(
+  projectPath: string,
+  candidates: readonly PendingTrainingRuleCandidate[],
+  meta?: { readonly formalChapterPath?: string; readonly chapterNumber?: number },
+): Promise<number> {
+  const prepared = prepareStagedTrainingProposalEntry(candidates, meta)
+  if (!prepared.entry) return 0
+  const entry = prepared.entry
+  await mutatePostAcceptProposals(projectPath, (prevEntries) => ({
+    nextEntries: [...prevEntries, entry],
+    result: prepared.stagedCount,
+  }))
+  return prepared.stagedCount
+}
+
+/**
+ * 人工审阅 `.novel/post-accept-proposals.json` 中的待审训练规则并转换已采纳项为 `RulePackDefinition`。
+ */
+export async function reviewTrainingRulesInProposals(
+  projectPath: string,
+  decisions: { readonly acceptIds?: readonly string[]; readonly rejectIds?: readonly string[]; readonly rejectionReason?: string },
+): Promise<{
+  readonly acceptedRules: readonly AcceptedLearnedTrainingRule[]
+  readonly rejectedIds: readonly string[]
+  readonly pendingCount: number
+  readonly rulePack: RulePackDefinition
+}> {
+  return mutatePostAcceptProposals(projectPath, (prevEntries) =>
+    applyTrainingRuleReviewDecisions(prevEntries, decisions),
+  )
+}
+
+/**
+ * 从 `.novel/post-accept-proposals.json` 加载全部人工已采纳（status === "accepted"）的学习规则为 `RulePackDefinition`。
+ * 严禁将 pending/rejected 或越级篡改条目放行进入活跃 RuleStack。
+ */
+export async function loadAcceptedTrainingRulePackFromProposals(projectPath: string): Promise<RulePackDefinition> {
+  const pp = normalizePath(projectPath)
+  const stored = await safeReadJson<{ entries?: PostAcceptProposalEntry[] }>(`${pp}/.novel/post-accept-proposals.json`)
+  const entries = Array.isArray(stored?.entries) ? stored.entries : []
+  return extractAcceptedTrainingRulePack(entries)
 }
 
 async function persistPostAcceptProposals(
@@ -802,384 +830,4 @@ function buildPostAcceptDraftAnalysis(
     logger.warn("Chapter Ingest", "Post-accept edit analysis failed (non-fatal)", { error: toErrorMessage(err) })
     return {}
   }
-}
-
-export interface AgreementFindingInput {
-  severity?: string
-  type?: string
-  message: string
-  evidence?: string
-  suggestion?: string
-}
-
-export interface HumanEditedDiffInput {
-  before: string
-  after: string
-  chapterNumber?: number
-}
-
-export interface FindingAgreementItem {
-  message: string
-  type: string
-  severity: string
-  agreed: boolean
-  matchedAnchors: string[]
-  reason: string
-}
-
-export interface JudgeHumanAgreementReport {
-  totalFindings: number
-  agreedCount: number
-  overriddenCount: number
-  agreementRate: number
-  hasHumanEdits: boolean
-  removedSegments: string[]
-  addedSegments: string[]
-  unflaggedHumanEdits: string[]
-  items: FindingAgreementItem[]
-}
-
-export interface CandidateWritingRuleDraft {
-  ruleId: string
-  status: "pending"
-  category: string
-  ruleText: string
-  rationale: string
-  confidence: number
-  supportCount: number
-  sourceTypes: string[]
-}
-
-export interface CandidateWritingRulesDraft {
-  status: "pending"
-  draftOnly: true
-  targetLayer: "pending_writing_rules"
-  agreementRate: number
-  rules: CandidateWritingRuleDraft[]
-  createdFromFindings: number
-}
-
-const KNOWN_SLOP_RECURRENCES = [
-  "显然",
-  "事实上",
-  "总而言之",
-  "综上所述",
-  "与此同时",
-  "仿佛",
-  "不由自主地",
-  "心中五味杂陈",
-  "空气仿佛凝固",
-] as const
-
-function splitClauses(text: string): string[] {
-  return text
-    .split(/[\r\n。！？；]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0)
-}
-
-function extractFindingAnchors(finding: AgreementFindingInput): string[] {
-  const anchors = new Set<string>()
-  const sources = [finding.evidence ?? "", finding.message]
-  for (const src of sources) {
-    for (const m of src.matchAll(/[「“"『]([^」”"』]{2,40})[」”"』]/g)) {
-      const span = m[1]?.trim()
-      if (span) anchors.add(span)
-    }
-    const cleanEvidence = src.replace(/第\s*\d+\s*段[:：]?/g, "").trim()
-    if (cleanEvidence.length >= 2 && cleanEvidence.length <= 40 && src === (finding.evidence ?? "")) {
-      anchors.add(cleanEvidence)
-    }
-    for (const part of cleanEvidence.split(/[，。！？；：、\s()（）]+/)) {
-      const p = part.trim()
-      if (p.length >= 2 && p.length <= 24 && !/^(阻断|警告|建议|正文|修改|需要|存在)$/.test(p)) {
-        anchors.add(p)
-      }
-    }
-  }
-  return [...anchors]
-}
-
-function countLiteralOccurrences(haystack: string, needle: string): number {
-  if (!needle) return 0
-  let count = 0
-  let idx = haystack.indexOf(needle)
-  while (idx !== -1) {
-    count += 1
-    idx = haystack.indexOf(needle, idx + needle.length)
-  }
-  return count
-}
-
-/**
- * MOD-03 确定性判官命中与人改吻合率统计（零 LLM / 零 IO）。
- */
-export function computeJudgeHumanAgreement(
-  reviewFindings: readonly AgreementFindingInput[],
-  humanEditedDiff: HumanEditedDiffInput,
-): JudgeHumanAgreementReport {
-  const { before, after } = humanEditedDiff
-  const hasHumanEdits = before !== after
-  const beforeClauses = splitClauses(before)
-  const afterClauses = splitClauses(after)
-  const afterSet = new Set(afterClauses)
-  const beforeSet = new Set(beforeClauses)
-  const removedSegments = hasHumanEdits ? beforeClauses.filter((c) => !afterSet.has(c)) : []
-  const addedSegments = hasHumanEdits ? afterClauses.filter((c) => !beforeSet.has(c)) : []
-  const beforeParas = before.split(/\n+/).map((p) => p.trim()).filter(Boolean)
-  const afterParas = after.split(/\n+/).map((p) => p.trim()).filter(Boolean)
-
-  const items: FindingAgreementItem[] = []
-  const matchedRemovedIndices = new Set<number>()
-
-  for (const finding of reviewFindings) {
-    const anchors = extractFindingAnchors(finding)
-    const matchedAnchors: string[] = []
-    let paraMatched = false
-
-    if (hasHumanEdits) {
-      for (const anchor of anchors) {
-        const beforeCount = countLiteralOccurrences(before, anchor)
-        const afterCount = countLiteralOccurrences(after, anchor)
-        const hitRemoved = removedSegments.some((seg, idx) => {
-          const hit = seg.includes(anchor)
-          if (hit) matchedRemovedIndices.add(idx)
-          return hit
-        })
-        if ((beforeCount > 0 && afterCount < beforeCount) || hitRemoved) {
-          matchedAnchors.push(anchor)
-        }
-      }
-      const paraMatch = (finding.evidence ?? finding.message).match(/第\s*(\d+)\s*段/)
-      if (paraMatch?.[1]) {
-        const idx = Number(paraMatch[1]) - 1
-        if (idx >= 0 && beforeParas[idx] !== undefined && beforeParas[idx] !== afterParas[idx]) {
-          paraMatched = true
-          matchedAnchors.push(`第${idx + 1}段`)
-        }
-      }
-    }
-
-    const agreed = matchedAnchors.length > 0 || paraMatched
-    items.push({
-      message: finding.message,
-      type: finding.type ?? "general",
-      severity: finding.severity ?? "warning",
-      agreed,
-      matchedAnchors: [...new Set(matchedAnchors)],
-      reason: agreed ? "人工修订命中了审稿定位线索" : hasHumanEdits ? "人工修订未改动该问题线索" : "正文无人工改动",
-    })
-  }
-
-  const agreedCount = items.filter((it) => it.agreed).length
-  const totalFindings = items.length
-  const overriddenCount = totalFindings - agreedCount
-  const agreementRate =
-    totalFindings > 0 ? Math.round((agreedCount / totalFindings) * 1000) / 1000 : hasHumanEdits ? 0 : 1
-  const unflaggedHumanEdits = removedSegments.filter((_, idx) => !matchedRemovedIndices.has(idx))
-
-  return {
-    totalFindings,
-    agreedCount,
-    overriddenCount,
-    agreementRate,
-    hasHumanEdits,
-    removedSegments,
-    addedSegments,
-    unflaggedHumanEdits,
-    items,
-  }
-}
-
-/**
- * MOD-03 Draft-first 通用写作规则草案提炼：仅产出 `status: "pending"` 候选规则，
- * 绝不直接写入正式定稿或覆盖正式规则库。
- */
-export function extractCandidateWritingRulesFromAgreement(
-  agreement: JudgeHumanAgreementReport,
-  options?: { minSupport?: number; sourceChapter?: number },
-): CandidateWritingRulesDraft {
-  const minSupport = Math.max(1, options?.minSupport ?? 1)
-  const grouped = new Map<string, FindingAgreementItem[]>()
-  for (const item of agreement.items) {
-    if (!item.agreed) continue
-    const key = item.type || "general"
-    const bucket = grouped.get(key) ?? []
-    bucket.push(item)
-    grouped.set(key, bucket)
-  }
-
-  const rules: CandidateWritingRuleDraft[] = []
-  let seq = 1
-  for (const [category, list] of grouped.entries()) {
-    if (list.length < minSupport) continue
-    const sampleMsgs = list.slice(0, 2).map((x) => x.message.replace(/^(阻断|警告|提示)[:：]\s*/, "").trim())
-    const anchors = [...new Set(list.flatMap((x) => x.matchedAnchors))].slice(0, 4)
-    rules.push({
-      ruleId: `pending-rule-${seq++}`,
-      status: "pending",
-      category,
-      ruleText: `避免在正文中重复出现「${category}」类瑕疵（如：${sampleMsgs.join("；")}）`,
-      rationale: `基于判官与人工修订吻合统计（支持样本 ${list.length} 条${anchors.length > 0 ? `，命中线索：${anchors.join("、")}` : ""}）`,
-      confidence: Math.min(0.95, 0.55 + list.length * 0.12 + agreement.agreementRate * 0.2),
-      supportCount: list.length,
-      sourceTypes: [category],
-    })
-  }
-
-  const deletedSlops = KNOWN_SLOP_RECURRENCES.filter((kw) =>
-    agreement.unflaggedHumanEdits.some((seg) => seg.includes(kw)),
-  )
-  if (deletedSlops.length > 0 && agreement.unflaggedHumanEdits.length >= minSupport) {
-    rules.push({
-      ruleId: `pending-rule-${seq++}`,
-      status: "pending",
-      category: "anti_ai_human_preference",
-      ruleText: `作者人工删改倾向：尽量去除模板/AI 腔表达（${deletedSlops.join("、")}）`,
-      rationale: `作者在未触发判官告警的段落中主动删除了 ${deletedSlops.length} 类模板词`,
-      confidence: 0.72,
-      supportCount: agreement.unflaggedHumanEdits.length,
-      sourceTypes: ["human_unflagged_edit"],
-    })
-  }
-
-  return {
-    status: "pending",
-    draftOnly: true,
-    targetLayer: "pending_writing_rules",
-    agreementRate: agreement.agreementRate,
-    rules,
-    createdFromFindings: agreement.totalFindings,
-  }
-}
-
-/**
- * 将盲续写训练提取的 `pending` 候选规则暂存至 `.novel/post-accept-proposals.json`（Draft-first 单写入口）。
- * 严禁直接写入正式规则库或注入未确认规则。
- */
-export async function stagePendingTrainingRulesToProposals(
-  projectPath: string,
-  candidates: readonly PendingTrainingRuleCandidate[],
-  meta?: { readonly formalChapterPath?: string; readonly chapterNumber?: number },
-): Promise<number> {
-  const staged: PendingTrainingRuleCandidate[] = candidates.map((candidate) => {
-    if (candidate.status !== "pending") {
-      throw new Error(`仅允许暂存 status="pending" 的训练规则（收到 ${String(candidate.status)}）`)
-    }
-    const clean = assertSafeTrainingRulePayload(candidate)
-    return { ...candidate, pattern: clean.pattern, directive: clean.directive, status: "pending" }
-  })
-  if (staged.length === 0) return 0
-  await mutatePostAcceptProposals(projectPath, (prevEntries) => ({
-    nextEntries: [
-      ...prevEntries,
-      {
-        id: `proposal:training:${Date.now()}:${meta?.chapterNumber ?? "batch"}`,
-        status: "pending_review",
-        draftOnly: true,
-        createdAt: new Date().toISOString(),
-        kind: "continuation_training_rules",
-        ...(meta?.formalChapterPath ? { formalChapterPath: meta.formalChapterPath } : {}),
-        ...(meta?.chapterNumber !== undefined ? { chapterNumber: meta.chapterNumber } : {}),
-        continuationTrainingRules: staged,
-      },
-    ],
-    result: staged.length,
-  }))
-  return staged.length
-}
-
-function hasPendingCandidateWritingRules(entry: PostAcceptProposalEntry): boolean {
-  const draft = entry.candidateWritingRules
-  if (!draft) return false
-  if (Array.isArray(draft.rules) && draft.rules.length === 0) return false
-  return (draft.status as string) === "pending"
-}
-
-function hasPendingReplanDraft(entry: PostAcceptProposalEntry): boolean {
-  const replan = entry.replanDraft
-  if (!replan) return false
-  if (Array.isArray(replan.items) && replan.items.length === 0) return false
-  const status = replan.status as string
-  return status === "pending_draft" || status === "pending"
-}
-
-/**
- * 人工审阅 `.novel/post-accept-proposals.json` 中的待审训练规则并转换已采纳项为 `RulePackDefinition`。
- */
-export async function reviewTrainingRulesInProposals(
-  projectPath: string,
-  decisions: { readonly acceptIds?: readonly string[]; readonly rejectIds?: readonly string[]; readonly rejectionReason?: string },
-): Promise<{
-  readonly acceptedRules: readonly AcceptedLearnedTrainingRule[]
-  readonly rejectedIds: readonly string[]
-  readonly pendingCount: number
-  readonly rulePack: RulePackDefinition
-}> {
-  const acceptSet = new Set(decisions.acceptIds ?? [])
-  const rejectSet = new Set(decisions.rejectIds ?? [])
-  return mutatePostAcceptProposals(projectPath, (prevEntries) => {
-    const newlyAccepted: AcceptedLearnedTrainingRule[] = []
-    const rejectedIds: string[] = []
-    let changed = false
-    const nextEntries = prevEntries.map((entry) => {
-      if (!Array.isArray(entry.continuationTrainingRules)) return entry
-      const updated = entry.continuationTrainingRules.map((item) => {
-        if (item.status !== "pending") return item
-        if (acceptSet.has(item.id)) {
-          changed = true
-          const acc = acceptPendingTrainingRule(item)
-          newlyAccepted.push(acc)
-          return acc
-        }
-        if (rejectSet.has(item.id)) {
-          changed = true
-          rejectedIds.push(item.id)
-          return rejectPendingTrainingRule(item, decisions.rejectionReason)
-        }
-        return item
-      })
-      const stillPending =
-        updated.some((r) => r.status === "pending")
-        || hasPendingCandidateWritingRules(entry)
-        || hasPendingReplanDraft(entry)
-      return {
-        ...entry,
-        status: stillPending ? ("pending_review" as const) : ("reviewed" as const),
-        continuationTrainingRules: updated,
-      }
-    })
-    const allAccepted = nextEntries
-      .flatMap((e) => e.continuationTrainingRules ?? [])
-      .filter((r): r is AcceptedLearnedTrainingRule => r.status === "accepted")
-      .map((r) => {
-        const clean = assertSafeTrainingRulePayload(r)
-        return { ...r, pattern: clean.pattern, directive: clean.directive, layer: "learned_training" as const, gate: "quality" as const }
-      })
-    const pendingCount = nextEntries.flatMap((e) => e.continuationTrainingRules ?? []).filter((r) => r.status === "pending").length
-    return {
-      ...(changed ? { nextEntries } : {}),
-      result: { acceptedRules: newlyAccepted, rejectedIds, pendingCount, rulePack: createLearnedTrainingRulePack(allAccepted) },
-    }
-  })
-}
-
-/**
- * 从 `.novel/post-accept-proposals.json` 加载全部人工已采纳（status === "accepted"）的学习规则为 `RulePackDefinition`。
- * 严禁将 pending/rejected 或越级篡改条目放行进入活跃 RuleStack。
- */
-export async function loadAcceptedTrainingRulePackFromProposals(projectPath: string): Promise<RulePackDefinition> {
-  const pp = normalizePath(projectPath)
-  const stored = await safeReadJson<{ entries?: PostAcceptProposalEntry[] }>(`${pp}/.novel/post-accept-proposals.json`)
-  const entries = Array.isArray(stored?.entries) ? stored.entries : []
-  const accepted: AcceptedLearnedTrainingRule[] = []
-  for (const entry of entries) {
-    if (!Array.isArray(entry.continuationTrainingRules)) continue
-    for (const rule of entry.continuationTrainingRules) {
-      if (rule.status !== "accepted") continue
-      const clean = assertSafeTrainingRulePayload(rule)
-      accepted.push({ ...rule, pattern: clean.pattern, directive: clean.directive, layer: "learned_training", gate: "quality" })
-    }
-  }
-  return createLearnedTrainingRulePack(accepted)
 }

@@ -47,6 +47,89 @@ const DEFAULT_POLL_MS = 10_000
 /** 最近事件流上限（账本 seq 升序，取尾部 30 条）。 */
 const MAX_RECENT_EVENTS = 30
 
+function LiveExecutionBody({
+  ready,
+  running,
+  recentEvents,
+  loadedEntries,
+}: {
+  ready: boolean
+  running: readonly ActivityItem[]
+  recentEvents: readonly RunEvent[]
+  loadedEntries: readonly TraceEntry[]
+}) {
+  if (!ready) {
+    return (
+      <p data-testid="live-view-loading" className="text-sm text-muted-foreground">
+        实况装载中…
+      </p>
+    )
+  }
+
+  const isEmpty = running.length === 0 && recentEvents.length === 0 && loadedEntries.length === 0
+  if (isEmpty) {
+    return (
+      <ReportSection title="下一步">
+        <p className="text-base font-medium">现在没有正在跑的事。有运行之后，活动、事件和轨迹会出现在这里。</p>
+        <ReportCallout testId="live-empty" tone="neutral">
+          暂无运行中的活动、事件与轨迹
+        </ReportCallout>
+      </ReportSection>
+    )
+  }
+
+  return (
+    <>
+      <ReportSection title="下一步">
+        <p className="text-base font-medium text-foreground">
+          {running.length > 0 ? `${running.length} 个活动正在运行。先看运行中的，再看最近事件。` : "当前没有正在运行的活动。下面只留已经发生的事件和轨迹。"}
+        </p>
+      </ReportSection>
+      {running.length > 0 ? (
+        <ReportSection testId="live-running" title="运行中活动">
+          <ul className="space-y-1">
+            {running.map((item) => (
+              <li key={item.id} data-testid="live-running-item" className="text-sm">
+                <span className="font-medium">{item.title}</span>
+                <span className="text-muted-foreground">（{item.type}）</span>
+                {item.detail ? <span className="text-muted-foreground">：{item.detail}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </ReportSection>
+      ) : null}
+      {recentEvents.length > 0 ? (
+        <ReportSection testId="live-events" title="最近事件">
+          <ul className="space-y-1">
+            {recentEvents.map((event) => (
+              <li key={event.eventId} data-testid="live-event-item" className="text-sm">
+                <span className="font-medium">{event.kind}</span>
+                <span className="text-muted-foreground"> / {event.actor} / {event.ts}</span>
+              </li>
+            ))}
+          </ul>
+        </ReportSection>
+      ) : null}
+      {loadedEntries.length > 0 ? (
+        <ReportSection testId="live-trace" title="轨迹">
+          <ul className="space-y-1">
+            {loadedEntries.map((entry) => (
+              <li key={entry.callId} data-testid="live-trace-item" className="text-sm">
+                <span className="font-medium">{entry.name}</span>
+                <span className="text-muted-foreground">
+                  {" "}/ {entry.status}
+                  {entry.durationMs !== undefined ? ` / ${entry.durationMs}ms` : " / 进行中"}
+                </span>
+                {entry.error ? <span className="text-destructive">：{entry.error}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </ReportSection>
+      ) : null}
+    </>
+  )
+}
+
 export function LiveExecutionView({
   projectPath,
   ledgerEvents,
@@ -140,7 +223,6 @@ export function LiveExecutionView({
       ? loadedEvents.slice(loadedEvents.length - MAX_RECENT_EVENTS)
       : loadedEvents
   const loadedEntries = entries ?? []
-  const isEmpty = running.length === 0 && recentEvents.length === 0 && loadedEntries.length === 0
 
   return (
     <ReportPage
@@ -155,67 +237,12 @@ export function LiveExecutionView({
           实况装载失败（保留上次数据）：{loadError}
         </ReportCallout>
       ) : null}
-      {!ready ? (
-        <p data-testid="live-view-loading" className="text-sm text-muted-foreground">
-          实况装载中…
-        </p>
-      ) : isEmpty ? (
-        <ReportSection title="下一步">
-          <p className="text-base font-medium">现在没有正在跑的事。有运行之后，活动、事件和轨迹会出现在这里。</p>
-          <ReportCallout testId="live-empty" tone="neutral">
-            暂无运行中的活动、事件与轨迹
-          </ReportCallout>
-        </ReportSection>
-      ) : (
-        <>
-          <ReportSection title="下一步">
-            <p className="text-base font-medium text-foreground">
-              {running.length > 0 ? `${running.length} 个活动正在运行。先看运行中的，再看最近事件。` : "当前没有正在运行的活动。下面只留已经发生的事件和轨迹。"}
-            </p>
-          </ReportSection>
-          {running.length > 0 ? (
-            <ReportSection testId="live-running" title="运行中活动">
-              <ul className="space-y-1">
-                {running.map((item) => (
-                  <li key={item.id} data-testid="live-running-item" className="text-sm">
-                    <span className="font-medium">{item.title}</span>
-                    <span className="text-muted-foreground">（{item.type}）</span>
-                    {item.detail ? <span className="text-muted-foreground">：{item.detail}</span> : null}
-                  </li>
-                ))}
-              </ul>
-            </ReportSection>
-          ) : null}
-          {recentEvents.length > 0 ? (
-            <ReportSection testId="live-events" title="最近事件">
-              <ul className="space-y-1">
-                {recentEvents.map((event) => (
-                  <li key={event.eventId} data-testid="live-event-item" className="text-sm">
-                    <span className="font-medium">{event.kind}</span>
-                    <span className="text-muted-foreground"> / {event.actor} / {event.ts}</span>
-                  </li>
-                ))}
-              </ul>
-            </ReportSection>
-          ) : null}
-          {loadedEntries.length > 0 ? (
-            <ReportSection testId="live-trace" title="轨迹">
-              <ul className="space-y-1">
-                {loadedEntries.map((entry) => (
-                  <li key={entry.callId} data-testid="live-trace-item" className="text-sm">
-                    <span className="font-medium">{entry.name}</span>
-                    <span className="text-muted-foreground">
-                      {" "}/ {entry.status}
-                      {entry.durationMs !== undefined ? ` / ${entry.durationMs}ms` : " / 进行中"}
-                    </span>
-                    {entry.error ? <span className="text-destructive">：{entry.error}</span> : null}
-                  </li>
-                ))}
-              </ul>
-            </ReportSection>
-          ) : null}
-        </>
-      )}
+      <LiveExecutionBody
+        ready={ready}
+        running={running}
+        recentEvents={recentEvents}
+        loadedEntries={loadedEntries}
+      />
     </ReportPage>
   )
 }

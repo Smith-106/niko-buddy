@@ -468,4 +468,22 @@ describe("MOD-14 零 LLM 2/3-gram + pinyin-pro 音近预聚类", () => {
     expect(llm.mock.calls[0]![1]).not.toContain("东海孤岛")
     expect(res).toEqual([{ slugs: ["lin-yun", "linyun"], reason: "同音", confidence: "high" }])
   })
+
+  it("buildEntityLinkIndex 对同实体重名 alias/title 去重仅保留一条候选", () => {
+    const index = buildEntityLinkIndex([
+      { slug: "alice", path: "wiki/entities/alice.md", type: "character", title: "alice", tags: [], aliases: ["alice"] },
+    ])
+    expect(index.byNormalizedName["alice"]).toHaveLength(1)
+    expect(index.byNormalizedName["alice"]![0]!.canonicalName).toBe("alice")
+  })
+
+  it("纯标点/空字符串在 preClusterDuplicateCandidates 与 n-gram 相似度计算中安全回退", () => {
+    const symA: EntitySummary = { slug: "---", path: "wiki/entities/sym-1.md", type: "character", title: "!!!", tags: [] }
+    const symB: EntitySummary = { slug: "___", path: "wiki/entities/sym-2.md", type: "character", title: "???", tags: [] }
+    const emptyTitle: EntitySummary = { slug: "empty", path: "wiki/entities/empty.md", type: "character", title: " ", tags: [] }
+    expect(scoreDuplicatePair(symA, symB).score).toBe(0)
+    expect(preClusterDuplicateCandidates([symA, symB, emptyTitle]).clusters).toHaveLength(0)
+    expect(buildCharNgrams("甲")).toEqual(new Set(["甲"]))
+    expect(diceSimilarity(new Set(), new Set(["ab"]))).toBe(0)
+  })
 })

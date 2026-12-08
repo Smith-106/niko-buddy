@@ -16,6 +16,7 @@ import type { LlmConfig } from "@/types/app-config"
 import type {
   AnalysisDepth,
   ExtractedCharacter,
+  NameAliasMap,
   SixDimensionKey,
   SixDimensionProgressItem,
   SixDimensionResearch,
@@ -136,84 +137,90 @@ async function callLlmForDimension(
   return response.trim()
 }
 
-/**
- * 主函数：执行 6 维度分析并把结果回填到 character
- */
-export async function analyzeSixDimensions(
-  input: SixDimensionInput
-): Promise<SixDimensionResult> {
-  const { character, corpus, llmConfig, depth, bookTitle, bookAuthor, onProgress, signal } = input
-  const totalSteps = depth === "fast" ? 1 : depth === "deep" ? 7 : 6
-  const characterName = character.name
-
-  // 1) 名称归一
-  const aliasMap = buildNameAliasMap(character.name, character.aliases)
-  character.aliasMap = aliasMap
-
-  // 2) fast 模式直接返回
-  if (depth === "fast") {
-    const research = fastResearch(character)
-    character.sixDimensionResearch = research
-    character.sixDimensionMeta = {
-      depth,
-      schemaVersion: 1,
-      generatedAt: Date.now(),
-      webSearchUsed: false,
-      llmFallbackUsed: false,
-      sourceNote: "快速模式：未调用 LLM，未进行 web 搜索",
-    }
-    const fastDims = buildDimensionsState().map((it, i) => ({
-      ...it,
-      status: (i < 6 ? "done" : "pending") as SixDimensionStatus,
-    }))
-    onProgress?.({
-      stage: "done",
-      label: "完成",
-      completed: 1,
-      total: 1,
-      percentage: 100,
-      currentItem: "快速模式完成",
-      dimensions: fastDims,
-      characterName,
-    })
-    return { character, webSearchUsed: false, llmFallbackUsed: false }
+function runFastSixDimensionAnalysis(
+  character: ExtractedCharacter,
+  onProgress?: (p: SixDimensionProgress) => void
+): SixDimensionResult {
+  const research = fastResearch(character)
+  character.sixDimensionResearch = research
+  character.sixDimensionMeta = {
+    depth: "fast",
+    schemaVersion: 1,
+    generatedAt: Date.now(),
+    webSearchUsed: false,
+    llmFallbackUsed: false,
+    sourceNote: "快速模式：未调用 LLM，未进行 web 搜索",
   }
+  const fastDims = buildDimensionsState().map((it, i) => ({
+    ...it,
+    status: (i < 6 ? "done" : "pending") as SixDimensionStatus,
+  }))
+  onProgress?.({
+    stage: "done",
+    label: "完成",
+    completed: 1,
+    total: 1,
+    percentage: 100,
+    currentItem: "快速模式完成",
+    dimensions: fastDims,
+    characterName: character.name,
+  })
+  return { character, webSearchUsed: false, llmFallbackUsed: false }
+}
 
-  // 3) 准备外部评价资料（仅 deep 模式）
-  let externalMaterial: string | undefined
-  let webSearchUsed = false
-  let llmFallbackUsed = false
-  let dimensionsState = buildDimensionsState()
-
-  if (depth === "deep") {
-    onProgress?.({
-      stage: "fetching_web",
-      label: "正在获取外部公开资料…",
-      completed: 0,
-      total: totalSteps,
-      percentage: Math.round((0 / totalSteps) * 100),
-      currentItem: "DuckDuckGo / Wikipedia",
-      dimensions: dimensionsState,
-      characterName,
-    })
-    try {
-      const result = await fetchCharacterExternalMaterial(
-        character.name,
-        bookTitle,
-        signal
-      )
-      if (result) {
-        externalMaterial = `来源：${result.source}\n标题：${result.title}\nURL：${result.url}\n\n摘要：\n${result.abstract}`
-        webSearchUsed = true
-      } else {
-        llmFallbackUsed = true
+async function fetchDeepExternalMaterial(
+  characterName: string,
+  bookTitle: string,
+  totalSteps: number,
+  dimensionsState: SixDimensionProgressItem[],
+  onProgress?: (p: SixDimensionProgress) => void,
+  signal?: AbortSignal
+): Promise<{ externalMaterial?: string; webSearchUsed: boolean; llmFallbackUsed: boolean }> {
+  onProgress?.({
+    stage: "fetching_web",
+    label: "正在获取外部公开资料…",
+    completed: 0,
+    total: totalSteps,
+    percentage: Math.round((0 / totalSteps) * 100),
+    currentItem: "DuckDuckGo / Wikipedia",
+    dimensions: dimensionsState,
+    characterName,
+  })
+  try {
+    const result = await fetchCharacterExternalMaterial(characterName, bookTitle, signal)
+    if (result) {
+      return {
+        externalMaterial: `来源：${result.source}\n标题：${result.title}\nURL：${result.url}\n\n摘要：\n${result.abstract}`,
+        webSearchUsed: true,
+        llmFallbackUsed: false,
       }
-    } catch {
-      llmFallbackUsed = true
     }
+    return { webSearchUsed: false, llmFallbackUsed: true }
+  } catch {
+    return { webSearchUsed: false, llmFallbackUsed: true }
   }
+}
 
-  // 4) 6 维度 LLM 调用
+function buildSixDimensionSourceNote(
+  depth: AnalysisDepth,
+  webSearchUsed: boolean,
+  llmFallbackUsed: boolean
+): string {
+  if (depth !== "deep") return "标准模式：6 维度 LLM，未进行 web 搜索"
+  if (!webSearchUsed) return "深度模式：6 维度 LLM + 外部资料获取失败，已由 LLM 基于原文兜底"
+  return `深度模式：6 维度 LLM + 已获取外部资料（${llmFallbackUsed ? "部分兜底" : "完整"}）`
+}
+
+async function extractAllDimensions(
+  input: SixDimensionInput,
+  aliasMap: NameAliasMap,
+  externalMaterial: string | undefined,
+  totalSteps: number,
+  initialState: SixDimensionProgressItem[]
+): Promise<{ research: SixDimensionResearch; dimensionsState: SixDimensionProgressItem[] }> {
+  const { character, corpus, llmConfig, depth, bookTitle, bookAuthor, onProgress, signal } = input
+  const characterName = character.name
+  let dimensionsState = initialState
   const research: SixDimensionResearch = {
     publicMaterial: "",
     speechStyle: "",
@@ -222,7 +229,6 @@ export async function analyzeSixDimensions(
     decisionLog: "",
     timeline: "",
   }
-
   const promptInput: PromptInput = {
     character: { ...character, aliasMap },
     corpus,
@@ -233,7 +239,6 @@ export async function analyzeSixDimensions(
 
   for (let i = 0; i < ALL_DIMENSIONS.length; i++) {
     const key = ALL_DIMENSIONS[i]
-    const builder = PROMPT_BUILDERS[key]
     const label = DIMENSION_LABELS[key]
     const stepIndex = depth === "deep" ? i + 1 : i
 
@@ -255,7 +260,7 @@ export async function analyzeSixDimensions(
       throw new Error("aborted")
     }
 
-    const prompt = builder(promptInput)
+    const prompt = PROMPT_BUILDERS[key](promptInput)
     try {
       const text = await callLlmForDimension(llmConfig, prompt, signal)
       research[key] = text || `（${label} 提取失败或返回空）`
@@ -283,23 +288,54 @@ export async function analyzeSixDimensions(
     dimensionsState = runningState
   }
 
-  // 5) 回填
-  character.sixDimensionResearch = research
+  return { research, dimensionsState }
+}
 
-  const sourceNote =
+/**
+ * 主函数：执行 6 维度分析并把结果回填到 character
+ */
+export async function analyzeSixDimensions(
+  input: SixDimensionInput
+): Promise<SixDimensionResult> {
+  const { character, depth, bookTitle, onProgress, signal } = input
+  const totalSteps = depth === "fast" ? 1 : depth === "deep" ? 7 : 6
+  const characterName = character.name
+
+  // 1) 名称归一
+  const aliasMap = buildNameAliasMap(character.name, character.aliases)
+  character.aliasMap = aliasMap
+
+  // 2) fast 模式直接返回
+  if (depth === "fast") {
+    return runFastSixDimensionAnalysis(character, onProgress)
+  }
+
+  // 3) 准备外部评价资料（仅 deep 模式）
+  let dimensionsState = buildDimensionsState()
+  const deepFetch =
     depth === "deep"
-      ? webSearchUsed
-        ? `深度模式：6 维度 LLM + 已获取外部资料（${llmFallbackUsed ? "部分兜底" : "完整"}）`
-        : "深度模式：6 维度 LLM + 外部资料获取失败，已由 LLM 基于原文兜底"
-      : "标准模式：6 维度 LLM，未进行 web 搜索"
+      ? await fetchDeepExternalMaterial(characterName, bookTitle, totalSteps, dimensionsState, onProgress, signal)
+      : { externalMaterial: undefined, webSearchUsed: false, llmFallbackUsed: false }
 
+  // 4) 6 维度 LLM 调用
+  const extracted = await extractAllDimensions(
+    input,
+    aliasMap,
+    deepFetch.externalMaterial,
+    totalSteps,
+    dimensionsState
+  )
+  dimensionsState = extracted.dimensionsState
+
+  // 5) 回填
+  character.sixDimensionResearch = extracted.research
   character.sixDimensionMeta = {
     depth,
     schemaVersion: 1,
     generatedAt: Date.now(),
-    webSearchUsed,
-    llmFallbackUsed,
-    sourceNote,
+    webSearchUsed: deepFetch.webSearchUsed,
+    llmFallbackUsed: deepFetch.llmFallbackUsed,
+    sourceNote: buildSixDimensionSourceNote(depth, deepFetch.webSearchUsed, deepFetch.llmFallbackUsed),
   }
 
   onProgress?.({
@@ -313,7 +349,11 @@ export async function analyzeSixDimensions(
     characterName,
   })
 
-  return { character, webSearchUsed, llmFallbackUsed }
+  return {
+    character,
+    webSearchUsed: deepFetch.webSearchUsed,
+    llmFallbackUsed: deepFetch.llmFallbackUsed,
+  }
 }
 
 /**

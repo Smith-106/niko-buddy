@@ -18,6 +18,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 })
 
 import { fileExists, listDirectory, openFileLocation, openProjectFolder, readFile } from "@/commands/fs"
+import { toast } from "@/lib/toast"
 import type { ManuscriptExportHistoryEntry } from "@/lib/export/pdf-export-gate"
 import type { FileNode } from "@/types/wiki"
 import { ExportCenterView, loadExportCenterSnapshot, manuscriptExportPath, type ManuscriptExportHistoryStore } from "./export-center-view"
@@ -331,5 +332,162 @@ describe("ExportCenterView", () => {
     await waitFor(() => expect(readFileMock).toHaveBeenCalled())
     expect(screen.getByTestId("export-center-empty")).toBeTruthy()
     expect(screen.queryByTestId("export-center-count")).toBeNull()
+  })
+
+  it("manuscriptExportPath 处理空目录/空文件名，TXT/EPUB 范围含草稿与无效章号输入均按预期透传", async () => {
+    expect(manuscriptExportPath("C:/proj", "   ", "   ", "TXT")).toBe("C:/proj/exports/complete-novel.txt")
+    expect(manuscriptExportPath("C:/proj", "D:\\out\\", "成书", "PDF")).toBe("D:\\out/成书.pdf")
+
+    listDirectoryMock.mockResolvedValue([
+      { name: "第1章.md", path: "C:/proj/wiki/chapters/第1章.md", is_dir: false },
+      { name: "第2章.md", path: "C:/proj/wiki/chapters/第2章.md", is_dir: false },
+      { name: "第3章.md", path: "C:/proj/wiki/chapters/第3章.md", is_dir: false },
+    ])
+    readFileMock.mockImplementation(async (p) => {
+      const s = String(p)
+      if (s.includes("export-history.json")) throw new Error("missing")
+      if (s.includes("第1章")) return FINAL_CHAPTER_MD
+      if (s.includes("第2章")) return DRAFT_CHAPTER_MD
+      return "---\nchapter_status: final\nchapter_number: 3\n---\n# 第三章\n\n无标题终稿正文\n"
+    })
+    const exportTxt = vi.fn().mockResolvedValue({
+      success: true,
+      exportedPath: "C:/proj/exports/book.txt",
+      chapterCount: 3,
+      message: "ok",
+    })
+    const exportEpub = vi.fn().mockResolvedValue({
+      success: true,
+      exportedPath: "C:/proj/exports/book.epub",
+      chapterCount: 2,
+      message: "ok",
+    })
+
+    render(
+      <ExportCenterView
+        projectPath="C:/proj"
+        historyStore={createMemoryHistoryStore()}
+        actions={{ exportTxt, exportDocx: vi.fn(), exportEpub, exportPdf: vi.fn() }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByTestId("export-center-count").textContent).toBe("2"))
+    fireEvent.change(screen.getByTestId("export-folder-name"), { target: { value: "custom-dir" } })
+    fireEvent.change(screen.getByTestId("export-file-name"), { target: { value: "book" } })
+    fireEvent.change(screen.getByTestId("export-start-chapter"), { target: { value: "1" } })
+    fireEvent.change(screen.getByTestId("export-end-chapter"), { target: { value: "3" } })
+    fireEvent.click(screen.getByTestId("export-include-drafts"))
+    expect(screen.getByTestId("export-include-drafts-alert")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("export-txt-indent"))
+    fireEvent.click(screen.getByTestId("export-txt-bom"))
+
+    fireEvent.click(screen.getByTestId("export-txt-button"))
+    await waitFor(() =>
+      expect(exportTxt).toHaveBeenCalledWith(
+        expect.objectContaining({
+          projectPath: "C:/proj",
+          exportPath: "C:/proj/custom-dir/book.txt",
+          includeDrafts: true,
+          firstLineIndent: false,
+          includeBom: false,
+          scope: { mode: "range", startChapter: 1, endChapter: 3, includeDrafts: true },
+        }),
+      ),
+    )
+
+    fireEvent.change(screen.getByTestId("export-start-chapter"), { target: { value: "3" } })
+    fireEvent.change(screen.getByTestId("export-end-chapter"), { target: { value: "1" } })
+    expect(screen.getByTestId("export-range-error")).toBeTruthy()
+    expect(screen.getByTestId("export-epub-button")).toHaveProperty("disabled", true)
+
+    fireEvent.change(screen.getByTestId("export-start-chapter"), { target: { value: "0" } })
+    fireEvent.change(screen.getByTestId("export-end-chapter"), { target: { value: "abc" } })
+    fireEvent.click(screen.getByTestId("export-epub-button"))
+    await waitFor(() =>
+      expect(exportEpub).toHaveBeenCalledWith(
+        expect.objectContaining({
+          startChapter: null,
+          endChapter: null,
+          includeDrafts: true,
+        }),
+      ),
+    )
+  })
+
+  it("单章 PDF 弹窗选章与读盘失败提示、openLocation 回调、双路打开失败与历史/探测异常兜底", async () => {
+    const toastSpy = vi.spyOn(toast, "error").mockImplementation(() => {})
+    try {
+      listDirectoryMock.mockResolvedValue([
+        { name: "第1章.md", path: "C:/proj/wiki/chapters/第1章.md", is_dir: false },
+        { name: "第3章.md", path: "wiki/chapters/第3章.md", is_dir: false },
+      ])
+      readFileMock.mockImplementation(async (p) => {
+        const s = String(p)
+        if (s.includes("第1章")) return FINAL_CHAPTER_MD
+        return "---\nchapter_status: final\nchapter_number: 3\n---\n# 第三章\n\n单章段落\n"
+      })
+      const badHistoryStore: ManuscriptExportHistoryStore = {
+        load: vi.fn().mockRejectedValue(new Error("load hist fail")),
+        append: vi.fn().mockRejectedValue(new Error("append hist fail")),
+      }
+      const openLocation = vi.fn().mockResolvedValue(undefined)
+      const exportDocx = vi.fn().mockResolvedValue({
+        success: true,
+        exportedPath: "C:/proj/exports/complete-novel.docx",
+        chapterCount: 2,
+        message: "ok",
+      })
+      const { rerender } = render(
+        <ExportCenterView
+          projectPath="C:/proj"
+          historyStore={badHistoryStore}
+          actions={{ exportDocx, exportEpub: vi.fn() }}
+          fileExists={async () => { throw new Error("stat fail") }}
+          pickDirectory={async () => { throw new Error("picker crash") }}
+          openLocation={openLocation}
+        />,
+      )
+      await waitFor(() => expect(screen.getByTestId("export-center-count").textContent).toBe("2"))
+      expect(screen.getByTestId("export-history-empty")).toBeTruthy()
+
+      fireEvent.click(screen.getByTestId("export-pick-directory"))
+      await waitFor(() => expect(screen.getByTestId("export-folder-name")).toHaveProperty("value", "exports"))
+
+      fireEvent.click(screen.getByTestId("export-docx-button"))
+      await waitFor(() => expect(screen.getByTestId("export-overwrite-confirm")).toBeTruthy())
+      fireEvent.click(screen.getByTestId("export-overwrite-confirm-button"))
+      await waitFor(() => expect(screen.getByTestId("export-record-success")).toBeTruthy())
+
+      fireEvent.click(screen.getByTestId("export-open-folder-button"))
+      await waitFor(() => expect(openLocation).toHaveBeenCalledWith("C:/proj/exports/complete-novel.docx"))
+
+      rerender(
+        <ExportCenterView
+          projectPath="C:/proj"
+          historyStore={badHistoryStore}
+          actions={{ exportDocx, exportEpub: vi.fn() }}
+        />,
+      )
+      openFileLocationMock.mockRejectedValueOnce(new Error("open file fail"))
+      openProjectFolderMock.mockRejectedValueOnce(new Error("open project fail"))
+      fireEvent.click(screen.getByTestId("export-open-folder-button"))
+      await waitFor(() => expect(toastSpy).toHaveBeenCalledTimes(1))
+
+      fireEvent.change(screen.getByTestId("export-single-chapter-select"), {
+        target: { value: "wiki/chapters/第3章.md" },
+      })
+      fireEvent.click(screen.getByTestId("export-single-pdf-button"))
+      await waitFor(() => expect(screen.getByRole("dialog")).toBeTruthy())
+      expect(screen.getByRole("dialog").textContent).toContain("单章精细 PDF 导出 · 第3章")
+      fireEvent.click(screen.getByRole("button", { name: /关闭/ }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+
+      readFileMock.mockRejectedValueOnce(new Error("chapter read fail"))
+      fireEvent.click(screen.getByTestId("export-single-pdf-button"))
+      await waitFor(() => expect(toastSpy).toHaveBeenCalledTimes(2))
+
+      expect(await loadExportCenterSnapshot("C:/bad-snapshot")).toBeTruthy()
+    } finally {
+      toastSpy.mockRestore()
+    }
   })
 })

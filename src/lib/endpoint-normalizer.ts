@@ -98,22 +98,14 @@ export function normalizeEndpoint(raw: string, mode: EndpointMode): NormalizedEn
 
   // Azure mode: keep deployment paths but strip request suffixes.
   if (mode === "azure" || isAzureOpenAiEndpoint(url)) {
-    try {
-      const u = new URL(url)
-      let pathname = u.pathname.replace(/\/+$/, "")
-      if (/\/chat\/completions\/?$/i.test(pathname)) {
-        pathname = pathname.replace(/\/chat\/completions\/?$/i, "")
-        notes.push("已移除末尾的 chat/completions；Azure 请求时会自动添加。")
-      }
-      url = `${u.origin}${pathname}`
-      if (u.search) notes.push("已移除查询参数；api-version 会使用单独的设置。")
-    } catch {
-      /* v8 ignore next */
-      if (/\/chat\/completions\/?($|\?)/i.test(url)) {
-        url = url.replace(/\/chat\/completions\/?(?=$|\?)/i, "")
-        notes.push("已移除末尾的 chat/completions；Azure 请求时会自动添加。")
-      }
+    const u = new URL(url)
+    let pathname = u.pathname.replace(/\/+$/, "")
+    if (/\/chat\/completions\/?$/i.test(pathname)) {
+      pathname = pathname.replace(/\/chat\/completions\/?$/i, "")
+      notes.push("已移除末尾的 chat/completions；Azure 请求时会自动添加。")
     }
+    url = `${u.origin}${pathname}`
+    if (u.search) notes.push("已移除查询参数；api-version 会使用单独的设置。")
     return {
       normalized: url,
       changed: url !== trimmed,
@@ -122,16 +114,16 @@ export function normalizeEndpoint(raw: string, mode: EndpointMode): NormalizedEn
   }
 
   // Strip request-path tails users commonly paste by accident.
-  if (REQUEST_PATH_TAILS.test(url)) {
-    const match = url.match(REQUEST_PATH_TAILS)
+  const tailMatch = url.match(REQUEST_PATH_TAILS)
+  if (tailMatch) {
     url = url.replace(REQUEST_PATH_TAILS, "")
-    /* v8 ignore next */
-    if (match) notes.push(`已移除末尾的 "${match[0].replace(/^\/+/, "").replace(/\/+$/, "")}"；这部分会在请求时自动追加，不需要写在基础地址里。`)
-  } else if (mode === "chat_completions" && MESSAGES_PATH_TAIL.test(url)) {
-    const match = url.match(MESSAGES_PATH_TAIL)
-    url = url.replace(MESSAGES_PATH_TAIL, "")
-    /* v8 ignore next */
-    if (match) notes.push(`已移除末尾的 "${match[0].replace(/^\/+/, "").replace(/\/+$/, "")}"；这是 Anthropic 兼容路径，不是 OpenAI 兼容基础地址。`)
+    notes.push(`已移除末尾的 "${tailMatch[0].replace(/^\/+/, "").replace(/\/+$/, "")}"；这部分会在请求时自动追加，不需要写在基础地址里。`)
+  } else if (mode === "chat_completions") {
+    const messagesMatch = url.match(MESSAGES_PATH_TAIL)
+    if (messagesMatch) {
+      url = url.replace(MESSAGES_PATH_TAIL, "")
+      notes.push(`已移除末尾的 "${messagesMatch[0].replace(/^\/+/, "").replace(/\/+$/, "")}"；这是 Anthropic 兼容路径，不是 OpenAI 兼容基础地址。`)
+    }
   }
 
   // Flag missing version segment for OpenAI-compatible modes.

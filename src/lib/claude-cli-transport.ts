@@ -374,6 +374,306 @@ type SpawnPayload = Record<string, unknown> & {
   retryAttempt: number
 }
 
+function warnUnsupportedCliOverrides(overrides?: RequestOverrides): void {
+  if (!import.meta.env?.DEV || !overrides) return
+  for (const key of ["temperature", "top_p", "top_k", "max_tokens", "stop", "jsonSchema"] as const) {
+    if (overrides[key] !== undefined && key !== "jsonSchema") {
+      console.warn(`[claude-code] ignoring unsupported override "${key}": CLI has no equivalent flag`)
+    }
+  }
+}
+
+function createAttemptLineBuffers(cap: number) {
+  const unparsedLines: string[] = []
+  let unparsedSize = 0
+  const stdoutDiagnostics: string[] = []
+  let stdoutDiagnosticSize = 0
+
+  return {
+    captureUnparsed(line: string) {
+      if (unparsedSize >= cap) return
+      const trimmed = line.trim()
+      if (trimmed.length === 0) return
+      unparsedLines.push(line)
+      unparsedSize += line.length + 1
+    },
+    captureStdoutDiagnostic(message: string) {
+      if (stdoutDiagnosticSize >= cap) return
+      const trimmed = message.trim()
+      /* v8 ignore next */
+      if (trimmed.length === 0) return
+      stdoutDiagnostics.push(trimmed)
+      stdoutDiagnosticSize += trimmed.length + 1
+    },
+    getUnparsedText: () => unparsedLines.join("\n"),
+    getDiagnosticText: () => stdoutDiagnostics.join("\n"),
+  }
+}
+
+function createAttemptWatchdog(
+  streamId: string,
+  timeouts: ClaudeCliTimeoutConfig,
+  onTimeout: (sawMeaningfulOutput: boolean, sawProgressOutput: boolean) => void,
+) {
+  let startupTimeoutId: ReturnType<typeof setTimeout> | null = null
+  let inactivityTimeoutId: ReturnType<typeof setTimeout> | null = null
+  let midConversationHeartbeatTimeoutId: ReturnType<typeof setTimeout> | null = null
+  let sawMeaningfulOutput = false
+  let sawProgressOutput = false
+
+  const clearTimer = (id: ReturnType<typeof setTimeout> | null) => {
+    if (id !== null) clearTimeout(id)
+    return null
+  }
+  const failForInactivity = () => {
+    void invoke("claude_cli_kill", { streamId }).catch((err) => {
+      logger.warn("ClaudeCliTransport", "inactivity kill failed", { streamId, error: toErrorMessage(err) })
+    })
+    onTimeout(sawMeaningfulOutput, sawProgressOutput)
+  }
+  const scheduleInactivityTimeout = () => {
+    inactivityTimeoutId = clearTimer(inactivityTimeoutId)
+    inactivityTimeoutId = setTimeout(failForInactivity, timeouts.inactivityMs)
+  }
+  const scheduleMidConversationHeartbeat = () => {
+    /* v8 ignore next */
+    if (timeouts.midConversationHeartbeatMs <= 0) return
+    midConversationHeartbeatTimeoutId = clearTimer(midConversationHeartbeatTimeoutId)
+    midConversationHeartbeatTimeoutId = setTimeout(failForInactivity, timeouts.midConversationHeartbeatMs)
+  }
+  const noteProgressOutput = () => {
+    if (!sawProgressOutput) {
+      sawProgressOutput = true
+      startupTimeoutId = clearTimer(startupTimeoutId)
+    }
+    scheduleInactivityTimeout()
+  }
+  const noteMeaningfulOutput = () => {
+    if (!sawMeaningfulOutput) sawMeaningfulOutput = true
+    noteProgressOutput()
+    scheduleMidConversationHeartbeat()
+  }
+
+  return {
+    scheduleStartupTimeout() {
+      startupTimeoutId = clearTimer(startupTimeoutId)
+      startupTimeoutId = setTimeout(failForInactivity, timeouts.firstMeaningfulMs)
+    },
+    noteProgressOutput,
+    noteMeaningfulOutput,
+    clearAll() {
+      startupTimeoutId = clearTimer(startupTimeoutId)
+      inactivityTimeoutId = clearTimer(inactivityTimeoutId)
+      midConversationHeartbeatTimeoutId = clearTimer(midConversationHeartbeatTimeoutId)
+    },
+  }
+}
+
+type AttemptBuffers = ReturnType<typeof createAttemptLineBuffers>
+type AttemptWatchdog = ReturnType<typeof createAttemptWatchdog>
+
+function dispatchStreamPayloadLine(
+  line: string,
+  parse: ReturnType<typeof createClaudeCodeStreamParser>,
+  buffers: AttemptBuffers,
+  watchdog: AttemptWatchdog,
+  onToken: (text: string) => void,
+  markEmittedToken: () => void,
+): void {
+  const parsed = parse(line)
+  if (parsed.kind === "token") {
+    markEmittedToken()
+    watchdog.noteMeaningfulOutput()
+    onToken(parsed.text)
+  } else if (parsed.kind === "structured") {
+    markEmittedToken()
+    watchdog.noteMeaningfulOutput()
+    onToken(JSON.stringify(parsed.data))
+  } else if (parsed.kind === "diagnostic") {
+    watchdog.noteMeaningfulOutput()
+    buffers.captureStdoutDiagnostic(parsed.text)
+  } else if (parsed.kind === "stderr") {
+    watchdog.noteProgressOutput()
+    buffers.captureStdoutDiagnostic(`[stderr] ${parsed.text}`)
+  } else if (parsed.kind === "unknown") {
+    watchdog.noteMeaningfulOutput()
+    buffers.captureUnparsed(line)
+  } else if (parsed.kind === "heartbeat") {
+    watchdog.noteProgressOutput()
+  }
+}
+
+type ClaudeCliAttemptResult =
+  | { kind: "done" }
+  | { kind: "error"; message: string; emittedToken: boolean }
+
+function buildDoneAttemptResult(
+  payload: { code: number | null; stderr: string } | undefined,
+  emittedToken: boolean,
+  buffers: AttemptBuffers,
+): ClaudeCliAttemptResult {
+  const code = payload?.code
+  const stderr = payload?.stderr?.trim() ?? ""
+  const stdoutDiagnostic = buffers.getDiagnosticText()
+  const unparsedStdout = buffers.getUnparsedText()
+  if (code !== null && code !== undefined && code !== 0) {
+    return {
+      kind: "error",
+      message: buildExitError(code, stderr, unparsedStdout, stdoutDiagnostic),
+      emittedToken,
+    }
+  }
+  if (!emittedToken) {
+    const details = stderr || stdoutDiagnostic.trim() || unparsedStdout.trim()
+    return {
+      kind: "error",
+      message: details
+        ? `Claude Code CLI completed but returned no content:\n${details}`
+        : "Claude Code CLI completed but returned no content. Try running `claude -p` in a terminal to inspect the output, or switch to the Anthropic API in Settings.",
+      emittedToken,
+    }
+  }
+  return { kind: "done" }
+}
+
+interface ClaudeCliAttemptInput {
+  streamId: string
+  config: LlmConfig
+  messages: ChatMessage[]
+  isolateLocalConfig: boolean
+  transportRetryAttempt: number
+  timeouts: ClaudeCliTimeoutConfig
+  onToken: (text: string) => void
+  signal?: AbortSignal
+  overrides?: RequestOverrides
+  isAborted: () => boolean
+  onRegisterAbort: (cancel: () => void) => void
+  onClearAbort: () => void
+}
+
+function runClaudeCliAttempt(input: ClaudeCliAttemptInput): Promise<ClaudeCliAttemptResult> {
+  const { streamId, timeouts, signal } = input
+  const parse = createClaudeCodeStreamParser()
+  const buffers = createAttemptLineBuffers(4096)
+  let emittedToken = false
+
+  return new Promise<ClaudeCliAttemptResult>((resolve) => {
+    let unlistenData: UnlistenFn | (() => void) | undefined
+    let unlistenDone: UnlistenFn | (() => void) | undefined
+    let settled = false
+
+    const watchdog = createAttemptWatchdog(streamId, timeouts, (sawMeaningfulOutput, sawProgressOutput) => {
+      settle({
+        kind: "error",
+        message: buildClaudeCliInactivityError(
+          sawMeaningfulOutput,
+          sawProgressOutput,
+          timeouts.firstMeaningfulMs,
+          timeouts.inactivityMs,
+        ),
+        emittedToken,
+      })
+    })
+
+    const settle = (result: ClaudeCliAttemptResult) => {
+      if (settled) return
+      settled = true
+      watchdog.clearAll()
+      input.onClearAbort()
+      unlistenData?.()
+      unlistenDone?.()
+      resolve(result)
+    }
+
+    input.onRegisterAbort(() => settle({ kind: "done" }))
+    watchdog.scheduleStartupTimeout()
+
+    const setupAttempt = async () => {
+      try {
+        const unlistenDataFn = await listen<string>(`claude-cli:${streamId}`, (event) => {
+          // P1-10：后端聚合 payload 按行拆分，逐行走 parse 状态机。
+          for (const line of event.payload.split(/\r?\n/)) {
+            dispatchStreamPayloadLine(line, parse, buffers, watchdog, input.onToken, () => {
+              emittedToken = true
+            })
+          }
+        })
+        if (settled) {
+          unlistenDataFn()
+          return
+        }
+        unlistenData = unlistenDataFn
+
+        const unlistenDoneFn = await listen<{ code: number | null; stderr: string }>(
+          `claude-cli:${streamId}:done`,
+          (event) => settle(buildDoneAttemptResult(event.payload, emittedToken, buffers)),
+        )
+        if (settled) {
+          unlistenDoneFn()
+          return
+        }
+        unlistenDone = unlistenDoneFn
+        if (signal?.aborted) {
+          settle({ kind: "done" })
+          return
+        }
+
+        const payload: SpawnPayload = {
+          streamId,
+          model: input.config.model,
+          messages: input.messages,
+          isolateLocalConfig: input.isolateLocalConfig,
+          jsonSchema: input.overrides?.jsonSchema,
+          retryAttempt: input.transportRetryAttempt,
+        }
+        await invoke("claude_cli_spawn", payload)
+
+        if (settled || input.isAborted()) {
+          void invoke("claude_cli_kill", { streamId }).catch((err) => {
+            logger.warn("ClaudeCliTransport", "abort kill failed", { streamId, error: toErrorMessage(err) })
+          })
+        }
+      } catch (err) {
+        if (settled) return
+        const message = toErrorMessage(err)
+        // v2.8 P1-3：spawn 错误细分（未安装/权限不足/其他）→ 带引导的用户可读信息
+        settle({
+          kind: "error",
+          message: buildSpawnErrorGuide(classifySpawnError(message), message),
+          emittedToken,
+        })
+      }
+    }
+
+    void setupAttempt()
+  })
+}
+
+async function attemptAnthropicStallFallback(
+  config: LlmConfig,
+  messages: ChatMessage[],
+  callbacks: StreamCallbacks,
+  signal?: AbortSignal,
+  overrides?: RequestOverrides,
+): Promise<void> {
+  const fallbackNote = "[SessionTransportFallback] Claude Code CLI stalled twice; rerouting to the Anthropic API (HTTP) using your saved API key. The CLI transport will retry on the next request."
+  try {
+    callbacks.onToken(fallbackNote + "\n\n")
+  } catch (err) {
+    logger.warn("ClaudeCliTransport", "onToken fallback note failed", { error: toErrorMessage(err) })
+  }
+  try {
+    const { streamChat } = await import("./llm-client")
+    const fallbackConfig = { ...config, provider: "anthropic" as const } // stream-chat-allow-raw: CLI stall 回退至 anthropic API，禁止反向回切 claude-code
+    await streamChat(fallbackConfig, messages, callbacks, signal, overrides)
+  } catch (fallbackErr) {
+    const fallbackMessage = toErrorMessage(fallbackErr)
+    callbacks.onError(new Error(
+      `SessionTransportFallback to the Anthropic API failed after the CLI stalled twice: ${fallbackMessage}. The CLI transport will retry on the next request.`,
+    ))
+  }
+}
+
 export async function streamClaudeCodeCli(
   config: LlmConfig,
   messages: ChatMessage[],
@@ -382,15 +682,7 @@ export async function streamClaudeCodeCli(
   overrides?: RequestOverrides,
 ): Promise<void> {
   const { onToken, onDone, onError, onStatus } = callbacks
-
-  if (import.meta.env?.DEV && overrides) {
-    for (const key of ["temperature", "top_p", "top_k", "max_tokens", "stop", "jsonSchema"] as const) {
-      if (overrides[key] !== undefined) {
-        if (key === "jsonSchema") continue
-        console.warn(`[claude-code] ignoring unsupported override "${key}": CLI has no equivalent flag`)
-      }
-    }
-  }
+  warnUnsupportedCliOverrides(overrides)
 
   let aborted = signal?.aborted ?? false
   let activeStreamId: string | null = null
@@ -398,12 +690,11 @@ export async function streamClaudeCodeCli(
   let isolateLocalConfig = config.localCliIsolation === true
   let usedIsolationFallback = false
   let transportRetryAttempt = 0
+  const timeouts = resolveClaudeCliTimeouts()
 
   const abortListener = () => {
     aborted = true
-    if (activeStreamId) {
-      void gracefulAbortStream(activeStreamId, sigtermGraceMs)
-    }
+    if (activeStreamId) void gracefulAbortStream(activeStreamId, timeouts.sigtermGraceMs)
     abortActiveAttempt?.()
   }
   if (aborted) {
@@ -411,8 +702,6 @@ export async function streamClaudeCodeCli(
     return
   }
   signal?.addEventListener("abort", abortListener)
-
-  const { firstMeaningfulMs, inactivityMs, midConversationHeartbeatMs, sigtermGraceMs } = resolveClaudeCliTimeouts()
 
   try {
     for (;;) {
@@ -427,238 +716,24 @@ export async function streamClaudeCodeCli(
       // __TAURI_INTERNALS__.invoke 的拦截跟踪）。onStatus 回调为可选。
       onStatus?.(`claude-cli:stream-start:${streamId}`)
       activeTransportStreamIds.add(streamId)
-      const parse = createClaudeCodeStreamParser()
-      let emittedToken = false
 
-      const UNPARSED_BUFFER_CAP = 4096
-      const unparsedLines: string[] = []
-      let unparsedSize = 0
-      const stdoutDiagnostics: string[] = []
-      let stdoutDiagnosticSize = 0
-
-      const captureUnparsed = (line: string) => {
-        if (unparsedSize >= UNPARSED_BUFFER_CAP) return
-        const trimmed = line.trim()
-        if (trimmed.length === 0) return
-        unparsedLines.push(line)
-        unparsedSize += line.length + 1
-      }
-
-      const captureStdoutDiagnostic = (message: string) => {
-        if (stdoutDiagnosticSize >= UNPARSED_BUFFER_CAP) return
-        const trimmed = message.trim()
-        /* v8 ignore next */
-        if (trimmed.length === 0) return
-        stdoutDiagnostics.push(trimmed)
-        stdoutDiagnosticSize += trimmed.length + 1
-      }
-
-      const attemptResult = await new Promise<
-        | { kind: "done" }
-        | { kind: "error"; message: string; emittedToken: boolean }
-      >((resolve) => {
-        let unlistenData: UnlistenFn | (() => void) | undefined
-        let unlistenDone: UnlistenFn | (() => void) | undefined
-        let settled = false
-        let cleanedUp = false
-        let startupTimeoutId: ReturnType<typeof setTimeout> | null = null
-        let inactivityTimeoutId: ReturnType<typeof setTimeout> | null = null
-        let midConversationHeartbeatTimeoutId: ReturnType<typeof setTimeout> | null = null
-        let sawMeaningfulOutput = false
-        let sawProgressOutput = false
-
-        const cancelAttempt = () => settle({ kind: "done" })
-        const clearStartupTimeout = () => {
-          if (startupTimeoutId !== null) {
-            clearTimeout(startupTimeoutId)
-            startupTimeoutId = null
-          }
-        }
-        const clearInactivityTimeout = () => {
-          if (inactivityTimeoutId !== null) {
-            clearTimeout(inactivityTimeoutId)
-            inactivityTimeoutId = null
-          }
-        }
-        const clearMidConversationHeartbeat = () => {
-          if (midConversationHeartbeatTimeoutId !== null) {
-            clearTimeout(midConversationHeartbeatTimeoutId)
-            midConversationHeartbeatTimeoutId = null
-          }
-        }
-        const failForInactivity = () => {
-          void invoke("claude_cli_kill", { streamId }).catch((err) => { logger.warn("ClaudeCliTransport", "inactivity kill failed", { streamId, error: toErrorMessage(err) }) })
-          settle({
-            kind: "error",
-            message: buildClaudeCliInactivityError(sawMeaningfulOutput, sawProgressOutput, firstMeaningfulMs, inactivityMs),
-            emittedToken,
-          })
-        }
-        const scheduleStartupTimeout = () => {
-          clearStartupTimeout()
-          startupTimeoutId = setTimeout(() => {
-            failForInactivity()
-          }, firstMeaningfulMs)
-        }
-        const scheduleInactivityTimeout = () => {
-          clearInactivityTimeout()
-          inactivityTimeoutId = setTimeout(() => {
-            failForInactivity()
-          }, inactivityMs)
-        }
-        const scheduleMidConversationHeartbeat = () => {
-          /* v8 ignore next */
-          if (!sawMeaningfulOutput) return
-          /* v8 ignore next */
-          if (midConversationHeartbeatMs <= 0) return
-          clearMidConversationHeartbeat()
-          midConversationHeartbeatTimeoutId = setTimeout(() => {
-            failForInactivity()
-          }, midConversationHeartbeatMs)
-        }
-        const noteProgressOutput = () => {
-          if (!sawProgressOutput) {
-            sawProgressOutput = true
-            clearStartupTimeout()
-          }
-          scheduleInactivityTimeout()
-        }
-        const noteMeaningfulOutput = () => {
-          if (!sawMeaningfulOutput) {
-            sawMeaningfulOutput = true
-          }
-          noteProgressOutput()
-          scheduleMidConversationHeartbeat()
-        }
-
-        const cleanup = () => {
-          /* v8 ignore next */
-          if (cleanedUp) return
-          cleanedUp = true
-          clearStartupTimeout()
-          clearInactivityTimeout()
-          clearMidConversationHeartbeat()
-          /* v8 ignore next */
-          if (abortActiveAttempt === cancelAttempt) {
-            abortActiveAttempt = null
-          }
-          unlistenData?.()
-          unlistenDone?.()
-        }
-
-        const settle = (
-          result:
-            | { kind: "done" }
-            | { kind: "error"; message: string; emittedToken: boolean },
-        ) => {
-          if (settled) return
-          settled = true
-          cleanup()
-          resolve(result)
-        }
-
-        abortActiveAttempt = cancelAttempt
-        scheduleStartupTimeout()
-
-        const setupAttempt = async () => {
-          try {
-            const unlistenDataFn = await listen<string>(`claude-cli:${streamId}`, (event) => {
-              // P1-10：后端聚合 payload 按行拆分，逐行走 parse 状态机。
-              for (const line of event.payload.split(/\r?\n/)) {
-                const parsed = parse(line)
-                if (parsed.kind === "token") {
-                  emittedToken = true
-                  noteMeaningfulOutput()
-                  onToken(parsed.text)
-                } else if (parsed.kind === "structured") {
-                  emittedToken = true
-                  noteMeaningfulOutput()
-                  onToken(JSON.stringify(parsed.data))
-                } else if (parsed.kind === "diagnostic") {
-                  noteMeaningfulOutput()
-                  captureStdoutDiagnostic(parsed.text)
-                } else if (parsed.kind === "stderr") {
-                  noteProgressOutput()
-                  captureStdoutDiagnostic(`[stderr] ${parsed.text}`)
-                } else if (parsed.kind === "unknown") {
-                  noteMeaningfulOutput()
-                  captureUnparsed(line)
-                } else if (parsed.kind === "heartbeat") {
-                  noteProgressOutput()
-                }
-              }
-            })
-            if (settled) {
-              unlistenDataFn()
-              return
-            }
-            unlistenData = unlistenDataFn
-
-            const unlistenDoneFn = await listen<{ code: number | null; stderr: string }>(
-              `claude-cli:${streamId}:done`,
-              (event) => {
-                const code = event.payload?.code
-                const stderr = event.payload?.stderr?.trim() ?? ""
-                const stdoutDiagnostic = stdoutDiagnostics.join("\n")
-                const unparsedStdout = unparsedLines.join("\n")
-                if (code !== null && code !== undefined && code !== 0) {
-                  settle({
-                    kind: "error",
-                    message: buildExitError(code, stderr, unparsedStdout, stdoutDiagnostic),
-                    emittedToken,
-                  })
-                } else if (!emittedToken) {
-                  const details = stderr || stdoutDiagnostic.trim() || unparsedStdout.trim()
-                  settle({
-                    kind: "error",
-                    message: details
-                      ? `Claude Code CLI completed but returned no content:\n${details}`
-                      : "Claude Code CLI completed but returned no content. Try running `claude -p` in a terminal to inspect the output, or switch to the Anthropic API in Settings.",
-                    emittedToken,
-                  })
-                } else {
-                  settle({ kind: "done" })
-                }
-              },
-            )
-            if (settled) {
-              unlistenDoneFn()
-              return
-            }
-            unlistenDone = unlistenDoneFn
-            /* v8 ignore next */
-            if (aborted || signal?.aborted) {
-              settle({ kind: "done" })
-              return
-            }
-
-            const payload: SpawnPayload = {
-              streamId,
-              model: config.model,
-              messages,
-              isolateLocalConfig,
-              jsonSchema: overrides?.jsonSchema,
-              retryAttempt: transportRetryAttempt,
-            }
-            await invoke("claude_cli_spawn", payload)
-
-            if (settled || aborted || signal?.aborted) {
-              void invoke("claude_cli_kill", { streamId }).catch((err) => { logger.warn("ClaudeCliTransport", "abort kill failed", { streamId, error: toErrorMessage(err) }) })
-            }
-          } catch (err) {
-            if (settled) return
-            const message = toErrorMessage(err)
-            // v2.8 P1-3：spawn 错误细分（未安装/权限不足/其他）→ 带引导的用户可读信息
-            const spawnKind = classifySpawnError(message)
-            settle({
-              kind: "error",
-              message: buildSpawnErrorGuide(spawnKind, message),
-              emittedToken,
-            })
-          }
-        }
-
-        void setupAttempt()
+      const attemptResult = await runClaudeCliAttempt({
+        streamId,
+        config,
+        messages,
+        isolateLocalConfig,
+        transportRetryAttempt,
+        timeouts,
+        onToken,
+        signal,
+        overrides,
+        isAborted: () => aborted || Boolean(signal?.aborted),
+        onRegisterAbort: (cancel) => {
+          abortActiveAttempt = cancel
+        },
+        onClearAbort: () => {
+          abortActiveAttempt = null
+        },
       })
 
       activeStreamId = null
@@ -671,50 +746,21 @@ export async function streamClaudeCodeCli(
       }
 
       const transportError: TransportError = classifyTransportError(attemptResult)
-
-      if (
-        !attemptResult.emittedToken
-        && !isolateLocalConfig
-        && transportError.kind === "isolation_retry"
-      ) {
+      if (!attemptResult.emittedToken && !isolateLocalConfig && transportError.kind === "isolation_retry") {
         isolateLocalConfig = true
         usedIsolationFallback = true
         continue
       }
 
       const retryDelay = CLAUDE_CLI_RETRY_DELAYS_MS[transportRetryAttempt]
-      const isStallError = transportError.retryable
-      if (
-        !attemptResult.emittedToken
-        && retryDelay !== undefined
-        && isStallError
-      ) {
+      if (!attemptResult.emittedToken && retryDelay !== undefined && transportError.retryable) {
         transportRetryAttempt += 1
         void spoolStalledStreamToDisk(streamId, transportRetryAttempt, attemptResult.message)
-        if (transportRetryAttempt >= 2 && isStallError) {
-          if (hasAnthropicApiKey(config)) {
-            const fallbackNote = "[SessionTransportFallback] Claude Code CLI stalled twice; rerouting to the Anthropic API (HTTP) using your saved API key. The CLI transport will retry on the next request."
-            try {
-              onToken(fallbackNote + "\n\n")
-            } catch (err) {
-              logger.warn("ClaudeCliTransport", "onToken fallback note failed", { error: toErrorMessage(err) })
-            }
-            try {
-              const { streamChat } = await import("./llm-client")
-              const fallbackConfig = { ...config, provider: "anthropic" as const } // stream-chat-allow-raw: CLI stall 回退至 anthropic API，禁止反向回切 claude-code
-              await streamChat(fallbackConfig, messages, callbacks, signal, overrides)
-              return
-            } catch (fallbackErr) {
-              const fallbackMessage = toErrorMessage(fallbackErr)
-              onError(new Error(
-                `SessionTransportFallback to the Anthropic API failed after the CLI stalled twice: ${fallbackMessage}. The CLI transport will retry on the next request.`,
-              ))
-              return
-            }
-          }
+        if (transportRetryAttempt >= 2 && hasAnthropicApiKey(config)) {
+          await attemptAnthropicStallFallback(config, messages, callbacks, signal, overrides)
+          return
         }
-        const shouldContinue = await waitForClaudeCliRetry(retryDelay, signal)
-        if (shouldContinue) continue
+        if (await waitForClaudeCliRetry(retryDelay, signal)) continue
         onDone()
         return
       }

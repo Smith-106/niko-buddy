@@ -140,8 +140,7 @@ export function extractEntitySummary(
 }
 
 function slugFromPath(path: string): string {
-  /* v8 ignore next */
-  const base = path.split("/").pop() ?? path
+  const base = path.slice(path.lastIndexOf("/") + 1)
   return base.replace(/\.md$/, "")
 }
 
@@ -223,7 +222,6 @@ export function buildEntityLinkIndex(summaries: EntitySummary[]): EntityLinkInde
     const byType = new Map<EntityLinkCandidate["type"], EntityLinkCandidate[]>()
     for (const value of values) {
       const sameType = byType.get(value.type) ?? []
-      /* v8 ignore next */
       if (!sameType.some((item) => item.canonicalName === value.canonicalName)) sameType.push(value)
       byType.set(value.type, sameType)
     }
@@ -570,15 +568,13 @@ function buildDetectorUserMessage(summaries: EntitySummary[]): string {
 export function parseDetectorResponse(raw: string): DuplicateGroup[] {
   const jsonText = extractFirstJsonObject(raw)
   if (!jsonText) return []
-  let parsed: unknown
+  let parsed: { groups?: unknown }
   try {
-    parsed = JSON.parse(jsonText)
+    parsed = JSON.parse(jsonText) as { groups?: unknown }
   } catch {
     return []
   }
-  /* v8 ignore next */
-  if (!parsed || typeof parsed !== "object") return []
-  const groupsRaw = (parsed as { groups?: unknown }).groups
+  const groupsRaw = parsed.groups
   if (!Array.isArray(groupsRaw)) return []
 
   const out: DuplicateGroup[] = []
@@ -709,22 +705,16 @@ export async function mergeDuplicateGroup(
     }
   }
   const rewrites: MergeResult["rewrites"] = []
+  const backup: MergeResult["backup"] = req.group.map((page) => ({
+    path: page.path,
+    content: page.content,
+  }))
   for (const page of req.otherWikiPages) {
     const rewritten = rewriteCrossReferences(page.content, slugRedirects)
     if (rewritten !== page.content) {
       rewrites.push({ path: page.path, newContent: rewritten })
+      backup.push({ path: page.path, content: page.content })
     }
-  }
-
-  // 5. Backup: every touched file's PRE-merge content.
-  const backup: MergeResult["backup"] = []
-  for (const page of req.group) {
-    backup.push({ path: page.path, content: page.content })
-  }
-  for (const r of rewrites) {
-    const orig = req.otherWikiPages.find((p) => p.path === r.path)
-    /* v8 ignore next */
-    if (orig) backup.push({ path: orig.path, content: orig.content })
   }
 
   // 6. Pages to delete: every group member except the canonical.

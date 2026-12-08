@@ -352,7 +352,7 @@ export function detectNodeType(label: string): NovelNodeType {
   return "concept"
 }
 
-const NODE_TYPE_TO_TAG: Record<string, string> = {
+const NODE_TYPE_TO_TAG: Record<NovelNodeType, string> = {
   character: "character",
   location: "location",
   organization: "organization",
@@ -394,7 +394,9 @@ function shouldPersistSnapshotNode(node: NovelGraphNode): boolean {
   return isStableEntityType(node.type) && looksLikeStableNovelEntityLabel(node.type, node.label)
 }
 
-function shouldPersistPatchEntry(entry: WikiUpdateEntry): boolean {
+function shouldPersistPatchEntry(
+  entry: WikiUpdateEntry,
+): entry is WikiUpdateEntry & { entryType: "character" | "location" | "organization" | "item" } {
   return isStablePatchEntryType(entry.entryType)
     && looksLikeStableNovelEntityLabel(entry.entryType, entry.title)
 }
@@ -620,12 +622,13 @@ export async function writeSnapshotToWiki(
   const today = new Date().toISOString().split("T")[0]
   const sourceFile = snapshotSourceFileName(canonicalSnapshot.chapterNumber)
 
-  const slugMap = new Map<string, string>()
-  for (const node of nodes) {
+  const nodeEntries = nodes.map((node) => ({
+    node,
     // SEC-001: sanitize LLM-supplied node.label before it becomes a path
     // segment in `${entitiesDir}/${slug}.md` (see sanitizeEntitySlug).
-    slugMap.set(node.id, sanitizeEntitySlug(node.label))
-  }
+    slug: sanitizeEntitySlug(node.label),
+  }))
+  const slugMap = new Map<string, string>(nodeEntries.map(({ node, slug }) => [node.id, slug]))
 
   const relatedMap = new Map<string, Set<string>>()
   for (const edge of edges) {
@@ -654,12 +657,9 @@ export async function writeSnapshotToWiki(
   }
 
   const prepared = await Promise.all(
-    nodes.map(async (node) => {
+    nodeEntries.map(async ({ node, slug }) => {
       try {
-        /* v8 ignore next */
-        const slug = slugMap.get(node.id) ?? sanitizeEntitySlug(nodeIdToSlug(node.id))
-        /* v8 ignore next */
-        const tag = NODE_TYPE_TO_TAG[node.type] ?? "concept"
+        const tag = NODE_TYPE_TO_TAG[node.type]
         // 物理分层：按 tag 路由到 entities/<subdir>/（无子目录映射的类型回退扁平）。
         const filePath = await resolveEntityPath(pp, slug, { forWrite: true, subtype: tag })
         const aliases = node.type === "character"
@@ -673,8 +673,7 @@ export async function writeSnapshotToWiki(
           const otherSlug = e.source === node.id
             ? (slugMap.get(e.target) ?? sanitizeEntitySlug(nodeIdToSlug(e.target)))
             : (slugMap.get(e.source) ?? sanitizeEntitySlug(nodeIdToSlug(e.source)))
-          /* v8 ignore next */
-          const label = NOVEL_RELATION_LABELS[e.relation] ?? e.relation
+          const label = NOVEL_RELATION_LABELS[e.relation]
           return `- [[${otherSlug}]] — ${label}`
         })
 
@@ -724,11 +723,8 @@ export async function writeSnapshotToWiki(
   return writtenPaths
 }
 
-function entryTypeToTag(entryType: string): string {
-  /* v8 ignore next */
-  if (entryType === "timeline") return "timeline-point"
-  /* v8 ignore next */
-  return NODE_TYPE_TO_TAG[entryType] ?? "concept"
+function entryTypeToTag(entryType: NovelNodeType): string {
+  return NODE_TYPE_TO_TAG[entryType]
 }
 
 function formatFieldValue(value: unknown): string {

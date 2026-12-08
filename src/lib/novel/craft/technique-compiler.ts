@@ -42,6 +42,7 @@ import {
   validateNmemSnapshot,
   type NmemSnapshot,
   type NmemSnapshotMemory,
+  type NmemSnapshotSkill,
 } from "./nmem-snapshot"
 
 // ============================================================================
@@ -253,21 +254,8 @@ function buildSkillPackIndex(
   return index
 }
 
-function buildPacks(snapshot: NmemSnapshot): readonly TechniqueRulePack[] {
-  const version = snapshot.snapshotVersion
-  const detailsSkill = snapshot.skills.find((s) => s.skillId === SKILL_DETAILS)
-  const presentSkillIds = new Set(snapshot.skills.map((s) => s.skillId))
-  const presentRuleIds = new Set((snapshot.universalRules ?? []).map((r) => r.ruleId))
-  const attachBindings = (pack: TechniqueRulePack): TechniqueRulePack => {
-    const sourceSkillIds = (PACK_SKILL_BINDINGS[pack.packId] ?? []).filter((id) => presentSkillIds.has(id))
-    const universalRuleIds = (PACK_UNIVERSAL_RULE_BINDINGS[pack.packId] ?? []).filter((id) => presentRuleIds.has(id))
-    return {
-      ...pack,
-      ...(sourceSkillIds.length > 0 ? { sourceSkillIds } : {}),
-      ...(universalRuleIds.length > 0 ? { universalRuleIds } : {}),
-    }
-  }
-  const basePacks: TechniqueRulePack[] = [
+function buildCoreNarrativePacks(version: number): TechniqueRulePack[] {
+  return [
     {
       packId: "craft.wish-motive-action",
       techniqueName: "愿望—动机—行动范式",
@@ -349,6 +337,11 @@ function buildPacks(snapshot: NmemSnapshot): readonly TechniqueRulePack[] {
         },
       ],
     },
+  ]
+}
+
+function buildCharacterAndHookPacks(version: number): TechniqueRulePack[] {
+  return [
     {
       packId: "craft.mckee-eight-fundamentals",
       techniqueName: "麦基主人公八项基本素质",
@@ -437,6 +430,14 @@ function buildPacks(snapshot: NmemSnapshot): readonly TechniqueRulePack[] {
         },
       ],
     },
+  ]
+}
+
+function buildOpeningAndDetailsPacks(
+  version: number,
+  detailsSkill: NmemSnapshotSkill | undefined,
+): TechniqueRulePack[] {
+  return [
     {
       packId: "craft.opening-hook-promise",
       techniqueName: "开篇承诺与投稿禁忌",
@@ -524,6 +525,27 @@ function buildPacks(snapshot: NmemSnapshot): readonly TechniqueRulePack[] {
         },
       ],
     },
+  ]
+}
+
+function buildPacks(snapshot: NmemSnapshot): readonly TechniqueRulePack[] {
+  const version = snapshot.snapshotVersion
+  const detailsSkill = snapshot.skills.find((s) => s.skillId === SKILL_DETAILS)
+  const presentSkillIds = new Set(snapshot.skills.map((s) => s.skillId))
+  const presentRuleIds = new Set((snapshot.universalRules ?? []).map((r) => r.ruleId))
+  const attachBindings = (pack: TechniqueRulePack): TechniqueRulePack => {
+    const sourceSkillIds = (PACK_SKILL_BINDINGS[pack.packId] ?? []).filter((id) => presentSkillIds.has(id))
+    const universalRuleIds = (PACK_UNIVERSAL_RULE_BINDINGS[pack.packId] ?? []).filter((id) => presentRuleIds.has(id))
+    return {
+      ...pack,
+      ...(sourceSkillIds.length > 0 ? { sourceSkillIds } : {}),
+      ...(universalRuleIds.length > 0 ? { universalRuleIds } : {}),
+    }
+  }
+  const basePacks: TechniqueRulePack[] = [
+    ...buildCoreNarrativePacks(version),
+    ...buildCharacterAndHookPacks(version),
+    ...buildOpeningAndDetailsPacks(version, detailsSkill),
   ]
   return basePacks.map(attachBindings)
 }

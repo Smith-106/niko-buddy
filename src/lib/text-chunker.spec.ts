@@ -510,4 +510,12 @@ describe("invariants", () => {
     expect(chunks.length).toBeGreaterThan(2)
     expect(chunks[0].text).toContain(shortPara)
   })
+
+  it("coalesces a short intro preamble with the following first heading section", () => {
+    const doc = "Short preamble before headings.\n\n# First Heading\nOpening content."
+    const chunks = chunkMarkdown(doc, { targetChars: 500, maxChars: 800, minChars: 200, overlapChars: 0 })
+    expect(chunks).toHaveLength(1)
+    expect(chunks[0].headingPath).toBe("# First Heading")
+    expect(chunks[0].text).toContain("Short preamble before headings.")
+  })
 })

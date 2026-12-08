@@ -2607,4 +2607,26 @@ describe("KnowledgeTree — U4-02 章节重命名/移卷协调与围栏", () => 
     mocks.fileExists.mockImplementation(async (p: string) => p === "/dir/README")
     await expect(getUniquePagePath("/dir", "README", "/dir/other")).resolves.toBe("/dir/README-2")
   })
+
+  it("BatchExtractScopeDialog 扫描未落定即卸载时不回填状态（cancelled 守卫）", async () => {
+    const scanResult = {
+      total: 1,
+      chapters: [1],
+      pending: [],
+      errors: [],
+      paths: {},
+      excluded: { invalid: 0, nonFinal: 0, unreadable: 0, duplicateChapters: [], duplicateChapterPaths: {} },
+    }
+    let resolveScan!: (value: typeof scanResult) => void
+    mocks.scanBackfill.mockImplementationOnce(
+      () => new Promise<typeof scanResult>((resolve) => { resolveScan = resolve }),
+    )
+    const view = render(<BatchExtractScopeDialog open projectPath="/proj" onClose={vi.fn()} />)
+    await waitFor(() => expect(mocks.scanBackfill).toHaveBeenCalledWith("/proj"))
+    view.unmount()
+    await act(async () => {
+      resolveScan(scanResult)
+      await Promise.resolve()
+    })
+  })
 })

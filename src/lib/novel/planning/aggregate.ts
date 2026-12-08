@@ -159,39 +159,31 @@ function sourceOk<TData>(source: PlanSource<TData> | undefined): source is { sta
   return source?.status === "ok"
 }
 
-/**
- * 组合确定性数据为本章计划视图（同步纯函数）。
- * 排序：伏笔 critical→warning→normal 且同级别按 chaptersSincePlanted 降序；
- * 角色按 lastSeenChapter 升序（最久未出场在前）；支线活跃未终结在前、Falling 置顶。
- * 四新维（P2-IMP-11）逐维 topN + 逐维字符预算封顶，单维不可用只标该维。
- */
-export function buildChapterPlanView(
-  input: ChapterPlanInput,
-  options: ChapterPlanOptions = {},
-): ChapterPlanView {
-  const foreshadowingTopN = options.foreshadowingTopN ?? 8
-  const charactersTopN = options.charactersTopN ?? 12
-  const dormantThreshold = options.dormantThreshold ?? 10
-  const staleThreshold = options.foreshadowStaleThreshold ?? 5
-
-  // 伏笔债务
-  const report = analyzeForeshadowingDebt(input.foreshadowing, input.currentChapter)
-  const overdueFindings = findOverdueForeshadowing(input.foreshadowing, input.currentChapter, {
+function buildForeshadowingSlice(
+  foreshadowing: ForeshadowingStore,
+  currentChapter: number,
+  topN: number,
+  staleThreshold: number,
+) {
+  const report = analyzeForeshadowingDebt(foreshadowing, currentChapter)
+  const overdueFindings = findOverdueForeshadowing(foreshadowing, currentChapter, {
     foreshadowStaleThreshold: staleThreshold,
   })
+  const rank = { critical: 0, warning: 1, normal: 2 } as const
   const sortedDebt = [...report.items]
-    .sort((a, b) => {
-      const rank = { critical: 0, warning: 1, normal: 2 } as const
-      const rankDiff = rank[a.debtLevel] - rank[b.debtLevel]
-      if (rankDiff !== 0) return rankDiff
-      return b.chaptersSincePlanted - a.chaptersSincePlanted
-    })
-    .slice(0, foreshadowingTopN)
+    .sort((a, b) => rank[a.debtLevel] - rank[b.debtLevel] || b.chaptersSincePlanted - a.chaptersSincePlanted)
+    .slice(0, topN)
+  return {
+    slice: { status: "ok" as const, report: { ...report, items: sortedDebt }, overdueFindings },
+    debtScore: report.debtScore,
+    criticalForeshadowing: report.items.filter((i) => i.debtLevel === "critical").length,
+  }
+}
 
-  // 角色出场
+function buildCharactersSlice(input: ChapterPlanInput, topN: number, dormantThreshold: number) {
   const outlineKeywords = input.chapterOutline ? extractOutlineKeywords(input.chapterOutline) : []
   const appearanceMap = new Map(input.appearances.map((a) => [a.character, a.chapters]))
-  const characterItems: CharacterPlanItem[] = input.characterStates.characters
+  const items: CharacterPlanItem[] = input.characterStates.characters
     .map((c) => {
       const chapters = appearanceMap.get(c.characterName) ?? []
       // 取 store 与快照出场索引的较新者（store.lastSeenChapter 可能滞后于快照）
@@ -215,21 +207,36 @@ export function buildChapterPlanView(
       if (a.inCurrentOutline !== b.inCurrentOutline) return a.inCurrentOutline ? -1 : 1
       return (a.lastSeenChapter ?? Number.MAX_SAFE_INTEGER) - (b.lastSeenChapter ?? Number.MAX_SAFE_INTEGER)
     })
-    .slice(0, charactersTopN)
-
-  // 支线推进
-  const threadItems = deriveAllThreadArcStates(input.subplots, input.currentChapter)
-  const openCount = countOpenThreadArcs(threadItems)
-  const sortedThreads = [...threadItems].sort((a, b) => {
-    const rank = { Falling: 0, Climax: 1, Rising: 2, Setup: 3, Resolved: 4, Unresolved: 5 } as const
-    return rank[a.arcState] - rank[b.arcState]
-  })
-
-  const charactersDue = characterItems.filter(
+    .slice(0, topN)
+  const charactersDue = items.filter(
     (c) => !c.inCurrentOutline && c.chaptersSinceSeen !== undefined && c.chaptersSinceSeen >= dormantThreshold,
   ).length
+  return { slice: { status: "ok" as const, items }, charactersDue }
+}
 
-  // ---- P2-IMP-11 四新维 ----
+function buildThreadsSlice(subplots: Subplot[], currentChapter: number) {
+  const threadItems = deriveAllThreadArcStates(subplots, currentChapter)
+  const openCount = countOpenThreadArcs(threadItems)
+  const rank = { Falling: 0, Climax: 1, Rising: 2, Setup: 3, Resolved: 4, Unresolved: 5 } as const
+  const items = [...threadItems].sort((a, b) => rank[a.arcState] - rank[b.arcState])
+  return { slice: { status: "ok" as const, items, openCount }, openCount }
+}
+
+function buildPovDimensionSlice<TData, TItem>(
+  pov: string,
+  source: PlanSource<TData> | undefined,
+  unavailableReason: string,
+  items: readonly TItem[],
+  topN: number,
+  charBudget: number,
+  render: (item: TItem) => string,
+): PlanDimensionSlice<TItem> {
+  if (!pov) return degradedDimension<TItem>("视角未声明（分章视角数据源待接入）")
+  if (!sourceOk(source)) return degradedDimension<TItem>(unavailableReason)
+  return { status: "ok", ...capDimension(items, topN, charBudget, render) }
+}
+
+function buildProcessDimensionSlices(input: ChapterPlanInput, options: ChapterPlanOptions) {
   const charBudget = Math.max(0, options.dimensionCharBudget ?? PLAN_DIMENSION_CHAR_BUDGET)
   const pov = (input.povCharacter ?? "").trim()
   // 单一可见性契约：缺失源以空 store 中性兜底（各维状态另按自身源可用性标注）。
@@ -251,51 +258,34 @@ export function buildChapterPlanView(
       )
     : null
 
-  const cognitionSlice: PlanDimensionSlice<string> = !pov
-    ? degradedDimension<string>("视角未声明（分章视角数据源待接入）")
-    : !sourceOk(input.cognition)
-      ? degradedDimension<string>("认知数据源不可用")
-      : {
-          status: "ok",
-          ...capDimension(
-            visibility?.doesNotKnow ?? [],
-            options.cognitionTopN ?? PLAN_DIMENSION_TOP_N.cognition,
-            charBudget,
-            (fact) => fact,
-          ),
-        }
-
-  const encounterSlice: PlanDimensionSlice<string> = !pov
-    ? degradedDimension<string>("视角未声明（分章视角数据源待接入）")
-    : !sourceOk(input.encounterMatrix)
-      ? degradedDimension<string>("见面矩阵数据源不可用")
-      : {
-          status: "ok",
-          ...capDimension(
-            visibility?.metBefore ?? [],
-            options.encounterTopN ?? PLAN_DIMENSION_TOP_N.encounter,
-            charBudget,
-            (name) => name,
-          ),
-        }
-
-  const particlesSlice: PlanDimensionSlice<ParticlePlanItem> = !pov
-    ? degradedDimension<ParticlePlanItem>("视角未声明（分章视角数据源待接入）")
-    : !sourceOk(input.particles)
-      ? degradedDimension<ParticlePlanItem>("粒子账本数据源不可用")
-      : {
-          status: "ok",
-          ...capDimension(
-            (visibility?.particles ?? []).map(
-              (p): ParticlePlanItem => ({ kind: p.kind, name: p.name, state: p.state }),
-            ),
-            options.particlesTopN ?? PLAN_DIMENSION_TOP_N.particles,
-            charBudget,
-            (p) => `[${p.kind}] ${p.name} → ${p.state}`,
-          ),
-        }
-
-  const stateDeltaSlice: PlanDimensionSlice<StateDeltaPlanItem> = !sourceOk(input.chapterSummaries)
+  const cognition = buildPovDimensionSlice(
+    pov,
+    input.cognition,
+    "认知数据源不可用",
+    visibility?.doesNotKnow ?? [],
+    options.cognitionTopN ?? PLAN_DIMENSION_TOP_N.cognition,
+    charBudget,
+    (fact) => fact,
+  )
+  const encounter = buildPovDimensionSlice(
+    pov,
+    input.encounterMatrix,
+    "见面矩阵数据源不可用",
+    visibility?.metBefore ?? [],
+    options.encounterTopN ?? PLAN_DIMENSION_TOP_N.encounter,
+    charBudget,
+    (name) => name,
+  )
+  const particles = buildPovDimensionSlice(
+    pov,
+    input.particles,
+    "粒子账本数据源不可用",
+    (visibility?.particles ?? []).map((p): ParticlePlanItem => ({ kind: p.kind, name: p.name, state: p.state })),
+    options.particlesTopN ?? PLAN_DIMENSION_TOP_N.particles,
+    charBudget,
+    (p) => `[${p.kind}] ${p.name} → ${p.state}`,
+  )
+  const recentStateDeltas: PlanDimensionSlice<StateDeltaPlanItem> = !sourceOk(input.chapterSummaries)
     ? degradedDimension<StateDeltaPlanItem>("章节摘要数据源不可用")
     : {
         status: "ok",
@@ -306,36 +296,47 @@ export function buildChapterPlanView(
           (d) => `第${d.chapter}章 [${d.kind}] ${d.entity}：${d.change}`,
         ),
       }
+  return { povCharacter: pov, cognition, recentStateDeltas, encounter, particles }
+}
+
+/**
+ * 组合确定性数据为本章计划视图（同步纯函数）。
+ * 排序：伏笔 critical→warning→normal 且同级别按 chaptersSincePlanted 降序；
+ * 角色按 lastSeenChapter 升序（最久未出场在前）；支线活跃未终结在前、Falling 置顶。
+ * 四新维（P2-IMP-11）逐维 topN + 逐维字符预算封顶，单维不可用只标该维。
+ */
+export function buildChapterPlanView(
+  input: ChapterPlanInput,
+  options: ChapterPlanOptions = {},
+): ChapterPlanView {
+  const foreshadow = buildForeshadowingSlice(
+    input.foreshadowing,
+    input.currentChapter,
+    options.foreshadowingTopN ?? 8,
+    options.foreshadowStaleThreshold ?? 5,
+  )
+  const characters = buildCharactersSlice(
+    input,
+    options.charactersTopN ?? 12,
+    options.dormantThreshold ?? 10,
+  )
+  const threads = buildThreadsSlice(input.subplots, input.currentChapter)
+  const processDims = buildProcessDimensionSlices(input, options)
 
   return {
     chapterNumber: input.currentChapter,
     generatedAt: new Date().toISOString(),
-    foreshadowing: {
-      status: "ok",
-      report: { ...report, items: sortedDebt },
-      overdueFindings,
-    },
-    characters: {
-      status: "ok",
-      items: characterItems,
-    },
-    threads: {
-      status: "ok",
-      items: sortedThreads,
-      openCount,
-    },
+    foreshadowing: foreshadow.slice,
+    characters: characters.slice,
+    threads: threads.slice,
     summary: {
-      debtScore: report.debtScore,
-      criticalForeshadowing: report.items.filter((i) => i.debtLevel === "critical").length,
-      openThreads: openCount,
-      charactersDue,
+      debtScore: foreshadow.debtScore,
+      criticalForeshadowing: foreshadow.criticalForeshadowing,
+      openThreads: threads.openCount,
+      charactersDue: characters.charactersDue,
     },
     // P2-IMP-11 四新维（IO 层恒填充；POV 未声明时三维 degraded + 一维 ok）
-    povCharacter: pov,
-    cognition: cognitionSlice,
-    recentStateDeltas: stateDeltaSlice,
-    encounter: encounterSlice,
-    particles: particlesSlice,
+    ...processDims,
   }
 }
 

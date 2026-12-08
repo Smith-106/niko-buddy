@@ -548,6 +548,14 @@ describe("SnapshotViewer", () => {
     const closeButton = document.querySelector('[aria-label]') // fallback
     expect(closeButton).not.toBeNull()
   })
+
+  it("handles unmount cleanly when document.activeElement was null on mount", async () => {
+    const activeSpy = vi.spyOn(document, "activeElement", "get").mockReturnValue(null)
+    const view = render(<SnapshotViewer projectPath="/project" chapterNumber={1} onClose={() => {}} />)
+    await screen.findByText("第{{number}}章快照::{\"number\":1}")
+    view.unmount()
+    activeSpy.mockRestore()
+  })
 })
 
 describe("HistoryEntryRow", () => {
@@ -593,5 +601,9 @@ describe("SnapshotDiffModal", () => {
     fireEvent.pointerDown(overlay)
     fireEvent.click(overlay)
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+
+    onClose.mockClear()
+    fireEvent.pointerDown(screen.getByTestId("monaco-diff"))
+    expect(onClose).not.toHaveBeenCalled()
   })
 })

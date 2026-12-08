@@ -559,6 +559,31 @@ describe("useAntigravityAcpSessionActions — 全分支覆盖", () => {
     await act(async () => hFail.result.current.handleHandOffToReviewerSlot())
     expect(pHandoffFail.setAuthRequired).toHaveBeenCalledWith(true)
     expect(pHandoffFail.setError).toHaveBeenCalled()
+
+    // handoff 未连接/空工作目录早退 + 无 MCP 新建 reviewer 会话分支
+    mocks.createAntigravityAcpSession.mockClear()
+    const hNotConn = renderHook(() => useAntigravityAcpSessionActions(createSessionParams({ connected: false })))
+    await act(async () => hNotConn.result.current.handleHandOffToReviewerSlot())
+    expect(mocks.createAntigravityAcpSession).not.toHaveBeenCalled()
+
+    const pNoWs = createSessionParams({ workspacePath: "   " })
+    const hNoWs = renderHook(() => useAntigravityAcpSessionActions(pNoWs))
+    await act(async () => hNoWs.result.current.handleHandOffToReviewerSlot())
+    expect(pNoWs.setError).toHaveBeenCalledWith("antigravityAcp.workspaceRequired")
+
+    mocks.createAntigravityAcpSession.mockResolvedValueOnce(makeSessionResult({ attachedLocalMcp: false }))
+    const pNoMcp = createSessionParams({
+      project: { id: "proj-1", path: "C:/proj", name: "Proj" },
+      slots: createInitialDataState().slots,
+      fetchMcpStatus: vi.fn(async () => null),
+    })
+    const hNoMcp = renderHook(() => useAntigravityAcpSessionActions(pNoMcp))
+    await act(async () => hNoMcp.result.current.handleHandOffToReviewerSlot())
+    expect(pNoMcp.applySessionCreated).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.stringContaining("reviewerStartedNoMcp"),
+      "reviewer",
+    )
   })
 
   it("WriterPlugin 同步/全局安装、ConnectAndStart(non-writer)、PickWorkspace 与 ConfigChange", async () => {
@@ -686,6 +711,22 @@ describe("useAntigravityAcpSessionActions — 全分支覆盖", () => {
     mocks.setAntigravityAcpConfigOption.mockRejectedValueOnce(new Error("cfg err"))
     await act(async () => hConnStart.result.current.handleConfigChange("model", "pro"))
     expect(pConnStart.setError).toHaveBeenCalledWith("cfg err")
+
+    // handleRebuildSessionWithMcp: getAntigravityAcpStatus 拒收时不阻断创建会话（console.warn 兜底）
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      mocks.disconnectAntigravityAcp.mockResolvedValueOnce(undefined)
+      mocks.connectAntigravityAcp.mockResolvedValueOnce(makeStatus({ httpMcpEnabled: true }))
+      mocks.createAntigravityAcpSession.mockResolvedValueOnce(makeSessionResult({ attachedLocalMcp: true }))
+      mocks.getAntigravityAcpStatus.mockRejectedValueOnce(new Error("status warn test"))
+      const pStatusFail = createSessionParams({ connected: false })
+      const hStatusFail = renderHook(() => useAntigravityAcpSessionActions(pStatusFail))
+      await act(async () => hStatusFail.result.current.handleRebuildSessionWithMcp())
+      expect(pStatusFail.applySessionCreated).toHaveBeenCalled()
+      expect(warnSpy).toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })
 

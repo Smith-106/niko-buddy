@@ -106,7 +106,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
 
   useEffect(() => {
     if (!projectPath) return
-    void runActionRef.current(refreshRef.current, "角色灵魂加载失败，请稍后重试")
+    void runActionRef.current(() => refreshRef.current(projectPath), "角色灵魂加载失败，请稍后重试")
   }, [projectPath])
 
   const selectedRef = useRef(selected)
@@ -129,14 +129,12 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
     setShowCustomEditor(false)
   }, [hideSidebar, storedSelectedSoulId, storedSelectedSoulSection])
 
-  async function refresh() {
-    /* v8 ignore next */
-    if (!project) return
-    const requestPath = project.path
+  async function refresh(targetPath: string) {
+    const requestPath = targetPath
     const [loaded, loadedCharacters, loadedBindings] = await Promise.all([
-      listCharacterAuras(project.path),
-      listBindableNovelCharacters(project.path),
-      getCharacterAuraBindings(project.path),
+      listCharacterAuras(targetPath),
+      listBindableNovelCharacters(targetPath),
+      getCharacterAuraBindings(targetPath),
     ])
     // 项目已切换：丢弃过期响应，避免旧项目数据覆盖新项目状态。
     if (projectPathRef.current !== requestPath) return
@@ -200,7 +198,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
           setMessage(`${progress.stage}（${progress.step}/${progress.total}）：${progress.detail}`)
         },
       })
-      await refresh()
+      await refresh(project.path)
       updateSection("custom")
       setMode("edit")
       setShowCustomEditor(false)
@@ -220,7 +218,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
     if (!project || !selected || selected.builtIn || !form.name.trim() || blockWhileGenerating()) return
     await runAction(async () => {
       const updated = await updateCustomCharacterAura(project.path, selected.id, buildUpdatePayload(form))
-      await refresh()
+      await refresh(project.path)
       updateSelectedId(updated.id)
       setShowCustomEditor(false)
       await refreshProjectState(project.path)
@@ -228,9 +226,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
     }, "自定义灵魂更新失败，请检查项目文件权限后重试")
   }
 
-  async function handleDelete(targetAura?: CharacterAura) {
-    /* v8 ignore next */
-    const aura = targetAura ?? selected
+  async function handleDelete(aura: CharacterAura | null) {
     /* v8 ignore next */
     if (!project || !aura || aura.builtIn || blockWhileGenerating()) return
     if (!(await requestConfirm(`删除「${aura.name}」这个自定义灵魂？删除后会同时移除相关绑定关系。`))) return
@@ -239,24 +235,22 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
       setForm(EMPTY_FORM)
       setMode("create")
       setShowCustomEditor(false)
-      await refresh()
+      await refresh(project.path)
       await refreshProjectState(project.path)
       setMessage("自定义灵魂已删除")
     }, "自定义灵魂删除失败，请检查项目文件权限后重试")
   }
 
-  async function handleForkBuiltInAura(sourceAura: CharacterAura) {
-    /* v8 ignore next */
-    if (!project || blockWhileGenerating()) return
+  async function handleForkBuiltInAura(targetProjectPath: string, sourceAura: CharacterAura) {
     await runAction(async () => {
-      const forked = await forkBuiltInCharacterAura(project.path, sourceAura)
-      await refresh()
+      const forked = await forkBuiltInCharacterAura(targetProjectPath, sourceAura)
+      await refresh(targetProjectPath)
       updateSection("custom")
       updateSelectedId(forked.id)
       setForm(formFromAura(forked))
       setMode("edit")
       setShowCustomEditor(true)
-      await refreshProjectState(project.path)
+      await refreshProjectState(targetProjectPath)
       setMessage(`已基于「${sourceAura.name}」零消耗克隆「${forked.name}」，现在可直接微调。`)
     }, "克隆内置灵魂失败，请检查项目写入权限后重试")
   }
@@ -274,7 +268,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
         auraId: selected.id,
         aliases: aliases.length > 0 ? aliases : undefined,
       })
-      await refresh()
+      await refresh(project.path)
       bumpDataVersion()
       setMessage(`已将「${selected.name}」绑定到人物「${characterName.trim()}」`)
       setCharacterAliases("")
@@ -285,7 +279,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
     if (!project || !selected || blockWhileGenerating()) return
     await runAction(async () => {
       await unbindCharacterAura(project.path, targetCharacterName, selected.id)
-      await refresh()
+      await refresh(project.path)
       bumpDataVersion()
       setMessage(`已取消“${targetCharacterName}”与“${selected.name}”的绑定`)
     }, "取消绑定失败，请稍后重试")
@@ -351,8 +345,6 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
   }
 
   function handleSelectBuiltInSection() {
-    /* v8 ignore next */
-    if (blockWhileGenerating()) return
     updateSection("builtIn")
     setShowCustomEditor(false)
     if (!selected?.builtIn && builtInAuras[0]) {
@@ -361,8 +353,6 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
   }
 
   function handleSelectCustomSection() {
-    /* v8 ignore next */
-    if (blockWhileGenerating()) return
     updateSection("custom")
     setShowCustomEditor(false)
     if ((selected?.builtIn ?? true) && customAuras[0]) {
@@ -371,18 +361,14 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
   }
 
   function handleStartCreatingCustomAura() {
-    /* v8 ignore next */
-    if (blockWhileGenerating()) return
     updateSection("custom")
     setMode("create")
     setForm(EMPTY_FORM)
     setShowCustomEditor(true)
   }
 
-  function handleStartEditingCustomAura() {
-    /* v8 ignore next */
-    if (!selected || selected.builtIn || blockWhileGenerating()) return
-    setForm(formFromAura(selected))
+  function handleStartEditingCustomAura(aura: CharacterAura) {
+    setForm(formFromAura(aura))
     setMode("edit")
     setShowCustomEditor(true)
   }
@@ -475,8 +461,6 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
               type="button"
               disabled={isGeneratingCustomAura}
               onClick={() => {
-                /* v8 ignore next */
-                if (blockWhileGenerating()) return
                 updateSelectedId(aura.id)
                 if (!aura.builtIn) setShowCustomEditor(false)
               }}
@@ -627,7 +611,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
                 setForm={setForm}
                 onCreate={handleCreate}
                 onUpdate={handleUpdate}
-                onDelete={() => void handleDelete(selected ?? undefined)}
+                onDelete={() => void handleDelete(selected)}
                 onCancel={() => setShowCustomEditor(false)}
                 mode={mode}
                 editing={Boolean(selected && !selected.builtIn)}
@@ -638,7 +622,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
               <AuraDetails
                 aura={selected}
                 badgeLabel="自定义灵魂"
-                onEdit={handleStartEditingCustomAura}
+                onEdit={() => handleStartEditingCustomAura(selected)}
                 onDelete={() => void handleDelete(selected)}
                 actionsDisabled={isGeneratingCustomAura}
               />
@@ -651,7 +635,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
             <AuraDetails
               aura={selected}
               badgeLabel="内置灵魂"
-              onFork={project ? () => void handleForkBuiltInAura(selected) : undefined}
+              onFork={project ? () => void handleForkBuiltInAura(project.path, selected) : undefined}
               actionsDisabled={isGeneratingCustomAura}
             />
           ) : null}

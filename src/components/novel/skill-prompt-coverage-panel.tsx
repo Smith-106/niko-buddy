@@ -22,6 +22,162 @@ export interface SkillPromptCoveragePanelProps {
   readonly coverage?: SkillPromptCoverage
 }
 
+function SkillCoverageList({ skills }: { skills: SkillPromptCoverage["skills"] }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <p className="text-xs font-medium text-foreground">{`技能（${skills.length}）`}</p>
+      <ul className="flex flex-col gap-1">
+        {skills.map((row) => (
+          <li
+            key={row.id}
+            data-testid={`skill-prompt-row-${row.id}`}
+            className="rounded border border-border px-2 py-1"
+          >
+            <p className="text-xs text-foreground">
+              {`${row.name} · ${row.builtIn ? "内建" : "项目"}`}
+              <span className="sr-only">{row.id}</span>
+              {row.enabled ? "" : " · 已停用"}
+              {row.isDefault ? " · 当前默认" : ""}
+              {row.isFactoryDefault ? " · 出厂默认" : ""}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {`声明阶段 ${row.coveredStageCount} 个`}
+              <span className="sr-only">{`stage ${row.declaredStages.join(" ")}`}</span>
+            </p>
+            <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+              <li
+                data-testid={
+                  row.promptKeyCount === null
+                    ? `skill-prompt-na-prompt-keys-${row.id}`
+                    : `skill-prompt-prompt-keys-${row.id}`
+                }
+              >
+                {row.promptKeyCount === null
+                  ? (
+                    <>
+                      不适用：没有关联的提示词键，不猜测。
+                      <span className="sr-only">N/A：关联的提示词键数量（DeAiSkill 无 prompt 键字段，无关联真源，不猜测）</span>
+                    </>
+                  )
+                  : `关联提示词键 ${row.promptKeyCount} 个`}
+              </li>
+            </ul>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function PromptKeyCoverageList({ resolved }: { resolved: SkillPromptCoverage }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <p className="text-xs font-medium text-foreground">
+        {`提示词键（${resolved.promptKeys.length}）：${resolved.associationSourceDeclared ? `未覆盖 ${resolved.uncoveredPromptKeys.length} · 有覆盖 ${resolved.coveredPromptKeyCount}` : "未覆盖和有覆盖都不适用（没有关联记录）"}`}
+        <span className="sr-only">
+          {resolved.associationSourceDeclared
+            ? `uncovered ${resolved.uncoveredPromptKeys.length}`
+            : "uncovered/有覆盖 N/A（无关联真源）"}
+        </span>
+      </p>
+      {resolved.promptKeys.length === 0 ? (
+        <p className="text-xs text-muted-foreground" data-testid="skill-prompt-keys-empty">
+          提示词键全集为空：没有可展示的行（不造行假装统计过）。
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-0.5">
+          {resolved.promptKeys.map((row) => (
+            <li key={row.key} data-testid={`skill-prompt-key-${row.key}`} className="text-xs">
+              <span className="text-foreground">{row.key}</span>
+              <span
+                data-testid={
+                  resolved.associationSourceDeclared
+                    ? row.uncovered
+                      ? `skill-prompt-uncovered-${row.key}`
+                      : `skill-prompt-covered-${row.key}`
+                    : `skill-prompt-na-${row.key}`
+                }
+                data-coverage-state={
+                  resolved.associationSourceDeclared ? (row.uncovered ? "uncovered" : "covered") : "na"
+                }
+                className="text-muted-foreground"
+              >
+                {!resolved.associationSourceDeclared ? (
+                  <>
+                    {" · 覆盖状态不适用（没有关联记录，不逐条判断）"}
+                    <span className="sr-only"> · 覆盖状态 N/A（无关联真源，不逐条断言 uncovered）</span>
+                  </>
+                ) : row.uncovered ? (
+                  <>
+                    {" · 未覆盖（没有技能或钩子关联）"}
+                    <span className="sr-only"> uncovered</span>
+                  </>
+                ) : (
+                  <>
+                    {" · 已覆盖"}
+                    <span className="sr-only">{` covered（skill：${row.associatedSkillIds.join(" ") || "无"} · hook：${row.associatedHookIds.join(" ") || "无"}）`}</span>
+                  </>
+                )}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function HookCoverageList({ hooks }: { hooks: SkillPromptCoverage["hooks"] }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <p className="text-xs font-medium text-foreground">{`钩子（${hooks.length}）`}</p>
+      {hooks.length === 0 ? (
+        <p className="text-xs text-muted-foreground" data-testid="skill-prompt-hooks-empty">
+          当前钩子注册表没有声明任何钩子（默认注册表为空，不造行假装统计过）。
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-1">
+          {hooks.map((hook) => (
+            <li
+              key={hook.id}
+              data-testid={`skill-prompt-hook-${hook.id}`}
+              className="rounded border border-border px-2 py-1"
+            >
+              <p className="text-xs text-foreground">
+                {hook.title}
+                <span className="sr-only">{hook.id}</span>
+                {hook.enabled ? "" : " · 未启用"}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {`声明阶段 ${hook.stages.length} 个`}
+                <span className="sr-only">{`stage ${hook.stages.join(" ")}`}</span>
+              </p>
+              <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+                <li
+                  data-testid={
+                    hook.promptKeyCount === null
+                      ? `skill-prompt-na-hook-prompt-keys-${hook.id}`
+                      : `skill-prompt-hook-prompt-keys-${hook.id}`
+                  }
+                >
+                  {hook.promptKeyCount === null
+                    ? (
+                      <>
+                        不适用：没有关联的提示词键，不猜测。
+                        <span className="sr-only">N/A：关联的提示词键数量（NovelSkillHook 无 prompt 键字段，无关联真源，不猜测）</span>
+                      </>
+                    )
+                    : `关联提示词键 ${hook.promptKeyCount} 个`}
+                </li>
+              </ul>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 export function SkillPromptCoveragePanel({ coverage }: SkillPromptCoveragePanelProps) {
   const resolved = useMemo(() => coverage ?? buildSkillPromptCoverage(), [coverage])
 
@@ -41,149 +197,9 @@ export function SkillPromptCoveragePanel({ coverage }: SkillPromptCoveragePanelP
         只列出已经登记的内容：不按关键词猜测技能和提示词的关联、不读盘、不执行钩子；缺资料的格子写不适用。
       </p>
 
-      <div className="flex flex-col gap-1">
-        <p className="text-xs font-medium text-foreground">{`技能（${resolved.skills.length}）`}</p>
-        <ul className="flex flex-col gap-1">
-          {resolved.skills.map((row) => (
-            <li
-              key={row.id}
-              data-testid={`skill-prompt-row-${row.id}`}
-              className="rounded border border-border px-2 py-1"
-            >
-              <p className="text-xs text-foreground">
-                {`${row.name} · ${row.builtIn ? "内建" : "项目"}`}
-                <span className="sr-only">{row.id}</span>
-                {row.enabled ? "" : " · 已停用"}
-                {row.isDefault ? " · 当前默认" : ""}
-                {row.isFactoryDefault ? " · 出厂默认" : ""}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {`声明阶段 ${row.coveredStageCount} 个`}
-                <span className="sr-only">{`stage ${row.declaredStages.join(" ")}`}</span>
-              </p>
-              <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
-                <li
-                  data-testid={
-                    row.promptKeyCount === null
-                      ? `skill-prompt-na-prompt-keys-${row.id}`
-                      : `skill-prompt-prompt-keys-${row.id}`
-                  }
-                >
-                  {row.promptKeyCount === null
-                    ? (
-                      <>
-                        不适用：没有关联的提示词键，不猜测。
-                        <span className="sr-only">N/A：关联的提示词键数量（DeAiSkill 无 prompt 键字段，无关联真源，不猜测）</span>
-                      </>
-                    )
-                    : `关联提示词键 ${row.promptKeyCount} 个`}
-                </li>
-              </ul>
-            </li>
-          ))}
-        </ul>
-      </div>
-
-      <div className="flex flex-col gap-1">
-        <p className="text-xs font-medium text-foreground">
-          {`提示词键（${resolved.promptKeys.length}）：${resolved.associationSourceDeclared ? `未覆盖 ${resolved.uncoveredPromptKeys.length} · 有覆盖 ${resolved.coveredPromptKeyCount}` : "未覆盖和有覆盖都不适用（没有关联记录）"}`}
-          <span className="sr-only">
-            {resolved.associationSourceDeclared
-              ? `uncovered ${resolved.uncoveredPromptKeys.length}`
-              : "uncovered/有覆盖 N/A（无关联真源）"}
-          </span>
-        </p>
-        {resolved.promptKeys.length === 0 ? (
-          <p className="text-xs text-muted-foreground" data-testid="skill-prompt-keys-empty">
-            提示词键全集为空：没有可展示的行（不造行假装统计过）。
-          </p>
-        ) : (
-          <ul className="flex flex-col gap-0.5">
-            {resolved.promptKeys.map((row) => (
-              <li key={row.key} data-testid={`skill-prompt-key-${row.key}`} className="text-xs">
-                <span className="text-foreground">{row.key}</span>
-                <span
-                  data-testid={
-                    resolved.associationSourceDeclared
-                      ? row.uncovered
-                        ? `skill-prompt-uncovered-${row.key}`
-                        : `skill-prompt-covered-${row.key}`
-                      : `skill-prompt-na-${row.key}`
-                  }
-                  data-coverage-state={
-                    resolved.associationSourceDeclared ? (row.uncovered ? "uncovered" : "covered") : "na"
-                  }
-                  className="text-muted-foreground"
-                >
-                  {!resolved.associationSourceDeclared ? (
-                    <>
-                      {" · 覆盖状态不适用（没有关联记录，不逐条判断）"}
-                      <span className="sr-only"> · 覆盖状态 N/A（无关联真源，不逐条断言 uncovered）</span>
-                    </>
-                  ) : row.uncovered ? (
-                    <>
-                      {" · 未覆盖（没有技能或钩子关联）"}
-                      <span className="sr-only"> uncovered</span>
-                    </>
-                  ) : (
-                    <>
-                      {" · 已覆盖"}
-                      <span className="sr-only">{` covered（skill：${row.associatedSkillIds.join(" ") || "无"} · hook：${row.associatedHookIds.join(" ") || "无"}）`}</span>
-                    </>
-                  )}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-
-      <div className="flex flex-col gap-1">
-        <p className="text-xs font-medium text-foreground">{`钩子（${resolved.hooks.length}）`}</p>
-        {resolved.hooks.length === 0 ? (
-          <p className="text-xs text-muted-foreground" data-testid="skill-prompt-hooks-empty">
-            当前钩子注册表没有声明任何钩子（默认注册表为空，不造行假装统计过）。
-          </p>
-        ) : (
-          <ul className="flex flex-col gap-1">
-            {resolved.hooks.map((hook) => (
-              <li
-                key={hook.id}
-                data-testid={`skill-prompt-hook-${hook.id}`}
-                className="rounded border border-border px-2 py-1"
-              >
-                <p className="text-xs text-foreground">
-                  {hook.title}
-                  <span className="sr-only">{hook.id}</span>
-                  {hook.enabled ? "" : " · 未启用"}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {`声明阶段 ${hook.stages.length} 个`}
-                  <span className="sr-only">{`stage ${hook.stages.join(" ")}`}</span>
-                </p>
-                <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
-                  <li
-                    data-testid={
-                      hook.promptKeyCount === null
-                        ? `skill-prompt-na-hook-prompt-keys-${hook.id}`
-                        : `skill-prompt-hook-prompt-keys-${hook.id}`
-                    }
-                  >
-                    {hook.promptKeyCount === null
-                      ? (
-                        <>
-                          不适用：没有关联的提示词键，不猜测。
-                          <span className="sr-only">N/A：关联的提示词键数量（NovelSkillHook 无 prompt 键字段，无关联真源，不猜测）</span>
-                        </>
-                      )
-                      : `关联提示词键 ${hook.promptKeyCount} 个`}
-                  </li>
-                </ul>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      <SkillCoverageList skills={resolved.skills} />
+      <PromptKeyCoverageList resolved={resolved} />
+      <HookCoverageList hooks={resolved.hooks} />
 
       <div className="flex flex-col gap-0.5">
         <p className="text-xs font-medium text-muted-foreground">以下真源不存在，故显式 N/A：</p>

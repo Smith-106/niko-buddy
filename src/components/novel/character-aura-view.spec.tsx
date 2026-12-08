@@ -103,6 +103,12 @@ const auraLib = vi.hoisted(() => {
       notes: "",
     })),
     deleteCustomCharacterAura: vi.fn(async () => ({})),
+    forkBuiltInCharacterAura: vi.fn(async (_projectPath: string, sourceAura: CharacterAura) => ({
+      ...sourceAura,
+      id: "c-fork",
+      builtIn: false,
+      name: `${sourceAura.name}（克隆）`,
+    })),
     bindCharacterAura: vi.fn(async () => ({})),
     unbindCharacterAura: vi.fn(async () => ({})),
     buildCharacterAuraContext: vi.fn(async () => "灵魂上下文内容"),
@@ -130,12 +136,21 @@ vi.mock("@/lib/novel/character-aura", async (importOriginal) => {
       createCustomCharacterAuraSkill: auraLib.createCustomCharacterAuraSkill,
       updateCustomCharacterAura: auraLib.updateCustomCharacterAura,
       deleteCustomCharacterAura: auraLib.deleteCustomCharacterAura,
+      forkBuiltInCharacterAura: auraLib.forkBuiltInCharacterAura,
       bindCharacterAura: auraLib.bindCharacterAura,
       unbindCharacterAura: auraLib.unbindCharacterAura,
       buildCharacterAuraContext: auraLib.buildCharacterAuraContext,
       loadCharacterAuraSkillDocument: auraLib.loadCharacterAuraSkillDocument,
       loadCharacterAuraResearchDocument: auraLib.loadCharacterAuraResearchDocument,
     
+  }
+})
+
+vi.mock("@/lib/novel/character-aura-generation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character-aura-generation")>()
+  return {
+    ...actual,
+    forkBuiltInCharacterAura: auraLib.forkBuiltInCharacterAura,
   }
 })
 
@@ -1153,5 +1168,22 @@ describe("CharacterAuraView 竞态守卫", () => {
       await Promise.resolve()
     })
     expect(screen.queryByText("旧项目过期预览")).not.toBeInTheDocument()
+  })
+
+  it("clones a built-in aura into custom edit mode via aura-fork-button", async () => {
+    render(<CharacterAuraView />)
+    await switchToCharacterTab()
+    const forkButton = await screen.findByTestId("aura-fork-button")
+    auraLib.listCharacterAuras.mockResolvedValue([
+      ...auraLib.builtInAuras,
+      ...auraLib.customAuras,
+      { ...auraLib.builtInAuras[0], id: "c-fork", builtIn: false, name: "内置灵魂（克隆）" },
+    ])
+    fireEvent.click(forkButton)
+    await waitFor(() => {
+      expect(auraLib.forkBuiltInCharacterAura).toHaveBeenCalledWith("E:/Novel", auraLib.builtInAuras[0])
+    })
+    expect(await screen.findByRole("status")).toHaveTextContent("已基于「内置灵魂」零消耗克隆「内置灵魂（克隆）」")
+    expect(screen.getByText("保存修改")).toBeEnabled()
   })
 })

@@ -159,16 +159,54 @@ function countSettled(state: DeAiBatchState): number {
     + countByStatus(state, "rejected")
 }
 
+interface DeAiBatchRunSetup {
+  concurrency: number
+  userPrompt: string | undefined
+  avoidWords: readonly string[] | undefined
+  customSkill: string | undefined
+  tieredTable: NonNullable<Awaited<ReturnType<typeof resolveUnifiedDeAiRuntime>>>["tieredTable"] | undefined
+  chapterNumbers: number[]
+  state: DeAiBatchState
+  remaining: number[]
+}
+
+interface DeAiBatchWorkerContext {
+  projectPath: string
+  options: DeAiBatchOptions
+  state: DeAiBatchState
+  userPrompt: string | undefined
+  avoidWords: readonly string[] | undefined
+  customSkill: string | undefined
+  tieredTable: DeAiBatchRunSetup["tieredTable"]
+  persistState: () => void
+  emitProgress: (patch: Partial<DeAiBatchProgress>) => void
+  updateChapter: (chapterNumber: number, patch: Partial<DeAiChapterState>) => Promise<void>
+}
+
 /**
- * 一键批量去AI味：全书（或指定子集）逐章机械双遍 + LLM 改写，
- * 候选落草稿工件，accept 后才回填正式正文（Draft-first）。
+ * P1-4 跨章回纹 (36 号接线, Track B soft): 窗口内前序已处理章节的回显命中。
+ * 并发 worker 下以 state.echoSignatures (持久化) 为真源, 按章节号取最近 windowSize 个
+ * 前序签名做同构判定 —— 断点恢复天然一致 (resume 后签名随 state 保留)。
  */
-export async function runDeAiBatch(
+function detectChapterEchoMatches(
+  state: DeAiBatchState,
+  chapterNumber: number,
+  signature: StructuralSignature,
+): number[] {
+  const prior = Object.entries(state.echoSignatures ?? {})
+    .map(([n, sig]) => ({ chapter: Number(n), sig }))
+    .filter((e) => e.chapter < chapterNumber)
+    .sort((a, b) => b.chapter - a.chapter)
+    .slice(0, 5)
+  return prior
+    .filter((e) => signaturesSimilar(e.sig, signature))
+    .map((e) => e.chapter)
+}
+
+async function prepareDeAiBatchRun(
   projectPath: string,
   options: DeAiBatchOptions,
-): Promise<DeAiBatchSummary> {
-  const startedAt = nowIso()
-  const startedMs = Date.now()
+): Promise<DeAiBatchRunSetup> {
   const concurrency = clampConcurrency(options.concurrency)
   const genre = options.genre ?? (await resolveGenre(projectPath))
   const userMemory = await loadUserMemoryForProject(projectPath)
@@ -201,20 +239,202 @@ export async function runDeAiBatch(
       })
   state.concurrency = concurrency
 
-  /** P1-4 跨章回纹 (36 号接线, Track B soft): 窗口内前序已处理章节的回显命中。
-   *  并发 worker 下以 state.echoSignatures (持久化) 为真源, 按章节号取最近 windowSize 个
-   *  前序签名做同构判定 —— 断点恢复天然一致 (resume 后签名随 state 保留)。 */
-  const detectEchoMatches = (chapterNumber: number, signature: StructuralSignature): number[] => {
-    const prior = Object.entries(state.echoSignatures ?? {})
-      .map(([n, sig]) => ({ chapter: Number(n), sig }))
-      .filter((e) => e.chapter < chapterNumber)
-      .sort((a, b) => b.chapter - a.chapter)
-      .slice(0, 5)
-    return prior
-      .filter((e) => signaturesSimilar(e.sig, signature))
-      .map((e) => e.chapter)
+  return {
+    concurrency,
+    userPrompt,
+    avoidWords,
+    customSkill,
+    tieredTable,
+    chapterNumbers,
+    state,
+    remaining: deriveRemainingQueue(state),
   }
-  const remaining = deriveRemainingQueue(state)
+}
+
+async function rewriteAndPersistDeAiChapterDraft(
+  ctx: DeAiBatchWorkerContext,
+  chapterNumber: number,
+  filePath: string,
+  content: string,
+  report: ReturnType<typeof runDeAiDualPass>,
+  avoidWordsHits: Array<{ word: string; count: number }>,
+): Promise<void> {
+  const { projectPath, options, state, userPrompt, customSkill } = ctx
+  // P1-2 preserve-lock: 改写前锁定关键内容（URL/数字/引号/角色名/时间词/对白标签）
+  const lock = lockProtectedSpans(content)
+  // 介入分级 (P0-2): light/medium/rewrite + cavitySkip 防过度改写。
+  // 36 号: slopPenalty 直传机械层 slopScore (弃 highCount 代理);
+  //        weightedScore 按 charCount 归一为每千字密度口径 (intensity 双轨)。
+  const cavityBefore = overCorrectionReport(content)
+  const slop = slopScore(content)
+  const triage = classifyIntervention({
+    slopPenalty: slop.slopPenalty,
+    weightedScore: report.pass1.weightedScore,
+    humanizerCavityScore: cavityBefore.humanizerCavityScore,
+    sentenceLengthCV: cavityBefore.sentenceLengthCV,
+    charCount: content.replace(/\s+/g, "").length,
+  })
+
+  // 53 号报告 P1-1: 改写前作者声纹画像 (targetProfile 未配置时零开销)
+  const voiceprintBefore = options.targetProfile ? measurePer1kProfile(content) : []
+
+  // P1-4 跨章回纹 (36 号接线, Track B soft): 注册本章签名, 查窗口回显, 注入改写提示
+  const echoSignature = chapterStructuralSignature(content)
+  const echoMatches = detectChapterEchoMatches(state, chapterNumber, echoSignature)
+  state.echoSignatures = { ...state.echoSignatures, [chapterNumber]: echoSignature }
+  ctx.persistState()
+  const echoNote = echoReportToText(echoMatches, chapterNumber)
+
+  const messages = buildDeAiRewriteMessages(lock.maskedText, customSkill, {
+    userPrompt,
+    dualPassFragment: appendRecoveryDirectives(
+      formatDualPassPromptFragment(report, avoidWordsHits) + (echoNote ? `\n${echoNote}` : ""),
+      content,
+      options.targetProfile,
+    ),
+    cavityGuard: true,
+    preserveDirective: buildPreserveDirective(lock.spans),
+  })
+  const candidate = await runWithBackoff(
+    () => streamChatToText(options.llmConfig, messages, options.signal),
+    { shouldRetry: (error) => !isAbortError(error) && isTransientLlmError(error) },
+  )
+
+  // LL-2: 空/纯空白候选（截断或思考未产出正文）拒绝落入 ready 草稿。
+  if (!candidate.trim()) {
+    throw new Error("模型返回空内容，已拒绝落 ready 草稿")
+  }
+
+  // P1-2 还原占位符 + P1-3 自检（Track B soft 诊断，非门）
+  const restored = lock.restore(candidate)
+  const restoreCheck = lock.verify(restored)
+  const selfcheck = runDeAiSelfCheck(content, restored)
+  const cavityAfter = overCorrectionReport(restored)
+
+  // 53 号报告 P1-1: 改写后复测欠靶恢复方向 (纯函数, 记录 recoveryDeltas /
+  // recoveryStalled 供审计; 不进门控, 守 Draft-first — 恢复是生成层语义)
+  const recoveryDeltas = options.targetProfile
+    ? checkPer1kRecovery(voiceprintBefore, measurePer1kProfile(restored), options.targetProfile)
+    : undefined
+
+  const artifact: DeAiBatchDraftArtifact = {
+    schemaVersion: DE_AI_BATCH_SCHEMA,
+    batchId: state.batchId,
+    chapterNumber,
+    sourcePath: filePath,
+    originalContent: content,
+    candidateContent: restored,
+    dualPassScore: report.pass1.weightedScore,
+    avoidWordsHits,
+    skillVersion: BUILTIN_DE_AI_SKILL_VERSION,
+    interventionTier: triage.tier,
+    echoChapters: echoMatches.length > 0 ? echoMatches : undefined,
+    recoveryDeltas: recoveryDeltas?.map((d) => ({
+      metric: d.metric,
+      recovered: d.recovered,
+      beforePerK: d.beforePerK,
+      afterPerK: d.afterPerK,
+    })),
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  }
+  const draftPath = await saveDeAiBatchDraft(projectPath, artifact)
+  await ctx.updateChapter(chapterNumber, {
+    status: "ready",
+    draftPath,
+    dualPassScore: report.pass1.weightedScore,
+    selfCheckSummary: `${selfcheck.summary} | cavityAfter=${cavityAfter.humanizerCavityScore.toFixed(2)}`,
+    preserveMissing: restoreCheck.missing,
+    updatedAt: nowIso(),
+  })
+  ctx.emitProgress({
+    processed: countByStatus(state, "ready")
+      + countByStatus(state, "accepted")
+      + countByStatus(state, "rejected"),
+    done: countSettled(state),
+    current: null,
+  })
+}
+
+async function processDeAiBatchChapter(
+  ctx: DeAiBatchWorkerContext,
+  chapterNumber: number,
+): Promise<void> {
+  const { projectPath, options, state, avoidWords, tieredTable } = ctx
+  const attempts = (state.perChapter[chapterNumber]?.attempts ?? 0) + 1
+  await ctx.updateChapter(chapterNumber, { status: "running", attempts, updatedAt: nowIso() })
+  ctx.emitProgress({ current: { chapterNumber, status: "running" } })
+  try {
+    const filePath = await findChapterFileByNumber(projectPath, chapterNumber)
+    if (!filePath) throw new Error("章节文件不存在")
+    const content = await readFile(filePath)
+    if (!content.trim()) throw new Error("章节内容为空")
+
+    const report = tieredTable
+      ? runDeAiDualPass(content, { tieredTable })
+      : runDeAiDualPass(content)
+    const avoidWordsHits = scanAvoidWords(content, avoidWords ?? [])
+    const mechanicallyClean = report.pass1.hits.length === 0 && avoidWordsHits.length === 0
+    // 跨章回纹签名在跳过章上也注册（保持窗口连续性）
+    state.echoSignatures = {
+      ...state.echoSignatures,
+      [chapterNumber]: chapterStructuralSignature(content),
+    }
+    ctx.persistState()
+    if (options.skipCleanChapters && mechanicallyClean) {
+      await ctx.updateChapter(chapterNumber, {
+        status: "skipped",
+        dualPassScore: report.pass1.weightedScore,
+        updatedAt: nowIso(),
+      })
+      ctx.emitProgress({
+        skipped: countByStatus(state, "skipped"),
+        done: countSettled(state),
+        current: null,
+      })
+      return
+    }
+
+    await rewriteAndPersistDeAiChapterDraft(
+      ctx,
+      chapterNumber,
+      filePath,
+      content,
+      report,
+      avoidWordsHits,
+    )
+  } catch (error) {
+    if (isAbortError(error)) {
+      // 中止：中断残留回 pending，复跑时重新入队
+      await ctx.updateChapter(chapterNumber, { status: "pending", updatedAt: nowIso() })
+      return
+    }
+    const message = toErrorMessage(error)
+    await ctx.updateChapter(chapterNumber, {
+      status: "failed",
+      lastError: message,
+      updatedAt: nowIso(),
+    })
+    ctx.emitProgress({
+      failed: countByStatus(state, "failed"),
+      done: countSettled(state),
+      current: null,
+    })
+  }
+}
+
+/**
+ * 一键批量去AI味：全书（或指定子集）逐章机械双遍 + LLM 改写，
+ * 候选落草稿工件，accept 后才回填正式正文（Draft-first）。
+ */
+export async function runDeAiBatch(
+  projectPath: string,
+  options: DeAiBatchOptions,
+): Promise<DeAiBatchSummary> {
+  const startedAt = nowIso()
+  const startedMs = Date.now()
+  const setup = await prepareDeAiBatchRun(projectPath, options)
+  const { state, remaining } = setup
   if (remaining.length === 0) {
     state.phase = "completed"
     state.updatedAt = nowIso()
@@ -231,7 +451,7 @@ export async function runDeAiBatch(
   const progress: DeAiBatchProgress = {
     phase: "running",
     done: 0,
-    total: chapterNumbers.length,
+    total: setup.chapterNumbers.length,
     processed: 0,
     failed: 0,
     skipped: 0,
@@ -255,157 +475,24 @@ export async function runDeAiBatch(
     persistState()
   }
 
-  const worker = async (chapterNumber: number): Promise<void> => {
-    const attempts = (state.perChapter[chapterNumber]?.attempts ?? 0) + 1
-    await updateChapter(chapterNumber, { status: "running", attempts, updatedAt: nowIso() })
-    emitProgress({ current: { chapterNumber, status: "running" } })
-    try {
-      const filePath = await findChapterFileByNumber(projectPath, chapterNumber)
-      if (!filePath) throw new Error("章节文件不存在")
-      const content = await readFile(filePath)
-      if (!content.trim()) throw new Error("章节内容为空")
-
-      const report = tieredTable
-        ? runDeAiDualPass(content, { tieredTable })
-        : runDeAiDualPass(content)
-      const avoidWordsHits = scanAvoidWords(content, avoidWords ?? [])
-      const mechanicallyClean = report.pass1.hits.length === 0 && avoidWordsHits.length === 0
-      // 跨章回纹签名在跳过章上也注册（保持窗口连续性）
-      state.echoSignatures = {
-        ...state.echoSignatures,
-        [chapterNumber]: chapterStructuralSignature(content),
-      }
-      persistState()
-      if (options.skipCleanChapters && mechanicallyClean) {
-        await updateChapter(chapterNumber, {
-          status: "skipped",
-          dualPassScore: report.pass1.weightedScore,
-          updatedAt: nowIso(),
-        })
-        emitProgress({
-          skipped: countByStatus(state, "skipped"),
-          done: countSettled(state),
-          current: null,
-        })
-        return
-      }
-
-      // P1-2 preserve-lock: 改写前锁定关键内容（URL/数字/引号/角色名/时间词/对白标签）
-      const lock = lockProtectedSpans(content)
-      // 介入分级 (P0-2): light/medium/rewrite + cavitySkip 防过度改写。
-      // 36 号: slopPenalty 直传机械层 slopScore (弃 highCount 代理);
-      //        weightedScore 按 charCount 归一为每千字密度口径 (intensity 双轨)。
-      const cavityBefore = overCorrectionReport(content)
-      const slop = slopScore(content)
-      const triage = classifyIntervention({
-        slopPenalty: slop.slopPenalty,
-        weightedScore: report.pass1.weightedScore,
-        humanizerCavityScore: cavityBefore.humanizerCavityScore,
-        sentenceLengthCV: cavityBefore.sentenceLengthCV,
-        charCount: content.replace(/\s+/g, "").length,
-      })
-
-      // 53 号报告 P1-1: 改写前作者声纹画像 (targetProfile 未配置时零开销)
-      const voiceprintBefore = options.targetProfile ? measurePer1kProfile(content) : []
-
-      // P1-4 跨章回纹 (36 号接线, Track B soft): 注册本章签名, 查窗口回显, 注入改写提示
-      const echoSignature = chapterStructuralSignature(content)
-      const echoMatches = detectEchoMatches(chapterNumber, echoSignature)
-      state.echoSignatures = { ...state.echoSignatures, [chapterNumber]: echoSignature }
-      persistState()
-      const echoNote = echoReportToText(echoMatches, chapterNumber)
-
-      const messages = buildDeAiRewriteMessages(lock.maskedText, customSkill, {
-        userPrompt,
-        dualPassFragment: appendRecoveryDirectives(
-          formatDualPassPromptFragment(report, avoidWordsHits) + (echoNote ? `\n${echoNote}` : ""),
-          content,
-          options.targetProfile,
-        ),
-        cavityGuard: true,
-        preserveDirective: buildPreserveDirective(lock.spans),
-      })
-      const candidate = await runWithBackoff(
-        () => streamChatToText(options.llmConfig, messages, options.signal),
-        { shouldRetry: (error) => !isAbortError(error) && isTransientLlmError(error) },
-      )
-
-      // LL-2: 空/纯空白候选（截断或思考未产出正文）拒绝落入 ready 草稿。
-      if (!candidate.trim()) {
-        throw new Error("模型返回空内容，已拒绝落 ready 草稿")
-      }
-
-      // P1-2 还原占位符 + P1-3 自检（Track B soft 诊断，非门）
-      const restored = lock.restore(candidate)
-      const restoreCheck = lock.verify(restored)
-      const selfcheck = runDeAiSelfCheck(content, restored)
-      const cavityAfter = overCorrectionReport(restored)
-
-      // 53 号报告 P1-1: 改写后复测欠靶恢复方向 (纯函数, 记录 recoveryDeltas /
-      // recoveryStalled 供审计; 不进门控, 守 Draft-first — 恢复是生成层语义)
-      let recoveryDeltas: ReadonlyArray<{ metric: string; recovered: boolean; beforePerK: number; afterPerK: number }> | undefined
-      if (options.targetProfile) {
-        recoveryDeltas = checkPer1kRecovery(voiceprintBefore, measurePer1kProfile(restored), options.targetProfile)
-      }
-
-      const artifact: DeAiBatchDraftArtifact = {
-        schemaVersion: DE_AI_BATCH_SCHEMA,
-        batchId: state.batchId,
-        chapterNumber,
-        sourcePath: filePath,
-        originalContent: content,
-        candidateContent: restored,
-        dualPassScore: report.pass1.weightedScore,
-        avoidWordsHits,
-        skillVersion: BUILTIN_DE_AI_SKILL_VERSION,
-        interventionTier: triage.tier,
-        echoChapters: echoMatches.length > 0 ? echoMatches : undefined,
-        recoveryDeltas: recoveryDeltas?.map((d) => ({
-          metric: d.metric,
-          recovered: d.recovered,
-          beforePerK: d.beforePerK,
-          afterPerK: d.afterPerK,
-        })),
-        createdAt: nowIso(),
-        updatedAt: nowIso(),
-      }
-      const draftPath = await saveDeAiBatchDraft(projectPath, artifact)
-      await updateChapter(chapterNumber, {
-        status: "ready",
-        draftPath,
-        dualPassScore: report.pass1.weightedScore,
-        selfCheckSummary: `${selfcheck.summary} | cavityAfter=${cavityAfter.humanizerCavityScore.toFixed(2)}`,
-        preserveMissing: restoreCheck.missing,
-        updatedAt: nowIso(),
-      })
-      emitProgress({
-        processed: countByStatus(state, "ready")
-          + countByStatus(state, "accepted")
-          + countByStatus(state, "rejected"),
-        done: countSettled(state),
-        current: null,
-      })
-    } catch (error) {
-      if (isAbortError(error)) {
-        // 中止：中断残留回 pending，复跑时重新入队
-        await updateChapter(chapterNumber, { status: "pending", updatedAt: nowIso() })
-        return
-      }
-      const message = toErrorMessage(error)
-      await updateChapter(chapterNumber, {
-        status: "failed",
-        lastError: message,
-        updatedAt: nowIso(),
-      })
-      emitProgress({
-        failed: countByStatus(state, "failed"),
-        done: countSettled(state),
-        current: null,
-      })
-    }
+  const workerCtx: DeAiBatchWorkerContext = {
+    projectPath,
+    options,
+    state,
+    userPrompt: setup.userPrompt,
+    avoidWords: setup.avoidWords,
+    customSkill: setup.customSkill,
+    tieredTable: setup.tieredTable,
+    persistState,
+    emitProgress,
+    updateChapter,
   }
 
-  await runBatch(remaining, worker, { concurrency, signal: options.signal })
+  await runBatch(
+    remaining,
+    (chapterNumber) => processDeAiBatchChapter(workerCtx, chapterNumber),
+    { concurrency: setup.concurrency, signal: options.signal },
+  )
   state.phase = options.signal?.aborted ? "paused" : "completed"
   state.updatedAt = nowIso()
   persistState()

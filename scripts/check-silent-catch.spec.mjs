@@ -134,9 +134,15 @@ describe("check-silent-catch (R6-A05)", () => {
     expect(improved.decreased.length).toBe(3)
   })
 
-  it("passes on the live repository with 77 zero-catch anchor files", () => {
+  it("passes on the live repository with 80 zero-catch anchor files", () => {
     const report = runSilentCatchCheck(ROOT)
     expect(report.ok, report.details.join("\n")).toBe(true)
-    expect(report.summary.anchorCount).toBe(77)
+    expect(report.summary.anchorCount).toBe(80)
+  })
+
+  it("fails when a zero-catch anchor file path does not exist on disk (ghost path)", () => {
+    const report = runSilentCatchCheck(ROOT, undefined, new Set(["src/does-not-exist-ghost.ts"]))
+    expect(report.ok).toBe(false)
+    expect(report.details.some((d) => d.includes("幽灵路径") && d.includes("src/does-not-exist-ghost.ts"))).toBe(true)
   })
 })

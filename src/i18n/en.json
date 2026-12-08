@@ -4984,6 +4984,7 @@
       "selectAll": "Select all",
       "clear": "Clear",
       "aliasPrefix": "Aliases: ",
+      "aliasSeparator": ", ",
       "aliasSrOnly": "Aliases: {{aliases}}",
       "importanceMetric": "Importance: {{value}}/10",
       "appearancesMetric": "Appearances: {{count}}x",

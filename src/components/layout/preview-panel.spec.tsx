@@ -5195,4 +5195,203 @@ describe("PreviewPanel — U-6v2 去AI味动态导入异常恢复、错字修正
     await waitFor(() => expect(screen.getByRole("status").textContent).toContain("reject chapter boom"))
     cleanup()
   })
+
+  it("usePreviewChapterActions 缺失前置条件时提前返回且不写盘或启动摄入", async () => {
+    const { usePreviewChapterActions } = await import("./use-preview-chapter-actions")
+    let captured!: ReturnType<typeof usePreviewChapterActions>
+    function GuardHarness() {
+      captured = usePreviewChapterActions({
+        bumpDataVersion: vi.fn(),
+        canFormatWriting: false,
+        canIngestOutline: false,
+        chapterDisplayTitle: "",
+        chapterFrontmatter: null,
+        chapterHeader: null,
+        chapterNumber: null,
+        chapterTitleInputRef: { current: { path: null, draft: "", editing: false, dirty: false, revision: 0 } },
+        clearFinalChapterSaveForPath: vi.fn(),
+        commitChapter: vi.fn(),
+        fileContentRef: { current: "" },
+        isOutlineIngesting: false,
+        lastLoadedRef: { current: "" },
+        mountedRef: { current: true },
+        observedSeqFor: vi.fn(),
+        project: null,
+        restoreRecovery: vi.fn(),
+        saveTimerRef: { current: null },
+        selectedFile: null,
+        selectedFileRef: { current: null },
+        setFileContent: vi.fn(),
+        setFinalChapterSave: vi.fn(),
+        setIsSavingFinal: vi.fn(),
+        setSaveStatus: vi.fn(),
+        setTitleInput: vi.fn(),
+        t: ((k: string) => k) as never,
+        writeCoordinator: {
+          captureIntent: vi.fn(),
+          peekRecovery: vi.fn(),
+          retainRecovery: vi.fn(),
+          admitMutation: vi.fn(),
+        } as never,
+      })
+      return null
+    }
+    const { unmount } = render(<GuardHarness />)
+    await captured.commitChapterTitleDraft()
+    await captured.handleSaveAsFinal()
+    await captured.handleReingest()
+    await captured.handleFormatWriting()
+    captured.handleIngestOutline()
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(mocks.startOutlineIngestTask).not.toHaveBeenCalled()
+    unmount()
+  })
+
+  it("usePreviewChapterActions 覆盖 formalSaved 后 ingest 异常、reingest 分支、排版 fenced/写失败与大纲摄入中早退", async () => {
+    const { usePreviewChapterActions } = await import("./use-preview-chapter-actions")
+    const origNovelConfig = mocks.state.novelConfig
+    const origLlmConfig = mocks.state.llmConfig
+    mocks.state.novelConfig = { reviewBeforeSave: false, autoIngestOnSave: true }
+    mocks.state.llmConfig = { provider: "openai", apiKey: "k", model: "m" }
+    const consoleErr = vi.spyOn(console, "error").mockImplementation(() => {})
+    const errWarnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      let currentFm: Record<string, unknown> | null = { type: "chapter", title: "第一章", chapter_number: 1, chapter_status: "final" }
+      let currentChNum: number | null = 1
+      let isOutlineIngesting = true
+      let commitOutcome:
+        | { status: "fenced" }
+        | { status: "failed"; error: Error }
+        | { status: "ok"; targetPath: string; stillCurrent: boolean } = { status: "fenced" }
+      let runVerify = false
+      const commitChapterMock = vi.fn(
+        async (
+          _intent?: unknown,
+          _path?: unknown,
+          markdown?: unknown,
+          opts?: { verifyAfterWrite?: (p: string, md: string) => Promise<void> },
+        ) => {
+          if (runVerify && opts?.verifyAfterWrite && typeof markdown === "string") {
+            await opts.verifyAfterWrite(CHAPTER_PATH, markdown)
+          }
+          return commitOutcome
+        },
+      )
+      let nextAdmission: { kind: "fenced" } | { kind: "admitted"; result: Promise<void> } = { kind: "fenced" }
+      const setSaveStatusMock = vi.fn()
+      const setFinalChapterSaveMock = vi.fn()
+      const setIsSavingFinalMock = vi.fn()
+      let captured!: ReturnType<typeof usePreviewChapterActions>
+      function ActionHarness() {
+        captured = usePreviewChapterActions({
+          bumpDataVersion: vi.fn(),
+          canFormatWriting: true,
+          canIngestOutline: true,
+          chapterDisplayTitle: "第一章",
+          chapterFrontmatter: currentFm as never,
+          chapterHeader: null,
+          chapterNumber: currentChNum,
+          chapterTitleInputRef: { current: { path: null, draft: "", editing: false, dirty: false, revision: 0 } },
+          clearFinalChapterSaveForPath: vi.fn(),
+          commitChapter: commitChapterMock as never,
+          fileContentRef: { current: CHAPTER_MD.replace("chapter_status: draft", "chapter_status: final") },
+          isOutlineIngesting,
+          lastLoadedRef: { current: CHAPTER_MD },
+          mountedRef: { current: true },
+          observedSeqFor: vi.fn(() => 1),
+          project: { path: "/proj" } as never,
+          restoreRecovery: vi.fn(),
+          saveTimerRef: { current: null },
+          selectedFile: CHAPTER_PATH,
+          selectedFileRef: { current: CHAPTER_PATH },
+          setFileContent: vi.fn(),
+          setFinalChapterSave: setFinalChapterSaveMock,
+          setIsSavingFinal: setIsSavingFinalMock,
+          setSaveStatus: setSaveStatusMock,
+          setTitleInput: vi.fn(),
+          t: ((k: string) => k) as never,
+          writeCoordinator: {
+            captureIntent: vi.fn(() => ({ kind: "format", path: CHAPTER_PATH, seq: 1 })),
+            peekRecovery: vi.fn(),
+            retainRecovery: vi.fn(),
+            admitMutation: vi.fn(() => nextAdmission),
+          } as never,
+        })
+        return null
+      }
+      const { rerender, unmount } = render(<ActionHarness />)
+
+      // 1) handleSaveAsFinal: fenced / !stillCurrent / failed / verifyAfterWrite 补偿写 + formalSaved 后 ingest 抛错
+      await captured.handleSaveAsFinal()
+      expect(setSaveStatusMock).toHaveBeenCalledWith(expect.stringContaining("本次「保存为终稿」未写入"))
+
+      commitOutcome = { status: "ok", targetPath: CHAPTER_PATH, stillCurrent: false }
+      await captured.handleSaveAsFinal()
+      expect(setSaveStatusMock).toHaveBeenCalledWith(expect.stringContaining("本次未标记终稿"))
+
+      commitOutcome = { status: "failed", error: new Error("commit disk fail") }
+      await captured.handleSaveAsFinal()
+      expect(setSaveStatusMock).toHaveBeenCalledWith("chat.saveFailed")
+
+      runVerify = true
+      mocks.readFile.mockResolvedValueOnce(CHAPTER_MD)
+      mocks.writeFileAtomic.mockResolvedValueOnce(undefined)
+      commitOutcome = { status: "ok", targetPath: CHAPTER_PATH, stillCurrent: true }
+      mocks.ingestChapter.mockRejectedValueOnce(new Error("ingest crash"))
+      await captured.handleSaveAsFinal()
+      expect(mocks.writeFileAtomic).toHaveBeenCalledWith(CHAPTER_PATH, expect.stringContaining("chapter_status: final"))
+      expect(setFinalChapterSaveMock).toHaveBeenCalledWith(
+        expect.objectContaining({ phase: "ingest_incomplete" }),
+      )
+
+      // 2) handleReingest: !isFinalChapter 早退
+      currentFm = { type: "chapter", title: "第一章", chapter_number: 1, chapter_status: "draft" }
+      rerender(<ActionHarness />)
+      await captured.handleReingest()
+      expect(setSaveStatusMock).toHaveBeenCalledWith("novel.chapter.reingestNotFinal")
+
+      // 3) handleReingest: chapterNumber === null -> reingest_unverified；invalid_chapter_number；空 failReason；抛错
+      currentFm = { type: "chapter", title: "第一章", chapter_number: 1, chapter_status: "final" }
+      currentChNum = null
+      rerender(<ActionHarness />)
+      mocks.ingestChapter.mockResolvedValueOnce({ snapshot: { chapterNumber: 1 }, failReason: null } as never)
+      await captured.handleReingest()
+      expect(setFinalChapterSaveMock).toHaveBeenCalledWith(
+        expect.objectContaining({ phase: "reingest_unverified" }),
+      )
+
+      mocks.ingestChapter.mockResolvedValueOnce({ snapshot: null, failReason: "invalid_chapter_number" } as never)
+      await captured.handleReingest()
+      expect(setFinalChapterSaveMock).toHaveBeenCalledWith(
+        expect.objectContaining({ phase: "ingest_no_chapter_number" }),
+      )
+
+      mocks.ingestChapter.mockResolvedValueOnce({ snapshot: null, failReason: "" } as never)
+      await captured.handleReingest()
+      expect(setFinalChapterSaveMock).toHaveBeenCalledWith(
+        expect.objectContaining({ phase: "ingest_failed" }),
+      )
+
+      mocks.ingestChapter.mockRejectedValueOnce(new Error("reingest network err"))
+      await captured.handleReingest()
+      expect(setSaveStatusMock).toHaveBeenCalled()
+
+      // 4) handleFormatWriting: fenced + admitted rejection；handleIngestOutline: isOutlineIngesting
+      await captured.handleFormatWriting()
+      expect(setSaveStatusMock).toHaveBeenCalledWith(expect.stringContaining("排版未写入"))
+
+      nextAdmission = { kind: "admitted", result: Promise.reject(new Error("format disk err")) }
+      await captured.handleFormatWriting()
+      expect(consoleErr).toHaveBeenCalledWith("格式化写作内容失败:", expect.stringContaining("format disk err"))
+
+      captured.handleIngestOutline()
+      expect(mocks.startOutlineIngestTask).not.toHaveBeenCalled()
+      unmount()
+    } finally {
+      mocks.state.novelConfig = origNovelConfig
+      mocks.state.llmConfig = origLlmConfig
+      consoleErr.mockRestore()
+      errWarnSpy.mockRestore()
+    }
+  })
 })

@@ -12,13 +12,13 @@
 //   - G2a：`enabled` 是**全局**开关，不是单目标启用位；关闭时调度器与一切自动触发全停。
 //   - WebDAV 链路零改动：端点 / 前缀 / 凭据 / 推送 / 拉取 / 冲突的字段与文案原样保留。
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { StatusChip } from "@/components/ui/status-visuals"
 import { cloudBackupStatus, configureCloudBackup, listCloudConflicts, pullCloudBackup, pushCloudBackup, readCloudBackupConfig, readSyncSchedulerStatus, runSyncNow, startSyncScheduler, stopSyncScheduler, summarizeConflict, testCloudBackup, validateSyncConfig } from "@/lib/novel"
-import type { SyncConfig, SyncConfigFile, SyncConflict, SyncSchedulerStatus, SyncStatus, SyncTestResult } from "@/lib/novel/tools"
+import type { GitHubConfig, SyncConfig, SyncConfigFile, SyncConflict, SyncSchedulerStatus, SyncStatus, SyncTestResult } from "@/lib/novel/tools"
 import {
   GITHUB_SYNC_ENDPOINT,
   LOCAL_SYNC_ENDPOINT,
@@ -27,6 +27,7 @@ import {
   syncBatchesCommand,
   syncTargetKind,
   type RawSyncBatch,
+  type RawSyncBatchItem,
   type RawSyncItemDecisionRequest,
   type SyncPickChoice,
   type SyncTargetKind,
@@ -91,6 +92,18 @@ const TARGET_OPTIONS: readonly { kind: SyncTargetKind; labelKey: string }[] = [
   { kind: "webdav", labelKey: "sync.target.webdav" },
 ]
 
+const GITHUB_FIELD_DEFS: ReadonlyArray<{
+  key: keyof GitHubConfig
+  labelKey: string
+  placeholder: string
+  defaultValue?: string
+}> = [
+  { key: "owner", labelKey: "sync.github.owner", placeholder: "niko" },
+  { key: "repo", labelKey: "sync.github.repo", placeholder: "novel-backups" },
+  { key: "branch", labelKey: "sync.github.branch", placeholder: "main", defaultValue: "main" },
+  { key: "pathPrefix", labelKey: "sync.github.pathPrefix", placeholder: "backups/qmai" },
+]
+
 /** 时间展示：RFC3339 → 本地可读串；缺失（null/undefined/空串） → null（界面走「尚未同步」）。 */
 function formatTimestamp(value: string | null | undefined): string | null {
   if (value == null || value.length === 0) return null
@@ -104,7 +117,7 @@ function pickKey(batchId: string, path: string): string {
   return `${batchId}::${path}`
 }
 
-export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProps) {
+function useCloudBackupPanelState(projectPath: string) {
   const { t } = useTranslation()
   const tRef = useRef(t)
   tRef.current = t
@@ -113,8 +126,6 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
   const [status, setStatus] = useState<SyncStatus | null>(null)
   const [test, setTest] = useState<SyncTestResult | null>(null)
   const [conflicts, setConflicts] = useState<SyncConflict[]>([])
-  const [artifactPath, setArtifactPath] = useState("")
-  const [manifestId, setManifestId] = useState("")
   const [notice, setNotice] = useState("")
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
@@ -122,22 +133,10 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
   const [targetKind, setTargetKind] = useState<SyncTargetKind>("webdav")
   /** 调度器状态：上次 / 下次触发时间与上次结果（不可用时为 null）。 */
   const [scheduleStatus, setScheduleStatus] = useState<SyncSchedulerStatus | null>(null)
-  /**
-   * 一次性凭据输入：仅本次写入使用。成功后立即清空，失败也不回显——
-   * secret 值不进入任何持久状态（C-011）。
-   */
-  const [secretDraft, setSecretDraft] = useState("")
   /** OS 凭据库可用性探针：null=探测中；false=禁用凭据控件并提示（禁止明文回退）。 */
   const [credentialStoreAvailable, setCredentialStoreAvailable] = useState<boolean | null>(null)
   /** G2b：批次记录（journal + manifest 聚合；不可用时为空数组，不影响主流程）。 */
   const [batches, setBatches] = useState<RawSyncBatch[]>([])
-  /** 当前展开的批次（一次只展开一批：逐项列表很长，不铺满屏）。 */
-  const [expandedBatch, setExpandedBatch] = useState<string | null>(null)
-  /**
-   * 逐项裁决草稿：**只有用户显式选过才存在**。
-   * 缺省即 Rust 侧默认裁决（恒为 keep_both），绝不在 UI 里预填覆盖。
-   */
-  const [pickDrafts, setPickDrafts] = useState<Record<string, SyncPickChoice>>({})
   /**
    * 代数计数器：项目切换时旧响应不得覆盖新状态。
    * 旧实现在 `refresh` 里直接 setState，projectPath 切换后旧请求回包会把
@@ -217,6 +216,37 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
     }
   }, [])
 
+  return {
+    config, setConfig, status, test, setTest, conflicts, notice, error, busy,
+    targetKind, setTargetKind, scheduleStatus, credentialStoreAvailable,
+    setCredentialStoreAvailable, batches, refresh, run,
+  }
+}
+
+function useCredentialActions({
+  config,
+  projectPath,
+  targetKind,
+  credentialStoreAvailable,
+  setConfig,
+  setCredentialStoreAvailable,
+  run,
+}: {
+  config: SyncConfig
+  projectPath: string
+  targetKind: SyncTargetKind
+  credentialStoreAvailable: boolean | null
+  setConfig: Dispatch<SetStateAction<SyncConfig>>
+  setCredentialStoreAvailable: Dispatch<SetStateAction<boolean | null>>
+  run: (action: () => Promise<string>) => Promise<void>
+}) {
+  const { t } = useTranslation()
+  /**
+   * 一次性凭据输入：仅本次写入使用。成功后立即清空，失败也不回显——
+   * secret 值不进入任何持久状态（C-011）。
+   */
+  const [secretDraft, setSecretDraft] = useState("")
+
   // 凭据写入目标：**按传输目标域**解析，跨域旧引用不复用。
   // GitHub 目标的域恒为 `github`（`nb:github:<account>`）：首次配置时 credentialRef
   // 为空，若沿用 `resolveCredentialTarget` 的 webdav 回落，token 会被写进
@@ -248,7 +278,7 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
         setCredentialStoreAvailable(true)
         return t("backup.cloud.credentialSaved", { ref })
       }),
-    [run, credentialTarget.domain, credentialTarget.account, secretDraft, t],
+    [run, credentialTarget.domain, credentialTarget.account, secretDraft, setConfig, setCredentialStoreAvailable, t],
   )
 
   const clearCredential = useCallback(
@@ -262,9 +292,24 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
         setConfig((prev) => ({ ...prev, credentialRef: "" }))
         return removed ? t("backup.cloud.credentialCleared") : t("backup.cloud.credentialAbsent")
       }),
-    [run, parsedCredentialRef, t],
+    [run, parsedCredentialRef, setConfig, t],
   )
 
+  return {
+    secretDraft, setSecretDraft, parsedCredentialRef,
+    secretControlsEnabled, showCredentials, saveCredential, clearCredential,
+  }
+}
+
+function useTargetModeActions({
+  setTargetKind,
+  setTest,
+  setConfig,
+}: {
+  setTargetKind: Dispatch<SetStateAction<SyncTargetKind>>
+  setTest: Dispatch<SetStateAction<SyncTestResult | null>>
+  setConfig: Dispatch<SetStateAction<SyncConfig>>
+}) {
   /**
    * 切换传输目标：只改 `endpoint` 字面量，并清掉与目标不相容的字段。
    *
@@ -301,7 +346,7 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
         credentialRef: isGitHubCredentialRef(prev.credentialRef) ? "" : prev.credentialRef,
       }
     })
-  }, [])
+  }, [setConfig, setTargetKind, setTest])
 
   /** 选本地文件夹（Tauri 目录选择器；非 Tauri 运行时安静退化为手填）。 */
   const pickLocalFolder = useCallback(() => {
@@ -316,7 +361,58 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
         // 浏览器预览 / 单测环境无目录选择器 → 保留手填输入，不报错。
       }
     })()
-  }, [])
+  }, [setConfig])
+
+  return { changeTargetKind, pickLocalFolder }
+}
+
+function useBackupOperations({
+  projectPath,
+  deviceId,
+  config,
+  setTest,
+  refresh,
+  run,
+}: {
+  projectPath: string
+  deviceId: string
+  config: SyncConfig
+  setTest: Dispatch<SetStateAction<SyncTestResult | null>>
+  refresh: () => Promise<void>
+  run: (action: () => Promise<string>) => Promise<void>
+}) {
+  const { t } = useTranslation()
+  /**
+   * 逐项裁决草稿：**只有用户显式选过才存在**。
+   * 缺省即 Rust 侧默认裁决（恒为 keep_both），绝不在 UI 里预填覆盖。
+   */
+  const [pickDrafts, setPickDrafts] = useState<Record<string, SyncPickChoice>>({})
+
+  const saveConfig = useCallback(
+    () =>
+      run(async () => {
+        await configureCloudBackup(projectPath, config)
+        // 全局开关的两件事必须一起做：落盘配置 + 启停后台调度器。
+        await optionalCall(async () =>
+          config.enabled
+            ? startSyncScheduler(projectPath, deviceId, config.schedule?.intervalMinutes)
+            : stopSyncScheduler(),
+        )
+        await refresh()
+        return t("backup.cloud.saved")
+      }),
+    [run, projectPath, config, deviceId, refresh, t],
+  )
+
+  const testConnection = useCallback(
+    () =>
+      run(async () => {
+        const result = await testCloudBackup(projectPath)
+        setTest(result)
+        return result.message
+      }),
+    [run, projectPath, setTest],
+  )
 
   /**
    * 「立即同步」：与后台调度**同一条** Rust 路径（`sync_scheduler::run_cycle`）。
@@ -335,10 +431,28 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
     [run, projectPath, deviceId, refresh, t],
   )
 
-  const configReasons = validateSyncConfig(config)
-  const configValid = configReasons.length === 0
-  const lastRunLabel = formatTimestamp(scheduleStatus?.lastRunAt)
-  const nextRunLabel = formatTimestamp(scheduleStatus?.nextRunAt)
+  const pushArtifact = useCallback(
+    (artifactPath: string) =>
+      run(async () => {
+        const result = await pushCloudBackup(projectPath, artifactPath, deviceId)
+        await refresh()
+        return t("backup.cloud.pushDone", {
+          revision: result.revision,
+          blocks: result.blockCount,
+        })
+      }),
+    [run, projectPath, deviceId, refresh, t],
+  )
+
+  const pullManifest = useCallback(
+    (manifestId: string) =>
+      run(async () => {
+        const result = await pullCloudBackup(projectPath, manifestId, deviceId)
+        await refresh()
+        return `${t(`backup.cloud.decision.${result.decision}`)} — ${result.message}`
+      }),
+    [run, projectPath, deviceId, refresh, t],
+  )
 
   /**
    * 逐项裁决落盘（G2b）：只提交**可逐项选择**的项，缺省值恒为 keep_both。
@@ -366,24 +480,95 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
     [run, pickDrafts, projectPath, deviceId, refresh, t],
   )
 
-  return (
-    <section className="flex flex-col gap-4" data-testid="cloud-backup-panel">
-      <header className="flex flex-col gap-1">
-        <h2 className="text-lg font-medium">{t("backup.cloud.title")}</h2>
-        <p className="text-sm text-muted-foreground">{t("backup.cloud.subtitle")}</p>
-        <div className="flex flex-wrap items-center gap-2" data-testid="cloud-backup-status-rail">
-          {status !== null && !status.credentialAvailable && showCredentials ? (
-            <StatusChip label={t("backup.cloud.credentialUnavailable")} tone="danger" />
-          ) : configReasons[0] !== undefined ? (
-            <StatusChip label={configReasons[0]} tone="warning" />
-          ) : null}
-          <StatusChip
-            label={t(conflicts.length > 0 ? "backup.cloud.conflicts" : "backup.cloud.noConflicts")}
-            tone={conflicts.length > 0 ? "warning" : "neutral"}
-          />
-        </div>
-      </header>
+  return {
+    pickDrafts, setPickDrafts, saveConfig, testConnection, syncNow, pushArtifact, pullManifest, applyPicks,
+  }
+}
 
+function CloudBackupHeader({
+  status,
+  showCredentials,
+  firstConfigReason,
+  conflictCount,
+}: {
+  status: SyncStatus | null
+  showCredentials: boolean
+  firstConfigReason: string | undefined
+  conflictCount: number
+}) {
+  const { t } = useTranslation()
+  return (
+    <header className="flex flex-col gap-1">
+      <h2 className="text-lg font-medium">{t("backup.cloud.title")}</h2>
+      <p className="text-sm text-muted-foreground">{t("backup.cloud.subtitle")}</p>
+      <div className="flex flex-wrap items-center gap-2" data-testid="cloud-backup-status-rail">
+        {status !== null && !status.credentialAvailable && showCredentials ? (
+          <StatusChip label={t("backup.cloud.credentialUnavailable")} tone="danger" />
+        ) : firstConfigReason !== undefined ? (
+          <StatusChip label={firstConfigReason} tone="warning" />
+        ) : null}
+        <StatusChip
+          label={t(conflictCount > 0 ? "backup.cloud.conflicts" : "backup.cloud.noConflicts")}
+          tone={conflictCount > 0 ? "warning" : "neutral"}
+        />
+      </div>
+    </header>
+  )
+}
+
+function GitHubTargetFields({ config, onChange }: { config: SyncConfig; onChange: (next: SyncConfig) => void }) {
+  const { t } = useTranslation()
+  return (
+    <>
+      {GITHUB_FIELD_DEFS.map((field) => (
+        <label key={field.key} className="flex flex-col gap-1 text-sm">
+          {t(field.labelKey)}
+          <Input
+            value={config.github?.[field.key] ?? field.defaultValue ?? ""}
+            onChange={(event) =>
+              onChange({
+                ...config,
+                github: {
+                  owner: config.github?.owner ?? "",
+                  repo: config.github?.repo ?? "",
+                  branch: config.github?.branch ?? "main",
+                  pathPrefix: config.github?.pathPrefix ?? "",
+                  [field.key]: event.target.value,
+                },
+              })
+            }
+            placeholder={field.placeholder}
+          />
+        </label>
+      ))}
+    </>
+  )
+}
+
+function CloudBackupTargetConfigSection({
+  targetKind,
+  config,
+  busy,
+  status,
+  showCredentials,
+  configReasons,
+  onChangeTargetKind,
+  onChangeConfig,
+  onPickLocalFolder,
+}: {
+  targetKind: SyncTargetKind
+  config: SyncConfig
+  busy: boolean
+  status: SyncStatus | null
+  showCredentials: boolean
+  configReasons: string[]
+  onChangeTargetKind: (kind: SyncTargetKind) => void
+  onChangeConfig: (next: SyncConfig) => void
+  onPickLocalFolder: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
       {/* 传输目标选择器（G2a）：本地文件夹 / GitHub / WebDAV。 */}
       <label className="flex flex-col gap-1 text-sm" data-testid="cloud-backup-target">
         {t("sync.target.label")}
@@ -391,7 +576,7 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
           className="h-9 rounded-md border bg-background px-2 text-sm"
           value={targetKind}
           disabled={busy}
-          onChange={(event) => changeTargetKind(event.target.value as SyncTargetKind)}
+          onChange={(event) => onChangeTargetKind(event.target.value as SyncTargetKind)}
         >
           {TARGET_OPTIONS.map((option) => (
             <option key={option.kind} value={option.kind}>
@@ -409,7 +594,7 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
               {t("backup.cloud.endpoint")}
               <Input
                 value={config.endpoint}
-                onChange={(event) => setConfig({ ...config, endpoint: event.target.value })}
+                onChange={(event) => onChangeConfig({ ...config, endpoint: event.target.value })}
                 placeholder="https://dav.example.com"
               />
             </label>
@@ -417,7 +602,7 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
               {t("backup.cloud.root")}
               <Input
                 value={config.root}
-                onChange={(event) => setConfig({ ...config, root: event.target.value })}
+                onChange={(event) => onChangeConfig({ ...config, root: event.target.value })}
                 placeholder="niko-buddy/backups"
               />
             </label>
@@ -425,80 +610,7 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
         )}
 
         {targetKind === GITHUB_SYNC_ENDPOINT && (
-          <>
-            <label className="flex flex-col gap-1 text-sm">
-              {t("sync.github.owner")}
-              <Input
-                value={config.github?.owner ?? ""}
-                onChange={(event) =>
-                  setConfig({
-                    ...config,
-                    github: {
-                      owner: event.target.value,
-                      repo: config.github?.repo ?? "",
-                      branch: config.github?.branch ?? "main",
-                      pathPrefix: config.github?.pathPrefix ?? "",
-                    },
-                  })
-                }
-                placeholder="niko"
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-sm">
-              {t("sync.github.repo")}
-              <Input
-                value={config.github?.repo ?? ""}
-                onChange={(event) =>
-                  setConfig({
-                    ...config,
-                    github: {
-                      owner: config.github?.owner ?? "",
-                      repo: event.target.value,
-                      branch: config.github?.branch ?? "main",
-                      pathPrefix: config.github?.pathPrefix ?? "",
-                    },
-                  })
-                }
-                placeholder="novel-backups"
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-sm">
-              {t("sync.github.branch")}
-              <Input
-                value={config.github?.branch ?? "main"}
-                onChange={(event) =>
-                  setConfig({
-                    ...config,
-                    github: {
-                      owner: config.github?.owner ?? "",
-                      repo: config.github?.repo ?? "",
-                      branch: event.target.value,
-                      pathPrefix: config.github?.pathPrefix ?? "",
-                    },
-                  })
-                }
-                placeholder="main"
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-sm">
-              {t("sync.github.pathPrefix")}
-              <Input
-                value={config.github?.pathPrefix ?? ""}
-                onChange={(event) =>
-                  setConfig({
-                    ...config,
-                    github: {
-                      owner: config.github?.owner ?? "",
-                      repo: config.github?.repo ?? "",
-                      branch: config.github?.branch ?? "main",
-                      pathPrefix: event.target.value,
-                    },
-                  })
-                }
-                placeholder="backups/qmai"
-              />
-            </label>
-          </>
+          <GitHubTargetFields config={config} onChange={onChangeConfig} />
         )}
 
         {targetKind === LOCAL_SYNC_ENDPOINT && (
@@ -507,13 +619,13 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
               {t("sync.localPath")}
               <Input
                 value={config.localPath ?? ""}
-                onChange={(event) => setConfig({ ...config, localPath: event.target.value })}
+                onChange={(event) => onChangeConfig({ ...config, localPath: event.target.value })}
                 placeholder="D:/NovelBackups/qmai"
               />
               <span className="text-xs text-muted-foreground">{t("sync.localPathHint")}</span>
             </label>
             <div className="flex items-end">
-              <Button variant="outline" disabled={busy} onClick={pickLocalFolder}>
+              <Button variant="outline" disabled={busy} onClick={onPickLocalFolder}>
                 {t("sync.localPick")}
               </Button>
             </div>
@@ -526,7 +638,7 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
             <input
               type="checkbox"
               checked={config.enabled}
-              onChange={(event) => setConfig({ ...config, enabled: event.target.checked })}
+              onChange={(event) => onChangeConfig({ ...config, enabled: event.target.checked })}
             />
             {t("sync.enabled")}
           </span>
@@ -544,96 +656,116 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
           ))}
         </ul>
       )}
+    </>
+  )
+}
 
-      {/* 凭据链（B3）：一次性输入 → secret_put → 回填 credentialRef；不可用时禁用。
-          G2a：本地文件夹目标不需要凭据 → 整段隐藏（Rust 配置期也要求引用为空串）。 */}
-      {showCredentials && (
-        <div className="flex flex-col gap-2 rounded-md border p-3" data-testid="cloud-backup-credentials">
-          <div className="text-sm font-medium">{t("backup.cloud.credentialStore")}</div>
-          {credentialStoreAvailable === false && (
-            <p className="text-xs text-destructive">{t("backup.cloud.credentialStoreDisabled")}</p>
-          )}
-          <label className="flex flex-col gap-1 text-sm">
-            {t("backup.cloud.credentialRef")}
-            <Input
-              value={config.credentialRef}
-              onChange={(event) => setConfig({ ...config, credentialRef: event.target.value })}
-              placeholder={
-                targetKind === GITHUB_SYNC_ENDPOINT ? "nb:github:account" : "nb:webdav:project"
-              }
-            />
-            <span className="text-xs text-muted-foreground">{t("backup.cloud.credentialHint")}</span>
-          </label>
-          <label className="flex flex-col gap-1 text-sm">
-            {t("backup.cloud.credentialValue")}
-            <Input
-              type="password"
-              value={secretDraft}
-              disabled={!secretControlsEnabled || busy}
-              onChange={(event) => setSecretDraft(event.target.value)}
-              placeholder="user:password"
-            />
-          </label>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              disabled={!secretControlsEnabled || busy || secretDraft.trim().length === 0}
-              onClick={() => void saveCredential()}
-            >
-              {t("backup.cloud.credentialSave")}
-            </Button>
-            {parsedCredentialRef !== null && (
-              <Button
-                variant="outline"
-                disabled={!secretControlsEnabled || busy}
-                onClick={() => void clearCredential()}
-              >
-                {t("backup.cloud.credentialClear")}
-              </Button>
-            )}
-          </div>
-          <span className="text-xs text-muted-foreground">{t("backup.cloud.credentialValueHint")}</span>
-        </div>
+function CloudBackupCredentialsCard({
+  targetKind,
+  credentialRef,
+  secretDraft,
+  credentialStoreAvailable,
+  secretControlsEnabled,
+  busy,
+  hasParsedCredentialRef,
+  onChangeCredentialRef,
+  onChangeSecretDraft,
+  onSaveCredential,
+  onClearCredential,
+}: {
+  targetKind: SyncTargetKind
+  credentialRef: string
+  secretDraft: string
+  credentialStoreAvailable: boolean | null
+  secretControlsEnabled: boolean
+  busy: boolean
+  hasParsedCredentialRef: boolean
+  onChangeCredentialRef: (next: string) => void
+  onChangeSecretDraft: (next: string) => void
+  onSaveCredential: () => void
+  onClearCredential: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-col gap-2 rounded-md border p-3" data-testid="cloud-backup-credentials">
+      <div className="text-sm font-medium">{t("backup.cloud.credentialStore")}</div>
+      {credentialStoreAvailable === false && (
+        <p className="text-xs text-destructive">{t("backup.cloud.credentialStoreDisabled")}</p>
       )}
-
-      <div className="flex flex-wrap gap-2">
-        <Button
-          disabled={busy || !configValid}
-          onClick={() =>
-            run(async () => {
-              await configureCloudBackup(projectPath, config)
-              // 全局开关的两件事必须一起做：落盘配置 + 启停后台调度器。
-              await optionalCall(async () =>
-                config.enabled
-                  ? startSyncScheduler(projectPath, deviceId, config.schedule?.intervalMinutes)
-                  : stopSyncScheduler(),
-              )
-              await refresh()
-              return t("backup.cloud.saved")
-            })
+      <label className="flex flex-col gap-1 text-sm">
+        {t("backup.cloud.credentialRef")}
+        <Input
+          value={credentialRef}
+          onChange={(event) => onChangeCredentialRef(event.target.value)}
+          placeholder={
+            targetKind === GITHUB_SYNC_ENDPOINT ? "nb:github:account" : "nb:webdav:project"
           }
-        >
-          {t("backup.cloud.save")}
-        </Button>
+        />
+        <span className="text-xs text-muted-foreground">{t("backup.cloud.credentialHint")}</span>
+      </label>
+      <label className="flex flex-col gap-1 text-sm">
+        {t("backup.cloud.credentialValue")}
+        <Input
+          type="password"
+          value={secretDraft}
+          disabled={!secretControlsEnabled || busy}
+          onChange={(event) => onChangeSecretDraft(event.target.value)}
+          placeholder="user:password"
+        />
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
         <Button
           variant="outline"
-          disabled={busy || !status?.configured}
-          onClick={() =>
-            run(async () => {
-              const result = await testCloudBackup(projectPath)
-              setTest(result)
-              return result.message
-            })
-          }
+          disabled={!secretControlsEnabled || busy || secretDraft.trim().length === 0}
+          onClick={onSaveCredential}
         >
+          {t("backup.cloud.credentialSave")}
+        </Button>
+        {hasParsedCredentialRef && (
+          <Button variant="outline" disabled={!secretControlsEnabled || busy} onClick={onClearCredential}>
+            {t("backup.cloud.credentialClear")}
+          </Button>
+        )}
+      </div>
+      <span className="text-xs text-muted-foreground">{t("backup.cloud.credentialValueHint")}</span>
+    </div>
+  )
+}
+
+function CloudBackupActionBar({
+  busy,
+  configValid,
+  status,
+  test,
+  scheduleStatus,
+  onSave,
+  onTest,
+  onSyncNow,
+}: {
+  busy: boolean
+  configValid: boolean
+  status: SyncStatus | null
+  test: SyncTestResult | null
+  scheduleStatus: SyncSchedulerStatus | null
+  onSave: () => void
+  onTest: () => void
+  onSyncNow: () => void
+}) {
+  const { t } = useTranslation()
+  const lastRunLabel = formatTimestamp(scheduleStatus?.lastRunAt)
+  const nextRunLabel = formatTimestamp(scheduleStatus?.nextRunAt)
+
+  return (
+    <>
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={busy || !configValid} onClick={onSave}>
+          {t("backup.cloud.save")}
+        </Button>
+        <Button variant="outline" disabled={busy || !status?.configured} onClick={onTest}>
           {t("backup.cloud.test")}
         </Button>
         {/* G2a：立即同步（与后台调度同一条 Rust 路径）。 */}
-        <Button
-          variant="outline"
-          disabled={busy || !status?.enabled}
-          onClick={() => void syncNow()}
-        >
+        <Button variant="outline" disabled={busy || !status?.enabled} onClick={onSyncNow}>
           {t("sync.now")}
         </Button>
       </div>
@@ -662,219 +794,358 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
           <span>{t("sync.schedule.lastOutcome", { outcome: scheduleStatus.lastOutcome })}</span>
         )}
       </div>
+    </>
+  )
+}
 
-      <div className="flex flex-col gap-2 border-t pt-4">
-        <label className="flex flex-col gap-1 text-sm">
-          {t("backup.cloud.artifactPath")}
-          <Input value={artifactPath} onChange={(event) => setArtifactPath(event.target.value)} />
-        </label>
-        <Button
-          disabled={busy || artifactPath.length === 0 || !status?.enabled}
-          onClick={() =>
-            run(async () => {
-              const result = await pushCloudBackup(projectPath, artifactPath, deviceId)
-              await refresh()
-              return t("backup.cloud.pushDone", {
-                revision: result.revision,
-                blocks: result.blockCount,
-              })
-            })
+function CloudBackupManualTransferSection({
+  busy,
+  enabled,
+  onPush,
+  onPull,
+}: {
+  busy: boolean
+  enabled: boolean
+  onPush: (artifactPath: string) => void
+  onPull: (manifestId: string) => void
+}) {
+  const { t } = useTranslation()
+  const [artifactPath, setArtifactPath] = useState("")
+  const [manifestId, setManifestId] = useState("")
+
+  return (
+    <div className="flex flex-col gap-2 border-t pt-4">
+      <label className="flex flex-col gap-1 text-sm">
+        {t("backup.cloud.artifactPath")}
+        <Input value={artifactPath} onChange={(event) => setArtifactPath(event.target.value)} />
+      </label>
+      <Button disabled={busy || artifactPath.length === 0 || !enabled} onClick={() => onPush(artifactPath)}>
+        {t("backup.cloud.push")}
+      </Button>
+
+      <label className="flex flex-col gap-1 text-sm">
+        {t("backup.cloud.manifestId")}
+        <Input value={manifestId} onChange={(event) => setManifestId(event.target.value)} />
+      </label>
+      <Button variant="outline" disabled={busy || manifestId.length === 0 || !enabled} onClick={() => onPull(manifestId)}>
+        {t("backup.cloud.pull")}
+      </Button>
+      <span className="text-xs text-muted-foreground">{t("backup.cloud.pullHint")}</span>
+    </div>
+  )
+}
+
+function CloudBackupConflictsSection({ conflicts }: { conflicts: SyncConflict[] }) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-col gap-2 border-t pt-4">
+      <h3 className="text-sm font-medium">{t("backup.cloud.conflicts")}</h3>
+      {conflicts.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t("backup.cloud.noConflicts")}</p>
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {conflicts.map((conflict) => (
+            <li key={conflict.name} className="rounded border p-2 text-sm">
+              <div className="font-mono text-xs">{summarizeConflict(conflict)}</div>
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <input type="radio" readOnly checked name={`resolution-${conflict.name}`} />
+                {t("backup.cloud.keepBoth")}
+                <span aria-hidden="true">·</span>
+                {t("backup.cloud.conflictTerminal")}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function SyncBatchItemRow({
+  batchId,
+  item,
+  draft,
+  busy,
+  onSelectChoice,
+}: {
+  batchId: string
+  item: RawSyncBatchItem
+  draft: SyncPickChoice | undefined
+  busy: boolean
+  onSelectChoice: (key: string, choice: SyncPickChoice) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <li className="flex flex-wrap items-center gap-2 text-xs" data-testid={`sync-batch-item-${item.path}`}>
+      <span className="font-mono">{item.path}</span>
+      <span className="text-muted-foreground">{item.direction}</span>
+      <span>{t(`sync.batch.diff.${item.status}`, { defaultValue: item.status })}</span>
+      <span className="text-muted-foreground">{t("sync.batch.duration", { ms: item.duration_ms })}</span>
+      {item.error != null && <span className="text-destructive">{item.error}</span>}
+      {item.decision != null && (
+        <span className="text-muted-foreground">
+          {t(`sync.resolve.${item.decision}`, { defaultValue: item.decision })}
+        </span>
+      )}
+      {item.pickable ? (
+        <select
+          className="h-7 rounded-md border bg-background px-1 text-xs"
+          aria-label={t("sync.batch.pick")}
+          value={draft ?? item.default_decision}
+          disabled={busy}
+          onChange={(event) =>
+            onSelectChoice(pickKey(batchId, item.path), event.target.value as SyncPickChoice)
           }
         >
-          {t("backup.cloud.push")}
-        </Button>
-
-        <label className="flex flex-col gap-1 text-sm">
-          {t("backup.cloud.manifestId")}
-          <Input value={manifestId} onChange={(event) => setManifestId(event.target.value)} />
-        </label>
-        <Button
-          variant="outline"
-          disabled={busy || manifestId.length === 0 || !status?.enabled}
-          onClick={() =>
-            run(async () => {
-              const result = await pullCloudBackup(projectPath, manifestId, deviceId)
-              await refresh()
-              return `${t(`backup.cloud.decision.${result.decision}`)} — ${result.message}`
-            })
-          }
+          {item.choices.map((choice) => (
+            <option key={choice} value={choice}>
+              {t(`sync.resolve.${choice}`, { defaultValue: choice })}
+            </option>
+          ))}
+        </select>
+      ) : (
+        // 置灰：无 base / 非双改项不提供覆盖选项（只能保留两者）。
+        <select
+          className="h-7 rounded-md border bg-background px-1 text-xs"
+          aria-label={t("sync.batch.pick")}
+          value={PICK_KEEP_BOTH}
+          disabled
         >
-          {t("backup.cloud.pull")}
+          <option value={PICK_KEEP_BOTH}>{t("sync.resolve.keep_both")}</option>
+        </select>
+      )}
+    </li>
+  )
+}
+
+function CloudBackupBatchRow({
+  batch,
+  expanded,
+  busy,
+  pickDrafts,
+  onToggleExpand,
+  onSelectChoice,
+  onApplyPicks,
+}: {
+  batch: RawSyncBatch
+  expanded: boolean
+  busy: boolean
+  pickDrafts: Record<string, SyncPickChoice>
+  onToggleExpand: () => void
+  onSelectChoice: (key: string, choice: SyncPickChoice) => void
+  onApplyPicks: (batch: RawSyncBatch) => void
+}) {
+  const { t } = useTranslation()
+  const pickable = batch.items.filter((item) => item.pickable)
+
+  return (
+    <li className="rounded border p-2 text-sm" data-testid={`sync-batch-${batch.batch_id}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-mono text-xs">
+          {t("sync.batch.row", {
+            manifest: batch.manifest_id,
+            revision: batch.revision,
+            direction: batch.direction,
+            status: t(`sync.batch.status.${batch.status}`, { defaultValue: batch.status }),
+          })}
+        </span>
+        <span className="text-xs text-muted-foreground">{t("sync.batch.items", { n: batch.items.length })}</span>
+        <span className="text-xs text-muted-foreground">{t("sync.batch.duration", { ms: batch.duration_ms })}</span>
+        <span className="text-xs text-muted-foreground">
+          {batch.base_rev == null ? t("sync.batch.baseMissing") : t("sync.batch.base", { rev: batch.base_rev })}
+        </span>
+        <Button variant="outline" onClick={onToggleExpand}>
+          {expanded ? t("sync.batch.collapse") : t("sync.batch.expand")}
         </Button>
-        <span className="text-xs text-muted-foreground">{t("backup.cloud.pullHint")}</span>
       </div>
-
-      <div className="flex flex-col gap-2 border-t pt-4">
-        <h3 className="text-sm font-medium">{t("backup.cloud.conflicts")}</h3>
-        {conflicts.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t("backup.cloud.noConflicts")}</p>
-        ) : (
-          <ul className="flex flex-col gap-2">
-            {conflicts.map((conflict) => (
-              <li key={conflict.name} className="rounded border p-2 text-sm">
-                <div className="font-mono text-xs">{summarizeConflict(conflict)}</div>
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <input type="radio" readOnly checked name={`resolution-${conflict.name}`} />
-                  {t("backup.cloud.keepBoth")}
-                  <span aria-hidden="true">·</span>
-                  {t("backup.cloud.conflictTerminal")}
-                </div>
-              </li>
+      {/* 无 base 置灰文案：老批次不迁移、不重写，逐项只能保留两者。 */}
+      {!batch.base_available && (
+        <p className="mt-1 text-xs text-muted-foreground" data-testid="sync-batch-no-base">
+          {t("sync.batch.noBase")}
+        </p>
+      )}
+      {batch.error != null && <p className="mt-1 text-xs text-destructive">{batch.error}</p>}
+      {expanded && (
+        <div className="mt-2 flex flex-col gap-2">
+          <ul className="flex flex-col gap-1">
+            {batch.items.map((item) => (
+              <SyncBatchItemRow
+                key={item.path}
+                batchId={batch.batch_id}
+                item={item}
+                draft={pickDrafts[pickKey(batch.batch_id, item.path)]}
+                busy={busy}
+                onSelectChoice={onSelectChoice}
+              />
             ))}
           </ul>
-        )}
-      </div>
+          <p className="text-xs text-muted-foreground">{t("sync.resolve.hint")}</p>
+          <p className="text-xs text-muted-foreground">{t("sync.resolve.output")}</p>
+          <Button variant="outline" disabled={busy || pickable.length === 0} onClick={() => onApplyPicks(batch)}>
+            {t("sync.batch.apply")}
+          </Button>
+        </div>
+      )}
+    </li>
+  )
+}
+
+function CloudBackupBatchesSection({
+  batches,
+  busy,
+  pickDrafts,
+  onSelectChoice,
+  onApplyPicks,
+}: {
+  batches: RawSyncBatch[]
+  busy: boolean
+  pickDrafts: Record<string, SyncPickChoice>
+  onSelectChoice: (key: string, choice: SyncPickChoice) => void
+  onApplyPicks: (batch: RawSyncBatch) => void
+}) {
+  const { t } = useTranslation()
+  /** 当前展开的批次（一次只展开一批：逐项列表很长，不铺满屏）。 */
+  const [expandedBatch, setExpandedBatch] = useState<string | null>(null)
+
+  return (
+    <div className="flex flex-col gap-2 border-t pt-4" data-testid="cloud-backup-batches">
+      <h3 className="text-sm font-medium">{t("sync.batch.title")}</h3>
+      <p className="text-xs text-muted-foreground">{t("sync.batch.subtitle")}</p>
+      {batches.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t("sync.batch.empty")}</p>
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {batches.map((batch) => {
+            const expanded = expandedBatch === batch.batch_id
+            return (
+              <CloudBackupBatchRow
+                key={batch.batch_id}
+                batch={batch}
+                expanded={expanded}
+                busy={busy}
+                pickDrafts={pickDrafts}
+                onToggleExpand={() => setExpandedBatch(expanded ? null : batch.batch_id)}
+                onSelectChoice={onSelectChoice}
+                onApplyPicks={onApplyPicks}
+              />
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProps) {
+  const { t } = useTranslation()
+  const state = useCloudBackupPanelState(projectPath)
+  const credentials = useCredentialActions({
+    config: state.config,
+    projectPath,
+    targetKind: state.targetKind,
+    credentialStoreAvailable: state.credentialStoreAvailable,
+    setConfig: state.setConfig,
+    setCredentialStoreAvailable: state.setCredentialStoreAvailable,
+    run: state.run,
+  })
+  const targetActions = useTargetModeActions({
+    setTargetKind: state.setTargetKind,
+    setTest: state.setTest,
+    setConfig: state.setConfig,
+  })
+  const ops = useBackupOperations({
+    projectPath,
+    deviceId,
+    config: state.config,
+    setTest: state.setTest,
+    refresh: state.refresh,
+    run: state.run,
+  })
+
+  const configReasons = validateSyncConfig(state.config)
+
+  return (
+    <section className="flex flex-col gap-4" data-testid="cloud-backup-panel">
+      <CloudBackupHeader
+        status={state.status}
+        showCredentials={credentials.showCredentials}
+        firstConfigReason={configReasons[0]}
+        conflictCount={state.conflicts.length}
+      />
+
+      <CloudBackupTargetConfigSection
+        targetKind={state.targetKind}
+        config={state.config}
+        busy={state.busy}
+        status={state.status}
+        showCredentials={credentials.showCredentials}
+        configReasons={configReasons}
+        onChangeTargetKind={targetActions.changeTargetKind}
+        onChangeConfig={state.setConfig}
+        onPickLocalFolder={targetActions.pickLocalFolder}
+      />
+
+      {/* 凭据链（B3）：一次性输入 → secret_put → 回填 credentialRef；不可用时禁用。
+          G2a：本地文件夹目标不需要凭据 → 整段隐藏（Rust 配置期也要求引用为空串）。 */}
+      {credentials.showCredentials && (
+        <CloudBackupCredentialsCard
+          targetKind={state.targetKind}
+          credentialRef={state.config.credentialRef}
+          secretDraft={credentials.secretDraft}
+          credentialStoreAvailable={state.credentialStoreAvailable}
+          secretControlsEnabled={credentials.secretControlsEnabled}
+          busy={state.busy}
+          hasParsedCredentialRef={credentials.parsedCredentialRef !== null}
+          onChangeCredentialRef={(next) => state.setConfig({ ...state.config, credentialRef: next })}
+          onChangeSecretDraft={credentials.setSecretDraft}
+          onSaveCredential={() => void credentials.saveCredential()}
+          onClearCredential={() => void credentials.clearCredential()}
+        />
+      )}
+
+      <CloudBackupActionBar
+        busy={state.busy}
+        configValid={configReasons.length === 0}
+        status={state.status}
+        test={state.test}
+        scheduleStatus={state.scheduleStatus}
+        onSave={() => void ops.saveConfig()}
+        onTest={() => void ops.testConnection()}
+        onSyncNow={() => void ops.syncNow()}
+      />
+
+      <CloudBackupManualTransferSection
+        busy={state.busy}
+        enabled={Boolean(state.status?.enabled)}
+        onPush={(artifactPath) => void ops.pushArtifact(artifactPath)}
+        onPull={(manifestId) => void ops.pullManifest(manifestId)}
+      />
+
+      <CloudBackupConflictsSection conflicts={state.conflicts} />
 
       {/* G2b：批次记录区。按 journal + manifest 逐批次展示每一项结果（文件/方向/状态/耗时/错误）；
           双改文件行展开逐项三选一；无 base 的批次置灰并明说只能「保留两者」（R2 缓解）。 */}
-      <div className="flex flex-col gap-2 border-t pt-4" data-testid="cloud-backup-batches">
-        <h3 className="text-sm font-medium">{t("sync.batch.title")}</h3>
-        <p className="text-xs text-muted-foreground">{t("sync.batch.subtitle")}</p>
-        {batches.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t("sync.batch.empty")}</p>
-        ) : (
-          <ul className="flex flex-col gap-2">
-            {batches.map((batch) => {
-              const expanded = expandedBatch === batch.batch_id
-              const pickable = batch.items.filter((item) => item.pickable)
-              return (
-                <li
-                  key={batch.batch_id}
-                  className="rounded border p-2 text-sm"
-                  data-testid={`sync-batch-${batch.batch_id}`}
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-xs">
-                      {t("sync.batch.row", {
-                        manifest: batch.manifest_id,
-                        revision: batch.revision,
-                        direction: batch.direction,
-                        status: t(`sync.batch.status.${batch.status}`, { defaultValue: batch.status }),
-                      })}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {t("sync.batch.items", { n: batch.items.length })}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {t("sync.batch.duration", { ms: batch.duration_ms })}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {batch.base_rev == null
-                        ? t("sync.batch.baseMissing")
-                        : t("sync.batch.base", { rev: batch.base_rev })}
-                    </span>
-                    <Button
-                      variant="outline"
-                      onClick={() => setExpandedBatch(expanded ? null : batch.batch_id)}
-                    >
-                      {expanded ? t("sync.batch.collapse") : t("sync.batch.expand")}
-                    </Button>
-                  </div>
-                  {/* 无 base 置灰文案：老批次不迁移、不重写，逐项只能保留两者。 */}
-                  {!batch.base_available && (
-                    <p
-                      className="mt-1 text-xs text-muted-foreground"
-                      data-testid="sync-batch-no-base"
-                    >
-                      {t("sync.batch.noBase")}
-                    </p>
-                  )}
-                  {batch.error != null && (
-                    <p className="mt-1 text-xs text-destructive">{batch.error}</p>
-                  )}
-                  {expanded && (
-                    <div className="mt-2 flex flex-col gap-2">
-                      <ul className="flex flex-col gap-1">
-                        {batch.items.map((item) => {
-                          const draft = pickDrafts[pickKey(batch.batch_id, item.path)]
-                          return (
-                            <li
-                              key={item.path}
-                              className="flex flex-wrap items-center gap-2 text-xs"
-                              data-testid={`sync-batch-item-${item.path}`}
-                            >
-                              <span className="font-mono">{item.path}</span>
-                              <span className="text-muted-foreground">{item.direction}</span>
-                              <span>
-                                {t(`sync.batch.diff.${item.status}`, { defaultValue: item.status })}
-                              </span>
-                              <span className="text-muted-foreground">
-                                {t("sync.batch.duration", { ms: item.duration_ms })}
-                              </span>
-                              {item.error != null && (
-                                <span className="text-destructive">{item.error}</span>
-                              )}
-                              {item.decision != null && (
-                                <span className="text-muted-foreground">
-                                  {t(`sync.resolve.${item.decision}`, { defaultValue: item.decision })}
-                                </span>
-                              )}
-                              {item.pickable ? (
-                                <select
-                                  className="h-7 rounded-md border bg-background px-1 text-xs"
-                                  aria-label={t("sync.batch.pick")}
-                                  value={draft ?? item.default_decision}
-                                  disabled={busy}
-                                  onChange={(event) =>
-                                    setPickDrafts((prev) => ({
-                                      ...prev,
-                                      [pickKey(batch.batch_id, item.path)]: event.target
-                                        .value as SyncPickChoice,
-                                    }))
-                                  }
-                                >
-                                  {item.choices.map((choice) => (
-                                    <option key={choice} value={choice}>
-                                      {t(`sync.resolve.${choice}`, { defaultValue: choice })}
-                                    </option>
-                                  ))}
-                                </select>
-                              ) : (
-                                // 置灰：无 base / 非双改项不提供覆盖选项（只能保留两者）。
-                                <select
-                                  className="h-7 rounded-md border bg-background px-1 text-xs"
-                                  aria-label={t("sync.batch.pick")}
-                                  value={PICK_KEEP_BOTH}
-                                  disabled
-                                >
-                                  <option value={PICK_KEEP_BOTH}>
-                                    {t("sync.resolve.keep_both")}
-                                  </option>
-                                </select>
-                              )}
-                            </li>
-                          )
-                        })}
-                      </ul>
-                      <p className="text-xs text-muted-foreground">{t("sync.resolve.hint")}</p>
-                      <p className="text-xs text-muted-foreground">{t("sync.resolve.output")}</p>
-                      <Button
-                        variant="outline"
-                        disabled={busy || pickable.length === 0}
-                        onClick={() => void applyPicks(batch)}
-                      >
-                        {t("sync.batch.apply")}
-                      </Button>
-                    </div>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </div>
+      <CloudBackupBatchesSection
+        batches={state.batches}
+        busy={state.busy}
+        pickDrafts={ops.pickDrafts}
+        onSelectChoice={(key, choice) =>
+          ops.setPickDrafts((prev) => ({ ...prev, [key]: choice }))
+        }
+        onApplyPicks={(batch) => void ops.applyPicks(batch)}
+      />
 
-      {status !== null && (
+      {state.status !== null && (
         <footer className="text-xs text-muted-foreground">
-          {t("backup.cloud.journalEntries", { n: status.journalEntries })}
-          {status.lastDirection != null && status.lastRevision != null && (
-            <> · {t("backup.cloud.lastTransfer", { direction: status.lastDirection, revision: status.lastRevision })}</>
+          {t("backup.cloud.journalEntries", { n: state.status.journalEntries })}
+          {state.status.lastDirection != null && state.status.lastRevision != null && (
+            <> · {t("backup.cloud.lastTransfer", { direction: state.status.lastDirection, revision: state.status.lastRevision })}</>
           )}
         </footer>
       )}
 
-      {notice.length > 0 && <p className="text-sm">{notice}</p>}
-      {error.length > 0 && <p className="text-sm text-destructive">{error}</p>}
+      {state.notice.length > 0 && <p className="text-sm">{state.notice}</p>}
+      {state.error.length > 0 && <p className="text-sm text-destructive">{state.error}</p>}
     </section>
   )
 }

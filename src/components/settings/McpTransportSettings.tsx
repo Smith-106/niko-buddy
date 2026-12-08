@@ -360,15 +360,66 @@ function McpTransportControlsSection({
   );
 }
 
-/**
- * MCP 传输设置（F-005 UI 面）。
- *
- * 默认值恒为 stdio；HTTP/SSE 必须显式勾选 opt-in 才能保存（勾选框默认未勾选）。
- * 远程取回的内容在本组件里先过审计门，被拦时展示 `mcp.remote.audit.blocked` 提示，
- * 且不把内容交给任何入库路径。
- */
-export function McpTransportSettings({ projectPath }: McpTransportSettingsProps) {
-  const { t } = useTranslation();
+type TranslateFn = ReturnType<typeof useTranslation>["t"];
+
+async function executeSaveTransport(
+  projectPath: string,
+  mode: TransportMode,
+  allowHttp: boolean,
+  policyOpts: { allowLoopback: boolean; allowPlaintextHttp: boolean } | undefined,
+  t: TranslateFn,
+): Promise<{ servers?: Record<string, ServerTransportOverride>; status: StatusState }> {
+  const saved = await (policyOpts
+    ? setTransportMode(projectPath, mode, allowHttp, policyOpts)
+    : setTransportMode(projectPath, mode, allowHttp));
+  return {
+    servers: saved.servers ?? {},
+    status: {
+      kind: "ok",
+      text: t("mcp.transport.status.saved", {
+        transport: saved.transport,
+        optin: t(
+          saved.allow_http ? "mcp.transport.status.optin.on" : "mcp.transport.status.optin.off",
+        ),
+      }),
+    },
+  };
+}
+
+async function executeConnectRemote(
+  projectPath: string,
+  serverId: string,
+  t: TranslateFn,
+): Promise<{ session: RemoteSession; status: StatusState }> {
+  const next = await connectRemote(projectPath, serverId);
+  return {
+    session: next,
+    status: {
+      kind: "ok",
+      text: t("mcp.transport.status.connected", {
+        transport: next.transport,
+        endpoint: next.endpoint,
+      }),
+    },
+  };
+}
+
+async function executeCloseRemote(
+  serverId: string,
+  projectPath: string,
+  t: TranslateFn,
+): Promise<{ closed: boolean; status: StatusState }> {
+  const closed = await closeRemote(serverId, projectPath);
+  return {
+    closed,
+    status: {
+      kind: closed ? "ok" : "error",
+      text: closed ? t("mcp.transport.status.closed") : t("mcp.transport.status.closeFailed"),
+    },
+  };
+}
+
+function useMcpTransportState(projectPath: string) {
   const [mode, setMode] = useState<TransportMode>(DEFAULT_TRANSPORT_MODE);
   const [allowHttp, setAllowHttp] = useState(false);
   const [allowLoopback, setAllowLoopback] = useState(false);
@@ -418,8 +469,46 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
     };
   }, [projectPath]);
 
-  const optInRequired = !mayEnableTransport(mode, allowHttp);
-  const canSave = !optInRequired;
+  return {
+    mode, setMode,
+    allowHttp, setAllowHttp,
+    allowLoopback, setAllowLoopback,
+    allowPlaintextHttp, setAllowPlaintextHttp,
+    serverId, setServerId,
+    sourceLicense, setSourceLicense,
+    status, setStatus,
+    phase, setPhase,
+    session, setSession,
+    serverOverrides, setServerOverrides,
+    busyAction, setBusyAction,
+    userEditedTransportRef,
+    policyOptionsTouchedRef,
+    mountedRef,
+  };
+}
+
+type McpTransportState = ReturnType<typeof useMcpTransportState>;
+
+function useMcpTransportActions(
+  projectPath: string,
+  state: McpTransportState,
+  t: TranslateFn,
+) {
+  const {
+    mode,
+    allowHttp,
+    allowLoopback,
+    allowPlaintextHttp,
+    serverId,
+    sourceLicense,
+    setStatus,
+    setPhase,
+    setSession,
+    setServerOverrides,
+    setBusyAction,
+    policyOptionsTouchedRef,
+    mountedRef,
+  } = state;
 
   const save = async () => {
     setBusyAction("save");
@@ -428,20 +517,10 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
         policyOptionsTouchedRef.current || allowLoopback || allowPlaintextHttp
           ? { allowLoopback, allowPlaintextHttp }
           : undefined;
-      const saved = await (policyOpts
-        ? setTransportMode(projectPath, mode, allowHttp, policyOpts)
-        : setTransportMode(projectPath, mode, allowHttp));
+      const result = await executeSaveTransport(projectPath, mode, allowHttp, policyOpts, t);
       if (!mountedRef.current) return;
-      setServerOverrides(saved.servers ?? {});
-      setStatus({
-        kind: "ok",
-        text: t("mcp.transport.status.saved", {
-          transport: saved.transport,
-          optin: t(
-            saved.allow_http ? "mcp.transport.status.optin.on" : "mcp.transport.status.optin.off",
-          ),
-        }),
-      });
+      setServerOverrides(result.servers ?? {});
+      setStatus(result.status);
     } catch (error) {
       if (mountedRef.current) setStatus({ kind: "error", text: toErrorMessage(error) });
     } finally {
@@ -454,17 +533,11 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
     setPhase("connecting");
     setSession(null);
     try {
-      const next = await connectRemote(projectPath, serverId);
+      const result = await executeConnectRemote(projectPath, serverId, t);
       if (!mountedRef.current) return;
-      setSession(next);
+      setSession(result.session);
       setPhase("connected");
-      setStatus({
-        kind: "ok",
-        text: t("mcp.transport.status.connected", {
-          transport: next.transport,
-          endpoint: next.endpoint,
-        }),
-      });
+      setStatus(result.status);
     } catch (error) {
       if (!mountedRef.current) return;
       setPhase("failed");
@@ -477,14 +550,11 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
   const disconnect = async () => {
     setBusyAction("close");
     try {
-      const closed = await closeRemote(serverId, projectPath);
+      const result = await executeCloseRemote(serverId, projectPath, t);
       if (!mountedRef.current) return;
       setSession(null);
-      setPhase(closed ? "closed" : "failed");
-      setStatus({
-        kind: closed ? "ok" : "error",
-        text: closed ? t("mcp.transport.status.closed") : t("mcp.transport.status.closeFailed"),
-      });
+      setPhase(result.closed ? "closed" : "failed");
+      setStatus(result.status);
     } catch (error) {
       if (!mountedRef.current) return;
       setPhase("failed");
@@ -504,45 +574,63 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
     }
   };
 
+  return { save, connect, disconnect, requestAndAudit };
+}
+
+/**
+ * MCP 传输设置（F-005 UI 面）。
+ *
+ * 默认值恒为 stdio；HTTP/SSE 必须显式勾选 opt-in 才能保存（勾选框默认未勾选）。
+ * 远程取回的内容在本组件里先过审计门，被拦时展示 `mcp.remote.audit.blocked` 提示，
+ * 且不把内容交给任何入库路径。
+ */
+export function McpTransportSettings({ projectPath }: McpTransportSettingsProps) {
+  const { t } = useTranslation();
+  const state = useMcpTransportState(projectPath);
+  const { save, connect, disconnect, requestAndAudit } = useMcpTransportActions(projectPath, state, t);
+
+  const optInRequired = !mayEnableTransport(state.mode, state.allowHttp);
+  const canSave = !optInRequired;
+
   return (
     <section data-testid="mcp-transport-settings" className="flex flex-col gap-3 p-4">
       <h2 className="text-lg font-semibold">{t("mcp.transport.mode")}</h2>
 
-      <McpConnectionStatusBanner phase={phase} session={session} t={t} />
+      <McpConnectionStatusBanner phase={state.phase} session={state.session} t={t} />
 
       <McpTransportControlsSection
-        mode={mode}
-        allowHttp={allowHttp}
-        allowLoopback={allowLoopback}
-        allowPlaintextHttp={allowPlaintextHttp}
+        mode={state.mode}
+        allowHttp={state.allowHttp}
+        allowLoopback={state.allowLoopback}
+        allowPlaintextHttp={state.allowPlaintextHttp}
         optInRequired={optInRequired}
         canSave={canSave}
-        busyAction={busyAction}
-        phase={phase}
-        serverId={serverId}
-        sourceLicense={sourceLicense}
-        status={status}
+        busyAction={state.busyAction}
+        phase={state.phase}
+        serverId={state.serverId}
+        sourceLicense={state.sourceLicense}
+        status={state.status}
         onModeChange={(value) => {
-          userEditedTransportRef.current = true;
-          setMode(normalizeTransport(value) ?? DEFAULT_TRANSPORT_MODE);
+          state.userEditedTransportRef.current = true;
+          state.setMode(normalizeTransport(value) ?? DEFAULT_TRANSPORT_MODE);
         }}
-        onToggleHttp={(checked) => { userEditedTransportRef.current = true; setAllowHttp(checked); }}
-        onToggleLoopback={(checked) => { userEditedTransportRef.current = true; policyOptionsTouchedRef.current = true; setAllowLoopback(checked); }}
-        onTogglePlaintextHttp={(checked) => { userEditedTransportRef.current = true; policyOptionsTouchedRef.current = true; setAllowPlaintextHttp(checked); }}
+        onToggleHttp={(checked) => { state.userEditedTransportRef.current = true; state.setAllowHttp(checked); }}
+        onToggleLoopback={(checked) => { state.userEditedTransportRef.current = true; state.policyOptionsTouchedRef.current = true; state.setAllowLoopback(checked); }}
+        onTogglePlaintextHttp={(checked) => { state.userEditedTransportRef.current = true; state.policyOptionsTouchedRef.current = true; state.setAllowPlaintextHttp(checked); }}
         onSave={() => void save()}
         onConnect={() => void connect()}
         onRequest={() => void requestAndAudit()}
         onClose={() => void disconnect()}
-        onServerIdChange={setServerId}
-        onSourceLicenseChange={setSourceLicense}
-        onCredentialChange={(present) => setSession((prev) => (prev ? { ...prev, credential_present: present } : prev))}
+        onServerIdChange={state.setServerId}
+        onSourceLicenseChange={state.setSourceLicense}
+        onCredentialChange={(present) => state.setSession((prev) => (prev ? { ...prev, credential_present: present } : prev))}
         t={t}
       />
 
       <McpServerOverridesSection
         projectPath={projectPath}
-        servers={serverOverrides}
-        onUpdated={(cfg) => setServerOverrides(cfg.servers ?? {})}
+        servers={state.serverOverrides}
+        onUpdated={(cfg) => state.setServerOverrides(cfg.servers ?? {})}
       />
     </section>
   );

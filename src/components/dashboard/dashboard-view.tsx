@@ -464,7 +464,6 @@ function useDashboardRewriteHandlers(params: {
   projectPath: string | undefined
   selectedFile: string | null
   issueState: DashboardIssueState
-  rewriteDialog: RewriteDialogState | null
   rewriteBusyId: string | null
   rewriteError: string | null
   t: DashboardTranslate
@@ -481,7 +480,7 @@ function useDashboardRewriteHandlers(params: {
   bumpDataVersion: () => void
 }) {
   const {
-    projectPath, selectedFile, issueState, rewriteDialog, rewriteBusyId, rewriteError, t,
+    projectPath, selectedFile, issueState, rewriteBusyId, rewriteError, t,
     resolveDashboardItemTarget, persistIssueState, showAiRewriteAlert, setRewriteBusyId,
     setRewriteError, setRewriteDialog, setSelectedFile, setFileContent, setActiveView,
     setPendingEditorHighlight, bumpDataVersion,
@@ -493,54 +492,45 @@ function useDashboardRewriteHandlers(params: {
     })
   }, [projectPath, resolveDashboardItemTarget, setRewriteBusyId, setRewriteDialog, setRewriteError, showAiRewriteAlert, t])
 
-  const handleApplyRewrite = useCallback(async () => {
+  const handleApplyRewrite = useCallback(async (dialog: RewriteDialogState) => {
     /* v8 ignore next */
-    if (!rewriteDialog) return
-    /* v8 ignore next */
-    if (rewriteBusyId === rewriteDialog.item.id) return
-    /* v8 ignore next */
-    if (rewriteError || !rewriteDialog.candidateContent.trim() || !rewriteDialog.anchor) return
-    const latestMarkdown = await readFile(rewriteDialog.targetPath).catch(() => "")
+    if (rewriteBusyId === dialog.item.id || rewriteError || !dialog.candidateContent.trim() || !dialog.anchor) return
+    const latestMarkdown = await readFile(dialog.targetPath).catch(() => "")
     if (!latestMarkdown) return
 
-    let nextMarkdown = applyDashboardRewriteToMarkdown(latestMarkdown, rewriteDialog.anchor, rewriteDialog.candidateContent)
+    let nextMarkdown = applyDashboardRewriteToMarkdown(latestMarkdown, dialog.anchor, dialog.candidateContent)
     if (!nextMarkdown) {
-      const refreshedAnchor = findChapterSelectionByEvidence(latestMarkdown, [rewriteDialog.sourceContent, rewriteDialog.anchor.evidence])
+      const refreshedAnchor = findChapterSelectionByEvidence(latestMarkdown, [dialog.sourceContent, dialog.anchor.evidence])
       if (!refreshedAnchor) return
-      nextMarkdown = applyDashboardRewriteToMarkdown(latestMarkdown, refreshedAnchor, rewriteDialog.candidateContent)
+      nextMarkdown = applyDashboardRewriteToMarkdown(latestMarkdown, refreshedAnchor, dialog.candidateContent)
       if (!nextMarkdown) return
     }
 
-    await writeFileAtomic(rewriteDialog.targetPath, nextMarkdown)
+    await writeFileAtomic(dialog.targetPath, nextMarkdown)
     bumpDataVersion()
-    if (selectedFile === rewriteDialog.targetPath) {
+    if (selectedFile === dialog.targetPath) {
       setFileContent(nextMarkdown)
-      setPendingEditorHighlight({ path: rewriteDialog.targetPath, text: rewriteDialog.candidateContent, nonce: Date.now() })
+      setPendingEditorHighlight({ path: dialog.targetPath, text: dialog.candidateContent, nonce: Date.now() })
     }
     const backup: DashboardIssueRewriteBackup = {
-      itemId: rewriteDialog.item.id,
-      targetPath: rewriteDialog.targetPath,
-      evidence: rewriteDialog.anchor.evidence,
-      originalText: rewriteDialog.sourceContent,
-      replacementText: rewriteDialog.candidateContent,
+      itemId: dialog.item.id,
+      targetPath: dialog.targetPath,
+      evidence: dialog.anchor.evidence,
+      originalText: dialog.sourceContent,
+      replacementText: dialog.candidateContent,
       updatedAt: new Date().toISOString(),
     }
-    await persistIssueState({ ...issueState, rewrites: { ...issueState.rewrites, [rewriteDialog.item.id]: backup } })
+    await persistIssueState({ ...issueState, rewrites: { ...issueState.rewrites, [dialog.item.id]: backup } })
     setRewriteError(null)
     setRewriteDialog(null)
-  }, [bumpDataVersion, issueState, persistIssueState, rewriteBusyId, rewriteDialog, rewriteError, selectedFile, setFileContent, setPendingEditorHighlight, setRewriteDialog, setRewriteError])
+  }, [bumpDataVersion, issueState, persistIssueState, rewriteBusyId, rewriteError, selectedFile, setFileContent, setPendingEditorHighlight, setRewriteDialog, setRewriteError])
 
-  const handleRegenerateRewrite = useCallback(async () => {
-    /* v8 ignore next */
-    if (!rewriteDialog) return
+  const handleRegenerateRewrite = useCallback(async (item: DashItem) => {
     setRewriteError(null)
-    await runAiRewrite(rewriteDialog.item)
-  }, [rewriteDialog, runAiRewrite, setRewriteError])
+    await runAiRewrite(item)
+  }, [runAiRewrite, setRewriteError])
 
-  const handleRestoreRewrite = useCallback(async (item: DashItem) => {
-    const backup = issueState.rewrites[item.id]
-    /* v8 ignore next */
-    if (!backup) return
+  const handleRestoreRewrite = useCallback(async (item: DashItem, backup: DashboardIssueRewriteBackup) => {
     const latestMarkdown = await readFile(backup.targetPath).catch(() => "")
     if (!latestMarkdown) return
     const restoredMarkdown = restoreDashboardRewriteInMarkdown(latestMarkdown, backup)
@@ -556,10 +546,7 @@ function useDashboardRewriteHandlers(params: {
     await persistIssueState({ ...issueState, rewrites: rest })
   }, [bumpDataVersion, issueState, persistIssueState, selectedFile, setFileContent, setPendingEditorHighlight])
 
-  const handleViewRewrite = useCallback(async (item: DashItem) => {
-    const backup = issueState.rewrites[item.id]
-    /* v8 ignore next */
-    if (!backup) return
+  const handleViewRewrite = useCallback(async (backup: DashboardIssueRewriteBackup) => {
     const latestMarkdown = await readFile(backup.targetPath).catch(() => "")
     if (!latestMarkdown) return
 
@@ -567,7 +554,7 @@ function useDashboardRewriteHandlers(params: {
     setFileContent(latestMarkdown)
     setActiveView("wiki")
     setPendingEditorHighlight({ path: backup.targetPath, text: backup.replacementText, nonce: Date.now() })
-  }, [issueState.rewrites, setActiveView, setFileContent, setPendingEditorHighlight, setSelectedFile])
+  }, [setActiveView, setFileContent, setPendingEditorHighlight, setSelectedFile])
 
   return { runAiRewrite, handleApplyRewrite, handleRegenerateRewrite, handleRestoreRewrite, handleViewRewrite }
 }
@@ -717,7 +704,7 @@ function DashboardDebtAndFactSection({
 
 function DashboardItemActionBar({
   item,
-  hasBackup,
+  rewriteBackup,
   isRewriting,
   t,
   onEdit,
@@ -727,13 +714,13 @@ function DashboardItemActionBar({
   onIgnore,
 }: {
   item: DashItem
-  hasBackup: boolean
+  rewriteBackup?: DashboardIssueRewriteBackup
   isRewriting: boolean
   t: DashboardTranslate
   onEdit: (item: DashItem) => void
   onRewrite: (item: DashItem) => void
-  onViewRewrite: (item: DashItem) => void
-  onRestoreRewrite: (item: DashItem) => void
+  onViewRewrite: (backup: DashboardIssueRewriteBackup) => void
+  onRestoreRewrite: (item: DashItem, backup: DashboardIssueRewriteBackup) => void
   onIgnore: (item: DashItem) => void
 }) {
   const btnCls = "inline-flex min-h-6 items-center rounded-md border border-border px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -752,8 +739,8 @@ function DashboardItemActionBar({
         {isRewriting && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
         {isRewriting ? t("dashboard.actions.rewriting") : t("dashboard.actions.aiRewrite")}
       </button>
-      {hasBackup ? <button type="button" onClick={(e) => { e.stopPropagation(); onViewRewrite(item) }} className={btnCls}>{t("dashboard.actions.viewRewrite")}</button> : null}
-      {hasBackup ? <button type="button" onClick={(e) => { e.stopPropagation(); onRestoreRewrite(item) }} className={btnCls}>{t("dashboard.actions.restore")}</button> : null}
+      {rewriteBackup ? <button type="button" onClick={(e) => { e.stopPropagation(); onViewRewrite(rewriteBackup) }} className={btnCls}>{t("dashboard.actions.viewRewrite")}</button> : null}
+      {rewriteBackup ? <button type="button" onClick={(e) => { e.stopPropagation(); onRestoreRewrite(item, rewriteBackup) }} className={btnCls}>{t("dashboard.actions.restore")}</button> : null}
       <button type="button" onClick={(e) => { e.stopPropagation(); onIgnore(item) }} className={btnCls}>{t("dashboard.actions.ignore")}</button>
     </div>
   )
@@ -834,32 +821,33 @@ function DashboardRewriteDialogBox({
   rewriteDialog: RewriteDialogState | null
   rewriteBusyId: string | null
   rewriteError: string | null
-  onApply: () => void
-  onRegenerate: () => void
-  onChangeCandidate: (content: string) => void
+  onApply: (dialog: RewriteDialogState) => void
+  onRegenerate: (item: DashItem) => void
+  onChangeCandidate: (nextDialog: RewriteDialogState) => void
   onClose: () => void
 }) {
-  const isBusy = rewriteBusyId === rewriteDialog?.item.id
+  if (!rewriteDialog) return null
+  const isBusy = rewriteBusyId === rewriteDialog.item.id
   return (
     <TextTransformPreviewDialog
-      open={Boolean(rewriteDialog)}
+      open
       title={t("dashboard.rewriteDialog.title")}
       description={rewriteError || (isBusy
         ? t("dashboard.rewriteDialog.generating")
-        : rewriteDialog?.mode === "insert_before"
+        : rewriteDialog.mode === "insert_before"
           ? t("dashboard.rewriteDialog.insertBeforeDescription")
           : t("dashboard.rewriteDialog.description"))}
-      sourceLabel={rewriteDialog?.mode === "insert_before" ? t("dashboard.rewriteDialog.sourceAnchorLabel") : t("dashboard.rewriteDialog.sourceLabel")}
+      sourceLabel={rewriteDialog.mode === "insert_before" ? t("dashboard.rewriteDialog.sourceAnchorLabel") : t("dashboard.rewriteDialog.sourceLabel")}
       candidateLabel={t("dashboard.rewriteDialog.candidateLabel")}
-      sourceContent={rewriteDialog?.sourceContent || ""}
-      candidateContent={rewriteDialog?.candidateContent || (isBusy ? t("dashboard.rewriteDialog.generating") : "")}
+      sourceContent={rewriteDialog.sourceContent}
+      candidateContent={rewriteDialog.candidateContent || (isBusy ? t("dashboard.rewriteDialog.generating") : "")}
       applyLabel={t("dashboard.rewriteDialog.apply")}
       secondaryActionLabel={t("dashboard.rewriteDialog.regenerate")}
-      applyDisabled={Boolean(rewriteError) || isBusy || !(rewriteDialog?.candidateContent.trim()) || (rewriteDialog?.mode === "insert_before" && !rewriteDialog.anchor)}
+      applyDisabled={Boolean(rewriteError) || isBusy || !(rewriteDialog.candidateContent.trim()) || (rewriteDialog.mode === "insert_before" && !rewriteDialog.anchor)}
       secondaryActionDisabled={isBusy}
-      onApply={onApply}
-      onSecondaryAction={onRegenerate}
-      onCandidateContentChange={!rewriteError && !isBusy ? onChangeCandidate : undefined}
+      onApply={() => onApply(rewriteDialog)}
+      onSecondaryAction={() => onRegenerate(rewriteDialog.item)}
+      onCandidateContentChange={!rewriteError && !isBusy ? (content) => onChangeCandidate({ ...rewriteDialog, candidateContent: content }) : undefined}
       onClose={onClose}
     />
   )
@@ -1029,13 +1017,11 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
   const handleOpenDashItem = useCallback(async (item: DashItem) => { await openDashboardItem(item, false) }, [openDashboardItem])
   const handleEditDashItem = useCallback(async (item: DashItem) => { await openDashboardItem(item, true) }, [openDashboardItem])
   const handleIgnoreDashItem = useCallback(async (item: DashItem) => {
-    /* v8 ignore next */
-    if (issueState.ignored[item.id]) return
     await persistIssueState({ ...issueState, ignored: { ...issueState.ignored, [item.id]: true } })
   }, [issueState, persistIssueState])
 
   const rewrite = useDashboardRewriteHandlers({
-    projectPath: project?.path, selectedFile, issueState, rewriteDialog, rewriteBusyId, rewriteError, t,
+    projectPath: project?.path, selectedFile, issueState, rewriteBusyId, rewriteError, t,
     resolveDashboardItemTarget, persistIssueState, showAiRewriteAlert, setRewriteBusyId,
     setRewriteError, setRewriteDialog, setSelectedFile, setFileContent, setActiveView,
     setPendingEditorHighlight, bumpDataVersion,
@@ -1056,13 +1042,13 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
       actionBar={(
         <DashboardItemActionBar
           item={item}
-          hasBackup={Boolean(issueState.rewrites[item.id])}
+          rewriteBackup={issueState.rewrites[item.id]}
           isRewriting={rewriteBusyId === item.id}
           t={t}
           onEdit={(target) => void handleEditDashItem(target)}
           onRewrite={(target) => void rewrite.runAiRewrite(target)}
-          onViewRewrite={(target) => void rewrite.handleViewRewrite(target)}
-          onRestoreRewrite={(target) => void rewrite.handleRestoreRewrite(target)}
+          onViewRewrite={(backup) => void rewrite.handleViewRewrite(backup)}
+          onRestoreRewrite={(target, backup) => void rewrite.handleRestoreRewrite(target, backup)}
           onIgnore={(target) => void handleIgnoreDashItem(target)}
         />
       )}
@@ -1096,12 +1082,9 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
         rewriteDialog={rewriteDialog}
         rewriteBusyId={rewriteBusyId}
         rewriteError={rewriteError}
-        onApply={() => void rewrite.handleApplyRewrite()}
-        onRegenerate={() => void rewrite.handleRegenerateRewrite()}
-        onChangeCandidate={(content) => {
-          /* v8 ignore next */
-          setRewriteDialog((current) => current ? { ...current, candidateContent: content } : current)
-        }}
+        onApply={(dialog) => void rewrite.handleApplyRewrite(dialog)}
+        onRegenerate={(item) => void rewrite.handleRegenerateRewrite(item)}
+        onChangeCandidate={setRewriteDialog}
         onClose={() => {
           if (rewriteBusyId === rewriteDialog?.item.id) return
           setRewriteError(null)

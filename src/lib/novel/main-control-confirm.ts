@@ -101,6 +101,238 @@ export interface MainControlConfirmController {
   cancelPendingSteps: (reason?: string) => MainControlStep[]
 }
 
+function mergeUniqueDrafts(
+  currentDrafts: MainControlDraft[],
+  incoming: readonly MainControlDraft[],
+): void {
+  for (const item of incoming) {
+    if (!currentDrafts.some((existing) => existing.id === item.id)) {
+      currentDrafts.push(item)
+    }
+  }
+}
+
+function createConfirmRunCallbacks(
+  step: MainControlStep,
+  approvalActivities: AgentActivityEvent[],
+  onActivityEvent?: (event: AgentActivityEvent) => void,
+): AgentRunCallbacks {
+  return {
+    onText: () => {},
+    onToolCall: () => {},
+    onToolResult: (_id, result) => {
+      step.result = result
+    },
+    onToolError: (_id, err) => {
+      step.error = err
+    },
+    onActivityEvent: (event) => {
+      approvalActivities.push(event)
+      onActivityEvent?.(event)
+    },
+    onDone: () => {},
+    onError: (err) => {
+      step.error = err.message
+    },
+  }
+}
+
+function mergeContinuationSteps(
+  continuationSteps: MainControlStep[],
+  currentSteps: MainControlStep[],
+  pendingCalls: Map<string, ToolCall>,
+  continuationRound: number,
+): MainControlStep[] {
+  const existingIds = new Set(currentSteps.map((item) => item.callId))
+  const contIdMap = new Map<string, string>()
+  const normalizedContSteps: MainControlStep[] = []
+  for (const contStep of continuationSteps) {
+    let mappedId = contIdMap.get(contStep.callId)
+    if (!mappedId) {
+      mappedId = resolveUniqueContinuationCallId(contStep.callId, continuationRound, existingIds)
+      contIdMap.set(contStep.callId, mappedId)
+      existingIds.add(mappedId)
+    }
+    const normalizedStep: MainControlStep =
+      mappedId === contStep.callId ? contStep : { ...contStep, callId: mappedId }
+    normalizedContSteps.push(normalizedStep)
+    const existingIndex = currentSteps.findIndex((item) => item.callId === normalizedStep.callId)
+    if (existingIndex >= 0) {
+      currentSteps[existingIndex] = normalizedStep
+    } else {
+      currentSteps.push(normalizedStep)
+    }
+    // 续推阶段产生的新 confirm 步骤必须留在 pendingCalls，绝不自动批准执行
+    if (normalizedStep.status === "approval_required") {
+      pendingCalls.set(normalizedStep.callId, {
+        id: normalizedStep.callId,
+        name: normalizedStep.name,
+        arguments: normalizedStep.params ?? {},
+      })
+    }
+  }
+  return normalizedContSteps
+}
+
+async function runBoundedPostApprovalContinuation(params: {
+  options: MainControlConfirmControllerOptions
+  call: ToolCall
+  step: MainControlStep
+  currentSteps: MainControlStep[]
+  currentDrafts: MainControlDraft[]
+  pendingCalls: Map<string, ToolCall>
+  continuationIndex: number
+  activitiesPatch: { activities?: AgentActivityEvent[] }
+  signal?: AbortSignal
+}): Promise<MainControlConfirmOutcome> {
+  const { options, call, step, currentSteps, currentDrafts, pendingCalls, continuationIndex, activitiesPatch, signal } =
+    params
+  try {
+    const continuation = await options.onContinueAfterApproval!({
+      call,
+      executedStep: { ...step },
+      steps: currentSteps.map((item) => ({ ...item })),
+      drafts: [...currentDrafts],
+      continuationIndex,
+      signal,
+    })
+    const normalizedContSteps = mergeContinuationSteps(
+      continuation.steps ?? [],
+      currentSteps,
+      pendingCalls,
+      continuationIndex,
+    )
+    const newlyContinuationDrafts = options.extractDrafts(
+      normalizedContSteps.filter((s) => s.status === "done").map((s) => s.result ?? ""),
+    )
+    mergeUniqueDrafts(currentDrafts, [...(continuation.drafts ?? []), ...newlyContinuationDrafts])
+    const continuationFinalText = continuation.finalText?.trim()
+    const continuationError = continuation.error?.trim() || undefined
+    return {
+      ok: true,
+      approved: true,
+      step: { ...step },
+      drafts: [...currentDrafts],
+      ...activitiesPatch,
+      ...(continuationFinalText ? { continuationFinalText } : {}),
+      ...(normalizedContSteps.length > 0 ? { continuationSteps: normalizedContSteps } : {}),
+      ...(continuation.roundsUsed !== undefined ? { continuationRoundsUsed: continuation.roundsUsed } : {}),
+      ...(continuation.activities?.length ? { continuationActivities: continuation.activities } : {}),
+      ...(continuationError ? { continuationError } : {}),
+    }
+  } catch (err) {
+    return {
+      ok: true,
+      approved: true,
+      step: { ...step },
+      drafts: [...currentDrafts],
+      ...activitiesPatch,
+      continuationError: err instanceof Error ? err.message : String(err),
+    }
+  }
+}
+
+async function executeApprovedConfirmStep(params: {
+  callId: string
+  step: MainControlStep
+  options: MainControlConfirmControllerOptions
+  currentSteps: MainControlStep[]
+  currentDrafts: MainControlDraft[]
+  pendingCalls: Map<string, ToolCall>
+  emitStep: (step: MainControlStep) => void
+  canContinueAfterApproval: (toolName: string) => boolean
+  claimContinuationIndex: () => number
+  signal?: AbortSignal
+}): Promise<MainControlConfirmOutcome> {
+  const {
+    callId,
+    step,
+    options,
+    currentSteps,
+    currentDrafts,
+    pendingCalls,
+    emitStep,
+    canContinueAfterApproval,
+    claimContinuationIndex,
+    signal,
+  } = params
+  const call = pendingCalls.get(callId) ?? {
+    id: step.callId,
+    name: step.name,
+    arguments: step.params ?? {},
+  }
+  step.status = "running"
+  emitStep(step)
+
+  const approvalActivities: AgentActivityEvent[] = []
+  const confirmCallbacks = createConfirmRunCallbacks(step, approvalActivities, options.onActivityEvent)
+  const executed = await approveConfirmedToolCall(call, options.registry, confirmCallbacks, signal)
+  pendingCalls.delete(callId)
+  const activitiesPatch = approvalActivities.length > 0 ? { activities: approvalActivities } : {}
+
+  if (!executed) {
+    step.status = "error"
+    step.error = "该步骤已确认或无需再次执行"
+    step.finishedAt = options.now()
+    emitStep(step)
+    return {
+      ok: false,
+      approved: false,
+      step: { ...step },
+      drafts: [...currentDrafts],
+      ...activitiesPatch,
+      error: step.error,
+    }
+  }
+
+  step.result = executed.record.result
+  step.finishedAt = executed.record.finishedAt ?? options.now()
+
+  if (executed.record.status === "done") {
+    step.status = "done"
+    delete step.error
+    mergeUniqueDrafts(currentDrafts, options.extractDrafts([executed.record.result]))
+    emitStep(step)
+    if (!canContinueAfterApproval(call.name)) {
+      return {
+        ok: true,
+        approved: true,
+        step: { ...step },
+        drafts: [...currentDrafts],
+        ...activitiesPatch,
+      }
+    }
+    return runBoundedPostApprovalContinuation({
+      options,
+      call,
+      step,
+      currentSteps,
+      currentDrafts,
+      pendingCalls,
+      continuationIndex: claimContinuationIndex(),
+      activitiesPatch,
+      signal,
+    })
+  }
+
+  if (executed.record.status === "cancelled" || signal?.aborted) {
+    step.status = "cancelled"
+    step.error = executed.record.result || "操作已取消"
+  } else {
+    step.status = "error"
+    step.error = executed.record.result
+  }
+  emitStep(step)
+  return {
+    ok: false,
+    approved: false,
+    step: { ...step },
+    drafts: [...currentDrafts],
+    ...activitiesPatch,
+    error: step.error,
+  }
+}
+
 export function createMainControlConfirmController(
   options: MainControlConfirmControllerOptions,
 ): MainControlConfirmController {
@@ -170,206 +402,26 @@ export function createMainControlConfirmController(
           error: step.error,
         }
       }
-
-      const call = pendingCalls.get(callId) ?? {
-        id: step.callId,
-        name: step.name,
-        arguments: step.params ?? {},
-      }
-      step.status = "running"
-      emitStep(step)
-
-      const approvalActivities: AgentActivityEvent[] = []
-      const confirmCallbacks: AgentRunCallbacks = {
-        onText: () => {},
-        onToolCall: () => {},
-        onToolResult: (_id, result) => {
-          step.result = result
-        },
-        onToolError: (_id, err) => {
-          step.error = err
-        },
-        onActivityEvent: (event) => {
-          approvalActivities.push(event)
-          options.onActivityEvent?.(event)
-        },
-        onDone: () => {},
-        onError: (err) => {
-          step.error = err.message
-        },
-      }
-
-      const executed = await approveConfirmedToolCall(
-        call,
-        options.registry,
-        confirmCallbacks,
-        signal,
-      )
-      pendingCalls.delete(callId)
-      const activitiesPatch =
-        approvalActivities.length > 0 ? { activities: approvalActivities } : {}
-
-      if (!executed) {
-        step.status = "error"
-        step.error = "该步骤已确认或无需再次执行"
-        step.finishedAt = options.now()
-        emitStep(step)
-        return {
-          ok: false,
-          approved: false,
-          step: { ...step },
-          drafts: [...currentDrafts],
-          ...activitiesPatch,
-          error: step.error,
-        }
-      }
-
-      step.result = executed.record.result
-      step.finishedAt = executed.record.finishedAt ?? options.now()
-
-      if (executed.record.status === "done") {
-        step.status = "done"
-        delete step.error
-        const newlyParsed = options.extractDrafts([executed.record.result])
-        for (const item of newlyParsed) {
-          if (!currentDrafts.some((existing) => existing.id === item.id)) {
-            currentDrafts.push(item)
-          }
-        }
-        emitStep(step)
-
-        const canContinue =
+      return executeApprovedConfirmStep({
+        callId,
+        step,
+        options,
+        currentSteps,
+        currentDrafts,
+        pendingCalls,
+        emitStep,
+        canContinueAfterApproval: (toolName) =>
           options.continueAfterApproval === true &&
           typeof options.onContinueAfterApproval === "function" &&
-          POST_APPROVAL_CONTINUATION_TOOLS.has(call.name) &&
+          POST_APPROVAL_CONTINUATION_TOOLS.has(toolName) &&
           continuationsUsed < maxContinuations &&
-          !signal?.aborted
-
-        if (!canContinue) {
-          return {
-            ok: true,
-            approved: true,
-            step: { ...step },
-            drafts: [...currentDrafts],
-            ...activitiesPatch,
-          }
-        }
-
-        continuationsUsed += 1
-        try {
-          const continuation = await options.onContinueAfterApproval!({
-            call,
-            executedStep: { ...step },
-            steps: currentSteps.map((item) => ({ ...item })),
-            drafts: [...currentDrafts],
-            continuationIndex: continuationsUsed,
-            signal,
-          })
-          const continuationSteps = continuation.steps ?? []
-          const existingIds = new Set(currentSteps.map((item) => item.callId))
-          const contIdMap = new Map<string, string>()
-          const normalizedContSteps: MainControlStep[] = []
-          for (const contStep of continuationSteps) {
-            let mappedId = contIdMap.get(contStep.callId)
-            if (!mappedId) {
-              mappedId = resolveUniqueContinuationCallId(
-                contStep.callId,
-                continuationsUsed,
-                existingIds,
-              )
-              contIdMap.set(contStep.callId, mappedId)
-              existingIds.add(mappedId)
-            }
-            const normalizedStep: MainControlStep =
-              mappedId === contStep.callId
-                ? contStep
-                : {
-                    ...contStep,
-                    callId: mappedId,
-                  }
-            normalizedContSteps.push(normalizedStep)
-            const existingIndex = currentSteps.findIndex(
-              (item) => item.callId === normalizedStep.callId,
-            )
-            if (existingIndex >= 0) {
-              currentSteps[existingIndex] = normalizedStep
-            } else {
-              currentSteps.push(normalizedStep)
-            }
-            // 续推阶段产生的新 confirm 步骤必须留在 pendingCalls，绝不自动批准执行
-            if (normalizedStep.status === "approval_required") {
-              pendingCalls.set(normalizedStep.callId, {
-                id: normalizedStep.callId,
-                name: normalizedStep.name,
-                arguments: normalizedStep.params ?? {},
-              })
-            }
-          }
-          const newlyContinuationDrafts = options.extractDrafts(
-            normalizedContSteps.filter((s) => s.status === "done").map((s) => s.result ?? ""),
-          )
-          for (const item of [...(continuation.drafts ?? []), ...newlyContinuationDrafts]) {
-            if (!currentDrafts.some((existing) => existing.id === item.id)) {
-              currentDrafts.push(item)
-            }
-          }
-          const continuationFinalText = continuation.finalText?.trim()
-          const continuationError = continuation.error?.trim() || undefined
-          return {
-            ok: true,
-            approved: true,
-            step: { ...step },
-            drafts: [...currentDrafts],
-            ...activitiesPatch,
-            ...(continuationFinalText ? { continuationFinalText } : {}),
-            ...(normalizedContSteps.length > 0
-              ? { continuationSteps: normalizedContSteps }
-              : {}),
-            ...(continuation.roundsUsed !== undefined
-              ? { continuationRoundsUsed: continuation.roundsUsed }
-              : {}),
-            ...(continuation.activities?.length
-              ? { continuationActivities: continuation.activities }
-              : {}),
-            ...(continuationError ? { continuationError } : {}),
-          }
-        } catch (err) {
-          return {
-            ok: true,
-            approved: true,
-            step: { ...step },
-            drafts: [...currentDrafts],
-            ...activitiesPatch,
-            continuationError: err instanceof Error ? err.message : String(err),
-          }
-        }
-      }
-
-      if (executed.record.status === "cancelled" || signal?.aborted) {
-        step.status = "cancelled"
-        step.error = executed.record.result || "操作已取消"
-        emitStep(step)
-        return {
-          ok: false,
-          approved: false,
-          step: { ...step },
-          drafts: [...currentDrafts],
-          ...activitiesPatch,
-          error: step.error,
-        }
-      }
-
-      step.status = "error"
-      step.error = executed.record.result
-      emitStep(step)
-      return {
-        ok: false,
-        approved: false,
-        step: { ...step },
-        drafts: [...currentDrafts],
-        ...activitiesPatch,
-        error: step.error,
-      }
+          !signal?.aborted,
+        claimContinuationIndex: () => {
+          continuationsUsed += 1
+          return continuationsUsed
+        },
+        signal,
+      })
     },
 
     rejectToolCall(callId: string, reason = "用户已拒绝执行"): boolean {

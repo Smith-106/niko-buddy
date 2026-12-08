@@ -515,48 +515,56 @@ export async function runSceneBreakdownStage(
   return sceneResult
 }
 
-// 阶段2 + 2.5：任务书生成 + 纠偏（含 repair while 循环）。
-// resume 时若检查点已有 taskBrief 则短路；否则模型生成，再按需 deterministic
-// fallback 或循环纠偏，最终产出可执行 taskBrief。
-export async function generateTaskBrief(
-  input: DeepChapterGenerationInput,
-  writingConfig: LlmConfig,
-  deps: DeepChapterGenerationDeps,
-  signal: AbortSignal | undefined,
-  callbacks: DeepChapterGenerationCallbacks,
-  outlinePrompt: string,
-  contextPrompt: string,
-  lengthSpec: ChapterLengthSpec,
-  resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined,
+async function buildDeterministicTaskBriefFallback(
   contextPack: ContextPack,
-  cachePrefix: string | undefined,
-  watchdog?: WatchdogState,
+  input: DeepChapterGenerationInput,
+  lengthSpec: ChapterLengthSpec,
+  callbacks: DeepChapterGenerationCallbacks,
+  thinkingLines: string[],
 ): Promise<string> {
-  const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
-  const promptOverrides = await loadPromptOverridesStore(input.projectPath)
-  const briefTemplateOverride = promptOverrides.overrides.deepChapterBrief?.template
-  let taskBrief = hasCheckpointTaskBrief(resumeCheckpoint) ? resumeCheckpoint.taskBrief.trim() : ""
-  // RV-04：阶段入口前置预估（先压 contextPrompt、再压计划）。未超窗时
-  // contextPrompt / planBlueprint 与入参逐字节相同，行为零变更。
-  const stageBudget = applyStagePromptBudget({
-    stageLabel: "阶段2：写作任务书",
-    llmConfig: writingConfig,
-    outlinePrompt,
-    contextPrompt,
-    planBlueprint: input.planBlueprint,
-    // 阶段2 的任务书是产出（尚不存在）：按输出预留估算，不当作输入。
-    reservedOutputTokens: Math.min(TASK_BRIEF_RESERVED_OUTPUT_TOKENS, lengthSpec.maxOutputTokens),
-    cachePrefix,
+  const taskBrief = buildFallbackTaskBrief(
+    contextPack,
+    input.userRequest,
+    input.chapterNumber,
+    lengthSpec,
+    await computeCheckpointDigestOf(contextPack.canonRules),
+  )
+  callbacks.onThinking?.(formatStageThinking("阶段2.5：任务书纠偏", [...thinkingLines, "", taskBrief].join("\n")))
+  await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_task_brief", { taskBrief }))
+  return taskBrief
+}
+
+async function resolveInitialTaskBrief(params: {
+  input: DeepChapterGenerationInput
+  writingConfig: LlmConfig
+  deps: DeepChapterGenerationDeps
+  signal: AbortSignal | undefined
+  callbacks: DeepChapterGenerationCallbacks
+  outlinePrompt: string
+  stageContextPrompt: string
+  stagePlanBlueprint: string | undefined
+  stageBudget: StagePromptBudget
+  lengthSpec: ChapterLengthSpec
+  writingTaskExtra: string
+  briefTemplateOverride: string | undefined
+  watchdog?: WatchdogState
+}): Promise<string> {
+  const {
+    input,
+    writingConfig,
+    deps,
+    signal,
     callbacks,
-  })
-  const stageContextPrompt = stageBudget.contextPrompt
-  const stagePlanBlueprint = stageBudget.planBlueprint
-  // F8 journal 接线（默认关闭 → 与改前字节级一致）：stageJournal 缺席时走直调；
-  // 传入时经 digest-keyed 缓存：同 digest 崩溃重入即命中跳过 LLM。digest 输入与 briefMessages
-  // 实际语义输入对齐（含 goldenThreeChapter；prompt 文本 + 章号 + 长度规格 + 写作附加），
-  // 不含 request 覆盖/缓存前缀等传输层字段；checkpoint 短路优先（已有 taskBrief 不查缓存）。
-  const stageJournal = input.stageJournal
-  const briefMessages = (extra: string) => [{
+    outlinePrompt,
+    stageContextPrompt,
+    stagePlanBlueprint,
+    stageBudget,
+    lengthSpec,
+    writingTaskExtra,
+    briefTemplateOverride,
+    watchdog,
+  } = params
+  const briefMessages = [{
     role: "user" as const,
     content: buildDeepChapterBriefPrompt(
       outlinePrompt,
@@ -565,7 +573,7 @@ export async function generateTaskBrief(
       input.chapterNumber,
       input.goldenThreeChapter,
       lengthSpec,
-      extra,
+      writingTaskExtra,
       // F07: 用户确认的章节计划原文（缺省 undefined → prompt 逐字节不变）。
       stagePlanBlueprint,
       // RV-04: 超窗时计划可能被二次压缩（标记口径与实际保留量一致）。
@@ -574,181 +582,182 @@ export async function generateTaskBrief(
       briefTemplateOverride,
     ),
   }]
-  if (!taskBrief) {
-    if (!stageJournal) {
-      taskBrief = await collectModelText(
-        writingConfig,
-        briefMessages(writingTaskExtra),
-        deps,
-        signal,
-        (partial) => callbacks.onThinking?.(formatStageThinking("阶段2：写作任务书", partial)),
-        {
-          temperature: getNovelRoleTemperature("planner"),
-          promptCacheKey: buildPromptCacheKey({
-            projectPath: input.projectPath,
-            scope: "deep_chapter",
-            chapterNumber: input.chapterNumber,
-          }),
-        },
-        stageBudget.cachePrefix,
-        undefined,
-        undefined,
-        watchdog,
-      )
-    } else {
-      const journalDeps = stageJournal.deps
-      const journalNow = stageJournal.now?.() ?? Date.now()
-      // F10-1（Round-10 写作维度整改）：digest 必须与 briefMessages 实际语义输入对齐——
-      // briefMessages 经 buildDeepChapterBriefPrompt 消费 input.goldenThreeChapter（金三章指令段），
-      // 故 digest 补 goldenThreeChapter（undefined 缺席=稳定 null 语义；stableStringify 键序无关）。
-      // F07: briefMessages 同样消费 input.planBlueprint，故 digest 必须包含它；
-      // 否则“带计划的旧行”会被“不带计划的同章请求”命中，形成新的静默丢弃。
-      //
-      // RV-05：planBlueprint 必须**条件展开**。`computeCheckpointDigestOf` 对
-      // `stableStringify` 整体哈希，而键集是全量参与哈希的——写死一个恒为 null 的键
-      // 会让**所有既有** task_brief journal 行的 digest 全部变更 → 全量失效重建
-      // （重建成本 = 每章一次 LLM 调用）。条件展开后：空值 → 键集与既有行完全一致
-      // → 既有行 digest 不变；带计划 → 自然分离为不同 digest。
-      const digest = await computeInstructionDigest({
-        stage: "task_brief",
-        outlinePrompt,
-        // 与 briefMessages 实际消费的上下文一致（超窗压缩后的文本）。
-        contextPrompt: stageContextPrompt,
-        userRequest: input.userRequest,
+  const generateBrief = () => collectModelText(
+    writingConfig,
+    briefMessages,
+    deps,
+    signal,
+    (partial) => callbacks.onThinking?.(formatStageThinking("阶段2：写作任务书", partial)),
+    {
+      temperature: getNovelRoleTemperature("planner"),
+      promptCacheKey: buildPromptCacheKey({
+        projectPath: input.projectPath,
+        scope: "deep_chapter",
         chapterNumber: input.chapterNumber,
-        goldenThreeChapter: input.goldenThreeChapter ?? null,
-        ...(stagePlanBlueprint ? { planBlueprint: stagePlanBlueprint } : {}),
-        ...(briefTemplateOverride ? { promptOverride: briefTemplateOverride } : {}),
-        lengthSpec,
-        writingTaskExtra,
-      })
-      const lookup = await resolveStageOutput(
-        journalDeps,
-        stageJournal.projectId,
-        digest,
-        "task_brief",
-        () => collectModelText(
-          writingConfig,
-          briefMessages(writingTaskExtra),
-          deps,
-          signal,
-          (partial) => callbacks.onThinking?.(formatStageThinking("阶段2：写作任务书", partial)),
-          {
-            temperature: getNovelRoleTemperature("planner"),
-            promptCacheKey: buildPromptCacheKey({
-              projectPath: input.projectPath,
-              scope: "deep_chapter",
-              chapterNumber: input.chapterNumber,
-            }),
-          },
-          stageBudget.cachePrefix,
-          undefined,
-          undefined,
-          watchdog,
-        ),
-        journalNow,
-        stageJournal.ttlMs,
-      )
-      taskBrief = String(lookup.record?.payload ?? "")
-      if (lookup.hit) {
-        callbacks.onThinking?.(formatStageThinking("阶段2：写作任务书（缓存命中）", taskBrief))
-      }
-    }
-    assertNotAborted(signal, USER_ABORT_MESSAGE)
-    callbacks.onThinking?.(formatStageThinking("阶段2：写作任务书", taskBrief))
-    await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_task_brief", { taskBrief }))
-  }
+      }),
+    },
+    stageBudget.cachePrefix,
+    undefined,
+    undefined,
+    watchdog,
+  )
 
-  const taskBriefNeedsDeterministicFallback =
+  let taskBrief: string
+  const stageJournal = input.stageJournal
+  if (!stageJournal) {
+    taskBrief = await generateBrief()
+  } else {
+    const journalNow = stageJournal.now?.() ?? Date.now()
+    // F10-1（Round-10 写作维度整改）：digest 必须与 briefMessages 实际语义输入对齐——
+    // briefMessages 经 buildDeepChapterBriefPrompt 消费 input.goldenThreeChapter（金三章指令段），
+    // 故 digest 补 goldenThreeChapter（undefined 缺席=稳定 null 语义；stableStringify 键序无关）。
+    // F07: briefMessages 同样消费 input.planBlueprint，故 digest 必须包含它；
+    // 否则“带计划的旧行”会被“不带计划的同章请求”命中，形成新的静默丢弃。
+    //
+    // RV-05：planBlueprint 必须**条件展开**。`computeCheckpointDigestOf` 对
+    // `stableStringify` 整体哈希，而键集是全量参与哈希的——写死一个恒为 null 的键
+    // 会让**所有既有** task_brief journal 行的 digest 全部变更 → 全量失效重建
+    // （重建成本 = 每章一次 LLM 调用）。条件展开后：空值 → 键集与既有行完全一致
+    // → 既有行 digest 不变；带计划 → 自然分离为不同 digest。
+    const digest = await computeInstructionDigest({
+      stage: "task_brief",
+      outlinePrompt,
+      // 与 briefMessages 实际消费的上下文一致（超窗压缩后的文本）。
+      contextPrompt: stageContextPrompt,
+      userRequest: input.userRequest,
+      chapterNumber: input.chapterNumber,
+      goldenThreeChapter: input.goldenThreeChapter ?? null,
+      ...(stagePlanBlueprint ? { planBlueprint: stagePlanBlueprint } : {}),
+      ...(briefTemplateOverride ? { promptOverride: briefTemplateOverride } : {}),
+      lengthSpec,
+      writingTaskExtra,
+    })
+    const lookup = await resolveStageOutput(
+      stageJournal.deps,
+      stageJournal.projectId,
+      digest,
+      "task_brief",
+      generateBrief,
+      journalNow,
+      stageJournal.ttlMs,
+    )
+    taskBrief = String(lookup.record?.payload ?? "")
+    if (lookup.hit) {
+      callbacks.onThinking?.(formatStageThinking("阶段2：写作任务书（缓存命中）", taskBrief))
+    }
+  }
+  assertNotAborted(signal, USER_ABORT_MESSAGE)
+  callbacks.onThinking?.(formatStageThinking("阶段2：写作任务书", taskBrief))
+  await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_task_brief", { taskBrief }))
+  return taskBrief
+}
+
+async function repairOrFallbackTaskBrief(params: {
+  initialTaskBrief: string
+  input: DeepChapterGenerationInput
+  writingConfig: LlmConfig
+  deps: DeepChapterGenerationDeps
+  signal: AbortSignal | undefined
+  callbacks: DeepChapterGenerationCallbacks
+  outlinePrompt: string
+  stageContextPrompt: string
+  stageCachePrefix: string | undefined
+  lengthSpec: ChapterLengthSpec
+  resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined
+  contextPack: ContextPack
+  watchdog?: WatchdogState
+}): Promise<string> {
+  const {
+    initialTaskBrief,
+    input,
+    writingConfig,
+    deps,
+    signal,
+    callbacks,
+    outlinePrompt,
+    stageContextPrompt,
+    stageCachePrefix,
+    lengthSpec,
+    resumeCheckpoint,
+    contextPack,
+    watchdog,
+  } = params
+  let taskBrief = initialTaskBrief
+  const needsDeterministicFallback =
     shouldUseDeterministicTaskBriefFallback(taskBrief)
     || (Boolean(resumeCheckpoint) && shouldRepairTaskBrief(taskBrief))
 
-  if (taskBriefNeedsDeterministicFallback) {
-    taskBrief = buildFallbackTaskBrief(
-      contextPack,
-      input.userRequest,
-      input.chapterNumber,
-      lengthSpec,
-      await computeCheckpointDigestOf(contextPack.canonRules),
-    )
-    callbacks.onThinking?.(formatStageThinking(
-      "阶段2.5：任务书纠偏",
-      [
-        resumeCheckpoint
-          ? "检测到恢复检查点里的任务书已经漂移成正文或元说明。"
-          : "检测到任务书已经膨胀成超长章节化说明，继续追加一次模型纠偏只会放大不稳定性。",
-        resumeCheckpoint
-          ? "为避免恢复链再次卡在一次额外的模型纠偏调用，这次直接切换到本地结构化 fallback 任务书。"
-          : "这次直接切换到本地结构化 fallback 任务书，绕过额外的阶段2.5 模型调用。",
-        "",
-        taskBrief,
-      ].join("\n"),
-    ))
-    await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_task_brief", { taskBrief }))
-  } else if (shouldRepairTaskBrief(taskBrief)) {
-    let repairAttempt = 0
-    while (shouldRepairTaskBrief(taskBrief) && repairAttempt < MAX_TASK_BRIEF_REPAIR_ATTEMPTS) {
-      repairAttempt += 1
-      callbacks.onThinking?.(formatStageThinking(
-        "阶段2.5：任务书纠偏",
-        repairAttempt === 1
-          ? "检测到任务书不可直接执行，或已经漂移成正文片段，正在改写为可直接开写的结构化任务书。"
-          : `上一次纠偏仍未产出可执行任务书，正在进行第 ${repairAttempt} 次重试。`,
-      ))
-      taskBrief = await collectModelText(
-        writingConfig,
-        [{
-          role: "user",
-          content: buildTaskBriefRepairPrompt(
-            outlinePrompt,
-            stageContextPrompt,
-            taskBrief,
-            input.userRequest,
-            input.chapterNumber,
-            lengthSpec,
-          ),
-        }],
-        deps,
-        signal,
-        (partial) => callbacks.onThinking?.(formatStageThinking("阶段2.5：任务书纠偏", partial)),
-        {
-          temperature: getNovelRoleTemperature("planner"),
-          promptCacheKey: buildPromptCacheKey({
-            projectPath: input.projectPath,
-            scope: "deep_chapter",
-            chapterNumber: input.chapterNumber,
-          }),
-        },
-        stageBudget.cachePrefix,
-        undefined,
-        undefined,
-        watchdog,
-      )
-      assertNotAborted(signal, USER_ABORT_MESSAGE)
-      callbacks.onThinking?.(formatStageThinking("阶段2.5：任务书纠偏", taskBrief))
-      await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_task_brief", { taskBrief }))
-    }
-
-    if (shouldRepairTaskBrief(taskBrief)) {
-      taskBrief = buildFallbackTaskBrief(
-        contextPack,
-        input.userRequest,
-        input.chapterNumber,
-        lengthSpec,
-        await computeCheckpointDigestOf(contextPack.canonRules),
-      )
-      callbacks.onThinking?.(formatStageThinking(
-        "阶段2.5：任务书纠偏",
-        [
-          `模型连续 ${MAX_TASK_BRIEF_REPAIR_ATTEMPTS} 次仍输出正文型任务书，已切换到本地结构化 fallback，避免阶段3继续使用坏 taskBrief。`,
-          "",
-          taskBrief,
-        ].join("\n"),
-      ))
-      await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_task_brief", { taskBrief }))
-    }
+  if (needsDeterministicFallback) {
+    return buildDeterministicTaskBriefFallback(contextPack, input, lengthSpec, callbacks, [
+      resumeCheckpoint
+        ? "检测到恢复检查点里的任务书已经漂移成正文或元说明。"
+        : "检测到任务书已经膨胀成超长章节化说明，继续追加一次模型纠偏只会放大不稳定性。",
+      resumeCheckpoint
+        ? "为避免恢复链再次卡在一次额外的模型纠偏调用，这次直接切换到本地结构化 fallback 任务书。"
+        : "这次直接切换到本地结构化 fallback 任务书，绕过额外的阶段2.5 模型调用。",
+    ])
   }
 
+  if (!shouldRepairTaskBrief(taskBrief)) return taskBrief
+
+  let repairAttempt = 0
+  while (shouldRepairTaskBrief(taskBrief) && repairAttempt < MAX_TASK_BRIEF_REPAIR_ATTEMPTS) {
+    repairAttempt += 1
+    callbacks.onThinking?.(formatStageThinking(
+      "阶段2.5：任务书纠偏",
+      repairAttempt === 1
+        ? "检测到任务书不可直接执行，或已经漂移成正文片段，正在改写为可直接开写的结构化任务书。"
+        : `上一次纠偏仍未产出可执行任务书，正在进行第 ${repairAttempt} 次重试。`,
+    ))
+    taskBrief = await collectModelText(
+      writingConfig,
+      [{
+        role: "user",
+        content: buildTaskBriefRepairPrompt(
+          outlinePrompt,
+          stageContextPrompt,
+          taskBrief,
+          input.userRequest,
+          input.chapterNumber,
+          lengthSpec,
+        ),
+      }],
+      deps,
+      signal,
+      (partial) => callbacks.onThinking?.(formatStageThinking("阶段2.5：任务书纠偏", partial)),
+      {
+        temperature: getNovelRoleTemperature("planner"),
+        promptCacheKey: buildPromptCacheKey({
+          projectPath: input.projectPath,
+          scope: "deep_chapter",
+          chapterNumber: input.chapterNumber,
+        }),
+      },
+      stageCachePrefix,
+      undefined,
+      undefined,
+      watchdog,
+    )
+    assertNotAborted(signal, USER_ABORT_MESSAGE)
+    callbacks.onThinking?.(formatStageThinking("阶段2.5：任务书纠偏", taskBrief))
+    await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_task_brief", { taskBrief }))
+  }
+
+  if (shouldRepairTaskBrief(taskBrief)) {
+    return buildDeterministicTaskBriefFallback(contextPack, input, lengthSpec, callbacks, [
+      `模型连续 ${MAX_TASK_BRIEF_REPAIR_ATTEMPTS} 次仍输出正文型任务书，已切换到本地结构化 fallback，避免阶段3继续使用坏 taskBrief。`,
+    ])
+  }
+  return taskBrief
+}
+
+async function enrichTaskBriefWithPlansAndContract(
+  initialTaskBrief: string,
+  input: DeepChapterGenerationInput,
+  resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined,
+  callbacks: DeepChapterGenerationCallbacks,
+): Promise<string> {
+  let taskBrief = initialTaskBrief
   // Medium-deepen E2: optional structure plan inject (fail-open when residual fields omitted).
   const residualPlan = resolveStructurePlanForResidual(input)
   if (residualPlan && !taskBriefHasStructurePlan(taskBrief)) {
@@ -763,7 +772,9 @@ export async function generateTaskBrief(
     try {
       const { buildChapterPlan } = await import("./planning")
       effectivePlan = await buildChapterPlan(input.projectPath, input.chapterNumber)
-    } catch (err) { logger.warn("DeepChapterContext", "auto buildChapterPlan failed (non-fatal)", { error: toErrorMessage(err) }) }
+    } catch (err) {
+      logger.warn("DeepChapterContext", "auto buildChapterPlan failed (non-fatal)", { error: toErrorMessage(err) })
+    }
   }
   if (effectivePlan && !taskBriefHasPlanningBlock(taskBrief)) {
     taskBrief = appendPlanningBlockToTaskBrief(taskBrief, effectivePlan)
@@ -810,8 +821,82 @@ export async function generateTaskBrief(
       logger.warn("DeepChapterContext", `literary contract inject degraded (non-fatal): ${toErrorMessage(err)}`)
     }
   }
-
   return taskBrief
+}
+
+// 阶段2 + 2.5：任务书生成 + 纠偏（含 repair while 循环）。
+// resume 时若检查点已有 taskBrief 则短路；否则模型生成，再按需 deterministic
+// fallback 或循环纠偏，最终产出可执行 taskBrief。
+export async function generateTaskBrief(
+  input: DeepChapterGenerationInput,
+  writingConfig: LlmConfig,
+  deps: DeepChapterGenerationDeps,
+  signal: AbortSignal | undefined,
+  callbacks: DeepChapterGenerationCallbacks,
+  outlinePrompt: string,
+  contextPrompt: string,
+  lengthSpec: ChapterLengthSpec,
+  resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined,
+  contextPack: ContextPack,
+  cachePrefix: string | undefined,
+  watchdog?: WatchdogState,
+): Promise<string> {
+  const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
+  const promptOverrides = await loadPromptOverridesStore(input.projectPath)
+  const briefTemplateOverride = promptOverrides.overrides.deepChapterBrief?.template
+  let taskBrief = hasCheckpointTaskBrief(resumeCheckpoint) ? resumeCheckpoint.taskBrief.trim() : ""
+  // RV-04：阶段入口前置预估（先压 contextPrompt、再压计划）。未超窗时
+  // contextPrompt / planBlueprint 与入参逐字节相同，行为零变更。
+  const stageBudget = applyStagePromptBudget({
+    stageLabel: "阶段2：写作任务书",
+    llmConfig: writingConfig,
+    outlinePrompt,
+    contextPrompt,
+    planBlueprint: input.planBlueprint,
+    // 阶段2 的任务书是产出（尚不存在）：按输出预留估算，不当作输入。
+    reservedOutputTokens: Math.min(TASK_BRIEF_RESERVED_OUTPUT_TOKENS, lengthSpec.maxOutputTokens),
+    cachePrefix,
+    callbacks,
+  })
+  const stageContextPrompt = stageBudget.contextPrompt
+  const stagePlanBlueprint = stageBudget.planBlueprint
+  // F8 journal 接线（默认关闭 → 与改前字节级一致）：stageJournal 缺席时走直调；
+  // 传入时经 digest-keyed 缓存：同 digest 崩溃重入即命中跳过 LLM。digest 输入与 briefMessages
+  // 实际语义输入对齐（含 goldenThreeChapter；prompt 文本 + 章号 + 长度规格 + 写作附加），
+  // 不含 request 覆盖/缓存前缀等传输层字段；checkpoint 短路优先（已有 taskBrief 不查缓存）。
+  if (!taskBrief) {
+    taskBrief = await resolveInitialTaskBrief({
+      input,
+      writingConfig,
+      deps,
+      signal,
+      callbacks,
+      outlinePrompt,
+      stageContextPrompt,
+      stagePlanBlueprint,
+      stageBudget,
+      lengthSpec,
+      writingTaskExtra,
+      briefTemplateOverride,
+      watchdog,
+    })
+  }
+  taskBrief = await repairOrFallbackTaskBrief({
+    initialTaskBrief: taskBrief,
+    input,
+    writingConfig,
+    deps,
+    signal,
+    callbacks,
+    outlinePrompt,
+    stageContextPrompt,
+    stageCachePrefix: stageBudget.cachePrefix,
+    lengthSpec,
+    resumeCheckpoint,
+    contextPack,
+    watchdog,
+  })
+  return enrichTaskBriefWithPlansAndContract(taskBrief, input, resumeCheckpoint, callbacks)
 }
 
 // 阶段3 + 3.5：正文初稿（+ 长度不足时扩写补足）+ 草稿纠偏（meta 漂移时重写）。

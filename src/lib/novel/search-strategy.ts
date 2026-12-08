@@ -572,6 +572,221 @@ interface GraphIndex {
   }) => string[]
 }
 
+interface GraphIndexStores {
+  registerNode: (id: string, title?: string) => void
+  registerAlias: (alias: string, id: string) => void
+  addEdge: (a: string, b: string) => void
+}
+
+function populateGraphFromNodeMap(
+  nodes: Map<unknown, unknown>,
+  stores: GraphIndexStores,
+): void {
+  for (const [id, node] of nodes.entries()) {
+    const n = node as Record<string, unknown>
+    const nodeId = String(n.id ?? id)
+    const title = typeof n.title === "string" ? n.title : undefined
+    stores.registerAlias(nodeId, nodeId)
+    stores.registerNode(nodeId, title)
+    if (title) stores.registerAlias(title, nodeId)
+    if (typeof n.path === "string") stores.registerAlias(n.path, nodeId)
+
+    if (n.outLinks instanceof Set || Array.isArray(n.outLinks)) {
+      for (const target of n.outLinks) stores.addEdge(nodeId, String(target))
+    }
+    if (n.inLinks instanceof Set || Array.isArray(n.inLinks)) {
+      for (const source of n.inLinks) stores.addEdge(nodeId, String(source))
+    }
+    if (Array.isArray(n.relationEdges)) {
+      for (const edge of n.relationEdges) {
+        if (edge && typeof edge === "object") {
+          const target = (edge as Record<string, unknown>).target
+          if (target) stores.addEdge(nodeId, String(target))
+        }
+      }
+    }
+  }
+}
+
+function populateGraphFromEdgeList(
+  gRec: Record<string, unknown>,
+  stores: GraphIndexStores,
+): void {
+  if (Array.isArray(gRec.nodes)) {
+    for (const node of gRec.nodes) {
+      if (typeof node === "string") {
+        stores.registerAlias(node, node)
+        stores.registerNode(node)
+      } else if (node && typeof node === "object") {
+        const id = String((node as Record<string, unknown>).id ?? "")
+        if (id) {
+          const title = typeof (node as Record<string, unknown>).title === "string"
+            ? ((node as Record<string, unknown>).title as string)
+            : undefined
+          stores.registerAlias(id, id)
+          stores.registerNode(id, title)
+          if (title) stores.registerAlias(title, id)
+        }
+      }
+    }
+  }
+  for (const edge of gRec.edges as unknown[]) {
+    if (edge && typeof edge === "object") {
+      const rec = edge as Record<string, unknown>
+      const u = String(rec.source ?? rec.from ?? "")
+      const v = String(rec.target ?? rec.to ?? "")
+      if (u && v) {
+        stores.registerAlias(u, u)
+        stores.registerAlias(v, v)
+        stores.registerNode(u)
+        stores.registerNode(v)
+        stores.addEdge(u, v)
+      }
+    }
+  }
+}
+
+function populateGraphFromAdjacencyEntries(
+  entries: Iterable<[unknown, unknown]>,
+  stores: GraphIndexStores,
+): void {
+  for (const [key, neighbors] of entries) {
+    const id = String(key)
+    stores.registerAlias(id, id)
+    stores.registerNode(id)
+    if (neighbors instanceof Set || Array.isArray(neighbors)) {
+      for (const n of neighbors) {
+        const nId = String(n)
+        stores.registerAlias(nId, nId)
+        stores.registerNode(nId)
+        stores.addEdge(id, nId)
+      }
+    }
+  }
+}
+
+function collectNodeKeysForAnchorMatch(node: CanonicalNodeMeta): string[] {
+  const keys: string[] = []
+  if (node.stem.length >= 2) keys.push(node.stem)
+  if (node.id.length >= 2 && node.id !== node.stem) keys.push(node.id)
+  if (node.title && node.title.length >= 2 && node.title !== node.stem && node.title !== node.id) {
+    keys.push(node.title)
+  }
+  return keys
+}
+
+function resolveTaskTextAnchorIds(
+  nodes: readonly CanonicalNodeMeta[],
+  rawTask: string,
+  resolvedSet: Set<string>,
+): string[] {
+  const taskMatches: Array<{ id: string; pos: number; len: number }> = []
+  for (const node of nodes) {
+    if (resolvedSet.has(node.id)) continue
+    let bestPos = -1
+    let bestLen = 0
+    for (const key of collectNodeKeysForAnchorMatch(node)) {
+      const pos = rawTask.indexOf(key)
+      if (pos !== -1 && (bestPos === -1 || pos < bestPos || (pos === bestPos && key.length > bestLen))) {
+        bestPos = pos
+        bestLen = key.length
+      }
+    }
+    if (bestPos !== -1) {
+      taskMatches.push({ id: node.id, pos: bestPos, len: bestLen })
+    }
+  }
+  // 确定性排序：文本中出现次序优先，同位置更长实体优先，再按字母序
+  taskMatches.sort((a, b) => {
+    if (a.pos !== b.pos) return a.pos - b.pos
+    if (b.len !== a.len) return b.len - a.len
+    return a.id.localeCompare(b.id)
+  })
+  return taskMatches.map((m) => m.id)
+}
+
+function resolveContainmentAnchorIds(
+  nodes: readonly CanonicalNodeMeta[],
+  rawAnchors: readonly string[],
+  resolvedSet: Set<string>,
+): string[] {
+  const containmentMatches: Array<{ id: string; matchLen: number }> = []
+  for (const anchor of rawAnchors) {
+    const a = anchor.trim()
+    if (a.length < 2) continue
+    for (const node of nodes) {
+      if (resolvedSet.has(node.id)) continue
+      // RV-009：章节节点不走包含匹配。「写第三章」的 第三/三章 二字片段会命中
+      // 所有含该序号的章节标题，挤占锚点名额。被点名的章节由第 2 步解析。
+      if (chapterOrdinalOf(node) !== null) continue
+      let matchedLen = 0
+      for (const target of collectNodeKeysForAnchorMatch(node)) {
+        // 方向一：anchor 包含节点 stem (如 "林晚秋拔剑" 包含 "林晚秋")
+        if (a.includes(target)) matchedLen = Math.max(matchedLen, target.length)
+        // 方向二：节点 stem 包含 anchor (如 "林晚秋" 包含 "林晚" / "晚秋")
+        if (target.includes(a)) matchedLen = Math.max(matchedLen, a.length)
+      }
+      if (matchedLen > 0) {
+        containmentMatches.push({ id: node.id, matchLen: matchedLen })
+      }
+    }
+  }
+  // 确定性排序：重合匹配长度降序，再按字母序
+  containmentMatches.sort((a, b) => {
+    if (b.matchLen !== a.matchLen) return b.matchLen - a.matchLen
+    return a.id.localeCompare(b.id)
+  })
+  return containmentMatches.map((m) => m.id)
+}
+
+function resolveGraphAnchors(
+  canonicalMap: Map<string, CanonicalNodeMeta>,
+  resolveNodeId: (identifier: string) => string | undefined,
+  opts: { anchors?: readonly string[]; task?: string; maxAnchors?: number },
+): string[] {
+  const rawAnchors = opts.anchors ?? []
+  const rawTask = opts.task?.trim() ?? ""
+  const maxAnchors = Math.max(1, Math.floor(opts.maxAnchors ?? 10))
+  const resolvedSet = new Set<string>()
+  const nodes = Array.from(canonicalMap.values())
+
+  const addUntilMax = (id: string): boolean => {
+    resolvedSet.add(id)
+    return resolvedSet.size >= maxAnchors
+  }
+
+  // 1. 显式锚点精确别名解析
+  for (const anchor of rawAnchors) {
+    const resolved = resolveNodeId(anchor)
+    if (resolved && addUntilMax(resolved)) return Array.from(resolvedSet)
+  }
+
+  // 2a. 任务中的「第N章」按序号解析到该章节点（RV-103）。只认唯一命中，避免多书/重名歧义。
+  const taskOrdinal = rawTask ? chapterOrdinalInText(rawTask) : null
+  if (taskOrdinal !== null) {
+    const hits = nodes.filter((node) => chapterOrdinalOf(node) === taskOrdinal)
+    if (hits.length === 1 && !resolvedSet.has(hits[0].id) && addUntilMax(hits[0].id)) {
+      return Array.from(resolvedSet)
+    }
+  }
+
+  // 2. 原始任务/剧情描述扫描：包含长度>=2 的图谱节点/词干即为锚点 (RV-001)
+  if (rawTask.length >= 2) {
+    for (const id of resolveTaskTextAnchorIds(nodes, rawTask, resolvedSet)) {
+      if (addUntilMax(id)) return Array.from(resolvedSet)
+    }
+  }
+
+  // 3. 锚点与图谱节点双向包含解析 (RV-001)
+  if (rawAnchors.length > 0) {
+    for (const id of resolveContainmentAnchorIds(nodes, rawAnchors, resolvedSet)) {
+      if (addUntilMax(id)) return Array.from(resolvedSet)
+    }
+  }
+
+  return Array.from(resolvedSet)
+}
+
 function buildGraphIndex(graph: unknown): GraphIndex | null {
   if (!graph || typeof graph !== "object") return null
 
@@ -579,127 +794,46 @@ function buildGraphIndex(graph: unknown): GraphIndex | null {
   const adjacency = new Map<string, Set<string>>()
   const canonicalMap = new Map<string, CanonicalNodeMeta>()
 
-  const registerNode = (id: string, title?: string) => {
-    const trimmedId = id.trim()
-    if (!trimmedId) return
-    const stem = extractNodeStem(trimmedId) || trimmedId
-    if (!canonicalMap.has(trimmedId)) {
-      canonicalMap.set(trimmedId, {
-        id: trimmedId,
-        stem,
-        title: title?.trim() || undefined,
-      })
-    } else if (title && !canonicalMap.get(trimmedId)!.title) {
-      canonicalMap.get(trimmedId)!.title = title.trim()
-    }
-  }
-
-  const registerAlias = (alias: string, id: string) => {
-    const trimmed = alias.trim()
-    if (!trimmed) return
-    if (!aliasToId.has(trimmed)) aliasToId.set(trimmed, id)
-    const lower = trimmed.toLowerCase()
-    if (!aliasToId.has(lower)) aliasToId.set(lower, id)
-    const stem = extractNodeStem(trimmed)
-    if (stem && !aliasToId.has(stem)) aliasToId.set(stem, id)
-    const lowerStem = stem.toLowerCase()
-    if (lowerStem && !aliasToId.has(lowerStem)) aliasToId.set(lowerStem, id)
-  }
-
-  const addEdge = (a: string, b: string) => {
-    if (!adjacency.has(a)) adjacency.set(a, new Set())
-    if (!adjacency.has(b)) adjacency.set(b, new Set())
-    adjacency.get(a)!.add(b)
-    adjacency.get(b)!.add(a)
+  const stores: GraphIndexStores = {
+    registerNode(id: string, title?: string) {
+      const trimmedId = id.trim()
+      if (!trimmedId) return
+      const stem = extractNodeStem(trimmedId) || trimmedId
+      if (!canonicalMap.has(trimmedId)) {
+        canonicalMap.set(trimmedId, { id: trimmedId, stem, title: title?.trim() || undefined })
+      } else if (title && !canonicalMap.get(trimmedId)!.title) {
+        canonicalMap.get(trimmedId)!.title = title.trim()
+      }
+    },
+    registerAlias(alias: string, id: string) {
+      const trimmed = alias.trim()
+      if (!trimmed) return
+      if (!aliasToId.has(trimmed)) aliasToId.set(trimmed, id)
+      const lower = trimmed.toLowerCase()
+      if (!aliasToId.has(lower)) aliasToId.set(lower, id)
+      const stem = extractNodeStem(trimmed)
+      if (stem && !aliasToId.has(stem)) aliasToId.set(stem, id)
+      const lowerStem = stem.toLowerCase()
+      if (lowerStem && !aliasToId.has(lowerStem)) aliasToId.set(lowerStem, id)
+    },
+    addEdge(a: string, b: string) {
+      if (!adjacency.has(a)) adjacency.set(a, new Set())
+      if (!adjacency.has(b)) adjacency.set(b, new Set())
+      adjacency.get(a)!.add(b)
+      adjacency.get(b)!.add(a)
+    },
   }
 
   const gRec = graph as Record<string, unknown>
   if (gRec.nodes instanceof Map) {
-    for (const [id, node] of gRec.nodes.entries()) {
-      const n = node as Record<string, unknown>
-      const nodeId = String(n.id ?? id)
-      const title = typeof n.title === "string" ? n.title : undefined
-      registerAlias(nodeId, nodeId)
-      registerNode(nodeId, title)
-      if (title) registerAlias(title, nodeId)
-      if (typeof n.path === "string") registerAlias(n.path, nodeId)
-
-      if (n.outLinks instanceof Set || Array.isArray(n.outLinks)) {
-        for (const target of n.outLinks) addEdge(nodeId, String(target))
-      }
-      if (n.inLinks instanceof Set || Array.isArray(n.inLinks)) {
-        for (const source of n.inLinks) addEdge(nodeId, String(source))
-      }
-      if (Array.isArray(n.relationEdges)) {
-        for (const edge of n.relationEdges) {
-          if (edge && typeof edge === "object") {
-            const target = (edge as Record<string, unknown>).target
-            if (target) addEdge(nodeId, String(target))
-          }
-        }
-      }
-    }
+    populateGraphFromNodeMap(gRec.nodes, stores)
   } else if (Array.isArray(gRec.edges)) {
-    if (Array.isArray(gRec.nodes)) {
-      for (const node of gRec.nodes) {
-        if (typeof node === "string") {
-          registerAlias(node, node)
-          registerNode(node)
-        } else if (node && typeof node === "object") {
-          const id = String((node as Record<string, unknown>).id ?? "")
-          if (id) {
-            const title = typeof (node as Record<string, unknown>).title === "string"
-              ? ((node as Record<string, unknown>).title as string)
-              : undefined
-            registerAlias(id, id)
-            registerNode(id, title)
-            if (title) registerAlias(title, id)
-          }
-        }
-      }
-    }
-    for (const edge of gRec.edges) {
-      if (edge && typeof edge === "object") {
-        const rec = edge as Record<string, unknown>
-        const u = String(rec.source ?? rec.from ?? "")
-        const v = String(rec.target ?? rec.to ?? "")
-        if (u && v) {
-          registerAlias(u, u)
-          registerAlias(v, v)
-          registerNode(u)
-          registerNode(v)
-          addEdge(u, v)
-        }
-      }
-    }
-  } else if (graph instanceof Map) {
-    for (const [key, neighbors] of graph.entries()) {
-      const id = String(key)
-      registerAlias(id, id)
-      registerNode(id)
-      if (neighbors instanceof Set || Array.isArray(neighbors)) {
-        for (const n of neighbors) {
-          const nId = String(n)
-          registerAlias(nId, nId)
-          registerNode(nId)
-          addEdge(id, nId)
-        }
-      }
-    }
+    populateGraphFromEdgeList(gRec, stores)
   } else {
-    for (const [key, neighbors] of Object.entries(gRec)) {
-      const id = String(key)
-      registerAlias(id, id)
-      registerNode(id)
-      if (neighbors instanceof Set || Array.isArray(neighbors)) {
-        for (const n of neighbors) {
-          const nId = String(n)
-          registerAlias(nId, nId)
-          registerNode(nId)
-          addEdge(id, nId)
-        }
-      }
-    }
+    populateGraphFromAdjacencyEntries(
+      graph instanceof Map ? graph.entries() : Object.entries(gRec),
+      stores,
+    )
   }
 
   const resolveNodeId = (identifier: string): string | undefined => {
@@ -715,139 +849,14 @@ function buildGraphIndex(graph: unknown): GraphIndex | null {
 
   const getNeighbors = (nodeId: string): string[] => {
     const set = adjacency.get(nodeId)
-    if (!set) return []
-    return Array.from(set)
+    return set ? Array.from(set) : []
   }
 
-  const resolveAnchors = (opts: {
-    anchors?: readonly string[]
-    task?: string
-    maxAnchors?: number
-  }): string[] => {
-    const rawAnchors = opts.anchors ?? []
-    const rawTask = opts.task?.trim() ?? ""
-    const maxAnchors = Math.max(1, Math.floor(opts.maxAnchors ?? 10))
-
-    const resolvedSet = new Set<string>()
-    const nodes = Array.from(canonicalMap.values())
-
-    // 1. 显式锚点精确别名解析
-    for (const anchor of rawAnchors) {
-      const resolved = resolveNodeId(anchor)
-      if (resolved) {
-        resolvedSet.add(resolved)
-        if (resolvedSet.size >= maxAnchors) return Array.from(resolvedSet)
-      }
-    }
-
-    // 2a. 任务中的「第N章」按序号解析到该章节点（RV-103）。只认唯一命中，避免多书/重名歧义。
-    const taskOrdinal = rawTask ? chapterOrdinalInText(rawTask) : null
-    if (taskOrdinal !== null) {
-      const hits = nodes.filter((node) => chapterOrdinalOf(node) === taskOrdinal)
-      if (hits.length === 1 && !resolvedSet.has(hits[0].id)) {
-        resolvedSet.add(hits[0].id)
-        if (resolvedSet.size >= maxAnchors) return Array.from(resolvedSet)
-      }
-    }
-
-    // 2. 原始任务/剧情描述扫描：包含长度>=2 的图谱节点/词干即为锚点 (RV-001)
-    if (rawTask.length >= 2) {
-      const taskMatches: Array<{ id: string; pos: number; len: number }> = []
-      for (const node of nodes) {
-        if (resolvedSet.has(node.id)) continue
-
-        const keysToTest: string[] = []
-        if (node.stem.length >= 2) keysToTest.push(node.stem)
-        if (node.id.length >= 2 && node.id !== node.stem) keysToTest.push(node.id)
-        if (node.title && node.title.length >= 2 && node.title !== node.stem && node.title !== node.id) {
-          keysToTest.push(node.title)
-        }
-
-        let bestPos = -1
-        let bestLen = 0
-        for (const key of keysToTest) {
-          const pos = rawTask.indexOf(key)
-          if (pos !== -1) {
-            if (bestPos === -1 || pos < bestPos || (pos === bestPos && key.length > bestLen)) {
-              bestPos = pos
-              bestLen = key.length
-            }
-          }
-        }
-
-        if (bestPos !== -1) {
-          taskMatches.push({ id: node.id, pos: bestPos, len: bestLen })
-        }
-      }
-
-      // 确定性排序：文本中出现次序优先，同位置更长实体优先，再按字母序
-      taskMatches.sort((a, b) => {
-        if (a.pos !== b.pos) return a.pos - b.pos
-        if (b.len !== a.len) return b.len - a.len
-        return a.id.localeCompare(b.id)
-      })
-
-      for (const m of taskMatches) {
-        resolvedSet.add(m.id)
-        if (resolvedSet.size >= maxAnchors) return Array.from(resolvedSet)
-      }
-    }
-
-    // 3. 锚点与图谱节点双向包含解析 (RV-001)
-    if (rawAnchors.length > 0) {
-      const containmentMatches: Array<{ id: string; matchLen: number }> = []
-
-      for (const anchor of rawAnchors) {
-        const a = anchor.trim()
-        if (a.length < 2) continue
-
-        for (const node of nodes) {
-          if (resolvedSet.has(node.id)) continue
-          // RV-009：章节节点不走包含匹配。「写第三章」的 第三/三章 二字片段会命中
-          // 所有含该序号的章节标题，挤占锚点名额。被点名的章节由第 2 步解析。
-          if (chapterOrdinalOf(node) !== null) continue
-
-          const targets: string[] = []
-          if (node.stem.length >= 2) targets.push(node.stem)
-          if (node.id.length >= 2 && node.id !== node.stem) targets.push(node.id)
-          if (node.title && node.title.length >= 2 && !targets.includes(node.title)) {
-            targets.push(node.title)
-          }
-
-          let matchedLen = 0
-          for (const target of targets) {
-            // 方向一：anchor 包含节点 stem (如 "林晚秋拔剑" 包含 "林晚秋")
-            if (a.includes(target)) {
-              matchedLen = Math.max(matchedLen, target.length)
-            }
-            // 方向二：节点 stem 包含 anchor (如 "林晚秋" 包含 "林晚" / "晚秋")
-            if (target.includes(a)) {
-              matchedLen = Math.max(matchedLen, a.length)
-            }
-          }
-
-          if (matchedLen > 0) {
-            containmentMatches.push({ id: node.id, matchLen: matchedLen })
-          }
-        }
-      }
-
-      // 确定性排序：重合匹配长度降序，再按字母序
-      containmentMatches.sort((a, b) => {
-        if (b.matchLen !== a.matchLen) return b.matchLen - a.matchLen
-        return a.id.localeCompare(b.id)
-      })
-
-      for (const m of containmentMatches) {
-        resolvedSet.add(m.id)
-        if (resolvedSet.size >= maxAnchors) return Array.from(resolvedSet)
-      }
-    }
-
-    return Array.from(resolvedSet)
+  return {
+    resolveNodeId,
+    getNeighbors,
+    resolveAnchors: (opts) => resolveGraphAnchors(canonicalMap, resolveNodeId, opts),
   }
-
-  return { resolveNodeId, getNeighbors, resolveAnchors }
 }
 
 const ASCII_CHAPTER_STEM_RE = /^chapter[-_]?(\d+)$/i

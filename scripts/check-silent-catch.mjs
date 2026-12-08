@@ -56,8 +56,8 @@ export const SILENT_CATCH_ZERO_ANCHOR_FILES = new Set([
   "src/lib/novel/context-engine.ts",
   "src/lib/novel/context-engine-temporal.ts",
   "src/lib/project-store.ts",
-  "src/lib/novel/story-extractor.ts",
-  "src/lib/novel/framework-store.ts",
+  "src/lib/novel/story-simulation/story-extractor.ts",
+  "src/lib/novel/story-simulation/framework-store.ts",
   "src/lib/llm-stream-parsers.ts",
   "src/lib/embedding.ts",
   "src/lib/claude-cli-transport.ts",
@@ -103,6 +103,9 @@ export const SILENT_CATCH_ZERO_ANCHOR_FILES = new Set([
   "src/lib/mcp/workflow-draft-tools.ts",
   "src/lib/mcp/workflow-next-tool.ts",
   "src/lib/mcp/workflow-settle-arc-tool.ts",
+  "src/lib/mcp/transport/json-rpc.ts",
+  "src/lib/mcp/transport/remote.ts",
+  "src/lib/mcp/transport/stdio.ts",
 ])
 
 const OBSERVABLE_CALL_RE =
@@ -348,13 +351,19 @@ export function runSilentCatchCheck(
     }
   }
 
+  const missingAnchorDetails = [...anchorFiles]
+    .sort()
+    .filter((anchor) => !existsSync(join(rootDir, anchor)))
+    .map((anchor) => `零容忍锚点文件不存在（幽灵路径）: ${anchor}`)
+
   const baseline = JSON.parse(readFileSync(baselinePath, "utf8"))
   const actual = measureSilentCatches(rootDir)
   const validation = validateSilentCatchRatchet(actual, baseline, anchorFiles)
+  const details = [...validation.details, ...missingAnchorDetails]
 
   return {
-    ok: validation.ok,
-    details: validation.details,
+    ok: details.length === 0,
+    details,
     decreased: validation.decreased,
     summary: {
       scannedFiles: actual.scannedFiles,

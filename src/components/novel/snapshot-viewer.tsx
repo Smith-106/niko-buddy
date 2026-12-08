@@ -34,9 +34,7 @@ function updateTextField(snapshot: ChapterSnapshot, key: keyof ChapterSnapshot, 
   return { ...snapshot, [key]: value }
 }
 
-function formatSyncTime(value: string | undefined): string {
-  /* v8 ignore next */
-  if (!value) return ""
+function formatSyncTime(value: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
   return date.toLocaleString("zh-CN", { hour12: false })
@@ -195,8 +193,7 @@ export function SnapshotDiffModal({ open, original, modified, onClose }: Snapsho
         aria-modal={true}
         onOpenAutoFocus={(event) => {
           event.preventDefault()
-          /* v8 ignore next -- 事件派发时 currentTarget 恒为模态容器 */
-          ;(event.currentTarget as HTMLElement | null)?.focus()
+          ;(event.currentTarget as HTMLElement).focus()
         }}
       >
       <div className="mx-4 flex max-h-[80vh] w-full max-w-[860px] flex-col rounded-lg border border-border bg-background elevation-3 outline-none sm:mx-0" tabIndex={-1}>
@@ -256,7 +253,6 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
   }
   useEffect(() => {
     return () => {
-      /* v8 ignore next -- jsdom 下 activeElement 至少是 body，focus 恒存在 */
       previouslyFocusedRef.current?.focus()
     }
   }, [])
@@ -292,10 +288,8 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
     setHistory(await listSnapshotHistory(projectPath, chapterNumber))
   }
 
-  const startEditing = () => {
-    /* v8 ignore next */
-    if (!snapshot) return
-    setDraft(snapshot)
+  const startEditing = (target: ChapterSnapshot) => {
+    setDraft(target)
     setEditing(true)
     setSaveMessage("")
   }
@@ -306,17 +300,17 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
     setSaveMessage("")
   }
 
-  const saveEditing = async () => {
+  const saveEditing = async (targetDraft: ChapterSnapshot) => {
     /* v8 ignore next */
-    if (!draft || saving) return
+    if (saving) return
     setSaving(true)
     setSaveMessage("")
     try {
-      const result = await syncSnapshotToMemory(projectPath, draft)
+      const result = await syncSnapshotToMemory(projectPath, targetDraft)
       // P2-IMP-08：driftSuspected 非空 → 保存成功文案追加「N 类记忆未同步，建议执行全量重建」
       // + 触发 IMP-06 告警通道（正常无漂移不追加、不告警）。
       const driftSuspected = result.driftSuspected ?? []
-      const updatedSnapshot = { ...draft, memorySyncedAt: result.memorySyncedAt }
+      const updatedSnapshot = { ...targetDraft, memorySyncedAt: result.memorySyncedAt }
       await refreshHistory()
       setSnapshot(updatedSnapshot)
       setDraft(updatedSnapshot)
@@ -374,14 +368,9 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
     }
   }
 
-  const editList = (key: keyof ChapterSnapshot, value: string) => {
+  const patchDraft = (updater: (current: ChapterSnapshot) => ChapterSnapshot) => {
     /* v8 ignore next */
-    setDraft((current) => current ? updateListField(current, key, value) : current)
-  }
-
-  const editText = (key: keyof ChapterSnapshot, value: string) => {
-    /* v8 ignore next */
-    setDraft((current) => current ? updateTextField(current, key, value) : current)
+    setDraft((current) => (current ? updater(current) : current))
   }
 
   const renderReadOnly = (data: ChapterSnapshot) => (
@@ -408,23 +397,23 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
 
   const renderEditor = (data: ChapterSnapshot) => (
     <div className="space-y-2">
-      <EditableTextSection title={t("novel.snapshot.summary")} value={data.summary} onChange={(value) => editText("summary", value)} />
-      <EditablePovSection value={data.povCharacter ?? ""} onChange={(value) => editText("povCharacter", value)} />
-      <EditableListSection title={t("novel.snapshot.characters")} value={data.characters} onChange={(value) => editList("characters", value)} />
-      <EditableListSection title={t("novel.snapshot.locations")} value={data.locations} onChange={(value) => editList("locations", value)} />
-      <EditableListSection title={t("novel.snapshot.organizations")} value={data.organizations} onChange={(value) => editList("organizations", value)} />
-      <EditableListSection title={t("novel.snapshot.items")} value={data.items} onChange={(value) => editList("items", value)} />
-      <EditableListSection title={t("novel.snapshot.events")} value={data.events} onChange={(value) => editList("events", value)} />
-      <EditableListSection title={t("novel.snapshot.characterStateChanges")} value={data.characterStateChanges} onChange={(value) => editList("characterStateChanges", value)} />
-      <EditableListSection title={t("novel.snapshot.relationshipChanges")} value={data.relationshipChanges} onChange={(value) => editList("relationshipChanges", value)} />
-      <EditableListSection title={t("novel.snapshot.knowledgeChanges")} value={data.knowledgeChanges} onChange={(value) => editList("knowledgeChanges", value)} />
-      <EditableListSection title={t("novel.snapshot.foreshadowingChanges")} value={data.foreshadowingChanges} onChange={(value) => editList("foreshadowingChanges", value)} />
-      <EditableListSection title={t("novel.snapshot.newCanonFacts")} value={data.newCanonFacts} onChange={(value) => editList("newCanonFacts", value)} />
-      <EditableListSection title={t("novel.snapshot.timelineEvents")} value={data.timelineEvents} onChange={(value) => editList("timelineEvents", value)} />
-      <EditableListSection title={t("novel.snapshot.conflicts")} value={data.conflicts} onChange={(value) => editList("conflicts", value)} />
-      <EditableTextSection title={t("novel.snapshot.endingHook")} value={data.endingHook} onChange={(value) => editText("endingHook", value)} />
-      <EditableListSection title="图谱节点" value={data.graphNodes} onChange={(value) => editList("graphNodes", value)} />
-      <EditableListSection title={t("novel.snapshot.graphRelationEdges")} value={data.graphEdges} onChange={(value) => editList("graphEdges", value)} />
+      <EditableTextSection title={t("novel.snapshot.summary")} value={data.summary} onChange={(value) => patchDraft((c) => updateTextField(c, "summary", value))} />
+      <EditablePovSection value={data.povCharacter ?? ""} onChange={(value) => patchDraft((c) => updateTextField(c, "povCharacter", value))} />
+      <EditableListSection title={t("novel.snapshot.characters")} value={data.characters} onChange={(value) => patchDraft((c) => updateListField(c, "characters", value))} />
+      <EditableListSection title={t("novel.snapshot.locations")} value={data.locations} onChange={(value) => patchDraft((c) => updateListField(c, "locations", value))} />
+      <EditableListSection title={t("novel.snapshot.organizations")} value={data.organizations} onChange={(value) => patchDraft((c) => updateListField(c, "organizations", value))} />
+      <EditableListSection title={t("novel.snapshot.items")} value={data.items} onChange={(value) => patchDraft((c) => updateListField(c, "items", value))} />
+      <EditableListSection title={t("novel.snapshot.events")} value={data.events} onChange={(value) => patchDraft((c) => updateListField(c, "events", value))} />
+      <EditableListSection title={t("novel.snapshot.characterStateChanges")} value={data.characterStateChanges} onChange={(value) => patchDraft((c) => updateListField(c, "characterStateChanges", value))} />
+      <EditableListSection title={t("novel.snapshot.relationshipChanges")} value={data.relationshipChanges} onChange={(value) => patchDraft((c) => updateListField(c, "relationshipChanges", value))} />
+      <EditableListSection title={t("novel.snapshot.knowledgeChanges")} value={data.knowledgeChanges} onChange={(value) => patchDraft((c) => updateListField(c, "knowledgeChanges", value))} />
+      <EditableListSection title={t("novel.snapshot.foreshadowingChanges")} value={data.foreshadowingChanges} onChange={(value) => patchDraft((c) => updateListField(c, "foreshadowingChanges", value))} />
+      <EditableListSection title={t("novel.snapshot.newCanonFacts")} value={data.newCanonFacts} onChange={(value) => patchDraft((c) => updateListField(c, "newCanonFacts", value))} />
+      <EditableListSection title={t("novel.snapshot.timelineEvents")} value={data.timelineEvents} onChange={(value) => patchDraft((c) => updateListField(c, "timelineEvents", value))} />
+      <EditableListSection title={t("novel.snapshot.conflicts")} value={data.conflicts} onChange={(value) => patchDraft((c) => updateListField(c, "conflicts", value))} />
+      <EditableTextSection title={t("novel.snapshot.endingHook")} value={data.endingHook} onChange={(value) => patchDraft((c) => updateTextField(c, "endingHook", value))} />
+      <EditableListSection title="图谱节点" value={data.graphNodes} onChange={(value) => patchDraft((c) => updateListField(c, "graphNodes", value))} />
+      <EditableListSection title={t("novel.snapshot.graphRelationEdges")} value={data.graphEdges} onChange={(value) => patchDraft((c) => updateListField(c, "graphEdges", value))} />
     </div>
   )
 
@@ -443,8 +432,7 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
         onOpenAutoFocus={(event) => {
           // 保持原行为：初始焦点落在模态容器而非第一个可聚焦元素
           event.preventDefault()
-          /* v8 ignore next -- 事件派发时 currentTarget 恒为模态容器 */
-          ;(event.currentTarget as HTMLElement | null)?.focus()
+          ;(event.currentTarget as HTMLElement).focus()
         }}
       >
       <div className="flex max-h-[80vh] w-[min(720px,calc(100vw-2rem))] flex-col rounded-lg border border-border bg-background elevation-3 outline-none" tabIndex={-1}>
@@ -479,11 +467,11 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
               </button>
             ) : null}
             {snapshot && !loading ? (
-              editing ? (
+              editing && draft ? (
                 <>
                   <button
                     type="button"
-                    onClick={() => void saveEditing()}
+                    onClick={() => void saveEditing(draft)}
                     disabled={saving}
                     className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                   >
@@ -501,7 +489,7 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
               ) : (
                 <button
                   type="button"
-                  onClick={startEditing}
+                  onClick={() => startEditing(snapshot)}
                   className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
                 >
                   编辑

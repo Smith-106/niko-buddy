@@ -54,6 +54,7 @@ import {
   importChapterFiles,
   importChapterFolder,
   importWholeTxtNovel,
+  parseChineseInteger,
   previewWholeTxtChapters,
   runImportedChapterMemoryExtraction,
   sortChapterImportCandidates,
@@ -261,6 +262,7 @@ describe("chapter import number parsing edge cases", () => {
     expect(extractImportedChapterNumber("第万章 洪荒.txt")).toBe(10000)
     // 零 normalizes away -> parseChineseInteger returns 0 -> rejected
     expect(extractImportedChapterNumber("第零章 起.txt")).toBeNull()
+    expect(parseChineseInteger("一甲")).toBeNull()
     // 第0章 rejected by the <=0 guard
     expect(extractImportedChapterNumber("第0章.txt")).toBeNull()
   })

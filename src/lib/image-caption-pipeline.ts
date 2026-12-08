@@ -279,173 +279,115 @@ export interface CaptionPipelineResult {
   failed: number
 }
 
-export async function captionMarkdownImages(
-  projectPath: string,
-  markdown: string,
-  llmConfig: LlmConfig,
-  options?: CaptionPipelineOptions,
-): Promise<CaptionPipelineResult> {
-  const refs = findImageReferences(markdown)
-  if (refs.length === 0) {
-    return {
-      enrichedMarkdown: markdown,
-      freshCaptions: 0,
-      cachedCaptions: 0,
-      failed: 0,
-    }
-  }
-
-  const filter = options?.shouldCaption ?? (() => true)
-  const targetRefs = refs.filter((r) => filter(r.url))
-  if (targetRefs.length === 0) {
-    return {
-      enrichedMarkdown: markdown,
-      freshCaptions: 0,
-      cachedCaptions: 0,
-      failed: 0,
-    }
-  }
-
-  const cache = await readCache(projectPath)
-  let freshCaptions = 0
-  let cachedCaptions = 0
-  let failed = 0
-  const captionByUrl = new Map<string, string>()
-
-  // De-dupe target refs by URL up front. Two refs to the same URL
-  // (inline + safety-net section) should share one caption call —
-  // and we keep the FIRST occurrence so the context slice anchors
-  // to the inline reference (typically richer surrounding text)
-  // rather than the safety-net section (where every image is
-  // followed by another `![](path)` and very little prose).
+function dedupeImageRefs(refs: ImageRef[]): ImageRef[] {
   const uniqueRefs: ImageRef[] = []
   const seenUrls = new Set<string>()
-  for (const ref of targetRefs) {
+  for (const ref of refs) {
     if (seenUrls.has(ref.url)) continue
     seenUrls.add(ref.url)
     uniqueRefs.push(ref)
   }
+  return uniqueRefs
+}
 
-  const concurrency = Math.max(1, options?.concurrency ?? 1)
-  const total = uniqueRefs.length
-  let completed = 0
+function resolveImageAbsPath(
+  projectPath: string,
+  url: string,
+  urlToAbsPath?: (url: string) => string | null,
+): string | null {
+  if (urlToAbsPath) return urlToAbsPath(url)
+  return url.startsWith("/") ? url : `${normalizePath(projectPath)}/wiki/${url}`
+}
 
-  /**
-   * Process one image: read bytes → check hash cache → call LLM
-   * if miss → record caption. Returns void; mutates the shared
-   * `cache` / `captionByUrl` / counters by closure. Errors are
-   * swallowed (per-image fault tolerance) — captioning ONE image
-   * shouldn't tank a 30-image batch.
-   *
-   * IMPORTANT: this function reads from and writes to `cache`
-   * concurrently when `concurrency > 1`. JS is single-threaded
-   * within a microtask boundary, so the reads/writes themselves
-   * don't race, but two concurrent tasks computing the SAME hash
-   * may both see "no entry" and both call the LLM. That's fine —
-   * we just spend an extra call. The LATER write wins; both
-   * captions are valid anyway.
-   */
-  async function processOne(ref: ImageRef): Promise<void> {
-    const absPath = options?.urlToAbsPath
-      ? options.urlToAbsPath(ref.url)
-      : ref.url.startsWith("/")
-        ? ref.url
-        : `${normalizePath(projectPath)}/wiki/${ref.url}`
-    if (!absPath) {
-      failed++
-      return
-    }
+/**
+ * Process one image: read bytes → check hash cache → call LLM
+ * if miss → record caption. Mutates shared `cache` / `captionByUrl`
+ * when a caption resolves; errors are swallowed (per-image fault tolerance)
+ * so captioning ONE image shouldn't tank a 30-image batch.
+ *
+ * IMPORTANT: this function reads from and writes to `cache`
+ * concurrently when `concurrency > 1`. JS is single-threaded
+ * within a microtask boundary, so the reads/writes themselves
+ * don't race, but two concurrent tasks computing the SAME hash
+ * may both see "no entry" and both call the LLM. That's fine —
+ * we just spend an extra call. The LATER write wins; both
+ * captions are valid anyway.
+ */
+async function processSingleImageRef(
+  ref: ImageRef,
+  projectPath: string,
+  markdown: string,
+  llmConfig: LlmConfig,
+  cache: CaptionCache,
+  captionByUrl: Map<string, string>,
+  options?: CaptionPipelineOptions,
+): Promise<"fresh" | "cached" | "failed"> {
+  const absPath = resolveImageAbsPath(projectPath, ref.url, options?.urlToAbsPath)
+  if (!absPath) return "failed"
 
-    let bytes: { base64: string; mimeType: string }
-    try {
-      bytes = await readFileAsBase64(absPath)
-    } catch (err) {
-      console.warn(
-        `[caption-pipeline] failed to read ${absPath}:`,
-        err instanceof Error ? err.message : err,
-      )
-      failed++
-      return
-    }
-
-    const hash = await sha256OfBase64(bytes.base64)
-    const hit = cache[hash]
-    if (hit) {
-      captionByUrl.set(ref.url, hit.caption)
-      cachedCaptions++
-      return
-    }
-
-    // Slice surrounding text for context-aware captioning. We
-    // recompute here (rather than precompute alongside the ref)
-    // so the worker pool reads the up-to-date `markdown`
-    // closure; cheap (string slice + indexOf is microseconds).
-    const { before, after } = sliceContext(markdown, ref, CONTEXT_CHARS)
-
-    try {
-      const caption = await captionImage(
-        bytes.base64,
-        bytes.mimeType,
-        llmConfig,
-        options?.signal,
-        { contextBefore: before, contextAfter: after },
-      )
-      cache[hash] = {
-        caption,
-        mimeType: bytes.mimeType,
-        model: llmConfig.model,
-        capturedAt: new Date().toISOString(),
-      }
-      captionByUrl.set(ref.url, caption)
-      freshCaptions++
-    } catch (err) {
-      console.warn(
-        `[caption-pipeline] caption failed for ${absPath}:`,
-        toErrorMessage(err),
-      )
-      failed++
-    }
+  let bytes: { base64: string; mimeType: string }
+  try {
+    bytes = await readFileAsBase64(absPath)
+  } catch (err) {
+    console.warn(
+      `[caption-pipeline] failed to read ${absPath}:`,
+      err instanceof Error ? err.message : err,
+    )
+    return "failed"
   }
 
-  // Concurrent worker pool. Each worker pulls from a shared index
-  // pointer — first worker free grabs the next ref, no fancy queue.
-  let nextIdx = 0
-  async function worker(): Promise<void> {
-    while (true) {
-      if (options?.signal?.aborted) return
-      const i = nextIdx++
-      if (i >= uniqueRefs.length) return
-      await processOne(uniqueRefs[i])
-      completed++
-      options?.onProgress?.(completed, total)
-    }
+  const hash = await sha256OfBase64(bytes.base64)
+  const hit = cache[hash]
+  if (hit) {
+    captionByUrl.set(ref.url, hit.caption)
+    return "cached"
   }
 
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, uniqueRefs.length) }, () => worker()),
-  )
-
-  // Persist the (possibly grown) cache. Per-image atomic writes
-  // would survive crashes mid-batch but every-image-disk-write
-  // adds N file syncs to a captioning loop that's already slow;
-  // one write at the end is the right trade.
-  if (freshCaptions > 0) {
-    try {
-      await writeCache(projectPath, cache)
-    } catch (err) {
-      console.warn(
-        `[caption-pipeline] failed to persist cache:`,
-        err instanceof Error ? err.message : err,
-      )
+  // Slice surrounding text for context-aware captioning.
+  const { before, after } = sliceContext(markdown, ref, CONTEXT_CHARS)
+  try {
+    const caption = await captionImage(
+      bytes.base64,
+      bytes.mimeType,
+      llmConfig,
+      options?.signal,
+      { contextBefore: before, contextAfter: after },
+    )
+    cache[hash] = {
+      caption,
+      mimeType: bytes.mimeType,
+      model: llmConfig.model,
+      capturedAt: new Date().toISOString(),
     }
+    captionByUrl.set(ref.url, caption)
+    return "fresh"
+  } catch (err) {
+    console.warn(
+      `[caption-pipeline] caption failed for ${absPath}:`,
+      toErrorMessage(err),
+    )
+    return "failed"
   }
+}
 
+async function persistCacheSafely(projectPath: string, cache: CaptionCache): Promise<void> {
+  try {
+    await writeCache(projectPath, cache)
+  } catch (err) {
+    console.warn(
+      `[caption-pipeline] failed to persist cache:`,
+      err instanceof Error ? err.message : err,
+    )
+  }
+}
+
+function rewriteMarkdownWithCaptions(
+  markdown: string,
+  captionByUrl: ReadonlyMap<string, string>,
+): string {
   // Rewrite the markdown — replace every captured image ref's alt
-  // text with its caption. We use a callback-style replace rather
-  // than running findImageReferences twice so we can sanitize the
-  // alt text inline (no `]` characters or newlines, both of which
-  // would break the markdown).
-  const enrichedMarkdown = markdown.replace(
+  // text with its caption. Sanitize alt text inline (no `]` or newlines).
+  return markdown.replace(
     MD_IMAGE_RE,
     (whole, openBang, _alt, closeBracket, url, closeParen) => {
       const caption = captionByUrl.get(url)
@@ -457,7 +399,69 @@ export async function captionMarkdownImages(
       return `${openBang}${safe}${closeBracket}${url}${closeParen}`
     },
   )
+}
 
+export async function captionMarkdownImages(
+  projectPath: string,
+  markdown: string,
+  llmConfig: LlmConfig,
+  options?: CaptionPipelineOptions,
+): Promise<CaptionPipelineResult> {
+  const refs = findImageReferences(markdown)
+  if (refs.length === 0) {
+    return { enrichedMarkdown: markdown, freshCaptions: 0, cachedCaptions: 0, failed: 0 }
+  }
+
+  const filter = options?.shouldCaption ?? (() => true)
+  const targetRefs = refs.filter((r) => filter(r.url))
+  if (targetRefs.length === 0) {
+    return { enrichedMarkdown: markdown, freshCaptions: 0, cachedCaptions: 0, failed: 0 }
+  }
+
+  const cache = await readCache(projectPath)
+  let freshCaptions = 0
+  let cachedCaptions = 0
+  let failed = 0
+  const captionByUrl = new Map<string, string>()
+
+  // De-dupe target refs by URL up front, keeping FIRST occurrence for richer inline context.
+  const uniqueRefs = dedupeImageRefs(targetRefs)
+  const concurrency = Math.max(1, options?.concurrency ?? 1)
+  const total = uniqueRefs.length
+  let completed = 0
+  let nextIdx = 0
+
+  async function worker(): Promise<void> {
+    while (true) {
+      if (options?.signal?.aborted) return
+      const i = nextIdx++
+      if (i >= uniqueRefs.length) return
+      const outcome = await processSingleImageRef(
+        uniqueRefs[i],
+        projectPath,
+        markdown,
+        llmConfig,
+        cache,
+        captionByUrl,
+        options,
+      )
+      if (outcome === "fresh") freshCaptions++
+      else if (outcome === "cached") cachedCaptions++
+      else failed++
+      completed++
+      options?.onProgress?.(completed, total)
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, uniqueRefs.length) }, () => worker()),
+  )
+
+  if (freshCaptions > 0) {
+    await persistCacheSafely(projectPath, cache)
+  }
+
+  const enrichedMarkdown = rewriteMarkdownWithCaptions(markdown, captionByUrl)
   return { enrichedMarkdown, freshCaptions, cachedCaptions, failed }
 }
 

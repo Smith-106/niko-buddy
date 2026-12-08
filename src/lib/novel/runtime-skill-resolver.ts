@@ -203,53 +203,33 @@ function appendGapsToPack(pack: Pick<ContextPack, "gaps"> | undefined, gaps: Con
   }
 }
 
-export async function resolveRuntimeSkillsForStage(
-  input: ResolveRuntimeSkillsInput,
-): Promise<ResolveRuntimeSkillsResult> {
-  const budgetTokens = computeRuntimeSkillBudgetTokens(
-    input.stage,
-    input.windowTokens,
-    input.maxSkillBudgetTokens,
-  )
-  const emptyResult: ResolveRuntimeSkillsResult = {
+interface EmptyRuntimeSkillsFields {
+  missingNames?: string[]
+  truncatedNames?: string[]
+  droppedNames?: string[]
+  gaps?: ContextGap[]
+}
+
+function buildEmptyRuntimeSkillsResult(
+  budgetTokens: number,
+  fields: EmptyRuntimeSkillsFields = {},
+): ResolveRuntimeSkillsResult {
+  return {
     skills: [],
-    missingNames: [],
+    missingNames: fields.missingNames ?? [],
     renderedText: "",
     usedTokens: 0,
     budgetTokens,
-    truncatedNames: [],
-    droppedNames: [],
-    gaps: [],
+    truncatedNames: fields.truncatedNames ?? [],
+    droppedNames: fields.droppedNames ?? [],
+    gaps: fields.gaps ?? [],
   }
+}
 
-  const taskKey = mapRuntimeStageToTaskKey(input.stage, input.taskIntent)
-  const configuredNames = resolveTaskSkillNames(input.novelConfig, taskKey)
-  const explicitRefs = (input.explicitReferences ?? []).filter(
-    (ref) => Boolean(ref.skillId?.trim() || ref.title?.trim()),
-  )
-
-  // 零配置字节等价短路：未配置任务技能且无显式引用时不触发任何 IO，返回空串
-  if (configuredNames.length === 0 && explicitRefs.length === 0) {
-    return emptyResult
-  }
-
-  let pool: UserSkillConfig
-  try {
-    pool = input.skillConfigOverride ?? await loadUserSkillConfig(input.projectPath)
-  } catch (err) {
-    logger.warn("RuntimeSkillResolver", `技能池加载失败（非阻断，已降级为空）: ${toErrorMessage(err)}`)
-    const gap: ContextGap = {
-      type: "load_failed",
-      ref: `runtime_skills:${input.stage}`,
-      reason: "datasource_error",
-      originalLength: 0,
-      retainedLength: 0,
-    }
-    appendGapsToPack(input.pack, [gap])
-    return { ...emptyResult, gaps: [gap] }
-  }
-
-  const enabledSkills = resolveEnabledWritingSkills(pool)
+function buildSkillLookupMaps(enabledSkills: readonly UserSkill[]): {
+  byId: Map<string, UserSkill>
+  byName: Map<string, UserSkill[]>
+} {
   const byName = new Map<string, UserSkill[]>()
   const byId = new Map<string, UserSkill>()
   for (const skill of enabledSkills) {
@@ -263,8 +243,15 @@ export async function resolveRuntimeSkillsForStage(
   for (const list of byName.values()) {
     list.sort(compareSkillCandidates)
   }
+  return { byId, byName }
+}
 
-  // 构建待水合请求序列（显式引用优先，随后是任务配置名单，按 skill.id 去重保序）
+function collectRequestedSkillTargets(
+  explicitRefs: readonly ExplicitSkillRef[],
+  configuredNames: readonly string[],
+  byId: ReadonlyMap<string, UserSkill>,
+  byName: ReadonlyMap<string, UserSkill[]>,
+): Array<{ label: string; candidates: UserSkill[] }> {
   const requestedTargets: Array<{ label: string; candidates: UserSkill[] }> = []
   const seenLabels = new Set<string>()
 
@@ -292,6 +279,17 @@ export async function resolveRuntimeSkillsForStage(
     requestedTargets.push({ label: name, candidates: byName.get(name) ?? [] })
   }
 
+  return requestedTargets
+}
+
+async function hydrateRequestedSkillTargets(
+  requestedTargets: ReadonlyArray<{ label: string; candidates: UserSkill[] }>,
+  projectPath: string | null | undefined,
+): Promise<{
+  hydratedSkills: UserSkill[]
+  missingNames: string[]
+  gaps: ContextGap[]
+}> {
   const hydratedSkills: UserSkill[] = []
   const missingNames: string[] = []
   const gaps: ContextGap[] = []
@@ -321,7 +319,7 @@ export async function resolveRuntimeSkillsForStage(
       if (candidate.source === "linked" && candidate.linkedPath) {
         try {
           rawContent = await loadLinkedSkillContent(candidate, {
-            projectPath: input.projectPath ?? undefined,
+            projectPath: projectPath ?? undefined,
           })
         } catch (err) {
           logger.warn("RuntimeSkillResolver", `链接技能读取失败（尝试回退同名技能）: ${candidate.name} (${toErrorMessage(err)})`)
@@ -366,21 +364,20 @@ export async function resolveRuntimeSkillsForStage(
     }
   }
 
-  if (hydratedSkills.length === 0) {
-    appendGapsToPack(input.pack, gaps)
-    return {
-      skills: [],
-      missingNames,
-      renderedText: "",
-      usedTokens: 0,
-      budgetTokens,
-      truncatedNames: [],
-      droppedNames: [],
-      gaps,
-    }
-  }
+  return { hydratedSkills, missingNames, gaps }
+}
 
-  const heading = input.heading ?? DEFAULT_STAGE_HEADING
+function renderBudgetedRuntimeSkills(
+  hydratedSkills: readonly UserSkill[],
+  heading: string,
+  budgetTokens: number,
+  gaps: ContextGap[],
+): {
+  includedSkills: UserSkill[]
+  renderedBlocks: string[]
+  truncatedNames: string[]
+  droppedNames: string[]
+} {
   const headingTokens = estimateTokens(`${heading}\n\n`)
   let remainingTokens = Math.max(0, budgetTokens - headingTokens)
 
@@ -432,19 +429,79 @@ export async function resolveRuntimeSkillsForStage(
     })
   }
 
+  return { includedSkills, renderedBlocks, truncatedNames, droppedNames }
+}
+
+export async function resolveRuntimeSkillsForStage(
+  input: ResolveRuntimeSkillsInput,
+): Promise<ResolveRuntimeSkillsResult> {
+  const budgetTokens = computeRuntimeSkillBudgetTokens(
+    input.stage,
+    input.windowTokens,
+    input.maxSkillBudgetTokens,
+  )
+
+  const taskKey = mapRuntimeStageToTaskKey(input.stage, input.taskIntent)
+  const configuredNames = resolveTaskSkillNames(input.novelConfig, taskKey)
+  const explicitRefs = (input.explicitReferences ?? []).filter(
+    (ref) => Boolean(ref.skillId?.trim() || ref.title?.trim()),
+  )
+
+  // 零配置字节等价短路：未配置任务技能且无显式引用时不触发任何 IO，返回空串
+  if (configuredNames.length === 0 && explicitRefs.length === 0) {
+    return buildEmptyRuntimeSkillsResult(budgetTokens)
+  }
+
+  let pool: UserSkillConfig
+  try {
+    pool = input.skillConfigOverride ?? await loadUserSkillConfig(input.projectPath)
+  } catch (err) {
+    logger.warn("RuntimeSkillResolver", `技能池加载失败（非阻断，已降级为空）: ${toErrorMessage(err)}`)
+    const gap: ContextGap = {
+      type: "load_failed",
+      ref: `runtime_skills:${input.stage}`,
+      reason: "datasource_error",
+      originalLength: 0,
+      retainedLength: 0,
+    }
+    appendGapsToPack(input.pack, [gap])
+    return buildEmptyRuntimeSkillsResult(budgetTokens, { gaps: [gap] })
+  }
+
+  const enabledSkills = resolveEnabledWritingSkills(pool)
+  const { byId, byName } = buildSkillLookupMaps(enabledSkills)
+
+  // 构建待水合请求序列（显式引用优先，随后是任务配置名单，按 skill.id 去重保序）
+  const requestedTargets = collectRequestedSkillTargets(
+    explicitRefs,
+    configuredNames,
+    byId,
+    byName,
+  )
+
+  const { hydratedSkills, missingNames, gaps } = await hydrateRequestedSkillTargets(
+    requestedTargets,
+    input.projectPath,
+  )
+
+  if (hydratedSkills.length === 0) {
+    appendGapsToPack(input.pack, gaps)
+    return buildEmptyRuntimeSkillsResult(budgetTokens, { missingNames, gaps })
+  }
+
+  const heading = input.heading ?? DEFAULT_STAGE_HEADING
+  const { includedSkills, renderedBlocks, truncatedNames, droppedNames } =
+    renderBudgetedRuntimeSkills(hydratedSkills, heading, budgetTokens, gaps)
+
   appendGapsToPack(input.pack, gaps)
 
   if (renderedBlocks.length === 0) {
-    return {
-      skills: [],
+    return buildEmptyRuntimeSkillsResult(budgetTokens, {
       missingNames,
-      renderedText: "",
-      usedTokens: 0,
-      budgetTokens,
       truncatedNames,
       droppedNames,
       gaps,
-    }
+    })
   }
 
   const renderedText = [heading, ...renderedBlocks].join("\n\n")

@@ -1,12 +1,12 @@
 import { Suspense, lazy, useEffect, useCallback, useMemo, useRef, useState, useLayoutEffect } from "react"
-import type { MutableRefObject } from "react"
+import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from "react"
 import { useTranslation } from "react-i18next"
+import type { TFunction } from "i18next"
 import { Check } from "lucide-react"
-import { useWikiStore } from "@/stores/wiki-store"
+import { useWikiStore, type FinalChapterSavePhase, type WikiState } from "@/stores/wiki-store"
 import { fileExists, listDirectory } from "@/commands/fs"
 import { isChapterPage, isFinalChapter, parseChapterMeta, DEFAULT_DE_AI_MODE } from "@/lib/novel"
 import type { DeAiBatchProgress, DeAiBatchSummary, DeAiMode, DeAiDetectResult, DeAiSpanApplyResult, DeAiEditError } from "@/lib/novel/de-ai"
-import type { FinalChapterSavePhase } from "@/stores/wiki-store"
 import { normalizePath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
 import { restoreTrashItem } from "@/lib/trash"
@@ -35,7 +35,7 @@ import { getPreviewContentContainerClass, shouldUseCompactChapterToolbar } from 
 import { useOutlineGenerationStore, type OutlineGenerationTask } from "@/stores/outline-generation-store"
 import type { ChapterBodySelection, ChapterSelectionAction } from "@/lib/chapter-selection"
 import { ChapterEmptyState } from "./chapter-empty-state"
-import { ChapterToolbarHeader } from "./preview-chapter-toolbar"
+import { ChapterToolbarHeader, type ChapterToolbarHeaderProps } from "./preview-chapter-toolbar"
 import {
   usePreviewChapterLifecycle,
   type PreviewPanelAdoptionStart,
@@ -52,7 +52,6 @@ const SnapshotViewer = lazy(async () => {
   const mod = await import("@/components/novel/snapshot-viewer")
   return { default: mod.SnapshotViewer }
 })
-
 
 export interface PreviewPanelProps {
   /**
@@ -71,10 +70,56 @@ export interface PreviewPanelProps {
   writeGateRef?: MutableRefObject<PreviewPanelWriteGate | null>
 }
 
-export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "", writeGateRef }: PreviewPanelProps) {
-  const { t } = useTranslation()
-  const tRef = useRef(t)
-  tRef.current = t
+// R4 共识（deepseek+glm）: 原 map 存的是**译文**，visibleSaveStatus 又对译文调 t(label, params)
+// ⇒ 二次翻译且 params 永远无法插值。改为存**键**，统一在 visibleSaveStatus 解析一次。
+const PHASE_LABEL_MAP: Record<FinalChapterSavePhase, string> = {
+  saving: "novel.chapter.savingAsFinal",
+  reviewing: "novel.chapter.reviewInProgress",
+  saved: "novel.chapter.savedAsFinal",
+  reingesting: "novel.chapter.savingAsFinal",
+  reingest_verified: "novel.chapter.reingestVerified",
+  reingest_unverified: "novel.chapter.reingestUnverified",
+  ingested: "novel.chapter.ingestSuccess",
+  ingest_incomplete: "novel.chapter.savedWithMemoryStatus",
+  blocked_by_review: "novel.chapter.reviewBlockedWithErrors",
+  ingest_failed: "novel.chapter.ingestFailedRetry",
+  ingest_no_llm: "novel.chapter.ingestNoLlmKey",
+  ingest_no_chapter_number: "novel.chapter.ingestNoChapterNumber",
+  ingest_not_final: "mainControl.draftIngestSkippedNotFinal",
+  ingest_extract_failed: "novel.chapter.ingestExtractFailed",
+  review_warnings: "novel.chapter.reviewWarningsButProceeding",
+  review_failed_proceed: "novel.chapter.reviewFailedProceeding",
+}
+
+function resolveVisibleSaveStatus(
+  saveStatus: string,
+  currentFinalChapterSave: WikiState["finalChapterSave"],
+  t: TFunction,
+): string {
+  if (saveStatus || !currentFinalChapterSave?.phase) return saveStatus
+  const phase = currentFinalChapterSave.phase
+  const label = PHASE_LABEL_MAP[phase]
+  const rawParams = currentFinalChapterSave.params
+  const params = (phase === "ingest_failed" || phase === "ingest_extract_failed") && !rawParams?.message
+    ? { ...rawParams, message: "unknown" }
+    : rawParams
+  const result = t(label, (params ?? {}) as never)
+  return typeof result === "string" ? result : saveStatus
+}
+
+function computeOutlineSnapshotNumber(selectedFile: string): number {
+  const normalizedOutlinePath = normalizePath(selectedFile)
+  /* v8 ignore next */
+  const fileName = normalizedOutlinePath.split("/").pop() ?? "outline"
+  const outlineName = fileName.replace(/\.\w+$/, "")
+  let hash = 0
+  for (let i = 0; i < outlineName.length; i++) {
+    hash = ((hash << 5) - hash + outlineName.charCodeAt(i)) | 0
+  }
+  return -(Math.abs(hash % 999) + 1)
+}
+
+function usePreviewStoreBindings() {
   const project = useWikiStore((s) => s.project)
   const selectedFile = useWikiStore((s) => s.selectedFile)
   const selectedTrashItem = useWikiStore((s) => s.selectedTrashItem)
@@ -95,10 +140,22 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
   const setFinalChapterSave = useWikiStore((s) => s.setFinalChapterSave)
   const clearFinalChapterSaveForPath = useWikiStore((s) => s.clearFinalChapterSaveForPath)
   const outlineTasks = useOutlineGenerationStore((s) => s.tasks)
+
+  return {
+    project, selectedFile, selectedTrashItem, setSelectedTrashItem, setActiveView,
+    fileContent, novelMode, chatExpanded, setChatExpanded, setFileContent,
+    setFileTree, setSelectedFile, fileTree, pendingEditorHighlight, setPendingEditorHighlight,
+    bumpDataVersion, finalChapterSave, setFinalChapterSave, clearFinalChapterSaveForPath, outlineTasks,
+  }
+}
+
+function usePreviewCoreState(
+  adoptionRefreshToken: number,
+  selectedFile: string | null,
+  selectedTrashItem: WikiState["selectedTrashItem"],
+  writeCoordinator: ReturnType<typeof getChapterWriteCoordinator>,
+) {
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // 统一写入协调器（同进程共享）：意图 / 实际 I/O 尾链 / 采纳栅栏 / lease 都在这里，
-  // 不持有正文或状态权威。每个挂载实例用 owner 标识自己的采纳 lease。
-  const writeCoordinator = getChapterWriteCoordinator()
   const writeOwnerRef = useRef<object>({})
   // 输入观察与已准入 I/O 的寿命分开；A/B 交错时每个 lease 都保留自己的快照归属。
   const mountedRef = useRef(true)
@@ -115,15 +172,53 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
   const loadingGuardWaitersRef = useRef<Array<{ path: string; resolve: () => void }>>([])
   // 采纳刷新令牌的上一次取值：只有令牌真的变化才判为采纳刷新（初始装载不算）。
   const adoptionRefreshTokenRef = useRef(adoptionRefreshToken)
-  const [isSavingFinal, setIsSavingFinal] = useState(false)
-  const [saveStatus, setSaveStatus] = useState<string>("")
-  const [restoringTrash, setRestoringTrash] = useState(false)
-  const [showSnapshot, setShowSnapshot] = useState(false)
-  const [showOutlineSnapshot, setShowOutlineSnapshot] = useState(false)
-  const [outlineSnapshotNumber, setOutlineSnapshotNumber] = useState<number | null>(null)
-  const [outlineIngested, setOutlineIngested] = useState(false)
-  const [showCognition, setShowCognition] = useState(false)
-  const [showPersona, setShowPersona] = useState(false)
+  const [loadedFilePath, setLoadedFilePathState] = useState<string | null>(null)
+  const loadedFilePathRef = useRef<string | null>(null)
+  const loadedPathSeqRef = useRef<{ path: string; seq: number } | null>(null)
+  const [recoveryReloadToken, setRecoveryReloadToken] = useState(0)
+
+  const setLoadedFilePath = useCallback((path: string | null) => {
+    loadedFilePathRef.current = path
+    setLoadedFilePathState(path)
+  }, [])
+
+  const observedSeqFor = useCallback((path: string): number | undefined => {
+    const snap = loadedPathSeqRef.current
+    if (!snap) return undefined
+    return normalizePath(snap.path) === normalizePath(path) ? snap.seq : undefined
+  }, [])
+
+  useLayoutEffect(() => {
+    // 此值描述本次真正提交的渲染分支，而不是刚调用过哪个 state setter。
+    const inputPath = !selectedTrashItem && selectedFile !== null && loadedFilePath === selectedFile
+      && !writeCoordinator.isFenced(selectedFile) ? selectedFile : null
+    committedInputPathRef.current = inputPath
+    const pending = loadingGuardWaitersRef.current
+    loadingGuardWaitersRef.current = pending.filter((waiter) => waiter.path === inputPath)
+    for (const waiter of pending) if (waiter.path !== inputPath) waiter.resolve()
+  })
+
+  useLayoutEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      committedInputPathRef.current = null
+      const waiters = loadingGuardWaitersRef.current
+      loadingGuardWaitersRef.current = []
+      // 真正卸载结束输入观察；begin 恢复时还必须检查 cancelled，不能再发出 accept。
+      for (const waiter of waiters) waiter.resolve()
+    }
+  }, [])
+
+  return {
+    saveTimerRef, writeOwnerRef, mountedRef, adoptionLeaseRef, adoptionStartsRef,
+    loadGenerationRef, recoveredInputRef, committedInputPathRef, loadingGuardWaitersRef,
+    adoptionRefreshTokenRef, loadedFilePath, loadedFilePathRef, loadedPathSeqRef,
+    recoveryReloadToken, setRecoveryReloadToken, setLoadedFilePath, observedSeqFor,
+  }
+}
+
+function usePreviewDeAiAndSelectionState() {
   const [deAiProcessing, setDeAiProcessing] = useState(false)
   const [deAiPreviewOpen, setDeAiPreviewOpen] = useState(false)
   const [deAiMode, setDeAiMode] = useState<DeAiMode>(DEFAULT_DE_AI_MODE)
@@ -148,7 +243,6 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
   const [batchProgress, setBatchProgress] = useState<DeAiBatchProgress | null>(null)
   const [batchSummary, setBatchSummary] = useState<DeAiBatchSummary | null>(null)
   const [batchDialogOpen, setBatchDialogOpen] = useState(false)
-  const [showUnpackOutlineDialog, setShowUnpackOutlineDialog] = useState(false)
   const [batchChapters, setBatchChapters] = useState<Array<{ chapterNumber: number; status: string; lastError?: string; selfCheckSummary?: string }>>([])
   const batchAbortRef = useRef<AbortController | null>(null)
   const [deAiSourceContent, setDeAiSourceContent] = useState("")
@@ -158,46 +252,67 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
   const [selectionTransformSelection, setSelectionTransformSelection] = useState<ChapterBodySelection | null>(null)
   const [selectionTransformSourceContent, setSelectionTransformSourceContent] = useState("")
   const [selectionTransformCandidateContent, setSelectionTransformCandidateContent] = useState("")
+
+  return {
+    deAiProcessing, setDeAiProcessing, deAiPreviewOpen, setDeAiPreviewOpen,
+    deAiMode, setDeAiMode, deAiDetectResult, setDeAiDetectResult,
+    deAiEditResult, setDeAiEditResult, deAiEditError, setDeAiEditError,
+    deAiGenerationRef, deAiAbortRef,
+    selectionActionPending, setSelectionActionPending,
+    selectionActionInFlightRef, selectionActionAbortRef,
+    selectionActionTimedOutRef, selectionActionFirstTokenRef,
+    batchRunning, setBatchRunning, deAiBatchActionBusy, setDeAiBatchActionBusy,
+    deAiBatchActionBusyRef, batchProgress, setBatchProgress,
+    batchSummary, setBatchSummary, batchDialogOpen, setBatchDialogOpen,
+    batchChapters, setBatchChapters, batchAbortRef,
+    deAiSourceContent, setDeAiSourceContent, deAiCandidateContent, setDeAiCandidateContent,
+    selectionTransformOpen, setSelectionTransformOpen, selectionTransformAction, setSelectionTransformAction,
+    selectionTransformSelection, setSelectionTransformSelection,
+    selectionTransformSourceContent, setSelectionTransformSourceContent,
+    selectionTransformCandidateContent, setSelectionTransformCandidateContent,
+  }
+}
+
+function usePreviewUiState(selectedFile: string | null) {
+  const [isSavingFinal, setIsSavingFinal] = useState(false)
+  const [saveStatus, setSaveStatus] = useState<string>("")
+  const [restoringTrash, setRestoringTrash] = useState(false)
+  const [showSnapshot, setShowSnapshot] = useState(false)
+  const [showOutlineSnapshot, setShowOutlineSnapshot] = useState(false)
+  const [outlineSnapshotNumber, setOutlineSnapshotNumber] = useState<number | null>(null)
+  const [outlineIngested, setOutlineIngested] = useState(false)
+  const [showCognition, setShowCognition] = useState(false)
+  const [showPersona, setShowPersona] = useState(false)
+  const [showUnpackOutlineDialog, setShowUnpackOutlineDialog] = useState(false)
   const [chapterTitleDraft, setChapterTitleDraft] = useState("")
   const [chapterTitleEditing, setChapterTitleEditing] = useState(false)
   const chapterTitleInputRef = useRef({ path: selectedFile, draft: "", editing: false, dirty: false, revision: 0 })
   const [chapterTitleWidthPx, setChapterTitleWidthPx] = useState(CHAPTER_TITLE_MIN_WIDTH_PX)
   const [chapterToolbarCompact, setChapterToolbarCompact] = useState(true)
   const [chapterToolbarMoreOpen, setChapterToolbarMoreOpen] = useState(false)
-  const [loadedFilePath, setLoadedFilePathState] = useState<string | null>(null)
-  const loadedFilePathRef = useRef<string | null>(null)
-  const loadedPathSeqRef = useRef<{ path: string; seq: number } | null>(null)
-  const [recoveryReloadToken, setRecoveryReloadToken] = useState(0)
-  const setLoadedFilePath = useCallback((path: string | null) => {
-    loadedFilePathRef.current = path
-    setLoadedFilePathState(path)
-  }, [])
-  const observedSeqFor = useCallback((path: string): number | undefined => {
-    const snap = loadedPathSeqRef.current
-    if (!snap) return undefined
-    return normalizePath(snap.path) === normalizePath(path) ? snap.seq : undefined
-  }, [])
-  useLayoutEffect(() => {
-    // 此值描述本次真正提交的渲染分支，而不是刚调用过哪个 state setter。
-    const inputPath = !selectedTrashItem && selectedFile !== null && loadedFilePath === selectedFile
-      && !writeCoordinator.isFenced(selectedFile) ? selectedFile : null
-    committedInputPathRef.current = inputPath
-    const pending = loadingGuardWaitersRef.current
-    loadingGuardWaitersRef.current = pending.filter((waiter) => waiter.path === inputPath)
-    for (const waiter of pending) if (waiter.path !== inputPath) waiter.resolve()
-  })
-  useLayoutEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-      committedInputPathRef.current = null
-      const waiters = loadingGuardWaitersRef.current
-      loadingGuardWaitersRef.current = []
-      // 真正卸载结束输入观察；begin 恢复时还必须检查 cancelled，不能再发出 accept。
-      for (const waiter of waiters) waiter.resolve()
-    }
-  }, [])
 
+  return {
+    isSavingFinal, setIsSavingFinal, saveStatus, setSaveStatus,
+    restoringTrash, setRestoringTrash, showSnapshot, setShowSnapshot,
+    showOutlineSnapshot, setShowOutlineSnapshot, outlineSnapshotNumber, setOutlineSnapshotNumber,
+    outlineIngested, setOutlineIngested, showCognition, setShowCognition,
+    showPersona, setShowPersona, showUnpackOutlineDialog, setShowUnpackOutlineDialog,
+    chapterTitleDraft, setChapterTitleDraft, chapterTitleEditing, setChapterTitleEditing,
+    chapterTitleInputRef, chapterTitleWidthPx, setChapterTitleWidthPx,
+    chapterToolbarCompact, setChapterToolbarCompact, chapterToolbarMoreOpen, setChapterToolbarMoreOpen,
+  }
+}
+
+interface PreviewWiringContext {
+  core: ReturnType<typeof usePreviewCoreState>
+  ui: ReturnType<typeof usePreviewUiState>
+  deAi: ReturnType<typeof usePreviewDeAiAndSelectionState>
+  store: ReturnType<typeof usePreviewStoreBindings>
+  writeCoordinator: ReturnType<typeof getChapterWriteCoordinator>
+  t: TFunction
+}
+
+function useChapterFrontmatter(selectedFile: string | null, fileContent: string) {
   const chapterFrontmatter = useMemo(() => {
     if (!selectedFile || getFileCategory(selectedFile) !== "markdown") return null
     const parsed = parseFrontmatter(fileContent)
@@ -205,79 +320,24 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
     if (!fm || !isChapterPage(fm)) return null
     return fm
   }, [fileContent, selectedFile])
+
   const chapterNumber = useMemo(() => {
     if (!chapterFrontmatter) return null
     const meta = parseChapterMeta(chapterFrontmatter)
     return meta?.chapterNumber ?? null
   }, [chapterFrontmatter])
 
-  const {
-    lastLoadedRef,
-    fileContentRef,
-    selectedFileRef,
-    chapterToolbarRef,
-    titleMeasureRef,
-    setTitleInput,
-    restoreRecovery,
-    commitChapter,
-    handleSave,
-    writeGate,
-  } = usePreviewChapterLifecycle({
-    adoptionLeaseRef,
-    adoptionRefreshPath,
-    adoptionRefreshToken,
-    adoptionRefreshTokenRef,
-    adoptionStartsRef,
-    bumpDataVersion,
-    chapterTitleInputRef,
-    clearFinalChapterSaveForPath,
-    committedInputPathRef,
-    deAiAbortRef,
-    deAiGenerationRef,
-    fileContent,
-    finalChapterSave,
-    loadGenerationRef,
-    loadedFilePathRef,
-    loadedPathSeqRef,
-    loadingGuardWaitersRef,
-    mountedRef,
-    observedSeqFor,
-    project,
-    recoveredInputRef,
-    recoveryReloadToken,
-    saveTimerRef,
-    selectedFile,
-    setChapterTitleDraft,
-    setChapterTitleEditing,
-    setDeAiPreviewOpen,
-    setDeAiProcessing,
-    setFileContent,
-    setFileTree,
-    setLoadedFilePath,
-    setRecoveryReloadToken,
-    setSaveStatus,
-    setSelectionTransformOpen,
-    setShowCognition,
-    setShowPersona,
-    showCognition,
-    showPersona,
-    t,
-    tRef,
-    writeCoordinator,
-    writeOwnerRef,
-  })
+  return { chapterFrontmatter, chapterNumber }
+}
 
-  useEffect(() => {
-    if (!writeGateRef) return
-    writeGateRef.current = writeGate
-    return () => {
-      if (writeGateRef.current === writeGate) writeGateRef.current = null
-    }
-  }, [writeGate, writeGateRef])
-  const canSaveAsFinal = Boolean(novelMode && project && selectedFile && chapterFrontmatter)
-  const alreadyFinal = chapterFrontmatter ? isFinalChapter(chapterFrontmatter) : false
-  const canFormatWriting = Boolean(selectedFile && getFileCategory(selectedFile) === "markdown" && isChapterPath(selectedFile))
-  const canIngestOutline = Boolean(novelMode && project && selectedFile && getFileCategory(selectedFile) === "markdown" && isOutlinePath(selectedFile))
+function useOutlineIngestionState(
+  canIngestOutline: boolean,
+  store: ReturnType<typeof usePreviewStoreBindings>,
+  ui: ReturnType<typeof usePreviewUiState>,
+) {
+  const { project, selectedFile, outlineTasks } = store
+  const { setOutlineIngested, setOutlineSnapshotNumber, setSaveStatus } = ui
+
   const currentOutlineTask = useMemo(() => {
     if (!project || !selectedFile || !canIngestOutline) return null
     const normalizedSelectedFile = normalizePath(selectedFile)
@@ -297,46 +357,333 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
       setOutlineSnapshotNumber(null)
       return
     }
-    const normalizedOutlinePath = normalizePath(selectedFile)
-    /* v8 ignore next */
-    const fileName = normalizedOutlinePath.split("/").pop() ?? "outline"
-    const outlineName = fileName.replace(/\.\w+$/, "")
-    let hash = 0
-    for (let i = 0; i < outlineName.length; i++) {
-      hash = ((hash << 5) - hash + outlineName.charCodeAt(i)) | 0
-    }
-    const outlineNum = -(Math.abs(hash % 999) + 1)
+    const outlineNum = computeOutlineSnapshotNumber(selectedFile)
     setOutlineSnapshotNumber(outlineNum)
     let cancelled = false
     const prefix = `outline-${String(Math.abs(outlineNum)).padStart(3, "0")}`
     const jsonPath = `${normalizePath(project.path)}/.novel/snapshots/${prefix}.snapshot.json`
     void fileExists(jsonPath)
-      .then((exists) => {
-        if (!cancelled) setOutlineIngested(exists)
-      })
+      .then((exists) => { if (!cancelled) setOutlineIngested(exists) })
       .catch((err) => {
         void err
         if (!cancelled) setOutlineIngested(false)
       })
-    return () => {
-      cancelled = true
-    }
-  }, [canIngestOutline, project, selectedFile])
+    return () => { cancelled = true }
+  }, [canIngestOutline, project, selectedFile, setOutlineIngested, setOutlineSnapshotNumber])
+
   useEffect(() => {
-    if (!canIngestOutline) return
-    if (!currentOutlineTask?.message) return
+    if (!canIngestOutline || !currentOutlineTask?.message) return
     setSaveStatus(currentOutlineTask.message)
-  }, [canIngestOutline, currentOutlineTask])
-  const canViewSnapshot = Boolean(novelMode && project && chapterNumber !== null)
-  const currentFinalChapterSave = finalChapterSave != null
-    && project?.path != null
-    && selectedFile != null
-    && normalizePath(finalChapterSave.projectPath) === normalizePath(project.path)
-    && normalizePath(finalChapterSave.filePath) === normalizePath(selectedFile)
-    ? finalChapterSave
+  }, [canIngestOutline, currentOutlineTask, setSaveStatus])
+
+  return currentOutlineTask
+}
+
+function useChapterHeaderLayout({
+  selectedFile,
+  fileContent,
+  loadedFilePath,
+  chapterTitleDraft,
+  chapterTitleEditing,
+  chapterToolbarCompact,
+  chapterToolbarRef,
+  titleMeasureRef,
+  setTitleInput,
+  setChapterTitleWidthPx,
+  setChapterToolbarCompact,
+  setChapterToolbarMoreOpen,
+}: {
+  selectedFile: string | null
+  fileContent: string
+  loadedFilePath: string | null
+  chapterTitleDraft: string
+  chapterTitleEditing: boolean
+  chapterToolbarCompact: boolean
+  chapterToolbarRef: RefObject<HTMLDivElement | null>
+  titleMeasureRef: RefObject<HTMLSpanElement | null>
+  setTitleInput: (draft: string, editing: boolean, userIntent?: boolean, nextDirty?: boolean) => void
+  setChapterTitleWidthPx: Dispatch<SetStateAction<number>>
+  setChapterToolbarCompact: Dispatch<SetStateAction<boolean>>
+  setChapterToolbarMoreOpen: Dispatch<SetStateAction<boolean>>
+}) {
+  const chapterHeader = useMemo(() => {
+    if (!selectedFile || !isChapterPath(selectedFile) || getFileCategory(selectedFile) !== "markdown") return null
+    return buildChapterEditorHeader(fileContent)
+  }, [fileContent, selectedFile])
+
+  const chapterDisplayTitle = chapterHeader
+    ? chapterHeader.heading || (selectedFile ? getChapterTitleFromPath(selectedFile) : "")
+    : ""
+  const chapterTitleMeasureText = (() => {
+    const text = chapterTitleEditing ? chapterTitleDraft : chapterDisplayTitle
+    return text || chapterDisplayTitle || chapterTitleDraft || "\u00A0"
+  })()
+
+  useEffect(() => {
+    if (!chapterHeader) {
+      setTitleInput("", false)
+      setChapterTitleWidthPx(CHAPTER_TITLE_MIN_WIDTH_PX)
+      return
+    }
+    if (!chapterTitleEditing) setTitleInput(chapterDisplayTitle, false)
+  }, [chapterDisplayTitle, chapterHeader, chapterTitleEditing, setChapterTitleWidthPx, setTitleInput])
+
+  useLayoutEffect(() => {
+    if (!chapterHeader) return
+    const measure = titleMeasureRef.current
+    if (!measure) return
+    const measuredWidth = Math.ceil(measure.getBoundingClientRect().width)
+    const extraWidth = chapterTitleEditing ? CHAPTER_TITLE_EDITING_EXTRA_WIDTH_PX : CHAPTER_TITLE_RESTING_EXTRA_WIDTH_PX
+    const nextWidth = Math.max(measuredWidth + extraWidth, CHAPTER_TITLE_MIN_WIDTH_PX)
+    setChapterTitleWidthPx((currentWidth) => currentWidth === nextWidth ? currentWidth : nextWidth)
+  }, [chapterHeader, chapterTitleEditing, chapterTitleMeasureText, setChapterTitleWidthPx, titleMeasureRef])
+
+  useLayoutEffect(() => {
+    const element = chapterToolbarRef.current
+    if (!element) return
+    const update = () => {
+      setChapterToolbarCompact(shouldUseCompactChapterToolbar(element.getBoundingClientRect().width))
+    }
+    update()
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", update)
+      return () => window.removeEventListener("resize", update)
+    }
+    const observer = new ResizeObserver(update)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [chapterHeader, chapterToolbarRef, loadedFilePath, selectedFile, setChapterToolbarCompact])
+
+  useEffect(() => {
+    if (!chapterToolbarCompact) setChapterToolbarMoreOpen(false)
+  }, [chapterToolbarCompact, setChapterToolbarMoreOpen])
+
+  return { chapterHeader, chapterDisplayTitle, chapterTitleMeasureText }
+}
+
+function usePreviewLifecycleWiring(
+  ctx: PreviewWiringContext,
+  adoptionRefreshPath: string,
+  adoptionRefreshToken: number,
+  tRef: RefObject<TFunction>,
+  writeGateRef?: MutableRefObject<PreviewPanelWriteGate | null>,
+) {
+  const { core, ui, deAi, store, writeCoordinator, t } = ctx
+  const lifecycle = usePreviewChapterLifecycle({
+    adoptionLeaseRef: core.adoptionLeaseRef,
+    adoptionRefreshPath,
+    adoptionRefreshToken,
+    adoptionRefreshTokenRef: core.adoptionRefreshTokenRef,
+    adoptionStartsRef: core.adoptionStartsRef,
+    bumpDataVersion: store.bumpDataVersion,
+    chapterTitleInputRef: ui.chapterTitleInputRef,
+    clearFinalChapterSaveForPath: store.clearFinalChapterSaveForPath,
+    committedInputPathRef: core.committedInputPathRef,
+    deAiAbortRef: deAi.deAiAbortRef,
+    deAiGenerationRef: deAi.deAiGenerationRef,
+    fileContent: store.fileContent,
+    finalChapterSave: store.finalChapterSave,
+    loadGenerationRef: core.loadGenerationRef,
+    loadedFilePathRef: core.loadedFilePathRef,
+    loadedPathSeqRef: core.loadedPathSeqRef,
+    loadingGuardWaitersRef: core.loadingGuardWaitersRef,
+    mountedRef: core.mountedRef,
+    observedSeqFor: core.observedSeqFor,
+    project: store.project,
+    recoveredInputRef: core.recoveredInputRef,
+    recoveryReloadToken: core.recoveryReloadToken,
+    saveTimerRef: core.saveTimerRef,
+    selectedFile: store.selectedFile,
+    setChapterTitleDraft: ui.setChapterTitleDraft,
+    setChapterTitleEditing: ui.setChapterTitleEditing,
+    setDeAiPreviewOpen: deAi.setDeAiPreviewOpen,
+    setDeAiProcessing: deAi.setDeAiProcessing,
+    setFileContent: store.setFileContent,
+    setFileTree: store.setFileTree,
+    setLoadedFilePath: core.setLoadedFilePath,
+    setRecoveryReloadToken: core.setRecoveryReloadToken,
+    setSaveStatus: ui.setSaveStatus,
+    setSelectionTransformOpen: deAi.setSelectionTransformOpen,
+    setShowCognition: ui.setShowCognition,
+    setShowPersona: ui.setShowPersona,
+    showCognition: ui.showCognition,
+    showPersona: ui.showPersona,
+    t,
+    tRef,
+    writeCoordinator,
+    writeOwnerRef: core.writeOwnerRef,
+  })
+
+  useEffect(() => {
+    if (!writeGateRef) return
+    writeGateRef.current = lifecycle.writeGate
+    return () => {
+      if (writeGateRef.current === lifecycle.writeGate) writeGateRef.current = null
+    }
+  }, [lifecycle.writeGate, writeGateRef])
+
+  return lifecycle
+}
+
+function usePreviewChapterActionsWiring(
+  ctx: PreviewWiringContext,
+  lifecycle: ReturnType<typeof usePreviewChapterLifecycle>,
+  flags: {
+    canFormatWriting: boolean
+    canIngestOutline: boolean
+    chapterDisplayTitle: string
+    chapterFrontmatter: Record<string, unknown> | null
+    chapterHeader: ReturnType<typeof buildChapterEditorHeader> | null
+    chapterNumber: number | null
+    isOutlineIngesting: boolean
+  },
+) {
+  const { core, ui, store, writeCoordinator, t } = ctx
+  return usePreviewChapterActions({
+    bumpDataVersion: store.bumpDataVersion,
+    canFormatWriting: flags.canFormatWriting,
+    canIngestOutline: flags.canIngestOutline,
+    chapterDisplayTitle: flags.chapterDisplayTitle,
+    chapterFrontmatter: flags.chapterFrontmatter,
+    chapterHeader: flags.chapterHeader,
+    chapterNumber: flags.chapterNumber,
+    chapterTitleInputRef: ui.chapterTitleInputRef,
+    clearFinalChapterSaveForPath: store.clearFinalChapterSaveForPath,
+    commitChapter: lifecycle.commitChapter,
+    fileContentRef: lifecycle.fileContentRef,
+    isOutlineIngesting: flags.isOutlineIngesting,
+    lastLoadedRef: lifecycle.lastLoadedRef,
+    mountedRef: core.mountedRef,
+    observedSeqFor: core.observedSeqFor,
+    project: store.project,
+    restoreRecovery: lifecycle.restoreRecovery,
+    saveTimerRef: core.saveTimerRef,
+    selectedFile: store.selectedFile,
+    selectedFileRef: lifecycle.selectedFileRef,
+    setFileContent: store.setFileContent,
+    setFinalChapterSave: store.setFinalChapterSave,
+    setIsSavingFinal: ui.setIsSavingFinal,
+    setSaveStatus: ui.setSaveStatus,
+    setTitleInput: lifecycle.setTitleInput,
+    t,
+    writeCoordinator,
+  })
+}
+
+function usePreviewDeAiWiring(
+  ctx: PreviewWiringContext,
+  lifecycle: ReturnType<typeof usePreviewChapterLifecycle>,
+) {
+  const { core, ui, deAi, store, writeCoordinator, t } = ctx
+  return usePreviewDeAi({
+    batchAbortRef: deAi.batchAbortRef,
+    batchRunning: deAi.batchRunning,
+    bumpDataVersion: store.bumpDataVersion,
+    deAiAbortRef: deAi.deAiAbortRef,
+    deAiBatchActionBusyRef: deAi.deAiBatchActionBusyRef,
+    deAiCandidateContent: deAi.deAiCandidateContent,
+    deAiEditError: deAi.deAiEditError,
+    deAiEditResult: deAi.deAiEditResult,
+    deAiGenerationRef: deAi.deAiGenerationRef,
+    deAiMode: deAi.deAiMode,
+    deAiProcessing: deAi.deAiProcessing,
+    deAiSourceContent: deAi.deAiSourceContent,
+    fileContent: store.fileContent,
+    handleSave: lifecycle.handleSave,
+    mountedRef: core.mountedRef,
+    project: store.project,
+    selectedFile: store.selectedFile,
+    selectedFileRef: lifecycle.selectedFileRef,
+    setBatchChapters: deAi.setBatchChapters,
+    setBatchDialogOpen: deAi.setBatchDialogOpen,
+    setBatchProgress: deAi.setBatchProgress,
+    setBatchRunning: deAi.setBatchRunning,
+    setBatchSummary: deAi.setBatchSummary,
+    setDeAiBatchActionBusy: deAi.setDeAiBatchActionBusy,
+    setDeAiCandidateContent: deAi.setDeAiCandidateContent,
+    setDeAiDetectResult: deAi.setDeAiDetectResult,
+    setDeAiEditError: deAi.setDeAiEditError,
+    setDeAiEditResult: deAi.setDeAiEditResult,
+    setDeAiMode: deAi.setDeAiMode,
+    setDeAiPreviewOpen: deAi.setDeAiPreviewOpen,
+    setDeAiProcessing: deAi.setDeAiProcessing,
+    setDeAiSourceContent: deAi.setDeAiSourceContent,
+    setFileTree: store.setFileTree,
+    setSaveStatus: ui.setSaveStatus,
+    t,
+    writeCoordinator,
+  })
+}
+
+function usePreviewSelectionWiring(
+  ctx: PreviewWiringContext,
+  lifecycle: ReturnType<typeof usePreviewChapterLifecycle>,
+) {
+  const { core, ui, deAi, store, t } = ctx
+  return usePreviewSelectionTransform({
+    fileContent: store.fileContent,
+    handleSave: lifecycle.handleSave,
+    mountedRef: core.mountedRef,
+    project: store.project,
+    selectedFileRef: lifecycle.selectedFileRef,
+    selectionActionAbortRef: deAi.selectionActionAbortRef,
+    selectionActionFirstTokenRef: deAi.selectionActionFirstTokenRef,
+    selectionActionInFlightRef: deAi.selectionActionInFlightRef,
+    selectionActionTimedOutRef: deAi.selectionActionTimedOutRef,
+    selectionTransformCandidateContent: deAi.selectionTransformCandidateContent,
+    selectionTransformSelection: deAi.selectionTransformSelection,
+    setSaveStatus: ui.setSaveStatus,
+    setSelectionActionPending: deAi.setSelectionActionPending,
+    setSelectionTransformAction: deAi.setSelectionTransformAction,
+    setSelectionTransformCandidateContent: deAi.setSelectionTransformCandidateContent,
+    setSelectionTransformOpen: deAi.setSelectionTransformOpen,
+    setSelectionTransformSelection: deAi.setSelectionTransformSelection,
+    setSelectionTransformSourceContent: deAi.setSelectionTransformSourceContent,
+    t,
+  })
+}
+
+function useTrashRestoreHandler(
+  store: ReturnType<typeof usePreviewStoreBindings>,
+  ui: ReturnType<typeof usePreviewUiState>,
+) {
+  return async () => {
+    if (!store.project || !store.selectedTrashItem || ui.restoringTrash) return
+    ui.setRestoringTrash(true)
+    try {
+      const pp = normalizePath(store.project.path)
+      const result = await restoreTrashItem(pp, store.selectedTrashItem.id)
+      try {
+        store.setFileTree(await listDirectory(pp))
+      } catch {
+        // 目录刷新失败不阻断已完成的恢复
+      }
+      store.bumpDataVersion()
+      store.setSelectedTrashItem(null)
+      if (result.item.kind !== "history") {
+        store.setActiveView("wiki")
+        store.setSelectedFile(result.restoredPath)
+      }
+    } catch (err) {
+      console.error("[PreviewPanel] restore failed:", err)
+    } finally {
+      ui.setRestoringTrash(false)
+    }
+  }
+}
+
+function useFinalSaveReceipt(
+  store: ReturnType<typeof usePreviewStoreBindings>,
+  saveStatus: string,
+  t: TFunction,
+) {
+  const currentFinalChapterSave = store.finalChapterSave != null
+    && store.project?.path != null
+    && store.selectedFile != null
+    && normalizePath(store.finalChapterSave.projectPath) === normalizePath(store.project.path)
+    && normalizePath(store.finalChapterSave.filePath) === normalizePath(store.selectedFile)
+    ? store.finalChapterSave
     : null
-  const isFinalChapterSaving = currentFinalChapterSave?.saving ?? isSavingFinal
-  const isOutlineIngesting = currentOutlineTask?.status === "ingesting"
   const reingestReceipt = saveStatus ? undefined : currentFinalChapterSave?.reingestReceipt
   const handleCopyReingestReceipt = useCallback(async () => {
     if (!reingestReceipt) return
@@ -348,61 +695,23 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
     }
   }, [reingestReceipt, t])
 
-  // R4 共识（deepseek+glm）: 原 map 存的是**译文**，visibleSaveStatus 又对译文调 t(label, params)
-  // ⇒ 二次翻译且 params 永远无法插值。改为存**键**，统一在 visibleSaveStatus 解析一次。
-  const phaseLabelMap: Record<FinalChapterSavePhase, string> = {
-    saving: "novel.chapter.savingAsFinal",
-    reviewing: "novel.chapter.reviewInProgress",
-    saved: "novel.chapter.savedAsFinal",
-    reingesting: "novel.chapter.savingAsFinal",
-    reingest_verified: "novel.chapter.reingestVerified",
-    reingest_unverified: "novel.chapter.reingestUnverified",
-    ingested: "novel.chapter.ingestSuccess",
-    ingest_incomplete: "novel.chapter.savedWithMemoryStatus",
-    blocked_by_review: "novel.chapter.reviewBlockedWithErrors",
-    ingest_failed: "novel.chapter.ingestFailedRetry",
-    ingest_no_llm: "novel.chapter.ingestNoLlmKey",
-    ingest_no_chapter_number: "novel.chapter.ingestNoChapterNumber",
-    ingest_not_final: "mainControl.draftIngestSkippedNotFinal",
-    ingest_extract_failed: "novel.chapter.ingestExtractFailed",
-    review_warnings: "novel.chapter.reviewWarningsButProceeding",
-    review_failed_proceed: "novel.chapter.reviewFailedProceeding",
-  }
+  return { currentFinalChapterSave, reingestReceipt, handleCopyReingestReceipt }
+}
 
-  const visibleSaveStatus = (() => {
-    if (saveStatus || !currentFinalChapterSave?.phase) return saveStatus
-    const phase = currentFinalChapterSave.phase
-    const label = phaseLabelMap[phase]
-    const rawParams = currentFinalChapterSave.params
-    const params = (phase === "ingest_failed" || phase === "ingest_extract_failed") && !rawParams?.message
-      ? { ...rawParams, message: "unknown" }
-      : rawParams
-    const result = t(label, (params ?? {}) as never)
-    return typeof result === "string" ? result : saveStatus
-  })()
-  const chapterHeader = useMemo(() => {
-    if (!selectedFile || !isChapterPath(selectedFile) || getFileCategory(selectedFile) !== "markdown") return null
-    return buildChapterEditorHeader(fileContent)
-  }, [fileContent, selectedFile])
-  // 空态快捷入口：文件树投影，不触发新 IO
-  const recentChapterFiles = useMemo(() => collectRecentChapterFiles(fileTree ?? []), [fileTree])
-  const chapterDisplayTitle = chapterHeader
-    ? chapterHeader.heading || (selectedFile ? getChapterTitleFromPath(selectedFile) : "")
-    : ""
-  const chapterTitleMeasureText = (() => {
-    const text = chapterTitleEditing ? chapterTitleDraft : chapterDisplayTitle
-    return text || chapterDisplayTitle || chapterTitleDraft || "\u00A0"
-  })()
-  const chapterStatusTitle = chapterHeader
-    ? chapterHeader.status === "final"
+function ChapterStatusMeta({ chapterHeader }: { chapterHeader: ReturnType<typeof buildChapterEditorHeader> | null }) {
+  const { t } = useTranslation()
+  if (!chapterHeader) return null
+
+  const chapterStatusTitle =
+    chapterHeader.status === "final"
       ? t("preview.canonStatusTitle")
       : chapterHeader.status === "revised"
         ? t("preview.revisedStatusTitle")
         : chapterHeader.status === "archived"
           ? t("preview.archivedStatusTitle")
           : t("preview.draftStatusTitle")
-    : undefined
-  const chapterStatusMeta = chapterHeader ? (
+
+  const chapterStatusMeta =
     chapterHeader.status === "final" ? (
       <span
         className="inline-flex shrink-0 items-center gap-1 rounded-full border border-success/35 bg-success/10 px-2 py-0.5 text-xs font-medium leading-5 text-success-foreground"
@@ -423,411 +732,364 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
         {chapterHeader.statusLabel}
       </span>
     )
-  ) : null
-  const chapterWordCountMeta = chapterHeader ? (
-    <span className="shrink-0 text-sm leading-5 text-muted-foreground">
-      {chapterHeader.wordCountLabel}
-    </span>
-  ) : null
-  const chapterMeta = chapterHeader ? (
-    <div className="flex shrink-0 items-center gap-1 text-muted-foreground">
-      {chapterStatusMeta}
-      {chapterWordCountMeta}
-    </div>
-  ) : null
-
-  useEffect(() => {
-    if (!chapterHeader) {
-      setTitleInput("", false)
-      setChapterTitleWidthPx(CHAPTER_TITLE_MIN_WIDTH_PX)
-      return
-    }
-    if (!chapterTitleEditing) setTitleInput(chapterDisplayTitle, false)
-  }, [chapterDisplayTitle, chapterHeader, chapterTitleEditing, setTitleInput])
-
-  useLayoutEffect(() => {
-    if (!chapterHeader) return
-    const measure = titleMeasureRef.current
-    if (!measure) return
-    const measuredWidth = Math.ceil(measure.getBoundingClientRect().width)
-    const extraWidth = chapterTitleEditing ? CHAPTER_TITLE_EDITING_EXTRA_WIDTH_PX : CHAPTER_TITLE_RESTING_EXTRA_WIDTH_PX
-    const nextWidth = Math.max(measuredWidth + extraWidth, CHAPTER_TITLE_MIN_WIDTH_PX)
-    setChapterTitleWidthPx((currentWidth) => currentWidth === nextWidth ? currentWidth : nextWidth)
-  }, [chapterHeader, chapterTitleEditing, chapterTitleMeasureText, titleMeasureRef])
-
-  useLayoutEffect(() => {
-    const element = chapterToolbarRef.current
-    if (!element) return
-
-    const update = () => {
-      setChapterToolbarCompact(shouldUseCompactChapterToolbar(element.getBoundingClientRect().width))
-    }
-
-    update()
-    if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", update)
-      return () => window.removeEventListener("resize", update)
-    }
-
-    const observer = new ResizeObserver(update)
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [chapterHeader, chapterToolbarRef, loadedFilePath, selectedFile])
-
-  useEffect(() => {
-    if (!chapterToolbarCompact) {
-      setChapterToolbarMoreOpen(false)
-    }
-  }, [chapterToolbarCompact])
-
-  const {
-    commitChapterTitleDraft,
-    cancelChapterTitleEditing,
-    handleSaveAsFinal,
-    handleReingest,
-    handleFormatWriting,
-    handleIngestOutline,
-  } = usePreviewChapterActions({
-    bumpDataVersion,
-    canFormatWriting,
-    canIngestOutline,
-    chapterDisplayTitle,
-    chapterFrontmatter,
-    chapterHeader,
-    chapterNumber,
-    chapterTitleInputRef,
-    clearFinalChapterSaveForPath,
-    commitChapter,
-    fileContentRef,
-    isOutlineIngesting,
-    lastLoadedRef,
-    mountedRef,
-    observedSeqFor,
-    project,
-    restoreRecovery,
-    saveTimerRef,
-    selectedFile,
-    selectedFileRef,
-    setFileContent,
-    setFinalChapterSave,
-    setIsSavingFinal,
-    setSaveStatus,
-    setTitleInput,
-    t,
-    writeCoordinator,
-  })
-
-  const {
-    handleDeAiProcess,
-    handleDeAiModeChange,
-    handleDeAiBatchStart,
-    handleDeAiBatchCancel,
-    handleDeAiBatchAcceptAll,
-    handleDeAiBatchAcceptChapter,
-    handleDeAiBatchRejectChapter,
-    handleDeAiBatchClose,
-    handleDeAiApply,
-    handleDeAiSaveDraft,
-    handleDeAiClose,
-  } = usePreviewDeAi({
-    batchAbortRef,
-    batchRunning,
-    bumpDataVersion,
-    deAiAbortRef,
-    deAiBatchActionBusyRef,
-    deAiCandidateContent,
-    deAiEditError,
-    deAiEditResult,
-    deAiGenerationRef,
-    deAiMode,
-    deAiProcessing,
-    deAiSourceContent,
-    fileContent,
-    handleSave,
-    mountedRef,
-    project,
-    selectedFile,
-    selectedFileRef,
-    setBatchChapters,
-    setBatchDialogOpen,
-    setBatchProgress,
-    setBatchRunning,
-    setBatchSummary,
-    setDeAiBatchActionBusy,
-    setDeAiCandidateContent,
-    setDeAiDetectResult,
-    setDeAiEditError,
-    setDeAiEditResult,
-    setDeAiMode,
-    setDeAiPreviewOpen,
-    setDeAiProcessing,
-    setDeAiSourceContent,
-    setFileTree,
-    setSaveStatus,
-    t,
-    writeCoordinator,
-  })
-
-  const {
-    handleSelectionActionCancel,
-    handleSelectionAction,
-    handleApplySelectionTransform,
-    handleCloseSelectionTransform,
-  } = usePreviewSelectionTransform({
-    fileContent,
-    handleSave,
-    mountedRef,
-    project,
-    selectedFileRef,
-    selectionActionAbortRef,
-    selectionActionFirstTokenRef,
-    selectionActionInFlightRef,
-    selectionActionTimedOutRef,
-    selectionTransformCandidateContent,
-    selectionTransformSelection,
-    setSaveStatus,
-    setSelectionActionPending,
-    setSelectionTransformAction,
-    setSelectionTransformCandidateContent,
-    setSelectionTransformOpen,
-    setSelectionTransformSelection,
-    setSelectionTransformSourceContent,
-    t,
-  })
-
-  async function handleRestoreTrash() {
-    if (!project || !selectedTrashItem || restoringTrash) return
-    setRestoringTrash(true)
-    try {
-      const pp = normalizePath(project.path)
-      const result = await restoreTrashItem(pp, selectedTrashItem.id)
-      try {
-        setFileTree(await listDirectory(pp))
-      } catch {
-        // 目录刷新失败不阻断已完成的恢复
-      }
-      bumpDataVersion()
-      setSelectedTrashItem(null)
-      if (result.item.kind !== "history") {
-        setActiveView("wiki")
-        setSelectedFile(result.restoredPath)
-      }
-    } catch (err) {
-      console.error("[PreviewPanel] restore failed:", err)
-    } finally {
-      setRestoringTrash(false)
-    }
-  }
-
-  // Check if we're showing a trash item
-  if (selectedTrashItem) {
-    const category = getFileCategory(selectedTrashItem.originalPath)
-    const trashPreviewBody = category === "markdown"
-      ? parseFrontmatter(fileContent).body
-      : fileContent
-    return (
-      <TrashPreview
-        item={selectedTrashItem}
-        body={trashPreviewBody}
-        fileContent={fileContent}
-        category={category}
-        restoring={restoringTrash}
-        canRestore={Boolean(project)}
-        onRestore={() => void handleRestoreTrash()}
-        onClose={() => setSelectedTrashItem(null)}
-        t={t}
-      />
-    )
-  }
-
-  if (!selectedFile) {
-    return (
-      <ChapterEmptyState
-        recentChapters={recentChapterFiles}
-        onSelectChapter={(path) => setSelectedFile(path)}
-      />
-    )
-  }
-
-  const category = getFileCategory(selectedFile)
-  const isSelectedChapter = isChapterPath(selectedFile)
-  const activeHighlightRequest = pendingEditorHighlight?.path === selectedFile ? pendingEditorHighlight : null
-  const hasChapterToolbarActions = Boolean(
-    chapterHeader ||
-    canIngestOutline ||
-    canSaveAsFinal ||
-    canFormatWriting ||
-    canViewSnapshot ||
-    (novelMode && project)
-  )
-
-  if (loadedFilePath !== selectedFile || (selectedFile !== null && writeCoordinator.isFenced(selectedFile))) {
-    return (
-      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-        {t("preview.loading")}
-      </div>
-    )
-  }
 
   return (
-    <div className="flex h-full flex-col">
-      <ChapterToolbarHeader
-        toolbarRef={chapterToolbarRef}
-        titleMeasureRef={titleMeasureRef}
-        chapterHeader={chapterHeader}
-        chapterTitleDraft={chapterTitleDraft}
-        chapterDisplayTitle={chapterDisplayTitle}
-        chapterTitleMeasureText={chapterTitleMeasureText}
-        chapterTitleWidthPx={chapterTitleWidthPx}
-        chapterToolbarCompact={chapterToolbarCompact}
-        chapterMeta={chapterMeta}
-        hasChapterToolbarActions={hasChapterToolbarActions}
-        chapterToolbarMoreOpen={chapterToolbarMoreOpen}
-        onToggleMoreOpen={() => setChapterToolbarMoreOpen((open) => !open)}
-        onCloseMoreMenu={() => setChapterToolbarMoreOpen(false)}
-        chatExpanded={chatExpanded}
-        onToggleChat={() => setChatExpanded(getNextChatExpanded(chatExpanded))}
-        deAiProcessing={deAiProcessing}
-        onDeAiProcess={() => void handleDeAiProcess()}
-        hasProject={Boolean(project)}
-        batchRunning={batchRunning}
-        onDeAiBatchStart={() => void handleDeAiBatchStart()}
-        canIngestOutline={canIngestOutline}
-        onIngestOutline={() => handleIngestOutline()}
-        isOutlineIngesting={isOutlineIngesting}
-        outlineIngested={outlineIngested}
-        onOpenUnpackOutline={() => setShowUnpackOutlineDialog(true)}
-        outlineSnapshotNumber={outlineSnapshotNumber}
-        onShowOutlineSnapshot={() => setShowOutlineSnapshot(true)}
-        canSaveAsFinal={canSaveAsFinal}
-        alreadyFinal={alreadyFinal}
-        onSaveAsFinal={() => void handleSaveAsFinal()}
-        onReingest={() => void handleReingest()}
-        isFinalChapterSaving={isFinalChapterSaving}
-        canFormatWriting={canFormatWriting}
-        onFormatWriting={() => void handleFormatWriting()}
-        canViewSnapshot={canViewSnapshot}
-        onShowSnapshot={() => setShowSnapshot(true)}
-        novelMode={novelMode}
-        onShowCognition={() => setShowCognition(true)}
-        onShowPersona={() => setShowPersona(true)}
-        onClosePreview={() => setSelectedFile(null)}
-        onTitleFocus={() => {
-          const current = chapterTitleInputRef.current
-          if (current.editing) {
-            setTitleInput(current.draft, true, false, current.dirty)
-          } else {
-            setTitleInput(chapterDisplayTitle, true, false, false)
-          }
-        }}
-        onTitleChange={(value) => setTitleInput(value, true, true, value !== chapterDisplayTitle)}
-        onTitleCommit={() => void commitChapterTitleDraft()}
-        onTitleCancel={() => cancelChapterTitleEditing()}
-        visibleSaveStatus={visibleSaveStatus}
-        onCopyReingestReceipt={reingestReceipt ? () => void handleCopyReingestReceipt() : undefined}
-        selectionActionPending={selectionActionPending}
-        onCancelSelectionAction={handleSelectionActionCancel}
-        showInspector={Boolean(isSelectedChapter && project)}
-        inspectorProjectPath={project?.path ?? ""}
-        inspectorChapterId={selectedFile ?? ""}
-        inspectorRefreshKey={fileContent}
-      />
-      <div className={getPreviewContentContainerClass(isSelectedChapter)} onKeyDownCapture={(event) => {
+    <div className="flex shrink-0 items-center gap-1 text-muted-foreground">
+      {chapterStatusMeta}
+      <span className="shrink-0 text-sm leading-5 text-muted-foreground">{chapterHeader.wordCountLabel}</span>
+    </div>
+  )
+}
+
+function PreviewEditorBody({
+  selectedFile,
+  fileContent,
+  isSelectedChapter,
+  recoveredInputRef,
+  fileContentRef,
+  handleSave,
+  handleSelectionAction,
+  selectionActionPending,
+  activeHighlightRequest,
+  onHighlightHandled,
+}: {
+  selectedFile: string
+  fileContent: string
+  isSelectedChapter: boolean
+  recoveredInputRef: RefObject<ChapterWriteRecovery | null>
+  fileContentRef: RefObject<string>
+  handleSave: (markdown: string, explicitSave?: boolean) => void
+  handleSelectionAction: (action: ChapterSelectionAction, selection: ChapterBodySelection) => void
+  selectionActionPending: boolean
+  activeHighlightRequest: WikiState["pendingEditorHighlight"]
+  onHighlightHandled: () => void
+}) {
+  const category = getFileCategory(selectedFile)
+  return (
+    <div
+      className={getPreviewContentContainerClass(isSelectedChapter)}
+      onKeyDownCapture={(event) => {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s"
           && selectedFile && recoveredInputRef.current?.path === normalizePath(selectedFile)) {
           event.preventDefault()
           event.stopPropagation()
           handleSave(fileContentRef.current, true)
         }
-      }}>
-        {category === "markdown" ? (
-          <WikiEditor
-            key={selectedFile}
-            content={fileContent}
-            onSave={handleSave}
-            defaultMode={inferEditorMode(selectedFile)}
-            immersiveWriting={isChapterPath(selectedFile)}
-            onSelectionAction={isChapterPath(selectedFile) ? handleSelectionAction : undefined}
-            selectionActionDisabled={selectionActionPending}
-            highlightRequest={activeHighlightRequest}
-            onHighlightHandled={() => {
-              if (activeHighlightRequest) setPendingEditorHighlight(null)
-            }}
-          />
-        ) : (
-          <FilePreview
-            key={selectedFile}
-            filePath={selectedFile}
-            textContent={fileContent}
-          />
-        )}
-      </div>
-      {showSnapshot && project && chapterNumber !== null ? (
+      }}
+    >
+      {category === "markdown" ? (
+        <WikiEditor
+          key={selectedFile}
+          content={fileContent}
+          onSave={handleSave}
+          defaultMode={inferEditorMode(selectedFile)}
+          immersiveWriting={isChapterPath(selectedFile)}
+          onSelectionAction={isChapterPath(selectedFile) ? handleSelectionAction : undefined}
+          selectionActionDisabled={selectionActionPending}
+          highlightRequest={activeHighlightRequest}
+          onHighlightHandled={onHighlightHandled}
+        />
+      ) : (
+        <FilePreview key={selectedFile} filePath={selectedFile} textContent={fileContent} />
+      )}
+    </div>
+  )
+}
+
+function PreviewDialogs({
+  ctx,
+  chapterNumber,
+  deAiHandlers,
+  selectionHandlers,
+}: {
+  ctx: PreviewWiringContext
+  chapterNumber: number | null
+  deAiHandlers: ReturnType<typeof usePreviewDeAi>
+  selectionHandlers: ReturnType<typeof usePreviewSelectionTransform>
+}) {
+  const { store, ui, deAi, t } = ctx
+  return (
+    <>
+      {ui.showSnapshot && store.project && chapterNumber !== null ? (
         <Suspense fallback={<div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("common.loading")}</div>}>
           <SnapshotViewer
-            projectPath={project.path}
+            projectPath={store.project.path}
             chapterNumber={chapterNumber}
-            onClose={() => setShowSnapshot(false)}
+            onClose={() => ui.setShowSnapshot(false)}
           />
         </Suspense>
       ) : null}
       <PreviewOutlineOverlays
-        showOutlineSnapshot={showOutlineSnapshot}
-        projectPath={project?.path ?? null}
-        outlineSnapshotNumber={outlineSnapshotNumber}
-        unpackOpen={showUnpackOutlineDialog}
-        onUnpackOpenChange={setShowUnpackOutlineDialog}
-        outlineContent={fileContent}
-        onCloseOutlineSnapshot={() => setShowOutlineSnapshot(false)}
+        showOutlineSnapshot={ui.showOutlineSnapshot}
+        projectPath={store.project?.path ?? null}
+        outlineSnapshotNumber={ui.outlineSnapshotNumber}
+        unpackOpen={ui.showUnpackOutlineDialog}
+        onUnpackOpenChange={ui.setShowUnpackOutlineDialog}
+        outlineContent={store.fileContent}
+        onCloseOutlineSnapshot={() => ui.setShowOutlineSnapshot(false)}
         t={t}
       />
       <PreviewCognitionOverlays
-        showCognition={showCognition}
-        showPersona={showPersona}
-        projectPath={project?.path ?? null}
-        onCloseCognition={() => setShowCognition(false)}
-        onClosePersona={() => setShowPersona(false)}
+        showCognition={ui.showCognition}
+        showPersona={ui.showPersona}
+        projectPath={store.project?.path ?? null}
+        onCloseCognition={() => ui.setShowCognition(false)}
+        onClosePersona={() => ui.setShowPersona(false)}
         t={t}
       />
       <DeAiPreviewDialog
-        open={deAiPreviewOpen}
-        sourceContent={deAiSourceContent}
-        candidateContent={deAiCandidateContent}
-        mode={deAiMode}
-        detectResult={deAiDetectResult}
-        editResult={deAiEditResult}
-        editError={deAiEditError}
-        processing={deAiProcessing}
-        onModeChange={(mode) => void handleDeAiModeChange(mode)}
-        onApply={handleDeAiApply}
-        onSaveDraft={() => void handleDeAiSaveDraft()}
-        onClose={handleDeAiClose}
+        open={deAi.deAiPreviewOpen}
+        sourceContent={deAi.deAiSourceContent}
+        candidateContent={deAi.deAiCandidateContent}
+        mode={deAi.deAiMode}
+        detectResult={deAi.deAiDetectResult}
+        editResult={deAi.deAiEditResult}
+        editError={deAi.deAiEditError}
+        processing={deAi.deAiProcessing}
+        onModeChange={(mode) => void deAiHandlers.handleDeAiModeChange(mode)}
+        onApply={deAiHandlers.handleDeAiApply}
+        onSaveDraft={() => void deAiHandlers.handleDeAiSaveDraft()}
+        onClose={deAiHandlers.handleDeAiClose}
       />
       <DeAiBatchDialog
-        open={batchDialogOpen}
-        running={batchRunning}
-        busy={deAiBatchActionBusy}
-        progress={batchProgress}
-        summary={batchSummary}
-        chapters={batchChapters}
-        onCancel={handleDeAiBatchCancel}
-        onAcceptAll={() => void handleDeAiBatchAcceptAll()}
-        onAcceptChapter={(n) => void handleDeAiBatchAcceptChapter(n)}
-        onRejectChapter={(n) => void handleDeAiBatchRejectChapter(n)}
-        onClose={handleDeAiBatchClose}
+        open={deAi.batchDialogOpen}
+        running={deAi.batchRunning}
+        busy={deAi.deAiBatchActionBusy}
+        progress={deAi.batchProgress}
+        summary={deAi.batchSummary}
+        chapters={deAi.batchChapters}
+        onCancel={deAiHandlers.handleDeAiBatchCancel}
+        onAcceptAll={() => void deAiHandlers.handleDeAiBatchAcceptAll()}
+        onAcceptChapter={(n) => void deAiHandlers.handleDeAiBatchAcceptChapter(n)}
+        onRejectChapter={(n) => void deAiHandlers.handleDeAiBatchRejectChapter(n)}
+        onClose={deAiHandlers.handleDeAiBatchClose}
       />
       <TextTransformPreviewDialog
-        open={selectionTransformOpen}
-        title={selectionTransformAction === "polish" ? t("preview.aiPolishPreview") : t("preview.deAiPreview")}
+        open={deAi.selectionTransformOpen}
+        title={deAi.selectionTransformAction === "polish" ? t("preview.aiPolishPreview") : t("preview.deAiPreview")}
         description={t("preview.transformDesc")}
         sourceLabel={t("preview.sourceFragment")}
-        candidateLabel={selectionTransformAction === "polish" ? t("preview.polishResult") : t("preview.deAiResult")}
-        sourceContent={selectionTransformSourceContent}
-        candidateContent={selectionTransformCandidateContent}
+        candidateLabel={deAi.selectionTransformAction === "polish" ? t("preview.polishResult") : t("preview.deAiResult")}
+        sourceContent={deAi.selectionTransformSourceContent}
+        candidateContent={deAi.selectionTransformCandidateContent}
         applyLabel={t("preview.replaceSelection")}
-        onApply={handleApplySelectionTransform}
-        onClose={handleCloseSelectionTransform}
+        onApply={selectionHandlers.handleApplySelectionTransform}
+        onClose={selectionHandlers.handleCloseSelectionTransform}
       />
+    </>
+  )
+}
+
+function buildToolbarHeaderProps({
+  ctx,
+  lifecycle,
+  actions,
+  deAiHandlers,
+  selectionHandlers,
+  chapterHeader,
+  chapterDisplayTitle,
+  chapterTitleMeasureText,
+  canIngestOutline,
+  isOutlineIngesting,
+  canSaveAsFinal,
+  alreadyFinal,
+  isFinalChapterSaving,
+  canFormatWriting,
+  canViewSnapshot,
+  visibleSaveStatus,
+  onCopyReingestReceipt,
+}: {
+  ctx: PreviewWiringContext
+  lifecycle: ReturnType<typeof usePreviewChapterLifecycle>
+  actions: ReturnType<typeof usePreviewChapterActions>
+  deAiHandlers: ReturnType<typeof usePreviewDeAi>
+  selectionHandlers: ReturnType<typeof usePreviewSelectionTransform>
+  chapterHeader: ReturnType<typeof buildChapterEditorHeader> | null
+  chapterDisplayTitle: string
+  chapterTitleMeasureText: string
+  canIngestOutline: boolean
+  isOutlineIngesting: boolean
+  canSaveAsFinal: boolean
+  alreadyFinal: boolean
+  isFinalChapterSaving: boolean
+  canFormatWriting: boolean
+  canViewSnapshot: boolean
+  visibleSaveStatus: string
+  onCopyReingestReceipt?: () => void
+}): ChapterToolbarHeaderProps {
+  const { store, ui, deAi } = ctx
+  const selectedFile = store.selectedFile ?? ""
+  const isSelectedChapter = isChapterPath(selectedFile)
+  const hasChapterToolbarActions = Boolean(
+    chapterHeader || canIngestOutline || canSaveAsFinal || canFormatWriting
+    || canViewSnapshot || (store.novelMode && store.project),
+  )
+
+  return {
+    toolbarRef: lifecycle.chapterToolbarRef,
+    titleMeasureRef: lifecycle.titleMeasureRef,
+    chapterHeader,
+    chapterTitleDraft: ui.chapterTitleDraft,
+    chapterDisplayTitle,
+    chapterTitleMeasureText,
+    chapterTitleWidthPx: ui.chapterTitleWidthPx,
+    chapterToolbarCompact: ui.chapterToolbarCompact,
+    chapterMeta: <ChapterStatusMeta chapterHeader={chapterHeader} />,
+    hasChapterToolbarActions,
+    chapterToolbarMoreOpen: ui.chapterToolbarMoreOpen,
+    onToggleMoreOpen: () => ui.setChapterToolbarMoreOpen((open) => !open),
+    onCloseMoreMenu: () => ui.setChapterToolbarMoreOpen(false),
+    chatExpanded: store.chatExpanded,
+    onToggleChat: () => store.setChatExpanded(getNextChatExpanded(store.chatExpanded)),
+    deAiProcessing: deAi.deAiProcessing,
+    onDeAiProcess: () => void deAiHandlers.handleDeAiProcess(),
+    hasProject: Boolean(store.project),
+    batchRunning: deAi.batchRunning,
+    onDeAiBatchStart: () => void deAiHandlers.handleDeAiBatchStart(),
+    canIngestOutline,
+    onIngestOutline: () => actions.handleIngestOutline(),
+    isOutlineIngesting,
+    outlineIngested: ui.outlineIngested,
+    onOpenUnpackOutline: () => ui.setShowUnpackOutlineDialog(true),
+    outlineSnapshotNumber: ui.outlineSnapshotNumber,
+    onShowOutlineSnapshot: () => ui.setShowOutlineSnapshot(true),
+    canSaveAsFinal,
+    alreadyFinal,
+    onSaveAsFinal: () => void actions.handleSaveAsFinal(),
+    onReingest: () => void actions.handleReingest(),
+    isFinalChapterSaving,
+    canFormatWriting,
+    onFormatWriting: () => void actions.handleFormatWriting(),
+    canViewSnapshot,
+    onShowSnapshot: () => ui.setShowSnapshot(true),
+    novelMode: store.novelMode,
+    onShowCognition: () => ui.setShowCognition(true),
+    onShowPersona: () => ui.setShowPersona(true),
+    onClosePreview: () => store.setSelectedFile(null),
+    onTitleFocus: () => {
+      const current = ui.chapterTitleInputRef.current
+      lifecycle.setTitleInput(current.editing ? current.draft : chapterDisplayTitle, true, false, current.editing ? current.dirty : false)
+    },
+    onTitleChange: (value) => lifecycle.setTitleInput(value, true, true, value !== chapterDisplayTitle),
+    onTitleCommit: () => void actions.commitChapterTitleDraft(),
+    onTitleCancel: () => actions.cancelChapterTitleEditing(),
+    visibleSaveStatus,
+    onCopyReingestReceipt,
+    selectionActionPending: deAi.selectionActionPending,
+    onCancelSelectionAction: selectionHandlers.handleSelectionActionCancel,
+    showInspector: Boolean(isSelectedChapter && store.project),
+    inspectorProjectPath: store.project?.path ?? "",
+    inspectorChapterId: selectedFile,
+    inspectorRefreshKey: store.fileContent,
+  }
+}
+
+export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "", writeGateRef }: PreviewPanelProps) {
+  const { t } = useTranslation()
+  const tRef = useRef(t)
+  tRef.current = t
+  const store = usePreviewStoreBindings()
+  // 统一写入协调器（同进程共享）：意图 / 实际 I/O 尾链 / 采纳栅栏 / lease 都在这里，
+  // 不持有正文或状态权威。每个挂载实例用 owner 标识自己的采纳 lease。
+  const writeCoordinator = getChapterWriteCoordinator()
+  const core = usePreviewCoreState(adoptionRefreshToken, store.selectedFile, store.selectedTrashItem, writeCoordinator)
+  const ui = usePreviewUiState(store.selectedFile)
+  const deAi = usePreviewDeAiAndSelectionState()
+  const ctx: PreviewWiringContext = { core, ui, deAi, store, writeCoordinator, t }
+
+  const { chapterFrontmatter, chapterNumber } = useChapterFrontmatter(store.selectedFile, store.fileContent)
+  const lifecycle = usePreviewLifecycleWiring(ctx, adoptionRefreshPath, adoptionRefreshToken, tRef, writeGateRef)
+
+  const canSaveAsFinal = Boolean(store.novelMode && store.project && store.selectedFile && chapterFrontmatter)
+  const alreadyFinal = chapterFrontmatter ? isFinalChapter(chapterFrontmatter) : false
+  const canFormatWriting = Boolean(store.selectedFile && getFileCategory(store.selectedFile) === "markdown" && isChapterPath(store.selectedFile))
+  const canIngestOutline = Boolean(store.novelMode && store.project && store.selectedFile && getFileCategory(store.selectedFile) === "markdown" && isOutlinePath(store.selectedFile))
+  const currentOutlineTask = useOutlineIngestionState(canIngestOutline, store, ui)
+
+  const { chapterHeader, chapterDisplayTitle, chapterTitleMeasureText } = useChapterHeaderLayout({
+    selectedFile: store.selectedFile,
+    fileContent: store.fileContent,
+    loadedFilePath: core.loadedFilePath,
+    chapterTitleDraft: ui.chapterTitleDraft,
+    chapterTitleEditing: ui.chapterTitleEditing,
+    chapterToolbarCompact: ui.chapterToolbarCompact,
+    chapterToolbarRef: lifecycle.chapterToolbarRef,
+    titleMeasureRef: lifecycle.titleMeasureRef,
+    setTitleInput: lifecycle.setTitleInput,
+    setChapterTitleWidthPx: ui.setChapterTitleWidthPx,
+    setChapterToolbarCompact: ui.setChapterToolbarCompact,
+    setChapterToolbarMoreOpen: ui.setChapterToolbarMoreOpen,
+  })
+
+  const isOutlineIngesting = currentOutlineTask?.status === "ingesting"
+  const actions = usePreviewChapterActionsWiring(ctx, lifecycle, {
+    canFormatWriting, canIngestOutline, chapterDisplayTitle, chapterFrontmatter,
+    chapterHeader, chapterNumber, isOutlineIngesting,
+  })
+  const deAiHandlers = usePreviewDeAiWiring(ctx, lifecycle)
+  const selectionHandlers = usePreviewSelectionWiring(ctx, lifecycle)
+
+  // 空态快捷入口：文件树投影，不触发新 IO
+  const recentChapterFiles = useMemo(() => collectRecentChapterFiles(store.fileTree ?? []), [store.fileTree])
+  const { currentFinalChapterSave, reingestReceipt, handleCopyReingestReceipt } = useFinalSaveReceipt(store, ui.saveStatus, t)
+  const handleRestoreTrash = useTrashRestoreHandler(store, ui)
+
+  // Check if we're showing a trash item
+  if (store.selectedTrashItem) {
+    const category = getFileCategory(store.selectedTrashItem.originalPath)
+    const trashPreviewBody = category === "markdown" ? parseFrontmatter(store.fileContent).body : store.fileContent
+    return (
+      <TrashPreview
+        item={store.selectedTrashItem}
+        body={trashPreviewBody}
+        fileContent={store.fileContent}
+        category={category}
+        restoring={ui.restoringTrash}
+        canRestore={Boolean(store.project)}
+        onRestore={() => void handleRestoreTrash()}
+        onClose={() => store.setSelectedTrashItem(null)}
+        t={t}
+      />
+    )
+  }
+
+  if (!store.selectedFile) {
+    return <ChapterEmptyState recentChapters={recentChapterFiles} onSelectChapter={(path) => store.setSelectedFile(path)} />
+  }
+
+  if (core.loadedFilePath !== store.selectedFile || (store.selectedFile !== null && writeCoordinator.isFenced(store.selectedFile))) {
+    return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("preview.loading")}</div>
+  }
+
+  const isSelectedChapter = isChapterPath(store.selectedFile)
+  const activeHighlightRequest = store.pendingEditorHighlight?.path === store.selectedFile ? store.pendingEditorHighlight : null
+  const toolbarProps = buildToolbarHeaderProps({
+    ctx, lifecycle, actions, deAiHandlers, selectionHandlers,
+    chapterHeader, chapterDisplayTitle, chapterTitleMeasureText,
+    canIngestOutline, isOutlineIngesting, canSaveAsFinal, alreadyFinal,
+    isFinalChapterSaving: currentFinalChapterSave?.saving ?? ui.isSavingFinal,
+    canFormatWriting,
+    canViewSnapshot: Boolean(store.novelMode && store.project && chapterNumber !== null),
+    visibleSaveStatus: resolveVisibleSaveStatus(ui.saveStatus, currentFinalChapterSave, t),
+    onCopyReingestReceipt: reingestReceipt ? () => void handleCopyReingestReceipt() : undefined,
+  })
+
+  return (
+    <div className="flex h-full flex-col">
+      <ChapterToolbarHeader {...toolbarProps} />
+      <PreviewEditorBody
+        selectedFile={store.selectedFile}
+        fileContent={store.fileContent}
+        isSelectedChapter={isSelectedChapter}
+        recoveredInputRef={core.recoveredInputRef}
+        fileContentRef={lifecycle.fileContentRef}
+        handleSave={lifecycle.handleSave}
+        handleSelectionAction={selectionHandlers.handleSelectionAction}
+        selectionActionPending={deAi.selectionActionPending}
+        activeHighlightRequest={activeHighlightRequest}
+        onHighlightHandled={() => { if (activeHighlightRequest) store.setPendingEditorHighlight(null) }}
+      />
+      <PreviewDialogs ctx={ctx} chapterNumber={chapterNumber} deAiHandlers={deAiHandlers} selectionHandlers={selectionHandlers} />
     </div>
   )
 }

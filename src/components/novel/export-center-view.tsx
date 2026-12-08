@@ -17,7 +17,8 @@
  * @license MIT © Niko Buddy
  */
 
-import { useEffect, useState } from "react"
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react"
+import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, FileDown, FileText, FolderOpen, History, Loader2 } from "lucide-react"
 import { fileExists, openFileLocation, openProjectFolder, readFile } from "@/commands/fs"
@@ -95,6 +96,48 @@ const FORMAT_EXTENSION: Record<ManuscriptExportFormat, string> = {
   PDF: "pdf",
 }
 
+const EXPORT_FORMAT_BUTTONS: ReadonlyArray<{
+  format: ManuscriptExportFormat
+  testId: string
+  exportingKey: string
+  exportingDefault: string
+  labelKey: string
+  labelDefault: string
+}> = [
+  {
+    format: "TXT",
+    testId: "export-txt-button",
+    exportingKey: "novel.exportCenter.exportingTxt",
+    exportingDefault: "正在导出 TXT…",
+    labelKey: "novel.exportCenter.exportTxt",
+    labelDefault: "导出 TXT（.txt）",
+  },
+  {
+    format: "DOCX",
+    testId: "export-docx-button",
+    exportingKey: "novel.exportCenter.exportingDocx",
+    exportingDefault: "正在导出 Word…",
+    labelKey: "novel.exportCenter.exportDocx",
+    labelDefault: "导出 Word（.docx）",
+  },
+  {
+    format: "EPUB",
+    testId: "export-epub-button",
+    exportingKey: "novel.exportCenter.exportingEpub",
+    exportingDefault: "正在导出 EPUB…",
+    labelKey: "novel.exportCenter.exportEpub",
+    labelDefault: "导出 EPUB（.epub）",
+  },
+  {
+    format: "PDF",
+    testId: "export-pdf-button",
+    exportingKey: "novel.exportCenter.exportingPdf",
+    exportingDefault: "正在导出整本 PDF…",
+    labelKey: "novel.exportCenter.exportPdf",
+    labelDefault: "导出整本 PDF（.pdf）",
+  },
+]
+
 export function manuscriptExportPath(
   projectPath: string,
   folderName: string,
@@ -124,6 +167,56 @@ function sortHistoryDesc(entries: readonly ManuscriptExportHistoryEntry[]): Manu
   return [...entries].sort((a, b) => b.exportedAt.localeCompare(a.exportedAt))
 }
 
+async function runManuscriptFormatExport(params: {
+  format: ManuscriptExportFormat
+  resolvedActions: Required<ExportCenterActions>
+  projectPath: string
+  exportPath: string
+  scope: ManuscriptExportScope
+  startChapter: number | null
+  endChapter: number | null
+  includeDrafts: boolean
+  firstLineIndent: boolean
+  includeBom: boolean
+  snapshotDraftCount: number
+}) {
+  const {
+    format, resolvedActions, projectPath, exportPath, scope,
+    startChapter, endChapter, includeDrafts, firstLineIndent, includeBom, snapshotDraftCount,
+  } = params
+  const baseOptions = { projectPath, exportPath, scope, startChapter, endChapter, includeDrafts }
+  if (format === "TXT") {
+    const res = await resolvedActions.exportTxt({ ...baseOptions, firstLineIndent, includeBom })
+    return {
+      exportedPath: res.exportedPath,
+      chapterCount: res.chapterCount,
+      draftCount: res.draftCount,
+      success: res.success,
+      message: res.message,
+    }
+  }
+  if (format === "PDF") {
+    const res = await resolvedActions.exportPdf(baseOptions)
+    return {
+      exportedPath: res.exportedPath,
+      chapterCount: res.chapterCount,
+      draftCount: res.draftCount,
+      success: res.success,
+      message: res.message,
+    }
+  }
+  const res = format === "DOCX"
+    ? await resolvedActions.exportDocx(baseOptions)
+    : await resolvedActions.exportEpub(baseOptions)
+  return {
+    exportedPath: res.exportedPath,
+    chapterCount: res.chapterCount,
+    draftCount: includeDrafts ? snapshotDraftCount : 0,
+    success: res.success,
+    message: res.message,
+  }
+}
+
 export interface ExportCenterViewProps {
   /** 项目根路径（统计、默认导出路径与持久导出历史均由此派生）。 */
   readonly projectPath: string
@@ -139,45 +232,21 @@ export interface ExportCenterViewProps {
   readonly openLocation?: (path: string) => Promise<void>
 }
 
-export function ExportCenterView({
-  projectPath,
-  actions = DEFAULT_EXPORT_ACTIONS,
-  historyStore = DEFAULT_HISTORY_STORE,
-  fileExists: fileExistsImpl = fileExists,
-  pickDirectory: pickDirectoryImpl,
-  openLocation,
-}: ExportCenterViewProps) {
-  const { t } = useTranslation()
+interface SinglePdfDialogState {
+  open: boolean
+  title: string
+  chapterPath: string
+  paragraphs: string[]
+}
+
+function useExportCenterData(
+  projectPath: string,
+  historyStore: ManuscriptExportHistoryStore,
+) {
   const [snapshot, setSnapshot] = useState<ExportCenterSnapshot | null>(null)
   const [loading, setLoading] = useState(projectPath !== "")
-  const [exporting, setExporting] = useState<ManuscriptExportFormat | null>(null)
   const [records, setRecords] = useState<readonly ManuscriptExportRecord[]>([])
-  const [folderName, setFolderName] = useState("exports")
-  const [baseName, setBaseName] = useState("complete-novel")
-  const [pendingOverwrite, setPendingOverwrite] = useState<ManuscriptExportFormat | null>(null)
-
-  // 范围与选项配置
-  const [startChapterInput, setStartChapterInput] = useState("")
-  const [endChapterInput, setEndChapterInput] = useState("")
-  const [includeDrafts, setIncludeDrafts] = useState(false)
-  const [firstLineIndent, setFirstLineIndent] = useState(true)
-  const [includeBom, setIncludeBom] = useState(true)
-
-  // 单章精细排版 PDF 弹窗状态
   const [selectedSingleChapterPath, setSelectedSingleChapterPath] = useState("")
-  const [singlePdfDialog, setSinglePdfDialog] = useState<{
-    open: boolean
-    title: string
-    chapterPath: string
-    paragraphs: string[]
-  }>({ open: false, title: "", chapterPath: "", paragraphs: [] })
-
-  const resolvedActions: Required<ExportCenterActions> = {
-    exportTxt: actions.exportTxt ?? DEFAULT_EXPORT_ACTIONS.exportTxt,
-    exportDocx: actions.exportDocx,
-    exportEpub: actions.exportEpub,
-    exportPdf: actions.exportPdf ?? DEFAULT_EXPORT_ACTIONS.exportPdf,
-  }
 
   useEffect(() => {
     if (projectPath === "") {
@@ -220,44 +289,53 @@ export function ExportCenterView({
     }
   }, [historyStore, projectPath])
 
-  const startChapter = parseOptionalPositiveInt(startChapterInput)
-  const endChapter = parseOptionalPositiveInt(endChapterInput)
-  const rangeInvalid =
-    startChapter !== null && endChapter !== null && startChapter > endChapter
-
-  const exportableCount = snapshot
-    ? snapshot.finalCount + (includeDrafts ? snapshot.draftCount : 0)
-    : 0
-  const canExport = snapshot !== null && exportableCount > 0 && !rangeInvalid && exporting === null
-
-  function buildScope(): ManuscriptExportScope {
-    const hasRange = startChapter !== null || endChapter !== null
-    return {
-      mode: hasRange ? "range" : "all",
-      startChapter,
-      endChapter,
-      includeDrafts,
-    }
+  return {
+    snapshot,
+    loading,
+    records,
+    setRecords,
+    selectedSingleChapterPath,
+    setSelectedSingleChapterPath,
   }
+}
+
+function useManuscriptExportRunner(params: {
+  projectPath: string
+  folderName: string
+  baseName: string
+  startChapter: number | null
+  endChapter: number | null
+  includeDrafts: boolean
+  firstLineIndent: boolean
+  includeBom: boolean
+  rangeInvalid: boolean
+  snapshot: ExportCenterSnapshot | null
+  resolvedActions: Required<ExportCenterActions>
+  historyStore: ManuscriptExportHistoryStore
+  fileExistsImpl: (path: string) => Promise<boolean>
+  setRecords: Dispatch<SetStateAction<readonly ManuscriptExportRecord[]>>
+}) {
+  const [exporting, setExporting] = useState<ManuscriptExportFormat | null>(null)
+  const [pendingOverwrite, setPendingOverwrite] = useState<ManuscriptExportFormat | null>(null)
 
   async function recordHistory(entry: ManuscriptExportHistoryEntry) {
     try {
-      const updated = await historyStore.append(projectPath, entry)
-      setRecords(sortHistoryDesc(updated))
+      const updated = await params.historyStore.append(params.projectPath, entry)
+      params.setRecords(sortHistoryDesc(updated))
     } catch (err) {
       void err
       // 落盘历史失败不覆盖本次导出反馈，仍保留内存展示
-      setRecords((current) => sortHistoryDesc([...current, entry]))
+      params.setRecords((current) => sortHistoryDesc([...current, entry]))
     }
   }
 
   async function handleExport(format: ManuscriptExportFormat, confirmed = false) {
-    if (exporting !== null || projectPath === "" || rangeInvalid) return
-    const exportPath = manuscriptExportPath(projectPath, folderName, baseName, format)
+    if (exporting !== null || params.projectPath === "" || params.rangeInvalid) return
+    const exportPath = manuscriptExportPath(params.projectPath, params.folderName, params.baseName, format)
     if (!confirmed) {
       let occupied = true
       try {
-        occupied = await fileExistsImpl(exportPath)
+        occupied = await params.fileExistsImpl(exportPath)
       } catch {
         occupied = true
       }
@@ -268,87 +346,40 @@ export function ExportCenterView({
     }
     setPendingOverwrite(null)
     setExporting(format)
-    const scope = buildScope()
+    const hasRange = params.startChapter !== null || params.endChapter !== null
+    const scope: ManuscriptExportScope = {
+      mode: hasRange ? "range" : "all",
+      startChapter: params.startChapter,
+      endChapter: params.endChapter,
+      includeDrafts: params.includeDrafts,
+    }
     const exportedAt = new Date().toISOString()
     const id = `${format}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     try {
-      let exportedPath = exportPath
-      let chapterCount = 0
-      let draftCount = 0
-      let success = false
-      let message = ""
-
-      if (format === "TXT") {
-        const res = await resolvedActions.exportTxt({
-          projectPath,
-          exportPath,
-          scope,
-          startChapter,
-          endChapter,
-          includeDrafts,
-          firstLineIndent,
-          includeBom,
-        })
-        exportedPath = res.exportedPath
-        chapterCount = res.chapterCount
-        draftCount = res.draftCount
-        success = res.success
-        message = res.message
-      } else if (format === "PDF") {
-        const res = await resolvedActions.exportPdf({
-          projectPath,
-          exportPath,
-          scope,
-          startChapter,
-          endChapter,
-          includeDrafts,
-        })
-        exportedPath = res.exportedPath
-        chapterCount = res.chapterCount
-        draftCount = res.draftCount
-        success = res.success
-        message = res.message
-      } else if (format === "DOCX") {
-        const res = await resolvedActions.exportDocx({
-          projectPath,
-          exportPath,
-          scope,
-          startChapter,
-          endChapter,
-          includeDrafts,
-        })
-        exportedPath = res.exportedPath
-        chapterCount = res.chapterCount
-        draftCount = includeDrafts ? (snapshot?.draftCount ?? 0) : 0
-        success = res.success
-        message = res.message
-      } else {
-        const res = await resolvedActions.exportEpub({
-          projectPath,
-          exportPath,
-          scope,
-          startChapter,
-          endChapter,
-          includeDrafts,
-        })
-        exportedPath = res.exportedPath
-        chapterCount = res.chapterCount
-        draftCount = includeDrafts ? (snapshot?.draftCount ?? 0) : 0
-        success = res.success
-        message = res.message
-      }
-
+      const outcome = await runManuscriptFormatExport({
+        format,
+        resolvedActions: params.resolvedActions,
+        projectPath: params.projectPath,
+        exportPath,
+        scope,
+        startChapter: params.startChapter,
+        endChapter: params.endChapter,
+        includeDrafts: params.includeDrafts,
+        firstLineIndent: params.firstLineIndent,
+        includeBom: params.includeBom,
+        snapshotDraftCount: params.snapshot?.draftCount ?? 0,
+      })
       await recordHistory({
         id,
         format,
-        path: exportedPath,
-        chapterCount,
-        draftCount,
-        includeDrafts,
-        startChapter,
-        endChapter,
-        success,
-        message,
+        path: outcome.exportedPath,
+        chapterCount: outcome.chapterCount,
+        draftCount: outcome.draftCount,
+        includeDrafts: params.includeDrafts,
+        startChapter: params.startChapter,
+        endChapter: params.endChapter,
+        success: outcome.success,
+        message: outcome.message,
         exportedAt,
       })
     } catch (err) {
@@ -358,9 +389,9 @@ export function ExportCenterView({
         path: exportPath,
         chapterCount: 0,
         draftCount: 0,
-        includeDrafts,
-        startChapter,
-        endChapter,
+        includeDrafts: params.includeDrafts,
+        startChapter: params.startChapter,
+        endChapter: params.endChapter,
         success: false,
         message: toErrorMessage(err),
         exportedAt,
@@ -370,19 +401,36 @@ export function ExportCenterView({
     }
   }
 
+  return { exporting, pendingOverwrite, setPendingOverwrite, handleExport }
+}
+
+function useChapterAndFolderActions(params: {
+  projectPath: string
+  snapshot: ExportCenterSnapshot | null
+  selectedSingleChapterPath: string
+  openLocation?: (path: string) => Promise<void>
+  t: TFunction
+}) {
+  const [singlePdfDialog, setSinglePdfDialog] = useState<SinglePdfDialogState>({
+    open: false,
+    title: "",
+    chapterPath: "",
+    paragraphs: [],
+  })
+
   async function handleOpenFolder(recordPath: string) {
     try {
-      if (openLocation) {
-        await openLocation(recordPath)
+      if (params.openLocation) {
+        await params.openLocation(recordPath)
         return
       }
       await openFileLocation(recordPath)
     } catch (primaryErr) {
       try {
-        await openProjectFolder(projectPath)
+        await openProjectFolder(params.projectPath)
       } catch (fallbackErr) {
         toast.error(
-          t("novel.exportCenter.openFolderFailed", {
+          params.t("novel.exportCenter.openFolderFailed", {
             message: toErrorMessage(fallbackErr || primaryErr),
             defaultValue: `无法打开导出目录：${toErrorMessage(fallbackErr || primaryErr)}`,
           }),
@@ -392,13 +440,13 @@ export function ExportCenterView({
   }
 
   async function handleOpenSingleChapterPdf() {
-    if (!snapshot || !projectPath) return
-    const target = snapshot.finalChapters.find((ch) => ch.path === selectedSingleChapterPath)
-      ?? snapshot.finalChapters[0]
+    if (!params.snapshot || !params.projectPath) return
+    const target = params.snapshot.finalChapters.find((ch) => ch.path === params.selectedSingleChapterPath)
+      ?? params.snapshot.finalChapters[0]
     if (!target) return
     const fullPath = isAbsolutePath(target.path)
       ? normalizePath(target.path)
-      : `${normalizePath(projectPath).replace(/\/+$/, "")}/${normalizePath(target.path).replace(/^\/+/, "")}`
+      : `${normalizePath(params.projectPath).replace(/\/+$/, "")}/${normalizePath(target.path).replace(/^\/+/, "")}`
     try {
       const raw = await readFile(fullPath)
       const { body } = parseFrontmatter(raw)
@@ -414,13 +462,60 @@ export function ExportCenterView({
       })
     } catch (err) {
       toast.error(
-        t("novel.exportCenter.readChapterFailed", {
+        params.t("novel.exportCenter.readChapterFailed", {
           message: toErrorMessage(err),
           defaultValue: `读取章节内容失败：${toErrorMessage(err)}`,
         }),
       )
     }
   }
+
+  return { singlePdfDialog, setSinglePdfDialog, handleOpenFolder, handleOpenSingleChapterPdf }
+}
+
+export function ExportCenterView({
+  projectPath,
+  actions = DEFAULT_EXPORT_ACTIONS,
+  historyStore = DEFAULT_HISTORY_STORE,
+  fileExists: fileExistsImpl = fileExists,
+  pickDirectory: pickDirectoryImpl,
+  openLocation,
+}: ExportCenterViewProps) {
+  const { t } = useTranslation()
+  const {
+    snapshot,
+    loading,
+    records,
+    setRecords,
+    selectedSingleChapterPath,
+    setSelectedSingleChapterPath,
+  } = useExportCenterData(projectPath, historyStore)
+  const [folderName, setFolderName] = useState("exports")
+  const [baseName, setBaseName] = useState("complete-novel")
+  const [startChapterInput, setStartChapterInput] = useState("")
+  const [endChapterInput, setEndChapterInput] = useState("")
+  const [includeDrafts, setIncludeDrafts] = useState(false)
+  const [firstLineIndent, setFirstLineIndent] = useState(true)
+  const [includeBom, setIncludeBom] = useState(true)
+
+  const resolvedActions: Required<ExportCenterActions> = {
+    exportTxt: actions.exportTxt ?? DEFAULT_EXPORT_ACTIONS.exportTxt,
+    exportDocx: actions.exportDocx,
+    exportEpub: actions.exportEpub,
+    exportPdf: actions.exportPdf ?? DEFAULT_EXPORT_ACTIONS.exportPdf,
+  }
+  const startChapter = parseOptionalPositiveInt(startChapterInput)
+  const endChapter = parseOptionalPositiveInt(endChapterInput)
+  const rangeInvalid = startChapter !== null && endChapter !== null && startChapter > endChapter
+  const exportableCount = snapshot ? snapshot.finalCount + (includeDrafts ? snapshot.draftCount : 0) : 0
+  const { exporting, pendingOverwrite, setPendingOverwrite, handleExport } = useManuscriptExportRunner({
+    projectPath, folderName, baseName, startChapter, endChapter, includeDrafts,
+    firstLineIndent, includeBom, rangeInvalid, snapshot, resolvedActions,
+    historyStore, fileExistsImpl, setRecords,
+  })
+  const canExport = snapshot !== null && exportableCount > 0 && !rangeInvalid && exporting === null
+  const { singlePdfDialog, setSinglePdfDialog, handleOpenFolder, handleOpenSingleChapterPdf } =
+    useChapterAndFolderActions({ projectPath, snapshot, selectedSingleChapterPath, openLocation, t })
 
   return (
     <section data-testid="export-center-view" className="flex flex-col gap-3 p-4">
@@ -434,7 +529,6 @@ export function ExportCenterView({
             "将书稿导出为 TXT、Word、EPUB 或 PDF 阅读文件；导出仅读取章节内容，不会改写正式正文或状态。项目数据备份请前往备份恢复页面。",
         })}
       </p>
-
       {loading ? (
         <p data-testid="export-center-loading" className="flex items-center gap-1 text-xs text-muted-foreground">
           <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -446,400 +540,546 @@ export function ExportCenterView({
         </p>
       ) : (
         <>
-          <div data-testid="export-center-status" className="rounded-md border border-border bg-background px-3 py-2">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-              <span>
-                {t("novel.exportCenter.finalCountLabel", { defaultValue: "已定稿章节：" })}
-                <span data-testid="export-center-count" className="font-medium text-foreground">
-                  {snapshot.finalCount}
-                </span>{" "}
-                章
-              </span>
-              <span>
-                {t("novel.exportCenter.draftCountLabel", { defaultValue: "草稿章节：" })}
-                <span data-testid="export-center-draft-count" className="font-medium text-foreground">
-                  {snapshot.draftCount}
-                </span>{" "}
-                章
-              </span>
-              {snapshot.minChapter !== null && snapshot.maxChapter !== null ? (
-                <span>
-                  {t("novel.exportCenter.chapterSpan", {
-                    min: snapshot.minChapter,
-                    max: snapshot.maxChapter,
-                    defaultValue: `章节号范围：第 ${snapshot.minChapter} - ${snapshot.maxChapter} 章`,
-                  })}
-                </span>
-              ) : null}
-              {snapshot.totalWords > 0 ? (
-                <span>
-                  {t("novel.exportCenter.totalWords", {
-                    words: snapshot.totalWords.toLocaleString(),
-                    defaultValue: `约 ${snapshot.totalWords.toLocaleString()} 字`,
-                  })}
-                </span>
-              ) : null}
-            </div>
-            {exportableCount === 0 ? (
-              <p data-testid="export-center-no-chapters" className="mt-1 text-xs text-muted-foreground">
-                {snapshot.draftCount > 0
-                  ? t("novel.exportCenter.noFinalHasDrafts", {
-                      defaultValue:
-                        "暂无已定稿章节；可先将章节标记为已定稿，或勾选下方「包含未定稿草稿（仅供审阅）」后再导出。",
-                    })
-                  : t("novel.exportCenter.noChapters", {
-                      defaultValue: "暂无可导出的已定稿章节（章节目录缺失或尚无终稿章节），导出按钮已禁用。",
-                    })}
-              </p>
-            ) : null}
-          </div>
-
-          {/* 导出配置区：目录/文件名 + 章节范围 + 草稿开关 + TXT 选项 */}
-          <div className="flex flex-col gap-2.5 rounded-md border border-border bg-background px-3 py-2.5 text-xs">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-1.5 text-muted-foreground">
-                <Label htmlFor="export-folder-name" className="text-xs font-normal text-muted-foreground">
-                  {t("novel.exportCenter.folderLabel", { defaultValue: "目录" })}
-                </Label>
-                <input
-                  id="export-folder-name"
-                  data-testid="export-folder-name"
-                  value={folderName}
-                  onChange={(event) => {
-                    setFolderName(event.target.value)
-                    setPendingOverwrite(null)
-                  }}
-                  className="w-32 rounded border border-border bg-background px-2 py-1 text-foreground"
-                />
-                <button
-                  type="button"
-                  data-testid="export-pick-directory"
-                  className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
-                  onClick={() =>
-                    void (async () => {
-                      try {
-                        const pick = pickDirectoryImpl ?? (await import("@/lib/platform")).pickDirectory
-                        const dir = await pick()
-                        if (dir) {
-                          setFolderName(dir)
-                          setPendingOverwrite(null)
-                        }
-                      } catch {
-                        /* 目录选择取消/失败时静默保留手输目录 */
-                      }
-                    })()
-                  }
-                >
-                  {t("novel.exportCenter.pickDirectory", { defaultValue: "选择…" })}
-                </button>
-              </div>
-              <div className="flex items-center gap-1.5 text-muted-foreground">
-                <Label htmlFor="export-file-name" className="text-xs font-normal text-muted-foreground">
-                  {t("novel.exportCenter.fileNameLabel", { defaultValue: "文件名" })}
-                </Label>
-                <input
-                  id="export-file-name"
-                  data-testid="export-file-name"
-                  value={baseName}
-                  onChange={(event) => {
-                    setBaseName(event.target.value)
-                    setPendingOverwrite(null)
-                  }}
-                  className="w-40 rounded border border-border bg-background px-2 py-1 text-foreground"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 border-t border-border/50 pt-2">
-              <div className="flex items-center gap-1.5">
-                <Label htmlFor="export-start-chapter" className="text-xs font-normal text-muted-foreground">
-                  {t("novel.exportCenter.startChapter", { defaultValue: "起始章号" })}
-                </Label>
-                <input
-                  id="export-start-chapter"
-                  data-testid="export-start-chapter"
-                  type="number"
-                  min={1}
-                  placeholder={t("novel.exportCenter.allPlaceholder", { defaultValue: "全部" })}
-                  value={startChapterInput}
-                  onChange={(e) => setStartChapterInput(e.target.value)}
-                  className="w-20 rounded border border-border bg-background px-2 py-1 text-foreground"
-                />
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Label htmlFor="export-end-chapter" className="text-xs font-normal text-muted-foreground">
-                  {t("novel.exportCenter.endChapter", { defaultValue: "结束章号" })}
-                </Label>
-                <input
-                  id="export-end-chapter"
-                  data-testid="export-end-chapter"
-                  type="number"
-                  min={1}
-                  placeholder={t("novel.exportCenter.allPlaceholder", { defaultValue: "全部" })}
-                  value={endChapterInput}
-                  onChange={(e) => setEndChapterInput(e.target.value)}
-                  className="w-20 rounded border border-border bg-background px-2 py-1 text-foreground"
-                />
-              </div>
-              <div className="flex items-center gap-1.5">
-                <input
-                  id="export-include-drafts"
-                  data-testid="export-include-drafts"
-                  type="checkbox"
-                  checked={includeDrafts}
-                  onChange={(e) => setIncludeDrafts(e.target.checked)}
-                  className="rounded border-border"
-                />
-                <Label htmlFor="export-include-drafts" className="cursor-pointer text-xs font-normal text-foreground">
-                  {t("novel.exportCenter.includeDrafts", { defaultValue: "包含未定稿草稿（标明【草稿】）" })}
-                </Label>
-              </div>
-            </div>
-
-            {rangeInvalid ? (
-              <p role="alert" data-testid="export-range-error" className="text-xs text-destructive">
-                {t("novel.exportCenter.rangeInvalid", { defaultValue: "起始章号不能大于结束章号，请修正后再导出。" })}
-              </p>
-            ) : null}
-
-            {includeDrafts ? (
-              <div
-                role="alert"
-                data-testid="export-include-drafts-alert"
-                className="flex items-center gap-1.5 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground"
-              >
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>
-                  {t("novel.exportCenter.includeDraftsWarning", {
-                    defaultValue: "当前包含未定稿章节，导出仅供审阅，不会改变章节正式状态。",
-                  })}
-                </span>
-              </div>
-            ) : null}
-
-            <div className="flex flex-wrap items-center gap-4 border-t border-border/50 pt-2 text-muted-foreground">
-              <span className="font-medium text-foreground">
-                {t("novel.exportCenter.txtOptionsLabel", { defaultValue: "TXT 选项：" })}
-              </span>
-              <div className="flex items-center gap-1.5">
-                <input
-                  id="export-txt-indent"
-                  data-testid="export-txt-indent"
-                  type="checkbox"
-                  checked={firstLineIndent}
-                  onChange={(e) => setFirstLineIndent(e.target.checked)}
-                  className="rounded border-border"
-                />
-                <Label htmlFor="export-txt-indent" className="cursor-pointer text-xs font-normal text-muted-foreground">
-                  {t("novel.exportCenter.txtFirstLineIndent", { defaultValue: "段首空两格缩进" })}
-                </Label>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <input
-                  id="export-txt-bom"
-                  data-testid="export-txt-bom"
-                  type="checkbox"
-                  checked={includeBom}
-                  onChange={(e) => setIncludeBom(e.target.checked)}
-                  className="rounded border-border"
-                />
-                <Label htmlFor="export-txt-bom" className="cursor-pointer text-xs font-normal text-muted-foreground">
-                  {t("novel.exportCenter.txtIncludeBom", { defaultValue: "写入 UTF-8 BOM（兼容记事本）" })}
-                </Label>
-              </div>
-            </div>
-          </div>
-
-          <p className="text-xs text-muted-foreground" data-testid="export-target-path">
-            {t("novel.exportCenter.targetPathHint", {
-              docxPath: manuscriptExportPath(projectPath, folderName, baseName, "DOCX"),
-              epubPath: manuscriptExportPath(projectPath, folderName, baseName, "EPUB"),
-              defaultValue: `将按格式写入 ${manuscriptExportPath(projectPath, folderName, baseName, "DOCX")} / ${manuscriptExportPath(projectPath, folderName, baseName, "EPUB")} 等路径，同名文件会先要求确认。`,
-            })}
-          </p>
-
-          {pendingOverwrite !== null ? (
-            <div data-testid="export-overwrite-confirm" className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2">
-              <p className="text-xs text-foreground">
-                已有同名文件，继续会覆盖 {manuscriptExportPath(projectPath, folderName, baseName, pendingOverwrite)}
-              </p>
-              <button
-                type="button"
-                data-testid="export-overwrite-confirm-button"
-                className="rounded border border-border px-2 py-1 text-xs"
-                onClick={() => void handleExport(pendingOverwrite, true)}
-              >
-                {t("novel.exportCenter.confirmOverwrite", { defaultValue: "确认覆盖" })}
-              </button>
-              <button
-                type="button"
-                className="rounded border border-border px-2 py-1 text-xs"
-                onClick={() => setPendingOverwrite(null)}
-              >
-                {t("common.cancel", { defaultValue: "取消" })}
-              </button>
-            </div>
-          ) : null}
-
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              data-testid="export-txt-button"
-              disabled={!canExport}
-              onClick={() => void handleExport("TXT")}
-              className="rounded border border-border px-3 py-1.5 text-xs hover:bg-accent disabled:opacity-50"
-            >
-              {exporting === "TXT"
-                ? t("novel.exportCenter.exportingTxt", { defaultValue: "正在导出 TXT…" })
-                : t("novel.exportCenter.exportTxt", { defaultValue: "导出 TXT（.txt）" })}
-            </button>
-            <button
-              type="button"
-              data-testid="export-docx-button"
-              disabled={!canExport}
-              onClick={() => void handleExport("DOCX")}
-              className="rounded border border-border px-3 py-1.5 text-xs hover:bg-accent disabled:opacity-50"
-            >
-              {exporting === "DOCX"
-                ? t("novel.exportCenter.exportingDocx", { defaultValue: "正在导出 Word…" })
-                : t("novel.exportCenter.exportDocx", { defaultValue: "导出 Word（.docx）" })}
-            </button>
-            <button
-              type="button"
-              data-testid="export-epub-button"
-              disabled={!canExport}
-              onClick={() => void handleExport("EPUB")}
-              className="rounded border border-border px-3 py-1.5 text-xs hover:bg-accent disabled:opacity-50"
-            >
-              {exporting === "EPUB"
-                ? t("novel.exportCenter.exportingEpub", { defaultValue: "正在导出 EPUB…" })
-                : t("novel.exportCenter.exportEpub", { defaultValue: "导出 EPUB（.epub）" })}
-            </button>
-            <button
-              type="button"
-              data-testid="export-pdf-button"
-              disabled={!canExport}
-              onClick={() => void handleExport("PDF")}
-              className="rounded border border-border px-3 py-1.5 text-xs hover:bg-accent disabled:opacity-50"
-            >
-              {exporting === "PDF"
-                ? t("novel.exportCenter.exportingPdf", { defaultValue: "正在导出整本 PDF…" })
-                : t("novel.exportCenter.exportPdf", { defaultValue: "导出整本 PDF（.pdf）" })}
-            </button>
-          </div>
-
-          {/* 单章精选 PDF 精细排版入口 */}
-          {snapshot.finalChapters.length > 0 ? (
-            <div
-              data-testid="export-single-pdf-card"
-              className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs"
-            >
-              <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <Label htmlFor="export-single-chapter-select" className="text-xs font-medium text-foreground">
-                {t("novel.exportCenter.singleChapterPdfLabel", { defaultValue: "单章 PDF 导出（精细排版）：" })}
-              </Label>
-              <select
-                id="export-single-chapter-select"
-                data-testid="export-single-chapter-select"
-                value={selectedSingleChapterPath}
-                onChange={(e) => setSelectedSingleChapterPath(e.target.value)}
-                className="max-w-xs rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
-              >
-                {snapshot.finalChapters.map((ch) => (
-                  <option key={ch.path} value={ch.path}>
-                    {`第 ${ch.chapterNumber} 章 · ${ch.title}`}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                data-testid="export-single-pdf-button"
-                onClick={() => void handleOpenSingleChapterPdf()}
-                className="rounded border border-border px-2.5 py-1 text-xs hover:bg-accent"
-              >
-                {t("novel.exportCenter.openSinglePdf", { defaultValue: "导出该章 PDF…" })}
-              </button>
-            </div>
-          ) : null}
-
-          <div className="rounded-md border border-border bg-background px-3 py-2">
-            <p className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-              <History className="h-3.5 w-3.5" aria-hidden="true" />
-              {t("novel.exportCenter.historyTitle", {
-                count: records.length,
-                defaultValue: `导出历史记录（持久保存，共 ${records.length} 条）`,
-              })}
-            </p>
-            {records.length === 0 ? (
-              <p data-testid="export-history-empty" className="mt-1 text-xs text-muted-foreground">
-                {t("novel.exportCenter.historyEmpty", { defaultValue: "暂无导出记录" })}
-              </p>
-            ) : (
-              <ul data-testid="export-history-list" className="mt-1.5 flex flex-col gap-1.5">
-                {records.map((record) => (
-                  <li
-                    key={record.id}
-                    data-testid={`export-record-${record.success ? "success" : "failure"}`}
-                    className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
-                  >
-                    <span className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground">{record.format}</span>
-                    <span className="font-mono text-foreground">{record.path}</span>
-                    <span>
-                      {record.success
-                        ? t("novel.exportCenter.recordSuccess", {
-                            count: record.chapterCount,
-                            defaultValue: `成功（${record.chapterCount} 章）`,
-                          })
-                        : t("novel.exportCenter.recordFailure", {
-                            message: record.message,
-                            defaultValue: `失败：${record.message}`,
-                          })}
-                    </span>
-                    {record.includeDrafts ? (
-                      <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[11px] text-warning-foreground">
-                        {t("novel.exportCenter.recordIncludedDrafts", { defaultValue: "含草稿" })}
-                      </span>
-                    ) : null}
-                    {record.success ? (
-                      <button
-                        type="button"
-                        data-testid="export-open-folder-button"
-                        onClick={() => void handleOpenFolder(record.path)}
-                        className="ml-auto inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-accent"
-                      >
-                        <FolderOpen className="h-3 w-3" aria-hidden="true" />
-                        {t("novel.exportCenter.openFolder", { defaultValue: "打开所在文件夹" })}
-                      </button>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          <Dialog
-            open={singlePdfDialog.open}
+          <ExportStatusSummary snapshot={snapshot} exportableCount={exportableCount} t={t} />
+          <ExportConfigPanel
+            folderName={folderName}
+            baseName={baseName}
+            startChapterInput={startChapterInput}
+            endChapterInput={endChapterInput}
+            includeDrafts={includeDrafts}
+            firstLineIndent={firstLineIndent}
+            includeBom={includeBom}
+            rangeInvalid={rangeInvalid}
+            pickDirectoryImpl={pickDirectoryImpl}
+            onFolderNameChange={(value) => {
+              setFolderName(value)
+              setPendingOverwrite(null)
+            }}
+            onBaseNameChange={(value) => {
+              setBaseName(value)
+              setPendingOverwrite(null)
+            }}
+            onStartChapterChange={setStartChapterInput}
+            onEndChapterChange={setEndChapterInput}
+            onIncludeDraftsChange={setIncludeDrafts}
+            onFirstLineIndentChange={setFirstLineIndent}
+            onIncludeBomChange={setIncludeBom}
+            t={t}
+          />
+          <ExportActionsSection
+            projectPath={projectPath}
+            folderName={folderName}
+            baseName={baseName}
+            pendingOverwrite={pendingOverwrite}
+            canExport={canExport}
+            exporting={exporting}
+            onExport={(format, confirmed) => void handleExport(format, confirmed)}
+            onCancelOverwrite={() => setPendingOverwrite(null)}
+            t={t}
+          />
+          <ExportSinglePdfCard
+            snapshot={snapshot}
+            selectedSingleChapterPath={selectedSingleChapterPath}
+            onSelectChapter={setSelectedSingleChapterPath}
+            onOpenSingleChapterPdf={() => void handleOpenSingleChapterPdf()}
+            t={t}
+          />
+          <ExportHistorySection
+            records={records}
+            onOpenFolder={(recordPath) => void handleOpenFolder(recordPath)}
+            t={t}
+          />
+          <ExportSinglePdfModal
+            projectPath={projectPath}
+            dialog={singlePdfDialog}
             onOpenChange={(open) => setSinglePdfDialog((prev) => ({ ...prev, open }))}
-          >
-            <DialogContent className="max-w-xl">
-              <DialogHeader>
-                <DialogTitle>
-                  {t("novel.exportCenter.singlePdfDialogTitle", {
-                    title: singlePdfDialog.title,
-                    defaultValue: `单章精细 PDF 导出 · ${singlePdfDialog.title}`,
-                  })}
-                </DialogTitle>
-              </DialogHeader>
-              <PdfExportDialog
-                projectPath={projectPath}
-                title={singlePdfDialog.title}
-                paragraphs={singlePdfDialog.paragraphs}
-                chapterPath={singlePdfDialog.chapterPath}
-              />
-            </DialogContent>
-          </Dialog>
+            t={t}
+          />
         </>
       )}
     </section>
+  )
+}
+
+function ExportStatusSummary({
+  snapshot,
+  exportableCount,
+  t,
+}: {
+  snapshot: ExportCenterSnapshot
+  exportableCount: number
+  t: TFunction
+}) {
+  return (
+    <div data-testid="export-center-status" className="rounded-md border border-border bg-background px-3 py-2">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <span>
+          {t("novel.exportCenter.finalCountLabel", { defaultValue: "已定稿章节：" })}
+          <span data-testid="export-center-count" className="font-medium text-foreground">
+            {snapshot.finalCount}
+          </span>{" "}
+          章
+        </span>
+        <span>
+          {t("novel.exportCenter.draftCountLabel", { defaultValue: "草稿章节：" })}
+          <span data-testid="export-center-draft-count" className="font-medium text-foreground">
+            {snapshot.draftCount}
+          </span>{" "}
+          章
+        </span>
+        {snapshot.minChapter !== null && snapshot.maxChapter !== null ? (
+          <span>
+            {t("novel.exportCenter.chapterSpan", {
+              min: snapshot.minChapter,
+              max: snapshot.maxChapter,
+              defaultValue: `章节号范围：第 ${snapshot.minChapter} - ${snapshot.maxChapter} 章`,
+            })}
+          </span>
+        ) : null}
+        {snapshot.totalWords > 0 ? (
+          <span>
+            {t("novel.exportCenter.totalWords", {
+              words: snapshot.totalWords.toLocaleString(),
+              defaultValue: `约 ${snapshot.totalWords.toLocaleString()} 字`,
+            })}
+          </span>
+        ) : null}
+      </div>
+      {exportableCount === 0 ? (
+        <p data-testid="export-center-no-chapters" className="mt-1 text-xs text-muted-foreground">
+          {snapshot.draftCount > 0
+            ? t("novel.exportCenter.noFinalHasDrafts", {
+                defaultValue:
+                  "暂无已定稿章节；可先将章节标记为已定稿，或勾选下方「包含未定稿草稿（仅供审阅）」后再导出。",
+              })
+            : t("novel.exportCenter.noChapters", {
+                defaultValue: "暂无可导出的已定稿章节（章节目录缺失或尚无终稿章节），导出按钮已禁用。",
+              })}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+function ExportConfigPanel(props: {
+  folderName: string
+  baseName: string
+  startChapterInput: string
+  endChapterInput: string
+  includeDrafts: boolean
+  firstLineIndent: boolean
+  includeBom: boolean
+  rangeInvalid: boolean
+  pickDirectoryImpl?: () => Promise<string | null>
+  onFolderNameChange: (value: string) => void
+  onBaseNameChange: (value: string) => void
+  onStartChapterChange: (value: string) => void
+  onEndChapterChange: (value: string) => void
+  onIncludeDraftsChange: (checked: boolean) => void
+  onFirstLineIndentChange: (checked: boolean) => void
+  onIncludeBomChange: (checked: boolean) => void
+  t: TFunction
+}) {
+  const {
+    folderName, baseName, startChapterInput, endChapterInput, includeDrafts,
+    firstLineIndent, includeBom, rangeInvalid, pickDirectoryImpl,
+    onFolderNameChange, onBaseNameChange, onStartChapterChange, onEndChapterChange,
+    onIncludeDraftsChange, onFirstLineIndentChange, onIncludeBomChange, t,
+  } = props
+  return (
+    <div className="flex flex-col gap-2.5 rounded-md border border-border bg-background px-3 py-2.5 text-xs">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex items-center gap-1.5 text-muted-foreground">
+          <Label htmlFor="export-folder-name" className="text-xs font-normal text-muted-foreground">
+            {t("novel.exportCenter.folderLabel", { defaultValue: "目录" })}
+          </Label>
+          <input
+            id="export-folder-name"
+            data-testid="export-folder-name"
+            value={folderName}
+            onChange={(event) => onFolderNameChange(event.target.value)}
+            className="w-32 rounded border border-border bg-background px-2 py-1 text-foreground"
+          />
+          <button
+            type="button"
+            data-testid="export-pick-directory"
+            className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
+            onClick={() =>
+              void (async () => {
+                try {
+                  const pick = pickDirectoryImpl ?? (await import("@/lib/platform")).pickDirectory
+                  const dir = await pick()
+                  if (dir) onFolderNameChange(dir)
+                } catch {
+                  /* 目录选择取消/失败时静默保留手输目录 */
+                }
+              })()
+            }
+          >
+            {t("novel.exportCenter.pickDirectory", { defaultValue: "选择…" })}
+          </button>
+        </div>
+        <div className="flex items-center gap-1.5 text-muted-foreground">
+          <Label htmlFor="export-file-name" className="text-xs font-normal text-muted-foreground">
+            {t("novel.exportCenter.fileNameLabel", { defaultValue: "文件名" })}
+          </Label>
+          <input
+            id="export-file-name"
+            data-testid="export-file-name"
+            value={baseName}
+            onChange={(event) => onBaseNameChange(event.target.value)}
+            className="w-40 rounded border border-border bg-background px-2 py-1 text-foreground"
+          />
+        </div>
+      </div>
+      <ExportScopeAndTxtOptions
+        startChapterInput={startChapterInput}
+        endChapterInput={endChapterInput}
+        includeDrafts={includeDrafts}
+        firstLineIndent={firstLineIndent}
+        includeBom={includeBom}
+        rangeInvalid={rangeInvalid}
+        onStartChapterChange={onStartChapterChange}
+        onEndChapterChange={onEndChapterChange}
+        onIncludeDraftsChange={onIncludeDraftsChange}
+        onFirstLineIndentChange={onFirstLineIndentChange}
+        onIncludeBomChange={onIncludeBomChange}
+        t={t}
+      />
+    </div>
+  )
+}
+
+function ExportScopeAndTxtOptions(props: {
+  startChapterInput: string
+  endChapterInput: string
+  includeDrafts: boolean
+  firstLineIndent: boolean
+  includeBom: boolean
+  rangeInvalid: boolean
+  onStartChapterChange: (value: string) => void
+  onEndChapterChange: (value: string) => void
+  onIncludeDraftsChange: (checked: boolean) => void
+  onFirstLineIndentChange: (checked: boolean) => void
+  onIncludeBomChange: (checked: boolean) => void
+  t: TFunction
+}) {
+  const {
+    startChapterInput, endChapterInput, includeDrafts, firstLineIndent, includeBom,
+    rangeInvalid, onStartChapterChange, onEndChapterChange, onIncludeDraftsChange,
+    onFirstLineIndentChange, onIncludeBomChange, t,
+  } = props
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-3 border-t border-border/50 pt-2">
+        <div className="flex items-center gap-1.5">
+          <Label htmlFor="export-start-chapter" className="text-xs font-normal text-muted-foreground">
+            {t("novel.exportCenter.startChapter", { defaultValue: "起始章号" })}
+          </Label>
+          <input
+            id="export-start-chapter"
+            data-testid="export-start-chapter"
+            type="number"
+            min={1}
+            placeholder={t("novel.exportCenter.allPlaceholder", { defaultValue: "全部" })}
+            value={startChapterInput}
+            onChange={(e) => onStartChapterChange(e.target.value)}
+            className="w-20 rounded border border-border bg-background px-2 py-1 text-foreground"
+          />
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Label htmlFor="export-end-chapter" className="text-xs font-normal text-muted-foreground">
+            {t("novel.exportCenter.endChapter", { defaultValue: "结束章号" })}
+          </Label>
+          <input
+            id="export-end-chapter"
+            data-testid="export-end-chapter"
+            type="number"
+            min={1}
+            placeholder={t("novel.exportCenter.allPlaceholder", { defaultValue: "全部" })}
+            value={endChapterInput}
+            onChange={(e) => onEndChapterChange(e.target.value)}
+            className="w-20 rounded border border-border bg-background px-2 py-1 text-foreground"
+          />
+        </div>
+        <div className="flex items-center gap-1.5">
+          <input
+            id="export-include-drafts"
+            data-testid="export-include-drafts"
+            type="checkbox"
+            checked={includeDrafts}
+            onChange={(e) => onIncludeDraftsChange(e.target.checked)}
+            className="rounded border-border"
+          />
+          <Label htmlFor="export-include-drafts" className="cursor-pointer text-xs font-normal text-foreground">
+            {t("novel.exportCenter.includeDrafts", { defaultValue: "包含未定稿草稿（标明【草稿】）" })}
+          </Label>
+        </div>
+      </div>
+      {rangeInvalid ? (
+        <p role="alert" data-testid="export-range-error" className="text-xs text-destructive">
+          {t("novel.exportCenter.rangeInvalid", { defaultValue: "起始章号不能大于结束章号，请修正后再导出。" })}
+        </p>
+      ) : null}
+      {includeDrafts ? (
+        <div
+          role="alert"
+          data-testid="export-include-drafts-alert"
+          className="flex items-center gap-1.5 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            {t("novel.exportCenter.includeDraftsWarning", {
+              defaultValue: "当前包含未定稿章节，导出仅供审阅，不会改变章节正式状态。",
+            })}
+          </span>
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-4 border-t border-border/50 pt-2 text-muted-foreground">
+        <span className="font-medium text-foreground">
+          {t("novel.exportCenter.txtOptionsLabel", { defaultValue: "TXT 选项：" })}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <input
+            id="export-txt-indent"
+            data-testid="export-txt-indent"
+            type="checkbox"
+            checked={firstLineIndent}
+            onChange={(e) => onFirstLineIndentChange(e.target.checked)}
+            className="rounded border-border"
+          />
+          <Label htmlFor="export-txt-indent" className="cursor-pointer text-xs font-normal text-muted-foreground">
+            {t("novel.exportCenter.txtFirstLineIndent", { defaultValue: "段首空两格缩进" })}
+          </Label>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <input
+            id="export-txt-bom"
+            data-testid="export-txt-bom"
+            type="checkbox"
+            checked={includeBom}
+            onChange={(e) => onIncludeBomChange(e.target.checked)}
+            className="rounded border-border"
+          />
+          <Label htmlFor="export-txt-bom" className="cursor-pointer text-xs font-normal text-muted-foreground">
+            {t("novel.exportCenter.txtIncludeBom", { defaultValue: "写入 UTF-8 BOM（兼容记事本）" })}
+          </Label>
+        </div>
+      </div>
+    </>
+  )
+}
+
+function ExportActionsSection(props: {
+  projectPath: string
+  folderName: string
+  baseName: string
+  pendingOverwrite: ManuscriptExportFormat | null
+  canExport: boolean
+  exporting: ManuscriptExportFormat | null
+  onExport: (format: ManuscriptExportFormat, confirmed?: boolean) => void
+  onCancelOverwrite: () => void
+  t: TFunction
+}) {
+  const {
+    projectPath, folderName, baseName, pendingOverwrite,
+    canExport, exporting, onExport, onCancelOverwrite, t,
+  } = props
+  return (
+    <>
+      <p className="text-xs text-muted-foreground" data-testid="export-target-path">
+        {t("novel.exportCenter.targetPathHint", {
+          docxPath: manuscriptExportPath(projectPath, folderName, baseName, "DOCX"),
+          epubPath: manuscriptExportPath(projectPath, folderName, baseName, "EPUB"),
+          defaultValue: `将按格式写入 ${manuscriptExportPath(projectPath, folderName, baseName, "DOCX")} / ${manuscriptExportPath(projectPath, folderName, baseName, "EPUB")} 等路径，同名文件会先要求确认。`,
+        })}
+      </p>
+      {pendingOverwrite !== null ? (
+        <div data-testid="export-overwrite-confirm" className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2">
+          <p className="text-xs text-foreground">
+            已有同名文件，继续会覆盖 {manuscriptExportPath(projectPath, folderName, baseName, pendingOverwrite)}
+          </p>
+          <button
+            type="button"
+            data-testid="export-overwrite-confirm-button"
+            className="rounded border border-border px-2 py-1 text-xs"
+            onClick={() => onExport(pendingOverwrite, true)}
+          >
+            {t("novel.exportCenter.confirmOverwrite", { defaultValue: "确认覆盖" })}
+          </button>
+          <button
+            type="button"
+            className="rounded border border-border px-2 py-1 text-xs"
+            onClick={onCancelOverwrite}
+          >
+            {t("common.cancel", { defaultValue: "取消" })}
+          </button>
+        </div>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        {EXPORT_FORMAT_BUTTONS.map((btn) => (
+          <button
+            key={btn.format}
+            type="button"
+            data-testid={btn.testId}
+            disabled={!canExport}
+            onClick={() => onExport(btn.format)}
+            className="rounded border border-border px-3 py-1.5 text-xs hover:bg-accent disabled:opacity-50"
+          >
+            {exporting === btn.format
+              ? t(btn.exportingKey, { defaultValue: btn.exportingDefault })
+              : t(btn.labelKey, { defaultValue: btn.labelDefault })}
+          </button>
+        ))}
+      </div>
+    </>
+  )
+}
+
+function ExportSinglePdfCard({
+  snapshot,
+  selectedSingleChapterPath,
+  onSelectChapter,
+  onOpenSingleChapterPdf,
+  t,
+}: {
+  snapshot: ExportCenterSnapshot
+  selectedSingleChapterPath: string
+  onSelectChapter: (path: string) => void
+  onOpenSingleChapterPdf: () => void
+  t: TFunction
+}) {
+  if (snapshot.finalChapters.length === 0) return null
+  return (
+    <div
+      data-testid="export-single-pdf-card"
+      className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs"
+    >
+      <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <Label htmlFor="export-single-chapter-select" className="text-xs font-medium text-foreground">
+        {t("novel.exportCenter.singleChapterPdfLabel", { defaultValue: "单章 PDF 导出（精细排版）：" })}
+      </Label>
+      <select
+        id="export-single-chapter-select"
+        data-testid="export-single-chapter-select"
+        value={selectedSingleChapterPath}
+        onChange={(e) => onSelectChapter(e.target.value)}
+        className="max-w-xs rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
+      >
+        {snapshot.finalChapters.map((ch) => (
+          <option key={ch.path} value={ch.path}>
+            {`第 ${ch.chapterNumber} 章 · ${ch.title}`}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        data-testid="export-single-pdf-button"
+        onClick={onOpenSingleChapterPdf}
+        className="rounded border border-border px-2.5 py-1 text-xs hover:bg-accent"
+      >
+        {t("novel.exportCenter.openSinglePdf", { defaultValue: "导出该章 PDF…" })}
+      </button>
+    </div>
+  )
+}
+
+function ExportHistorySection({
+  records,
+  onOpenFolder,
+  t,
+}: {
+  records: readonly ManuscriptExportRecord[]
+  onOpenFolder: (path: string) => void
+  t: TFunction
+}) {
+  return (
+    <div className="rounded-md border border-border bg-background px-3 py-2">
+      <p className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+        <History className="h-3.5 w-3.5" aria-hidden="true" />
+        {t("novel.exportCenter.historyTitle", {
+          count: records.length,
+          defaultValue: `导出历史记录（持久保存，共 ${records.length} 条）`,
+        })}
+      </p>
+      {records.length === 0 ? (
+        <p data-testid="export-history-empty" className="mt-1 text-xs text-muted-foreground">
+          {t("novel.exportCenter.historyEmpty", { defaultValue: "暂无导出记录" })}
+        </p>
+      ) : (
+        <ul data-testid="export-history-list" className="mt-1.5 flex flex-col gap-1.5">
+          {records.map((record) => (
+            <li
+              key={record.id}
+              data-testid={`export-record-${record.success ? "success" : "failure"}`}
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
+            >
+              <span className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground">{record.format}</span>
+              <span className="font-mono text-foreground">{record.path}</span>
+              <span>
+                {record.success
+                  ? t("novel.exportCenter.recordSuccess", {
+                      count: record.chapterCount,
+                      defaultValue: `成功（${record.chapterCount} 章）`,
+                    })
+                  : t("novel.exportCenter.recordFailure", {
+                      message: record.message,
+                      defaultValue: `失败：${record.message}`,
+                    })}
+              </span>
+              {record.includeDrafts ? (
+                <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[11px] text-warning-foreground">
+                  {t("novel.exportCenter.recordIncludedDrafts", { defaultValue: "含草稿" })}
+                </span>
+              ) : null}
+              {record.success ? (
+                <button
+                  type="button"
+                  data-testid="export-open-folder-button"
+                  onClick={() => onOpenFolder(record.path)}
+                  className="ml-auto inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-accent"
+                >
+                  <FolderOpen className="h-3 w-3" aria-hidden="true" />
+                  {t("novel.exportCenter.openFolder", { defaultValue: "打开所在文件夹" })}
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function ExportSinglePdfModal({
+  projectPath,
+  dialog,
+  onOpenChange,
+  t,
+}: {
+  projectPath: string
+  dialog: SinglePdfDialogState
+  onOpenChange: (open: boolean) => void
+  t: TFunction
+}) {
+  return (
+    <Dialog open={dialog.open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-xl">
+        <DialogHeader>
+          <DialogTitle>
+            {t("novel.exportCenter.singlePdfDialogTitle", {
+              title: dialog.title,
+              defaultValue: `单章精细 PDF 导出 · ${dialog.title}`,
+            })}
+          </DialogTitle>
+        </DialogHeader>
+        <PdfExportDialog
+          projectPath={projectPath}
+          title={dialog.title}
+          paragraphs={dialog.paragraphs}
+          chapterPath={dialog.chapterPath}
+        />
+      </DialogContent>
+    </Dialog>
   )
 }

@@ -1044,4 +1044,45 @@ describe("narrativeEventsToGraph（MIG-003 event-causality 接 graph）", () => 
   it("INVOLVES 已注册 NOVEL_RELATION_LABELS", () => {
     expect(NOVEL_RELATION_LABELS.INVOLVES).toBe("涉及")
   })
+
+  it("writeSnapshotToWiki 与 writePatchFieldsToWiki 在实体路径解析失败时触发 onFailure 并跳过失败项", async () => {
+    fsMocks.createDirectory.mockResolvedValue(undefined)
+    fsMocks.fileExists.mockRejectedValueOnce(new Error("snap entity stat error")).mockResolvedValue(false)
+    fsMocks.writeFileAtomic.mockResolvedValue(undefined)
+    const snapFailures: unknown[] = []
+    const writtenSnap = await writeSnapshotToWiki(
+      "E:/Novel",
+      mkSnapshot({ characters: ["林烬", "沈微"] }),
+      (err) => snapFailures.push(err),
+    )
+    expect(snapFailures.length).toBeGreaterThanOrEqual(1)
+    expect(writtenSnap.length).toBeGreaterThanOrEqual(1)
+
+    fsMocks.fileExists.mockRejectedValueOnce(new Error("patch entity stat error")).mockResolvedValue(false)
+    const patchFailures: unknown[] = []
+    const patch: WikiUpdatePatch = {
+      sharedWiki: true,
+      entries: [
+        {
+          entryId: "character:林烬",
+          entryType: "character",
+          title: "林烬",
+          mergeStrategy: "merge-by-entry-id",
+          fields: { status: "存活" },
+          sources: [{ chapterNumber: 1, snapshotId: "ch-0001" }],
+        },
+        {
+          entryId: "character:沈微",
+          entryType: "character",
+          title: "沈微",
+          mergeStrategy: "merge-by-entry-id",
+          fields: { status: "安全" },
+          sources: [{ chapterNumber: 1, snapshotId: "ch-0001" }],
+        },
+      ],
+    }
+    const writtenPatch = await writePatchFieldsToWiki("E:/Novel", patch, (err) => patchFailures.push(err))
+    expect(patchFailures.length).toBeGreaterThanOrEqual(1)
+    expect(writtenPatch.length).toBeGreaterThanOrEqual(1)
+  })
 })

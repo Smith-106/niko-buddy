@@ -205,15 +205,231 @@ function buildConsensusActivity(trace: ConsensusTrace): AgentActivityEvent {
   }
 }
 
+const RUN_CHAPTER_WORKFLOW_DESCRIPTION = [
+  "运行小说章节写作工作流。用于生成、续写、改写或润色章节。",
+  "调用后会读取项目上下文、生成写作任务书、生成正文，并按当前模式执行审稿、返修和去AI味。",
+  "正文由本工具直接交付给用户，调用成功后本轮任务即结束：不要复述、改写或补充正文。",
+  "一次调用只处理一章；保存到项目文件仍需要写入工具和用户确认。",
+].join("\n")
+
+const RUN_CHAPTER_WORKFLOW_PARAMETERS: Tool["parameters"] = {
+  intent: {
+    type: "string",
+    description: "章节任务类型：write_chapter、continue_chapter、rewrite_chapter 或 polish_chapter。",
+    enum: ["write_chapter", "continue_chapter", "rewrite_chapter", "polish_chapter"],
+  },
+  userRequest: {
+    type: "string",
+    description: "用户原始章节写作请求，必须完整保留。",
+    required: true,
+  },
+  chapterNumber: {
+    type: "integer",
+    description: "目标章节号，无法确定时可以省略。",
+  },
+  workflowMode: {
+    type: "string",
+    description: "执行强度：fast、standard 或 strict。省略时使用当前 AI 会话模式。",
+    enum: ["fast", "standard", "strict"],
+  },
+  planBlueprint: {
+    type: "string",
+    description:
+      "本轮/上一轮的章节计划原文（模型自拟，未经用户确认）。若存在，可完整透传作为写作参考；它不是用户确认的强制约束，与正文或大纲冲突时以大纲与用户请求为准。",
+  },
+}
+
+function mapWorkflowEventType(eventType: string): AgentToolEvent["type"] {
+  if (eventType === "started") return "call_started"
+  if (eventType === "error" || eventType === "failed") return "error"
+  if (eventType === "cancelled") return "cancelled"
+  if (eventType === "approval_required") return "approval_required"
+  return "result"
+}
+
+async function resolveWorkflowExecutionSetup(
+  rawParams: Record<string, unknown>,
+  options: RunChapterWorkflowToolOptions,
+) {
+  const params = normalizeParams(rawParams)
+  const rawUserRequest = params.userRequest
+  const userRequest = typeof rawUserRequest === "string" ? rawUserRequest.trim() : undefined
+  if (!userRequest) return null
+
+  // F07（R04=a）+ RVF-01：章节计划原文进生成链，优先级：
+  //   显式工具参数 params.planBlueprint > options.getPlanBlueprint?.()（会话层兜底）。
+  // 两者都缺 → undefined（生成链零行为变更）；不 trim、不改写。
+  // 它是**模型自拟**的文本（未经用户确认）：提示词侧来源缺省也是 "model"，
+  // 因此它不会被标成「用户已确认的强制约束」（RVF-01）。
+  // RV-03：唯一的「改写」是来源校验——超过 PLAN_BLUEPRINT_MAX_CHARS 视为不可信，
+  // 截断并加显式标记，保证传给生成链（deep-chapter-prompts 的 planBlueprintSection）
+  // 的计划永不超长，也不会被标成「必须原样执行」的残缺权威文本。
+  const planBlueprint = normalizePlanBlueprint(params.planBlueprint ?? options.getPlanBlueprint?.())
+  // RVF-03 + R2 提升：在调用 runDeepChapterGeneration 之前解析结构化章号，
+  // 模型省略 chapterNumber 时自动回退至装配层结构化章号，同时保留计划落盘的冲突拒绝语义。
+  const rawChapterNumber = params.chapterNumber
+  const planChapterNumber = resolvePlanChapterNumber(
+    toNumber(rawChapterNumber),
+    toNumber(options.getFallbackParams?.().chapterNumber),
+    Boolean(planBlueprint),
+  )
+  if (planBlueprint && planChapterNumber !== undefined) {
+    try {
+      // source 缺省 "model"：本工具写入的永远是模型自拟文本，不得升格成用户确认。
+      await saveConfirmedPlan(options.projectPath, planChapterNumber, planBlueprint)
+    } catch (error) {
+      console.warn("[run-chapter-workflow] 计划持久化失败（非致命，不阻断生成）:", error)
+    }
+  }
+  const effectiveChapterNumber =
+    typeof rawChapterNumber === "number" ? rawChapterNumber : planChapterNumber
+  // ISS-20260709-033: novelConfig 注入优先（getNovelConfig），缺省回退原惰性
+  // store 读取（向后兼容，行为等价）。
+  const injectedNovelConfig = options.getNovelConfig
+    ? options.getNovelConfig()
+    : getWikiStorePort().getState().novelConfig
+  const workflowConfig = options.projectPath
+    ? await loadWorkflowConfig(options.projectPath).catch(() => null)
+    : null
+  // DEBT-20261108-01 + W4-03：先应用项目级 .novel/workflow-config.json 覆写，
+  // 再尊重显式 workflowMode（两者均缺省/standard 时原引用直通，P0 Consistency 不可关闭）。
+  const novelConfig = resolveEffectiveWorkflowNovelConfig(
+    injectedNovelConfig,
+    workflowConfig,
+    params.workflowMode,
+  )
+  return { userRequest, planBlueprint, effectiveChapterNumber, novelConfig }
+}
+
+function createDeepChapterCallbacks(params: {
+  options: RunChapterWorkflowToolOptions
+  isDraftMode: boolean
+  signal?: AbortSignal
+  context?: ToolExecutionContext
+  onPendingFinalContent: (body: string) => void
+}): RunDeepChapterCallbacks {
+  const { options, isDraftMode, signal, context, onPendingFinalContent } = params
+  const emitToolEvent = context?.onToolEvent ?? options.onToolEvent
+  const emitActivityEvent = context?.onActivityEvent ?? options.onActivityEvent
+  const emitRequestTrace = context?.onRequestTrace
+  let thinkingSeq = 0
+
+  return {
+    // 终稿直接交付给会话，避免外层模型再复述一遍正文。
+    // 履约修复会再次触发，后一次覆盖前一次。
+    onFinalContent: (content) => {
+      if (signal?.aborted) return
+      const body = content.trim()
+      if (!body) return
+      if (isDraftMode) {
+        onPendingFinalContent(body)
+      } else {
+        context?.onFinalContent?.(body)
+      }
+    },
+    // G3：深章阶段产出进主控阶段观测（content 截断 240 字，与 trace 同口径，R-08）。
+    // 未注入 onActivityEvent 时 optional chaining 直接跳过，零副作用。
+    onThinking: (content) => {
+      const body = content.trim()
+      if (!body) return
+      const timestamp = Date.now()
+      thinkingSeq += 1
+      emitActivityEvent?.({
+        id: `run_chapter_workflow:thinking:${timestamp}:${thinkingSeq}`,
+        stageId: "run_chapter_workflow",
+        kind: "stage_output",
+        title: "深章阶段产出",
+        content: body.length > 240 ? `${body.slice(0, 240)}…` : body,
+        timestamp,
+      })
+    },
+    onWorkflowEvent: (event) => {
+      if (!emitToolEvent) return
+      const shortId = event.id.replace(/^deep_chapter:/, "") || event.name
+      const callId = context?.callId ? `${context.callId}:${shortId}` : event.id
+      emitToolEvent({
+        type: mapWorkflowEventType(event.type),
+        callId,
+        parentCallId: context?.callId,
+        name: event.name,
+        params: event.params ?? (event.title ? { title: event.title } : {}),
+        result: event.result,
+        preview: event.preview,
+        timestamp: event.timestamp ?? Date.now(),
+      })
+    },
+    onActivityEvent: emitActivityEvent,
+    onRequestTrace: emitRequestTrace,
+  }
+}
+
+async function persistDraftIfApplicable(params: {
+  options: RunChapterWorkflowToolOptions
+  effectiveChapterNumber: number | undefined
+  userRequest: string
+  result: DeepChapterGenerationResult
+  pendingFinalContent: string
+  signal?: AbortSignal
+  context?: ToolExecutionContext
+}): Promise<string> {
+  const { options, effectiveChapterNumber, userRequest, result, pendingFinalContent, signal, context } = params
+  const finalBody = result.finalContent?.trim() ?? ""
+  if (!options.draftMode || !options.projectPath || signal?.aborted || !finalBody) {
+    return ""
+  }
+  const draftChapterName = effectiveChapterNumber !== undefined
+    ? `第${effectiveChapterNumber}章`
+    : userRequest.slice(0, 30) || "未命名章节"
+  const gates = result.decisionGates
+  let adoptionGate: DraftGateStatus | undefined
+  if (gates?.consistency && gates?.anti_ai && gates?.quality) {
+    adoptionGate = decideDraftAdoptionGate(gates, {
+      reviewed: result.finalConsistencyReviewed === true,
+      partial: result.partial,
+      manualReviewRequired: result.manualReviewRequired,
+    })
+  }
+  const persistDraft = options.writeDraft ?? defaultWriteDraft
+  let draftReceipt = ""
+  try {
+    const savedDraft = await persistDraft(options.projectPath, draftChapterName, result.finalContent, {
+      partial: Boolean(result.partial),
+      ...(adoptionGate ? { adoptionGate } : {}),
+      sourceConversationId: options.sourceConversationId ?? "main-control:run_chapter_workflow",
+      ...(options.sourceMessageId ? { sourceMessageId: options.sourceMessageId } : {}),
+    })
+    draftReceipt = `已生成章节草稿「${draftChapterName}」，等待确认保存。\n草稿ID: ${savedDraft.id}\n字数：${result.finalContent.length}字`
+  } catch (draftError) {
+    throw Object.assign(
+      new Error(`草稿写入失败：${toErrorMessage(draftError)}`),
+      { cause: draftError },
+    )
+  }
+  if (pendingFinalContent && !signal?.aborted) {
+    context?.onFinalContent?.(pendingFinalContent)
+  }
+  return draftReceipt
+}
+
+function formatChapterWorkflowResult(result: DeepChapterGenerationResult, draftReceipt: string): string {
+  const withReport = result as { executionReport?: string; planCompliance?: string }
+  return [
+    "章节工作流完成。",
+    draftReceipt,
+    `是否返修：${result.revised ? "是" : "否"}`,
+    `任务书：${result.taskBrief}`,
+    withReport.executionReport ? `执行报告：\n${withReport.executionReport}` : "",
+    withReport.planCompliance ? `计划履约度：\n${withReport.planCompliance}` : "",
+    "",
+    "最终正文：",
+    result.finalContent,
+  ].filter((line) => line !== "").join("\n")
+}
+
 export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOptions): Tool {
   return {
     name: "run_chapter_workflow",
-    description: [
-      "运行小说章节写作工作流。用于生成、续写、改写或润色章节。",
-      "调用后会读取项目上下文、生成写作任务书、生成正文，并按当前模式执行审稿、返修和去AI味。",
-      "正文由本工具直接交付给用户，调用成功后本轮任务即结束：不要复述、改写或补充正文。",
-      "一次调用只处理一章；保存到项目文件仍需要写入工具和用户确认。",
-    ].join("\n"),
+    description: RUN_CHAPTER_WORKFLOW_DESCRIPTION,
     category: "action",
     permission: "auto",
     executeTimeoutMs: 0,
@@ -233,162 +449,41 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
       if (planBlueprint) params.planBlueprint = planBlueprint
       return params
     },
-    parameters: {
-      intent: {
-        type: "string",
-        description: "章节任务类型：write_chapter、continue_chapter、rewrite_chapter 或 polish_chapter。",
-        enum: ["write_chapter", "continue_chapter", "rewrite_chapter", "polish_chapter"],
-      },
-      userRequest: {
-        type: "string",
-        description: "用户原始章节写作请求，必须完整保留。",
-        required: true,
-      },
-      chapterNumber: {
-        type: "integer",
-        description: "目标章节号，无法确定时可以省略。",
-      },
-      workflowMode: {
-        type: "string",
-        description: "执行强度：fast、standard 或 strict。省略时使用当前 AI 会话模式。",
-        enum: ["fast", "standard", "strict"],
-      },
-      planBlueprint: {
-        type: "string",
-        description:
-          "本轮/上一轮的章节计划原文（模型自拟，未经用户确认）。若存在，可完整透传作为写作参考；它不是用户确认的强制约束，与正文或大纲冲突时以大纲与用户请求为准。",
-      },
-    },
+    parameters: RUN_CHAPTER_WORKFLOW_PARAMETERS,
     async execute(rawParams, signal, context?: ToolExecutionContext) {
-      const params = normalizeParams(rawParams)
-      const rawUserRequest = params.userRequest
-      const userRequest = typeof rawUserRequest === "string" ? rawUserRequest.trim() : undefined
-      if (!userRequest) {
+      const setup = await resolveWorkflowExecutionSetup(rawParams, options)
+      if (!setup) {
         return "错误：缺少 userRequest，无法运行章节工作流。"
       }
-
-      // F07（R04=a）+ RVF-01：章节计划原文进生成链，优先级：
-      //   显式工具参数 params.planBlueprint > options.getPlanBlueprint?.()（会话层兜底）。
-      // 两者都缺 → undefined（生成链零行为变更）；不 trim、不改写。
-      // 它是**模型自拟**的文本（未经用户确认）：提示词侧来源缺省也是 "model"，
-      // 因此它不会被标成「用户已确认的强制约束」（RVF-01）。
-      // RV-03：唯一的「改写」是来源校验——超过 PLAN_BLUEPRINT_MAX_CHARS 视为不可信，
-      // 截断并加显式标记，保证传给生成链（deep-chapter-prompts 的 planBlueprintSection）
-      // 的计划永不超长，也不会被标成「必须原样执行」的残缺权威文本。
-      const planBlueprint = normalizePlanBlueprint(params.planBlueprint ?? options.getPlanBlueprint?.())
-      // RVF-03 + R2 提升：在调用 runDeepChapterGeneration 之前解析结构化章号，
-      // 模型省略 chapterNumber 时自动回退至装配层结构化章号，同时保留计划落盘的冲突拒绝语义。
-      const rawChapterNumber = params.chapterNumber
-      const planChapterNumber = resolvePlanChapterNumber(
-        toNumber(rawChapterNumber),
-        toNumber(options.getFallbackParams?.().chapterNumber),
-        Boolean(planBlueprint),
-      )
-      if (planBlueprint && planChapterNumber !== undefined) {
-        try {
-          // source 缺省 "model"：本工具写入的永远是模型自拟文本，不得升格成用户确认。
-          await saveConfirmedPlan(options.projectPath, planChapterNumber, planBlueprint)
-        } catch (error) {
-          console.warn("[run-chapter-workflow] 计划持久化失败（非致命，不阻断生成）:", error)
-        }
-      }
-      const effectiveChapterNumber =
-        typeof rawChapterNumber === "number" ? rawChapterNumber : planChapterNumber
-      // ISS-20260709-033: novelConfig 注入优先（getNovelConfig），缺省回退原惰性
-      // store 读取（向后兼容，行为等价）。
-      const injectedNovelConfig = options.getNovelConfig
-        ? options.getNovelConfig()
-        : getWikiStorePort().getState().novelConfig
-      const workflowConfig = options.projectPath
-        ? await loadWorkflowConfig(options.projectPath).catch(() => null)
-        : null
-      // DEBT-20261108-01 + W4-03：先应用项目级 .novel/workflow-config.json 覆写，
-      // 再尊重显式 workflowMode（两者均缺省/standard 时原引用直通，P0 Consistency 不可关闭）。
-      const novelConfig = resolveEffectiveWorkflowNovelConfig(
-        injectedNovelConfig,
-        workflowConfig,
-        params.workflowMode,
-      )
       const isDraftMode = Boolean(options.draftMode && options.projectPath)
       const selectedSkillsPrompt = options.getSelectedSkillsPrompt?.()?.trim()
-      const emitToolEvent = context?.onToolEvent ?? options.onToolEvent
       const emitActivityEvent = context?.onActivityEvent ?? options.onActivityEvent
-      const emitRequestTrace = context?.onRequestTrace
       let pendingFinalContent = ""
-      let thinkingSeq = 0
       const result = await options.runDeepChapterGeneration(
         {
           projectPath: options.projectPath,
-          userRequest,
-          chapterNumber: effectiveChapterNumber,
+          userRequest: setup.userRequest,
+          chapterNumber: setup.effectiveChapterNumber,
           // F07: 已保存的章节计划原文（缺省 undefined → 生成链行为零变更；
           // 它是模型自拟文本，提示词侧按中性口径呈现，不冒充用户确认约束）。
-          planBlueprint,
+          planBlueprint: setup.planBlueprint,
           llmConfig: options.llmConfig,
-          novelConfig,
+          novelConfig: setup.novelConfig,
           // 55 号设计 W1-1 (54⑧ 收尾): 题材透传 (undefined → 生成链零行为变更)。
-          genre: novelConfig.genre,
+          genre: setup.novelConfig.genre,
           ...(selectedSkillsPrompt ? { skillsPrompt: selectedSkillsPrompt } : {}),
           // G3：阶段日志条件展开（缺省不含该键 → chat 路径行为逐字节不变，R-07）。
           ...(options.stageJournal ? { stageJournal: options.stageJournal } : {}),
         },
-        {
-          // 终稿直接交付给会话，避免外层模型再复述一遍正文。
-          // 履约修复会再次触发，后一次覆盖前一次。
-          onFinalContent: (content) => {
-            if (signal?.aborted) return
-            const body = content.trim()
-            if (!body) return
-            if (isDraftMode) {
-              pendingFinalContent = body
-            } else {
-              context?.onFinalContent?.(body)
-            }
+        createDeepChapterCallbacks({
+          options,
+          isDraftMode,
+          signal,
+          context,
+          onPendingFinalContent: (body) => {
+            pendingFinalContent = body
           },
-          // G3：深章阶段产出进主控阶段观测（content 截断 240 字，与 trace 同口径，R-08）。
-          // 未注入 onActivityEvent 时 optional chaining 直接跳过，零副作用。
-          onThinking: (content) => {
-            const body = content.trim()
-            if (!body) return
-            const timestamp = Date.now()
-            thinkingSeq += 1
-            emitActivityEvent?.({
-              id: `run_chapter_workflow:thinking:${timestamp}:${thinkingSeq}`,
-              stageId: "run_chapter_workflow",
-              kind: "stage_output",
-              title: "深章阶段产出",
-              content: body.length > 240 ? `${body.slice(0, 240)}…` : body,
-              timestamp,
-            })
-          },
-          onWorkflowEvent: (event) => {
-            if (!emitToolEvent) return
-            const shortId = event.id.replace(/^deep_chapter:/, "") || event.name
-            const callId = context?.callId ? `${context.callId}:${shortId}` : event.id
-            const type: AgentToolEvent["type"] =
-              event.type === "started"
-                ? "call_started"
-                : event.type === "error" || event.type === "failed"
-                  ? "error"
-                  : event.type === "cancelled"
-                    ? "cancelled"
-                    : event.type === "approval_required"
-                      ? "approval_required"
-                      : "result"
-            emitToolEvent({
-              type,
-              callId,
-              parentCallId: context?.callId,
-              name: event.name,
-              params: event.params ?? (event.title ? { title: event.title } : {}),
-              result: event.result,
-              preview: event.preview,
-              timestamp: event.timestamp ?? Date.now(),
-            })
-          },
-          onActivityEvent: emitActivityEvent,
-          onRequestTrace: emitRequestTrace,
-        },
+        }),
         undefined,
         signal,
         // RV-002 ①：共识轨迹也进同一 activities 通道（单模型 runner 忽略此参）。
@@ -396,57 +491,16 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
           emitActivityEvent?.(buildConsensusActivity(trace))
         },
       )
-
-      let draftReceipt = ""
-      const finalBody = result.finalContent?.trim() ?? ""
-      if (options.draftMode && options.projectPath && !signal?.aborted && finalBody) {
-        const draftChapterName = effectiveChapterNumber !== undefined
-          ? `第${effectiveChapterNumber}章`
-          : userRequest.slice(0, 30) || "未命名章节"
-        const gates = result.decisionGates
-        let adoptionGate: DraftGateStatus | undefined
-        if (gates?.consistency && gates?.anti_ai && gates?.quality) {
-          adoptionGate = decideDraftAdoptionGate(gates, {
-            reviewed: result.finalConsistencyReviewed === true,
-            partial: result.partial,
-            manualReviewRequired: result.manualReviewRequired,
-          })
-        }
-        const persistDraft = options.writeDraft ?? defaultWriteDraft
-        try {
-          const savedDraft = await persistDraft(options.projectPath, draftChapterName, result.finalContent, {
-            partial: Boolean(result.partial),
-            ...(adoptionGate ? { adoptionGate } : {}),
-            sourceConversationId: options.sourceConversationId ?? "main-control:run_chapter_workflow",
-            ...(options.sourceMessageId ? { sourceMessageId: options.sourceMessageId } : {}),
-          })
-          draftReceipt = `已生成章节草稿「${draftChapterName}」，等待确认保存。\n草稿ID: ${savedDraft.id}\n字数：${result.finalContent.length}字`
-        } catch (draftError) {
-          throw Object.assign(
-            new Error(`草稿写入失败：${toErrorMessage(draftError)}`),
-            { cause: draftError },
-          )
-        }
-        if (pendingFinalContent && !signal?.aborted) {
-          context?.onFinalContent?.(pendingFinalContent)
-        }
-      }
-
-      return [
-        "章节工作流完成。",
-        draftReceipt,
-        `是否返修：${result.revised ? "是" : "否"}`,
-        `任务书：${result.taskBrief}`,
-        "executionReport" in result && (result as { executionReport?: string }).executionReport
-          ? `执行报告：\n${(result as { executionReport?: string }).executionReport}`
-          : "",
-        "planCompliance" in result && (result as { planCompliance?: string }).planCompliance
-          ? `计划履约度：\n${(result as { planCompliance?: string }).planCompliance}`
-          : "",
-        "",
-        "最终正文：",
-        result.finalContent,
-      ].filter((line) => line !== "").join("\n")
+      const draftReceipt = await persistDraftIfApplicable({
+        options,
+        effectiveChapterNumber: setup.effectiveChapterNumber,
+        userRequest: setup.userRequest,
+        result,
+        pendingFinalContent,
+        signal,
+        context,
+      })
+      return formatChapterWorkflowResult(result, draftReceipt)
     },
   }
 }

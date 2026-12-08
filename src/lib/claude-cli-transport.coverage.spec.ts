@@ -1215,6 +1215,38 @@ describe("abort-race coverage", () => {
     expect(cb.onDone).toHaveBeenCalledTimes(1)
     expect(cb.onError).not.toHaveBeenCalled()
   })
+
+  it("settles cleanly if signal.aborted flips true during done listener setup without firing abort", async () => {
+    let signalAborted = false
+    let listenCall = 0
+    mocks.listen.mockImplementation(async () => {
+      listenCall += 1
+      if (listenCall === 2) {
+        signalAborted = true
+      }
+      return noopUnlisten
+    })
+    mocks.invoke.mockResolvedValue(undefined)
+    const cb = callbacks()
+    const fakeSignal = {
+      get aborted() {
+        return signalAborted
+      },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as AbortSignal
+
+    const streamPromise = streamClaudeCodeCli(
+      claudeCliConfig(),
+      [{ role: "user", content: "aborted during done listen" }],
+      cb,
+      fakeSignal,
+    )
+    await expect(streamPromise).resolves.toBeUndefined()
+    expect(cb.onDone).toHaveBeenCalledTimes(1)
+    expect(cb.onError).not.toHaveBeenCalled()
+    expect(mocks.invoke.mock.calls.some(([c]) => c === "claude_cli_spawn")).toBe(false)
+  })
 })
 
 describe("non-Error and stringify edge cases", () => {

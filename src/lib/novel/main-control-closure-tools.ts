@@ -771,17 +771,13 @@ async function emitDraftReviewTelemetry(
   )
 }
 
-/**
- * 构建主控 Agent 闭环 3 项确认式写工具：`workflow_settle_arc`、`draft_record_review`、`export_book`。
- */
-export function createMainControlClosureTools(
+function buildWorkflowSettleArcTool(
   projectPath: string,
   deps?: Partial<MainControlClosureToolDeps>,
-): Tool[] {
+): Tool {
   const expectedProjectPath = deps?.expectedProjectPath
   const maxOutputChars = deps?.maxOutputChars
-
-  const workflowSettleArcTool: Tool = {
+  return {
     name: "workflow_settle_arc",
     description:
       "需确认弧/卷末结算写入（对应 MCP workflow.settle_arc）：将弧审阅/弧摘要/卷摘要/完本标记原子写入 .novel/status.json 与 .novel/segment-summaries.json，绝不修改正式章节。",
@@ -803,22 +799,16 @@ export function createMainControlClosureTools(
       userExpectationMet: { type: "boolean", description: "完结门控（可选证据项）：用户启动预期是否相符" },
     },
     generatePreview: async (params) => {
-      const root = assertStage2ProjectPath(
-        projectPath,
-        "workflow_settle_arc",
-        expectedProjectPath,
-      )
+      const root = assertStage2ProjectPath(projectPath, "workflow_settle_arc", expectedProjectPath)
       const parsed = parseSettleArcParams(params)
+      const hasSegmentWrite =
+        parsed.arcSummary !== undefined ||
+        parsed.volumeSummary !== undefined ||
+        parsed.arcReviewNotes !== undefined
       const lines = [
         "即将执行弧/卷末结算（尚未写入磁盘）：",
         `- 目标项目：${root}`,
-        `- 落盘文件：${root}/.novel/status.json${
-          parsed.arcSummary !== undefined ||
-          parsed.volumeSummary !== undefined ||
-          parsed.arcReviewNotes !== undefined
-            ? ` + ${root}/.novel/segment-summaries.json`
-            : ""
-        }`,
+        `- 落盘文件：${root}/.novel/status.json${hasSegmentWrite ? ` + ${root}/.novel/segment-summaries.json` : ""}`,
       ]
       if (parsed.chapterNumber !== undefined) lines.push(`- 章节号：第 ${parsed.chapterNumber} 章`)
       if (parsed.volumeNumber !== undefined) lines.push(`- 卷号：第 ${parsed.volumeNumber} 卷`)
@@ -843,8 +833,96 @@ export function createMainControlClosureTools(
       }
     },
   }
+}
 
-  const draftRecordReviewTool: Tool = {
+async function executeDraftRecordReview(
+  projectPath: string,
+  params: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+  deps?: Partial<MainControlClosureToolDeps>,
+): Promise<string> {
+  const root = assertStage2ProjectPath(projectPath, "draft_record_review", deps?.expectedProjectPath)
+  const parsed = parseDraftRecordReviewRequest(params)
+  const draftManager = await import("./draft-manager")
+  const draft = deps?.readDraft
+    ? await deps.readDraft(root, parsed.draftId)
+    : deps?.listDrafts
+      ? (await deps.listDrafts(root)).find((d) => d.id === parsed.draftId) ?? null
+      : (await draftManager.listChapterDrafts(root)).find((d) => d.id === parsed.draftId) ?? null
+
+  if (!draft) {
+    throw new Error(`找不到草稿：${parsed.draftId}`)
+  }
+  if (draft.status !== "draft") {
+    throw new Error(
+      `DRAFT_NOT_REVIEWABLE: 草稿 ${parsed.draftId} 当前状态为 ${draft.status}，仅允许审阅 status="draft" 的草稿`,
+    )
+  }
+
+  const { computeCheckpointDigest } = await import("./checkpoint-digest")
+  const actualSha256 = (await computeCheckpointDigest(draft.content)).toLowerCase()
+  if (parsed.expectedSha256 && actualSha256 !== parsed.expectedSha256) {
+    throw new Error(
+      `DRAFT_SHA256_MISMATCH: 草稿 ${parsed.draftId} 正文校验和不匹配（期望 ${parsed.expectedSha256}，实际 ${actualSha256}）`,
+    )
+  }
+
+  const chapterNumber = draftManager.readDraftChapterNumber(draft.chapterName)
+  const isolatedInput: IsolatedDraftReviewInput = {
+    projectPath: root,
+    draftId: draft.id,
+    chapterName: draft.chapterName,
+    ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+    content: draft.content,
+    bodySha256: actualSha256,
+    ...(parsed.focusNotes !== undefined ? { focusNotes: parsed.focusNotes } : {}),
+    ...(deps?.llmConfig ? { llmConfig: deps.llmConfig } : {}),
+    ...(signal ? { signal } : {}),
+  }
+
+  const verdict = deps?.runIsolatedReview
+    ? await deps.runIsolatedReview(isolatedInput)
+    : await runDefaultIsolatedReview(isolatedInput)
+
+  if (!verdict || verdict.isolatedContext !== true || verdict.writerHistoryIncluded !== false) {
+    throw new Error("draft_record_review: 独立评审未返回有效上下文隔离声明")
+  }
+  const validatedVerdict = parseIsolatedReviewLlmResponse(JSON.stringify(verdict))
+  const recordRunner =
+    deps?.runDraftRecordReview ??
+    (await import("@/lib/mcp/draft-record-review-tool")).runDraftRecordReview
+  const t0 = Date.now()
+  const reviewResult = await recordRunner(
+    root,
+    {
+      draftId: draft.id,
+      expectedSha256: actualSha256,
+      gates: validatedVerdict.gates,
+      ...(validatedVerdict.overallScore !== undefined ? { overallScore: validatedVerdict.overallScore } : {}),
+      ...(validatedVerdict.dimensionScores !== undefined ? { dimensionScores: validatedVerdict.dimensionScores } : {}),
+      ...(validatedVerdict.summary !== undefined ? { summary: validatedVerdict.summary } : {}),
+      ...(validatedVerdict.blockingIssues !== undefined ? { blockingIssues: validatedVerdict.blockingIssues } : {}),
+      reviewerRole: "isolated_reviewer",
+      autoArmEnabled: parsed.autoArmEnabled,
+    },
+    {
+      callerProfile: "reviewer",
+      ...(deps?.listDrafts ? { listDrafts: deps.listDrafts } : {}),
+      ...(deps?.readDraft ? { readDraft: deps.readDraft } : {}),
+    },
+  )
+  await emitDraftReviewTelemetry(root, t0, draft.chapterName, reviewResult, validatedVerdict.gates)
+  return formatMainControlMcpOutput(
+    { isolatedContext: true, writerHistoryIncluded: false, review: reviewResult },
+    deps?.maxOutputChars,
+  )
+}
+
+function buildDraftRecordReviewTool(
+  projectPath: string,
+  deps?: Partial<MainControlClosureToolDeps>,
+): Tool {
+  return {
     name: "draft_record_review",
     description:
       "需确认草稿独立审阅与门控写回（对应 MCP draft.record_review）：在零写手历史消息的独立评审上下文复核指定草稿并跑机械门控兜底，更新草稿评审门控，绝不自动采纳正文。",
@@ -866,11 +944,7 @@ export function createMainControlClosureTools(
       },
     },
     generatePreview: async (params) => {
-      const root = assertStage2ProjectPath(
-        projectPath,
-        "draft_record_review",
-        expectedProjectPath,
-      )
+      const root = assertStage2ProjectPath(projectPath, "draft_record_review", deps?.expectedProjectPath)
       const parsed = parseDraftRecordReviewRequest(params)
       const lines = [
         `即将启动独立上下文审阅草稿「${parsed.draftId}」（尚未写入磁盘）：`,
@@ -884,88 +958,90 @@ export function createMainControlClosureTools(
     },
     execute: async (params, signal) => {
       try {
-        const root = assertStage2ProjectPath(
-          projectPath,
-          "draft_record_review",
-          expectedProjectPath,
-        )
-        const parsed = parseDraftRecordReviewRequest(params)
-
-        const draftManager = await import("./draft-manager")
-        const draft = deps?.readDraft
-          ? await deps.readDraft(root, parsed.draftId)
-          : deps?.listDrafts
-            ? (await deps.listDrafts(root)).find((d) => d.id === parsed.draftId) ?? null
-            : (await draftManager.listChapterDrafts(root)).find((d) => d.id === parsed.draftId) ?? null
-
-        if (!draft) {
-          throw new Error(`找不到草稿：${parsed.draftId}`)
-        }
-        if (draft.status !== "draft") {
-          throw new Error(
-            `DRAFT_NOT_REVIEWABLE: 草稿 ${parsed.draftId} 当前状态为 ${draft.status}，仅允许审阅 status="draft" 的草稿`,
-          )
-        }
-
-        const { computeCheckpointDigest } = await import("./checkpoint-digest")
-        const actualSha256 = (await computeCheckpointDigest(draft.content)).toLowerCase()
-        if (parsed.expectedSha256 && actualSha256 !== parsed.expectedSha256) {
-          throw new Error(
-            `DRAFT_SHA256_MISMATCH: 草稿 ${parsed.draftId} 正文校验和不匹配（期望 ${parsed.expectedSha256}，实际 ${actualSha256}）`,
-          )
-        }
-
-        const chapterNumber = draftManager.readDraftChapterNumber(draft.chapterName)
-        const isolatedInput: IsolatedDraftReviewInput = {
-          projectPath: root,
-          draftId: draft.id,
-          chapterName: draft.chapterName,
-          ...(chapterNumber !== undefined ? { chapterNumber } : {}),
-          content: draft.content,
-          bodySha256: actualSha256,
-          ...(parsed.focusNotes !== undefined ? { focusNotes: parsed.focusNotes } : {}),
-          ...(deps?.llmConfig ? { llmConfig: deps.llmConfig } : {}),
-          ...(signal ? { signal } : {}),
-        }
-
-        const verdict = deps?.runIsolatedReview
-          ? await deps.runIsolatedReview(isolatedInput)
-          : await runDefaultIsolatedReview(isolatedInput)
-
-        if (!verdict || verdict.isolatedContext !== true || verdict.writerHistoryIncluded !== false) {
-          throw new Error("draft_record_review: 独立评审未返回有效上下文隔离声明")
-        }
-        const validatedVerdict = parseIsolatedReviewLlmResponse(JSON.stringify(verdict))
-        const recordRunner = deps?.runDraftRecordReview ?? (await import("@/lib/mcp/draft-record-review-tool")).runDraftRecordReview
-        const t0 = Date.now()
-        const reviewResult = await recordRunner(
-          root,
-          {
-            draftId: draft.id,
-            expectedSha256: actualSha256,
-            gates: validatedVerdict.gates,
-            ...(validatedVerdict.overallScore !== undefined ? { overallScore: validatedVerdict.overallScore } : {}),
-            ...(validatedVerdict.dimensionScores !== undefined ? { dimensionScores: validatedVerdict.dimensionScores } : {}),
-            ...(validatedVerdict.summary !== undefined ? { summary: validatedVerdict.summary } : {}),
-            ...(validatedVerdict.blockingIssues !== undefined ? { blockingIssues: validatedVerdict.blockingIssues } : {}),
-            reviewerRole: "isolated_reviewer",
-            autoArmEnabled: parsed.autoArmEnabled,
-          },
-          {
-            callerProfile: "reviewer",
-            ...(deps?.listDrafts ? { listDrafts: deps.listDrafts } : {}),
-            ...(deps?.readDraft ? { readDraft: deps.readDraft } : {}),
-          },
-        )
-        await emitDraftReviewTelemetry(root, t0, draft.chapterName, reviewResult, validatedVerdict.gates)
-        return formatMainControlMcpOutput({ isolatedContext: true, writerHistoryIncluded: false, review: reviewResult }, maxOutputChars)
+        return await executeDraftRecordReview(projectPath, params, signal, deps)
       } catch (err) {
         return `错误：draft_record_review 执行失败 - ${toErrorMessage(err)}`
       }
     },
   }
+}
 
-  const exportBookTool: Tool = {
+interface ExportBookOutcome {
+  format: ExportBookFormat
+  success?: boolean
+  message?: string
+  [key: string]: unknown
+}
+
+async function runExportBookFormat(
+  parsed: ParsedExportBookRequest,
+  deps?: Partial<MainControlClosureToolDeps>,
+): Promise<ExportBookOutcome> {
+  const exportMod = await import("./export")
+  const meta = parsed.title || parsed.author
+    ? {
+        ...(parsed.title ? { title: parsed.title } : {}),
+        ...(parsed.author ? { author: parsed.author } : {}),
+      }
+    : undefined
+
+  switch (parsed.format) {
+    case "txt": {
+      const runner = deps?.exportNovelTxt ?? exportMod.exportNovelTxt
+      const res = await runner({ projectPath: parsed.root, exportPath: parsed.exportPath, scope: parsed.scope })
+      return { format: "txt", ...res }
+    }
+    case "markdown": {
+      const runner = deps?.exportProject ?? exportMod.exportProject
+      const res = await runner({ projectPath: parsed.root, exportPath: parsed.exportPath, scope: parsed.scope })
+      return { format: "markdown", ...res }
+    }
+    case "pdf": {
+      const runner = deps?.exportNovelPdf ?? exportMod.exportNovelPdf
+      const res = await runner({
+        projectPath: parsed.root,
+        exportPath: parsed.exportPath,
+        scope: parsed.scope,
+        ...(parsed.title ? { title: parsed.title } : {}),
+        ...(parsed.author ? { author: parsed.author } : {}),
+      })
+      return { format: "pdf", ...res }
+    }
+    case "docx": {
+      const runner = deps?.exportNovelDocx ?? exportMod.exportNovelDocx
+      const res = await runner({ projectPath: parsed.root, exportPath: parsed.exportPath, scope: parsed.scope })
+      return { format: "docx", ...res }
+    }
+    case "epub": {
+      const runner = deps?.exportNovelEpub ?? exportMod.exportNovelEpub
+      const res = await runner({
+        projectPath: parsed.root,
+        exportPath: parsed.exportPath,
+        scope: parsed.scope,
+        ...(meta ? { meta } : {}),
+      })
+      return { format: "epub", ...res }
+    }
+    case "finalize": {
+      const runner = deps?.finalizeManuscript ?? exportMod.finalizeManuscript
+      const res = await runner({
+        projectPath: parsed.root,
+        exportDir: parsed.exportPath,
+        scope: parsed.scope,
+        ...(meta ? { meta } : {}),
+      })
+      return { format: "finalize", exportedPath: res.exportedDir, ...res }
+    }
+  }
+}
+
+function buildExportBookTool(
+  projectPath: string,
+  deps?: Partial<MainControlClosureToolDeps>,
+): Tool {
+  const expectedProjectPath = deps?.expectedProjectPath
+  const maxOutputChars = deps?.maxOutputChars
+  return {
     name: "export_book",
     description:
       "需确认书稿导出（沙箱受限）：在项目安全导出目录导出 TXT / Markdown / PDF / DOCX / EPUB 或定稿包，只读正式/作用域章节，绝不写入 .novel/QM/wiki/drafts。",
@@ -1014,99 +1090,7 @@ export function createMainControlClosureTools(
       const t0 = Date.now()
       try {
         const parsed = parseExportBookRequest(projectPath, params, expectedProjectPath)
-        const exportMod = await import("./export")
-
-        let outcome: {
-          format: ExportBookFormat
-          success?: boolean
-          message?: string
-          [key: string]: unknown
-        }
-        switch (parsed.format) {
-          case "txt": {
-            const runner = deps?.exportNovelTxt ?? exportMod.exportNovelTxt
-            const res = await runner({
-              projectPath: parsed.root,
-              exportPath: parsed.exportPath,
-              scope: parsed.scope,
-            })
-            outcome = { format: "txt", ...res }
-            break
-          }
-          case "markdown": {
-            const runner = deps?.exportProject ?? exportMod.exportProject
-            const res = await runner({
-              projectPath: parsed.root,
-              exportPath: parsed.exportPath,
-              scope: parsed.scope,
-            })
-            outcome = { format: "markdown", ...res }
-            break
-          }
-          case "pdf": {
-            const runner = deps?.exportNovelPdf ?? exportMod.exportNovelPdf
-            const res = await runner({
-              projectPath: parsed.root,
-              exportPath: parsed.exportPath,
-              scope: parsed.scope,
-              ...(parsed.title ? { title: parsed.title } : {}),
-              ...(parsed.author ? { author: parsed.author } : {}),
-            })
-            outcome = { format: "pdf", ...res }
-            break
-          }
-          case "docx": {
-            const runner = deps?.exportNovelDocx ?? exportMod.exportNovelDocx
-            const res = await runner({
-              projectPath: parsed.root,
-              exportPath: parsed.exportPath,
-              scope: parsed.scope,
-            })
-            outcome = { format: "docx", ...res }
-            break
-          }
-          case "epub": {
-            const runner = deps?.exportNovelEpub ?? exportMod.exportNovelEpub
-            const res = await runner({
-              projectPath: parsed.root,
-              exportPath: parsed.exportPath,
-              scope: parsed.scope,
-              ...(parsed.title || parsed.author
-                ? {
-                    meta: {
-                      ...(parsed.title ? { title: parsed.title } : {}),
-                      ...(parsed.author ? { author: parsed.author } : {}),
-                    },
-                  }
-                : {}),
-            })
-            outcome = { format: "epub", ...res }
-            break
-          }
-          case "finalize": {
-            const runner = deps?.finalizeManuscript ?? exportMod.finalizeManuscript
-            const res = await runner({
-              projectPath: parsed.root,
-              exportDir: parsed.exportPath,
-              scope: parsed.scope,
-              ...(parsed.title || parsed.author
-                ? {
-                    meta: {
-                      ...(parsed.title ? { title: parsed.title } : {}),
-                      ...(parsed.author ? { author: parsed.author } : {}),
-                    },
-                  }
-                : {}),
-            })
-            outcome = {
-              format: "finalize",
-              exportedPath: res.exportedDir,
-              ...res,
-            }
-            break
-          }
-        }
-
+        const outcome = await runExportBookFormat(parsed, deps)
         if (outcome.success === false) {
           const detail = typeof outcome.message === "string" && outcome.message.trim() ? outcome.message.trim() : "导出器返回失败"
           await emitClosureTelemetry(parsed.root, "src/lib/novel/export.ts", t0, false, `export_book:${parsed.format}`, "stage", "system", { payload: { stage: "deliver", format: parsed.format } })
@@ -1119,6 +1103,18 @@ export function createMainControlClosureTools(
       }
     },
   }
+}
 
-  return [workflowSettleArcTool, draftRecordReviewTool, exportBookTool]
+/**
+ * 构建主控 Agent 闭环 3 项确认式写工具：`workflow_settle_arc`、`draft_record_review`、`export_book`。
+ */
+export function createMainControlClosureTools(
+  projectPath: string,
+  deps?: Partial<MainControlClosureToolDeps>,
+): Tool[] {
+  return [
+    buildWorkflowSettleArcTool(projectPath, deps),
+    buildDraftRecordReviewTool(projectPath, deps),
+    buildExportBookTool(projectPath, deps),
+  ]
 }

@@ -90,11 +90,6 @@ type IngestChapterDependency = (
   options?: IngestChapterOptions,
 ) => Promise<IngestResult>
 
-function normalizeFullWidthDigits(value: string): string {
-  /* v8 ignore next */
-  return value.replace(/[０-９]/g, (char) => String(char.charCodeAt(0) - 0xff10))
-}
-
 export function parseChineseInteger(value: string): number | null {
   const normalized = value.replace(/两/g, "二").replace(/[零〇]/g, "")
   if (!normalized) return 0
@@ -119,18 +114,14 @@ export function parseChineseInteger(value: string): number | null {
   let total = 0
   let section = 0
   let number = 0
-  let hasValue = false
 
   for (const char of normalized) {
     if (digitMap[char] !== undefined) {
       number = digitMap[char]
-      hasValue = true
       continue
     }
     const unit = unitMap[char]
-    /* v8 ignore next */
     if (!unit) return null
-    hasValue = true
     if (unit === 10000) {
       section = (section + (number || 1)) * unit
       total += section
@@ -141,16 +132,14 @@ export function parseChineseInteger(value: string): number | null {
     number = 0
   }
 
-  const result = total + section + number
-  /* v8 ignore next */
-  return hasValue && result > 0 ? result : null
+  return total + section + number
 }
 
 export function extractImportedChapterNumber(text: string): number | null {
   const chapterMatch = matchChapterImportFilename(text)
   if (chapterMatch) return chapterMatch.chapterNumber
 
-  const normalized = normalizeFullWidthDigits(text.normalize("NFKC"))
+  const normalized = text.normalize("NFKC")
 
   const englishMatch = normalized.match(/chapter\s*[-_ ]*0*([0-9]+)/i)
   if (englishMatch?.[1]) return Number.parseInt(englishMatch[1], 10)
@@ -168,7 +157,7 @@ function parseChapterNumberToken(raw: string): number | null {
 
 export function matchChapterImportFilename(text: string): ChapterImportFilenameMatch | null {
   const stem = getFileStem(getFileName(text) || text)
-  const normalized = normalizeFullWidthDigits(stem.normalize("NFKC"))
+  const normalized = stem.normalize("NFKC")
 
   const chapterPatterns = [
     /(?:^|[-_—–\s/\\])第\s*([0-9]+|[零〇一二三四五六七八九十百千万两]+)\s*[章节回]\s*[-_:：，、.。\s]*(.*)$/i,
@@ -181,8 +170,7 @@ export function matchChapterImportFilename(text: string): ChapterImportFilenameM
     if (!rawNumber) continue
     const chapterNumber = parseChapterNumberToken(rawNumber)
     if (!chapterNumber || chapterNumber <= 0) continue
-    /* v8 ignore next -- 正则 (.*) 恒匹配，match[2] 恒为字符串 */
-    const titleSuffix = cleanImportedChapterTitleSuffix(match[2] ?? "")
+    const titleSuffix = cleanImportedChapterTitleSuffix(match[2] || "")
     return {
       chapterNumber,
       titleSuffix,
@@ -277,8 +265,8 @@ export function buildImportedChapterMarkdown({
 function isChapterImportablePath(path: string): boolean {
   const fileName = getFileName(path)
   if (!fileName || fileName.startsWith(".")) return false
-  /* v8 ignore next */
-  const extension = fileName.includes(".") ? fileName.split(".").pop()?.toLowerCase() ?? "" : ""
+  const dotIndex = fileName.lastIndexOf(".")
+  const extension = dotIndex >= 0 ? fileName.slice(dotIndex + 1).toLowerCase() : ""
   return CHAPTER_IMPORT_EXTENSION_SET.has(extension)
 }
 

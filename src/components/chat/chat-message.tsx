@@ -65,6 +65,174 @@ const ACTION_BUTTON_BASE =
 // props;回调引用由父级 chat-panel useCallback 稳定,message 对象引用稳定
 // (chat-store 按 id 去重)。isLastAssistant 只对末条 assistant 消息变化,
 // 非末条消息该 prop 恒定 false,不触发重渲染。
+interface ChatMessageActionsProps {
+  message: DisplayMessage
+  isLastAssistant?: boolean
+  novelMode?: boolean
+  hovered: boolean
+  canOperateOnDraft: boolean
+  canAcceptDraft: boolean
+  canRejectDraft: boolean
+  canResumeUnfinished: boolean
+  actionBusy: boolean
+  isSaving?: boolean
+  isReviewing?: boolean
+  isDiscarding?: boolean
+  onSaveAsChapter?: (content: string) => void
+  onAcceptAndContinueNext?: (content: string) => void
+  onReviewDraft?: (content: string) => void
+  onDiscardDraft?: () => void
+  onContinueNextChapter?: () => void
+  onContinueUnfinished?: () => void
+  onRegenerate?: () => void
+}
+
+function ChatMessageAvatar({ isSystem, isUser }: { isSystem: boolean; isUser: boolean }) {
+  return (
+    <div
+      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
+        isSystem
+          ? "bg-accent text-accent-foreground"
+          : isUser
+            ? "bg-primary text-primary-foreground"
+            : "bg-muted text-muted-foreground"
+      }`}
+    >
+      {isUser ? <User className="h-4 w-4 shrink-0" /> : <Bot className="h-4 w-4 shrink-0" />}
+    </div>
+  )
+}
+
+function ChatMessageActions({
+  message,
+  isLastAssistant,
+  novelMode,
+  hovered,
+  canOperateOnDraft,
+  canAcceptDraft,
+  canRejectDraft,
+  canResumeUnfinished,
+  actionBusy,
+  isSaving,
+  isReviewing,
+  isDiscarding,
+  onSaveAsChapter,
+  onAcceptAndContinueNext,
+  onReviewDraft,
+  onDiscardDraft,
+  onContinueNextChapter,
+  onContinueUnfinished,
+  onRegenerate,
+}: ChatMessageActionsProps) {
+  const { t } = useTranslation()
+
+  return (
+    <div className="flex flex-col @sm:flex-row items-start @sm:items-center gap-1.5 @sm:flex-wrap">
+      {canResumeUnfinished && (
+        // VH-001 (odyssey-ui): replaced hardcoded amber-* scale (not in
+        // Niko Buddy oklch token system, inconsistent across 3 themes) with
+        // primary-token opacity tiers that adapt per-theme automatically.
+        <div className="basis-full rounded-md border border-primary/30 bg-primary/5 px-2 py-1.5 text-xs leading-5 text-primary">
+          {t("chat.deepThinkingSavedNotice")}
+        </div>
+      )}
+      {canAcceptDraft && onSaveAsChapter && (
+        <button
+          type="button"
+          onClick={() => onSaveAsChapter(message.content)}
+          disabled={actionBusy}
+          aria-busy={Boolean(isSaving)}
+          aria-label={isSaving ? t("chat.savingDraft") : t("chat.acceptDraft")}
+          // POLISH-09 (odyssey-ui): accept is the primary commitment \u2014
+          // solid-fill primary with Check icon, visually dominant over
+          // reject/continue so the safe/forward action is unmistakable.
+          className={`${ACTION_BUTTON_BASE} inline-flex items-center gap-1 border border-primary bg-primary font-medium text-primary-foreground elevation-1 hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50`}
+        >
+          {isSaving ? <Loader2 className="h-3 w-3 animate-spin shrink-0" /> : <Check className="h-3 w-3 shrink-0" />}
+          {isSaving ? t("chat.savingDraft") : t("chat.acceptDraft")}
+        </button>
+      )}
+      {canAcceptDraft && onAcceptAndContinueNext && (
+        <button
+          type="button"
+          onClick={() => onAcceptAndContinueNext(message.content)}
+          disabled={actionBusy}
+          aria-busy={Boolean(isSaving)}
+          className={`${ACTION_BUTTON_BASE} inline-flex items-center gap-1 border border-primary/60 bg-primary/10 font-medium text-primary hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50`}
+          title={t("chat.acceptAndContinueNextTitle")}
+          aria-label={t("chat.acceptAndContinueNext")}
+        >
+          {isSaving ? <Loader2 className="h-3 w-3 animate-spin shrink-0" /> : <Sparkles className="h-3 w-3 shrink-0" />}
+          {t("chat.acceptAndContinueNext")}
+        </button>
+      )}
+      {canAcceptDraft && onReviewDraft && (
+        <button
+          type="button"
+          onClick={() => onReviewDraft(message.content)}
+          disabled={actionBusy}
+          aria-busy={Boolean(isReviewing)}
+          className={`${ACTION_BUTTON_BASE} inline-flex items-center gap-1 border border-border text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50`}
+        >
+          {isReviewing ? <Loader2 className="h-3 w-3 animate-spin shrink-0" /> : null}
+          {isReviewing ? t("chat.reviewingDraft") : t("chat.reviewDraft")}
+        </button>
+      )}
+      {canRejectDraft && onDiscardDraft && (
+        <button
+          type="button"
+          onClick={onDiscardDraft}
+          disabled={actionBusy}
+          aria-busy={Boolean(isDiscarding)}
+          aria-label={t("chat.rejectDraft")}
+          className={`${ACTION_BUTTON_BASE} border border-destructive/40 text-destructive hover:bg-destructive/5 disabled:cursor-not-allowed disabled:opacity-50`}
+        >
+          {t("chat.rejectDraft")}
+        </button>
+      )}
+      {canOperateOnDraft && onContinueNextChapter && (
+        <button
+          type="button"
+          onClick={onContinueNextChapter}
+          disabled={actionBusy}
+          aria-label={t("chat.continueNextChapter")}
+          className={`${ACTION_BUTTON_BASE} border border-border text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50`}
+        >
+          {t("chat.continueNextChapter")}
+        </button>
+      )}
+      {canResumeUnfinished && (
+        <button
+          type="button"
+          onClick={onContinueUnfinished}
+          disabled={actionBusy}
+          aria-label={t("chat.continueUnfinished")}
+          // VH-002 (odyssey-ui): amber resume button → primary token tier,
+          // consistent with the primary-tinted info banner above.
+          className={`${ACTION_BUTTON_BASE} border border-primary/40 bg-primary/10 text-primary hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50`}
+          title={t("chat.continueFromThought")}
+        >
+          {t("chat.continueUnfinished")}
+        </button>
+      )}
+      {(hovered || (novelMode && isLastAssistant)) && (
+        <CopyButton content={message.content} />
+      )}
+      {isLastAssistant && onRegenerate && (
+        <button
+          type="button"
+          onClick={onRegenerate}
+          className={`${ACTION_BUTTON_BASE} inline-flex items-center gap-1 text-muted-foreground hover:bg-primary/10 hover:text-primary`}
+          title={t("chat.regenerate")}
+          aria-label={t("chat.regenerate")}
+        >
+          <RefreshCw className="h-3 w-3 shrink-0" /> {t("chat.regenerateShort")}
+        </button>
+      )}
+    </div>
+  )
+}
+
 function ChatMessageImpl({ message, isLastAssistant, onRegenerate, novelMode, projectPath, onSaveAsChapter, onReviewDraft, onAcceptAndContinueNext, onContinueNextChapter, onContinueUnfinished, onDiscardDraft, saveStatus, isSaving, isReviewing, isDiscarding }: ChatMessageProps) {
   const { t } = useTranslation()
   const isUser = message.role === "user"
@@ -87,17 +255,7 @@ function ChatMessageImpl({ message, isLastAssistant, onRegenerate, novelMode, pr
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
-      <div
-        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
-          isSystem
-            ? "bg-accent text-accent-foreground"
-            : isUser
-              ? "bg-primary text-primary-foreground"
-              : "bg-muted text-muted-foreground"
-        }`}
-      >
-        {isUser ? <User className="h-4 w-4 shrink-0" /> : <Bot className="h-4 w-4 shrink-0" />}
-      </div>
+      <ChatMessageAvatar isSystem={isSystem} isUser={isUser} />
       <div className="max-w-[95%] @md:max-w-[80%] min-w-0 flex flex-col gap-1.5">
         <div
           className={`rounded-lg px-3 py-2 text-sm min-w-0 overflow-x-auto ${
@@ -131,109 +289,27 @@ function ChatMessageImpl({ message, isLastAssistant, onRegenerate, novelMode, pr
           <ContextRing usage={contextUsage} />
         )}
         {isAssistant && !message.discarded && (
-          <div className="flex flex-col @sm:flex-row items-start @sm:items-center gap-1.5 @sm:flex-wrap">
-            {canResumeUnfinished && (
-              // VH-001 (odyssey-ui): replaced hardcoded amber-* scale (not in
-              // Niko Buddy oklch token system, inconsistent across 3 themes) with
-              // primary-token opacity tiers that adapt per-theme automatically.
-              <div className="basis-full rounded-md border border-primary/30 bg-primary/5 px-2 py-1.5 text-xs leading-5 text-primary">
-                {t("chat.deepThinkingSavedNotice")}
-              </div>
-            )}
-            {canAcceptDraft && onSaveAsChapter && (
-              <button
-                type="button"
-                onClick={() => onSaveAsChapter(message.content)}
-                disabled={actionBusy}
-                aria-busy={Boolean(isSaving)}
-                aria-label={isSaving ? t("chat.savingDraft") : t("chat.acceptDraft")}
-                // POLISH-09 (odyssey-ui): accept is the primary commitment \u2014
-                // solid-fill primary with Check icon, visually dominant over
-                // reject/continue so the safe/forward action is unmistakable.
-                className={`${ACTION_BUTTON_BASE} inline-flex items-center gap-1 border border-primary bg-primary font-medium text-primary-foreground elevation-1 hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50`}
-              >
-                {isSaving ? <Loader2 className="h-3 w-3 animate-spin shrink-0" /> : <Check className="h-3 w-3 shrink-0" />}
-                {isSaving ? t("chat.savingDraft") : t("chat.acceptDraft")}
-              </button>
-            )}
-            {canAcceptDraft && onAcceptAndContinueNext && (
-              <button
-                type="button"
-                onClick={() => onAcceptAndContinueNext(message.content)}
-                disabled={actionBusy}
-                aria-busy={Boolean(isSaving)}
-                className={`${ACTION_BUTTON_BASE} inline-flex items-center gap-1 border border-primary/60 bg-primary/10 font-medium text-primary hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50`}
-                title={t("chat.acceptAndContinueNextTitle")}
-                aria-label={t("chat.acceptAndContinueNext")}
-              >
-                {isSaving ? <Loader2 className="h-3 w-3 animate-spin shrink-0" /> : <Sparkles className="h-3 w-3 shrink-0" />}
-                {t("chat.acceptAndContinueNext")}
-              </button>
-            )}
-            {canAcceptDraft && onReviewDraft && (
-              <button
-                type="button"
-                onClick={() => onReviewDraft(message.content)}
-                disabled={actionBusy}
-                aria-busy={Boolean(isReviewing)}
-                className={`${ACTION_BUTTON_BASE} inline-flex items-center gap-1 border border-border text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50`}
-              >
-                {isReviewing ? <Loader2 className="h-3 w-3 animate-spin shrink-0" /> : null}
-                {isReviewing ? t("chat.reviewingDraft") : t("chat.reviewDraft")}
-              </button>
-            )}
-            {canRejectDraft && onDiscardDraft && (
-              <button
-                type="button"
-                onClick={onDiscardDraft}
-                disabled={actionBusy}
-                aria-busy={Boolean(isDiscarding)}
-                aria-label={t("chat.rejectDraft")}
-                className={`${ACTION_BUTTON_BASE} border border-destructive/40 text-destructive hover:bg-destructive/5 disabled:cursor-not-allowed disabled:opacity-50`}
-              >
-                {t("chat.rejectDraft")}
-              </button>
-            )}
-            {canOperateOnDraft && onContinueNextChapter && (
-              <button
-                type="button"
-                onClick={onContinueNextChapter}
-                disabled={actionBusy}
-                aria-label={t("chat.continueNextChapter")}
-                className={`${ACTION_BUTTON_BASE} border border-border text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50`}
-              >
-                {t("chat.continueNextChapter")}
-              </button>
-            )}
-            {canResumeUnfinished && (
-              <button
-                type="button"
-                onClick={onContinueUnfinished}
-                disabled={actionBusy}
-                aria-label={t("chat.continueUnfinished")}
-                // VH-002 (odyssey-ui): amber resume button → primary token tier,
-                // consistent with the primary-tinted info banner above.
-                className={`${ACTION_BUTTON_BASE} border border-primary/40 bg-primary/10 text-primary hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50`}
-                title={t("chat.continueFromThought")}
-              >
-                {t("chat.continueUnfinished")}
-              </button>
-            )}
-            {(hovered || (novelMode && isLastAssistant)) && (
-              <CopyButton content={message.content} />
-            )}
-            {isLastAssistant && onRegenerate && (
-              <button
-                type="button"
-                onClick={onRegenerate}
-                className={`${ACTION_BUTTON_BASE} inline-flex items-center gap-1 text-muted-foreground hover:bg-primary/10 hover:text-primary`}
-                title={t("chat.regenerate")}
-                aria-label={t("chat.regenerate")}
-              >
-                <RefreshCw className="h-3 w-3 shrink-0" /> {t("chat.regenerateShort")}
-              </button>
-            )}
-          </div>
+          <ChatMessageActions
+            message={message}
+            isLastAssistant={isLastAssistant}
+            novelMode={novelMode}
+            hovered={hovered}
+            canOperateOnDraft={canOperateOnDraft}
+            canAcceptDraft={canAcceptDraft}
+            canRejectDraft={canRejectDraft}
+            canResumeUnfinished={canResumeUnfinished}
+            actionBusy={actionBusy}
+            isSaving={isSaving}
+            isReviewing={isReviewing}
+            isDiscarding={isDiscarding}
+            onSaveAsChapter={onSaveAsChapter}
+            onAcceptAndContinueNext={onAcceptAndContinueNext}
+            onReviewDraft={onReviewDraft}
+            onDiscardDraft={onDiscardDraft}
+            onContinueNextChapter={onContinueNextChapter}
+            onContinueUnfinished={onContinueUnfinished}
+            onRegenerate={onRegenerate}
+          />
         )}
         {saveStatus && (
           <p role="status" aria-atomic="true" className="mt-1 text-xs text-muted-foreground">{saveStatus}</p>
@@ -315,7 +391,7 @@ interface CitedPage {
   path: string
 }
 
-const REF_TYPE_CONFIG: Record<string, { icon: typeof FileText; color: string }> = {
+const REF_TYPE_CONFIG = {
   entity: { icon: Users, color: "text-info" },
   concept: { icon: Lightbulb, color: "text-kind-purple" },
   source: { icon: BookOpen, color: "text-kind-orange" },
@@ -324,9 +400,11 @@ const REF_TYPE_CONFIG: Record<string, { icon: typeof FileText; color: string }> 
   comparison: { icon: BarChart3, color: "text-kind-teal" },
   overview: { icon: Layout, color: "text-warning-foreground" },
   clip: { icon: Globe, color: "text-info" },
-}
+} as const satisfies Record<string, { icon: typeof FileText; color: string }>
 
-function getRefType(path: string): string {
+type RefType = keyof typeof REF_TYPE_CONFIG
+
+function getRefType(path: string): RefType {
   if (path.includes("/entities/")) return "entity"
   if (path.includes("/concepts/")) return "concept"
   if (path.includes("/sources/")) return "source"
@@ -334,7 +412,6 @@ function getRefType(path: string): string {
   if (path.includes("/synthesis/")) return "synthesis"
   if (path.includes("/comparisons/")) return "comparison"
   if (path.includes("overview")) return "overview"
-  /* v8 ignore next */
   if (path.includes("raw/sources/")) return "clip"
   return "source"
 }
@@ -463,11 +540,11 @@ export async function getOrFetchCitedImageInfo(
   const info: CitedImageInfo =
     found !== null ? extractCitedImageInfo(found.text) : { count: 0, firstUrl: null }
   citedPageImageCache.set(key, info)
-  while (citedPageImageCache.size > CITED_PAGE_IMAGE_CACHE_MAX) {
-    const oldest = citedPageImageCache.keys().next().value
-    /* v8 ignore next -- 台账 chat-message.tsx L409：外层 while (citedPageImageCache.size > CITED_PAGE_IMAGE_CACHE_MAX) 且 MAX=200 >= 0，进入循环时 Map 必非空，keys().next().value 恒有值 */
-    if (oldest === undefined) break
-    citedPageImageCache.delete(oldest)
+  if (citedPageImageCache.size > CITED_PAGE_IMAGE_CACHE_MAX) {
+    for (const oldest of citedPageImageCache.keys()) {
+      if (citedPageImageCache.size <= CITED_PAGE_IMAGE_CACHE_MAX) break
+      citedPageImageCache.delete(oldest)
+    }
   }
   return info
 }
@@ -531,13 +608,7 @@ function CitedReferencesPanel({ content, savedReferences }: { content: string; s
       if (cancelled) return
       const next: Record<string, CitedImageInfo> = {}
       for (const [path, info] of [...cachedEntries, ...missEntries]) next[path] = info
-      // Expand back to every cited page (duplicates share the same info).
-      const full: Record<string, CitedImageInfo> = {}
-      for (const page of citedPages) {
-        const info = next[page.path]
-        if (info !== undefined) full[page.path] = info
-      }
-      setImageInfos(full)
+      setImageInfos(next)
     })
     // Seed synchronously-available cache hits so a cached second render
     // paints badges without waiting a tick for the miss fetch.
@@ -617,8 +688,7 @@ function CitedReferencesPanel({ content, savedReferences }: { content: string; s
       <div id={citedPanelId} role="region" aria-label={t("chat.citedSourcesCount", { count: citedPages.length })} className="px-2 pb-1.5">
         {visiblePages.map((page, i) => {
           const refType = getRefType(page.path)
-          /* v8 ignore next */
-          const config = REF_TYPE_CONFIG[refType] ?? REF_TYPE_CONFIG.source
+          const config = REF_TYPE_CONFIG[refType]
           const Icon = config.icon
           const info = imageInfos[page.path]
           const hasImages = (info?.count ?? 0) > 0
@@ -727,45 +797,27 @@ function extractCitedPages(text: string): CitedPage[] {
 
   // Fallback for persisted messages: extract [[wikilinks]] from the text
   // Try to resolve each wikilink to a real file path by checking common wiki subdirectories
-  const wikilinks = text.match(/\[\[([^\]|]+?)(?:\|[^\]]+?)?\]\]/g)
-  if (wikilinks) {
+  const wikilinks = [...text.matchAll(/\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]/g)]
+  if (wikilinks.length > 0) {
     const seen = new Set<string>()
     const pages: CitedPage[] = []
-    const WIKI_DIRS = ["entities", "concepts", "sources", "queries", "synthesis", "comparisons"]
 
-    for (const link of wikilinks) {
-      const nameMatch = link.match(/\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]/)
-      /* v8 ignore next */
-      if (nameMatch) {
-        const id = nameMatch[1].trim()
-        const display = nameMatch[2]?.trim() || id
+    for (const nameMatch of wikilinks) {
+      const id = nameMatch[1].trim()
+      const display = nameMatch[2]?.trim() || id
 
-        // Skip if id contains path separators (already a path like queries/xxx)
-        if (seen.has(id)) continue
-        seen.add(id)
+      // Skip if already seen
+      if (seen.has(id)) continue
+      seen.add(id)
 
-        // Try to find the file in known wiki subdirectories
-        let resolvedPath = ""
-        if (id.includes("/")) {
-          // Already has directory like "queries/my-query"
-          resolvedPath = `wiki/${id}.md`
-        } else {
-          // Search in common directories
-          for (const dir of WIKI_DIRS) {
-            resolvedPath = `wiki/${dir}/${id}.md`
-            // We can't do async file checking here, so try all known patterns
-            // The click handler will try multiple paths
-            break // Use first candidate, click handler resolves the rest
-          }
-          /* v8 ignore next */
-          if (!resolvedPath) resolvedPath = `wiki/${id}.md`
-        }
+      // We can't do async file checking here; use first candidate directory, click handler resolves the rest
+      const resolvedPath = id.includes("/")
+        ? `wiki/${id}.md`
+        : `wiki/entities/${id}.md`
 
-        pages.push({ title: display, path: resolvedPath })
-      }
+      pages.push({ title: display, path: resolvedPath })
     }
-    /* v8 ignore next */
-    if (pages.length > 0) return pages
+    return pages
   }
 
   // No citations found
@@ -822,17 +874,15 @@ function AgentAwareContent({ content, projectPath }: { content: string; projectP
 
   const parsed = useMemo(() => parseAgentResponse(content), [content])
 
-  const handleApply = useCallback(async (edits: import("@/lib/novel/agent-parser").FileEditAction[]) => {
-    /* v8 ignore next */
-    if (!projectPath) return []
+  const handleApply = useCallback(async (targetProjectPath: string, edits: import("@/lib/novel/agent-parser").FileEditAction[]) => {
     const { applyFileEdits } = await import("@/lib/novel/agent-tools")
-    const editResults = await applyFileEdits(projectPath, edits)
+    const editResults = await applyFileEdits(targetProjectPath, edits)
     setResults(editResults)
     setApplied(true)
     // Refresh file tree
-    await refreshProjectState(projectPath)
+    await refreshProjectState(targetProjectPath)
     return editResults
-  }, [projectPath])
+  }, [])
 
   return (
     <>
@@ -840,7 +890,7 @@ function AgentAwareContent({ content, projectPath }: { content: string; projectP
       {parsed.hasEdits && !dismissed && projectPath ? (
         <FileEditPreview
           edits={parsed.edits}
-          onApply={handleApply}
+          onApply={(edits) => handleApply(projectPath, edits)}
           onDismiss={() => setDismissed(true)}
           applied={applied}
           results={results}

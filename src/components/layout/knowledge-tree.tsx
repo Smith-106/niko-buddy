@@ -58,9 +58,6 @@ export type { BatchExtractScopeDialogProps } from "./batch-extract-scope-dialog"
 export { RawSourcesSection } from "./raw-sources-section"
 
 function updateChapterNumberContent(content: string, newChapterNumber: number): string {
-  /* v8 ignore next */
-  if (!Number.isFinite(newChapterNumber) || newChapterNumber <= 0) return content
-
   const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/)
   if (!frontmatterMatch) {
     return `---\nchapter_number: ${newChapterNumber}\n---\n${content}`
@@ -78,8 +75,10 @@ ${frontmatterBody}
 ---`)
 }
 
+type NonNullWikiProject = NonNullable<ReturnType<typeof useWikiStore.getState>["project"]>
+
 interface UseKnowledgeTreeFileOpsParams {
-  project: ReturnType<typeof useWikiStore.getState>["project"]
+  project: NonNullWikiProject
   filterType: "chapter" | "outline"
   sectionNodes: ReturnType<typeof useWikiStore.getState>["fileTree"]
   armedPath: string | null
@@ -104,13 +103,8 @@ function useKnowledgeTreeFileOps(params: UseKnowledgeTreeFileOpsParams) {
   } = params
 
   const handleMoveToVolume = useCallback(async (sourcePath: string, targetVolumePath: string) => {
-    /* v8 ignore next */
-    if (!project) return
     const normalizedSource = normalizePath(sourcePath)
-    const fileName = normalizedSource.split("/").pop()
-    /* v8 ignore next */
-    if (!fileName) return
-
+    const fileName = normalizedSource.slice(normalizedSource.lastIndexOf("/") + 1)
     const destPath = normalizePath(`${normalizePath(targetVolumePath)}/${fileName}`)
     /* v8 ignore next */
     if (normalizedSource === destPath) return
@@ -122,8 +116,6 @@ function useKnowledgeTreeFileOps(params: UseKnowledgeTreeFileOpsParams) {
   }, [project, t, loadPages, setFileTree, bumpDataVersion, setSelectedFile, setMoveMenuTarget, setPageMenu])
 
   const handleDeleteClick = useCallback(async (pagePath: string) => {
-    /* v8 ignore next */
-    if (!project) return
     await deletePageCore({
       project, pagePath, armedPath, filterType, selectedFile,
       setArmedPath, setDeletingPath, setSelectedFile, onRemovePendingPage,
@@ -132,8 +124,6 @@ function useKnowledgeTreeFileOps(params: UseKnowledgeTreeFileOpsParams) {
   }, [project, armedPath, filterType, loadPages, onRemovePendingPage, setFileTree, bumpDataVersion, selectedFile, setSelectedFile, setArmedPath, setDeletingPath])
 
   const handleDeleteFolder = useCallback(async (folderPath: string) => {
-    /* v8 ignore next */
-    if (!project) return
     await deleteFolderCore({
       project, folderPath, filterType, sectionNodes, selectedFile, t,
       setArmedPath, setDeletingPath, setSelectedFile, onRemovePendingPage,
@@ -145,7 +135,7 @@ function useKnowledgeTreeFileOps(params: UseKnowledgeTreeFileOpsParams) {
 }
 
 interface UseKnowledgeTreeRenameParams {
-  project: ReturnType<typeof useWikiStore.getState>["project"]
+  project: NonNullWikiProject
   effectivePages: WikiPageInfo[]
   resetDragForRename: () => void
   setPageMenu: Dispatch<SetStateAction<{ path: string; x: number; y: number } | null>>
@@ -218,11 +208,8 @@ function useKnowledgeTreeRename(params: UseKnowledgeTreeRenameParams) {
       if (!committed) return
 
       await loadPages()
-      /* v8 ignore next */
-      if (project) {
-        const tree = await listDirectory(normalizePath(project.path))
-        setFileTree(tree)
-      }
+      const tree = await listDirectory(normalizePath(project.path))
+      setFileTree(tree)
       bumpDataVersion()
     } catch (error) {
       console.error("[KnowledgeTree] rename failed:", error)
@@ -270,7 +257,7 @@ function findDragInsertIndexFromPoint(
 
 function attachWindowDragListeners(
   activePointerIdRef: MutableRefObject<number | null>,
-  pendingPointerPositionRef: MutableRefObject<{ x: number; y: number } | null>,
+  pendingPointerPositionRef: MutableRefObject<{ x: number; y: number }>,
   dragSourceRef: MutableRefObject<string | null>,
   onFinishDrag: () => void,
   onUpdateInsert: (clientX: number, clientY: number) => void,
@@ -298,7 +285,7 @@ function attachWindowDragListeners(
 }
 
 interface UseKnowledgeTreeReorderParams {
-  project: ReturnType<typeof useWikiStore.getState>["project"]
+  project: NonNullWikiProject
   sortedChapterPages: (WikiPageInfo & { type: "chapter" })[]
   loadPages: () => Promise<void>
   setFileTree: ReturnType<typeof useWikiStore.getState>["setFileTree"]
@@ -308,9 +295,6 @@ interface UseKnowledgeTreeReorderParams {
 function useKnowledgeTreeReorder(params: UseKnowledgeTreeReorderParams) {
   const { project, sortedChapterPages, loadPages, setFileTree, bumpDataVersion } = params
   return useCallback(async (sourcePath: string, targetIndex: number) => {
-    /* v8 ignore next */
-    if (!project) return
-
     const sourceIndex = sortedChapterPages.findIndex((page) => page.path === sourcePath)
     if (sourceIndex < 0) return
 
@@ -358,7 +342,7 @@ function useKnowledgeTreeDragEffects(
   dragTimerRef: MutableRefObject<ReturnType<typeof setTimeout> | null>,
   removeGlobalPointerListenersRef: MutableRefObject<(() => void) | null>,
   activePointerIdRef: MutableRefObject<number | null>,
-  pendingPointerPositionRef: MutableRefObject<{ x: number; y: number } | null>,
+  pendingPointerPositionRef: MutableRefObject<{ x: number; y: number }>,
 ) {
   useEffect(() => {
     const container = containerRef.current
@@ -386,7 +370,7 @@ function useKnowledgeTreeDragEffects(
       removeGlobalPointerListenersRef.current?.()
       removeGlobalPointerListenersRef.current = null
       activePointerIdRef.current = null
-      pendingPointerPositionRef.current = null
+      pendingPointerPositionRef.current = { x: 0, y: 0 }
     }
   }, [activePointerIdRef, dragTimerRef, pendingPointerPositionRef, removeGlobalPointerListenersRef])
 }
@@ -409,7 +393,7 @@ function useKnowledgeTreeDrag(params: UseKnowledgeTreeDragParams) {
   const dragInsertIndexRef = useRef<number | null>(null)
   const dragTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const activePointerIdRef = useRef<number | null>(null)
-  const pendingPointerPositionRef = useRef<{ x: number; y: number } | null>(null)
+  const pendingPointerPositionRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 })
   const lastPointerTypeRef = useRef<string>("mouse")
   const removeGlobalPointerListenersRef = useRef<(() => void) | null>(null)
 
@@ -425,7 +409,7 @@ function useKnowledgeTreeDrag(params: UseKnowledgeTreeDragParams) {
     dragSourceRef.current = null; dragInsertIndexRef.current = null
     if (dragTimerRef.current) { clearTimeout(dragTimerRef.current); dragTimerRef.current = null }
     removeGlobalPointerListenersRef.current?.(); removeGlobalPointerListenersRef.current = null
-    activePointerIdRef.current = null; pendingPointerPositionRef.current = null
+    activePointerIdRef.current = null; pendingPointerPositionRef.current = { x: 0, y: 0 }
   }, [])
 
   const finishDragInteraction = useCallback(() => {
@@ -469,8 +453,7 @@ function useKnowledgeTreeDrag(params: UseKnowledgeTreeDragParams) {
       dragTimerRef.current = null
       dragSourceRef.current = pagePath; setDragSource(pagePath); setIsDragging(true)
       const pointerPosition = pendingPointerPositionRef.current
-      /* v8 ignore next */
-      if (pointerPosition) updateDragInsertFromPoint(pointerPosition.x, pointerPosition.y)
+      updateDragInsertFromPoint(pointerPosition.x, pointerPosition.y)
     }, 300)
   }, [filterType, renamingPathRef, selectedFile, isDragging, finishDragInteraction, updateDragInsertFromPoint])
 
@@ -479,7 +462,6 @@ function useKnowledgeTreeDrag(params: UseKnowledgeTreeDragParams) {
 
 interface UseKnowledgeTreeMenusParams {
   filterType: "chapter" | "outline"
-  renamingPath: string | null
   containerRef: RefObject<HTMLDivElement | null>
   menuTriggerRef: MutableRefObject<HTMLElement | null>
   lastPointerTypeRef: MutableRefObject<string>
@@ -492,7 +474,7 @@ interface UseKnowledgeTreeMenusParams {
 
 function useKnowledgeTreeMenus(params: UseKnowledgeTreeMenusParams) {
   const {
-    filterType, renamingPath, containerRef, menuTriggerRef, lastPointerTypeRef,
+    filterType, containerRef, menuTriggerRef, lastPointerTypeRef,
     setArmedPath, setSelectedFile, setCreateMenu, setPageMenu, setMoveMenuTarget,
   } = params
 
@@ -523,10 +505,8 @@ function useKnowledgeTreeMenus(params: UseKnowledgeTreeMenusParams) {
 
   const handlePageClick = useCallback((pagePath: string) => {
     setArmedPath(null)
-    /* v8 ignore next */
-    if (renamingPath === pagePath) return
     setSelectedFile(pagePath)
-  }, [renamingPath, setArmedPath, setSelectedFile])
+  }, [setArmedPath, setSelectedFile])
 
   const openCreateMenu = useCallback((event: React.MouseEvent, parentDir?: string, targetFolderName?: string) => {
     event.preventDefault()
@@ -572,9 +552,7 @@ function useKnowledgeTreeMenus(params: UseKnowledgeTreeMenusParams) {
   const handleBlankContextMenu = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target
     /* v8 ignore next */
-    if (!(target instanceof HTMLElement)) return
-    /* v8 ignore next */
-    if (target.closest("[data-knowledge-interactive='true']")) return
+    if (!(target instanceof HTMLElement) || target.closest("[data-knowledge-interactive='true']")) return
     openCreateMenu(event)
   }, [openCreateMenu])
 
@@ -672,14 +650,45 @@ export function KnowledgeTree({
 }: KnowledgeTreeProps) {
   const { t } = useTranslation()
   const state = useKnowledgeTreeState(refreshKey, batchExtractTrigger)
+  if (!state.project) {
+    return <div className="flex h-full items-center justify-center p-4 text-sm text-muted-foreground">{t("knowledgeTree.noProject")}</div>
+  }
+  return (
+    <KnowledgeTreeLoaded
+      filterType={filterType}
+      pendingPages={pendingPages}
+      onRemovePendingPage={onRemovePendingPage}
+      onRequestCreate={onRequestCreate}
+      project={state.project}
+      state={state}
+    />
+  )
+}
+
+function KnowledgeTreeLoaded({
+  filterType,
+  pendingPages,
+  onRemovePendingPage,
+  onRequestCreate,
+  project,
+  state,
+}: {
+  filterType: KnowledgeTreeProps["filterType"]
+  pendingPages: NonNullable<KnowledgeTreeProps["pendingPages"]>
+  onRemovePendingPage: KnowledgeTreeProps["onRemovePendingPage"]
+  onRequestCreate: KnowledgeTreeProps["onRequestCreate"]
+  project: NonNullWikiProject
+  state: ReturnType<typeof useKnowledgeTreeState>
+}) {
+  const { t } = useTranslation()
   const {
-    project, selectedFile, setSelectedFile, fileTree, setFileTree, bumpDataVersion,
+    selectedFile, setSelectedFile, fileTree, setFileTree, bumpDataVersion,
     pages, collapsedFolders, toggleFolder, armedPath, setArmedPath, deletingPath, setDeletingPath,
     createMenu, setCreateMenu, pageMenu, setPageMenu, moveMenuTarget, setMoveMenuTarget,
     batchScope, setBatchScope, menuTriggerRef, containerRef, renamingPathRef, loadPages,
   } = state
 
-  const derived = useKnowledgeTreeDerived({ projectPath: project?.path, filterType, pages, pendingPages, fileTree })
+  const derived = useKnowledgeTreeDerived({ projectPath: project.path, filterType, pages, pendingPages, fileTree })
   const executeChapterReorder = useKnowledgeTreeReorder({
     project, sortedChapterPages: derived.sortedChapterPages, loadPages, setFileTree, bumpDataVersion,
   })
@@ -700,7 +709,7 @@ export function KnowledgeTree({
     setSelectedFile, onRemovePendingPage, loadPages, setFileTree, bumpDataVersion,
   })
   const menus = useKnowledgeTreeMenus({
-    filterType, renamingPath: rename.renamingPath, containerRef, menuTriggerRef,
+    filterType, containerRef, menuTriggerRef,
     lastPointerTypeRef: drag.lastPointerTypeRef, setArmedPath, setSelectedFile,
     setCreateMenu, setPageMenu, setMoveMenuTarget,
   })
@@ -711,10 +720,6 @@ export function KnowledgeTree({
     : t("knowledgeTree.emptyFiltered", { label: t("trash.kindOutline") })
 
   // M11-1: 节点渲染已剥离至 ./knowledge-tree-nodes (KnowledgeTreeNodes 纯组件)
-  if (!project) {
-    return <div className="flex h-full items-center justify-center p-4 text-sm text-muted-foreground">{t("knowledgeTree.noProject")}</div>
-  }
-
   return (
     <ScrollArea className="h-full">
       <div
@@ -766,7 +771,7 @@ export function KnowledgeTree({
           />
         )}
         {/* G3（TASK-004 D2/D3）：右键 → 先弹范围选择，确认后才进批量队列。 */}
-        {batchScope && project && (
+        {batchScope && (
           <BatchExtractScopeDialog
             key={normalizePath(project.path)} open projectPath={normalizePath(project.path)}
             seedChapter={batchScope.chapter} onClose={() => setBatchScope(null)}
@@ -844,7 +849,6 @@ function useBatchExtractScanEffect(params: UseBatchExtractScanEffectParams) {
         setBudget(scanner.BATCH_EXTRACT_BUDGET_DEFAULT)
         setBudgetMax(scanner.BATCH_EXTRACT_BUDGET_MAX)
         const result = await scanner.scanFinalChapterBackfill(projectPath)
-        /* v8 ignore next */
         if (cancelled) return
         setScan(result)
       } catch (err) {
@@ -853,7 +857,6 @@ function useBatchExtractScanEffect(params: UseBatchExtractScanEffectParams) {
           if (scanner && err instanceof scanner.CorruptBatchDraftArtifactError) setCorruptFingerprint(err.fingerprint)
         }
       } finally {
-        /* v8 ignore next */
         if (!cancelled) setScanning(false)
       }
     })()

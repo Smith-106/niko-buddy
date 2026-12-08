@@ -18,6 +18,99 @@ interface WelcomeScreenProps {
   onConfigureLlm?: () => void
 }
 
+type TranslateFn = ReturnType<typeof useTranslation>["t"]
+
+function RecentProjectsList({
+  projects,
+  onSelectProject,
+  onRemoveRecent,
+  t,
+}: {
+  projects: WikiProject[]
+  onSelectProject: (project: WikiProject) => void
+  onRemoveRecent: (e: React.MouseEvent, path: string) => void
+  t: TranslateFn
+}) {
+  return (
+    <div className="w-full max-w-md">
+      <div className="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
+        <Clock className="h-3.5 w-3.5" />
+        {t("welcome.recentProjects")}
+      </div>
+      <div className="rounded-lg border">
+        {projects.map((proj) => (
+          <div
+            key={proj.path}
+            className="group flex w-full items-center justify-between border-b px-4 py-3 text-left transition-colors last:border-b-0 hover:bg-accent"
+          >
+            <button
+              type="button"
+              onClick={() => onSelectProject(proj)}
+              className="min-w-0 flex-1 text-left"
+            >
+              <div className="truncate text-sm font-medium">{proj.name}</div>
+              <div className="truncate text-xs text-muted-foreground">
+                {proj.path}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => onRemoveRecent(e, proj.path)}
+              aria-label={t("welcome.removeRecentAria", { name: proj.name })}
+              title={t("welcome.removeRecentAria", { name: proj.name })}
+              className="ml-2 shrink-0 rounded p-1 opacity-0 transition-opacity hover:bg-destructive/10 group-hover:opacity-100 focus:opacity-100"
+            >
+              <X className="h-3.5 w-3.5 text-muted-foreground" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function RestoreBackupConfirmDialog({
+  dialogRef,
+  onCancel,
+  onConfirm,
+  t,
+}: {
+  dialogRef: React.RefObject<HTMLDivElement | null>
+  onCancel: () => void
+  onConfirm: () => void
+  t: TranslateFn
+}) {
+  return (
+    <div
+      ref={dialogRef}
+      tabIndex={-1}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCancel()
+      }}
+    >
+      <div className="w-full max-w-sm rounded-lg border bg-background p-5 elevation-3">
+        <h2 className="text-base font-semibold">
+          {t("welcome.restoreConfirmTitle")}
+        </h2>
+        <p className="mt-2 text-sm text-muted-foreground">
+          {t("welcome.restoreConfirmBody")}
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="outline" size="sm" onClick={onCancel}>
+            {t("project.cancel")}
+          </Button>
+          <Button size="sm" onClick={onConfirm}>
+            {t("welcome.restoreConfirmGo")}
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function WelcomeScreen({
   onCreateProject,
   onOpenProject,
@@ -112,77 +205,25 @@ export function WelcomeScreen({
         />
 
         {recentProjects.length > 0 && (
-          <div className="w-full max-w-md">
-            <div className="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
-              <Clock className="h-3.5 w-3.5" />
-              {t("welcome.recentProjects")}
-            </div>
-            <div className="rounded-lg border">
-              {recentProjects.map((proj) => (
-                <div
-                  key={proj.path}
-                  className="group flex w-full items-center justify-between border-b px-4 py-3 text-left transition-colors last:border-b-0 hover:bg-accent"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelectProject(proj)}
-                    className="min-w-0 flex-1 text-left"
-                  >
-                    <div className="truncate text-sm font-medium">{proj.name}</div>
-                    <div className="truncate text-xs text-muted-foreground">
-                      {proj.path}
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => handleRemoveRecent(e, proj.path)}
-                    aria-label={t("welcome.removeRecentAria", { name: proj.name })}
-                    title={t("welcome.removeRecentAria", { name: proj.name })}
-                    className="ml-2 shrink-0 rounded p-1 opacity-0 transition-opacity hover:bg-destructive/10 group-hover:opacity-100 focus:opacity-100"
-                  >
-                    <X className="h-3.5 w-3.5 text-muted-foreground" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
+          <RecentProjectsList
+            projects={recentProjects}
+            onSelectProject={onSelectProject}
+            onRemoveRecent={handleRemoveRecent}
+            t={t}
+          />
         )}
 
         {/* J01-T05：恢复前应用内确认——说明操作性质+将进入文件选择；不直接用 alert */}
         {confirmRestore && (
-          <div
-            ref={restoreDialogRef}
-            tabIndex={-1}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-            role="dialog"
-            aria-modal="true"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setConfirmRestore(false)
+          <RestoreBackupConfirmDialog
+            dialogRef={restoreDialogRef}
+            onCancel={() => setConfirmRestore(false)}
+            onConfirm={() => {
+              setConfirmRestore(false)
+              void handleRestoreBackup()
             }}
-          >
-            <div className="w-full max-w-sm rounded-lg border bg-background p-5 elevation-3">
-              <h2 className="text-base font-semibold">
-                {t("welcome.restoreConfirmTitle")}
-              </h2>
-              <p className="mt-2 text-sm text-muted-foreground">
-                {t("welcome.restoreConfirmBody")}
-              </p>
-              <div className="mt-4 flex justify-end gap-2">
-                <Button variant="outline" size="sm" onClick={() => setConfirmRestore(false)}>
-                  {t("project.cancel")}
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    setConfirmRestore(false)
-                    void handleRestoreBackup()
-                  }}
-                >
-                  {t("welcome.restoreConfirmGo")}
-                </Button>
-              </div>
-            </div>
-          </div>
+            t={t}
+          />
         )}
       </div>
     </div>

@@ -99,7 +99,6 @@ export function usePreviewChapterActions(params: UsePreviewChapterActionsParams)
   }, [chapterNumber])
 
   const commitChapterTitleDraft = useCallback(async () => {
-    /* v8 ignore next */
     if (!selectedFile || !isChapterPath(selectedFile) || !chapterHeader) return
     const originalInput = { ...chapterTitleInputRef.current }
     if (!originalInput.editing || !originalInput.dirty || originalInput.draft === chapterDisplayTitle) {
@@ -169,7 +168,6 @@ export function usePreviewChapterActions(params: UsePreviewChapterActionsParams)
   }, [chapterDisplayTitle, setTitleInput])
 
   const handleSaveAsFinal = useCallback(async () => {
-    /* v8 ignore next */
     if (!project || !selectedFile || !chapterFrontmatter) return
 
     const formalPath = selectedFile
@@ -181,8 +179,7 @@ export function usePreviewChapterActions(params: UsePreviewChapterActionsParams)
     let savePath = formalPath
     const projectPath = project.path
     const updatePhase = (saving: boolean, phase: FinalChapterSavePhase | null, params?: Record<string, string | number>) => {
-      /* v8 ignore next */
-      setFinalChapterSave({ projectPath, filePath: savePath, saving, phase: phase ?? null, params })
+      setFinalChapterSave({ projectPath, filePath: savePath, saving, phase, params })
     }
 
     setIsSavingFinal(true)
@@ -360,7 +357,6 @@ export function usePreviewChapterActions(params: UsePreviewChapterActionsParams)
   }, [chapterFrontmatter, commitChapter, fileContentRef, mountedRef, observedSeqFor, project, saveTimerRef, selectedFile, selectedFileRef, setFinalChapterSave, setIsSavingFinal, setSaveStatus, t, writeCoordinator])
 
   const handleReingest = useCallback(async () => {
-    /* v8 ignore next */
     if (!project || !selectedFile || !chapterFrontmatter) return
     if (!isFinalChapter(chapterFrontmatter)) {
       setSaveStatus(t("novel.chapter.reingestNotFinal"))
@@ -369,8 +365,7 @@ export function usePreviewChapterActions(params: UsePreviewChapterActionsParams)
     const projectPath = project.path
     const filePath = selectedFile
     const updatePhase = (saving: boolean, phase: FinalChapterSavePhase | null, params?: Record<string, string | number>, reingestReceipt?: VerifiedRebuildReceipt) => {
-      /* v8 ignore next */
-      setFinalChapterSave({ projectPath, filePath, saving, phase: phase ?? null, params, ...(reingestReceipt ? { reingestReceipt } : {}) })
+      setFinalChapterSave({ projectPath, filePath, saving, phase, params, ...(reingestReceipt ? { reingestReceipt } : {}) })
     }
 
     setIsSavingFinal(true)
@@ -442,7 +437,6 @@ export function usePreviewChapterActions(params: UsePreviewChapterActionsParams)
   }, [chapterFrontmatter, chapterNumber, mountedRef, project, selectedFile, selectedFileRef, setFinalChapterSave, setIsSavingFinal, setSaveStatus, t])
 
   const handleFormatWriting = useCallback(async () => {
-    /* v8 ignore next */
     if (!selectedFile || !canFormatWriting) return
     const path = selectedFile
     const source = fileContentRef.current
@@ -483,7 +477,6 @@ export function usePreviewChapterActions(params: UsePreviewChapterActionsParams)
   }, [bumpDataVersion, canFormatWriting, clearFinalChapterSaveForPath, fileContentRef, lastLoadedRef, mountedRef, observedSeqFor, project?.path, selectedFile, selectedFileRef, setFileContent, setSaveStatus, t, writeCoordinator])
 
   const handleIngestOutline = useCallback(() => {
-    /* v8 ignore next */
     if (!project || !selectedFile || !canIngestOutline || isOutlineIngesting) return
     setSaveStatus("")
     startOutlineIngestTask(project.path, selectedFile)

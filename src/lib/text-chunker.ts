@@ -139,13 +139,9 @@ export function stripFrontmatter(content: string): { body: string; bodyOffset: n
   }
   // Look for closing `---` on its own line.
   const rest = content.slice(4) // past first `---\n` or `---\r`
-  const closeRelIdx = rest.search(/(^|\n)---\s*(\n|$)/)
-  if (closeRelIdx < 0) return { body: content, bodyOffset: 0 }
-  // Skip past `\n---\n` (or variants).
-  const after = rest.slice(closeRelIdx).match(/^(\n)?---\s*\n?/)
-  /* v8 ignore next */
-  if (!after) return { body: content, bodyOffset: 0 }
-  const bodyOffset = 4 + closeRelIdx + after[0].length
+  const closeMatch = /(^|\n)---\s*(\n|$)/.exec(rest)
+  if (!closeMatch) return { body: content, bodyOffset: 0 }
+  const bodyOffset = 4 + closeMatch.index + closeMatch[0].length
   return { body: content.slice(bodyOffset), bodyOffset }
 }
 
@@ -343,7 +339,7 @@ interface Atom {
   /** True for atoms that must NEVER be split further (fenced code, tables). */
   indivisible: boolean
   /** Kind label purely for debugging / test clarity. */
-  kind: "code" | "table" | "paragraph" | "blank"
+  kind: "code" | "table" | "paragraph"
 }
 
 function tokenizeAtoms(text: string): Atom[] {
@@ -395,10 +391,8 @@ function tokenizeAtoms(text: string): Atom[] {
       // A single leading `|` line is just a paragraph — fall through.
     }
 
-    // Blank line: preserves paragraph boundaries but doesn't emit as an
-    // atom on its own (rolled into cursor).
+    // Blank line: preserves paragraph boundaries without emitting an atom.
     if (line.trim() === "") {
-      atoms.push({ text: "", offset: cursor, indivisible: false, kind: "blank" })
       cursor += line.length + 1
       i++
       continue
@@ -423,7 +417,7 @@ function tokenizeAtoms(text: string): Atom[] {
     atoms.push({ text: content, offset: start, indivisible: false, kind: "paragraph" })
   }
 
-  return atoms.filter((a) => a.kind !== "blank" || a.text.length > 0)
+  return atoms
 }
 
 // ── Splittable atom → pieces ─────────────────────────────────────────────
@@ -446,8 +440,6 @@ function splitAtomsToPieces(atoms: Atom[], opts: ChunkingOptions): Piece[] {
       pieces.push({ text: atom.text, offset: atom.offset })
       continue
     }
-    /* v8 ignore next */
-    if (atom.kind === "blank") continue
     if (atom.text.length <= opts.targetChars) {
       pieces.push({ text: atom.text, offset: atom.offset })
       continue
@@ -476,46 +468,26 @@ const SENTENCE_SPLITTERS: Array<[string, (t: string) => string[]]> = [
  * any resulting piece still exceeds the target.
  */
 function recursiveSplit(text: string, baseOffset: number, targetChars: number): Piece[] {
-  // Start with double-newline (paragraph) split — strong semantic boundary.
-  const paraPieces = splitKeepingSep(text, /(\n{2,})/)
+  for (const [, splitter] of SENTENCE_SPLITTERS) {
+    const subs = splitter(text)
+    if (subs.every((s) => s.length <= targetChars) && subs.length > 1) {
+      const out: Piece[] = []
+      let subCursor = baseOffset
+      for (const s of subs) {
+        out.push({ text: s, offset: subCursor })
+        subCursor += s.length
+      }
+      return out
+    }
+  }
+
+  // No separator yielded pieces within targetChars; fall back to hard char slicing.
   const out: Piece[] = []
-  let cursor = baseOffset
-  for (const chunk of paraPieces) {
-    /* v8 ignore next */
-    if (chunk.length === 0) continue
-    if (chunk.length <= targetChars) {
-      out.push({ text: chunk, offset: cursor })
-      cursor += chunk.length
-      continue
-    }
-    // This paragraph alone is too big — descend to finer separators.
-    for (const [, splitter] of SENTENCE_SPLITTERS) {
-      const subs = splitter(chunk)
-      if (subs.every((s) => s.length <= targetChars) && subs.length > 1) {
-        let subCursor = cursor
-        for (const s of subs) {
-          /* v8 ignore next */
-          if (s.length === 0) continue
-          out.push({ text: s, offset: subCursor })
-          subCursor += s.length
-        }
-        cursor += chunk.length
-        break
-      }
-      // Otherwise keep trying smaller separators in the next loop iter.
-    }
-    // If the recursion found no separator small enough, fall through to
-    // hard char slicing.
-    /* v8 ignore next */
-    if (out.length === 0 || out[out.length - 1].offset + out[out.length - 1].text.length <= cursor) {
-      let sliceCursor = cursor
-      for (let i = 0; i < chunk.length; i += targetChars) {
-        const piece = chunk.slice(i, i + targetChars)
-        out.push({ text: piece, offset: sliceCursor })
-        sliceCursor += piece.length
-      }
-      cursor += chunk.length
-    }
+  let sliceCursor = baseOffset
+  for (let i = 0; i < text.length; i += targetChars) {
+    const piece = text.slice(i, i + targetChars)
+    out.push({ text: piece, offset: sliceCursor })
+    sliceCursor += piece.length
   }
   return out
 }
@@ -531,8 +503,6 @@ function splitKeepingSep(text: string, sep: RegExp): string[] {
     const end = m.index + m[0].length
     out.push(text.slice(last, end))
     last = end
-    /* v8 ignore next */
-    if (m.index === globalRe.lastIndex) globalRe.lastIndex++ // avoid zero-width loops
   }
   if (last < text.length) out.push(text.slice(last))
   return out.filter((s) => s.length > 0)
@@ -551,8 +521,6 @@ function sizePieces(pieces: Piece[], opts: ChunkingOptions): Piece[] {
   let buf = ""
   let bufOffset: number | null = null
   for (const p of pieces) {
-    /* v8 ignore next */
-    if (p.text.length === 0) continue
     // Piece alone is larger than targetChars: flush current, emit alone.
     if (p.text.length > opts.targetChars) {
       if (buf.length > 0 && bufOffset !== null) {
@@ -643,7 +611,7 @@ function snapOverlapHead(tail: string): string {
   const sentMatch = tail.match(/[。！？!?.;；][\s]*/)
   if (sentMatch && sentMatch.index !== undefined) {
     const after = sentMatch.index + sentMatch[0].length
-    if (after > 0 && after < tail.length) return tail.slice(after)
+    if (after < tail.length) return tail.slice(after)
   }
   const wsMatch = tail.match(/\s/)
   if (wsMatch && wsMatch.index !== undefined && wsMatch.index < tail.length - 1) {

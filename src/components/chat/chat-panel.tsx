@@ -94,11 +94,7 @@ type ReplayPack = React.ComponentProps<typeof ContextPackReplayPanel>["pack"]
 
 function useDeepChapterToggleState() {
   const [deepChapterEnabled, setDeepChapterEnabledState] = useState(sharedDeepChapterEnabledRef.current)
-  const setDeepChapterEnabled = useCallback((nextValue: boolean | ((prev: boolean) => boolean)) => {
-    /* v8 ignore next */
-    const resolvedValue = typeof nextValue === "function"
-      ? nextValue(sharedDeepChapterEnabledRef.current)
-      : nextValue
+  const setDeepChapterEnabled = useCallback((resolvedValue: boolean) => {
     sharedDeepChapterEnabledRef.current = resolvedValue
     setDeepChapterEnabledState(resolvedValue)
   }, [])
@@ -138,30 +134,19 @@ function injectLangAndDeAiReminders(params: {
   langReminder: string | undefined
   deAiMode: boolean
 }): LLMMessage[] {
-  let messages = params.llmMessages
-  if (params.langReminder && params.historyCount > 0) {
-    const lastIdx = messages.length - 1
-    const last = messages[lastIdx]
-    /* v8 ignore next */
-    if (last && last.role === "user") {
-      messages = [
-        ...messages.slice(0, lastIdx),
-        { role: "user", content: `[${params.langReminder}]\n\n${last.content}` },
-      ]
-    }
+  const { llmMessages, historyCount, langReminder, deAiMode } = params
+  const lastIdx = llmMessages.length - 1
+  const last = llmMessages[lastIdx]
+  /* v8 ignore next */
+  if (!last || last.role !== "user" || typeof last.content !== "string") return llmMessages
+  let content = last.content
+  if (langReminder && historyCount > 0) {
+    content = `[${langReminder}]\n\n${content}`
   }
-  if (params.deAiMode && messages.length > 0) {
-    const lastIdx = messages.length - 1
-    const last = messages[lastIdx]
-    /* v8 ignore next */
-    if (last && last.role === "user" && typeof last.content === "string") {
-      messages = [
-        ...messages.slice(0, lastIdx),
-        { role: "user", content: injectDeAiDirective(last.content, params.deAiMode) },
-      ]
-    }
+  if (deAiMode) {
+    content = injectDeAiDirective(content, deAiMode)
   }
-  return messages
+  return content === last.content ? llmMessages : [...llmMessages.slice(0, lastIdx), { role: "user", content }]
 }
 
 function useChatDraftHandlers(params: {
@@ -240,17 +225,6 @@ function useChatDraftHandlers(params: {
       })
     } finally {
       chapterSaveInFlight.current = false
-      setChapterSaveState((prev) => {
-        /* v8 ignore next */
-        if (
-          !prev ||
-          prev.conversationId !== latestDraftContext.conversationId ||
-          prev.messageId !== latestDraftContext.assistantMessage.id
-        ) {
-          return prev
-        }
-        return { ...prev, pendingAction: null }
-      })
     }
   }, [getLatestAssistantDraftContext, markLastAssistantDiscarded, project, t])
 
@@ -399,14 +373,9 @@ async function runRegenerateLastTurn(
   const lastUserMsg = [...storeState.getActiveMessages()].reverse().find((m) => m.role === "user")
   if (!lastUserMsg) return
   removeLastAssistantMessage()
-  const updatedActive = useChatStore.getState().getActiveMessages()
-  const lastUser = [...updatedActive].reverse().find((m) => m.role === "user")
-  /* v8 ignore next */
-  if (lastUser) {
-    useChatStore.setState((s) => ({
-      messages: s.messages.filter((m) => m.id !== lastUser.id),
-    }))
-  }
+  useChatStore.setState((s) => ({
+    messages: s.messages.filter((m) => m.id !== lastUserMsg.id),
+  }))
   try {
     await executeSend(lastUserMsg.content, true)
   } catch (err) {
@@ -560,11 +529,16 @@ interface ChatPanelConfirmDialogsProps {
   t: TFunction
 }
 
+function dismissDialogOnClose(close: (accepted: boolean) => void) {
+  /* v8 ignore next */
+  return (open: boolean) => { if (!open) close(false) }
+}
+
 function ChatPanelConfirmDialogs(props: ChatPanelConfirmDialogsProps) {
   const { pendingSoulDialog, closeSoulDialog, pendingChapterOverwrite, closeChapterOverwriteDialog, t } = props
   return (
     <>
-      <Dialog open={pendingSoulDialog.open} onOpenChange={/* v8 ignore next */ (open) => { if (!open) closeSoulDialog(false) }}>
+      <Dialog open={pendingSoulDialog.open} onOpenChange={dismissDialogOnClose(closeSoulDialog)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("chat.soulInjectTitle")}</DialogTitle>
@@ -581,7 +555,7 @@ function ChatPanelConfirmDialogs(props: ChatPanelConfirmDialogsProps) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <Dialog open={pendingChapterOverwrite.open} onOpenChange={/* v8 ignore next */ (open) => { if (!open) closeChapterOverwriteDialog(false) }}>
+      <Dialog open={pendingChapterOverwrite.open} onOpenChange={dismissDialogOnClose(closeChapterOverwriteDialog)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("chat.overwriteConfirmTitle")}</DialogTitle>
