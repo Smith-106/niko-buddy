@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6240,
-  "loc": 369998
+  "edges": 6241,
+  "loc": 370175
  },
  "modules": [
   {
@@ -10322,7 +10322,7 @@
   {
    "p": "src/lib/mcp/agent-consumer.ts",
    "s": 18,
-   "l": 377,
+   "l": 381,
    "r": true,
    "o": false,
    "x": false,
@@ -11506,7 +11506,7 @@
   {
    "p": "src/lib/novel/bm25-ranking.ts",
    "s": 13,
-   "l": 681,
+   "l": 724,
    "r": true,
    "o": false,
    "x": false,
@@ -12188,7 +12188,7 @@
   {
    "p": "src/lib/novel/canon-scope-policy.ts",
    "s": 9,
-   "l": 576,
+   "l": 608,
    "r": true,
    "o": false,
    "x": false,
@@ -13754,7 +13754,7 @@
   {
    "p": "src/lib/novel/context-retrieval.ts",
    "s": 5,
-   "l": 1013,
+   "l": 1025,
    "r": true,
    "o": false,
    "x": false,
@@ -18195,7 +18195,7 @@
   {
    "p": "src/lib/novel/search-adapter-helpers.ts",
    "s": 13,
-   "l": 323,
+   "l": 326,
    "r": true,
    "o": false,
    "x": false,
@@ -18225,7 +18225,7 @@
   {
    "p": "src/lib/novel/search-adapter.ts",
    "s": 13,
-   "l": 884,
+   "l": 967,
    "r": true,
    "o": false,
    "x": false,
@@ -18238,6 +18238,7 @@
     651,
     706,
     732,
+    855,
     952,
     968,
     977,

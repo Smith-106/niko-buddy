@@ -1,8 +1,23 @@
 {
   "version": 1,
-  "bootstrap": true,
-  "lines": 0,
-  "functions": 0,
-  "regions": 0,
-  "note": "Bootstrap baseline pending first ubuntu-22.04 cargo-llvm-cov (--lib --tests) artifact in checks.yml (or authorized local cargo-llvm-cov run); tighten with --write-baseline."
+  "bootstrap": false,
+  "measuredOn": "2026-12-08",
+  "lines": 83.49,
+  "functions": 71.01,
+  "regions": 84.77,
+  "counts": {
+    "lines": {
+      "covered": 75578,
+      "count": 90520
+    },
+    "functions": {
+      "covered": 6191,
+      "count": 8718
+    },
+    "regions": {
+      "covered": 120537,
+      "count": 142194
+    }
+  },
+  "note": "rustc 1.95.0 + LLVM 22.1.8 (x86_64-pc-windows-msvc) -C instrument-coverage --lib --tests 实测基线：src-only (141 src-tauri/src files) L=83.49% F=71.01% R=84.77%（with-tests 148 files: L=82.73% F=70.66% R=83.85%）。ubuntu-22.04 CI 首轮 cargo-llvm-cov 若因 #[cfg(unix/windows)] 分支存在合理平台差异，需人工复核后用 --write-baseline 对齐。"
 }

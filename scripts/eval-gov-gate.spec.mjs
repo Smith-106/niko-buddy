@@ -362,7 +362,7 @@ describe("eval-gov-gate --verify-adapter", () => {
       expect(passRes.stdout).toContain("- eval_mode: scoped-channel-a")
       expect(passRes.stdout).toContain("mode=dual-track-pure-orchestration")
       expect(passRes.stdout).toContain("- strict_base_bm25_coverage: 0.85 (51/60)")
-      expect(passRes.stdout).toContain("- lexical_only_chapter_boost_coverage: 0.8833 (53/60)")
+      expect(passRes.stdout).toContain("- lexical_only_chapter_boost_coverage: 0.9 (54/60)")
       expect(passRes.stdout).toContain("- zero_char_overlap_seed_cases:")
       expect(passRes.stdout).toContain("- atmosphere_calibration: available=true")
       expect(passRes.stdout).toContain("- canon_violation_rate: 0")

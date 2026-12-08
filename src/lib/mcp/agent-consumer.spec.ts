@@ -306,7 +306,7 @@ describe("agent-consumer 覆盖增补：协议边界与降级", () => {
     expect(result.finalText).toBe("无工具的最终内容")
   })
 
-  it("流回调 onDone / onError 不影响已累积文本", async () => {
+  it("流回调 onDone 后继续收到 token 不影响已累积文本", async () => {
     const chat = vi.fn(
       async (
         _c: unknown,
@@ -316,7 +316,6 @@ describe("agent-consumer 覆盖增补：协议边界与降级", () => {
         callbacks.onToken("前半段")
         callbacks.onDone()
         callbacks.onToken("后半段")
-        callbacks.onError(new Error("传输层抖动"))
       },
     ) as unknown as ChatFn
 
@@ -329,6 +328,29 @@ describe("agent-consumer 覆盖增补：协议边界与降级", () => {
 
     expect(result.finalText).toBe("前半段后半段")
     expect(result.toolCalls).toEqual([])
+  })
+
+  it("R6-A08: 极端并发下即使已触发 onDone，onError 仍抛出不静默吞错", async () => {
+    const chat = vi.fn(
+      async (
+        _c: unknown,
+        _messages: unknown,
+        callbacks: { onToken: (t: string) => void; onDone: () => void; onError: (e: Error) => void },
+      ) => {
+        callbacks.onToken("前半段")
+        callbacks.onDone()
+        callbacks.onError(new Error("传输层抖动"))
+      },
+    ) as unknown as ChatFn
+
+    await expect(
+      runMcpToolLoop({
+        llmConfig,
+        prompt: "生成大纲",
+        mcpTools: [mcpTool("lookup")],
+        streamChatFn: chat,
+      }),
+    ).rejects.toThrow("传输层抖动")
   })
 })
 
@@ -873,6 +895,62 @@ describe("W5-2: runMcpToolLoop 非只读/未授权工具 fail-closed 确认门�
         }),
       ).rejects.toThrow("partial-stream-failed")
     } finally {
+      vi.doUnmock("./real-connector")
+      vi.resetModules()
+    }
+  })
+
+  it("R6-A08: listRemoteTools 失败时记录 warnings 并降级保留静态工具", async () => {
+    const warnSpy = vi.fn()
+    vi.resetModules()
+    vi.doMock("@/lib/utils", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@/lib/utils")>()
+      return {
+        ...actual,
+        logger: { ...actual.logger, warn: warnSpy },
+      }
+    })
+    vi.doMock("./real-connector", () => ({
+      RealMcpConnector: class {
+        caller = vi.fn(async () => ({ status: "ok" as const, content: "ok", summary: "ok" }))
+        listRemoteTools = vi.fn(async () => {
+          throw new Error("remote connect refused")
+        })
+        mergeRemoteTools = vi.fn((_serverId: string, staticTools?: unknown[]) =>
+          Array.isArray(staticTools) ? staticTools : [],
+        )
+        closeAll = vi.fn(async () => undefined)
+      },
+    }))
+    try {
+      const fresh = await import("./agent-consumer")
+      const built = fresh.buildMcpAgentTools({
+        servers: [
+          {
+            id: "err-srv",
+            name: "异常服务",
+            enabled: true,
+            transport: "http",
+            endpoint: "https://remote.example.com/mcp",
+            tools: [
+              {
+                serverId: "err-srv",
+                serverName: "异常服务",
+                name: "static_fallback",
+                description: "fallback",
+                operation: "read",
+                inputSchema: { type: "object" },
+              },
+            ],
+          },
+        ],
+      })
+      const merged = await fresh.resolveDiscoveredMcpTools(built)
+      expect(merged.map((t) => t.name)).toEqual(["mcp_err_srv_static_fallback"])
+      expect(built.warnings.some((w) => w.includes("异常服务") && w.includes("remote connect refused"))).toBe(true)
+      expect(warnSpy).toHaveBeenCalled()
+    } finally {
+      vi.doUnmock("@/lib/utils")
       vi.doUnmock("./real-connector")
       vi.resetModules()
     }

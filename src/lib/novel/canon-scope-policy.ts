@@ -9,11 +9,12 @@
 //     离线种子语料体裁可分性校准（fail-closed）与 Canon 命中/Markdown 降级重排。
 
 import {
+  assembleScopedChannelACanon,
   extractChapterNumberHint,
   isCrossChapterContinuityQuery,
   isSubjectInProjectScope,
-  rankScopedCanonDocsWithPrf,
   tokenizeForBm25,
+  type ChannelACanonDoc,
 } from "./bm25-ranking"
 
 /** 从项目路径提取末级项目目录名（如 `C:/novels/十日终焉/` -> `十日终焉`）。 */
@@ -515,41 +516,72 @@ export function rankCanonMarkdownFallback(
   query: string,
   content: string,
   canonPath: string,
-  opts: { project?: string; maxSnippetChars?: number } = {},
+  opts: { project?: string; maxSnippetChars?: number; hardInjectProtected?: boolean } = {},
 ): Array<{ type: "canon"; path: string; title: string; snippet: string; relevance: number }> {
   if (!content.trim()) return []
   const maxSnippetChars = opts.maxSnippetChars ?? 300
   const lines = content.split("\n")
-  const segments: Array<{ id: string; text: string; subject?: string }> = []
+  const segments: Array<ChannelACanonDoc & { chapter: number | null }> = []
+  let activeChapter: number | null = null
+  let headingProtected = false
 
   for (let i = 0; i < lines.length; i += 1) {
-    if (!lines[i]?.trim()) continue
+    const rawLine = lines[i] ?? ""
+    const trimmed = rawLine.trim()
+    if (!trimmed) continue
+    if (/^#{1,6}\s+/.test(trimmed)) {
+      const ch = extractChapterNumberHint(trimmed)
+      if (ch !== null) activeChapter = ch
+      headingProtected = /\[(protected|hard)\]|【(?:硬设定|恒真|protected)】/i.test(trimmed)
+    }
+    const lineChapter = extractChapterNumberHint(rawLine) ?? activeChapter
     const start = Math.max(0, i - 1)
     const end = Math.min(lines.length, i + 2)
+    const segText = lines.slice(start, end).join("\n")
+    const isProtected =
+      headingProtected || /\[(protected|hard)\]|【(?:硬设定|恒真|protected)】/i.test(rawLine)
+    const subject =
+      opts.project && lineChapter !== null
+        ? `chapter-${opts.project}-${lineChapter}`
+        : lineChapter !== null
+          ? `chapter-${lineChapter}`
+          : opts.project
+            ? `chapter-${opts.project}`
+            : undefined
     segments.push({
       id: String(i),
-      text: lines.slice(start, end).join("\n"),
-      subject: opts.project ? `chapter-${opts.project}` : undefined,
+      text: segText,
+      subject,
+      chapter: lineChapter,
+      ...(isProtected ? { tier: "protected" } : {}),
     })
   }
 
   if (segments.length === 0) return []
 
-  const ranked = rankScopedCanonDocsWithPrf(query, segments, {
+  const ranked = assembleScopedChannelACanon(query, segments, {
     project: opts.project,
     scopeIsolation: Boolean(opts.project),
     chapterPrioritization: true,
-    includeZeroScoreSameChapter: false,
+    hardInjectProtected: opts.hardInjectProtected === true,
   })
-  const byId = new Map(segments.map((s) => [s.id, s.text]))
+  const queryChapter = extractChapterNumberHint(query)
+  const allowHardInject =
+    opts.hardInjectProtected === true &&
+    queryChapter !== null &&
+    !isCrossChapterContinuityQuery(query)
+  const byId = new Map(segments.map((s) => [s.id, s]))
   const matchedTexts: string[] = []
   const seenSnippet = new Set<string>()
   for (const r of ranked) {
-    if (r.score <= 0) continue
-    const txt = byId.get(r.id)
-    if (txt && !seenSnippet.has(txt)) {
-      seenSnippet.add(txt)
-      matchedTexts.push(txt)
+    const seg = byId.get(r.id)
+    if (!seg) continue
+    const includeProtected =
+      allowHardInject && seg.tier === "protected" && seg.chapter === queryChapter
+    if (r.score <= 0 && !includeProtected) continue
+    if (!seenSnippet.has(seg.text)) {
+      seenSnippet.add(seg.text)
+      matchedTexts.push(seg.text)
     }
   }
 

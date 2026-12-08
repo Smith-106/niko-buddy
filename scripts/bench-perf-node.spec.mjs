@@ -33,15 +33,26 @@ describe("bench-perf-node helpers (R5-A06)", () => {
 
     const pass = evaluatePerfBenchAgainstBaseline(
       results,
-      { benchmarks: { bench_a: { maxP95Ms: 150 }, bench_b: { maxP95Ms: 100 } } },
+      {
+        benchmarks: {
+          bench_a: { maxP95Ms: 150, maxHeapDeltaMb: 10 },
+          bench_b: { maxP95Ms: 100, maxHeapDeltaMb: 10 },
+        },
+      },
       1.0,
     )
     expect(pass.ok).toBe(true)
     expect(pass.failures).toEqual([])
+    expect(pass.comparisons[0]?.maxHeapDeltaMb).toBe(10)
 
     const failThreshold = evaluatePerfBenchAgainstBaseline(
       results,
-      { benchmarks: { bench_a: { maxP95Ms: 100 }, bench_b: { maxP95Ms: 100 } } },
+      {
+        benchmarks: {
+          bench_a: { maxP95Ms: 100, maxHeapDeltaMb: 10 },
+          bench_b: { maxP95Ms: 100, maxHeapDeltaMb: 10 },
+        },
+      },
       1.0,
     )
     expect(failThreshold.ok).toBe(false)
@@ -49,17 +60,57 @@ describe("bench-perf-node helpers (R5-A06)", () => {
 
     const passWithMult = evaluatePerfBenchAgainstBaseline(
       results,
-      { benchmarks: { bench_a: { maxP95Ms: 100 }, bench_b: { maxP95Ms: 100 } } },
+      {
+        benchmarks: {
+          bench_a: { maxP95Ms: 100, maxHeapDeltaMb: 2 },
+          bench_b: { maxP95Ms: 100, maxHeapDeltaMb: 10 },
+        },
+      },
       1.5,
     )
     expect(passWithMult.ok).toBe(true)
 
     const missing = evaluatePerfBenchAgainstBaseline(
       results,
-      { benchmarks: { bench_a: { maxP95Ms: 200 } } },
+      { benchmarks: { bench_a: { maxP95Ms: 200, maxHeapDeltaMb: 10 } } },
       1.0,
     )
     expect(missing.ok).toBe(false)
     expect(missing.failures).toEqual(["missing-baseline-threshold:bench_b"])
+  })
+
+  it("evaluatePerfBenchAgainstBaseline 严格校验 maxHeapDeltaMb（超限报错、缺失 fail-loud、GC 负增量放行）", () => {
+    const failHeap = evaluatePerfBenchAgainstBaseline(
+      [
+        { name: "bench_a", p95Ms: 50, heapDeltaMb: 18.5 },
+        { name: "bench_gc", p95Ms: 40, heapDeltaMb: -35.2 },
+      ],
+      {
+        benchmarks: {
+          bench_a: { maxP95Ms: 100, maxHeapDeltaMb: 12 },
+          bench_gc: { maxP95Ms: 100, maxHeapDeltaMb: 10 },
+        },
+      },
+      1.0,
+    )
+    expect(failHeap.ok).toBe(false)
+    expect(failHeap.failures).toEqual(["bench_a: heapDelta=18.5MB > maxHeapDeltaMb=12MB"])
+    expect(failHeap.comparisons.find((c) => c.name === "bench_gc")?.ok).toBe(true)
+
+    const missingHeap = evaluatePerfBenchAgainstBaseline(
+      [{ name: "bench_a", p95Ms: 50, heapDeltaMb: 2.0 }],
+      { benchmarks: { bench_a: { maxP95Ms: 100 } } },
+      1.0,
+    )
+    expect(missingHeap.ok).toBe(false)
+    expect(missingHeap.failures).toEqual(["missing-heap-baseline-threshold:bench_a"])
+
+    const zeroHeapLimit = evaluatePerfBenchAgainstBaseline(
+      [{ name: "bench_a", p95Ms: 50, heapDeltaMb: 0 }],
+      { benchmarks: { bench_a: { maxP95Ms: 100, maxHeapDeltaMb: 0 } } },
+      1.0,
+    )
+    expect(zeroHeapLimit.ok).toBe(false)
+    expect(zeroHeapLimit.failures).toEqual(["missing-heap-baseline-threshold:bench_a"])
   })
 })

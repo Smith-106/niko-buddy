@@ -3016,3 +3016,84 @@ describe("W17: FTS / referencePack / multi-query 未覆盖分支补齐", () => {
     expect(Array.isArray(vecFanout)).toBe(true)
   })
 })
+
+describe("Wave 22 (R6-A06): retrieveDualTrack 跨体裁过滤、T28 craft 注入与 Channel A 降级告示", () => {
+  const pp = "/novels/w22-test"
+
+  beforeEach(() => {
+    mocks.searchWiki.mockReset()
+    mocks.searchWiki.mockResolvedValue([])
+    mocks.getFactsKnownBy.mockReset()
+    mocks.getFactsKnownBy.mockResolvedValue([])
+    mocks.visibleInfoFor.mockReset()
+    mocks.visibleInfoFor.mockResolvedValue("")
+    mocks.logger.warn.mockReset()
+    mocks.rerankCandidates.mockReset()
+    mocks.useWikiStoreGetState.mockReset()
+    mocks.useWikiStoreGetState.mockReturnValue({ embeddingConfig: undefined })
+    mocks.listSnapshots.mockReset()
+    mocks.listSnapshots.mockResolvedValue([])
+    mocks.searchReferencePack.mockReset()
+    mocks.searchWikiFtsNative.mockReset()
+  })
+
+  it("按 projectGenre 过滤跨题材参照，并注入 T28 craft 技法规则（路径合规 reference/craft/...）", async () => {
+    const { kbRoutingView } = await import("./search-strategy")
+    const cols = (kbRoutingView as { collections: Record<string, Array<Record<string, unknown>>> }).collections
+    const syntheticEntry: Record<string, unknown> = {
+      collection: "world_ref",
+      name: "w22-xuanhuan-realm",
+      title: "玄幻界域",
+      domain: ["界域"],
+      genre: "玄幻",
+      trust: "reference_only",
+      query_intent: ["draft"],
+      purpose: "仅玄幻体裁界域规则",
+    }
+    cols.world_ref!.push(syntheticEntry)
+    try {
+      const mismatched = await retrieveDualTrack({
+        projectPath: pp,
+        query: "界域 开篇 黄金三章 悬念 钩子",
+        chapterNumber: 1,
+        intent: "draft",
+        projectGenre: "悬疑",
+        skipChannelBRanked: true,
+      })
+      expect(mismatched.kbReferences!.some((r) => r.name === "w22-xuanhuan-realm")).toBe(false)
+      const craftHits = mismatched.kbReferences!.filter((r) => r.path.startsWith("reference/craft/"))
+      expect(craftHits.length).toBeGreaterThan(0)
+      expect(craftHits.some((r) => r.name === "craft.opening-hook")).toBe(true)
+
+      const matched = await retrieveDualTrack({
+        projectPath: pp,
+        query: "界域 开篇",
+        chapterNumber: 1,
+        intent: "draft",
+        projectGenre: "玄幻",
+        skipChannelBRanked: true,
+      })
+      expect(matched.kbReferences!.some((r) => r.name === "w22-xuanhuan-realm")).toBe(true)
+    } finally {
+      cols.world_ref!.pop()
+    }
+  })
+
+  it("getFactsKnownBy / visibleInfoFor 抛错时记 logger.warn 与 structured gaps 而非静默吞掉", async () => {
+    mocks.getFactsKnownBy.mockRejectedValueOnce(new Error("sqlite canon error"))
+    mocks.visibleInfoFor.mockRejectedValueOnce(new Error("process view timeout"))
+
+    const res = await retrieveDualTrack({
+      projectPath: pp,
+      query: "第三章",
+      povCharacter: "齐夏",
+      chapterNumber: 3,
+      skipChannelBRanked: true,
+    })
+
+    expect(res.hardInject).toEqual([])
+    expect(mocks.logger.warn).toHaveBeenCalledTimes(2)
+    expect(res.gaps.some((g) => g.collection === "canon_facts" && g.message.includes("canon_facts_unavailable"))).toBe(true)
+    expect(res.gaps.some((g) => g.collection === "process_library" && g.message.includes("process_library_unavailable"))).toBe(true)
+  })
+})

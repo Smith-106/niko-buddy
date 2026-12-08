@@ -56,9 +56,9 @@ const DEFAULT_SEED_CORPUS_PATH = join(NIKO_BUDDY_ROOT, "src", "lib", "novel", "a
 
 const DEFAULT_FLOORS_MS = {
   canon_pool_and_seed_60_obl: 500,
-  kb_routing_and_craft_rules: 150,
-  seed_corpus_separability_calibration: 150,
-  cjk_bm25_scale_2000_docs: 600,
+  kb_routing_and_craft_rules: 60,
+  seed_corpus_separability_calibration: 40,
+  cjk_bm25_scale_2000_docs: 400,
 }
 
 export function parsePerfArgs(argv) {
@@ -186,21 +186,37 @@ export function evaluatePerfBenchAgainstBaseline(results, baseline, multiplier =
   const targets = baseline?.benchmarks ?? {}
   for (const res of results) {
     const entry = targets[res.name]
-    if (!entry || typeof entry.maxP95Ms !== "number" || entry.maxP95Ms <= 0) {
+    if (!entry || typeof entry.maxP95Ms !== "number" || !Number.isFinite(entry.maxP95Ms) || entry.maxP95Ms <= 0) {
       failures.push(`missing-baseline-threshold:${res.name}`)
       continue
     }
+    if (
+      typeof entry.maxHeapDeltaMb !== "number" ||
+      !Number.isFinite(entry.maxHeapDeltaMb) ||
+      entry.maxHeapDeltaMb <= 0
+    ) {
+      failures.push(`missing-heap-baseline-threshold:${res.name}`)
+      continue
+    }
     const effectiveLimit = Number((entry.maxP95Ms * multiplier).toFixed(3))
-    const ok = res.p95Ms <= effectiveLimit
+    const effectiveHeapLimit = Number((entry.maxHeapDeltaMb * multiplier).toFixed(3))
+    const p95Ok = typeof res.p95Ms === "number" && Number.isFinite(res.p95Ms) && res.p95Ms <= effectiveLimit
+    const heapOk =
+      typeof res.heapDeltaMb === "number" && Number.isFinite(res.heapDeltaMb) && res.heapDeltaMb <= effectiveHeapLimit
+    const ok = p95Ok && heapOk
     comparisons.push({
       name: res.name,
       p95Ms: res.p95Ms,
       maxP95Ms: effectiveLimit,
       heapDeltaMb: res.heapDeltaMb,
+      maxHeapDeltaMb: effectiveHeapLimit,
       ok,
     })
-    if (!ok) {
+    if (!p95Ok) {
       failures.push(`${res.name}: p95=${res.p95Ms}ms > maxP95Ms=${effectiveLimit}ms`)
+    }
+    if (!heapOk) {
+      failures.push(`${res.name}: heapDelta=${res.heapDeltaMb}MB > maxHeapDeltaMb=${effectiveHeapLimit}MB`)
     }
   }
   return { ok: failures.length === 0, failures, comparisons }
@@ -369,7 +385,9 @@ export function runNodePerfBench(argv = []) {
 
   for (const r of results) {
     const cmp = evaluation.comparisons.find((c) => c.name === r.name)
-    const limitTxt = cmp ? `limit=${cmp.maxP95Ms}ms (${cmp.ok ? "PASS" : "FAIL"})` : "NO_BASELINE"
+    const limitTxt = cmp
+      ? `limit=${cmp.maxP95Ms}ms heapLimit=${cmp.maxHeapDeltaMb}MB (${cmp.ok ? "PASS" : "FAIL"})`
+      : "NO_BASELINE"
     process.stdout.write(
       `[bench-perf-node] ${r.name}: p50=${r.p50Ms}ms p95=${r.p95Ms}ms max=${r.maxMs}ms heapDelta=${r.heapDeltaMb}MB ${limitTxt}\n`,
     )

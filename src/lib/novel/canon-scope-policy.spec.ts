@@ -110,4 +110,29 @@ describe("canon-scope-policy (R5-A01 / R5-A02)", () => {
     expect(mdHits[0]!.path).toBe("/novels/8人/wiki/canon.md")
     expect(mdHits[0]!.snippet).toContain("戒指")
   })
+
+  it("R6-A06: rankCanonMarkdownFallback 在 hardInjectProtected=true 时注入同章零分 [protected] 设定", () => {
+    const md = [
+      "# 第4章",
+      "第4章 门厅投票规则已公开宣布。",
+      "",
+      "- [protected] 时间循环每五日整点强制重置",
+      "",
+      "# 第5章",
+      "- [protected] 第五章密室钥匙位置不可提前公开",
+    ].join("\n")
+
+    const withoutHard = rankCanonMarkdownFallback("第4章 门厅投票规则", md, "/novels/8人/wiki/canon.md", {
+      project: "8人",
+    })
+    expect(withoutHard.some((h) => h.snippet.includes("时间循环每五日"))).toBe(false)
+
+    const withHard = rankCanonMarkdownFallback("第4章 门厅投票规则", md, "/novels/8人/wiki/canon.md", {
+      project: "8人",
+      hardInjectProtected: true,
+    })
+    expect(withHard.some((h) => h.snippet.includes("门厅投票规则"))).toBe(true)
+    expect(withHard.some((h) => h.snippet.includes("时间循环每五日"))).toBe(true)
+    expect(withHard.some((h) => h.snippet.includes("第五章密室钥匙"))).toBe(false)
+  })
 })

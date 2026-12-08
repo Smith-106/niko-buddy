@@ -1,57 +1,57 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-07",
-  "note": "R5-A06 non-mock performance gate baseline (max(4 * measuredP95, floorMs) for Node; CHUNK_COMPACTION_THRESHOLD 100->1_000 improved vectorstore_2k_upsert_ms 51142.30ms->7649.20ms)",
+  "updatedAt": "2026-12-08",
+  "note": "R6-A03 tightened non-mock performance gate baseline (P95 latency + heapDeltaMb enforced; ~2.5-3x headroom + short floors 40/60ms)",
   "benchmarks": {
     "canon_pool_and_seed_60_obl": {
-      "maxP95Ms": 6460.04,
-      "lastMeasuredP95Ms": 1615.01,
-      "maxHeapDeltaMb": 129.71
+      "maxP95Ms": 5800,
+      "lastMeasuredP95Ms": 2625.284,
+      "maxHeapDeltaMb": 96
     },
     "kb_routing_and_craft_rules": {
-      "maxP95Ms": 150,
-      "lastMeasuredP95Ms": 11.954,
-      "maxHeapDeltaMb": 136.89
+      "maxP95Ms": 60,
+      "lastMeasuredP95Ms": 9.657,
+      "maxHeapDeltaMb": 96
     },
     "seed_corpus_separability_calibration": {
-      "maxP95Ms": 150,
-      "lastMeasuredP95Ms": 6.269,
-      "maxHeapDeltaMb": 64
+      "maxP95Ms": 40,
+      "lastMeasuredP95Ms": 4.081,
+      "maxHeapDeltaMb": 48
     },
     "cjk_bm25_scale_2000_docs": {
-      "maxP95Ms": 1279.49,
-      "lastMeasuredP95Ms": 319.873,
-      "maxHeapDeltaMb": 130.18
+      "maxP95Ms": 840,
+      "lastMeasuredP95Ms": 278.589,
+      "maxHeapDeltaMb": 96
     }
   },
   "rustBenchmarks": {
     "canon_10k_edges_upsert_ms": {
-      "maxMs": 1950,
-      "lastMeasuredMs": 430.82
+      "maxMs": 1330,
+      "lastMeasuredMs": 442.84
     },
     "canon_10k_edges_query_paged_ms": {
-      "maxMs": 150,
-      "lastMeasuredMs": 14.76
+      "maxMs": 85,
+      "lastMeasuredMs": 27.7
     },
     "canon_10k_edges_query_known_by_ms": {
-      "maxMs": 150,
-      "lastMeasuredMs": 10.23
+      "maxMs": 80,
+      "lastMeasuredMs": 25.87
     },
     "wiki_fts_500_rebuild_ms": {
-      "maxMs": 750,
-      "lastMeasuredMs": 160.46
+      "maxMs": 405,
+      "lastMeasuredMs": 133.88
     },
     "wiki_fts_500_search_5q_ms": {
-      "maxMs": 150,
-      "lastMeasuredMs": 23.07
+      "maxMs": 60,
+      "lastMeasuredMs": 12.06
     },
     "vectorstore_2k_upsert_ms": {
-      "maxMs": 34422,
-      "lastMeasuredMs": 7649.2
+      "maxMs": 20550,
+      "lastMeasuredMs": 8218.67
     },
     "vectorstore_2k_search_5q_ms": {
-      "maxMs": 263,
-      "lastMeasuredMs": 58.27
+      "maxMs": 135,
+      "lastMeasuredMs": 44.23
     }
   }
 }

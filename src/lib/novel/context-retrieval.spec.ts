@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     ): Promise<CanonSearchHit[]> => [],
   ),
   fetchEmbedding: vi.fn(async (): Promise<number[] | null> => null),
+  resolveChapterPovCharacter: vi.fn<(...args: unknown[]) => Promise<string | null>>(),
 }))
 
 vi.mock("./search-adapter", async (importOriginal) => {
@@ -64,6 +65,17 @@ vi.mock("@/lib/embedding", async (importOriginal) => {
   return {
     ...actual,
     fetchEmbedding: mocks.fetchEmbedding,
+  }
+})
+
+vi.mock("./character-cognition", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./character-cognition")>()
+  return {
+    ...actual,
+    resolveChapterPovCharacter: (...args: unknown[]) =>
+      mocks.resolveChapterPovCharacter.getMockImplementation()
+        ? (mocks.resolveChapterPovCharacter(...args) as ReturnType<typeof actual.resolveChapterPovCharacter>)
+        : actual.resolveChapterPovCharacter(...(args as Parameters<typeof actual.resolveChapterPovCharacter>)),
   }
 })
 
@@ -966,5 +978,44 @@ describe("W17: context-retrieval 分支与不相关率统计补齐", () => {
         referencePackPath: "D:/packs/ref.sqlite",
       }),
     )
+  })
+
+  it("R6-A06: 自动解析章节 POV 并透传 novelConfig.genre / options.projectGenre 至 retrieveDualTrack", async () => {
+    mocks.resolveChapterPovCharacter.mockResolvedValueOnce("白砚")
+    mocks.retrieveDualTrack.mockResolvedValueOnce({
+      hardInject: [],
+      ranked: [],
+      gaps: [],
+      kbReferences: [],
+    })
+
+    await searchRelevantContentUnified("/p/book", "投票危机", 4, 5, {
+      novelConfig: { dualKbRoutingEnabled: true, genre: "都市悬疑" } as never,
+    })
+
+    expect(mocks.retrieveDualTrack).toHaveBeenCalledWith(
+      expect.objectContaining({
+        povCharacter: "白砚",
+        projectGenre: "都市悬疑",
+      }),
+    )
+
+    mocks.retrieveDualTrack.mockResolvedValueOnce(null as never)
+    await loadHardInjectForContextBuild({
+      pp: "/p/book",
+      task: "写第四章",
+      chapterNumber: 4,
+      novelConfig: { searchTopK: 5, genre: "都市悬疑" } as never,
+      options: { povCharacter: "陈俊南", projectGenre: "克苏鲁" },
+      resolveReferencePackPath: vi.fn(async () => undefined),
+    })
+
+    expect(mocks.retrieveDualTrack).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        povCharacter: "陈俊南",
+        projectGenre: "克苏鲁",
+      }),
+    )
+    mocks.resolveChapterPovCharacter.mockReset()
   })
 })

@@ -21,7 +21,7 @@ import { buildMcpRuntime } from "./runtime"
 import { RealMcpConnector } from "./real-connector"
 import { normalizeMcpServerConfig, type McpConfig, type McpServerConfig } from "./config"
 import type { ToolCategory, ToolPermission } from "./types"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export const PROJECT_MCP_OVERRIDES_FILE = ".niko-buddy/mcp-overrides.json"
 
@@ -158,7 +158,14 @@ export function buildMcpAgentTools(
       return mcpTools as McpToolLike[]
     }
     await Promise.all(
-      candidates.map((server) => connector!.listRemoteTools(server.id).catch(() => [])),
+      candidates.map((server) =>
+        connector!.listRemoteTools(server.id).catch((err: unknown) => {
+          const msg = toErrorMessage(err)
+          logger.warn("MCP", `[discoverRemoteTools] listRemoteTools failed for ${server.id}: ${msg}`)
+          warnings.push(`[${server.name || server.id}] 远端工具发现失败: ${msg}`)
+          return []
+        }),
+      ),
     )
     return buildMcpRuntime(mcpConfig, undefined, connector).mcpTools as McpToolLike[]
   }
@@ -309,21 +316,18 @@ export async function runMcpToolLoop(options: RunMcpToolLoopOptions): Promise<Ru
 
   for (let turn = 0; turn < maxTurns; turn++) {
     let current = ""
-    let completed = false
     let streamError: unknown = null
     const callbacks: StreamCallbacks = {
       onToken: (token) => {
         current += token
       },
-      onDone: () => {
-        completed = true
-      },
+      onDone: () => undefined,
       onError: (err) => {
         streamError = err
       },
     }
     await chat(llmConfig, history, callbacks, signal)
-    if (streamError && !completed) {
+    if (streamError) {
       throw streamError instanceof Error ? streamError : new Error(String(streamError))
     }
     lastOutput = current

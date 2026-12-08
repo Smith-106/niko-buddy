@@ -12,7 +12,9 @@ import { decomposeNovelQuery, tokenizeForBm25 } from "./bm25-ranking"
 import {
   filterCanonDocsByPovMask,
   parseDoesNotKnowFromPovText,
+  retrieveCraftRules,
 } from "./canon-scope-policy"
+import { isEntryCrossGenreMismatch } from "./kb-routing-pure"
 import { computeQueryHash, createRetrievalTrace } from "./retrieval-trace"
 import { searchReferencePack } from "./reference-pack-reader"
 import type { RetrievalSpanSink } from "./retrieval-span"
@@ -174,6 +176,8 @@ export interface NovelSearchParams {
   taintLedger?: SourceTaintLedger | null
   /** MOD-09: 是否将 `needs_review: true` 污点章节完全剔除出检索直通池（默认仅 RRF 0.1x 降权后置）。 */
   excludeTaintedFromDirectPool?: boolean
+  /** R6-A06: Canon Markdown 降级路径启用同章 protected 硬注入。 */
+  hardInjectProtected?: boolean
 }
 
 export interface NovelSearchResult {
@@ -634,6 +638,8 @@ export interface DualTrackParams extends Omit<NovelSearchParams, "includeCanon">
   referencePackPath?: string
   /** W5-1：跳过通道 B 全文检索，仅返回通道 A hardInject（供 loadHardInjectForContextBuild 避免重复检索）。 */
   skipChannelBRanked?: boolean
+  /** R6-A06: 项目体裁标签，用于过滤跨题材 KB-VIEW 参考条目。 */
+  projectGenre?: string
 }
 
 export interface DualTrackResult {
@@ -691,15 +697,19 @@ function collectKbReferencesWithFirewall(
   query: string,
   intent: string | undefined,
   budgetState: { chars: number; budget: number } = { chars: 0, budget: 2048 },
+  projectGenre?: string,
 ): KbReferenceEntry[] {
   const kbReferences: KbReferenceEntry[] = []
   if (!intent) return kbReferences
   const tokens = tokensForKbMatch(query)
+  const routedCollections = routeByQueryIntent(intent).collections
   const cols = (kbRoutingView as { collections?: Record<string, Array<Record<string, unknown>>> }).collections ?? {}
-  for (const collection of routeByQueryIntent(intent).collections) {
+  let budgetExhausted = false
+  for (const collection of routedCollections) {
     /* v8 ignore next -- 台账 search-adapter.ts L767：routeByQueryIntent 的 collections 按 K-11 安全不变量恒不含 tech（见 search-strategy.ts L147 注释），此处是出口兜底断言 */
     if (collection === "tech") continue
     for (const entry of cols[collection] ?? []) {
+      if (projectGenre && isEntryCrossGenreMismatch(entry, projectGenre)) continue
       const name = String(entry["name"] ?? "")
       const title = String(entry["title"] ?? "")
       const domain = Array.isArray(entry["domain"]) ? (entry["domain"] as string[]).join(" ") : ""
@@ -713,26 +723,64 @@ function collectKbReferencesWithFirewall(
         trust: String(entry["trust"] ?? "reference_only"),
         query_intent: Array.isArray(entry["query_intent"]) ? (entry["query_intent"] as string[]) : [],
       })
+      if (!ok) {
+        budgetExhausted = true
+        break
+      }
+    }
+    if (budgetExhausted) break
+  }
+  if (!budgetExhausted && routedCollections.includes("craft")) {
+    const seenCraftNames = new Set(
+      kbReferences.filter((r) => r.collection === "craft").map((r) => r.name),
+    )
+    const seenCraftTitles = new Set(
+      kbReferences.filter((r) => r.collection === "craft").map((r) => r.title),
+    )
+    for (const rule of retrieveCraftRules(query, { limit: 4 })) {
+      if (seenCraftNames.has(rule.id) || seenCraftNames.has(rule.packId) || seenCraftTitles.has(rule.title)) continue
+      seenCraftNames.add(rule.id)
+      const ok = pushFirewalledKbRef(kbReferences, budgetState, {
+        collection: "craft",
+        name: rule.id,
+        title: rule.title,
+        rawSummary: rule.summary.slice(0, 200),
+        path: `reference/craft/${rule.packId}/${rule.id}`,
+        trust: rule.trust,
+        query_intent: [intent],
+      })
       if (!ok) break
     }
   }
   return kbReferences
 }
 
-export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTrackResult> {
-  const capChars = params.hardInjectCapChars ?? 3072
+async function loadChannelACanonAndPov(
+  params: DualTrackParams,
+  capChars: number,
+  gaps: KbGap[],
+): Promise<{ hardInject: HardInjectItem[]; forbiddenFacts: string[]; truncatedCount: number }> {
   const hardInject: HardInjectItem[] = []
   let hardInjectChars = 0
   let truncatedCount = 0
-
-  const gaps: KbGap[] = []
-  if (params.intent) {
-    gaps.push(...routeByQueryIntent(params.intent).gaps)
+  let canonFacts: CanonFact[] = []
+  if (params.povCharacter) {
+    try {
+      canonFacts = await getFactsKnownBy(params.projectPath, params.povCharacter, params.chapterNumber)
+    } catch (err) {
+      const msg = toErrorMessage(err)
+      logger.warn("Novel Search", "[retrieveDualTrack] getFactsKnownBy failed, degrading channel A", {
+        povCharacter: params.povCharacter,
+        chapterNumber: params.chapterNumber,
+        error: msg,
+      })
+      gaps.push({
+        collection: "canon_facts",
+        impactedIntents: [params.intent ?? "lookup"],
+        message: `canon_facts_unavailable: ${msg}`,
+      })
+    }
   }
-
-  const canonFacts: CanonFact[] = params.povCharacter
-    ? await getFactsKnownBy(params.projectPath, params.povCharacter, params.chapterNumber).catch(() => [])
-    : []
   for (const fact of canonFacts) {
     const text = `${fact.sourceId} ${fact.predicate} ${fact.targetId}`
     if (hardInjectChars + text.length > capChars) {
@@ -749,7 +797,22 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
   }
   let forbiddenFacts: string[] = []
   if (params.povCharacter && params.chapterNumber) {
-    const rawPovText = await visibleInfoFor(params.projectPath, params.povCharacter, params.chapterNumber).catch(() => "")
+    let rawPovText = ""
+    try {
+      rawPovText = await visibleInfoFor(params.projectPath, params.povCharacter, params.chapterNumber)
+    } catch (err) {
+      const msg = toErrorMessage(err)
+      logger.warn("Novel Search", "[retrieveDualTrack] visibleInfoFor failed, degrading channel A", {
+        povCharacter: params.povCharacter,
+        chapterNumber: params.chapterNumber,
+        error: msg,
+      })
+      gaps.push({
+        collection: "process_library",
+        impactedIntents: [params.intent ?? "lookup"],
+        message: `process_library_unavailable: ${msg}`,
+      })
+    }
     const fwPov = rawPovText
       ? sanitizeContextWithFirewall(rawPovText, { sourceType: "process_library" })
       : null
@@ -765,10 +828,24 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
           text: povText,
           origin: "visibleInfoFor",
         })
-        hardInjectChars += povText.length
       }
     }
   }
+  return { hardInject, forbiddenFacts, truncatedCount }
+}
+
+export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTrackResult> {
+  const capChars = params.hardInjectCapChars ?? 3072
+  const gaps: KbGap[] = []
+  if (params.intent) {
+    gaps.push(...routeByQueryIntent(params.intent).gaps)
+  }
+
+  const { hardInject, forbiddenFacts, truncatedCount } = await loadChannelACanonAndPov(
+    params,
+    capChars,
+    gaps,
+  )
 
   const {
     povCharacter: _povCharacter,
@@ -778,6 +855,7 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
     trustGrades: _trustGrades,
     referencePackPath: _referencePackPath,
     skipChannelBRanked: _skipChannelBRanked,
+    projectGenre: _projectGenre,
     ...searchOptions
   } = params
   const ranked = _skipChannelBRanked
@@ -851,7 +929,12 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
 
 async function collectKbReferencesForDualTrack(params: DualTrackParams, gaps: KbGap[]): Promise<KbReferenceEntry[]> {
   const budgetState = { chars: 0, budget: 2048 }
-  const kbReferences = collectKbReferencesWithFirewall(params.query, params.intent, budgetState)
+  const kbReferences = collectKbReferencesWithFirewall(
+    params.query,
+    params.intent,
+    budgetState,
+    params.projectGenre,
+  )
   if (!params.intent || !params.referencePackPath || budgetState.chars >= budgetState.budget) return kbReferences
   const allowedCols = routeByQueryIntent(params.intent).collections.filter((c) => c !== "tech" && c !== "blocked")
   if (allowedCols.length === 0) return kbReferences

@@ -290,23 +290,26 @@ pub fn journal_line(entry: &SyncJournalEntry) -> Result<String, String> {
 /// `nb:github:<account>`，否则**配置期**即拒绝（[`validate_github_config`]）。
 #[tauri::command]
 pub async fn sync_configure(project_path: String, config: SyncConfigFile) -> Result<(), String> {
-    crate::app_lock::require_unlocked_async().await?;
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-    if config.is_local() {
-        let local = config
-            .local
-            .as_ref()
-            .ok_or_else(|| "[sync_target] endpoint=local requires a local block".to_string())?;
-        let local_root = validate_local_config(local, &config.credential_ref)?;
-        crate::fs_scope::assert_safe_workspace_root_candidate(&local_root)?;
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("sync_configure", || {
-            save_config_file(Path::new(&project_path), &config)
+    crate::panic_guard::run_guarded_async("sync_configure", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+        if config.is_local() {
+            let local = config
+                .local
+                .as_ref()
+                .ok_or_else(|| "[sync_target] endpoint=local requires a local block".to_string())?;
+            let local_root = validate_local_config(local, &config.credential_ref)?;
+            crate::fs_scope::assert_safe_workspace_root_candidate(&local_root)?;
+        }
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("sync_configure", || {
+                save_config_file(Path::new(&project_path), &config)
+            })
         })
+        .await
+        .map_err(|e| format!("[sync_target] sync_configure blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("[sync_target] sync_configure blocking task join error: {e}"))?
 }
 
 /// 读回落盘配置（含 `github` / `local` / `schedule` 块）。
@@ -321,15 +324,18 @@ pub async fn sync_configure(project_path: String, config: SyncConfigFile) -> Res
 /// 可选，只接受 15 / 30 / 60 三档（[`validate_schedule`]）。
 #[tauri::command]
 pub async fn sync_config_read(project_path: String) -> Result<Option<SyncConfigFile>, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("sync_config_read", || {
-            load_config_file(Path::new(&project_path))
+    crate::panic_guard::run_guarded_async("sync_config_read", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("sync_config_read", || {
+                load_config_file(Path::new(&project_path))
+            })
         })
+        .await
+        .map_err(|e| format!("[sync_target] sync_config_read blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("[sync_target] sync_config_read blocking task join error: {e}"))?
 }
 
 /// 连接测试。凭据不可用时**不降级**：直接回报不可用并要求关闭该目标。

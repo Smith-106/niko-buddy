@@ -2,11 +2,11 @@
 
 > 关联：ADR-47（弹性口径判定式 + 失效回退）、ADR-48（decay 裁决）、P1 终评口径限定 #3（检索维机制分 → 影子期实测解锁）。
 
-## 一、状态（2026-12-05 基线更新）
+## 一、状态（2026-12-08 Wave 22 基线更新）
 
 - **种子 110 例已 ready**：`gov-seed-v1.jsonl`（OBL 60 / PSN 30 / VIO 20；trap P-1..P-6 各≥3），`eval-gate.spec` 钉死 `status=ready + 0 scaleViolations + verdict=PASS`，seal 固化 commit `8a019a7a`。
 - **检索精度实测基线（Node 侧 `eval-gov-gate`）**：
-  - 默认 `scoped-channel-a` 门禁实测：`obligationCoverage = 0.9833`（59/60，其中 `strict_base_bm25_coverage = 0.85` 51/60、`lexical_only_chapter_boost_coverage = 0.8833` 53/60、`zero_char_overlap_seed_cases = 1` `GOV-OBL-CFX-002-R1`）、`canonViolationRate = 0.0000`、`atmosphereScore = 0.8333`（`calibrated-seed-corpus-separability`，`ratio = 1.1864`，`looAcc = 0.8333`，`human=30, ai=30`）、`unmeasured_count = 0`、`verdict = PASS`。
+  - 默认 `scoped-channel-a` 门禁实测：`obligationCoverage = 0.9833`（59/60，其中 `strict_base_bm25_coverage = 0.85` 51/60、`lexical_only_chapter_boost_coverage = 0.9000` 54/60、`zero_char_overlap_seed_cases = 1` `GOV-OBL-CFX-002-R1`）、`canonViolationRate = 0.0000`、`atmosphereScore = 0.8333`（`calibrated-seed-corpus-separability`，`ratio = 1.1864`，`looAcc = 0.8333`，`human=30, ai=30`）、`unmeasured_count = 0`、`verdict = PASS`。
   - `--raw --baseline docs/p0/gov-seed/eval-gov-baseline.json` 纯 BM25 基线实测：`obligationCoverage = 0.6207`（相对冻结棘轮底线 `0.5862` 未回退）、`canonViolationRate = 0.7000`（相对冻结底线 `0.8929` 未回退）、`atmosphereScore = 0.8333`、`unmeasured_count = 2`；纯 BM25 不含 Channel-A 跨书隔离与章节作用域召回，真实判定为 `FAIL` 并受回归棘轮保护。
 - **CI 回归棘轮**：默认执行 `npm run eval:gov:gate`（对应 `scoped-channel-a` 门禁 `PASS` 判定），原始纯 BM25 基线比对可通过 `npm run eval:gov:gate:raw`（追加 `--raw --baseline docs/p0/gov-seed/eval-gov-baseline.json`）运行，详见 `package.json`。
 - **影子双臂（shadow arms）**：三 flag（`dualKbRoutingEnabled` / `hardInject` / `usefulnessRerank`）开/关对照报告管线已在 `eval-gov-gate.mjs` 实现；真实双臂数据待 Tauri 运行时采集。
@@ -15,7 +15,7 @@
 
 | 时机 | 动作 |
 |---|---|
-| 每次 PR / 发布 ceremony | `npm run eval:gov` → reports/judgment 落盘 `docs/p0/gov-seed/reports/` → verdict 检查 |
+| 每次 PR / 发布 ceremony | `npm run eval:gov:gate` → reports/judgment 落盘 `.tmp/eval-gov/`（或 `--report-dir` 指定目录）→ verdict 检查 |
 | P1 复评 | 三模型 sealed 复评前重跑同命令（消费最新 HEAD + 种子） |
 | 影子期双臂采集解锁后 | 带 `--shadow-input <dir>` 重跑（下方 §四） |
 
@@ -23,10 +23,10 @@
 
 ```text
 种子 110（gov-seed-v1.jsonl）
-  → npm run eval:gov
-  → reports/judgment.json 落盘（shadow_arms: pending/collected；BLOCKED 记 retrieval_adapter_unavailable）
+  → npm run eval:gov:gate
+  → .tmp/eval-gov/judgment-*.json 落盘（shadow_arms: pending/collected；BLOCKED 记 retrieval_adapter_unavailable）
   → verdict：seed ready 且三判据可达 → PASS；metric-unavailable → BLOCKED(metric-unavailable)（非失败，如实）
-  → IMP-06/07/08 接线后重跑同命令：pending 转实采
+  → dual-track 影子期采集解锁后重跑同命令：pending 转实采
 ```
 
 ## 四、影子期双臂采集（Tauri 运行时，运行期前置）

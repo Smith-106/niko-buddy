@@ -146,7 +146,7 @@ export function tokensForKbMatch(query: string, cap = 32): string[] {
   return out
 }
 
-function isEntryCrossGenreMismatch(
+export function isEntryCrossGenreMismatch(
   entry: Record<string, unknown>,
   projectGenre: string | undefined,
 ): boolean {

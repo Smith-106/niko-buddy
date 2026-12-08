@@ -86,6 +86,8 @@ export interface ContextRetrievalOptions extends BuildContextOptions {
   taintLedger?: SourceTaintLedger | null
   /** E-02/W15: 双轨检索意图（缺省 "draft"），用于 KB 参考源路由。 */
   intent?: string
+  /** R6-A06: 可选项目体裁标签，透传 retrieveDualTrack 过滤跨题材参照。 */
+  projectGenre?: string
 }
 
 /**
@@ -548,11 +550,19 @@ async function loadUnifiedSemanticCandidates(params: {
   const trustEnabled = novelConfig.trustFilterEnabled !== false
   if (novelConfig.dualKbRoutingEnabled) {
     let truncationNotice = ""
+    const povCharacter =
+      options.povCharacter ??
+      (chapterNumber && chapterNumber > 0
+        ? (await resolveChapterPovCharacter(pp, chapterNumber).catch(() => null)) ?? undefined
+        : undefined)
+    const projectGenre = options.projectGenre ?? (novelConfig.genre?.trim() || undefined)
     const dual = await retrieveDualTrack({
       projectPath: pp,
       query,
       task,
       chapterNumber,
+      ...(povCharacter ? { povCharacter } : {}),
+      ...(projectGenre ? { projectGenre } : {}),
       intent: options.intent ?? "draft",
       topK: Math.max(limit * 2, 6),
       authoritativeOnly: true,
@@ -985,11 +995,13 @@ export async function loadHardInjectForContextBuild(params: {
       options.povCharacter ??
       (await resolveChapterPovCharacter(pp, chapterNumber ?? 0).catch(() => null)) ??
       undefined
+    const projectGenre = options.projectGenre ?? (novelConfig.genre?.trim() || undefined)
     return await retrieveDualTrack({
       projectPath: pp,
       query: task,
       chapterNumber,
       povCharacter,
+      ...(projectGenre ? { projectGenre } : {}),
       intent: "draft",
       topK: novelConfig.searchTopK > 0 ? novelConfig.searchTopK : 5,
       skipChannelBRanked: true,

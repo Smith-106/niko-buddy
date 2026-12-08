@@ -465,10 +465,46 @@ export function isCrossChapterContinuityQuery(query: string): boolean {
   return CROSS_CHAPTER_CONTINUITY_RE.test(query)
 }
 
+interface BigramDocTf {
+  id: string
+  tf: Map<string, number>
+  len: number
+}
+
+interface BigramCorpusStats {
+  docTfs: BigramDocTf[]
+  corpusDf: Map<string, number>
+  avgLen: number
+}
+
+function buildBigramCorpusStats(docs: readonly ScopedBm25Doc[]): BigramCorpusStats {
+  const corpusDf = new Map<string, number>()
+  let totalLen = 0
+  const docTfs = docs.map((d) => {
+    const tf = new Map<string, number>()
+    let len = 0
+    for (const tok of tokenizeForBm25(d.text)) {
+      if (tok.length < 2) continue
+      len += 1
+      if (!tf.has(tok)) corpusDf.set(tok, (corpusDf.get(tok) ?? 0) + 1)
+      tf.set(tok, (tf.get(tok) ?? 0) + 1)
+    }
+    totalLen += len
+    return { id: d.id, tf, len }
+  })
+  return {
+    docTfs,
+    corpusDf,
+    avgLen: docTfs.length > 0 ? totalLen / docTfs.length || 1 : 1,
+  }
+}
+
 function extractBigramExpansionTerms(
   feedbackTexts: readonly string[],
   excludeTerms: ReadonlySet<string>,
   maxTerms: number,
+  corpusDf?: ReadonlyMap<string, number>,
+  corpusSize = 0,
 ): string[] {
   if (feedbackTexts.length === 0 || maxTerms <= 0) return []
   const df = new Map<string, number>()
@@ -478,6 +514,8 @@ function extractBigramExpansionTerms(
     for (const tok of tokenizeForBm25(text)) {
       // 严禁将单字 unigram 作为 PRF 扩展词（防「的/在/有/是/者/不」跨文档伪桥接）
       if (tok.length < 2 || excludeTerms.has(tok)) continue
+      // 剔除全池仅出现 1 次的 hapax bigram，避免无桥接能力词占据扩展槽位
+      if (corpusDf && (corpusDf.get(tok) ?? 0) < 2) continue
       tfTotal.set(tok, (tfTotal.get(tok) ?? 0) + 1)
       if (!seen.has(tok)) {
         seen.add(tok)
@@ -485,12 +523,21 @@ function extractBigramExpansionTerms(
       }
     }
   }
+  const idfOf = (tok: string): number => {
+    if (!corpusDf || corpusSize <= 0) return 0
+    const cdf = corpusDf.get(tok) ?? 0
+    return Math.log((corpusSize - cdf + 0.5) / (cdf + 0.5) + 1)
+  }
   return Array.from(tfTotal.entries())
     .sort((a, b) => {
       const dfDiff = (df.get(b[0]) ?? 0) - (df.get(a[0]) ?? 0)
       if (dfDiff !== 0) return dfDiff
       const tfDiff = b[1] - a[1]
       if (tfDiff !== 0) return tfDiff
+      if (corpusDf && corpusSize > 0) {
+        const idfDiff = idfOf(b[0]) - idfOf(a[0])
+        if (Math.abs(idfDiff) > 1e-12) return idfDiff
+      }
       return a[0].localeCompare(b[0])
     })
     .slice(0, maxTerms)
@@ -511,30 +558,19 @@ function buildPositiveRankMap(ranked: readonly RankedDoc[]): Map<string, number>
 
 function rankByBigramOnlyBm25(
   terms: readonly string[],
-  docs: readonly ScopedBm25Doc[],
+  stats: BigramCorpusStats,
   k1 = 1.5,
   b = 0.75,
 ): RankedDoc[] {
   const qSet = Array.from(new Set(terms.filter((t) => t.length >= 2)))
-  if (qSet.length === 0 || docs.length === 0) {
-    return docs.map((d) => ({ id: d.id, score: 0 }))
+  if (qSet.length === 0 || stats.docTfs.length === 0) {
+    return stats.docTfs.map((d) => ({ id: d.id, score: 0 }))
   }
-  const docTfs = docs.map((d) => {
-    const tf = new Map<string, number>()
-    let len = 0
-    for (const tok of tokenizeForBm25(d.text)) {
-      if (tok.length < 2) continue
-      len += 1
-      tf.set(tok, (tf.get(tok) ?? 0) + 1)
-    }
-    return { id: d.id, tf, len }
-  })
-  const avgLen = docTfs.reduce((sum, d) => sum + d.len, 0) / docTfs.length || 1
-  const totalDocs = docs.length
+  const { docTfs, corpusDf, avgLen } = stats
+  const totalDocs = docTfs.length
   const idf = new Map<string, number>()
   for (const term of qSet) {
-    let df = 0
-    for (const d of docTfs) if (d.tf.has(term)) df += 1
+    const df = corpusDf.get(term) ?? 0
     idf.set(term, Math.log((totalDocs - df + 0.5) / (df + 0.5) + 1))
   }
   return docTfs
@@ -602,11 +638,18 @@ export function rankScopedCanonDocsWithPrf(
       .map((r) => docById.get(r.id)?.doc.text ?? "")
       .filter((t) => t.length > 0)
     const baseTokens = new Set(tokenizeForBm25(scoringQuery))
-    const expansionTerms = extractBigramExpansionTerms(feedbackTexts, baseTokens, maxExpansionTerms)
+    const corpusStats = buildBigramCorpusStats(scopedDocs)
+    const expansionTerms = extractBigramExpansionTerms(
+      feedbackTexts,
+      baseTokens,
+      maxExpansionTerms,
+      corpusStats.corpusDf,
+      scopedDocs.length,
+    )
     if (expansionTerms.length > 0) {
       const prfRanked = rankByBigramOnlyBm25(
         expansionTerms,
-        scopedDocs,
+        corpusStats,
         opts.k1 ?? 1.5,
         opts.b ?? 0.75,
       )

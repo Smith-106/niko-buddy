@@ -269,7 +269,7 @@ export async function runRecentChapterSearch(
 export async function runCanonSearch(
   pp: string,
   query: string,
-  params?: Pick<NovelSearchParams, "chapterNumber" | "embCfg" | "offlineMode">,
+  params?: Pick<NovelSearchParams, "chapterNumber" | "embCfg" | "offlineMode" | "hardInjectProtected">,
 ): Promise<NovelSearchResult[]> {
   if (typeof searchCanonHybrid === "function") {
     const queryEmbedding = await resolveCanonQueryEmbedding(query, {
@@ -315,6 +315,9 @@ export async function runCanonSearch(
     const content = await readFile(canonPath)
     return rankCanonMarkdownFallback(query, content, canonPath, {
       project: extractProjectNameFromPath(pp),
+      ...(params?.hardInjectProtected !== undefined
+        ? { hardInjectProtected: params.hardInjectProtected }
+        : {}),
     })
   } catch {
     return []

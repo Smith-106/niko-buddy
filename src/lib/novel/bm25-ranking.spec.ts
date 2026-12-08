@@ -346,4 +346,32 @@ describe("A-02: 标点切分与作用域隔离排序 (rankScopedCanonDocs)", () 
     })
     expect(crossQuery[0]!.id).toBe("other-ch")
   })
+
+  it("R6-A06: PRF 剔除 hapax bigram 并按语料 IDF 优先保留稀有实体词，避免低码位常见词挤占 16 词槽位", () => {
+    const asciiFillers =
+      "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt"
+    const hapaxDocs = [
+      { id: "fb", subject: "chapter-8人-1", text: `钟声 ${asciiFillers} 齐夏` },
+      { id: "target", subject: "chapter-8人-1", text: "齐夏" },
+    ]
+    const hapaxFiltered = rankScopedCanonDocsWithPrf("第1章 钟声", hapaxDocs, {
+      project: "8人",
+      scopeIsolation: true,
+      chapterPrioritization: true,
+    })
+    expect(hapaxFiltered.find((r) => r.id === "target")?.score).toBeGreaterThan(0)
+
+    const idfDocs = [
+      { id: "fb", subject: "chapter-8人-1", text: `钟声 ${asciiFillers} 齐夏` },
+      { id: "target", subject: "chapter-8人-1", text: "齐夏" },
+      { id: "common-a", subject: "chapter-8人-2", text: asciiFillers },
+      { id: "common-b", subject: "chapter-8人-3", text: asciiFillers },
+    ]
+    const idfPrioritized = rankScopedCanonDocsWithPrf("第1章 钟声", idfDocs, {
+      project: "8人",
+      scopeIsolation: true,
+      chapterPrioritization: true,
+    })
+    expect(idfPrioritized.find((r) => r.id === "target")?.score).toBeGreaterThan(0)
+  })
 })
