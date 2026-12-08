@@ -301,39 +301,38 @@ function useBookAnalysisViewerEffects(params: {
     [params.result, task],
   )
 
+  const { currentProjectPath, setError, setBindableCharacters, setSelectedNovelCharacterIds, setStyleEnabledSourceBook } = params
+
   useEffect(() => {
-    params.setError(effectiveResult ? "" : "未找到分析结果")
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveResult])
+    setError(effectiveResult ? "" : "未找到分析结果")
+  }, [effectiveResult, setError])
 
   useEffect(() => {
     let cancelled = false
-    if (!params.currentProjectPath) return
-    listBindableNovelCharacters(params.currentProjectPath)
+    if (!currentProjectPath) return
+    listBindableNovelCharacters(currentProjectPath)
       .then((names) => {
         if (cancelled) return
-        params.setBindableCharacters(names)
-        params.setSelectedNovelCharacterIds((current) => {
+        setBindableCharacters(names)
+        setSelectedNovelCharacterIds((current) => {
           if (current.size > 0) return current
           return names.length > 0 ? new Set([names[0]]) : new Set()
         })
       })
       .catch(() => {
-        if (!cancelled) params.setBindableCharacters([])
+        if (!cancelled) setBindableCharacters([])
       })
     return () => { cancelled = true }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.currentProjectPath])
+  }, [currentProjectPath, setBindableCharacters, setSelectedNovelCharacterIds])
 
   useEffect(() => {
     let cancelled = false
-    if (!params.currentProjectPath) return
-    getEnabledWritingStyle(params.currentProjectPath)
-      .then((preset) => { if (!cancelled) params.setStyleEnabledSourceBook(preset?.sourceBook ?? null) })
-      .catch(() => { if (!cancelled) params.setStyleEnabledSourceBook(null) })
+    if (!currentProjectPath) return
+    getEnabledWritingStyle(currentProjectPath)
+      .then((preset) => { if (!cancelled) setStyleEnabledSourceBook(preset?.sourceBook ?? null) })
+      .catch(() => { if (!cancelled) setStyleEnabledSourceBook(null) })
     return () => { cancelled = true }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.currentProjectPath])
+  }, [currentProjectPath, setStyleEnabledSourceBook])
 
   const previouslyFocusedRef = useRef<HTMLElement | null>(null)
   if (previouslyFocusedRef.current === null) previouslyFocusedRef.current = document.activeElement as HTMLElement | null

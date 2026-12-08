@@ -409,6 +409,8 @@ function useWorkspaceInlineDraftOps(params: {
   const inlineApproveAbortRef = useRef<AbortController | null>(null)
   const [pendingApprovals, setPendingApprovals] = useState<MainControlStep[]>([])
   const [busyApprovalCallId, setBusyApprovalCallId] = useState<string | null>(null)
+  const onResetProjectUiRef = useRef(params.onResetProjectUi)
+  onResetProjectUiRef.current = params.onResetProjectUi
   const pendingApprovalHandlersRef = useRef<PendingApprovalHandlers | null>(null)
 
   useEffect(() => {
@@ -424,9 +426,8 @@ function useWorkspaceInlineDraftOps(params: {
     abortAll()
     setPendingApprovals([])
     setBusyApprovalCallId(null)
-    params.onResetProjectUi()
+    onResetProjectUiRef.current()
     return abortAll
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.projectPath])
 
   const runInlineGenerateDraft = useCallback((customGoal: string) =>

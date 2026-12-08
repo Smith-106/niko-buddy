@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 6286,
-  "loc": 370635
+  "loc": 370637
  },
  "modules": [
   {
@@ -2748,7 +2748,7 @@
   {
    "p": "src/components/layout/writing-workspace.tsx",
    "s": 16,
-   "l": 831,
+   "l": 832,
    "r": true,
    "o": false,
    "x": false,
@@ -3106,7 +3106,7 @@
   {
    "p": "src/components/novel/antigravity-snapshot-ingest-dialog.tsx",
    "s": 16,
-   "l": 601,
+   "l": 603,
    "r": true,
    "o": false,
    "x": false,
@@ -3379,7 +3379,7 @@
   {
    "p": "src/components/novel/book-analysis-result-viewer.tsx",
    "s": 16,
-   "l": 855,
+   "l": 854,
    "r": true,
    "o": false,
    "x": false,

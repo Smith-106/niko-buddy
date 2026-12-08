@@ -1114,3 +1114,65 @@ L253 的 `decisionGates.overall === "pending"` 恒为假。
 - `lib/wiki-cleanup.ts`
 - `lib/wiki-graph.ts`
 
+
+## Wave 25 覆盖率实测与残余缺口审计
+
+> 以下指标全部取自真实 Vitest V8 覆盖率实测与 `coverage/coverage-summary.json`、`scripts/coverage-baseline.json`、`node scripts/check-v8-ignore-ratchet.mjs` 输出，未通过任何生产代码修改或新增 `v8 ignore` 伪造覆盖。
+
+### 1. 全局覆盖率前后实测对比
+
+- **Wave 25 基线前（Pre-W25 实测 / 基线文件 `96.77% / 91.65% / 97.95% / 97.65%`）**：
+  - `statements`: `96.82%` (`102701/106070`)
+  - `branches`: `91.66%` (`75678/82563`)
+  - `functions`: `97.98%` (`21297/21734`)
+  - `lines`: `97.71%` (`90832/92954`)
+- **Wave 25 Batch 4 收尾后（全量棘轮实测）**：
+  - `statements`: `97.48%` (`103406/106073`)
+  - `branches`: `92.87%` (`76679/82563`)
+  - `functions`: `98.34%` (`21374/21734`)
+  - `lines`: `98.26%` (`91343/92957`)
+- **Wave 25 Batch 5 冲刺收口后（最终全量 `npm run test:coverage:ratchet` 实测，已写入 `scripts/coverage-baseline.json`）**：
+  - `statements`: **`97.59%`** (`103525/106073`，目标 `>= 97.50%`)
+  - `branches`: **`93.06%`** (`76838/82563`，目标 `>= 93.00%`)
+  - `functions`: **`98.36%`** (`21378/21734`)
+  - `lines`: **`98.34%`** (`91421/92957`)
+
+### 2. 分批次实测增益汇总
+
+- **Batch 1**：定向 `210/210` 通过，模块组实测 `branches: 92.71%`。
+- **Batch 2**：定向 `348/348` 通过，净增分支 `net+B: +202`。
+- **Batch 3**：定向 `115/115` 通过，净增分支 `net+B: +285`。
+- **Batch 4（UI 与 Hooks）**：`13` 份 spec `433/433` 通过，`S: 1797/1850 (97.14%)`、`B: 1178/1332 (88.44%)`，净增分支 `net+B: +241`。
+- **Batch 5（`src/lib/novel/` 纯 Node 核心模块 7 项）**：`14` 份 spec `139/139` 通过（新增 7 份 `*.coverage.spec.ts`），定向测量 `guaranteedGainB = +157`、`guaranteedGainS = +118`，全量棘轮分支实增 `+159`（`76679 -> 76838`）、语句实增 `+119`（`103406 -> 103525`）：
+  - `src/lib/novel/de-ai-tiered-table.ts`: `S: 151/153 (98.69%)`, `B: 106/108 (98.14%)`
+  - `src/lib/novel/document-quality-gate.ts`: `S: 225/239 (94.14%)`, `B: 177/206 (85.92%)`
+  - `src/lib/novel/format-normalizer.ts`: `S: 359/368 (97.55%)`, `B: 246/269 (91.44%)`
+  - `src/lib/novel/main-control-confirm.ts`: `S: 133/136 (97.79%)`, `B: 92/102 (90.19%)`
+  - `src/lib/novel/openkb-linter.ts`: `S: 218/219 (99.54%)`, `B: 195/203 (96.05%)`
+  - `src/lib/novel/reference-pack-reader.ts`: `S: 158/159 (99.37%)`, `B: 169/181 (93.37%)`
+  - `src/lib/novel/skill-md-exporter.ts`: `S: 156/158 (98.73%)`, `B: 197/207 (95.16%)`
+
+### 3. Top 15 残余未覆盖分支文件（取自 `coverage/coverage-summary.json`）
+
+| 排名 | 未覆盖分支数 | 文件 | 分支覆盖 | 语句覆盖 |
+| --- | ---: | --- | --- | --- |
+| 1 | 52 | `src/components/layout/chapter-draft-dock.tsx` | 176/228 (77.19%) | 87.97% |
+| 2 | 51 | `src/components/novel/use-antigravity-acp-actions.ts` | 281/332 (84.63%) | 98.23% |
+| 3 | 47 | `src/components/layout/writing-workspace.tsx` | 232/279 (83.15%) | 92.4% |
+| 4 | 47 | `src/lib/novel/accept-draft-with-ingest.ts` | 495/542 (91.32%) | 98.59% |
+| 5 | 46 | `src/components/novel/foreshadowing-helpers.ts` | 176/222 (79.27%) | 90.57% |
+| 6 | 46 | `src/components/novel/use-main-control-run-actions.ts` | 198/244 (81.14%) | 95.83% |
+| 7 | 44 | `src/components/settings/sections/use-external-control.ts` | 96/140 (68.57%) | 88.98% |
+| 8 | 44 | `src/lib/mcp/draft-record-review-tool.ts` | 286/330 (86.66%) | 94.05% |
+| 9 | 43 | `src/lib/novel/chapter-ingest-extraction.ts` | 171/214 (79.9%) | 86.13% |
+| 10 | 43 | `src/lib/novel/json-canvas-interop.ts` | 322/365 (88.21%) | 97.1% |
+| 11 | 39 | `src/lib/novel/context-data-sources.ts` | 296/335 (88.35%) | 97.37% |
+| 12 | 38 | `src/components/novel/antigravity-snapshot-ingest-dialog.tsx` | 203/241 (84.23%) | 92.61% |
+| 13 | 38 | `src/lib/mcp/state-bridge-handlers.ts` | 404/442 (91.4%) | 96.38% |
+| 14 | 38 | `src/lib/mcp/workflow-next-tool.ts` | 372/410 (90.73%) | 93.28% |
+| 15 | 37 | `src/components/novel/export-center-view.tsx` | 103/140 (73.57%) | 76.34% |
+
+### 4. `v8 ignore` 与全局阈值门禁不变量核验
+
+- **`v8 ignore` 棘轮统计**：`node scripts/check-v8-ignore-ratchet.mjs` 实测 `total=647/647 across 264 files`（Wave 25 全程新增 `v8 ignore` 数为 **0**）。
+- **核心门槛配置未篡改确认**：已核验 `vite.config.ts:210-213`（`statements: 99.9, branches: 97, functions: 99.5, lines: 99.9`）及 `.github/workflows/checks.yml:272`（`run: npm run test:coverage:ratchet`）保持完全原样，未作任何放宽或修改。

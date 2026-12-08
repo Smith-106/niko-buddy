@@ -222,7 +222,11 @@ function useSnapshotIngestDialogLifecycle(params: {
   setCommitting: (v: boolean) => void
   runReadOnlyValidation: (candidate: FormalChapterCandidate, jsonSnapshot: string) => Promise<void>
 }) {
-  const { open, candidates, defaultChapterPath, initialChapterNumber, initialRawJson, autoPreview, projectPath, committing, onOpenChange } = params
+  const {
+    open, candidates, defaultChapterPath, initialChapterNumber, initialRawJson, autoPreview, projectPath, committing, onOpenChange,
+    setSelectedPath, setErrorMsg, setCommitResult, setPreparedState, setCommittedValidationId, setRawJsonText,
+    setValidating, setCommitting, runReadOnlyValidation,
+  } = params
   const mountedRef = useRef(true)
   const opGenRef = useRef(0)
   const committingRef = useRef(false)
@@ -249,53 +253,52 @@ function useSnapshotIngestDialogLifecycle(params: {
 
   useEffect(() => {
     if (candidates.length === 0) {
-      params.setSelectedPath("")
+      setSelectedPath("")
       return
     }
-    params.setSelectedPath(resolveInitialCandidatePath(candidates, null, defaultChapterPath, open ? selectedPathRef.current : ""))
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidates, defaultChapterPath, open])
+    setSelectedPath(resolveInitialCandidatePath(candidates, null, defaultChapterPath, open ? selectedPathRef.current : ""))
+  }, [candidates, defaultChapterPath, open, setSelectedPath])
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       const currentCycle = ++openCycleRef.current
       previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
       suppressFocusRestoreRef.current = false
-      params.setErrorMsg(null)
-      params.setCommitResult(null)
+      setErrorMsg(null)
+      setCommitResult(null)
       const prevCommittedId = committedValidationIdRef.current
       if (prevCommittedId !== null) {
-        params.setPreparedState((prev) => (prev && prev.validationId === prevCommittedId ? null : prev))
+        setPreparedState((prev) => (prev && prev.validationId === prevCommittedId ? null : prev))
       }
       committedValidationIdRef.current = null
-      params.setCommittedValidationId(null)
+      setCommittedValidationId(null)
 
       const hasInitialJson = typeof initialRawJson === "string" && initialRawJson.trim().length > 0
       const resolvedPath = resolveInitialCandidatePath(candidates, initialChapterNumber, defaultChapterPath, "")
       if (resolvedPath !== selectedPathRef.current) {
         selectedPathRef.current = resolvedPath
-        params.setSelectedPath(resolvedPath)
+        setSelectedPath(resolvedPath)
       }
       if (hasInitialJson) {
         hadPresetOpenRef.current = true
-        params.setRawJsonText(initialRawJson)
-        params.setPreparedState(null)
+        setRawJsonText(initialRawJson)
+        setPreparedState(null)
         const targetCandidate = candidates.find((c) => c.path === resolvedPath) ?? null
         if (autoPreview && targetCandidate && projectPath.trim() && autoPreviewedOpenCycleRef.current !== currentCycle) {
           autoPreviewedOpenCycleRef.current = currentCycle
-          void params.runReadOnlyValidation(targetCandidate, initialRawJson)
+          void runReadOnlyValidation(targetCandidate, initialRawJson)
         }
       } else if (initialRawJson === null && hadPresetOpenRef.current) {
         hadPresetOpenRef.current = false
-        params.setRawJsonText("")
-        params.setPreparedState(null)
+        setRawJsonText("")
+        setPreparedState(null)
       }
       dialogRef.current?.focus()
     } else if (!open && wasOpenRef.current) {
       opGenRef.current += 1
       committingRef.current = false
-      params.setValidating(false)
-      params.setCommitting(false)
+      setValidating(false)
+      setCommitting(false)
       if (!suppressFocusRestoreRef.current) {
         const prevEl = previousFocusRef.current
         if (prevEl && prevEl.isConnected) prevEl.focus()
@@ -304,8 +307,7 @@ function useSnapshotIngestDialogLifecycle(params: {
       previousFocusRef.current = null
     }
     wasOpenRef.current = open
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoPreview, candidates, defaultChapterPath, initialChapterNumber, initialRawJson, open, projectPath, params.runReadOnlyValidation])
+  }, [autoPreview, candidates, defaultChapterPath, initialChapterNumber, initialRawJson, open, projectPath, runReadOnlyValidation, setCommitResult, setCommittedValidationId, setCommitting, setErrorMsg, setPreparedState, setRawJsonText, setSelectedPath, setValidating])
 
   useEffect(() => {
     if (!open) return
