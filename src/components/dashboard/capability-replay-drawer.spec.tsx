@@ -16,7 +16,7 @@ describe("CapabilityReplayDrawer", () => {
   it("空态", async () => {
     render(<CapabilityReplayDrawer />)
     fireEvent.click(screen.getByRole("button"))
-    expect(await screen.findByText("暂无能力规划记录")).toBeInTheDocument()
+    expect(await screen.findByText("novel.doctor.capabilityReplayEmpty")).toBeInTheDocument()
     await act(async () => {})
   })
   it("有记录展示链", async () => {
@@ -33,7 +33,7 @@ describe("CapabilityReplayDrawer", () => {
     fireEvent.click(screen.getByRole("button"))
     // 旁路观测失败只上屏错误文案 + 空态，不抛错
     expect(await screen.findByText("trace boom")).toBeInTheDocument()
-    expect(screen.getByText("暂无能力规划记录")).toBeInTheDocument()
+    expect(screen.getByText("novel.doctor.capabilityReplayEmpty")).toBeInTheDocument()
     await act(async () => {})
   })
 
@@ -67,6 +67,6 @@ describe("CapabilityReplayDrawer", () => {
     fireEvent.click(button)
     await act(async () => {})
     expect(mocks.read).not.toHaveBeenCalled()
-    expect(screen.queryByText("暂无能力规划记录")).toBeNull()
+    expect(screen.queryByText("novel.doctor.capabilityReplayEmpty")).toBeNull()
   })
 })

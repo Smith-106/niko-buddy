@@ -226,7 +226,7 @@ function useKnowledgeTreeRename(params: UseKnowledgeTreeRenameParams) {
       bumpDataVersion()
     } catch (error) {
       console.error("[KnowledgeTree] rename failed:", error)
-      const msg = t("knowledgeTree.renameFailed", { message: toErrorMessage(error), defaultValue: `重命名失败：${toErrorMessage(error)}` })
+      const msg = t("knowledgeTree.renameFailed", { message: toErrorMessage(error) })
       keepOpenOnError = true
       setRenameError(msg)
       toast.error(msg)
@@ -761,7 +761,7 @@ export function KnowledgeTree({
             onRequestCreate={onRequestCreate} onStartRename={rename.startRenamePage}
             onOpenBatchExtract={(chapter) => setBatchScope({ chapter })}
             onMoveToVolume={(pagePath, volumePath) => void fileOps.handleMoveToVolume(pagePath, volumePath)}
-            onOpenFileLocation={(pagePath) => { openFileLocation(pagePath).catch((err) => console.error("打开文件位置失败:", err)) }}
+            onOpenFileLocation={(pagePath) => { openFileLocation(pagePath).catch((err) => console.error("[KnowledgeTree] openFileLocation failed:", err)) }}
             onClose={menus.closeMenus}
           />
         )}

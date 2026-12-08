@@ -185,7 +185,7 @@ function LoadingView() {
   const { t } = useTranslation()
   return (
     <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-      <span>{t("common.loading", { defaultValue: "加载中..." })}</span>
+      <span>{t("common.loading")}</span>
     </div>
   )
 }

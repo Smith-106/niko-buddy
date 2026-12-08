@@ -26,6 +26,7 @@ import type { CanonFact } from "@/lib/novel/canon"
 
 // ── module mocks ──────────────────────────────────────────────────
 const getFactsKnownByPagedMock = vi.hoisted(() => vi.fn())
+const mockT = vi.hoisted(() => (key: string) => key)
 
 vi.mock("@/lib/novel/canon-graph-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/canon-graph-client")>()
@@ -37,7 +38,7 @@ vi.mock("@/lib/novel/canon-graph-client", async (importOriginal) => {
 })
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: mockT }),
   initReactI18next: { type: "3rdParty", init: () => {} },
 }))
 
@@ -126,7 +127,7 @@ describe("CanonFactsKnownByPanel — POV 选择与三态", () => {
       target: { value: "pov:alpha" },
     })
     expect(await screen.findByTestId("canon-facts-error")).toHaveTextContent(
-      "已知事实加载失败",
+      "canon.factsPanel.loadFailed",
     )
   })
 })

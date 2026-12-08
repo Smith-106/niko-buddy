@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6241,
-  "loc": 370175
+  "edges": 6247,
+  "loc": 370199
  },
  "modules": [
   {
@@ -568,7 +568,7 @@
   {
    "p": "src/components/chat/chat-panel-context-assembly.ts",
    "s": 16,
-   "l": 521,
+   "l": 519,
    "r": true,
    "o": false,
    "x": false,
@@ -1133,7 +1133,7 @@
   {
    "p": "src/components/editor/file-preview.tsx",
    "s": 16,
-   "l": 308,
+   "l": 311,
    "r": true,
    "o": false,
    "x": false,
@@ -1148,6 +1148,7 @@
     532,
     1118,
     1120,
+    1178,
     1212
    ],
    "e": [
@@ -1155,6 +1156,7 @@
     "katex",
     "lucide-react",
     "react",
+    "react-i18next",
     "react-markdown"
    ]
   },
@@ -2138,7 +2140,7 @@
   {
    "p": "src/components/layout/panel-header-with-help.tsx",
    "s": 16,
-   "l": 45,
+   "l": 47,
    "r": true,
    "o": false,
    "x": false,
@@ -2148,7 +2150,8 @@
     1113
    ],
    "e": [
-    "lucide-react"
+    "lucide-react",
+    "react-i18next"
    ]
   },
   {
@@ -3960,7 +3963,7 @@
   {
    "p": "src/components/novel/de-ai-skill-editor.tsx",
    "s": 16,
-   "l": 645,
+   "l": 643,
    "r": true,
    "o": false,
    "x": false,
@@ -3973,6 +3976,7 @@
     377,
     772,
     847,
+    1178,
     1212
    ],
    "e": [
@@ -6571,13 +6575,14 @@
   {
    "p": "src/components/settings/model-select-input.tsx",
    "s": 16,
-   "l": 92,
+   "l": 93,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
-    371
+    371,
+    381
    ],
    "e": [
     "react"
@@ -6905,7 +6910,7 @@
   {
    "p": "src/components/settings/sections/llm-provider-section.tsx",
    "s": 16,
-   "l": 315,
+   "l": 312,
    "r": true,
    "o": false,
    "x": false,
@@ -7106,7 +7111,7 @@
   {
    "p": "src/components/settings/sections/novel-section-panels.tsx",
    "s": 16,
-   "l": 231,
+   "l": 229,
    "r": true,
    "o": false,
    "x": false,
@@ -7427,7 +7432,7 @@
   {
    "p": "src/components/settings/settings-view.tsx",
    "s": 16,
-   "l": 760,
+   "l": 759,
    "r": true,
    "o": false,
    "x": false,
@@ -8093,7 +8098,7 @@
   {
    "p": "src/lib/agent/capability-trace-store.ts",
    "s": 12,
-   "l": 134,
+   "l": 136,
    "r": true,
    "o": false,
    "x": false,
@@ -8101,7 +8106,8 @@
    "i": [
     5,
     382,
-    1118
+    1118,
+    1178
    ]
   },
   {
@@ -9717,7 +9723,7 @@
   {
    "p": "src/lib/graph-relevance.ts",
    "s": 18,
-   "l": 365,
+   "l": 369,
    "r": true,
    "o": false,
    "x": false,
@@ -9727,6 +9733,7 @@
     483,
     858,
     1118,
+    1178,
     1215
    ]
   },
@@ -10322,7 +10329,7 @@
   {
    "p": "src/lib/mcp/agent-consumer.ts",
    "s": 18,
-   "l": 381,
+   "l": 387,
    "r": true,
    "o": false,
    "x": false,
@@ -11091,7 +11098,7 @@
   {
    "p": "src/lib/novel/accept-draft-with-ingest.ts",
    "s": 6,
-   "l": 1185,
+   "l": 1186,
    "r": true,
    "o": false,
    "x": false,
@@ -11170,7 +11177,7 @@
   {
    "p": "src/lib/novel/agent-tools.ts",
    "s": 12,
-   "l": 268,
+   "l": 274,
    "r": true,
    "o": false,
    "x": false,
@@ -11969,7 +11976,7 @@
   {
    "p": "src/lib/novel/campaign-runner.ts",
    "s": 6,
-   "l": 1115,
+   "l": 1116,
    "r": true,
    "o": false,
    "x": false,
@@ -14376,7 +14383,7 @@
   {
    "p": "src/lib/novel/deep-chapter-context-assembly.ts",
    "s": 5,
-   "l": 1038,
+   "l": 1037,
    "r": true,
    "o": false,
    "x": false,
@@ -14417,7 +14424,7 @@
   {
    "p": "src/lib/novel/deep-chapter-continuity.ts",
    "s": 18,
-   "l": 326,
+   "l": 328,
    "r": true,
    "o": false,
    "x": false,
@@ -14454,7 +14461,7 @@
   {
    "p": "src/lib/novel/deep-chapter-finalization.ts",
    "s": 18,
-   "l": 663,
+   "l": 664,
    "r": true,
    "o": false,
    "x": false,
@@ -18195,7 +18202,7 @@
   {
    "p": "src/lib/novel/search-adapter-helpers.ts",
    "s": 13,
-   "l": 326,
+   "l": 331,
    "r": true,
    "o": false,
    "x": false,
@@ -20838,13 +20845,14 @@
   {
    "p": "src/lib/web-search.ts",
    "s": 18,
-   "l": 318,
+   "l": 319,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     1161,
+    1178,
     1212
    ]
   },

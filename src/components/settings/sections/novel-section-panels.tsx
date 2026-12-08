@@ -217,11 +217,9 @@ export function NovelExperimentalDetails({ children }: { children: ReactNode }) 
           className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90 motion-reduce:transition-none"
           aria-hidden="true"
         />
-        {t("novel.settings.experimentalOptions", { defaultValue: "实验性选项" })}
+        {t("novel.settings.experimentalOptions")}
         <span className="text-xs font-normal text-muted-foreground">
-          {t("novel.settings.experimentalOptionsHint", {
-            defaultValue: "默认值保持零行为变更，改动前请先阅读各项说明",
-          })}
+          {t("novel.settings.experimentalOptionsHint")}
         </span>
       </summary>
       <div className="space-y-3 border-t p-3">{children}</div>

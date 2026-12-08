@@ -7,7 +7,7 @@ import type { WikiProject } from "@/types/wiki"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import { importBackup } from "@/lib/backup/import"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { toast } from "@/lib/toast"
 import { WelcomeWizard } from "./welcome-wizard"
 
@@ -32,7 +32,7 @@ export function WelcomeScreen({
   const [confirmRestore, setConfirmRestore] = useState(false)
 
   useEffect(() => {
-    getRecentProjects().then(setRecentProjects).catch(() => {})
+    getRecentProjects().then(setRecentProjects).catch((err) => { logger.warn("welcome-screen", "getRecentProjects failed", { error: toErrorMessage(err) }) })
   }, [])
 
   useEffect(() => {
@@ -66,12 +66,12 @@ export function WelcomeScreen({
         // 恢复成功后刷新最近项目列表
         const updated = await getRecentProjects()
         setRecentProjects(updated)
-        toast.success(`恢复成功！共恢复 ${result.projects.filter(p => p.success).length} 个项目。\n请在列表中选择项目打开。`)
+        toast.success(t("welcome.restoreSuccessSummary", { count: result.projects.filter(p => p.success).length }))
       } else {
-        toast.error(`恢复失败：${result.error || "未知错误"}`)
+        toast.error(t("welcome.restoreFailedWithError", { error: result.error || t("welcome.unknownError") }))
       }
     } catch (e) {
-      toast.error(`恢复失败：${toErrorMessage(e)}`)
+      toast.error(t("welcome.restoreFailedWithError", { error: toErrorMessage(e) }))
     } finally {
       setIsRestoring(false)
     }
@@ -99,7 +99,7 @@ export function WelcomeScreen({
           {/* J01-T05：恢复数据降级为次级入口（ghost+小字），主操作=新建/打开 */}
           <Button variant="ghost" size="sm" onClick={() => setConfirmRestore(true)} disabled={isRestoring}>
             <Database className="mr-2 h-4 w-4" />
-            {isRestoring ? "恢复中..." : t("welcome.restoreBackup", { defaultValue: "恢复先前数据" })}
+            {isRestoring ? t("welcome.restoring") : t("welcome.restoreBackup")}
           </Button>
         </div>
 
@@ -136,8 +136,8 @@ export function WelcomeScreen({
                   <button
                     type="button"
                     onClick={(e) => handleRemoveRecent(e, proj.path)}
-                    aria-label={`移除最近项目 ${proj.name}`}
-                    title={`移除最近项目 ${proj.name}`}
+                    aria-label={t("welcome.removeRecentAria", { name: proj.name })}
+                    title={t("welcome.removeRecentAria", { name: proj.name })}
                     className="ml-2 shrink-0 rounded p-1 opacity-0 transition-opacity hover:bg-destructive/10 group-hover:opacity-100 focus:opacity-100"
                   >
                     <X className="h-3.5 w-3.5 text-muted-foreground" />
@@ -162,14 +162,14 @@ export function WelcomeScreen({
           >
             <div className="w-full max-w-sm rounded-lg border bg-background p-5 elevation-3">
               <h2 className="text-base font-semibold">
-                {t("welcome.restoreConfirmTitle", { defaultValue: "恢复先前数据？" })}
+                {t("welcome.restoreConfirmTitle")}
               </h2>
               <p className="mt-2 text-sm text-muted-foreground">
-                {t("welcome.restoreConfirmBody", { defaultValue: "将从备份文件恢复项目数据。下一步会选择备份文件；现有同名项目可能被覆盖，请先确认已备份当前工作。" })}
+                {t("welcome.restoreConfirmBody")}
               </p>
               <div className="mt-4 flex justify-end gap-2">
                 <Button variant="outline" size="sm" onClick={() => setConfirmRestore(false)}>
-                  {t("project.cancel", { defaultValue: "取消" })}
+                  {t("project.cancel")}
                 </Button>
                 <Button
                   size="sm"
@@ -178,7 +178,7 @@ export function WelcomeScreen({
                     void handleRestoreBackup()
                   }}
                 >
-                  {t("welcome.restoreConfirmGo", { defaultValue: "选择备份并恢复" })}
+                  {t("welcome.restoreConfirmGo")}
                 </Button>
               </div>
             </div>

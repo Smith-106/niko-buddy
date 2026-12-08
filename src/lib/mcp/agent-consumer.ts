@@ -108,7 +108,8 @@ export async function loadEffectiveMcpConfig(
       }
     }
     return { servers: merged }
-  } catch {
+  } catch (err) {
+    logger.warn("MCP", "load project mcp-overrides fallback to global", { projectPath, error: toErrorMessage(err) })
     return { servers: baseServers }
   }
 }
@@ -133,7 +134,8 @@ export function buildMcpAgentTools(
   let connector: RealMcpConnector | null = null
   try {
     connector = new RealMcpConnector(mcpConfig, options)
-  } catch {
+  } catch (err) {
+    logger.warn("MCP", "RealMcpConnector init failed (fallback to static)", { error: toErrorMessage(err) })
     connector = null
   }
   const { mcpTools, warnings } = buildMcpRuntime(
@@ -143,7 +145,7 @@ export function buildMcpAgentTools(
   )
   const dispose = async () => {
     if (!connector) return
-    await connector.closeAll().catch(() => undefined)
+    await connector.closeAll().catch((err) => { logger.warn("MCP", "connector.closeAll failed", { error: toErrorMessage(err) }) })
   }
   const discoverRemoteTools = async (): Promise<McpToolLike[]> => {
     if (!connector || typeof connector.listRemoteTools !== "function") {
@@ -223,7 +225,8 @@ function parseToolLine(line: string): ParsedToolCall | null {
       name: obj.name,
       arguments: typeof args === "object" && args !== null ? (args as Record<string, unknown>) : {},
     }
-  } catch {
+  } catch (err) {
+    logger.warn("MCP", "parse tool call JSON failed", { error: toErrorMessage(err) })
     return null
   }
 }
@@ -270,14 +273,17 @@ export const MAX_MCP_TOOL_LOOP_TURNS = 10
 
 function isMcpToolErrorResult(result: unknown): boolean {
   if (typeof result === "string") {
+    const trimmed = result.trim()
+    if (!trimmed.startsWith("{")) return false
     try {
-      const parsed: unknown = JSON.parse(result)
+      const parsed: unknown = JSON.parse(trimmed)
       return (
         typeof parsed === "object" &&
         parsed !== null &&
         (parsed as { status?: unknown }).status === "error"
       )
-    } catch {
+    } catch (err) {
+      logger.warn("MCP", "parse tool error JSON fallback false", { error: toErrorMessage(err) })
       return false
     }
   }

@@ -95,13 +95,13 @@ export function CanonRevisionViewer({
       setMaxRevision(rev)
       setEdges(e)
     } catch (err) {
-      setError(err instanceof Error ? err.message : "canon 修订历史加载失败")
+      setError(err instanceof Error ? err.message : t("canon.revisionViewer.loadFailed"))
       setMaxRevision(null)
       setEdges([])
     } finally {
       setLoading(false)
     }
-  }, [projectId])
+  }, [projectId, t])
 
   useEffect(() => {
     if (Number.isNaN(refreshSignal)) return
@@ -127,14 +127,14 @@ export function CanonRevisionViewer({
         setRevA(null)
       }
     } catch (err) {
-      setDiffError(err instanceof Error ? err.message : "canon 修订对比加载失败")
+      setDiffError(err instanceof Error ? err.message : t("canon.revisionViewer.diffLoadFailed"))
       setAllEdges(null)
       setRevB(null)
       setRevA(null)
     } finally {
       setDiffLoading(false)
     }
-  }, [projectId])
+  }, [projectId, t])
 
   const toggleCompare = useCallback(() => {
     if (compareMode) {

@@ -253,8 +253,8 @@ describe("P2-8 window.alert 迁移应用内 toast", () => {
     expect(sidebar).toContain('toast.info(t("sidebar.noImportableChapters", { defaultValue: "没有找到可导入的章节文档。" }))')
     expect(sidebar).toContain("toast.error(`导入失败：${message}`)")
     const welcome = readSrc("src/components/project/welcome-screen.tsx")
-    expect(welcome).toContain("toast.success(`恢复成功！")
-    expect(welcome).toContain("toast.error(`恢复失败：")
+    expect(welcome).toContain('toast.success(t("welcome.restoreSuccessSummary"')
+    expect(welcome).toContain('toast.error(t("welcome.restoreFailedWithError"')
   })
 
   it("toast 成功与失败通道可区分（success/error/info 均被使用）", () => {

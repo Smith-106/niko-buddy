@@ -15,6 +15,7 @@
  */
 
 import { createDirectory, fileExists, readFile, writeFileAtomic } from "@/commands/fs"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { SelectedCapabilityTrace } from "./capabilities/types"
 
 export const CAPABILITY_TRACE_DIR = "capability-traces"
@@ -104,8 +105,8 @@ export async function appendCapabilityTrace(
       ? `${prior}\n${JSON.stringify(line)}\n`
       : `${prior}${JSON.stringify(line)}\n`
     await deps.writeFile(file, next)
-  } catch {
-    // 旁路观测，吞错不阻断
+  } catch (err) {
+    logger.warn("capability-trace", "appendCapabilityTrace failed (non-fatal)", { error: toErrorMessage(err) })
   }
 }
 
@@ -125,9 +126,10 @@ export async function readCapabilityTraces(
       .split("\n")
       .map((l) => l.trim())
       .filter(Boolean)
-      .map((l) => { try { return JSON.parse(l) as CapabilityTraceRecord } catch { return null } })
+      .map((l) => { try { return JSON.parse(l) as CapabilityTraceRecord } catch (err) { logger.warn("capability-trace", "skip malformed trace line", { error: toErrorMessage(err) }); return null } })
       .filter((r): r is CapabilityTraceRecord => r !== null)
-  } catch {
+  } catch (err) {
+    logger.warn("capability-trace", "readCapabilityTraces failed fallback empty", { error: toErrorMessage(err) })
     return []
   }
 }

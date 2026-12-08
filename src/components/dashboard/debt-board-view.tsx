@@ -179,9 +179,9 @@ export function DebtBoardView({
                   </div>
                   <p className="text-muted-foreground">
                     {t("dashboard.section.chaseDebtAmount")}: {computed.current_amount.toFixed(2)} ·{" "}
-                    {t("dashboard.section.chaseDebtInterest")}: {debt.interest_rate}%/章 ·{" "}
-                    {t("dashboard.section.chaseDebtDue")}: 第{debt.due_chapter}
-                    {t("dashboard.section.chapters")}
+                    {t("dashboard.section.chaseDebtInterest")}: {t("dashboard.section.chaseDebtRateUnit", { rate: debt.interest_rate })} ·{" "}
+                    {t("dashboard.section.chaseDebtDue")}:{" "}
+                    {t("dashboard.section.chapterOrdinal", { chapter: debt.due_chapter })}
                   </p>
                   {/* 第 6 块：章节跨度甘特条（source→due 槽 + currentChapter 游标 + 超期赤字 + 复利条）。 */}
                   {(() => {
@@ -214,10 +214,10 @@ export function DebtBoardView({
                           />
                         </div>
                         <p className="mt-0.5 text-muted-foreground">
-                          第{debt.source_chapter}→第{debt.due_chapter}
-                          {t("dashboard.section.chapters")} · 当前第{currentChapter}
-                          {t("dashboard.section.chapters")} · {t("dashboard.section.chaseDebtCompound")}×{span.compoundRatio.toFixed(2)}
-                          {span.overdueBy > 0 && !isSettled ? ` · 超期${span.overdueBy}${t("dashboard.section.chapters")}` : ""}
+                          {t("dashboard.section.chaseDebtSpanRange", { source: debt.source_chapter, due: debt.due_chapter })} ·{" "}
+                          {t("dashboard.section.chaseDebtCurrentChapter", { chapter: currentChapter })} ·{" "}
+                          {t("dashboard.section.chaseDebtCompound")}×{span.compoundRatio.toFixed(2)}
+                          {span.overdueBy > 0 && !isSettled ? ` · ${t("dashboard.section.chaseDebtOverdue", { count: span.overdueBy })}` : ""}
                         </p>
                       </div>
                     )

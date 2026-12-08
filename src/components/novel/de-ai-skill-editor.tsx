@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { useWikiStore } from "@/stores/wiki-store"
 import { readFile, writeFileAtomic } from "@/commands/fs"
 import { join } from "@tauri-apps/api/path"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 // 从新的skill文件导入默认规则
 import defaultDeAiSkill from "../../../skills/de-ai-writing/SKILL.md?raw"
@@ -128,8 +129,7 @@ export function DeAiSkillEditor() {
       const skillContent = await readFile(skillPath)
       setContent(skillContent)
       setIsDefault(false)
-    } catch {
-      setContent(DEFAULT_DE_AI_SKILL)
+    } catch (err) { logger.warn("de-ai-skill-editor", "load custom de-ai skill fallback default", { error: toErrorMessage(err) }); setContent(DEFAULT_DE_AI_SKILL)
       setIsDefault(true)
     }
   }
@@ -197,8 +197,7 @@ export function DeAiSkillEditor() {
       await writeFileAtomic(skillPath, content)
       setMessage("保存成功")
       setIsDefault(false)
-    } catch {
-      setMessage("保存失败，请稍后重试")
+    } catch (err) { logger.warn("de-ai-skill-editor", "save custom de-ai skill failed", { error: toErrorMessage(err) }); setMessage("保存失败，请稍后重试")
     } finally {
       setSaving(false)
       setTimeout(() => setMessage(""), 2000)
@@ -319,8 +318,7 @@ export function DeAiSkillEditor() {
       })
       setEntries((prev) => prev.map((e) => ({ ...e, dirty: false })))
       setMessage(t("novel.deai.tieredSaveSuccess", { defaultValue: "分级表覆盖已保存并生效" }))
-    } catch {
-      setMessage(t("novel.deai.tieredSaveFailed", { defaultValue: "分级表保存失败，请稍后重试" }))
+    } catch (err) { logger.warn("de-ai-skill-editor", "saveDeAiTieredOverrides failed", { error: toErrorMessage(err) }); setMessage(t("novel.deai.tieredSaveFailed", { defaultValue: "分级表保存失败，请稍后重试" }))
     } finally {
       setSaving(false)
       setTimeout(() => setMessage(""), 2500)
@@ -330,7 +328,7 @@ export function DeAiSkillEditor() {
   function handleResetTable() {
     setEntries(toEditableEntries(TIERED_DEAI_TABLE))
     if (project) {
-      void saveDeAiTieredOverrides(project.path, createEmptyDeAiTieredOverrides()).catch(() => {})
+      void saveDeAiTieredOverrides(project.path, createEmptyDeAiTieredOverrides()).catch((err) => { logger.warn("de-ai-skill-editor", "reset saveDeAiTieredOverrides failed", { error: toErrorMessage(err) }) })
     }
     setMessage("已重置分级表为默认")
     setTimeout(() => setMessage(""), 2000)

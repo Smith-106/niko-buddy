@@ -664,7 +664,7 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
   if (loadedFilePath !== selectedFile || (selectedFile !== null && writeCoordinator.isFenced(selectedFile))) {
     return (
       <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-        {t("preview.loading", { defaultValue: "正在加载..." })}
+        {t("preview.loading")}
       </div>
     )
   }

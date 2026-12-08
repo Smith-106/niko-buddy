@@ -44,18 +44,19 @@ export async function loadChapterPhysicalSnapshots(
 ): Promise<ChapterSnapshot[]> {
   if (!projectPath.trim()) return []
   try {
-    const numbers = await listSnapshots(projectPath).catch(() => [] as number[])
+    const numbers = await listSnapshots(projectPath).catch((err) => { logger.warn("continuity-engine", "listSnapshots degraded", { error: toErrorMessage(err) }); return [] as number[] })
     const validNums = numbers.filter(
       (n) => Number.isSafeInteger(n) && n > 0 && (maxChapter === undefined || maxChapter <= 0 || n <= maxChapter),
     )
     if (validNums.length === 0) return []
     const loaded = await Promise.all(
-      validNums.map((n) => loadSnapshot(projectPath, n).catch(() => null)),
+      validNums.map((n) => loadSnapshot(projectPath, n).catch((err) => { logger.warn("continuity-engine", "loadSnapshot degraded", { chapter: n, error: toErrorMessage(err) }); return null })),
     )
     return loaded.filter(
       (s): s is ChapterSnapshot => s !== null && Number.isSafeInteger(s.chapterNumber) && s.chapterNumber > 0,
     )
-  } catch {
+  } catch (err) {
+    logger.warn("continuity-engine", "loadChapterPhysicalSnapshots degraded", { error: toErrorMessage(err) })
     return []
   }
 }
@@ -94,9 +95,9 @@ export async function runContinuityPreCheck(
   try {
     const chapterNum = currentChapter ?? 0
     const [foreshadowingStore, subplotStore, characterStore, loadedSnapshots] = await Promise.all([
-      loadForeshadowingTracker(projectPath).catch(() => ({ items: [], lastUpdated: "" })),
-      loadSubplotBoard(projectPath).catch(() => ({ items: [], lastUpdated: "" })),
-      loadCharacterStates(projectPath).catch(() => ({ characters: [], lastUpdated: "" })),
+      loadForeshadowingTracker(projectPath).catch((err) => { logger.warn("continuity-engine", "loadForeshadowingTracker degraded", { error: toErrorMessage(err) }); return { items: [], lastUpdated: "" } }),
+      loadSubplotBoard(projectPath).catch((err) => { logger.warn("continuity-engine", "loadSubplotBoard degraded", { error: toErrorMessage(err) }); return { items: [], lastUpdated: "" } }),
+      loadCharacterStates(projectPath).catch((err) => { logger.warn("continuity-engine", "loadCharacterStates degraded", { error: toErrorMessage(err) }); return { characters: [], lastUpdated: "" } }),
       options?.snapshots !== undefined
         ? Promise.resolve(options.snapshots)
         : loadChapterPhysicalSnapshots(projectPath, chapterNum > 0 ? chapterNum : undefined),
@@ -190,9 +191,9 @@ export async function checkContinuityCritical(
   try {
     const chapterNum = currentChapter ?? 0
     const [foreshadowingStore, subplotStore, characterStore, loadedSnapshots] = await Promise.all([
-      loadForeshadowingTracker(projectPath).catch(() => ({ items: [], lastUpdated: "" })),
-      loadSubplotBoard(projectPath).catch(() => ({ items: [], lastUpdated: "" })),
-      loadCharacterStates(projectPath).catch(() => ({ characters: [], lastUpdated: "" })),
+      loadForeshadowingTracker(projectPath).catch((err) => { logger.warn("continuity-engine", "loadForeshadowingTracker degraded in critical check", { error: toErrorMessage(err) }); return { items: [], lastUpdated: "" } }),
+      loadSubplotBoard(projectPath).catch((err) => { logger.warn("continuity-engine", "loadSubplotBoard degraded in critical check", { error: toErrorMessage(err) }); return { items: [], lastUpdated: "" } }),
+      loadCharacterStates(projectPath).catch((err) => { logger.warn("continuity-engine", "loadCharacterStates degraded in critical check", { error: toErrorMessage(err) }); return { characters: [], lastUpdated: "" } }),
       options?.snapshots !== undefined
         ? Promise.resolve(options.snapshots)
         : loadChapterPhysicalSnapshots(projectPath, chapterNum > 0 ? chapterNum : undefined),
@@ -238,7 +239,8 @@ export async function checkContinuityCritical(
     try {
       auditCritical = await runAuditTriadPreflight(projectPath, chapterNum, { chapterText })
         .then((rs) => rs.filter((r) => r.severity === "error"))
-    } catch {
+    } catch (err) {
+      logger.warn("continuity-engine", "runAuditTriadPreflight degraded", { error: toErrorMessage(err) })
       auditCritical = []
     }
     // TASK-010 (Decision 7.2): critical 分流 metric — short_circuit_hits=tripped 数

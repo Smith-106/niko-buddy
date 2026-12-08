@@ -154,8 +154,8 @@ function recordLocalFallbackTrace(
         status: traceState.status,
       }),
     )
-  } catch {
-    /* non-fatal: trace collection must not fail chapter generation */
+  } catch (err) {
+    logger.warn("deep-chapter-finalization", "append llm request cache trace failed (non-fatal)", { error: toErrorMessage(err) })
   }
 }
 
@@ -184,7 +184,8 @@ export function createTrackedGenerationSession(
       if (typeof maybeUnsub === "function") {
         unsubscribeLlmTrace = maybeUnsub
       }
-    } catch {
+    } catch (err) {
+      logger.warn("deep-chapter-finalization", "subscribeLlmRequestTrace failed (non-fatal)", { error: toErrorMessage(err) })
       unsubscribeLlmTrace = undefined
     }
   }

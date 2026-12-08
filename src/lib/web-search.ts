@@ -11,6 +11,7 @@ import type {
   SerpApiEngine,
 } from "@/stores/wiki-store"
 import { getHttpFetch, isFetchNetworkError } from "@/lib/tauri-fetch"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface WebSearchResult {
   title: string
@@ -155,7 +156,7 @@ function rethrowSearchNetworkError(err: unknown, message: string): never {
 
 async function throwIfSearchFailed(response: Response, provider: string): Promise<void> {
   if (!response.ok) {
-    const errorText = await response.text().catch(() => "Unknown error")
+    const errorText = await response.text().catch((err) => { logger.warn("web-search", "read error response text failed", { provider, error: toErrorMessage(err) }); return "Unknown error" })
     throw new Error(`${provider} search failed (${response.status}): ${errorText}`)
   }
 }
@@ -309,7 +310,7 @@ function normaliseSerpApiResults(data: {
 // ── Utility ────────────────────────────────────────────────────────
 
 function hostname(url: string): string {
-  try { return new URL(url).hostname.replace("www.", "") } catch { return "" }
+  try { return new URL(url).hostname.replace("www.", "") } catch (err) { logger.warn("web-search", "invalid URL in hostname", { url, error: toErrorMessage(err) }); return "" }
 }
 
 export function providerRequiresApiKey(provider: string): boolean {

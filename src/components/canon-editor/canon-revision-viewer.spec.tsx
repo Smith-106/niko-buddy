@@ -24,6 +24,7 @@ import type { CanonFact } from "@/lib/novel/canon"
 // ── module mocks ──────────────────────────────────────────────────
 const getCanonRevisionMock = vi.hoisted(() => vi.fn())
 const queryCanonEdgesMock = vi.hoisted(() => vi.fn())
+const mockT = vi.hoisted(() => (key: string) => key)
 
 vi.mock("@/lib/novel/canon-dual-write", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/canon-dual-write")>()
@@ -44,7 +45,7 @@ vi.mock("@/lib/novel/canon-graph-client", async (importOriginal) => {
 })
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: mockT }),
   initReactI18next: { type: "3rdParty", init: () => {} },
 }))
 
@@ -140,7 +141,7 @@ describe("CanonRevisionViewer — 空态 / 错误态 / 刷新", () => {
     queryCanonEdgesMock.mockRejectedValueOnce("plain")
     render(<CanonRevisionViewer projectId={PROJECT_ID} />)
     expect(await screen.findByTestId("revision-error")).toHaveTextContent(
-      "canon 修订历史加载失败",
+      "canon.revisionViewer.loadFailed",
     )
   })
 
@@ -319,7 +320,7 @@ describe("CanonRevisionViewer statements 补齐（s6-execute-statements）", () 
     await waitFor(() => expect(screen.getByTestId("revision-group-3")).toBeInTheDocument())
 
     fireEvent.click(screen.getByTestId("revision-compare-toggle"))
-    expect(await screen.findByTestId("diff-error")).toHaveTextContent("canon 修订对比加载失败")
+    expect(await screen.findByTestId("diff-error")).toHaveTextContent("canon.revisionViewer.diffLoadFailed")
   })
 
   it("B 改小到 <=A 时回退到基线（A>=B clamp），不重新 IPC", async () => {

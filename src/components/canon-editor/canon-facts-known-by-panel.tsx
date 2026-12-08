@@ -74,14 +74,14 @@ export function CanonFactsKnownByPanel({
       setTotal(r.total)
       setMaxRevision(r.maxRevision)
     } catch (err) {
-      setError(err instanceof Error ? err.message : "已知事实加载失败")
+      setError(err instanceof Error ? err.message : t("canon.factsPanel.loadFailed"))
       setFacts([])
       setTotal(0)
       setMaxRevision(null)
     } finally {
       setLoading(false)
     }
-  }, [projectId, pov, appliedChapter, includeInvalidated, page])
+  }, [projectId, pov, appliedChapter, includeInvalidated, page, t])
 
   useEffect(() => {
     if (Number.isNaN(refreshSignal)) return

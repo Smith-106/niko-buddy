@@ -30,7 +30,7 @@ import { PanelHeaderWithHelp } from "@/components/layout/panel-header-with-help"
 import { useWikiStore } from "@/stores/wiki-store"
 import { isTauri } from "@/lib/platform"
 import { toast } from "@/lib/toast"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { useChatStore } from "@/stores/chat-store"
 import { loadSourceWatchConfig, loadNovelConfig, loadRerankConfig } from "@/lib/project-store"
 import type { SettingsDraft, DraftSetter } from "./settings-types"
@@ -315,8 +315,7 @@ export function SettingsView() {
       const normalized = normalizeSourceWatchConfig(config)
       setSourceWatchConfig(normalized)
       setDraftState((prev) => ({ ...prev, sourceWatchConfig: normalized }))
-    }).catch(() => {
-      if (cancelled) return
+    }).catch((err) => { logger.warn("settings-view", "loadSourceWatchConfig fallback to defaults", { error: toErrorMessage(err) }); if (cancelled) return
       const fallback = normalizeSourceWatchConfig()
       setSourceWatchConfig(fallback)
       setDraftState((prev) => ({ ...prev, sourceWatchConfig: fallback }))
@@ -332,7 +331,7 @@ export function SettingsView() {
       if (cancelled || !config) return
       setNovelConfig(config)
       setDraftState((prev) => ({ ...prev, novelConfig: config }))
-    }).catch(() => {})
+    }).catch((err) => { logger.warn("settings-view", "loadNovelConfig failed", { error: toErrorMessage(err) }) })
     return () => {
       cancelled = true
     }
@@ -344,7 +343,7 @@ export function SettingsView() {
       if (cancelled || !config) return
       setRerankConfig(config)
       setDraftState((prev) => ({ ...prev, rerankConfig: config }))
-    }).catch(() => {})
+    }).catch((err) => { logger.warn("settings-view", "loadRerankConfig failed", { error: toErrorMessage(err) }) })
     return () => {
       cancelled = true
     }

@@ -321,7 +321,8 @@ async function safeReadJson<T>(filePath: string): Promise<T | null> {
   try {
     const raw = await readFile(filePath)
     return JSON.parse(raw.replace(/^\uFEFF/, "")) as T
-  } catch {
+  } catch (err) {
+    logger.warn("accept-draft-with-ingest", "safeReadJson failed (fallback null)", { filePath, error: toErrorMessage(err) })
     return null
   }
 }
@@ -651,8 +652,8 @@ export async function acceptDraftAndIngest(
   if (input.previousContent === undefined) {
     try {
       preAcceptContent = await readFile(input.formalChapterPath)
-    } catch {
-      // 首次新建正式章或预读失败时静默忽略（non-fatal）
+    } catch (err) {
+      logger.warn("accept-draft-with-ingest", "pre-accept readFile skipped (non-fatal)", { error: toErrorMessage(err) })
     }
   }
   await input.accept(input.formalChapterPath)

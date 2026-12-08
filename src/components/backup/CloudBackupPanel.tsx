@@ -181,7 +181,7 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
     } catch (reason) {
       if (runId !== refreshRunRef.current) return
       // 原始错误串是英文诊断；用户可见部分在 UI 层拼本地化引导。
-      setError(`${tRef.current("backup.cloud.errorLead", "云备份操作失败")}：${String(reason)}`)
+      setError(`${tRef.current("backup.cloud.errorLead")}: ${String(reason)}`)
     }
   }, [projectPath])
 
@@ -211,7 +211,7 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
     try {
       setNotice(await action())
     } catch (reason) {
-      setError(`${tRef.current("backup.cloud.errorLead", "云备份操作失败")}：${String(reason)}`)
+      setError(`${tRef.current("backup.cloud.errorLead")}: ${String(reason)}`)
     } finally {
       setBusy(false)
     }

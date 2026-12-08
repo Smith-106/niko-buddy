@@ -3,7 +3,7 @@ import { canContinueUnfinishedDeepChapter } from "@/lib/chat/resume"
 import { convertLatexToUnicode } from "@/lib/latex-to-unicode"
 import type { DisplayMessage } from "@/stores/chat-store"
 
-export const TERMINAL_ASSISTANT_STATUS_RE = /^(?:已停止生成。?|出错[:：])/u
+export const TERMINAL_ASSISTANT_STATUS_RE = /^(?:已停止生成。?|出错[:：]|Generation stopped\.?|Error:)/u
 export const CHAPTER_DRAFT_HEADING_RE = /^\s*#?\s*(?:第\s*\d+\s*章[^\n]*|Chapter\s+\d+[^\n]*)/iu
 
 // EC-02 (odyssey-ui): detect terminal error/stop status so the bubble can

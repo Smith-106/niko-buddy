@@ -323,9 +323,9 @@ describe("第 6 块：债务可视化（跨度条 + 堆叠条 + 双向条）", (
     )
     expect(html).toContain('data-testid="debt-span-bar-debt-1"')
     expect(html).toContain('data-testid="debt-span-bar-debt-2"')
-    // debt-2 超期 1 章：赤字段 + 超期文案 + 复利 key。
+    // debt-2 超期 1 章：赤字段 + 超期 i18n key + 复利 key。
     expect(html).toContain("bg-destructive/70")
-    expect(html).toContain("超期1")
+    expect(html).toContain("dashboard.section.chaseDebtOverdue")
     expect(html).toContain("dashboard.section.chaseDebtCompound")
   })
 

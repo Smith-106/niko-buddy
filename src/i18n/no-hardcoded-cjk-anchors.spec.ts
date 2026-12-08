@@ -22,9 +22,31 @@ const ANCHOR_FILES = [
   "src/components/canon-editor/book-rules-panel.tsx",
   "src/components/novel/mcp-manager-view.tsx",
   "src/stores/book-analysis-store.ts",
+  "src/components/chat/chat-panel-empty-state.tsx",
+  "src/components/dashboard/debt-board-view.tsx",
+  "src/components/chat/chat-input.tsx",
+  "src/components/project/welcome-screen.tsx",
+  "src/components/settings/sections/mcp-section.tsx",
+  "src/components/chat/chat-model-selector.tsx",
+  "src/components/canon-editor/canon-facts-known-by-panel.tsx",
+  "src/components/layout/content-area.tsx",
+  "src/components/layout/preview-panel.tsx",
+  "src/components/settings/sections/changelog-section.tsx",
+  "src/components/sources/outline-action-toolbar.tsx",
+  "src/components/editor/file-preview.tsx",
+  "src/components/layout/panel-header-with-help.tsx",
+  "src/components/settings/hooks/use-batch-model-test.ts",
+  "src/components/ui/dialog.tsx",
+  "src/components/dashboard/capability-replay-drawer.tsx",
+  "src/components/layout/knowledge-tree.tsx",
+  "src/components/backup/CloudBackupPanel.tsx",
+  "src/components/settings/sections/llm-provider-section.tsx",
+  "src/components/settings/sections/novel-section-panels.tsx",
+  "src/components/canon-editor/canon-revision-viewer.tsx",
+  "src/components/settings/model-select-input.tsx",
 ] as const
 
-const MAX_CJK_COMPONENT_FILES = 219
+const MAX_CJK_COMPONENT_FILES = 198
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/
 const CJK_UNICODE_ESCAPE_RE = /\\u(?:4[eEfF][0-9a-fA-F]{2}|[5-8][0-9a-fA-F]{3}|9[0-9a-fA-F]{3})/
@@ -228,6 +250,54 @@ export const WAVE16_I18N_KEYS = [
   "canon.saveCorrectionHint",
 ] as const
 
+const WAVE23_I18N_KEYS = [
+  "common.helpWithTitle",
+  "common.loading",
+  "common.close",
+  "project.cancel",
+  "welcome.restoreBackup",
+  "welcome.restoreConfirmTitle",
+  "welcome.restoreConfirmBody",
+  "welcome.restoreConfirmGo",
+  "welcome.restoring",
+  "welcome.restoreSuccessSummary",
+  "welcome.restoreFailedWithError",
+  "welcome.unknownError",
+  "welcome.removeRecentAria",
+  "chat.contextPackDegraded",
+  "chat.suggestKnowledgeStructure",
+  "chat.suggestConceptRelations",
+  "chat.suggestCompareSources",
+  "chat.generationStopped",
+  "chat.soulContextCancelled",
+  "chat.defaultInputPlaceholder",
+  "chat.customModelLabel",
+  "novel.chat.suggestWorldview",
+  "novel.chat.suggestNextChapter",
+  "novel.chat.suggestCharacterArc",
+  "dashboard.section.chaseDebtRateUnit",
+  "dashboard.section.chapterOrdinal",
+  "dashboard.section.chaseDebtSpanRange",
+  "dashboard.section.chaseDebtCurrentChapter",
+  "dashboard.section.chaseDebtOverdue",
+  "preview.loading",
+  "preview.unsupportedFileType",
+  "settings.sections.shared.selectModelFirst",
+  "settings.sections.shared.currentModelNotFetched",
+  "settings.sections.changelog.title",
+  "settings.sections.llm.noProjectGlobalTitle",
+  "settings.sections.llm.noProjectGlobalDesc",
+  "novel.settings.experimentalOptions",
+  "novel.settings.experimentalOptionsHint",
+  "novel.doctor.capabilityReplay",
+  "novel.doctor.capabilityReplayEmpty",
+  "novel.outlineGenerator.aiOutlineButton",
+  "canon.factsPanel.loadFailed",
+  "canon.revisionViewer.loadFailed",
+  "canon.revisionViewer.diffLoadFailed",
+  "knowledgeTree.renameFailed",
+] as const
+
 function assertKeysSynchronized(keys: readonly string[]) {
   const zh = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/zh.json"), "utf8")) as Record<string, unknown>
   const en = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/en.json"), "utf8")) as Record<string, unknown>
@@ -258,6 +328,10 @@ describe("A-08 i18n hardcoded CJK anchor guard", () => {
 
   it("keeps Wave 16 zh.json / en.json keys synchronized with zero CJK in en.json", () => {
     assertKeysSynchronized(WAVE16_I18N_KEYS)
+  })
+
+  it("keeps Wave 23 zh.json / en.json keys synchronized with zero CJK in en.json", () => {
+    assertKeysSynchronized(WAVE23_I18N_KEYS)
   })
 
   it("ratchets src/components files containing non-comment CJK literals", () => {

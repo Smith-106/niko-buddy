@@ -60,7 +60,7 @@ function DialogContent({
   closeLabel?: string
 }) {
   const { t } = useTranslation()
-  const resolvedCloseLabel = closeLabel ?? t("common.close", { defaultValue: "关闭" })
+  const resolvedCloseLabel = closeLabel ?? t("common.close")
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
@@ -112,7 +112,7 @@ function DialogFooter({
   closeLabel?: string
 }) {
   const { t } = useTranslation()
-  const resolvedCloseLabel = closeLabel ?? t("common.close", { defaultValue: "关闭" })
+  const resolvedCloseLabel = closeLabel ?? t("common.close")
   return (
     <div
       data-slot="dialog-footer"

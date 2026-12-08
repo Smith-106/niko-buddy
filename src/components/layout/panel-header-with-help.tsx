@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next"
 import { CircleHelp } from "lucide-react"
 import { openExternalUrl } from "@/lib/open-external-url"
 import { getHelpLinkUrl, type HelpLinkKey } from "@/config/help-links"
@@ -20,6 +21,7 @@ export function PanelHeaderWithHelp({
   helpTitle,
   className = "text-sm font-semibold text-foreground transition-colors hover:text-primary",
 }: PanelHeaderWithHelpProps) {
+  const { t } = useTranslation()
   const helpUrl = helpKey ? getHelpLinkUrl(helpKey) : null
 
   return (
@@ -27,7 +29,7 @@ export function PanelHeaderWithHelp({
       {helpUrl ? (
         <button type="button"
           className={`inline-flex min-h-6 cursor-pointer items-center outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm ${className}`}
-          title={helpTitle ?? `${title}使用说明`}
+          title={helpTitle ?? t("common.helpWithTitle", { title })}
           onClick={(e) => {
             e.stopPropagation()
             void openExternalUrl(helpUrl)

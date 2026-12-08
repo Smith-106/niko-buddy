@@ -22,6 +22,7 @@ import { runV8IgnoreRatchetCheck } from "./check-v8-ignore-ratchet.mjs"
 import { runUxGuardsCheck } from "./check-ux-guards.mjs"
 import { runPanicGuardCheck } from "./check-panic-guard.mjs"
 import { runStreamChatFacadeCheck } from "./check-stream-chat-facade.mjs"
+import { runSilentCatchCheck } from "./check-silent-catch.mjs"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const SRC = join(ROOT, "src")
@@ -1505,6 +1506,17 @@ export function main(argv = process.argv.slice(2)) {
     )
   }
 
+  function checkSilentCatchRatchet() {
+    const report = runSilentCatchCheck(ROOT)
+    const detail = report.ok
+      ? [
+          `静默 catch AST 棘轮通过：${report.summary.total}/${report.summary.baselineTotal} 处（${report.summary.files} 个文件，${report.summary.anchorCount} 个零容忍锚点为 0）`,
+          ...report.decreased,
+        ]
+      : report.details
+    record("maintainability/silent-catch-ratchet", report.ok, detail)
+  }
+
   const checks = [
     checkIpcRegistry,
     checkIpcParams,
@@ -1522,6 +1534,7 @@ export function main(argv = process.argv.slice(2)) {
     checkUxGuards,
     checkPanicGuardCoverage,
     checkStreamChatFacade,
+    checkSilentCatchRatchet,
   ]
 
   for (const check of checks) {

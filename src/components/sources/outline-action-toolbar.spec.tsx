@@ -117,7 +117,7 @@ describe("OutlineActionToolbar — 渲染", () => {
   it("渲染四个按钮：生成大纲 / AI大纲 / 细化 / 批量摄取", () => {
     render(<OutlineActionToolbar />)
     expect(screen.getByRole("button", { name: "novel.outlineGenerator.title" })).toBeTruthy()
-    expect(screen.getByRole("button", { name: "AI大纲" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "novel.outlineGenerator.aiOutlineButton" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "novel.outlineGenerator.refineTitle" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "novel.outlineGenerator.bulkIngest" })).toBeTruthy()
     // 对话框默认关闭
@@ -163,7 +163,7 @@ describe("OutlineActionToolbar — AI 大纲聊天", () => {
   it("提供 onToggleOutlineChat 时只回调，不触碰 store", () => {
     const onToggle = vi.fn()
     render(<OutlineActionToolbar onToggleOutlineChat={onToggle} />)
-    fireEvent.click(screen.getByRole("button", { name: "AI大纲" }))
+    fireEvent.click(screen.getByRole("button", { name: "novel.outlineGenerator.aiOutlineButton" }))
     expect(onToggle).toHaveBeenCalledTimes(1)
     expect(mocks.ogState.setPanelOpen).not.toHaveBeenCalled()
     expect(mocks.wikiState.setActiveView).not.toHaveBeenCalled()
@@ -171,7 +171,7 @@ describe("OutlineActionToolbar — AI 大纲聊天", () => {
 
   it("未提供 onToggleOutlineChat 时打开大纲面板并切到 sources 视图", () => {
     render(<OutlineActionToolbar />)
-    fireEvent.click(screen.getByRole("button", { name: "AI大纲" }))
+    fireEvent.click(screen.getByRole("button", { name: "novel.outlineGenerator.aiOutlineButton" }))
     expect(mocks.ogState.setPanelOpen).toHaveBeenCalledWith(true)
     expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("sources")
   })

@@ -36,14 +36,14 @@ export function ChatPanelEmptyState({ onSuggest }: ChatPanelEmptyStateProps) {
         <div className="mt-5 flex flex-wrap justify-center gap-2">
           {(novelMode
             ? [
-                "帮我梳理当前小说的世界观和主要矛盾",
-                "根据上一章结尾，构思下一章的冲突推进",
-                "分析主角当前的性格弧线和发展空间",
+                t("novel.chat.suggestWorldview"),
+                t("novel.chat.suggestNextChapter"),
+                t("novel.chat.suggestCharacterArc"),
               ]
             : [
-                "总结一下当前项目的知识结构",
-                "这个概念和哪些实体有关联？",
-                "帮我对比这两个来源的观点差异",
+                t("chat.suggestKnowledgeStructure"),
+                t("chat.suggestConceptRelations"),
+                t("chat.suggestCompareSources"),
               ]
           ).map((suggestion) => (
             <button

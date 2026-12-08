@@ -551,7 +551,7 @@ export function McpSection() {
                 ) : null}
                 {testStates[server.id]?.status === "error" ? (
                   <span className="text-xs text-destructive">
-                    {t("settings.sections.mcp.testFail")}：{testStates[server.id]?.message}
+                    {t("settings.sections.mcp.testFail")}: {testStates[server.id]?.message}
                   </span>
                 ) : null}
               </div>

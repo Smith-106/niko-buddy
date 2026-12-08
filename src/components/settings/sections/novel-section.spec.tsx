@@ -783,7 +783,7 @@ describe("NovelSection", () => {
     const details = screen.getByTestId("novel-experimental-details") as HTMLDetailsElement
     expect(details.tagName).toBe("DETAILS")
     expect(details.open).toBe(false)
-    expect(within(details).getByText("实验性选项").closest("summary")).not.toBeNull()
+    expect(within(details).getByText("novel.settings.experimentalOptions").closest("summary")).not.toBeNull()
     expect(within(details).getByText("novel.settings.dualKbRoutingEnabled")).toBeInTheDocument()
     expect(within(details).getByText("novel.settings.contentAssemblySection")).toBeInTheDocument()
     // 常用开关不在折叠区

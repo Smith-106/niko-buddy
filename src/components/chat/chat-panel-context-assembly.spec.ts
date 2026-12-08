@@ -3,6 +3,7 @@
  * 覆盖：打招呼短路、Soul 弹窗取消、Soul 弹窗确认、项目为空时回退。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import i18n from "@/i18n"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { WikiProject } from "@/types/wiki"
 import { assembleChatContext, type AssembleChatContextParams } from "./chat-panel-context-assembly"
@@ -133,6 +134,17 @@ describe("assembleChatContext", () => {
     expect(res.cancelled).toBe(true)
     if (!res.cancelled) return
     expect(res.message).toBe("已取消本次生成，角色灵魂上下文未发送给模型。")
+
+    await i18n.changeLanguage("en")
+    try {
+      const resEn = await assembleChatContext(params)
+      expect(resEn.cancelled).toBe(true)
+      if (resEn.cancelled) {
+        expect(resEn.message).toBe("Generation cancelled; character soul context was not sent to the model.")
+      }
+    } finally {
+      await i18n.changeLanguage("zh")
+    }
   })
 
   it("Soul 对话框确认：当用户确认后，正常装配并返回 systemMessages", async () => {

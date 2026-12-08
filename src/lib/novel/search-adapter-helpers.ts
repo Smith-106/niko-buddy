@@ -41,13 +41,14 @@ export async function appendRetrievalTraceQuietly(
     let existing = ""
     try {
       existing = await readFile(filePath)
-    } catch {
+    } catch (err) {
+      logger.warn("Novel Search", "read existing retrieval trace failed (non-fatal)", { error: toErrorMessage(err) })
       existing = ""
     }
     const line = JSON.stringify(trace)
     await writeFileAtomic(filePath, existing ? `${existing.trimEnd()}\n${line}\n` : `${line}\n`)
-  } catch {
-    // 观测层失败静默
+  } catch (err) {
+    logger.warn("Novel Search", "appendRetrievalTraceQuietly failed (non-fatal)", { error: toErrorMessage(err) })
   }
 }
 
@@ -105,8 +106,8 @@ export async function searchKeywordWithFtsFallback(
         return scopedNative.slice(0, topK)
       }
     }
-  } catch {
-    // 原生 SQLite FTS5 查询失败或未就绪时优雅回退 JSON FTS + BM25
+  } catch (err) {
+    logger.warn("Novel Search", "native sqlite fts search fallback to json fts", { error: toErrorMessage(err) })
   }
   try {
     const ftsIndex = await loadFtsIndex(pp)
@@ -124,7 +125,8 @@ export async function searchKeywordWithFtsFallback(
                 snippet: extractFtsSnippet(content, query),
                 relevance: hit.score,
               }
-            } catch {
+            } catch (err) {
+              logger.warn("Novel Search", "read FTS hit file failed", { path: hit.path, error: toErrorMessage(err) })
               return null
             }
           }),
@@ -136,8 +138,8 @@ export async function searchKeywordWithFtsFallback(
         }
       }
     }
-  } catch {
-    // 持久 FTS 读取或检索失败时优雅回退 searchWiki + BM25
+  } catch (err) {
+    logger.warn("Novel Search", "json fts search fallback to searchWiki", { error: toErrorMessage(err) })
   }
 
   const wikiOptions: SearchWikiOptions = offlineMode !== undefined
@@ -230,7 +232,8 @@ export async function runGraphSearch(
       snippet: n.snippet,
       relevance: n.relevance,
     }))
-  } catch {
+  } catch (err) {
+    logger.warn("Novel Search", "runGraphSearch fallback empty", { error: toErrorMessage(err) })
     return []
   }
 }
@@ -261,7 +264,8 @@ export async function runRecentChapterSearch(
       }
     }
     return items
-  } catch {
+  } catch (err) {
+    logger.warn("Novel Search", "runRecentChapterSearch fallback empty", { error: toErrorMessage(err) })
     return []
   }
 }
@@ -319,7 +323,8 @@ export async function runCanonSearch(
         ? { hardInjectProtected: params.hardInjectProtected }
         : {}),
     })
-  } catch {
+  } catch (err) {
+    logger.warn("Novel Search", "rankCanonMarkdownFallback read canon.md failed", { canonPath, error: toErrorMessage(err) })
     return []
   }
 }

@@ -81,7 +81,7 @@ export function DirectorView({ projectId }: DirectorViewProps) {
     const next = { ...persisted.ideaInput, ...patch }
     const file = { ...persisted, ideaInput: next }
     setPersisted(file)
-    void saveDirectorIdeaInput(projectId, next).catch(() => {})
+    void saveDirectorIdeaInput(projectId, next).catch((err) => { logger.warn("director-view", "saveDirectorIdeaInput failed", { projectId, error: toErrorMessage(err) }) })
     setGap(null)
   }
 
@@ -110,7 +110,7 @@ export function DirectorView({ projectId }: DirectorViewProps) {
   }, [persisted, projectId])
 
   const refreshArtifacts = useCallback(async () => {
-    const stages = await loadStageArtifacts(projectId).catch(() => ({}) as DirectorStageArtifacts)
+    const stages = await loadStageArtifacts(projectId).catch((err) => { logger.warn("director-view", "loadStageArtifacts fallback empty", { projectId, error: toErrorMessage(err) }); return {} as DirectorStageArtifacts })
     setArtifacts(stages)
     return stages
   }, [projectId])

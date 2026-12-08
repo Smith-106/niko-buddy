@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react"
+import { useTranslation } from "react-i18next"
 import ReactMarkdown from "react-markdown"
 import "katex/dist/katex.min.css"
 import {
@@ -20,6 +21,7 @@ import { FrontmatterPanel } from "@/components/editor/frontmatter-panel"
 import { useWikiStore } from "@/stores/wiki-store"
 import { MermaidDiagram, unwrapMermaidPre } from "@/components/mermaid-diagram"
 import { isTauri } from "@/lib/platform"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 interface FilePreviewProps {
   filePath: string
@@ -62,7 +64,7 @@ function ImagePreview({ filePath, fileName }: { filePath: string; fileName: stri
     if (isTauri()) {
       import("@tauri-apps/api/core").then(({ convertFileSrc }) => {
         if (!cancelled) setSrc(convertFileSrc(filePath))
-      }).catch(() => {})
+      }).catch((err) => { logger.warn("file-preview", "convertFileSrc image failed", { error: toErrorMessage(err) }) })
     } else {
       setSrc(filePath)
     }
@@ -94,7 +96,7 @@ function VideoPreview({ filePath, fileName }: { filePath: string; fileName: stri
     if (isTauri()) {
       import("@tauri-apps/api/core").then(({ convertFileSrc }) => {
         if (!cancelled) setSrc(convertFileSrc(filePath))
-      }).catch(() => {})
+      }).catch((err) => { logger.warn("file-preview", "convertFileSrc video failed", { error: toErrorMessage(err) }) })
     } else {
       setSrc(filePath)
     }
@@ -128,7 +130,7 @@ function AudioPreview({ filePath, fileName }: { filePath: string; fileName: stri
     if (isTauri()) {
       import("@tauri-apps/api/core").then(({ convertFileSrc }) => {
         if (!cancelled) setSrc(convertFileSrc(filePath))
-      }).catch(() => {})
+      }).catch((err) => { logger.warn("file-preview", "convertFileSrc audio failed", { error: toErrorMessage(err) }) })
     } else {
       setSrc(filePath)
     }
@@ -284,6 +286,7 @@ function BinaryPlaceholder({
   fileName: string
   category: FileCategory
 }) {
+  const { t } = useTranslation()
   const iconMap: Record<string, typeof FileText> = {
     document: FileSpreadsheet,
     unknown: FileQuestion,
@@ -300,7 +303,7 @@ function BinaryPlaceholder({
         <p className="mt-1 text-xs text-muted-foreground">{filePath}</p>
       </div>
       <p className="text-sm text-muted-foreground">
-        暂不支持预览该类型文件
+        {t("preview.unsupportedFileType")}
       </p>
     </div>
   )

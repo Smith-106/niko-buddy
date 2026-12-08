@@ -21,6 +21,7 @@
     "warning": "警告",
     "info": "提示",
     "dismiss": "关闭提示",
+    "helpWithTitle": "{{title}}使用说明",
     "pagination": {
       "prev": "上一页",
       "next": "下一页",
@@ -129,6 +130,11 @@
       "chaseDebtSettle": "结清",
       "chaseDebtWriteOff": "核销",
       "chaseDebtCompound": "利滚利",
+      "chaseDebtRateUnit": "{{rate}}%/章",
+      "chapterOrdinal": "第{{chapter}}章",
+      "chaseDebtSpanRange": "第{{source}}→第{{due}}章",
+      "chaseDebtCurrentChapter": "当前第{{chapter}}章",
+      "chaseDebtOverdue": "超期{{count}}章",
       "emotionDebt": "情绪债务",
       "emotionNetValue": "情绪净值",
       "loadingExtras": "正在加载补充数据...",
@@ -305,6 +311,11 @@
     "restoreConfirmTitle": "恢复先前数据？",
     "restoreConfirmBody": "将从备份文件恢复项目数据。下一步会选择备份文件；现有同名项目可能被覆盖，请先确认已备份当前工作。",
     "restoreConfirmGo": "选择备份并恢复",
+    "restoring": "恢复中...",
+    "restoreSuccessSummary": "恢复成功！共恢复 {{count}} 个项目。\\n请在列表中选择项目打开。",
+    "restoreFailedWithError": "恢复失败：{{error}}",
+    "unknownError": "未知错误",
+    "removeRecentAria": "移除最近项目 {{name}}",
     "wizard": {
       "title": "Writer-first 3 步创作引导",
       "subtitle": "按创作工作流完成起步，随时可收起或跳过。",
@@ -664,6 +675,13 @@
     "dockToSidebar": "停靠在侧栏",
     "dockToBottom": "停靠在底栏",
     "contextPackDegraded": "小说上下文装配失败，已降级继续生成（本轮可能缺少角色与设定参考）。",
+    "suggestKnowledgeStructure": "总结一下当前项目的知识结构",
+    "suggestConceptRelations": "这个概念和哪些实体有关联？",
+    "suggestCompareSources": "帮我对比这两个来源的观点差异",
+    "generationStopped": "已停止生成。",
+    "soulContextCancelled": "已取消本次生成，角色灵魂上下文未发送给模型。",
+    "defaultInputPlaceholder": "输入消息，Enter 发送，Shift+Enter 换行",
+    "customModelLabel": "自定义模型",
     "deepThinkingSavedNotice": "这次深度生成已经完成了部分思考过程。点击“继续未完成”会基于上方已有阶段继续往后生成，通常比“重新生成”更节省 token；如果前面的思考方向本身不对，再使用“重新生成”。",
     "savingDraft": "保存中",
     "acceptDraft": "接受草稿",
@@ -958,6 +976,8 @@
         "selectAll": "全选",
         "modelInputAddPlaceholder": "输入模型名称按回车添加",
         "modelInputPlaceholder": "输入模型名称或拉取后选择",
+        "selectModelFirst": "请先输入或选择模型",
+        "currentModelNotFetched": "当前填写：{{current}}（不在已拉取模型中）",
         "add": "添加"
       },
       "usageGuide": {
@@ -1846,6 +1866,7 @@
     "cognitionTitle": "查看当前剧情进度下，各角色知道什么、不知道什么，防止信息穿帮",
     "close": "关闭预览",
     "loading": "正在加载...",
+    "unsupportedFileType": "暂不支持预览该类型文件",
     "moreActions": "更多功能",
     "viewSnapshotDetail": "查看该大纲提取的快照详情",
     "deAi": "去AI味",
@@ -2627,7 +2648,10 @@
       "clickNewChatToBegin": "点击「新建对话」开始写作",
       "writeToWiki": "写入章节",
       "ingestPlaceholder": "讨论章节内容或继续追问...",
-      "typeAMessage": "输入写作需求..."
+      "typeAMessage": "输入写作需求...",
+      "suggestWorldview": "帮我梳理当前小说的世界观和主要矛盾",
+      "suggestNextChapter": "根据上一章结尾，构思下一章的冲突推进",
+      "suggestCharacterArc": "分析主角当前的性格弧线和发展空间"
     },
     "lint": {
       "title": "连贯性检查",
@@ -2794,6 +2818,7 @@
     "outlineGenerator": {
       "title": "生成大纲",
       "refineTitle": "细化生成",
+      "aiOutlineButton": "AI大纲",
       "refineDescription": "基于已有大纲、项目记忆和本次要求，一次生成章节细纲、人物小传、组织势力、能力体系、伏笔计划与地点设定。",
       "refineRequestLabel": "细化生成要求",
       "refineRequestPlaceholder": "例如：重点细化前两卷的章节推进，并补全主要势力和伏笔回收节奏",
@@ -4705,7 +4730,8 @@
       "pagePrev": "上一页",
       "pageNext": "下一页",
       "pageInfo": "第 {{page}} / {{pages}} 页 · 共 {{total}} 条",
-      "canonTitle": "canon 已知事实（角色视角）"
+      "canonTitle": "canon 已知事实（角色视角）",
+      "loadFailed": "已知事实加载失败"
     },
     "revisionViewer": {
       "title": "修订历史",
@@ -4714,7 +4740,9 @@
       "groupLabel": "版本 {{rev}}",
       "empty": "暂无修订记录。",
       "factCount": "{{count}} 条边",
-      "canonTitle": "canon 修订历史"
+      "canonTitle": "canon 修订历史",
+      "loadFailed": "canon 修订历史加载失败",
+      "diffLoadFailed": "canon 修订对比加载失败"
     },
     "revisionDiff": {
       "title": "修订对比",

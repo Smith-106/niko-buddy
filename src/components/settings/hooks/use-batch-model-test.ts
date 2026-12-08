@@ -56,7 +56,7 @@ export function useBatchModelTest(
           setModelTestState({
             loading: false,
             success: false,
-            message: "请先输入或选择模型",
+            message: t("settings.sections.shared.selectModelFirst"),
           })
         }
         return

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useMemo } from "react"
+import i18n from "@/i18n"
 import { Input } from "@/components/ui/input"
 
 interface ModelSelectInputProps {
@@ -30,7 +31,7 @@ export function buildModelSelectOptions(value: string, options: string[]): Model
 
   if (current && hasFetchedModels && !hasCurrentInFetched) {
     return [
-      { value: current, label: `当前填写：${current}（不在已拉取模型中）` },
+      { value: current, label: i18n.t("settings.sections.shared.currentModelNotFetched", { current }) },
       ...ordered.map((model) => ({ value: model, label: model })),
     ]
   }

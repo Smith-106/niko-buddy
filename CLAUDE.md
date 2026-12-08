@@ -148,11 +148,11 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 ## 验证命令与内环纪律
 
 - `npm run verify:fast`（`npm run typecheck && npm run lint && npm run consistency`）：**仅用于编码内环快速检查（`<45s`）**。
-- 阶段结束、交付验收与 PR/CI **必须**运行完整门禁：`npm run typecheck:force`、`npm run lint`、`npm run consistency`（22/22）、`npm run gen:check`、`npm run eval:gov:gate`、`node scripts/verify-governance-anchors.mjs`、`node scripts/guard-consensus-antigoals.mjs`、`npm run test:mocks` 与 `npm run test:coverage:ratchet`（Node `>= 23.6`；日常健康诊断可执行 `npm run doctor`；Rust 侧执行 `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 与 `cargo test --manifest-path src-tauri/Cargo.toml`）。
+- 阶段结束、交付验收与 PR/CI **必须**运行完整门禁：`npm run typecheck:force`、`npm run lint`、`npm run consistency`（23/23）、`npm run gen:check`、`npm run eval:gov:gate`、`node scripts/verify-governance-anchors.mjs`、`node scripts/guard-consensus-antigoals.mjs`、`npm run test:mocks` 与 `npm run test:coverage:ratchet`（Node `>= 23.6`；日常健康诊断可执行 `npm run doctor`；Rust 侧执行 `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 与 `cargo test --manifest-path src-tauri/Cargo.toml`）。
 
 ## 当前执行视图
 
-- **当前主干版本**：`v2.41.0`（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src/lib/changelog.ts`、`CHANGELOG.md`、`README.md`、`docs-site/src/content/docs/download.md`、`docs-site/README.md` 8 处保持单源一致，由 `npm run consistency` 22/22 机械校验）。
+- **当前主干版本**：`v2.41.0`（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src/lib/changelog.ts`、`CHANGELOG.md`、`README.md`、`docs-site/src/content/docs/download.md`、`docs-site/README.md` 8 处保持单源一致，由 `npm run consistency` 23/23 机械校验）。
 - 近期版本演进（`v2.29.0`–`v2.41.0`）与早期 Stage 1–5 历史脉络已归档至 `docs/history/execution-view-log.md`；在 `niko-hub` 聚合工作区内可对照 `@../.workflow/project.md` 与 `@../docs/niko-buddy-codex-delivery/09-implementation-plan.md`（独立单仓克隆时上述 `../` 路径不存在，以仓内 `docs/` 为准）。
 
 ## 验收与证据

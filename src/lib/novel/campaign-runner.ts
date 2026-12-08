@@ -343,9 +343,9 @@ async function resolveCampaignChapterInputs(
     userRequest = await options.buildChapterRequest(currentChapterNum)
   } else {
     let characterNames: string[] = []
-    try { characterNames = await listBindableNovelCharacters(pp) } catch { characterNames = [] }
+    try { characterNames = await listBindableNovelCharacters(pp) } catch (err) { logger.warn("campaign-runner", "listBindableNovelCharacters failed", { error: toErrorMessage(err) }); characterNames = [] }
     let povName: string | null = null
-    try { povName = extractBindingPovName(await loadBinding(pp)) } catch { povName = null }
+    try { povName = extractBindingPovName(await loadBinding(pp)) } catch (err) { logger.warn("campaign-runner", "loadBinding failed", { error: toErrorMessage(err) }); povName = null }
     const povOthers = povName ? characterNames.filter((n) => n !== povName) : characterNames
     userRequest = assembleChapterRequest({
       base: buildBaseRequest(currentChapterNum), character: buildCharacterConstraint(characterNames),
@@ -407,7 +407,7 @@ async function persistCampaignPendingDraft(
 async function recordCampaignStageMetricSafe(pp: string, chapterNumber: number, result: CampaignChapterResult, t0: number): Promise<void> {
   try {
     if (typeof appendStageMetric === "function") await appendStageMetric(pp, buildCampaignChapterStageMetric(chapterNumber, result, t0))
-  } catch { /* non-fatal: telemetry never blocks cruise */ }
+  } catch (err) { logger.warn("campaign-runner", "appendStageMetric failed (non-fatal)", { error: toErrorMessage(err) }) }
 }
 
 function toOverlappedChapterResult(
@@ -437,7 +437,8 @@ async function updateCampaignSessionPointerSafe(
 async function loadLatestSegmentSummarySafe(pp: string): Promise<string> {
   try {
     return getLatestSegmentSummaryText(await loadSegmentSummaries(pp))
-  } catch {
+  } catch (err) {
+    logger.warn("campaign-runner", "loadSegmentSummaries failed (non-fatal)", { error: toErrorMessage(err) })
     return ""
   }
 }

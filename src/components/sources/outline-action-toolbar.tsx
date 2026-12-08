@@ -78,7 +78,7 @@ export function OutlineActionToolbar({
         </Button>
         <Button size="sm" variant="outline" onClick={handleOpenOutlineChat}>
           <MessageSquare className="mr-1 h-4 w-4" />
-          AI大纲
+          {t("novel.outlineGenerator.aiOutlineButton")}
         </Button>
         <Button size="sm" variant="outline" onClick={() => openOutlineDialog("refine")}>
           {t("novel.outlineGenerator.refineTitle")}

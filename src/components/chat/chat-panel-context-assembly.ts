@@ -47,9 +47,11 @@ export interface AssembleChatContextParams {
   setReplayContextPack: (pack: React.ComponentProps<typeof ContextPackReplayPanel>["pack"]) => void
 }
 
-const ABORTED_RESULT: AssembleChatContextResult = {
-  cancelled: true,
-  message: "已停止生成。",
+function getAbortedResult(): AssembleChatContextResult {
+  return {
+    cancelled: true,
+    message: i18n.t("chat.generationStopped"),
+  }
 }
 
 /**
@@ -81,7 +83,7 @@ export async function assembleChatContext(
     setReplayContextPack,
   } = params
 
-  if (signal?.aborted) return ABORTED_RESULT
+  if (signal?.aborted) return getAbortedResult()
 
   const systemMessages: LLMMessage[] = []
   let queryRefs: { title: string; path: string }[] = []
@@ -104,7 +106,7 @@ export async function assembleChatContext(
         projectPath: project.path,
         userRequest: text,
       }).catch(() => null)
-      if (signal?.aborted) return ABORTED_RESULT
+      if (signal?.aborted) return getAbortedResult()
       qmQuaiSystemPrompt = buildQmQuaiSystemPrompt(unifiedDeAi?.skillPrompt ?? undefined)
       if (unifiedDeAi) {
         const ov = unifiedDeAi.tieredOverrides
@@ -164,7 +166,7 @@ if (project && greetingOnly) {
       return ""
     }),
   ])
-  if (signal?.aborted) return ABORTED_RESULT
+  if (signal?.aborted) return getAbortedResult()
 
   // ── Phase 1: Tokenized search → top 10 ────────────────
   const searchResults = await searchWiki(pp, text, {
@@ -172,7 +174,7 @@ if (project && greetingOnly) {
     topK: 10,
     rerankPurpose: "用于聊天问答时挑选最值得注入上下文的知识页面。",
   })
-  if (signal?.aborted) return ABORTED_RESULT
+  if (signal?.aborted) return getAbortedResult()
   const topSearchResults = searchResults.slice(0, 10)
 
   // ── Trim index by relevance if over budget ─────────────
@@ -206,9 +208,9 @@ if (project && greetingOnly) {
   // Note: Vector search (if enabled) is already merged into searchResults
   // by searchWiki() in search.ts — no duplicate code needed here.
   const { buildRetrievalGraph, getRelatedNodes } = await import("@/lib/graph-relevance")
-  if (signal?.aborted) return ABORTED_RESULT
+  if (signal?.aborted) return getAbortedResult()
   const graph = await buildRetrievalGraph(pp, dataVersion)
-  if (signal?.aborted) return ABORTED_RESULT
+  if (signal?.aborted) return getAbortedResult()
   const expandedIds = new Set<string>()
   const searchHitPaths = new Set(topSearchResults.map((r) => r.path))
   const graphExpansions: { title: string; path: string; relevance: number }[] = []
@@ -253,25 +255,25 @@ if (project && greetingOnly) {
 
   // P0: Title matches
   for (const r of topSearchResults.filter((r) => r.titleMatch)) {
-    if (signal?.aborted) return ABORTED_RESULT
+    if (signal?.aborted) return getAbortedResult()
     await tryAddPage(r.title, r.path, 0)
   }
   // P1: Content matches
   for (const r of topSearchResults.filter((r) => !r.titleMatch)) {
-    if (signal?.aborted) return ABORTED_RESULT
+    if (signal?.aborted) return getAbortedResult()
     await tryAddPage(r.title, r.path, 1)
   }
   // P2: Graph expansions
   for (const exp of graphExpansions) {
-    if (signal?.aborted) return ABORTED_RESULT
+    if (signal?.aborted) return getAbortedResult()
     await tryAddPage(exp.title, exp.path, 2)
   }
   // P3: Overview fallback
   if (relevantPages.length === 0) {
-    if (signal?.aborted) return ABORTED_RESULT
+    if (signal?.aborted) return getAbortedResult()
     await tryAddPage("Overview", `${pp}/wiki/overview.md`, 3)
   }
-  if (signal?.aborted) return ABORTED_RESULT
+  if (signal?.aborted) return getAbortedResult()
 
   const pagesContext = relevantPages.length > 0
     ? relevantPages.map((p, i) =>
@@ -297,7 +299,7 @@ if (project && greetingOnly) {
       const novelConfig = useWikiStore.getState().novelConfig
       const contextEngineMod = await import("@/lib/novel/context-engine")
       const { buildContextPack, contextPackToPrompt, renderCanonRulesBaseForStablePrefix } = contextEngineMod
-      if (signal?.aborted) return ABORTED_RESULT
+      if (signal?.aborted) return getAbortedResult()
       const contextPack = await buildContextPack(pp, text, effectiveTaskRoute.chapterNumber, {
         novelMode: true,
         novelConfig,
@@ -305,11 +307,7 @@ if (project && greetingOnly) {
       }).catch((err) => {
         const message = toErrorMessage(err)
         logger.warn("ChatPanel", "buildContextPack failed, degrading to empty pack", { error: message })
-        toast.info(
-          i18n.t("chat.contextPackDegraded", {
-            defaultValue: "小说上下文装配失败，已降级继续生成（本轮可能缺少角色与设定参考）。",
-          }),
-        )
+        toast.info(i18n.t("chat.contextPackDegraded"))
         const createEmpty =
           "createEmptyContextPackWithGap" in contextEngineMod
             ? (
@@ -357,16 +355,16 @@ if (project && greetingOnly) {
           ],
         }
       })
-      if (signal?.aborted) return ABORTED_RESULT
+      if (signal?.aborted) return getAbortedResult()
       // Wave C6: 接入 ContextPackReplayPanel —— 捕获本次装配结果供回放面板只读展示。
       setReplayContextPack(contextPack)
       if (contextPack.characterAuras.trim()) {
         const confirmed = await requestSoulDialog(contextPack.characterAuras)
-        if (signal?.aborted) return ABORTED_RESULT
+        if (signal?.aborted) return getAbortedResult()
         if (!confirmed) {
           return {
             cancelled: true,
-            message: "已取消本次生成，角色灵魂上下文未发送给模型。",
+            message: i18n.t("chat.soulContextCancelled"),
           }
         }
       }
@@ -380,7 +378,7 @@ if (project && greetingOnly) {
         windowTokens: llmConfig.maxContextSize,
         pack: contextPack,
       })
-      if (signal?.aborted) return ABORTED_RESULT
+      if (signal?.aborted) return getAbortedResult()
       stableRuntimeSkills = resolvedChatSkills.renderedText
       // Phase 1-3 回放诊断透出：把运行时技能、De-AI 来源、书规和激活预设写入 replay 快照
       const runtimeDiagnostics = {
@@ -431,7 +429,7 @@ if (project && greetingOnly) {
       })
     }
   }
-  if (signal?.aborted) return ABORTED_RESULT
+  if (signal?.aborted) return getAbortedResult()
 
   // 稳定前缀（G4a / Phase 1 v3）：技能、角色定位、世界基线、运行时技能、章节输出规则、规则、Markdown 格式要求。
   // 字段白名单、版本号、哈希全部在 @/lib/stable-prefix —— 这里只提供字段值，
@@ -480,15 +478,15 @@ if (project && greetingOnly) {
   // ── Agent mode: append file edit instructions if user has edit intent ──
   if (novelMode && systemMessages.length > 0) {
     const { detectEditIntent, buildAgentSystemSuffix } = await import("@/lib/novel/agent-parser")
-    if (signal?.aborted) return ABORTED_RESULT
+    if (signal?.aborted) return getAbortedResult()
     if (detectEditIntent(text)) {
       const lastSys = systemMessages[systemMessages.length - 1]
       /* v8 ignore next */
       if (lastSys) {
         const { readScopeFileContents } = await import("@/lib/novel/agent-tools")
-        if (signal?.aborted) return ABORTED_RESULT
+        if (signal?.aborted) return getAbortedResult()
         const filesWithContent = await readScopeFileContents(pp, "chapters")
-        if (signal?.aborted) return ABORTED_RESULT
+        if (signal?.aborted) return getAbortedResult()
         const fileContentStr = filesWithContent.length > 0
           ? `\n\n## 当前章节文件内容（供修改定位）\n${filesWithContent.map(f => `### ${f.name}\n\`\`\`\n${f.content}\n\`\`\``).join("\n\n")}`
           : "\n\n## 当前章节文件列表\n(暂无章节文件)"
@@ -505,7 +503,7 @@ if (project && greetingOnly) {
     }
   }
 
-  if (signal?.aborted) return ABORTED_RESULT
+  if (signal?.aborted) return getAbortedResult()
   const nextQueryPages = relevantPages.map((p) => ({ title: p.title, path: p.path }))
   setLastQueryPages(nextQueryPages)
   queryRefs = [...nextQueryPages]

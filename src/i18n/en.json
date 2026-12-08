@@ -53,7 +53,8 @@
     "initProjectFailed": "Project initialization after creation failed",
     "initProjectFailedHint": "{{error}}. Reopen this project or check the logs and try again.",
     "projectOccupiedConfirm": "This project is currently occupied by \"{{app}}\" (since {{started}}).\nTwo engine instances writing concurrently to .niko-buddy/ and .novel/status.json will overwrite each other.\n\nContinue opening?",
-    "retry": "Retry"
+    "retry": "Retry",
+    "helpWithTitle": "{{title}} Help"
   },
   "appLayout": {
     "bookAnalysis": {
@@ -275,6 +276,11 @@
       "chaseDebtSettle": "Settle",
       "chaseDebtWriteOff": "Write Off",
       "chaseDebtCompound": "compound",
+      "chaseDebtRateUnit": "{{rate}}%/ch",
+      "chapterOrdinal": "Ch. {{chapter}}",
+      "chaseDebtSpanRange": "Ch. {{source}}→{{due}}",
+      "chaseDebtCurrentChapter": "Current Ch. {{chapter}}",
+      "chaseDebtOverdue": "Overdue by {{count}} ch",
       "emotionDebt": "Emotional Debt",
       "emotionNetValue": "Emotion Net",
       "loadingExtras": "Loading supplementary data...",
@@ -809,6 +815,11 @@
     "restoreConfirmTitle": "Restore previous data?",
     "restoreConfirmBody": "This restores project data from a backup file. You will pick a backup file next; existing projects with the same name may be overwritten — make sure current work is backed up.",
     "restoreConfirmGo": "Choose backup & restore",
+    "restoring": "Restoring...",
+    "restoreSuccessSummary": "Restore succeeded! Restored {{count}} project(s).\\nSelect a project from the list to open.",
+    "restoreFailedWithError": "Restore failed: {{error}}",
+    "unknownError": "Unknown error",
+    "removeRecentAria": "Remove recent project {{name}}",
     "wizard": {
       "title": "Writer-first 3-Step Setup",
       "subtitle": "Set up your writing workspace in 3 steps, or collapse anytime.",
@@ -1053,6 +1064,13 @@
     "dockToSidebar": "Dock to sidebar",
     "dockToBottom": "Dock to bottom",
     "contextPackDegraded": "Novel context assembly failed; continuing in degraded mode (character and world references may be missing for this turn).",
+    "suggestKnowledgeStructure": "Summarize the knowledge structure of the current project",
+    "suggestConceptRelations": "Which entities are related to this concept?",
+    "suggestCompareSources": "Compare the differing viewpoints between these two sources",
+    "generationStopped": "Generation stopped.",
+    "soulContextCancelled": "Generation cancelled; character soul context was not sent to the model.",
+    "defaultInputPlaceholder": "Type a message, Enter to send, Shift+Enter for newline",
+    "customModelLabel": "Custom model",
     "deepThinkingSavedNotice": "This deep generation already completed part of its thinking. Clicking \"Continue unfinished\" resumes from the stages above and usually saves tokens. Use \"Regenerate\" if the earlier reasoning direction was wrong.",
     "savingDraft": "Saving",
     "acceptDraft": "Accept draft",
@@ -1612,6 +1630,8 @@
         "selectAll": "Select all",
         "modelInputAddPlaceholder": "Type a model name and press Enter to add",
         "modelInputPlaceholder": "Type a model name, or fetch models and pick one",
+        "selectModelFirst": "Please enter or select a model first",
+        "currentModelNotFetched": "Current entry: {{current}} (not in fetched models)",
         "add": "Add"
       },
       "usageGuide": {
@@ -2482,6 +2502,7 @@
     "notAvailable": "Preview not available",
     "close": "Close Preview",
     "loading": "Loading...",
+    "unsupportedFileType": "Preview is not supported for this file type",
     "moreActions": "More actions",
     "viewSnapshotDetail": "View snapshot details extracted from this outline",
     "deAi": "De-AI",
@@ -3027,7 +3048,10 @@
       "ingestPlaceholder": "Discuss chapter content or continue...",
       "typeAMessage": "Enter writing request...",
       "draftDiscarded": "Draft discarded",
-      "draftArchived": "Draft archived"
+      "draftArchived": "Draft archived",
+      "suggestWorldview": "Outline the current novel's worldbuilding and core conflicts",
+      "suggestNextChapter": "Brainstorm the next chapter's conflict progression from the previous ending",
+      "suggestCharacterArc": "Analyze the protagonist's current character arc and room for growth"
     },
     "sources": {
       "title": "Outlines",
@@ -3074,6 +3098,7 @@
     "outlineGenerator": {
       "title": "Generate Outline",
       "refineTitle": "Refine Generation",
+      "aiOutlineButton": "AI Outline",
       "refineDescription": "Use the existing outline, project memory, and this request to generate chapter outlines, character briefs, factions, power systems, foreshadowing plans, and location notes in one pass.",
       "refineRequestLabel": "Refinement Request",
       "refineRequestPlaceholder": "For example: focus on the first two volumes, expand the chapter beats, and complete the faction and foreshadowing plans",
@@ -4705,7 +4730,8 @@
       "pagePrev": "Previous",
       "pageNext": "Next",
       "pageInfo": "Page {{page}} / {{pages}} · {{total}} total",
-      "canonTitle": "Canon known facts (character view)"
+      "canonTitle": "Canon known facts (character view)",
+      "loadFailed": "Failed to load known facts"
     },
     "revisionViewer": {
       "title": "Revision History",
@@ -4714,7 +4740,9 @@
       "groupLabel": "Revision {{rev}}",
       "empty": "No revisions yet.",
       "factCount": "{{count}} edges",
-      "canonTitle": "Canon revision history"
+      "canonTitle": "Canon revision history",
+      "loadFailed": "Failed to load canon revision history",
+      "diffLoadFailed": "Failed to load canon revision diff"
     },
     "revisionDiff": {
       "title": "Revision Diff",

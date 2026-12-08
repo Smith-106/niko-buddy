@@ -57,14 +57,14 @@ export function ChatModelSelector({ value, onChange, disabled }: ChatModelSelect
       if (config.savedModels && config.savedModels.length > 0) {
         groups.push({
           id: key,
-          label: config.label || "自定义模型",
+          label: config.label || t("chat.customModelLabel"),
           models: config.savedModels,
         })
       }
     }
 
     return groups
-  }, [providerConfigs])
+  }, [providerConfigs, t])
 
   const selectedModel = useMemo(() => {
     if (!value) return null

@@ -41,13 +41,13 @@ export function CapabilityReplayDrawer() {
         disabled={!projectPath}
         className="inline-flex min-h-6 items-center rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
       >
-        {t("novel.doctor.capabilityReplay", "能力回放")}
+        {t("novel.doctor.capabilityReplay")}
       </button>
       {open && (
         <div className="mt-2 max-h-64 space-y-1.5 overflow-y-auto rounded-md border border-border/50 p-2 text-xs">
           {error && <p className="text-destructive">{error}</p>}
           {traces !== null && traces.length === 0 && (
-            <p className="text-muted-foreground">{t("novel.doctor.capabilityReplayEmpty", "暂无能力规划记录")}</p>
+            <p className="text-muted-foreground">{t("novel.doctor.capabilityReplayEmpty")}</p>
           )}
           {traces?.map((r, i) => (
             <div key={`${r.at}-${i}`} className="rounded border border-border/40 px-2 py-1">

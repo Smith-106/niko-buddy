@@ -43,13 +43,48 @@ export async function assertNoSeriousAxeViolations(
   expect(details, `[axe WCAG 2.1 AA] ${label}:\n${details.join("\n")}`).toEqual([])
 }
 
-export async function setAuditTheme(page: Page, theme: "light" | "dark"): Promise<void> {
+export type AuditTheme = "light" | "dark" | "deep-blue" | "eye-care"
+
+export const ALL_AUDIT_THEMES: readonly AuditTheme[] = [
+  "light",
+  "dark",
+  "deep-blue",
+  "eye-care",
+] as const
+
+export async function setAuditTheme(page: Page, theme: AuditTheme): Promise<void> {
   await page.evaluate((targetTheme) => {
     const html = document.documentElement
     html.classList.remove("dark", "deep-blue", "eye-care")
-    if (targetTheme === "dark") html.classList.add("dark")
+    if (targetTheme !== "light") html.classList.add(targetTheme)
   }, theme)
   await page.waitForTimeout(200)
+}
+
+export async function collectSeriousAxeAcrossThemes(
+  page: Page,
+  label: string,
+  themes: readonly AuditTheme[] = ALL_AUDIT_THEMES,
+  options: AxeAuditOptions = {},
+): Promise<string[]> {
+  const violations: string[] = []
+  for (const theme of themes) {
+    await setAuditTheme(page, theme)
+    const themeViolations = await collectSeriousAxeViolations(page, `${label} (${theme})`, options)
+    violations.push(...themeViolations)
+  }
+  await setAuditTheme(page, "light")
+  return violations
+}
+
+export async function assertNoSeriousAxeAcrossThemes(
+  page: Page,
+  label: string,
+  themes: readonly AuditTheme[] = ALL_AUDIT_THEMES,
+  options: AxeAuditOptions = {},
+): Promise<void> {
+  const details = await collectSeriousAxeAcrossThemes(page, label, themes, options)
+  expect(details, `[axe WCAG 2.1 AA] ${label}:\n${details.join("\n")}`).toEqual([])
 }
 
 export async function collectSeriousAxeInLightAndDark(
@@ -57,12 +92,7 @@ export async function collectSeriousAxeInLightAndDark(
   label: string,
   options: AxeAuditOptions = {},
 ): Promise<string[]> {
-  await setAuditTheme(page, "light")
-  const light = await collectSeriousAxeViolations(page, `${label} (light)`, options)
-  await setAuditTheme(page, "dark")
-  const dark = await collectSeriousAxeViolations(page, `${label} (dark)`, options)
-  await setAuditTheme(page, "light")
-  return [...light, ...dark]
+  return collectSeriousAxeAcrossThemes(page, label, ["light", "dark"], options)
 }
 
 export async function assertNoSeriousAxeInLightAndDark(

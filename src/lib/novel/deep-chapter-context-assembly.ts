@@ -431,7 +431,8 @@ async function readPendingSceneBreakdown(
       tokenCost: typeof parsed.token_cost === "number" ? parsed.token_cost : undefined,
       latencyMs: typeof parsed.latency_ms === "number" ? parsed.latency_ms : undefined,
     }
-  } catch {
+  } catch (err) {
+    logger.warn("DeepChapterContext", "parseSceneBreakdown failed (fallback null)", { error: toErrorMessage(err) })
     return null
   }
 }
@@ -762,9 +763,7 @@ export async function generateTaskBrief(
     try {
       const { buildChapterPlan } = await import("./planning")
       effectivePlan = await buildChapterPlan(input.projectPath, input.chapterNumber)
-    } catch {
-      // 隐式聚合失败静默降级（fail-open），绝不阻塞生成
-    }
+    } catch (err) { logger.warn("DeepChapterContext", "auto buildChapterPlan failed (non-fatal)", { error: toErrorMessage(err) }) }
   }
   if (effectivePlan && !taskBriefHasPlanningBlock(taskBrief)) {
     taskBrief = appendPlanningBlockToTaskBrief(taskBrief, effectivePlan)

@@ -20,6 +20,7 @@ import { isAbsolutePath, normalizePath } from "@/lib/path-utils"
 import { getOptionalWikiState, getWikiStorePort } from "@/lib/novel/host-port"
 import { resolveDefaultModel } from "@/lib/novel"
 import type { ScheduledImportConfig } from "@/stores/wiki-store"
+import { logger, toErrorMessage } from "@/lib/utils"
 // ISS-20260708-001（依赖倒置）：lib 热路径只依赖抽象/类型。
 // 具体持久化实现经 ScanOptions.configPort 注入；缺省经动态 import 懒加载，
 // 不再静态 import @/lib/project-store（Settings 持久化层）。
@@ -29,7 +30,6 @@ import {
   enqueueSourceIngest,
   isIngestableSourcePath,
 } from "@/lib/source-lifecycle"
-import { toErrorMessage } from "@/lib/utils"
 
 // ── Types ──────────────────────────────────────────────────────────
 
@@ -187,7 +187,7 @@ async function loadDbStore(pp: string): Promise<ImportDbStore> {
     const parsed = JSON.parse(await readFile(dbFilePath(pp))) as Partial<ImportDbStore>
     if (!parsed.directories || typeof parsed.directories !== "object") return emptyStore()
     return { version: 1, directories: parsed.directories as Record<string, ImportDb> }
-  } catch { return emptyStore() }
+  } catch (err) { logger.warn("scheduled-import", "loadDbStore failed fallback empty", { error: toErrorMessage(err) }); return emptyStore() }
 }
 
 async function loadDb(pp: string, importPath: string): Promise<ImportDb> {

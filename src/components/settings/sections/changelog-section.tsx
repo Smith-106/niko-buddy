@@ -109,7 +109,7 @@ export function ChangelogSection() {
       {/* Header with current version */}
       <div>
         <h2 className="text-xl font-semibold">
-          {t("settings.sections.changelog.title", { defaultValue: "软件更新日志" })}
+          {t("settings.sections.changelog.title")}
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
           {t("settings.sections.changelog.currentVersion", { version: __APP_VERSION__ })}

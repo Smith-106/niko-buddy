@@ -11,6 +11,7 @@ import { readFile, writeFile, listDirectory } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { isSafeIngestPath } from "@/lib/ingest"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileEditAction } from "./agent-parser"
 import {
   discardChapterDraft,
@@ -23,7 +24,6 @@ import { validateOutlineModel } from "./outline-model"
 import { parseOutlineMarkdownToModel } from "./outline-model-parse"
 import { saveOutlineModel } from "./outline-model-store"
 import { DRAFTS_DIR } from "./lifecycle-types"
-import { toErrorMessage } from "@/lib/utils"
 
 export interface FileEditResult {
   filePath: string
@@ -66,7 +66,8 @@ export async function listScopeFiles(
     return tree
       .filter((f) => f.name.endsWith(".md"))
       .map((f) => ({ name: f.name, path: `${dir}/${f.name}` }))
-  } catch {
+  } catch (err) {
+    logger.warn("agent-tools", "listScopeFiles failed", { dir, error: toErrorMessage(err) })
     return []
   }
 }
@@ -85,7 +86,10 @@ export async function readScopeFileContents(
   const scopeContents = await Promise.all(
     scopeSlice.map((file) => readFile(file.path).then(
       (content) => ({ ok: true as const, content }),
-      () => ({ ok: false as const, content: "" }),
+      (err: unknown) => {
+        logger.warn("agent-tools", "readFile failed in readScopeFileContents", { path: file.path, error: toErrorMessage(err) })
+        return { ok: false as const, content: "" }
+      },
     )),
   )
   const results: { name: string; path: string; content: string }[] = []
@@ -94,8 +98,8 @@ export async function readScopeFileContents(
     if (!read.ok) continue
     try {
       results.push({ ...scopeSlice[scopeIndex], content: read.content })
-    } catch {
-      // skip unreadable files
+    } catch (err) {
+      logger.warn("agent-tools", "skip unreadable scope file", { error: toErrorMessage(err) })
     }
   }
 
@@ -252,7 +256,8 @@ export async function undoFileEdit(
     try {
       await discardChapterDraft(projectPath, result.draftId)
       return true
-    } catch {
+    } catch (err) {
+      logger.warn("agent-tools", "discardChapterDraft failed during undo", { error: toErrorMessage(err) })
       return false
     }
   }
@@ -261,7 +266,8 @@ export async function undoFileEdit(
     const pp = result.filePath
     await writeFile(pp, result.originalContent)
     return true
-  } catch {
+  } catch (err) {
+    logger.warn("agent-tools", "restore file failed during undo", { error: toErrorMessage(err) })
     return false
   }
 }

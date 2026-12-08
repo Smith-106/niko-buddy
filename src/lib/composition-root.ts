@@ -25,7 +25,7 @@ import { resolveConfig } from "@/lib/llm-config/preset-resolver"
 import { loadEnvLlmDefault } from "@/lib/env-llm-defaults"
 import { applyTheme } from "@/lib/theme-utils"
 import type { WikiProject } from "@/types/wiki"
-import { todayStamp } from "./utils"
+import { logger, todayStamp, toErrorMessage } from "./utils"
 
 /**
  * 应用启动编排（组合根）。
@@ -172,7 +172,7 @@ async function runInitializeApp(): Promise<void> {
     void checkForAppUpdate({ mode: "silent" })
     // Strict opt-in: initAnalytics() no-ops unless the user explicitly enabled telemetry.
     void initAnalytics()
-    void cleanupStaleProjectsAndConfigs().catch(() => undefined)
+    void cleanupStaleProjectsAndConfigs().catch((err) => { logger.warn("composition-root", "cleanupStaleProjectsAndConfigs failed", { error: toErrorMessage(err) }) })
   }
 }
 
@@ -298,7 +298,7 @@ export async function hydrateProjectOnOpen(
           console.error("启动项目文件同步失败:", err)
         )
       } else {
-        stopProjectFileSync().catch(() => {})
+        stopProjectFileSync().catch((err) => { logger.warn("composition-root", "stopProjectFileSync failed", { error: toErrorMessage(err) }) })
       }
     }).catch((err) => console.error("配置项目文件同步失败:", err))
     scheduleStartupVectorReconcile(proj.path)
@@ -320,7 +320,7 @@ export async function hydrateProjectOnOpen(
   }
   try {
     const savedChat = await loadChatHistory(proj.path)
-    const interruptedStatus = await loadNovelSessionStatus(proj.path).catch(() => null)
+    const interruptedStatus = await loadNovelSessionStatus(proj.path).catch((err) => { logger.warn("composition-root", "loadNovelSessionStatus fallback null", { error: toErrorMessage(err) }); return null })
     // S2-PR3: 未显式配置 canon_migration 的小说项目打开时非阻断自动触发双写激活
     if (
       isTauri() &&
@@ -335,7 +335,7 @@ export async function hydrateProjectOnOpen(
     // J10-02: 重启发现 running/paused 残留 → 回写 status.json 标 interrupted 持久态，
     // 防止幽灵 running 跨重启复活（落盘态=读回态=UI语义一致）。
     if (interruptedStatus && (interruptedStatus.status === "running" || interruptedStatus.status === "paused")) {
-      await markSessionInterrupted(proj.path).catch(() => null)
+      await markSessionInterrupted(proj.path).catch((err) => { logger.warn("composition-root", "markSessionInterrupted failed", { error: toErrorMessage(err) }); return null })
     }
     if (hydratedChat.conversations.length > 0) {
       useChatStore.getState().setConversations(hydratedChat.conversations)

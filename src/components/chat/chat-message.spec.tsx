@@ -661,12 +661,18 @@ describe("ChatMessage 角色与气泡样式", () => {
     expect(c2.container.querySelector(".lucide-bot")).not.toBeNull()
   })
 
-  it("terminal error 状态渲染 destructive 气泡（出错：/已停止生成。）", () => {
+  it("terminal error 状态渲染 destructive 气泡（出错：/已停止生成。以及英文状态）", () => {
     const { container } = render(<ChatMessage message={createAssistantMessage("出错：生成失败")} />)
     expect(container.querySelector(".text-destructive")).not.toBeNull()
     cleanup()
     const { container: c2 } = render(<ChatMessage message={createAssistantMessage("已停止生成。")} />)
     expect(c2.querySelector(".text-destructive")).not.toBeNull()
+    cleanup()
+    const { container: c3 } = render(<ChatMessage message={createAssistantMessage("Generation stopped.")} />)
+    expect(c3.querySelector(".text-destructive")).not.toBeNull()
+    cleanup()
+    const { container: c4 } = render(<ChatMessage message={createAssistantMessage("Error: boom")} />)
+    expect(c4.querySelector(".text-destructive")).not.toBeNull()
   })
 
   it("hover 显示复制按钮，离开后隐藏", () => {

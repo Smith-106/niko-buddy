@@ -897,7 +897,7 @@ describe("check-consistency #17: atlas/wave3-ratchet", () => {
 })
 
 describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-ignore-ratchet", () => {
-  it("runs all 22 consistency checks cleanly and passes size-ratchet, v8-ignore-ratchet, ux-guards, panic-guard and stream-chat-facade", () => {
+  it("runs all 23 consistency checks cleanly and passes size-ratchet, v8-ignore-ratchet, ux-guards, panic-guard, stream-chat-facade and silent-catch-ratchet", () => {
     const logs = []
     const origWrite = process.stdout.write.bind(process.stdout)
     process.stdout.write = (chunk) => {
@@ -913,7 +913,7 @@ describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-i
     const payload = JSON.parse(logs.join(""))
     expect(exitCode).toBe(0)
     expect(payload.ok).toBe(true)
-    expect(payload.results).toHaveLength(22)
+    expect(payload.results).toHaveLength(23)
     const sizeCheck = payload.results.find((r) => r.name === "maintainability/size-ratchet")
     expect(sizeCheck?.ok).toBe(true)
     const v8IgnoreCheck = payload.results.find((r) => r.name === "testing/v8-ignore-ratchet")
@@ -924,6 +924,8 @@ describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-i
     expect(panicGuardCheck?.ok).toBe(true)
     const streamChatFacadeCheck = payload.results.find((r) => r.name === "ai/stream-chat-facade")
     expect(streamChatFacadeCheck?.ok).toBe(true)
+    const silentCatchCheck = payload.results.find((r) => r.name === "maintainability/silent-catch-ratchet")
+    expect(silentCatchCheck?.ok).toBe(true)
   }, 120_000)
 
   it("rejects regressions and new violations against limits", () => {

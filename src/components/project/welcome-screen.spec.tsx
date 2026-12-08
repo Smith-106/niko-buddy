@@ -21,7 +21,11 @@ const mocks = vi.hoisted(() => {
   const state: { novelMode: boolean } = { novelMode: false }
   return {
     state,
-    t: vi.fn((key: string) => key),
+    t: vi.fn((key: string, opts?: Record<string, unknown>) => {
+      if (!opts) return key
+      const rest = Object.fromEntries(Object.entries(opts).filter(([k]) => k !== "defaultValue"))
+      return Object.keys(rest).length > 0 ? `${key}:${JSON.stringify(rest)}` : key
+    }),
     getRecentProjects: vi.fn<() => Promise<WikiProject[]>>(async () => []),
     removeFromRecentProjects: vi.fn(async () => {}),
     importBackup: vi.fn(),
@@ -187,8 +191,8 @@ describe("WelcomeScreen", () => {
     await waitFor(() => {
       expect(screen.getByText("Alpha Book")).toBeInTheDocument()
     })
-    // 删除控件是原生 button（含中文 aria-label）；键盘 Enter/Space 由浏览器原生转为 click
-    const removeButtons = screen.getAllByRole("button", { name: /移除最近项目/ })
+    // 删除控件是原生 button（i18n aria-label）；键盘 Enter/Space 由浏览器原生转为 click
+    const removeButtons = screen.getAllByRole("button", { name: /welcome\.removeRecentAria/ })
     fireEvent.click(removeButtons[0])
     expect(mocks.removeFromRecentProjects).toHaveBeenCalledWith("/projects/alpha")
     await waitFor(() => {
@@ -203,7 +207,7 @@ describe("WelcomeScreen", () => {
     await waitFor(() => {
       expect(screen.getByText("Alpha Book")).toBeInTheDocument()
     })
-    const removeButtons = screen.getAllByRole("button", { name: /移除最近项目/ })
+    const removeButtons = screen.getAllByRole("button", { name: /welcome\.removeRecentAria/ })
     // jsdom 不模拟原生键盘→click，click 即键盘激活的等价路径
     fireEvent.click(removeButtons[0])
     await waitFor(() => {
@@ -237,7 +241,7 @@ describe("WelcomeScreen", () => {
       expect(mocks.importBackup).toHaveBeenCalledWith("full", undefined, expect.any(Function))
     })
     expect(mocks.toastSuccess).toHaveBeenCalledWith(
-      "恢复成功！共恢复 1 个项目。\n请在列表中选择项目打开。",
+      'welcome.restoreSuccessSummary:{"count":1}',
     )
     await waitFor(() => {
       expect(screen.getByText("Alpha Book")).toBeInTheDocument()
@@ -252,7 +256,7 @@ describe("WelcomeScreen", () => {
     renderWelcome()
     fireEvent.click(screen.getByText("welcome.restoreBackup")); fireEvent.click(screen.getByText("welcome.restoreConfirmGo"))
     await waitFor(() => {
-      expect(mocks.toastError).toHaveBeenCalledWith("恢复失败：zip corrupt")
+      expect(mocks.toastError).toHaveBeenCalledWith('welcome.restoreFailedWithError:{"error":"zip corrupt"}')
     })
   })
 
@@ -261,7 +265,7 @@ describe("WelcomeScreen", () => {
     renderWelcome()
     fireEvent.click(screen.getByText("welcome.restoreBackup")); fireEvent.click(screen.getByText("welcome.restoreConfirmGo"))
     await waitFor(() => {
-      expect(mocks.toastError).toHaveBeenCalledWith("恢复失败：未知错误")
+      expect(mocks.toastError).toHaveBeenCalledWith('welcome.restoreFailedWithError:{"error":"welcome.unknownError"}')
     })
   })
 
@@ -270,7 +274,7 @@ describe("WelcomeScreen", () => {
     renderWelcome()
     fireEvent.click(screen.getByText("welcome.restoreBackup")); fireEvent.click(screen.getByText("welcome.restoreConfirmGo"))
     await waitFor(() => {
-      expect(mocks.toastError).toHaveBeenCalledWith("恢复失败：disk failure")
+      expect(mocks.toastError).toHaveBeenCalledWith('welcome.restoreFailedWithError:{"error":"disk failure"}')
     })
   })
 
@@ -279,7 +283,7 @@ describe("WelcomeScreen", () => {
     renderWelcome()
     fireEvent.click(screen.getByText("welcome.restoreBackup")); fireEvent.click(screen.getByText("welcome.restoreConfirmGo"))
     await waitFor(() => {
-      expect(mocks.toastError).toHaveBeenCalledWith("恢复失败：raw-string")
+      expect(mocks.toastError).toHaveBeenCalledWith('welcome.restoreFailedWithError:{"error":"raw-string"}')
     })
   })
 
@@ -289,7 +293,7 @@ describe("WelcomeScreen", () => {
     await waitFor(() => {
       expect(screen.getByText("Alpha Book")).toBeInTheDocument()
     })
-    const removeButtons = screen.getAllByRole("button", { name: /移除最近项目/ })
+    const removeButtons = screen.getAllByRole("button", { name: /welcome\.removeRecentAria/ })
     fireEvent.keyDown(removeButtons[0], { key: "Tab" })
     expect(mocks.removeFromRecentProjects).not.toHaveBeenCalled()
   })
@@ -348,7 +352,7 @@ describe("WelcomeScreen", () => {
     expect(mocks.importBackup).toHaveBeenCalledTimes(1)
 
     // 恢复中再次打开确认框并点确认 → handleRestoreBackup 的 isRestoring 守卫命中
-    fireEvent.click(screen.getByText("恢复中..."))
+    fireEvent.click(screen.getByText("welcome.restoring"))
     fireEvent.click(screen.getByText("welcome.restoreConfirmGo"))
     expect(mocks.importBackup).toHaveBeenCalledTimes(1)
 
@@ -358,7 +362,7 @@ describe("WelcomeScreen", () => {
     })
   })
 
-  it("shows 恢复中... while restoring; guard blocks concurrent re-entry", async () => {
+  it("shows welcome.restoring while restoring; guard blocks concurrent re-entry", async () => {
     let resolveImport: (v: unknown) => void = () => {}
     mocks.importBackup.mockImplementation(
       () =>
@@ -370,7 +374,7 @@ describe("WelcomeScreen", () => {
     // J01-T05：次级入口 → 确认框 → 点才触发 import
     fireEvent.click(screen.getByText("welcome.restoreBackup"))
     fireEvent.click(screen.getByText("welcome.restoreConfirmGo"))
-    expect(screen.getByText("恢复中...")).toBeInTheDocument()
+    expect(screen.getByText("welcome.restoring")).toBeInTheDocument()
 
     // handler guard: isRestoring=true 时按钮 disabled，importBackup 只调用一次
     expect(mocks.importBackup).toHaveBeenCalledTimes(1)

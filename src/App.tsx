@@ -8,7 +8,7 @@ import { setupAutoSave } from "@/lib/auto-save"
 import { hydrateProjectOnOpen, initializeApp } from "@/lib/composition-root"
 import { AppLayout } from "@/components/layout/app-layout"
 import { APP_LOCK_CONFIGURED_STORAGE_KEY, AppLockOverlay } from "@/components/lock/AppLockOverlay"
-import { safeStorageGet } from "@/lib/utils"
+import { logger, safeStorageGet, toErrorMessage } from "@/lib/utils"
 import { GateHost } from "@/components/gate/GateHost"
 import { ConfirmDialogHost } from "@/components/ui/confirm-dialog-host"
 import { requestConfirm } from "@/lib/confirm-dialog"
@@ -103,17 +103,17 @@ function AppWorkspaceShell() {
     // Stop scheduled import before switching projects
     import("@/lib/scheduled-import").then(({ stopScheduledImport }) => {
       stopScheduledImport()
-    }).catch(() => {})
+    }).catch((err) => { logger.warn("App", "stopScheduledImport failed on switch", { error: toErrorMessage(err) }) })
 
     // Save current project's scheduled import config before clearing
     const currentProject = useWikiStore.getState().project
     if (currentProject) {
       const currentConfig = useWikiStore.getState().scheduledImportConfig
-      saveScheduledImportConfig(currentProject.path, currentConfig).catch(() => {})
+      saveScheduledImportConfig(currentProject.path, currentConfig).catch((err) => { logger.warn("App", "saveScheduledImportConfig failed on switch", { error: toErrorMessage(err) }) })
       // 54 号设计隐患 1: 切换项目时释放占用 (仅释放本应用记录, fire-and-forget)
       import("@/lib/project-owner").then(({ releaseProjectOwnership }) =>
         releaseProjectOwnership(currentProject.path),
-      ).catch(() => {})
+      ).catch((err) => { logger.warn("App", "releaseProjectOwnership failed on switch", { error: toErrorMessage(err) }) })
     }
 
     // Clear all per-project state BEFORE flipping back to the welcome screen
@@ -236,7 +236,7 @@ function App() {
     if (isTauri()) {
       import("@tauri-apps/api/window")
         .then(({ getCurrentWindow }) => getCurrentWindow().setTitle(title))
-        .catch(() => {})
+        .catch((err) => { logger.warn("App", "setWindowTitle failed", { error: toErrorMessage(err) }) })
     }
   }, [project?.name])
 

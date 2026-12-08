@@ -140,7 +140,7 @@ describe("ChatModelSelector", () => {
     expect(screen.getByText("From Config")).toBeInTheDocument()
     expect(screen.getByText("zzz")).toBeInTheDocument()
     expect(screen.getByText("My Custom")).toBeInTheDocument()
-    expect(screen.getByText("自定义模型")).toBeInTheDocument()
+    expect(screen.getByText("chat.customModelLabel")).toBeInTheDocument()
     // 被过滤的分组不渲染
     expect(screen.queryByText("Off")).not.toBeInTheDocument()
     expect(screen.queryByText("Hidden")).not.toBeInTheDocument()

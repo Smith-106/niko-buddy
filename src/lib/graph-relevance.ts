@@ -9,6 +9,7 @@ import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
 import { parseFrontmatter as parseFrontmatterCanonical } from "@/lib/frontmatter"
 import { NOVEL_RELATION_LABELS } from "@/lib/novel/kernel"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 // ── Types ──────────────────────────────────────────────────────────
 
@@ -216,7 +217,7 @@ export async function buildRetrievalGraph(
 async function buildGraphInternal(projectPath: string, dataVersion: number): Promise<RetrievalGraph> {
   const wikiRoot = `${projectPath}/wiki`
   let tree: FileNode[]
-  try { tree = await listDirectory(wikiRoot) } catch { return { nodes: new Map(), dataVersion } }
+  try { tree = await listDirectory(wikiRoot) } catch (err) { logger.warn("graph-relevance", "listDirectory wikiRoot failed", { wikiRoot, error: toErrorMessage(err) }); return { nodes: new Map(), dataVersion } }
 
   const mdFiles = flattenMd(tree)
 
@@ -232,7 +233,10 @@ async function buildGraphInternal(projectPath: string, dataVersion: number): Pro
   const relevanceContents = await Promise.all(
     mdFiles.map((file) => readFile(file.path).then(
       (content) => ({ ok: true as const, content }),
-      () => ({ ok: false as const, content: "" }),
+      (err: unknown) => {
+        logger.warn("graph-relevance", "readFile failed during graph build", { path: file.path, error: toErrorMessage(err) })
+        return { ok: false as const, content: "" }
+      },
     )),
   )
   for (let relevanceIndex = 0; relevanceIndex < mdFiles.length; relevanceIndex += 1) {

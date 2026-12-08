@@ -49,7 +49,7 @@ describe("useBatchModelTest", () => {
     expect(result.current.modelTestState).toEqual({
       loading: false,
       success: false,
-      message: "请先输入或选择模型",
+      message: "settings.sections.shared.selectModelFirst",
     })
     expect(mocks.testSettingsLlmModel).not.toHaveBeenCalled()
   })
@@ -59,7 +59,7 @@ describe("useBatchModelTest", () => {
     await act(async () => {
       await result.current.runBatchTest(["", "a"], makeConfig)
     })
-    expect(result.current.modelTestState.message).toBe("请先输入或选择模型")
+    expect(result.current.modelTestState.message).toBe("settings.sections.shared.selectModelFirst")
   })
 
   it("reports per-model progress and an all-success summary", async () => {
