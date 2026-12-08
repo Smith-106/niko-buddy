@@ -10,6 +10,32 @@ export interface AxeAuditOptions {
   disableRules?: string[]
 }
 
+export interface ModerateAxeSummary {
+  totalRules: number
+  totalNodes: number
+  byRule: Record<string, number>
+}
+
+const moderateAxeStats: ModerateAxeSummary = {
+  totalRules: 0,
+  totalNodes: 0,
+  byRule: {},
+}
+
+export function getModerateAxeSummary(): ModerateAxeSummary {
+  return {
+    totalRules: moderateAxeStats.totalRules,
+    totalNodes: moderateAxeStats.totalNodes,
+    byRule: { ...moderateAxeStats.byRule },
+  }
+}
+
+export function resetModerateAxeSummary(): void {
+  moderateAxeStats.totalRules = 0
+  moderateAxeStats.totalNodes = 0
+  moderateAxeStats.byRule = {}
+}
+
 export async function collectSeriousAxeViolations(
   page: Page,
   label = "page",
@@ -25,6 +51,19 @@ export async function collectSeriousAxeViolations(
   const serious = results.violations.filter(
     (v) => v.impact === "critical" || v.impact === "serious",
   )
+  const moderate = results.violations.filter((v) => v.impact === "moderate")
+  if (moderate.length > 0) {
+    let nodeCount = 0
+    for (const v of moderate) {
+      const count = v.nodes.length
+      nodeCount += count
+      moderateAxeStats.byRule[v.id] = (moderateAxeStats.byRule[v.id] ?? 0) + count
+    }
+    moderateAxeStats.totalRules += moderate.length
+    moderateAxeStats.totalNodes += nodeCount
+    const summary = moderate.map((v) => `${v.id}(${v.nodes.length})`).join(", ")
+    console.warn(`[axe moderate] ${label}: ${moderate.length} rule(s), ${nodeCount} node(s) — ${summary}`)
+  }
   return serious.map(
     (v) =>
       `${label} [${v.impact ?? "unknown"}] ${v.id} (${v.help}): ${v.nodes

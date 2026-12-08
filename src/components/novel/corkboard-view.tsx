@@ -6,6 +6,7 @@ import { listSnapshots, loadSnapshot, findChapterFileByNumber, getNextChapterNum
 import { loadEmotionalArcs } from "@/lib/novel/character"
 import { countChapterBodyWords } from "@/lib/chapter-word-count"
 import { createDirectory, deleteFile, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   CorkboardDndCanvas,
   defaultCanvasPosition,
@@ -56,13 +57,13 @@ async function listChapterFileCards(projectPath: string): Promise<Array<{ chapte
             const num = extractChapterNumberFromFrontmatter(content) ?? extractChapterNumber(f.name.replace(/\.md$/, ""))
             if (num === null) return
             out.push({ chapterNumber: num, title: extractChapterTitleFromFrontmatter(content) })
-          } catch {
-            /* 单文件读取失败不影响其余卡片 */
+          } catch (err) {
+            logger.warn("CorkboardView", "listChapterFileCards readFile failed", { path: f.path, error: toErrorMessage(err) })
           }
         }),
     )
-  } catch {
-    /* 章节目录不存在 → 无文件卡片 */
+  } catch (err) {
+    logger.warn("CorkboardView", "listChapterFileCards listDirectory failed", { projectPath, error: toErrorMessage(err) })
   }
   return out
 }
@@ -80,13 +81,13 @@ async function loadChapterWordCounts(projectPath: string): Promise<Map<number, n
             const content = await readFile(f.path)
             const num = extractChapterNumberFromFrontmatter(content)
             if (num !== null && !counts.has(num)) counts.set(num, countChapterBodyWords(content))
-          } catch {
-            /* 单个章节文件读取失败不影响其余卡片 */
+          } catch (err) {
+            logger.warn("CorkboardView", "loadChapterWordCounts readFile failed", { path: f.path, error: toErrorMessage(err) })
           }
         }),
     )
-  } catch {
-    /* 章节目录不存在 → 全部卡片无字数徽标 */
+  } catch (err) {
+    logger.warn("CorkboardView", "loadChapterWordCounts listDirectory failed", { projectPath, error: toErrorMessage(err) })
   }
   return counts
 }
@@ -113,8 +114,8 @@ async function loadEmotionsByChapter(projectPath: string): Promise<Map<number, s
       }
       byChapter.set(beat.chapterNumber, list)
     }
-  } catch {
-    /* emotional-arcs 缺失 → 卡片无情绪标签 */
+  } catch (err) {
+    logger.warn("CorkboardView", "loadEmotionsByChapter failed", { projectPath, error: toErrorMessage(err) })
   }
   return byChapter
 }
@@ -174,16 +175,16 @@ async function loadCorkboardDraft(projectPath: string): Promise<CorkboardReorder
       return null
     }
     return parsed as CorkboardReorderDraft
-  } catch {
-    return null
+  } catch (err) {
+    logger.warn("CorkboardView", "loadCorkboardDraft failed", { projectPath, error: toErrorMessage(err) }); return null
   }
 }
 
 async function saveCorkboardDraft(projectPath: string, draft: CorkboardReorderDraft): Promise<void> {
   try {
     await createDirectory(`${projectPath}/.niko-buddy`)
-  } catch {
-    /* 测试替身或目录已存在时容错继续写盘 */
+  } catch (err) {
+    logger.warn("CorkboardView", "saveCorkboardDraft createDirectory failed", { projectPath, error: toErrorMessage(err) })
   }
   await writeFileAtomic(`${projectPath}/${CORKBOARD_DRAFT_FILE}`, JSON.stringify(draft, null, 2))
 }
@@ -224,8 +225,8 @@ export function CorkboardView() {
           setCards(derived)
           setReorderDraft(savedDraft)
         }
-      } catch {
-        if (!cancelled) setCards([])
+      } catch (err) {
+        logger.warn("CorkboardView", "load corkboard data failed", { error: toErrorMessage(err) }); if (!cancelled) setCards([])
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -322,8 +323,8 @@ export function CorkboardView() {
       await saveCorkboardDraft(project.path, saved)
       setReorderDraft(saved)
       setNotice(t("novel.corkboard.draftSaved", { defaultValue: "已保存排序草案至 .niko-buddy/corkboard-draft.json（正式章节未改写）" }))
-    } catch {
-      setNotice(t("novel.corkboard.draftSaveFailed", { defaultValue: "保存排序草案失败" }))
+    } catch (err) {
+      logger.warn("CorkboardView", "saveCorkboardDraft failed", { error: toErrorMessage(err) }); setNotice(t("novel.corkboard.draftSaveFailed", { defaultValue: "保存排序草案失败" }))
     }
   }, [project, reorderDraft, t])
 

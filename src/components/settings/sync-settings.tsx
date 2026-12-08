@@ -22,6 +22,7 @@ import type { SyncConfig, SyncConfigFile, SyncScheduleIntervalMinutes, SyncSched
 import { isTauri } from "@/lib/platform"
 import { getDeviceId } from "@/lib/device-id"
 import { useWikiStore } from "@/stores/wiki-store"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface SyncSettingsSectionProps {
   /** 项目根路径覆盖（缺省取当前打开项目）。 */
@@ -70,12 +71,12 @@ export function SyncSettingsSection({ projectPath }: SyncSettingsSectionProps = 
       const status = await cloudBackupStatus(resolvedProjectPath)
       setConfigured(status.configured)
       setEnabled(status.enabled === true)
-      const file = await readCloudBackupConfig(resolvedProjectPath).catch(() => null)
+      const file = await readCloudBackupConfig(resolvedProjectPath).catch((err) => { logger.warn("SyncSettings", "readCloudBackupConfig failed", { error: toErrorMessage(err) }); return null })
       const configuredInterval = file?.schedule?.intervalMinutes
       if (configuredInterval !== undefined && isSyncScheduleInterval(configuredInterval)) {
         setIntervalMinutes(configuredInterval)
       }
-      const next = await readSyncSchedulerStatus().catch(() => null)
+      const next = await readSyncSchedulerStatus().catch((err) => { logger.warn("SyncSettings", "readSyncSchedulerStatus failed", { error: toErrorMessage(err) }); return null })
       setScheduler(next)
       setError("")
     } catch (reason) {
@@ -121,8 +122,8 @@ export function SyncSettingsSection({ projectPath }: SyncSettingsSectionProps = 
           enabled: nextEnabled,
         })
         if (!nextEnabled) {
-          await stopSyncScheduler().catch(() => null)
-          setScheduler(await readSyncSchedulerStatus().catch(() => null))
+          await stopSyncScheduler().catch((err) => { logger.warn("SyncSettings", "stopSyncScheduler failed", { error: toErrorMessage(err) }); return null })
+          setScheduler(await readSyncSchedulerStatus().catch((err) => { logger.warn("SyncSettings", "readSyncSchedulerStatus after stop failed", { error: toErrorMessage(err) }); return null }))
           return t("sync.disabledNotice")
         }
         const status = await startSyncScheduler(

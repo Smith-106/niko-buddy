@@ -63,13 +63,17 @@ pub async fn skill_bundle_export(
     source_root: String,
     dest_path: String,
 ) -> Result<SkillBundleExportResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("skill_bundle_export", || {
-            export_impl(&skill_ids, Path::new(&source_root), Path::new(&dest_path))
+    crate::panic_guard::run_guarded_async("skill_bundle_export", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("skill_bundle_export", || {
+                export_impl(&skill_ids, Path::new(&source_root), Path::new(&dest_path))
+            })
         })
+        .await
+        .map_err(|e| format!("[skill_bundle] export blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("[skill_bundle] export blocking task join error: {e}"))?
 }
 
 // ── 校验 ───────────────────────────────────────────────────────────────────
@@ -81,13 +85,17 @@ pub async fn skill_bundle_export(
 /// 便于 UI 逐条展示拒绝原因。
 #[tauri::command]
 pub async fn skill_bundle_verify(bundle_path: String) -> Result<SkillBundleVerifyResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("skill_bundle_verify", || {
-            verify_impl(Path::new(&bundle_path))
+    crate::panic_guard::run_guarded_async("skill_bundle_verify", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("skill_bundle_verify", || {
+                verify_impl(Path::new(&bundle_path))
+            })
         })
+        .await
+        .map_err(|e| format!("[skill_bundle] verify blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("[skill_bundle] verify blocking task join error: {e}"))?
 }
 
 // ── 导入 ───────────────────────────────────────────────────────────────────
@@ -106,13 +114,17 @@ pub async fn skill_bundle_import(
     dest_root: String,
     confirmed: bool,
 ) -> Result<SkillBundleImportResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("skill_bundle_import", || {
-            import_impl(Path::new(&bundle_path), Path::new(&dest_root), confirmed)
+    crate::panic_guard::run_guarded_async("skill_bundle_import", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("skill_bundle_import", || {
+                import_impl(Path::new(&bundle_path), Path::new(&dest_root), confirmed)
+            })
         })
+        .await
+        .map_err(|e| format!("[skill_bundle] import blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("[skill_bundle] import blocking task join error: {e}"))?
 }
 
 /// 只读枚举 `<dest_root>/skill_bundle/<id>/<version>` 下的全部已安装技能包。
@@ -124,13 +136,17 @@ pub async fn skill_bundle_import(
 pub async fn skill_bundle_list_installed(
     dest_root: String,
 ) -> Result<Vec<SkillBundleInstalledEntry>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("skill_bundle_list_installed", || {
-            list_installed_impl(&dest_root)
+    crate::panic_guard::run_guarded_async("skill_bundle_list_installed", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("skill_bundle_list_installed", || {
+                list_installed_impl(&dest_root)
+            })
         })
+        .await
+        .map_err(|e| format!("[skill_bundle] list_installed blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("[skill_bundle] list_installed blocking task join error: {e}"))?
 }
 
 /// 标记或撤销已安装技能包的人工复核状态。
@@ -148,18 +164,22 @@ pub async fn skill_bundle_mark_reviewed(
     confirmed: bool,
     reviewer_note: Option<String>,
 ) -> Result<SkillBundleReviewResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("skill_bundle_mark_reviewed", || {
-            mark_reviewed_impl(
-                &installed_dir,
-                reviewed,
-                confirmed,
-                reviewer_note.as_deref(),
-            )
+    crate::panic_guard::run_guarded_async("skill_bundle_mark_reviewed", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("skill_bundle_mark_reviewed", || {
+                mark_reviewed_impl(
+                    &installed_dir,
+                    reviewed,
+                    confirmed,
+                    reviewer_note.as_deref(),
+                )
+            })
         })
+        .await
+        .map_err(|e| format!("[skill_bundle] mark_reviewed blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("[skill_bundle] mark_reviewed blocking task join error: {e}"))?
 }
 
 /// 将已人工复核的 `nbskill/1` 安装包单向导出为纯声明式 `SKILL.md` + `references/*.md`（C-007 零脚本）。
@@ -176,20 +196,24 @@ pub async fn skill_bundle_export_declarative_skill_md(
     skill_id: Option<String>,
     overwrite: Option<bool>,
 ) -> Result<SkillBundleDeclarativeExportResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("skill_bundle_export_declarative_skill_md", || {
-            export_declarative_skill_md_impl(
-                &installed_dir,
-                &dest_root,
-                skill_id.as_deref(),
-                overwrite.unwrap_or(false),
-            )
+    crate::panic_guard::run_guarded_async("skill_bundle_export_declarative_skill_md", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("skill_bundle_export_declarative_skill_md", || {
+                export_declarative_skill_md_impl(
+                    &installed_dir,
+                    &dest_root,
+                    skill_id.as_deref(),
+                    overwrite.unwrap_or(false),
+                )
+            })
         })
+        .await
+        .map_err(|e| {
+            format!("[skill_bundle] export_declarative_skill_md blocking task join error: {e}")
+        })?
     })
     .await
-    .map_err(|e| {
-        format!("[skill_bundle] export_declarative_skill_md blocking task join error: {e}")
-    })?
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────

@@ -21,6 +21,7 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema};
 use futures::TryStreamExt;
 use half::f16;
+use lancedb::database::CreateTableMode;
 use lancedb::index::vector::IvfPqIndexBuilder;
 use lancedb::index::Index;
 use lancedb::query::{ExecutableQuery, QueryBase};
@@ -119,6 +120,24 @@ pub(crate) fn normalized_db_path(project_path: &str) -> String {
     join_lancedb_subpath(&base)
 }
 
+fn format_cache_key(resolved: &Path) -> String {
+    let key = join_lancedb_subpath(resolved);
+    #[cfg(windows)]
+    {
+        key.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        key
+    }
+}
+
+fn canonical_cache_key_lexical(project_path: &str) -> String {
+    let stripped_input = strip_verbatim_prefix(project_path.trim());
+    let lexical = lexical_normalize_path(Path::new(&stripped_input));
+    format_cache_key(&lexical)
+}
+
 pub(crate) fn canonical_cache_key(project_path: &str) -> String {
     let trimmed = project_path.trim();
     let stripped_input = strip_verbatim_prefix(trimmed);
@@ -130,14 +149,18 @@ pub(crate) fn canonical_cache_key(project_path: &str) -> String {
             lexical_normalize_path(Path::new(&stripped))
         })
         .unwrap_or(lexical);
-    let key = join_lancedb_subpath(&resolved);
-    #[cfg(windows)]
-    {
-        key.to_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        key
+    format_cache_key(&resolved)
+}
+
+/// 在阻塞线程池中解析规范化缓存键，避免 `std::fs::canonicalize` 阻塞 Tokio 运行时。
+pub(crate) async fn canonical_cache_key_async(project_path: &str) -> String {
+    let owned = project_path.to_string();
+    match tokio::task::spawn_blocking(move || canonical_cache_key(&owned)).await {
+        Ok(key) => key,
+        Err(err) => {
+            log::warn!("[vectorstore_ann] canonical_cache_key spawn_blocking failed: {err}");
+            canonical_cache_key_lexical(project_path)
+        }
     }
 }
 
@@ -158,7 +181,7 @@ pub(crate) fn validate_absolute_project_path(
 /// Return a cached `lancedb::Connection` for `project_path`, connecting on miss.
 pub async fn get_or_connect_db(project_path: &str) -> Result<Connection, String> {
     validate_absolute_project_path("VectorStore", project_path)?;
-    let cache_key = canonical_cache_key(project_path);
+    let cache_key = canonical_cache_key_async(project_path).await;
     {
         let guard = DB_CONN_CACHE.read().await;
         if let Some(entry) = guard.get(&cache_key) {
@@ -197,7 +220,7 @@ pub async fn get_or_connect_db(project_path: &str) -> Result<Connection, String>
 
 /// Drop a cached connection when a table is recreated or dropped.
 pub(crate) async fn invalidate_db_conn(project_path: &str) {
-    let cache_key = canonical_cache_key(project_path);
+    let cache_key = canonical_cache_key_async(project_path).await;
     DB_CONN_CACHE.write().await.remove(&cache_key);
     crate::canon::store::invalidate_canon_store_cache(project_path);
 }
@@ -489,24 +512,15 @@ pub async fn rebuild_chunks_table_f16(
         batches.push(finish_batch_v2_f16(schema.clone(), cols, flat_f32, dim)?);
     }
 
-    let db = get_or_connect_db(project_path).await?;
-    let tables = db
-        .table_names()
-        .execute()
-        .await
-        .map_err(|e| format!("List tables for rebuild: {e}"))?;
-    if tables.iter().any(|t| t == "wiki_chunks_v2") {
-        db.drop_table("wiki_chunks_v2", &[])
-            .await
-            .map_err(|e| format!("Drop old wiki_chunks_v2: {e}"))?;
-        invalidate_db_conn(project_path).await;
-    }
-
+    // 使用 LanceDB 原生 `CreateTableMode::Overwrite`（先写新数据分片再原子提交新 manifest），
+    // 消除先 `drop_table` 再 `create_table` 的破坏性非原子窗口；若写入失败，旧表版本保持完整。
     let db = get_or_connect_db(project_path).await?;
     db.create_table("wiki_chunks_v2", batches)
+        .mode(CreateTableMode::Overwrite)
         .execute()
         .await
-        .map_err(|e| format!("Create Float16 wiki_chunks_v2: {e}"))?;
+        .map_err(|e| format!("Overwrite Float16 wiki_chunks_v2 (old table preserved): {e}"))?;
+    invalidate_db_conn(project_path).await;
     let _ = super::vectorstore::compact_chunks(project_path).await?;
     Ok(flat_rows.len())
 }
@@ -521,7 +535,7 @@ mod tests {
     use lancedb::index::IndexType;
     use std::path::PathBuf;
 
-    fn tmp_ann_project() -> PathBuf {
+    pub(super) fn tmp_ann_project() -> PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let ts = std::time::SystemTime::now()
@@ -534,7 +548,7 @@ mod tests {
         p
     }
 
-    fn basis_vec(dim: usize, hot_idx: usize, scale: f32) -> Vec<f32> {
+    pub(super) fn basis_vec(dim: usize, hot_idx: usize, scale: f32) -> Vec<f32> {
         let mut v = vec![0.0_f32; dim];
         v[hot_idx % dim] = scale;
         v
@@ -817,7 +831,9 @@ mod tests {
 
 #[cfg(test)]
 mod w28_coverage_tests {
+    use super::tests::{basis_vec, tmp_ann_project};
     use super::*;
+    use crate::commands::vectorstore::do_vector_search_chunks;
     use arrow_array::Int32Array;
 
     struct TempDirGuard {
@@ -1131,5 +1147,94 @@ mod w28_coverage_tests {
         for s in &paths {
             invalidate_db_conn(s).await;
         }
+    }
+
+    #[tokio::test]
+    async fn rebuild_chunks_table_f16_overwrites_f32_without_drop_and_preserves_on_error() {
+        let p = tmp_ann_project();
+        let pp = p.to_string_lossy().to_string();
+
+        // 先写入旧版 Float32(dim=16) 表
+        let db = get_or_connect_db(&pp).await.expect("connect");
+        let f32_schema = make_schema_v2_f32(16);
+        let init_batch = make_batch_v2_f32(
+            f32_schema,
+            "legacy-keep",
+            &[ChunkUpsertInput {
+                chunk_index: 0,
+                chunk_text: "legacy f32 row".into(),
+                heading_path: "## Legacy".into(),
+                embedding: basis_vec(16, 1, 1.0),
+            }],
+            16,
+        )
+        .expect("f32 batch");
+        db.create_table("wiki_chunks_v2", vec![init_batch])
+            .execute()
+            .await
+            .expect("create f32 table");
+
+        // 维度不一致的重建必须在触碰旧表前失败并保留原数据
+        let bad_pages = vec![(
+            "bad-page".to_string(),
+            vec![
+                ChunkUpsertInput {
+                    chunk_index: 0,
+                    chunk_text: "ok".into(),
+                    heading_path: "".into(),
+                    embedding: basis_vec(32, 0, 1.0),
+                },
+                ChunkUpsertInput {
+                    chunk_index: 1,
+                    chunk_text: "mismatch".into(),
+                    heading_path: "".into(),
+                    embedding: basis_vec(8, 0, 1.0),
+                },
+            ],
+        )];
+        assert!(rebuild_chunks_table_f16(&pp, &bad_pages).await.is_err());
+        let preserved = do_vector_search_chunks(pp.clone(), basis_vec(16, 1, 1.0), 1)
+            .await
+            .expect("legacy table preserved");
+        assert_eq!(preserved[0].page_id, "legacy-keep");
+
+        // 合法 Float16(dim=32) 重建以 Overwrite 原子替换 schema 与数据，并保留历史 manifest 版本
+        let migrated = rebuild_chunks_table_f16(
+            &pp,
+            &[(
+                "new-f16".to_string(),
+                vec![ChunkUpsertInput {
+                    chunk_index: 0,
+                    chunk_text: "migrated f16 row".into(),
+                    heading_path: "## New".into(),
+                    embedding: basis_vec(32, 4, 2.0),
+                }],
+            )],
+        )
+        .await
+        .expect("overwrite f32 -> f16");
+        assert_eq!(migrated, 1);
+
+        let db2 = get_or_connect_db(&pp).await.expect("reconnect");
+        let tbl = db2
+            .open_table("wiki_chunks_v2")
+            .execute()
+            .await
+            .expect("open overwritten table");
+        assert_eq!(
+            detect_vector_column_spec(&tbl).await.expect("spec"),
+            Some((DataType::Float16, 32))
+        );
+        assert!(
+            tbl.list_versions().await.expect("versions").len() >= 2,
+            "Overwrite 应通过新 manifest 版本提交而非 drop 后重建"
+        );
+        let hits = do_vector_search_chunks(pp.clone(), basis_vec(32, 4, 1.0), 1)
+            .await
+            .expect("search f16");
+        assert_eq!(hits[0].page_id, "new-f16");
+
+        invalidate_db_conn(&pp).await;
+        let _ = std::fs::remove_dir_all(&p);
     }
 }

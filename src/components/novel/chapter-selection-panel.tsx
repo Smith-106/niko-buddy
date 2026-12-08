@@ -513,7 +513,7 @@ function ChapterPanelMainContent(props: {
                   : undefined
               }
               onConfirmStart={() => {
-                /* v8 ignore next */
+                /* v8 ignore next -- 防御性守卫：工具栏开始分析按钮已绑定 disabled={!canConfirm || isAnalyzing} */
                 if (!selection.canConfirm) return
                 uiSync.setIsAnalyzing(true)
                 try {

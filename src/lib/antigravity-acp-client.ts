@@ -10,6 +10,7 @@
 
 import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export const ANTIGRAVITY_ACP_EVENT_TOPIC = "antigravity-acp:event"
 
@@ -678,7 +679,7 @@ export async function runAntigravitySubagent(
     signal && effectiveRunId
       ? new Promise<never>((_resolve, reject) => {
           onAbort = () => {
-            void cancelAntigravitySubagent(effectiveRunId).catch(() => false)
+            void cancelAntigravitySubagent(effectiveRunId).catch((err) => { logger.warn("antigravity-acp", "cancelAntigravitySubagent failed on abort", { runId: effectiveRunId, error: toErrorMessage(err) }); return false })
             reject(new Error("操作已取消"))
           }
           signal.addEventListener("abort", onAbort, { once: true })
@@ -698,7 +699,7 @@ export async function runAntigravitySubagent(
   })
   if (abortPromise) {
     // 防止中止先返回后底层 invoke 再 reject 时触发未捕获异常
-    void invokePromise.catch(() => {})
+    void invokePromise.catch((err) => { logger.warn("antigravity-acp", "subagent invoke rejected after abort race", { runId: effectiveRunId, error: toErrorMessage(err) }) })
   }
 
   try {

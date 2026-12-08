@@ -32,7 +32,7 @@ import {
 import { isAbsolutePath, normalizePath } from "@/lib/path-utils"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { toast } from "@/lib/toast"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { Label } from "@/components/ui/label"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { PdfExportDialog } from "@/components/export/PdfExportDialog"
@@ -53,7 +53,7 @@ export async function loadExportCenterSnapshot(projectPath: string): Promise<Exp
   try {
     return await inspectExportableChapters(projectPath)
   } catch (err) {
-    void err
+    logger.warn("ExportCenter", "Failed to load exportable chapter snapshot; falling back to empty snapshot", { error: toErrorMessage(err) })
     return EMPTY_SNAPSHOT
   }
 }
@@ -261,7 +261,7 @@ function useExportCenterData(
     void Promise.all([
       loadExportCenterSnapshot(projectPath),
       historyStore.load(projectPath).catch((err) => {
-        void err
+        logger.warn("ExportCenterView", "load manuscript export history failed", { error: toErrorMessage(err) })
         return [] as ManuscriptExportHistoryEntry[]
       }),
     ])
@@ -275,7 +275,7 @@ function useExportCenterData(
         })
       })
       .catch((err) => {
-        void err
+        logger.warn("ExportCenterView", "load export center snapshot failed", { error: toErrorMessage(err) })
         if (!cancelled) {
           setSnapshot(EMPTY_SNAPSHOT)
           setRecords([])
@@ -323,7 +323,7 @@ function useManuscriptExportRunner(params: {
       const updated = await params.historyStore.append(params.projectPath, entry)
       params.setRecords(sortHistoryDesc(updated))
     } catch (err) {
-      void err
+      logger.warn("ExportCenterView", "append manuscript export history failed", { error: toErrorMessage(err) })
       // 落盘历史失败不覆盖本次导出反馈，仍保留内存展示
       params.setRecords((current) => sortHistoryDesc([...current, entry]))
     }
@@ -336,8 +336,8 @@ function useManuscriptExportRunner(params: {
       let occupied = true
       try {
         occupied = await params.fileExistsImpl(exportPath)
-      } catch {
-        occupied = true
+      } catch (err) {
+        logger.warn("ExportCenterView", "fileExists check failed, assuming occupied", { exportPath, error: toErrorMessage(err) }); occupied = true
       }
       if (occupied) {
         setPendingOverwrite(format)
@@ -710,8 +710,8 @@ function ExportConfigPanel(props: {
                   const pick = pickDirectoryImpl ?? (await import("@/lib/platform")).pickDirectory
                   const dir = await pick()
                   if (dir) onFolderNameChange(dir)
-                } catch {
-                  /* 目录选择取消/失败时静默保留手输目录 */
+                } catch (err) {
+                  logger.warn("ExportCenterView", "pickDirectory failed or cancelled", { error: toErrorMessage(err) })
                 }
               })()
             }

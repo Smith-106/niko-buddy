@@ -1,6 +1,7 @@
 import { readFile, writeFile, writeFileAtomic, createDirectory } from "@/commands/fs"
 import { join } from "@tauri-apps/api/path"
 import { DEFAULT_SKILL_PRIORITY, type UserSkill } from "@/lib/novel/skill-library"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export type DeAiSkillSource = "built-in" | "project" | "legacy"
 
@@ -813,12 +814,14 @@ export async function loadDeAiSkillConfig(projectPath: string | null | undefined
     try {
       await createDirectory(await join(projectPath, ".niko-buddy"))
       await writeFileAtomic(configPath, JSON.stringify(legacyConfig, null, 2))
-    } catch {
+    } catch (err) {
       // 迁移写失败不阻断, 下次再试
+      logger.warn("de-ai-skill-library", "lazy migration of legacy de-ai-skills.json failed", { configPath, error: toErrorMessage(err) })
     }
     return legacyConfig
-  } catch {
+  } catch (err) {
     // 无旧配置, 继续 legacy txt 回退
+    logger.warn("de-ai-skill-library", "legacy de-ai-skills.json unavailable, trying de-ai-skill.txt", { projectPath, error: toErrorMessage(err) })
   }
 
   try {
@@ -837,7 +840,8 @@ export async function loadDeAiSkillConfig(projectPath: string | null | undefined
       defaultSkillId: legacySkill.id,
       projectSkills: [legacySkill],
     })
-  } catch {
+  } catch (err) {
+    logger.warn("de-ai-skill-library", "legacy de-ai-skill.txt unavailable, using defaults", { projectPath, error: toErrorMessage(err) })
     return normalizeDeAiSkillConfig(null)
   }
 }
@@ -848,15 +852,17 @@ async function writeDeAiSkillConfig(projectPath: string, config: DeAiSkillConfig
   const content = JSON.stringify(normalizeDeAiSkillConfig(config), null, 2)
   try {
     await createDirectory(await join(projectPath, ".niko-buddy"))
-  } catch {
+  } catch (err) {
     // .niko-buddy 已存在或创建失败均继续 (writeFileAtomic 会再试)
+    logger.warn("de-ai-skill-library", "createDirectory .niko-buddy failed before save", { projectPath, error: toErrorMessage(err) })
   }
   try {
     const existingContent = await readFile(configPath)
     JSON.parse(existingContent)
     await writeFile(backupPath, existingContent)
-  } catch {
-    // No valid existing config to back up.
+  } catch (err) {
+    // 无有效既有配置可备份，记录告警后继续写入
+    logger.warn("de-ai-skill-library", "backup existing de-ai-skills.json skipped", { configPath, error: toErrorMessage(err) })
   }
   await writeFileAtomic(configPath, content)
 }
@@ -864,7 +870,7 @@ async function writeDeAiSkillConfig(projectPath: string, config: DeAiSkillConfig
 export async function saveDeAiSkillConfig(projectPath: string, config: DeAiSkillConfig): Promise<void> {
   const previous = configSaveQueues.get(projectPath) ?? Promise.resolve()
   const current = previous
-    .catch(() => undefined)
+    .catch((err) => { logger.warn("de-ai-skill-library", "previous config save failed, continuing queue", { projectPath, error: toErrorMessage(err) }); return undefined })
     .then(() => writeDeAiSkillConfig(projectPath, config))
   configSaveQueues.set(projectPath, current)
   try {

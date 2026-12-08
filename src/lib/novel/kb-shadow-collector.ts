@@ -19,6 +19,8 @@
  * （同意开 + 显式触发）——采集后 eval-gov-gate --shadow-input 消费，pending 转实采。
  */
 
+import { logger, toErrorMessage } from "@/lib/utils"
+
 export type KbShadowArm = "baseline" | "experiment"
 
 export interface KbShadowFlags {
@@ -94,8 +96,9 @@ export async function appendShadowLine(
     const dir = `${projectPath}/${KB_SHADOW_DIR_REL}`
     try {
       await deps.createDirectory(dir)
-    } catch {
+    } catch (err) {
       // 已存在等可容忍错误
+      logger.warn("kb-shadow-collector", "createDirectory kb-shadow failed", { dir, error: toErrorMessage(err) })
     }
     const path = `${dir}/${segment}`
     const full: KbShadowLine = {
@@ -113,12 +116,14 @@ export async function appendShadowLine(
     let existing = ""
     try {
       existing = await deps.readFile(path)
-    } catch {
+    } catch (err) {
+      logger.warn("kb-shadow-collector", "readFile shadow segment failed, starting new segment", { path, error: toErrorMessage(err) })
       existing = ""
     }
     await deps.writeFile(path, existing + serializeShadowLine(full) + "\n")
-  } catch {
+  } catch (err) {
     // 写盘失败丢尾，不阻塞写作路径
+    logger.warn("kb-shadow-collector", "appendShadowLine failed (non-fatal)", { caseId: line.caseId, arm: line.arm, error: toErrorMessage(err) })
   }
 }
 
@@ -156,8 +161,9 @@ export async function recordKbShadowArms<TCase extends { caseId: string; query: 
           obligationCoverage: coverageOf ? coverageOf(c, arm, hitIds) : c.obligationCoverage,
         })
         written += 1
-      } catch {
+      } catch (err) {
         // 单臂失败：记 retrieval_error 行，不阻断其余
+        logger.warn("kb-shadow-collector", "runRetrieval failed for shadow arm", { caseId: c.caseId, arm, error: toErrorMessage(err) })
         try {
           await appendShadowLine(
             deps,
@@ -174,8 +180,8 @@ export async function recordKbShadowArms<TCase extends { caseId: string; query: 
               status: "retrieval_error",
             },
           )
-        } catch {
-          // 忽略
+        } catch (appendErr) {
+          logger.warn("kb-shadow-collector", "appendShadowLine retrieval_error record failed", { caseId: c.caseId, arm, error: toErrorMessage(appendErr) })
         }
         failed += 1
       }

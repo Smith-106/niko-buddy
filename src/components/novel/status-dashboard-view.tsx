@@ -51,6 +51,7 @@ import type { CanonFact } from "@/lib/novel/canon"
 import type { CharacterState } from "@/lib/novel/character"
 import type { ForeshadowingStore } from "@/lib/novel/memory"
 import { isTauri } from "@/lib/platform"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 /** Q2 已验证计数类型（十类，见文件头 provenance）。 */
 export const DASHBOARD_DIM_TYPES = [
@@ -91,7 +92,8 @@ export function loadDashboardHiddenTypes(): Set<string> {
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return new Set()
     return new Set(parsed.filter((v): v is string => typeof v === "string"))
-  } catch {
+  } catch (err) {
+    logger.warn("StatusDashboardView", "loadDashboardHiddenTypes failed", { error: toErrorMessage(err) })
     return new Set()
   }
 }
@@ -101,15 +103,17 @@ export function saveDashboardHiddenTypes(next: ReadonlySet<string>): void {
   try {
     if (typeof localStorage === "undefined") return
     localStorage.setItem(DASHBOARD_FILTER_KEY, JSON.stringify([...next]))
-  } catch {
-    // 配额/隐私模式失败时静默：开关本次会话仍有效，只是不持久化。
+  } catch (err) {
+    // 配额/隐私模式失败时降级：开关本次会话仍有效，只是不持久化。
+    logger.warn("StatusDashboardView", "saveDashboardHiddenTypes localStorage failed", { error: toErrorMessage(err) })
   }
   try {
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent(DASHBOARD_FILTERS_EVENT))
     }
-  } catch {
-    // 非 DOM 环境（单测）无事件总线，忽略。
+  } catch (err) {
+    // 非 DOM 环境（单测）无事件总线，记录降级。
+    logger.warn("StatusDashboardView", "dispatch dashboard filters event failed", { error: toErrorMessage(err) })
   }
 }
 
@@ -293,7 +297,7 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
     [props.loaders],
   )
   const loadersRef = useRef(loaders)
-  loadersRef.current = loaders
+  useEffect(() => { loadersRef.current = loaders }, [loaders])
   const tauriHost = props.hostIsTauri ?? isTauri()
 
   const [dimHidden, setDimHidden] = useState<Set<string>>(() => loadDashboardHiddenTypes())

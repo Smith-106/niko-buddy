@@ -2,6 +2,7 @@
 // 尽力而为语义（绝不阻断主流程）；chapter-ingest 经 re-export 保持既有 import 面不变。
 import { listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 /**
  * #7（三模型共识 2026-09-07）：community_summary 确定性兜底。
@@ -16,7 +17,8 @@ export async function backupCommunitySummariesLastGood(ppRaw: string): Promise<v
   let nodes: Array<{ name: string; path: string; is_dir: boolean }>
   try {
     nodes = await listDirectory(summaryDir)
-  } catch {
+  } catch (err) {
+    logger.warn("community-summary-recovery", "listDirectory summaryDir failed during backup, skipping", { summaryDir, error: toErrorMessage(err) })
     return // 首次生成，无现版可备份
   }
   for (const node of nodes) {
@@ -24,8 +26,9 @@ export async function backupCommunitySummariesLastGood(ppRaw: string): Promise<v
     try {
       const raw = await readFile(node.path)
       await writeFileAtomic(`${node.path}.last-good`, raw)
-    } catch {
+    } catch (err) {
       // 备份失败不阻断生成主流程
+      logger.warn("community-summary-recovery", "backup community summary file failed (non-fatal)", { path: node.path, error: toErrorMessage(err) })
     }
   }
 }
@@ -36,7 +39,8 @@ export async function restoreCommunitySummariesLastGood(ppRaw: string): Promise<
   let nodes: Array<{ name: string; path: string; is_dir: boolean }>
   try {
     nodes = await listDirectory(summaryDir)
-  } catch {
+  } catch (err) {
+    logger.warn("community-summary-recovery", "listDirectory summaryDir failed during restore, skipping", { summaryDir, error: toErrorMessage(err) })
     return
   }
   for (const node of nodes) {
@@ -44,8 +48,9 @@ export async function restoreCommunitySummariesLastGood(ppRaw: string): Promise<
     try {
       const raw = await readFile(node.path)
       await writeFileAtomic(node.path.replace(/\.last-good$/, ""), raw)
-    } catch {
+    } catch (err) {
       // 尽力恢复，失败仍保留 failed 审计留痕
+      logger.warn("community-summary-recovery", "restore community summary file failed (non-fatal)", { path: node.path, error: toErrorMessage(err) })
     }
   }
 }

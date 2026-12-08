@@ -207,7 +207,7 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
   const persistedResume = extractContinueUnfinishedDeepChapterContext(assistantMessage.content)
   const visibleAssistantContent = stripContinueUnfinishedDeepChapterContext(assistantMessage.content)
   const statusResume = project
-    ? await loadNovelSessionStatus(normalizePath(project.path)).catch(() => null)
+    ? await loadNovelSessionStatus(normalizePath(project.path)).catch((err) => { logger.warn("ChatPanelContinueUnfinished", "loadNovelSessionStatus failed", { error: toErrorMessage(err) }); return null })
     : null
   const statusResumePayload = buildInterruptedResumeContextPayload(statusResume, convId)
   const statusResumeCheckpoint = statusResumePayload?.checkpoint
@@ -262,8 +262,8 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
       const resumeRoute = routeTask(originalRequest)
       const goldenResume = detectGoldenThreeChapterRequest(originalRequest, resumeRoute?.chapterNumber)
       const [dismantlingDirective, workflowConfig] = await Promise.all([
-        loadEnabledDismantlingDirective(pp).catch(() => ""),
-        loadWorkflowConfig(pp).catch(() => null),
+        loadEnabledDismantlingDirective(pp).catch((err) => { logger.warn("ChatPanelContinueUnfinished", "loadEnabledDismantlingDirective failed", { error: toErrorMessage(err) }); return "" }),
+        loadWorkflowConfig(pp).catch((err) => { logger.warn("ChatPanelContinueUnfinished", "loadWorkflowConfig failed", { error: toErrorMessage(err) }); return null }),
       ])
       const effectiveNovelConfig = resolveEffectiveWorkflowNovelConfig(novelConfig, workflowConfig)
       const { runDeepChapterGeneration } = await import("@/lib/novel/deep-chapter-generation")
@@ -469,7 +469,7 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
         const taskDirective = resumeRoute ? buildTaskDirective(resumeRoute) : ""
         const goldenDirective = buildGoldenThreeChapterDirective(goldenResume)
         const { buildContextPack, contextPackToPrompt } = await import("@/lib/novel/context-engine")
-         const contextPack = await buildContextPack(pp, originalRequest, resumeRoute?.chapterNumber).catch(() => ({
+         const contextPack = await buildContextPack(pp, originalRequest, resumeRoute?.chapterNumber).catch((err) => { logger.warn("ChatPanelContinueUnfinished", "buildContextPack failed, degrading to empty pack", { error: toErrorMessage(err) }); return {
            task: originalRequest,
            chapterGoal: "",
            outline: "",
@@ -491,11 +491,11 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
            nextChapterAdvice: "",
            revisionDirectives: "",
            contextUsage: undefined,
-         }))
+         } })
          // Wave C6: 接入 ContextPackReplayPanel —— 捕获 continue-unfinished 路径的装配结果供回放面板只读展示。
          setReplayContextPack(contextPack)
          const budget = novelConfig.contextTokenBudget > 0 ? novelConfig.contextTokenBudget : undefined
-         const dismantlingDirective = await loadEnabledDismantlingDirective(pp).catch(() => "")
+         const dismantlingDirective = await loadEnabledDismantlingDirective(pp).catch((err) => { logger.warn("ChatPanelContinueUnfinished", "loadEnabledDismantlingDirective fallback path failed", { error: toErrorMessage(err) }); return "" })
          continueContextUsage = contextPack.contextUsage
          // 稳定段 = 技能 + 角色定位（顺序：角色在前，见 CONTINUE_UNFINISHED_FIELD_ORDER）；
          // 其余（任务/黄金三章指令、上下文包、拆解指令）随请求变化，一律进动态段。

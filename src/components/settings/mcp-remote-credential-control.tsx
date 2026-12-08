@@ -8,7 +8,7 @@ import {
   hasRemoteCredential,
   setRemoteCredential,
 } from "@/lib/mcp/remote-transport"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface McpRemoteCredentialControlProps {
   serverId: string
@@ -51,7 +51,8 @@ function useRemoteCredentialState(
         if (!mountedRef.current || probeReqRef.current !== reqId) return
         setConfigured(Boolean(present))
       })
-      .catch(() => {
+      .catch((err) => {
+        logger.warn("McpRemoteCredentialControl", "hasRemoteCredential probe failed", { serverId: trimmedServerId, error: toErrorMessage(err) })
         if (!mountedRef.current || probeReqRef.current !== reqId) return
         setConfigured(false)
       })

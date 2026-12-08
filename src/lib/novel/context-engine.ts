@@ -733,8 +733,11 @@ export async function selectActiveEntities(
       batch.map(async (f) => {
         try {
           return { path: f.path, content: await readFile(f.path) }
-        } catch {
-          logger.warn("ContextEngine", "silent-degrade: 降级返回空值（吞错已标记）", { line: 1945 })
+        } catch (err) {
+          logger.warn("ContextEngine", "selectActiveEntities readFile failed, skipping entity page", {
+            path: f.path,
+            error: toErrorMessage(err),
+          })
           return null
         }
       }),
@@ -1073,8 +1076,11 @@ export async function loadCommunitySummaryText(
       maxChars: 2000,
     })
     return loaded.text
-  } catch {
-    logger.warn("ContextEngine", "silent-degrade: 降级返回空值（吞错已标记）", { line: 1179 })
+  } catch (err) {
+    logger.warn("ContextEngine", "loadCommunitySummaryText failed, degrading to empty", {
+      projectPath,
+      error: toErrorMessage(err),
+    })
     return ""
   }
 }

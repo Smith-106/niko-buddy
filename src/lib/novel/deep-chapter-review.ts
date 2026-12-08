@@ -153,8 +153,8 @@ export async function runFullReviewWithSixDim(
           results: res as Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>,
         }))
         .catch((err: unknown) => {
-          // Non-blocking: 捕获原始 error 供 gap 日志脱敏打印（toErrorMessage）。
-          // Re-throws are NOT propagated (preserves 6-dim-non-blocking contract).
+          // 非阻塞：记录脱敏告警并返回 failure outcome，保持 6-dim 非阻塞契约
+          logger.warn("Deep Chapter", "runSixDim rejected (non-blocking)", { error: toErrorMessage(err) })
           return { kind: "failure" as const, error: err }
         })
     : Promise.resolve({ kind: "skipped" as const })
@@ -313,8 +313,8 @@ export async function runFullReviewWithSixDim(
   // T24-01 影子遥测接线（#34 ≥200 章累积钟）：跑 mech 四因子仅供 sink 记录，
   // 不并入 reviewResults/gate（门裁语义零变更）。fire-and-forget，永不阻塞主评审。
   // 语料降级：生产无 corpus 则 n-gram/标点因子中性，PL/熵正常算。
-  void recordAntiAiShadowTelemetry(content, chapterNumber).catch(() => {
-    /* 非致命：遥测失败绝不影响章节生成 */
+  void recordAntiAiShadowTelemetry(content, chapterNumber).catch((err) => {
+    logger.warn("Deep Chapter", "recordAntiAiShadowTelemetry failed (non-fatal)", { error: toErrorMessage(err) })
   })
   return { reviewResults, dimensionResults, semanticReviewCompleted }
 }

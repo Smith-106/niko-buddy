@@ -452,7 +452,7 @@ describe("chapter-import coverage", () => {
     expect(summary.partial).toBe(1)
     expect(summary.failed).toBe(3)
     expect(summary.errors).toHaveLength(3)
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("[chapter-import]"), expect.any(Error))
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/\[chapter-import\].*"error":"activate warn"/))
     warnSpy.mockRestore()
 
     const ingestCancel: IngestChapterDependency = vi.fn(async () => {

@@ -11,6 +11,7 @@
  */
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import { withProjectLock } from "./novel-locks"
 
@@ -487,8 +488,9 @@ export async function loadSourceTaintLedger(projectPath: string): Promise<Source
     if (parsed && typeof parsed === "object" && parsed.entries && typeof parsed.entries === "object" && !Array.isArray(parsed.entries)) {
       return { version: 1, entries: sanitizeTaintEntries(parsed.entries) }
     }
-  } catch {
+  } catch (err) {
     // 缺失或损坏降级为空台账，不阻断主链
+    logger.warn("source-taint-tracker", "loadSourceTaintLedger failed, fallback empty", { filePath, error: toErrorMessage(err) })
   }
   return createEmptySourceTaintLedger()
 }
@@ -522,7 +524,8 @@ export async function rebindChapterSourceTaintInStore(
       await saveSourceTaintLedger(projectPath, res.ledger)
       return true
     })
-  } catch {
+  } catch (err) {
+    logger.warn("source-taint-tracker", "rebindChapterSourceTaintInStore failed (non-fatal)", { projectPath, error: toErrorMessage(err) })
     return false
   }
 }
@@ -545,7 +548,8 @@ export async function propagateDeletedChapterSourceTaintInStore(
           return false
         }
         ledger = { version: 1, entries: sanitizeTaintEntries(parsed.entries) }
-      } catch {
+      } catch (err) {
+        logger.warn("source-taint-tracker", "read taint ledger failed during delete propagation", { filePath, error: toErrorMessage(err) })
         return false
       }
 
@@ -571,7 +575,8 @@ export async function propagateDeletedChapterSourceTaintInStore(
       await saveSourceTaintLedger(projectPath, ledger)
       return true
     })
-  } catch {
+  } catch (err) {
+    logger.warn("source-taint-tracker", "propagateDeletedChapterSourceTaintInStore failed (non-fatal)", { projectPath, chapterNumber, error: toErrorMessage(err) })
     return false
   }
 }
@@ -629,8 +634,9 @@ export async function recordIngestSourceReceipt(
       })
       await saveSourceTaintLedger(projectPath, next.ledger)
     })
-  } catch {
+  } catch (err) {
     // 非致命：单测或只读环境中不得因污点台账 IO 失败阻断 ingest
+    logger.warn("source-taint-tracker", "recordIngestSourceReceipt failed (non-fatal)", { projectPath, chapterNumber: snapshot.chapterNumber, error: toErrorMessage(err) })
   }
   return hash
 }

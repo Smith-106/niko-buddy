@@ -764,19 +764,22 @@ pub async fn snapshot_list_chain(
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<SnapshotChain, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("snapshot_list_chain", || {
-            Ok(snapshot::snapshot_list_chain(
-                Path::new(&project_path),
-                offset.unwrap_or(0),
-                limit.unwrap_or(PAGE_SIZE),
-            ))
+    crate::panic_guard::run_guarded_async("snapshot_list_chain", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("snapshot_list_chain", || {
+                Ok(snapshot::snapshot_list_chain(
+                    Path::new(&project_path),
+                    offset.unwrap_or(0),
+                    limit.unwrap_or(PAGE_SIZE),
+                ))
+            })
         })
+        .await
+        .map_err(|e| format!("snapshot_list_chain blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("snapshot_list_chain blocking task join error: {e}"))?
 }
 
 #[tauri::command]
@@ -784,19 +787,25 @@ pub async fn snapshot_preview_point(
     project_path: String,
     snapshot_id: String,
 ) -> Result<SnapshotDiff, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("snapshot_preview_point", || {
-            crate::agent_gate_policy::validate_safe_single_segment(&snapshot_id, "snapshot_id")?;
-            Ok(snapshot::snapshot_preview_point(
-                Path::new(&project_path),
-                &snapshot_id,
-            ))
+    crate::panic_guard::run_guarded_async("snapshot_preview_point", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("snapshot_preview_point", || {
+                crate::agent_gate_policy::validate_safe_single_segment(
+                    &snapshot_id,
+                    "snapshot_id",
+                )?;
+                Ok(snapshot::snapshot_preview_point(
+                    Path::new(&project_path),
+                    &snapshot_id,
+                ))
+            })
         })
+        .await
+        .map_err(|e| format!("snapshot_preview_point blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("snapshot_preview_point blocking task join error: {e}"))?
 }
 
 #[tauri::command]
@@ -805,20 +814,23 @@ pub async fn snapshot_restore_atomic(
     snapshot_id: String,
     confirm_token: String,
 ) -> Result<RestoreOutcome, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let root = PathBuf::from(&project_path);
-    crate::fs_scope::assert_path(&root, crate::fs_scope::Access::Write)?;
-    let root_for_restore = root.clone();
-    let mut result = tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("snapshot_restore_atomic", || {
-            snapshot::snapshot_restore_atomic(&root_for_restore, &snapshot_id, &confirm_token)
+    crate::panic_guard::run_guarded_async("snapshot_restore_atomic", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let root = PathBuf::from(&project_path);
+        crate::fs_scope::assert_path(&root, crate::fs_scope::Access::Write)?;
+        let root_for_restore = root.clone();
+        let mut result = tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("snapshot_restore_atomic", || {
+                snapshot::snapshot_restore_atomic(&root_for_restore, &snapshot_id, &confirm_token)
+            })
         })
+        .await
+        .map_err(|e| format!("snapshot_restore_atomic blocking task join error: {e}"))??;
+        // T4 FILE_MUTATION_LOCK 已在 spawn_blocking 闭包退出时释放，此处安全 .await。
+        result.verify = Some(snapshot::verify_after_restore(&root).await);
+        Ok(result)
     })
     .await
-    .map_err(|e| format!("snapshot_restore_atomic blocking task join error: {e}"))??;
-    // T4 FILE_MUTATION_LOCK 已在 spawn_blocking 闭包退出时释放，此处安全 .await。
-    result.verify = Some(snapshot::verify_after_restore(&root).await);
-    Ok(result)
 }
 
 /// 核心同步实现：卡片要求的三个 `pub fn` 在此，命令层只做参数解包与异步复验。

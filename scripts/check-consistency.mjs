@@ -1070,6 +1070,137 @@ function flatten(node, prefix = "", out = []) {
   return out
 }
 
+/** 扫描原始 JSON 文本，检出同一对象内的重复键（JSON.parse 会静默覆盖）。 */
+export function findDuplicateJsonObjectKeys(source) {
+  const duplicates = []
+  let i = 0
+  const n = source.length
+  const skipWs = () => {
+    while (i < n && (source[i] === " " || source[i] === "\t" || source[i] === "\r" || source[i] === "\n")) i++
+  }
+  const readString = () => {
+    let out = ""
+    i++ // 跳过起始引号
+    while (i < n) {
+      const ch = source[i++]
+      if (ch === "\"") return out
+      if (ch === "\\") {
+        const esc = source[i++]
+        if (esc === "u") {
+          out += String.fromCharCode(parseInt(source.slice(i, i + 4), 16))
+          i += 4
+        } else if (esc === "n") out += "\n"
+        else if (esc === "r") out += "\r"
+        else if (esc === "t") out += "\t"
+        else if (esc === "b") out += "\b"
+        else if (esc === "f") out += "\f"
+        else out += esc
+      } else {
+        out += ch
+      }
+    }
+    return out
+  }
+  const parseValue = (prefix) => {
+    skipWs()
+    if (i >= n) return
+    const ch = source[i]
+    if (ch === "{") {
+      i++
+      const seen = new Set()
+      skipWs()
+      if (source[i] === "}") {
+        i++
+        return
+      }
+      while (i < n) {
+        skipWs()
+        if (source[i] !== "\"") break
+        const key = readString()
+        const fullPath = prefix ? `${prefix}.${key}` : key
+        if (seen.has(key)) duplicates.push(fullPath)
+        else seen.add(key)
+        skipWs()
+        if (source[i] === ":") i++
+        parseValue(fullPath)
+        skipWs()
+        if (source[i] === ",") {
+          i++
+          continue
+        }
+        if (source[i] === "}") {
+          i++
+          break
+        }
+        break
+      }
+    } else if (ch === "[") {
+      i++
+      skipWs()
+      if (source[i] === "]") {
+        i++
+        return
+      }
+      let idx = 0
+      while (i < n) {
+        parseValue(`${prefix}[${idx++}]`)
+        skipWs()
+        if (source[i] === ",") {
+          i++
+          continue
+        }
+        if (source[i] === "]") {
+          i++
+          break
+        }
+        break
+      }
+    } else if (ch === "\"") {
+      readString()
+    } else {
+      while (i < n && !/[\s,}\]]/.test(source[i])) i++
+    }
+  }
+  parseValue("")
+  return [...new Set(duplicates)].sort()
+}
+
+/** 检出扁平化后重复出现的叶子键（例如扁平 `"a.b"` 与嵌套 `{ a: { b } }` 并存）。 */
+export function findDuplicateFlattenedKeys(flatKeys) {
+  const counts = new Map()
+  for (const key of flatKeys) counts.set(key, (counts.get(key) ?? 0) + 1)
+  return [...counts.entries()]
+    .filter(([, count]) => count > 1)
+    .map(([key]) => key)
+    .sort()
+}
+
+/** 校验 zh/en 双语资源：零原始 JSON 同对象重复键、零扁平/嵌套冲突叶子键、键集完全一致。 */
+export function validateI18nLocales(zhRaw, enRaw) {
+  const formatSample = (items) =>
+    `${items.slice(0, 20).join(", ")}${items.length > 20 ? ` …(+${items.length - 20})` : ""}`
+  const zhRawDupes = findDuplicateJsonObjectKeys(zhRaw)
+  const enRawDupes = findDuplicateJsonObjectKeys(enRaw)
+  const zh = JSON.parse(zhRaw)
+  const en = JSON.parse(enRaw)
+  const zhFlat = flatten(zh)
+  const enFlat = flatten(en)
+  const zhFlatDupes = findDuplicateFlattenedKeys(zhFlat)
+  const enFlatDupes = findDuplicateFlattenedKeys(enFlat)
+  const zhKeys = new Set(zhFlat)
+  const enKeys = new Set(enFlat)
+  const onlyZh = [...zhKeys].filter((k) => !enKeys.has(k))
+  const onlyEn = [...enKeys].filter((k) => !zhKeys.has(k))
+  const details = []
+  if (zhRawDupes.length > 0) details.push(`zh 存在 JSON 同对象重复键 (${zhRawDupes.length}): ${formatSample(zhRawDupes)}`)
+  if (enRawDupes.length > 0) details.push(`en 存在 JSON 同对象重复键 (${enRawDupes.length}): ${formatSample(enRawDupes)}`)
+  if (zhFlatDupes.length > 0) details.push(`zh 存在扁平/嵌套重复叶子键 (${zhFlatDupes.length}): ${formatSample(zhFlatDupes)}`)
+  if (enFlatDupes.length > 0) details.push(`en 存在扁平/嵌套重复叶子键 (${enFlatDupes.length}): ${formatSample(enFlatDupes)}`)
+  if (onlyZh.length > 0) details.push(`仅 zh 有: ${formatSample(onlyZh)}`)
+  if (onlyEn.length > 0) details.push(`仅 en 有: ${formatSample(onlyEn)}`)
+  return { ok: details.length === 0, zhCount: zhKeys.size, enCount: enKeys.size, details }
+}
+
 // ── 视图 union ↔ 渲染/计划态 ───────────────────────────────────────────────
 
 /** 取从 openIndex 的 `{` 起、括号配平的代码块（跳过字符串，避免花括号误判）。 */
@@ -1182,19 +1313,13 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   function checkI18n() {
-    const zh = JSON.parse(readFileSync(join(SRC, "i18n/zh.json"), "utf8"))
-    const en = JSON.parse(readFileSync(join(SRC, "i18n/en.json"), "utf8"))
-    const zhKeys = new Set(flatten(zh))
-    const enKeys = new Set(flatten(en))
-    const onlyZh = [...zhKeys].filter((k) => !enKeys.has(k))
-    const onlyEn = [...enKeys].filter((k) => !zhKeys.has(k))
-    const details = []
-    if (onlyZh.length > 0) details.push(`仅 zh 有: ${onlyZh.slice(0, 20).join(", ")}${onlyZh.length > 20 ? ` …(+${onlyZh.length - 20})` : ""}`)
-    if (onlyEn.length > 0) details.push(`仅 en 有: ${onlyEn.slice(0, 20).join(", ")}${onlyEn.length > 20 ? ` …(+${onlyEn.length - 20})` : ""}`)
+    const zhRaw = readFileSync(join(SRC, "i18n/zh.json"), "utf8")
+    const enRaw = readFileSync(join(SRC, "i18n/en.json"), "utf8")
+    const res = validateI18nLocales(zhRaw, enRaw)
     record(
       "i18n/key-parity",
-      details.length === 0,
-      details.length === 0 ? [`zh/en 各 ${zhKeys.size} 键，键集完全一致`] : details,
+      res.ok,
+      res.ok ? [`zh/en 各 ${res.zhCount} 键，键集完全一致（无重复键）`] : res.details,
     )
   }
 

@@ -45,6 +45,8 @@ describe("canon-scope-policy (R5-A01 / R5-A02)", () => {
 
   it("CRAFT_RULE_CATALOG 包含 14 条 T28 规则且 retrieveCraftRules 精确命中目标技法", () => {
     expect(CRAFT_RULE_CATALOG).toHaveLength(14)
+    expect(CRAFT_RULE_CATALOG.find((r) => r.id === "craft.thrill-density")?.dimension).toBe("thrill")
+    expect(CRAFT_RULE_CATALOG.find((r) => r.id === "craft.thrill-spacing")?.dimension).toBe("thrill")
     const thrill = retrieveCraftRules("都市悬疑章节的爽点密度与张弛节奏技法参考", { limit: 8 })
     expect(thrill.map((r) => r.id)).toContain("craft.thrill-density")
     expect(thrill.map((r) => r.id)).toContain("craft.tension-relax-alternation")

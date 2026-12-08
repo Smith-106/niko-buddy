@@ -17,7 +17,7 @@ import {
 } from "@/lib/review-rewrite-plan"
 import type { ReviewRewriteEditState } from "./review-cards"
 import { useWikiStore, type WikiState } from "@/stores/wiki-store"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface ReviewRewriteDialogState {
   item: NovelReviewActionItem
@@ -93,7 +93,7 @@ export function useReviewRewrite({
       return
     }
 
-    const chapterContent = await readFile(item.targetPath).catch(() => "")
+    const chapterContent = await readFile(item.targetPath).catch((err) => { logger.warn("UseReviewRewrite", "read chapter before rewrite failed", { path: item.targetPath, error: toErrorMessage(err) }); return "" })
     if (!chapterContent) {
       showAiRewriteAlert(t("review.rewrite.alertNoChapter"))
       return
@@ -157,7 +157,7 @@ export function useReviewRewrite({
       return
     }
 
-    const latestMarkdown = await readFile(rewriteDialog.targetPath).catch(() => "")
+    const latestMarkdown = await readFile(rewriteDialog.targetPath).catch((err) => { logger.warn("UseReviewRewrite", "read chapter before applyRewrite failed", { path: rewriteDialog.targetPath, error: toErrorMessage(err) }); return "" })
     if (!latestMarkdown) return
 
     const applyResult = applyReviewRewriteEditsToMarkdown(latestMarkdown, activeEdits)
@@ -213,7 +213,7 @@ export function useReviewRewrite({
     setRewriteBusyId(editId)
     setRewriteError(null)
     try {
-      const latestMarkdown = await readFile(rewriteDialog.targetPath).catch(() => rewriteDialog.chapterContent)
+      const latestMarkdown = await readFile(rewriteDialog.targetPath).catch((err) => { logger.warn("UseReviewRewrite", "read chapter before regenerateOne failed, using cached", { path: rewriteDialog.targetPath, error: toErrorMessage(err) }); return rewriteDialog.chapterContent })
       const edits = await generateNovelReviewRewriteEdits(rewriteDialog.item, latestMarkdown, edit.originalText)
       const nextEdit = edits[0]
       if (!nextEdit) {
@@ -253,7 +253,7 @@ export function useReviewRewrite({
     if (backupEntries.length === 0) return
 
     const firstBackup = backupEntries[0][1]
-    const latestMarkdown = await readFile(firstBackup.targetPath).catch(() => "")
+    const latestMarkdown = await readFile(firstBackup.targetPath).catch((err) => { logger.warn("UseReviewRewrite", "read chapter before restoreRewrite failed", { path: firstBackup.targetPath, error: toErrorMessage(err) }); return "" })
     if (!latestMarkdown) return
 
     let restoredMarkdown = latestMarkdown
@@ -289,7 +289,7 @@ export function useReviewRewrite({
       .map(([, backup]) => backup)
     const firstBackup = backupEntries[0]
     if (!firstBackup) return
-    const latestMarkdown = await readFile(firstBackup.targetPath).catch(() => "")
+    const latestMarkdown = await readFile(firstBackup.targetPath).catch((err) => { logger.warn("UseReviewRewrite", "read chapter before viewRewrite failed", { path: firstBackup.targetPath, error: toErrorMessage(err) }); return "" })
     if (!latestMarkdown) return
 
     const highlightText = backupEntries

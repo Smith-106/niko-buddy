@@ -174,7 +174,7 @@ function novelDraftPath(projectPath: string, chapterNumber: number): string {
 }
 
 async function readNovelDraftBody(projectPath: string, chapterNumber: number): Promise<string> {
-  /* v8 ignore next */
+  /* v8 ignore next -- 防御性守卫：唯一调用点已前置 chapterNumber > 1 并由 selectRecentChapterNumbersForContent 产出正整数章号 */
   if (!chapterNumber || chapterNumber < 1) return ""
   try {
     const raw = await readFile(novelDraftPath(projectPath, chapterNumber))

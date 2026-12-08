@@ -3589,8 +3589,10 @@ pub fn do_get_executable_dir() -> Result<String, String> {
 
 #[tauri::command]
 pub fn get_executable_dir() -> Result<String, String> {
-    crate::app_lock::require_unlocked()?;
-    do_get_executable_dir()
+    run_guarded("get_executable_dir", || {
+        crate::app_lock::require_unlocked()?;
+        do_get_executable_dir()
+    })
 }
 
 /// Core logic for `get_resource_dir`, callable from both Tauri commands and Axum handlers.
@@ -3606,6 +3608,8 @@ pub fn do_get_resource_dir() -> Result<String, String> {
 
 #[tauri::command]
 pub fn get_resource_dir() -> Result<String, String> {
-    crate::app_lock::require_unlocked()?;
-    do_get_resource_dir()
+    run_guarded("get_resource_dir", || {
+        crate::app_lock::require_unlocked()?;
+        do_get_resource_dir()
+    })
 }

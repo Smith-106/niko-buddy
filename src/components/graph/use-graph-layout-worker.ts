@@ -7,6 +7,7 @@ import {
   type NodePositions,
 } from "@/lib/graph-layout-engine"
 import type { ForceAtlas2WorkerResponse } from "./graph-layout.worker"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 const TIMEOUT_MS = 8000
 
@@ -51,16 +52,16 @@ export function useGraphLayoutWorker() {
           // G3 修复: 与超时分支同语义 — 回退主线程同步计算, 保证布局仍产出
           try {
             pending.resolve(computeForceAtlas2Positions(pending.input))
-          } catch {
-            pending.resolve({})
+          } catch (err) {
+            logger.warn("GraphLayoutWorker", "onerror sync fallback failed", { error: toErrorMessage(err) }); pending.resolve({})
           }
         }
         pendingRef.current.clear()
       }
       workerRef.current = worker
       return worker
-    } catch {
-      failedRef.current = true
+    } catch (err) {
+      logger.warn("GraphLayoutWorker", "ensureWorker init failed, degrading to sync", { error: toErrorMessage(err) }); failedRef.current = true
       return null
     }
   }, [])
@@ -82,15 +83,15 @@ export function useGraphLayoutWorker() {
           // 超时回退主线程
           try {
             resolve(computeForceAtlas2Positions(input))
-          } catch {
-            resolve({})
+          } catch (err) {
+            logger.warn("GraphLayoutWorker", "timeout sync fallback failed", { error: toErrorMessage(err) }); resolve({})
           }
         }, TIMEOUT_MS)
         pendingRef.current.set(id, { resolve, reject, timeoutId, input })
         try {
           worker.postMessage({ id, type: "layout", payload: input })
-        } catch {
-          pendingRef.current.delete(id)
+        } catch (err) {
+          logger.warn("GraphLayoutWorker", "worker.postMessage failed, degrading to sync", { error: toErrorMessage(err) }); pendingRef.current.delete(id)
           clearTimeout(timeoutId)
           failedRef.current = true
           resolve(computeForceAtlas2Positions(input))

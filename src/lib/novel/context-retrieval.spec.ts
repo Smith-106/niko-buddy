@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
     async (
       _projectPath: string,
       _query: string,
-      _options?: { chapterMax?: number; limit?: number; queryEmbedding?: number[] },
+      _options?: { chapterMax?: number; limit?: number; queryEmbedding?: number[]; povCharacter?: string },
     ): Promise<CanonSearchHit[]> => [],
   ),
   fetchEmbedding: vi.fn(async (): Promise<number[] | null> => null),
@@ -1092,6 +1092,11 @@ describe("R7-A04: context-retrieval 统一路径 POV 认知遮蔽守卫", () => 
     })
 
     expect(mocks.resolveChapterPovCharacter).toHaveBeenCalledTimes(1)
+    expect(mocks.searchCanonHybrid).toHaveBeenCalledWith("/p/book", "北境", {
+      chapterMax: 5,
+      limit: 5,
+      povCharacter: "林渊",
+    })
     expect(mocks.visibleInfoFor).toHaveBeenCalledWith("/p/book", "林渊", 5)
     expect(out).toContain("玄铁令线索")
     expect(out).not.toContain("青铜面具")
@@ -1122,16 +1127,24 @@ describe("R7-A04: context-retrieval 统一路径 POV 认知遮蔽守卫", () => 
     expect(mocks.visibleInfoFor).not.toHaveBeenCalled()
   })
 
-  it("canonHits 为空时在 dualKbRoutingEnabled=false 下零额外 POV/visibleInfoFor 异步调用", async () => {
+  it("canonHits 为空时仅解析一次章节 POV 供 canon_search 透传，且零 visibleInfoFor 调用", async () => {
     mocks.searchCanonHybrid.mockResolvedValueOnce([])
     await searchRelevantContentUnified("/p/book", "日常", 2, 5, {
+      novelConfig: DUAL_OFF,
+    })
+    expect(mocks.resolveChapterPovCharacter).toHaveBeenCalledTimes(1)
+    expect(mocks.visibleInfoFor).not.toHaveBeenCalled()
+
+    mocks.resolveChapterPovCharacter.mockClear()
+    await searchRelevantContentUnified("/p/book", "无章号查询", undefined, 5, {
       novelConfig: DUAL_OFF,
     })
     expect(mocks.resolveChapterPovCharacter).not.toHaveBeenCalled()
     expect(mocks.visibleInfoFor).not.toHaveBeenCalled()
   })
 
-  it("visibleInfoFor 抛错时安全降级并保留合法 Canon 命中", async () => {
+  it("visibleInfoFor / resolveChapterPovCharacter / searchCanonHybrid 失败时安全降级并记录 retrieval gap", async () => {
+    const gaps1: Array<{ ref: string; reason?: string }> = []
     mocks.resolveChapterPovCharacter.mockResolvedValueOnce("林渊")
     mocks.visibleInfoFor.mockRejectedValueOnce(new Error("process-library down"))
     mocks.searchCanonHybrid.mockResolvedValueOnce([
@@ -1140,7 +1153,44 @@ describe("R7-A04: context-retrieval 统一路径 POV 认知遮蔽守卫", () => 
 
     const out = await searchRelevantContentUnified("/p/book", "正史", 3, 5, {
       novelConfig: DUAL_OFF,
+      recordGap: (ref, reason) => gaps1.push({ ref, reason }),
     })
     expect(out).toContain("正史规则")
+    expect(gaps1).toContainEqual({ ref: "canonHits:pov_visibility", reason: "datasource_error" })
+
+    const gaps2: Array<{ ref: string; reason?: string }> = []
+    mocks.resolveChapterPovCharacter.mockRejectedValueOnce(new Error("snapshot io error"))
+    mocks.searchCanonHybrid.mockRejectedValueOnce(new Error("canon ipc timeout"))
+    await searchRelevantContentUnified("/p/book", "秘境", 6, 5, {
+      novelConfig: DUAL_OFF,
+      recordGap: (ref, reason) => gaps2.push({ ref, reason }),
+    })
+    expect(gaps2).toContainEqual({ ref: "canonHits:pov_character", reason: "datasource_error" })
+    expect(gaps2).toContainEqual({ ref: "searchResults:canon", reason: "datasource_error" })
+  })
+
+  it("dualKbRoutingEnabled=true 与显式 options.povCharacter 均单次解析并透传 povCharacter 至 searchCanonHybrid", async () => {
+    mocks.resolveChapterPovCharacter.mockResolvedValueOnce("白砚")
+    await searchRelevantContentUnified("/p/book", "密室", 4, 5, {
+      novelConfig: DUAL_ON,
+    })
+    expect(mocks.resolveChapterPovCharacter).toHaveBeenCalledTimes(1)
+    expect(mocks.searchCanonHybrid).toHaveBeenLastCalledWith("/p/book", "密室", {
+      chapterMax: 4,
+      limit: 5,
+      povCharacter: "白砚",
+    })
+
+    mocks.resolveChapterPovCharacter.mockClear()
+    await searchRelevantContentUnified("/p/book", "密室", 4, 5, {
+      novelConfig: DUAL_OFF,
+      povCharacter: "苏七",
+    })
+    expect(mocks.resolveChapterPovCharacter).not.toHaveBeenCalled()
+    expect(mocks.searchCanonHybrid).toHaveBeenLastCalledWith("/p/book", "密室", {
+      chapterMax: 4,
+      limit: 5,
+      povCharacter: "苏七",
+    })
   })
 })

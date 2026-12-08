@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "total": 553,
+  "total": 551,
   "files": {
     "src/components/backup/CloudBackupPanel.tsx": 3,
     "src/components/canon-editor/canon-editor.tsx": 1,
@@ -26,7 +26,7 @@
     "src/components/editor/wiki-editor.tsx": 6,
     "src/components/editor/wiki-reader.tsx": 6,
     "src/components/gate/GateHost.tsx": 1,
-    "src/components/graph/document-graph-view.tsx": 7,
+    "src/components/graph/document-graph-view.tsx": 5,
     "src/components/graph/graph-legend.tsx": 6,
     "src/components/graph/graph-view.tsx": 9,
     "src/components/graph/sigma-graph-views.tsx": 1,

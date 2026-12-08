@@ -29,6 +29,7 @@ import {
 } from "@/lib/search"
 import {
   logger,
+  toErrorMessage,
 } from "@/lib/utils"
 
 import { CHAPTER_OUTLINE_PROTECTED_CAP, currentBuildBudget, tieredSlice } from "./context-engine-gaps"
@@ -149,7 +150,7 @@ export async function readChapterOutlineDirect(
         const batch = group.slice(i, i + BATCH)
         // 每次现读，不做跨调用内容缓存，避免大纲编辑后仍取旧内容。
         const contents = await Promise.all(
-          batch.map((file) => readFile(file.path).catch(() => "")),
+          batch.map((file) => readFile(file.path).catch((err) => { logger.warn("context-engine-outline", "readFile outline failed, fallback empty", { path: file.path, error: toErrorMessage(err) }); return "" })),
         )
         for (let j = 0; j < batch.length; j += 1) {
           candidates.push({ path: batch[j].path, content: contents[j] })
@@ -172,8 +173,9 @@ export async function readChapterOutlineDirect(
       )
       if (fromWiki.trim()) return fromWiki
     }
-  } catch {
-    // fall through to project-root FILLED outlines (M1)
+  } catch (err) {
+    // 回退到项目根目录 FILLED 大纲（M1）
+    logger.warn("context-engine-outline", "listDirectory wiki/outlines failed, falling back to root outlines", { projectPath: pp, error: toErrorMessage(err) })
   }
   const rootFilled = await readProjectRootFilledOutline(pp, chapterNumber, session)
   if (rootFilled.trim()) return rootFilled
@@ -203,8 +205,9 @@ export async function readChapterOutlineDirect(
         }
       }
     }
-  } catch {
+  } catch (err) {
     // 降级忽略
+    logger.warn("context-engine-outline", "probe skeleton chapter outline failed", { projectPath: pp, chapterNumber, error: toErrorMessage(err) })
   }
 
   return ""
@@ -237,8 +240,9 @@ export async function readProjectRootFilledOutline(
           session,
         )
       }
-    } catch {
-      // try next name
+    } catch (err) {
+      // 尝试下一个候选文件名
+      logger.warn("context-engine-outline", "root outline candidate read failed", { path: `${pp}/${name}`, error: toErrorMessage(err) })
     }
   }
   return ""
@@ -261,7 +265,7 @@ export async function readChapterOutlineContent(
   // first within the preferred source group (original query/result order).
   // Previously each query awaited searchWiki serially (up to 3×2 round-trips).
   const allResults = await Promise.all(
-    queries.map((query) => searchWiki(pp, query).catch(() => [])),
+    queries.map((query) => searchWiki(pp, query).catch((err) => { logger.warn("context-engine-outline", "searchWiki outline query failed, fallback empty", { query, error: toErrorMessage(err) }); return [] })),
   )
   const selectedResults = selectOutlineSources(allResults.flat())
   for (const result of selectedResults) {

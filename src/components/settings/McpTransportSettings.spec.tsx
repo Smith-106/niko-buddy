@@ -452,7 +452,9 @@ describe("McpTransportSettings — 挂载回读持久化模式", () => {
       expect(screen.getByTestId("mcp-transport-status").getAttribute("data-status")).toBe("idle")
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringContaining("[mcp-transport]"),
-        expect.any(Error),
+      )
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("read failed"),
       )
     } finally {
       warnSpy.mockRestore()

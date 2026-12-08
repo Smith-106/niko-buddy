@@ -3,8 +3,8 @@
  * check-v8-ignore-ratchet.mjs — `v8 ignore` 跳过标记「只减不增」棘轮门禁
  *
  * 规则：
- *   1. 递归扫描 src/ 下所有非测试、非声明的 .ts/.tsx 文件，按 /v8 ignore/g 统计出现次数
- *      （start / stop / next 各计 1 次）。
+ *   1. 递归扫描 src/ 下所有非测试、非声明的 .ts/.tsx 文件，仅在真实注释（单行、块级与 JSX 注释）
+ *      内按 `/v8 ignore/g` 统计出现次数（跳过字符串/模板/正则字面量与 JSX 文本；start / stop / next 各计 1 次）。
  *   2. 任意已有文件的 v8 ignore 次数超过基线、新增带 v8 ignore 的文件、或全局总数超过基线，
  *      均判定失败（只减不增）。
  *   3. 次数下降不失败，记录到 decreased 并提示可通过 `--write-baseline` 收紧基线。
@@ -16,10 +16,13 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import ts from "typescript"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 export const BASELINE_REL_PATH = "scripts/v8-ignore-baseline.json"
 const EXCLUDED_DIRS = new Set(["node_modules", ".git", "target", "dist"])
+const COMMENT_RE = /(?:\/\/[^\r\n]*|\/\*[\s\S]*?\*\/)/g
+const V8_IGNORE_RE = /v8 ignore/g
 
 const toPosixRel = (rootDir, absPath) => relative(rootDir, absPath).split("\\").join("/")
 
@@ -49,6 +52,63 @@ function sortObjectKeys(obj) {
 }
 
 /**
+ * 统计 TS/TSX 源码中真实注释内的 `v8 ignore` 出现次数。
+ *
+ * 先通过 TypeScript AST 屏蔽字符串、模板静态片段、正则字面量与 JSX 文本，
+ * 避免字面量中的 `v8 ignore` 伪注释被误计，同时完整保留单行/块级注释、
+ * 模板插值 `${...}` 内注释与 JSX 注释。
+ */
+export function countV8IgnoresInSource(content, fileName = "file.ts") {
+  if (!content.includes("v8 ignore")) return 0
+  const scriptKind = fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  const sourceFile = ts.createSourceFile(fileName, content, ts.ScriptTarget.Latest, false, scriptKind)
+  const maskSpans = []
+
+  const visit = (node) => {
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node) ||
+      ts.isRegularExpressionLiteral(node) ||
+      ts.isJsxText(node)
+    ) {
+      const start = node.getStart(sourceFile)
+      const end = node.getEnd()
+      if (end > start) maskSpans.push([start, end])
+      return
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sourceFile)
+
+  let masked = content
+  if (maskSpans.length > 0) {
+    maskSpans.sort((a, b) => a[0] - b[0])
+    let cursor = 0
+    const parts = []
+    for (const [start, end] of maskSpans) {
+      if (start < cursor) continue
+      parts.push(content.slice(cursor, start))
+      parts.push(content.slice(start, end).replace(/[^\r\n]/g, " "))
+      cursor = end
+    }
+    parts.push(content.slice(cursor))
+    masked = parts.join("")
+  }
+
+  let count = 0
+  COMMENT_RE.lastIndex = 0
+  let match
+  while ((match = COMMENT_RE.exec(masked)) !== null) {
+    const hits = match[0].match(V8_IGNORE_RE)
+    if (hits) count += hits.length
+  }
+  return count
+}
+
+/**
  * 扫描 `<root>/src` 下所有目标 TS/TSX 文件中的 `v8 ignore` 出现次数。
  */
 export function measureV8Ignores(rootDir = ROOT) {
@@ -60,8 +120,7 @@ export function measureV8Ignores(rootDir = ROOT) {
   for (const abs of paths) {
     const relPath = toPosixRel(rootDir, abs)
     const content = readFileSync(abs, "utf8")
-    const matches = content.match(/v8 ignore/g)
-    const count = matches ? matches.length : 0
+    const count = countV8IgnoresInSource(content, relPath)
     if (count > 0) {
       rawFiles[relPath] = count
       total += count

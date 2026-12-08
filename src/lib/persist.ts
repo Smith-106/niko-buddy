@@ -10,7 +10,7 @@ import { withProjectLock } from "@/lib/project-mutex"
 import type { ReviewItem } from "@/stores/review-store"
 import type { DisplayMessage, Conversation } from "@/stores/chat-store"
 import { normalizePath } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 /** Safely parse a JSON string into an array, returning [] on failure. */
 function safeParseArray<T>(content: string, fieldName: string = "items"): T[] {
@@ -30,8 +30,8 @@ function safeParseArray<T>(content: string, fieldName: string = "items"): T[] {
 
 /** Ensure the `.niko-buddy/` and `.niko-buddy/chats/` directories exist. */
 async function ensureStorageDirs(projectPath: string): Promise<void> {
-  await createDirectory(`${projectPath}/.niko-buddy`).catch(() => {})
-  await createDirectory(`${projectPath}/.niko-buddy/chats`).catch(() => {})
+  await createDirectory(`${projectPath}/.niko-buddy`).catch((err) => { logger.warn("persist", "createDirectory .niko-buddy failed", { projectPath, error: toErrorMessage(err) }) })
+  await createDirectory(`${projectPath}/.niko-buddy/chats`).catch((err) => { logger.warn("persist", "createDirectory .niko-buddy/chats failed", { projectPath, error: toErrorMessage(err) }) })
 }
 
 /** Save review items as a JSON array to `.niko-buddy/review.json`. */
@@ -47,7 +47,8 @@ export async function loadReviewItems(projectPath: string): Promise<ReviewItem[]
   try {
     const content = await readFile(`${pp}/.niko-buddy/review.json`)
     return safeParseArray<ReviewItem>(content, "reviewItems")
-  } catch {
+  } catch (err) {
+    logger.warn("persist", "loadReviewItems failed, fallback empty", { projectPath, error: toErrorMessage(err) })
     return []
   }
 }
@@ -174,7 +175,7 @@ export async function loadChatHistory(projectPath: string): Promise<PersistedCha
     const chatContents = await Promise.all(
       conversations.map((conv) => readFile(`${pp}/.niko-buddy/chats/${conv.id}.json`).then(
         (msgContent) => ({ ok: true as const, msgContent }),
-        () => ({ ok: false as const, msgContent: "" }),
+        (err) => { logger.warn("persist", "read conversation messages failed, skipping", { convId: conv.id, error: toErrorMessage(err) }); return { ok: false as const, msgContent: "" } },
       )),
     )
     for (let chatIndex = 0; chatIndex < conversations.length; chatIndex += 1) {
@@ -183,8 +184,9 @@ export async function loadChatHistory(projectPath: string): Promise<PersistedCha
       try {
         const msgs = safeParseArray<DisplayMessage>(read.msgContent, "messages")
         allMessages.push(...msgs)
-      } catch {
-        // Missing conversation file — skip.
+      } catch (err) {
+        // 解析会话消息失败，跳过该会话
+        logger.warn("persist", "parse conversation messages failed, skipping", { convIndex: chatIndex, error: toErrorMessage(err) })
       }
     }
 
@@ -214,7 +216,8 @@ export async function loadChatHistory(projectPath: string): Promise<PersistedCha
 
       console.warn("persist: 聊天历史数据格式无效")
       return { conversations: [], messages: [] }
-    } catch {
+    } catch (err) {
+      logger.warn("persist", "legacy chat-history.json load failed, fallback empty", { projectPath, error: toErrorMessage(err) })
       return { conversations: [], messages: [] }
     }
   }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { Editor, rootCtx, defaultValueCtx } from "@milkdown/kit/core"
 import { commonmark } from "@milkdown/kit/preset/commonmark"
 import { gfm } from "@milkdown/kit/preset/gfm"
@@ -172,6 +173,7 @@ function WritingTextarea({
   onHighlightHandled,
   onAdoptHintNote,
 }: WritingTextareaProps) {
+  const { t } = useTranslation()
   const dataVersion = useWikiStore((s) => s?.dataVersion ?? 0)
   const { markDirty } = useEditorUnsavedSignal(dataVersion)
   const initial = useMemo(() => splitChapterHeading(content), [content])
@@ -358,18 +360,16 @@ function WritingTextarea({
             className="rounded-full px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => triggerSelectionAction("polish")}
-          >
-            AI润色
-          </button>
+          >{t("editor.selectionToolbar.polish")}</button>
           <button
             type="button"
             disabled={selectionActionDisabled}
             className="rounded-full px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => triggerSelectionAction("de-ai")}
-            aria-label="去AI味"
+            aria-label={t("editor.selectionToolbar.deAi")}
           >
-            去AI味
+            {t("editor.selectionToolbar.deAi")}
           </button>
         </div>
       ) : null}

@@ -14,6 +14,7 @@ import { WRITING_PIPELINE_ROLES } from "@/lib/novel/tools"
 import { SkillLibraryView } from "./skill-library-view"
 import { WritingSkillLibraryView } from "./writing-skill-library-view"
 import { FavoriteListView } from "./favorite-list-view"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 const skillLibraryTabs = [
   { view: "skillLibrary" as const, label: "去AI味技能" },
@@ -107,8 +108,8 @@ function importedDeAiSkillFromContent(path: string, content: string): DeAiSkill 
         createdAt: now,
         updatedAt: now,
       }
-    } catch {
-      return null
+    } catch (err) {
+      logger.warn("UnifiedSkillLibrary", "parse imported de-ai skill JSON failed", { error: toErrorMessage(err) }); return null
     }
   }
 
@@ -179,8 +180,8 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
       setActiveView("writingSkillLibrary")
       bumpDataVersion()
       setMessage("写作技能已保存")
-    } catch {
-      setMessage("写作技能保存失败")
+    } catch (err) {
+      logger.warn("UnifiedSkillLibrary", "saveUserSkillConfig failed", { error: toErrorMessage(err) }); setMessage("写作技能保存失败")
     } finally {
       setSaving(false)
     }
@@ -196,8 +197,8 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
       setActiveView("skillLibrary")
       bumpDataVersion()
       setMessage("去AI味技能已保存")
-    } catch {
-      setMessage("去AI味技能保存失败")
+    } catch (err) {
+      logger.warn("UnifiedSkillLibrary", "saveDeAiSkillConfig failed", { error: toErrorMessage(err) }); setMessage("去AI味技能保存失败")
     } finally {
       setSaving(false)
     }
@@ -234,8 +235,8 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
         projectSkills: [imported, ...config.projectSkills],
       })
       await persistDeAiConfig(next, imported.id)
-    } catch {
-      setMessage("导入去AI味技能失败")
+    } catch (err) {
+      logger.warn("UnifiedSkillLibrary", "import de-ai skill file failed", { error: toErrorMessage(err) }); setMessage("导入去AI味技能失败")
     }
   }
 
@@ -279,8 +280,8 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
         return
       }
       await persistWritingConfig(next, next.selectedSkillId)
-    } catch {
-      setMessage("导入失败")
+    } catch (err) {
+      logger.warn("UnifiedSkillLibrary", "import writing skill file failed", { error: toErrorMessage(err) }); setMessage("导入失败")
     }
   }
 
@@ -399,8 +400,8 @@ export function UnifiedSkillLibrarySidebarPanel() {
         ])
         setSkillsLoaded(true)
       })
-      .catch(() => {
-        if (cancelled) return
+      .catch((err) => {
+        logger.warn("UnifiedSkillLibrary", "load unified skill configs failed", { error: toErrorMessage(err) }); if (cancelled) return
         setEntries([])
         setSkillsLoaded(false)
         setLoadError("技能库加载失败")

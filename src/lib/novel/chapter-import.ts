@@ -986,7 +986,10 @@ export async function runImportedChapterMemoryExtraction({
     try {
       await activateCanonDualMigration(projectPath)
     } catch (err) {
-      console.warn("[chapter-import] 导入后自动激活 Canon 双写迁移失败（非阻断）:", err)
+      logger.warn("chapter-import", "导入后自动激活 Canon 双写迁移失败（非阻断）", {
+        projectPath,
+        error: toErrorMessage(err),
+      })
     }
   }
 

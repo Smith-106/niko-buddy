@@ -10,6 +10,7 @@ import { parseFrontmatter } from "@/lib/frontmatter"
 import { isFinalChapter } from "./chapter-meta"
 import type { NovelTaskIntent } from "./task-router"
 import type { FileNode } from "@/types/wiki"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 /**
  * 从文本中提取章节编号。
@@ -195,8 +196,7 @@ async function readChapterIndexEntry(file: { name: string; path: string }): Prom
       byTitle = extracted
     }
   } catch (err) {
-    // ignore unreadable chapter file
-    void err
+    logger.warn("ChapterUtils", "读取章节索引条目失败，跳过内容元数据解析", { path: file.path, error: toErrorMessage(err) })
   }
   return { name: file.name, path: file.path, byName, byFrontmatter, byTitle, isFinal }
 }
@@ -317,8 +317,7 @@ export async function findChapterFileByNumber(projectPath: string, chapterNumber
   try {
     index = await getChapterIndex(projectPath)
   } catch (err) {
-    // chapter dir may not exist yet
-    void err
+    logger.warn("ChapterUtils", "获取章节索引失败，按空索引降级", { projectPath, error: toErrorMessage(err) })
     index = { entries: [] }
   }
   let fallbackPath: string | null = null

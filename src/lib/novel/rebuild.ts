@@ -16,7 +16,7 @@ import { snapshotHistoryDir, snapshotJsonPath } from "./snapshot-paths"
 import { LEDGER_SCHEMA_VERSION, loadProjectionStatusLedger } from "./projection-status-ledger"
 import type { EmbeddingConfig } from "@/types/app-config"
 import { getWikiStorePort } from "./host-port"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface RebuildProgress {
   total: number
@@ -133,7 +133,7 @@ export async function rebuildAllSnapshots(
     const tree = await listDirectory(chaptersDir)
     files = flattenMdFilesBase(tree)
   } catch (err) {
-    void err
+    logger.warn("Rebuild", "无法读取章节目录", { chaptersDir, error: toErrorMessage(err) })
     return { success: 0, failed: 0, errors: ["无法读取章节目录"], outcomes: [] }
   }
 
@@ -168,7 +168,7 @@ export async function rebuildAllSnapshots(
       const num = parseChapterNumber(fm.chapter_number) ?? 0
       chapters.push({ path: file.path, chapterNumber: num })
     } catch (err) {
-      void err
+      logger.warn("Rebuild", "解析章节 frontmatter 失败，标记为 not_chapter", { path: file.path, error: toErrorMessage(err) })
       outcomes.push({ path: file.path, chapterNumber: null, status: "skipped", reason: "not_chapter" })
     }
   }

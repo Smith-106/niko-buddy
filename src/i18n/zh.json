@@ -984,7 +984,15 @@
       "usageGuide": {
         "title": "软件使用说明",
         "description": "常用教程和小说功能说明会在浏览器中打开，方便边看边配置。",
-        "open": "打开"
+        "open": "打开",
+        "links": {
+          "fullGuideTitle": "Niko Buddy完整使用说明",
+          "fullGuideDesc": "从安装、模型配置到资料库、小说创作流程的完整说明。",
+          "userManualTitle": "Niko Buddy正式用户手册",
+          "userManualDesc": "适合正式使用时查阅的功能说明和操作细节。",
+          "novelIntroTitle": "Niko Buddy小说介绍",
+          "novelIntroDesc": "了解小说写作模式、章节库、大纲库和记忆能力。"
+        }
       },
       "contactSupport": {
         "title": "联系与支持",
@@ -2043,6 +2051,12 @@
     "labelDisplayFocused": "重点标签",
     "edgeColor": "线条颜色",
     "edgeStrength": "线条强度",
+    "wikiKnowledgeGraph": "Wiki 知识图",
+    "graphMode": "图谱模式",
+    "edgeSettings": "线条设置",
+    "zoomIn": "放大",
+    "zoomOut": "缩小",
+    "resetView": "重置视图",
     "insights": "洞察",
     "resizing": "调整中...",
     "graphFilters": "关系图过滤器",
@@ -3590,6 +3604,8 @@
       "openFile": "打开详情",
       "openSection": "打开详情",
       "closeDetail": "关闭",
+      "nextStepTitle": "下一步",
+      "nextStepEmpty": "先在左侧点一条记忆",
       "edit": "编辑",
       "save": "保存",
       "saving": "保存中...",
@@ -3864,6 +3880,15 @@
     "kbDriftAlarm": "有 {{count}} 类设定记忆和章节记录对不上，建议重建记忆。",
     "kbRebuild": "重建过程库（按快照重放重建漂移的真相文件）",
     "subgates": "子门与告警",
+    "subgateAlerts": {
+      "categorySubgate": "子门",
+      "categoryAlert": "告警",
+      "categoryCounterfactual": "反事实",
+      "loadFailed": "记录装载失败（断网/账本不可读）",
+      "empty": "暂无子门/告警记录（未触发即无记录）",
+      "evidenceCount": "证据 {{count}}",
+      "loading": "记录装载中…"
+    },
     "wishDriveTitle": "卡文引导 · 愿望驱动",
     "wishNoCraft": "尚未摄取主角技法字段。",
     "wishIngestFirst": "先在「设定校正」录入主角的愿望/动机/弧光阶段，再回到这里进入卡文引导。",
@@ -4901,6 +4926,13 @@
     "activeContextHint": "显示当前项目生成时实际生效的拆书资源。",
     "noStyleEnabled": "当前未启用拆书文风。",
     "noCharacterBound": "当前没有小说人物绑定拆书角色技能。",
+    "activeContext": {
+      "enabledStyleTitle": "启用文风",
+      "styleSourceLabel": "{{book}} · 文风",
+      "singleStyleRuleHint": "单选规则：启用其他文风会自动替换当前文风。",
+      "characterBindingsTitle": "角色绑定",
+      "unknownAuraName": "未知角色技能"
+    },
     "library": "作品库",
     "characterSkill": "角色技能",
     "characterSkillHint": "选择角色技能加入自定义灵魂库。",
@@ -5269,13 +5301,6 @@
   "sync.resolve.hint": "逐项选择是显式动作；未选择或无法判定时恒为「保留两者」。",
   "sync.resolve.output": "裁决结果写入 .novel/resolutions/，不覆盖工作文件树。",
   "rules.canonRules.reserveExceeded": "正史规则超出体量参考线：已全文保留（未截断），建议拆分或精简规则条目",
-  "gate.confirm.title": "确认这个破坏性操作",
-  "gate.confirm.accept": "确认",
-  "gate.confirm.reject": "拒绝",
-  "gate.confirm.timeout": "未在期限内响应，按拒绝处理，不会自动重试。",
-  "gate.confirm.windowNotice": "若无响应将在 {{seconds}} 秒后自动拒绝",
-  "gate.confirm.classLabel": "可重建性",
-  "gate.confirm.criteriaLabel": "命中判据",
   "gate.confirm.class.rebuildable": "可由快照重建",
   "gate.confirm.class.derived": "可派生重建的投影",
   "gate.confirm.class.irreversible": "不可重建",
@@ -5283,11 +5308,7 @@
   "gate.confirm.criterion.destructive": "破坏性操作",
   "gate.confirm.criterion.rebuildable": "可重建",
   "gate.confirm.criterion.external": "外部进程副作用",
-  "gate.confirm.error": "裁决失败：{{message}}。门裁决服务可能暂不可用，请重试。",
-  "gate.confirm.retry": "重试",
   "gate.unavailable.badge": "门服务不可用：写入确认暂时无法加载或裁决，请检查应用后端。",
-  "gate.halt.banner": "同一操作反复出现，代理已停机等待人工处理，不会自行恢复。",
-  "gate.halt.resume": "解除停机",
   "timemachine.title": "快照时间线",
   "timemachine.count": "共 {{count}} 个快照点",
   "timemachine.chapterSpan": "第 {{span}} 章",
@@ -6058,6 +6079,9 @@
   "gate": {
     "confirm": {
       "title": "写入确认",
+      "opLabel": "操作",
+      "targetLabel": "目标",
+      "diffLabel": "变更摘要",
       "classLabel": "类别",
       "criteriaLabel": "判据",
       "timeout": "确认已超时，操作已取消",
@@ -6544,7 +6568,16 @@
       "notesSectionTitle": "已采纳建议笔记（Draft-first · 未改写正文）",
       "removeNote": "移除笔记",
       "closePopover": "收起审校列表"
+    },
+    "selectionToolbar": {
+      "polish": "AI润色",
+      "deAi": "去AI味"
     }
+  },
+  "contextRing": {
+    "ariaLabel": "上下文用量：{{summary}}",
+    "itemSeparator": "，",
+    "segmentTitle": "{{label}}：{{chars}} 字符（预算占比 {{percent}}%）"
   },
   "creativeHub": {
     "actions": {

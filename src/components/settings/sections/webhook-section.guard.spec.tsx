@@ -6,7 +6,7 @@
  * - 既有 spec 走真实 `Button`，`disabled` 使「URL 为空仍点 ping」「未签名先验签」不可达；
  * - 本文件把 `Button` 换成不实现 `disabled` 的原生按钮，钉住组件自身的守卫行为
  *   （防御焦点：按钮禁用是 UI 层约定，handler 仍须自证不越界）；
- * - 另覆盖 `t(...) ?? <中文默认>` 的回退分支（i18n key 缺失时的可观测文案）。
+ * - 另覆盖 `urlPh` 的 URL 示例回退分支及各文案走 i18n key（无硬编码中文回退）契约。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
@@ -88,11 +88,12 @@ describe("WebhookSection 守卫分支（Button 不实现 disabled）", () => {
     expect(novelMocks.buildSignedWebhookRequest).not.toHaveBeenCalled()
   })
 
-  it("缺 urlRequired 词条时回退中文提示", async () => {
+  it("缺 urlRequired 词条时不渲染硬编码中文且仍拦截派发", async () => {
     tUndefinedFor(["novel.webhook.urlRequired"])
     render(<WebhookSection />)
     fireEvent.click(screen.getByText("novel.webhook.ping"))
-    await waitFor(() => expect(screen.getByText("请输入回调 URL")).toBeTruthy())
+    await waitFor(() => expect(mocks.t).toHaveBeenCalledWith("novel.webhook.urlRequired"))
+    expect(screen.queryByText("请输入回调 URL")).toBeNull()
     expect(novelMocks.buildSignedWebhookRequest).not.toHaveBeenCalled()
   })
 
@@ -108,9 +109,10 @@ describe("WebhookSection 守卫分支（Button 不实现 disabled）", () => {
   })
 })
 
-describe("WebhookSection 翻译缺失回退（t 返回 undefined）", () => {
+describe("WebhookSection i18n 契约与 urlPh 回退", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.t.mockImplementation((k: string) => k)
     novelMocks.buildSignedWebhookRequest.mockResolvedValue({ ...FAKE_REQ })
     novelMocks.dispatchNotify.mockResolvedValue({ ok: true, status: 200 })
     novelMocks.verifyWebhookSignature.mockResolvedValue(true)
@@ -121,17 +123,19 @@ describe("WebhookSection 翻译缺失回退（t 返回 undefined）", () => {
     vi.unstubAllGlobals()
   })
 
-  it("placeholder / 按钮文案缺词条时回退中文默认", () => {
+  it("urlPh 缺词条时回退示例 URL，其余文案严格走 i18n key 无硬编码中文", () => {
     tUndefinedFor(["novel.webhook.urlPh", "novel.webhook.secretPh", "novel.webhook.ping", "novel.webhook.verify"])
     render(<WebhookSection />)
     expect(screen.getByPlaceholderText("https://example.com/hook")).toBeTruthy()
-    expect(screen.getByPlaceholderText("HMAC 密钥")).toBeTruthy()
-    expect(screen.getByText("测试 ping")).toBeTruthy()
-    expect(screen.getByText("验签")).toBeTruthy()
+    expect(mocks.t).toHaveBeenCalledWith("novel.webhook.secretPh")
+    expect(mocks.t).toHaveBeenCalledWith("novel.webhook.ping")
+    expect(mocks.t).toHaveBeenCalledWith("novel.webhook.verify")
+    expect(screen.queryByPlaceholderText("HMAC 密钥")).toBeNull()
+    expect(screen.queryByText("测试 ping")).toBeNull()
+    expect(screen.queryByText("验签")).toBeNull()
   })
 
-  it("ping 抛错且缺 pingFailed 词条时回退中文前缀", async () => {
-    tUndefinedFor(["novel.webhook.pingFailed"])
+  it("ping 抛错时展示本地化 pingFailed key 前缀与错误消息", async () => {
     novelMocks.dispatchNotify.mockRejectedValue(new Error("fetch failed"))
     render(<WebhookSection />)
     fireEvent.change(screen.getByLabelText("novel.webhook.urlLabel"), {
@@ -139,12 +143,11 @@ describe("WebhookSection 翻译缺失回退（t 返回 undefined）", () => {
     })
     fireEvent.click(screen.getByText("novel.webhook.ping"))
     await waitFor(() => {
-      expect(screen.getByText(/^ping 发送失败（签名已生成可验签）：fetch failed$/)).toBeTruthy()
+      expect(screen.getByText(/^novel\.webhook\.pingFailed：fetch failed$/)).toBeTruthy()
     })
   })
 
-  it("验签通过且缺 sigOk 词条时回退中文", async () => {
-    tUndefinedFor(["novel.webhook.sigOk"])
+  it("验签通过时展示本地化 sigOk key", async () => {
     render(<WebhookSection />)
     fireEvent.change(screen.getByLabelText("novel.webhook.urlLabel"), {
       target: { value: "https://example.com/hook" },
@@ -152,12 +155,11 @@ describe("WebhookSection 翻译缺失回退（t 返回 undefined）", () => {
     fireEvent.click(screen.getByText("novel.webhook.ping"))
     await waitFor(() => expect(screen.getByText("dispatch=ok")).toBeTruthy())
     fireEvent.click(screen.getByText("novel.webhook.verify"))
-    await waitFor(() => expect(screen.getByText("验签通过（sha256 一致）")).toBeTruthy())
+    await waitFor(() => expect(screen.getByText("novel.webhook.sigOk")).toBeTruthy())
     expect(novelMocks.verifyWebhookSignature).toHaveBeenCalledWith("test-secret", '{"t":1}', "sig-abc")
   })
 
-  it("验签失败且缺 sigBad 词条时回退中文", async () => {
-    tUndefinedFor(["novel.webhook.sigBad"])
+  it("验签失败时展示本地化 sigBad key", async () => {
     novelMocks.verifyWebhookSignature.mockResolvedValue(false)
     render(<WebhookSection />)
     fireEvent.change(screen.getByLabelText("novel.webhook.urlLabel"), {
@@ -166,6 +168,6 @@ describe("WebhookSection 翻译缺失回退（t 返回 undefined）", () => {
     fireEvent.click(screen.getByText("novel.webhook.ping"))
     await waitFor(() => expect(screen.getByText("dispatch=ok")).toBeTruthy())
     fireEvent.click(screen.getByText("novel.webhook.verify"))
-    await waitFor(() => expect(screen.getByText("验签失败")).toBeTruthy())
+    await waitFor(() => expect(screen.getByText("novel.webhook.sigBad")).toBeTruthy())
   })
 })

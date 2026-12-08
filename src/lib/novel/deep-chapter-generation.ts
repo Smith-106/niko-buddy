@@ -94,7 +94,10 @@ export const DEFAULT_DEEP_CHAPTER_DEPS: DeepChapterGenerationDeps = {
       return typeof getLlmRequestTraceSnapshot === "function"
         ? getLlmRequestTraceSnapshot()
         : { requests: [], omittedRequestCount: 0 }
-    } catch {
+    } catch (err) {
+      logger.warn("DeepChapterGeneration", "getLlmRequestTraceSnapshot failed, degrading to empty snapshot", {
+        error: toErrorMessage(err),
+      })
       return { requests: [], omittedRequestCount: 0 }
     }
   },
@@ -103,7 +106,10 @@ export const DEFAULT_DEEP_CHAPTER_DEPS: DeepChapterGenerationDeps = {
       return typeof subscribeLlmRequestTrace === "function"
         ? subscribeLlmRequestTrace(listener)
         : () => {}
-    } catch {
+    } catch (err) {
+      logger.warn("DeepChapterGeneration", "subscribeLlmRequestTrace failed, degrading to noop unsubscribe", {
+        error: toErrorMessage(err),
+      })
       return () => {}
     }
   },

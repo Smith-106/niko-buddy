@@ -46,7 +46,7 @@ import { upsertCanonEntities, type CanonEntityUpsertInput } from "./canon-dual-w
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import type { EmbeddingConfig, LlmConfig } from "@/types/app-config"
 import { getWikiStorePort } from "./host-port"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { yamlEscape } from "@/lib/wiki-filename"
 
 /** 阶段产物存档（供后续阶段当上游、供面板展示摘要）。 */
@@ -63,7 +63,8 @@ export async function loadStageArtifacts(projectPath: string): Promise<DirectorS
     const raw = await readFile(directorArtifactsPath(projectPath))
     const parsed = JSON.parse(raw) as { stages?: DirectorStageArtifacts }
     return parsed.stages ?? {}
-  } catch {
+  } catch (err) {
+    logger.warn("director-auto-advance", "loadStageArtifacts failed, fallback empty", { projectPath, error: toErrorMessage(err) })
     return {}
   }
 }
@@ -159,8 +160,8 @@ export async function persistStageArtifacts(
     if (entities.length > 0) {
       try {
         await upsertCanonEntities(projectPath, entities, ...resolveDirectorUpsertOptions(options?.embeddingConfig))
-      } catch {
-        // 非致命：导演阶段实体同步失败不阻断落盘
+      } catch (err) {
+        logger.warn("director-auto-advance", "upsertCanonEntities failed (non-fatal)", { projectPath, error: toErrorMessage(err) })
       }
     }
     return
@@ -316,7 +317,7 @@ export async function persistDirectorState(
   state: DirectorPipelineState,
   ideaInput?: DirectorIdeaInput,
 ): Promise<void> {
-  const existing = await loadDirectorPersisted(projectPath).catch(() => null)
+  const existing = await loadDirectorPersisted(projectPath).catch((err) => { logger.warn("director-auto-advance", "loadDirectorPersisted failed before save, fallback null", { projectPath, error: toErrorMessage(err) }); return null })
   const resolvedIdeaInput: DirectorIdeaInput = {
     title: ideaInput?.title?.trim()
       ? ideaInput.title
@@ -398,7 +399,7 @@ export async function advanceDirectorAutomatically(
   }
 
   /* v8 ignore next -- 台账 director-auto-advance.ts L297：loadStageArtifacts（同文件 L53-60）自带 try/catch 恒返回对象，永不 reject；此处是第二道防线 */
-  const artifacts = await loadStageArtifacts(projectPath).catch(() => ({}) as DirectorStageArtifacts)
+  const artifacts = await loadStageArtifacts(projectPath).catch((err) => { logger.warn("director-auto-advance", "loadStageArtifacts unexpected reject, fallback empty", { projectPath, error: toErrorMessage(err) }); return {} as DirectorStageArtifacts })
   const drafts: DirectorDraftReceipt[] = []
   let effectiveIdea = { ...idea }
   let generated = false
@@ -508,7 +509,7 @@ export async function advanceDirectorAutomatically(
     const message = toErrorMessage(err)
     emitDirectorAdvanceHit(phase, startedAt, false, `开书导演失败 ${message}`)
     const failedState = failDirectorPhase(state, message)
-    await persistDirectorState(projectPath, failedState, effectiveIdea).catch(() => {})
+    await persistDirectorState(projectPath, failedState, effectiveIdea).catch((persistErr) => { logger.warn("director-auto-advance", "persistDirectorState failed during error recovery", { phase, error: toErrorMessage(persistErr) }) })
     const findings = (err as { findings?: StageValidationFinding[] }).findings
     return {
       state: failedState,
@@ -544,9 +545,9 @@ async function loadBlueprintForGate(projectPath: string) {
   try {
     const { loadWorldBlueprint } = await import("./world-blueprint")
     return await loadWorldBlueprint(projectPath)
-  } catch {
+  } catch (err) {
     /* v8 ignore next -- 台账 director-auto-advance.ts L437-438：import 恒成功 + loadWorldBlueprint 内部自兜底，外层 catch 不可达 */
-    return null
+    logger.warn("director-auto-advance", "loadBlueprintForGate failed, fallback null", { projectPath, error: toErrorMessage(err) }); return null
   }
 }
 

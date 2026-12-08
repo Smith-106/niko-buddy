@@ -159,11 +159,11 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
 
         <dl className="mt-3 space-y-1 text-sm">
           <div className="flex gap-2">
-            <dt className="w-20 shrink-0 text-muted-foreground">op</dt>
+            <dt className="w-20 shrink-0 text-muted-foreground">{t("gate.confirm.opLabel")}</dt>
             <dd className="font-mono">{pending.op}</dd>
           </div>
           <div className="flex gap-2">
-            <dt className="w-20 shrink-0 text-muted-foreground">target</dt>
+            <dt className="w-20 shrink-0 text-muted-foreground">{t("gate.confirm.targetLabel")}</dt>
             <dd className="break-all font-mono" data-testid="confirm-gate-target">
               {pending.target}
             </dd>
@@ -194,7 +194,7 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
         </dl>
 
         <details className="mt-3">
-          <summary className="cursor-pointer text-xs text-muted-foreground">diff</summary>
+          <summary className="cursor-pointer text-xs text-muted-foreground">{t("gate.confirm.diffLabel")}</summary>
           <pre
             className="mt-1 max-h-32 overflow-auto rounded bg-muted p-2 text-xs"
             data-testid="confirm-gate-diff"

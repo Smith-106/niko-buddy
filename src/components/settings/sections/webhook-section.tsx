@@ -30,7 +30,7 @@ export function WebhookSection() {
 
   const ping = useCallback(async () => {
     if (!url.trim()) {
-      setNotice(t("novel.webhook.urlRequired") ?? "请输入回调 URL")
+      setNotice(t("novel.webhook.urlRequired"))
       return
     }
     const secretValue = secret.trim() || "test-secret"
@@ -65,14 +65,14 @@ export function WebhookSection() {
       )
       setNotice(`dispatch=${result.ok ? "ok" : `failed(${result.status})`}`)
     } catch (err) {
-      setNotice(`${t("novel.webhook.pingFailed") ?? "ping 发送失败（签名已生成可验签）"}：${toErrorMessage(err)}`)
+      setNotice(`${t("novel.webhook.pingFailed")}：${toErrorMessage(err)}`)
     }
   }, [url, secret, eventType, t])
 
   const verify = useCallback(async () => {
     if (!lastSigned) return
     const ok = await verifyWebhookSignature(secret.trim() || "test-secret", lastSigned.body, lastSigned.signatureHeader)
-    setNotice(ok ? t("novel.webhook.sigOk") ?? "验签通过（sha256 一致）" : t("novel.webhook.sigBad") ?? "验签失败")
+    setNotice(ok ? t("novel.webhook.sigOk") : t("novel.webhook.sigBad"))
   }, [lastSigned, secret, t])
 
   return (
@@ -93,7 +93,7 @@ export function WebhookSection() {
           />
           <Input
             aria-label={t("novel.webhook.secretLabel")}
-            placeholder={t("novel.webhook.secretPh") ?? "HMAC 密钥"}
+            placeholder={t("novel.webhook.secretPh")}
             value={secret}
             onChange={(e) => setSecret(e.target.value)}
             className="max-w-[160px]"
@@ -115,11 +115,11 @@ export function WebhookSection() {
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={ping} disabled={!url.trim()}>
             <Send className="mr-1 h-3 w-3" />
-            {t("novel.webhook.ping") ?? "测试 ping"}
+            {t("novel.webhook.ping")}
           </Button>
           <Button size="sm" variant="outline" onClick={verify} disabled={!lastSigned}>
             <ShieldCheck className="mr-1 h-3 w-3" />
-            {t("novel.webhook.verify") ?? "验签"}
+            {t("novel.webhook.verify")}
           </Button>
         </div>
       </div>

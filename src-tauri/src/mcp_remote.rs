@@ -901,15 +901,18 @@ pub mod api {
 
     #[tauri::command]
     pub async fn mcp_transport_get_mode(project_path: String) -> Result<TransportConfig, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("mcp_transport_get_mode", || {
-                Ok(mcp_transport::load_config(Path::new(&project_path)))
+        crate::panic_guard::run_guarded_async("mcp_transport_get_mode", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::panic_guard::run_guarded("mcp_transport_get_mode", || {
+                    Ok(mcp_transport::load_config(Path::new(&project_path)))
+                })
             })
+            .await
+            .map_err(|e| format!("mcp_transport_get_mode blocking task join error: {e}"))?
         })
         .await
-        .map_err(|e| format!("mcp_transport_get_mode blocking task join error: {e}"))?
     }
 
     #[tauri::command]
@@ -920,22 +923,25 @@ pub mod api {
         allow_loopback: Option<bool>,
         allow_plaintext_http: Option<bool>,
     ) -> Result<TransportConfig, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("mcp_transport_set_mode", || {
-                super::mcp_transport_set_mode_with_policy(
-                    Path::new(&project_path),
-                    &transport,
-                    allow_http,
-                    allow_loopback.unwrap_or(false),
-                    allow_plaintext_http.unwrap_or(false),
-                )
-                .map_err(|e| e.to_string())
+        crate::panic_guard::run_guarded_async("mcp_transport_set_mode", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::panic_guard::run_guarded("mcp_transport_set_mode", || {
+                    super::mcp_transport_set_mode_with_policy(
+                        Path::new(&project_path),
+                        &transport,
+                        allow_http,
+                        allow_loopback.unwrap_or(false),
+                        allow_plaintext_http.unwrap_or(false),
+                    )
+                    .map_err(|e| e.to_string())
+                })
             })
+            .await
+            .map_err(|e| format!("mcp_transport_set_mode blocking task join error: {e}"))?
         })
         .await
-        .map_err(|e| format!("mcp_transport_set_mode blocking task join error: {e}"))?
     }
 
     #[tauri::command]
@@ -944,20 +950,25 @@ pub mod api {
         server_id: String,
         override_cfg: Option<crate::mcp_transport::ServerTransportOverride>,
     ) -> Result<TransportConfig, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("mcp_transport_set_server_override", || {
-                super::mcp_transport_set_server_override_checked(
-                    Path::new(&project_path),
-                    &server_id,
-                    override_cfg,
-                )
-                .map_err(|e| e.to_string())
+        crate::panic_guard::run_guarded_async("mcp_transport_set_server_override", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::panic_guard::run_guarded("mcp_transport_set_server_override", || {
+                    super::mcp_transport_set_server_override_checked(
+                        Path::new(&project_path),
+                        &server_id,
+                        override_cfg,
+                    )
+                    .map_err(|e| e.to_string())
+                })
             })
+            .await
+            .map_err(|e| {
+                format!("mcp_transport_set_server_override blocking task join error: {e}")
+            })?
         })
         .await
-        .map_err(|e| format!("mcp_transport_set_server_override blocking task join error: {e}"))?
     }
 
     #[tauri::command]
@@ -967,21 +978,24 @@ pub mod api {
         transport: Option<String>,
         endpoint: Option<String>,
     ) -> Result<RemoteSession, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("mcp_remote_connect", || {
-                super::mcp_remote_connect_with_overrides(
-                    Path::new(&project_path),
-                    &server_id,
-                    transport.as_deref(),
-                    endpoint.as_deref(),
-                )
-                .map_err(|e| e.to_string())
+        crate::panic_guard::run_guarded_async("mcp_remote_connect", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::panic_guard::run_guarded("mcp_remote_connect", || {
+                    super::mcp_remote_connect_with_overrides(
+                        Path::new(&project_path),
+                        &server_id,
+                        transport.as_deref(),
+                        endpoint.as_deref(),
+                    )
+                    .map_err(|e| e.to_string())
+                })
             })
+            .await
+            .map_err(|e| format!("mcp_remote_connect blocking task join error: {e}"))?
         })
         .await
-        .map_err(|e| format!("mcp_remote_connect blocking task join error: {e}"))?
     }
 
     #[tauri::command]
@@ -990,9 +1004,9 @@ pub mod api {
         server_id: String,
         payload: String,
     ) -> Result<RemotePayload, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
         crate::panic_guard::run_guarded_async("mcp_remote_request", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
             let plan = tauri::async_runtime::spawn_blocking(move || {
                 crate::panic_guard::run_guarded("mcp_remote_request", || {
                     super::mcp_remote_request(Path::new(&project_path), &server_id, &payload)
@@ -1026,11 +1040,11 @@ pub mod api {
         project_path: Option<String>,
         server_id: String,
     ) -> Result<bool, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        if let Some(ref path) = project_path {
-            crate::fs_scope::assert_path(Path::new(path), crate::fs_scope::Access::Read)?;
-        }
         crate::panic_guard::run_guarded_async("mcp_remote_close", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            if let Some(ref path) = project_path {
+                crate::fs_scope::assert_path(Path::new(path), crate::fs_scope::Access::Read)?;
+            }
             let removed = tauri::async_runtime::spawn_blocking(move || {
                 crate::panic_guard::run_guarded("mcp_remote_close", || match project_path {
                     Some(ref path) => {
@@ -1059,69 +1073,79 @@ pub mod api {
         server_id: String,
         token: String,
     ) -> Result<bool, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        let trimmed_server = server_id.trim().to_string();
-        if trimmed_server.is_empty() || trimmed_server.chars().any(|c| c.is_control()) {
-            return Err("MCP_VAULT: server_id is invalid or empty".to_string());
-        }
-        let trimmed_token = token.trim().to_string();
-        if trimmed_token.is_empty()
-            || trimmed_token
-                .chars()
-                .any(|c| matches!(c, '\0' | '\r' | '\n') || c.is_control())
-        {
-            return Err(
-                "MCP_VAULT: bearer token must be non-empty without control characters".to_string(),
-            );
-        }
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("mcp_remote_set_credential", || {
-                let key = super::credential_key(&trimmed_server);
-                crate::credential_vault::vault_put_secret(key, trimmed_token)?;
-                update_session_credential_presence(&trimmed_server, true);
-                Ok(true)
+        crate::panic_guard::run_guarded_async("mcp_remote_set_credential", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            let trimmed_server = server_id.trim().to_string();
+            if trimmed_server.is_empty() || trimmed_server.chars().any(|c| c.is_control()) {
+                return Err("MCP_VAULT: server_id is invalid or empty".to_string());
+            }
+            let trimmed_token = token.trim().to_string();
+            if trimmed_token.is_empty()
+                || trimmed_token
+                    .chars()
+                    .any(|c| matches!(c, '\0' | '\r' | '\n') || c.is_control())
+            {
+                return Err(
+                    "MCP_VAULT: bearer token must be non-empty without control characters"
+                        .to_string(),
+                );
+            }
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::panic_guard::run_guarded("mcp_remote_set_credential", || {
+                    let key = super::credential_key(&trimmed_server);
+                    crate::credential_vault::vault_put_secret(key, trimmed_token)?;
+                    update_session_credential_presence(&trimmed_server, true);
+                    Ok(true)
+                })
             })
+            .await
+            .map_err(|e| format!("mcp_remote_set_credential blocking task join error: {e}"))?
         })
         .await
-        .map_err(|e| format!("mcp_remote_set_credential blocking task join error: {e}"))?
     }
 
     #[tauri::command]
     pub async fn mcp_remote_has_credential(server_id: String) -> Result<bool, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        let trimmed_server = server_id.trim().to_string();
-        if trimmed_server.is_empty() {
-            return Err("MCP_VAULT: server_id must not be empty".to_string());
-        }
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("mcp_remote_has_credential", || {
-                let key = super::credential_key(&trimmed_server);
-                let present = crate::credential_vault::vault_get_secret(key)?.is_some();
-                update_session_credential_presence(&trimmed_server, present);
-                Ok(present)
+        crate::panic_guard::run_guarded_async("mcp_remote_has_credential", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            let trimmed_server = server_id.trim().to_string();
+            if trimmed_server.is_empty() {
+                return Err("MCP_VAULT: server_id must not be empty".to_string());
+            }
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::panic_guard::run_guarded("mcp_remote_has_credential", || {
+                    let key = super::credential_key(&trimmed_server);
+                    let present = crate::credential_vault::vault_get_secret(key)?.is_some();
+                    update_session_credential_presence(&trimmed_server, present);
+                    Ok(present)
+                })
             })
+            .await
+            .map_err(|e| format!("mcp_remote_has_credential blocking task join error: {e}"))?
         })
         .await
-        .map_err(|e| format!("mcp_remote_has_credential blocking task join error: {e}"))?
     }
 
     #[tauri::command]
     pub async fn mcp_remote_delete_credential(server_id: String) -> Result<bool, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        let trimmed_server = server_id.trim().to_string();
-        if trimmed_server.is_empty() {
-            return Err("MCP_VAULT: server_id must not be empty".to_string());
-        }
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("mcp_remote_delete_credential", || {
-                let key = super::credential_key(&trimmed_server);
-                let deleted = crate::credential_vault::vault_delete_secret(key)?;
-                update_session_credential_presence(&trimmed_server, false);
-                Ok(deleted)
+        crate::panic_guard::run_guarded_async("mcp_remote_delete_credential", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            let trimmed_server = server_id.trim().to_string();
+            if trimmed_server.is_empty() {
+                return Err("MCP_VAULT: server_id must not be empty".to_string());
+            }
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::panic_guard::run_guarded("mcp_remote_delete_credential", || {
+                    let key = super::credential_key(&trimmed_server);
+                    let deleted = crate::credential_vault::vault_delete_secret(key)?;
+                    update_session_credential_presence(&trimmed_server, false);
+                    Ok(deleted)
+                })
             })
+            .await
+            .map_err(|e| format!("mcp_remote_delete_credential blocking task join error: {e}"))?
         })
         .await
-        .map_err(|e| format!("mcp_remote_delete_credential blocking task join error: {e}"))?
     }
 
     /// 按计划发送一次请求（强制 SSRF 校验、DNS 钉扎、`no_proxy`、禁重定向、超时、Vault Bearer、限长）。

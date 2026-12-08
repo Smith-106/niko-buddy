@@ -34,7 +34,7 @@ import {
   stripDeletedWikilinks,
 } from "@/lib/wiki-cleanup"
 import { collectAllFilesIncludingDot } from "@/lib/sources-tree-delete"
-import { toErrorMessage, todayStamp } from "@/lib/utils"
+import { logger, toErrorMessage, todayStamp } from "@/lib/utils"
 
 export const INGESTABLE_SOURCE_EXTENSIONS = new Set([
   "md", "mdx", "txt", "pdf", "docx", "pptx", "xlsx",
@@ -144,7 +144,7 @@ export async function importSourceFolder(
   const destDir = `${pp}/raw/sources/${folderName}`
   const copied = await copyDirectory(selectedFolder, destDir)
 
-  for (const f of copied) preprocessFile(f).catch(() => {})
+  for (const f of copied) preprocessFile(f).catch((err) => { logger.warn("source-lifecycle", "preprocessFile failed after folder import", { file: f, error: toErrorMessage(err) }) })
 
   const taskIdsByPath = options.autoExtract === false
     ? {}
@@ -179,8 +179,8 @@ export async function deleteSourceFiles(
   }
 
   for (const name of names) {
-    try { await deleteFile(`${pp}/raw/sources/.cache/${name}.txt`) } catch { /* ok */ }
-    try { await removeFromIngestCache(pp, name) } catch { /* ok */ }
+    try { await deleteFile(`${pp}/raw/sources/.cache/${name}.txt`) } catch (err) { logger.warn("source-lifecycle", "delete preprocess cache failed", { name, error: toErrorMessage(err) }) }
+    try { await removeFromIngestCache(pp, name) } catch (err) { logger.warn("source-lifecycle", "removeFromIngestCache failed", { name, error: toErrorMessage(err) }) }
   }
 
   const pagesToDelete: string[] = []
@@ -192,7 +192,7 @@ export async function deleteSourceFiles(
 
   for (const file of allMd) {
     let content: string
-    try { content = await readFile(file.path) } catch { skippedPages++; continue }
+    try { content = await readFile(file.path) } catch (err) { logger.warn("source-lifecycle", "readFile failed during source deletion, skipping page", { path: file.path, error: toErrorMessage(err) }); skippedPages++; continue }
 
     const sources = parseSources(content)
     if (sources.length === 0) { skippedPages++; continue }
@@ -260,7 +260,7 @@ export async function cleanupDeletedWikiPages(
 
   for (const info of infos) {
     await removePageEmbedding(pp, info.slug)
-    try { await deleteFile(`${pp}/wiki/media/${info.slug}`) } catch { /* expected */ }
+    try { await deleteFile(`${pp}/wiki/media/${info.slug}`) } catch (err) { logger.warn("source-lifecycle", "delete wiki media dir failed", { slug: info.slug, error: toErrorMessage(err) }) }
   }
 
   const deletedKeys = buildDeletedKeys(infos)
@@ -268,7 +268,7 @@ export async function cleanupDeletedWikiPages(
 
   for (const file of allMd) {
     let content: string
-    try { content = await readFile(file.path) } catch { continue }
+    try { content = await readFile(file.path) } catch (err) { logger.warn("source-lifecycle", "readFile failed during wiki cleanup, skipping page", { path: file.path, error: toErrorMessage(err) }); continue }
 
     let updated = content
     if (file.path === `${pp}/wiki/index.md` || file.name === "index.md") {
@@ -310,7 +310,7 @@ async function uniqueDest(dir: string, fileName: string): Promise<string> {
 async function appendDeleteLog(pp: string, names: string[], detail: { reason: string; deletedWikiCount: number; keptWikiCount: number }): Promise<void> {
   try {
     const logPath = `${pp}/wiki/log.md`
-    const logContent = await readFile(logPath).catch(() => "# Wiki Log\n")
+    const logContent = await readFile(logPath).catch((err) => { logger.warn("source-lifecycle", "read wiki log.md failed, initializing header", { logPath, error: toErrorMessage(err) }); return "# Wiki Log\n" })
     const date = todayStamp()
     const subject = names.length === 1 ? names[0] : `${names.length} 个源文件`
     const listed = names.length === 1 ? "" : `\n\n源文件：\n${names.map((n) => `- ${n}`).join("\n")}`

@@ -25,10 +25,10 @@ export interface SubgateAlertsSectionProps {
   readonly deps?: RunEventLedgerStoreDeps
 }
 
-const CATEGORY_LABELS: Record<SubGateAlertItem["category"], string> = {
-  subgate: "子门",
-  alert: "告警",
-  counterfactual: "反事实",
+const CATEGORY_LABEL_KEYS: Record<SubGateAlertItem["category"], string> = {
+  subgate: "novel.subgateAlerts.categorySubgate",
+  alert: "novel.subgateAlerts.categoryAlert",
+  counterfactual: "novel.subgateAlerts.categoryCounterfactual",
 }
 
 export function SubgateAlertsSection({ projectId, ledger, deps }: SubgateAlertsSectionProps) {
@@ -76,11 +76,11 @@ export function SubgateAlertsSection({ projectId, ledger, deps }: SubgateAlertsS
       {loadedDeps ? (
         failed ? (
           <p className="text-xs text-muted-foreground" data-testid="subgate-alerts-failed">
-            记录装载失败（断网/账本不可读）
+            {t("novel.subgateAlerts.loadFailed")}
           </p>
         ) : items.length === 0 ? (
           <p className="text-xs text-muted-foreground" data-testid="subgate-alerts-empty">
-            暂无子门/告警记录（未触发即无记录）
+            {t("novel.subgateAlerts.empty")}
           </p>
         ) : (
           <ul className="space-y-1.5" data-testid="subgate-alerts-list">
@@ -91,14 +91,14 @@ export function SubgateAlertsSection({ projectId, ledger, deps }: SubgateAlertsS
                 className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs"
               >
                 <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                  {CATEGORY_LABELS[item.category]}
+                  {t(CATEGORY_LABEL_KEYS[item.category])}
                 </span>
                 <span className="font-medium">{item.name}</span>
                 {item.summary.length > 0 ? <span className="text-muted-foreground dark:text-muted-foreground">{item.summary}</span> : null}
                 <span className="text-xs text-muted-foreground">{item.ts}</span>
                 {item.evidenceRefs.length > 0 ? (
                   <span className="ml-auto text-xs text-muted-foreground" title={item.evidenceRefs.join(", ")}>
-                    证据 {item.evidenceRefs.length}
+                    {t("novel.subgateAlerts.evidenceCount", { count: item.evidenceRefs.length })}
                   </span>
                 ) : null}
               </li>
@@ -107,7 +107,7 @@ export function SubgateAlertsSection({ projectId, ledger, deps }: SubgateAlertsS
         )
       ) : (
         <p className="text-xs text-muted-foreground" data-testid="subgate-alerts-loading">
-          记录装载中…
+          {t("novel.subgateAlerts.loading")}
         </p>
       )}
     </section>

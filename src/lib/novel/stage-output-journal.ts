@@ -30,6 +30,7 @@
 
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { computeCheckpointDigestOf } from "./checkpoint-digest"
 import {
   CasConflictError,
@@ -212,7 +213,8 @@ export function defaultStageJournalDeps(): StageJournalDeps {
     read: async (path: string): Promise<string> => {
       try {
         return await readFile(path)
-      } catch {
+      } catch (err) {
+        logger.warn("stage-output-journal", "read journal file failed, fallback empty", { path, error: toErrorMessage(err) })
         return ""
       }
     },
@@ -297,8 +299,9 @@ export function parseJournalLines(raw: string): StageOutputRecord[] {
       ) {
         out.push(parsed)
       }
-    } catch {
+    } catch (err) {
       // 畸形行：跳过（容错）
+      logger.warn("stage-output-journal", "skip malformed journal jsonl line", { error: toErrorMessage(err) })
     }
   }
   return out
@@ -466,14 +469,16 @@ export async function listResumeCandidates(
   let digests: string[] = []
   try {
     digests = await deps.listDigests()
-  } catch {
+  } catch (err) {
+    logger.warn("stage-output-journal", "listDigests failed, fallback empty", { projectId, error: toErrorMessage(err) })
     return out
   }
   for (const digest of digests) {
     let raw = ""
     try {
       raw = await deps.read(journalFilePath(projectId, digest))
-    } catch {
+    } catch (err) {
+      logger.warn("stage-output-journal", "read digest journal failed, skipping", { projectId, digest, error: toErrorMessage(err) })
       continue
     }
     const seen = new Map<string, StageOutputRecord>()

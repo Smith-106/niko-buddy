@@ -18,7 +18,7 @@ import {
 } from "@/lib/novel/review-job-lifecycle"
 import { runContinuityMechanicalPreflight } from "@/lib/novel/review-adapter"
 import { flushContinuityMetrics } from "@/lib/llm-client"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { getWikiStorePort, type NovelWikiStatePort } from "./host-port"
 
 interface StartSixDimensionReviewRunArgs {
@@ -80,13 +80,13 @@ export async function startSixDimensionReviewRun({
 
   try {
     // U2: advance status.review_job (non-blocking; no-op if no Niko Buddy session status)
-    void advanceReviewJobRunning(projectPath, meta?.chapterNumber).catch(() => {})
+    void advanceReviewJobRunning(projectPath, meta?.chapterNumber).catch((err) => { logger.warn("six-dim-review", "advanceReviewJobRunning failed (non-blocking)", { error: toErrorMessage(err) }) })
     // G5 (39 号修复): UI 路径注入机械连续性预检结果, 激活 continuity 维度短路
     // (与 deep-chapter fold 同源: runContinuityMechanicalPreflight → priorReviewResults)。
     const priorReviewResults = await runContinuityMechanicalPreflight(
       projectPath,
       meta?.chapterNumber,
-    ).catch(() => [])
+    ).catch((err) => { logger.warn("six-dim-review", "runContinuityMechanicalPreflight failed, fallback empty", { error: toErrorMessage(err) }); return [] })
     const dimensionResults = await runSixDimensionReview({
       projectPath,
       chapterContent: fileContent,
@@ -165,7 +165,7 @@ export async function startSixDimensionReviewRun({
       projectPath,
       nextDimensionResults,
       "six-dim review finished (non-blocking)",
-    ).catch(() => {})
+    ).catch((err) => { logger.warn("six-dim-review", "advanceReviewJobDoneWithDimensionResults failed (non-blocking)", { error: toErrorMessage(err) }) })
   } catch (error) {
     // F-16 (CWE-532): message-only to avoid leaking provider request details.
     // ISS-20260709-009：经公共 runner 收敛（保持 advanceReviewJobFailed 副作用顺序）。
@@ -173,7 +173,7 @@ export async function startSixDimensionReviewRun({
     void advanceReviewJobFailed(
       projectPath,
       toErrorMessage(error),
-    ).catch(() => {})
+    ).catch((err) => { logger.warn("six-dim-review", "advanceReviewJobFailed failed (non-blocking)", { error: toErrorMessage(err) }) })
   } finally {
     getWikiStorePort().setState({ reviewRunAbortController: null })
     // ISS-20260709-009：经公共 runner 收口（仅本 run 才覆盖，防跨 run）。

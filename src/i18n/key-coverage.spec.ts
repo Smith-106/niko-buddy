@@ -37,6 +37,18 @@ describe("i18n key coverage (regression guard)", () => {
     expect(missingInZh, `keys missing in zh.json: ${missingInZh.join(", ")}`).toEqual([])
   })
 
+  it("zh/en locale files contain zero duplicate flattened leaf keys", () => {
+    const findDupes = (keys: string[]) => {
+      const counts = new Map<string, number>()
+      for (const k of keys) counts.set(k, (counts.get(k) ?? 0) + 1)
+      return [...counts.entries()].filter(([, c]) => c > 1).map(([k]) => k).sort()
+    }
+    const zhDupes = findDupes(flatten(zh))
+    const enDupes = findDupes(flatten(en))
+    expect(zhDupes, `duplicate flattened keys in zh.json: ${zhDupes.join(", ")}`).toEqual([])
+    expect(enDupes, `duplicate flattened keys in en.json: ${enDupes.join(", ")}`).toEqual([])
+  })
+
   it("every literal t('key') call site exists in both locales", () => {
     const srcDir = join(root, "src")
     const files = walk(srcDir).filter((f) => !f.includes(".spec."))

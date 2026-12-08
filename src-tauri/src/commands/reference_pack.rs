@@ -547,6 +547,7 @@ pub async fn reference_pack_inspect(
     pack_path: String,
 ) -> Result<ReferencePackInspectResult, String> {
     crate::panic_guard::run_guarded_async("reference_pack_inspect", async move {
+        crate::app_lock::require_unlocked_async().await?;
         tokio::task::spawn_blocking(move || {
             crate::panic_guard::run_guarded("reference_pack_inspect", || {
                 inspect_pack_sync(&pack_path)
@@ -568,6 +569,7 @@ pub async fn reference_pack_search(
     include_drafts: Option<bool>,
 ) -> Result<ReferencePackSearchResult, String> {
     crate::panic_guard::run_guarded_async("reference_pack_search", async move {
+        crate::app_lock::require_unlocked_async().await?;
         tokio::task::spawn_blocking(move || {
             crate::panic_guard::run_guarded("reference_pack_search", || {
                 search_pack_sync(&pack_path, &query, collections, limit, include_drafts)

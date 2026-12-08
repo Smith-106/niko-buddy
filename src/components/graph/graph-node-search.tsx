@@ -108,8 +108,8 @@ export function GraphNodeSearch({ nodes, onSelectNode, maxResults = 8 }: GraphNo
           }}
           onFocus={() => setOpen(true)}
           onKeyDown={handleKeyDown}
-          placeholder={t("graph.nodeSearchPlaceholder", { defaultValue: "在图谱中搜索节点..." })}
-          aria-label={t("graph.nodeSearchPlaceholder", { defaultValue: "在图谱中搜索节点..." })}
+          placeholder={t("graph.nodeSearchPlaceholder")}
+          aria-label={t("graph.nodeSearchPlaceholder")}
           role="combobox"
           aria-expanded={showDropdown}
           aria-controls={listboxId}
@@ -120,7 +120,7 @@ export function GraphNodeSearch({ nodes, onSelectNode, maxResults = 8 }: GraphNo
         {query && (
           <button
             type="button"
-            aria-label={t("graph.searchClear", { defaultValue: "清空搜索" })}
+            aria-label={t("graph.searchClear")}
             className="shrink-0 text-muted-foreground hover:text-foreground"
             onClick={() => {
               setQuery("")
@@ -138,7 +138,7 @@ export function GraphNodeSearch({ nodes, onSelectNode, maxResults = 8 }: GraphNo
           results={results}
           activeIndex={activeIndex}
           optionId={optionId}
-          noResultsLabel={t("graph.searchNoResults", { defaultValue: "未匹配到相关节点" })}
+          noResultsLabel={t("graph.searchNoResults")}
           onHoverIndex={setActiveIndex}
           onCommit={commit}
         />

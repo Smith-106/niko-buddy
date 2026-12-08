@@ -1,3 +1,4 @@
+import type React from "react"
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { AlertTriangle, Plus, Trash2, Loader2 } from "lucide-react"
@@ -84,104 +85,120 @@ function formatArgsDisplay(args?: string[]): string {
   return args.some((a) => /\s/.test(a)) ? JSON.stringify(args) : args.join(" ")
 }
 
-export function McpSection() {
+function omitRecordKey<T>(prev: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...prev }
+  delete next[key]
+  return next
+}
+
+function applyServerPatch(
+  servers: McpServerConfig[],
+  serverId: string,
+  patch: Partial<McpServerConfig>,
+): McpServerConfig[] {
+  return servers.map((server: McpServerConfig) => {
+    if (server.id !== serverId) return server
+    const nextServer = { ...server, ...patch }
+    if (patch.id || patch.name) {
+      nextServer.tools = nextServer.tools.map((tool: import("@/lib/mcp/types").McpToolDescriptor) => ({
+        ...tool,
+        serverId: nextServer.id,
+        serverName: nextServer.name,
+      }))
+    }
+    return normalizeMcpServerConfig(nextServer) ?? server
+  })
+}
+
+function buildNextSampleServer(existingServers: McpServerConfig[]): McpServerConfig {
+  const sample = createSampleGraphMcpServer()
+  const existingIds = new Set(existingServers.map((server: McpServerConfig) => server.id))
+  let next = sample
+  let index = 2
+  while (existingIds.has(next.id)) {
+    const id = `graph_${index}`
+    next = {
+      ...sample,
+      id,
+      name: `${sample.name} ${index}`,
+      tools: sample.tools.map((tool) => ({
+        ...tool,
+        serverId: id,
+        serverName: `${sample.name} ${index}`,
+      })),
+    }
+    index += 1
+  }
+  return next
+}
+
+function parseEnvJsonInput(
+  raw: string,
+  objectErrorMsg: string,
+  invalidJsonMsg: string,
+): { ok: true; env: Record<string, string> | undefined } | { ok: false; error: string } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { ok: true, env: undefined }
+  try {
+    const parsed = JSON.parse(trimmed)
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error(objectErrorMsg)
+    }
+    const env: Record<string, string> = {}
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (k.trim() && typeof v === "string") env[k.trim()] = v
+    }
+    return { ok: true, env: Object.keys(env).length > 0 ? env : undefined }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : invalidJsonMsg }
+  }
+}
+
+function unregisterStdioBestEffort(
+  serverId: string,
+  target: McpServerConfig | undefined,
+  mountedRef: React.MutableRefObject<boolean>,
+  refreshRegistered: () => Promise<void>,
+) {
+  const command = target?.command?.trim()
+  if (!target || !command) return
+  try {
+    void Promise.resolve(
+      invoke<boolean>("mcp_stdio_unregister", {
+        options: { command, args: target.args, cwd: target.cwd, env: target.env },
+      }),
+    )
+      .catch((err) => {
+        logger.warn("McpSection", "mcp_stdio_unregister failed during server removal", {
+          serverId,
+          error: toErrorMessage(err),
+        })
+      })
+      .finally(() => {
+        if (mountedRef.current) {
+          void refreshRegistered()
+        }
+      })
+  } catch (err) {
+    // best-effort 注销白名单，不阻塞 UI 删除
+    logger.warn("McpSection", "mcp_stdio_unregister sync invoke threw during server removal", {
+      serverId,
+      error: toErrorMessage(err),
+    })
+  }
+}
+
+function useMcpConfigPersistence(
+  setMcpConfig: (next: McpConfig) => void,
+  mountedRef: React.MutableRefObject<boolean>,
+  clearSavedTimer: () => void,
+  savedTimerRef: React.MutableRefObject<ReturnType<typeof setTimeout> | null>,
+) {
   const { t } = useTranslation()
-  const fieldIdBase = useId()
-  const mcpConfig = useWikiStore((s) => s.mcpConfig ?? DEFAULT_MCP_CONFIG)
-  const projectPath = useWikiStore((s) => s.project)?.path ?? ""
-  const setMcpConfig = useWikiStore((s) => s.setMcpConfig)
   const [savedAt, setSavedAt] = useState<number | null>(null)
   /** 落盘失败提示（保存是乐观写入：内存态先更新，失败必须可见）。 */
   const [saveError, setSaveError] = useState<string | null>(null)
-  const [jsonErrors, setJsonErrors] = useState<Record<string, string>>({})
-  const [toolJsonDrafts, setToolJsonDrafts] = useState<Record<string, string>>({})
-  const [argsDrafts, setArgsDrafts] = useState<Record<string, string>>({})
-  const [envDrafts, setEnvDrafts] = useState<Record<string, string>>({})
-  const [envErrors, setEnvErrors] = useState<Record<string, string>>({})
-  const [testStates, setTestStates] = useState<Record<string, TestState>>({})
-  const [registeredEntries, setRegisteredEntries] = useState<McpStdioRegisteredEntry[]>([])
-  const [registeredListError, setRegisteredListError] = useState<string | null>(null)
-  const [revokeError, setRevokeError] = useState<string | null>(null)
-  const mountedRef = useRef(true)
-  const registeredReqIdRef = useRef(0)
   const persistReqIdRef = useRef(0)
-  const unregisterReqIdRef = useRef(0)
-  const testReqIdsRef = useRef<Record<string, number>>({})
-  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const runtime = useMemo(() => buildMcpRuntime(mcpConfig), [mcpConfig])
-
-  const clearSavedTimer = useCallback(() => {
-    if (savedTimerRef.current !== null) {
-      clearTimeout(savedTimerRef.current)
-      savedTimerRef.current = null
-    }
-  }, [])
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-      clearSavedTimer()
-    }
-  }, [clearSavedTimer])
-
-  const refreshRegistered = useCallback(async () => {
-    if (!mountedRef.current) return
-    const reqId = ++registeredReqIdRef.current
-    try {
-      const entries = await invoke<McpStdioRegisteredEntry[]>("mcp_stdio_list_registered")
-      if (!mountedRef.current || reqId !== registeredReqIdRef.current) return
-      setRegisteredListError(null)
-      setRegisteredEntries(Array.isArray(entries) ? entries : [])
-    } catch (error) {
-      if (!mountedRef.current || reqId !== registeredReqIdRef.current) return
-      setRegisteredEntries([])
-      setRegisteredListError(
-        t("settings.sections.mcp.registeredLoadFailed", {
-          message: toErrorMessage(error),
-        }),
-      )
-    }
-  }, [t])
-
-  useEffect(() => {
-    void refreshRegistered()
-  }, [refreshRegistered])
-
-  function updateEnvFromJson(server: McpServerConfig, value: string) {
-    setEnvDrafts((prev) => ({ ...prev, [server.id]: value }))
-    const trimmed = value.trim()
-    if (!trimmed) {
-      setEnvErrors((prev) => {
-        const next = { ...prev }
-        delete next[server.id]
-        return next
-      })
-      updateServer(server.id, { env: undefined })
-      return
-    }
-    try {
-      const parsed = JSON.parse(trimmed)
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error(t("settings.sections.mcp.envJsonObjectError"))
-      }
-      const env: Record<string, string> = {}
-      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-        if (k.trim() && typeof v === "string") env[k.trim()] = v
-      }
-      setEnvErrors((prev) => {
-        const next = { ...prev }
-        delete next[server.id]
-        return next
-      })
-      updateServer(server.id, { env: Object.keys(env).length > 0 ? env : undefined })
-    } catch (error) {
-      setEnvErrors((prev) => ({
-        ...prev,
-        [server.id]: error instanceof Error ? error.message : t("settings.sections.mcp.invalidJson"),
-      }))
-    }
-  }
 
   async function persist(next: McpConfig) {
     const reqId = ++persistReqIdRef.current
@@ -196,109 +213,48 @@ export function McpSection() {
       setSavedAt(Date.now())
       savedTimerRef.current = setTimeout(() => {
         savedTimerRef.current = null
-        if (mountedRef.current) {
-          setSavedAt(null)
-        }
+        if (mountedRef.current) setSavedAt(null)
       }, 1500)
     } catch (error) {
       if (!mountedRef.current || reqId !== persistReqIdRef.current) return
       // 旧实现把 Promise 直接 void 掉：落盘失败时界面照常显示新配置，重启后才回退。
       clearSavedTimer()
       setSavedAt(null)
-      setSaveError(
-        t("settings.sections.mcp.saveFailed", {
-          message: toErrorMessage(error),
-        }),
+      setSaveError(t("settings.sections.mcp.saveFailed", { message: toErrorMessage(error) }))
+    }
+  }
+
+  return { savedAt, saveError, persist }
+}
+
+function useMcpRegisteredEntries(mountedRef: React.MutableRefObject<boolean>) {
+  const { t } = useTranslation()
+  const [registeredEntries, setRegisteredEntries] = useState<McpStdioRegisteredEntry[]>([])
+  const [registeredListError, setRegisteredListError] = useState<string | null>(null)
+  const [revokeError, setRevokeError] = useState<string | null>(null)
+  const registeredReqIdRef = useRef(0)
+  const unregisterReqIdRef = useRef(0)
+
+  const refreshRegistered = useCallback(async () => {
+    if (!mountedRef.current) return
+    const reqId = ++registeredReqIdRef.current
+    try {
+      const entries = await invoke<McpStdioRegisteredEntry[]>("mcp_stdio_list_registered")
+      if (!mountedRef.current || reqId !== registeredReqIdRef.current) return
+      setRegisteredListError(null)
+      setRegisteredEntries(Array.isArray(entries) ? entries : [])
+    } catch (error) {
+      if (!mountedRef.current || reqId !== registeredReqIdRef.current) return
+      setRegisteredEntries([])
+      setRegisteredListError(
+        t("settings.sections.mcp.registeredLoadFailed", { message: toErrorMessage(error) }),
       )
     }
-  }
+  }, [mountedRef, t])
 
-  function updateServer(serverId: string, patch: Partial<McpServerConfig>) {
-    const nextServers = mcpConfig.servers.map((server: McpServerConfig) => {
-      if (server.id !== serverId) return server
-      const nextServer = { ...server, ...patch }
-      if (patch.id || patch.name) {
-        nextServer.tools = nextServer.tools.map((tool: import("@/lib/mcp/types").McpToolDescriptor) => ({
-          ...tool,
-          serverId: nextServer.id,
-          serverName: nextServer.name,
-        }))
-      }
-      return normalizeMcpServerConfig(nextServer) ?? server
-    })
-    void persist({ servers: nextServers })
-  }
-
-  function addSampleServer() {
-    const sample = createSampleGraphMcpServer()
-    const existingIds = new Set(mcpConfig.servers.map((server: McpServerConfig) => server.id))
-    let next = sample
-    let index = 2
-    while (existingIds.has(next.id)) {
-      const id = `graph_${index}`
-      next = {
-        ...sample,
-        id,
-        name: `${sample.name} ${index}`,
-        tools: sample.tools.map((tool) => ({
-          ...tool,
-          serverId: id,
-          serverName: `${sample.name} ${index}`,
-        })),
-      }
-      index += 1
-    }
-    void persist({ servers: [...mcpConfig.servers, next] })
-  }
-
-  async function removeServer(serverId: string) {
-    if (!(await requestConfirm(t("settings.sections.mcp.deleteConfirm")))) return
-    const target = mcpConfig.servers.find((server: McpServerConfig) => server.id === serverId)
-    void persist({ servers: mcpConfig.servers.filter((server: McpServerConfig) => server.id !== serverId) })
-    const command = target?.command?.trim()
-    if (target && command) {
-      try {
-        void Promise.resolve(
-          invoke<boolean>("mcp_stdio_unregister", {
-            options: {
-              command,
-              args: target.args,
-              cwd: target.cwd,
-              env: target.env,
-            },
-          }),
-        )
-          .catch((err) => {
-            logger.warn("McpSection", "mcp_stdio_unregister failed during server removal", {
-              serverId,
-              error: toErrorMessage(err),
-            })
-          })
-          .finally(() => {
-            if (mountedRef.current) {
-              void refreshRegistered()
-            }
-          })
-      } catch (err) {
-        // best-effort 注销白名单，不阻塞 UI 删除
-        logger.warn("McpSection", "mcp_stdio_unregister sync invoke threw during server removal", {
-          serverId,
-          error: toErrorMessage(err),
-        })
-      }
-    }
-    testReqIdsRef.current[serverId] = (testReqIdsRef.current[serverId] ?? 0) + 1
-    setToolJsonDrafts((prev) => {
-      const next = { ...prev }
-      delete next[serverId]
-      return next
-    })
-    setTestStates((prev) => {
-      const next = { ...prev }
-      delete next[serverId]
-      return next
-    })
-  }
+  useEffect(() => {
+    void refreshRegistered()
+  }, [refreshRegistered])
 
   async function revokeRegistered(entry: McpStdioRegisteredEntry) {
     const reqId = ++unregisterReqIdRef.current
@@ -315,6 +271,24 @@ export function McpSection() {
       if (!mountedRef.current || reqId !== unregisterReqIdRef.current) return
       setRevokeError(t("settings.sections.mcp.registeredRevokeFailed", { message: toErrorMessage(error) }))
     }
+  }
+
+  return { registeredEntries, registeredListError, revokeError, refreshRegistered, revokeRegistered }
+}
+
+function useMcpConnectionTester(
+  projectPath: string,
+  mountedRef: React.MutableRefObject<boolean>,
+  updateServer: (id: string, patch: Partial<McpServerConfig>) => void,
+  refreshRegistered: () => Promise<void>,
+) {
+  const { t } = useTranslation()
+  const [testStates, setTestStates] = useState<Record<string, TestState>>({})
+  const testReqIdsRef = useRef<Record<string, number>>({})
+
+  function clearServerTestState(serverId: string) {
+    testReqIdsRef.current[serverId] = (testReqIdsRef.current[serverId] ?? 0) + 1
+    setTestStates((prev) => omitRecordKey(prev, serverId))
   }
 
   async function testConnection(server: McpServerConfig) {
@@ -367,9 +341,7 @@ export function McpSection() {
           loading: false,
           status: "error",
           toolCount: 0,
-          message: t("settings.sections.mcp.testFailed", {
-            message: toErrorMessage(error),
-          }),
+          message: t("settings.sections.mcp.testFailed", { message: toErrorMessage(error) }),
         },
       }))
     } finally {
@@ -385,44 +357,28 @@ export function McpSection() {
     }
   }
 
-  function updateToolsFromJson(server: McpServerConfig, value: string) {
-    setToolJsonDrafts((prev) => ({ ...prev, [server.id]: value }))
-    try {
-      const parsed = JSON.parse(value)
-      const normalized = normalizeMcpServerConfig({
-        ...server,
-        tools: parsed,
-      })
-      if (!normalized) throw new Error(t("settings.sections.mcp.invalidTools"))
-      setJsonErrors((prev) => {
-        const next = { ...prev }
-        delete next[server.id]
-        return next
-      })
-      setToolJsonDrafts((prev) => {
-        const next = { ...prev }
-        delete next[server.id]
-        return next
-      })
-      updateServer(server.id, { tools: normalized.tools })
-    } catch (error) {
-      setJsonErrors((prev) => ({
-        ...prev,
-        [server.id]: error instanceof Error ? error.message : t("settings.sections.mcp.invalidJson"),
-      }))
-    }
-  }
+  return { testStates, clearServerTestState, testConnection }
+}
 
+function McpSectionOverviewHeader(props: {
+  serverCount: number
+  toolCount: number
+  capabilityCount: number
+  savedAt: number | null
+  saveError: string | null
+  warnings: readonly string[]
+  onAddSample: () => void
+}) {
+  const { t } = useTranslation()
+  const { serverCount, toolCount, capabilityCount, savedAt, saveError, warnings, onAddSample } = props
   return (
-    <div className="space-y-4">
+    <>
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold">{t("settings.sections.mcp.title")}</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {t("settings.sections.mcp.description")}
-          </p>
+          <p className="mt-1 text-sm text-muted-foreground">{t("settings.sections.mcp.description")}</p>
         </div>
-        <Button type="button" size="sm" className="shrink-0 gap-2" onClick={addSampleServer}>
+        <Button type="button" size="sm" className="shrink-0 gap-2" onClick={onAddSample}>
           <Plus className="h-4 w-4" />
           {t("settings.sections.mcp.addSample")}
         </Button>
@@ -430,9 +386,9 @@ export function McpSection() {
 
       <div className="rounded-md border bg-muted/30 p-3 text-xs text-muted-foreground">
         {t("settings.sections.mcp.summary", {
-          servers: mcpConfig.servers.length,
-          tools: runtime.mcpTools.length,
-          capabilities: runtime.mcpCapabilities.length,
+          servers: serverCount,
+          tools: toolCount,
+          capabilities: capabilityCount,
         })}
         {savedAt ? <span className="ml-2 text-success-foreground">{t("settings.sections.mcp.saved")}</span> : null}
         {saveError ? (
@@ -442,7 +398,7 @@ export function McpSection() {
         ) : null}
       </div>
 
-      {runtime.warnings.length > 0 ? (
+      {warnings.length > 0 ? (
         <div
           role="note"
           data-testid="mcp-runtime-warnings"
@@ -452,11 +408,112 @@ export function McpSection() {
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning-foreground" aria-hidden="true" />
             {t("settings.sections.mcp.warnings")}
           </div>
-          {runtime.warnings.map((warning) => (
+          {warnings.map((warning) => (
             <div key={warning}>{warning}</div>
           ))}
         </div>
       ) : null}
+    </>
+  )
+}
+
+export function McpSection() {
+  const { t } = useTranslation()
+  const fieldIdBase = useId()
+  const mcpConfig = useWikiStore((s) => s.mcpConfig ?? DEFAULT_MCP_CONFIG)
+  const projectPath = useWikiStore((s) => s.project)?.path ?? ""
+  const setMcpConfig = useWikiStore((s) => s.setMcpConfig)
+  const [jsonErrors, setJsonErrors] = useState<Record<string, string>>({})
+  const [toolJsonDrafts, setToolJsonDrafts] = useState<Record<string, string>>({})
+  const [argsDrafts, setArgsDrafts] = useState<Record<string, string>>({})
+  const [envDrafts, setEnvDrafts] = useState<Record<string, string>>({})
+  const [envErrors, setEnvErrors] = useState<Record<string, string>>({})
+  const mountedRef = useRef(true)
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const runtime = useMemo(() => buildMcpRuntime(mcpConfig), [mcpConfig])
+
+  const clearSavedTimer = useCallback(() => {
+    if (savedTimerRef.current !== null) {
+      clearTimeout(savedTimerRef.current)
+      savedTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearSavedTimer()
+    }
+  }, [clearSavedTimer])
+
+  const { savedAt, saveError, persist } = useMcpConfigPersistence(setMcpConfig, mountedRef, clearSavedTimer, savedTimerRef)
+  const { registeredEntries, registeredListError, revokeError, refreshRegistered, revokeRegistered } =
+    useMcpRegisteredEntries(mountedRef)
+
+  function updateServer(serverId: string, patch: Partial<McpServerConfig>) {
+    void persist({ servers: applyServerPatch(mcpConfig.servers, serverId, patch) })
+  }
+
+  const { testStates, clearServerTestState, testConnection } = useMcpConnectionTester(
+    projectPath,
+    mountedRef,
+    updateServer,
+    refreshRegistered,
+  )
+
+  function updateEnvFromJson(server: McpServerConfig, value: string) {
+    setEnvDrafts((prev) => ({ ...prev, [server.id]: value }))
+    const parsed = parseEnvJsonInput(
+      value,
+      t("settings.sections.mcp.envJsonObjectError"),
+      t("settings.sections.mcp.invalidJson"),
+    )
+    if (!parsed.ok) {
+      setEnvErrors((prev) => ({ ...prev, [server.id]: parsed.error }))
+      return
+    }
+    setEnvErrors((prev) => omitRecordKey(prev, server.id))
+    updateServer(server.id, { env: parsed.env })
+  }
+
+  function updateToolsFromJson(server: McpServerConfig, value: string) {
+    setToolJsonDrafts((prev) => ({ ...prev, [server.id]: value }))
+    try {
+      const parsed = JSON.parse(value)
+      const normalized = normalizeMcpServerConfig({ ...server, tools: parsed })
+      if (!normalized) throw new Error(t("settings.sections.mcp.invalidTools"))
+      setJsonErrors((prev) => omitRecordKey(prev, server.id))
+      setToolJsonDrafts((prev) => omitRecordKey(prev, server.id))
+      updateServer(server.id, { tools: normalized.tools })
+    } catch (error) {
+      setJsonErrors((prev) => ({
+        ...prev,
+        [server.id]: error instanceof Error ? error.message : t("settings.sections.mcp.invalidJson"),
+      }))
+    }
+  }
+
+  async function removeServer(serverId: string) {
+    if (!(await requestConfirm(t("settings.sections.mcp.deleteConfirm")))) return
+    const target = mcpConfig.servers.find((server: McpServerConfig) => server.id === serverId)
+    void persist({ servers: mcpConfig.servers.filter((server: McpServerConfig) => server.id !== serverId) })
+    unregisterStdioBestEffort(serverId, target, mountedRef, refreshRegistered)
+    clearServerTestState(serverId)
+    setToolJsonDrafts((prev) => omitRecordKey(prev, serverId))
+  }
+
+  return (
+    <div className="space-y-4">
+      <McpSectionOverviewHeader
+        serverCount={mcpConfig.servers.length}
+        toolCount={runtime.mcpTools.length}
+        capabilityCount={runtime.mcpCapabilities.length}
+        savedAt={savedAt}
+        saveError={saveError}
+        warnings={runtime.warnings}
+        onAddSample={() => void persist({ servers: [...mcpConfig.servers, buildNextSampleServer(mcpConfig.servers)] })}
+      />
 
       {mcpConfig.servers.length === 0 ? (
         <div className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">
@@ -464,210 +521,255 @@ export function McpSection() {
         </div>
       ) : (
         <div className="space-y-3">
-          {mcpConfig.servers.map((server: McpServerConfig, index: number) => {
-            // 服务 ID 可被用户编辑，不能直接拼进 DOM id；用 useId 前缀 + 行序号。
-            const fid = `${fieldIdBase}-${index}`
-            return (
-            <div key={server.id} className="rounded-md border p-3">
-              <div className="mb-3 flex items-center gap-2">
-                <SettingsSwitch
-                  checked={server.enabled}
-                  onCheckedChange={(next) => updateServer(server.id, { enabled: next })}
-                  label={t("settings.sections.mcp.enableServer", { name: server.name || server.id })}
-                  data-testid={`mcp-server-enabled-${index}`}
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium">{server.name}</div>
-                  <div className="truncate text-xs text-muted-foreground">{server.id}</div>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => removeServer(server.id)}
-                  aria-label={t("settings.sections.mcp.delete")}
-                  title={t("settings.sections.mcp.delete")}
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </div>
-
-              <div className="grid gap-3 md:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor={`${fid}-id`}>{t("settings.sections.mcp.serverId")}</Label>
-                  <Input id={`${fid}-id`} value={server.id} onChange={(event) => updateServer(server.id, { id: event.target.value })} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor={`${fid}-name`}>{t("settings.sections.mcp.serverName")}</Label>
-                  <Input id={`${fid}-name`} value={server.name} onChange={(event) => updateServer(server.id, { name: event.target.value })} />
-                </div>
-              </div>
-
-              <div className="mt-3 space-y-1.5">
-                <Label htmlFor={`${fid}-transport`}>{t("settings.sections.mcp.transport")}</Label>
-                <select
-                  id={`${fid}-transport`}
-                  aria-describedby={`${fid}-transport-hint`}
-                  className="w-full rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  value={server.transport}
-                  onChange={(event) => updateServer(server.id, { transport: event.target.value as McpTransport })}
-                >
-                  <option value="stdio">{t("settings.sections.mcp.transportStdio")}</option>
-                  <option value="http">{t("settings.sections.mcp.transportHttp")}</option>
-                  <option value="sse">{t("settings.sections.mcp.transportSse")}</option>
-                </select>
-                <p id={`${fid}-transport-hint`} className="text-xs text-muted-foreground">{t("settings.sections.mcp.transportHint")}</p>
-              </div>
-
-              <McpServerLicenseField
-                fid={fid}
-                index={index}
-                license={server.license}
-                onLicenseChange={(license) => updateServer(server.id, { license })}
-              />
-
-              <McpServerConnectionField
-                fid={fid}
-                server={server}
-                onUpdate={(patch) => updateServer(server.id, patch)}
-              />
-
-              {server.transport !== "http" && server.transport !== "sse" ? (
-                <McpServerStdioProcessFields
-                  fid={fid}
-                  cwd={server.cwd}
-                  argsValue={argsDrafts[server.id] ?? formatArgsDisplay(server.args)}
-                  envValue={envDrafts[server.id] ?? (server.env ? JSON.stringify(server.env) : "")}
-                  envError={envErrors[server.id]}
-                  onArgsChange={(nextVal) => {
-                    setArgsDrafts((prev) => ({ ...prev, [server.id]: nextVal }))
-                    updateServer(server.id, { args: parseArgsInput(nextVal) })
-                  }}
-                  onCwdChange={(cwd) => updateServer(server.id, { cwd })}
-                  onEnvChange={(val) => updateEnvFromJson(server, val)}
-                />
-              ) : null}
-
-              <div className="mt-3 flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={testStates[server.id]?.loading}
-                  onClick={() => testConnection(server)}
-                >
-                  {testStates[server.id]?.loading ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : null}
-                  {testStates[server.id]?.loading
-                    ? t("settings.sections.mcp.testing")
-                    : t("settings.sections.mcp.testConnection")}
-                </Button>
-                {testStates[server.id]?.status === "ok" ? (
-                  <span className="text-xs text-success-foreground">{testStates[server.id]?.message}</span>
-                ) : null}
-                {testStates[server.id]?.status === "error" ? (
-                  <span className="text-xs text-destructive">
-                    {t("settings.sections.mcp.testFail")}: {testStates[server.id]?.message}
-                  </span>
-                ) : null}
-              </div>
-
-              <div className="mt-3 space-y-1.5">
-                <Label htmlFor={`${fid}-tools`}>{t("settings.sections.mcp.toolsJson")}</Label>
-                <textarea
-                  id={`${fid}-tools`}
-                  value={toolJsonDrafts[server.id] ?? JSON.stringify(server.tools, null, 2)}
-                  onChange={(event) => updateToolsFromJson(server, event.target.value)}
-                  className="min-h-44 w-full resize-y rounded-md border bg-background px-3 py-2 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  spellCheck={false}
-                />
-                {jsonErrors[server.id] ? (
-                  <p className="text-xs text-destructive">{jsonErrors[server.id]}</p>
-                ) : (
-                  <p className="text-xs text-muted-foreground">{t("settings.sections.mcp.toolsJsonHint")}</p>
-                )}
-              </div>
-            </div>
-            )
-          })}
+          {mcpConfig.servers.map((server: McpServerConfig, index: number) => (
+            <McpServerCard
+              key={server.id}
+              // 服务 ID 可被用户编辑，不能直接拼进 DOM id；用 useId 前缀 + 行序号。
+              fid={`${fieldIdBase}-${index}`}
+              index={index}
+              server={server}
+              argsValue={argsDrafts[server.id] ?? formatArgsDisplay(server.args)}
+              envValue={envDrafts[server.id] ?? (server.env ? JSON.stringify(server.env) : "")}
+              envError={envErrors[server.id]}
+              toolJsonValue={toolJsonDrafts[server.id] ?? JSON.stringify(server.tools, null, 2)}
+              jsonError={jsonErrors[server.id]}
+              testState={testStates[server.id]}
+              onUpdate={(patch) => updateServer(server.id, patch)}
+              onRemove={() => removeServer(server.id)}
+              onArgsChange={(nextVal) => {
+                setArgsDrafts((prev) => ({ ...prev, [server.id]: nextVal }))
+                updateServer(server.id, { args: parseArgsInput(nextVal) })
+              }}
+              onEnvChange={(val) => updateEnvFromJson(server, val)}
+              onTestConnection={() => testConnection(server)}
+              onToolsJsonChange={(val) => updateToolsFromJson(server, val)}
+            />
+          ))}
         </div>
       )}
 
-      {/* 已授权的本地 MCP 子进程白名单：支持查看摘要与按指纹撤销。 */}
-      <div className="space-y-2 rounded-md border p-4" data-testid="mcp-registered-list">
-        <div>
-          <h4 className="text-sm font-medium">{t("settings.sections.mcp.registeredTitle")}</h4>
-          <p className="text-xs text-muted-foreground">{t("settings.sections.mcp.registeredDescription")}</p>
-        </div>
-        {revokeError ? (
-          <div
-            role="alert"
-            data-testid="mcp-registered-revoke-error"
-            className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
-          >
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{revokeError}</span>
-          </div>
-        ) : null}
-        {registeredListError ? (
-          <div
-            role="alert"
-            data-testid="mcp-registered-error"
-            className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
-          >
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{registeredListError}</span>
-          </div>
-        ) : registeredEntries.length === 0 ? (
-          <p className="text-xs text-muted-foreground" data-testid="mcp-registered-empty">
-            {t("settings.sections.mcp.registeredEmpty")}
-          </p>
-        ) : (
-          <ul className="divide-y rounded-md border">
-            {registeredEntries.map((entry) => (
-              <li
-                key={entry.tuple_sha256}
-                data-testid="mcp-registered-row"
-                className="flex flex-wrap items-start justify-between gap-2 px-3 py-2 text-xs"
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-2 font-mono">
-                    <span className="font-medium text-foreground">{entry.command}</span>
-                    <span className="text-muted-foreground">{entry.tuple_sha256.slice(0, 12)}</span>
-                    <span className="text-muted-foreground">{entry.registered_at}</span>
-                  </div>
-                  <div className="truncate font-mono text-muted-foreground">{entry.program}</div>
-                  {entry.args.length > 0 ? (
-                    <div className="truncate font-mono text-muted-foreground">{entry.args.join(" ")}</div>
-                  ) : null}
-                  {entry.env_keys.length > 0 ? (
-                    <div className="truncate font-mono text-muted-foreground">
-                      <span>{t("settings.sections.mcp.registeredEnvKeys")}</span>{" "}
-                      <span>{entry.env_keys.join(", ")}</span>
-                    </div>
-                  ) : null}
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-testid="mcp-registered-revoke"
-                  onClick={() => void revokeRegistered(entry)}
-                >
-                  {t("settings.sections.mcp.registeredRevoke")}
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      <McpRegisteredWhitelistCard
+        entries={registeredEntries}
+        listError={registeredListError}
+        revokeError={revokeError}
+        onRevoke={(entry) => void revokeRegistered(entry)}
+      />
 
       {/* 远程传输（F-005）：模式 + HTTP/SSE 显式 opt-in + 远端连接。
           此前无壳层入口；面板自身不写库，远端取回内容先过审计门。 */}
       <div className="rounded-md border" data-testid="mcp-remote-transport-section">
         <McpTransportSettings projectPath={projectPath} />
       </div>
+    </div>
+  )
+}
+
+interface McpServerCardProps {
+  fid: string
+  index: number
+  server: McpServerConfig
+  argsValue: string
+  envValue: string
+  envError?: string
+  toolJsonValue: string
+  jsonError?: string
+  testState?: TestState
+  onUpdate: (patch: Partial<McpServerConfig>) => void
+  onRemove: () => void
+  onArgsChange: (value: string) => void
+  onEnvChange: (value: string) => void
+  onTestConnection: () => void
+  onToolsJsonChange: (value: string) => void
+}
+
+function McpServerCard(props: McpServerCardProps) {
+  const { t } = useTranslation()
+  const { fid, index, server, argsValue, envValue, envError, toolJsonValue, jsonError, testState } = props
+  const { onUpdate, onRemove, onArgsChange, onEnvChange, onTestConnection, onToolsJsonChange } = props
+  return (
+    <div className="rounded-md border p-3">
+      <div className="mb-3 flex items-center gap-2">
+        <SettingsSwitch
+          checked={server.enabled}
+          onCheckedChange={(next) => onUpdate({ enabled: next })}
+          label={t("settings.sections.mcp.enableServer", { name: server.name || server.id })}
+          data-testid={`mcp-server-enabled-${index}`}
+        />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-medium">{server.name}</div>
+          <div className="truncate text-xs text-muted-foreground">{server.id}</div>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={onRemove}
+          aria-label={t("settings.sections.mcp.delete")}
+          title={t("settings.sections.mcp.delete")}
+        >
+          <Trash2 className="h-4 w-4" />
+        </Button>
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor={`${fid}-id`}>{t("settings.sections.mcp.serverId")}</Label>
+          <Input id={`${fid}-id`} value={server.id} onChange={(event) => onUpdate({ id: event.target.value })} />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor={`${fid}-name`}>{t("settings.sections.mcp.serverName")}</Label>
+          <Input id={`${fid}-name`} value={server.name} onChange={(event) => onUpdate({ name: event.target.value })} />
+        </div>
+      </div>
+
+      <div className="mt-3 space-y-1.5">
+        <Label htmlFor={`${fid}-transport`}>{t("settings.sections.mcp.transport")}</Label>
+        <select
+          id={`${fid}-transport`}
+          aria-describedby={`${fid}-transport-hint`}
+          className="w-full rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          value={server.transport}
+          onChange={(event) => onUpdate({ transport: event.target.value as McpTransport })}
+        >
+          <option value="stdio">{t("settings.sections.mcp.transportStdio")}</option>
+          <option value="http">{t("settings.sections.mcp.transportHttp")}</option>
+          <option value="sse">{t("settings.sections.mcp.transportSse")}</option>
+        </select>
+        <p id={`${fid}-transport-hint`} className="text-xs text-muted-foreground">{t("settings.sections.mcp.transportHint")}</p>
+      </div>
+
+      <McpServerLicenseField
+        fid={fid}
+        index={index}
+        license={server.license}
+        onLicenseChange={(license) => onUpdate({ license })}
+      />
+
+      <McpServerConnectionField fid={fid} server={server} onUpdate={onUpdate} />
+
+      {server.transport !== "http" && server.transport !== "sse" ? (
+        <McpServerStdioProcessFields
+          fid={fid}
+          cwd={server.cwd}
+          argsValue={argsValue}
+          envValue={envValue}
+          envError={envError}
+          onArgsChange={onArgsChange}
+          onCwdChange={(cwd) => onUpdate({ cwd })}
+          onEnvChange={onEnvChange}
+        />
+      ) : null}
+
+      <div className="mt-3 flex items-center gap-2">
+        <Button type="button" variant="outline" size="sm" disabled={testState?.loading} onClick={onTestConnection}>
+          {testState?.loading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+          {testState?.loading ? t("settings.sections.mcp.testing") : t("settings.sections.mcp.testConnection")}
+        </Button>
+        {testState?.status === "ok" ? (
+          <span className="text-xs text-success-foreground">{testState.message}</span>
+        ) : null}
+        {testState?.status === "error" ? (
+          <span className="text-xs text-destructive">
+            {t("settings.sections.mcp.testFail")}: {testState.message}
+          </span>
+        ) : null}
+      </div>
+
+      <div className="mt-3 space-y-1.5">
+        <Label htmlFor={`${fid}-tools`}>{t("settings.sections.mcp.toolsJson")}</Label>
+        <textarea
+          id={`${fid}-tools`}
+          value={toolJsonValue}
+          onChange={(event) => onToolsJsonChange(event.target.value)}
+          className="min-h-44 w-full resize-y rounded-md border bg-background px-3 py-2 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          spellCheck={false}
+        />
+        {jsonError ? (
+          <p className="text-xs text-destructive">{jsonError}</p>
+        ) : (
+          <p className="text-xs text-muted-foreground">{t("settings.sections.mcp.toolsJsonHint")}</p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** 已授权的本地 MCP 子进程白名单：支持查看摘要与按指纹撤销。 */
+function McpRegisteredWhitelistCard(props: {
+  entries: McpStdioRegisteredEntry[]
+  listError: string | null
+  revokeError: string | null
+  onRevoke: (entry: McpStdioRegisteredEntry) => void
+}) {
+  const { t } = useTranslation()
+  const { entries, listError, revokeError, onRevoke } = props
+  return (
+    <div className="space-y-2 rounded-md border p-4" data-testid="mcp-registered-list">
+      <div>
+        <h4 className="text-sm font-medium">{t("settings.sections.mcp.registeredTitle")}</h4>
+        <p className="text-xs text-muted-foreground">{t("settings.sections.mcp.registeredDescription")}</p>
+      </div>
+      {revokeError ? (
+        <div
+          role="alert"
+          data-testid="mcp-registered-revoke-error"
+          className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>{revokeError}</span>
+        </div>
+      ) : null}
+      {listError ? (
+        <div
+          role="alert"
+          data-testid="mcp-registered-error"
+          className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>{listError}</span>
+        </div>
+      ) : entries.length === 0 ? (
+        <p className="text-xs text-muted-foreground" data-testid="mcp-registered-empty">
+          {t("settings.sections.mcp.registeredEmpty")}
+        </p>
+      ) : (
+        <ul className="divide-y rounded-md border">
+          {entries.map((entry) => (
+            <li
+              key={entry.tuple_sha256}
+              data-testid="mcp-registered-row"
+              className="flex flex-wrap items-start justify-between gap-2 px-3 py-2 text-xs"
+            >
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2 font-mono">
+                  <span className="font-medium text-foreground">{entry.command}</span>
+                  <span className="text-muted-foreground">{entry.tuple_sha256.slice(0, 12)}</span>
+                  <span className="text-muted-foreground">{entry.registered_at}</span>
+                </div>
+                <div className="truncate font-mono text-muted-foreground">{entry.program}</div>
+                {entry.args.length > 0 ? (
+                  <div className="truncate font-mono text-muted-foreground">{entry.args.join(" ")}</div>
+                ) : null}
+                {entry.env_keys.length > 0 ? (
+                  <div className="truncate font-mono text-muted-foreground">
+                    <span>{t("settings.sections.mcp.registeredEnvKeys")}</span>{" "}
+                    <span>{entry.env_keys.join(", ")}</span>
+                  </div>
+                ) : null}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="mcp-registered-revoke"
+                onClick={() => onRevoke(entry)}
+              >
+                {t("settings.sections.mcp.registeredRevoke")}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }

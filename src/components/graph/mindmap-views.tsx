@@ -168,6 +168,7 @@ export function MindMapGraphView({ mindMap, onNodeClick }: { mindMap: MindMapNod
 }
 
 export function ZoomControls() {
+  const { t } = useTranslation()
   const sigma = useSigma()
 
   return (
@@ -176,8 +177,8 @@ export function ZoomControls() {
         variant="outline"
         size="icon"
         className="h-7 w-7 bg-background/80 backdrop-blur-sm"
-        title="放大"
-        aria-label="放大"
+        title={t("graph.zoomIn")}
+        aria-label={t("graph.zoomIn")}
         onClick={() => {
           const camera = sigma.getCamera()
           camera.animatedZoom({ duration: 200 })
@@ -189,8 +190,8 @@ export function ZoomControls() {
         variant="outline"
         size="icon"
         className="h-7 w-7 bg-background/80 backdrop-blur-sm"
-        title="缩小"
-        aria-label="缩小"
+        title={t("graph.zoomOut")}
+        aria-label={t("graph.zoomOut")}
         onClick={() => {
           const camera = sigma.getCamera()
           camera.animatedUnzoom({ duration: 200 })
@@ -202,8 +203,8 @@ export function ZoomControls() {
         variant="outline"
         size="icon"
         className="h-7 w-7 bg-background/80 backdrop-blur-sm"
-        title="重置视图"
-        aria-label="重置视图"
+        title={t("graph.resetView")}
+        aria-label={t("graph.resetView")}
         onClick={() => {
           const camera = sigma.getCamera()
           camera.animatedReset({ duration: 300 })

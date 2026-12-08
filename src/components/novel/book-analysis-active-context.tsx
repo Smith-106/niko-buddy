@@ -20,13 +20,15 @@ export function BookAnalysisActiveContext({ enabledStyle, bindings }: BookAnalys
         <section className="rounded-lg border bg-primary/5 p-3">
           <div className="flex items-center gap-2 text-sm font-medium">
             <Sparkles className="h-4 w-4 text-primary" />
-            启用文风
+            {t("bookAnalysis.activeContext.enabledStyleTitle")}
           </div>
           {enabledStyle ? (
             <>
-              <div className="mt-2 text-sm">{enabledStyle.sourceBook} · 文风</div>
+              <div className="mt-2 text-sm">
+                {t("bookAnalysis.activeContext.styleSourceLabel", { book: enabledStyle.sourceBook })}
+              </div>
               <p className="mt-2 text-xs leading-5 text-muted-foreground">
-                单选规则：启用其他文风会自动替换当前文风。
+                {t("bookAnalysis.activeContext.singleStyleRuleHint")}
               </p>
             </>
           ) : (
@@ -36,7 +38,7 @@ export function BookAnalysisActiveContext({ enabledStyle, bindings }: BookAnalys
         <section className="rounded-lg border p-3">
           <div className="flex items-center gap-2 text-sm font-medium">
             <Link2 className="h-4 w-4 text-primary" />
-            角色绑定
+            {t("bookAnalysis.activeContext.characterBindingsTitle")}
           </div>
           <div className="mt-3 space-y-2">
             {bindings.length === 0 ? (
@@ -44,7 +46,7 @@ export function BookAnalysisActiveContext({ enabledStyle, bindings }: BookAnalys
             ) : (
               bindings.map((binding) => (
                 <div key={`${binding.characterName}-${binding.auraId}`} className="rounded-md bg-muted/40 px-3 py-2 text-xs">
-                  {binding.characterName} → {binding.auraName || "未知角色技能"}
+                  {binding.characterName} → {binding.auraName || t("bookAnalysis.activeContext.unknownAuraName")}
                 </div>
               ))
             )}

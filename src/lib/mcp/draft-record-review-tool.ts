@@ -10,52 +10,41 @@
  * 绝不在 `status.json` 未初始化时另建第二份状态文件。
  */
 
-import { emptyDecisionGates, externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, recordDraftAdoptionGate, type DeepChapterDecisionGate, type DeepChapterDecisionGates, type DeepChapterGateVerdict } from "@/lib/novel/chapter"
-import { DRAFTS_DIR, buildNextStatus, createNovelSessionId, isActiveChatDeepChapterSession, updateNovelSessionStatus, type ChapterDraft, type DraftGateStatus, type ExternalDraftStatusEntry, type NovelDraftStatus, type NovelSessionStatus, type NovelSessionStatusMutator } from "@/lib/novel/control-plane"
+import { externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, recordDraftAdoptionGate, type DeepChapterDecisionGates, type DeepChapterGateVerdict } from "@/lib/novel/chapter"
+import { DRAFTS_DIR, buildNextStatus, createNovelSessionId, isActiveChatDeepChapterSession, updateNovelSessionStatus, type ChapterDraft, type ExternalDraftStatusEntry, type NovelDraftStatus, type NovelSessionStatus, type NovelSessionStatusMutator } from "@/lib/novel/control-plane"
 import { evaluateDraftAutoArm } from "@/lib/novel/director"
-import { applyDraftAutoArmPatch, assertAutoArmPatchNeverAccepts, buildDraftAutoArmPatch, buildDraftAutoArmRecord, type DraftAutoArmStatus, type GateRunStatus } from "@/lib/novel/governance"
+import { applyDraftAutoArmPatch, assertAutoArmPatchNeverAccepts, buildDraftAutoArmPatch, buildDraftAutoArmRecord, type DraftAutoArmStatus } from "@/lib/novel/governance"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
-import { SIX_REVIEW_DIMENSION_ORDER, type DimensionReviewResult, type NovelReviewResult, type SixReviewDimensionKey } from "@/lib/novel/review"
+import type { NovelReviewResult, SixReviewDimensionKey } from "@/lib/novel/review"
 import {
   runMechanicalGateForMcp,
   type MechanicalGateCompactReport,
   type MechanicalGateInput,
 } from "./mechanical-gate"
+import { projectRoot } from "./workflow-draft-shared"
 import {
-  DRAFT_ID_PATTERN,
-  SHA256_HEX_PATTERN,
-  assertObjectParams,
-  assertProjectPath,
-  projectRoot,
-} from "./workflow-draft-shared"
+  MAX_DRAFT_REVIEW_BLOCKING_ISSUE_CHARS,
+  buildGateEntryFromInput,
+  buildReviewWorkflowHint,
+  mergeRecordedDimensionResults,
+  normalizePartialDraftStatus,
+  parseDraftRecordReviewInput,
+  resolveNextAdoptionGateStatus,
+  resolveRecordedOverallVerdict,
+  toGateRunStatus,
+  toQualityAutoArmGateRunStatus,
+  type BinaryReviewGateInput,
+  type DraftRecordReviewStatusJsonReason,
+  type DraftReviewGates,
+  type QualityReviewGateInput,
+} from "./draft-record-review-helpers"
 
-export const MAX_DRAFT_REVIEW_BLOCKING_ISSUE_CHARS = 1_000
-
-const DRAFT_RECORD_REVIEW_KEYS = new Set([
-  "draftId",
-  "expectedSha256",
-  "gates",
-  "overallScore",
-  "dimensionScores",
-  "summary",
-  "blockingIssues",
-  "reviewerRole",
-  "autoArmEnabled",
-])
-const RECORD_REVIEW_GATE_KEYS = new Set(["consistency", "anti_ai", "quality"])
-const BINARY_GATE_INPUTS = new Set(["pass", "fail", "not_evaluated"])
-const QUALITY_GATE_INPUTS = new Set(["pass", "fail", "warning", "not_evaluated"])
-const SIX_DIMENSION_SET: ReadonlySet<string> = new Set(SIX_REVIEW_DIMENSION_ORDER)
-
-export type BinaryReviewGateInput = "pass" | "fail" | "not_evaluated"
-export type QualityReviewGateInput = "pass" | "fail" | "warning" | "not_evaluated"
-export type DraftRecordReviewStatusJsonReason =
-  | "status_json_not_initialized"
-  | "initialized_for_draft"
-  | "updated_matching_draft"
-  | "rebound_external_draft"
-  | "updated_external_draft_state"
-  | "draft_id_mismatch"
+export {
+  MAX_DRAFT_REVIEW_BLOCKING_ISSUE_CHARS,
+  type BinaryReviewGateInput,
+  type DraftRecordReviewStatusJsonReason,
+  type QualityReviewGateInput,
+}
 
 export interface DraftRecordReviewDeps {
   listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
@@ -108,149 +97,6 @@ export interface DraftRecordReviewResult {
   workflowHint: string
 }
 
-function toGateRunStatus(value: BinaryReviewGateInput): GateRunStatus | undefined {
-  if (value === "pass") return "pass"
-  if (value === "fail") return "fail"
-  return undefined
-}
-
-function toQualityAutoArmGateRunStatus(value: QualityReviewGateInput): GateRunStatus | undefined {
-  // Watchlist #6：evaluateDraftAutoArm / DRAFT_AUTO_ARM_SCHEMA.gateSnapshot 仅允许 pass|fail|not_evaluated；
-  // quality === "warning" 映射为 "pass"（P2 warning 不挡 auto-arm），同时在 decision_gates.quality 保留 verdict="warning"。
-  if (value === "pass" || value === "warning") return "pass"
-  if (value === "fail") return "fail"
-  return undefined
-}
-
-function resolveRecordedOverallVerdict(gates: {
-  consistency: BinaryReviewGateInput
-  anti_ai: BinaryReviewGateInput
-  quality: QualityReviewGateInput
-}): { overallVerdict: DeepChapterGateVerdict; blockingGate: "consistency" | "anti_ai" | null } {
-  // 硬约束：Consistency(P0) > Anti-AI(P1) > Quality(P2)；P2 永不覆盖 P0/P1 失败。
-  if (gates.consistency === "fail") {
-    return { overallVerdict: "fail", blockingGate: "consistency" }
-  }
-  if (gates.anti_ai === "fail") {
-    return { overallVerdict: "fail", blockingGate: "anti_ai" }
-  }
-  if (gates.quality === "fail") {
-    return { overallVerdict: "fail", blockingGate: null }
-  }
-  if (gates.consistency === "not_evaluated" || gates.anti_ai === "not_evaluated") {
-    return { overallVerdict: "pending", blockingGate: null }
-  }
-  if (gates.quality === "warning") {
-    return { overallVerdict: "warning", blockingGate: null }
-  }
-  if (gates.quality === "not_evaluated") {
-    return { overallVerdict: "pending", blockingGate: null }
-  }
-  return { overallVerdict: "pass", blockingGate: null }
-}
-
-function buildGateEntryFromInput(
-  existing: DeepChapterDecisionGate | undefined,
-  verdictInput: QualityReviewGateInput,
-  recordedAt: string,
-  repairSuggestions: string[],
-  mechanicalFindings: NovelReviewResult[] = [],
-): DeepChapterDecisionGate {
-  const base: DeepChapterDecisionGate = existing
-    ? {
-        ...existing,
-        findings: [...existing.findings],
-        repair_suggestions: [...existing.repair_suggestions],
-      }
-    : emptyDecisionGates().consistency
-
-  if (verdictInput === "pass") {
-    return {
-      ...base,
-      status: "passed",
-      verdict: "pass",
-      findings: [],
-      repair_suggestions: [],
-      updated_at: recordedAt,
-      manual_review_required: undefined,
-    }
-  }
-  if (verdictInput === "warning") {
-    return {
-      ...base,
-      status: "passed",
-      verdict: "warning",
-      findings: base.findings.filter((f) => f.severity !== "error"),
-      repair_suggestions: repairSuggestions.length > 0 ? repairSuggestions : [],
-      updated_at: recordedAt,
-      manual_review_required: undefined,
-    }
-  }
-  if (verdictInput === "fail") {
-    return {
-      ...base,
-      status: "failed",
-      verdict: "fail",
-      findings: mechanicalFindings.length > 0 ? mechanicalFindings : base.findings,
-      repair_suggestions: repairSuggestions.length > 0 ? repairSuggestions : base.repair_suggestions,
-      updated_at: recordedAt,
-    }
-  }
-  return {
-    ...base,
-    status: "pending",
-    verdict: "pending",
-    updated_at: recordedAt,
-  }
-}
-
-function mergeRecordedDimensionResults(
-  existing: NovelSessionStatus["dimension_results"],
-  scores: Partial<Record<SixReviewDimensionKey, number>>,
-  summary: string | null,
-): NonNullable<NovelSessionStatus["dimension_results"]> {
-  const merged: NonNullable<NovelSessionStatus["dimension_results"]> = { ...(existing ?? {}) }
-  for (const key of SIX_REVIEW_DIMENSION_ORDER) {
-    const score = scores[key]
-    if (score === undefined) continue
-    const prev = merged[key]
-    const entry: DimensionReviewResult = prev
-      ? {
-          ...prev,
-          score,
-          ...(summary ? { summary } : {}),
-        }
-      : {
-          dimensionKey: key,
-          score,
-          status: score >= 8 ? "pass" : score >= 6 ? "medium" : "high",
-          summary: summary ?? "",
-          thinking: "",
-          issues: [],
-        }
-    merged[key] = entry
-  }
-  return merged
-}
-
-interface DraftReviewGates {
-  consistency: BinaryReviewGateInput
-  anti_ai: BinaryReviewGateInput
-  quality: QualityReviewGateInput
-}
-
-interface ParsedDraftReviewInput {
-  draftId: string
-  expectedSha256: string
-  gates: DraftReviewGates
-  overallScore: number | null
-  dimensionScores: Partial<Record<SixReviewDimensionKey, number>> | null
-  summary: string | null
-  blockingIssues: string[]
-  reviewerRole: string
-  autoArmEnabled: boolean
-}
-
 interface DraftReviewMechanicalOverrideOutcome {
   effectiveGates: DraftReviewGates
   effectiveBlockingIssues: string[]
@@ -284,167 +130,6 @@ interface DraftReviewStatusMutationContext {
   autoArmRecord: ReturnType<typeof buildDraftAutoArmRecord>
   autoArmPatch: ReturnType<typeof buildDraftAutoArmPatch>
   statusOutcome: DraftReviewStatusOutcome
-}
-
-function parseDraftReviewGates(rawGatesParam: unknown, toolName: string): DraftReviewGates {
-  if (!rawGatesParam || typeof rawGatesParam !== "object" || Array.isArray(rawGatesParam)) {
-    throw new Error(`${toolName} 需要对象参数 gates（含 consistency / anti_ai / 可选 quality）`)
-  }
-  const rawGates = rawGatesParam as Record<string, unknown>
-  for (const key of Object.keys(rawGates)) {
-    if (!RECORD_REVIEW_GATE_KEYS.has(key)) {
-      throw new Error(`${toolName} 的 gates 包含未知键：${key}`)
-    }
-  }
-  if (typeof rawGates.consistency !== "string" || !BINARY_GATE_INPUTS.has(rawGates.consistency)) {
-    throw new Error(`${toolName} 的 gates.consistency 必须是 pass | fail | not_evaluated`)
-  }
-  if (typeof rawGates.anti_ai !== "string" || !BINARY_GATE_INPUTS.has(rawGates.anti_ai)) {
-    throw new Error(`${toolName} 的 gates.anti_ai 必须是 pass | fail | not_evaluated`)
-  }
-  let qualityGate: QualityReviewGateInput = "not_evaluated"
-  if (rawGates.quality !== undefined) {
-    if (typeof rawGates.quality !== "string" || !QUALITY_GATE_INPUTS.has(rawGates.quality)) {
-      throw new Error(`${toolName} 的 gates.quality 必须是 pass | fail | warning | not_evaluated`)
-    }
-    qualityGate = rawGates.quality as QualityReviewGateInput
-  }
-  return {
-    consistency: rawGates.consistency as BinaryReviewGateInput,
-    anti_ai: rawGates.anti_ai as BinaryReviewGateInput,
-    quality: qualityGate,
-  }
-}
-
-function parseDraftReviewScoresAndMeta(
-  params: Record<string, unknown>,
-  toolName: string,
-  callerProfile?: string,
-) {
-  let overallScore: number | null = null
-  if (params.overallScore !== undefined) {
-    if (
-      typeof params.overallScore !== "number"
-      || !Number.isFinite(params.overallScore)
-      || params.overallScore < 0
-      || params.overallScore > 10
-    ) {
-      throw new Error(`${toolName} 的 overallScore 必须是 0..10 的有限数字`)
-    }
-    overallScore = params.overallScore
-  }
-
-  let dimensionScores: Partial<Record<SixReviewDimensionKey, number>> | null = null
-  if (params.dimensionScores !== undefined) {
-    if (
-      !params.dimensionScores
-      || typeof params.dimensionScores !== "object"
-      || Array.isArray(params.dimensionScores)
-    ) {
-      throw new Error(`${toolName} 的 dimensionScores 必须是对象`)
-    }
-    const parsedScores: Partial<Record<SixReviewDimensionKey, number>> = {}
-    for (const [key, val] of Object.entries(params.dimensionScores as Record<string, unknown>)) {
-      if (!SIX_DIMENSION_SET.has(key)) {
-        throw new Error(
-          `${toolName} 的 dimensionScores 包含非法维度键：${key}（合法值只能来自 SIX_REVIEW_DIMENSION_ORDER：${SIX_REVIEW_DIMENSION_ORDER.join(", ")}）`,
-        )
-      }
-      if (typeof val !== "number" || !Number.isFinite(val) || val < 0 || val > 10) {
-        throw new Error(`${toolName} 的 dimensionScores.${key} 必须是 0..10 的有限数字`)
-      }
-      parsedScores[key as SixReviewDimensionKey] = val
-    }
-    dimensionScores = parsedScores
-  }
-
-  let summary: string | null = null
-  if (params.summary !== undefined) {
-    if (typeof params.summary !== "string") {
-      throw new Error(`${toolName} 的 summary 必须是字符串`)
-    }
-    if (params.summary.length > 4000) {
-      throw new Error(`${toolName} 的 summary 超过 4000 字符上限`)
-    }
-    summary = params.summary.trim() || null
-  }
-
-  let blockingIssues: string[] = []
-  if (params.blockingIssues !== undefined) {
-    if (!Array.isArray(params.blockingIssues) || params.blockingIssues.length > 50) {
-      throw new Error(`${toolName} 的 blockingIssues 必须是长度 <= 50 的字符串数组`)
-    }
-    blockingIssues = params.blockingIssues.map((item, idx) => {
-      if (
-        typeof item !== "string"
-        || !item.trim()
-        || item.length > MAX_DRAFT_REVIEW_BLOCKING_ISSUE_CHARS
-      ) {
-        throw new Error(
-          `${toolName} 的 blockingIssues[${idx}] 必须是 1..${MAX_DRAFT_REVIEW_BLOCKING_ISSUE_CHARS} 字符的非空字符串`,
-        )
-      }
-      return item.trim()
-    })
-  }
-
-  let reviewerRole = "reviewer"
-  if (params.reviewerRole !== undefined) {
-    if (
-      typeof params.reviewerRole !== "string"
-      || !params.reviewerRole.trim()
-      || params.reviewerRole.length > 64
-    ) {
-      throw new Error(`${toolName} 的 reviewerRole 必须是 1..64 字符的非空字符串`)
-    }
-    reviewerRole = params.reviewerRole.trim()
-  }
-
-  if (
-    typeof callerProfile === "string"
-    && callerProfile !== "reviewer"
-    && callerProfile !== "full-legacy"
-  ) {
-    throw new Error(
-      `REVIEWER_ROLE_FORBIDDEN: draft.record_review 仅允许以 reviewer 或 full-legacy MCP 档位写入（当前档位：${callerProfile}，reviewerRole="${reviewerRole}"）`,
-    )
-  }
-
-  let autoArmEnabled = true
-  if (params.autoArmEnabled !== undefined) {
-    if (typeof params.autoArmEnabled !== "boolean") {
-      throw new Error(`${toolName} 的 autoArmEnabled 必须是 boolean`)
-    }
-    autoArmEnabled = params.autoArmEnabled
-  }
-
-  return { overallScore, dimensionScores, summary, blockingIssues, reviewerRole, autoArmEnabled }
-}
-
-function parseDraftRecordReviewInput(
-  projectPath: string,
-  params: Record<string, unknown>,
-  depsOverrides?: Partial<DraftRecordReviewDeps>,
-): ParsedDraftReviewInput {
-  const toolName = "draft.record_review"
-  assertProjectPath(projectPath, toolName)
-  assertObjectParams(params, DRAFT_RECORD_REVIEW_KEYS, toolName)
-
-  const rawDraftId = params.draftId
-  if (typeof rawDraftId !== "string" || !DRAFT_ID_PATTERN.test(rawDraftId.trim())) {
-    throw new Error(`${toolName} 需要合法的 draftId（1-128 位字母、数字、下划线或连字符）`)
-  }
-  const draftId = rawDraftId.trim()
-
-  const rawSha = params.expectedSha256
-  if (typeof rawSha !== "string" || !SHA256_HEX_PATTERN.test(rawSha.trim())) {
-    throw new Error(`${toolName} 需要合法的 64 位十六进制 expectedSha256`)
-  }
-  const expectedSha256 = rawSha.trim()
-
-  const gates = parseDraftReviewGates(params.gates, toolName)
-  const meta = parseDraftReviewScoresAndMeta(params, toolName, depsOverrides?.callerProfile)
-  return { draftId, expectedSha256, gates, ...meta }
 }
 
 async function readTargetDraftForReview(
@@ -655,13 +340,6 @@ function buildExternalStateEntryForReview(
   }
 }
 
-function normalizePartialDraftStatus(
-  isPartial: boolean | undefined,
-  status: NovelDraftStatus,
-): NovelDraftStatus {
-  return isPartial === true && status === "ready" ? "pending" : status
-}
-
 function prepareDraftBaseForAutoArm(
   base: NovelSessionStatus,
   autoArmPatch: ReturnType<typeof buildDraftAutoArmPatch>,
@@ -681,27 +359,6 @@ function resolvePartialSafeAutoArmPatch(
   return isPartial === true && autoArmPatch.draft_status === "ready"
     ? { ...autoArmPatch, draft_status: null }
     : autoArmPatch
-}
-
-function resolveNextAdoptionGateStatus(
-  draft: ChapterDraft,
-  effectiveGates: DraftReviewGates,
-  overallVerdict: DeepChapterGateVerdict,
-  draftChapterNumber: number | undefined,
-): DraftGateStatus {
-  if (draft.partial === true) return "partial"
-  if (
-    effectiveGates.consistency === "fail"
-    || effectiveGates.anti_ai === "fail"
-    || effectiveGates.quality === "fail"
-    || overallVerdict === "fail"
-  ) {
-    return "blocked"
-  }
-  if (effectiveGates.consistency === "pass" && effectiveGates.anti_ai === "pass") {
-    return draftChapterNumber !== undefined ? "passed" : "manual_review"
-  }
-  return "unassessed"
 }
 
 function detectDraftReviewStatusConflict(
@@ -975,37 +632,6 @@ function applyReviewStatusMutation(
   return rebindPrimaryDraftSlotStatus(existing, ctx, conversationId, taskId)
 }
 
-function buildReviewWorkflowHint(
-  draft: ChapterDraft,
-  armed: boolean,
-  autoArmReason: string,
-  blockingGate: "consistency" | "anti_ai" | null,
-  effectiveGates: DraftReviewGates,
-  mechanicalOverrideNotes: string[],
-  statusReason: DraftRecordReviewStatusJsonReason,
-): string {
-  const baseWorkflowHint = armed
-    ? `草稿 ${draft.id} 已记录门控通过（P0+P1 PASS，auto-arm 已就绪为 ready）。请通知用户在 Niko Buddy 应用内人工审阅并采纳；任何自动化路径均不会自动 accept。`
-    : draft.partial === true
-      ? blockingGate
-        ? `草稿 ${draft.id} 为未完成片段（partial=true），已禁止触发 auto-arm ready（仅保持 pending）；同时 ${blockingGate} 门未通过（P0 > P1 > P2，P2 不可覆盖）。请补全完整章节正文并针对失败门控调用 draft.patch 修订后重新复检。`
-        : `草稿 ${draft.id} 为未完成片段（partial=true），已禁止触发 auto-arm ready（仅保持 pending）。请补全完整章节正文后重新审阅。`
-      : blockingGate
-        ? `草稿 ${draft.id} 的 ${blockingGate} 门未通过（P0 > P1 > P2，P2 不可覆盖）。请调用 draft.patch 进行精准修订后重新复检。`
-        : effectiveGates.quality === "fail"
-          ? `草稿 ${draft.id} 的 quality 门显式未通过（overallVerdict=fail），未触发 auto-arm ready。请根据审阅建议调用 draft.patch 修订后重新复检。`
-          : `草稿 ${draft.id} 审阅结论已记录（未触发 auto-arm：${autoArmReason}）。请补齐未评估门控或继续修订。`
-  const overrideSuffix =
-    mechanicalOverrideNotes.length > 0
-      ? `（确定性机械门控已覆写：${mechanicalOverrideNotes.join("；")}）`
-      : ""
-  const statusSuffix =
-    statusReason === "updated_external_draft_state"
-      ? "（注：应用内 Chat 深章会话正在运行，本次审阅结论已隔离落盘于 status.json 的 external_draft_states，不覆盖主槽。）"
-      : ""
-  return `${baseWorkflowHint}${overrideSuffix}${statusSuffix}`
-}
-
 async function evaluateAndPersistDraftAutoArm(params: {
   projectPath: string
   draft: Awaited<ReturnType<typeof readTargetDraftForReview>>["draft"]
@@ -1069,7 +695,7 @@ export async function runDraftRecordReview(
   params: Record<string, unknown> = {},
   depsOverrides?: Partial<DraftRecordReviewDeps>,
 ): Promise<DraftRecordReviewResult> {
-  const parsed = parseDraftRecordReviewInput(projectPath, params, depsOverrides)
+  const parsed = parseDraftRecordReviewInput(projectPath, params, depsOverrides?.callerProfile)
   const deps: DraftRecordReviewDeps = {
     listDrafts: listChapterDrafts,
     updateSessionStatus: updateNovelSessionStatus,

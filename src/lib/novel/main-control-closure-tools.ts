@@ -32,7 +32,7 @@ import {
   normalizeLexicalPath,
   normalizePath,
 } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig } from "@/types/app-config"
 import type { SixReviewDimensionKey } from "./dimension-review-adapter"
 import type { ChapterDraft } from "./lifecycle-types"
@@ -420,7 +420,8 @@ export function parseIsolatedReviewLlmResponse(rawText: string): IsolatedDraftRe
   const candidate = extractJsonObjectCandidate(rawText)
   try {
     parsed = JSON.parse(candidate)
-  } catch {
+  } catch (err) {
+    logger.warn("main-control-closure-tools", "strict JSON.parse failed for review verdict, retrying with jsonrepair", { error: toErrorMessage(err) })
     parsed = JSON.parse(jsonrepair(candidate))
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -719,8 +720,9 @@ async function emitClosureTelemetry(
   try {
     const { emitClosureToolTelemetry } = await import("./pipeline-event-recorder")
     await emitClosureToolTelemetry({ projectPath, modulePath, startedAtMs, ok, detail, kind, actor, ...extra })
-  } catch {
+  } catch (err) {
     // 闭环遥测非致命
+    logger.warn("main-control-closure-tools", "emitClosureToolTelemetry failed (non-fatal)", { modulePath, error: toErrorMessage(err) })
   }
 }
 

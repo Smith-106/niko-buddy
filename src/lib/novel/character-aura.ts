@@ -65,7 +65,8 @@ export {
 export function toPinyin(text: string): string {
   try {
     return pinyin(text, { toneType: "none", type: "array" }).join("").toLowerCase()
-  } catch {
+  } catch (err) {
+    logger.warn("character-aura", "toPinyin conversion failed, fallback lowercase", { error: toErrorMessage(err) })
     return text.toLowerCase()
   }
 }
@@ -170,7 +171,8 @@ export async function loadCharacterAuraStore(projectPath: string): Promise<Chara
       customAuras: Array.isArray(parsed.customAuras) ? parsed.customAuras : [],
       bindings: Array.isArray(parsed.bindings) ? parsed.bindings : [],
     }
-  } catch {
+  } catch (err) {
+    logger.warn("character-aura", "loadCharacterAuraStore failed, fallback empty", { projectPath, error: toErrorMessage(err) })
     return { customAuras: [], bindings: [] }
   }
 }
@@ -281,7 +283,8 @@ async function buildCompressedSkillSummary(
     const skill = await loadCharacterAuraSkillDocument(aura, projectPath)
     const summary = compressMarkdownForAuraContext(skill, budget.maxSkillChars)
     if (summary) lines.push(`  - 灵魂文档压缩摘要：${summary}`)
-  } catch {
+  } catch (err) {
+    logger.warn("character-aura", "loadCharacterAuraSkillDocument failed, degrading summary", { auraId: aura.id, error: toErrorMessage(err) })
     skillReadFailed = true
   }
   const researchSummaries: string[] = []
@@ -290,7 +293,8 @@ async function buildCompressedSkillSummary(
       const document = await loadCharacterAuraResearchDocument(aura, file.fileName, projectPath)
       const summary = compressMarkdownForAuraContext(document, budget.maxResearchChars)
       if (summary) researchSummaries.push(`${file.label}：${summary}`)
-    } catch {
+    } catch (err) {
+      logger.warn("character-aura", "loadCharacterAuraResearchDocument failed, degrading summary", { auraId: aura.id, fileName: file.fileName, error: toErrorMessage(err) })
       researchReadFailed = true
     }
   }
@@ -495,8 +499,9 @@ async function readSkillFileWithFallback(filePath: string, projectPath?: string)
     normalizedProjectRoot = normalizePath(projectPath)
     try {
       return await readFile(joinPath(normalizedProjectRoot, filePath))
-    } catch {
+    } catch (err) {
       // 项目目录下未命中时，继续尝试直接路径与打包资源目录
+      logger.warn("character-aura", "project-relative skill file read failed, falling back", { filePath, error: toErrorMessage(err) })
     }
   }
   try {
@@ -588,8 +593,9 @@ async function loadExistingResearchFiles(
     try {
       const content = await readFile(joinPath(skillFolder, "references", "research", file.fileName))
       if (content.trim()) files[file.fileName] = content
-    } catch {
-      // Keep edit flow resilient when some generated research files are missing.
+    } catch (err) {
+      // 缺失部分研究文件时保持编辑流程可用
+      logger.warn("character-aura", "loadExistingResearchFiles skipped missing/unreadable file", { fileName: file.fileName, error: toErrorMessage(err) })
     }
   }
   return files

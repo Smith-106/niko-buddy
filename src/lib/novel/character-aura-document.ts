@@ -4,6 +4,7 @@
 
 import { readFile } from "@/commands/fs"
 import { getHttpFetch } from "@/lib/tauri-fetch"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { webSearch, type WebSearchResult } from "@/lib/web-search"
 import { getWikiStorePort } from "./host-port"
 import type {
@@ -25,7 +26,8 @@ export async function readCustomAuraLocalDocuments(
     try {
       const content = await readFile(path)
       importedDocuments.push({ path, content })
-    } catch {
+    } catch (err) {
+      logger.warn("character-aura-document", "readCustomAuraLocalDocuments readFile failed", { path, error: toErrorMessage(err) })
       failedDocuments.push(path)
     }
   }
@@ -42,7 +44,8 @@ export async function readCustomAuraUrls(
   let httpFetch: typeof fetch
   try {
     httpFetch = await getHttpFetch()
-  } catch {
+  } catch (err) {
+    logger.warn("character-aura-document", "getHttpFetch unavailable in readCustomAuraUrls", { error: toErrorMessage(err) })
     return { importedUrls, failedUrls: urls }
   }
   for (const url of urls) {
@@ -53,7 +56,8 @@ export async function readCustomAuraUrls(
       const content = htmlToPlainText(raw)
       if (!content) throw new Error("empty content")
       importedUrls.push({ url, content })
-    } catch {
+    } catch (err) {
+      logger.warn("character-aura-document", "fetch custom aura url failed", { url, error: toErrorMessage(err) })
       failedUrls.push(url)
     }
   }
@@ -129,7 +133,8 @@ async function readWebSearchDocuments(
   let httpFetch: typeof fetch
   try {
     httpFetch = await getHttpFetch()
-  } catch {
+  } catch (err) {
+    logger.warn("character-aura-document", "getHttpFetch unavailable in readWebSearchDocuments", { error: toErrorMessage(err) })
     return { importedSearchDocuments, failedSearchUrls: results.map((result) => result.url) }
   }
 
@@ -148,7 +153,8 @@ async function readWebSearchDocuments(
         snippet: result.snippet,
         content,
       })
-    } catch {
+    } catch (err) {
+      logger.warn("character-aura-document", "fetch web search document failed", { url: result.url, error: toErrorMessage(err) })
       failedSearchUrls.push(result.url)
     }
   }

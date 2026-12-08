@@ -39,14 +39,14 @@ export function ChapterEmptyState({ recentChapters, onSelectChapter }: ChapterEm
   // 大纲库 / 回收站复用同一预览区：空态文案按所在视图说清「这里该点什么」，不再一律提示章节。
   const variant = activeView === "sources" ? "outline" : activeView === "trash" ? "trash" : "chapter"
   const title = variant === "outline"
-    ? t("preview.emptyState.outlineTitle", { defaultValue: "还没有打开大纲" })
+    ? t("preview.emptyState.outlineTitle")
     : variant === "trash"
-      ? t("preview.emptyState.trashTitle", { defaultValue: "还没有选中回收站里的内容" })
+      ? t("preview.emptyState.trashTitle")
       : t("preview.emptyState.title")
   const hint = variant === "outline"
-    ? t("preview.emptyState.outlineHint", { defaultValue: "在左侧「大纲」面板点一份大纲查看；也可以点上方「生成大纲」让 AI 起草。" })
+    ? t("preview.emptyState.outlineHint")
     : variant === "trash"
-      ? t("preview.emptyState.trashHint", { defaultValue: "在左侧回收站列表点一项即可预览，确认后再恢复或彻底删除。" })
+      ? t("preview.emptyState.trashHint")
       : t("preview.emptyState.hint")
 
   return (
@@ -107,13 +107,13 @@ export function ChapterEmptyState({ recentChapters, onSelectChapter }: ChapterEm
             className="inline-flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
             <Network className="h-3.5 w-3.5 shrink-0" />
-            <span>{t("preview.emptyState.viewGraph", { defaultValue: "去看看图谱" })}</span>
+            <span>{t("preview.emptyState.viewGraph")}</span>
           </button>
         </div>
 
         {!project ? (
           <div className="text-xs text-muted-foreground">
-            {t("preview.emptyState.noProjectHint", { defaultValue: "还没有打开项目，可以先看看图谱了解结构" })}
+            {t("preview.emptyState.noProjectHint")}
           </div>
         ) : null}
 

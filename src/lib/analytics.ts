@@ -11,6 +11,7 @@
 import { getStore } from "@/lib/web-store"
 import { isTauri } from "@/lib/platform"
 import { assertSafeUrl, getHttpFetch, getTauriPluginFetch } from "@/lib/tauri-fetch"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 const DEFAULT_ANALYTICS_URL = "https://niko-buddy-analytics.niko-buddy.workers.dev"
 
@@ -67,7 +68,8 @@ export async function isAnalyticsEnabled(): Promise<boolean> {
   try {
     const store = await getStore()
     return (await store.get<boolean>(ANALYTICS_ENABLED_KEY)) === true
-  } catch {
+  } catch (err) {
+    logger.warn("analytics", "isAnalyticsEnabled read failed, fallback false", { error: toErrorMessage(err) })
     return false
   }
 }
@@ -105,7 +107,7 @@ export async function setAnalyticsEnabled(enabled: boolean): Promise<void> {
     }
   })
   // 前一步写入失败时仅吞掉链本身错误以维持后续队列可执行，调用方仍通过 await nextOp 收到原始 reject
-  setOpChain = nextOp.catch(() => undefined)
+  setOpChain = nextOp.catch((err) => { logger.warn("analytics", "setAnalyticsEnabled queue step failed", { error: toErrorMessage(err) }); return undefined })
   await nextOp
   await initPromise
 }
@@ -123,8 +125,9 @@ async function getDeviceUUID(): Promise<string> {
     const uuid = crypto.randomUUID()
     await store.set(DEVICE_UUID_KEY, uuid)
     return uuid
-  } catch {
+  } catch (err) {
     // 降级：每次生成新的（会多计一个用户，但不影响在线数）
+    logger.warn("analytics", "getDeviceUUID failed, generating ephemeral UUID", { error: toErrorMessage(err) })
     return crypto.randomUUID()
   }
 }
@@ -160,8 +163,9 @@ async function sendAnalytics(
         body: JSON.stringify({ uuid }),
       })
     }
-  } catch {
-    // 静默失败，不影响软件使用
+  } catch (err) {
+    // 上报失败不阻断软件使用，记录告警便于排查
+    logger.warn("analytics", "sendAnalytics failed (non-fatal)", { endpoint, error: toErrorMessage(err) })
   }
 }
 
@@ -211,13 +215,15 @@ export async function initAnalytics(): Promise<void> {
         try {
           assertSafeUrl(closeUrl)
           navigator.sendBeacon(closeUrl, blob)
-        } catch {
-          // 拦截不安全遥测地址，静默忽略以免阻塞卸载
+        } catch (err) {
+          // 拦截不安全遥测地址，仅记录告警以免阻塞卸载
+          logger.warn("analytics", "sendBeacon close failed (non-fatal)", { error: toErrorMessage(err) })
         }
       }
       window.addEventListener("beforeunload", beforeUnloadHandler)
     }
-  } catch {
+  } catch (err) {
     // 整个统计模块失败也不影响软件运行
+    logger.warn("analytics", "initAnalytics failed (non-fatal)", { error: toErrorMessage(err) })
   }
 }

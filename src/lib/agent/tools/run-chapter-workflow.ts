@@ -4,7 +4,7 @@ import { decideDraftAdoptionGate, writeDraft as defaultWriteDraft, type DeepChap
 import { saveConfirmedPlan, type DraftGateStatus } from "@/lib/novel/control-plane"
 import { getWikiStorePort } from "@/lib/novel/host-port"
 import { loadWorkflowConfig, resolveEffectiveWorkflowNovelConfig, type ConsensusTrace, type StageJournalRuntime } from "@/lib/novel/pipeline"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import i18n from "@/i18n"
 import type { AgentActivityEvent, AgentToolEvent, Tool, ToolExecutionContext } from "../types"
 
@@ -289,7 +289,7 @@ async function resolveWorkflowExecutionSetup(
     ? options.getNovelConfig()
     : getWikiStorePort().getState().novelConfig
   const workflowConfig = options.projectPath
-    ? await loadWorkflowConfig(options.projectPath).catch(() => null)
+    ? await loadWorkflowConfig(options.projectPath).catch((err) => { logger.warn("run-chapter-workflow", "loadWorkflowConfig failed, fallback null", { error: toErrorMessage(err) }); return null })
     : null
   // DEBT-20261108-01 + W4-03：先应用项目级 .novel/workflow-config.json 覆写，
   // 再尊重显式 workflowMode（两者均缺省/standard 时原引用直通，P0 Consistency 不可关闭）。

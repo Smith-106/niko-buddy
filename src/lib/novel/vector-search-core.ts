@@ -7,6 +7,7 @@ import { flattenMdFilesBase, isDraftChapterFile } from "./chapter-utils"
 import { sanitizeEntitySlug } from "./entity-slug"
 import { VECTOR_WIKI_DIRS } from "./vector-wiki-dirs"
 import { parseFrontmatter } from "@/lib/frontmatter"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export { VECTOR_WIKI_DIRS } from "./vector-wiki-dirs"
 
@@ -87,7 +88,7 @@ function createWikiPathProber(): (tryPath: string) => Promise<ProbedFile | null>
     if (cached) return cached
     const task = readFile(tryPath)
       .then((content) => ({ path: tryPath, content }))
-      .catch(() => null)
+      .catch((err) => { logger.warn("vector-search-core", "probe readFile failed, fallback null", { tryPath, error: toErrorMessage(err) }); return null })
     probeCache.set(tryPath, task)
     return task
   }
@@ -144,8 +145,9 @@ async function buildWikiStemIndex(
         if (numericAlias) register(numericAlias, file.path, dirs.length + 2)
       }
     }
-  } catch {
+  } catch (err) {
     // listDirectory 不可用或不可读 → 返回空索引，回退既有路径探测逻辑
+    logger.warn("vector-search-core", "buildWikiStemIndex listDirectory failed, fallback empty", { projectPath: pp, error: toErrorMessage(err) })
   }
   return index
 }
@@ -162,8 +164,9 @@ async function buildChapterFallbackIndex(pp: string): Promise<Map<string, string
       const numericAlias = stem.match(/^chapter-(\d{3,})$/i)?.[1]
       if (numericAlias && !index.has(numericAlias)) index.set(numericAlias, file.path)
     }
-  } catch {
+  } catch (err) {
     // wiki/chapters 目录不存在或不可读 → 返回空索引，不影响主探测
+    logger.warn("vector-search-core", "buildChapterFallbackIndex listDirectory failed, fallback empty", { projectPath: pp, error: toErrorMessage(err) })
   }
   return index
 }
@@ -273,7 +276,8 @@ export async function runVectorSearchShared(
       }),
     )
     return probed.filter((h): h is VectorSearchProbeHit => h !== null)
-  } catch {
+  } catch (err) {
+    logger.warn("vector-search-core", "runVectorSearchShared failed, fallback empty", { projectPath: pp, error: toErrorMessage(err) })
     return []
   }
 }

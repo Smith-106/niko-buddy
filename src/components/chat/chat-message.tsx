@@ -27,6 +27,7 @@ import { ErrorBoundary } from "@/components/error-boundary"
 import { canContinueUnfinishedDeepChapter } from "@/lib/chat/resume"
 import { getCopyableAssistantContent } from "@/lib/chat-copy-content"
 import { parseAgentResponse } from "@/lib/novel"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 interface ChatMessageProps {
   message: DisplayMessage
@@ -355,8 +356,8 @@ function CopyButton({ content }: { content: string }) {
       await navigator.clipboard.writeText(clean)
       if (!mountedRef.current) return
       setCopyState("copied")
-    } catch {
-      if (!mountedRef.current) return
+    } catch (err) {
+      logger.warn("ChatMessage", "copy assistant content failed", { error: toErrorMessage(err) }); if (!mountedRef.current) return
       setCopyState("failed")
     }
     scheduleReset()
@@ -496,8 +497,8 @@ export async function readFirstExistingCandidate(
       try {
         const text = await readFile(candidate)
         return { index, path: candidate, text }
-      } catch {
-        return null
+      } catch (err) {
+        logger.warn("ChatMessage", "readFirstExistingCandidate miss", { candidate, error: toErrorMessage(err) }); return null
       }
     }),
   )
@@ -1104,8 +1105,8 @@ function WikiLink({ pageName, children }: { pageName: string; children: React.Re
             setExists(true)
           }
           return
-        } catch {
-          // try next
+        } catch (err) {
+          logger.warn("ChatMessage", "wiki link candidate probe miss", { path, error: toErrorMessage(err) })
         }
       }
       if (!cancelled) setExists(false)
@@ -1121,8 +1122,8 @@ function WikiLink({ pageName, children }: { pageName: string; children: React.Re
       setSelectedFile(resolvedPath.current)
       setFileContent(content)
       setActiveView("wiki")
-    } catch {
-      // ignore
+    } catch (err) {
+      logger.warn("ChatMessage", "open resolved wiki link failed", { path: resolvedPath.current, error: toErrorMessage(err) })
     }
   }, [setSelectedFile, setFileContent, setActiveView])
 

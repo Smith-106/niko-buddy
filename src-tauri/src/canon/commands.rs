@@ -40,7 +40,8 @@
 //!     `canon_query_episodes` / `canon_get_revision` /
 //!     `canon_save_divergence_trace`（清单见 lib.rs invoke_handler）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::State;
@@ -58,11 +59,10 @@ use crate::canon::types::{CanonEdgeFilter, CanonEntity, CanonEpisode, SupersedeR
 pub(crate) use super::commands_core::{
     canon_facts_known_by_impl, canon_get_revision_impl, canon_ingest_episode_impl,
     canon_load_divergence_trace_impl, canon_query_batch_impl, canon_query_episodes_impl,
-    canon_query_impl, canon_save_divergence_trace_impl,
-    canon_search_with_budget_and_embedding_impl, canon_supersede_edges_impl,
-    canon_upsert_entities_impl, CanonFactsKnownByResponse, CanonQueryBatchResponse,
-    CanonQueryEpisodesResponse, CanonQueryResponse, CanonSearchHit, CanonSearchResponse,
-    CanonSupersedeResponse, CanonUpsertEntitiesResponse, CanonWriteResponse,
+    canon_query_impl, canon_save_divergence_trace_impl, canon_search_with_pov_impl,
+    canon_supersede_edges_impl, canon_upsert_entities_impl, CanonFactsKnownByResponse,
+    CanonQueryBatchResponse, CanonQueryEpisodesResponse, CanonQueryResponse, CanonSearchHit,
+    CanonSearchResponse, CanonSupersedeResponse, CanonUpsertEntitiesResponse, CanonWriteResponse,
 };
 #[cfg(test)]
 use super::commands_core::{canon_search_impl, canon_search_with_budget_impl};
@@ -144,6 +144,29 @@ pub(crate) fn normalize_project_key(project_id: &str) -> String {
 /// 每项目累计写入次数达到此阈值后触发一次 best-effort `compact_tables()`。
 pub(crate) const COMPACTION_WRITE_THRESHOLD: u64 = 100;
 
+/// `CanonCommandState` 各按项目索引映射的最大常驻项目数（与 `vectorstore_ann` / `CANON_STORE_CACHE` 对齐）。
+pub(crate) const MAX_CANON_STATE_PROJECTS: usize = 32;
+
+/// 确定性 LRU 淘汰辅助：当插入新键且映射已达上限时，淘汰最久未访问（同序按 key 字典序）且允许淘汰的条目。
+fn evict_lru_map_entry<V>(
+    map: &mut HashMap<String, V>,
+    max_entries: usize,
+    incoming_key: &str,
+    seq_of: impl Fn(&V) -> u64,
+    can_evict: impl Fn(&V) -> bool,
+) -> Option<String> {
+    if map.contains_key(incoming_key) || map.len() < max_entries {
+        return None;
+    }
+    let victim = map
+        .iter()
+        .filter(|(k, v)| k.as_str() != incoming_key && can_evict(v))
+        .min_by(|(ka, va), (kb, vb)| seq_of(va).cmp(&seq_of(vb)).then_with(|| ka.cmp(kb)))
+        .map(|(k, _)| k.clone())?;
+    map.remove(&victim);
+    Some(victim)
+}
+
 /// T13 命令管理的进程级状态：每项目 revision 计数 + 每项目写锁 + 写计数压实桶。
 ///
 /// - `revisions`：canon revision 计数（ingest/supersede 自增；读路径返回当前值
@@ -216,60 +239,95 @@ impl ProjectSearchCache {
     }
 }
 
+type ProjectLockEntry = (Arc<AsyncMutex<()>>, u64);
+type ProjectLockMap = HashMap<String, ProjectLockEntry>;
+
 #[derive(Default)]
 pub struct CanonCommandState {
-    /// 每项目 canon revision（ingest/supersede 自增）。
-    revisions: Mutex<HashMap<String, u64>>,
-    /// 已从 store 加载 revision 的项目集（延迟加载标记）。
-    loaded: Mutex<HashSet<String>>,
-    /// 每项目单实例写锁（写路径串行化）。
-    project_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
-    /// 每项目累计成功写入次数（T5 叶锁，仅用于触发周期性 compaction）。
-    write_counts: Mutex<HashMap<String, u64>>,
-    /// S2-PR3：每项目混合检索缓存（包装 `CanonQueryCache`，按 `(project, revision)` 自动失效）。
+    /// 单调递增 LRU 访问序号（无锁原子递增，不引入额外锁序依赖）。
+    access_seq: AtomicU64,
+    /// 每项目 canon revision 及最近访问序号（ingest/supersede 自增；容量上限 `MAX_CANON_STATE_PROJECTS`）。
+    revisions: Mutex<HashMap<String, (u64, u64)>>,
+    /// 已从 store 加载 revision 的项目及最近访问序号（延迟加载标记；与 `revisions` 同向淘汰）。
+    loaded: Mutex<HashMap<String, u64>>,
+    /// 每项目单实例写锁及最近访问序号（写路径串行化；仅淘汰无外部引用的空闲锁）。
+    project_locks: Mutex<ProjectLockMap>,
+    /// 每项目累计成功写入次数及最近访问序号（T5 叶锁，仅用于触发周期性 compaction）。
+    write_counts: Mutex<HashMap<String, (u64, u64)>>,
+    /// S2-PR3：每项目混合检索缓存及最近访问序号（包装 `CanonQueryCache`，按 `(project, revision)` 自动失效）。
     /// 独立叶锁，绝不与 `loaded`/`revisions`/`project_locks`/`write_counts` 嵌套或跨 `.await` 持有（守 A8）。
-    query_caches: Mutex<HashMap<String, ProjectSearchCache>>,
+    query_caches: Mutex<HashMap<String, (ProjectSearchCache, u64)>>,
     /// 单测用压实阈值覆写（0 表示使用默认 `COMPACTION_WRITE_THRESHOLD`）。
     #[cfg(test)]
     compaction_threshold_override: std::sync::atomic::AtomicU64,
 }
 
 impl CanonCommandState {
-    fn lock_revisions(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
+    fn next_seq(&self) -> u64 {
+        self.access_seq.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn lock_revisions(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u64, u64)>> {
         self.revisions.lock().unwrap_or_else(|poisoned| {
             log::error!("[canon] revision lock poisoned; recovering");
             poisoned.into_inner()
         })
     }
 
-    fn lock_loaded(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+    fn lock_loaded(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
         self.loaded.lock().unwrap_or_else(|poisoned| {
             log::error!("[canon] loaded set lock poisoned; recovering");
             poisoned.into_inner()
         })
     }
 
-    fn lock_project_locks(
-        &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<String, Arc<AsyncMutex<()>>>> {
+    fn lock_project_locks(&self) -> std::sync::MutexGuard<'_, ProjectLockMap> {
         self.project_locks.lock().unwrap_or_else(|poisoned| {
             log::error!("[canon] project lock map poisoned; recovering");
             poisoned.into_inner()
         })
     }
 
-    fn lock_write_counts(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
+    fn lock_write_counts(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u64, u64)>> {
         self.write_counts.lock().unwrap_or_else(|poisoned| {
             log::error!("[canon] write_counts lock poisoned; recovering");
             poisoned.into_inner()
         })
     }
 
-    fn lock_query_caches(&self) -> std::sync::MutexGuard<'_, HashMap<String, ProjectSearchCache>> {
+    fn lock_query_caches(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<String, (ProjectSearchCache, u64)>> {
         self.query_caches.lock().unwrap_or_else(|poisoned| {
             log::error!("[canon] query_caches lock poisoned; recovering");
             poisoned.into_inner()
         })
+    }
+
+    /// 按 A8 `loaded -> revisions` 锁序同步淘汰超出 `MAX_CANON_STATE_PROJECTS` 的最久未用项目。
+    fn evict_loaded_and_revisions(
+        loaded: &mut HashMap<String, u64>,
+        revs: &mut HashMap<String, (u64, u64)>,
+        incoming_key: &str,
+    ) {
+        while let Some(victim) = evict_lru_map_entry(
+            loaded,
+            MAX_CANON_STATE_PROJECTS,
+            incoming_key,
+            |&seq| seq,
+            |_| true,
+        ) {
+            revs.remove(&victim);
+        }
+        while evict_lru_map_entry(
+            revs,
+            MAX_CANON_STATE_PROJECTS,
+            incoming_key,
+            |&(_, seq)| seq,
+            |_| true,
+        )
+        .is_some()
+        {}
     }
 
     pub(crate) fn get_cached_search(
@@ -278,8 +336,10 @@ impl CanonCommandState {
         key: &CacheKey,
     ) -> Option<Vec<CanonSearchHit>> {
         let proj = normalize_project_key(project_id);
-        let caches = self.lock_query_caches();
-        caches.get(&proj).and_then(|c| c.get(key))
+        let mut caches = self.lock_query_caches();
+        let entry = caches.get_mut(&proj)?;
+        entry.1 = self.next_seq();
+        entry.0.get(key)
     }
 
     pub(crate) fn put_cached_search(
@@ -290,8 +350,22 @@ impl CanonCommandState {
         hits: Vec<CanonSearchHit>,
     ) {
         let proj = normalize_project_key(project_id);
+        let seq = self.next_seq();
         let mut caches = self.lock_query_caches();
-        caches.entry(proj).or_default().put(key, fused, hits);
+        while evict_lru_map_entry(
+            &mut caches,
+            MAX_CANON_STATE_PROJECTS,
+            &proj,
+            |(_, s)| *s,
+            |_| true,
+        )
+        .is_some()
+        {}
+        let entry = caches
+            .entry(proj)
+            .or_insert_with(|| (ProjectSearchCache::default(), seq));
+        entry.1 = seq;
+        entry.0.put(key, fused, hits);
     }
 
     fn compaction_threshold(&self) -> u64 {
@@ -315,11 +389,22 @@ impl CanonCommandState {
         }
         let key = normalize_project_key(project_path);
         let threshold = self.compaction_threshold();
+        let seq = self.next_seq();
         let mut counts = self.lock_write_counts();
-        let entry = counts.entry(key).or_insert(0);
-        *entry = entry.saturating_add(delta);
-        if *entry >= threshold {
-            *entry = 0;
+        while evict_lru_map_entry(
+            &mut counts,
+            MAX_CANON_STATE_PROJECTS,
+            &key,
+            |&(_, s)| s,
+            |_| true,
+        )
+        .is_some()
+        {}
+        let entry = counts.entry(key).or_insert((0, seq));
+        entry.0 = entry.0.saturating_add(delta);
+        entry.1 = seq;
+        if entry.0 >= threshold {
+            entry.0 = 0;
             true
         } else {
             false
@@ -335,7 +420,23 @@ impl CanonCommandState {
     #[cfg(test)]
     pub(crate) fn write_count_for_test(&self, project_path: &str) -> u64 {
         let key = normalize_project_key(project_path);
-        *self.lock_write_counts().get(&key).unwrap_or(&0)
+        self.lock_write_counts()
+            .get(&key)
+            .map(|&(count, _)| count)
+            .unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn state_sizes_for_test(&self) -> (usize, usize, usize, usize, usize) {
+        let (loaded_len, rev_len) = {
+            let loaded = self.lock_loaded();
+            let revs = self.lock_revisions();
+            (loaded.len(), revs.len())
+        };
+        let locks_len = self.lock_project_locks().len();
+        let writes_len = self.lock_write_counts().len();
+        let caches_len = self.lock_query_caches().len();
+        (rev_len, loaded_len, locks_len, writes_len, caches_len)
     }
 
     /// 当前 revision（读路径用，无副作用）。
@@ -343,13 +444,25 @@ impl CanonCommandState {
     /// 调用 `lazy_load_revision` 补充）。
     pub fn current_revision(&self, project_id: &str) -> u64 {
         let key = normalize_project_key(project_id);
-        *self.lock_revisions().get(&key).unwrap_or(&0)
+        let mut revs = self.lock_revisions();
+        if let Some((rev, seq)) = revs.get_mut(&key) {
+            *seq = self.next_seq();
+            *rev
+        } else {
+            0
+        }
     }
 
     /// 是否已从持久化存储加载过 revision。
     pub fn is_loaded(&self, project_id: &str) -> bool {
         let key = normalize_project_key(project_id);
-        self.lock_loaded().contains(&key)
+        let mut loaded = self.lock_loaded();
+        if let Some(seq) = loaded.get_mut(&key) {
+            *seq = self.next_seq();
+            true
+        } else {
+            false
+        }
     }
 
     /// 从持久化存储延迟加载 revision（仅首次调用有效）。
@@ -363,23 +476,27 @@ impl CanonCommandState {
         let key = normalize_project_key(project_id);
         // 先检查 loaded 集（短持有锁，不跨 await）
         {
-            let loaded = self.lock_loaded();
-            if loaded.contains(&key) {
+            let mut loaded = self.lock_loaded();
+            if let Some(seq) = loaded.get_mut(&key) {
+                *seq = self.next_seq();
                 return Ok(());
             }
         }
         // 锁已释放，安全 await
         let persisted = store.load_revision().await?;
+        let seq = self.next_seq();
         // A8 单向锁序：先锁 loaded 再锁 revisions，不跨 await，单调上界更新并原子标记已加载。
         let mut loaded = self.lock_loaded();
         let mut revs = self.lock_revisions();
+        Self::evict_loaded_and_revisions(&mut loaded, &mut revs, &key);
         if persisted > 0 {
-            let entry = revs.entry(key.clone()).or_insert(0);
-            if persisted > *entry {
-                *entry = persisted;
+            let entry = revs.entry(key.clone()).or_insert((0, seq));
+            if persisted > entry.0 {
+                entry.0 = persisted;
             }
+            entry.1 = seq;
         }
-        loaded.insert(key);
+        loaded.insert(key, seq);
         Ok(())
     }
 
@@ -402,11 +519,13 @@ impl CanonCommandState {
     /// 严守 A8 单向锁序：先锁 `loaded` 再锁 `revisions` 释放，再清理叶锁 `query_caches`。
     pub fn set_revision(&self, project_id: &str, rev: u64) {
         let key = normalize_project_key(project_id);
+        let seq = self.next_seq();
         {
             let mut loaded = self.lock_loaded();
             let mut revs = self.lock_revisions();
-            revs.insert(key.clone(), rev);
-            loaded.insert(key.clone());
+            Self::evict_loaded_and_revisions(&mut loaded, &mut revs, &key);
+            revs.insert(key.clone(), (rev, seq));
+            loaded.insert(key.clone(), seq);
         }
         self.lock_query_caches().remove(&key);
     }
@@ -415,23 +534,47 @@ impl CanonCommandState {
     #[cfg(test)]
     pub fn bump_revision(&self, project_id: &str) -> u64 {
         let key = normalize_project_key(project_id);
+        let seq = self.next_seq();
         let next = {
             let mut m = self.lock_revisions();
-            let e = m.entry(key.clone()).or_insert(0);
-            *e += 1;
-            *e
+            while evict_lru_map_entry(
+                &mut m,
+                MAX_CANON_STATE_PROJECTS,
+                &key,
+                |&(_, s)| s,
+                |_| true,
+            )
+            .is_some()
+            {}
+            let e = m.entry(key.clone()).or_insert((0, seq));
+            e.0 += 1;
+            e.1 = seq;
+            e.0
         };
         self.lock_query_caches().remove(&key);
         next
     }
 
     /// 取（或建）该项目的写锁；首次访问即注册，等价单实例锁。
+    /// 容量超限时仅淘汰 `Arc::strong_count == 1` 的空闲锁，避免破坏活跃写串行性。
     pub fn write_lock(&self, project_id: &str) -> Arc<AsyncMutex<()>> {
         let key = normalize_project_key(project_id);
+        let seq = self.next_seq();
         let mut m = self.lock_project_locks();
-        m.entry(key)
-            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
-            .clone()
+        while evict_lru_map_entry(
+            &mut m,
+            MAX_CANON_STATE_PROJECTS,
+            &key,
+            |(_, s)| *s,
+            |(lock, _)| Arc::strong_count(lock) == 1,
+        )
+        .is_some()
+        {}
+        let entry = m
+            .entry(key)
+            .or_insert_with(|| (Arc::new(AsyncMutex::new(())), seq));
+        entry.1 = seq;
+        entry.0.clone()
     }
 }
 
@@ -614,11 +757,12 @@ pub async fn canon_search(
     limit: Option<usize>,
     budget_ms: Option<u64>,
     query_embedding: Option<Vec<f32>>,
+    pov_character: Option<String>,
 ) -> Result<CanonSearchResponse, String> {
     crate::panic_guard::run_guarded_async("canon_search", async move {
         crate::app_lock::require_unlocked_async().await?;
         assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
-        canon_search_with_budget_and_embedding_impl(
+        canon_search_with_pov_impl(
             state.inner(),
             project_id,
             query,
@@ -628,6 +772,7 @@ pub async fn canon_search(
             limit,
             budget_ms,
             query_embedding,
+            pov_character,
         )
         .await
     })
@@ -2281,6 +2426,233 @@ mod tests {
             assert!(
                 block.contains("crate::app_lock::require_unlocked_async"),
                 "missing require_unlocked_async in block: {block}"
+            );
+        }
+    }
+
+    #[test]
+    fn canon_command_state_enforces_bounded_lru_capacity_and_preserves_active_locks() {
+        let state = CanonCommandState::default();
+        let active_p0_lock = state.write_lock("/tmp/canon-lru-p00");
+
+        for i in 0..MAX_CANON_STATE_PROJECTS {
+            let pid = format!("/tmp/canon-lru-p{i:02}");
+            state.set_revision(&pid, (i + 1) as u64);
+            let _ = state.write_lock(&pid);
+            let _ = state.record_writes_and_should_compact(&pid, 1);
+            let key = CacheKey {
+                filter_canonical: format!("{{\"q\":\"{i}\"}}"),
+                at_chapter: None,
+                canon_revision: (i + 1) as u64,
+            };
+            state.put_cached_search(&pid, key, Vec::new(), Vec::new());
+        }
+
+        // 刷新 p00 的访问时间，使 p01 成为最久未访问淘汰目标
+        assert_eq!(state.current_revision("/tmp/canon-lru-p00"), 1);
+        assert!(state.is_loaded("/tmp/canon-lru-p00"));
+
+        for i in MAX_CANON_STATE_PROJECTS..(MAX_CANON_STATE_PROJECTS + 8) {
+            let pid = format!("/tmp/canon-lru-p{i:02}");
+            state.set_revision(&pid, (i + 1) as u64);
+            let _ = state.write_lock(&pid);
+            let _ = state.record_writes_and_should_compact(&pid, 1);
+            let key = CacheKey {
+                filter_canonical: format!("{{\"q\":\"{i}\"}}"),
+                at_chapter: None,
+                canon_revision: (i + 1) as u64,
+            };
+            state.put_cached_search(&pid, key, Vec::new(), Vec::new());
+        }
+
+        let (revs, loaded, locks, writes, caches) = state.state_sizes_for_test();
+        assert_eq!(revs, MAX_CANON_STATE_PROJECTS);
+        assert_eq!(loaded, MAX_CANON_STATE_PROJECTS);
+        assert_eq!(locks, MAX_CANON_STATE_PROJECTS);
+        assert_eq!(writes, MAX_CANON_STATE_PROJECTS);
+        assert_eq!(caches, MAX_CANON_STATE_PROJECTS);
+
+        // 被刷新过的 p00 存活，最早未访问的 p01 已被同步淘汰
+        assert!(state.is_loaded("/tmp/canon-lru-p00"));
+        assert_eq!(state.current_revision("/tmp/canon-lru-p00"), 1);
+        assert!(!state.is_loaded("/tmp/canon-lru-p01"));
+        assert_eq!(state.current_revision("/tmp/canon-lru-p01"), 0);
+
+        // 外部持有的 p00 写锁绝不被淘汰，再次获取必须返回同一 Arc 实例
+        let fetched_p0_lock = state.write_lock("/tmp/canon-lru-p00");
+        assert!(Arc::ptr_eq(&active_p0_lock, &fetched_p0_lock));
+        drop(fetched_p0_lock);
+        drop(active_p0_lock);
+    }
+
+    #[tokio::test]
+    async fn canon_search_pov_filters_restricted_edges_isolates_cache_and_preserves_f13() {
+        let dir = tmp_project();
+        let pid = dir.to_string_lossy().to_string();
+        let state = CanonCommandState::default();
+        let store = CanonStore::open(&pid).await.unwrap();
+
+        // 实体：用于验证无 known_by 限制的实体始终可见，且图邻域扩展不跨越受限边
+        let ent_seed =
+            crate::canon::types::CanonEntity::new("ent-seed", "character", "星辰殿主", 1);
+        let ent_secret =
+            crate::canon::types::CanonEntity::new("ent-secret-vault", "location", "暗月密库", 1);
+        let ent_public =
+            crate::canon::types::CanonEntity::new("ent-public-hall", "location", "凌霄大殿", 1);
+        store.upsert_entity(ent_seed).await.unwrap();
+        store.upsert_entity(ent_secret).await.unwrap();
+        store.upsert_entity(ent_public).await.unwrap();
+
+        let mut e_alice = edge("edge-secret-alice", Some(1), None, &["alice"]);
+        e_alice.source_id = "ent-seed".into();
+        e_alice.target_id = "ent-secret-vault".into();
+        e_alice.predicate = "guards_relic_token".into();
+        e_alice.digest = "digest-alice-secret".into();
+        store.upsert_edge(e_alice).await.unwrap();
+
+        let mut e_wild = edge("edge-wildcard", Some(1), None, &["*"]);
+        e_wild.source_id = "ent-seed".into();
+        e_wild.target_id = "ent-public-hall".into();
+        e_wild.predicate = "guards_relic_token".into();
+        store.upsert_edge(e_wild).await.unwrap();
+
+        let mut e_open = edge("edge-open", Some(1), None, &[]);
+        e_open.source_id = "ent-seed".into();
+        e_open.target_id = "ent-public-hall".into();
+        e_open.predicate = "guards_relic_token".into();
+        store.upsert_edge(e_open).await.unwrap();
+
+        // (a) pov = alice 可见受限边 + 通配边 + 空 known_by 边
+        let alice_resp = canon_search_with_pov_impl(
+            &state,
+            pid.clone(),
+            "guards_relic_token".into(),
+            Some("edge".into()),
+            None,
+            None,
+            Some(10),
+            Some(500),
+            None,
+            Some("alice".into()),
+        )
+        .await
+        .unwrap();
+        assert!(!alice_resp.cache_hit);
+        let alice_ids: Vec<&str> = alice_resp.hits.iter().map(|h| h.id.as_str()).collect();
+        assert!(alice_ids.contains(&"edge-secret-alice"), "{alice_ids:?}");
+        assert!(alice_ids.contains(&"edge-wildcard"), "{alice_ids:?}");
+        assert!(alice_ids.contains(&"edge-open"), "{alice_ids:?}");
+
+        // (b) & (c) 紧接着查 pov = bob 必须 cache miss 且排除 alice 受限边，同时保留 "*" 与空 known_by
+        let bob_resp = canon_search_with_pov_impl(
+            &state,
+            pid.clone(),
+            "guards_relic_token".into(),
+            Some("edge".into()),
+            None,
+            None,
+            Some(10),
+            Some(500),
+            None,
+            Some("bob".into()),
+        )
+        .await
+        .unwrap();
+        assert!(!bob_resp.cache_hit, "alice 缓存绝不能泄露给 bob");
+        let bob_ids: Vec<&str> = bob_resp.hits.iter().map(|h| h.id.as_str()).collect();
+        assert!(!bob_ids.contains(&"edge-secret-alice"), "{bob_ids:?}");
+        assert!(bob_ids.contains(&"edge-wildcard"), "{bob_ids:?}");
+        assert!(bob_ids.contains(&"edge-open"), "{bob_ids:?}");
+
+        // 归一化空白后再次查 "  alice  " 应命中 alice 缓存；再次查 "bob" 应命中 bob 缓存
+        let alice_cached = canon_search_with_pov_impl(
+            &state,
+            pid.clone(),
+            "guards_relic_token".into(),
+            Some("edge".into()),
+            None,
+            None,
+            Some(10),
+            Some(500),
+            None,
+            Some("  alice  ".into()),
+        )
+        .await
+        .unwrap();
+        assert!(alice_cached.cache_hit);
+        assert!(alice_cached
+            .hits
+            .iter()
+            .any(|h| h.id == "edge-secret-alice"));
+
+        let bob_cached = canon_search_with_pov_impl(
+            &state,
+            pid.clone(),
+            "guards_relic_token".into(),
+            Some("edge".into()),
+            None,
+            None,
+            Some(10),
+            Some(500),
+            None,
+            Some("bob".into()),
+        )
+        .await
+        .unwrap();
+        assert!(bob_cached.cache_hit);
+        assert!(!bob_cached.hits.iter().any(|h| h.id == "edge-secret-alice"));
+
+        // pov = None（或纯空白）返回全部边（向后兼容）
+        let none_resp = canon_search_with_pov_impl(
+            &state,
+            pid.clone(),
+            "guards_relic_token".into(),
+            Some("edge".into()),
+            None,
+            None,
+            Some(10),
+            Some(500),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!none_resp.cache_hit);
+        assert!(none_resp.hits.iter().any(|h| h.id == "edge-secret-alice"));
+
+        // 图邻域扩展：bob 搜索 ent-seed 时不能经由 alice 专属边扩展出 ent-secret-vault
+        let bob_graph = canon_search_with_pov_impl(
+            &state,
+            pid.clone(),
+            "星辰殿主".into(),
+            None,
+            None,
+            None,
+            Some(10),
+            Some(500),
+            None,
+            Some("bob".into()),
+        )
+        .await
+        .unwrap();
+        let bob_graph_ids: Vec<&str> = bob_graph.hits.iter().map(|h| h.id.as_str()).collect();
+        assert!(bob_graph_ids.contains(&"ent-seed"), "{bob_graph_ids:?}");
+        assert!(
+            bob_graph_ids.contains(&"ent-public-hall"),
+            "{bob_graph_ids:?}"
+        );
+        assert!(
+            !bob_graph_ids.contains(&"ent-secret-vault"),
+            "图邻域扩展不得跨越受限边: {bob_graph_ids:?}"
+        );
+
+        // (d) 严守 F-13：所有序列化响应绝不含 "known_by" 或 digest
+        for resp in [&alice_resp, &bob_resp, &none_resp, &bob_graph] {
+            let json = serde_json::to_string(resp).unwrap();
+            assert!(!json.contains("known_by"), "F-13 violation: {json}");
+            assert!(
+                !json.contains("digest-alice-secret"),
+                "F-13 violation: {json}"
             );
         }
     }

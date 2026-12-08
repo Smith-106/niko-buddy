@@ -15,10 +15,10 @@ static TEST_LOGGED_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::At
 /// 桥接前端诊断消息到 tauri-plugin-log（debug 级，防刷屏）。
 #[tauri::command]
 pub fn log_diagnostic(message: String) {
-    if crate::app_lock::require_unlocked().is_err() {
-        return;
-    }
     let _ = crate::panic_guard::run_guarded("log_diagnostic", || {
+        if crate::app_lock::require_unlocked().is_err() {
+            return Ok(());
+        }
         log::debug!("[diagnostic] {message}");
         #[cfg(test)]
         TEST_LOGGED_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

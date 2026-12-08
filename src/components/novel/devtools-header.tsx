@@ -22,7 +22,7 @@ export function DevToolsHeader({ active, isLivePolling = false }: DevToolsHeader
 
   return (
     <nav
-      aria-label={t("devtools.navLabel", { defaultValue: "开发者视图导航" })}
+      aria-label={t("devtools.navLabel")}
       data-testid="devtools-header"
       className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/80 px-3 py-1.5"
     >
@@ -40,7 +40,7 @@ export function DevToolsHeader({ active, isLivePolling = false }: DevToolsHeader
           )}
         >
           <Flame className="h-3.5 w-3.5 text-accent" />
-          <span>{t("devtools.tabHeatmap", { defaultValue: "模块接线" })}</span>
+          <span>{t("devtools.tabHeatmap")}</span>
         </button>
 
         <button
@@ -56,7 +56,7 @@ export function DevToolsHeader({ active, isLivePolling = false }: DevToolsHeader
           )}
         >
           <Activity className="h-3.5 w-3.5 text-info" />
-          <span>{t("devtools.tabPipeline", { defaultValue: "管线动态" })}</span>
+          <span>{t("devtools.tabPipeline")}</span>
         </button>
       </div>
 
@@ -64,14 +64,14 @@ export function DevToolsHeader({ active, isLivePolling = false }: DevToolsHeader
         {isLivePolling ? (
           <span
             data-testid="devtools-live-indicator"
-            className="inline-flex items-center gap-1 rounded border border-info/40 bg-info/10 px-1.5 py-0.5 text-[11px] text-info"
+            className="inline-flex items-center gap-1 rounded border border-info/40 bg-info/10 px-1.5 py-0.5 text-[11px] text-info-foreground"
           >
             <span aria-hidden className="h-1.5 w-1.5 animate-pulse rounded-full bg-info" />
-            <span>{t("devtools.liveBadge", { defaultValue: "实时" })}</span>
+            <span>{t("devtools.liveBadge")}</span>
           </span>
         ) : null}
         <span data-testid="devtools-hit-count" className="tabular-nums">
-          {t("devtools.hitCount", { count: hitCount, defaultValue: `${hitCount} 次调用` })}
+          {t("devtools.hitCount", { count: hitCount })}
         </span>
       </div>
     </nav>

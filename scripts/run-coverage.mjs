@@ -30,7 +30,7 @@ export const DEFAULT_BASELINE_REL_PATH = "scripts/coverage-baseline.json"
 export const SUMMARY_REL_PATH = "coverage/coverage-summary.json"
 export const COVERAGE_DIMENSIONS = ["statements", "branches", "functions", "lines"]
 
-// 与 vite.config.ts:206-209 严格同步的目标覆盖率阈值（run-coverage.spec.mjs 校验防漂移）
+// 与 vite.config.ts:210-213 严格同步的目标覆盖率阈值（run-coverage.spec.mjs 校验防漂移）
 export const TARGET_THRESHOLDS = {
   statements: 99.9,
   branches: 97,
@@ -38,7 +38,7 @@ export const TARGET_THRESHOLDS = {
   lines: 99.9,
 }
 
-// 58 号 C 共识硬地板（vite.config.ts:205）：四维任何情况下均不得跌破 80/75/80/80
+// 58 号 C 共识硬地板（vite.config.ts:209）：四维任何情况下均不得跌破 80/75/80/80
 export const CONSENSUS_FLOOR_THRESHOLDS = {
   statements: 80,
   branches: 75,

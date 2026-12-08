@@ -19,7 +19,7 @@
 //!      `kill_on_drop(true)`, bounded stdout/stderr draining, and credential redaction.
 
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,17 +31,15 @@ use tokio::process::Command;
 use tokio::sync::watch;
 
 use crate::agent_gate::active_gate_project_root;
-use crate::agent_gate_policy::{
-    assert_no_symlink_or_reparse_in_scope, metadata_is_symlink_or_reparse_point,
-};
-use crate::mcp_server::trusted_workspaces::{
-    strip_verbatim_prefix, validate_basic_absolute_dir_syntax, TrustedWorkspacesStore,
-};
+#[cfg(test)]
+use crate::mcp_server::trusted_workspaces::strip_verbatim_prefix;
+use crate::mcp_server::trusted_workspaces::TrustedWorkspacesStore;
 
 use super::antigravity_acp::{merge_loopback_no_proxy, redact_sensitive_text};
 use super::antigravity_cli::{find_agy_command, suppress_windows_console};
+pub(crate) use super::antigravity_subagent_path::resolve_subagent_cwd;
 use super::cli_resolver::child_path_env;
-use super::local_cli_config::{apply_local_cli_environment, ensure_cli_workspace_dir};
+use super::local_cli_config::apply_local_cli_environment;
 use super::process_tree;
 
 pub(crate) const ALLOWED_SUBAGENT_ROLES: [&str; 4] =
@@ -233,203 +231,6 @@ pub(crate) fn clamp_timeout_secs(timeout_secs: Option<u64>) -> u64 {
 }
 
 const MAX_RUN_ID_CHARS: usize = 256;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum PathSegKey {
-    Prefix(String),
-    Root,
-    Normal(String),
-}
-
-fn reject_unc_verbatim_or_device_prefix(raw: &str, path: &Path) -> Result<(), String> {
-    if raw.starts_with(r"\\") || raw.starts_with("//") {
-        return Err(format!(
-            "Invalid workspace_path `{raw}`: UNC, verbatim, and device path prefixes are not allowed"
-        ));
-    }
-    for component in path.components() {
-        if let Component::Prefix(prefix) = component {
-            if matches!(
-                prefix.kind(),
-                Prefix::UNC(..)
-                    | Prefix::VerbatimUNC(..)
-                    | Prefix::Verbatim(..)
-                    | Prefix::VerbatimDisk(..)
-                    | Prefix::DeviceNS(..)
-            ) {
-                return Err(format!(
-                    "Invalid workspace_path `{raw}`: UNC, verbatim, and device path prefixes are not allowed"
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn path_segment_keys(path: &Path) -> Option<Vec<PathSegKey>> {
-    let mut keys = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(prefix) => {
-                let raw = prefix.as_os_str().to_string_lossy().replace('\\', "/");
-                let normalized = if cfg!(windows) {
-                    raw.to_lowercase()
-                } else {
-                    raw
-                };
-                keys.push(PathSegKey::Prefix(normalized));
-            }
-            Component::RootDir => keys.push(PathSegKey::Root),
-            Component::CurDir => continue,
-            Component::ParentDir => return None,
-            Component::Normal(seg) => {
-                let raw = seg.to_string_lossy();
-                let normalized = if cfg!(windows) {
-                    raw.to_lowercase()
-                } else {
-                    raw.into_owned()
-                };
-                keys.push(PathSegKey::Normal(normalized));
-            }
-        }
-    }
-    if !keys
-        .iter()
-        .any(|k| matches!(k, PathSegKey::Normal(seg) if !seg.is_empty()))
-    {
-        return None;
-    }
-    Some(keys)
-}
-
-fn is_component_prefix_match(root: &Path, candidate: &Path) -> bool {
-    let Some(root_keys) = path_segment_keys(root) else {
-        return false;
-    };
-    let Some(cand_keys) = path_segment_keys(candidate) else {
-        return false;
-    };
-    cand_keys.len() >= root_keys.len() && cand_keys[..root_keys.len()] == root_keys[..]
-}
-
-fn is_under_verified_active_project_root(
-    stripped_candidate: &Path,
-    canon_candidate: &Path,
-    active_project_root: Option<&Path>,
-) -> bool {
-    let Some(raw_root) = active_project_root else {
-        return false;
-    };
-    let clean_root = strip_verbatim_prefix(raw_root);
-    let Some(root_str) = clean_root.to_str() else {
-        return false;
-    };
-    let root_trimmed = root_str.trim();
-    if reject_unc_verbatim_or_device_prefix(root_trimmed, Path::new(root_trimmed)).is_err() {
-        return false;
-    }
-    let Ok(stripped_root) = validate_basic_absolute_dir_syntax(root_trimmed) else {
-        return false;
-    };
-    if assert_no_symlink_or_reparse_in_scope(&stripped_root, None).is_err() {
-        return false;
-    }
-    let Ok(root_meta) = std::fs::symlink_metadata(&stripped_root) else {
-        return false;
-    };
-    if metadata_is_symlink_or_reparse_point(&root_meta) || !root_meta.is_dir() {
-        return false;
-    }
-    let Ok(root_canon_raw) = std::fs::canonicalize(&stripped_root) else {
-        return false;
-    };
-    let root_canon = strip_verbatim_prefix(&root_canon_raw);
-    let Some(root_canon_str) = root_canon.to_str() else {
-        return false;
-    };
-    if reject_unc_verbatim_or_device_prefix(root_canon_str, &root_canon).is_err() {
-        return false;
-    }
-    if validate_basic_absolute_dir_syntax(root_canon_str).is_err() {
-        return false;
-    }
-    if !is_component_prefix_match(&root_canon, canon_candidate) {
-        return false;
-    }
-    assert_no_symlink_or_reparse_in_scope(stripped_candidate, Some(&root_canon)).is_ok()
-}
-
-/// Fail-closed 6-step workspace resolver (Option A: Unified Trusted Root + Active Project Root):
-/// (a) `None` or blank falls back to the dedicated app-owned CLI workspace directory.
-/// (b) Rejects UNC, verbatim (`\\?\`), and device (`\\.\`) prefixes before syntax checks.
-/// (c) Enforces `validate_basic_absolute_dir_syntax` (absolute, no `..`, no root, no sensitive dirs).
-/// (d) Enforces `assert_no_symlink_or_reparse_in_scope` + `symlink_metadata` directory check.
-/// (e) Canonicalizes, strips verbatim prefix, and re-validates syntax against canonical form.
-/// (f) Allows only paths within `TrustedWorkspacesStore` or a verified `active_gate_project_root`.
-pub(crate) fn resolve_subagent_cwd(
-    workspace_path: Option<&str>,
-    trusted_workspaces: Option<&TrustedWorkspacesStore>,
-    active_project_root: Option<&Path>,
-) -> Result<PathBuf, String> {
-    let Some(raw) = workspace_path else {
-        return ensure_cli_workspace_dir();
-    };
-    if raw.chars().any(|c| c == '\0' || c.is_control()) {
-        return Err("Invalid workspace_path: control characters are not allowed".to_string());
-    }
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return ensure_cli_workspace_dir();
-    }
-
-    reject_unc_verbatim_or_device_prefix(trimmed, Path::new(trimmed))?;
-    let stripped = validate_basic_absolute_dir_syntax(trimmed)?;
-
-    assert_no_symlink_or_reparse_in_scope(&stripped, None)?;
-    let meta = std::fs::symlink_metadata(&stripped).map_err(|e| {
-        format!(
-            "Invalid workspace_path `{}`: failed to inspect directory ({e})",
-            stripped.display()
-        )
-    })?;
-    if metadata_is_symlink_or_reparse_point(&meta) {
-        return Err(format!(
-            "Invalid workspace_path `{}`: symlink or reparse point is not allowed",
-            stripped.display()
-        ));
-    }
-    if !meta.is_dir() {
-        return Err(format!(
-            "Invalid workspace_path `{}`: path must be an existing directory",
-            stripped.display()
-        ));
-    }
-
-    let canon_raw = std::fs::canonicalize(&stripped).map_err(|e| {
-        format!(
-            "Invalid workspace_path `{}`: failed to canonicalize directory ({e})",
-            stripped.display()
-        )
-    })?;
-    let canon = strip_verbatim_prefix(&canon_raw);
-    let canon_lossy = canon.to_string_lossy();
-    reject_unc_verbatim_or_device_prefix(&canon_lossy, &canon)?;
-    validate_basic_absolute_dir_syntax(&canon_lossy)?;
-
-    if trusted_workspaces
-        .is_some_and(|store| matches!(store.is_path_trusted_or_child(&canon), Ok(true)))
-    {
-        return Ok(canon);
-    }
-    if is_under_verified_active_project_root(&stripped, &canon, active_project_root) {
-        return Ok(canon);
-    }
-
-    Err(format!(
-        "WORKSPACE_UNTRUSTED: workspace `{}` is outside trusted workspaces and the active project root",
-        canon.display()
-    ))
-}
 
 fn role_instruction(role: &str) -> &'static str {
     match role {
@@ -1197,6 +998,7 @@ pub async fn antigravity_subagent_cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn role_and_effort_and_model_validation_blocks_flag_injection() {

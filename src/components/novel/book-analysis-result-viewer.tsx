@@ -3,10 +3,15 @@
  * 显示提取的角色列表和生成的 Skills
  */
 
-import { useState, useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react"
+import { useState, useEffect, useId, useMemo, useRef, type Dispatch, type SetStateAction } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
-import { Root as DialogRoot, Content as DialogContent, Title as DialogTitle } from "@radix-ui/react-dialog"
+import {
+  Root as DialogRoot,
+  Content as DialogContent,
+  Title as DialogTitle,
+  Description as DialogDescription,
+} from "@radix-ui/react-dialog"
 import { Button } from "@/components/ui/button"
 import { User, X, Plus, Feather } from "lucide-react"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
@@ -46,7 +51,7 @@ function getCategoryLabel(category: string, t: TFunction): string {
 
 function getCategoryColor(category: string): string {
   const colors: Record<string, string> = {
-    protagonist: "bg-info/10 text-info border-info/20",
+    protagonist: "bg-info/10 text-info-foreground border-info/20",
     antagonist: "bg-destructive/10 text-destructive border-destructive/20",
     supporting: "bg-success/10 text-success-foreground border-success/20",
     minor: "bg-muted text-muted-foreground border-border",
@@ -375,21 +380,37 @@ function ViewerHeaderBar(props: {
   onReextractAll: () => void
   onClose: () => void
 }) {
+  const reextractPanelId = useId()
   return (
     <div className="flex items-center justify-between border-b px-6 py-4">
       <div>
         <DialogTitle asChild>
           <h2 className="text-xl font-semibold">{props.t("bookAnalysis.result")}</h2>
         </DialogTitle>
-        <p className="text-sm text-muted-foreground mt-1">{props.bookTitle}</p>
+        <DialogDescription asChild>
+          <p className="text-sm text-muted-foreground mt-1">{props.bookTitle}</p>
+        </DialogDescription>
       </div>
       <div className="flex items-center gap-2">
         <div className="relative">
-          <Button variant="outline" size="sm" onClick={() => props.setReextractOpen((v) => !v)} disabled={props.reextractRunning || props.charactersCount === 0}>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-haspopup="dialog"
+            aria-expanded={props.reextractOpen}
+            aria-controls={props.reextractOpen ? reextractPanelId : undefined}
+            onClick={() => props.setReextractOpen((v) => !v)}
+            disabled={props.reextractRunning || props.charactersCount === 0}
+          >
             {props.reextractRunning ? props.t("bookAnalysis.viewer.extracting") : props.t("bookAnalysis.viewer.reextractCharacters")}
           </Button>
           {props.reextractOpen && (
-            <div className="absolute right-0 top-full mt-1 z-10 w-56 rounded-md border bg-background p-2 elevation-2 space-y-2">
+            <div
+              id={reextractPanelId}
+              role="group"
+              aria-label={props.t("bookAnalysis.extractMethod")}
+              className="absolute right-0 top-full mt-1 z-10 w-56 rounded-md border bg-background p-2 elevation-2 space-y-2"
+            >
               <div className="text-xs text-muted-foreground px-1">{props.t("bookAnalysis.extractMethod")}</div>
               <label className="flex items-center gap-2 px-1 text-sm">
                 <input type="radio" name="reextract" checked={props.reextractDepth === "simple"} onChange={() => props.setReextractDepth("simple")} />
@@ -791,7 +812,7 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
     <DialogRoot open onOpenChange={(open) => { if (!open) onClose() }}>
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
         <DialogContent
-          asChild aria-describedby={undefined} aria-modal={true}
+          asChild aria-modal={true}
           onOpenAutoFocus={(event) => {
             event.preventDefault()
             /* v8 ignore next -- 事件派发时 currentTarget 恒为模态容器 */

@@ -131,7 +131,6 @@ export function ModuleHeatmapDrill({
               {t("heatmap.latencyStats", {
                 avg: latency.avgMs,
                 total: latency.totalMs,
-                defaultValue: `平均 ${latency.avgMs}ms · 累计 ${latency.totalMs}ms`,
               })}
             </span>
           ) : null}
@@ -155,12 +154,12 @@ export function ModuleHeatmapDrill({
         </div>
 
         <DrillRefList
-          title={t("heatmap.outboundRefsTitle", { defaultValue: "出边依赖" })}
+          title={t("heatmap.outboundRefsTitle")}
           paths={outboundPaths}
           onSelect={onSelect}
         />
         <DrillRefList
-          title={t("heatmap.inboundRefsTitle", { defaultValue: "被谁引用" })}
+          title={t("heatmap.inboundRefsTitle")}
           paths={inboundPaths}
           onSelect={onSelect}
         />
@@ -168,7 +167,7 @@ export function ModuleHeatmapDrill({
         {entry.e && entry.e.length > 0 ? (
           <div className="flex flex-wrap items-center gap-1 pt-1">
             <span className="text-[11px] text-muted-foreground">
-              {t("heatmap.externalDepsTitle", { defaultValue: "外部依赖：" })}
+              {t("heatmap.externalDepsTitle")}
             </span>
             {entry.e.map((pkg) => (
               <span

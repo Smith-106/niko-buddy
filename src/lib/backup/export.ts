@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { fileExists, listDirectory, pickSave } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { loadRegistry } from "@/lib/project-identity"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
 import type {
   ExportParams,
@@ -99,7 +100,7 @@ async function safeFileExists(path: string): Promise<boolean> {
   try {
     return await fileExists(path)
   } catch (err) {
-    void err
+    logger.warn("BackupExport", "探测备份文件存在性失败，按不存在处理", { path, error: toErrorMessage(err) })
     return false
   }
 }
@@ -108,7 +109,7 @@ async function safeListDirectory(path: string): Promise<FileNode[]> {
   try {
     return (await listDirectory(path)) ?? []
   } catch (err) {
-    void err
+    logger.warn("BackupExport", "列举备份目录失败，降级为空目录", { path, error: toErrorMessage(err) })
     return []
   }
 }

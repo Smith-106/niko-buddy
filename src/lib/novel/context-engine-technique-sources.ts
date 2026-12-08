@@ -39,6 +39,7 @@ import type {
 import {
 } from "@/lib/path-utils"
 import { logDegradation } from "./context-engine-gaps"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { loadTemporalFactsCached } from "./context-engine-temporal"
 
 /** loadCanonSourceFacts 双输出：当前有效时序事实 + 已失效（曾成立）时序事实。 */
@@ -53,7 +54,8 @@ async function loadLegacyFallbackFacts(pp: string): Promise<TemporalFact[]> {
   try {
     const loaded = await loadTemporalFactsCached(pp)
     return Array.isArray(loaded) ? loaded : []
-  } catch {
+  } catch (err) {
+    logger.warn("context-engine-technique", "loadLegacyFallbackFacts failed, fallback empty", { projectPath: pp, error: toErrorMessage(err) })
     return []
   }
 }
@@ -179,7 +181,8 @@ export function loadReviewUniversalRulesPrompt(dimensionKey?: string): string {
     if (matched.length === 0) return ""
     const lines = matched.map((pack) => `- ${pack.promptBlock.title}：${pack.promptBlock.body}`)
     return `## 编译期通用审查规则\n${lines.join("\n")}`
-  } catch {
+  } catch (err) {
+    logger.warn("context-engine-technique", "load universal review rule packs failed, fallback empty", { error: toErrorMessage(err) })
     return ""
   }
 }
@@ -216,7 +219,8 @@ export function orderTechniqueBlocksByPreference(
       ordered.push(next)
     }
     return ordered
-  } catch {
+  } catch (err) {
+    logger.warn("context-engine-technique", "orderTechniqueBlocksByPreference failed, keeping original order", { error: toErrorMessage(err) })
     return blocks
   }
 }
@@ -233,7 +237,8 @@ export async function reorderTechniqueBlocksByPreference(
     if (!projectPath || projectPath.trim().length === 0) return blocks
     const prefs: PreferenceMap = await preferenceStore.load(projectPath)
     return orderTechniqueBlocksByPreference(blocks, prefs)
-  } catch {
+  } catch (err) {
+    logger.warn("context-engine-technique", "reorderTechniqueBlocksByPreference failed, keeping original order", { projectPath, error: toErrorMessage(err) })
     return blocks
   }
 }

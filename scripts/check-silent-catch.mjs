@@ -2,13 +2,16 @@
 /**
  * check-silent-catch.mjs — 生产代码静默捕获与裸 `catch` 棘轮门禁（R6-A05）
  *
- * 规则（基于 TypeScript 编译器 AST，仅扫描非测试、非声明 `src/` `.ts`/`.tsx`）：
+ * 规则（基于 TypeScript 编译器 AST，仅扫描非测试、非声明、非 `src/test-helpers/` 的 `src/` `.ts`/`.tsx`）：
  *   1. silentPromiseCatch：`.catch(fn)` 首参或 `.then(ok, errFn)` 次参为内联函数且体内部无显式观测
  *      （`throw` / `logger.(error|warn|info)` / `console.(error|warn|info)` / `toast.(error|warning|info)` /
  *      `recordGap|addGap|pushWarning|reportError|logError|onError|reject` / `(warnings|errors|gaps|failures|diagnostics).push`）。
  *   2. emptyTryCatch：`try {} catch ... {}` 中 `catch` 块语句数为 0。
  *   3. bareTryCatchFallback：无绑定变量 `catch { ... }` 有语句但缺少上述显式观测。
- *   4. `SILENT_CATCH_ZERO_ANCHOR_FILES` 中所有锚点文件必须严格保持 0 命中；全仓仅允许单调下降（只减不增）。
+ *   4. unusedBoundCatch（全仓强制为 0）：带绑定变量 `catch (err) { ... }` 无显式观测且绑定变量未被实际消费
+ *      （未引用、仅 `err;` 或仅 `void err` 丢弃），全面封堵通过添加未使用 `(_err)` 绕过 `bareTryCatchFallback` 的漏洞；
+ *      另导出 `inspectBoundSilentCatches` 供审计 `unusedBoundCatch` 与 `unobservedBoundCatch`。
+ *   5. `SILENT_CATCH_ZERO_ANCHOR_FILES` 中所有锚点文件必须严格保持 0 命中（含 `unusedBoundCatch = 0`）；全仓仅允许单调下降（只减不增）。
  *
  * 用法：
  *   node scripts/check-silent-catch.mjs [--json]
@@ -110,6 +113,79 @@ export const SILENT_CATCH_ZERO_ANCHOR_FILES = new Set([
   "src/components/novel/antigravity-acp-action-helpers.ts",
   "src/components/novel/chapter-selection-panel.tsx",
   "src/lib/novel/accept-draft-training-rules.ts",
+  "src/lib/agent/tools/run-chapter-workflow.ts",
+  "src/lib/analytics.ts",
+  "src/lib/antigravity-acp-client.ts",
+  "src/lib/antigravity-cli-transport.ts",
+  "src/lib/codex-cli-transport.ts",
+  "src/lib/dedup-runner.ts",
+  "src/lib/novel/book-analysis/library-state.ts",
+  "src/lib/novel/character-aura-document.ts",
+  "src/lib/novel/character-aura.ts",
+  "src/lib/novel/character-workstation-store.ts",
+  "src/lib/novel/community-summary-recovery.ts",
+  "src/lib/novel/context-engine-outline.ts",
+  "src/lib/novel/context-engine-technique-sources.ts",
+  "src/lib/novel/craft-preset-applier.ts",
+  "src/lib/novel/data-manager.ts",
+  "src/lib/novel/de-ai-adapter.ts",
+  "src/lib/novel/de-ai-batch/scheduler.ts",
+  "src/lib/novel/de-ai-skill-library.ts",
+  "src/lib/novel/deep-chapter-review.ts",
+  "src/lib/novel/director-auto-advance.ts",
+  "src/lib/novel/director-orchestrator.ts",
+  "src/lib/novel/format-normalizer.ts",
+  "src/lib/novel/jsonl-rotation.ts",
+  "src/lib/novel/kb-shadow-collector.ts",
+  "src/lib/novel/main-control-closure-tools.ts",
+  "src/lib/novel/main-control-mcp-tools.ts",
+  "src/lib/novel/main-control-draft-actions.ts",
+  "src/lib/novel/source-taint-tracker.ts",
+  "src/lib/novel/stage-output-journal.ts",
+  "src/lib/novel/start-six-dimension-review-run.ts",
+  "src/lib/novel/user-skill-store.ts",
+  "src/lib/novel/vector-search-core.ts",
+  "src/lib/novel/wiki-fts-native.ts",
+  "src/lib/persist.ts",
+  "src/lib/search.ts",
+  "src/lib/source-lifecycle.ts",
+  "src/lib/wiki-graph.ts",
+  "src/components/backup/CloudBackupPanel.tsx",
+  "src/components/chat/chat-message.tsx",
+  "src/components/chat/chat-panel-continue-unfinished.ts",
+  "src/components/dashboard/dashboard-view.tsx",
+  "src/components/graph/sigma-graph-views.tsx",
+  "src/components/graph/use-graph-layout-worker.ts",
+  "src/components/layout/nav-items.ts",
+  "src/components/layout/use-preview-chapter-lifecycle.ts",
+  "src/components/novel/antigravity-acp-view.tsx",
+  "src/components/novel/asset-library-view.tsx",
+  "src/components/novel/book-analysis-version-history.tsx",
+  "src/components/novel/chapter-directory.tsx",
+  "src/components/novel/corkboard-view.tsx",
+  "src/components/novel/export-center-view.tsx",
+  "src/components/novel/foreshadowing-panel.tsx",
+  "src/components/novel/hooks/use-library-operations.ts",
+  "src/components/novel/status-dashboard-view.tsx",
+  "src/components/novel/story-simulation/simulation-report-view.tsx",
+  "src/components/review/review-view-helpers.ts",
+  "src/components/review/use-review-rewrite.ts",
+  "src/components/settings/mcp-remote-credential-control.tsx",
+  "src/components/settings/sections/custom-provider-cards.tsx",
+  "src/components/settings/sections/maintenance-section.tsx",
+  "src/components/settings/sections/use-external-control.ts",
+  "src/components/settings/sync-settings.tsx",
+  "src/components/skill-library/skill-library-view.tsx",
+  "src/components/skill-library/unified-skill-library-view.tsx",
+  "src/components/skill-library/writing-skill-sidebar-panel.tsx",
+  "src/components/skill-library/writing-skill-library-view.tsx",
+  "src/components/skills/SkillPackPanel.tsx",
+  "src/components/sources/outline-chat-panel.tsx",
+  "src/components/sources/outline-generator-dialog.tsx",
+  "src/lib/mcp/draft-record-review-helpers.ts",
+  "src/lib/novel/canon-backfill.ts",
+  "src/lib/novel/canon-backfill-ops.ts",
+  "src/lib/novel/deep-chapter-generation.ts",
 ])
 
 const OBSERVABLE_CALL_RE =
@@ -118,6 +194,7 @@ const OBSERVABLE_CALL_RE =
 export function isSilentCatchTargetFile(relPath) {
   const norm = relPath.split("\\").join("/")
   if (!norm.startsWith("src/")) return false
+  if (norm.startsWith("src/test-helpers/")) return false
   if (!/\.(ts|tsx)$/.test(norm)) return false
   if (/\.d\.ts$/.test(norm)) return false
   if (/\.(spec|test)\.[cm]?[jt]sx?$/.test(norm)) return false
@@ -178,6 +255,147 @@ export function hasErrorObservability(rootNode, sf) {
   }
   visit(rootNode)
   return observed
+}
+
+/**
+ * 收集 BindingName（标识符 / 对象解构 / 数组解构）中声明的全部局部变量名。
+ */
+function collectBindingNames(nameNode, out = new Set()) {
+  if (!nameNode) return out
+  if (ts.isIdentifier(nameNode)) {
+    out.add(nameNode.text)
+    return out
+  }
+  if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
+    for (const el of nameNode.elements) {
+      if (ts.isBindingElement(el)) collectBindingNames(el.name, out)
+    }
+  }
+  return out
+}
+
+function isDiscardedIdentifierRef(idNode) {
+  let cur = idNode
+  while (cur.parent && ts.isParenthesizedExpression(cur.parent)) cur = cur.parent
+  const parent = cur.parent
+  if (!parent) return false
+  if (ts.isVoidExpression(parent) && parent.expression === cur) return true
+  if (ts.isExpressionStatement(parent) && parent.expression === cur) return true
+  return false
+}
+
+function isNonValueIdentifierPosition(idNode) {
+  const parent = idNode.parent
+  if (!parent) return false
+  if (ts.isPropertyAccessExpression(parent) && parent.name === idNode) return true
+  if (ts.isPropertyAssignment(parent) && parent.name === idNode) return true
+  if (ts.isMethodDeclaration(parent) && parent.name === idNode) return true
+  if (ts.isPropertyDeclaration(parent) && parent.name === idNode) return true
+  if (ts.isGetAccessorDeclaration(parent) && parent.name === idNode) return true
+  if (ts.isSetAccessorDeclaration(parent) && parent.name === idNode) return true
+  if (ts.isBindingElement(parent) && (parent.name === idNode || parent.propertyName === idNode)) return true
+  if (ts.isVariableDeclaration(parent) && parent.name === idNode) return true
+  if (ts.isParameter(parent) && parent.name === idNode) return true
+  if (ts.isFunctionDeclaration(parent) && parent.name === idNode) return true
+  if (ts.isFunctionExpression(parent) && parent.name === idNode) return true
+  if (ts.isClassDeclaration(parent) && parent.name === idNode) return true
+  if (ts.isClassExpression(parent) && parent.name === idNode) return true
+  if (ts.isLabeledStatement(parent) && parent.label === idNode) return true
+  if (ts.isBreakOrContinueStatement(parent) && parent.label === idNode) return true
+  return false
+}
+
+/**
+ * 判断 `catch (binding) { ... }` 中绑定的异常变量是否在块内被实际消费
+ * （排除未引用、仅 `void err` 丢弃、裸 `err;` 语句、属性名与嵌套遮蔽声明）。
+ */
+export function isCatchBindingActivelyUsed(catchClause) {
+  if (!catchClause.variableDeclaration) return false
+  const names = collectBindingNames(catchClause.variableDeclaration.name)
+  if (names.size === 0) return false
+
+  let used = false
+  const visit = (node, activeNames) => {
+    if (used || activeNames.size === 0) return
+    if (ts.isTypeNode(node)) return
+
+    let nextNames = activeNames
+    if (node !== catchClause && ts.isCatchClause(node) && node.variableDeclaration) {
+      const shadowed = collectBindingNames(node.variableDeclaration.name)
+      if ([...shadowed].some((n) => activeNames.has(n))) {
+        nextNames = new Set([...activeNames].filter((n) => !shadowed.has(n)))
+      }
+    } else if (
+      ts.isFunctionDeclaration(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isMethodDeclaration(node)
+    ) {
+      const shadowed = new Set()
+      for (const param of node.parameters) collectBindingNames(param.name, shadowed)
+      if ([...shadowed].some((n) => activeNames.has(n))) {
+        nextNames = new Set([...activeNames].filter((n) => !shadowed.has(n)))
+      }
+    }
+
+    if (
+      ts.isIdentifier(node) &&
+      nextNames.has(node.text) &&
+      !isNonValueIdentifierPosition(node) &&
+      !isDiscardedIdentifierRef(node)
+    ) {
+      used = true
+      return
+    }
+    ts.forEachChild(node, (child) => visit(child, nextNames))
+  }
+
+  visit(catchClause.block, names)
+  return used
+}
+
+/**
+ * 审计单个源码文件中带绑定变量的 `catch (err) { ... }` 未观测捕获：
+ *   - `unusedBoundCatch`：无显式观测且绑定变量未被实际消费（绕过 `bareTryCatchFallback` 风险，零容忍锚点严格拦截）。
+ *   - `unobservedBoundCatch`：无显式观测但绑定变量已被引用（如 `return { error }` 或自定义降级函数，供渐进审计）。
+ */
+export function inspectBoundSilentCatches(relPath, content) {
+  const scriptKind = relPath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  const sf = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true, scriptKind)
+
+  let unusedBoundCatch = 0
+  let unobservedBoundCatch = 0
+  const hits = []
+
+  const visit = (node) => {
+    if (
+      ts.isCatchClause(node) &&
+      node.block.statements.length > 0 &&
+      node.variableDeclaration &&
+      !hasErrorObservability(node.block, sf)
+    ) {
+      const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
+      const binding = node.variableDeclaration.name.getText(sf)
+      if (isCatchBindingActivelyUsed(node)) {
+        unobservedBoundCatch += 1
+        hits.push({ kind: "unobservedBoundCatch", line: line + 1, binding })
+      } else {
+        unusedBoundCatch += 1
+        hits.push({ kind: "unusedBoundCatch", line: line + 1, binding })
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+
+  visit(sf)
+  hits.sort((a, b) => a.line - b.line || a.kind.localeCompare(b.kind))
+
+  return {
+    unusedBoundCatch,
+    unobservedBoundCatch,
+    total: unusedBoundCatch + unobservedBoundCatch,
+    hits,
+  }
 }
 
 /**
@@ -244,6 +462,7 @@ export function measureSilentCatches(rootDir = ROOT) {
   const srcDir = join(rootDir, "src")
   const paths = walkFiles(srcDir, (abs) => isSilentCatchTargetFile(toPosixRel(rootDir, abs))).sort()
   const rawFiles = {}
+  const rawUnusedBoundFiles = {}
   const categories = {
     silentPromiseCatch: 0,
     emptyTryCatch: 0,
@@ -262,6 +481,10 @@ export function measureSilentCatches(rootDir = ROOT) {
       categories.bareTryCatchFallback += inspected.bareTryCatchFallback
       total += inspected.total
     }
+    const boundInspected = inspectBoundSilentCatches(relPath, content)
+    if (boundInspected.unusedBoundCatch > 0) {
+      rawUnusedBoundFiles[relPath] = boundInspected.unusedBoundCatch
+    }
   }
 
   return {
@@ -269,6 +492,7 @@ export function measureSilentCatches(rootDir = ROOT) {
     total,
     categories,
     files: sortObjectKeys(rawFiles),
+    unusedBoundFiles: sortObjectKeys(rawUnusedBoundFiles),
   }
 }
 
@@ -283,6 +507,10 @@ export function validateSilentCatchRatchet(
   const details = []
   const decreased = []
   const actualFiles = actual?.files && typeof actual.files === "object" ? actual.files : {}
+  const actualUnusedBoundFiles =
+    actual?.unusedBoundFiles && typeof actual.unusedBoundFiles === "object"
+      ? actual.unusedBoundFiles
+      : {}
   const baseFiles = baseline?.files && typeof baseline.files === "object" ? baseline.files : {}
   const actualTotal = typeof actual?.total === "number" ? actual.total : 0
   const baseTotal = typeof baseline?.total === "number" ? baseline.total : 0
@@ -291,6 +519,14 @@ export function validateSilentCatchRatchet(
     const anchorCount = actualFiles[anchor] ?? 0
     if (anchorCount > 0) {
       details.push(`零容忍锚点文件存在静默捕获: ${anchor} = ${anchorCount} 处（必须保持 0）`)
+    }
+  }
+  for (const [file, unusedBoundCount] of Object.entries(actualUnusedBoundFiles).sort(([a], [b]) => a.localeCompare(b))) {
+    if (unusedBoundCount > 0) {
+      const prefix = anchorFiles.has(file) ? "零容忍锚点文件" : "生产文件"
+      details.push(
+        `${prefix}存在未使用绑定变量的静默 catch: ${file} = ${unusedBoundCount} 处（禁止用未使用 err 绕过门禁）`,
+      )
     }
   }
 
@@ -350,6 +586,7 @@ export function runSilentCatchCheck(
         baselineTotal: 0,
         files: 0,
         anchorCount: anchorFiles.size,
+        unusedBoundFiles: 0,
         categories: { silentPromiseCatch: 0, emptyTryCatch: 0, bareTryCatchFallback: 0 },
       },
     }
@@ -372,6 +609,7 @@ export function runSilentCatchCheck(
       baselineTotal: typeof baseline?.total === "number" ? baseline.total : 0,
       files: Object.keys(actual.files).length,
       anchorCount: anchorFiles.size,
+      unusedBoundFiles: Object.keys(actual.unusedBoundFiles).length,
       categories: actual.categories,
     },
   }
@@ -416,7 +654,13 @@ export function main(
       const anchorViolations = []
       for (const anchor of [...anchorFiles].sort()) {
         const count = actual.files[anchor] ?? 0
-        if (count > 0) anchorViolations.push(`${anchor} (${count})`)
+        const unusedBound = actual.unusedBoundFiles?.[anchor] ?? 0
+        if (count > 0 || unusedBound > 0) {
+          const parts = []
+          if (count > 0) parts.push(`${count} 处静默捕获`)
+          if (unusedBound > 0) parts.push(`${unusedBound} 处未使用绑定 catch`)
+          anchorViolations.push(`${anchor} (${parts.join(", ")})`)
+        }
       }
       if (anchorViolations.length > 0) {
         console.error(
@@ -447,7 +691,7 @@ export function main(
   }
 
   const jsonOut = argv.includes("--json")
-  const report = runSilentCatchCheck(rootDir, baselinePath)
+  const report = runSilentCatchCheck(rootDir, baselinePath, anchorFiles)
   if (jsonOut) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)
   } else if (report.ok) {

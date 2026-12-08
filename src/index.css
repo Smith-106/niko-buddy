@@ -135,6 +135,7 @@
     --color-warning-foreground: var(--warning-foreground);
     --color-success-foreground: var(--success-foreground);
     --color-info: var(--info);
+    --color-info-foreground: var(--info-foreground);
     /* 分类色板（非语义）：kind/type 标签与阶段标识使用，避免散落裸色阶 */
     --color-kind-purple: var(--kind-purple);
     --color-kind-cyan: var(--kind-cyan);
@@ -188,6 +189,7 @@
     --success-foreground: oklch(0.45 0.13 145);
     --warning-foreground: oklch(0.47 0.12 65);
     --info: oklch(0.62 0.19 250);
+    --info-foreground: oklch(0.46 0.16 250);
     --border: oklch(0.922 0 0);
     --input: oklch(0.922 0 0);
     --ring: oklch(0.556 0 0);
@@ -235,6 +237,7 @@
     --success-foreground: var(--success);
     --warning-foreground: var(--warning);
     --info: oklch(0.7 0.17 250);
+    --info-foreground: oklch(0.78 0.13 250);
     --border: oklch(1 0 0 / 10%);
     --input: oklch(1 0 0 / 15%);
     --ring: oklch(0.556 0 0);
@@ -282,6 +285,7 @@
     --success-foreground: var(--success);
     --warning-foreground: var(--warning);
     --info: oklch(0.68 0.15 248);
+    --info-foreground: oklch(0.78 0.12 248);
     --border: oklch(0.35 0.06 235);
     --input: oklch(0.32 0.07 233);
     --ring: oklch(0.55 0.12 238);
@@ -329,6 +333,7 @@
     --success-foreground: oklch(0.43 0.12 150);
     --warning-foreground: oklch(0.45 0.11 65);
     --info: oklch(0.55 0.12 240);
+    --info-foreground: oklch(0.44 0.12 240);
     --border: oklch(0.86 0.02 85);
     --input: oklch(0.86 0.02 85);
     --ring: oklch(0.46 0.04 75);

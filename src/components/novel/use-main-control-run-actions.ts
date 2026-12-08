@@ -65,63 +65,458 @@ export interface UseMainControlRunActionsParams {
   t: TFunction
 }
 
-export function useMainControlRunActions(params: UseMainControlRunActionsParams) {
+type PersistSnapshotInput = {
+  targetProjectPath?: string
+  goal: string
+  ok: boolean
+  stopReason?: string
+  roundsUsed: number
+  finalText: string
+  steps: readonly MainControlStep[]
+  activities: readonly AgentActivityEvent[]
+}
+
+type PersistSnapshotFn = (input: PersistSnapshotInput) => void
+
+function mergeSnapshotActivities(
+  base: readonly AgentActivityEvent[] | undefined,
+  deep: readonly AgentActivityEvent[],
+  extra: readonly AgentActivityEvent[],
+): AgentActivityEvent[] {
+  if (deep.length > 0 || extra.length > 0) {
+    return [...(base ?? []), ...deep, ...extra]
+  }
+  return [...(base ?? [])]
+}
+
+function resolveValidPlanChapter(currentChapterNumber: number | undefined): number | undefined {
+  return typeof currentChapterNumber === "number" &&
+    Number.isInteger(currentChapterNumber) &&
+    currentChapterNumber > 0
+    ? currentChapterNumber
+    : undefined
+}
+
+/**
+ * TASK-005 + RVF-01：把 `.novel/plans/chapter-<N>.md` 的计划记录读进闭包。
+ * 读盘失败不阻塞运行：记 warn + 降级为「本次不带计划」，绝不伪造一份计划顶上。
+ */
+async function loadOptionalPlanRecord(
+  projectPath: string,
+  planChapterNumber: number | undefined,
+): Promise<ConfirmedPlanRecord | undefined> {
+  if (planChapterNumber === undefined) return undefined
+  try {
+    return await loadConfirmedPlanRecord(projectPath, planChapterNumber)
+  } catch (err) {
+    console.warn(
+      `[main-control-view] 读取第 ${planChapterNumber} 章已保存计划失败，本次不带计划继续`,
+      err,
+    )
+    return undefined
+  }
+}
+
+function isRunContextActive(
+  params: Pick<UseMainControlRunActionsParams, "mountedRef" | "projectPathRef" | "abortRef">,
+  expectedProjectPath: string,
+  controller: AbortController,
+): boolean {
+  return (
+    Boolean(params.mountedRef.current) &&
+    params.projectPathRef.current === expectedProjectPath &&
+    params.abortRef.current === controller
+  )
+}
+
+function resetStateForRunStart(
+  params: UseMainControlRunActionsParams,
+  trimmedGoal: string,
+  runStartProjectPath: string,
+): AbortController {
+  params.setError(null)
+  params.setCancelledAt(null)
+  // TASK-005/RVF-08：上一次运行的「带计划」标识不带进这一次（本次读盘结果重新决定）。
+  params.setPlanBlueprintNotice(null)
+  params.runGoalRef.current = trimmedGoal
+  params.resultRef.current = null
+  params.resultProjectPathRef.current = runStartProjectPath
+  params.stepsRef.current = []
+  params.setResult(null)
+  params.setSteps([])
+  params.setTrace([])
+  params.setReplay({ status: "idle" })
+  params.setExtraActivities([])
+  params.setMotionOpen(true)
+  params.setRunStartAt(Date.now())
+  params.setRunning(true)
+  // 已确认过回填目标：标记与确认面板一并收掉（这一次运行的目标已由用户明示认可）。
+  params.setGoalFromReplay(false)
+  params.setConfirmReplayGoal(false)
+  const controller = new AbortController()
+  params.abortRef.current = controller
+  return controller
+}
+
+function applyMainControlRunOutcome(
+  params: UseMainControlRunActionsParams,
+  persistSnapshot: PersistSnapshotFn,
+  out: MainControlResult,
+  runStartProjectPath: string,
+  trimmedGoal: string,
+  signal: AbortSignal,
+) {
+  const normalizedOut = hasPendingControlSteps(out.steps) ? { ...out, ok: false } : out
+  params.stepsRef.current = normalizedOut.steps
+  params.resultRef.current = normalizedOut
+  params.resultProjectPathRef.current = runStartProjectPath
+  params.setSteps(normalizedOut.steps)
+  params.setResult(normalizedOut)
+  params.setTrace(buildTraceEntries(normalizedOut.steps))
+  params.setReplay({ status: "idle" })
+  if (normalizedOut.drafts.length > 0) {
+    params.bumpDataVersion?.()
+  }
+  persistSnapshot({
+    targetProjectPath: runStartProjectPath,
+    goal: trimmedGoal,
+    ok: normalizedOut.ok,
+    stopReason: normalizedOut.error,
+    roundsUsed: normalizedOut.roundsUsed,
+    finalText: normalizedOut.finalText,
+    steps: normalizedOut.steps,
+    activities: normalizedOut.activities ?? [],
+  })
+  if (out.error) {
+    // 用户亲手点的中止走成功分支回来（runner resolve + error)：以 signal 为准判取消，不进红字失败。
+    if (signal.aborted) params.setCancelledAt(Date.now())
+    else params.setError(out.error)
+  }
+}
+
+/**
+ * 开始执行（RV-12：以回填目标执行必须二次确认）。
+ */
+async function executeMainControlStart(
+  params: UseMainControlRunActionsParams,
+  persistSnapshot: PersistSnapshotFn,
+  options: { confirmedReplayGoal?: boolean } = {},
+) {
+  const trimmed = params.goal.trim()
+  if (!trimmed || params.running || params.deepRunning || params.busyApprovalCallId !== null) return
+  if (params.goalFromReplay && !options.confirmedReplayGoal) {
+    params.setConfirmReplayGoal(true)
+    return
+  }
+  if (!params.projectPath) {
+    params.setError(params.t("mainControl.noProject"))
+    return
+  }
+  const runStartProjectPath = params.projectPathRef.current
+  const controller = resetStateForRunStart(params, trimmed, runStartProjectPath)
+  try {
+    const wikiPath = await resolveWikiPath(params.projectPath, fileExists)
+    const quality = createMainControlQualityDeps({
+      projectPath: params.projectPath,
+      llmConfig: params.llmConfig,
+      signal: controller.signal,
+    })
+    const runDeepChapterGeneration = params.novelMode
+      ? await resolveDeepChapterRunner(params.novelConfig)
+      : undefined
+    const stageJournal = buildStageJournalRuntime(
+      params.projectPath,
+      params.novelConfig.stageJournalEnabled,
+      params.novelConfig.journalTtlMs,
+    )
+    const planChapterNumber = resolveValidPlanChapter(params.currentChapterNumber)
+    const planRecord = await loadOptionalPlanRecord(params.projectPath, planChapterNumber)
+    if (!isRunContextActive(params, runStartProjectPath, controller) || controller.signal.aborted) {
+      return
+    }
+    const planBlueprint = planRecord?.plan
+    params.setPlanBlueprintNotice(
+      planRecord && planChapterNumber !== undefined
+        ? { chapter: planChapterNumber, source: planRecord.source, savedAt: planRecord.savedAt }
+        : null,
+    )
+    const gateIntent = params.goalSource === "chapter-draft-handoff" ? "write_chapter" : undefined
+    const out = await runMainControlAgent({
+      projectPath: params.projectPath,
+      wikiPath,
+      goal: trimmed,
+      llmConfig: params.llmConfig,
+      novelConfig: params.novelConfig,
+      buildContextOptions: { offlineMode: params.offlineMode },
+      quality,
+      runDeepChapterGeneration,
+      aiWorkflowMode: resolveAiWorkflowMode(params.aiWorkflowMode),
+      intentToolMask: true,
+      enableStage2WriteTools: true,
+      enableClosureTools: true,
+      enableReferenceTools: true,
+      enableProjectLifecycleTools: params.enableProjectLifecycleTools,
+      enableAntigravitySubagentTool: params.enableAntigravitySubagentTool,
+      enableUserMcpTools: params.enableUserMcpTools ?? params.novelConfig.enableUserMcpTools === true,
+      continueAfterApproval: params.enableAntigravitySubagentTool,
+      stageJournal,
+      signal: controller.signal,
+      onStep: (step) => {
+        if (!isRunContextActive(params, runStartProjectPath, controller)) return
+        const nextSteps = upsertStep(params.stepsRef.current, step)
+        params.stepsRef.current = nextSteps
+        params.setSteps(nextSteps)
+      },
+      gateIntent,
+      novelMode: params.novelMode,
+      planExecuteActive: false,
+      getPlanBlueprint: () => planBlueprint,
+      getFallbackParams: () => ({
+        ...(planChapterNumber !== undefined ? { chapterNumber: planChapterNumber } : {}),
+        ...(planBlueprint ? { planBlueprint } : {}),
+      }),
+    })
+    if (!isRunContextActive(params, runStartProjectPath, controller)) return
+    applyMainControlRunOutcome(params, persistSnapshot, out, runStartProjectPath, trimmed, controller.signal)
+  } catch (err) {
+    if (!isRunContextActive(params, runStartProjectPath, controller)) return
+    if (controller.signal.aborted) params.setCancelledAt(Date.now())
+    else params.setError(toErrorMessage(err))
+  } finally {
+    const isCurrentController = params.abortRef.current === controller
+    if (isCurrentController) params.abortRef.current = null
+    if (params.mountedRef.current && isCurrentController) params.setRunning(false)
+  }
+}
+
+type ApprovalOutcome = Awaited<ReturnType<NonNullable<MainControlResult["approveToolCall"]>>>
+
+function buildApprovedNextResult(
+  currentResult: MainControlResult,
+  outcome: ApprovalOutcome,
+  preApprovalSteps: MainControlStep[],
+): { updatedSteps: MainControlStep[]; nextResult: MainControlResult; nextError: string | undefined } {
+  let updatedSteps = outcome.step ? upsertStep(preApprovalSteps, outcome.step) : preApprovalSteps
+  for (const contStep of outcome.continuationSteps ?? []) {
+    updatedSteps = upsertStep(updatedSteps, contStep)
+  }
+  const hasFailedOrCancelled = updatedSteps.some(
+    (step) => step.status === "error" || step.status === "cancelled",
+  )
+  const hasPendingSteps = hasPendingControlSteps(updatedSteps)
+  const nextFinalText = outcome.continuationFinalText?.trim() || currentResult.finalText || ""
+  const nextRoundsUsed = (currentResult.roundsUsed ?? 0) + (outcome.continuationRoundsUsed ?? 0)
+  const addedApprovalActivities = [
+    ...(outcome.activities ?? []),
+    ...(outcome.continuationActivities ?? []),
+  ]
+  const nextActivities =
+    addedApprovalActivities.length > 0
+      ? [...(currentResult.activities ?? []), ...addedApprovalActivities]
+      : currentResult.activities
+  const nextError =
+    !outcome.ok && outcome.error
+      ? outcome.error
+      : outcome.continuationError
+        ? outcome.continuationError
+        : currentResult.error
+  const nextOk =
+    !nextError &&
+    !hasFailedOrCancelled &&
+    !hasPendingSteps &&
+    outcome.ok &&
+    Boolean(
+      currentResult.ok ||
+        outcome.approved ||
+        (outcome.drafts?.length ?? 0) > 0 ||
+        nextFinalText.trim(),
+    )
+  const nextResult: MainControlResult = {
+    ...currentResult,
+    finalText: nextFinalText,
+    roundsUsed: nextRoundsUsed,
+    steps: updatedSteps,
+    drafts: outcome.drafts ?? currentResult.drafts,
+    ok: nextOk,
+    error: nextError,
+    ...(nextActivities ? { activities: nextActivities } : {}),
+  }
+  return { updatedSteps, nextResult, nextError }
+}
+
+async function executeApproveStep(
+  params: UseMainControlRunActionsParams,
+  persistSnapshot: PersistSnapshotFn,
+  callId: string,
+) {
+  const preApprovalResult = params.resultRef.current
+  if (
+    !preApprovalResult?.approveToolCall ||
+    params.busyApprovalCallId ||
+    params.running ||
+    params.resultProjectPathRef.current !== params.projectPathRef.current
+  ) {
+    return
+  }
+  const approvalStartProjectPath = params.projectPathRef.current
+  const preApprovalSteps = [...params.stepsRef.current]
+  const preApprovalGoal = params.runGoalRef.current || params.goalRef.current.trim()
+  const preApprovalDeepActivities = [...params.deepActivities]
+  const preApprovalExtraActivities = [...params.extraActivities]
+  const approvedToolName = preApprovalSteps.find((item) => item.callId === callId)?.name ?? null
+  const isProjectSwitchTool =
+    approvedToolName === "project_switch" || approvedToolName === "project_create"
+  params.activeApprovalToolRef.current = approvedToolName
+  params.setBusyApprovalCallId(callId)
+  params.setError(null)
+  const approveController = new AbortController()
+  params.abortRef.current = approveController
+  try {
+    const outcome = await preApprovalResult.approveToolCall(callId, approveController.signal)
+    if (!params.mountedRef.current || params.abortRef.current !== approveController) return
+    if (!isProjectSwitchTool && params.projectPathRef.current !== approvalStartProjectPath) return
+    const { updatedSteps, nextResult, nextError } = buildApprovedNextResult(
+      preApprovalResult,
+      outcome,
+      preApprovalSteps,
+    )
+    persistSnapshot({
+      targetProjectPath: approvalStartProjectPath,
+      goal: preApprovalGoal,
+      ok: nextResult.ok,
+      stopReason: nextError,
+      roundsUsed: nextResult.roundsUsed,
+      finalText: nextResult.finalText,
+      steps: updatedSteps,
+      activities: mergeSnapshotActivities(nextResult.activities, preApprovalDeepActivities, preApprovalExtraActivities),
+    })
+    if (outcome.approved) params.bumpDataVersion?.()
+    if (params.projectPathRef.current === approvalStartProjectPath) {
+      params.stepsRef.current = updatedSteps
+      params.resultRef.current = nextResult
+      params.resultProjectPathRef.current = approvalStartProjectPath
+      params.setSteps(updatedSteps)
+      params.setTrace(buildTraceEntries(updatedSteps))
+      params.setResult(nextResult)
+      if (nextError && !approveController.signal.aborted && (!outcome.ok || Boolean(outcome.continuationError))) {
+        params.setError(nextError)
+      }
+    }
+  } catch (err) {
+    if (
+      isRunContextActive(params, approvalStartProjectPath, approveController) &&
+      !approveController.signal.aborted
+    ) {
+      params.setError(toErrorMessage(err))
+    }
+  } finally {
+    if (params.abortRef.current === approveController) {
+      params.abortRef.current = null
+      params.activeApprovalToolRef.current = null
+      if (params.mountedRef.current) params.setBusyApprovalCallId(null)
+    }
+  }
+}
+
+function commitCancelledStepsSnapshot(
+  params: UseMainControlRunActionsParams,
+  persistSnapshot: PersistSnapshotFn,
+  nextSteps: MainControlStep[],
+  reason: string,
+) {
+  params.stepsRef.current = nextSteps
+  params.setSteps(nextSteps)
+  params.setTrace(buildTraceEntries(nextSteps))
+  const currentResult = params.resultRef.current
+  const nextResult = currentResult
+    ? { ...currentResult, steps: nextSteps, ok: false, error: currentResult.error ?? reason }
+    : null
+  params.resultRef.current = nextResult
+  if (nextResult) params.setResult(nextResult)
+  persistSnapshot({
+    targetProjectPath: params.projectPathRef.current,
+    goal: params.runGoalRef.current || params.goal.trim(),
+    ok: false,
+    stopReason: nextResult?.error ?? reason,
+    roundsUsed: nextResult?.roundsUsed ?? 0,
+    finalText: nextResult?.finalText ?? "",
+    steps: nextSteps,
+    activities: mergeSnapshotActivities(nextResult?.activities, params.deepActivities, params.extraActivities),
+  })
+}
+
+function executeRejectStep(
+  params: UseMainControlRunActionsParams,
+  persistSnapshot: PersistSnapshotFn,
+  callId: string,
+) {
+  if (
+    params.busyApprovalCallId ||
+    params.running ||
+    !params.resultRef.current?.rejectToolCall ||
+    params.resultProjectPathRef.current !== params.projectPathRef.current
+  ) {
+    return
+  }
+  const now = Date.now()
+  const reason = params.t("mainControl.stepRejectedReason")
+  params.resultRef.current.rejectToolCall(callId, reason)
+  const nextSteps = params.stepsRef.current.map((step) =>
+    step.callId === callId
+      ? { ...step, status: "cancelled" as const, error: reason, finishedAt: now }
+      : step,
+  )
+  commitCancelledStepsSnapshot(params, persistSnapshot, nextSteps, reason)
+}
+
+function executeStopRun(
+  params: UseMainControlRunActionsParams,
+  persistSnapshot: PersistSnapshotFn,
+) {
+  params.abortRef.current?.abort()
+  // 深章入口与主控 Agent 共用同一个「中止」出口（两条都在跑时一起停）。
+  const now = Date.now()
+  if (params.deepRunning) {
+    useMainControlRuntimeStore.getState().abortDeepRun(now)
+  }
+  if (params.resultProjectPathRef.current === params.projectPathRef.current) {
+    const cancelReason = params.t("mainControl.stepCancelledReason")
+    let changed = false
+    const nextSteps = params.stepsRef.current.map((step) => {
+      if (step.status !== "running" && step.status !== "approval_required") return step
+      changed = true
+      params.resultRef.current?.rejectToolCall?.(step.callId, cancelReason)
+      return {
+        ...step,
+        status: "cancelled" as const,
+        error: step.error ?? cancelReason,
+        finishedAt: now,
+      }
+    })
+    if (changed) commitCancelledStepsSnapshot(params, persistSnapshot, nextSteps, cancelReason)
+  }
+  params.setRunning(false)
+  params.setCancelledAt(now)
+}
+
+function useTraceSnapshotLifecycle(params: UseMainControlRunActionsParams): PersistSnapshotFn {
   const {
-    abortRef,
-    activeApprovalToolRef,
-    aiWorkflowMode,
     applyGoal,
-    bumpDataVersion,
-    busyApprovalCallId,
-    currentChapterNumber,
-    deepActivities, deepRunning, enableAntigravitySubagentTool, enableProjectLifecycleTools, enableUserMcpTools, extraActivities,
+    extraActivities,
     goal,
-    goalFromReplay,
     goalRef,
-    goalSource,
     liveActivities,
-    llmConfig,
-    mountedRef,
-    novelConfig,
-    novelMode,
-    offlineMode,
     projectPath,
-    projectPathRef,
     result,
     resultProjectPathRef,
-    resultRef,
-    runGoalRef,
-    running,
-    setBusyApprovalCallId,
-    setCancelledAt,
-    setConfirmReplayGoal,
-    setError,
-    setExtraActivities,
     setGoalFromReplay,
-    setMotionOpen,
-    setPlanBlueprintNotice,
     setReplay,
-    setResult,
-    setRunStartAt,
-    setRunning,
-    setSteps,
     setTrace,
-    stepsRef,
-    t,
   } = params
 
   /** 落轨迹快照（单一出口）：activities 由调用方给，保证本次运行与采纳后回填同源。 */
-  const persistSnapshot = useCallback(
-    (input: {
-      targetProjectPath?: string
-      goal: string
-      ok: boolean
-      stopReason?: string
-      roundsUsed: number
-      finalText: string
-      steps: readonly MainControlStep[]
-      activities: readonly AgentActivityEvent[]
-    }) => {
+  const persistSnapshot: PersistSnapshotFn = useCallback(
+    (input) => {
       const targetPath = input.targetProjectPath ?? projectPath
       if (!targetPath) return
       void saveTraceSnapshot(
@@ -155,10 +550,8 @@ export function useMainControlRunActions(params: UseMainControlRunActionsParams)
       activities: liveActivities,
     })
   }, [liveActivities, extraActivities, goal, persistSnapshot, projectPath, result, resultProjectPathRef])
+
   // 回放：进面板时载入上一次运行的轨迹快照（缺失 / 损坏 / 可用 三态各自成态）。
-  // TASK-014：读回端一次补齐 6 项——activities / finalText / goal / ok / stopReason / roundsUsed，
-  // 不再只取 entries + savedAt（旧实现把其余字段全部丢弃，回放面板因此显示假空态）。
-  // RV-06：读回结果是判别式（missing / corrupt / ready）——「读坏了」不再伪装成「没跑过」。
   useEffect(() => {
     if (!projectPath) return
     let cancelled = false
@@ -166,19 +559,11 @@ export function useMainControlRunActions(params: UseMainControlRunActionsParams)
       if (cancelled) return
       const next = normalizeTraceReplay(loaded)
       if (next.status !== "ready") {
-        // missing / corrupt 都不回填 goal、不冒充轨迹；corrupt 额外带原因供文案使用。
         setReplay(next)
         return
       }
       setReplay({ status: "ready", snapshot: next.snapshot })
-      // entries 走原有 state（trace）；savedAt 留在 replay.snapshot 上（回放标识用）。
       setTrace(next.snapshot.entries)
-      // activities / finalText / ok / stopReason / roundsUsed 不另开 state：
-      // 快照对象整体存在 replay 里，由 displayActivities / finalText / finalRoundsUsed /
-      // 结论块的 verdict 直接派生——同一份快照只有一个真源，不会出现两份互相打架的副本。
-      //
-      // goal：只填空的目标——章节页交接/用户已输入的目标优先，回放不得覆盖新意图。
-      // RV-12：回填必须可识别（标记 + 执行前二次确认），否则误点「开始执行」= 重跑旧目标。
       if (!goalRef.current.trim() && next.snapshot.goal) {
         applyGoal(next.snapshot.goal)
         setGoalFromReplay(true)
@@ -189,429 +574,18 @@ export function useMainControlRunActions(params: UseMainControlRunActionsParams)
     }
   }, [applyGoal, goalRef, projectPath, setGoalFromReplay, setReplay, setTrace])
 
-  /**
-   * 开始执行（RV-12：以回填目标执行必须二次确认）。
-   *
-   * `confirmedReplayGoal` 只能由确认按钮传入——输入框里的目标若来自上次运行的回填，
-   * 直接点「开始执行」只会展开确认面板，不调模型。写章目标现在会被门控武装，
-   * 一次误点就是整章生成，因此这道确认不能省。
-   */
-  const start = async (options: { confirmedReplayGoal?: boolean } = {}) => {
-    const trimmed = goal.trim()
-    if (!trimmed || running || deepRunning || busyApprovalCallId !== null) return
-    if (goalFromReplay && !options.confirmedReplayGoal) {
-      setConfirmReplayGoal(true)
-      return
-    }
-    if (!projectPath) {
-      setError(t("mainControl.noProject"))
-      return
-    }
-    setError(null)
-    setCancelledAt(null)
-    // TASK-005/RVF-08：上一次运行的「带计划」标识不带进这一次（本次读盘结果重新决定）。
-    setPlanBlueprintNotice(null)
-    const runStartProjectPath = projectPathRef.current
-    runGoalRef.current = trimmed
-    resultRef.current = null
-    resultProjectPathRef.current = runStartProjectPath
-    stepsRef.current = []
-    setResult(null)
-    setSteps([])
-    setTrace([])
-    setReplay({ status: "idle" })
-    setExtraActivities([])
-    setMotionOpen(true)
-    setRunStartAt(Date.now())
-    setRunning(true)
-    // 已确认过回填目标：标记与确认面板一并收掉（这一次运行的目标已由用户明示认可）。
-    setGoalFromReplay(false)
-    setConfirmReplayGoal(false)
-    const controller = new AbortController()
-    abortRef.current = controller
-    try {
-      const wikiPath = await resolveWikiPath(projectPath, fileExists)
-      // 真实依赖装配：六维评分/定向重写走当前 review 模型；深章流水线只在小说模式开启时接线。
-      const quality = createMainControlQualityDeps({
-        projectPath,
-        llmConfig,
-        signal: controller.signal,
-      })
-      const runDeepChapterGeneration = novelMode ? await resolveDeepChapterRunner(novelConfig) : undefined
-      // G3：阶段日志装配收敛到共享 helper（与 chat 侧同一语义；关闭时返回 undefined）。
-      const stageJournal = buildStageJournalRuntime(
-        projectPath,
-        novelConfig.stageJournalEnabled,
-        novelConfig.journalTtlMs,
-      )
-      /**
-       * TASK-005 + RVF-01：把 `.novel/plans/chapter-<N>.md` 的计划记录（原文 + 来源）
-       * 读进闭包，再交给装配层。
-       *
-       * 为什么必须在这里 await：`getPlanBlueprint` 是**同步签名**（main-control.ts:148），
-       * 选项一旦传入，装配层随时可能同步调用它（会话层兜底 + 必调工具兜底都会取），
-       * 所以读盘只能发生在 `runMainControlAgent` 之前，选项里给的是已经拿到的值。
-       *
-       * 章号缺失/非正 → 不读盘：那只会拼出 `chapter-undefined.md` 这类无意义路径，
-       * 且读回任何东西都会成为「猜章」的伪造。
-       */
-      const planChapterNumber =
-        typeof currentChapterNumber === "number" &&
-        Number.isInteger(currentChapterNumber) &&
-        currentChapterNumber > 0
-          ? currentChapterNumber
-          : undefined
-      let planRecord: ConfirmedPlanRecord | undefined
-      if (planChapterNumber !== undefined) {
-        try {
-          planRecord = await loadConfirmedPlanRecord(projectPath, planChapterNumber)
-        } catch (err) {
-          // 读盘失败不阻塞运行：记 warn + 降级为「本次不带计划」，绝不伪造一份计划顶上。
-          console.warn(
-            `[main-control-view] 读取第 ${planChapterNumber} 章已保存计划失败，本次不带计划继续`,
-            err,
-          )
-          planRecord = undefined
-        }
-      }
-      if (
-        !mountedRef.current ||
-        projectPathRef.current !== runStartProjectPath ||
-        abortRef.current !== controller ||
-        controller.signal.aborted
-      ) {
-        return
-      }
-      // RVF-01③：读到记录就带它的原文——但**不当强制约束**：
-      // 记录的 source 是 "model"（当前唯一可能值）时，提示词侧按中性口径呈现、UI 也只给
-      // 中性标识；这里不把「模型自拟」的任何展示写成用户确认。
-      const planBlueprint = planRecord?.plan
-      // RVF-08：只陈述事实——有计划就一条中性标识；没有就不提示（首跑是正常态）。
-      setPlanBlueprintNotice(
-        planRecord && planChapterNumber !== undefined
-          ? { chapter: planChapterNumber, source: planRecord.source, savedAt: planRecord.savedAt }
-          : null,
-      )
-      const gateIntent = goalSource === "chapter-draft-handoff" ? "write_chapter" : undefined
-      const out = await runMainControlAgent({
-        projectPath, wikiPath, goal: trimmed,
-        llmConfig,
-        novelConfig,
-        buildContextOptions: { offlineMode },
-        quality,
-        runDeepChapterGeneration,
-        aiWorkflowMode: resolveAiWorkflowMode(aiWorkflowMode),
-        intentToolMask: true,
-        enableStage2WriteTools: true, enableClosureTools: true, enableReferenceTools: true,
-        enableProjectLifecycleTools,
-        enableAntigravitySubagentTool,
-        enableUserMcpTools: enableUserMcpTools ?? novelConfig.enableUserMcpTools === true,
-        continueAfterApproval: enableAntigravitySubagentTool,
-        stageJournal,
-        signal: controller.signal,
-        onStep: (step) => {
-          if (!mountedRef.current || projectPathRef.current !== runStartProjectPath || abortRef.current !== controller) {
-            return
-          }
-          const nextSteps = upsertStep(stepsRef.current, step)
-          stepsRef.current = nextSteps
-          setSteps(nextSteps)
-        },
-        // 装配接口（RV-01/02/03/07/08）：
-        // - gateIntent：仅章节页交接传 write_chapter，绝不用文本正则推断。
-        // - novelMode：与深章工具注入同源，决定门控是否武装；planExecuteActive 显式为 false。
-        // - getPlanBlueprint / getFallbackParams：复用闭包读回的 chapter-<N>.md 计划与章号（不猜章）。
-        gateIntent,
-        novelMode,
-        planExecuteActive: false,
-        getPlanBlueprint: () => planBlueprint,
-        getFallbackParams: () => ({
-          ...(planChapterNumber !== undefined ? { chapterNumber: planChapterNumber } : {}),
-          ...(planBlueprint ? { planBlueprint } : {}),
-        }),
-      })
-      if (!mountedRef.current || projectPathRef.current !== runStartProjectPath || abortRef.current !== controller) {
-        return
-      }
-      const hasPendingSteps = hasPendingControlSteps(out.steps)
-      const normalizedOut = hasPendingSteps ? { ...out, ok: false } : out
-      stepsRef.current = normalizedOut.steps
-      resultRef.current = normalizedOut
-      resultProjectPathRef.current = runStartProjectPath
-      setSteps(normalizedOut.steps)
-      setResult(normalizedOut)
-      setTrace(buildTraceEntries(normalizedOut.steps))
-      setReplay({ status: "idle" })
-      if (normalizedOut.drafts.length > 0) {
-        bumpDataVersion?.()
-      }
-      // RV-002：快照消费同一条 activities 通道（本次运行的 stage_output/consensus；
-      // 运行后才发生的 ingest 由下方 effect 追加并重落）。
-      persistSnapshot({
-        targetProjectPath: runStartProjectPath,
-        goal: trimmed,
-        ok: normalizedOut.ok,
-        stopReason: normalizedOut.error,
-        roundsUsed: normalizedOut.roundsUsed,
-        finalText: normalizedOut.finalText,
-        steps: normalizedOut.steps,
-        activities: normalizedOut.activities ?? [],
-      })
-      if (out.error) {
-        // 用户亲手点的中止走成功分支回来（runner resolve + error)：以 signal 为准判取消，不进红字失败。
-        if (controller.signal.aborted) {
-          setCancelledAt(Date.now())
-        } else {
-          setError(out.error)
-        }
-      }
-    } catch (err) {
-      if (!mountedRef.current || projectPathRef.current !== runStartProjectPath || abortRef.current !== controller) {
-        return
-      }
-      // 用户亲手点的中止不算失败：已取消态单独展示不进红字错误。
-      if (controller.signal.aborted) {
-        setCancelledAt(Date.now())
-      } else {
-        setError(toErrorMessage(err))
-      }
-    } finally {
-      const isCurrentController = abortRef.current === controller
-      if (isCurrentController) {
-        abortRef.current = null
-      }
-      if (mountedRef.current && isCurrentController) {
-        setRunning(false)
-      }
-    }
-  }
+  return persistSnapshot
+}
 
-  const handleApproveStep = async (callId: string) => {
-    const preApprovalResult = resultRef.current
-    if (
-      !preApprovalResult?.approveToolCall ||
-      busyApprovalCallId ||
-      running ||
-      resultProjectPathRef.current !== projectPathRef.current
-    ) {
-      return
-    }
-    const approvalStartProjectPath = projectPathRef.current
-    const preApprovalSteps = [...stepsRef.current]
-    const preApprovalGoal = runGoalRef.current || goalRef.current.trim()
-    const preApprovalDeepActivities = [...deepActivities]
-    const preApprovalExtraActivities = [...extraActivities]
-    const approvedToolName =
-      preApprovalSteps.find((item) => item.callId === callId)?.name ?? null
-    const isProjectSwitchTool =
-      approvedToolName === "project_switch" || approvedToolName === "project_create"
-    activeApprovalToolRef.current = approvedToolName
-    setBusyApprovalCallId(callId)
-    setError(null)
-    const approveController = new AbortController()
-    abortRef.current = approveController
-    try {
-      const outcome = await preApprovalResult.approveToolCall(callId, approveController.signal)
-      if (!mountedRef.current || abortRef.current !== approveController) return
-      if (!isProjectSwitchTool && projectPathRef.current !== approvalStartProjectPath) {
-        return
-      }
-      let updatedSteps = outcome.step ? upsertStep(preApprovalSteps, outcome.step) : preApprovalSteps
-      for (const contStep of outcome.continuationSteps ?? []) {
-        updatedSteps = upsertStep(updatedSteps, contStep)
-      }
-      const currentResult = preApprovalResult
-      const hasFailedOrCancelled = updatedSteps.some(
-        (step) => step.status === "error" || step.status === "cancelled",
-      )
-      const hasPendingSteps = hasPendingControlSteps(updatedSteps)
-      const continuationFinalText = outcome.continuationFinalText?.trim()
-      const nextFinalText = continuationFinalText || currentResult.finalText || ""
-      const nextRoundsUsed =
-        (currentResult.roundsUsed ?? 0) + (outcome.continuationRoundsUsed ?? 0)
-      const addedApprovalActivities = [
-        ...(outcome.activities ?? []),
-        ...(outcome.continuationActivities ?? []),
-      ]
-      const nextActivities =
-        addedApprovalActivities.length > 0
-          ? [...(currentResult.activities ?? []), ...addedApprovalActivities]
-          : currentResult.activities
-      const nextError =
-        !outcome.ok && outcome.error
-          ? outcome.error
-          : outcome.continuationError
-            ? outcome.continuationError
-            : currentResult.error
-      const nextOk =
-        !nextError &&
-        !hasFailedOrCancelled &&
-        !hasPendingSteps &&
-        outcome.ok &&
-        Boolean(
-          currentResult.ok ||
-            outcome.approved ||
-            (outcome.drafts?.length ?? 0) > 0 ||
-            nextFinalText.trim(),
-        )
-      const nextResult = {
-        ...currentResult,
-        finalText: nextFinalText,
-        roundsUsed: nextRoundsUsed,
-        steps: updatedSteps,
-        drafts: outcome.drafts ?? currentResult.drafts,
-        ok: nextOk,
-        error: nextError,
-        ...(nextActivities ? { activities: nextActivities } : {}),
-      }
-      const snapshotActivities =
-        preApprovalDeepActivities.length > 0 || preApprovalExtraActivities.length > 0
-          ? [...(nextActivities ?? []), ...preApprovalDeepActivities, ...preApprovalExtraActivities]
-          : (nextActivities ?? [])
-      persistSnapshot({
-        targetProjectPath: approvalStartProjectPath,
-        goal: preApprovalGoal,
-        ok: nextResult.ok,
-        stopReason: nextError,
-        roundsUsed: nextResult.roundsUsed,
-        finalText: nextResult.finalText,
-        steps: updatedSteps,
-        activities: snapshotActivities,
-      })
-      if (outcome.approved) {
-        bumpDataVersion?.()
-      }
-      if (projectPathRef.current === approvalStartProjectPath) {
-        stepsRef.current = updatedSteps
-        resultRef.current = nextResult
-        resultProjectPathRef.current = approvalStartProjectPath
-        setSteps(updatedSteps)
-        setTrace(buildTraceEntries(updatedSteps))
-        setResult(nextResult)
-        if (nextError && !approveController.signal.aborted && (!outcome.ok || Boolean(outcome.continuationError))) {
-          setError(nextError)
-        }
-      }
-    } catch (err) {
-      if (
-        mountedRef.current &&
-        abortRef.current === approveController &&
-        projectPathRef.current === approvalStartProjectPath &&
-        !approveController.signal.aborted
-      ) {
-        setError(toErrorMessage(err))
-      }
-    } finally {
-      const isCurrentController = abortRef.current === approveController
-      if (isCurrentController) {
-        abortRef.current = null
-        activeApprovalToolRef.current = null
-        if (mountedRef.current) {
-          setBusyApprovalCallId(null)
-        }
-      }
-    }
-  }
-
-  const handleRejectStep = (callId: string) => {
-    if (
-      busyApprovalCallId ||
-      running ||
-      !resultRef.current?.rejectToolCall ||
-      resultProjectPathRef.current !== projectPathRef.current
-    ) {
-      return
-    }
-    const now = Date.now()
-    const reason = t("mainControl.stepRejectedReason")
-    resultRef.current.rejectToolCall(callId, reason)
-    const nextSteps = stepsRef.current.map((step) =>
-      step.callId === callId
-        ? { ...step, status: "cancelled" as const, error: reason, finishedAt: now }
-        : step,
-    )
-    stepsRef.current = nextSteps
-    setSteps(nextSteps)
-    setTrace(buildTraceEntries(nextSteps))
-    const currentResult = resultRef.current
-    const nextResult = currentResult
-      ? { ...currentResult, steps: nextSteps, ok: false, error: currentResult.error ?? reason }
-      : null
-    resultRef.current = nextResult
-    if (nextResult) {
-      setResult(nextResult)
-    }
-    const rejectActivities =
-      deepActivities.length > 0 || extraActivities.length > 0
-        ? [...(nextResult?.activities ?? []), ...deepActivities, ...extraActivities]
-        : (nextResult?.activities ?? [])
-    persistSnapshot({
-      targetProjectPath: projectPathRef.current,
-      goal: runGoalRef.current || goal.trim(),
-      ok: false,
-      stopReason: nextResult?.error ?? reason,
-      roundsUsed: nextResult?.roundsUsed ?? 0,
-      finalText: nextResult?.finalText ?? "",
-      steps: nextSteps,
-      activities: rejectActivities,
-    })
-  }
-
-  const stop = () => {
-    abortRef.current?.abort()
-    // 深章入口与主控 Agent 共用同一个「中止」出口（两条都在跑时一起停）。
-    const now = Date.now()
-    if (deepRunning) {
-      useMainControlRuntimeStore.getState().abortDeepRun(now)
-    }
-    const ownsCurrentProject = resultProjectPathRef.current === projectPathRef.current
-    if (ownsCurrentProject) {
-      const cancelReason = t("mainControl.stepCancelledReason")
-      let changed = false
-      const nextSteps = stepsRef.current.map((step) => {
-        if (step.status !== "running" && step.status !== "approval_required") {
-          return step
-        }
-        changed = true
-        resultRef.current?.rejectToolCall?.(step.callId, cancelReason)
-        return {
-          ...step,
-          status: "cancelled" as const,
-          error: step.error ?? cancelReason,
-          finishedAt: now,
-        }
-      })
-      if (changed) {
-        stepsRef.current = nextSteps
-        setSteps(nextSteps)
-        setTrace(buildTraceEntries(nextSteps))
-        const currentResult = resultRef.current
-        const nextResult = currentResult
-          ? { ...currentResult, steps: nextSteps, ok: false, error: currentResult.error ?? cancelReason }
-          : null
-        resultRef.current = nextResult
-        if (nextResult) {
-          setResult(nextResult)
-        }
-        const stopActivities =
-          deepActivities.length > 0 || extraActivities.length > 0
-            ? [...(nextResult?.activities ?? []), ...deepActivities, ...extraActivities]
-            : (nextResult?.activities ?? [])
-        persistSnapshot({
-          targetProjectPath: projectPathRef.current,
-          goal: runGoalRef.current || goal.trim(),
-          ok: false,
-          stopReason: nextResult?.error ?? cancelReason,
-          roundsUsed: nextResult?.roundsUsed ?? 0,
-          finalText: nextResult?.finalText ?? "",
-          steps: nextSteps,
-          activities: stopActivities,
-        })
-      }
-    }
-    setRunning(false)
-    setCancelledAt(now)
-  }
+export function useMainControlRunActions(params: UseMainControlRunActionsParams) {
+  const persistSnapshot = useTraceSnapshotLifecycle(params)
+  const start = (options: { confirmedReplayGoal?: boolean } = {}) =>
+    executeMainControlStart(params, persistSnapshot, options)
+  const handleApproveStep = (callId: string) =>
+    executeApproveStep(params, persistSnapshot, callId)
+  const handleRejectStep = (callId: string) =>
+    executeRejectStep(params, persistSnapshot, callId)
+  const stop = () => executeStopRun(params, persistSnapshot)
 
   return { start, handleApproveStep, handleRejectStep, stop }
 }

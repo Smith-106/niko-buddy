@@ -58,9 +58,29 @@ const ANCHOR_FILES = [
   "src/components/ui/confirm-dialog-host.tsx",
   "src/components/lint/lint-view.tsx",
   "src/components/novel/book-analysis-result-viewer.tsx",
+  "src/components/chat/context-ring.tsx",
+  "src/components/novel/pipeline-motion-view.tsx",
+  "src/components/novel/memory-center-view.tsx",
+  "src/components/mermaid-diagram.tsx",
+  "src/components/novel/story-simulation/story-draft-view.tsx",
+  "src/components/editor/wiki-editor.tsx",
+  "src/components/novel/timeline-view.tsx",
+  "src/components/graph/graph-node-search.tsx",
+  "src/components/layout/graph-sidebar-panel.tsx",
+  "src/components/novel/module-heatmap-lane.tsx",
+  "src/components/novel/book-analysis-active-context.tsx",
+  "src/components/novel/devtools-header.tsx",
+  "src/components/layout/writing-workspace-widgets.tsx",
+  "src/components/novel/module-heatmap-drill.tsx",
+  "src/components/settings/sections/usage-guide-section.tsx",
+  "src/components/layout/chapter-empty-state.tsx",
+  "src/components/graph/mindmap-views.tsx",
+  "src/components/novel/module-heatmap-chrome.tsx",
+  "src/components/novel/subgate-alerts-section.tsx",
+  "src/components/settings/sections/webhook-section.tsx",
 ] as const
 
-const MAX_CJK_COMPONENT_FILES = 184
+const MAX_CJK_COMPONENT_FILES = 164
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/
 const CJK_UNICODE_ESCAPE_RE = /\\u(?:4[eEfF][0-9a-fA-F]{2}|[5-8][0-9a-fA-F]{3}|9[0-9a-fA-F]{3})/
@@ -395,6 +415,43 @@ const WAVE26_I18N_KEYS = [
   "bookAnalysis.viewer.addSelectedToSoul",
 ] as const
 
+const WAVE29_I18N_KEYS = [
+  "gate.confirm.opLabel",
+  "gate.confirm.targetLabel",
+  "gate.confirm.diffLabel",
+  "contextRing.ariaLabel",
+  "contextRing.itemSeparator",
+  "contextRing.segmentTitle",
+  "novel.memoryCenter.nextStepTitle",
+  "novel.memoryCenter.nextStepEmpty",
+  "editor.selectionToolbar.polish",
+  "editor.selectionToolbar.deAi",
+  "graph.wikiKnowledgeGraph",
+  "graph.graphMode",
+  "graph.edgeSettings",
+  "graph.zoomIn",
+  "graph.zoomOut",
+  "graph.resetView",
+  "bookAnalysis.activeContext.enabledStyleTitle",
+  "bookAnalysis.activeContext.styleSourceLabel",
+  "bookAnalysis.activeContext.singleStyleRuleHint",
+  "bookAnalysis.activeContext.characterBindingsTitle",
+  "bookAnalysis.activeContext.unknownAuraName",
+  "settings.sections.usageGuide.links.fullGuideTitle",
+  "settings.sections.usageGuide.links.fullGuideDesc",
+  "settings.sections.usageGuide.links.userManualTitle",
+  "settings.sections.usageGuide.links.userManualDesc",
+  "settings.sections.usageGuide.links.novelIntroTitle",
+  "settings.sections.usageGuide.links.novelIntroDesc",
+  "novel.subgateAlerts.categorySubgate",
+  "novel.subgateAlerts.categoryAlert",
+  "novel.subgateAlerts.categoryCounterfactual",
+  "novel.subgateAlerts.loadFailed",
+  "novel.subgateAlerts.empty",
+  "novel.subgateAlerts.evidenceCount",
+  "novel.subgateAlerts.loading",
+] as const
+
 function assertKeysSynchronized(keys: readonly string[]) {
   const zh = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/zh.json"), "utf8")) as Record<string, unknown>
   const en = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/en.json"), "utf8")) as Record<string, unknown>
@@ -433,6 +490,10 @@ describe("A-08 i18n hardcoded CJK anchor guard", () => {
 
   it("keeps Wave 26 zh.json / en.json keys synchronized with zero CJK in en.json", () => {
     assertKeysSynchronized(WAVE26_I18N_KEYS)
+  })
+
+  it("keeps Wave 29 zh.json / en.json keys synchronized with zero CJK in en.json", () => {
+    assertKeysSynchronized(WAVE29_I18N_KEYS)
   })
 
   it("ratchets src/components files containing non-comment CJK literals", () => {

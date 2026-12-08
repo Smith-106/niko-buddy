@@ -129,7 +129,7 @@ async function enqueueProjectWrite<T>(
 ): Promise<T> {
   const key = normalizePath(projectPath).trim()
   const prev = writeQueueByProject.get(key) ?? Promise.resolve()
-  const next = prev.catch(() => undefined).then(task)
+  const next = prev.catch((err) => { logger.warn("character-workstation-store", "previous project write failed, continuing queue", { error: toErrorMessage(err) }); return undefined }).then(task)
   writeQueueByProject.set(key, next)
   try {
     return await next
@@ -204,7 +204,8 @@ function defaultReadLegacyStorage(): string | null {
     return typeof localStorage !== "undefined"
       ? localStorage.getItem(LEGACY_WORKSTATION_DRAFTS_KEY)
       : null
-  } catch {
+  } catch (err) {
+    logger.warn("character-workstation-store", "read legacy localStorage failed, fallback null", { error: toErrorMessage(err) })
     return null
   }
 }
@@ -214,8 +215,9 @@ function defaultRemoveLegacyStorage(): void {
     if (typeof localStorage !== "undefined") {
       localStorage.removeItem(LEGACY_WORKSTATION_DRAFTS_KEY)
     }
-  } catch {
-    // 浏览器存储不可用或受限时忽略移除异常
+  } catch (err) {
+    // 浏览器存储不可用或受限时记录告警并忽略移除异常
+    logger.warn("character-workstation-store", "remove legacy localStorage failed", { error: toErrorMessage(err) })
   }
 }
 
@@ -242,7 +244,8 @@ export async function migrateLegacyWorkstationDrafts(
     let raw: string | null = null
     try {
       raw = readStorage()
-    } catch {
+    } catch (err) {
+      logger.warn("character-workstation-store", "migrate readStorage failed, keeping current store", { error: toErrorMessage(err) })
       return current
     }
     if (!raw || !raw.trim()) {
@@ -251,7 +254,8 @@ export async function migrateLegacyWorkstationDrafts(
     let parsed: unknown
     try {
       parsed = JSON.parse(raw)
-    } catch {
+    } catch (err) {
+      logger.warn("character-workstation-store", "migrate legacy JSON.parse failed, keeping current store", { error: toErrorMessage(err) })
       return current
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -278,8 +282,9 @@ export async function migrateLegacyWorkstationDrafts(
     await characterWorkstationAtomicStore.save(pp, next)
     try {
       removeStorage()
-    } catch {
+    } catch (err) {
       // 删除旧键失败不回滚已成功落盘的项目级数据
+      logger.warn("character-workstation-store", "migrate removeStorage failed after save", { error: toErrorMessage(err) })
     }
     return next
   })

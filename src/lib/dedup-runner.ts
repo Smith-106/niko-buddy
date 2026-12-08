@@ -8,6 +8,7 @@
 import { listDirectory, readFile, writeFileAtomic, deleteFile } from "@/commands/fs"
 import { streamChatManaged } from "@/lib/llm-stream"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
 import {
@@ -46,6 +47,7 @@ export function buildDedupLlmCall(llmConfig: LlmConfig): DedupLlmCall {
         { temperature: 0.1 },
         { source: "DedupRunner" },
       ).catch((err) => {
+        logger.warn("dedup-runner", "streamChatManaged rejected", { error: toErrorMessage(err) })
         streamError = err instanceof Error ? err : new Error(String(err))
         resolve()
       })
@@ -84,7 +86,7 @@ export async function loadAllEntitySummaries(projectPath: string): Promise<Entit
   const entityContents = await Promise.all(
     entityNodes.map((node) => readFile(node.path).then(
       (content) => ({ ok: true as const, content }),
-      () => ({ ok: false as const, content: "" }),
+      (err) => { logger.warn("dedup-runner", "readFile entity summary failed, skipping", { path: node.path, error: toErrorMessage(err) }); return { ok: false as const, content: "" } },
     )),
   )
   const out: EntitySummary[] = []
@@ -96,7 +98,7 @@ export async function loadAllEntitySummaries(projectPath: string): Promise<Entit
       const rel = toRelative(pp, node.path)
       const summary = extractEntitySummary(rel, read.content)
       if (summary) out.push(summary)
-    } catch { /* best-effort */ }
+    } catch (err) { logger.warn("dedup-runner", "extractEntitySummary failed, skipping", { path: node.path, error: toErrorMessage(err) }) }
   }
   return out
 }
@@ -110,7 +112,7 @@ export async function loadAllWikiPages(projectPath: string): Promise<{ path: str
   const wikiContents = await Promise.all(
     wikiNodes.map((node) => readFile(node.path).then(
       (content) => ({ ok: true as const, content }),
-      () => ({ ok: false as const, content: "" }),
+      (err) => { logger.warn("dedup-runner", "readFile wiki page failed, skipping", { path: node.path, error: toErrorMessage(err) }); return { ok: false as const, content: "" } },
     )),
   )
   const out: { path: string; content: string }[] = []
@@ -119,7 +121,7 @@ export async function loadAllWikiPages(projectPath: string): Promise<{ path: str
     if (!read.ok) continue
     try {
       out.push({ path: toRelative(pp, wikiNodes[wikiIndex].path), content: read.content })
-    } catch { /* ignore */ }
+    } catch (err) { logger.warn("dedup-runner", "normalize wiki page path failed, skipping", { path: wikiNodes[wikiIndex].path, error: toErrorMessage(err) }) }
   }
   return out
 }

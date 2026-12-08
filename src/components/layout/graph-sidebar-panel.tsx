@@ -56,7 +56,7 @@ export function GraphSidebarPanel() {
           className="hidden shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground lg:flex"
           title={t("novel.graph.titleWikiNote")}
         >
-          Wiki 知识图
+          {t("graph.wikiKnowledgeGraph")}
         </span>
         <Button
           type="button" size="icon" variant="ghost" className="h-8 w-8"
@@ -70,7 +70,7 @@ export function GraphSidebarPanel() {
 
       <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
         <div>
-          <label htmlFor="graph-mode-select" className="text-xs text-muted-foreground mb-1 block">图谱模式</label>
+          <label htmlFor="graph-mode-select" className="text-xs text-muted-foreground mb-1 block">{t("graph.graphMode")}</label>
           <select id="graph-mode-select" value={graphMode}
             onChange={(e) => setGraphMode(e.target.value as GraphMode)}
             className="w-full h-8 rounded-md border border-input bg-background px-2.5 text-sm outline-none focus:ring-2 focus:ring-ring"
@@ -135,7 +135,7 @@ export function GraphSidebarPanel() {
             className="flex-1 text-xs gap-1"
           >
             <SlidersHorizontal className="h-3 w-3" />
-            线条设置
+            {t("graph.edgeSettings")}
           </Button>
         </div>
 
@@ -190,7 +190,7 @@ export function GraphSidebarPanel() {
 
         <fieldset data-testid="dashboard-dimension-toggles" className="rounded-md border bg-card p-2">
           <legend className="px-1 text-xs text-muted-foreground">
-            {t("novel.statusDashboard.toggles.dimensions", { defaultValue: "维度显隐" })}
+            {t("novel.statusDashboard.toggles.dimensions")}
           </legend>
           <div className="grid grid-cols-2 gap-1">
             {DASHBOARD_DIM_TYPES.map((type) => {

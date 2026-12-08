@@ -7,7 +7,7 @@ import { useStorySimulationStore, type SavedSimulationResult } from "@/stores/st
 import { useWikiStore } from "@/stores/wiki-store"
 import { exportReport } from "@/lib/novel"
 import type { StoryBranch, TimelineEvent, StoryFramework, SimulationReport } from "@/lib/novel/director"
-import { cn } from "@/lib/utils"
+import { cn, logger, toErrorMessage } from "@/lib/utils"
 import { formatOperationError } from "@/lib/format-operation-error"
 
 const PROBABILITY_COLORS: Record<string, string> = {
@@ -55,9 +55,9 @@ function formatDate(dateStr: string): string {
   try {
     const d = new Date(dateStr)
     return d.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
-  } catch {
+  } catch (err) {
     /* v8 ignore next -- 台账 simulation-report-view.tsx L59：catch 分支：new Date(str) 对任意字符串都不抛，Invalid Date 的 toLocaleString 返回 "Invalid Date" 而非抛错 */
-    return dateStr
+    logger.warn("SimulationReportView", "formatDate failed", { error: toErrorMessage(err) }); return dateStr
   }
 }
 
@@ -112,8 +112,8 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
           }
           return t("storySimulation.noRecommendation")
         }
-      } catch {
-        // 解析失败，继续用原文本
+      } catch (err) {
+        logger.warn("SimulationReportView", "parse recommendation JSON failed", { error: toErrorMessage(err) })
       }
     }
     return trimmed
@@ -138,9 +138,8 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
         return String(item)
       }).filter(Boolean)
       return items.length > 0 ? items : null
-    } catch {
-      // 解析失败，走原字符串逻辑
-      return null
+    } catch (err) {
+      logger.warn("SimulationReportView", "parse recommendation array JSON failed", { error: toErrorMessage(err) }); return null
     }
   }, [report.recommendation])
   // 构建名字到ID的映射
@@ -228,8 +227,8 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
             }
             return ""
           }
-        } catch {
-          // 解析失败，用原文本
+        } catch (err) {
+          logger.warn("SimulationReportView", "parse compare recommendation JSON failed", { error: toErrorMessage(err) })
         }
       }
       return compareRec

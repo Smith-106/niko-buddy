@@ -5,7 +5,7 @@ import { getOptionalWikiState } from "@/lib/novel/host-port"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath, getFileStem } from "@/lib/path-utils"
 import { isDraftChapterFile, sanitizeEntitySlug, VECTOR_WIKI_DIRS } from "./novel/kernel"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 /**
  * One image reference extracted from a matched page's markdown.
@@ -420,8 +420,8 @@ export async function searchWiki(
     }
     wikiFiles = await listWikiFiles(pp)
     await searchFiles(wikiFiles, effectiveTokens, query, results)
-  } catch {
-    // no wiki directory
+  } catch (err) {
+    logger.warn("search", "listWikiFiles/searchFiles failed (no wiki directory)", { projectPath: pp, error: toErrorMessage(err) })
   }
 
   // ── Build the token-side ranking (still based on the score field
@@ -490,8 +490,8 @@ export async function searchWiki(
               knownIds.add(getFileStem(mappedFile.path))
               added++
               continue
-            } catch {
-              // 映射路径读取失败时降级至目录回退探测
+            } catch (err) {
+              logger.warn("search", "mapped wiki file read failed, falling back to dir probe", { path: mappedFile.path, error: toErrorMessage(err) })
             }
           }
 
@@ -516,8 +516,8 @@ export async function searchWiki(
               knownIds.add(vr.id)
               added++
               break
-            } catch {
-              // not in this directory
+            } catch (err) {
+              logger.warn("search", "fallback wiki file probe missed", { tryPath, error: toErrorMessage(err) })
             }
           }
         }
@@ -639,9 +639,7 @@ async function searchFiles(
         let content: string
         try {
           content = await readFileCached(file.path)
-        } catch {
-          return null
-        }
+        } catch (err) { logger.warn("search", "readFileCached failed, skipping file", { path: file.path, error: toErrorMessage(err) }); return null }
         return scoreFile(file, content, tokens, queryPhrase, query)
       }),
     )

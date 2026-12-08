@@ -42,6 +42,7 @@ import {
   secretDelete,
   secretPut,
 } from "@/lib/secret-client"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface CloudBackupPanelProps {
   /** 项目根路径（Rust 命令首参）。 */
@@ -69,8 +70,8 @@ async function optionalRead<T>(read: (() => Promise<T>) | undefined): Promise<T 
   if (typeof read !== "function") return null
   try {
     return await read()
-  } catch {
-    return null
+  } catch (err) {
+    logger.warn("CloudBackupPanel", "optionalRead failed", { error: toErrorMessage(err) }); return null
   }
 }
 
@@ -80,8 +81,8 @@ async function optionalCall(action: (() => Promise<unknown>) | undefined): Promi
   if (typeof action !== "function") return
   try {
     await action()
-  } catch {
-    // 调度器启停是增强副作用：失败时由 `sync_scheduler_status` 反映真实状态。
+  } catch (err) {
+    logger.warn("CloudBackupPanel", "optionalCall failed", { error: toErrorMessage(err) })
   }
 }
 
@@ -195,8 +196,8 @@ function useCloudBackupPanelState(projectPath: string) {
       .then((available) => {
         if (!cancelled) setCredentialStoreAvailable(available)
       })
-      .catch(() => {
-        if (!cancelled) setCredentialStoreAvailable(false)
+      .catch((err) => {
+        logger.warn("CloudBackupPanel", "secretAvailable probe failed", { error: toErrorMessage(err) }); if (!cancelled) setCredentialStoreAvailable(false)
       })
     return () => {
       cancelled = true
@@ -357,8 +358,8 @@ function useTargetModeActions({
         if (typeof picked === "string" && picked.length > 0) {
           setConfig((prev) => ({ ...prev, localPath: picked }))
         }
-      } catch {
-        // 浏览器预览 / 单测环境无目录选择器 → 保留手填输入，不报错。
+      } catch (err) {
+        logger.warn("CloudBackupPanel", "pickLocalFolder unavailable", { error: toErrorMessage(err) })
       }
     })()
   }, [setConfig])

@@ -10,11 +10,11 @@ import {
 } from "./module-heatmap-helpers"
 import { HeatmapFlowConnector, HeatmapStat, ModuleHeatmapLane } from "./module-heatmap-lane"
 
-const STATUS_FILTERS: readonly { id: HeatmapStatusFilter; key: string; fallback: string }[] = [
-  { id: "all", key: "heatmap.filterAll", fallback: "全部" },
-  { id: "active", key: "heatmap.filterActive", fallback: "仅看活跃" },
-  { id: "error", key: "heatmap.filterError", fallback: "仅看报错" },
-  { id: "cold", key: "heatmap.filterCold", fallback: "未调用" },
+const STATUS_FILTERS: readonly { id: HeatmapStatusFilter; key: string }[] = [
+  { id: "all", key: "heatmap.filterAll" },
+  { id: "active", key: "heatmap.filterActive" },
+  { id: "error", key: "heatmap.filterError" },
+  { id: "cold", key: "heatmap.filterCold" },
 ]
 
 export interface HeatmapHeaderAndStatsProps {
@@ -127,7 +127,7 @@ export function HeatmapFilterToolbar({
       <div
         className="flex flex-wrap items-center gap-1"
         role="group"
-        aria-label={t("heatmap.filterGroup", { defaultValue: "状态筛选" })}
+        aria-label={t("heatmap.filterGroup")}
       >
         {STATUS_FILTERS.map((chip) => (
           <button
@@ -143,7 +143,7 @@ export function HeatmapFilterToolbar({
                 : "border-border text-muted-foreground hover:bg-muted",
             )}
           >
-            {t(chip.key, { defaultValue: chip.fallback })}
+            {t(chip.key)}
           </button>
         ))}
       </div>
@@ -282,7 +282,7 @@ export function HeatmapLanesColumn({
     <div className="flex flex-col gap-1.5" data-testid="heatmap-lanes">
       {mainLanes.length === 0 ? (
         <div className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
-          {t("heatmap.filterEmpty", { defaultValue: "当前筛选条件下没有匹配的模块" })}
+          {t("heatmap.filterEmpty")}
         </div>
       ) : (
         mainLanes.map((row, i) => {

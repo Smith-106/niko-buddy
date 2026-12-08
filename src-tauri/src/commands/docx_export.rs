@@ -181,25 +181,29 @@ pub async fn export_novel_docx(
     chapters: Vec<NovelChapter>,
     export_path: String,
 ) -> Result<DocxExportResult, String> {
-    if !export_path.trim().is_empty() {
-        crate::fs_scope::assert_path(Path::new(&export_path), crate::fs_scope::Access::Write)?;
-    }
-    // P1-11：同步大构建搬入 spawn_blocking，不再阻塞 async worker；
-    // 进度由构建侧按章上报，转为真实分片进度（命令签名/事件名/载荷不变）。
-    let app_task = app.clone();
-    tokio::task::spawn_blocking(move || {
-        run_guarded("export_novel_docx", || {
-            let report = |current: usize, total: usize| {
-                let _ = app_task.emit(
-                    "docx-export-progress",
-                    DocxExportProgress { current, total },
-                );
-            };
-            build_and_write_docx(&chapters, &export_path, Some(&report))
+    crate::panic_guard::run_guarded_async("export_novel_docx", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        if !export_path.trim().is_empty() {
+            crate::fs_scope::assert_path(Path::new(&export_path), crate::fs_scope::Access::Write)?;
+        }
+        // P1-11：同步大构建搬入 spawn_blocking，不再阻塞 async worker；
+        // 进度由构建侧按章上报，转为真实分片进度（命令签名/事件名/载荷不变）。
+        let app_task = app.clone();
+        tokio::task::spawn_blocking(move || {
+            run_guarded("export_novel_docx", || {
+                let report = |current: usize, total: usize| {
+                    let _ = app_task.emit(
+                        "docx-export-progress",
+                        DocxExportProgress { current, total },
+                    );
+                };
+                build_and_write_docx(&chapters, &export_path, Some(&report))
+            })
         })
+        .await
+        .map_err(|e| format!("failed to pack docx: 构建任务异常: {e}"))?
     })
     .await
-    .map_err(|e| format!("failed to pack docx: 构建任务异常: {e}"))?
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────

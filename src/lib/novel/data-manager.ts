@@ -19,7 +19,7 @@ import {
 } from "@/commands/fs"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   DATA_DOMAINS,
   TRASH_BIN_DIR,
@@ -53,16 +53,17 @@ async function pathSize(path: string): Promise<number> {
     // 不能靠 getFileSize 是否失败区分 —— Windows 上目录的 metadata.len()
     // 返回 Ok(0)，旧逻辑会把它当「0 字节文件」直接返回 0。
     if (await isDir(path)) {
-      const children = await listDirectory(path).catch(() => [] as FileNode[])
+      const children = await listDirectory(path).catch((err) => { logger.warn("data-manager", "listDirectory failed in pathSize, fallback empty", { path, error: toErrorMessage(err) }); return [] as FileNode[] })
       let total = 0
       for (const child of children) {
         total += await pathSize(child.path)
       }
       return total
     }
-    const size = await getFileSize(path).catch(() => 0)
+    const size = await getFileSize(path).catch((err) => { logger.warn("data-manager", "getFileSize failed, fallback 0", { path, error: toErrorMessage(err) }); return 0 })
     return size > 0 ? size : 0
-  } catch {
+  } catch (err) {
+    logger.warn("data-manager", "pathSize failed, fallback 0", { path, error: toErrorMessage(err) })
     return 0
   }
 }
@@ -97,7 +98,7 @@ export async function statAllDomains(projectPath: string): Promise<DomainStat[]>
  * `path_is_directory`（`metadata.file_type().is_dir()`）。
  */
 async function isDir(path: string): Promise<boolean> {
-  return pathIsDirectory(path).catch(() => false)
+  return pathIsDirectory(path).catch((err) => { logger.warn("data-manager", "pathIsDirectory failed, fallback false", { path, error: toErrorMessage(err) }); return false })
 }
 
 /** 复制单个路径（目录→copyDirectory / 文件→copyFile）到目标。失败一律上抛。 */
@@ -142,11 +143,11 @@ export async function moveDomainToTrash(
 export async function listTrash(projectPath: string): Promise<TrashEntry[]> {
   const trashRoot = `${buddyDir(projectPath)}/${TRASH_BIN_DIR}`
   if (!(await fileExists(trashRoot))) return []
-  const stamps = await listDirectory(trashRoot).catch(() => [] as FileNode[])
+  const stamps = await listDirectory(trashRoot).catch((err) => { logger.warn("data-manager", "listDirectory trashRoot failed, fallback empty", { trashRoot, error: toErrorMessage(err) }); return [] as FileNode[] })
   const out: TrashEntry[] = []
   for (const s of stamps) {
     if (!s.is_dir || !s.name) continue
-    const sub = await listDirectory(s.path).catch(() => [] as FileNode[])
+    const sub = await listDirectory(s.path).catch((err) => { logger.warn("data-manager", "listDirectory trash stamp failed, fallback empty", { path: s.path, error: toErrorMessage(err) }); return [] as FileNode[] })
     out.push({ stamp: s.name, domainIds: sub.map((x) => x.name).filter(Boolean) })
   }
   return out
@@ -167,7 +168,7 @@ export async function restoreDomainFromTrash(
   const base = buddyDir(projectPath)
   const trashTarget = `${base}/${TRASH_BIN_DIR}/${stamp}/${domain.id}`
   if (!(await fileExists(trashTarget))) return
-  const children = await listDirectory(trashTarget).catch(() => [] as FileNode[])
+  const children = await listDirectory(trashTarget).catch((err) => { logger.warn("data-manager", "listDirectory trashTarget failed in restore, fallback empty", { trashTarget, error: toErrorMessage(err) }); return [] as FileNode[] })
   for (const child of children) {
     const name = child.name
     if (!name) continue

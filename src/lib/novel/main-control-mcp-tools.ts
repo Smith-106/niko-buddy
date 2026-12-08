@@ -3,12 +3,12 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * MainControl 应用内只读零 LLM MCP 门面工具集（TASK-005 + Wave 2 技能桥）。
+ * MainControl 应用内 MCP 门面工具集（TASK-005 + Wave 2 技能桥 + 阶段 2 规划写工具）。
  *
  * 硬边界：
- * - 全部 8 个工具均为 `category: "read"`、`permission: "auto"`，零 LLM 调用、零磁盘写入；
+ * - `createMainControlMcpTools` 暴露的 8 个只读工具均为 `category: "read"`、`permission: "auto"`，零 LLM 调用、零磁盘写入；`createMainControlMcpWriteTools` 另行暴露 7 个 opt-in 确认式规划/设定写工具（`category: "write"`、`permission: "confirm"`）；
  * - 序列化输出统一封顶 `<= 12000` 字符并附显式截断提示，防爆 Agent 上下文窗口；
- * - 顶层仅使用 `import type`，所有 `@/lib/mcp/*` 与重型模块均在 `execute()` 内按需动态
+ * - 顶层仅静态导入轻量共享辅助模块与 `import type`，所有 `@/lib/mcp/*` 与重型模块均在 `execute()` / loader 内按需动态
  *   `await import(...)`（对齐 `outline-generation.ts:876`），杜绝经 `src/lib/novel/index.ts`
  *   形成静态循环依赖或 TDZ。
  */
@@ -16,7 +16,7 @@
 import type { Tool } from "@/lib/agent/types"
 import type { MechanicalGateInput } from "@/lib/mcp/mechanical-gate"
 import type { CanonFact } from "./canon-graph-client"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   AUDIT_LONGFORM_ALLOWED_KEYS,
   CHARACTER_READ_ALLOWED_KEYS,
@@ -203,10 +203,10 @@ async function queryCanonFromCommittedSnapshots(
             ? ctx.deps.loadAllSnapshots(ctx.projectPath)
             : import("./context-engine-temporal").then((m) => m.loadAllSnapshots(ctx.projectPath)),
           ctx.deps?.loadProjectionStatusLedger
-            ? ctx.deps.loadProjectionStatusLedger(ctx.projectPath).catch(() => undefined)
+            ? ctx.deps.loadProjectionStatusLedger(ctx.projectPath).catch((err) => { logger.warn("main-control-mcp-tools", "injected loadProjectionStatusLedger failed, fallback undefined", { error: toErrorMessage(err) }); return undefined })
             : import("./projection-status-ledger")
                 .then((m) => m.loadProjectionStatusLedger(ctx.projectPath))
-                .catch(() => undefined),
+                .catch((err) => { logger.warn("main-control-mcp-tools", "loadProjectionStatusLedger failed, fallback undefined", { error: toErrorMessage(err) }); return undefined }),
         ])
         const allFacts = factsFromCommittedSnapshots(snapshots, ledger)
         const maxChapter = allFacts.reduce((max, fact) => Math.max(max, fact.validFrom), 0)

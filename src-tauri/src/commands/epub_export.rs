@@ -320,32 +320,36 @@ pub async fn export_novel_epub(
     export_path: String,
     meta: Option<EpubMeta>,
 ) -> Result<EpubExportResult, String> {
-    if !export_path.trim().is_empty() {
-        crate::fs_scope::assert_path(Path::new(&export_path), crate::fs_scope::Access::Write)
-            .map_err(|e| format!("EPUB 导出失败：{e}"))?;
-    }
-    let m = meta.unwrap_or(EpubMeta {
-        title: None,
-        author: None,
-        language: None,
-        identifier: None,
-    });
-    // P1-11：同步大构建搬入 spawn_blocking，不再阻塞 async worker；
-    // 进度由构建侧按章上报，转为真实分片进度（命令签名/事件名不变）。
-    let app_task = app.clone();
-    tokio::task::spawn_blocking(move || {
-        run_guarded("export_novel_epub", || {
-            let report = |current: usize, total: usize| {
-                let _ = app_task.emit(
-                    "epub-export-progress",
-                    serde_json::json!({ "current": current, "total": total }),
-                );
-            };
-            build_and_write_epub_with_meta(&chapters, &export_path, &m, Some(&report))
+    crate::panic_guard::run_guarded_async("export_novel_epub", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        if !export_path.trim().is_empty() {
+            crate::fs_scope::assert_path(Path::new(&export_path), crate::fs_scope::Access::Write)
+                .map_err(|e| format!("EPUB 导出失败：{e}"))?;
+        }
+        let m = meta.unwrap_or(EpubMeta {
+            title: None,
+            author: None,
+            language: None,
+            identifier: None,
+        });
+        // P1-11：同步大构建搬入 spawn_blocking，不再阻塞 async worker；
+        // 进度由构建侧按章上报，转为真实分片进度（命令签名/事件名不变）。
+        let app_task = app.clone();
+        tokio::task::spawn_blocking(move || {
+            run_guarded("export_novel_epub", || {
+                let report = |current: usize, total: usize| {
+                    let _ = app_task.emit(
+                        "epub-export-progress",
+                        serde_json::json!({ "current": current, "total": total }),
+                    );
+                };
+                build_and_write_epub_with_meta(&chapters, &export_path, &m, Some(&report))
+            })
         })
+        .await
+        .map_err(|e| format!("EPUB 导出失败：构建任务异常: {e}"))?
     })
     .await
-    .map_err(|e| format!("EPUB 导出失败：构建任务异常: {e}"))?
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────

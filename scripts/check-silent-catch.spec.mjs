@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest"
-import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import {
+  inspectBoundSilentCatches,
   inspectSourceSilentCatches,
   isSilentCatchTargetFile,
   main,
@@ -18,6 +19,8 @@ describe("check-silent-catch (R6-A05)", () => {
     expect(isSilentCatchTargetFile("src/lib/trash.ts")).toBe(true)
     expect(isSilentCatchTargetFile("src\\lib\\trash.ts")).toBe(true)
     expect(isSilentCatchTargetFile("src/App.spec.tsx")).toBe(false)
+    expect(isSilentCatchTargetFile("src/test-helpers/setup-novel-host.ts")).toBe(false)
+    expect(isSilentCatchTargetFile("src\\test-helpers\\setup-novel-host.ts")).toBe(false)
     expect(isSilentCatchTargetFile("src/types/env.d.ts")).toBe(false)
     expect(isSilentCatchTargetFile("scripts/check-silent-catch.mjs")).toBe(false)
   })
@@ -137,10 +140,71 @@ describe("check-silent-catch (R6-A05)", () => {
     expect(improved.decreased.length).toBe(3)
   })
 
-  it("passes on the live repository with 84 zero-catch anchor files", () => {
+  it("passes on the live repository with 157 zero-catch anchor files and 0 unused bound catches", () => {
     const report = runSilentCatchCheck(ROOT)
     expect(report.ok, report.details.join("\n")).toBe(true)
-    expect(report.summary.anchorCount).toBe(84)
+    expect(report.summary.anchorCount).toBe(157)
+    expect(report.summary.unusedBoundFiles).toBe(0)
+  })
+
+  it("honors custom anchorFiles passed to main() in default check mode (W28 NBF-01)", () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "silent-catch-main-anchor-"))
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {})
+    try {
+      mkdirSync(join(tempRoot, "src"), { recursive: true })
+      mkdirSync(join(tempRoot, "scripts"), { recursive: true })
+      writeFileSync(
+        join(tempRoot, "src/dirty.ts"),
+        "export function run() { try { return 1 } catch { return 0 } }\n",
+        "utf8",
+      )
+      writeFileSync(
+        join(tempRoot, "scripts/silent-catch-baseline.json"),
+        JSON.stringify({ version: 1, total: 1, files: { "src/dirty.ts": 1 }, zeroAnchorFiles: [] }),
+        "utf8",
+      )
+      // 无锚点时应通过（命中数等于基线）
+      expect(main([], tempRoot, new Set())).toBe(0)
+      // 传入自定义锚点指向有静默捕获的文件时，默认检查模式必须返回失败
+      expect(main([], tempRoot, new Set(["src/dirty.ts"]))).toBe(1)
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("src/dirty.ts"))
+      // 传入不存在的幽灵自定义锚点时也必须失败
+      errSpy.mockClear()
+      expect(main([], tempRoot, new Set(["src/ghost.ts"]))).toBe(1)
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("幽灵路径"))
+    } finally {
+      errSpy.mockRestore()
+      logSpy.mockRestore()
+      rmSync(tempRoot, { recursive: true, force: true })
+    }
+  })
+
+  it("classifies bound silent catches and blocks unused-binding bypass on zero anchors", () => {
+    const sample = `
+      function f() {
+        try { a() } catch (_err) { return null }
+        try { b() } catch (err) { void err; return [] }
+        try { c() } catch (err) { err; return false }
+        try { d() } catch (err) { return { ok: false, error: String(err) } }
+        try { e() } catch (err) { logger.warn("s", "fail", { err }); return null }
+        try { g() } catch ({ message }) { return null }
+        try { h() } catch (err) { const fn = (err: number) => err + 1; return fn(1) }
+      }
+    `
+    const bound = inspectBoundSilentCatches("src/bound.ts", sample)
+    expect(bound.unusedBoundCatch).toBe(5)
+    expect(bound.unobservedBoundCatch).toBe(1)
+    expect(bound.total).toBe(6)
+
+    const validation = validateSilentCatchRatchet(
+      { total: 0, files: {}, unusedBoundFiles: { "src/anchor.ts": 1, "src/non-anchor.ts": 2 } },
+      { total: 0, files: {} },
+      new Set(["src/anchor.ts"]),
+    )
+    expect(validation.ok).toBe(false)
+    expect(validation.details.some((d) => d.includes("未使用绑定变量") && d.includes("src/anchor.ts"))).toBe(true)
+    expect(validation.details.some((d) => d.includes("未使用绑定变量") && d.includes("src/non-anchor.ts"))).toBe(true)
   })
 
   it("fails when a zero-catch anchor file path does not exist on disk (ghost path)", () => {

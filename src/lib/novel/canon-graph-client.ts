@@ -377,6 +377,8 @@ export async function searchCanonHybrid(
     limit?: number
     budgetMs?: number
     queryEmbedding?: number[]
+    /** 可选 POV 角色标识，透传 Rust 侧按 `known_by` 过滤（F-13：响应体不暴露 `known_by`）。 */
+    povCharacter?: string
   },
 ): Promise<CanonSearchHit[]> {
   if (!projectPath.trim() || !query.trim()) {
@@ -393,6 +395,7 @@ export async function searchCanonHybrid(
       limit: options?.limit ?? 8,
       ...(typeof options?.budgetMs === "number" ? { budgetMs: options.budgetMs } : {}),
       ...(options?.queryEmbedding ? { queryEmbedding: options.queryEmbedding } : {}),
+      ...(options?.povCharacter?.trim() ? { povCharacter: options.povCharacter.trim() } : {}),
     },
     { hits: [], cache_hit: false, max_revision: 0 },
   )

@@ -26,7 +26,7 @@ import {
   collectWebResearch,
   shouldUseWebResearch,
 } from "@/lib/web-research"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 async function loadOutlineContext(projectPath: string): Promise<{ context: string; sources: string[] }> {
   const pp = normalizePath(projectPath)
@@ -41,7 +41,10 @@ async function loadOutlineContext(projectPath: string): Promise<{ context: strin
     const outlineContents = await Promise.all(
       outlineSlice.map((file) => readFile(`${outlinesDir}/${file.name}`).then(
         (content) => ({ ok: true as const, content }),
-        () => ({ ok: false as const, content: "" }),
+        (err) => {
+          logger.warn("OutlineChatPanel", "read outline file failed", { file: file.name, error: toErrorMessage(err) })
+          return { ok: false as const, content: "" }
+        },
       )),
     )
     for (let outlineIndex = 0; outlineIndex < outlineSlice.length; outlineIndex += 1) {
@@ -53,9 +56,13 @@ async function loadOutlineContext(projectPath: string): Promise<{ context: strin
         const trimmed = content.length > 3000 ? content.slice(0, 3000) + "\n...(已截断)" : content
         sections.push(`【${file.name.replace(/\.md$/, "")}】\n${trimmed}`)
         sources.push(`大纲: ${file.name.replace(/\.md$/, "")}`)
-      } catch { /* skip */ }
+      } catch (err) {
+        logger.warn("OutlineChatPanel", "format outline section failed", { file: file.name, error: toErrorMessage(err) })
+      }
     }
-  } catch { /* no outlines dir */ }
+  } catch (err) {
+    logger.warn("OutlineChatPanel", "list outlines directory failed", { error: toErrorMessage(err) })
+  }
 
   try {
     const chaptersDir = `${pp}/wiki/chapters`
@@ -65,7 +72,10 @@ async function loadOutlineContext(projectPath: string): Promise<{ context: strin
     const chapterContents = await Promise.all(
       chapterFiles.map((file) => readFile(`${chaptersDir}/${file.name}`).then(
         (content) => ({ ok: true as const, content }),
-        () => ({ ok: false as const, content: "" }),
+        (err) => {
+          logger.warn("OutlineChatPanel", "read chapter file failed", { file: file.name, error: toErrorMessage(err) })
+          return { ok: false as const, content: "" }
+        },
       )),
     )
     for (let chapterIndex = 0; chapterIndex < chapterFiles.length; chapterIndex += 1) {
@@ -77,9 +87,13 @@ async function loadOutlineContext(projectPath: string): Promise<{ context: strin
         const preview = content.length > 1500 ? content.slice(0, 1500) + "\n...(已截断)" : content
         sections.push(`【章节:${file.name.replace(/\.md$/, "")}】\n${preview}`)
         sources.push(`章节: ${file.name.replace(/\.md$/, "")}`)
-      } catch { /* skip */ }
+      } catch (err) {
+        logger.warn("OutlineChatPanel", "format chapter section failed", { file: file.name, error: toErrorMessage(err) })
+      }
     }
-  } catch { /* no chapters dir */ }
+  } catch (err) {
+    logger.warn("OutlineChatPanel", "list chapters directory failed", { error: toErrorMessage(err) })
+  }
 
   return { context: sections.join("\n\n---\n\n"), sources }
 }
@@ -215,48 +229,134 @@ function OutlineAssistantMessage({ msg, index, isStreaming, streamingContent, ac
   )
 }
 
-export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
-  const { t } = useTranslation()
-  const project = useWikiStore((s) => s.project)
-  const llmConfig = useWikiStore((s) => s.llmConfig)
-  const novelConfig = useWikiStore((s) => s.novelConfig)
+const NO_USABLE_LLM_NOTICE =
+  "请先在设置中配置可用的AI模型（API Key 和模型名称），或在AI会话中选择一个模型。"
 
-  const conversations = useOutlineChatStore((s) => s.conversations)
-  const activeConversationId = useOutlineChatStore((s) => s.activeConversationId)
-  const streamingContent = useOutlineChatStore((s) => s.streamingContent)
-  const isStreaming = useOutlineChatStore((s) => s.isStreaming)
-  const loaded = useOutlineChatStore((s) => s.loaded)
-  const createConversation = useOutlineChatStore((s) => s.createConversation)
-  const setActiveConversation = useOutlineChatStore((s) => s.setActiveConversation)
-  const addMessage = useOutlineChatStore((s) => s.addMessage)
-  const replaceLastAssistant = useOutlineChatStore((s) => s.replaceLastAssistant)
-  const removeLastMessage = useOutlineChatStore((s) => s.removeLastMessage)
-  const deleteConversation = useOutlineChatStore((s) => s.deleteConversation)
-  const setStreamingContent = useOutlineChatStore((s) => s.setStreamingContent)
-  const setIsStreaming = useOutlineChatStore((s) => s.setIsStreaming)
-  const loadFromDisk = useOutlineChatStore((s) => s.loadFromDisk)
-
-  const [inputValue, setInputValue] = useState("")
-
-  // 加载持久化的历史记录
-  useEffect(() => {
-    if (!loaded) {
-      void loadFromDisk()
+async function assembleOutlineContextWithWeb(
+  projectPath: string,
+  prompt: string,
+): Promise<{ outlineContext: string; outlineSources: string[] }> {
+  const { context, sources } = await loadOutlineContext(projectPath)
+  let outlineContext = context
+  let outlineSources = [...sources]
+  if (shouldUseWebResearch(prompt)) {
+    const webResearch = await collectWebResearch({
+      text: prompt,
+      searchApiConfig: useWikiStore.getState().searchApiConfig,
+      maxSearchResults: 5,
+      maxImportedDocuments: 4,
+    })
+    const webResearchContext = buildWebResearchContext(webResearch)
+    if (webResearchContext.markdown.trim()) {
+      outlineContext = [outlineContext, webResearchContext.markdown].filter(Boolean).join("\n\n---\n\n")
     }
-  }, [loaded, loadFromDisk])
+    outlineSources = [...outlineSources, ...webResearchContext.sources]
+  }
+  return { outlineContext, outlineSources }
+}
 
-  const activeConv = conversations.find((c) => c.id === activeConversationId)
-  const activeMessages = useMemo(() => activeConv?.messages ?? [], [activeConv?.messages])
+async function resolveOutlineEditIntentPayload(prompt: string, projectPath: string) {
+  const { detectEditIntent, buildAgentSystemSuffix } = await import("@/lib/novel/agent-parser")
+  const hasEditIntent = detectEditIntent(prompt)
+  const agentSuffix = hasEditIntent ? buildAgentSystemSuffix("outlines") : ""
+  let fileListStr = ""
+  if (hasEditIntent) {
+    const { readScopeFileContents } = await import("@/lib/novel/agent-tools")
+    const filesWithContent = await readScopeFileContents(projectPath, "outlines")
+    fileListStr = filesWithContent.length > 0
+      ? `\n\n## 当前大纲文件内容（供修改定位）\n${filesWithContent.map(f => `### ${f.name}\n\`\`\`\n${f.content}\n\`\`\``).join("\n\n")}`
+      : "\n\n## 当前大纲文件列表\n(暂无大纲文件)"
+  }
+  return { hasEditIntent, agentSuffix, fileListStr }
+}
 
-  const [saveStatus, setSaveStatus] = useState("")
-  const [copied, setCopied] = useState<string | null>(null)
-  const [unpackOutlineContent, setUnpackOutlineContent] = useState<string | null>(null)
+async function streamOutlineEditChat(
+  effectiveLlmConfig: ReturnType<typeof resolveNovelModel>,
+  systemPrompt: string,
+  historyMessages: ChatMessage[],
+  signal: AbortSignal,
+  appendToResult: (token: string) => void,
+) {
+  const chatMessages: ChatMessage[] = [{ role: "system", content: systemPrompt }, ...historyMessages]
+  let thinkingOpen = false
+  const appendReasoning = (token: string) => {
+    if (!token) return
+    if (!thinkingOpen) {
+      thinkingOpen = true
+      appendToResult("<think>")
+    }
+    appendToResult(token)
+  }
+  const closeReasoning = () => {
+    if (!thinkingOpen) return
+    thinkingOpen = false
+    appendToResult("</think>")
+  }
+  await streamChatManaged(
+    effectiveLlmConfig,
+    chatMessages,
+    {
+      onToken: (token) => { closeReasoning(); appendToResult(token) },
+      onReasoningToken: appendReasoning,
+      onDone: closeReasoning,
+      onError: closeReasoning,
+    },
+    signal,
+    { reasoning: resolveUserVisibleReasoning(effectiveLlmConfig.reasoning) },
+    { source: "OutlineChatPanel" },
+  )
+}
+
+function handleOutlineStreamError(
+  convId: string,
+  err: unknown,
+  replaceLastAssistant: (id: string, content: string, sources?: string[]) => void,
+  setStreamingContent: (content: string) => void,
+  removeLastMessage?: (id: string) => void,
+) {
+  flushStreamingContent()
+  const partial = useOutlineChatStore.getState().streamingContent
+  if (partial) {
+    replaceLastAssistant(convId, partial)
+  } else {
+    const errorMsg = toErrorMessage(err)
+    if (errorMsg && !errorMsg.includes("aborted")) {
+      replaceLastAssistant(convId, `生成失败：${errorMsg}`)
+    } else if (removeLastMessage) {
+      removeLastMessage(convId)
+    }
+  }
+  setStreamingContent("")
+}
+
+async function saveOutlineContentToDisk(projectPath: string, content: string): Promise<string> {
+  const pp = normalizePath(projectPath)
+  const outlinesDir = `${pp}/wiki/outlines`
+  await createDirectory(outlinesDir)
+  const existingFiles = await listDirectory(outlinesDir).catch((err) => {
+    logger.warn("OutlineChatPanel", "list outlines directory before save failed", { error: toErrorMessage(err) })
+    return []
+  })
+  const existingTitles = existingFiles
+    .filter((file) => file.name.endsWith(".md"))
+    .map((file) => file.name.replace(/\.md$/i, "").trim())
+    .filter(Boolean)
+  const draft = prepareOutlineSaveDraft(content, existingTitles)
+  const outlinePath = await getUniqueOutlinePath(outlinesDir, draft.title)
+  /* v8 ignore next */
+  const fileName = outlinePath.split("/").pop()?.replace(/\.md$/, "") ?? draft.title
+  const body = draft.content.replace(/^#\s+.+(?:\r?\n){1,2}/, "").trim()
+  const mdContent = `---\ntype: outline\ntitle: "${fileName}"\n---\n\n# ${fileName}\n\n${body}\n`
+  await writeFileAtomic(outlinePath, mdContent)
+  await refreshProjectState(pp)
+  return fileName
+}
+
+function useOutlineAutoScroll(activeMessages: OutlineChatMessage[], streamingContent: string) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const userScrolledUpRef = useRef(false)
   const lastScrollTopRef = useRef(0)
-  const abortRef = useRef<AbortController | null>(null)
 
-  // Auto-scroll
   useEffect(() => {
     const container = scrollRef.current
     if (!container || userScrolledUpRef.current) return
@@ -283,168 +383,317 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
     return () => container.removeEventListener("scroll", handleScroll)
   }, [])
 
+  return { scrollRef, userScrolledUpRef }
+}
+
+interface OutlineStreamDeps {
+  projectPath: string
+  llmConfig: ReturnType<typeof useWikiStore.getState>["llmConfig"]
+  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"]
+  abortRef: React.MutableRefObject<AbortController | null>
+  userScrolledUpRef: React.MutableRefObject<boolean>
+  addMessage: (id: string, msg: OutlineChatMessage) => void
+  replaceLastAssistant: (id: string, content: string, sources?: string[]) => void
+  removeLastMessage: (id: string) => void
+  setStreamingContent: (content: string) => void
+  setIsStreaming: (v: boolean) => void
+}
+
+async function runOutlineSendFlow(convId: string, prompt: string, deps: OutlineStreamDeps) {
+  const effectiveLlmConfig = resolveNovelModel(deps.llmConfig, deps.novelConfig, "writing")
+  deps.addMessage(convId, { id: crypto.randomUUID(), role: "user", content: prompt })
+  deps.setIsStreaming(true)
+  deps.setStreamingContent("")
+  deps.userScrolledUpRef.current = false
+  try {
+    const { outlineContext, outlineSources } = await assembleOutlineContextWithWeb(deps.projectPath, prompt)
+    const allMsgs = [...(useOutlineChatStore.getState().conversations.find(c => c.id === convId)?.messages ?? [])]
+    const { hasEditIntent, agentSuffix, fileListStr } = await resolveOutlineEditIntentPayload(prompt, deps.projectPath)
+    const historyMessages: ChatMessage[] = allMsgs.map(m => ({ role: m.role as "user" | "assistant", content: m.content }))
+    let result = ""
+    const appendToResult = (token: string) => { result += token; deps.setStreamingContent(result) }
+    const deepStream = createDeepThinkingStreamRenderer()
+    const updateDeepResult = (content: string) => { result = content; deps.setStreamingContent(result) }
+    const controller = new AbortController()
+    deps.abortRef.current = controller
+    deps.addMessage(convId, { id: crypto.randomUUID(), role: "assistant", content: "", sources: outlineSources })
+
+    if (hasEditIntent) {
+      const systemPrompt = `你是一个专业的小说大纲编辑助手。以下是当前小说的大纲、章节内容和用户明确要求检索的网页资料，请根据用户的问题进行大纲相关的讨论和创作。\n\n${outlineContext}${agentSuffix}${fileListStr}`
+      await streamOutlineEditChat(effectiveLlmConfig, systemPrompt, historyMessages, controller.signal, appendToResult)
+    } else {
+      await runDeepOutlineGeneration(
+        {
+          llmConfig: effectiveLlmConfig, userRequest: prompt, context: outlineContext,
+          historyMessages, novelConfig: deps.novelConfig, projectPath: deps.projectPath,
+        },
+        {
+          onThinking: (c) => updateDeepResult(deepStream.updateThinking(c)),
+          onFinalContent: (c) => updateDeepResult(deepStream.appendFinal(c)),
+        },
+        undefined,
+        controller.signal,
+      )
+    }
+    // Markdown 质量流水线：对完成的大纲内容做结构化修复（AI 修复失败时保留原内容）
+    result = await finalizeStructuredMarkdownMessage(result, {
+      enabled: true,
+      repairWithAi: ({ content, maxTokens }) =>
+        repairMarkdownFormatWithAi({ content, llmConfig: effectiveLlmConfig, signal: controller.signal, maxTokens }),
+      onFailure: () => { toast.info("Markdown 格式自动修复未完全通过，已保留内容最完整的版本。") },
+    })
+    deps.replaceLastAssistant(convId, result, outlineSources)
+    deps.setStreamingContent("")
+  } catch (err) {
+    handleOutlineStreamError(convId, err, deps.replaceLastAssistant, deps.setStreamingContent, deps.removeLastMessage)
+  } finally {
+    deps.setIsStreaming(false)
+    deps.abortRef.current = null
+  }
+}
+
+async function runOutlineRegenerateFlow(convId: string, msgIndex: number, deps: OutlineStreamDeps) {
+  const effectiveLlmConfig = resolveNovelModel(deps.llmConfig, deps.novelConfig, "writing")
+  const conv = useOutlineChatStore.getState().conversations.find(c => c.id === convId)
+  if (!conv) return
+  const targetMessages = conv.messages.slice(0, msgIndex)
+  useOutlineChatStore.setState((s) => ({
+    conversations: s.conversations.map(c => (c.id === convId ? { ...c, messages: targetMessages } : c)),
+  }))
+  deps.setIsStreaming(true)
+  deps.setStreamingContent("")
+  deps.userScrolledUpRef.current = false
+  try {
+    const { context, sources } = await loadOutlineContext(deps.projectPath)
+    const chatMessages: ChatMessage[] = targetMessages.map(m => ({ role: m.role as "user" | "assistant", content: m.content }))
+    const lastUserRequest = [...targetMessages].reverse().find((m) => m.role === "user")?.content ?? "请基于已有大纲重新生成。"
+    let result = ""
+    const deepStream = createDeepThinkingStreamRenderer()
+    const updateDeepResult = (content: string) => { result = content; deps.setStreamingContent(result) }
+    const controller = new AbortController()
+    deps.abortRef.current = controller
+    deps.addMessage(convId, { id: crypto.randomUUID(), role: "assistant", content: "", sources })
+    await runDeepOutlineGeneration(
+      {
+        llmConfig: effectiveLlmConfig, userRequest: lastUserRequest, context,
+        historyMessages: chatMessages, novelConfig: deps.novelConfig, projectPath: deps.projectPath,
+      },
+      {
+        onThinking: (c) => updateDeepResult(deepStream.updateThinking(c)),
+        onFinalContent: (c) => updateDeepResult(deepStream.appendFinal(c)),
+      },
+      undefined,
+      controller.signal,
+    )
+    deps.replaceLastAssistant(convId, result, sources)
+    deps.setStreamingContent("")
+  } catch (err) {
+    handleOutlineStreamError(convId, err, deps.replaceLastAssistant, deps.setStreamingContent)
+  } finally {
+    deps.setIsStreaming(false)
+    deps.abortRef.current = null
+  }
+}
+
+function OutlineChatHeader(props: {
+  conversations: ReturnType<typeof useOutlineChatStore.getState>["conversations"]
+  activeConversationId: string | null
+  saveStatus: string
+  newChatTitle: string
+  onCreateConversation: () => void
+  onSelectConversation: (id: string) => void
+  onDeleteConversation: (id: string) => void
+  onClose: () => void
+}) {
+  const { conversations, activeConversationId, saveStatus, newChatTitle } = props
+  return (
+    <div className="flex items-center gap-1 border-b px-2 py-1.5 overflow-x-auto min-w-0">
+      <button
+        onClick={props.onCreateConversation}
+        className="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
+        title={newChatTitle}
+      >
+        <Plus className="h-3.5 w-3.5 shrink-0" />
+      </button>
+      {conversations.map((conv) => (
+        <button
+          key={conv.id}
+          onClick={() => props.onSelectConversation(conv.id)}
+          className={`group shrink-0 flex items-center gap-1 rounded px-2 py-1 text-xs ${
+            conv.id === activeConversationId ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/50"
+          }`}
+        >
+          <span className="max-w-[100px] truncate">{conv.title}</span>
+          <Trash2
+            role="button"
+            tabIndex={0}
+            aria-label="删除会话"
+            className="h-3 w-3 shrink-0 opacity-0 group-hover:opacity-100 hover:text-destructive focus:opacity-100"
+            onClick={(e) => { e.stopPropagation(); props.onDeleteConversation(conv.id) }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.stopPropagation()
+                e.preventDefault()
+                props.onDeleteConversation(conv.id)
+              }
+            }}
+          >
+            <title>删除会话</title>
+          </Trash2>
+        </button>
+      ))}
+      <div className="ml-auto flex items-center gap-1 shrink-0">
+        {saveStatus && <span className="text-xs text-muted-foreground">{saveStatus}</span>}
+        <button onClick={props.onClose} aria-label="关闭" className="rounded p-1 text-muted-foreground hover:bg-accent">
+          <X className="h-3.5 w-3.5 shrink-0" />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function OutlineChatMessageList(props: {
+  scrollRef: React.RefObject<HTMLDivElement | null>
+  activeMessages: OutlineChatMessage[]
+  isStreaming: boolean
+  streamingContent: string
+  copied: string | null
+  projectPath: string | null
+  onSaveAsOutline: (content: string) => Promise<void>
+  onUnpackOutline: (content: string) => void
+  onCopy: (content: string, id: string) => void
+  onRegenerate: (index: number) => Promise<void>
+}) {
+  const {
+    scrollRef, activeMessages, isStreaming, streamingContent, copied, projectPath,
+    onSaveAsOutline, onUnpackOutline, onCopy, onRegenerate,
+  } = props
+  const showFloatingStream =
+    isStreaming &&
+    Boolean(streamingContent) &&
+    !(activeMessages.length > 0 && activeMessages[activeMessages.length - 1]?.content === "") &&
+    activeMessages[activeMessages.length - 1]?.role !== "assistant"
+
+  return (
+    <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-2 space-y-3">
+      {activeMessages.length === 0 && !isStreaming ? (
+        <p className="text-center text-xs text-muted-foreground py-8">
+          输入关于大纲的问题或指令，AI 会基于当前大纲和章节内容进行回答和创作。
+        </p>
+      ) : null}
+      {activeMessages.map((msg, i) => (
+        <div key={msg.id} className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
+          <div className={`max-w-[85%] min-w-0 break-words rounded-lg px-3 py-2 text-sm ${
+            msg.role === "user" ? "bg-primary text-primary-foreground" : "bg-muted text-foreground"
+          }`}>
+            {msg.role === "assistant" ? (
+              <OutlineAssistantMessage
+                msg={msg}
+                index={i}
+                isStreaming={isStreaming}
+                streamingContent={streamingContent}
+                activeMessagesLength={activeMessages.length}
+                copied={copied}
+                projectPath={projectPath}
+                onSaveAsOutline={onSaveAsOutline}
+                onUnpackOutline={onUnpackOutline}
+                onCopy={onCopy}
+                onRegenerate={onRegenerate}
+              />
+            ) : (
+              <span className="break-words">{msg.content}</span>
+            )}
+          </div>
+        </div>
+      ))}
+      {showFloatingStream ? (
+        <div className="flex justify-start">
+          <div className="max-w-[85%] rounded-lg bg-muted px-3 py-2 text-sm text-foreground">
+            <div className="prose prose-sm dark:prose-invert max-w-none">
+              <ReactMarkdown>{streamingContent}</ReactMarkdown>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function OutlineSectionQuickButtons({
+  isStreaming,
+  onGenerateSection,
+}: {
+  isStreaming: boolean
+  onGenerateSection: (title: string, requestHint: string) => void
+}) {
+  return (
+    <div className="border-t px-3 py-2">
+      <div className="mb-2 flex flex-wrap gap-1.5">
+        {OUTLINE_SECTION_GENERATION_CONFIGS.map((config) => (
+          <button
+            key={config.key}
+            type="button"
+            onClick={() => onGenerateSection(config.title, config.requestHint)}
+            disabled={isStreaming}
+            className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:opacity-50"
+          >
+            {config.title}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation()
+  const project = useWikiStore((s) => s.project)
+  const llmConfig = useWikiStore((s) => s.llmConfig)
+  const novelConfig = useWikiStore((s) => s.novelConfig)
+  const conversations = useOutlineChatStore((s) => s.conversations)
+  const activeConversationId = useOutlineChatStore((s) => s.activeConversationId)
+  const streamingContent = useOutlineChatStore((s) => s.streamingContent)
+  const isStreaming = useOutlineChatStore((s) => s.isStreaming)
+  const loaded = useOutlineChatStore((s) => s.loaded)
+  const createConversation = useOutlineChatStore((s) => s.createConversation)
+  const setActiveConversation = useOutlineChatStore((s) => s.setActiveConversation)
+  const addMessage = useOutlineChatStore((s) => s.addMessage)
+  const replaceLastAssistant = useOutlineChatStore((s) => s.replaceLastAssistant)
+  const removeLastMessage = useOutlineChatStore((s) => s.removeLastMessage)
+  const deleteConversation = useOutlineChatStore((s) => s.deleteConversation)
+  const setStreamingContent = useOutlineChatStore((s) => s.setStreamingContent)
+  const setIsStreaming = useOutlineChatStore((s) => s.setIsStreaming)
+  const loadFromDisk = useOutlineChatStore((s) => s.loadFromDisk)
+
+  const [inputValue, setInputValue] = useState("")
+  const [saveStatus, setSaveStatus] = useState("")
+  const [copied, setCopied] = useState<string | null>(null)
+  const [unpackOutlineContent, setUnpackOutlineContent] = useState<string | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    if (!loaded) void loadFromDisk()
+  }, [loaded, loadFromDisk])
+
+  const activeConv = conversations.find((c) => c.id === activeConversationId)
+  const activeMessages = useMemo(() => activeConv?.messages ?? [], [activeConv?.messages])
+  const { scrollRef, userScrolledUpRef } = useOutlineAutoScroll(activeMessages, streamingContent)
+
   const handleSend = useCallback(async (inputText: string) => {
     const prompt = inputText.trim()
     if (!prompt || !project || isStreaming) return
     const effectiveLlmConfig = resolveNovelModel(llmConfig, novelConfig, "writing")
     if (!hasUsableLlm(effectiveLlmConfig)) {
       const convId = activeConversationId ?? createConversation()
-      addMessage(convId, { id: crypto.randomUUID(), role: "assistant", content: "请先在设置中配置可用的AI模型（API Key 和模型名称），或在AI会话中选择一个模型。" })
+      addMessage(convId, { id: crypto.randomUUID(), role: "assistant", content: NO_USABLE_LLM_NOTICE })
       return
     }
-
-    let convId = activeConversationId
-    if (!convId) {
-      convId = createConversation()
-    }
-
-    const userMsg: OutlineChatMessage = { id: crypto.randomUUID(), role: "user", content: prompt }
-    addMessage(convId, userMsg)
-    setIsStreaming(true)
-    setStreamingContent("")
-    userScrolledUpRef.current = false
-
-    try {
-      const { context, sources } = await loadOutlineContext(project.path)
-      let outlineContext = context
-      let outlineSources = [...sources]
-      if (shouldUseWebResearch(prompt)) {
-        const webResearch = await collectWebResearch({
-          text: prompt,
-          searchApiConfig: useWikiStore.getState().searchApiConfig,
-          maxSearchResults: 5,
-          maxImportedDocuments: 4,
-        })
-        const webResearchContext = buildWebResearchContext(webResearch)
-        if (webResearchContext.markdown.trim()) {
-          outlineContext = [outlineContext, webResearchContext.markdown].filter(Boolean).join("\n\n---\n\n")
-        }
-        outlineSources = [...outlineSources, ...webResearchContext.sources]
-      }
-      const allMsgs = [...(useOutlineChatStore.getState().conversations.find(c => c.id === convId)?.messages ?? [])]
-
-      // Agent mode: detect edit intent and add file edit instructions
-      const { detectEditIntent, buildAgentSystemSuffix } = await import("@/lib/novel/agent-parser")
-      const hasEditIntent = detectEditIntent(prompt)
-      const agentSuffix = hasEditIntent ? buildAgentSystemSuffix("outlines") : ""
-      let fileListStr = ""
-      if (hasEditIntent) {
-        const { readScopeFileContents } = await import("@/lib/novel/agent-tools")
-        const filesWithContent = await readScopeFileContents(project.path, "outlines")
-        fileListStr = filesWithContent.length > 0
-          ? `\n\n## 当前大纲文件内容（供修改定位）\n${filesWithContent.map(f => `### ${f.name}\n\`\`\`\n${f.content}\n\`\`\``).join("\n\n")}`
-          : "\n\n## 当前大纲文件列表\n(暂无大纲文件)"
-      }
-
-      const historyMessages: ChatMessage[] = allMsgs.map(m => ({ role: m.role as "user" | "assistant", content: m.content }))
-      let result = ""
-      const appendToResult = (token: string) => {
-        result += token
-        setStreamingContent(result)
-      }
-      const deepStream = createDeepThinkingStreamRenderer()
-      const updateDeepResult = (content: string) => {
-        result = content
-        setStreamingContent(result)
-      }
-      const appendThinkingBlock = (content: string) => updateDeepResult(deepStream.updateThinking(content))
-      const controller = new AbortController()
-      abortRef.current = controller
-
-      // Add placeholder assistant message
-      addMessage(convId, { id: crypto.randomUUID(), role: "assistant", content: "", sources: outlineSources })
-
-      if (hasEditIntent) {
-        const systemPrompt = `你是一个专业的小说大纲编辑助手。以下是当前小说的大纲、章节内容和用户明确要求检索的网页资料，请根据用户的问题进行大纲相关的讨论和创作。\n\n${outlineContext}${agentSuffix}${fileListStr}`
-        const chatMessages: ChatMessage[] = [
-          { role: "system", content: systemPrompt },
-          ...historyMessages,
-        ]
-
-        let thinkingOpen = false
-        const appendReasoning = (token: string) => {
-          if (!token) return
-          if (!thinkingOpen) {
-            thinkingOpen = true
-            appendToResult("<think>")
-          }
-          appendToResult(token)
-        }
-        const closeReasoning = () => {
-          if (!thinkingOpen) return
-          thinkingOpen = false
-          appendToResult("</think>")
-        }
-
-        await streamChatManaged(effectiveLlmConfig, chatMessages, {
-          onToken: (token) => {
-            closeReasoning()
-            appendToResult(token)
-          },
-          onReasoningToken: appendReasoning,
-          onDone: () => {
-            closeReasoning()
-          },
-          onError: () => {
-            closeReasoning()
-          },
-        }, controller.signal, { reasoning: resolveUserVisibleReasoning(effectiveLlmConfig.reasoning) }, { source: "OutlineChatPanel" })
-      } else {
-        await runDeepOutlineGeneration(
-          {
-            llmConfig: effectiveLlmConfig,
-            userRequest: prompt,
-            context: outlineContext,
-            historyMessages,
-            novelConfig,
-            projectPath: project.path,
-          },
-          {
-            onThinking: appendThinkingBlock,
-            onFinalContent: (content) => updateDeepResult(deepStream.appendFinal(content)),
-          },
-          undefined,
-          controller.signal,
-        )
-      }
-
-      // Markdown 质量流水线：对完成的大纲内容做结构化修复（AI 修复失败时保留原内容）
-      result = await finalizeStructuredMarkdownMessage(result, {
-        enabled: true,
-        repairWithAi: ({ content, maxTokens }) =>
-          repairMarkdownFormatWithAi({
-            content,
-            llmConfig: effectiveLlmConfig,
-            signal: controller.signal,
-            maxTokens,
-          }),
-        onFailure: () => {
-          toast.info("Markdown 格式自动修复未完全通过，已保留内容最完整的版本。")
-        },
-      })
-
-      replaceLastAssistant(convId, result, outlineSources)
-      setStreamingContent("")
-    } catch (err) {
-      // If aborted, keep partial content; otherwise show error
-      flushStreamingContent()
-      const partial = useOutlineChatStore.getState().streamingContent
-      if (partial) {
-        replaceLastAssistant(convId!, partial)
-      } else {
-        const errorMsg = toErrorMessage(err)
-        if (errorMsg && !errorMsg.includes("aborted")) {
-          replaceLastAssistant(convId!, `生成失败：${errorMsg}`)
-        } else {
-          removeLastMessage(convId!)
-        }
-      }
-      setStreamingContent("")
-    } finally {
-      setIsStreaming(false)
-      abortRef.current = null
-    }
-  }, [project, isStreaming, llmConfig, novelConfig, activeConversationId, createConversation, addMessage, replaceLastAssistant, removeLastMessage, setIsStreaming, setStreamingContent])
+    const convId = activeConversationId ?? createConversation()
+    await runOutlineSendFlow(convId, prompt, {
+      projectPath: project.path, llmConfig, novelConfig, abortRef, userScrolledUpRef,
+      addMessage, replaceLastAssistant, removeLastMessage, setStreamingContent, setIsStreaming,
+    })
+  }, [project, isStreaming, llmConfig, novelConfig, activeConversationId, createConversation, addMessage, replaceLastAssistant, removeLastMessage, setIsStreaming, setStreamingContent, userScrolledUpRef])
 
   const handleGenerateSection = useCallback((title: string, requestHint: string) => {
     void handleSend(`请继续生成「${title}」。${requestHint} 请基于已有大纲、章节内容和项目记忆直接输出该分项内容，结构清晰，可保存为大纲。`)
@@ -452,12 +701,9 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
 
   const handleStop = useCallback(() => {
     abortRef.current?.abort()
-    // Force stop streaming state immediately in case abort doesn't trigger catch
     flushStreamingContent()
     const partial = useOutlineChatStore.getState().streamingContent
-    if (partial && activeConversationId) {
-      replaceLastAssistant(activeConversationId, partial)
-    }
+    if (partial && activeConversationId) replaceLastAssistant(activeConversationId, partial)
     setStreamingContent("")
     setIsStreaming(false)
     abortRef.current = null
@@ -467,109 +713,29 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
     if (!project || isStreaming || !activeConversationId) return
     const effectiveLlmConfig = resolveNovelModel(llmConfig, novelConfig, "writing")
     if (!hasUsableLlm(effectiveLlmConfig)) {
-      addMessage(activeConversationId, { id: crypto.randomUUID(), role: "assistant", content: "请先在设置中配置可用的AI模型（API Key 和模型名称），或在AI会话中选择一个模型。" })
+      addMessage(activeConversationId, { id: crypto.randomUUID(), role: "assistant", content: NO_USABLE_LLM_NOTICE })
       return
     }
-
-    // Remove messages from msgIndex onwards
-    const conv = useOutlineChatStore.getState().conversations.find(c => c.id === activeConversationId)
-    if (!conv) return
-    const targetMessages = conv.messages.slice(0, msgIndex)
-
-    // Update store
-    useOutlineChatStore.setState((s) => ({
-      conversations: s.conversations.map(c =>
-        c.id === activeConversationId ? { ...c, messages: targetMessages } : c
-      ),
-    }))
-
-    setIsStreaming(true)
-    setStreamingContent("")
-    userScrolledUpRef.current = false
-
-    try {
-      const { context, sources } = await loadOutlineContext(project.path)
-      const chatMessages: ChatMessage[] = [
-        ...targetMessages.map(m => ({ role: m.role as "user" | "assistant", content: m.content })),
-      ]
-      const lastUserRequest = [...targetMessages].reverse().find((message) => message.role === "user")?.content ?? "请基于已有大纲重新生成。"
-
-      let result = ""
-      const deepStream = createDeepThinkingStreamRenderer()
-      const updateDeepResult = (content: string) => {
-        result = content
-        setStreamingContent(result)
-      }
-      const appendThinkingBlock = (content: string) => updateDeepResult(deepStream.updateThinking(content))
-      const controller = new AbortController()
-      abortRef.current = controller
-
-      addMessage(activeConversationId, { id: crypto.randomUUID(), role: "assistant", content: "", sources })
-
-      await runDeepOutlineGeneration(
-        {
-          llmConfig: effectiveLlmConfig,
-          userRequest: lastUserRequest,
-          context,
-          historyMessages: chatMessages,
-          novelConfig,
-          projectPath: project.path,
-        },
-        {
-          onThinking: appendThinkingBlock,
-          onFinalContent: (content) => updateDeepResult(deepStream.appendFinal(content)),
-        },
-        undefined,
-        controller.signal,
-      )
-
-      replaceLastAssistant(activeConversationId, result, sources)
-      setStreamingContent("")
-    } catch (err) {
-      flushStreamingContent()
-      const partial = useOutlineChatStore.getState().streamingContent
-      if (partial) {
-        replaceLastAssistant(activeConversationId, partial)
-      } else {
-        const errorMsg = toErrorMessage(err)
-        if (errorMsg && !errorMsg.includes("aborted")) {
-          replaceLastAssistant(activeConversationId, `生成失败：${errorMsg}`)
-        }
-      }
-      setStreamingContent("")
-    } finally {
-      setIsStreaming(false)
-      abortRef.current = null
-    }
-  }, [project, isStreaming, llmConfig, novelConfig, activeConversationId, addMessage, replaceLastAssistant, setIsStreaming, setStreamingContent])
+    await runOutlineRegenerateFlow(activeConversationId, msgIndex, {
+      projectPath: project.path, llmConfig, novelConfig, abortRef, userScrolledUpRef,
+      addMessage, replaceLastAssistant, removeLastMessage, setStreamingContent, setIsStreaming,
+    })
+  }, [project, isStreaming, llmConfig, novelConfig, activeConversationId, addMessage, replaceLastAssistant, removeLastMessage, setIsStreaming, setStreamingContent, userScrolledUpRef])
 
   const handleCopy = useCallback((content: string, id: string) => {
     navigator.clipboard.writeText(content).then(() => {
       setCopied(id)
       setTimeout(() => setCopied(null), 2000)
-    }).catch(() => {})
+    }).catch((err) => {
+      logger.warn("OutlineChatPanel", "clipboard write failed", { error: toErrorMessage(err) })
+    })
   }, [])
 
   const handleSaveAsOutline = useCallback(async (content: string) => {
     if (!project) return
     setSaveStatus("保存中...")
     try {
-      const pp = normalizePath(project.path)
-      const outlinesDir = `${pp}/wiki/outlines`
-      await createDirectory(outlinesDir)
-      const existingFiles = await listDirectory(outlinesDir).catch(() => [])
-      const existingTitles = existingFiles
-        .filter((file) => file.name.endsWith(".md"))
-        .map((file) => file.name.replace(/\.md$/i, "").trim())
-        .filter(Boolean)
-      const draft = prepareOutlineSaveDraft(content, existingTitles)
-      const outlinePath = await getUniqueOutlinePath(outlinesDir, draft.title)
-      /* v8 ignore next */
-      const fileName = outlinePath.split("/").pop()?.replace(/\.md$/, "") ?? draft.title
-      const body = draft.content.replace(/^#\s+.+(?:\r?\n){1,2}/, "").trim()
-      const mdContent = `---\ntype: outline\ntitle: "${fileName}"\n---\n\n# ${fileName}\n\n${body}\n`
-      await writeFileAtomic(outlinePath, mdContent)
-      await refreshProjectState(pp)
+      const fileName = await saveOutlineContentToDisk(project.path, content)
       setSaveStatus(`已保存：${fileName}`)
     } catch (err) {
       setSaveStatus(`保存失败：${toErrorMessage(err)}`)
@@ -578,113 +744,31 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="flex h-full flex-col border-border bg-background">
-      {/* Header with conversation tabs */}
-      <div className="flex items-center gap-1 border-b px-2 py-1.5 overflow-x-auto min-w-0">
-        <button
-          onClick={() => { createConversation() }}
-          className="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
-          title={t("novel.outlineNewChat")}
-        >
-          <Plus className="h-3.5 w-3.5 shrink-0" />
-        </button>
-        {conversations.map((conv) => (
-          <button
-            key={conv.id}
-            onClick={() => setActiveConversation(conv.id)}
-            className={`group shrink-0 flex items-center gap-1 rounded px-2 py-1 text-xs ${
-              conv.id === activeConversationId ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/50"
-            }`}
-          >
-            <span className="max-w-[100px] truncate">{conv.title}</span>
-            <Trash2
-              role="button"
-              tabIndex={0}
-              aria-label="删除会话"
-              className="h-3 w-3 shrink-0 opacity-0 group-hover:opacity-100 hover:text-destructive focus:opacity-100"
-              onClick={(e) => { e.stopPropagation(); deleteConversation(conv.id) }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.stopPropagation()
-                  e.preventDefault()
-                  deleteConversation(conv.id)
-                }
-              }}
-            >
-              <title>删除会话</title>
-            </Trash2>
-          </button>
-        ))}
-        <div className="ml-auto flex items-center gap-1 shrink-0">
-          {saveStatus && <span className="text-xs text-muted-foreground">{saveStatus}</span>}
-          <button onClick={onClose} aria-label="关闭" className="rounded p-1 text-muted-foreground hover:bg-accent">
-            <X className="h-3.5 w-3.5 shrink-0" />
-          </button>
-        </div>
-      </div>
+      <OutlineChatHeader
+        conversations={conversations}
+        activeConversationId={activeConversationId}
+        saveStatus={saveStatus}
+        newChatTitle={t("novel.outlineNewChat")}
+        onCreateConversation={() => { createConversation() }}
+        onSelectConversation={setActiveConversation}
+        onDeleteConversation={deleteConversation}
+        onClose={onClose}
+      />
 
-      {/* Messages */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-2 space-y-3">
-        {activeMessages.length === 0 && !isStreaming ? (
-          <p className="text-center text-xs text-muted-foreground py-8">
-            输入关于大纲的问题或指令，AI 会基于当前大纲和章节内容进行回答和创作。
-          </p>
-        ) : null}
-        {activeMessages.map((msg, i) => (
-          <div key={msg.id} className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
-            <div className={`max-w-[85%] min-w-0 break-words rounded-lg px-3 py-2 text-sm ${
-              msg.role === "user"
-                ? "bg-primary text-primary-foreground"
-                : "bg-muted text-foreground"
-            }`}>
-              {msg.role === "assistant" ? (
-                <OutlineAssistantMessage
-                  msg={msg}
-                  index={i}
-                  isStreaming={isStreaming}
-                  streamingContent={streamingContent}
-                  activeMessagesLength={activeMessages.length}
-                  copied={copied}
-                  projectPath={project?.path ?? null}
-                  onSaveAsOutline={handleSaveAsOutline}
-                  onUnpackOutline={setUnpackOutlineContent}
-                  onCopy={handleCopy}
-                  onRegenerate={handleRegenerate}
-                />
-              ) : (
-                <span className="break-words">{msg.content}</span>
-              )}
-            </div>
-          </div>
-        ))}
-        {isStreaming && streamingContent && activeMessages.length > 0 && activeMessages[activeMessages.length - 1]?.content === "" ? null : (
-          isStreaming && streamingContent && activeMessages[activeMessages.length - 1]?.role !== "assistant" ? (
-            <div className="flex justify-start">
-              <div className="max-w-[85%] rounded-lg bg-muted px-3 py-2 text-sm text-foreground">
-                <div className="prose prose-sm dark:prose-invert max-w-none">
-                  <ReactMarkdown>{streamingContent}</ReactMarkdown>
-                </div>
-              </div>
-            </div>
-          ) : null
-        )}
-      </div>
+      <OutlineChatMessageList
+        scrollRef={scrollRef}
+        activeMessages={activeMessages}
+        isStreaming={isStreaming}
+        streamingContent={streamingContent}
+        copied={copied}
+        projectPath={project?.path ?? null}
+        onSaveAsOutline={handleSaveAsOutline}
+        onUnpackOutline={setUnpackOutlineContent}
+        onCopy={handleCopy}
+        onRegenerate={handleRegenerate}
+      />
 
-      {/* Input */}
-      <div className="border-t px-3 py-2">
-        <div className="mb-2 flex flex-wrap gap-1.5">
-          {OUTLINE_SECTION_GENERATION_CONFIGS.map((config) => (
-            <button
-              key={config.key}
-              type="button"
-              onClick={() => handleGenerateSection(config.title, config.requestHint)}
-              disabled={isStreaming}
-              className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:opacity-50"
-            >
-              {config.title}
-            </button>
-          ))}
-        </div>
-      </div>
+      <OutlineSectionQuickButtons isStreaming={isStreaming} onGenerateSection={handleGenerateSection} />
       <ChatInput
         onSend={(text) => void handleSend(text)}
         onStop={handleStop}
@@ -702,9 +786,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
       />
       <UnpackOutlineDialog
         open={Boolean(unpackOutlineContent)}
-        onOpenChange={(open) => {
-          if (!open) setUnpackOutlineContent(null)
-        }}
+        onOpenChange={(open) => { if (!open) setUnpackOutlineContent(null) }}
         outlineContent={unpackOutlineContent ?? ""}
       />
     </div>

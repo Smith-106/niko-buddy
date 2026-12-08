@@ -872,7 +872,7 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
   let filteredHardInject = hardInject
   let filteredRanked = ranked
   let kbReferences = kbReferencesRaw
-  if (forbiddenFacts.length > 0) {
+  if (params.povCharacter || forbiddenFacts.length > 0) {
     const povHardKeep = filteredHardInject.filter((item) => item.source === "process_library")
     const povHardCheck = filterCanonDocsByPovMask(
       filteredHardInject.filter((item) => item.source !== "process_library"),

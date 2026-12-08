@@ -19,7 +19,7 @@ import { useOutlineGenerationStore, type OutlineGenerationState, type OutlineGen
 import { useWikiStore } from "@/stores/wiki-store"
 import type { WikiProject } from "@/types/wiki"
 import { formatOperationError } from "@/lib/format-operation-error"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 const GENRE_KEYS = [
   "mystery",
@@ -58,7 +58,7 @@ async function loadOutlineFileList(projectPath: string): Promise<OutlineFileEntr
       const title = file.name.replace(/\.md$/, "").replace(/-/g, " ")
       entries.push({ path: file.path, title })
     }
-  } catch { /* outlines dir may not exist */ }
+  } catch (err) { logger.warn("OutlineGeneratorDialog", "loadOutlineFileList failed", { error: toErrorMessage(err) }) }
   return entries
 }
 
@@ -81,7 +81,7 @@ async function loadChapterList(projectPath: string): Promise<OutlineFileEntry[]>
       const title = file.name.replace(/\.md$/, "").replace(/-/g, " ")
       entries.push({ path: file.path, title })
     }
-  } catch { /* chapters dir may not exist */ }
+  } catch (err) { logger.warn("OutlineGeneratorDialog", "loadChapterList failed", { error: toErrorMessage(err) }) }
   return entries
 }
 
@@ -95,8 +95,8 @@ async function readSelectedEntriesAppendix(
       try {
         const content = await readFile(f.path)
         return `## ${f.title}\n${content}`
-      } catch {
-        return `## ${f.title}\n（读取失败）`
+      } catch (err) {
+        logger.warn("OutlineGeneratorDialog", "read selected appendix file failed", { path: f.path, error: toErrorMessage(err) }); return `## ${f.title}\n（读取失败）`
       }
     }),
   )
@@ -152,8 +152,8 @@ function useOutlineRefineAvailability(
         if (cancelled) return
         setCanRefine(value)
       })
-      .catch(() => {
-        if (cancelled) return
+      .catch((err) => {
+        logger.warn("OutlineGeneratorDialog", "hasOutlineForRefinement check failed", { error: toErrorMessage(err) }); if (cancelled) return
         setCanRefine(false)
       })
       .finally(() => {

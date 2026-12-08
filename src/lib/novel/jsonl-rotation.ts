@@ -26,7 +26,7 @@ import {
   writeFileAtomic,
 } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { bytesToHex } from "@/lib/utils"
+import { bytesToHex, logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
 
 export const DEFAULT_JSONL_MAX_BYTES = 512 * 1024
@@ -301,7 +301,8 @@ export async function verifyAuditHashChain(
     let parsed: Record<string, unknown>
     try {
       parsed = JSON.parse(lines[i]) as Record<string, unknown>
-    } catch {
+    } catch (err) {
+      logger.warn("jsonl-rotation", "verifyAuditHashChain JSON.parse failed", { index: i, error: toErrorMessage(err) })
       return {
         valid: false,
         verifiedCount: i,
@@ -363,10 +364,10 @@ export async function readLatestArchiveEntryHash(
   depsOverrides?: Partial<JsonlRotationFsDeps>,
 ): Promise<string> {
   const deps = { ...defaultFsDeps(), ...depsOverrides }
-  const entries = await deps.listDirectory(archiveDir).catch(() => [] as FileNode[])
+  const entries = await deps.listDirectory(archiveDir).catch((err) => { logger.warn("jsonl-rotation", "listDirectory archiveDir failed, fallback empty", { archiveDir, error: toErrorMessage(err) }); return [] as FileNode[] })
   const sorted = sortArchiveFiles(entries, archiveDir, stem)
   for (let i = sorted.length - 1; i >= 0; i -= 1) {
-    const content = await deps.readFile(sorted[i].path).catch(() => "")
+    const content = await deps.readFile(sorted[i].path).catch((err) => { logger.warn("jsonl-rotation", "readFile archive failed, fallback empty", { path: sorted[i].path, error: toErrorMessage(err) }); return "" })
     const lines = splitJsonlLines(content)
     for (let j = lines.length - 1; j >= 0; j -= 1) {
       try {
@@ -374,8 +375,9 @@ export async function readLatestArchiveEntryHash(
         if (typeof parsed.entryHash === "string" && parsed.entryHash.length > 0) {
           return parsed.entryHash
         }
-      } catch {
+      } catch (err) {
         // 跳过损坏行继续向前查找
+        logger.warn("jsonl-rotation", "skip malformed archive jsonl line", { path: sorted[i].path, lineIndex: j, error: toErrorMessage(err) })
       }
     }
   }
@@ -434,7 +436,7 @@ export async function writeJsonlWithRotation(
   }
 
   await deps.createDirectory(archiveDir)
-  const existingEntries = await deps.listDirectory(archiveDir).catch(() => [] as FileNode[])
+  const existingEntries = await deps.listDirectory(archiveDir).catch((err) => { logger.warn("jsonl-rotation", "listDirectory archiveDir failed during rotation, fallback empty", { archiveDir, error: toErrorMessage(err) }); return [] as FileNode[] })
   const takenNames = new Set(existingEntries.map((entry) => entry.name))
   const timestamp = formatArchiveTimestamp((params.now ?? (() => new Date()))())
 
@@ -458,8 +460,9 @@ export async function writeJsonlWithRotation(
     try {
       await deps.deleteFile(allSorted[i].path)
       prunedArchivePaths.push(allSorted[i].path)
-    } catch {
+    } catch (err) {
       // 归档裁剪属 best-effort，不反向推翻已成功的活跃写入
+      logger.warn("jsonl-rotation", "prune old archive file failed (non-fatal)", { path: allSorted[i].path, error: toErrorMessage(err) })
     }
   }
 

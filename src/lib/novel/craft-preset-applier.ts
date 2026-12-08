@@ -17,7 +17,7 @@
 
 import { createDirectory, fileExists, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { NovelConfig } from "@/types/app-config"
 import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import {
@@ -630,8 +630,9 @@ export async function loadCraftPresetJournal(projectPath: string): Promise<Craft
     if (parsed && typeof parsed === "object" && Array.isArray(parsed.entries)) {
       return { version: 1, entries: parsed.entries }
     }
-  } catch {
+  } catch (err) {
     // 无历史日志返回空
+    logger.warn("craft-preset-applier", "loadCraftPresetJournal failed, fallback empty", { error: toErrorMessage(err) })
   }
   return { version: 1, entries: [] }
 }
@@ -656,12 +657,14 @@ async function readManagedFileSnapshot(
     }
     const content = await readFile(absPath)
     return { relativePath, backupFileName, existedBefore: true, rawContent: content }
-  } catch {
+  } catch (err) {
     // 兼容未实现 fileExists 的 mock 环境：直接尝试 readFile
+    logger.warn("craft-preset-applier", "fileExists probe failed, falling back to direct readFile", { relativePath, error: toErrorMessage(err) })
     try {
       const content = await readFile(absPath)
       return { relativePath, backupFileName, existedBefore: true, rawContent: content }
-    } catch {
+    } catch (readErr) {
+      logger.warn("craft-preset-applier", "fallback readFile failed, treating as nonexistent", { relativePath, error: toErrorMessage(readErr) })
       return { relativePath, backupFileName, existedBefore: false, rawContent: null }
     }
   }
@@ -874,8 +877,8 @@ export async function applyCraftPresetToProject(
         } else if (snap.relativePath === NOVEL_CONFIG_RELATIVE_FILE) {
           await writeFileAtomic(`${root}/${snap.relativePath}`, `${JSON.stringify(parsedExistingNovelCfg, null, 2)}\n`)
         }
-      } catch {
-        // 尽最大努力恢复全部文件，保留主错误上报
+      } catch (rollbackErr) {
+        logger.warn("craft-preset-applier", "rollback write failed during preset recovery", { relativePath: snap.relativePath, error: toErrorMessage(rollbackErr) })
       }
     }
     throw new Error(`应用工艺预设「${preset.name}」失败（已自动回滚 ${written.length} 个文件）：${toErrorMessage(err)}`)
@@ -1049,7 +1052,8 @@ export async function loadCustomCraftPresets(projectPath: string): Promise<Craft
     const raw = await readFile(targetPath)
     if (!raw.trim()) return []
     return parseCustomCraftPresetsJson(raw)
-  } catch {
+  } catch (err) {
+    logger.warn("craft-preset-applier", "loadCustomCraftPresets failed, fallback empty", { error: toErrorMessage(err) })
     return []
   }
 }
@@ -1062,8 +1066,8 @@ export async function saveCustomCraftPresets(
   const dirPath = `${root}/.niko-buddy`
   try {
     await createDirectory(dirPath)
-  } catch {
-    // 目录已存在时忽略
+  } catch (err) {
+    logger.warn("craft-preset-applier", "createDirectory .niko-buddy failed before saving presets", { dirPath, error: toErrorMessage(err) })
   }
   await writeFileAtomic(
     `${root}/${CUSTOM_CRAFT_PRESETS_FILE}`,

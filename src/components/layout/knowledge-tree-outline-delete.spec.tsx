@@ -7,49 +7,89 @@ import type { FileNode, WikiProject } from "@/types/wiki"
 const mocks = vi.hoisted(() => ({
   t: vi.fn((key: string, opts?: Record<string, unknown>) => (opts ? `${key}::${JSON.stringify(opts)}` : key)),
   wikiState: {
-    project: null as WikiProject | null, fileTree: [] as FileNode[], selectedFile: null as string | null, dataVersion: 0,
-    setSelectedFile: vi.fn(), setFileTree: vi.fn(), bumpDataVersion: vi.fn(),
+    project: null as WikiProject | null,
+    fileTree: [] as FileNode[],
+    selectedFile: null as string | null,
+    dataVersion: 0,
+    setSelectedFile: vi.fn(),
+    setFileTree: vi.fn(),
+    bumpDataVersion: vi.fn(),
   },
-  readFile: vi.fn(), writeFile: vi.fn(), listDirectory: vi.fn(), deleteFile: vi.fn(),
-  fileExists: vi.fn(), copyFile: vi.fn(), openFileLocation: vi.fn(),
-  moveFileToTrash: vi.fn(), deleteNovelSourceMemory: vi.fn(),
-  confirm: vi.fn(() => true), alert: vi.fn(),
+  importProgressState: {
+    tasks: [] as unknown[],
+    cancelTask: vi.fn(),
+  },
+  readFile: vi.fn(),
+  writeFile: vi.fn(),
+  listDirectory: vi.fn(),
+  deleteFile: vi.fn(),
+  fileExists: vi.fn(),
+  copyFile: vi.fn(),
+  openFileLocation: vi.fn(),
+  moveFileToTrash: vi.fn(),
+  deleteNovelSourceMemory: vi.fn(),
+  confirm: vi.fn(() => true),
+  alert: vi.fn(),
 }))
-vi.mock("react-i18next", () => ({  initReactI18next: { type: "3rdParty", init: () => {} },  useTranslation: () => ({ t: mocks.t }) }))
+
+type MockWikiSelector<T> = (state: typeof mocks.wikiState) => T
+type MockImportProgressSelector<T> = (state: typeof mocks.importProgressState) => T
+
+vi.mock("react-i18next", () => ({
+  initReactI18next: { type: "3rdParty", init: () => {} },
+  useTranslation: () => ({ t: mocks.t }),
+}))
 vi.mock("@/i18n", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/i18n")>()
   return {
-    ...actual, default: { t: mocks.t } 
+    ...actual,
+    default: { t: mocks.t },
   }
 })
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
   return {
-    ...actual, useWikiStore: Object.assign((s: any) => s(mocks.wikiState), { getState: () => mocks.wikiState }) 
+    ...actual,
+    useWikiStore: Object.assign(<T,>(selector: MockWikiSelector<T>) => selector(mocks.wikiState), {
+      getState: () => mocks.wikiState,
+    }),
   }
 })
 vi.mock("@/stores/import-progress-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/import-progress-store")>()
   return {
-    ...actual, useImportProgressStore: Object.assign((s: any) => s({ tasks: [], cancelTask: vi.fn() }), { getState: () => ({ tasks: [], cancelTask: vi.fn() }) }) 
+    ...actual,
+    useImportProgressStore: Object.assign(
+      <T,>(selector: MockImportProgressSelector<T>) => selector(mocks.importProgressState),
+      { getState: () => mocks.importProgressState },
+    ),
   }
 })
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return {
-    ...actual, readFile: mocks.readFile, writeFile: mocks.writeFile, listDirectory: mocks.listDirectory, deleteFile: mocks.deleteFile, fileExists: mocks.fileExists, copyFile: mocks.copyFile, openFileLocation: mocks.openFileLocation 
+    ...actual,
+    readFile: mocks.readFile,
+    writeFile: mocks.writeFile,
+    listDirectory: mocks.listDirectory,
+    deleteFile: mocks.deleteFile,
+    fileExists: mocks.fileExists,
+    copyFile: mocks.copyFile,
+    openFileLocation: mocks.openFileLocation,
   }
 })
 vi.mock("@/lib/trash", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/trash")>()
   return {
-    ...actual, moveFileToTrash: mocks.moveFileToTrash 
+    ...actual,
+    moveFileToTrash: mocks.moveFileToTrash,
   }
 })
 vi.mock("@/lib/novel/delete-source-memory", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/delete-source-memory")>()
   return {
-    ...actual, deleteNovelSourceMemory: mocks.deleteNovelSourceMemory 
+    ...actual,
+    deleteNovelSourceMemory: mocks.deleteNovelSourceMemory,
   }
 })
 import { KnowledgeTree } from "./knowledge-tree"
@@ -66,7 +106,11 @@ const wikiTree: FileNode[] = [d("outlines", OUTLINES, [f("全书大纲.md", `${O
 beforeEach(() => {
   vi.clearAllMocks()
   setupDomGlobals()
-  ;(Element.prototype as any).getAnimations = () => []
+  Object.defineProperty(Element.prototype, "getAnimations", {
+    configurable: true,
+    writable: true,
+    value: () => [],
+  })
   mocks.wikiState.project = { id: "p1", name: "MyBook", path: PROJ }
   mocks.wikiState.fileTree = [d("wiki", `${PROJ}/wiki`, wikiTree)]
   mocks.readFile.mockImplementation(async (p: string) => CONTENTS[p] ?? "")
@@ -81,7 +125,10 @@ beforeEach(() => {
   mocks.moveFileToTrash.mockResolvedValue({ id: "x" })
   mocks.deleteNovelSourceMemory.mockResolvedValue(undefined)
 })
-afterEach(() => { rtlCleanup(); vi.restoreAllMocks() })
+afterEach(() => {
+  rtlCleanup()
+  vi.restoreAllMocks()
+})
 
 it("completes two-step inline outline delete confirmation", async () => {
   const view = render(<KnowledgeTree filterType="outline" />)

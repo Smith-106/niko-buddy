@@ -59,7 +59,7 @@ export function TimelineView() {
             <h2 className="text-sm font-semibold">{t("novel.timeline.title")}</h2>
           </div>
           <div className="flex items-center gap-1 text-xs text-muted-foreground">
-            <span>{t("novel.range.from", { defaultValue: "起" })}</span>
+            <span>{t("novel.range.from")}</span>
             <input
               type="number"
               value={rangeFrom}
@@ -67,7 +67,7 @@ export function TimelineView() {
               placeholder="1"
               className="w-14 rounded border bg-background px-1 py-0.5"
             />
-            <span>{t("novel.range.to", { defaultValue: "止" })}</span>
+            <span>{t("novel.range.to")}</span>
             <input
               type="number"
               value={rangeTo}
@@ -112,7 +112,7 @@ export function TimelineView() {
                 <button type="button"
                   key={`${item.chapterNumber}-${item.event.slice(0, 16)}`}
                   onClick={() => void handleOpenChapter(item.chapterNumber)}
-                  title={t("novel.timeline.openChapter", { num: item.chapterNumber, defaultValue: `打开第${item.chapterNumber}章` })}
+                  title={t("novel.timeline.openChapter", { num: item.chapterNumber })}
                   className="relative flex cursor-pointer items-start gap-4 px-4 py-2 pl-10 hover:bg-muted/40"
                 >
                   <div className="absolute left-[18px] top-3 h-3 w-3 rounded-full border-2 border-primary bg-background" />

@@ -117,7 +117,7 @@ export const CRAFT_RULE_CATALOG: readonly CraftRuleCatalogEntry[] = [
   {
     id: "craft.thrill-density",
     packId: "craft.thrill-loop-crisis-delay",
-    dimension: "thril",
+    dimension: "thrill",
     title: "爽点密度阈值",
     keywords: ["爽点", "密度", "打脸", "反转", "收获", "千字", "高潮"],
     summary: "单章保持稳定爽点产出密度，避免连续铺垫无回报导致阅读疲软。",
@@ -126,7 +126,7 @@ export const CRAFT_RULE_CATALOG: readonly CraftRuleCatalogEntry[] = [
   {
     id: "craft.thrill-spacing",
     packId: "craft.thrill-loop-crisis-delay",
-    dimension: "thril",
+    dimension: "thrill",
     title: "连续低回馈章距控制",
     keywords: ["爽点间隔", "章距", "平淡", "拖沓", "节奏", "回报"],
     summary: "连续章节不得长期缺乏正反馈推进，须控制低回报间隔阈值。",

@@ -13,6 +13,7 @@ import { loadBookAnalysisResult } from "@/lib/novel"
 import type { BookAnalysisMetadata, BookAnalysisResult } from "@/lib/novel/character"
 import { BookAnalysisResultViewer } from "./book-analysis-result-viewer"
 import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 interface VersionItem {
   id: string
@@ -45,7 +46,7 @@ export function BookAnalysisVersionHistory({ projectPath }: { projectPath: strin
         const versionContents = await Promise.all(
           versionCandidates.map((item) => readFile(joinPath(item.path, "metadata.json")).then(
             (metaRaw) => ({ ok: true as const, metaRaw }),
-            () => ({ ok: false as const, metaRaw: "" }),
+            (err) => { logger.warn("BookAnalysisVersionHistory", "read metadata.json failed", { path: item.path, error: toErrorMessage(err) }); return { ok: false as const, metaRaw: "" } },
           )),
         )
         const books: VersionItem[] = []
@@ -56,8 +57,8 @@ export function BookAnalysisVersionHistory({ projectPath }: { projectPath: strin
           try {
             const meta = JSON.parse(read.metaRaw) as BookAnalysisMetadata
             books.push({ id: item.name, title: meta.title, createdAt: meta.createdAt, path: item.path })
-          } catch {
-            // 单本书元数据损坏不影响其它版本
+          } catch (err) {
+            logger.warn("BookAnalysisVersionHistory", "parse metadata.json failed", { id: item.name, error: toErrorMessage(err) })
           }
         }
         books.sort((a, b) => b.createdAt - a.createdAt)
@@ -65,8 +66,8 @@ export function BookAnalysisVersionHistory({ projectPath }: { projectPath: strin
           setVersions(books)
           setPage(0)
         }
-      } catch {
-        if (!cancelled) {
+      } catch (err) {
+        logger.warn("BookAnalysisVersionHistory", "list book-analysis versions failed", { error: toErrorMessage(err) }); if (!cancelled) {
           setVersions([])
           setPage(0)
         }
@@ -88,8 +89,8 @@ export function BookAnalysisVersionHistory({ projectPath }: { projectPath: strin
     try {
       const result = await loadBookAnalysisResult(projectPath, v.id)
       if (result) setSelected({ path: v.path, result })
-    } catch {
-      // 读取失败静默忽略
+    } catch (err) {
+      logger.warn("BookAnalysisVersionHistory", "loadBookAnalysisResult failed", { id: v.id, error: toErrorMessage(err) })
     }
   }
 

@@ -1,6 +1,7 @@
 // MIT License - Copyright (c) 2026 Niko Buddy Contributors
 // SPDX-License-Identifier: MIT
 
+import type React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { DEFAULT_MAX_CONTEXT_TOKENS } from "@/lib/llm-context-limits"
 import {
@@ -213,8 +214,9 @@ function initialDraft(
   }
 }
 
-export function SettingsView() {
-  const { t } = useTranslation()
+type WikiStoreState = ReturnType<typeof useWikiStore.getState>
+
+function useSettingsStoreSlices() {
   const project = useWikiStore((s) => s.project)
   const activeSettingsCategory = useWikiStore((s) => s.activeSettingsCategory)
   const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
@@ -244,7 +246,400 @@ export function SettingsView() {
   const setMaxHistoryMessages = useChatStore((s) => s.setMaxHistoryMessages)
   const uiFontSizeScale = useWikiStore((s) => s.uiFontSizeScale)
   const setUiFontSizeScale = useWikiStore((s) => s.setUiFontSizeScale)
+  return {
+    project, activeSettingsCategory, setActiveSettingsCategory,
+    llmConfig, setLlmConfig, embeddingConfig, setEmbeddingConfig,
+    rerankConfig, setRerankConfig, multimodalConfig, setMultimodalConfig,
+    outputLanguage, setOutputLanguage, proxyConfig, setProxyConfig,
+    scheduledImportConfig, setScheduledImportConfig, sourceWatchConfig, setSourceWatchConfig,
+    revisionFeedbackWindowConfig, setRevisionFeedbackWindowConfig, novelConfig, setNovelConfig,
+    aiWorkflowMode, setAiWorkflowMode, maxHistoryMessages, setMaxHistoryMessages,
+    uiFontSizeScale, setUiFontSizeScale,
+  }
+}
 
+function useSettingsProjectConfigSync(
+  project: WikiStoreState["project"],
+  setSourceWatchConfig: WikiStoreState["setSourceWatchConfig"],
+  setNovelConfig: WikiStoreState["setNovelConfig"],
+  setRerankConfig: WikiStoreState["setRerankConfig"],
+  setDraftState: React.Dispatch<React.SetStateAction<SettingsDraft>>,
+) {
+  useEffect(() => {
+    let cancelled = false
+    loadSourceWatchConfig(project?.id)
+      .then((config) => {
+        if (cancelled) return
+        const normalized = normalizeSourceWatchConfig(config)
+        setSourceWatchConfig(normalized)
+        setDraftState((prev) => ({ ...prev, sourceWatchConfig: normalized }))
+      })
+      .catch((err) => {
+        logger.warn("settings-view", "loadSourceWatchConfig fallback to defaults", { error: toErrorMessage(err) })
+        if (cancelled) return
+        const fallback = normalizeSourceWatchConfig()
+        setSourceWatchConfig(fallback)
+        setDraftState((prev) => ({ ...prev, sourceWatchConfig: fallback }))
+      })
+    return () => { cancelled = true }
+  }, [project?.id, setSourceWatchConfig, setDraftState])
+
+  useEffect(() => {
+    let cancelled = false
+    loadNovelConfig(project?.id, project?.path)
+      .then((config) => {
+        if (cancelled || !config) return
+        setNovelConfig(config)
+        setDraftState((prev) => ({ ...prev, novelConfig: config }))
+      })
+      .catch((err) => { logger.warn("settings-view", "loadNovelConfig failed", { error: toErrorMessage(err) }) })
+    return () => { cancelled = true }
+  }, [project?.id, project?.path, setNovelConfig, setDraftState])
+
+  useEffect(() => {
+    let cancelled = false
+    loadRerankConfig(project?.id, project?.path)
+      .then((config) => {
+        if (cancelled || !config) return
+        setRerankConfig(config)
+        setDraftState((prev) => ({ ...prev, rerankConfig: config }))
+      })
+      .catch((err) => { logger.warn("settings-view", "loadRerankConfig failed", { error: toErrorMessage(err) }) })
+    return () => { cancelled = true }
+  }, [project?.id, project?.path, setRerankConfig, setDraftState])
+}
+
+async function persistSettingsModelDomain(
+  draft: SettingsDraft,
+  project: WikiStoreState["project"],
+  slices: Pick<
+    ReturnType<typeof useSettingsStoreSlices>,
+    "setLlmConfig" | "setEmbeddingConfig" | "setRerankConfig" | "setMultimodalConfig"
+  >,
+) {
+  const { saveLlmConfig, saveEmbeddingConfig, saveRerankConfig, saveMultimodalConfig } = await import(
+    "@/lib/project-store"
+  )
+  const newLlm = {
+    provider: draft.provider,
+    apiKey: draft.apiKey,
+    model: draft.model,
+    ollamaUrl: draft.ollamaUrl,
+    customEndpoint: draft.customEndpoint,
+    azureApiVersion: draft.provider === "azure" ? draft.azureApiVersion.trim() : undefined,
+    azureModelFamily: draft.provider === "azure" ? draft.azureModelFamily : undefined,
+    maxContextSize: draft.maxContextSize,
+    apiMode: draft.provider === "custom" ? draft.apiMode : undefined,
+    reasoning: draft.reasoning,
+    localCliIsolation: draft.localCliIsolation,
+    ...(draft.claudeCliFailoverEnabled !== undefined ? { claudeCliFailoverEnabled: draft.claudeCliFailoverEnabled } : {}),
+  }
+  const newEmbed = {
+    enabled: draft.embeddingEnabled,
+    endpoint: draft.embeddingEndpoint,
+    apiKey: draft.embeddingApiKey,
+    model: draft.embeddingModel,
+    outputDimensionality: draft.embeddingOutputDimensionality,
+    maxChunkChars: draft.embeddingMaxChunkChars,
+    overlapChunkChars: draft.embeddingOverlapChunkChars,
+  }
+  const newRerank = {
+    ...draft.rerankConfig,
+    apiMode: draft.rerankConfig.provider === "custom" ? draft.rerankConfig.apiMode : undefined,
+    maxCandidates: Math.max(3, Math.min(30, draft.rerankConfig.maxCandidates || 12)),
+  }
+  const newMultimodal = {
+    enabled: draft.multimodalEnabled,
+    useMainLlm: draft.multimodalUseMainLlm,
+    provider: draft.multimodalProvider,
+    apiKey: draft.multimodalApiKey,
+    model: draft.multimodalModel,
+    ollamaUrl: draft.multimodalOllamaUrl,
+    customEndpoint: draft.multimodalCustomEndpoint,
+    azureApiVersion: draft.multimodalProvider === "azure" ? draft.multimodalAzureApiVersion.trim() : undefined,
+    azureModelFamily: draft.multimodalProvider === "azure" ? draft.multimodalAzureModelFamily : undefined,
+    apiMode: draft.multimodalProvider === "custom" ? draft.multimodalApiMode : undefined,
+    concurrency: Math.max(1, Math.min(16, draft.multimodalConcurrency || 4)),
+  }
+  await saveLlmConfig(newLlm)
+  slices.setLlmConfig(newLlm)
+  await saveEmbeddingConfig(newEmbed)
+  slices.setEmbeddingConfig(newEmbed)
+  await saveRerankConfig(newRerank, project?.id, project?.path)
+  slices.setRerankConfig(newRerank)
+  await saveMultimodalConfig(newMultimodal)
+  slices.setMultimodalConfig(newMultimodal)
+}
+
+async function persistSettingsStorageDomain(
+  draft: SettingsDraft,
+  project: WikiStoreState["project"],
+  lastScan: WikiStoreState["scheduledImportConfig"]["lastScan"],
+  slices: Pick<
+    ReturnType<typeof useSettingsStoreSlices>,
+    | "setProxyConfig"
+    | "setScheduledImportConfig"
+    | "setSourceWatchConfig"
+    | "setRevisionFeedbackWindowConfig"
+    | "setNovelConfig"
+    | "setAiWorkflowMode"
+    | "setMaxHistoryMessages"
+  >,
+  t: ReturnType<typeof useTranslation>["t"],
+) {
+  const {
+    saveProxyConfig,
+    saveScheduledImportConfig,
+    saveSourceWatchConfig,
+    saveRevisionFeedbackWindowConfig,
+    saveNovelConfig,
+    saveAiWorkflowMode,
+    saveMaxHistoryMessages,
+  } = await import("@/lib/project-store")
+
+  const newProxy = { enabled: draft.proxyEnabled, url: draft.proxyUrl.trim(), bypassLocal: draft.proxyBypassLocal }
+  await saveProxyConfig(newProxy)
+  slices.setProxyConfig(newProxy)
+
+  const newSourceWatch = normalizeSourceWatchConfig(draft.sourceWatchConfig)
+  await saveSourceWatchConfig(newSourceWatch, project?.id, project?.path)
+  slices.setSourceWatchConfig(newSourceWatch)
+  if (project) {
+    const { startProjectFileSync, stopProjectFileSync } = await import("@/lib/project-file-sync")
+    if (newSourceWatch.enabled) {
+      await startProjectFileSync(project, newSourceWatch).catch((err) =>
+        console.error("Failed to start project file sync:", err),
+      )
+    } else {
+      await stopProjectFileSync()
+    }
+  }
+
+  // Apply proxy env vars live so the next request picks them up
+  try {
+    if (isTauri()) {
+      const { invoke } = await import("@tauri-apps/api/core")
+      const summary = await invoke<string>("set_proxy_env", { config: newProxy })
+      if (typeof summary === "string" && summary.startsWith("disabled (")) {
+        toast.error(
+          summary === "disabled (empty url)"
+            ? t("settings.proxyToast.emptyUrl")
+            : t("settings.proxyToast.notApplied", { summary }),
+        )
+      }
+    }
+  } catch (err) {
+    console.warn("[settings] live network update failed; restart will still apply:", err)
+    toast.error(t("settings.proxyToast.applyFailed", { error: toErrorMessage(err) }))
+  }
+
+  const newScheduledImport = {
+    enabled: draft.scheduledImportEnabled,
+    path: draft.scheduledImportPath,
+    interval: Math.max(1, Math.min(1440, draft.scheduledImportInterval || 60)),
+    lastScan,
+  }
+  if (project) await saveScheduledImportConfig(project.path, newScheduledImport)
+  slices.setScheduledImportConfig(newScheduledImport)
+  if (project) {
+    const { startScheduledImport, stopScheduledImport } = await import("@/lib/scheduled-import")
+    if (newScheduledImport.enabled && newScheduledImport.path && newScheduledImport.interval > 0) {
+      startScheduledImport(project, newScheduledImport)
+    } else {
+      stopScheduledImport()
+    }
+  }
+
+  await saveRevisionFeedbackWindowConfig(draft.revisionFeedbackWindowConfig, project?.id, project?.path)
+  slices.setRevisionFeedbackWindowConfig(draft.revisionFeedbackWindowConfig)
+  await saveNovelConfig(draft.novelConfig, project?.id, project?.path)
+  slices.setNovelConfig(draft.novelConfig)
+  // D1=A：工作流强度走全局单键（不随项目覆盖），与项目级 novelConfig 分开落盘。
+  await saveAiWorkflowMode(draft.aiWorkflowMode)
+  slices.setAiWorkflowMode(draft.aiWorkflowMode)
+  // 对话历史长度在"小说"页编辑，按项目落盘，归存储域。
+  await saveMaxHistoryMessages(draft.maxHistoryMessages, project?.id, project?.path)
+  slices.setMaxHistoryMessages(draft.maxHistoryMessages)
+}
+
+async function persistSettingsInterfaceDomain(
+  draft: SettingsDraft,
+  project: WikiStoreState["project"],
+  slices: Pick<ReturnType<typeof useSettingsStoreSlices>, "setOutputLanguage" | "setUiFontSizeScale">,
+) {
+  const { saveOutputLanguage, saveUiFontSizeScale, saveLanguage } = await import("@/lib/project-store")
+  await saveOutputLanguage(draft.outputLanguage, project?.id)
+  slices.setOutputLanguage(draft.outputLanguage)
+  await saveUiFontSizeScale(draft.uiFontSizeScale, project?.id, project?.path)
+  slices.setUiFontSizeScale(draft.uiFontSizeScale)
+  if (draft.uiLanguage !== i18n.language) {
+    await i18n.changeLanguage(draft.uiLanguage)
+    await saveLanguage(draft.uiLanguage)
+  }
+}
+
+function renderSettingsSectionBody(active: CategoryId, draft: SettingsDraft, setDraft: DraftSetter) {
+  switch (active) {
+    case "llm":
+      return <LlmProviderSection />
+    case "rerank":
+      return <RerankSection draft={draft} setDraft={setDraft} />
+    case "embedding":
+      return <EmbeddingSection draft={draft} setDraft={setDraft} />
+    case "network":
+      return <NetworkSection draft={draft} setDraft={setDraft} />
+    case "interface":
+      return <InterfaceSection draft={draft} setDraft={setDraft} />
+    case "novel":
+      return <NovelSection draft={draft} setDraft={setDraft} />
+    case "usage-guide":
+      return <UsageGuideSection />
+    case "skill-library":
+      return <SkillLibrarySection />
+    case "mcp":
+      return <McpSection />
+    case "external-control":
+      // 与上面方向相反：mcp 是「本应用连出去」，这里是「外部连进来」。
+      return <ExternalControlSection />
+    case "multimodal":
+      return <MultimodalSection draft={draft} setDraft={setDraft} />
+    case "web-search":
+      return <WebSearchSection />
+    case "output":
+      // 历史消息数已在「小说」页（novel-base-settings-section）编辑，这里只留 AI 回复语言，避免两处入口
+      return <OutputSection draft={draft} setDraft={setDraft} showHistory={false} />
+    case "maintenance":
+      return <MaintenanceSection />
+    case "data-management":
+      // G2a（B5）：同步设置区（全局开关 + 间隔三档 + 手动同步）与备份导入导出及应用锁同页。
+      return <div className="flex flex-col gap-8"><DataManagementSection /><AppLockSection /><SyncSettingsSection /></div>
+    case "feedback":
+      return <FeedbackSection />
+    case "contact-support":
+      return <ContactSupportSection />
+    case "changelog":
+      return <ChangelogSection />
+  }
+}
+
+function SettingsNavSidebar({ active, onSelect }: { active: CategoryId; onSelect: (id: CategoryId) => void }) {
+  const { t } = useTranslation()
+  return (
+    <aside className="flex w-56 shrink-0 flex-col border-r bg-muted/30">
+      <div className="flex items-center gap-1.5 px-4 pb-2 pt-4 text-xs font-semibold uppercase tracking-wider">
+        <PanelHeaderWithHelp
+          title={t("settings.title")}
+          helpKey="settings"
+          className="cursor-pointer text-muted-foreground transition-colors hover:text-primary"
+        />
+      </div>
+      <nav aria-label={t("settings.title")} className="flex-1 overflow-y-auto px-2 pb-3">
+        {SETTINGS_NAV_GROUPS.map((group) => {
+          const headingId = `settings-nav-group-${group.id}`
+          return (
+            <div key={group.id} role="group" aria-labelledby={headingId} className="mb-2 last:mb-0">
+              <div id={headingId} className="px-2.5 pb-1 pt-2 text-xs font-medium text-muted-foreground">
+                {t(group.labelKey)}
+              </div>
+              {group.categories.map((id) => {
+                const c = CATEGORIES.find((category) => category.id === id)
+                /* v8 ignore next -- 台账 settings-view.tsx L680：侧栏分组是静态常量，其 categories 的每个 id 都存在于 CATEGORIES（当前零漂移），此分支只防未来表漂移 */
+                if (!c) return null
+                const Icon = c.icon
+                const isActive = c.id === active
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    data-settings-category={c.id}
+                    onClick={() => onSelect(c.id)}
+                    aria-current={isActive ? "page" : undefined}
+                    className={`group mb-0.5 flex min-h-8 w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                      isActive
+                        ? "bg-foreground/[0.08] font-medium text-foreground ring-1 ring-border/70"
+                        : "text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
+                    }`}
+                  >
+                    <Icon
+                      aria-hidden="true"
+                      className={`h-4 w-4 shrink-0 transition-colors ${
+                        isActive ? "text-primary" : "text-muted-foreground group-hover:text-accent-foreground"
+                      }`}
+                    />
+                    <span className="truncate" title={t(c.labelKey)}>{t(c.labelKey)}</span>
+                  </button>
+                )
+              })}
+            </div>
+          )
+        })}
+      </nav>
+    </aside>
+  )
+}
+
+function SettingsSaveFooter(props: {
+  saveMode: (typeof SETTINGS_SAVE_MODE)[CategoryId]
+  activeDomain: SettingsDomain
+  activeDirty: boolean
+  otherDirty: SettingsDomain[]
+  saved: boolean
+  saving: boolean
+  onSave: () => void
+}) {
+  const { t } = useTranslation()
+  const { saveMode, activeDomain, activeDirty, otherDirty, saved, saving, onSave } = props
+  if (saveMode === "auto") {
+    return (
+      <div className="shrink-0 border-t bg-background/80 backdrop-blur px-8 py-3">
+        <p className="text-xs text-muted-foreground" data-testid="settings-autosave-hint">
+          {t("settings.autoSaveHint")}
+        </p>
+      </div>
+    )
+  }
+  if (saveMode !== "draft") return null
+  return (
+    <div className="shrink-0 border-t bg-background/80 backdrop-blur px-8 py-3">
+      <div className="flex w-full min-w-0 items-center justify-between gap-4">
+        <div className="min-w-0 space-y-0.5" role="status" aria-live="polite">
+          <p className={`text-xs ${activeDirty && !saved ? "font-medium text-foreground" : "text-muted-foreground"}`}>
+            {saved
+              ? t("settings.savedTick")
+              : saving
+                ? t("settings.saving")
+                : activeDirty
+                  ? t("settings.unsavedHint")
+                  : t("settings.changeHint")}
+            {t(`settings.saveScope.${activeDomain}`)}
+          </p>
+          {otherDirty.length > 0 && (
+            <p className="text-xs text-warning-foreground" data-testid="settings-other-dirty">
+              {t("settings.otherDomainsDirty", {
+                domains: otherDirty.map((d) => t(`settings.domainName.${d}`)).join(t("settings.listSeparator")),
+              })}
+            </p>
+          )}
+        </div>
+        <Button
+          onClick={onSave}
+          data-testid="settings-save-domain"
+          aria-disabled={saving || undefined}
+          aria-busy={saving || undefined}
+          variant={activeDirty ? "default" : "outline"}
+        >
+          {saving && <Loader2 aria-hidden="true" className="mr-1.5 h-4 w-4 animate-spin" />}
+          {saved ? t("settings.saved") : t("settings.save")}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+export function SettingsView() {
+  const { t } = useTranslation()
+  const slices = useSettingsStoreSlices()
+  const { project, activeSettingsCategory, setActiveSettingsCategory } = slices
   const [active, setActive] = useState<CategoryId>("llm")
   const [saved, setSaved] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -255,50 +650,26 @@ export function SettingsView() {
   useEffect(() => () => {
     if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
   }, [])
+
   const uiLanguageNow = i18n.language
-  // store 当前值折算成的草稿基线：未改动的字段应等于它。
   const base = useMemo(
     () =>
       initialDraft(
-        llmConfig,
-        embeddingConfig,
-        rerankConfig,
-        multimodalConfig,
-        outputLanguage,
-        proxyConfig,
-        scheduledImportConfig,
-        sourceWatchConfig,
-        revisionFeedbackWindowConfig,
-        novelConfig,
-        aiWorkflowMode,
-        maxHistoryMessages,
-        uiLanguageNow,
-        uiFontSizeScale,
-        project?.path,
+        slices.llmConfig, slices.embeddingConfig, slices.rerankConfig, slices.multimodalConfig,
+        slices.outputLanguage, slices.proxyConfig, slices.scheduledImportConfig, slices.sourceWatchConfig,
+        slices.revisionFeedbackWindowConfig, slices.novelConfig, slices.aiWorkflowMode,
+        slices.maxHistoryMessages, uiLanguageNow, slices.uiFontSizeScale, project?.path,
       ),
     [
-      llmConfig,
-      embeddingConfig,
-      rerankConfig,
-      multimodalConfig,
-      outputLanguage,
-      proxyConfig,
-      scheduledImportConfig,
-      sourceWatchConfig,
-      revisionFeedbackWindowConfig,
-      novelConfig,
-      aiWorkflowMode,
-      maxHistoryMessages,
-      uiLanguageNow,
-      uiFontSizeScale,
-      project?.path,
+      slices.llmConfig, slices.embeddingConfig, slices.rerankConfig, slices.multimodalConfig,
+      slices.outputLanguage, slices.proxyConfig, slices.scheduledImportConfig, slices.sourceWatchConfig,
+      slices.revisionFeedbackWindowConfig, slices.novelConfig, slices.aiWorkflowMode,
+      slices.maxHistoryMessages, uiLanguageNow, slices.uiFontSizeScale, project?.path,
     ],
   )
   const [draft, setDraftState] = useState<SettingsDraft>(base)
-  // 用户经 setDraft 改过的键；保存成功后按域清除。
   const [touched, setTouched] = useState<ReadonlySet<keyof SettingsDraft>>(() => new Set())
 
-  // Sync active category from store (e.g. deep-link navigation)
   useEffect(() => {
     if (!activeSettingsCategory) return
     if (CATEGORIES.some((category) => category.id === activeSettingsCategory)) {
@@ -307,52 +678,10 @@ export function SettingsView() {
     setActiveSettingsCategory(null)
   }, [activeSettingsCategory, setActiveSettingsCategory])
 
-  // Load project-specific configs on project change
-  useEffect(() => {
-    let cancelled = false
-    loadSourceWatchConfig(project?.id).then((config) => {
-      if (cancelled) return
-      const normalized = normalizeSourceWatchConfig(config)
-      setSourceWatchConfig(normalized)
-      setDraftState((prev) => ({ ...prev, sourceWatchConfig: normalized }))
-    }).catch((err) => { logger.warn("settings-view", "loadSourceWatchConfig fallback to defaults", { error: toErrorMessage(err) }); if (cancelled) return
-      const fallback = normalizeSourceWatchConfig()
-      setSourceWatchConfig(fallback)
-      setDraftState((prev) => ({ ...prev, sourceWatchConfig: fallback }))
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [project?.id, setSourceWatchConfig])
+  useSettingsProjectConfigSync(
+    project, slices.setSourceWatchConfig, slices.setNovelConfig, slices.setRerankConfig, setDraftState,
+  )
 
-  useEffect(() => {
-    let cancelled = false
-    loadNovelConfig(project?.id, project?.path).then((config) => {
-      if (cancelled || !config) return
-      setNovelConfig(config)
-      setDraftState((prev) => ({ ...prev, novelConfig: config }))
-    }).catch((err) => { logger.warn("settings-view", "loadNovelConfig failed", { error: toErrorMessage(err) }) })
-    return () => {
-      cancelled = true
-    }
-  }, [project?.id, project?.path, setNovelConfig])
-
-  useEffect(() => {
-    let cancelled = false
-    loadRerankConfig(project?.id, project?.path).then((config) => {
-      if (cancelled || !config) return
-      setRerankConfig(config)
-      setDraftState((prev) => ({ ...prev, rerankConfig: config }))
-    }).catch((err) => { logger.warn("settings-view", "loadRerankConfig failed", { error: toErrorMessage(err) }) })
-    return () => {
-      cancelled = true
-    }
-  }, [project?.id, project?.path, setRerankConfig])
-
-  // store 变化时重同步草稿。
-  // - 切换项目：整份按新基线重建（保留待定的界面语言），清空改动标记。
-  // - 同一项目内（如某个开关自动保存）：只更新用户没改过的字段，
-  //   其它页尚未保存的改动保留，不再被整份重建冲掉。
   const baseRef = useRef(base)
   const projectKey = `${project?.id ?? ""}\u0000${project?.path ?? ""}`
   const projectKeyRef = useRef(projectKey)
@@ -378,199 +707,7 @@ export function SettingsView() {
 
   const dirtyDomains = useMemo(() => dirtySettingsDomains(draft, base, touched), [draft, base, touched])
 
-  // B 波三域分存：每个持久化助手只读写自己域的 store + 落盘键。
-  // active 域变更时只存该域；其它域的 draft 照常保留在内存，不丢失、不串写。
-  // 每个子配置先落盘、成功后再写 store：落盘失败时 store 仍是旧值，
-  // 该字段保持"未保存"，不会出现界面显示已保存而磁盘没写入。
-  const persistModelDomain = useCallback(async () => {
-    const {
-      saveLlmConfig,
-      saveEmbeddingConfig,
-      saveRerankConfig,
-      saveMultimodalConfig,
-    } = await import("@/lib/project-store")
-
-    const newLlm = {
-      provider: draft.provider,
-      apiKey: draft.apiKey,
-      model: draft.model,
-      ollamaUrl: draft.ollamaUrl,
-      customEndpoint: draft.customEndpoint,
-      azureApiVersion: draft.provider === "azure" ? draft.azureApiVersion.trim() : undefined,
-      azureModelFamily: draft.provider === "azure" ? draft.azureModelFamily : undefined,
-      maxContextSize: draft.maxContextSize, apiMode: draft.provider === "custom" ? draft.apiMode : undefined,
-      reasoning: draft.reasoning, localCliIsolation: draft.localCliIsolation,
-      ...(draft.claudeCliFailoverEnabled !== undefined ? { claudeCliFailoverEnabled: draft.claudeCliFailoverEnabled } : {}),
-    }
-    const newEmbed = {
-      enabled: draft.embeddingEnabled,
-      endpoint: draft.embeddingEndpoint,
-      apiKey: draft.embeddingApiKey,
-      model: draft.embeddingModel,
-      outputDimensionality: draft.embeddingOutputDimensionality,
-      maxChunkChars: draft.embeddingMaxChunkChars,
-      overlapChunkChars: draft.embeddingOverlapChunkChars,
-    }
-    const newRerank = {
-      ...draft.rerankConfig,
-      apiMode: draft.rerankConfig.provider === "custom" ? draft.rerankConfig.apiMode : undefined,
-      maxCandidates: Math.max(3, Math.min(30, draft.rerankConfig.maxCandidates || 12)),
-    }
-    const newMultimodal = {
-      enabled: draft.multimodalEnabled,
-      useMainLlm: draft.multimodalUseMainLlm,
-      provider: draft.multimodalProvider,
-      apiKey: draft.multimodalApiKey,
-      model: draft.multimodalModel,
-      ollamaUrl: draft.multimodalOllamaUrl,
-      customEndpoint: draft.multimodalCustomEndpoint,
-      azureApiVersion: draft.multimodalProvider === "azure" ? draft.multimodalAzureApiVersion.trim() : undefined,
-      azureModelFamily: draft.multimodalProvider === "azure" ? draft.multimodalAzureModelFamily : undefined,
-      apiMode: draft.multimodalProvider === "custom" ? draft.multimodalApiMode : undefined,
-      concurrency: Math.max(1, Math.min(16, draft.multimodalConcurrency || 4)),
-    }
-
-    await saveLlmConfig(newLlm)
-    setLlmConfig(newLlm)
-    await saveEmbeddingConfig(newEmbed)
-    setEmbeddingConfig(newEmbed)
-    await saveRerankConfig(newRerank, project?.id, project?.path)
-    setRerankConfig(newRerank)
-    await saveMultimodalConfig(newMultimodal)
-    setMultimodalConfig(newMultimodal)
-  }, [
-    draft,
-    project,
-    setLlmConfig,
-    setEmbeddingConfig,
-    setRerankConfig,
-    setMultimodalConfig,
-  ])
-
-  const persistStorageDomain = useCallback(async () => {
-    const {
-      saveProxyConfig,
-      saveScheduledImportConfig,
-      saveSourceWatchConfig,
-      saveRevisionFeedbackWindowConfig,
-      saveNovelConfig,
-      saveAiWorkflowMode,
-    } = await import("@/lib/project-store")
-
-    const newProxy = {
-      enabled: draft.proxyEnabled,
-      url: draft.proxyUrl.trim(),
-      bypassLocal: draft.proxyBypassLocal,
-    }
-    await saveProxyConfig(newProxy)
-    setProxyConfig(newProxy)
-    const newSourceWatch = normalizeSourceWatchConfig(draft.sourceWatchConfig)
-    await saveSourceWatchConfig(newSourceWatch, project?.id, project?.path)
-    setSourceWatchConfig(newSourceWatch)
-    if (project) {
-      const { startProjectFileSync, stopProjectFileSync } = await import("@/lib/project-file-sync")
-      if (newSourceWatch.enabled) {
-        await startProjectFileSync(project, newSourceWatch).catch((err) =>
-          console.error("Failed to start project file sync:", err)
-        )
-      } else {
-        await stopProjectFileSync()
-      }
-    }
-    // Apply proxy env vars live so the next request picks them up
-    try {
-      if (isTauri()) {
-        const { invoke } = await import("@tauri-apps/api/core")
-        const summary = await invoke<string>("set_proxy_env", { config: newProxy })
-        if (typeof summary === "string" && summary.startsWith("disabled (")) {
-          toast.error(summary === "disabled (empty url)"
-            ? t("settings.proxyToast.emptyUrl")
-            : t("settings.proxyToast.notApplied", { summary }))
-        }
-      }
-    } catch (err) {
-      console.warn("[settings] live network update failed; restart will still apply:", err)
-      toast.error(t("settings.proxyToast.applyFailed", { error: toErrorMessage(err) }))
-    }
-
-    const newScheduledImport = {
-      enabled: draft.scheduledImportEnabled,
-      path: draft.scheduledImportPath,
-      interval: Math.max(1, Math.min(1440, draft.scheduledImportInterval || 60)),
-      lastScan: scheduledImportConfig.lastScan,
-    }
-    if (project) {
-      await saveScheduledImportConfig(project.path, newScheduledImport)
-    }
-    setScheduledImportConfig(newScheduledImport)
-    if (project) {
-      const { startScheduledImport, stopScheduledImport } = await import("@/lib/scheduled-import")
-      if (
-        newScheduledImport.enabled &&
-        newScheduledImport.path &&
-        newScheduledImport.interval > 0
-      ) {
-        startScheduledImport(project, newScheduledImport)
-      } else {
-        stopScheduledImport()
-      }
-    }
-
-    await saveRevisionFeedbackWindowConfig(draft.revisionFeedbackWindowConfig, project?.id, project?.path)
-    setRevisionFeedbackWindowConfig(draft.revisionFeedbackWindowConfig)
-
-    await saveNovelConfig(draft.novelConfig, project?.id, project?.path)
-    setNovelConfig(draft.novelConfig)
-
-    // D1=A：工作流强度走全局单键（不随项目覆盖），与项目级 novelConfig 分开落盘。
-    await saveAiWorkflowMode(draft.aiWorkflowMode)
-    setAiWorkflowMode(draft.aiWorkflowMode)
-
-    // 对话历史长度在"小说"页编辑，按项目落盘，归存储域；
-    // 之前归界面域，导致在小说页点保存不会写入。
-    const { saveMaxHistoryMessages } = await import("@/lib/project-store")
-    await saveMaxHistoryMessages(draft.maxHistoryMessages, project?.id, project?.path)
-    setMaxHistoryMessages(draft.maxHistoryMessages)
-  }, [
-    draft,
-    project,
-    setProxyConfig,
-    setScheduledImportConfig,
-    setSourceWatchConfig,
-    setRevisionFeedbackWindowConfig,
-    setNovelConfig,
-    setAiWorkflowMode,
-    setMaxHistoryMessages,
-    scheduledImportConfig,
-    t,
-  ])
-
-  const persistInterfaceDomain = useCallback(async () => {
-    const {
-      saveOutputLanguage,
-      saveUiFontSizeScale,
-      saveLanguage,
-    } = await import("@/lib/project-store")
-
-    await saveOutputLanguage(draft.outputLanguage, project?.id)
-    setOutputLanguage(draft.outputLanguage)
-    await saveUiFontSizeScale(draft.uiFontSizeScale, project?.id, project?.path)
-    setUiFontSizeScale(draft.uiFontSizeScale)
-
-    if (draft.uiLanguage !== i18n.language) {
-      await i18n.changeLanguage(draft.uiLanguage)
-      await saveLanguage(draft.uiLanguage)
-    }
-  }, [
-    draft,
-    project,
-    setOutputLanguage,
-    setUiFontSizeScale,
-  ])
-
-  // 按当前分类所属域只存该域：模型域 / 存储域 / 界面域互不串写。
-  // 进行中再次点击直接忽略；失败时提示错误并保留草稿与改动标记。
-  // 保存期间（及结束后一拍）本域基线变化的字段直接采用新基线，草稿显示实际存下的值。
+  // B 波三域分存：按当前分类所属域只存该域，互不串写。
   const handleSave = useCallback(async () => {
     if (savingRef.current) return
     savingRef.current = true
@@ -578,10 +715,13 @@ export function SettingsView() {
     const domain = settingsDomainOf(active)
     adoptKeysRef.current = new Set(SETTINGS_DOMAIN_DRAFT_KEYS[domain])
     try {
-      if (domain === "model") await persistModelDomain()
-      else if (domain === "storage") await persistStorageDomain()
-      else await persistInterfaceDomain()
-
+      if (domain === "model") {
+        await persistSettingsModelDomain(draft, project, slices)
+      } else if (domain === "storage") {
+        await persistSettingsStorageDomain(draft, project, slices.scheduledImportConfig.lastScan, slices, t)
+      } else {
+        await persistSettingsInterfaceDomain(draft, project, slices)
+      }
       const savedKeys = new Set<keyof SettingsDraft>(SETTINGS_DOMAIN_DRAFT_KEYS[domain])
       setTouched((prev) => new Set([...prev].filter((k) => !savedKeys.has(k))))
       setSaved(true)
@@ -593,165 +733,31 @@ export function SettingsView() {
     } finally {
       savingRef.current = false
       setSaving(false)
-      // 让保存触发的 store 更新先完成重同步，再停止采用
       setTimeout(() => {
         if (!savingRef.current) adoptKeysRef.current = null
       }, 0)
     }
-  }, [active, persistModelDomain, persistStorageDomain, persistInterfaceDomain, t])
+  }, [active, draft, project, slices, t])
 
-  const saveMode = SETTINGS_SAVE_MODE[active]
   const activeDomain: SettingsDomain = settingsDomainOf(active)
-  const activeDirty = dirtyDomains.has(activeDomain)
-  const otherDirty = [...dirtyDomains].filter((d) => d !== activeDomain)
-
-  const body = useMemo(() => {
-    switch (active) {
-      case "llm":
-        return <LlmProviderSection />
-      case "rerank":
-        return <RerankSection draft={draft} setDraft={setDraft} />
-      case "embedding":
-        return <EmbeddingSection draft={draft} setDraft={setDraft} />
-      case "network":
-        return <NetworkSection draft={draft} setDraft={setDraft} />
-      case "interface":
-        return <InterfaceSection draft={draft} setDraft={setDraft} />
-      case "novel":
-        return <NovelSection draft={draft} setDraft={setDraft} />
-      case "usage-guide":
-        return <UsageGuideSection />
-      case "skill-library":
-        return <SkillLibrarySection />
-      case "mcp":
-        return <McpSection />
-      case "external-control":
-        // 与上面方向相反：mcp 是「本应用连出去」，这里是「外部连进来」。
-        return <ExternalControlSection />
-      case "multimodal":
-        return <MultimodalSection draft={draft} setDraft={setDraft} />
-      case "web-search":
-        return <WebSearchSection />
-      case "output":
-        // 历史消息数已在「小说」页（novel-base-settings-section）编辑，这里只留 AI 回复语言，避免两处入口
-        return <OutputSection draft={draft} setDraft={setDraft} showHistory={false} />
-      case "maintenance":
-        return <MaintenanceSection />
-      case "data-management":
-        // G2a（B5）：同步设置区（全局开关 + 间隔三档 + 手动同步）与备份导入导出及应用锁同页。
-        return <div className="flex flex-col gap-8"><DataManagementSection /><AppLockSection /><SyncSettingsSection /></div>
-      case "feedback":
-        return <FeedbackSection />
-      case "contact-support":
-        return <ContactSupportSection />
-      case "changelog":
-        return <ChangelogSection />
-    }
-  }, [active, draft, setDraft])
+  const body = useMemo(() => renderSettingsSectionBody(active, draft, setDraft), [active, draft, setDraft])
 
   return (
     <div className="flex h-full overflow-hidden">
-      <aside className="flex w-56 shrink-0 flex-col border-r bg-muted/30">
-        <div className="flex items-center gap-1.5 px-4 pb-2 pt-4 text-xs font-semibold uppercase tracking-wider">
-          <PanelHeaderWithHelp
-            title={t("settings.title")}
-            helpKey="settings"
-            className="cursor-pointer text-muted-foreground transition-colors hover:text-primary"
-          />
-        </div>
-        <nav aria-label={t("settings.title")} className="flex-1 overflow-y-auto px-2 pb-3">
-          {SETTINGS_NAV_GROUPS.map((group) => {
-            const headingId = `settings-nav-group-${group.id}`
-            return (
-              <div key={group.id} role="group" aria-labelledby={headingId} className="mb-2 last:mb-0">
-                <div
-                  id={headingId}
-                  className="px-2.5 pb-1 pt-2 text-xs font-medium text-muted-foreground"
-                >
-                  {t(group.labelKey)}
-                </div>
-                {group.categories.map((id) => {
-                  const c = CATEGORIES.find((category) => category.id === id)
-                  /* v8 ignore next -- 台账 settings-view.tsx L680：侧栏分组是静态常量，其 categories 的每个 id 都存在于 CATEGORIES（当前零漂移），此分支只防未来表漂移 */
-                  if (!c) return null
-                  const Icon = c.icon
-                  const isActive = c.id === active
-
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      data-settings-category={c.id}
-                      onClick={() => setActive(c.id)}
-                      aria-current={isActive ? "page" : undefined}
-                      className={`group mb-0.5 flex min-h-8 w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                        isActive
-                          ? "bg-foreground/[0.08] font-medium text-foreground ring-1 ring-border/70"
-                          : "text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
-                      }`}
-                    >
-                      <Icon
-                        aria-hidden="true"
-                        className={`h-4 w-4 shrink-0 transition-colors ${
-                          isActive ? "text-primary" : "text-muted-foreground group-hover:text-accent-foreground"
-                        }`}
-                      />
-                      <span className="truncate" title={t(c.labelKey)}>{t(c.labelKey)}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            )
-          })}
-        </nav>
-      </aside>
-
+      <SettingsNavSidebar active={active} onSelect={setActive} />
       <div className="flex flex-1 flex-col overflow-hidden">
         <div tabIndex={0} className="flex-1 overflow-y-auto px-8 py-6 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
           <div className="w-full min-w-0">{body}</div>
         </div>
-
-        {saveMode === "auto" ? (
-          <div className="shrink-0 border-t bg-background/80 backdrop-blur px-8 py-3">
-            <p className="text-xs text-muted-foreground" data-testid="settings-autosave-hint">
-              {t("settings.autoSaveHint")}
-            </p>
-          </div>
-        ) : saveMode === "draft" ? (
-          <div className="shrink-0 border-t bg-background/80 backdrop-blur px-8 py-3">
-            <div className="flex w-full min-w-0 items-center justify-between gap-4">
-              <div className="min-w-0 space-y-0.5" role="status" aria-live="polite">
-                <p className={`text-xs ${activeDirty && !saved ? "font-medium text-foreground" : "text-muted-foreground"}`}>
-                  {saved
-                    ? t("settings.savedTick")
-                    : saving
-                      ? t("settings.saving")
-                      : activeDirty
-                        ? t("settings.unsavedHint")
-                        : t("settings.changeHint")}
-                  {t(`settings.saveScope.${activeDomain}`)}
-                </p>
-                {otherDirty.length > 0 && (
-                  <p className="text-xs text-warning-foreground" data-testid="settings-other-dirty">
-                    {t("settings.otherDomainsDirty", {
-                      domains: otherDirty.map((d) => t(`settings.domainName.${d}`)).join(t("settings.listSeparator")),
-                    })}
-                  </p>
-                )}
-              </div>
-              <Button
-                onClick={handleSave}
-                data-testid="settings-save-domain"
-                aria-disabled={saving || undefined}
-                aria-busy={saving || undefined}
-                variant={activeDirty ? "default" : "outline"}
-              >
-                {saving && <Loader2 aria-hidden="true" className="mr-1.5 h-4 w-4 animate-spin" />}
-                {saved ? t("settings.saved") : t("settings.save")}
-              </Button>
-            </div>
-          </div>
-        ) : null}
+        <SettingsSaveFooter
+          saveMode={SETTINGS_SAVE_MODE[active]}
+          activeDomain={activeDomain}
+          activeDirty={dirtyDomains.has(activeDomain)}
+          otherDirty={[...dirtyDomains].filter((d) => d !== activeDomain)}
+          saved={saved}
+          saving={saving}
+          onSave={handleSave}
+        />
       </div>
     </div>
   )

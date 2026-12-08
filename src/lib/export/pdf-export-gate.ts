@@ -28,6 +28,7 @@ import { parseFrontmatter } from "@/lib/frontmatter"
 import { computeCheckpointDigest, isFinalChapter, withProjectLock } from "@/lib/novel/kernel"
 import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export const EXPORT_HISTORY_FILE = "export-history.json"
 const EXPORT_HISTORY_VERSION = 1
@@ -132,8 +133,7 @@ async function readExportHistoryFile(projectPath: string): Promise<ExportHistory
       ...(manuscriptExports !== undefined ? { manuscriptExports } : {}),
     }
   } catch (err) {
-    // 历史文件缺失或损坏时视为空历史，避免阻塞导出启动。
-    void err
+    logger.warn("PdfExportGate", "导出历史文件缺失或损坏，按空历史降级", { error: toErrorMessage(err) })
     return { version: EXPORT_HISTORY_VERSION, entries: [] }
   }
 }
@@ -317,8 +317,7 @@ export async function exportConfirmedChapterPdf(input: {
       userRequest = status.current_task?.user_request ?? ""
     }
   } catch (err) {
-    // status.json 缺失不阻断导出（章节 final 即确认态），溯源字段留空。
-    void err
+    logger.warn("PdfExportGate", "读取会话溯源 status.json 失败，溯源字段留空", { error: toErrorMessage(err) })
   }
 
   const report = await exportPdf(

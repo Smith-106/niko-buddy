@@ -18,6 +18,7 @@ import {
   parseTsInvocationsFromSource,
   stripRustComments,
   validateAtlasWave3Ratchet,
+  validateI18nLocales,
   validateIpcParams,
   validateNovelJsonWriters,
   validateStatusJsonClosure,
@@ -1134,6 +1135,41 @@ describe("check-consistency #22: ai/stream-chat-facade", () => {
     expect(res.details.some((d) => d.includes("src/lib/vision-caption.ts") && d.includes("stream-chat-allow-raw"))).toBe(true)
     expect(res.details.some((d) => d.includes("src/lib/novel/review-stage-runner.ts") && d.includes("claudeCliFailoverEnabled"))).toBe(true)
     expect(res.details.some((d) => d.includes("src/lib/novel/review-stage-runner.ts:2"))).toBe(true)
+  })
+})
+
+describe("check-consistency: i18n 重复键与键集一致性守卫", () => {
+  it("无重复且双语键集一致时通过", () => {
+    const zh = JSON.stringify({ gate: { confirm: { title: "写入确认" } }, "gate.unavailable.badge": "不可用" })
+    const en = JSON.stringify({ gate: { confirm: { title: "Confirm write" } }, "gate.unavailable.badge": "Unavailable" })
+    const res = validateI18nLocales(zh, en)
+    expect(res.ok).toBe(true)
+    expect(res.zhCount).toBe(2)
+    expect(res.enCount).toBe(2)
+    expect(res.details).toEqual([])
+  })
+
+  it("检出扁平点号键与嵌套对象的重复叶子键（不被 Set 吞掉）", () => {
+    const zh = JSON.stringify({
+      "gate.confirm.title": "确认这个破坏性操作",
+      gate: { confirm: { title: "写入确认" } },
+    })
+    const en = JSON.stringify({
+      gate: { confirm: { title: "Confirm write" } },
+    })
+    const res = validateI18nLocales(zh, en)
+    expect(res.ok).toBe(false)
+    expect(res.details.some((d) => d.includes("zh 存在扁平/嵌套重复叶子键") && d.includes("gate.confirm.title"))).toBe(true)
+  })
+
+  it("检出原始 JSON 同对象重复键与双语缺键", () => {
+    const zh = `{ "common": { "ok": "好", "ok": "确定" }, "onlyZh": "仅中" }`
+    const en = `{ "common": { "ok": "OK" }, "onlyEn": "only en" }`
+    const res = validateI18nLocales(zh, en)
+    expect(res.ok).toBe(false)
+    expect(res.details.some((d) => d.includes("zh 存在 JSON 同对象重复键") && d.includes("common.ok"))).toBe(true)
+    expect(res.details.some((d) => d.includes("仅 zh 有") && d.includes("onlyZh"))).toBe(true)
+    expect(res.details.some((d) => d.includes("仅 en 有") && d.includes("onlyEn"))).toBe(true)
   })
 })
 

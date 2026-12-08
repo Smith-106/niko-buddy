@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { toErrorMessage } from "@/lib/utils";
+import { logger, toErrorMessage } from "@/lib/utils";
 import { McpRemoteCredentialControl } from "@/components/settings/mcp-remote-credential-control";
 import { McpServerOverridesSection } from "@/components/settings/McpServerOverridesSection";
 
@@ -463,7 +463,11 @@ function useMcpTransportState(projectPath: string) {
         }
         setServerOverrides(persisted.servers ?? {});
       })
-      .catch((err) => { console.warn("[mcp-transport] failed to load persisted mode, using default stdio:", err); });
+      .catch((err) => {
+        logger.warn("mcp-transport", "failed to load persisted mode, using default stdio", {
+          error: toErrorMessage(err),
+        });
+      });
     return () => {
       cancelled = true;
     };

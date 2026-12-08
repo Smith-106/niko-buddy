@@ -536,6 +536,26 @@ function resolveTrustGrades(
   )
 }
 
+/** 解析统一检索的章节 POV 角色（显式入参优先；IO 失败记 warn 与 gap 后降级为 undefined）。 */
+async function resolveUnifiedChapterPov(
+  pp: string,
+  chapterNumber: number | undefined,
+  options: ContextRetrievalOptions,
+): Promise<string | undefined> {
+  if (options.povCharacter !== undefined) return options.povCharacter
+  if (!chapterNumber || chapterNumber <= 0) return undefined
+  return (
+    (await resolveChapterPovCharacter(pp, chapterNumber).catch((err: unknown) => {
+      logger.warn("ContextRetrieval", "resolveChapterPovCharacter failed during unified retrieval", {
+        chapterNumber,
+        error: String(err),
+      })
+      recordRetrievalGap(options, "canonHits:pov_character", "datasource_error")
+      return null
+    })) ?? undefined
+  )
+}
+
 async function loadUnifiedSemanticCandidates(params: {
   pp: string
   task: string
@@ -547,29 +567,19 @@ async function loadUnifiedSemanticCandidates(params: {
   excludeTainted: boolean
   trustGrades: Record<string, TrustGrade> | undefined
   anchors: string[]
+  povPromise: Promise<string | undefined>
 }): Promise<{
   semanticResults: NovelSearchResult[]
   truncationNotice: string
   kbReferences: KbReferenceEntry[]
-  resolvedPovCharacter: string | undefined
 }> {
-  const { pp, task, query, chapterNumber, limit, novelConfig, options, excludeTainted, trustGrades, anchors } = params
+  const { pp, task, query, chapterNumber, limit, novelConfig, options, excludeTainted, trustGrades, anchors, povPromise } = params
   const rerankConfig = options.rerankConfig ?? getWikiStorePort().getState().rerankConfig
   const recipe = rerankConfig?.recipe
   const trustEnabled = novelConfig.trustFilterEnabled !== false
   if (novelConfig.dualKbRoutingEnabled) {
     let truncationNotice = ""
-    const povCharacter =
-      options.povCharacter ??
-      (chapterNumber && chapterNumber > 0
-        ? (await resolveChapterPovCharacter(pp, chapterNumber).catch((err: unknown) => {
-            logger.warn("ContextRetrieval", "resolveChapterPovCharacter failed in dual-track mode", {
-              chapterNumber,
-              error: String(err),
-            })
-            return null
-          })) ?? undefined
-        : undefined)
+    const povCharacter = await povPromise
     const projectGenre = options.projectGenre ?? (novelConfig.genre?.trim() || undefined)
     const dual = await retrieveDualTrack({
       projectPath: pp,
@@ -629,7 +639,6 @@ async function loadUnifiedSemanticCandidates(params: {
       semanticResults: dual ? dual.ranked : [],
       truncationNotice,
       kbReferences: dual?.kbReferences ?? [],
-      resolvedPovCharacter: povCharacter,
     }
   }
   const semanticResults = await novelMixedSearch({
@@ -658,32 +667,20 @@ async function loadUnifiedSemanticCandidates(params: {
     recordRetrievalGap(options, "searchResults:semantic", "datasource_error")
     return []
   })
-  return { semanticResults, truncationNotice: "", kbReferences: [], resolvedPovCharacter: undefined }
+  return { semanticResults, truncationNotice: "", kbReferences: [] }
 }
 
 async function filterCanonHitsWithPovMask(params: {
   pp: string
   chapterNumber: number | undefined
   canonHits: readonly CanonSearchHit[]
-  novelConfig: NovelConfig
   options: ContextRetrievalOptions
   resolvedPovCharacter: string | undefined
 }): Promise<CanonSearchHit[]> {
-  const { pp, chapterNumber, canonHits, novelConfig, options, resolvedPovCharacter } = params
+  const { pp, chapterNumber, canonHits, options, resolvedPovCharacter } = params
   if (canonHits.length === 0) return [...canonHits]
 
-  const povCharacter =
-    options.povCharacter ??
-    resolvedPovCharacter ??
-    (!novelConfig.dualKbRoutingEnabled && chapterNumber && chapterNumber > 0
-      ? (await resolveChapterPovCharacter(pp, chapterNumber).catch((err: unknown) => {
-          logger.warn("ContextRetrieval", "resolveChapterPovCharacter failed during canon POV mask filter", {
-            chapterNumber,
-            error: String(err),
-          })
-          return null
-        })) ?? undefined
-      : undefined)
+  const povCharacter = options.povCharacter ?? resolvedPovCharacter
 
   let forbiddenFacts: readonly string[] = options.forbiddenFacts ?? []
   if (options.forbiddenFacts === undefined && povCharacter && chapterNumber && chapterNumber > 0) {
@@ -693,6 +690,7 @@ async function filterCanonHitsWithPovMask(params: {
         chapterNumber,
         error: String(err),
       })
+      recordRetrievalGap(options, "canonHits:pov_visibility", "datasource_error")
       return ""
     })
     const fwPov = rawPovText
@@ -747,7 +745,10 @@ export async function searchRelevantContentUnified(
   const canonQuery = task.trim() || entityHints.join(" ")
   const excludeTainted = options.excludeTaintedFromDirectPool !== false
 
-  const [{ semanticResults, truncationNotice: downstreamTruncationNotice, kbReferences, resolvedPovCharacter }, indexResults, canonHits] = await Promise.all([
+  // 单次共享 POV 解析 Promise，供双轨检索、Rust canon_search 服务端 known_by 过滤与本地 POV 遮蔽复用。
+  const povPromise = resolveUnifiedChapterPov(pp, chapterNumber, options)
+
+  const [{ semanticResults, truncationNotice: downstreamTruncationNotice, kbReferences }, indexResults, canonHits] = await Promise.all([
     loadUnifiedSemanticCandidates({
       pp,
       task,
@@ -759,6 +760,7 @@ export async function searchRelevantContentUnified(
       excludeTainted,
       trustGrades,
       anchors,
+      povPromise,
     }),
     searchWiki(pp, `关键词索引 向量索引 ${task}`, {
       rerank: true,
@@ -776,14 +778,19 @@ export async function searchRelevantContentUnified(
     }),
     (async (): Promise<CanonSearchHit[]> => {
       if (typeof searchCanonHybrid !== "function") return []
-      const queryEmbedding = await resolveCanonQueryEmbedding(canonQuery, options)
+      const [queryEmbedding, povCharacter] = await Promise.all([
+        resolveCanonQueryEmbedding(canonQuery, options),
+        povPromise,
+      ])
       return searchCanonHybrid(pp, canonQuery, {
         chapterMax: chapterNumber,
         limit: Math.max(Math.min(limit, 6), 3),
         ...(queryEmbedding ? { queryEmbedding } : {}),
+        ...(povCharacter ? { povCharacter } : {}),
       }).catch((err: unknown): CanonSearchHit[] => {
         logger.warn("ContextRetrieval", "canon hybrid search failed, degrading to empty", { error: String(err) })
         logDegradation("canon hybrid search failed, degrading to empty", err)
+        recordRetrievalGap(options, "searchResults:canon", "datasource_error")
         return []
       })
     })(),
@@ -833,11 +840,11 @@ export async function searchRelevantContentUnified(
     activeCandidates,
   )
 
+  const resolvedPovCharacter = await povPromise
   const filteredCanonHits = await filterCanonHitsWithPovMask({
     pp,
     chapterNumber,
     canonHits,
-    novelConfig,
     options,
     resolvedPovCharacter,
   })
@@ -848,7 +855,8 @@ export async function searchRelevantContentUnified(
 }
 
 /**
- * P1-IMP-14: 薄包装（签名零变化，调用点 :1932/:2018 字节级不变）。
+ * P1-IMP-14: 薄包装（签名零变化，生产调用点在 `searchRelevantContentUnified` 回退分支及
+ * `context-engine.ts` `runVectorSearchForContext` 转发处）。
  *
  * 公共流程（fetch / sanitize / 并行 probe / 标题与 snippet 口径 / 外层降级 []）
  * 已收一到 vector-search-core.runVectorSearchShared。本侧保留两处真实差异：
@@ -856,8 +864,8 @@ export async function searchRelevantContentUnified(
  *      （vector-relevance / gap 记账不下沉到共享核心），位置与改前一致：
  *      fetch 空判之后、probe 循环之前。
  *   2. 无逐条异常守卫（perItemGuard 缺省 false）—— 单条 throw 仍冒泡外层 catch → 整批 []。
- * P1-IMP-14: 导出仅供 vector-search-parity.spec 与检索侧孪生对拍；
- * 既有调用点（:1972 / :2058）一字未动，签名零变化。
+ * P1-IMP-14: 导出供 `vector-search-parity.spec` 孪生对拍与 `context-engine.ts:950,954` 转发；
+ * 既有调用点（本文件 `searchRelevantContentUnified` 与 `context-engine.ts`）签名零变化。
  */
 export async function runVectorSearchForContext(
   pp: string,

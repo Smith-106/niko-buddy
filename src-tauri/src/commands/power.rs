@@ -203,8 +203,8 @@ static MACOS_WAKE_LOCK: Mutex<WakeRefCounter<keepawake::KeepAwake>> =
 /// other targets (no-op).
 #[tauri::command]
 pub async fn acquire_wake_lock() -> Result<bool, String> {
-    crate::app_lock::require_unlocked()?;
     crate::panic_guard::run_guarded_async("acquire_wake_lock", async move {
+        crate::app_lock::require_unlocked_async().await?;
         #[cfg(target_os = "windows")]
         {
             tokio::task::spawn_blocking(win_wake::acquire)
@@ -242,8 +242,8 @@ pub async fn acquire_wake_lock() -> Result<bool, String> {
 /// permanently keeping the machine awake.
 #[tauri::command]
 pub async fn release_wake_lock() -> Result<bool, String> {
-    crate::app_lock::require_unlocked()?;
     crate::panic_guard::run_guarded_async("release_wake_lock", async move {
+        crate::app_lock::require_unlocked_async().await?;
         #[cfg(target_os = "windows")]
         {
             tokio::task::spawn_blocking(win_wake::release)

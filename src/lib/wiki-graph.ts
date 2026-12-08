@@ -4,6 +4,7 @@ import { getOptionalWikiState } from "@/lib/novel/host-port"
 import type { FileNode } from "@/types/wiki"
 import { buildRetrievalGraph, calculateRelevance } from "./graph-relevance"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { NOVEL_NODE_TYPE_LABELS, NOVEL_RELATION_LABELS } from "@/lib/novel/kernel"
 import { UndirectedGraph } from "graphology"
 import louvain from "graphology-communities-louvain"
@@ -280,8 +281,8 @@ export async function buildWikiGraph(
   let tree: FileNode[]
   try {
     tree = await listDirectory(wikiRoot)
-  } catch {
-    return { nodes: [], edges: [], communities: [] }
+  } catch (err) {
+    logger.warn("wiki-graph", "listDirectory wikiRoot failed, returning empty graph", { wikiRoot, error: toErrorMessage(err) }); return { nodes: [], edges: [], communities: [] }
   }
 
   const mdFiles = flattenMdFiles(tree)
@@ -309,7 +310,7 @@ export async function buildWikiGraph(
   const wikiGraphContents = await Promise.all(
     mdFiles.map((file) => readFile(file.path).then(
       (content) => ({ ok: true as const, content }),
-      () => ({ ok: false as const, content: "" }),
+      (err) => { logger.warn("wiki-graph", "readFile failed during graph build, skipping", { path: file.path, error: toErrorMessage(err) }); return { ok: false as const, content: "" } },
     )),
   )
   for (let graphIndex = 0; graphIndex < mdFiles.length; graphIndex += 1) {
@@ -428,8 +429,8 @@ export async function buildWikiGraph(
   try {
     const dv = getOptionalWikiState()?.dataVersion ?? 0
     retrievalGraph = await buildRetrievalGraph(normalizePath(projectPath), dv)
-  } catch {
-    // ignore — weights will default to 1
+  } catch (err) {
+    logger.warn("wiki-graph", "buildRetrievalGraph failed, defaulting edge weights to 1", { error: toErrorMessage(err) })
   }
 
   const edges: GraphEdge[] = dedupedEdges.map((e) => {

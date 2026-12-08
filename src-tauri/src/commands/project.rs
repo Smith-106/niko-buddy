@@ -14,7 +14,7 @@ use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::commands::fs::resolve_project_storage_path;
-use crate::panic_guard::run_guarded;
+use crate::panic_guard::{run_guarded, run_guarded_async};
 use crate::types::wiki::WikiProject;
 
 // ── Directory name constants ────────────────────────────────────────────────
@@ -42,44 +42,53 @@ pub async fn create_project(
     name: String,
     path: String,
 ) -> Result<WikiProject, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        run_guarded("create_project", || {
-            create_project_with_optional_app(Some(&app), name, path)
+    run_guarded_async("create_project", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            run_guarded("create_project", || {
+                create_project_with_optional_app(Some(&app), name, path)
+            })
         })
+        .await
+        .map_err(|e| format!("create_project blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("create_project blocking task join error: {e}"))?
 }
 
 #[tauri::command]
 pub async fn open_project(app: AppHandle, path: String) -> Result<WikiProject, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        run_guarded("open_project", || open_project_impl(&app, &path))
+    run_guarded_async("open_project", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            run_guarded("open_project", || open_project_impl(&app, &path))
+        })
+        .await
+        .map_err(|e| format!("open_project blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("open_project blocking task join error: {e}"))?
 }
 
 #[tauri::command]
 pub fn open_project_folder(app: AppHandle, path: String) -> Result<(), String> {
-    crate::app_lock::require_unlocked()?;
     run_guarded("open_project_folder", || {
+        crate::app_lock::require_unlocked()?;
         open_project_folder_impl(&app, &path)
     })
 }
 
 #[tauri::command]
 pub async fn open_file_location(app: AppHandle, path: String) -> Result<(), String> {
-    crate::app_lock::require_unlocked_async().await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        run_guarded("open_file_location", || {
-            open_file_location_impl(&app, &path)
+    run_guarded_async("open_file_location", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            run_guarded("open_file_location", || {
+                open_file_location_impl(&app, &path)
+            })
         })
+        .await
+        .map_err(|e| format!("open_file_location blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("open_file_location blocking task join error: {e}"))?
 }
 
 /// 将确认门与文件作用域绑定到真实项目根目录；若 `canonicalize` 或 `fs_scope` 注册失败则 fail-closed 返回错误。

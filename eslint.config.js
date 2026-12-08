@@ -14,7 +14,7 @@
 // 2. 分层高信号代码质量与安全规则（R3-E01）：
 //    - Tier 1（error，CI 硬门）：react-hooks/rules-of-hooks（显式单规则，禁展开 v7 recommended）、
 //      no-unsanitized/{method,property}、@typescript-eslint/ban-ts-comment、no-debugger。
-//    - Tier 2（warn，渐进治理）：react-hooks/exhaustive-deps、@typescript-eslint/no-explicit-any
+//    - Tier 2（error，W29 升级硬门）：react-hooks/exhaustive-deps、@typescript-eslint/no-explicit-any
 //      （测试与 src/test-helpers/** 豁免 no-explicit-any；src/**/*.generated.ts 豁免 ban-ts-comment）。
 
 import tseslint from 'typescript-eslint';
@@ -49,7 +49,7 @@ export default tseslint.config(
     ],
   },
 
-  // 分层高信号代码质量/安全规则（Tier 1 error + Tier 2 warn）。
+  // 分层高信号代码质量/安全规则（Tier 1 error + Tier 2 error）。
   // 注意：eslint-plugin-react-hooks v7 的 configs.recommended 含 React Compiler 规则，
   // 此处仅显式启用核心规则，严禁展开 recommended；reportUnusedDisableDirectives 设为 error
   // 以捕获失效或多余的 eslint-disable 注释。
@@ -101,9 +101,9 @@ export default tseslint.config(
           message: 'Use getHttpFetch() or getTauriPluginFetch() from "@/lib/tauri-fetch" instead of importing @tauri-apps/plugin-http directly.',
         },
       ],
-      // Tier 2（warn）：依赖数组完整性与显式 any 渐进收口
-      'react-hooks/exhaustive-deps': 'warn',
-      '@typescript-eslint/no-explicit-any': 'warn',
+      // Tier 2（error，W29 清零后升级硬门）：依赖数组完整性与显式 any
+      'react-hooks/exhaustive-deps': 'error',
+      '@typescript-eslint/no-explicit-any': 'error',
     },
   },
 
@@ -160,7 +160,6 @@ export default tseslint.config(
       'import/resolver': {
         typescript: { alwaysTryTypes: true },
       },
-      // v7 语义（2026-09-10 T18-G 迁移）：elements 只匹配「目录」，无法用文件粒度描述
       // v7 语义（2026-09-10 T18-G 迁移）：elements 只匹配「目录」，无法用文件粒度描述
       // 「barrel 公开、同目录其它文件私有」。因此元素退到目录粒度，公开面改由 file
       // descriptors（boundaries/files）+ 依赖策略里的 file 选择器表达（首匹配优先）：

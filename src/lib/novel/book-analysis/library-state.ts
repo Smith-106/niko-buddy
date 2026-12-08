@@ -2,6 +2,7 @@ import { listDirectory, readFile } from "@/commands/fs"
 import { loadCharacterAuraStore } from "@/lib/novel/character-aura"
 import { loadWritingStyleStore, type WritingStylePreset } from "@/lib/novel/writing-style-store"
 import { joinPath, normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { isSameBookAnalysisCharacterAura } from "./aura-match"
 import { loadRecognizedCharacters } from "./recognized-character-store"
 import type {
@@ -43,7 +44,8 @@ export interface BookAnalysisLibraryState {
 async function readJson<T>(path: string): Promise<T | null> {
   try {
     return JSON.parse(await readFile(path)) as T
-  } catch {
+  } catch (err) {
+    logger.warn("book-analysis-library", "readJson failed, fallback null", { path, error: toErrorMessage(err) })
     return null
   }
 }
@@ -59,7 +61,8 @@ async function loadCharacters(bookPath: string): Promise<ExtractedCharacter[]> {
       }
     }
     return characters
-  } catch {
+  } catch (err) {
+    logger.warn("book-analysis-library", "loadCharacters failed, fallback empty", { bookPath, error: toErrorMessage(err) })
     return []
   }
 }
@@ -75,7 +78,7 @@ async function loadSkills(
     // PAT-IM1（ISS-20260709-024）：技能 md 彼此独立，并行读取后按目录顺序回填。
     const mdFiles = files.filter((file) => !file.is_dir && file.name.endsWith(".md"))
     const skillContents = await Promise.all(
-      mdFiles.map((file) => readFile(file.path).catch(() => null)),
+      mdFiles.map((file) => readFile(file.path).catch((err) => { logger.warn("book-analysis-library", "readFile skill markdown failed, skipping", { path: file.path, error: toErrorMessage(err) }); return null })),
     )
     for (const [fileIndex, file] of mdFiles.entries()) {
       {
@@ -104,7 +107,8 @@ async function loadSkills(
       }
     }
     return skills
-  } catch {
+  } catch (err) {
+    logger.warn("book-analysis-library", "loadSkills failed, fallback empty", { bookPath, error: toErrorMessage(err) })
     return []
   }
 }
@@ -164,7 +168,8 @@ export async function loadBookAnalysisLibraryState(projectPath: string): Promise
   let entries: Array<{ name: string; path: string; is_dir: boolean }> = []
   try {
     entries = await listDirectory(joinPath(normalizedProjectPath, "book-analysis"))
-  } catch {
+  } catch (err) {
+    logger.warn("book-analysis-library", "listDirectory book-analysis failed, fallback empty", { projectPath: normalizedProjectPath, error: toErrorMessage(err) })
     entries = []
   }
 

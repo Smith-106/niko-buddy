@@ -8,24 +8,24 @@ import { ResourceLink } from "../resource-link"
 /** External documentation links displayed in the usage guide panel. */
 const GUIDE_LINKS = [
   {
-    title: "Niko Buddy完整使用说明",
-    description: "从安装、模型配置到资料库、小说创作流程的完整说明。",
+    titleKey: "settings.sections.usageGuide.links.fullGuideTitle",
+    descriptionKey: "settings.sections.usageGuide.links.fullGuideDesc",
     url: "https://tcnk9ik08e1c.feishu.cn/wiki/EgjtwCVpCiuOISky1HMcRCQhnhf?from=from_copylink",
     icon: BookOpen,
   },
   {
-    title: "Niko Buddy正式用户手册",
-    description: "适合正式使用时查阅的功能说明和操作细节。",
+    titleKey: "settings.sections.usageGuide.links.userManualTitle",
+    descriptionKey: "settings.sections.usageGuide.links.userManualDesc",
     url: "https://tcnk9ik08e1c.feishu.cn/wiki/C7riwVB4HiImwjkOZ6wc7TR3n7f?from=from_copylink",
     icon: FileText,
   },
   {
-    title: "Niko Buddy小说介绍",
-    description: "了解小说写作模式、章节库、大纲库和记忆能力。",
+    titleKey: "settings.sections.usageGuide.links.novelIntroTitle",
+    descriptionKey: "settings.sections.usageGuide.links.novelIntroDesc",
     url: "https://tcnk9ik08e1c.feishu.cn/wiki/AX0cwcCL5it4fFkAi01c4oA5nFb?from=from_copylink",
     icon: Sparkles,
   },
-]
+] as const
 
 /**
  * Usage guide section listing external documentation and help resources.
@@ -45,6 +45,7 @@ export function UsageGuideSection() {
       <div className="space-y-3">
         {GUIDE_LINKS.map((item) => {
           const Icon = item.icon
+          const title = t(item.titleKey)
           return (
             <div key={item.url} className="rounded-lg border border-border p-4">
               <div className="flex items-start gap-3">
@@ -53,13 +54,13 @@ export function UsageGuideSection() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-medium">{item.title}</h3>
-                    <ResourceLink href={item.url} title={item.title}>
+                    <h3 className="text-sm font-medium">{title}</h3>
+                    <ResourceLink href={item.url} title={title}>
                       {t("settings.sections.usageGuide.open")}
                     </ResourceLink>
                   </div>
                   <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                    {item.description}
+                    {t(item.descriptionKey)}
                   </p>
                 </div>
               </div>

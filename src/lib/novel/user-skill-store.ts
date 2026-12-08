@@ -1,6 +1,6 @@
 import { readFile, writeFileAtomic, listDirectory, createDirectory } from "@/commands/fs"
 import { join,} from "@tauri-apps/api/path"
-import { logger } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   normalizeUserSkill,
   type SkillCategory,
@@ -217,7 +217,8 @@ async function resolveLinkedSkillPath(rawPath: string, options?: LoadLinkedSkill
         const { appDataDir } = await import("@tauri-apps/api/path")
         const base = await appDataDir()
         assetRoot = await join(base, ".niko-buddy", "user-assets")
-      } catch {
+      } catch (err) {
+        logger.warn("user-skill-store", "resolve appDataDir for user-assets failed", { error: toErrorMessage(err) })
         assetRoot = ""
       }
     }
@@ -281,7 +282,8 @@ export async function loadLinkedSkillContent(
     }
 
     return content.trim() ? content : (skill.contentCache ?? "")
-  } catch {
+  } catch (err) {
+    logger.warn("user-skill-store", "loadLinkedSkillContent failed, fallback to cache", { skillId: skill.id, error: toErrorMessage(err) })
     return skill.contentCache ?? ""
   }
 }
@@ -530,8 +532,9 @@ export async function loadUserSkillConfig(projectPath: string | null | undefined
   try {
     const content = await readFile(configPath)
     return ensureBuiltinSkills(normalizeUserSkillConfig(JSON.parse(content)))
-  } catch {
+  } catch (err) {
     // 新路径缺失, 尝试旧根路径回退 + 惰性迁移
+    logger.warn("user-skill-store", "load writing-skills.json failed, trying legacy root path", { configPath, error: toErrorMessage(err) })
   }
   try {
     const legacyPath = await join(projectPath, USER_SKILL_LEGACY_ROOT_FILE)
@@ -540,11 +543,13 @@ export async function loadUserSkillConfig(projectPath: string | null | undefined
     try {
       await createDirectory(await join(projectPath, ".niko-buddy"))
       await writeFileAtomic(configPath, JSON.stringify(legacyConfig, null, 2))
-    } catch {
+    } catch (err) {
       // 迁移写失败不阻断, 下次再试
+      logger.warn("user-skill-store", "lazy migration of legacy writing-skills.json failed", { configPath, error: toErrorMessage(err) })
     }
     return legacyConfig
-  } catch {
+  } catch (err) {
+    logger.warn("user-skill-store", "legacy writing-skills.json unavailable, using defaults", { projectPath, error: toErrorMessage(err) })
     return ensureBuiltinSkills(normalizeUserSkillConfig(null))
   }
 }
@@ -553,8 +558,9 @@ export async function saveUserSkillConfig(projectPath: string, config: UserSkill
   const configPath = await join(projectPath, USER_SKILL_CONFIG_FILE)
   try {
     await createDirectory(await join(projectPath, ".niko-buddy"))
-  } catch {
+  } catch (err) {
     // .niko-buddy 已存在或创建失败均继续
+    logger.warn("user-skill-store", "createDirectory .niko-buddy failed before save", { projectPath, error: toErrorMessage(err) })
   }
   await writeFileAtomic(configPath, JSON.stringify(normalizeUserSkillConfig(config), null, 2))
 }
@@ -619,7 +625,8 @@ export function importSkillFromJson(jsonStr: string): UserSkill | null {
       createdAt: now,
       updatedAt: now,
     })
-  } catch {
+  } catch (err) {
+    logger.warn("user-skill-store", "importSkillFromJson failed, returning null", { error: toErrorMessage(err) })
     return null
   }
 }

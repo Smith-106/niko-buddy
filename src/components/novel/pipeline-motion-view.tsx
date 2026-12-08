@@ -159,12 +159,12 @@ export function PipelineMotionView({
       {!embedded ? <DevToolsHeader active="pipelineMotion" isLivePolling={livePolling} /> : null}
       {loadError ? (
         <p data-testid="motion-load-error" className="text-xs text-destructive">
-          {t("pipelineMotion.loadError", { defaultValue: "事件装载失败（保留上次数据）：" })}{loadError}
+          {t("pipelineMotion.loadError")}{loadError}
         </p>
       ) : null}
       {!ready ? (
         <p data-testid="motion-view-loading" className="text-xs text-muted-foreground">
-          {t("pipelineMotion.loading", { defaultValue: "管线事件装载中…" })}
+          {t("pipelineMotion.loading")}
         </p>
       ) : (
         <PipelineMotionPanel

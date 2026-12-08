@@ -10,7 +10,7 @@ import { joinPath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import type { ChapterSelectionData } from "./use-character-extraction"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface UseLibraryOperationsParams {
   currentProjectPath: string | null
@@ -61,8 +61,8 @@ export function useLibraryOperations({
       const names = await listBindableNovelCharacters(currentProjectPath)
       setBindableCharacters(names)
       return names
-    } catch {
-      setBindableCharacters([])
+    } catch (err) {
+      logger.warn("UseLibraryOperations", "listBindableNovelCharacters failed", { error: toErrorMessage(err) }); setBindableCharacters([])
       return [] as string[]
     }
   }, [currentProjectPath])
@@ -258,7 +258,7 @@ export function useLibraryOperations({
       let resolvedAuraId: string | undefined = importedAuraIdByCharacterRef.current[cacheKey]
 
       if (!resolvedAuraId) {
-        const allAuras = await listCharacterAuras(currentProjectPath).catch(() => [])
+        const allAuras = await listCharacterAuras(currentProjectPath).catch((err) => { logger.warn("UseLibraryOperations", "listCharacterAuras failed", { error: toErrorMessage(err) }); return [] })
         const customMatches = allAuras.filter((item) => !item.builtIn && item.name === character.name)
         const bookScopedAura = customMatches.find((item) =>
           item.sourceNote?.includes(`《${selectedLibraryBook.metadata.title}》`),
@@ -298,7 +298,7 @@ export function useLibraryOperations({
 
     try {
       await deleteFile(book.path)
-      const cleaned = await deleteOrphanAurasForBook(currentProjectPath, book.metadata.title).catch(() => 0)
+      const cleaned = await deleteOrphanAurasForBook(currentProjectPath, book.metadata.title).catch((err) => { logger.warn("UseLibraryOperations", "deleteOrphanAurasForBook failed", { error: toErrorMessage(err) }); return 0 })
       if (selectedBookId === bookId) {
         setSelectedBookId(null)
         setSelectedCharacterId(null)
@@ -347,8 +347,8 @@ export function useLibraryOperations({
                 if (wordCountMatch) wordCount = parseInt(wordCountMatch[1], 10)
                 else wordCount = body.length
               }
-            } catch {
-              // 解析失败，使用默认值
+            } catch (err) {
+              logger.warn("UseLibraryOperations", "parse chapter frontmatter failed", { path: f.path, error: toErrorMessage(err) })
             }
             return { id, title, order, wordCount, path: f.path }
           }),

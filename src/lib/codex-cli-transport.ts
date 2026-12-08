@@ -15,7 +15,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { ChatMessage, ContentBlock, RequestOverrides } from "./llm-providers"
 import type { StreamCallbacks } from "./llm-client"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 /**
  * Parse a single Codex CLI JSONL line and extract agent message text.
@@ -28,7 +28,8 @@ export function parseCodexCliLine(rawLine: string): string | null {
   let evt: unknown
   try {
     evt = JSON.parse(line)
-  } catch {
+  } catch (err) {
+    logger.warn("CodexCliTransport", "parseCodexCliLine JSON.parse failed", { error: toErrorMessage(err) })
     return null
   }
 
@@ -65,8 +66,9 @@ export function extractCodexCliError(rawOutput: string): string {
       if (parsed.type === "error" && message && !/^Reconnecting\.\.\./i.test(message)) {
         lastError = message
       }
-    } catch {
-      // Keep the original output as fallback below.
+    } catch (err) {
+      // 保留原始输出作为回退
+      logger.warn("CodexCliTransport", "extractCodexCliError JSON.parse failed, keeping raw fallback", { error: toErrorMessage(err) })
     }
   }
   return lastError || rawOutput.trim()
@@ -250,7 +252,7 @@ export async function streamCodexCli(
   // Abort handler
   const abortListener = () => {
     aborted = true
-    void invoke("codex_cli_kill", { streamId }).catch(() => {})
+    void invoke("codex_cli_kill", { streamId }).catch((err) => { logger.warn("CodexCliTransport", "codex_cli_kill failed on abort", { streamId, error: toErrorMessage(err) }) })
     finishWith(onDone)
   }
   if (aborted) {
@@ -310,7 +312,7 @@ export async function streamCodexCli(
 
     if (aborted || signal?.aborted) {
       aborted = true
-      await invoke("codex_cli_kill", { streamId }).catch(() => {})
+      await invoke("codex_cli_kill", { streamId }).catch((err) => { logger.warn("CodexCliTransport", "codex_cli_kill failed after spawn abort", { streamId, error: toErrorMessage(err) }) })
       finishWith(onDone)
       return
     }

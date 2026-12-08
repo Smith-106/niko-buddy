@@ -10,7 +10,7 @@ import type { VolumeMeta } from "@/lib/novel/director"
 import { searchWiki } from "@/lib/search"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { useWikiStore } from "@/stores/wiki-store"
-import { cn, toErrorMessage } from "@/lib/utils"
+import { cn, logger, toErrorMessage } from "@/lib/utils"
 
 /**
  * 章节目录条目的三列来源（grok 计划审查要求：多源只读拼接，缺列显式标注暂无，禁止另建章节索引）：
@@ -75,7 +75,7 @@ async function loadVolumeMetas(projectPath: string): Promise<VolumeMeta[]> {
     const volumeContents = await Promise.all(
       volumeSlice.map((h) => readFile(h.path).then(
         (content) => ({ ok: true as const, content }),
-        () => ({ ok: false as const, content: "" }),
+        (err) => { logger.warn("ChapterDirectory", "read volume file failed", { path: h.path, error: toErrorMessage(err) }); return { ok: false as const, content: "" } },
       )),
     )
     const metas: VolumeMeta[] = []
@@ -86,13 +86,13 @@ async function loadVolumeMetas(projectPath: string): Promise<VolumeMeta[]> {
         const { frontmatter } = parseFrontmatter(read.content)
         const meta = frontmatter ? parseVolumeMeta(frontmatter as Record<string, unknown>) : null
         if (meta) metas.push(meta)
-      } catch {
-        // 单卷失败不影响其他卷
+      } catch (err) {
+        logger.warn("ChapterDirectory", "parse volume frontmatter failed", { error: toErrorMessage(err) })
       }
     }
     return metas.sort((a, b) => a.volumeNumber - b.volumeNumber)
-  } catch {
-    return []
+  } catch (err) {
+    logger.warn("ChapterDirectory", "loadVolumeMetas failed", { error: toErrorMessage(err) }); return []
   }
 }
 
@@ -128,16 +128,16 @@ export const loadChapterDirectory: ChapterDirectoryLoader = async (projectPath) 
       let snapshot: ChapterSnapshot | null = null
       try {
         snapshot = await loadSnapshot(projectPath, chapterNumber)
-      } catch {
-        snapshot = null
+      } catch (err) {
+        logger.warn("ChapterDirectory", "loadSnapshot failed", { chapterNumber, error: toErrorMessage(err) }); snapshot = null
       }
       let wordCount: number | null = null
       let filePath: string | null = null
       let fileContent: string | null = null
       try {
         filePath = await findChapterFileByNumber(projectPath, chapterNumber)
-      } catch {
-        filePath = null
+      } catch (err) {
+        logger.warn("ChapterDirectory", "findChapterFileByNumber failed", { chapterNumber, error: toErrorMessage(err) }); filePath = null
       }
       if (filePath) {
         try {
@@ -146,9 +146,8 @@ export const loadChapterDirectory: ChapterDirectoryLoader = async (projectPath) 
             fileContent = await readFile(filePath)
             wordCount = countChapterBodyWords(fileContent)
           }
-        } catch {
-          wordCount = null
-          fileContent = null
+        } catch (err) {
+          logger.warn("ChapterDirectory", "read chapter wordCount failed", { chapterNumber, error: toErrorMessage(err) }); wordCount = null; fileContent = null
         }
       }
       const title = chapterDirectoryTitle(snapshot?.chapterTitle, fileContent, filePath)
@@ -250,6 +249,7 @@ export function ChapterDirectory({ loader = loadChapterDirectory }: ChapterDirec
         setData(next)
       })
       .catch((err: unknown) => {
+        logger.warn("ChapterDirectory", "load chapter directory failed", { error: toErrorMessage(err) })
         if (cancelled) return
         setData(null)
         setError(toErrorMessage(err))

@@ -241,35 +241,44 @@ pub mod api {
 
     #[tauri::command]
     pub async fn vault_put_secret(key: String, secret: String) -> Result<String, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        super::validate_webview_vault_key(&key)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            run_guarded("vault_put_secret", || super::vault_put_secret(key, secret))
+        crate::panic_guard::run_guarded_async("vault_put_secret", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            super::validate_webview_vault_key(&key)?;
+            tauri::async_runtime::spawn_blocking(move || {
+                run_guarded("vault_put_secret", || super::vault_put_secret(key, secret))
+            })
+            .await
+            .map_err(|e| format!("vault_put_secret blocking task join error: {e}"))?
         })
         .await
-        .map_err(|e| format!("vault_put_secret blocking task join error: {e}"))?
     }
 
     #[tauri::command]
     pub async fn vault_get_secret(key: String) -> Result<Option<String>, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        super::validate_webview_vault_key(&key)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            run_guarded("vault_get_secret", || super::vault_get_secret(key))
+        crate::panic_guard::run_guarded_async("vault_get_secret", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            super::validate_webview_vault_key(&key)?;
+            tauri::async_runtime::spawn_blocking(move || {
+                run_guarded("vault_get_secret", || super::vault_get_secret(key))
+            })
+            .await
+            .map_err(|e| format!("vault_get_secret blocking task join error: {e}"))?
         })
         .await
-        .map_err(|e| format!("vault_get_secret blocking task join error: {e}"))?
     }
 
     #[tauri::command]
     pub async fn vault_has_secret(key: String) -> Result<bool, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        super::validate_webview_vault_key(&key)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            run_guarded("vault_has_secret", || super::vault_has_secret(key))
+        crate::panic_guard::run_guarded_async("vault_has_secret", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            super::validate_webview_vault_key(&key)?;
+            tauri::async_runtime::spawn_blocking(move || {
+                run_guarded("vault_has_secret", || super::vault_has_secret(key))
+            })
+            .await
+            .map_err(|e| format!("vault_has_secret blocking task join error: {e}"))?
         })
         .await
-        .map_err(|e| format!("vault_has_secret blocking task join error: {e}"))?
     }
 
     #[tauri::command]
@@ -283,13 +292,16 @@ pub mod api {
 
     #[tauri::command]
     pub async fn vault_delete_secret(key: String) -> Result<bool, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        super::validate_webview_vault_key(&key)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            run_guarded("vault_delete_secret", || super::vault_delete_secret(key))
+        crate::panic_guard::run_guarded_async("vault_delete_secret", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            super::validate_webview_vault_key(&key)?;
+            tauri::async_runtime::spawn_blocking(move || {
+                run_guarded("vault_delete_secret", || super::vault_delete_secret(key))
+            })
+            .await
+            .map_err(|e| format!("vault_delete_secret blocking task join error: {e}"))?
         })
         .await
-        .map_err(|e| format!("vault_delete_secret blocking task join error: {e}"))?
     }
 }
 

@@ -20,7 +20,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { ensureAcpEventListener, useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { isTauri } from "@/lib/platform"
 import { getFileName } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { detectAntigravityMemoryMode } from "@/lib/novel"
 import { usePendingDraftCount } from "@/components/layout/writing-workspace-widgets"
 import {
@@ -201,8 +201,8 @@ function useAcpLifecycleSync(params: {
     try {
       const raw = await invoke<unknown>("mcp_server_status")
       return isValidLocalMcpStatus(raw) ? raw : null
-    } catch {
-      return null
+    } catch (err) {
+      logger.warn("AntigravityAcpView", "fetchMcpStatus failed", { error: toErrorMessage(err) }); return null
     }
   }, [])
 
@@ -217,8 +217,8 @@ function useAcpLifecycleSync(params: {
       } else {
         setWriterPluginStatus(null)
       }
-    } catch {
-      if (mountedRef.current) setWriterPluginStatus(null)
+    } catch (err) {
+      logger.warn("AntigravityAcpView", "fetchWriterPluginStatus failed", { error: toErrorMessage(err) }); if (mountedRef.current) setWriterPluginStatus(null)
     }
   }, [mountedRef, projectPath, setIncludeClaudeMd, setWriterPluginStatus])
 
@@ -256,12 +256,12 @@ function useAcpLifecycleSync(params: {
     void refreshState()
     if (isTauri()) {
       void ensureAcpEventListener().catch((e) => {
-        if (mountedRef.current) setError(toErrorMessage(e))
+        logger.warn("AntigravityAcpView", "ensureAcpEventListener failed", { error: toErrorMessage(e) }); if (mountedRef.current) setError(toErrorMessage(e))
       })
     }
     const handleWindowFocus = () => {
       if (!isTauri()) return
-      void Promise.all([fetchMcpStatus(), getAntigravityAcpStatus().catch(() => null)]).then(([nextMcp, nextStatus]) => {
+      void Promise.all([fetchMcpStatus(), getAntigravityAcpStatus().catch((err) => { logger.warn("AntigravityAcpView", "focus getAntigravityAcpStatus failed", { error: toErrorMessage(err) }); return null })]).then(([nextMcp, nextStatus]) => {
         if (!mountedRef.current) return
         if (nextMcp) setMcpStatus(nextMcp)
         if (nextStatus) {

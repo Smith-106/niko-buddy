@@ -163,7 +163,7 @@ export function ModuleHeatmapLane({
               className="rounded border border-border/70 px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted"
               data-testid={`heatmap-collapse-${stageId}`}
             >
-              {t("heatmap.laneCollapse", { defaultValue: "收起" })}
+              {t("heatmap.laneCollapse")}
             </button>
           ) : null}
           {onJumpToPipeline ? (
@@ -173,13 +173,12 @@ export function ModuleHeatmapLane({
               data-testid={`heatmap-lane-jump-${stageId}`}
               className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
               aria-label={t("heatmap.jumpToPipelineAria", {
-                defaultValue: `在管线动态中查看${stageLabel}`,
                 stage: stageLabel,
               })}
-              title={t("heatmap.jumpToPipeline", { defaultValue: "在管线动态中查看" })}
+              title={t("heatmap.jumpToPipeline")}
             >
               <ArrowUpRight className="h-3 w-3" />
-              <span>{t("heatmap.jumpToPipelineShort", { defaultValue: "管线" })}</span>
+              <span>{t("heatmap.jumpToPipelineShort")}</span>
             </button>
           ) : null}
         </div>

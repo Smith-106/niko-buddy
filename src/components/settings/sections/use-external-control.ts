@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react"
 import { useTranslation } from "react-i18next"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   getWriterPluginStatus,
   installGlobalWriterPlugin,
@@ -96,7 +96,8 @@ export function buildProfiledEndpoint(baseEndpoint: string, profile: McpToolProf
     const url = new URL(baseEndpoint)
     url.searchParams.set("profile", profile)
     return url.toString()
-  } catch {
+  } catch (err) {
+    logger.warn("ExternalControl", "buildProfiledEndpoint URL parse failed, falling back to concat", { error: toErrorMessage(err) })
     const separator = baseEndpoint.includes("?") ? "&" : "?"
     return `${baseEndpoint}${separator}profile=${encodeURIComponent(profile)}`
   }
@@ -151,6 +152,7 @@ function loadInitialServerState(
       handlers.setInitialStatusSettled(true)
     },
     (e: unknown) => {
+      logger.warn("ExternalControl", "getMcpServerStatus initial load failed", { error: toErrorMessage(e) })
       if (isCancelled() || !mountedRef.current) return
       handlers.setError(toErrorMessage(e))
       handlers.setInitialStatusSettled(true)
@@ -163,8 +165,9 @@ function loadInitialServerState(
         handlers.setTokenStatus(nextToken)
       }
     },
-    () => {
+    (err: unknown) => {
       // 脱敏凭据状态探测失败不阻塞主状态渲染。
+      logger.warn("ExternalControl", "getMcpServerTokenStatus probe failed", { error: toErrorMessage(err) })
     },
   )
 }
@@ -182,7 +185,7 @@ async function refreshMcpServerState(
   try {
     const [next, nextTokenStatus] = await Promise.all([
       getMcpServerStatus(),
-      Promise.resolve(getMcpServerTokenStatus()).catch(() => null),
+      Promise.resolve(getMcpServerTokenStatus()).catch((err: unknown) => { logger.warn("ExternalControl", "refresh token status probe failed", { error: toErrorMessage(err) }); return null }),
     ])
     if (!mountedRef.current) return
     if (next && typeof next === "object") {
@@ -345,8 +348,8 @@ async function refreshWriterPluginStatusSafely(
     if (mountedRef.current && isWriterPluginStatus(next)) {
       setWriterPluginStatus(next)
     }
-  } catch {
-    // 忽略状态刷新失败，保留成功反馈。
+  } catch (err) {
+    logger.warn("ExternalControl", "refreshWriterPluginStatusSafely failed", { error: toErrorMessage(err) })
   }
 }
 
@@ -382,7 +385,8 @@ export function useExternalControlWriterPlugin(projectPath: string | null) {
         if (cancelled || !mountedRef.current) return
         setWriterPluginStatus(isWriterPluginStatus(raw) ? raw : null)
       },
-      () => {
+      (err: unknown) => {
+        logger.warn("ExternalControl", "getWriterPluginStatus failed", { error: toErrorMessage(err) })
         if (cancelled || !mountedRef.current) return
         setWriterPluginStatus(null)
       },

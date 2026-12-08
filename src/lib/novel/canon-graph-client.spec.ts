@@ -298,6 +298,33 @@ describe("searchCanonHybrid（S2-PR3 Canon 混合检索）", () => {
     })
   })
 
+  it("仅在 povCharacter 非空时 trim 并透传至 canon_search，空白值不写入实参对象", async () => {
+    vi.mocked(invoke).mockClear()
+    vi.mocked(invoke).mockResolvedValueOnce({ cache_hit: false, max_revision: 7, hits: [] })
+    await searchCanonHybrid("proj-1", "密信", { limit: 5, povCharacter: "  林渊  " })
+    expect(invoke).toHaveBeenCalledWith("canon_search", {
+      projectId: "proj-1",
+      query: "密信",
+      entityType: null,
+      chapterMin: null,
+      chapterMax: null,
+      limit: 5,
+      povCharacter: "林渊",
+    })
+
+    vi.mocked(invoke).mockClear()
+    vi.mocked(invoke).mockResolvedValueOnce({ cache_hit: false, max_revision: 7, hits: [] })
+    await searchCanonHybrid("proj-1", "密信", { limit: 5, povCharacter: "   " })
+    expect(invoke).toHaveBeenCalledWith("canon_search", {
+      projectId: "proj-1",
+      query: "密信",
+      entityType: null,
+      chapterMin: null,
+      chapterMax: null,
+      limit: 5,
+    })
+  })
+
   it("invoke 抛错时优雅降级返回 []", async () => {
     vi.mocked(invoke).mockRejectedValueOnce(new Error("tauri unavailable"))
     await expect(searchCanonHybrid("proj-1", "林渊")).resolves.toEqual([])

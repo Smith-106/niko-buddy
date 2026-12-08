@@ -3096,4 +3096,50 @@ describe("Wave 22 (R6-A06): retrieveDualTrack 跨体裁过滤、T28 craft 注入
     expect(res.gaps.some((g) => g.collection === "canon_facts" && g.message.includes("canon_facts_unavailable"))).toBe(true)
     expect(res.gaps.some((g) => g.collection === "process_library" && g.message.includes("process_library_unavailable"))).toBe(true)
   })
+
+  it("R8-A05: forbiddenFacts 为空但存在 povCharacter 时仍执行 knownBy 遮蔽并记录 canon_pov_mask gap", async () => {
+    mocks.searchWiki.mockResolvedValue([keywordItem({ path: `${pp}/wiki/entities/secret.md`, title: "私密档案", snippet: "普通记录" })])
+    mocks.getFactsKnownBy.mockResolvedValue([])
+    mocks.visibleInfoFor.mockResolvedValue("")
+    mocks.rerankCandidates.mockImplementationOnce(async () => [
+      {
+        id: "k-other",
+        path: `${pp}/wiki/entities/secret.md`,
+        title: "私密档案",
+        snippet: "普通记录",
+        type: "keyword",
+        relevance: 0.9,
+        knownBy: ["白砚"],
+      },
+      {
+        id: "k-self",
+        path: `${pp}/wiki/entities/public.md`,
+        title: "公开档案",
+        snippet: "同视角记录",
+        type: "keyword",
+        relevance: 0.85,
+        knownBy: ["林渊"],
+      },
+    ])
+
+    const res = await retrieveDualTrack({
+      projectPath: pp,
+      query: "档案",
+      povCharacter: "林渊",
+      chapterNumber: 3,
+      rerankConfig: {
+        enabled: true,
+        provider: "custom",
+        apiKey: "k",
+        model: "m",
+        ollamaUrl: "",
+        customEndpoint: "http://127.0.0.1:1/v1",
+        useMainLlm: false,
+        maxCandidates: 10,
+      },
+    })
+
+    expect(res.ranked.map((r) => r.title)).toEqual(["公开档案"])
+    expect(res.gaps.some((g) => g.collection === "canon_pov_mask" && g.message.includes("1 条"))).toBe(true)
+  })
 })

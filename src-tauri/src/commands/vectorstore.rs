@@ -85,8 +85,12 @@ pub async fn compact_chunks(project_path: &str) -> Result<ChunkCompactionReport,
         .await
         .map_err(|e| format!("compact chunks: {e}"))?;
 
-    // Step 1.5: build/refresh Cosine IvfPq ANN index once row count >= 256
-    let _ = super::vectorstore_ann::ensure_ivf_pq_index(&table).await;
+    // Step 1.5: 行数达到 256 后构建/刷新 Cosine IvfPq ANN 索引（非致命，失败时显式记录告警）
+    if let Err(err) = super::vectorstore_ann::ensure_ivf_pq_index(&table).await {
+        log::warn!(
+            "[vectorstore] ensure_ivf_pq_index failed during compact_chunks (non-fatal): {err}"
+        );
+    }
 
     // Step 2: old-version prune (keep newest K manifest versions)
     let (pruned_bytes, pruned_versions) = prune_chunk_table_versions(&table).await?;

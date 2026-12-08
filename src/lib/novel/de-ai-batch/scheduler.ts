@@ -61,7 +61,7 @@ import {
   type DeAiBatchSummary,
   type DeAiChapterState,
 } from "./types"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 function nowIso(): string {
   return new Date().toISOString()
@@ -217,7 +217,7 @@ async function prepareDeAiBatchRun(
     ? await resolveUnifiedDeAiRuntime({
         projectPath,
         userRequest: "批量去AI味润色",
-      }).catch(() => null)
+      }).catch((err) => { logger.warn("de-ai-batch", "resolveUnifiedDeAiRuntime failed, fallback null", { projectPath, error: toErrorMessage(err) }); return null })
     : null
   const customSkill = options.customSkill ?? unifiedDeAi?.skillPrompt ?? undefined
   const tieredTable = unifiedDeAi?.tieredTable
@@ -445,7 +445,7 @@ export async function runDeAiBatch(
   // 状态持久化串行化（读-改-写竞态防护：并发 worker 不交错 save）
   let saveChain: Promise<unknown> = Promise.resolve()
   const persistState = (): void => {
-    saveChain = saveChain.then(() => saveDeAiBatchState(projectPath, state)).catch(() => {})
+    saveChain = saveChain.then(() => saveDeAiBatchState(projectPath, state)).catch((err) => { logger.warn("de-ai-batch", "saveDeAiBatchState failed in queue", { projectPath, error: toErrorMessage(err) }) })
   }
 
   const progress: DeAiBatchProgress = {
@@ -463,8 +463,9 @@ export async function runDeAiBatch(
     Object.assign(progress, next)
     try {
       options.onProgress?.(next)
-    } catch {
+    } catch (err) {
       // fire-and-forget：进度回调异常不中断批次
+      logger.warn("de-ai-batch", "onProgress callback threw (non-fatal)", { error: toErrorMessage(err) })
     }
   }
 
@@ -575,7 +576,8 @@ export async function acceptAllDeAiBatchDrafts(
     let currentContent: string
     try {
       currentContent = await readFile(filePath)
-    } catch {
+    } catch (err) {
+      logger.warn("de-ai-batch", "readFile chapter failed during accept conflict check, skipping", { chapterNumber, filePath, error: toErrorMessage(err) })
       skipped += 1
       continue
     }

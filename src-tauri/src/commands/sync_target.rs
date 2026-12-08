@@ -346,13 +346,15 @@ pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
         let project_for_load = PathBuf::from(&project_path);
         let (file_opt, credential_available) = tokio::task::spawn_blocking(move || {
-            let file = load_config_file(&project_for_load)?;
-            let cred_ok = if file.is_some() {
-                store_status_sync() && is_available_sync()
-            } else {
-                false
-            };
-            Ok::<(Option<SyncConfigFile>, bool), String>((file, cred_ok))
+            crate::panic_guard::run_guarded("sync_test", || {
+                let file = load_config_file(&project_for_load)?;
+                let cred_ok = if file.is_some() {
+                    store_status_sync() && is_available_sync()
+                } else {
+                    false
+                };
+                Ok((file, cred_ok))
+            })
         })
         .await
         .map_err(|e| format!("[sync_target] sync_test blocking task join error: {e}"))??;

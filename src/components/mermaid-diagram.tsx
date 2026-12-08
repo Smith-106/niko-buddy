@@ -360,7 +360,7 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
         role="alert"
         className="my-2 rounded border border-destructive/60 bg-destructive/50 dark:bg-destructive/20 p-2 text-xs text-destructive"
       >
-        <p className="font-medium mb-1">{t("mermaid.syntaxError", "Mermaid 语法错误")}</p>
+        <p className="font-medium mb-1">{t("mermaid.syntaxError")}</p>
         <pre className="whitespace-pre-wrap text-xs opacity-70">{error}</pre>
       </div>
     )
@@ -394,13 +394,13 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
         ) : visible ? (
           <div className="flex items-center justify-center h-full p-4">
             <span className="text-xs text-muted-foreground animate-pulse">
-              {t("mermaid.rendering", { defaultValue: "正在渲染图表..." })}
+              {t("mermaid.rendering")}
             </span>
           </div>
         ) : (
           <div className="flex items-center justify-center h-full p-4">
             <span className="text-xs text-muted-foreground">
-              {t("mermaid.placeholder", { defaultValue: "图表" })}
+              {t("mermaid.placeholder")}
             </span>
           </div>
         )}

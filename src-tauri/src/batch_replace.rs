@@ -471,16 +471,19 @@ pub mod api {
         files: Vec<String>,
         rule: ReplaceRule,
     ) -> Result<Vec<FileDiff>, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            run_guarded("batch_replace_preview", || {
-                super::batch_replace_preview(Path::new(&project_path), &files, &rule)
-                    .map_err(|e| e.to_string())
+        crate::panic_guard::run_guarded_async("batch_replace_preview", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+            tauri::async_runtime::spawn_blocking(move || {
+                run_guarded("batch_replace_preview", || {
+                    super::batch_replace_preview(Path::new(&project_path), &files, &rule)
+                        .map_err(|e| e.to_string())
+                })
             })
+            .await
+            .map_err(|e| format!("batch_replace_preview blocking task join error: {e}"))?
         })
         .await
-        .map_err(|e| format!("batch_replace_preview blocking task join error: {e}"))?
     }
 
     #[tauri::command]
@@ -489,21 +492,24 @@ pub mod api {
         files: Vec<String>,
         rule: ReplaceRule,
     ) -> Result<ApplyReport, String> {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            run_guarded("batch_replace_apply", || {
-                super::batch_replace_apply(
-                    Path::new(&project_path),
-                    &files,
-                    &rule,
-                    GateActor::Agent,
-                )
-                .map_err(|e| e.to_string())
+        crate::panic_guard::run_guarded_async("batch_replace_apply", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+            tauri::async_runtime::spawn_blocking(move || {
+                run_guarded("batch_replace_apply", || {
+                    super::batch_replace_apply(
+                        Path::new(&project_path),
+                        &files,
+                        &rule,
+                        GateActor::Agent,
+                    )
+                    .map_err(|e| e.to_string())
+                })
             })
+            .await
+            .map_err(|e| format!("batch_replace_apply blocking task join error: {e}"))?
         })
         .await
-        .map_err(|e| format!("batch_replace_apply blocking task join error: {e}"))?
     }
 }
 

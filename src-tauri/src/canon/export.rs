@@ -1048,8 +1048,12 @@ pub async fn canon_export_project(
     app: tauri::AppHandle,
     request: CanonExportRequest,
 ) -> Result<CanonExportResult, String> {
-    let state = app.try_state::<CanonCommandState>();
-    canon_export_with_state(Some(&app), state.as_ref().map(|s| s.inner()), request).await
+    crate::panic_guard::run_guarded_async("canon_export_project", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let state = app.try_state::<CanonCommandState>();
+        canon_export_with_state(Some(&app), state.as_ref().map(|s| s.inner()), request).await
+    })
+    .await
 }
 
 /// 从备份包恢复项目（校验通过后原子替换；替换前自动备份现状）。
@@ -1058,19 +1062,27 @@ pub async fn canon_restore_project(
     app: tauri::AppHandle,
     request: CanonRestoreRequest,
 ) -> Result<CanonRestoreResult, String> {
-    let state = app.try_state::<CanonCommandState>();
-    canon_restore_with_state(Some(&app), state.as_ref().map(|s| s.inner()), request).await
+    crate::panic_guard::run_guarded_async("canon_restore_project", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let state = app.try_state::<CanonCommandState>();
+        canon_restore_with_state(Some(&app), state.as_ref().map(|s| s.inner()), request).await
+    })
+    .await
 }
 
 /// 只校验备份包完整性（容器 SHA-256 + 内容摘要），不做任何写操作。
 #[tauri::command]
 pub async fn canon_verify_export(request: CanonVerifyRequest) -> Result<CanonVerifyResult, String> {
-    crate::fs_scope::assert_path(Path::new(&request.zip_path), crate::fs_scope::Access::Read)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        run_guarded("canon_verify_export", || verify_export_impl(&request))
+    crate::panic_guard::run_guarded_async("canon_verify_export", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::fs_scope::assert_path(Path::new(&request.zip_path), crate::fs_scope::Access::Read)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            run_guarded("canon_verify_export", || verify_export_impl(&request))
+        })
+        .await
+        .map_err(|e| format!("export task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("export task join error: {e}"))?
 }
 
 /// supersede / schema 迁移前的自动备份（TS 编排层显式调用）。
@@ -1079,8 +1091,12 @@ pub async fn canon_auto_backup(
     app: tauri::AppHandle,
     request: CanonAutoBackupRequest,
 ) -> Result<CanonAutoBackupResult, String> {
-    let state = app.try_state::<CanonCommandState>();
-    canon_auto_backup_with_state(Some(&app), state.as_ref().map(|s| s.inner()), request).await
+    crate::panic_guard::run_guarded_async("canon_auto_backup", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let state = app.try_state::<CanonCommandState>();
+        canon_auto_backup_with_state(Some(&app), state.as_ref().map(|s| s.inner()), request).await
+    })
+    .await
 }
 
 // ──────────────────────────────────────────────────────────────────────────

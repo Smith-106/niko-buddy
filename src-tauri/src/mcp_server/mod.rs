@@ -890,12 +890,15 @@ pub async fn mcp_server_status(
 /// 查询当前 Bearer Token 脱敏状态（仅返回配置态、前缀/掩码与短指纹，绝不返回明文）。
 #[tauri::command]
 pub async fn mcp_server_token_status() -> Result<McpTokenStatus, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    tauri::async_runtime::spawn_blocking(|| {
-        crate::panic_guard::run_guarded("mcp_server_token_status", token_status_sync)
+    crate::panic_guard::run_guarded_async("mcp_server_token_status", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        tauri::async_runtime::spawn_blocking(|| {
+            crate::panic_guard::run_guarded("mcp_server_token_status", token_status_sync)
+        })
+        .await
+        .map_err(|e| format!("mcp_server_token_status blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("mcp_server_token_status blocking task join error: {e}"))?
 }
 
 /// 由后端从凭据库读取 Bearer Token 并直接写入 `~/.gemini/config/mcp_config.json`（不经 WebView）。
@@ -970,13 +973,16 @@ pub async fn mcp_server_rotate_token(
 pub async fn trusted_workspace_roots_get(
     store: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
 ) -> Result<Vec<String>, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let store = Arc::clone(store.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("trusted_workspace_roots_get", || Ok(store.get_roots()))
+    crate::panic_guard::run_guarded_async("trusted_workspace_roots_get", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let store = Arc::clone(store.inner());
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("trusted_workspace_roots_get", || Ok(store.get_roots()))
+        })
+        .await
+        .map_err(|e| format!("trusted_workspace_roots_get blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("trusted_workspace_roots_get blocking task join error: {e}"))?
 }
 
 /// 校验、规范化并新增受信任工作区根目录（拒绝盘符根、相对路径、`..` 与符号链接/重解析点）。
@@ -985,16 +991,19 @@ pub async fn trusted_workspace_roots_add(
     store: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
     path: String,
 ) -> Result<Vec<String>, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    // Intentionally skips fs_scope::assert_path because this command registers a new root before opening it;
-    // validates against OS system dirs, credential dirs, protected app dirs, and `.git` instead.
-    crate::fs_scope::assert_safe_workspace_root_candidate(std::path::Path::new(&path))?;
-    let store = Arc::clone(store.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("trusted_workspace_roots_add", || store.add_root(&path))
+    crate::panic_guard::run_guarded_async("trusted_workspace_roots_add", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        // 故意跳过 fs_scope::assert_path（该命令在打开项目前注册新根）；
+        // 改为校验排除系统目录、凭据目录、受保护应用目录与 `.git`。
+        crate::fs_scope::assert_safe_workspace_root_candidate(std::path::Path::new(&path))?;
+        let store = Arc::clone(store.inner());
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("trusted_workspace_roots_add", || store.add_root(&path))
+        })
+        .await
+        .map_err(|e| format!("trusted_workspace_roots_add blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("trusted_workspace_roots_add blocking task join error: {e}"))?
 }
 
 /// 按规范化路径移除受信任工作区根目录并持久化更新后的白名单（仅从 JSON 白名单删减记录，无任意文件读写）。
@@ -1003,15 +1012,18 @@ pub async fn trusted_workspace_roots_remove(
     store: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
     path: String,
 ) -> Result<Vec<String>, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let store = Arc::clone(store.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("trusted_workspace_roots_remove", || {
-            store.remove_root(&path)
+    crate::panic_guard::run_guarded_async("trusted_workspace_roots_remove", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let store = Arc::clone(store.inner());
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("trusted_workspace_roots_remove", || {
+                store.remove_root(&path)
+            })
         })
+        .await
+        .map_err(|e| format!("trusted_workspace_roots_remove blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("trusted_workspace_roots_remove blocking task join error: {e}"))?
 }
 
 fn trusted_workspace_is_trusted_inner(
@@ -1030,15 +1042,18 @@ pub async fn trusted_workspace_is_trusted(
     store: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
     path: String,
 ) -> Result<bool, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let store = Arc::clone(store.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("trusted_workspace_is_trusted", || {
-            trusted_workspace_is_trusted_inner(&store, &path)
+    crate::panic_guard::run_guarded_async("trusted_workspace_is_trusted", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let store = Arc::clone(store.inner());
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("trusted_workspace_is_trusted", || {
+                trusted_workspace_is_trusted_inner(&store, &path)
+            })
         })
+        .await
+        .map_err(|e| format!("trusted_workspace_is_trusted blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("trusted_workspace_is_trusted blocking task join error: {e}"))?
 }
 
 #[cfg(test)]

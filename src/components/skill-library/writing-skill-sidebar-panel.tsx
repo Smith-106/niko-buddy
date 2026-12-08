@@ -7,6 +7,7 @@ import { resolveInitialSkillId } from "./writing-skill-helpers"
 import { SortableCategoryItem } from "./writing-skill-widgets"
 import { confirmDiscardSkillLibraryDraft, useWikiStore } from "@/stores/wiki-store"
 import { requestConfirm } from "@/lib/confirm-dialog"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   DndContext,
   closestCenter,
@@ -44,15 +45,15 @@ export function useWritingSkillConfig() {
           if (!cancelled) {
             setConfig(withLinkedContent)
           }
-        } catch {
-          if (!cancelled) {
+        } catch (err) {
+          logger.warn("WritingSkillSidebarPanel", "loadAllLinkedSkillsContent failed", { error: toErrorMessage(err) }); if (!cancelled) {
             setConfig(loaded)
           }
         }
         setSelectedSkillId(resolveInitialSkillId(loaded, selectedSkillIdRef.current))
       })
-      .catch(() => {
-        if (cancelled) return
+      .catch((err) => {
+        logger.warn("WritingSkillSidebarPanel", "loadUserSkillConfig failed", { error: toErrorMessage(err) }); if (cancelled) return
         setConfig(null)
         setLoadError("写作技能加载失败")
       })
@@ -135,8 +136,8 @@ export function WritingSkillLibrarySidebarPanel() {
       setSelectedSkillId(nextSelectedSkillId)
       setMessage("已保存")
       bumpDataVersion()
-    } catch {
-      setMessage("写作技能保存失败")
+    } catch (err) {
+      logger.warn("WritingSkillSidebarPanel", "saveUserSkillConfig failed", { error: toErrorMessage(err) }); setMessage("写作技能保存失败")
     } finally {
       setSaving(false)
     }
@@ -203,8 +204,8 @@ export function WritingSkillLibrarySidebarPanel() {
         next = moveSkillToCategory(next, next.selectedSkillId!, selectedCategoryId)
       }
       await persist(next, next.selectedSkillId)
-    } catch {
-      setMessage("导入失败")
+    } catch (err) {
+      logger.warn("WritingSkillSidebarPanel", "import writing skill failed", { error: toErrorMessage(err) }); setMessage("导入失败")
     }
   }
 

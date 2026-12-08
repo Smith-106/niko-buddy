@@ -84,7 +84,10 @@ export class JsonRpcClient {
       try {
         handler(notification)
       } catch (err) {
-        console.warn(`[MCP/JsonRpc] notification 处理器异常：${toErrorMessage(err)}`)
+        logger.warn("MCP/JsonRpc", "notification 处理器异常", {
+          method: notification.method,
+          error: toErrorMessage(err),
+        })
       }
     }
   }

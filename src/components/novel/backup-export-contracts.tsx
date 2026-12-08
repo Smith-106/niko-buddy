@@ -9,7 +9,7 @@ import type { BackupProgressPayload, ProjectBackupScopeInventory } from "@/lib/b
 import { getDeviceId } from "@/lib/device-id"
 import { normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface CanonBackupComponentCounts {
   status: number
@@ -274,7 +274,7 @@ export function useBackupExportLifecycle(projectPath: string) {
       )
       setBackupHistoryPage(0)
     } catch (err) {
-      void err
+      logger.warn("BackupExport", "Failed to read auto-backup history; falling back to empty list", { error: toErrorMessage(err) })
       if (!mountedRef.current || gen !== projectGenRef.current) return
       setBackupHistory([])
     }

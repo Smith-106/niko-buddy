@@ -7,6 +7,7 @@
  * 不在组件内计算或 fetch（保证「不重复计算」贯穿到 UI 层）。
  * 无新依赖；jsdom 下可断言 stroke-dasharray / aria-label。
  */
+import { useTranslation } from "react-i18next"
 import { computeRingSegments, type ContextUsage } from "@/lib/context-usage"
 
 const SEGMENT_COLORS: Record<import("@/lib/context-usage").RingSegment["key"], string> = {
@@ -57,13 +58,17 @@ export function computeRingGeometry(usage: ContextUsage): Array<{
 }
 
 export function ContextRing({ usage, size = 120 }: ContextRingProps) {
+  const { t } = useTranslation()
   const geometry = computeRingGeometry(usage)
+  const summary = geometry
+    .map((s) => `${s.label} ${Math.round((s.chars / Math.max(1, usage.maxCtx)) * 100)}%`)
+    .join(t("contextRing.itemSeparator"))
   return (
     <div
       className="flex items-center gap-3 rounded-lg border border-border/60 bg-muted/20 p-2.5"
       data-testid="context-ring"
       role="img"
-      aria-label={`上下文用量：${geometry.map((s) => `${s.label} ${Math.round((s.chars / Math.max(1, usage.maxCtx)) * 100)}%`).join("，")}`}
+      aria-label={t("contextRing.ariaLabel", { summary })}
     >
       <svg
         width={size}
@@ -86,7 +91,13 @@ export function ContextRing({ usage, size = 120 }: ContextRingProps) {
             strokeDashoffset={segment.dashoffset}
             transform="rotate(-90 50 50)"
           >
-            <title>{`${segment.label}：${segment.chars} 字符（预算占比 ${Math.round(segment.chars / Math.max(1, usage.maxCtx) * 100)}%）`}</title>
+            <title>
+              {t("contextRing.segmentTitle", {
+                label: segment.label,
+                chars: segment.chars,
+                percent: Math.round((segment.chars / Math.max(1, usage.maxCtx)) * 100),
+              })}
+            </title>
           </circle>
         ))}
       </svg>

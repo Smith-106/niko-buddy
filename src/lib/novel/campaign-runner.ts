@@ -475,7 +475,10 @@ async function resolveArbitrationDecisionSafe(
   try {
     return decidePausedChapter(arbitrationRequest, directive)
   } catch (decisionErr) {
-    console.warn(`[campaign-runner] 第 ${chapterNum} 章仲裁指令非法，保持安全挂起:`, decisionErr)
+    logger.warn("campaign-runner", "仲裁指令非法，保持安全挂起", {
+      chapterNumber: chapterNum,
+      error: toErrorMessage(decisionErr),
+    })
     return null
   }
 }

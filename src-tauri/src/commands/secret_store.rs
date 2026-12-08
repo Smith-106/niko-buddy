@@ -441,36 +441,46 @@ pub async fn secret_put(
     account: String,
     secret: String,
 ) -> Result<String, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("secret_put", || {
-            put_with(&default_backend(), &service, &account, &secret)
+    crate::panic_guard::run_guarded_async("secret_put", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("secret_put", || {
+                put_with(&default_backend(), &service, &account, &secret)
+            })
         })
+        .await
+        .map_err(|e| format!("[secret_store] secret_put blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("[secret_store] secret_put blocking task join error: {e}"))?
 }
 
 /// 删除凭据；返回是否确实删除了既有条目（`false` = 原本不存在）。
 #[tauri::command]
 pub async fn secret_delete(service: String, account: String) -> Result<bool, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("secret_delete", || {
-            delete_with(&default_backend(), &service, &account)
+    crate::panic_guard::run_guarded_async("secret_delete", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("secret_delete", || {
+                delete_with(&default_backend(), &service, &account)
+            })
         })
+        .await
+        .map_err(|e| format!("[secret_store] secret_delete blocking task join error: {e}"))?
     })
     .await
-    .map_err(|e| format!("[secret_store] secret_delete blocking task join error: {e}"))?
 }
 
 /// OS keyring 是否可用。`false` 时调用方 MUST 关闭该传输目标（禁止明文回退）。
 #[tauri::command]
 pub async fn secret_available() -> bool {
-    if crate::app_lock::require_unlocked().is_err() {
-        return false;
-    }
-    available_async_with(default_backend).await
+    crate::panic_guard::run_guarded_async("secret_available", async move {
+        if crate::app_lock::require_unlocked_async().await.is_err() {
+            return Ok(false);
+        }
+        Ok(available_async_with(default_backend).await)
+    })
+    .await
+    .unwrap_or(false)
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────

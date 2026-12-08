@@ -10,6 +10,7 @@ pub mod backfill;
 pub mod bitemporal;
 pub mod commands;
 pub mod commands_core;
+pub mod commands_types;
 pub mod export;
 pub mod export_fs;
 pub mod export_restore;

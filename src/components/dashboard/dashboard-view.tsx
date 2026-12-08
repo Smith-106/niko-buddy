@@ -42,7 +42,7 @@ import {
   saveDashboardIssueState,
 } from "@/lib/dashboard-issue-actions"
 import type { DashboardIssueRewriteBackup, DashboardIssueState } from "@/lib/dashboard-issue-actions"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 
 const SEVERITY_CONFIG: Record<DashSeverity, { icon: typeof AlertTriangle; labelKey: string; color: string; bgColor: string; dotClass: string }> = {
@@ -232,19 +232,19 @@ async function resolveDashboardTargetPath(projectPath: string, item: DashItem) {
       }
     }
   } else if (item.targetChapterNumber) {
-    const results = await searchWiki(pp, `chapter_number:${item.targetChapterNumber}`).catch(() => [])
+    const results = await searchWiki(pp, `chapter_number:${item.targetChapterNumber}`).catch((err) => { logger.warn("DashboardView", "searchWiki by targetChapterNumber failed", { error: toErrorMessage(err) }); return [] })
     candidates.push(...results.map((result) => normalizePath(result.path)))
   }
 
   if (item.targetPath) {
     const chapterNumber = extractChapterNumberFromTargetPath(item.targetPath)
     if (chapterNumber !== null) {
-      const results = await searchWiki(pp, `chapter_number:${chapterNumber}`).catch(() => [])
+      const results = await searchWiki(pp, `chapter_number:${chapterNumber}`).catch((err) => { logger.warn("DashboardView", "searchWiki by extracted chapterNumber failed", { error: toErrorMessage(err) }); return [] })
       candidates.push(...results.map((result) => normalizePath(result.path)))
     }
     const stem = getFileStem(item.targetPath).trim()
     if (stem) {
-      const results = await searchWiki(pp, stem).catch(() => [])
+      const results = await searchWiki(pp, stem).catch((err) => { logger.warn("DashboardView", "searchWiki by stem failed", { stem, error: toErrorMessage(err) }); return [] })
       candidates.push(...results.map((result) => normalizePath(result.path)))
     }
   }
@@ -310,8 +310,8 @@ function useDashboardDataEffects(params: {
       .then((state) => {
         if (!cancelled) setIssueState(state)
       })
-      .catch(() => {
-        if (!cancelled) setIssueState(createEmptyDashboardIssueState())
+      .catch((err) => {
+        logger.warn("DashboardView", "loadDashboardIssueState failed", { error: toErrorMessage(err) }); if (!cancelled) setIssueState(createEmptyDashboardIssueState())
       })
     return () => { cancelled = true }
   }, [projectPath, setIssueState])
@@ -495,7 +495,7 @@ function useDashboardRewriteHandlers(params: {
   const handleApplyRewrite = useCallback(async (dialog: RewriteDialogState) => {
     /* v8 ignore next */
     if (rewriteBusyId === dialog.item.id || rewriteError || !dialog.candidateContent.trim() || !dialog.anchor) return
-    const latestMarkdown = await readFile(dialog.targetPath).catch(() => "")
+    const latestMarkdown = await readFile(dialog.targetPath).catch((err) => { logger.warn("DashboardView", "readFile before applyRewrite failed", { path: dialog.targetPath, error: toErrorMessage(err) }); return "" })
     if (!latestMarkdown) return
 
     let nextMarkdown = applyDashboardRewriteToMarkdown(latestMarkdown, dialog.anchor, dialog.candidateContent)
@@ -531,7 +531,7 @@ function useDashboardRewriteHandlers(params: {
   }, [runAiRewrite, setRewriteError])
 
   const handleRestoreRewrite = useCallback(async (item: DashItem, backup: DashboardIssueRewriteBackup) => {
-    const latestMarkdown = await readFile(backup.targetPath).catch(() => "")
+    const latestMarkdown = await readFile(backup.targetPath).catch((err) => { logger.warn("DashboardView", "readFile before restoreRewrite failed", { path: backup.targetPath, error: toErrorMessage(err) }); return "" })
     if (!latestMarkdown) return
     const restoredMarkdown = restoreDashboardRewriteInMarkdown(latestMarkdown, backup)
     if (!restoredMarkdown) return
@@ -547,7 +547,7 @@ function useDashboardRewriteHandlers(params: {
   }, [bumpDataVersion, issueState, persistIssueState, selectedFile, setFileContent, setPendingEditorHighlight])
 
   const handleViewRewrite = useCallback(async (backup: DashboardIssueRewriteBackup) => {
-    const latestMarkdown = await readFile(backup.targetPath).catch(() => "")
+    const latestMarkdown = await readFile(backup.targetPath).catch((err) => { logger.warn("DashboardView", "readFile before viewRewrite failed", { path: backup.targetPath, error: toErrorMessage(err) }); return "" })
     if (!latestMarkdown) return
 
     setSelectedFile(backup.targetPath)

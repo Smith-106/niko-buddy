@@ -10,7 +10,7 @@ import type { WikiState } from "@/stores/wiki-store"
 import { isTauri, pickDirectory } from "@/lib/platform"
 import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
 import { normalizePath } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   invalidateChapterCache,
   listChapterDrafts,
@@ -80,7 +80,9 @@ export async function runStartLocalMcpAction(params: {
     const [nextMcp, nextStatus] = await Promise.all([
       fetchMcpStatus(),
       getAntigravityAcpStatus().catch((err: unknown) => {
-        console.warn("[antigravity-acp] getAntigravityAcpStatus failed:", err)
+        logger.warn("antigravity-acp", "getAntigravityAcpStatus failed", {
+          error: toErrorMessage(err),
+        })
         return null
       }),
     ])

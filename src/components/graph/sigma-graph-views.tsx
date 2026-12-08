@@ -8,6 +8,7 @@ import { NOVEL_RELATION_LABELS } from "@/lib/novel/memory"
 import { GRAPH_LAYOUT_ITERATIONS, GRAPH_LAYOUT_PRESETS, type GraphLayoutPresetKey, type GraphVisualTier } from "@/lib/graph-layout"
 import { type GraphMode } from "@/lib/graph-mode"
 import { hexToRgba, initialGraphPosition, nodeColor, nodeSize, safeNodeLabel, shouldShowNodeLabel, type GraphLabelDisplayMode } from "@/lib/graph-style"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export const COMMUNITY_COLORS = [
   "#60a5fa",  // blue-400
@@ -64,8 +65,8 @@ export function SigmaResizeRefresher({ debounceMs = 120 }: { debounceMs?: number
     let container: unknown
     try {
       container = sigma.getContainer()
-    } catch {
-      return
+    } catch (err) {
+      logger.warn("SigmaGraphViews", "sigma.getContainer failed", { error: toErrorMessage(err) }); return
     }
     if (!(container instanceof Element)) return
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -74,8 +75,9 @@ export function SigmaResizeRefresher({ debounceMs = 120 }: { debounceMs?: number
       timer = setTimeout(() => {
         try {
           sigma.refresh()
-        } catch {
+        } catch (err) {
           // Sigma 未就绪时跳过本次刷新，下一次 resize 会再试
+          logger.warn("SigmaGraphViews", "sigma.refresh on resize failed", { error: toErrorMessage(err) })
         }
       }, debounceMs)
     })
@@ -125,7 +127,7 @@ function animateLayoutPositions({
     start.set(nodeId, { x: sx, y: sy })
   })
   if (start.size === 0) {
-    try { sigma.refresh() } catch { /* 未就绪跳过 */ }
+    try { sigma.refresh() } catch (err) { logger.warn("SigmaGraphViews", "sigma.refresh on empty tween failed", { error: toErrorMessage(err) }) }
     if (!cancelled && isActive()) onLayoutSettled?.()
     return cancel
   }
@@ -148,9 +150,9 @@ function animateLayoutPositions({
       try {
         graph.setNodeAttribute(nodeId, "x", s.x + (end.x - s.x) * k)
         graph.setNodeAttribute(nodeId, "y", s.y + (end.y - s.y) * k)
-      } catch { /* 节点已卸载时跳过 */ }
+      } catch (err) { logger.warn("SigmaGraphViews", "tween setNodeAttribute failed", { nodeId, error: toErrorMessage(err) }) }
     })
-    try { sigma.refresh() } catch { /* 未就绪跳过 */ }
+    try { sigma.refresh() } catch (err) { logger.warn("SigmaGraphViews", "tween step sigma.refresh failed", { error: toErrorMessage(err) }) }
     if (cancelled || !isActive()) return
     if (t < 1) {
       rafHandle = rafFn(step)
@@ -162,9 +164,9 @@ function animateLayoutPositions({
           graph.setNodeAttribute(nodeId, "x", end.x)
           graph.setNodeAttribute(nodeId, "y", end.y)
           positionCache.set(nodeId, { x: end.x, y: end.y })
-        } catch { /* 节点已卸载时跳过 */ }
+        } catch (err) { logger.warn("SigmaGraphViews", "tween settle setNodeAttribute failed", { nodeId, error: toErrorMessage(err) }) }
       })
-      try { sigma.refresh() } catch { /* 未就绪跳过 */ }
+      try { sigma.refresh() } catch (err) { logger.warn("SigmaGraphViews", "tween settle sigma.refresh failed", { error: toErrorMessage(err) }) }
       // tween 结束：此刻节点坐标才是最终值，通知相机做一次校正。
       if (!cancelled && isActive()) onLayoutSettled?.()
     }
@@ -324,8 +326,8 @@ function resolveHighlightSet(
     const selectionSet = new Set<string>([selectedNodeId])
     try {
       for (const neighbor of graph.neighbors(selectedNodeId)) selectionSet.add(neighbor)
-    } catch {
-      // 孤立节点无邻居：仅高亮自身。
+    } catch (err) {
+      logger.warn("SigmaGraphViews", "resolveHighlightSet neighbors failed", { selectedNodeId, error: toErrorMessage(err) })
     }
     return selectionSet
   }
@@ -388,9 +390,8 @@ export function HighlightManager({ highlightedNodes, selectedNodeId }: { highlig
     let graph: GraphLike
     try {
       graph = sigma.getGraph()
-    } catch {
-      // Sigma 容器在 GraphLoader 重建瞬间可能未就绪：跳过本轮高亮，等待下一次 highlightedNodes/sigma 变更再试。
-      return
+    } catch (err) {
+      logger.warn("SigmaGraphViews", "HighlightManager getGraph failed", { error: toErrorMessage(err) }); return
     }
     // 空图守卫：无节点时高亮 mutation 与 refresh 均为无用功，直接返回。
     if (graph.order === 0) return
@@ -400,8 +401,8 @@ export function HighlightManager({ highlightedNodes, selectedNodeId }: { highlig
     if (!mountedRef.current || gen !== genRef.current) return
     try {
       sigma.refresh()
-    } catch {
-      // refresh 时容器若正被 remount（sigmaKey 变化）则跳过，下一帧 Sigma 会自行重绘。
+    } catch (err) {
+      logger.warn("SigmaGraphViews", "HighlightManager sigma.refresh failed", { error: toErrorMessage(err) })
     }
     return () => {
       mountedRef.current = false
@@ -439,9 +440,8 @@ export function CameraFocusController({
     let graph: GraphLike
     try {
       graph = sigma.getGraph()
-    } catch {
-      // 容器重建瞬间未就绪：跳过本次飞入。
-      return
+    } catch (err) {
+      logger.warn("SigmaGraphViews", "CameraFocusController getGraph failed", { error: toErrorMessage(err) }); return
     }
     if (!graph.hasNode(targetNodeId)) return
     const attrs = graph.getNodeAttributes(targetNodeId) as { x?: number; y?: number }
@@ -458,8 +458,8 @@ export function CameraFocusController({
     lastAnimatedRef.current = position
     try {
       sigma.getCamera().animate({ x: position.x, y: position.y, ratio }, { duration: isNewRequest ? 400 : 250 })
-    } catch {
-      // 动画期间容器被销毁：忽略。
+    } catch (err) {
+      logger.warn("SigmaGraphViews", "CameraFocusController animate failed", { targetNodeId, error: toErrorMessage(err) })
     }
   }, [sigma, targetNodeId, nonce, ratio, layoutSignal])
 

@@ -6,6 +6,7 @@
  */
 
 import { pangu } from "pangu"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   ALL_REPLACEMENTS,
   DELETE_ON_SIGHT,
@@ -109,8 +110,9 @@ function getGbkReverseMap(): Map<number, [number, number]> {
         }
       }
     }
-  } catch {
+  } catch (err) {
     // 非 ICU 运行时优雅退化为空表
+    logger.warn("format-normalizer", "GBK TextDecoder unavailable, degrading reverse map to empty", { error: toErrorMessage(err) })
   }
   cachedGbkReverseMap = rev
   return rev
@@ -186,7 +188,8 @@ function tryDecodeUtf8FromLatin1(segment: string): string | null {
   if (!bytes) return null
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes)
-  } catch {
+  } catch (err) {
+    logger.warn("format-normalizer", "UTF-8 decode from latin1 bytes failed", { error: toErrorMessage(err) })
     return null
   }
 }
@@ -197,7 +200,8 @@ function tryDecodeGbkFromLatin1(segment: string): string | null {
   try {
     const decoded = new TextDecoder("gbk", { fatal: true }).decode(bytes)
     return /[\u4e00-\u9fff]/.test(decoded) ? decoded : null
-  } catch {
+  } catch (err) {
+    logger.warn("format-normalizer", "GBK decode from latin1 bytes failed", { error: toErrorMessage(err) })
     return null
   }
 }
@@ -218,7 +222,8 @@ function extractUtf8FromGbkSubruns(segment: string): string {
   const rev = getGbkReverseMap()
   if (rev.size === 0 || segment.length < 3) return segment
   const chars = Array.from(segment)
-  const utf8Dec = new TextDecoder("utf-8", { fatal: true })
+  // 使用 fatal: false 避免正常中文字符探测循环内用异常做控制流；非法 UTF-8 必产生 U+FFFD，会被 isValidDecodedUtf8FromGbk 拒绝
+  const utf8Dec = new TextDecoder("utf-8", { fatal: false })
   let out = ""
   let idx = 0
 
@@ -235,39 +240,31 @@ function extractUtf8FromGbkSubruns(segment: string): string {
           bytes.push(pair[0], pair[1])
           end += 1
           if (bytes.length % 3 === 0) {
-            try {
-              const decoded = utf8Dec.decode(new Uint8Array(bytes))
-              if (end - idx >= 3 && isValidDecodedUtf8FromGbk(decoded)) {
-                let bestEnd = end
-                let bestDecoded = decoded
-                let probe = end
-                const extBytes = [...bytes]
-                while (probe < chars.length) {
-                  const nextPair = rev.get(chars[probe]!.codePointAt(0) ?? -1)
-                  if (!nextPair) break
-                  extBytes.push(nextPair[0], nextPair[1])
-                  probe += 1
-                  if (extBytes.length % 3 === 0) {
-                    try {
-                      const extDecoded = utf8Dec.decode(new Uint8Array(extBytes))
-                      if (isValidDecodedUtf8FromGbk(extDecoded)) {
-                        bestEnd = probe
-                        bestDecoded = extDecoded
-                      } else {
-                        break
-                      }
-                    } catch {
-                      break
-                    }
+            const decoded = utf8Dec.decode(new Uint8Array(bytes))
+            if (end - idx >= 3 && isValidDecodedUtf8FromGbk(decoded)) {
+              let bestEnd = end
+              let bestDecoded = decoded
+              let probe = end
+              const extBytes = [...bytes]
+              while (probe < chars.length) {
+                const nextPair = rev.get(chars[probe]!.codePointAt(0) ?? -1)
+                if (!nextPair) break
+                extBytes.push(nextPair[0], nextPair[1])
+                probe += 1
+                if (extBytes.length % 3 === 0) {
+                  const extDecoded = utf8Dec.decode(new Uint8Array(extBytes))
+                  if (isValidDecodedUtf8FromGbk(extDecoded)) {
+                    bestEnd = probe
+                    bestDecoded = extDecoded
+                  } else {
+                    break
                   }
                 }
-                out += bestDecoded
-                idx = bestEnd
-                matched = true
-                break
               }
-            } catch {
-              // 继续尝试更长子串
+              out += bestDecoded
+              idx = bestEnd
+              matched = true
+              break
             }
           }
         }

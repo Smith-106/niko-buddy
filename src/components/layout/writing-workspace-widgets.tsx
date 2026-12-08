@@ -48,14 +48,12 @@ export function GenerateDraftButton({ onClick }: { onClick: () => void }) {
     <button
       type="button"
       data-testid="workspace-generate-draft"
-      title={t("workspace.widgets.generateDraftTitle", {
-        defaultValue: "到主控预填目标，确认后由 AI 生成草稿；草稿采纳前不会改动正文",
-      })}
+      title={t("workspace.widgets.generateDraftTitle")}
       className="inline-flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90"
       onClick={onClick}
     >
       <Sparkles className="h-3 w-3" aria-hidden="true" />
-      <span>{t("workspace.widgets.generateDraft", { defaultValue: "生成本章草稿" })}</span>
+      <span>{t("workspace.widgets.generateDraft")}</span>
     </button>
   )
 }
@@ -84,13 +82,10 @@ export function DraftsToggleButton({
       }
       onClick={onClick}
     >
-      <span>{t("workspace.widgets.chapterDrafts", { defaultValue: "本章草稿" })}</span>
+      <span>{t("workspace.widgets.chapterDrafts")}</span>
       {hasPending ? (
         <span data-testid="workspace-pending-draft-badge" className="font-medium">
-          {t("workspace.widgets.pendingDraftBadge", {
-            count: pendingCount,
-            defaultValue: `· ${pendingCount} 份待采纳`,
-          })}
+          {t("workspace.widgets.pendingDraftBadge", { count: pendingCount })}
         </span>
       ) : null}
     </button>
@@ -117,7 +112,7 @@ export function WorkspaceMoreTools({ active, children }: { active: boolean; chil
           + (active ? " border-primary/50 text-foreground" : "")
         }
       >
-        {t("workspace.widgets.moreTools", { defaultValue: "更多工具" })}
+        {t("workspace.widgets.moreTools")}
         <ChevronDown className="h-3 w-3" aria-hidden="true" />
       </summary>
       <div className="absolute bottom-full left-0 z-30 mb-1 flex w-44 flex-col gap-1 rounded-md border bg-popover p-1 text-popover-foreground elevation-3 [&>button]:w-full [&>button]:justify-start [&>button]:text-left">

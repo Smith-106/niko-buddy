@@ -56,9 +56,9 @@ export async function collectProjectSnapshot(
   idea: { title: string; genre: string; coreConflict: string },
 ): Promise<DirectorSnapshot> {
   const [blueprint, entityFiles, outlineFiles, wikiChapterFiles, qmChapterFiles, snapshotNumbers, drafts] = await Promise.all([
-    loadWorldBlueprint(projectPath).catch(() => null),
-    listEntityFiles(projectPath).catch(() => [] as Array<{ name: string; path: string }>),
-    listDirectory(`${projectPath}/wiki/outlines`).catch(() => [] as Array<{ name: string; path: string; is_dir: boolean }>),
+    loadWorldBlueprint(projectPath).catch((err: unknown) => { logger.warn("Director", `loadWorldBlueprint failed; degrading to null: ${toErrorMessage(err)}`); return null }),
+    listEntityFiles(projectPath).catch((err: unknown) => { logger.warn("Director", `listEntityFiles failed; degrading to empty: ${toErrorMessage(err)}`); return [] as Array<{ name: string; path: string }> }),
+    listDirectory(`${projectPath}/wiki/outlines`).catch((err: unknown) => { logger.warn("Director", `listDirectory(wiki/outlines) failed; degrading to empty: ${toErrorMessage(err)}`); return [] as Array<{ name: string; path: string; is_dir: boolean }> }),
     listDirectory(`${projectPath}/wiki/chapters`).catch((err: unknown) => {
       logger.warn("Director", `listDirectory(wiki/chapters) failed; degrading to empty: ${toErrorMessage(err)}`)
       return [] as Array<{ name: string; path: string; is_dir: boolean }>
@@ -67,7 +67,7 @@ export async function collectProjectSnapshot(
       logger.warn("Director", `listDirectory(QM/chapters) failed; degrading to empty: ${toErrorMessage(err)}`)
       return [] as Array<{ name: string; path: string; is_dir: boolean }>
     }),
-    listSnapshots(projectPath).catch(() => [] as number[]),
+    listSnapshots(projectPath).catch((err: unknown) => { logger.warn("Director", `listSnapshots failed; degrading to empty: ${toErrorMessage(err)}`); return [] as number[] }),
     listChapterDrafts(projectPath).catch((err: unknown) => {
       logger.warn("Director", `listChapterDrafts failed; degrading to empty: ${toErrorMessage(err)}`)
       return [] as ChapterDraft[]
@@ -200,7 +200,7 @@ export async function tryAdvanceDirectorFromProject(
   worldBlueprint?: WorldBlueprint | null,
 ): Promise<DirectorAdvanceOutcome> {
   const snapshot = await collectProjectSnapshot(projectPath, idea)
-  const bp = worldBlueprint !== undefined ? worldBlueprint : await loadWorldBlueprint(projectPath).catch(() => null)
+  const bp = worldBlueprint !== undefined ? worldBlueprint : await loadWorldBlueprint(projectPath).catch((err: unknown) => { logger.warn("Director", `loadWorldBlueprint failed in advance; degrading to null: ${toErrorMessage(err)}`); return null })
   const outcome = tryAdvanceDirector(state, snapshot, bp)
   recordModuleHit({
     path: "src/lib/novel/director-orchestrator.ts",
@@ -243,7 +243,8 @@ export async function loadDirectorState(projectPath: string): Promise<DirectorPi
   try {
     const raw = await readFile(path)
     return JSON.parse(raw) as DirectorPipelineState
-  } catch {
+  } catch (err) {
+    logger.warn("Director", `loadDirectorState failed; creating fresh pipeline: ${toErrorMessage(err)}`)
     return createDirectorPipeline()
   }
 }

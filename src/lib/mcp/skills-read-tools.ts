@@ -6,8 +6,8 @@
  * skills-read-tools.ts — 零 LLM / 零写盘 / 零外网只读技能 MCP 工具门面（Wave 2）。
  *
  * 严格依赖与安全边界：
- * 1. 所有 novel 域符号严格仅经 `@/lib/novel` 顶层 barrel 导入（零 `@/lib/novel/*` 深导入，
- *    满足 ESLint `boundaries/dependencies` 窄接口）；
+ * 1. 所有 novel 域符号仅经受控子 barrel 与端口入口导入（`@/lib/novel/de-ai`、`@/lib/novel/pipeline`、
+ *    `@/lib/novel/skills`、`@/lib/novel/host-port`，禁止未经放行的内部深导入，满足 ESLint `boundaries/dependencies` 窄接口）；
  * 2. 严格零 LLM 调用、零磁盘写入（绝不调用带惰性迁移写盘的 `loadUserSkillConfig` /
  *    `loadDeAiSkillConfig`）；
  * 3. 入参校验与 Rust 侧 `normalize_strict_object_args` 1:1 对称：

@@ -3,44 +3,45 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use md5::{Digest, Md5};
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 use walkdir::WalkDir;
 
-use crate::panic_guard::run_guarded;
+use crate::panic_guard::{run_guarded, run_guarded_async};
 
-const SNAPSHOT_FILE: &str = ".niko-buddy/file-snapshot.json";
-const QUEUE_FILE: &str = ".niko-buddy/file-change-queue.json";
 const EVENT_QUEUE_UPDATED: &str = "file-sync://queue-updated";
 const EVENT_CHANGED: &str = "file-sync://changed";
-const MAX_HASH_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_RETRY_COUNT: u32 = 3;
-const APP_WRITE_IGNORE_MS: i64 = 4_000;
 const QUEUE_EMIT_EVERY: usize = 25;
 const LINUX_RESCAN_INTERVAL_MS: i64 = 10_000;
 
-// M2-1：watch-filter 纯函数层已剥离至 `file_sync_watch.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
+pub use super::file_sync_store::mark_app_write_path;
+use super::file_sync_store::{
+    is_app_write_ignored, read_meta, read_meta_fast, read_queue, read_snapshot,
+    relative_watch_path, reset_processing_tasks, with_queue_lock, write_queue, write_snapshot,
+    write_task_meta_to_snapshot,
+};
 #[cfg(test)]
-pub(crate) use super::file_sync_watch::normalize_path_key;
+use super::file_sync_store::{queue_lock_for, SNAPSHOT_FILE};
+
+// M2-1：watch-filter 纯函数层已剥离至 `file_sync_watch.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 pub(crate) use super::file_sync_watch::{
     dedup_event_paths, drain_watcher_overflow, ensure_sync_dir, merge_kind, normalize_key,
-    normalize_rel_path, normalize_source_watch_config, now_ms, path_key, read_json,
-    should_watch_rel, stable_path_hash, supplemental_watch_dirs, write_json, SourceWatchRules,
+    normalize_rel_path, normalize_source_watch_config, now_ms, should_watch_rel, stable_path_hash,
+    supplemental_watch_dirs, SourceWatchRules,
 };
+#[cfg(test)]
+pub(crate) use super::file_sync_watch::{normalize_path_key, path_key, write_json};
 pub use super::file_sync_watch::{FileChangeKind, SourceWatchConfig};
 
-static QUEUE_LOCKS: OnceLock<Mutex<BTreeMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
-static APP_WRITE_IGNORES: OnceLock<Mutex<BTreeMap<String, i64>>> = OnceLock::new();
 static WATCHER_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
@@ -90,17 +91,17 @@ struct FileSyncInner {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileMeta {
-    hash: Option<String>,
-    size: u64,
-    mtime_ms: i64,
+    pub(super) hash: Option<String>,
+    pub(super) size: u64,
+    pub(super) mtime_ms: i64,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct FileSnapshot {
-    version: u32,
-    updated_at: i64,
-    files: BTreeMap<String, FileMeta>,
+pub(super) struct FileSnapshot {
+    pub(super) version: u32,
+    pub(super) updated_at: i64,
+    pub(super) files: BTreeMap<String, FileMeta>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -117,26 +118,26 @@ pub enum FileChangeStatus {
 #[serde(rename_all = "camelCase")]
 pub struct FileChangeTask {
     id: String,
-    project_id: String,
-    path: String,
+    pub(super) project_id: String,
+    pub(super) path: String,
     kind: FileChangeKind,
-    status: FileChangeStatus,
+    pub(super) status: FileChangeStatus,
     hash_before: Option<String>,
     hash_after: Option<String>,
     size: Option<u64>,
     mtime_ms: Option<i64>,
     created_at: i64,
-    updated_at: i64,
+    pub(super) updated_at: i64,
     retry_count: u32,
-    error: Option<String>,
-    needs_rerun: bool,
+    pub(super) error: Option<String>,
+    pub(super) needs_rerun: bool,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileChangeQueue {
-    version: u32,
-    tasks: Vec<FileChangeTask>,
+    pub(super) version: u32,
+    pub(super) tasks: Vec<FileChangeTask>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -326,29 +327,33 @@ pub async fn start_project_file_watcher(
     project_path: String,
     source_watch_config: Option<SourceWatchConfig>,
 ) -> Result<FileChangeQueue, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let app_for_task = app.clone();
-    let pid_for_task = project_id.clone();
-    let (watcher, root, queue) = run_file_sync_blocking("start_project_file_watcher", move || {
-        start_project_file_watcher_blocking(
-            &app_for_task,
-            &pid_for_task,
-            &project_path,
-            source_watch_config,
-        )
-    })
-    .await?;
+    run_guarded_async("start_project_file_watcher", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let app_for_task = app.clone();
+        let pid_for_task = project_id.clone();
+        let (watcher, root, queue) =
+            run_file_sync_blocking("start_project_file_watcher", move || {
+                start_project_file_watcher_blocking(
+                    &app_for_task,
+                    &pid_for_task,
+                    &project_path,
+                    source_watch_config,
+                )
+            })
+            .await?;
 
-    // ISS-20260731-002 去孪生收敛：复用 set_watcher（曾仅被已删 server-facing 孪生簇调用）。
-    state.set_watcher(Some(watcher), Some(project_id.clone()), Some(root))?;
-    emit_queue(&app, &project_id, &queue);
-    Ok(queue)
+        // ISS-20260731-002 去孪生收敛：复用 set_watcher（曾仅被已删 server-facing 孪生簇调用）。
+        state.set_watcher(Some(watcher), Some(project_id.clone()), Some(root))?;
+        emit_queue(&app, &project_id, &queue);
+        Ok(queue)
+    })
+    .await
 }
 
 #[tauri::command]
 pub fn stop_project_file_watcher(state: State<FileSyncState>) -> Result<(), String> {
-    crate::app_lock::require_unlocked()?;
     run_guarded("stop_project_file_watcher", || {
+        crate::app_lock::require_unlocked()?;
         WATCHER_GENERATION.fetch_add(1, Ordering::SeqCst);
         // ISS-20260731-002 去孪生收敛：复用 clear_watcher（曾仅被已删 server-facing 孪生簇调用）。
         state.clear_watcher()
@@ -476,17 +481,6 @@ pub async fn ignore_file_change_task(
         })
     })
     .await
-}
-
-pub fn mark_app_write_path(path: &Path) {
-    let key = path_key(path);
-    let now = now_ms();
-    let mut ignores = APP_WRITE_IGNORES
-        .get_or_init(|| Mutex::new(BTreeMap::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    ignores.retain(|_, expires_at| *expires_at > now);
-    ignores.insert(key, now + APP_WRITE_IGNORE_MS);
 }
 
 fn handle_changed_paths(
@@ -989,133 +983,6 @@ fn apply_task_to_snapshot(root: &Path, task: &FileChangeTask) -> Result<(), Stri
     with_queue_lock(root, || write_task_meta_to_snapshot(root, task, meta))
 }
 
-fn write_task_meta_to_snapshot(
-    root: &Path,
-    task: &FileChangeTask,
-    meta: Option<FileMeta>,
-) -> Result<(), String> {
-    let mut snapshot = read_snapshot(root)?;
-    match meta {
-        Some(meta) => {
-            snapshot.files.insert(task.path.clone(), meta);
-        }
-        None => {
-            snapshot.files.remove(&task.path);
-        }
-    }
-    snapshot.version = 1;
-    snapshot.updated_at = now_ms();
-    write_snapshot(root, &snapshot)
-}
-
-fn reset_processing_tasks(root: &Path, project_id: &str) -> Result<(), String> {
-    let mut queue = read_queue(root)?;
-    let mut changed = false;
-    queue.tasks.retain(|task| task.project_id == project_id);
-    for task in &mut queue.tasks {
-        if task.status == FileChangeStatus::Processing {
-            task.status = FileChangeStatus::Pending;
-            task.needs_rerun = false;
-            task.error = None;
-            task.updated_at = now_ms();
-            changed = true;
-        }
-    }
-    if changed {
-        write_queue(root, &queue)?;
-    }
-    Ok(())
-}
-
-fn read_meta(root: &Path, rel: &str) -> Result<Option<FileMeta>, String> {
-    let path = root.join(rel);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let meta = fs::metadata(&path).map_err(|e| format!("metadata failed for {rel}: {e}"))?;
-    if !meta.is_file() {
-        return Ok(None);
-    }
-    let size = meta.len();
-    let mtime_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    let hash = if size <= MAX_HASH_BYTES {
-        Some(md5_file(&path)?)
-    } else {
-        None
-    };
-    Ok(Some(FileMeta {
-        hash,
-        size,
-        mtime_ms,
-    }))
-}
-
-fn read_meta_fast(root: &Path, rel: &str) -> Result<Option<FileMeta>, String> {
-    let path = root.join(rel);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let meta = fs::metadata(&path).map_err(|e| format!("metadata failed for {rel}: {e}"))?;
-    if !meta.is_file() {
-        return Ok(None);
-    }
-    let size = meta.len();
-    let mtime_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    Ok(Some(FileMeta {
-        hash: None,
-        size,
-        mtime_ms,
-    }))
-}
-
-fn md5_file(path: &Path) -> Result<String, String> {
-    let mut file =
-        fs::File::open(path).map_err(|e| format!("open failed for '{}': {e}", path.display()))?;
-    let mut hasher = Md5::new();
-    let mut buf = [0_u8; 64 * 1024];
-    loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| format!("read failed for '{}': {e}", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
-fn relative_watch_path(
-    root: &Path,
-    path: &Path,
-    rules: &SourceWatchRules,
-    size: Option<u64>,
-) -> Option<String> {
-    let rel = path.strip_prefix(root).ok()?;
-    let rel = normalize_rel_path(rel)?;
-    if !should_watch_rel(&rel, rules) {
-        return None;
-    }
-    if rel.starts_with("raw/sources/") && path.exists() {
-        let max_bytes = rules.config.max_file_size_mb.saturating_mul(1024 * 1024);
-        let size = size.or_else(|| fs::metadata(path).ok().map(|m| m.len()))?;
-        if size > max_bytes {
-            return None;
-        }
-    }
-    Some(rel)
-}
-
 fn emit_queue(app: &AppHandle, project_id: &str, queue: &FileChangeQueue) {
     let payload = FileSyncPayload {
         project_id: project_id.to_string(),
@@ -1133,63 +1000,6 @@ fn emit_changed_batch(app: &AppHandle, project_id: &str, tasks: Vec<FileChangeTa
         tasks,
     };
     let _ = app.emit(EVENT_CHANGED, payload);
-}
-
-fn read_snapshot(root: &Path) -> Result<FileSnapshot, String> {
-    read_json(root.join(SNAPSHOT_FILE)).map(|mut s: FileSnapshot| {
-        if s.version == 0 {
-            s.version = 1;
-        }
-        s
-    })
-}
-
-fn write_snapshot(root: &Path, snapshot: &FileSnapshot) -> Result<(), String> {
-    write_json(root.join(SNAPSHOT_FILE), snapshot)
-}
-
-fn read_queue(root: &Path) -> Result<FileChangeQueue, String> {
-    read_json(root.join(QUEUE_FILE)).map(|mut q: FileChangeQueue| {
-        if q.version == 0 {
-            q.version = 1;
-        }
-        q
-    })
-}
-
-fn write_queue(root: &Path, queue: &FileChangeQueue) -> Result<(), String> {
-    write_json(root.join(QUEUE_FILE), queue)
-}
-
-fn queue_lock_for(root: &Path) -> Arc<Mutex<()>> {
-    let key = path_key(root);
-    let mut locks = QUEUE_LOCKS
-        .get_or_init(|| Mutex::new(BTreeMap::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    locks
-        .entry(key)
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
-}
-
-fn with_queue_lock<T>(root: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let lock = queue_lock_for(root);
-    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    f()
-}
-
-fn is_app_write_ignored(path: &Path) -> bool {
-    let key = path_key(path);
-    let now = now_ms();
-    let mut ignores = APP_WRITE_IGNORES
-        .get_or_init(|| Mutex::new(BTreeMap::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    ignores.retain(|_, expires_at| *expires_at > now);
-    ignores
-        .keys()
-        .any(|ignored| key == *ignored || key.starts_with(&format!("{ignored}/")))
 }
 
 // ── Server-facing public API 注记（ISS-20260731-002 处置）────────────────────

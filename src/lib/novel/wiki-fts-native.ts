@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core"
 import { normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface WikiFtsRebuildResult {
   indexed: number
@@ -73,7 +73,8 @@ export async function rebuildWikiFtsNative(
       elapsedMs: typeof rec.elapsedMs === "number" ? rec.elapsedMs : 0,
       dbPath: typeof rec.dbPath === "string" ? rec.dbPath : "",
     }
-  } catch {
+  } catch (err) {
+    logger.warn("wiki-fts", "wiki_fts_rebuild failed, fallback null", { error: toErrorMessage(err) })
     return null
   }
 }
@@ -112,7 +113,8 @@ export async function searchWikiFtsNative(
       })
     }
     return hits
-  } catch {
+  } catch (err) {
+    logger.warn("wiki-fts", "wiki_fts_search failed, fallback null", { error: toErrorMessage(err) })
     return null
   }
 }
@@ -161,7 +163,8 @@ export async function deleteWikiFtsNative(
       deleted: rec.deleted,
       relPath: rec.relPath,
     }
-  } catch {
+  } catch (err) {
+    logger.warn("wiki-fts", "wiki_fts_delete failed, fallback null", { error: toErrorMessage(err) })
     return null
   }
 }
@@ -190,7 +193,8 @@ export async function getWikiFtsStatsNative(
       dbPath: typeof rec.dbPath === "string" ? rec.dbPath : "",
       updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : 0,
     }
-  } catch {
+  } catch (err) {
+    logger.warn("wiki-fts", "wiki_fts_stats failed, fallback null", { error: toErrorMessage(err) })
     return null
   }
 }

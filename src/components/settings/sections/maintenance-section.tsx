@@ -205,27 +205,25 @@ export function MaintenanceSection() {
   )
   const lastSeenTaskKeysRef = useRef<Set<string> | null>(null)
   const groupsRef = useRef(groups)
-  groupsRef.current = groups
+  useEffect(() => { groupsRef.current = groups }, [groups])
 
   useEffect(() => {
-    // Detect transitions out of the queue: a slug-set we saw last
-    // tick is now gone → it completed (cancelled paths also remove,
-    // but only with explicit user action that re-renders separately).
+    // 检测离开队列的迁移；ref 推进置于 updater 之外，避免 StrictMode 双调丢状态。
+    const currentKeys = new Set(tasks.map((t) => groupKey(t.group.slugs)))
+    const lastSeen = lastSeenTaskKeysRef.current
+    lastSeenTaskKeysRef.current = currentKeys
+    const completedKeys: string[] = []
+    for (const g of groupsRef.current) {
+      const k = groupKey(g.group.slugs)
+      if ((lastSeen?.has(k) ?? false) && !currentKeys.has(k)) completedKeys.push(k)
+    }
+    if (completedKeys.length === 0) return
     setRecentlyMergedKeys((prev) => {
-      const currentKeys = new Set(tasks.map((t) => groupKey(t.group.slugs)))
-      const lastSeen = lastSeenTaskKeysRef.current
-      let changed = false
+      const missing = completedKeys.filter((k) => !prev.has(k))
+      if (missing.length === 0) return prev
       const next = new Set(prev)
-      for (const g of groupsRef.current) {
-        const k = groupKey(g.group.slugs)
-        const wasInFlight = lastSeen?.has(k) ?? false
-        if (wasInFlight && !currentKeys.has(k) && !next.has(k)) {
-          next.add(k)
-          changed = true
-        }
-      }
-      lastSeenTaskKeysRef.current = currentKeys
-      return changed ? next : prev
+      for (const k of missing) next.add(k)
+      return next
     })
   }, [tasks])
 

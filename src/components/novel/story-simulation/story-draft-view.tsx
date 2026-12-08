@@ -206,8 +206,8 @@ export function StoryDraftView({ onBack }: StoryDraftViewProps) {
             variant="ghost"
             size="icon-sm"
             onClick={onBack}
-            title={t("common.back", { defaultValue: "返回" })}
-            aria-label={t("common.back", { defaultValue: "返回" })}
+            title={t("common.back")}
+            aria-label={t("common.back")}
           >
             <ArrowLeft className="h-4 w-4" />
           </Button>
@@ -317,10 +317,7 @@ export function StoryDraftView({ onBack }: StoryDraftViewProps) {
                 data-testid="story-draft-inbox-guidance"
                 className="rounded-lg border border-border/60 bg-muted/40 p-3 text-xs text-muted-foreground"
               >
-                {t("storySimulation.importDraftInboxGuidance", {
-                  defaultValue:
-                    "章节已存入待审草稿箱（.qm-drafts/），尚未覆盖正式章节。请前往草稿箱审阅并采纳后再写入正式章节库。",
-                })}
+                {t("storySimulation.importDraftInboxGuidance")}
               </div>
             </div>
           ) : (

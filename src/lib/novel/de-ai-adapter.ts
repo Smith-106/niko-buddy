@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { readFile } from "@/commands/fs"
 import { join, resourceDir } from "@tauri-apps/api/path"
 import { parseFrontmatter } from "@/lib/frontmatter"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { splitChapterHeading } from "@/lib/chapter-selection"
 import { HUMANIZER_CAVITY_GUARD, runDeAiDualPass, type DualPassResult } from "./de-ai-rules"
 import {
@@ -44,8 +45,9 @@ function loadBundledDeAiSkill(): string {
     }) as Record<string, string>
     const bundled = Object.values(modules)[0]
     if (bundled) return bundled
-  } catch {
-    // No glob transform (Node runtime): try fs below.
+  } catch (err) {
+    // 非 Vite 环境（如 Node 运行时）无 glob 转换，回退到 fs 读取
+    logger.warn("de-ai-adapter", "import.meta.glob unavailable, falling back to fs read", { error: toErrorMessage(err) })
   }
   try {
     return readFileSync(new URL("../../../skills/de-ai-writing/SKILL.md", import.meta.url), "utf8")
@@ -101,7 +103,8 @@ export async function loadCustomDeAiSkill(projectPath?: string | null): Promise<
     const content = await readFile(skillPath)
     const trimmed = content.trim()
     return trimmed || null
-  } catch {
+  } catch (err) {
+    logger.warn("de-ai-adapter", "loadCustomDeAiSkill failed, fallback null", { projectPath, error: toErrorMessage(err) })
     return null
   }
 }
@@ -227,8 +230,9 @@ function matchRegexSpans(text: string, source: string): RegexSpan[] {
   let re: RegExp
   try {
     re = new RegExp(source, "g")
-  } catch {
+  } catch (err) {
     // 词库正则均为模块级常量（构造期已验证）；单条非法 source 跳过，不让整个检测失败。
+    logger.warn("de-ai-adapter", "invalid regex source skipped in matchRegexSpans", { source, error: toErrorMessage(err) })
     return spans
   }
   for (const match of text.matchAll(re)) {
@@ -446,7 +450,8 @@ export function parseDeAiEditPlanChecked(raw: string): DeAiEditPlanParseResult {
     /* v8 ignore next -- 台账 de-ai-adapter.ts L412：jsonText 来自 extractReviewRewriteJsonArray（review-rewrite-plan.ts L173-178），必以 [ 开头且以 ] 结尾，合法 JSON 解析结果必为数组；畸形 JSON 会在上一行抛错 */
     if (!Array.isArray(parsed)) return { ok: false, reason: "unparseable" }
     return { ok: true, edits: [] }
-  } catch {
+  } catch (err) {
+    logger.warn("de-ai-adapter", "parseDeAiRewrite JSON.parse failed", { error: toErrorMessage(err) })
     return { ok: false, reason: "unparseable" }
   }
 }
@@ -552,7 +557,8 @@ async function tryLoadSkillFromBundle(skillPath: string): Promise<string | null>
     const fullPath = await join(resDir, skillPath)
     const content = await readFile(fullPath)
     return content.trim() || null
-  } catch {
+  } catch (err) {
+    logger.warn("de-ai-adapter", "tryLoadSkillFromBundle failed, fallback null", { skillPath, error: toErrorMessage(err) })
     return null
   }
 }
@@ -573,8 +579,9 @@ async function loadSmartDeAiSkillWithSource(
     const customSkill = await readFile(customPath)
     const trimmed = customSkill.trim()
     if (trimmed) return { content: trimmed, source: "de-ai-skill-txt" }
-  } catch {
+  } catch (err) {
     // 用户未自定义，继续自动选择
+    logger.warn("de-ai-adapter", "custom de-ai-skill.txt unavailable, falling back to scene bundle", { projectPath, error: toErrorMessage(err) })
   }
 
   // 2. 场景检测
@@ -677,8 +684,9 @@ export async function resolveUnifiedDeAiRuntime(params: {
         }
       }
     }
-  } catch {
+  } catch (err) {
     // 配置文件不存在或不可读，回退到 de-ai-skill.txt / 场景 bundle
+    logger.warn("de-ai-adapter", "de-ai-skills.json unavailable, falling back to smart skill", { projectPath, error: toErrorMessage(err) })
   }
 
   // 2. 回退到既有 `loadSmartDeAiSkill`（`de-ai-skill.txt` → 场景 bundle）

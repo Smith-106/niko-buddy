@@ -19,6 +19,7 @@
  */
 
 import { z } from "zod"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { ChatMessage, ContentBlock, RequestOverrides } from "./llm-providers"
 import type { StreamCallbacks } from "./llm-client"
@@ -41,7 +42,8 @@ export function parseAntigravityCliLine(rawLine: string): string | null {
   let evt: unknown
   try {
     evt = JSON.parse(line)
-  } catch {
+  } catch (err) {
+    logger.warn("antigravity-cli", "parseAntigravityCliLine JSON.parse failed", { error: toErrorMessage(err) })
     return null
   }
   if (!evt || typeof evt !== "object") return null
@@ -92,8 +94,9 @@ export function extractAntigravityCliError(rawOutput: string): string {
       const message = nestedMessage || (typeof parsed.message === "string" ? parsed.message : "")
       if (parsed.type === "turn.failed" && message) return message
       if (parsed.type === "error" && message) lastError = message
-    } catch {
-      // keep raw text fallback
+    } catch (err) {
+      // 保留原始文本作为回退
+      logger.warn("antigravity-cli", "extractAntigravityCliError JSON.parse failed, keeping raw fallback", { error: toErrorMessage(err) })
     }
   }
   return lastError || rawOutput.trim()

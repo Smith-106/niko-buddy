@@ -18,6 +18,9 @@ const mocks = vi.hoisted(() => ({
   rejectGate: vi.fn(),
   t: vi.fn((key: string, opts?: Record<string, unknown>) => {
     const dict: Record<string, string> = {
+      "gate.confirm.opLabel": "操作",
+      "gate.confirm.targetLabel": "目标",
+      "gate.confirm.diffLabel": "变更摘要",
       "gate.confirm.criterion.protected": "受保护区真源面",
       "gate.confirm.criterion.destructive": "破坏性操作",
       "gate.confirm.windowNotice": "剩余 {{seconds}} 秒后自动拒绝",
@@ -92,6 +95,9 @@ describe("ConfirmGateDialog — 渲染", () => {
   it("渲染 op/target/分类/diff/剩余窗口", () => {
     render(<ConfirmGateDialog pending={makePending()} nowMs={nowMs} />);
     expect(screen.getByTestId("confirm-gate-dialog")).toBeTruthy();
+    expect(screen.getByText("操作")).toBeTruthy();
+    expect(screen.getByText("目标")).toBeTruthy();
+    expect(screen.getByText("变更摘要")).toBeTruthy();
     expect(screen.getByTestId("confirm-gate-target").textContent).toBe("wiki/chapters/c01.md");
     expect(screen.getByTestId("confirm-gate-class")).toBeTruthy();
     expect(screen.getByTestId("confirm-gate-diff").textContent).toBe("-old\n+new");

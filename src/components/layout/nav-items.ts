@@ -39,6 +39,7 @@ import {
   Wrench,
 } from "lucide-react"
 import type { WikiState } from "@/stores/wiki-store"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 /** 视图标识（与 wiki-store.activeView 同一联合类型；分组只是展示层，不改分发）。 */
 export type NavView = WikiState["activeView"]
@@ -136,8 +137,8 @@ export function readNavExperienceMode(): NavExperienceMode {
   if (typeof localStorage === "undefined") return "writer"
   try {
     return localStorage.getItem(NAV_EXPERIENCE_MODE_KEY) === "advanced" ? "advanced" : "writer"
-  } catch {
-    return "writer"
+  } catch (err) {
+    logger.warn("NavItems", "readNavExperienceMode failed", { error: toErrorMessage(err) }); return "writer"
   }
 }
 
@@ -146,15 +147,15 @@ export function writeNavExperienceMode(mode: NavExperienceMode): NavExperienceMo
   if (typeof localStorage !== "undefined") {
     try {
       localStorage.setItem(NAV_EXPERIENCE_MODE_KEY, normalized)
-    } catch {
-      /* 存储不可用时仅通过事件同步本次会话 */
+    } catch (err) {
+      logger.warn("NavItems", "writeNavExperienceMode localStorage failed", { error: toErrorMessage(err) })
     }
   }
   if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
     try {
       window.dispatchEvent(new CustomEvent<NavExperienceMode>(NAV_EXPERIENCE_MODE_EVENT, { detail: normalized }))
-    } catch {
-      /* 测试或受限环境下忽略事件派发异常 */
+    } catch (err) {
+      logger.warn("NavItems", "dispatch nav-mode-change event failed", { error: toErrorMessage(err) })
     }
   }
   return normalized
@@ -206,7 +207,7 @@ export function readCollapsedGroups(): NavModeGroup[] {
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
     return parsed.filter((g): g is NavModeGroup => NAV_GROUP_ORDER.some((o) => o.group === g))
-  } catch {
-    return []
+  } catch (err) {
+    logger.warn("NavItems", "readCollapsedGroups failed", { error: toErrorMessage(err) }); return []
   }
 }

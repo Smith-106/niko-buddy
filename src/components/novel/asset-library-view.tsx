@@ -26,6 +26,7 @@ import { AssetLinkagePanel } from "./asset-linkage-panel"
 import { LIBRARY_IDS, loadAllAssetLibrarySnapshots, chapterDraftPath, loadCharacterStates, loadNovelSessionStatus, listBindableNovelCharacters, migrateRelationshipLibrary } from "@/lib/novel"
 import type { CharacterState } from "@/lib/novel/character"
 import type { AssetLibrarySnapshot, AssetLibraryStoreDeps, LibraryId } from "@/lib/novel/skills"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 /** 库中文名（与 asset-library 的 LIBRARY_IDS 一一对应）。 */
 const LIBRARY_LABEL: Record<LibraryId, string> = {
@@ -78,9 +79,9 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
       try {
         const result = await loadAllAssetLibrarySnapshots(projectPath, deps)
         if (!cancelled) setLoaded(result)
-      } catch {
+      } catch (err) {
         // 装载失败：不臆造条目，落诚实空态（各库显示「未生成/不可读」）。
-        if (!cancelled) setLoaded([])
+        logger.warn("AssetLibraryView", "loadAllAssetLibrarySnapshots failed", { error: toErrorMessage(err) }); if (!cancelled) setLoaded([])
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -103,8 +104,8 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
       .then((store) => {
         if (!cancelled) setCharacters(store?.characters ?? [])
       })
-      .catch(() => {
-        if (!cancelled) setCharacters(null)
+      .catch((err) => {
+        logger.warn("AssetLibraryView", "loadCharacterStates failed", { error: toErrorMessage(err) }); if (!cancelled) setCharacters(null)
       })
     return () => {
       cancelled = true
@@ -126,14 +127,14 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
     }
     let cancelled = false
     void (async () => {
-      const status = await loadNovelSessionStatus(projectPath).catch(() => null)
+      const status = await loadNovelSessionStatus(projectPath).catch((err) => { logger.warn("AssetLibraryView", "loadNovelSessionStatus failed", { error: toErrorMessage(err) }); return null })
       const raw = status?.current_task?.chapter_number
       const chapterNumber = typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : null
       const chapterText =
         chapterNumber === null
           ? ""
-          : await readFile(chapterDraftPath(projectPath, chapterNumber)).catch(() => "")
-      const wikiCharacterNames = await listBindableNovelCharacters(projectPath).catch(() => null)
+          : await readFile(chapterDraftPath(projectPath, chapterNumber)).catch((err) => { logger.warn("AssetLibraryView", "read chapter draft failed", { chapterNumber, error: toErrorMessage(err) }); return "" })
+      const wikiCharacterNames = await listBindableNovelCharacters(projectPath).catch((err) => { logger.warn("AssetLibraryView", "listBindableNovelCharacters failed", { error: toErrorMessage(err) }); return null })
       if (cancelled) return
       setExtraction({
         chapterNumber,
@@ -163,7 +164,7 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
           void loadAllAssetLibrarySnapshots(projectPath, deps).then((next) => setLoaded(next))
         }
       })
-      .catch(() => setMigrateState(null))
+      .catch((err) => { logger.warn("AssetLibraryView", "migrateRelationshipLibrary failed", { error: toErrorMessage(err) }); setMigrateState(null) })
       .finally(() => setMigrating(false))
   }
 

@@ -256,7 +256,8 @@ async function readAcceptedChaptersFromDir(
   let nodes: Awaited<ReturnType<typeof listDirectory>>
   try {
     nodes = await listDir(dirPath)
-  } catch {
+  } catch (err) {
+    logger.warn("main-control-draft-actions", "listDir accepted chapters failed, fallback empty", { dirPath, error: toErrorMessage(err) })
     return []
   }
   const files = flattenMdFiles(nodes)
@@ -266,7 +267,8 @@ async function readAcceptedChaptersFromDir(
     candidates.map(async (f) => {
       try {
         return { file: f, raw: await readText(f.path) }
-      } catch {
+      } catch (err) {
+        logger.warn("main-control-draft-actions", "readText chapter failed, skipping", { path: f.path, error: toErrorMessage(err) })
         return null
       }
     }),
@@ -471,20 +473,22 @@ export async function listPendingTrainingProposalRules(
     totalRules: 0,
   }
 
-  const exists = await checkExists(proposalPath).catch(() => false)
+  const exists = await checkExists(proposalPath).catch((err) => { logger.warn("main-control-draft-actions", "checkExists post-accept-proposals failed, fallback false", { proposalPath, error: toErrorMessage(err) }); return false })
   if (!exists) return emptySnapshot
 
   let raw: string
   try {
     raw = await readText(proposalPath)
-  } catch {
+  } catch (err) {
+    logger.warn("main-control-draft-actions", "readText post-accept-proposals failed, fallback empty", { proposalPath, error: toErrorMessage(err) })
     return emptySnapshot
   }
 
   let parsed: unknown
   try {
     parsed = JSON.parse(raw.replace(/^\uFEFF/, ""))
-  } catch {
+  } catch (err) {
+    logger.warn("main-control-draft-actions", "parse post-accept-proposals JSON failed, fallback empty", { proposalPath, error: toErrorMessage(err) })
     return emptySnapshot
   }
   if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as { entries?: unknown }).entries)) {

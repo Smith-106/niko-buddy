@@ -14,6 +14,7 @@ import { deleteOrphanAurasForBook, listCharacterAuras } from "@/lib/novel/charac
 import type { BookAnalysisMetadata } from "@/lib/novel/character"
 import { PanelHeaderWithHelp } from "@/components/layout/panel-header-with-help"
 import { requestConfirm } from "@/lib/confirm-dialog"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 interface BookItem {
   id: string
@@ -137,7 +138,7 @@ export function BookAnalysisSidebarPanel() {
         // 计算每本书对应的"已添加灵魂"数量（feature 优化 5）
         await refreshAuraCounts(bookItems)
       } catch (err) {
-        // book-analysis 目录不存在
+        logger.warn("BookAnalysisSidebar", "book-analysis directory unavailable; falling back to empty list", { error: toErrorMessage(err) })
         setBooks([])
         setBookAuraCount({})
       }

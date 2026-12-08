@@ -5,6 +5,7 @@ import { SKILL_KIND_LABELS, SKILL_MODE_LABELS, SKILL_STAGE_LABELS } from "@/lib/
 import type { DeAiSkill, DeAiSkillConfig } from "@/lib/novel/de-ai"
 import { confirmDiscardSkillLibraryDraft, useWikiStore } from "@/stores/wiki-store"
 import { requestConfirm } from "@/lib/confirm-dialog"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 function sourceLabel(skill: DeAiSkill): string {
   if (skill.source === "built-in") return "内置"
@@ -63,7 +64,7 @@ function useSkillLibraryConfig(
         setSelectedSkillId(resolveInitialSkillId(loaded, selectedSkillIdRef.current))
       })
       .catch((error) => {
-        if (cancelled) return
+        logger.warn("SkillLibraryView", "loadSharedDeAiSkillConfig failed", { error: toErrorMessage(error) }); if (cancelled) return
         setConfig(null)
         setLoadError(isDeAiSkillConfigCorruptError(error) ? "技能库配置文件损坏" : "技能库加载失败")
       })
@@ -110,8 +111,8 @@ export function SkillLibrarySidebarPanel() {
       setConfig(nextConfig)
       setSelectedSkillId(nextSelectedSkillId)
       setMessage("已保存")
-    } catch {
-      setMessage("技能库保存失败")
+    } catch (err) {
+      logger.warn("SkillLibraryView", "saveDeAiSkillConfig sidebar failed", { error: toErrorMessage(err) }); setMessage("技能库保存失败")
     } finally {
       setSaving(false)
     }
@@ -290,8 +291,8 @@ export function SkillLibraryView() {
       setDraftDirty(false)
       setSelectedSkillId(nextSelectedSkillId)
       setMessage("已保存")
-    } catch {
-      setMessage("技能库保存失败")
+    } catch (err) {
+      logger.warn("SkillLibraryView", "saveDeAiSkillConfig view failed", { error: toErrorMessage(err) }); setMessage("技能库保存失败")
     } finally {
       setSaving(false)
     }
@@ -370,8 +371,8 @@ export function SkillLibraryView() {
       setSelectedSkillId(resolveInitialSkillId(restored, selectedSkillId))
       setMessage("已从备份恢复")
       bumpDataVersion()
-    } catch {
-      setMessage("备份恢复失败")
+    } catch (err) {
+      logger.warn("SkillLibraryView", "restoreDeAiSkillConfigFromBackup failed", { error: toErrorMessage(err) }); setMessage("备份恢复失败")
     } finally {
       setSaving(false)
     }
@@ -391,8 +392,8 @@ export function SkillLibraryView() {
       setSelectedSkillId(resolveInitialSkillId(recreated, selectedSkillId))
       setMessage("已重新创建技能库配置")
       bumpDataVersion()
-    } catch {
-      setMessage("重新创建技能库配置失败")
+    } catch (err) {
+      logger.warn("SkillLibraryView", "recreateDeAiSkillConfig failed", { error: toErrorMessage(err) }); setMessage("重新创建技能库配置失败")
     } finally {
       setSaving(false)
     }

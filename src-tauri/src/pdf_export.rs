@@ -757,26 +757,32 @@ pub mod api {
         title: String,
         paragraphs: Vec<String>,
     ) -> Result<PdfExportReport, String> {
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-        let safe_target =
-            assert_export_path_outside_data_sections(Path::new(&project_path), Path::new(&target))
-                .map_err(|e| e.to_string())?;
-        crate::fs_scope::assert_path(&safe_target, crate::fs_scope::Access::Write)?;
+        crate::panic_guard::run_guarded_async("export_pdf", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+            let safe_target = assert_export_path_outside_data_sections(
+                Path::new(&project_path),
+                Path::new(&target),
+            )
+            .map_err(|e| e.to_string())?;
+            crate::fs_scope::assert_path(&safe_target, crate::fs_scope::Access::Write)?;
 
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("export_pdf", || {
-                let request = PdfExportRequest {
-                    project_root: PathBuf::from(&project_path),
-                    target: safe_target.to_string_lossy().to_string(),
-                    title,
-                    paragraphs,
-                    font_path: None,
-                };
-                super::export_pdf(&request).map_err(|e| e.to_string())
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::panic_guard::run_guarded("export_pdf", || {
+                    let request = PdfExportRequest {
+                        project_root: PathBuf::from(&project_path),
+                        target: safe_target.to_string_lossy().to_string(),
+                        title,
+                        paragraphs,
+                        font_path: None,
+                    };
+                    super::export_pdf(&request).map_err(|e| e.to_string())
+                })
             })
+            .await
+            .map_err(|e| format!("export_pdf blocking task join error: {e}"))?
         })
         .await
-        .map_err(|e| format!("export_pdf blocking task join error: {e}"))?
     }
 }
 

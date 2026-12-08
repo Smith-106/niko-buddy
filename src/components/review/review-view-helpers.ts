@@ -26,7 +26,7 @@ import {
   type DashboardIssueState,
 } from "@/lib/dashboard-issue-actions"
 import i18n from "@/i18n"
-import { todayStamp } from "@/lib/utils"
+import { logger, todayStamp, toErrorMessage } from "@/lib/utils"
 
 export type ReviewWikiState = ReturnType<typeof useWikiStore.getState>
 export type ReviewStoreState = ReturnType<typeof useReviewStore.getState>
@@ -124,7 +124,7 @@ export function useReviewProjectEffects(params: {
     let cancelled = false
     loadCognitionState(project.path)
       .then((s) => { if (!cancelled) setCognitionState(s) })
-      .catch(() => { if (!cancelled) setCognitionState(null) })
+      .catch((err) => { logger.warn("ReviewViewHelpers", "loadCognitionState failed", { error: toErrorMessage(err) }); if (!cancelled) setCognitionState(null) })
     return () => { cancelled = true }
   }, [novelMode, project, novelReviewResults, dataVersion])
 
@@ -139,7 +139,7 @@ export function useReviewProjectEffects(params: {
       .then((store) => {
         if (!cancelled) setBreakerStatus(getCircuitBreakerStatus(store, -0.6))
       })
-      .catch(() => { if (!cancelled) setBreakerStatus(null) })
+      .catch((err) => { logger.warn("ReviewViewHelpers", "loadEmotionLedger failed", { error: toErrorMessage(err) }); if (!cancelled) setBreakerStatus(null) })
     return () => { cancelled = true }
   }, [project?.path, novelMode, dataVersion])
 
@@ -151,7 +151,7 @@ export function useReviewProjectEffects(params: {
     let cancelled = false
     loadDashboardIssueState(project.path)
       .then((state) => { if (!cancelled) setIssueState(state) })
-      .catch(() => { if (!cancelled) setIssueState(createEmptyDashboardIssueState()) })
+      .catch((err) => { logger.warn("ReviewViewHelpers", "loadDashboardIssueState failed", { error: toErrorMessage(err) }); if (!cancelled) setIssueState(createEmptyDashboardIssueState()) })
     return () => { cancelled = true }
   }, [project?.path])
 
@@ -280,7 +280,7 @@ export async function appendWikiIndexAndLog(params: {
   const { pp, sectionHeader, entry, logLine } = params
   const indexPath = `${pp}/wiki/index.md`
   let indexContent = ""
-  try { indexContent = await readFile(indexPath) } catch { indexContent = "# Wiki Index\n" }
+  try { indexContent = await readFile(indexPath) } catch (err) { logger.warn("ReviewViewHelpers", "read wiki index.md failed, initializing", { error: toErrorMessage(err) }); indexContent = "# Wiki Index\n" }
   if (indexContent.includes(sectionHeader)) {
     indexContent = indexContent.replace(new RegExp(`(${sectionHeader}\n)`), `$1${entry}\n`)
   } else {
@@ -290,7 +290,7 @@ export async function appendWikiIndexAndLog(params: {
 
   const logPath = `${pp}/wiki/log.md`
   let logContent = ""
-  try { logContent = await readFile(logPath) } catch { logContent = "# Wiki Log\n" }
+  try { logContent = await readFile(logPath) } catch (err) { logger.warn("ReviewViewHelpers", "read wiki log.md failed, initializing", { error: toErrorMessage(err) }); logContent = "# Wiki Log\n" }
   await writeFileAtomic(logPath, logContent.trimEnd() + `\n${logLine}\n`)
 }
 
@@ -357,8 +357,8 @@ export async function resolveOpenPageAction(params: {
       useWikiStore.getState().setActiveView("wiki")
       opened = true
       break
-    } catch {
-      // 候选路径不存在属预期：继续试下一个
+    } catch (err) {
+      logger.warn("ReviewViewHelpers", "resolveOpenPageAction candidate unreadable", { path, error: toErrorMessage(err) })
     }
   }
   resolveItem(
@@ -384,8 +384,8 @@ export function exportReviewEvidenceChain(allReviewResults: NovelReviewResult[])
       pretty: true,
     })
     void navigator.clipboard?.writeText(exported.json)
-  } catch {
-    // soft — audit export only
+  } catch (err) {
+    logger.warn("ReviewViewHelpers", "exportReviewEvidenceChain failed", { error: toErrorMessage(err) })
   }
 }
 
