@@ -321,12 +321,14 @@ function WritingTextarea({
     }
   }, [selection, onSelectionAction, refreshSelection])
 
-  const triggerSelectionAction = useCallback((action: ChapterSelectionAction) => {
-    /* v8 ignore next */
-    if (!selection || !onSelectionAction) return
-    onSelectionAction(action, selection)
+  const triggerSelectionAction = useCallback((
+    action: ChapterSelectionAction,
+    activeSelection: ChapterBodySelection,
+    handler: (action: ChapterSelectionAction, selection: ChapterBodySelection) => void,
+  ) => {
+    handler(action, activeSelection)
     setToolbarPosition(null)
-  }, [selection, onSelectionAction])
+  }, [])
 
   const locateHint = useCallback((hint: InlineHintDiagnostic) => {
     const textarea = textareaRef.current
@@ -359,14 +361,14 @@ function WritingTextarea({
             disabled={selectionActionDisabled}
             className="rounded-full px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => triggerSelectionAction("polish")}
+            onClick={() => triggerSelectionAction("polish", selection, onSelectionAction)}
           >{t("editor.selectionToolbar.polish")}</button>
           <button
             type="button"
             disabled={selectionActionDisabled}
             className="rounded-full px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => triggerSelectionAction("de-ai")}
+            onClick={() => triggerSelectionAction("de-ai", selection, onSelectionAction)}
             aria-label={t("editor.selectionToolbar.deAi")}
           >
             {t("editor.selectionToolbar.deAi")}
@@ -598,10 +600,7 @@ function getTextareaSelectionToolbarPosition(
   start: number,
   end: number,
 ): FloatingToolbarPosition | null {
-  const text = textarea.value.slice(start, end)|| "\u200b"
-  /* v8 ignore start */
-  if (!text) return null
-  /* v8 ignore stop */
+  const text = textarea.value.slice(start, end) || "\u200b"
 
   const style = window.getComputedStyle(textarea)
   const mirror = document.createElement("div")

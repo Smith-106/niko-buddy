@@ -117,19 +117,19 @@ describe("ReferenceMention", () => {
 
   it("renders colored chips for resolved references", () => {
     renderMention("让@林墨，出场；@北境 是背景")
-    expect(screen.getByText("角色 · 林墨")).toBeInTheDocument()
-    expect(screen.getByText("角色 · 北境")).toBeInTheDocument()
+    expect(screen.getByText("chat.reference.kind.character · 林墨")).toBeInTheDocument()
+    expect(screen.getByText("chat.reference.kind.character · 北境")).toBeInTheDocument()
   })
 
   it("renders chapter chip with green style", () => {
     renderMention("回顾@第3章")
-    expect(screen.getByText("章节 · 第3章")).toBeInTheDocument()
+    expect(screen.getByText("chat.reference.kind.chapter · 第3章")).toBeInTheDocument()
   })
 
   it("removes chip via delete button", () => {
     const onRemoveToken = vi.fn()
     renderMention("让@林墨，出场", onRemoveToken)
-    fireEvent.click(screen.getByLabelText("移除引用"))
+    fireEvent.click(screen.getByLabelText("chat.reference.remove"))
     expect(onRemoveToken).toHaveBeenCalledWith("@林墨")
   })
 
@@ -170,7 +170,7 @@ describe("ReferenceMention", () => {
 
   it("普通 token（无 kind）→ 角色样式兜底", () => {
     renderMention("让@林墨，出场")
-    expect(screen.getByText("角色 · 林墨")).toBeInTheDocument()
+    expect(screen.getByText("chat.reference.kind.character · 林墨")).toBeInTheDocument()
   })
 
   it("查询无候选命中 → 下拉关闭", async () => {
@@ -207,7 +207,7 @@ describe("ReferenceMention", () => {
     expect(onRemoveToken).toHaveBeenCalledWith("让@林墨二号")
     // chip 展开按钮（无可见副作用，仅状态切换）
     renderMention("让@林墨，出场")
-    fireEvent.click(screen.getByText("角色 · 林墨"))
+    fireEvent.click(screen.getByText("chat.reference.kind.character · 林墨"))
   })
 
   it("精确匹配与别名匹配参与打分（scoreForQuery 全分支）", async () => {

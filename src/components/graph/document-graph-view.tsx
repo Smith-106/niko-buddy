@@ -39,7 +39,6 @@ import {
 } from "./document-graph-sections"
 
 function graphNodeLabel(nodes: GraphNode[], id: string): string {
-  /* v8 ignore next */
   return nodes.find((node) => node.id === id)?.label ?? id
 }
 
@@ -81,7 +80,6 @@ function buildDocumentGraphLabels(t: TFunction): DocumentGraphLabels {
 /** 管理文档图谱的分组、筛选、排序、分页与跨页编辑跳转状态。 */
 function useDocumentGraphState(nodes: GraphNode[], edges: GraphEdge[], editingNode: GraphNode | null) {
   const groups = useMemo(() => groupGraphDocumentNodes(nodes), [nodes])
-  /* v8 ignore next */
   const [activeGroupTitle, setActiveGroupTitle] = useState(groups[0]?.title ?? "")
   const [selectedNodeType, setSelectedNodeType] = useState("all")
   const [selectedRiskState, setSelectedRiskState] = useState("all")
@@ -113,8 +111,7 @@ function useDocumentGraphState(nodes: GraphNode[], edges: GraphEdge[], editingNo
   useEffect(() => {
     if (groups.length === 0) return
     if (!groups.some((group) => group.title === activeGroupTitle)) {
-      /* v8 ignore next */
-      setActiveGroupTitle(groups[0]?.title ?? "")
+      setActiveGroupTitle(groups[0].title)
     }
   }, [activeGroupTitle, groups])
   useEffect(() => {

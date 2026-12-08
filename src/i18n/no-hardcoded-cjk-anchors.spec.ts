@@ -78,9 +78,29 @@ const ANCHOR_FILES = [
   "src/components/novel/module-heatmap-chrome.tsx",
   "src/components/novel/subgate-alerts-section.tsx",
   "src/components/settings/sections/webhook-section.tsx",
+  "src/components/novel/world-library-helpers.ts",
+  "src/components/novel/antigravity-acp-view-helpers.ts",
+  "src/components/novel/foreshadowing-panel.tsx",
+  "src/components/novel/use-main-control-deep-output.ts",
+  "src/components/novel/story-simulation/use-simulation-actions.ts",
+  "src/components/novel/story-simulation/simulation-run-helpers.ts",
+  "src/components/novel/use-main-control-run-actions.ts",
+  "src/components/novel/main-control-view.tsx",
+  "src/components/review/review-view-helpers.ts",
+  "src/components/review/review-view.tsx",
+  "src/components/error-boundary.tsx",
+  "src/components/settings/sections/feedback-section.tsx",
+  "src/components/chat/chat-panel-draft-actions.ts",
+  "src/components/layout/use-preview-chapter-lifecycle.ts",
+  "src/components/review/review-section-panels.tsx",
+  "src/components/chat/reference-mention.tsx",
+  "src/components/novel/book-analysis-input-dialog.tsx",
+  "src/components/review/review-action-panels.tsx",
+  "src/components/novel/evidence-gate-card.tsx",
+  "src/components/novel/book-analysis-style-card.tsx",
 ] as const
 
-const MAX_CJK_COMPONENT_FILES = 164
+const MAX_CJK_COMPONENT_FILES = 144
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/
 const CJK_UNICODE_ESCAPE_RE = /\\u(?:4[eEfF][0-9a-fA-F]{2}|[5-8][0-9a-fA-F]{3}|9[0-9a-fA-F]{3})/
@@ -452,6 +472,45 @@ const WAVE29_I18N_KEYS = [
   "novel.subgateAlerts.loading",
 ] as const
 
+const WAVE30_I18N_KEYS = [
+  "novel.worldLibrary.corruptBlueprint",
+  "storySimulation.noConflictActions",
+  "settings.feedback.submitted",
+  "settings.feedback.description",
+  "settings.feedback.other",
+  "settings.feedback.privacyHint",
+  "chat.draftAcceptedSaved",
+  "chat.draftAcceptedIngestFailed",
+  "chat.draftAcceptedNoModel",
+  "chat.draftRejected",
+  "preview.lifecycle.adoptionCommittedFallback",
+  "preview.lifecycle.adoptionUnconfirmedFallback",
+  "preview.lifecycle.chapterTreeRefreshFailedPrefix",
+  "preview.lifecycle.leaveFlushFailedPrefix",
+  "preview.lifecycle.pendingTitleRetained",
+  "preview.lifecycle.readErrorRetainedSuffix",
+  "review.dimensionScore",
+  "review.compareRewrite",
+  "chat.reference.kind.character",
+  "chat.reference.kind.chapter",
+  "chat.reference.kind.setting",
+  "chat.reference.kind.fallback",
+  "bookAnalysis.selectFileFailed",
+  "bookAnalysis.browse",
+  "bookAnalysis.largeNovelTip",
+  "novel.evidenceGate.blockedBanner",
+  "novel.evidenceGate.gateConsistency",
+  "novel.evidenceGate.gateAntiAi",
+  "novel.evidenceGate.gateQuality",
+  "novel.evidenceGate.evidenceCount",
+  "novel.evidenceGate.eventCoverage",
+  "novel.evidenceGate.promptLineage",
+  "bookAnalysis.styleCard.emptyHint",
+  "bookAnalysis.styleCard.disableBtn",
+  "bookAnalysis.styleCard.collapseDetails",
+  "bookAnalysis.styleCard.expandDetails",
+] as const
+
 function assertKeysSynchronized(keys: readonly string[]) {
   const zh = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/zh.json"), "utf8")) as Record<string, unknown>
   const en = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/en.json"), "utf8")) as Record<string, unknown>
@@ -494,6 +553,10 @@ describe("A-08 i18n hardcoded CJK anchor guard", () => {
 
   it("keeps Wave 29 zh.json / en.json keys synchronized with zero CJK in en.json", () => {
     assertKeysSynchronized(WAVE29_I18N_KEYS)
+  })
+
+  it("keeps Wave 30 zh.json / en.json keys synchronized with zero CJK in en.json", () => {
+    assertKeysSynchronized(WAVE30_I18N_KEYS)
   })
 
   it("ratchets src/components files containing non-comment CJK literals", () => {

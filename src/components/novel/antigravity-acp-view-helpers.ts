@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Niko Buddy Contributors. MIT License.
 // SPDX-License-Identifier: MIT
 
+import i18n from "@/i18n"
 import type { AcpPendingPermission, LocalMcpStaleReason } from "@/lib/antigravity-acp-client"
 import { parseChapterOrdinal } from "@/lib/novel"
 
@@ -97,7 +98,8 @@ export function extractPermissionRawInput(perm: AcpPendingPermission): string | 
 export function inferDraftChapterName(
   text: string,
   fallbackNextChapter: number,
-  formatDefaultChapter: (chapter: number) => string = (chapter) => `第${chapter}章`,
+  formatDefaultChapter: (chapter: number) => string = (chapter) =>
+    i18n.t("dashboard.section.chapterOrdinal", { chapter }),
 ): string {
   const firstLines = text.split(/\r?\n/).slice(0, 8)
   for (const rawLine of firstLines) {

@@ -117,7 +117,7 @@ export async function restoreInterviewAgentsFromStorage(
       }
     }
   } catch (err) {
-    console.error("恢复 agent 状态失败:", err);
+    console.error("Failed to restore agent state:", err);
   }
 }
 
@@ -409,7 +409,7 @@ export async function executeDraftGeneration(params: {
       snapshotState: params.lastSimulationStateRef.current,
       agents: params.lastAgentsRef.current,
       setSavedResults: params.setSavedResults,
-      errorLogLabel: "更新推演结果草稿失败:",
+      errorLogLabel: "Failed to update simulation result draft:",
     });
   } catch (err) {
     if (ac.signal.aborted) {

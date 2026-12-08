@@ -23,6 +23,38 @@ import {
 } from "./canon-backfill"
 import { normalizeChapterSnapshot } from "./chapter-snapshot-normalize"
 
+const opsOverride = vi.hoisted(() => ({
+  episodeOps: null as CanonDualWriteOp[] | null,
+  emptyDrafts: false,
+}))
+
+vi.mock("./canon-backfill-ops", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./canon-backfill-ops")>()
+  return {
+    ...actual,
+    buildEpisodeBackfillOps: async (
+      ...args: Parameters<typeof actual.buildEpisodeBackfillOps>
+    ) => {
+      if (opsOverride.episodeOps !== null) {
+        return opsOverride.episodeOps
+      }
+      return actual.buildEpisodeBackfillOps(...args)
+    },
+    buildWorldFactDrafts: async (
+      ...args: Parameters<typeof actual.buildWorldFactDrafts>
+    ) => {
+      if (opsOverride.emptyDrafts) return []
+      return actual.buildWorldFactDrafts(...args)
+    },
+    buildModalityDrafts: async (
+      ...args: Parameters<typeof actual.buildModalityDrafts>
+    ) => {
+      if (opsOverride.emptyDrafts) return []
+      return actual.buildModalityDrafts(...args)
+    },
+  }
+})
+
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }))
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
@@ -703,5 +735,97 @@ describe("canon-backfill coverage", () => {
       embeddingConfig: { enabled: true, endpoint: "http://e", apiKey: "k", model: "m" },
     })
     expect(actRes.activated).toBe(true)
+  })
+})
+
+describe("canon-backfill (Wave 30 branch coverage)", () => {
+  it("覆盖 promoteBackfilledChapterEpisodes 缺省 entity_id/id/digest 与非法 chapter_number 回退，以及 ops 为空 no-facts 分支", async () => {
+    const snapJson = JSON.stringify({
+      chapterId: "chapter-2",
+      chapterNumber: 2,
+      newCanonFacts: ["林澈:位于:雾港"],
+    })
+    const promoteSpy = vi.spyOn(PromotionBridge, "promote").mockResolvedValue({
+      ok: true,
+    } as unknown as Awaited<ReturnType<typeof PromotionBridge.promote>>)
+    vi.spyOn(PromotionBridge, "promotionAudit").mockResolvedValue({
+      consistent: true,
+      recordWithoutEntry: [],
+      entryWithoutRecord: [],
+    } as unknown as Awaited<ReturnType<typeof PromotionBridge.promotionAudit>>)
+    vi.spyOn(CanonGraphClient, "queryEpisodesByChapter").mockResolvedValue({
+      episodes: [],
+      total: 0,
+      max_revision: 0,
+    })
+
+    const deps: CanonBackfillDeps = {
+      listSnapshotsDir: async () => [
+        { name: "002.snapshot.json", path: `${PROJECT}/.novel/snapshots/002.snapshot.json`, is_dir: false },
+      ],
+      readSnapshotText: async () => snapJson,
+      dualWrite: makeMockDualWrite(),
+      queryExistingEdges: async () => [],
+    }
+
+    try {
+      // 1) candidateKeys 非空但 buildBackfillOps 产出 0 条 -> L637 status="no-facts"
+      opsOverride.episodeOps = []
+      opsOverride.emptyDrafts = true
+      const emptyOpsReport = await backfillCanonHistory(deps, PROJECT)
+      expect(emptyOpsReport.perChapter[0]?.status).toBe("no-facts")
+
+      // 2) episode 缺失 id/entity_id、非法 chapter_number=0、有/无 digest -> L545/L552/L553/L563/L573
+      opsOverride.episodeOps = [
+        {
+          digest: "abcdef0123456789ffff",
+          content: {},
+          legacyPayload: {},
+          canonPayload: {
+            kind: "episode",
+            episode: {
+              id: "",
+              entity_id: undefined,
+              chapter_number: 0,
+            } as unknown as Extract<CanonDualWriteOp["canonPayload"], { kind: "episode" }>["episode"],
+          },
+        },
+        {
+          digest: "",
+          content: {},
+          legacyPayload: {},
+          canonPayload: {
+            kind: "episode",
+            episode: {
+              id: "   ",
+              entity_id: "ch2-custom",
+              chapter_number: 2,
+            } as unknown as Extract<CanonDualWriteOp["canonPayload"], { kind: "episode" }>["episode"],
+          },
+        },
+      ]
+      opsOverride.emptyDrafts = true
+      const report = await backfillCanonHistory(deps, PROJECT)
+      expect(report.perChapter[0]?.status).toBe("backfilled")
+      expect(promoteSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          chapterId: "ch0",
+          chapterNumber: 2,
+          entity: "ch2-ep-abcdef012345",
+          contentDigestPrefix: "abcdef0123456789",
+        }),
+      )
+      expect(promoteSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          chapterId: "ch2-custom",
+          chapterNumber: 2,
+          entity: "ch2-custom",
+          contentDigestPrefix: undefined,
+        }),
+      )
+    } finally {
+      opsOverride.episodeOps = null
+      opsOverride.emptyDrafts = false
+    }
   })
 })

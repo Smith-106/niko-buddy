@@ -60,12 +60,12 @@ export function ReviewViewHeader(props: {
               variant="outline"
               size="sm"
               data-testid="export-evidence-chain"
-              title={t("review.copyEvidenceTitle", { defaultValue: "复制审稿依据 JSON（仅用于核查，不影响采纳）" })}
+              title={t("review.copyEvidenceTitle")}
               disabled={props.allReviewResults.length === 0}
               onClick={props.onExportEvidence}
             >
               <Copy className="mr-1 h-3 w-3" />
-              {t("review.copyEvidence", { defaultValue: "复制审稿依据" })}
+              {t("review.copyEvidence")}
             </Button>
             <Button
               variant="outline"
@@ -140,7 +140,10 @@ export function ReviewTopStatusBlocks(props: {
         <div className="m-3 rounded-md border bg-muted/30 p-3 text-sm">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-foreground">
-              {SIX_REVIEW_DIMENSIONS[props.dimensionKey].label}评分：{props.selectedDimensionResult.score}
+              {t("review.dimensionScore", {
+                label: SIX_REVIEW_DIMENSIONS[props.dimensionKey].label,
+                score: props.selectedDimensionResult.score,
+              })}
             </span>
             <span className="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground">
               {props.selectedDimensionResult.status}
@@ -211,7 +214,7 @@ export function ReviewEmptyState(props: {
         className="mt-2 text-foreground"
         onClick={props.onContinueWriting}
       >
-        {t("review.continueWriting", { defaultValue: "继续写作" })}
+        {t("review.continueWriting")}
       </Button>
     </div>
   )
@@ -253,12 +256,12 @@ export function ReviewItemsQueueSection(props: {
         <div className="flex items-center gap-2" data-testid="review-batch-bar">
           {props.pending.length > 0 && (
             <Button size="sm" variant="outline" data-testid="review-batch-accept" onClick={props.onBatchAccept}>
-              {t("review.batchAccept", { defaultValue: `一键采纳全部 (${props.pending.length})` })}
+              {t("review.batchAccept", { count: props.pending.length })}
             </Button>
           )}
           {props.lastBatchIds && (
             <Button size="sm" variant="ghost" data-testid="review-batch-undo" onClick={props.onBatchUndo}>
-              {t("review.batchUndo", { defaultValue: "撤销上次批量" })}
+              {t("review.batchUndo")}
             </Button>
           )}
         </div>

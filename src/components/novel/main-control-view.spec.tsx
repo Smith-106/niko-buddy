@@ -1359,7 +1359,7 @@ describe("W5 增补：回放确认与计划读盘", () => {
       fireEvent.click(screen.getByTestId("main-control-run"))
       await waitFor(() => expect(runMainControlAgent).toHaveBeenCalledTimes(1))
       expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining("读取第 12 章已保存计划失败"),
+        expect.stringContaining("Failed to load saved plan for chapter 12"),
         expect.anything(),
       )
       // 降级：不带计划原文，但章号仍从结构化来源透传

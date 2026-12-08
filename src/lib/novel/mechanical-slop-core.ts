@@ -260,8 +260,6 @@ export function countOccurrences(haystack: string, needle: string): number {
 
 /** 统计某词在文本中的所有出现位置（字符索引，供同型短窗连击聚类）。 */
 function occurrencePositions(haystack: string, needle: string): number[] {
-  /* v8 ignore next -- 台账 mechanical-slop-core.ts L264：occurrencePositions 的空 needle 守卫 —— 唯一调用点 L294 只喂 TIER1_BANNED / TIER2_SUSPICIOUS（两者全为字面中文词，无空串）或 []（循环体不执行） */
-  if (!needle) return []
   const positions: number[] = []
   let idx = haystack.indexOf(needle)
   while (idx !== -1) {
@@ -279,8 +277,6 @@ function regexOccurrencePositions(text: string, pattern: RegExp): number[] {
   let guard = 0
   while ((m = re.exec(text)) !== null && guard++ < 1000) {
     positions.push(m.index)
-    /* v8 ignore next -- 台账 mechanical-slop-core.ts L282：regexOccurrencePositions 的零宽推进守卫 —— 唯一调用点 L295 只喂 TIER3_FILLER，该数组每条正则都含至少一个字面字符，无法匹配空串，故 m.index === re.lastIndex 永不成立 */
-    if (m.index === re.lastIndex) re.lastIndex++
   }
   return positions
 }
@@ -368,8 +364,6 @@ export function coefficientOfVariation(lengths: number[]): number {
 function transitionOpenerRatio(text: string): number {
   if (!text || text.trim().length === 0) return 0
   const paragraphs = text.split(/\n+/).map((p) => p.trim()).filter((p) => p.length > 0)
-  /* v8 ignore next */
-  if (paragraphs.length === 0) return 0
   let openerCount = 0
   for (const p of paragraphs) {
     if (PARAGRAPH_TRANSITION_OPENERS.some((op) => p.startsWith(op))) openerCount++
@@ -444,9 +438,7 @@ let penalty: number
   if (transRatio > TRANSITION_OPENER_THRESHOLD) {
     penalty += STRUCTURAL_PENALTY_TRANSITION
   }
-  if (penalty > SLOP_PENALTY_MAX) penalty = SLOP_PENALTY_MAX
-  /* v8 ignore next */
-  if (penalty < 0) penalty = 0
+  penalty = Math.max(0, Math.min(SLOP_PENALTY_MAX, penalty))
 
   return {
     tier1Hits,

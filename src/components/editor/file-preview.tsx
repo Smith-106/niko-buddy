@@ -19,7 +19,7 @@ import { getHtmlLang, getTextDirection } from "@/lib/language-metadata"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { FrontmatterPanel } from "@/components/editor/frontmatter-panel"
 import { useWikiStore } from "@/stores/wiki-store"
-import { MermaidDiagram, unwrapMermaidPre } from "@/components/mermaid-diagram"
+import { MermaidDiagram } from "@/components/mermaid-diagram"
 import { isTauri } from "@/lib/platform"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -256,12 +256,9 @@ function TextPreview({ filePath, content, label }: { filePath: string; content: 
             td: ({ children, ...props }) => (
               <td className="border border-border/60 px-3 py-1.5" {...props}>{children}</td>
             ),
-            pre: ({ children, ...props }) => {
-              const mermaid = unwrapMermaidPre(children)
-              /* v8 ignore next -- react-markdown v10 renders Mermaid through the code renderer. */
-              if (mermaid) return <>{mermaid}</>
-              return <pre dir="ltr" style={{ textAlign: "left" }} {...props}>{children}</pre>
-            },
+            pre: ({ children, ...props }) => (
+              <pre dir="ltr" style={{ textAlign: "left" }} {...props}>{children}</pre>
+            ),
             code: ({ className, children, ...props }) => {
               const lang = className?.replace("language-", "")
               const codeText = String(children).replace(/\n$/, "")

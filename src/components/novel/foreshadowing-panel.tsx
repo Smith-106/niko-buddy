@@ -169,8 +169,8 @@ export function ForeshadowingPanel({
         hasUnresolved={visibleBuckets.unresolved.length > 0}
         disabled={sync.saving || Boolean(sync.loadError) || !sync.store}
         atCapacity={atCapacity} rangeFrom={rangeFrom} rangeTo={rangeTo}
-        rangeFromLabel={t("novel.range.from", { defaultValue: "起" })}
-        rangeToLabel={t("novel.range.to", { defaultValue: "止" })}
+        rangeFromLabel={t("novel.range.from")}
+        rangeToLabel={t("novel.range.to")}
         t={t} onRunCleanupScan={cleanup.handleRunCleanupScan} onClickAdd={crud.handleClickAdd}
         onChangeRangeFrom={setRangeFrom} onChangeRangeTo={setRangeTo}
       />

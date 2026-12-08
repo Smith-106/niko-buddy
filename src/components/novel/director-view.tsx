@@ -19,42 +19,62 @@ export interface DirectorViewProps {
   projectId: string
 }
 
-/**
- * 60 号设计：开书导演主视图（C-glm 共识）— 显式启动门（D3）+ ideaInput 落盘（D4）。
- * MIG-001：阶段门输入改为从项目真实产物自动采集（world-blueprint store /
- * entities characters / wiki-outlines / snapshots），不再依赖手动 checkbox。
- */
-export function DirectorView({ projectId }: DirectorViewProps) {
-  const { t } = useTranslation()
-  const setActiveView = useWikiStore((s) => s.setActiveView)
-  const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
-  const setFileTree = useWikiStore((s) => s.setFileTree)
-  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
-  // J05-02/F-010：Director 接入六态模型健康，LLM 不可用时 CTA 禁用+本地写作分流
-  const llmConfig = useWikiStore((s) => s.llmConfig)
-  const project = useWikiStore((s) => s.project)
-  const llmHealth = assessLlmHealth(llmConfig)
-  const llmBlocked = !llmHealth.canWrite
+type RunLogEntry = { t: number; level: "info" | "success" | "error"; text: string }
+type RunLogLevel = "all" | RunLogEntry["level"]
+type AppendLogFn = (level: RunLogEntry["level"], text: string) => void
+
+const AUTO_MARK_ITEMS = [
+  ["worldComplete", "directorPanel.markWorld"],
+  ["protagonistNamed", "directorPanel.markProtagonist"],
+  ["antagonistNamed", "directorPanel.markAntagonist"],
+  ["frameworkChosen", "directorPanel.markFramework"],
+  ["volumesPlanned", "directorPanel.markVolumes"],
+] as const
+
+const RUNLOG_LEVELS = ["all", "info", "success", "error"] as const
+
+const RUNLOG_LEVEL_LABELS: Record<RunLogLevel, string> = {
+  all: "全部",
+  info: "信息",
+  success: "成功",
+  error: "失败",
+}
+
+async function createNextLocalChapter(projectPath: string, ideaTitle: string): Promise<string> {
+  // 章节规范路径为 wiki/chapters/chapter-NNN.md，与知识树/扫描器/正文编辑器同源
+  const chaptersDir = `${projectPath}/wiki/chapters`
+  await createDirectory(chaptersDir)
+  // 若已有章节则追加下一章号，不覆盖已有正文
+  let num = 1
+  let chapterPath = `${chaptersDir}/chapter-001.md`
+  while ((await fileExists(chapterPath)) && num < 999) {
+    num += 1
+    chapterPath = `${chaptersDir}/chapter-${String(num).padStart(3, "0")}.md`
+  }
+  const title = ideaTitle.trim() || `第${num}章`
+  const escapedTitle = title.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
+  // 规范章节 frontmatter（type / chapter_number / title / chapter_status）——Draft-first 本地正文，不走 LLM
+  const content = [
+    "---",
+    "type: chapter",
+    `chapter_number: ${num}`,
+    `title: "${escapedTitle}"`,
+    "chapter_status: draft",
+    "---",
+    "",
+    `# ${title}`,
+    "",
+    "",
+  ].join("\n")
+  await writeFileAtomic(chapterPath, content)
+  return chapterPath
+}
+
+function useDirectorPersistence(projectId: string, onIdeaUpdated: () => void) {
   const [persisted, setPersisted] = useState<DirectorPersistedFile | null>(null)
   const [started, setStarted] = useState(false)
-  const [gap, setGap] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
   const [snapshot, setSnapshot] = useState<DirectorSnapshot | null>(null)
-  // B 范围：推进＝生成→出口门→推进，面板要看得见「现在在做什么」与「生成了什么」。
-  const [progress, setProgress] = useState<DirectorPanelProgress>({ status: "idle", artifacts: null })
   const [artifacts, setArtifacts] = useState<DirectorStageArtifacts>({})
-  // 终止推演：在途推进的 AbortController（仅 advance 接 signal，长 LLM 可真中断）。
-  const [advanceCtl, setAdvanceCtl] = useState<AbortController | null>(null)
-  // 调度运行记录：本视图真实推进事件（开始/成功/失败/终止/重试/骨架），级别+折叠。
-  const [runLog, setRunLog] = useState<Array<{ t: number; level: "info" | "success" | "error"; text: string }>>([])
-  const [logOpen, setLogOpen] = useState(false)
-  // PAT-U5（ISS-20260712-006 batch-2）：折叠触发点补 aria-controls + region。
-  const runlogPanelId = useId()
-  const [logLevel, setLogLevel] = useState<"all" | "info" | "success" | "error">("all")
-  const appendLog = useCallback((level: "info" | "success" | "error", text: string) => {
-    setRunLog((prev) => [...prev.slice(-29), { t: Date.now(), level, text }])
-  }, [])
-  const filteredLog = runLog.filter((e) => logLevel === "all" || e.level === logLevel)
 
   useEffect(() => {
     let cancelled = false
@@ -73,44 +93,18 @@ export function DirectorView({ projectId }: DirectorViewProps) {
     }
   }, [projectId])
 
-  const ideaInput = persisted?.ideaInput ?? { title: "", genre: "", coreConflict: "" }
-
-  const updateIdea = (patch: Partial<DirectorIdeaInput>) => {
-    /* v8 ignore next -- 台账 director-view.tsx L76（updateIdea）：渲染在 L252 `if (!started || !persisted)` 提前返回之后，无 persisted 时本组件的按钮/输入框一律不渲染 */
-    if (!persisted) return
-    const next = { ...persisted.ideaInput, ...patch }
-    const file = { ...persisted, ideaInput: next }
-    setPersisted(file)
-    void saveDirectorIdeaInput(projectId, next).catch((err) => { logger.warn("director-view", "saveDirectorIdeaInput failed", { projectId, error: toErrorMessage(err) }) })
-    setGap(null)
-  }
-
-  const handleStart = useCallback(async () => {
-    setBusy(true)
-    try {
-      const file: DirectorPersistedFile = {
-        fileVersion: 1,
-        state: createDirectorPipeline(),
-        ideaInput: { title: "", genre: "", coreConflict: "" },
-      }
-      await saveDirectorPersisted(projectId, file)
-      setPersisted(file)
-      setStarted(true)
-      setGap(null)
-    } finally {
-      setBusy(false)
-    }
-  }, [projectId])
-
   const refreshSnapshot = useCallback(async () => {
-    /* v8 ignore next -- 台账 director-view.tsx L102（refreshSnapshot）：渲染在 L252 `if (!started || !persisted)` 提前返回之后，无 persisted 时本组件的按钮/输入框一律不渲染 */
+    /* v8 ignore next -- 台账 director-view.tsx L102（refreshSnapshot）：渲染在 `if (!started || !persisted)` 提前返回之后，无 persisted 时本组件的按钮/输入框一律不渲染 */
     if (!persisted) return
     const snap = await collectProjectSnapshot(projectId, persisted.ideaInput)
     setSnapshot(snap)
   }, [persisted, projectId])
 
   const refreshArtifacts = useCallback(async () => {
-    const stages = await loadStageArtifacts(projectId).catch((err) => { logger.warn("director-view", "loadStageArtifacts fallback empty", { projectId, error: toErrorMessage(err) }); return {} as DirectorStageArtifacts })
+    const stages = await loadStageArtifacts(projectId).catch((err) => {
+      logger.warn("director-view", "loadStageArtifacts fallback empty", { projectId, error: toErrorMessage(err) })
+      return {} as DirectorStageArtifacts
+    })
     setArtifacts(stages)
     return stages
   }, [projectId])
@@ -121,17 +115,49 @@ export function DirectorView({ projectId }: DirectorViewProps) {
     void refreshArtifacts()
   }, [persisted, refreshSnapshot, refreshArtifacts])
 
+  const updateIdea = (patch: Partial<DirectorIdeaInput>) => {
+    /* v8 ignore next -- 台账 director-view.tsx L76（updateIdea）：渲染在 `if (!started || !persisted)` 提前返回之后，无 persisted 时本组件的按钮/输入框一律不渲染 */
+    if (!persisted) return
+    const next = { ...persisted.ideaInput, ...patch }
+    setPersisted({ ...persisted, ideaInput: next })
+    void saveDirectorIdeaInput(projectId, next).catch((err) => {
+      logger.warn("director-view", "saveDirectorIdeaInput failed", { projectId, error: toErrorMessage(err) })
+    })
+    onIdeaUpdated()
+  }
+
+  return { persisted, setPersisted, started, setStarted, snapshot, artifacts, refreshSnapshot, refreshArtifacts, updateIdea }
+}
+
+interface UseDirectorAdvanceArgs {
+  projectId: string
+  llmConfig: ReturnType<typeof useWikiStore.getState>["llmConfig"]
+  persisted: DirectorPersistedFile | null
+  artifacts: DirectorStageArtifacts
+  setPersisted: (file: DirectorPersistedFile) => void
+  setBusy: (busy: boolean) => void
+  setGap: (gap: string | null) => void
+  setProgress: (progress: DirectorPanelProgress) => void
+  refreshArtifacts: () => Promise<DirectorStageArtifacts>
+  refreshSnapshot: () => Promise<void>
+  appendLog: AppendLogFn
+}
+
+function useDirectorAdvance({
+  projectId, llmConfig, persisted, artifacts, setPersisted, setBusy, setGap, setProgress, refreshArtifacts, refreshSnapshot, appendLog,
+}: UseDirectorAdvanceArgs) {
+  const { t } = useTranslation()
+  // 终止推演：在途推进的 AbortController（仅 advance 接 signal，长 LLM 可真中断）。
+  const [advanceCtl, setAdvanceCtl] = useState<AbortController | null>(null)
+
   const handleAdvance = useCallback(async () => {
-    /* v8 ignore next -- 台账 director-view.tsx L120（handleAdvance）：渲染在 L252 `if (!started || !persisted)` 提前返回之后，无 persisted 时本组件的按钮/输入框一律不渲染 */
+    /* v8 ignore next -- 台账 director-view.tsx L120（handleAdvance）：渲染在 `if (!started || !persisted)` 提前返回之后，无 persisted 时本组件的按钮/输入框一律不渲染 */
     if (!persisted) return
     // 批次二·9：立意阶段必填项缺失时直接告诉作者缺什么，不去跑管线换回「未检测到项目实体」这类误导报错。
     if (persisted.state.currentPhase === "idea") {
       const missing = missingIdeaFields(persisted.ideaInput, t)
       if (missing.length > 0) {
-        const msg = t("directorPanel.ideaMissing", {
-          defaultValue: "请先填写：{{fields}}",
-          fields: missing.join("、"),
-        })
+        const msg = t("directorPanel.ideaMissing", { defaultValue: "请先填写：{{fields}}", fields: missing.join("、") })
         appendLog("info", msg)
         setGap(msg)
         return
@@ -141,15 +167,12 @@ export function DirectorView({ projectId }: DirectorViewProps) {
     setAdvanceCtl(ctl)
     setBusy(true)
     setGap(null)
-    setProgress({ status: "generating", artifacts: artifacts, error: null })
+    setProgress({ status: "generating", artifacts, error: null })
     appendLog("info", "开始推进当前阶段")
     try {
       const journal = buildStageJournalRuntime(projectId, true)
-      // 门校验阶段先亮出来（生成结束后由 outcome 覆盖）——长任务也要有可见进度。
       const outcome = await advanceDirectorAutomatically(projectId, persisted.state, persisted.ideaInput, {
-        llmConfig,
-        journal,
-        signal: ctl.signal,
+        llmConfig, journal, signal: ctl.signal,
       })
       const file = { ...persisted, state: outcome.state }
       await saveDirectorPersisted(projectId, file)
@@ -173,25 +196,340 @@ export function DirectorView({ projectId }: DirectorViewProps) {
       if (ctl.signal.aborted) {
         appendLog("info", "已终止本次推进")
         setGap(t("directorPanel.terminated", { defaultValue: "已终止本次推进，管线状态保持不变。" }))
-        setProgress({ status: "idle", artifacts: artifacts, error: null })
+        setProgress({ status: "idle", artifacts, error: null })
       } else {
         const msg = e instanceof Error ? e.message : String(e)
         appendLog("error", `推进异常：${msg}`)
         setGap(msg)
-        setProgress({ status: "failed", artifacts: artifacts, error: msg })
+        setProgress({ status: "failed", artifacts, error: msg })
       }
     } finally {
       setAdvanceCtl(null)
       setBusy(false)
     }
-  }, [artifacts, llmConfig, persisted, projectId, refreshArtifacts, refreshSnapshot, appendLog, t])
+  }, [artifacts, llmConfig, persisted, projectId, refreshArtifacts, refreshSnapshot, appendLog, setBusy, setGap, setPersisted, setProgress, t])
 
   const handleTerminate = useCallback(() => {
     advanceCtl?.abort()
   }, [advanceCtl])
 
+  return { advanceCtl, handleAdvance, handleTerminate }
+}
+
+interface DirectorLlmBlockedActionsProps {
+  busy: boolean
+  testIdSuffix: string
+  iconClassName: string
+  containerClassName: string
+  onLocalWrite: () => void
+  onUseAntigravityAcp: () => void
+  onConfigureLlm: () => void
+}
+
+function DirectorLlmBlockedActions({
+  busy, testIdSuffix, iconClassName, containerClassName, onLocalWrite, onUseAntigravityAcp, onConfigureLlm,
+}: DirectorLlmBlockedActionsProps) {
+  const { t } = useTranslation()
+  return (
+    <div className={containerClassName}>
+      <Button size="sm" variant="default" data-testid={`director-local-write${testIdSuffix}`} disabled={busy} onClick={onLocalWrite}>
+        <PenLine className={iconClassName} />
+        {t("directorPanel.localWrite", { defaultValue: "继续本地写作" })}
+      </Button>
+      <Button size="sm" variant="outline" data-testid={`director-use-antigravity-acp${testIdSuffix}`} onClick={onUseAntigravityAcp}>
+        {t("directorPanel.useAntigravityAcp", { defaultValue: "使用 Antigravity (ACP)" })}
+      </Button>
+      <Button size="sm" variant="outline" data-testid={`director-configure-llm${testIdSuffix}`} onClick={onConfigureLlm}>
+        <SettingsIcon className={iconClassName} />
+        {t("directorPanel.configureLlm", { defaultValue: "立即配置模型" })}
+      </Button>
+    </div>
+  )
+}
+
+interface DirectorHeroViewProps {
+  busy: boolean
+  llmBlocked: boolean
+  llmHealthLabel: string
+  onStart: () => void
+  onLocalWrite: () => void
+  onUseAntigravityAcp: () => void
+  onConfigureLlm: () => void
+}
+
+function DirectorHeroView({
+  busy, llmBlocked, llmHealthLabel, onStart, onLocalWrite, onUseAntigravityAcp, onConfigureLlm,
+}: DirectorHeroViewProps) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-4 p-8">
+      <Rocket className="h-10 w-10 text-primary" />
+      <h2 className="text-lg font-semibold">{t("directorPanel.heroTitle")}</h2>
+      <p className="max-w-md text-center text-sm text-muted-foreground">{t("directorPanel.heroDesc")}</p>
+      {/* J05-04/F-010：LLM 不可用时，开书管线 CTA 禁用 + 本地写作分流 */}
+      {llmBlocked ? (
+        <div className="flex max-w-md flex-col items-center gap-3 rounded-lg border border-warning/40 bg-warning/10 p-4" data-testid="director-llm-blocked">
+          <p className="text-sm font-medium text-warning-foreground">{llmHealthLabel}</p>
+          <p className="text-center text-xs text-muted-foreground">
+            {t("directorPanel.llmBlockedHint", { defaultValue: "AI 开书管线需要模型服务。你仍然可以跳过 AI、直接创建第一章手工写作。" })}
+          </p>
+          <DirectorLlmBlockedActions
+            busy={busy}
+            testIdSuffix=""
+            iconClassName="mr-1 h-4 w-4"
+            containerClassName="flex flex-wrap justify-center gap-2"
+            onLocalWrite={onLocalWrite}
+            onUseAntigravityAcp={onUseAntigravityAcp}
+            onConfigureLlm={onConfigureLlm}
+          />
+        </div>
+      ) : (
+        <Button onClick={onStart} disabled={busy} data-testid="director-start">
+          <Play className="mr-1 h-4 w-4" />
+          {t("directorPanel.start")}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+function DirectorIdeaCard({
+  ideaInput,
+  onUpdateIdea,
+}: {
+  ideaInput: DirectorIdeaInput
+  onUpdateIdea: (patch: Partial<DirectorIdeaInput>) => void
+}) {
+  const { t } = useTranslation()
+  const ideaComplete =
+    ideaInput.title.trim() !== "" && ideaInput.genre.trim() !== "" && ideaInput.coreConflict.trim() !== ""
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border p-4">
+      <h3 className="text-sm font-semibold">{t("directorPanel.ideaTitle")}</h3>
+      <label htmlFor="director-idea-title" className="text-xs text-muted-foreground">{t("directorPanel.ideaTitleField")}</label>
+      <Input
+        id="director-idea-title"
+        value={ideaInput.title}
+        onChange={(e) => onUpdateIdea({ title: e.target.value })}
+        data-testid="director-idea-title"
+        placeholder={t("directorPanel.ideaTitlePlaceholder")}
+      />
+      <label htmlFor="director-idea-genre" className="text-xs text-muted-foreground">{t("directorPanel.ideaGenreField")}</label>
+      <Input
+        id="director-idea-genre"
+        value={ideaInput.genre}
+        onChange={(e) => onUpdateIdea({ genre: e.target.value })}
+        data-testid="director-idea-genre"
+        placeholder={t("directorPanel.ideaGenrePlaceholder")}
+      />
+      <label htmlFor="director-idea-conflict" className="text-xs text-muted-foreground">{t("directorPanel.ideaConflictField")}</label>
+      <Textarea
+        id="director-idea-conflict"
+        value={ideaInput.coreConflict}
+        onChange={(e) => onUpdateIdea({ coreConflict: e.target.value })}
+        data-testid="director-idea-conflict"
+        placeholder={t("directorPanel.ideaConflictPlaceholder")}
+        rows={3}
+      />
+      {!ideaComplete ? (
+        <p className="text-xs text-warning-foreground" data-testid="director-idea-hint">
+          {t("directorPanel.ideaHint")}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+function DirectorMarksCard({
+  snapshot,
+  busy,
+  onGenerateBlueprint,
+}: {
+  snapshot: DirectorSnapshot | null
+  busy: boolean
+  onGenerateBlueprint: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border p-4">
+      <h3 className="text-sm font-semibold">{t("directorPanel.marksTitle")}</h3>
+      <p className="text-xs text-muted-foreground">{t("directorPanel.autoCollectHint")}</p>
+      {AUTO_MARK_ITEMS.map(([key, labelKey]) => {
+        const ok = snapshot ? Boolean(snapshot[key]) : false
+        return (
+          <div key={key} className="flex items-center gap-2 text-sm" data-testid={`director-auto-${key}`}>
+            <span className={ok ? "text-success-foreground" : "text-muted-foreground"}>{ok ? "✓" : "○"}</span>
+            {t(labelKey)}
+          </div>
+        )
+      })}
+      <Button size="sm" variant="outline" data-testid="director-generate-blueprint" disabled={busy} onClick={onGenerateBlueprint}>
+        {t("directorPanel.generateBlueprint")}
+      </Button>
+    </div>
+  )
+}
+
+function DirectorRunLogSection({ runLog }: { runLog: RunLogEntry[] }) {
+  const { t } = useTranslation()
+  const [logOpen, setLogOpen] = useState(false)
+  const [logLevel, setLogLevel] = useState<RunLogLevel>("all")
+  // PAT-U5（ISS-20260712-006 batch-2）：折叠触发点补 aria-controls + region。
+  const runlogPanelId = useId()
+  const filteredLog = runLog.filter((e) => logLevel === "all" || e.level === logLevel)
+  const title = t("directorPanel.runlogTitle", { defaultValue: "调度运行记录" })
+
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border p-3" data-testid="director-runlog">
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          data-testid="director-runlog-toggle"
+          aria-expanded={logOpen}
+          aria-controls={runlogPanelId}
+          onClick={() => setLogOpen((v) => !v)}
+          className="inline-flex min-h-6 items-center gap-1 text-sm font-semibold"
+        >
+          {logOpen ? "▾" : "▸"} {title}
+        </button>
+        {logOpen && (
+          <div className="ml-auto flex items-center gap-1" role="group" aria-label="级别筛选">
+            {RUNLOG_LEVELS.map((lv) => (
+              <button
+                key={lv}
+                type="button"
+                data-testid={`director-runlog-filter-${lv}`}
+                aria-pressed={logLevel === lv}
+                onClick={() => setLogLevel(lv)}
+                className={logLevel === lv ? "rounded border border-primary px-2 py-0.5 text-xs font-medium" : "rounded border px-2 py-0.5 text-xs text-muted-foreground"}
+              >
+                {RUNLOG_LEVEL_LABELS[lv]}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      {logOpen && (
+        <div id={runlogPanelId} role="region" aria-label={title}>
+          {filteredLog.length === 0 ? (
+            <p className="text-xs text-muted-foreground" data-testid="director-runlog-empty">暂无运行记录</p>
+          ) : (
+            <ol className="flex flex-col gap-1">
+              {filteredLog.map((entry, idx) => (
+                <li key={`${entry.t}-${idx}`} data-testid="director-runlog-item" data-level={entry.level} className="flex items-center gap-2 text-xs">
+                  <span className="text-muted-foreground">[{new Date(entry.t).toLocaleTimeString()}]</span>
+                  <span className={entry.level === "error" ? "text-destructive" : entry.level === "success" ? "text-success-foreground" : "text-foreground"}>
+                    {entry.text}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function DirectorLlmBlockedBanner({
+  llmHealthLabel,
+  busy,
+  onLocalWrite,
+  onUseAntigravityAcp,
+  onConfigureLlm,
+}: {
+  llmHealthLabel: string
+  busy: boolean
+  onLocalWrite: () => void
+  onUseAntigravityAcp: () => void
+  onConfigureLlm: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3" data-testid="director-llm-blocked-banner">
+      <div className="flex items-center gap-2 text-sm">
+        <span className="text-warning-foreground">●</span>
+        <span className="font-medium">{llmHealthLabel}</span>
+        <span className="text-xs text-muted-foreground">
+          {t("directorPanel.llmBlockedBanner", { defaultValue: "AI 开书与章节生成受限，本地写作仍可用" })}
+        </span>
+      </div>
+      <DirectorLlmBlockedActions
+        busy={busy}
+        testIdSuffix="-banner"
+        iconClassName="mr-1 h-3.5 w-3.5"
+        containerClassName="flex flex-wrap gap-2"
+        onLocalWrite={onLocalWrite}
+        onUseAntigravityAcp={onUseAntigravityAcp}
+        onConfigureLlm={onConfigureLlm}
+      />
+    </div>
+  )
+}
+
+function DirectorNextStepBar({ onGotoWriting, onGotoMainControl }: { onGotoWriting: () => void; onGotoMainControl: () => void }) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
+      <span className="text-xs text-muted-foreground">{t("directorPanel.nextStep")}</span>
+      <div className="flex items-center gap-2">
+        <Button size="sm" variant="default" data-testid="director-goto-writing" onClick={onGotoWriting}>
+          {t("directorPanel.gotoWriting", { defaultValue: "前往写作工作区" })}
+        </Button>
+        <Button size="sm" variant="outline" data-testid="director-goto-main-control" onClick={onGotoMainControl}>
+          {t("directorPanel.gotoMainControl", { defaultValue: "前往主控台" })}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * 60 号设计：开书导演主视图（C-glm 共识）— 显式启动门（D3）+ ideaInput 落盘（D4）。
+ * MIG-001：阶段门输入改为从项目真实产物自动采集（world-blueprint store /
+ * entities characters / wiki-outlines / snapshots），不再依赖手动 checkbox。
+ */
+export function DirectorView({ projectId }: DirectorViewProps) {
+  const { t } = useTranslation()
+  const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
+  const setFileTree = useWikiStore((s) => s.setFileTree)
+  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
+  // J05-02/F-010：Director 接入六态模型健康，LLM 不可用时 CTA 禁用+本地写作分流
+  const llmConfig = useWikiStore((s) => s.llmConfig)
+  const project = useWikiStore((s) => s.project)
+  const llmHealth = assessLlmHealth(llmConfig)
+  const llmBlocked = !llmHealth.canWrite
+  const [gap, setGap] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState<DirectorPanelProgress>({ status: "idle", artifacts: null })
+  const [runLog, setRunLog] = useState<RunLogEntry[]>([])
+  const appendLog = useCallback<AppendLogFn>((level, text) => {
+    setRunLog((prev) => [...prev.slice(-29), { t: Date.now(), level, text }])
+  }, [])
+  const clearGap = useCallback(() => setGap(null), [])
+  const { persisted, setPersisted, started, setStarted, snapshot, artifacts, refreshSnapshot, refreshArtifacts, updateIdea } =
+    useDirectorPersistence(projectId, clearGap)
+  const ideaInput = persisted?.ideaInput ?? { title: "", genre: "", coreConflict: "" }
+  const { advanceCtl, handleAdvance, handleTerminate } = useDirectorAdvance({
+    projectId, llmConfig, persisted, artifacts, setPersisted, setBusy, setGap, setProgress, refreshArtifacts, refreshSnapshot, appendLog,
+  })
+
+  const handleStart = useCallback(async () => {
+    setBusy(true)
+    try {
+      const file: DirectorPersistedFile = { fileVersion: 1, state: createDirectorPipeline(), ideaInput: { title: "", genre: "", coreConflict: "" } }
+      await saveDirectorPersisted(projectId, file)
+      setPersisted(file)
+      setStarted(true)
+      setGap(null)
+    } finally {
+      setBusy(false)
+    }
+  }, [projectId, setPersisted, setStarted])
+
   const handleRetry = useCallback(async () => {
-    /* v8 ignore next -- 台账 director-view.tsx L188（handleRetry）：渲染在 L252 `if (!started || !persisted)` 提前返回之后，无 persisted 时本组件的按钮/输入框一律不渲染 */
+    /* v8 ignore next -- 台账 director-view.tsx L188（handleRetry）：渲染在 `if (!started || !persisted)` 提前返回之后，无 persisted 时本组件的按钮/输入框一律不渲染 */
     if (!persisted) return
     setBusy(true)
     setGap(null)
@@ -200,15 +538,12 @@ export function DirectorView({ projectId }: DirectorViewProps) {
       const file = { ...persisted, state: retryDirector(persisted.state) }
       await saveDirectorPersisted(projectId, file)
       setPersisted(file)
-      setProgress({ status: "idle", artifacts: artifacts, error: null })
+      setProgress({ status: "idle", artifacts, error: null })
     } finally {
       setBusy(false)
     }
-  }, [artifacts, persisted, projectId, appendLog])
+  }, [artifacts, persisted, projectId, appendLog, setPersisted])
 
-  // MIG-002：世界骨架生成 — 从项目实体推导骨架落盘 .novel/world-blueprint.json，
-  // 让 worldComplete 能真正判真（不再靠手动 checkbox / 死数据）。
-  // J05-03：点击必须有反馈——骨架为空时明确告知原因，禁止静默零反应。
   const handleGenerateBlueprint = useCallback(async () => {
     setBusy(true)
     setGap(null)
@@ -228,47 +563,16 @@ export function DirectorView({ projectId }: DirectorViewProps) {
     }
   }, [projectId, refreshSnapshot, t, appendLog])
 
-  // J05-04/F-010 + P0-02：跳过 LLM 的本地写作路径——建空白第一章 → 写作工作区编辑器。
-  // 兑现建项流程「跳过=仅本地编辑可用」的承诺。不依赖任何 LLM/Provider。
   const handleLocalWrite = useCallback(async () => {
     if (!project) return
     setBusy(true)
     try {
       const pp = project.path.replace(/\\/g, "/").replace(/\/+$/, "")
-      // 章节规范路径为 wiki/chapters/chapter-NNN.md，与知识树/扫描器/正文编辑器同源
-      const chaptersDir = `${pp}/wiki/chapters`
-      await createDirectory(chaptersDir)
-      // 若已有章节则追加下一章号，不覆盖已有正文
-      let num = 1
-      let chapterPath = `${chaptersDir}/chapter-001.md`
-      while ((await fileExists(chapterPath)) && num < 999) {
-        num += 1
-        chapterPath = `${chaptersDir}/chapter-${String(num).padStart(3, "0")}.md`
-      }
-      const title = ideaInput.title.trim() || `第${num}章`
-      const escapedTitle = title.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
-      // 规范章节 frontmatter（type / chapter_number / title / chapter_status）——Draft-first 本地正文，不走 LLM
-      const content = [
-        "---",
-        "type: chapter",
-        `chapter_number: ${num}`,
-        `title: "${escapedTitle}"`,
-        "chapter_status: draft",
-        "---",
-        "",
-        `# ${title}`,
-        "",
-        "",
-      ].join("\n")
-      await writeFileAtomic(chapterPath, content)
+      const chapterPath = await createNextLocalChapter(pp, ideaInput.title)
       try {
-        const tree = await listDirectory(pp)
-        setFileTree(tree)
+        setFileTree(await listDirectory(pp))
       } catch (err) {
-        logger.warn("DirectorView", "refresh file tree after local chapter write failed (non-fatal)", {
-          path: pp,
-          error: toErrorMessage(err),
-        })
+        logger.warn("DirectorView", "refresh file tree after local chapter write failed (non-fatal)", { path: pp, error: toErrorMessage(err) })
       }
       bumpDataVersion()
       setSelectedFile(chapterPath)
@@ -280,142 +584,31 @@ export function DirectorView({ projectId }: DirectorViewProps) {
 
   if (!started || !persisted) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-4 p-8">
-        <Rocket className="h-10 w-10 text-primary" />
-        <h2 className="text-lg font-semibold">{t("directorPanel.heroTitle")}</h2>
-        <p className="max-w-md text-center text-sm text-muted-foreground">
-          {t("directorPanel.heroDesc")}
-        </p>
-        {/* J05-04/F-010：LLM 不可用时，开书管线 CTA 禁用 + 本地写作分流 */}
-        {llmBlocked ? (
-          <div className="flex max-w-md flex-col items-center gap-3 rounded-lg border border-warning/40 bg-warning/10 p-4" data-testid="director-llm-blocked">
-            <p className="text-sm font-medium text-warning-foreground">
-              {llmHealth.label}
-            </p>
-            <p className="text-center text-xs text-muted-foreground">
-              {t("directorPanel.llmBlockedHint", { defaultValue: "AI 开书管线需要模型服务。你仍然可以跳过 AI、直接创建第一章手工写作。" })}
-            </p>
-            <div className="flex flex-wrap justify-center gap-2">
-              <Button
-                size="sm"
-                variant="default"
-                data-testid="director-local-write"
-                disabled={busy}
-                onClick={() => void handleLocalWrite()}
-              >
-                <PenLine className="mr-1 h-4 w-4" />
-                {t("directorPanel.localWrite", { defaultValue: "继续本地写作" })}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                data-testid="director-use-antigravity-acp"
-                onClick={() => setActiveView("antigravityAcp")}
-              >
-                {t("directorPanel.useAntigravityAcp", { defaultValue: "使用 Antigravity (ACP)" })}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                data-testid="director-configure-llm"
-                onClick={() => setActiveView("settings")}
-              >
-                <SettingsIcon className="mr-1 h-4 w-4" />
-                {t("directorPanel.configureLlm", { defaultValue: "立即配置模型" })}
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <Button onClick={() => void handleStart()} disabled={busy} data-testid="director-start">
-            <Play className="mr-1 h-4 w-4" />
-            {t("directorPanel.start")}
-          </Button>
-        )}
-      </div>
+      <DirectorHeroView
+        busy={busy}
+        llmBlocked={llmBlocked}
+        llmHealthLabel={llmHealth.label}
+        onStart={() => void handleStart()}
+        onLocalWrite={() => void handleLocalWrite()}
+        onUseAntigravityAcp={() => setActiveView("antigravityAcp")}
+        onConfigureLlm={() => setActiveView("settings")}
+      />
     )
   }
 
-  const ideaComplete =
-    ideaInput.title.trim() !== "" && ideaInput.genre.trim() !== "" && ideaInput.coreConflict.trim() !== ""
-
   return (
     <div className="flex h-full flex-col gap-4 overflow-y-auto p-6">
-      {/* J05-04/F-010：LLM 不可用时顶部横幅——承诺兑现：本地写作可继续，AI 管线受限 */}
       {llmBlocked && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3" data-testid="director-llm-blocked-banner">
-          <div className="flex items-center gap-2 text-sm">
-            <span className="text-warning-foreground">●</span>
-            <span className="font-medium">{llmHealth.label}</span>
-            <span className="text-xs text-muted-foreground">
-              {t("directorPanel.llmBlockedBanner", { defaultValue: "AI 开书与章节生成受限，本地写作仍可用" })}
-            </span>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant="default"
-              data-testid="director-local-write-banner"
-              disabled={busy}
-              onClick={() => void handleLocalWrite()}
-            >
-              <PenLine className="mr-1 h-3.5 w-3.5" />
-              {t("directorPanel.localWrite", { defaultValue: "继续本地写作" })}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              data-testid="director-use-antigravity-acp-banner"
-              onClick={() => setActiveView("antigravityAcp")}
-            >
-              {t("directorPanel.useAntigravityAcp", { defaultValue: "使用 Antigravity (ACP)" })}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              data-testid="director-configure-llm-banner"
-              onClick={() => setActiveView("settings")}
-            >
-              <SettingsIcon className="mr-1 h-3.5 w-3.5" />
-              {t("directorPanel.configureLlm", { defaultValue: "立即配置模型" })}
-            </Button>
-          </div>
-        </div>
+        <DirectorLlmBlockedBanner
+          llmHealthLabel={llmHealth.label}
+          busy={busy}
+          onLocalWrite={() => void handleLocalWrite()}
+          onUseAntigravityAcp={() => setActiveView("antigravityAcp")}
+          onConfigureLlm={() => setActiveView("settings")}
+        />
       )}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div className="flex flex-col gap-2 rounded-lg border p-4">
-          <h3 className="text-sm font-semibold">{t("directorPanel.ideaTitle")}</h3>
-          <label htmlFor="director-idea-title" className="text-xs text-muted-foreground">{t("directorPanel.ideaTitleField")}</label>
-          <Input
-            id="director-idea-title"
-            value={ideaInput.title}
-            onChange={(e) => updateIdea({ title: e.target.value })}
-            data-testid="director-idea-title"
-            placeholder={t("directorPanel.ideaTitlePlaceholder")}
-          />
-          <label htmlFor="director-idea-genre" className="text-xs text-muted-foreground">{t("directorPanel.ideaGenreField")}</label>
-          <Input
-            id="director-idea-genre"
-            value={ideaInput.genre}
-            onChange={(e) => updateIdea({ genre: e.target.value })}
-            data-testid="director-idea-genre"
-            placeholder={t("directorPanel.ideaGenrePlaceholder")}
-          />
-          <label htmlFor="director-idea-conflict" className="text-xs text-muted-foreground">{t("directorPanel.ideaConflictField")}</label>
-          <Textarea
-            id="director-idea-conflict"
-            value={ideaInput.coreConflict}
-            onChange={(e) => updateIdea({ coreConflict: e.target.value })}
-            data-testid="director-idea-conflict"
-            placeholder={t("directorPanel.ideaConflictPlaceholder")}
-            rows={3}
-          />
-          {!ideaComplete ? (
-            <p className="text-xs text-warning-foreground" data-testid="director-idea-hint">
-              {t("directorPanel.ideaHint")}
-            </p>
-          ) : null}
-        </div>
-
+        <DirectorIdeaCard ideaInput={ideaInput} onUpdateIdea={updateIdea} />
         <DirectorPanel
           state={persisted.state}
           gap={gap}
@@ -425,114 +618,15 @@ export function DirectorView({ projectId }: DirectorViewProps) {
           onRetry={() => void handleRetry()}
           onTerminate={advanceCtl ? handleTerminate : undefined}
         />
-
-        <div className="flex flex-col gap-2 rounded-lg border p-4">
-          <h3 className="text-sm font-semibold">{t("directorPanel.marksTitle")}</h3>
-          <p className="text-xs text-muted-foreground">{t("directorPanel.autoCollectHint")}</p>
-          {(
-            [
-              ["worldComplete", "directorPanel.markWorld"],
-              ["protagonistNamed", "directorPanel.markProtagonist"],
-              ["antagonistNamed", "directorPanel.markAntagonist"],
-              ["frameworkChosen", "directorPanel.markFramework"],
-              ["volumesPlanned", "directorPanel.markVolumes"],
-            ] as const
-          ).map(([key, labelKey]) => {
-            const ok = snapshot ? Boolean(snapshot[key]) : false
-            return (
-              <div key={key} className="flex items-center gap-2 text-sm" data-testid={`director-auto-${key}`}>
-                <span className={ok ? "text-success-foreground" : "text-muted-foreground"}>{ok ? "✓" : "○"}</span>
-                {t(labelKey)}
-              </div>
-            )
-          })}
-          <Button
-            size="sm"
-            variant="outline"
-            data-testid="director-generate-blueprint"
-            disabled={busy}
-            onClick={() => void handleGenerateBlueprint()}
-          >
-            {t("directorPanel.generateBlueprint")}
-          </Button>
-        </div>
+        <DirectorMarksCard snapshot={snapshot} busy={busy} onGenerateBlueprint={() => void handleGenerateBlueprint()} />
       </div>
-
       <EvidenceDashboardSection projectId={projectId} />
       <SubgateAlertsSection projectId={projectId} />
-
-      {/* 调度运行记录：本视图真实推进事件，级别筛选+折叠（默认收起）。 */}
-      <div className="flex flex-col gap-2 rounded-lg border p-3" data-testid="director-runlog">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            data-testid="director-runlog-toggle"
-            aria-expanded={logOpen}
-            aria-controls={runlogPanelId}
-            onClick={() => setLogOpen((v) => !v)}
-            className="inline-flex min-h-6 items-center gap-1 text-sm font-semibold"
-          >
-            {logOpen ? "▾" : "▸"} {t("directorPanel.runlogTitle", { defaultValue: "调度运行记录" })}
-          </button>
-          {logOpen && (
-            <div className="ml-auto flex items-center gap-1" role="group" aria-label="级别筛选">
-              {(["all", "info", "success", "error"] as const).map((lv) => (
-                <button
-                  key={lv}
-                  type="button"
-                  data-testid={`director-runlog-filter-${lv}`}
-                  aria-pressed={logLevel === lv}
-                  onClick={() => setLogLevel(lv)}
-                  className={logLevel === lv ? "rounded border border-primary px-2 py-0.5 text-xs font-medium" : "rounded border px-2 py-0.5 text-xs text-muted-foreground"}
-                >
-                  {lv === "all" ? "全部" : lv === "info" ? "信息" : lv === "success" ? "成功" : "失败"}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-        {logOpen && (<div id={runlogPanelId} role="region" aria-label={t("directorPanel.runlogTitle", { defaultValue: "调度运行记录" })}>
-        {filteredLog.length === 0 ? (
-          <p className="text-xs text-muted-foreground" data-testid="director-runlog-empty">暂无运行记录</p>
-        ) : (
-          <ol className="flex flex-col gap-1">
-            {filteredLog.map((entry, idx) => (
-              <li
-                key={`${entry.t}-${idx}`}
-                data-testid="director-runlog-item"
-                data-level={entry.level}
-                className="flex items-center gap-2 text-xs"
-              >
-                <span className="text-muted-foreground">[{new Date(entry.t).toLocaleTimeString()}]</span>
-                <span className={entry.level === "error" ? "text-destructive" : entry.level === "success" ? "text-success-foreground" : "text-foreground"}>{entry.text}</span>
-              </li>
-            ))}
-          </ol>
-        )}
-        </div>)}
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
-        <span className="text-xs text-muted-foreground">{t("directorPanel.nextStep")}</span>
-        <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            variant="default"
-            data-testid="director-goto-writing"
-            onClick={() => setActiveView("wiki")}
-          >
-            {t("directorPanel.gotoWriting", { defaultValue: "前往写作工作区" })}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            data-testid="director-goto-main-control"
-            onClick={() => setActiveView("mainControl")}
-          >
-            {t("directorPanel.gotoMainControl", { defaultValue: "前往主控台" })}
-          </Button>
-        </div>
-      </div>
+      <DirectorRunLogSection runLog={runLog} />
+      <DirectorNextStepBar
+        onGotoWriting={() => setActiveView("wiki")}
+        onGotoMainControl={() => setActiveView("mainControl")}
+      />
     </div>
   )
 }

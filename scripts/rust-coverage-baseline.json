@@ -2,22 +2,22 @@
   "version": 1,
   "bootstrap": false,
   "measuredOn": "2026-12-08",
-  "lines": 85.5,
-  "functions": 73.57,
-  "regions": 86.61,
+  "lines": 86.95,
+  "functions": 75.86,
+  "regions": 87.96,
   "counts": {
     "lines": {
-      "covered": 79895,
-      "count": 93444
+      "covered": 85023,
+      "count": 97788
     },
     "functions": {
-      "covered": 6511,
-      "count": 8850
+      "covered": 6901,
+      "count": 9097
     },
     "regions": {
-      "covered": 127619,
-      "count": 147350
+      "covered": 136286,
+      "count": 154940
     }
   },
-  "note": "rustc 1.95.0 + LLVM 22.1.8 (x86_64-pc-windows-msvc) -C instrument-coverage --lib --tests 实测基线（Wave 28，9 个二进制 1165 passed / 0 failed / 13 ignored）：src-only (141 src-tauri/src files) L=85.5% (79895/93444) F=73.57% (6511/8850) R=86.61% (127619/147350)，较 W22 基线（83.49% / 71.01% / 84.77%）提升 +2.01pp / +2.56pp / +1.84pp。"
+  "note": "rustc 1.95.0 + LLVM 22.1.8 (x86_64-pc-windows-msvc) -C instrument-coverage --lib --tests 实测基线（Wave 30，9 个二进制 1211 passed / 0 failed / 13 ignored）：src-only (144 src-tauri/src files) L=86.95% (85023/97788) F=75.86% (6901/9097) R=87.96% (136286/154940)，较 W28 基线（85.50% / 73.57% / 86.61%）提升 +1.45pp / +2.29pp / +1.35pp，较 W22 基线（83.49% / 71.01% / 84.77%）提升 +3.46pp / +4.85pp / +3.19pp。"
 }

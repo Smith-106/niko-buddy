@@ -410,28 +410,29 @@ export function MemoryCenterView() {
     setSelectedMemoryCenterEntry(null)
   }, [detailView, setSelectedMemoryCenterEntry])
 
-  const handleSaveMarkdown = useCallback(async (nextContent: string) => {
-    /* v8 ignore next -- callback is only exposed for markdown detail views. */
-    if (detailView?.kind !== "markdown") return
+  const handleSaveMarkdown = useCallback(async (
+    detail: Extract<MemoryCenterDetailView, { kind: "markdown" }>,
+    nextContent: string,
+  ) => {
     try {
-      await writeFile(detailView.path, `${detailView.rawBlock}${nextContent}`)
-      setDetailView({ ...detailView, content: nextContent })
+      await writeFile(detail.path, `${detail.rawBlock}${nextContent}`)
+      setDetailView({ ...detail, content: nextContent })
       setStatusMessage(t("novel.memoryCenter.saveSuccess"))
       bumpDataVersion()
     } catch (err) {
       setError(formatOperationError(t, err))
     }
-  }, [bumpDataVersion, detailView, t])
+  }, [bumpDataVersion, t])
 
-  const requestDeleteMarkdown = useCallback(() => {
-    /* v8 ignore next -- callback is only exposed for markdown detail views. */
-    if (detailView?.kind !== "markdown") return
-    if (detailView.deleteChapterNumber !== undefined) {
-      setPendingDelete({ kind: "snapshot", title: detailView.title, chapterNumber: detailView.deleteChapterNumber })
+  const requestDeleteMarkdown = useCallback((
+    detail: Extract<MemoryCenterDetailView, { kind: "markdown" }>,
+  ) => {
+    if (detail.deleteChapterNumber !== undefined) {
+      setPendingDelete({ kind: "snapshot", title: detail.title, chapterNumber: detail.deleteChapterNumber })
       return
     }
-    setPendingDelete({ kind: "file", title: detailView.title, path: detailView.path })
-  }, [detailView])
+    setPendingDelete({ kind: "file", title: detail.title, path: detail.path })
+  }, [])
 
   const requestDeleteSnapshot = useCallback((chapterNumber: number, title: string) => {
     setPendingDelete({ kind: "snapshot", title, chapterNumber })
@@ -575,8 +576,8 @@ function MemoryCenterDetailPanel({
   onOpenSnapshot: (path: string, title: string, focusId: string) => void
   onEditSnapshot: (chapterNumber: number) => void
   onDeleteSnapshot: (chapterNumber: number, title: string) => void
-  onSaveMarkdown: (content: string) => Promise<void>
-  onDeleteMarkdown: () => void
+  onSaveMarkdown: (detail: Extract<MemoryCenterDetailView, { kind: "markdown" }>, content: string) => Promise<void>
+  onDeleteMarkdown: (detail: Extract<MemoryCenterDetailView, { kind: "markdown" }>) => void
   t: (key: string, opts?: Record<string, unknown>) => string
 }) {
   if (detailView.kind === "snapshotList") {
@@ -600,8 +601,8 @@ function MemoryCenterDetailPanel({
   return (
     <EditableMarkdownMemory
       detailView={detailView}
-      onSave={onSaveMarkdown}
-      onDelete={onDeleteMarkdown}
+      onSave={(nextContent) => onSaveMarkdown(detailView, nextContent)}
+      onDelete={() => onDeleteMarkdown(detailView)}
       t={t}
     />
   )
@@ -740,8 +741,7 @@ function DeleteMemoryConfirmDialog({
         onOpenAutoFocus={(event) => {
           // 保持原行为：初始焦点落在模态容器而非第一个可聚焦元素
           event.preventDefault()
-          /* v8 ignore next -- 事件派发时 currentTarget 恒为模态容器 */
-          ;(event.currentTarget as HTMLElement | null)?.focus()
+          ;(event.currentTarget as HTMLElement).focus()
         }}
         onInteractOutside={(event) => {
           // 原实现不响应点击遮罩关闭

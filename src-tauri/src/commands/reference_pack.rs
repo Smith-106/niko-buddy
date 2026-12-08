@@ -994,3 +994,434 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod w30_coverage_tests {
+    use super::*;
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-w30-refpack-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            if let Ok(mut cache) = PACK_CACHE.lock() {
+                if let Ok(canon) = std::fs::canonicalize(&self.path) {
+                    cache.retain(|h| !h.key.canonical_path.starts_with(&canon));
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn create_pack(path: &Path, with_meta: bool, docs: &[(&str, &str, &str, &str, &str, &str)]) {
+        let conn = Connection::open(path).unwrap();
+        if with_meta {
+            conn.execute_batch(
+                "CREATE TABLE pack_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO pack_meta(key, value) VALUES
+                   ('pack_id', 'w30-pack'),
+                   ('schema_version', 'reference-pack/2.0'),
+                   ('built_at', '2026-12-09T00:00:00Z');",
+            )
+            .unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE wiki_pages (
+               rowid_id INTEGER PRIMARY KEY AUTOINCREMENT,
+               id TEXT NOT NULL UNIQUE,
+               collection TEXT NOT NULL,
+               kb_id TEXT NOT NULL,
+               kb_name TEXT NOT NULL,
+               slug TEXT NOT NULL,
+               title TEXT NOT NULL,
+               page_type TEXT NOT NULL,
+               status TEXT NOT NULL,
+               wiki_path TEXT NOT NULL,
+               category_path TEXT NOT NULL,
+               summary TEXT NOT NULL,
+               content TEXT NOT NULL,
+               aliases TEXT NOT NULL,
+               updated_at TEXT NOT NULL
+             );
+             CREATE VIRTUAL TABLE wiki_pages_fts USING fts5(
+               title_tokens, summary_tokens, content_tokens, content='', detail='column'
+             );",
+        )
+        .unwrap();
+        for (id, col, title, summary, content, status) in docs {
+            conn.execute(
+                "INSERT INTO wiki_pages (
+                   id, collection, kb_id, kb_name, slug, title, page_type, status,
+                   wiki_path, category_path, summary, content, aliases, updated_at
+                 ) VALUES (?, ?, 'kb', 'KB', ?, ?, 'concept', ?, ?, '[]', ?, ?, '[]', '')",
+                rusqlite::params![
+                    id,
+                    col,
+                    id,
+                    title,
+                    status,
+                    format!("{col}/{id}"),
+                    summary,
+                    content
+                ],
+            )
+            .unwrap();
+            let rowid = conn.last_insert_rowid();
+            let t_tok = crate::canon::store_state::tokenize_fts_cjk(title);
+            let s_tok = crate::canon::store_state::tokenize_fts_cjk(summary);
+            let c_tok = crate::canon::store_state::tokenize_fts_cjk(content);
+            conn.execute(
+                "INSERT INTO wiki_pages_fts(rowid, title_tokens, summary_tokens, content_tokens) VALUES (?, ?, ?, ?)",
+                rusqlite::params![rowid, t_tok, s_tok, c_tok],
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn dto_roundtrips_and_pure_helpers_cover_edges() {
+        let mut counts = BTreeMap::new();
+        counts.insert("craft".to_string(), 3);
+        let inspect = ReferencePackInspectResult {
+            pack_path: "/tmp/p.sqlite".to_string(),
+            pack_id: "id".to_string(),
+            schema_version: "1.0".to_string(),
+            total_pages: 3,
+            size_bytes: 128,
+            collection_counts: counts,
+            built_at: Some("2026-12-09T00:00:00Z".to_string()),
+        };
+        let inspect_rt: ReferencePackInspectResult =
+            serde_json::from_str(&serde_json::to_string(&inspect).unwrap()).unwrap();
+        assert_eq!(inspect_rt.pack_id, inspect.clone().pack_id);
+        assert!(format!("{inspect:?}").contains("pack_id"));
+
+        let hit = ReferencePackHit {
+            id: "h1".to_string(),
+            collection: "craft".to_string(),
+            title: "T".to_string(),
+            slug: "s".to_string(),
+            wiki_path: "craft/h1".to_string(),
+            page_type: "concept".to_string(),
+            status: "published".to_string(),
+            summary: "sum".to_string(),
+            snippet: "snip".to_string(),
+            score: 0.75,
+            trust: "reference_only".to_string(),
+        };
+        let hit_rt: ReferencePackHit =
+            serde_json::from_str(&serde_json::to_string(&hit).unwrap()).unwrap();
+        assert_eq!(hit_rt.id, hit.clone().id);
+        assert!(format!("{hit:?}").contains("reference_only"));
+
+        let search = ReferencePackSearchResult {
+            pack_path: "/tmp/p.sqlite".to_string(),
+            query: "q".to_string(),
+            match_mode: "and+or".to_string(),
+            elapsed_ms: 1.2,
+            hits: vec![hit],
+        };
+        let search_rt: ReferencePackSearchResult =
+            serde_json::from_str(&serde_json::to_string(&search).unwrap()).unwrap();
+        assert_eq!(search_rt.match_mode, search.clone().match_mode);
+        assert!(format!("{search:?}").contains("and+or"));
+
+        let k1 = PackCacheKey {
+            canonical_path: PathBuf::from("/a.sqlite"),
+            size_bytes: 10,
+            modified_ns: 20,
+        };
+        let k2 = k1.clone();
+        assert!(k1 == k2);
+
+        // 扩展名与 .git 检测
+        assert!(has_allowed_sqlite_extension(Path::new("a.sqlite")));
+        assert!(has_allowed_sqlite_extension(Path::new("a.SQLITE3")));
+        assert!(has_allowed_sqlite_extension(Path::new("a.db")));
+        assert!(!has_allowed_sqlite_extension(Path::new("a.txt")));
+        assert!(!has_allowed_sqlite_extension(Path::new("noext")));
+        assert!(has_blocked_git_component(Path::new("C:/p/.GIT /x.sqlite")));
+        assert!(!has_blocked_git_component(Path::new(
+            "C:/p/github/x.sqlite"
+        )));
+
+        // truncate_chars
+        assert_eq!(
+            truncate_chars("  alpha \t beta \n gamma  ", 40),
+            "alpha beta gamma"
+        );
+        assert_eq!(truncate_chars("hello world", 5), "hello...");
+
+        // build_fts_match_expressions
+        assert!(build_fts_match_expressions("   \t\n ").is_none());
+        let (punct_and, punct_or) = build_fts_match_expressions("!@#$%").unwrap();
+        assert_eq!(punct_and, "\"!@#$%\"");
+        assert!(punct_or.is_none());
+        let (esc_and, esc_or) = build_fts_match_expressions("a\"b").unwrap();
+        assert_eq!(esc_and, "\"a\" AND \"b\"");
+        assert_eq!(esc_or.as_deref(), Some("\"a\" OR \"b\""));
+        let (s_and, s_or) = build_fts_match_expressions("alpha").unwrap();
+        assert_eq!(s_and, "\"alpha\"");
+        assert!(s_or.is_none());
+        let many = (0..22)
+            .map(|i| format!("word{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (m_and, m_or) = build_fts_match_expressions(&many).unwrap();
+        assert_eq!(m_and.matches(" AND ").count(), MAX_QUERY_TOKENS - 1);
+        assert!(m_or.is_some());
+
+        // normalize_requested_collections
+        assert_eq!(normalize_requested_collections(None).unwrap(), None);
+        assert_eq!(
+            normalize_requested_collections(Some(vec!["  ".into(), "".into()])).unwrap(),
+            None
+        );
+        assert_eq!(
+            normalize_requested_collections(Some(vec![
+                "Craft".into(),
+                "craft".into(),
+                "WORLD_REF".into()
+            ]))
+            .unwrap(),
+            Some(vec!["craft".to_string(), "world_ref".to_string()])
+        );
+        assert!(
+            normalize_requested_collections(Some(vec!["blocked".into()]))
+                .unwrap_err()
+                .contains("REFERENCE_PACK_BLOCKED_COLLECTION")
+        );
+    }
+
+    #[test]
+    fn validation_cache_eviction_and_query_error_paths() {
+        let tmp = TempDirGuard::new("val-cache");
+        crate::fs_scope::with_test_scope_override(false, None, || {
+            assert!(validate_pack_file("   ")
+                .err()
+                .unwrap()
+                .contains("REFERENCE_PACK_INVALID_PATH"));
+            assert!(
+                validate_pack_file(&tmp.path.join("missing.sqlite").to_string_lossy())
+                    .err()
+                    .unwrap()
+                    .contains("REFERENCE_PACK_NOT_FOUND")
+            );
+            let dir_pack = tmp.path.join("folder.sqlite");
+            std::fs::create_dir_all(&dir_pack).unwrap();
+            assert!(validate_pack_file(&dir_pack.to_string_lossy())
+                .err()
+                .unwrap()
+                .contains("REFERENCE_PACK_NOT_A_FILE"));
+
+            // open_readonly_pack: 缺失 / 损坏 / 单表不完整
+            assert!(open_readonly_pack(&tmp.path.join("nope.sqlite"))
+                .err()
+                .unwrap()
+                .contains("REFERENCE_PACK_OPEN_FAILED"));
+            let corrupt = tmp.path.join("corrupt.sqlite");
+            std::fs::write(&corrupt, b"not a valid sqlite file at all").unwrap();
+            let corrupt_err = open_readonly_pack(&corrupt).err().unwrap();
+            assert!(
+                corrupt_err.contains("REFERENCE_PACK_PRAGMA_FAILED")
+                    || corrupt_err.contains("REFERENCE_PACK_SCHEMA_CHECK_FAILED")
+            );
+
+            let partial = tmp.path.join("partial.sqlite");
+            {
+                let c = Connection::open(&partial).unwrap();
+                c.execute("CREATE TABLE wiki_pages(id TEXT)", []).unwrap();
+            }
+            assert!(open_readonly_pack(&partial)
+                .err()
+                .unwrap()
+                .contains("REFERENCE_PACK_INVALID_SCHEMA"));
+
+            // with_cached_pack: 命中 + LRU 淘汰 (打开 5 个 > MAX_CACHED_CONNS=4) + Err 不回填
+            let mut packs = Vec::new();
+            for i in 0..=MAX_CACHED_CONNS {
+                let p = tmp.path.join(format!("lru_{i}.sqlite"));
+                create_pack(&p, false, &[]);
+                packs.push(p);
+            }
+            for p in &packs {
+                let sz = with_cached_pack(p.to_str().unwrap(), |_c, k| Ok(k.size_bytes)).unwrap();
+                assert!(sz > 0);
+            }
+            // 二次命中最近缓存项
+            let hit_sz = with_cached_pack(packs[MAX_CACHED_CONNS].to_str().unwrap(), |_c, k| {
+                Ok(k.size_bytes)
+            })
+            .unwrap();
+            assert!(hit_sz > 0);
+            let err_res: Result<(), String> =
+                with_cached_pack(packs[0].to_str().unwrap(), |_c, _k| Err("fail-once".into()));
+            assert_eq!(err_res.unwrap_err(), "fail-once");
+
+            // execute_fts_hit_query: 空 summary 回退 excerpt / 非负 raw_rank 计分 / 三类 SQL 错误
+            let mem = Connection::open_in_memory().unwrap();
+            let synthetic = execute_fts_hit_query(
+                &mem,
+                "SELECT 'id1','craft','Title','slug','craft/id1','concept','published','   ','fallback excerpt', 3.0",
+                &[],
+            )
+            .unwrap();
+            assert_eq!(synthetic.len(), 1);
+            assert_eq!(synthetic[0].snippet, "fallback excerpt");
+            assert!((synthetic[0].score - 0.25).abs() < 1e-9);
+
+            assert!(execute_fts_hit_query(&mem, "SELECT FROM broken", &[])
+                .unwrap_err()
+                .contains("REFERENCE_PACK_PREPARE_FAILED"));
+            assert!(execute_fts_hit_query(
+                &mem,
+                "SELECT 'id1','craft','T','s','w','c','p', X'deadbeef', 'e', -1.0",
+                &[]
+            )
+            .unwrap_err()
+            .contains("REFERENCE_PACK_ROW_DECODE_FAILED"));
+            assert!(execute_fts_hit_query(
+                &mem,
+                "SELECT '1','c','t','s','w','p','st','sm','ex', -1.0 WHERE 1 = ?1",
+                &[],
+            )
+            .unwrap_err()
+            .contains("REFERENCE_PACK_QUERY_FAILED"));
+            mem.execute_batch("CREATE VIRTUAL TABLE t_fts USING fts5(body);")
+                .unwrap();
+            assert!(
+                execute_fts_hit_query(
+                    &mem,
+                    "SELECT '1','c','t','s','w','p','st','sm','ex', -1.0 FROM t_fts WHERE t_fts MATCH ?1",
+                    &[Value::Text("\"unclosed".into())],
+                )
+                .unwrap_err()
+                .contains("REFERENCE_PACK_ROW_DECODE_FAILED")
+            );
+
+            // inspect_pack_sync: 无 pack_meta 默认值 + 过滤 blocked + 缺列报错
+            let no_meta = tmp.path.join("no_meta.sqlite");
+            create_pack(
+                &no_meta,
+                false,
+                &[
+                    (
+                        "d1",
+                        "craft",
+                        "T1",
+                        "S1",
+                        "AlphaToken BetaToken",
+                        "published",
+                    ),
+                    ("d2", "craft", "T2", "S2", "AlphaToken only", "published"),
+                    ("d3", "craft", "T3", "S3", "BetaToken only", "published"),
+                    ("d4", "blocked", "B", "B", "secret", "published"),
+                    ("d5", "craft", "Draft", "", "AlphaToken draft", "draft"),
+                ],
+            );
+            let ins = inspect_pack_sync(no_meta.to_str().unwrap()).unwrap();
+            assert_eq!(ins.pack_id, "unknown");
+            assert_eq!(ins.schema_version, "reference-pack/1.0");
+            assert!(ins.built_at.is_none());
+            assert!(!ins.collection_counts.contains_key("blocked"));
+            assert_eq!(ins.total_pages, 4);
+
+            // query_fts_rows 快速路径早退 (limit=1, 多条命中)
+            let fast =
+                search_pack_sync(no_meta.to_str().unwrap(), "AlphaToken", None, Some(1), None)
+                    .unwrap();
+            assert_eq!(fast.hits.len(), 1);
+            assert_eq!(fast.match_mode, "and");
+
+            // 空白查询 -> match_mode == "empty"；纯标点查询 -> match_mode == "and" 且零命中
+            let empty_q =
+                search_pack_sync(no_meta.to_str().unwrap(), "   \t ", None, None, None).unwrap();
+            assert_eq!(empty_q.match_mode, "empty");
+            assert!(empty_q.hits.is_empty());
+            let punct_q =
+                search_pack_sync(no_meta.to_str().unwrap(), "!!!", None, None, None).unwrap();
+            assert_eq!(punct_q.match_mode, "and");
+            assert!(punct_q.hits.is_empty());
+
+            // and+or 合并去重并在达到 effective_limit=2 时截断
+            let merged = search_pack_sync(
+                no_meta.to_str().unwrap(),
+                "AlphaToken BetaToken",
+                None,
+                Some(2),
+                Some(false),
+            )
+            .unwrap();
+            assert_eq!(merged.match_mode, "and+or");
+            assert_eq!(merged.hits.len(), 2);
+            assert_eq!(merged.hits[0].id, "d1");
+
+            // include_drafts=true 包含 d5 且空 summary 使用 content 片段
+            let with_draft = search_pack_sync(
+                no_meta.to_str().unwrap(),
+                "AlphaToken",
+                None,
+                None,
+                Some(true),
+            )
+            .unwrap();
+            let draft_hit = with_draft.hits.iter().find(|h| h.id == "d5").unwrap();
+            assert!(draft_hit.snippet.contains("AlphaToken draft"));
+
+            // wiki_pages 缺 collection 列 -> COUNT_FAILED
+            let bad_cols = tmp.path.join("bad_cols.sqlite");
+            {
+                let c = Connection::open(&bad_cols).unwrap();
+                c.execute_batch(
+                    "CREATE TABLE wiki_pages(id TEXT);
+                     CREATE VIRTUAL TABLE wiki_pages_fts USING fts5(body);",
+                )
+                .unwrap();
+            }
+            assert!(inspect_pack_sync(bad_cols.to_str().unwrap())
+                .unwrap_err()
+                .contains("REFERENCE_PACK_COUNT_FAILED"));
+
+            // 异步 Tauri 命令 unlocked 正常路径
+            let p_str = no_meta.to_string_lossy().to_string();
+            let async_ins =
+                tauri::async_runtime::block_on(reference_pack_inspect(p_str.clone())).unwrap();
+            assert_eq!(async_ins.total_pages, 4);
+            let async_search = tauri::async_runtime::block_on(reference_pack_search(
+                p_str,
+                "AlphaToken".to_string(),
+                Some(vec!["craft".to_string()]),
+                Some(5),
+                Some(false),
+            ))
+            .unwrap();
+            assert_eq!(async_search.hits.len(), 2);
+        });
+    }
+
+    #[tokio::test]
+    async fn async_commands_reject_when_app_is_locked() {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        assert!(reference_pack_inspect("C:/tmp/none.sqlite".into())
+            .await
+            .is_err());
+        assert!(
+            reference_pack_search("C:/tmp/none.sqlite".into(), "q".into(), None, None, None)
+                .await
+                .is_err()
+        );
+    }
+}

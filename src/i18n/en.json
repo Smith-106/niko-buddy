@@ -803,7 +803,8 @@
     "degradedPartialReason": "Three consecutive agent decision failures (offline or API error); simulation contains system events only",
     "saveResultFailedLog": "Failed to save simulation result:",
     "liveLines": "Live transcript",
-    "waitingEvents": "Waiting for simulation events..."
+    "waitingEvents": "Waiting for simulation events...",
+    "noConflictActions": "No conflict actions available to extract in this round"
   },
   "welcome": {
     "newProject": "New Novel",
@@ -1024,7 +1025,13 @@
     "pageNotFound": "Page not found: {{name}}",
     "reference": {
       "expand": "Click to preview referenced content",
-      "remove": "Remove reference"
+      "remove": "Remove reference",
+      "kind": {
+        "character": "Character",
+        "chapter": "Chapter",
+        "setting": "Setting",
+        "fallback": "Reference"
+      }
     },
     "writeToWikiDone": "Written to wiki",
     "resizeHandle": "Drag to resize input height",
@@ -1102,7 +1109,11 @@
       "deleteFailed": "Failed to delete example: {{message}}",
       "scoreRecorded": "Recorded {{score}}★ feedback ({{mode}}) — Avg on: {{enabledAvg}}, Avg off: {{disabledAvg}}",
       "selectFirst": "Please select a passage in a message first."
-    }
+    },
+    "draftAcceptedSaved": "Accepted draft and saved as {{title}}",
+    "draftAcceptedIngestFailed": "Accepted draft and saved as {{title}}, but chapter ingestion did not finish",
+    "draftAcceptedNoModel": "Accepted draft and saved as {{title}}, but no usable AI model is configured",
+    "draftRejected": "Draft rejected"
   },
   "search": {
     "title": "Search",
@@ -1551,7 +1562,8 @@
       "info": "Info"
     },
     "copyEvidence": "Copy Review Evidence",
-    "copyEvidenceTitle": "Copy review evidence JSON (inspection only, does not affect adoption)"
+    "copyEvidenceTitle": "Copy review evidence JSON (inspection only, does not affect adoption)",
+    "dimensionScore": "{{label}} score: {{score}}"
   },
   "settings": {
     "title": "Settings",
@@ -2443,7 +2455,11 @@
       "contact": "Contact (optional)",
       "contactPlaceholder": "Email, WeChat, or other contact",
       "submitting": "Submitting...",
-      "submit": "Submit feedback"
+      "submit": "Submit feedback",
+      "submitted": "Feedback submitted. Thank you.",
+      "description": "Feedback is sent to Niko Buddy's Cloudflare D1 backend for troubleshooting and product improvements.",
+      "other": "Other",
+      "privacyHint": "Do not include API keys, manuscript text, or private personal data."
     },
     "saving": "Saving…",
     "unsavedHint": "You have unsaved changes.",
@@ -2542,7 +2558,15 @@
     "deAiEmpty": "Add chapter text before running De-AI.",
     "deAiNoModel": "Configure a model in Settings before running De-AI.",
     "deAiFailed": "De-AI could not finish. Check the model connection and try again.",
-    "chapterTitle": "Chapter title"
+    "chapterTitle": "Chapter title",
+    "lifecycle": {
+      "adoptionCommittedFallback": "Adoption committed to disk but read-back did not finish: unsaved edits were reattached without overwriting body text. Please review and save again.",
+      "adoptionUnconfirmedFallback": "Adoption write could not be confirmed: unsaved edits were reattached without overwriting body text. Please review and save again.",
+      "chapterTreeRefreshFailedPrefix": "Failed to refresh chapter directory:",
+      "leaveFlushFailedPrefix": "Failed to sync file before switching chapters:",
+      "pendingTitleRetained": "Uncommitted chapter edits were retained. Please review and continue editing or save.",
+      "readErrorRetainedSuffix": "; unsaved edits were retained. Please review and edit or save again."
+    }
   },
   "trash": {
     "title": "Trash",
@@ -4628,7 +4652,8 @@
         "history": "History",
         "conflicts": "Conflicts",
         "factions": "Factions"
-      }
+      },
+      "corruptBlueprint": "World blueprint exists but is corrupt and cannot be parsed"
     },
     "settingCenter": {
       "title": "Setting center (read-only)",
@@ -4730,6 +4755,15 @@
       "openFolder": "Open Folder",
       "openFolderFailed": "Failed to open export folder: {{message}}",
       "readChapterFailed": "Failed to read chapter content: {{message}}"
+    },
+    "evidenceGate": {
+      "blockedBanner": "Blocked by {{gate}}",
+      "gateConsistency": "Consistency P0",
+      "gateAntiAi": "Anti-AI P1",
+      "gateQuality": "Quality P2",
+      "evidenceCount": "Evidence {{count}}",
+      "eventCoverage": "Event coverage {{percent}}%",
+      "promptLineage": "Judge lineage {{percent}}%"
     }
   },
   "canon": {
@@ -5103,6 +5137,15 @@
       "stageReadingFile": "Reading file",
       "userCancelled": "Analysis cancelled by user",
       "restartInterruptedKeyword": "app restart"
+    },
+    "selectFileFailed": "Failed to select file",
+    "browse": "Browse",
+    "largeNovelTip": "Tip: Large novels (500+ chapters) take longer to analyze; you can pause and resume at any time.",
+    "styleCard": {
+      "emptyHint": "Narrative style has not been extracted yet. Work style only constrains narrative prose and is distinct from character voice.",
+      "disableBtn": "Disable",
+      "collapseDetails": "Collapse details",
+      "expandDetails": "View all dimensions, style constitution, and representative samples"
     }
   },
   "directorPanel": {

@@ -170,7 +170,7 @@ export function useReviewBatchControls(params: {
   const handleBatchAccept = useCallback(async () => {
     const targets = items.filter((i) => !i.resolved)
     if (targets.length === 0) return
-    if (!(await requestConfirm(t("review.batchAcceptConfirm", { defaultValue: `确认采纳全部 ${targets.length} 条待处理意见？` })))) return
+    if (!(await requestConfirm(t("review.batchAcceptConfirm", { count: targets.length })))) return
     const ids = targets.map((i) => i.id)
     ids.forEach((id) => resolveItem(id, "batch-accept"))
     setLastBatchIds(ids)
@@ -333,7 +333,7 @@ export async function resolveSaveQueryAction(params: {
     setFileTree(tree)
     resolveItem(id, novelMode ? i18n.t("novel.review.notifications.savedToChapterLibrary") : i18n.t("review.notifications.savedToWiki"))
   } catch (err) {
-    console.error("审稿页面写入 wiki 失败:", err)
+    console.error("Failed to write review page to wiki:", err)
     resolveItem(id, novelMode ? i18n.t("novel.review.notifications.saveFailed") : i18n.t("review.notifications.saveFailed"))
   }
 }

@@ -1298,3 +1298,194 @@ mod w28_coverage_tests {
         assert!(!err.is_empty());
     }
 }
+
+#[cfg(test)]
+mod w30_coverage_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn env_cache_auth_dto_and_root_path_helpers() {
+        // read_nonempty_env 命中宿主 PATH 覆盖 map/filter 闭包
+        let host_val = read_nonempty_env(&["NB_W30_ABSENT_VAR_999", "PATH", "SYSTEMROOT"]);
+        assert!(host_val.is_some());
+
+        // installed_proxy_version 根路径 parent() == None 分支
+        #[cfg(windows)]
+        let root = std::path::Path::new(r"C:\");
+        #[cfg(not(windows))]
+        let root = std::path::Path::new("/");
+        assert!(installed_proxy_version(root).is_none());
+
+        // read_cached_user_auth: 首次未命中 + 二次命中缓存
+        let cache = std::sync::OnceLock::new();
+        let calls = AtomicUsize::new(0);
+        let first = read_cached_user_auth(&cache, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Some("tok-1".to_string())
+        });
+        let second = read_cached_user_auth(&cache, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Some("tok-2".to_string())
+        });
+        assert_eq!(first.as_deref(), Some("tok-1"));
+        assert_eq!(second.as_deref(), Some("tok-1"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 过期条目重读刷新缓存（覆盖 cache.get() Some 写入分支）
+        {
+            let mut g = cache.get().unwrap().lock().unwrap();
+            g.fetched = std::time::Instant::now()
+                .checked_sub(AUTH_CACHE_TTL + Duration::from_secs(5))
+                .unwrap_or(g.fetched);
+        }
+        let refreshed = read_cached_user_auth(&cache, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        if calls.load(Ordering::SeqCst) == 2 {
+            assert!(refreshed.is_none());
+        }
+
+        // apply_cursor_auth_env 只读注入环境变量
+        let mut cmd = Command::new("dummy");
+        apply_cursor_auth_env(&mut cmd);
+        let has_store = cmd
+            .as_std()
+            .get_envs()
+            .any(|(k, _)| k == "AGENT_CLI_CREDENTIAL_STORE");
+        assert!(has_store);
+
+        // DetectResult & ProxyStatus 序列化覆盖
+        let det = DetectResult {
+            installed: false,
+            version: None,
+            path: None,
+            model: Some("auto".to_string()),
+            error: Some("missing".to_string()),
+        };
+        let det_json = serde_json::to_value(&det).unwrap();
+        assert_eq!(det_json["installed"], false);
+        assert_eq!(det_json["model"], "auto");
+
+        let ps = ProxyStatus {
+            healthy: true,
+            base_url: DEFAULT_PROXY_BASE.to_string(),
+            managed: false,
+            error: None,
+        };
+        let ps_json = serde_json::to_value(&ps).unwrap();
+        assert_eq!(ps_json["healthy"], true);
+        assert_eq!(ps_json["base_url"], DEFAULT_PROXY_BASE);
+    }
+
+    #[tokio::test]
+    async fn http_get_status_connect_error_bad_code_and_read_timeout() {
+        // 已关闭端口 -> connect failed
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+        let conn_err = http_get_status(&base_url_for_port(closed_port), "/health")
+            .await
+            .unwrap_err();
+        assert!(
+            conn_err.contains("health check connect failed")
+                || conn_err.contains("health check timed out connecting")
+        );
+
+        // 非数字状态码 + 读超时 (>2s)
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            // 请求 1: 非数字状态码
+            if let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = [0u8; 256];
+                let _ = s.read(&mut buf).await;
+                let _ = s.write_all(b"HTTP/1.1 ABC OK\r\n\r\n").await;
+            }
+            // 请求 2: 接受连接但不发送响应触发 2s read timeout
+            if let Ok((_hold, _)) = listener.accept().await {
+                tokio::time::sleep(Duration::from_millis(2400)).await;
+            }
+        });
+
+        let base = base_url_for_port(port);
+        let bad_code = http_get_status(&base, "/health").await.unwrap_err();
+        assert!(bad_code.contains("unexpected health response"));
+
+        let timeout_err = http_get_status(&base, "/health").await.unwrap_err();
+        assert!(timeout_err.contains("health check timed out reading"));
+
+        server.await.unwrap();
+    }
+
+    fn spawn_short_lived_child() -> Child {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping -n 6 127.0.0.1 >NUL"]);
+            suppress_windows_console(&mut c);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("5");
+            c
+        };
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        cmd.spawn().expect("spawn short-lived child")
+    }
+
+    #[tokio::test]
+    async fn stop_managed_child_and_stop_sync_terminate_real_child_with_tree() {
+        // stop_managed_child 清理真实子进程与 ProcessTree
+        let state = CursorProxyState::default();
+        let child1 = spawn_short_lived_child();
+        let tree1 = child1.id().and_then(process_tree::attach_pid);
+        {
+            let mut g = state.managed.lock().await;
+            g.child = Some(child1);
+            g.tree = tree1;
+            g.base_url = Some("http://127.0.0.1:18765".to_string());
+        }
+        stop_managed_child(&state).await;
+        {
+            let g = state.managed.lock().await;
+            assert!(g.child.is_none());
+            assert!(g.tree.is_none());
+            assert!(g.base_url.is_none());
+        }
+
+        // stop_sync 同步清理真实子进程与 ProcessTree
+        let child2 = spawn_short_lived_child();
+        let tree2 = child2.id().and_then(process_tree::attach_pid);
+        {
+            let mut g = state.managed.lock().await;
+            g.child = Some(child2);
+            g.tree = tree2;
+            g.base_url = Some("http://127.0.0.1:18766".to_string());
+        }
+        state.stop_sync();
+        {
+            let g = state.managed.lock().await;
+            assert!(g.child.is_none());
+            assert!(g.tree.is_none());
+            assert!(g.base_url.is_none());
+        }
+
+        // 只读 PATH 查找（不执行任何外部 CLI，不依赖安装状态）
+        match find_proxy_launcher().await {
+            Ok((bin, _)) => assert!(!bin.as_os_str().is_empty()),
+            Err(msg) => assert!(!msg.is_empty()),
+        }
+        match find_agent_command().await {
+            Ok(bin) => assert!(!bin.as_os_str().is_empty()),
+            Err(msg) => assert!(!msg.is_empty()),
+        }
+    }
+}

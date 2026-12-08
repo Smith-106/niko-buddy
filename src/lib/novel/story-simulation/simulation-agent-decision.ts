@@ -1,5 +1,6 @@
 import type { ChatMessage } from "@/lib/llm-client"
 import { streamChatManaged } from "@/lib/llm-stream"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig } from "@/types/app-config"
 import { buildAgentContext } from "@/lib/novel/story-simulation/agent-profile-builder"
 import { AgentRunner, ModelDoesNotSupportToolsError } from "@/lib/agent/runner"
@@ -281,8 +282,10 @@ function extractJson(text: string): string | null {
   try {
     JSON.parse(trimmed)
     return trimmed
-  } catch {
-    // 继续
+  } catch (err) {
+    logger.warn("simulation-agent-decision", "direct JSON parse failed, trying code block extraction", {
+      error: toErrorMessage(err),
+    })
   }
 
   // 从 markdown 代码块中提取
@@ -292,8 +295,10 @@ function extractJson(text: string): string | null {
     try {
       JSON.parse(candidate)
       return candidate
-    } catch {
-      // 继续
+    } catch (err) {
+      logger.warn("simulation-agent-decision", "code block JSON parse failed, trying object scan", {
+        error: toErrorMessage(err),
+      })
     }
   }
 
@@ -304,8 +309,10 @@ function extractJson(text: string): string | null {
     try {
       JSON.parse(candidate)
       return candidate
-    } catch {
-      // 继续
+    } catch (err) {
+      logger.warn("simulation-agent-decision", "extracted JSON object parse failed, fallback null", {
+        error: toErrorMessage(err),
+      })
     }
   }
 
@@ -397,7 +404,10 @@ export function parseAgentAction(raw: string): ParsedAction {
       plotPush,
       visibility: finalVisibility,
     }
-  } catch {
+  } catch (err) {
+    logger.warn("simulation-agent-decision", "agent decision JSON parse failed, returning fallback action", {
+      error: toErrorMessage(err),
+    })
     return fallback
   }
 }

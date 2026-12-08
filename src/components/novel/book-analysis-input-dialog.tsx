@@ -48,7 +48,7 @@ export function BookAnalysisInputDialog({
         multiple: false,
         filters: [
           {
-            name: t("bookAnalysis.fileFilterName", { defaultValue: "支持的小说文件" }),
+            name: t("bookAnalysis.fileFilterName"),
             extensions: [...CHAPTER_IMPORT_EXTENSIONS],
           },
         ],
@@ -59,7 +59,7 @@ export function BookAnalysisInputDialog({
         setError("")
       }
     } catch (err) {
-      setError("选择文件失败")
+      setError(t("bookAnalysis.selectFileFailed"))
       console.error(err)
     }
   }
@@ -68,7 +68,7 @@ export function BookAnalysisInputDialog({
     setError("")
 
     if (!filePath.trim()) {
-      setError(t("bookAnalysis.selectFileRequired", { defaultValue: "请选择一个小说文件（支持 TXT / MD / HTML / EPUB）" }))
+      setError(t("bookAnalysis.selectFileRequired"))
       return
     }
 
@@ -119,13 +119,11 @@ export function BookAnalysisInputDialog({
               />
               <Button onClick={handleSelectFile} variant="outline">
                 <FileText className="h-4 w-4 mr-2" />
-                浏览
+                {t("bookAnalysis.browse")}
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              {t("bookAnalysis.supportedFormatHint", {
-                defaultValue: "支持 TXT（UTF-8/GBK）、MD、HTML/HTM 与 EPUB 格式，建议大小在 50MB 以内",
-              })}
+              {t("bookAnalysis.supportedFormatHint")}
             </p>
           </div>
 
@@ -144,7 +142,7 @@ export function BookAnalysisInputDialog({
 
         <DialogFooter>
           <Button variant="outline" onClick={handleCancel}>
-            {t("common.cancel", { defaultValue: "取消" })}
+            {t("common.cancel")}
           </Button>
           <Button onClick={handleSubmit}>{t("bookAnalysis.start")}</Button>
         </DialogFooter>
@@ -206,7 +204,7 @@ function BookAnalysisCapabilityNote() {
         <li>{t("bookAnalysis.capabilityLibrary")}</li>
       </ul>
       <p className="text-xs mt-3 text-muted-foreground">
-        💡 提示：大型小说（500+章）分析耗时较长，支持随时暂停和继续
+        {t("bookAnalysis.largeNovelTip")}
       </p>
     </div>
   )

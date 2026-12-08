@@ -66,7 +66,11 @@ export async function runStructuralLint(projectPath: string): Promise<LintResult
   let tree: FileNode[]
   try {
     tree = await listDirectory(wikiRoot)
-  } catch {
+  } catch (err) {
+    logger.warn("lint", "failed to list wiki directory for structural lint", {
+      wikiRoot,
+      error: toErrorMessage(err),
+    })
     return []
   }
 
@@ -84,14 +88,19 @@ export async function runStructuralLint(projectPath: string): Promise<LintResult
   const lintContents = await Promise.all(
     contentFiles.map((f) => readFile(f.path).then(
       (content) => ({ ok: true as const, content }),
-      () => ({ ok: false as const, content: "" }),
+      (err) => {
+        logger.warn("lint", "failed to read wiki page during structural lint, skipping", {
+          path: f.path,
+          error: toErrorMessage(err),
+        })
+        return { ok: false as const, content: "" }
+      },
     )),
   )
   for (let lintIndex = 0; lintIndex < contentFiles.length; lintIndex += 1) {
     const f = contentFiles[lintIndex]
     const read = lintContents[lintIndex]
     if (!read.ok) {
-      logger.warn("lint", "lint: 读取wiki页面失败跳过（吞错已标记）")
       continue
     }
     try {
@@ -337,7 +346,11 @@ export async function runSemanticLint(
   let tree: FileNode[]
   try {
     tree = await listDirectory(wikiRoot)
-  } catch {
+  } catch (err) {
+    logger.warn("lint", "failed to list wiki directory for semantic lint", {
+      wikiRoot,
+      error: toErrorMessage(err),
+    })
     activity.updateItem(activityId, { status: "error", detail: "读取资料目录失败。" })
     return []
   }
@@ -351,14 +364,19 @@ export async function runSemanticLint(
   const summaryContents = await Promise.all(
     wikiFiles.map((f) => readFile(f.path).then(
       (content) => ({ ok: true as const, content }),
-      () => ({ ok: false as const, content: "" }),
+      (err) => {
+        logger.warn("lint", "failed to read wiki page during semantic lint, skipping", {
+          path: f.path,
+          error: toErrorMessage(err),
+        })
+        return { ok: false as const, content: "" }
+      },
     )),
   )
   for (let summaryIndex = 0; summaryIndex < wikiFiles.length; summaryIndex += 1) {
     const f = wikiFiles[summaryIndex]
     const read = summaryContents[summaryIndex]
     if (!read.ok) {
-      logger.warn("lint", "lint: 读取wiki页面失败跳过（吞错已标记）")
       continue
     }
     try {

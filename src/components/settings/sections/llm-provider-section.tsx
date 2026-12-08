@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next"
 import { toast } from "@/lib/toast"
 import { useWikiStore, type ProviderOverride } from "@/stores/wiki-store"
 import { selectLlmSlice } from "@/stores/store-config-slices"
-import { LLM_PRESETS } from "@/lib/llm-config/llm-presets"
+import { LLM_PRESETS, type LlmPreset } from "@/lib/llm-config/llm-presets"
 import { resolveConfig } from "@/lib/llm-config/preset-resolver"
 import { CliProbeStrip } from "./cli-probe-strip"
 import { ClaudeCliFailoverCard, PresetRow } from "./llm-provider-widgets"
@@ -111,7 +111,8 @@ export function LlmProviderSection() {
     }
   }
 
-  function updateOverride(id: string, patch: ProviderOverride) {
+  function updateOverride(preset: LlmPreset, patch: ProviderOverride) {
+    const id = preset.id
     const merged: ProviderOverride = { ...(providerConfigs[id] ?? {}), ...patch }
     const next = { ...providerConfigs, [id]: merged }
     setProviderConfigs(next)
@@ -120,25 +121,12 @@ export function LlmProviderSection() {
     })
     // If this preset is active, refresh the resolved LlmConfig live.
     if (id === activePresetId) {
-      const preset = LLM_PRESETS.find((p) => p.id === id)
-      /* v8 ignore next */
-      if (preset) setLlmConfig(resolveConfig(preset, merged, llmConfig))
+      setLlmConfig(resolveConfig(preset, merged, llmConfig))
     }
     setSavedId(id)
     if (savedIdTimer.current !== null) clearTimeout(savedIdTimer.current)
     savedIdTimer.current = setTimeout(() => setSavedId((cur) => (cur === id ? null : cur)), 1500)
   }
-
-  /* v8 ignore start -- PresetRow intentionally does not expose active-preset toggling. */
-  function toggleActive(id: string) {
-    const next = id === activePresetId ? null : id
-    setActivePresetId(next)
-    /* v8 ignore next -- PresetRow intentionally drops this unused callback. */
-    persist(providerConfigs, next).catch((err) => {
-      toast.error(t("settings.sections.llm.saveFailed", { message: toErrorMessage(err) }))
-    })
-  }
-  /* v8 ignore stop */
 
   function toggleEnabled(id: string) {
     const current = providerConfigs[id]
@@ -284,7 +272,7 @@ export function LlmProviderSection() {
         {LLM_PRESETS.filter((p) => p.id !== "custom").map((preset) => {
           const ov = providerConfigs[preset.id]
           /* v8 ignore next -- PresetRow intentionally drops this unused callback. */
-          const onToggleActive = () => toggleActive(preset.id)
+          const onToggleActive = () => {}
           return (
             <PresetRow
               key={preset.id}
@@ -297,7 +285,7 @@ export function LlmProviderSection() {
               onToggleActive={onToggleActive}
               onToggleEnabled={() => toggleEnabled(preset.id)}
               onToggleExpand={() => toggleExpand(preset.id)}
-              onChange={(patch) => updateOverride(preset.id, patch)}
+              onChange={(patch) => updateOverride(preset, patch)}
             />
           )
         })}

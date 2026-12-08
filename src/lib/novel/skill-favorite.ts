@@ -3,6 +3,7 @@ import type { DeAiSkill } from "@/lib/novel/de-ai-skill-library"
 import { getStore } from "@/lib/web-store"
 import { readFile, writeFileAtomic, createDirectory } from "@/commands/fs"
 import { join } from "@tauri-apps/api/path"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export type FavoriteSkillLibrary = "writing" | "de-ai"
 
@@ -114,7 +115,10 @@ async function loadProjectFavorites(projectPath: string): Promise<FavoriteSkillC
       return EMPTY_FAVORITE_CONFIG
     }
     return { version: 1, favorites: config.favorites.filter(isValidFavoriteEntry) }
-  } catch {
+  } catch (err) {
+    logger.warn("skill-favorite", "failed to load project favorites, fallback empty", {
+      error: toErrorMessage(err),
+    })
     return EMPTY_FAVORITE_CONFIG
   }
 }
@@ -182,11 +186,19 @@ export async function saveFavorites(config: FavoriteSkillConfig, projectPath?: s
       try {
         await readFile(await join(projectPath, PROJECT_FAVORITES_FILE))
         return persistProjectFavorites(projectPath, { version: 1, favorites: [] })
-      } catch {
+      } catch (err) {
+        logger.warn("skill-favorite", "project favorites file missing when clearing, skipping overwrite", {
+          error: toErrorMessage(err),
+        })
         return undefined
       }
     })
-    .catch(() => persistFavorites({ version: 1, favorites: globalFavorites }))
+    .catch((err) => {
+      logger.warn("skill-favorite", "favorite save queue failed, retrying global favorites persist", {
+        error: toErrorMessage(err),
+      })
+      return persistFavorites({ version: 1, favorites: globalFavorites })
+    })
   configSaveQueues.set(key, next)
   await next
 }
@@ -194,8 +206,11 @@ export async function saveFavorites(config: FavoriteSkillConfig, projectPath?: s
 async function persistProjectFavorites(projectPath: string, config: FavoriteSkillConfig): Promise<void> {
   try {
     await createDirectory(await join(projectPath, ".niko-buddy"))
-  } catch {
+  } catch (err) {
     // .niko-buddy 已存在或创建失败均继续
+    logger.warn("skill-favorite", "failed to create .niko-buddy directory, continuing write", {
+      error: toErrorMessage(err),
+    })
   }
   await writeFileAtomic(await join(projectPath, PROJECT_FAVORITES_FILE), JSON.stringify(config, null, 2))
 }

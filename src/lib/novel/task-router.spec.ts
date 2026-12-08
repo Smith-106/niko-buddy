@@ -411,3 +411,13 @@ describe("MOD-09 task-router 热修 (hot_fix) vs 整章重构 (revise) 分诊", 
     expect(buildTaskDirective(rev)).toContain("revise")
   })
 })
+
+describe("task-router 混排中阿数字章号边界", () => {
+  it("第1一章（无乘数位）与第1十章（含乘数位）混排时解析为 NaN，不误判为有效章号", () => {
+    const mixedPlain = routeTask("请看看第1一章的内容")
+    expect(mixedPlain.chapterNumber).toBeUndefined()
+
+    const mixedWithMultiplier = routeTask("请看看第1十章的内容")
+    expect(mixedWithMultiplier.chapterNumber).toBeUndefined()
+  })
+})

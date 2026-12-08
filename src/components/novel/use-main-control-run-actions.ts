@@ -110,7 +110,7 @@ async function loadOptionalPlanRecord(
     return await loadConfirmedPlanRecord(projectPath, planChapterNumber)
   } catch (err) {
     console.warn(
-      `[main-control-view] 读取第 ${planChapterNumber} 章已保存计划失败，本次不带计划继续`,
+      `[main-control-view] Failed to load saved plan for chapter ${planChapterNumber}; continuing without plan`,
       err,
     )
     return undefined

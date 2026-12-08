@@ -33,7 +33,7 @@ import { countChapterBodyWords } from "@/lib/chapter-word-count"
 import { normalizePath } from "@/lib/path-utils"
 import { useSidebarImport } from "./sidebar-panel-import"
 import { openExternalUrl } from "@/lib/open-external-url"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { createNextChapterPage, createSidebarEntryFromInput } from "./sidebar-panel-actions"
 import {
   SidebarHeaderBar,
@@ -128,7 +128,13 @@ async function readFilesWithBoundedConcurrency(
     while (true) {
       const idx = nextIdx++
       if (idx >= files.length) return
-      results[idx] = await readFile(files[idx].path).catch(() => null)
+      results[idx] = await readFile(files[idx].path).catch((err) => {
+        logger.warn("sidebar-panel", "failed to read chapter file for word count", {
+          path: files[idx].path,
+          error: toErrorMessage(err),
+        })
+        return null
+      })
     }
   })
   await Promise.all(workers)
@@ -166,7 +172,10 @@ function useSidebarTotalWordCount(project: { path: string } | null, isChapter: b
           setSidebarTotalWordCount(total)
           setSidebarWordCountFailed(failed)
         }
-      } catch {
+      } catch (err) {
+        logger.warn("sidebar-panel", "failed to load sidebar total word count", {
+          error: toErrorMessage(err),
+        })
         if (!cancelled) {
           setSidebarTotalWordCount(null)
           setSidebarWordCountFailed(0)
@@ -223,7 +232,11 @@ function useSidebarMemoryCenter(
     setMemoryError(null)
     void loadMemoryCenter(projectPath)
       .then((nextData) => { if (!cancelled) setMemoryData(nextData) })
-      .catch((err) => { if (!cancelled) setMemoryError(toErrorMessage(err)) })
+      .catch((err) => {
+        const message = toErrorMessage(err)
+        logger.warn("sidebar-panel", "failed to load memory center data", { error: message })
+        if (!cancelled) setMemoryError(message)
+      })
       .finally(() => { if (!cancelled) setMemoryLoading(false) })
     return () => { cancelled = true }
   }, [activeView, dataVersion, loadMemoryCenter, novelMode, projectPath])
@@ -234,7 +247,11 @@ function useSidebarMemoryCenter(
     setMemoryError(null)
     void loadMemoryCenter(projectPath)
       .then((nextData) => setMemoryData(nextData))
-      .catch((err) => setMemoryError(toErrorMessage(err)))
+      .catch((err) => {
+        const message = toErrorMessage(err)
+        logger.warn("sidebar-panel", "failed to refresh memory center data", { error: message })
+        setMemoryError(message)
+      })
       .finally(() => setMemoryLoading(false))
   }
 

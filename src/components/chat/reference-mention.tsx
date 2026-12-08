@@ -17,10 +17,10 @@ const KIND_STYLES: Record<string, string> = {
   setting: "border-kind-purple/40 bg-kind-purple/10 text-kind-purple dark:text-kind-purple",
 }
 
-const KIND_LABELS: Record<string, string> = {
-  character: "角色",
-  chapter: "章节",
-  setting: "设定",
+const KIND_LABEL_KEYS: Record<string, string> = {
+  character: "chat.reference.kind.character",
+  chapter: "chat.reference.kind.chapter",
+  setting: "chat.reference.kind.setting",
 }
 
 export interface ReferenceMentionHandle {
@@ -142,7 +142,7 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
             /* v8 ignore next -- kind 恒为三值之一 */
             const chipStyle = KIND_STYLES[ref.kind] ?? KIND_STYLES.character
             /* v8 ignore next -- kind 恒为三值之一 */
-            const chipLabel = KIND_LABELS[ref.kind] ?? "引用"
+            const chipLabel = t(KIND_LABEL_KEYS[ref.kind] ?? "chat.reference.kind.fallback")
             return (
               <span
                 key={ref.id}
@@ -152,7 +152,7 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
                   type="button"
                   className="cursor-pointer"
                   onClick={() => setExpanded((s) => ({ ...s, [ref.id]: !s[ref.id] }))}
-                  title={t("chat.reference.expand", { defaultValue: "点击预览引用内容" })}
+                  title={t("chat.reference.expand")}
                 >
                   {chipLabel} · {ref.name}
                 </button>
@@ -160,8 +160,8 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
                   type="button"
                   className="cursor-pointer opacity-60 hover:opacity-100"
                   onClick={() => onRemoveToken(ref.token.full)}
-                  title={t("chat.reference.remove", { defaultValue: "移除引用" })}
-                  aria-label={t("chat.reference.remove", { defaultValue: "移除引用" })}
+                  title={t("chat.reference.remove")}
+                  aria-label={t("chat.reference.remove")}
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -180,7 +180,9 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
                 onMouseEnter={() => setActiveIndex(i)}
                 onClick={() => selectCandidate(c)}
               >
-                <span className={`rounded px-1 text-xs ${KIND_STYLES[c.kind]}`}>{KIND_LABELS[c.kind]}</span>
+                <span className={`rounded px-1 text-xs ${KIND_STYLES[c.kind]}`}>
+                  {t(KIND_LABEL_KEYS[c.kind] ?? "chat.reference.kind.fallback")}
+                </span>
                 <span>{c.name}</span>
                 <span className="ml-auto text-xs text-muted-foreground">{c.score}</span>
               </button>

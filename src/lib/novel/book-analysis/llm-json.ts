@@ -17,6 +17,7 @@ export function llmStringField(record: Record<string, unknown>, key: string): st
  */
 
 import { jsonrepair } from "jsonrepair"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 function stripMarkdownFence(raw: string): string {
   const trimmed = raw.trim()
@@ -64,8 +65,11 @@ function tryParseObject(text: string): Record<string, unknown> | null {
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return parsed as Record<string, unknown>
     }
-  } catch {
+  } catch (err) {
     // fall through
+    logger.warn("book-analysis-llm-json", "direct JSON object parse failed", {
+      error: toErrorMessage(err),
+    })
   }
   return null
 }
@@ -79,7 +83,10 @@ export function parseLlmJsonObject(raw: string): Record<string, unknown> | null 
 
   try {
     return tryParseObject(jsonrepair(candidate))
-  } catch {
+  } catch (err) {
+    logger.warn("book-analysis-llm-json", "jsonrepair object parse failed", {
+      error: toErrorMessage(err),
+    })
     return null
   }
 }
@@ -121,8 +128,11 @@ function tryParseArray(text: string): unknown[] | null {
   try {
     const parsed = JSON.parse(text) as unknown
     if (Array.isArray(parsed)) return parsed
-  } catch {
+  } catch (err) {
     // fall through
+    logger.warn("book-analysis-llm-json", "direct JSON array parse failed", {
+      error: toErrorMessage(err),
+    })
   }
   return null
 }
@@ -136,7 +146,10 @@ export function parseLlmJsonArray(raw: string): unknown[] | null {
 
   try {
     return tryParseArray(jsonrepair(candidate))
-  } catch {
+  } catch (err) {
+    logger.warn("book-analysis-llm-json", "jsonrepair array parse failed", {
+      error: toErrorMessage(err),
+    })
     return null
   }
 }

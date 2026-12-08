@@ -1,5 +1,6 @@
 import type { ChatMessage } from "@/lib/llm-client"
 import { streamChatManaged } from "@/lib/llm-stream"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig } from "@/types/app-config"
 import type { StoryNode, TimelineEvent, DirectorScore, DirectorEvaluation } from "./types"
 
@@ -40,8 +41,10 @@ function extractJson(text: string): string | null {
   try {
     JSON.parse(trimmed)
     return trimmed
-  } catch {
-    // 继续
+  } catch (err) {
+    logger.warn("director-agent", "direct JSON parse failed, trying code block extraction", {
+      error: toErrorMessage(err),
+    })
   }
 
   const codeBlockMatch = /```(?:json)?\s*([\s\S]*?)```/.exec(trimmed)
@@ -50,8 +53,10 @@ function extractJson(text: string): string | null {
     try {
       JSON.parse(candidate)
       return candidate
-    } catch {
-      // 继续
+    } catch (err) {
+      logger.warn("director-agent", "code block JSON parse failed, trying object scan", {
+        error: toErrorMessage(err),
+      })
     }
   }
 
@@ -61,8 +66,10 @@ function extractJson(text: string): string | null {
     try {
       JSON.parse(candidate)
       return candidate
-    } catch {
-      // 继续
+    } catch (err) {
+      logger.warn("director-agent", "extracted JSON object parse failed, fallback null", {
+        error: toErrorMessage(err),
+      })
     }
   }
 
@@ -260,7 +267,10 @@ export async function directorEvaluate(
       shouldInjectEvent,
       injectEvent,
     }
-  } catch {
+  } catch (err) {
+    logger.warn("director-agent", "evaluation JSON parse failed, returning default evaluation", {
+      error: toErrorMessage(err),
+    })
     return { ...DEFAULT_EVALUATION, scores: { ...DEFAULT_SCORES } }
   }
 }

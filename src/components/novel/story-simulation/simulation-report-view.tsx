@@ -52,13 +52,8 @@ function actionLabel(type: string, t: TFunction): string {
 }
 
 function formatDate(dateStr: string): string {
-  try {
-    const d = new Date(dateStr)
-    return d.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
-  } catch (err) {
-    /* v8 ignore next -- 台账 simulation-report-view.tsx L59：catch 分支：new Date(str) 对任意字符串都不抛，Invalid Date 的 toLocaleString 返回 "Invalid Date" 而非抛错 */
-    logger.warn("SimulationReportView", "formatDate failed", { error: toErrorMessage(err) }); return dateStr
-  }
+  const d = new Date(dateStr)
+  return d.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
 }
 
 // ── 单个报告内容面板（可复用，用于对比模式） ──
@@ -90,8 +85,6 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
         (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
       try {
         const parsed = JSON.parse(trimmed)
-        /* v8 ignore next -- 台账 simulation-report-view.tsx L92：typeof parsed === "string"：入参已被 L89 约束为以 [ 开头且以 ] 结尾，JSON.parse 不可能返回原始字符串（JSON 字符串字面量必以引号开头） */
-        if (typeof parsed === "string") return parsed.trim()
         if (typeof parsed === "object" && parsed !== null) {
           const obj = parsed as Record<string, unknown>
           const textFields = ["recommendation", "text", "content", "summary", "建议"]
@@ -157,7 +150,6 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
     const aNames = new Set(report.characterAnalyses.map((c) => c.name))
     const bNames = new Set(compareReport.characterAnalyses.map((c) => c.name))
     const onlyInA = new Set([...aNames].filter((n) => !bNames.has(n)))
-    const onlyInB = new Set([...bNames].filter((n) => !aNames.has(n)))
     const scoreDiff = new Map<string, { a: number; b: number }>()
     for (const ca of report.characterAnalyses) {
       const cb = compareReport.characterAnalyses.find((c) => c.name === ca.name)
@@ -165,14 +157,12 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
         scoreDiff.set(ca.name, { a: ca.consistencyScore, b: cb.consistencyScore })
       }
     }
-    return { onlyInA, onlyInB, scoreDiff }
+    return { onlyInA, scoreDiff }
   }, [report.characterAnalyses, compareReport])
 
   const getCharHighlightClass = (name: string): string => {
     if (!characterDiff) return ""
     if (characterDiff.onlyInA.has(name)) return "bg-success-success/40"
-    /* v8 ignore next -- 台账 simulation-report-view.tsx L175：onlyInB 是「在 compareReport 而不在 report」的补集，而调用点 L326 遍历的正是 report.characterAnalyses → name 必属 report，恒不命中 */
-    if (characterDiff.onlyInB.has(name)) return "bg-destructive dark:bg-destructive/40"
     if (characterDiff.scoreDiff.has(name)) return "bg-warning dark:bg-warning/40"
     return ""
   }
@@ -183,7 +173,6 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
     const aTitles = new Set(report.branches.map((b) => b.title))
     const bTitles = new Set(compareReport.branches.map((b) => b.title))
     const onlyInA = new Set([...aTitles].filter((t) => !bTitles.has(t)))
-    const onlyInB = new Set([...bTitles].filter((t) => !aTitles.has(t)))
     const probDiff = new Map<string, { a: string; b: string }>()
     for (const ba of report.branches) {
       const bb = compareReport.branches.find((b) => b.title === ba.title)
@@ -191,14 +180,12 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
         probDiff.set(ba.title, { a: ba.probability, b: bb.probability })
       }
     }
-    return { onlyInA, onlyInB, probDiff }
+    return { onlyInA, probDiff }
   }, [report.branches, compareReport])
 
   const getBranchHighlightClass = (title: string): string => {
     if (!branchDiff) return ""
     if (branchDiff.onlyInA.has(title)) return "bg-success-success/40"
-    /* v8 ignore next -- 台账 simulation-report-view.tsx L200：同理：onlyInB 为 report.branches 的补集，调用点 L374 遍历 report.branches → title 必属 report，恒不命中 */
-    if (branchDiff.onlyInB.has(title)) return "bg-destructive dark:bg-destructive/40"
     if (branchDiff.probDiff.has(title)) return "bg-warning dark:bg-warning/40"
     return ""
   }
@@ -215,8 +202,6 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
           (compareRec.startsWith("[") && compareRec.endsWith("]"))) {
         try {
           const parsed = JSON.parse(compareRec)
-          /* v8 ignore next -- 台账 simulation-report-view.tsx L215：同上（compareRec 分支，L212 同样的 [] 约束） */
-          if (typeof parsed === "string") return parsed.trim()
           if (typeof parsed === "object" && parsed !== null) {
             const obj = parsed as Record<string, unknown>
             const textFields = ["recommendation", "text", "content", "summary", "建议"]

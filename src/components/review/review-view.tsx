@@ -241,7 +241,7 @@ async function resolveCreatePageAction(params: {
     useWikiStore.getState().bumpDataVersion()
     resolveItem(id, novelMode ? i18n.t("novel.review.notifications.created", { title }) : i18n.t("review.notifications.createdPage", { title }))
   } catch (err) {
-    console.error("审稿创建页面失败:", err)
+    console.error("Failed to create review page:", err)
     resolveItem(id, novelMode ? i18n.t("novel.review.notifications.createFailed") : i18n.t("review.notifications.createFailed"))
   }
 }
@@ -264,7 +264,7 @@ async function resolveReviewItemAction(params: {
     await resolveOpenPageAction({ id, action, pp, novelMode, resolveItem })
   } else if (action.startsWith("delete:") && project) {
     const filePath = action.slice(7)
-    const confirmed = await requestConfirm(t("review.deleteFileConfirm", { defaultValue: `确认删除该文件吗？\n${filePath}\n此操作不可撤销。` }))
+    const confirmed = await requestConfirm(t("review.deleteFileConfirm", { path: filePath }))
     if (!confirmed) {
       resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleteFailed") : i18n.t("review.notifications.deleteFailed"))
       return
@@ -275,7 +275,7 @@ async function resolveReviewItemAction(params: {
       setFileTree(tree)
       resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleted") : i18n.t("review.notifications.deleted"))
     } catch (err) {
-      console.error("删除失败:", err)
+      console.error("Failed to delete file:", err)
       resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleteFailed") : i18n.t("review.notifications.deleteFailed"))
     }
   } else if ((action.startsWith("__create_page__:") || actionLooksLikeCreate(action)) && project) {

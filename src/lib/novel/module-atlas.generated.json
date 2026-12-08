@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6427,
-  "loc": 377742
+  "edges": 6445,
+  "loc": 378132
  },
  "modules": [
   {
@@ -500,13 +500,14 @@
   {
    "p": "src/components/chat/chat-message-markers.ts",
    "s": 16,
-   "l": 53,
+   "l": 63,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
-    472
+    472,
+    1201
    ]
   },
   {
@@ -936,7 +937,7 @@
   {
    "p": "src/components/chat/reference-mention.tsx",
    "s": 16,
-   "l": 203,
+   "l": 205,
    "r": true,
    "o": false,
    "x": false,
@@ -1139,7 +1140,7 @@
   {
    "p": "src/components/editor/file-preview.tsx",
    "s": 16,
-   "l": 311,
+   "l": 308,
    "r": true,
    "o": false,
    "x": false,
@@ -1217,7 +1218,7 @@
   {
    "p": "src/components/editor/wiki-editor.tsx",
    "s": 16,
-   "l": 666,
+   "l": 665,
    "r": true,
    "o": false,
    "x": false,
@@ -1267,7 +1268,7 @@
   {
    "p": "src/components/editor/wiki-reader.tsx",
    "s": 16,
-   "l": 201,
+   "l": 198,
    "r": true,
    "o": false,
    "x": false,
@@ -1383,7 +1384,7 @@
   {
    "p": "src/components/graph/document-graph-view.tsx",
    "s": 16,
-   "l": 344,
+   "l": 341,
    "r": true,
    "o": false,
    "x": false,
@@ -1435,7 +1436,7 @@
   {
    "p": "src/components/graph/graph-legend.tsx",
    "s": 16,
-   "l": 255,
+   "l": 249,
    "r": true,
    "o": false,
    "x": false,
@@ -1656,7 +1657,7 @@
   {
    "p": "src/components/graph/use-graph-view-controller.ts",
    "s": 16,
-   "l": 347,
+   "l": 356,
    "r": true,
    "o": false,
    "x": false,
@@ -1706,7 +1707,7 @@
   {
    "p": "src/components/layout/activity-panel.tsx",
    "s": 16,
-   "l": 558,
+   "l": 564,
    "r": true,
    "o": false,
    "x": false,
@@ -1716,6 +1717,7 @@
     468,
     520,
     1141,
+    1201,
     1218,
     1224,
     1235
@@ -1788,7 +1790,7 @@
   {
    "p": "src/components/layout/book-analysis-sidebar-panel.tsx",
    "s": 16,
-   "l": 387,
+   "l": 390,
    "r": true,
    "o": false,
    "x": false,
@@ -2237,7 +2239,7 @@
   {
    "p": "src/components/layout/preview-chapter-toolbar.tsx",
    "s": 16,
-   "l": 583,
+   "l": 464,
    "r": true,
    "o": false,
    "x": false,
@@ -2375,7 +2377,7 @@
   {
    "p": "src/components/layout/review-center-sidebar-panel.tsx",
    "s": 16,
-   "l": 471,
+   "l": 477,
    "r": true,
    "o": false,
    "x": false,
@@ -2388,6 +2390,7 @@
     831,
     967,
     1015,
+    1201,
     1235
    ],
    "e": [
@@ -2399,7 +2402,7 @@
   {
    "p": "src/components/layout/sidebar-helpers.ts",
    "s": 16,
-   "l": 118,
+   "l": 132,
    "r": true,
    "o": false,
    "x": false,
@@ -2408,7 +2411,8 @@
     5,
     711,
     913,
-    1141
+    1141,
+    1201
    ]
   },
   {
@@ -2481,7 +2485,7 @@
   {
    "p": "src/components/layout/sidebar-panel.tsx",
    "s": 16,
-   "l": 446,
+   "l": 463,
    "r": true,
    "o": false,
    "x": false,
@@ -2680,7 +2684,7 @@
   {
    "p": "src/components/layout/use-preview-chapter-lifecycle.ts",
    "s": 16,
-   "l": 423,
+   "l": 436,
    "r": true,
    "o": false,
    "x": false,
@@ -2689,6 +2693,7 @@
     5,
     101,
     105,
+    399,
     457,
     499,
     1141,
@@ -3200,12 +3205,13 @@
   {
    "p": "src/components/novel/antigravity-acp-view-helpers.ts",
    "s": 16,
-   "l": 135,
+   "l": 137,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    399,
     445,
     869
    ]
@@ -3495,7 +3501,7 @@
   {
    "p": "src/components/novel/book-analysis-input-dialog.tsx",
    "s": 16,
-   "l": 214,
+   "l": 212,
    "r": true,
    "o": false,
    "x": false,
@@ -3584,7 +3590,7 @@
   {
    "p": "src/components/novel/book-analysis-style-card.tsx",
    "s": 16,
-   "l": 107,
+   "l": 111,
    "r": true,
    "o": false,
    "x": false,
@@ -4332,7 +4338,7 @@
   {
    "p": "src/components/novel/director-view.tsx",
    "s": 16,
-   "l": 539,
+   "l": 633,
    "r": true,
    "o": false,
    "x": false,
@@ -4412,7 +4418,7 @@
   {
    "p": "src/components/novel/evidence-gate-card.tsx",
    "s": 16,
-   "l": 90,
+   "l": 102,
    "r": true,
    "o": false,
    "x": false,
@@ -4589,7 +4595,7 @@
   {
    "p": "src/components/novel/hooks/use-character-extraction.ts",
    "s": 16,
-   "l": 552,
+   "l": 550,
    "r": true,
    "o": false,
    "x": false,
@@ -5800,7 +5806,7 @@
   {
    "p": "src/components/novel/story-simulation/simulation-report-view.tsx",
    "s": 16,
-   "l": 868,
+   "l": 853,
    "r": true,
    "o": false,
    "x": false,
@@ -5873,7 +5879,7 @@
   {
    "p": "src/components/novel/story-simulation/story-draft-view.tsx",
    "s": 16,
-   "l": 528,
+   "l": 580,
    "r": true,
    "o": false,
    "x": false,
@@ -6385,12 +6391,13 @@
   {
    "p": "src/components/novel/world-library-helpers.ts",
    "s": 16,
-   "l": 247,
+   "l": 248,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    399,
     675,
     869
    ]
@@ -6556,7 +6563,7 @@
   {
    "p": "src/components/review/review-action-panels.tsx",
    "s": 16,
-   "l": 347,
+   "l": 345,
    "r": true,
    "o": false,
    "x": false,
@@ -6646,7 +6653,7 @@
   {
    "p": "src/components/review/review-section-panels.tsx",
    "s": 16,
-   "l": 648,
+   "l": 651,
    "r": true,
    "o": false,
    "x": false,
@@ -7075,7 +7082,7 @@
   {
    "p": "src/components/settings/sections/embedding-section.tsx",
    "s": 16,
-   "l": 569,
+   "l": 578,
    "r": true,
    "o": false,
    "x": false,
@@ -7184,7 +7191,7 @@
   {
    "p": "src/components/settings/sections/feedback-section.tsx",
    "s": 16,
-   "l": 115,
+   "l": 116,
    "r": true,
    "o": false,
    "x": false,
@@ -7247,7 +7254,7 @@
   {
    "p": "src/components/settings/sections/llm-provider-section.tsx",
    "s": 16,
-   "l": 312,
+   "l": 300,
    "r": true,
    "o": false,
    "x": false,
@@ -7273,7 +7280,7 @@
   {
    "p": "src/components/settings/sections/llm-provider-widgets.tsx",
    "s": 16,
-   "l": 938,
+   "l": 1049,
    "r": true,
    "o": false,
    "x": false,
@@ -7560,7 +7567,7 @@
   {
    "p": "src/components/settings/sections/saved-models-manager.tsx",
    "s": 16,
-   "l": 396,
+   "l": 394,
    "r": true,
    "o": false,
    "x": false,
@@ -8584,7 +8591,7 @@
   {
    "p": "src/lib/agent/runner.ts",
    "s": 12,
-   "l": 918,
+   "l": 930,
    "r": true,
    "o": false,
    "x": false,
@@ -8880,7 +8887,7 @@
   {
    "p": "src/lib/agent/tools/read-markdown-resource.ts",
    "s": 12,
-   "l": 279,
+   "l": 296,
    "r": true,
    "o": false,
    "x": false,
@@ -8888,6 +8895,7 @@
    "i": [
     5,
     1141,
+    1201,
     1238
    ]
   },
@@ -10022,7 +10030,7 @@
   {
    "p": "src/lib/graph-insights.ts",
    "s": 18,
-   "l": 197,
+   "l": 193,
    "r": true,
    "o": false,
    "x": false,
@@ -10286,7 +10294,7 @@
   {
    "p": "src/lib/ingest.ts",
    "s": 18,
-   "l": 732,
+   "l": 742,
    "r": true,
    "o": false,
    "x": false,
@@ -10356,7 +10364,7 @@
   {
    "p": "src/lib/lint.ts",
    "s": 18,
-   "l": 430,
+   "l": 448,
    "r": true,
    "o": false,
    "x": false,
@@ -10497,14 +10505,15 @@
   {
    "p": "src/lib/llm-providers-google.ts",
    "s": 18,
-   "l": 186,
+   "l": 200,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     538,
-    543
+    543,
+    1201
    ]
   },
   {
@@ -11935,7 +11944,7 @@
   {
    "p": "src/lib/novel/bindable-characters.ts",
    "s": 18,
-   "l": 222,
+   "l": 237,
    "r": true,
    "o": false,
    "x": false,
@@ -11943,7 +11952,8 @@
    "i": [
     5,
     501,
-    1141
+    1141,
+    1201
    ]
   },
   {
@@ -12158,12 +12168,14 @@
   {
    "p": "src/lib/novel/book-analysis/llm-json.ts",
    "s": 15,
-   "l": 143,
+   "l": 156,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
-   "i": [],
+   "i": [
+    1201
+   ],
    "e": [
     "jsonrepair"
    ]
@@ -12185,7 +12197,7 @@
   {
    "p": "src/lib/novel/book-analysis/result-loader.ts",
    "s": 15,
-   "l": 96,
+   "l": 112,
    "r": true,
    "o": false,
    "x": false,
@@ -16939,7 +16951,7 @@
   {
    "p": "src/lib/novel/mechanical-slop-core.ts",
    "s": 18,
-   "l": 543,
+   "l": 535,
    "r": true,
    "o": false,
    "x": false,
@@ -17856,7 +17868,7 @@
   {
    "p": "src/lib/novel/planning/aggregate.ts",
    "s": 7,
-   "l": 439,
+   "l": 464,
    "r": true,
    "o": false,
    "x": false,
@@ -17875,7 +17887,8 @@
     992,
     998,
     1086,
-    1094
+    1094,
+    1201
    ]
   },
   {
@@ -18778,7 +18791,7 @@
   {
    "p": "src/lib/novel/search-strategy.ts",
    "s": 13,
-   "l": 1061,
+   "l": 1048,
    "r": true,
    "o": false,
    "x": false,
@@ -18894,7 +18907,7 @@
   {
    "p": "src/lib/novel/skill-favorite.ts",
    "s": 13,
-   "l": 208,
+   "l": 223,
    "r": true,
    "o": false,
    "x": false,
@@ -18903,6 +18916,7 @@
     5,
     792,
     1037,
+    1201,
     1206
    ],
    "e": [
@@ -19360,7 +19374,7 @@
   {
    "p": "src/lib/novel/story-simulation/director-agent.ts",
    "s": 14,
-   "l": 267,
+   "l": 277,
    "r": true,
    "o": false,
    "x": false,
@@ -19369,6 +19383,7 @@
     528,
     545,
     1085,
+    1201,
     1236
    ]
   },
@@ -19472,7 +19487,7 @@
   {
    "p": "src/lib/novel/story-simulation/interview-store.ts",
    "s": 14,
-   "l": 127,
+   "l": 144,
    "r": true,
    "o": false,
    "x": false,
@@ -19482,6 +19497,7 @@
     1081,
     1085,
     1141,
+    1201,
     1238
    ]
   },
@@ -19542,7 +19558,7 @@
   {
    "p": "src/lib/novel/story-simulation/simulation-agent-decision.ts",
    "s": 14,
-   "l": 563,
+   "l": 573,
    "r": true,
    "o": false,
    "x": false,
@@ -19558,6 +19574,7 @@
     1076,
     1079,
     1085,
+    1201,
     1236
    ]
   },
@@ -19599,7 +19616,7 @@
   {
    "p": "src/lib/novel/story-simulation/simulation-report-agent.ts",
    "s": 14,
-   "l": 432,
+   "l": 444,
    "r": true,
    "o": false,
    "x": false,
@@ -19608,6 +19625,7 @@
     528,
     545,
     1085,
+    1201,
     1236
    ]
   },
@@ -19857,7 +19875,7 @@
   {
    "p": "src/lib/novel/task-router.ts",
    "s": 5,
-   "l": 714,
+   "l": 705,
    "r": true,
    "o": false,
    "x": false,
@@ -20560,7 +20578,7 @@
   {
    "p": "src/lib/project-identity.ts",
    "s": 18,
-   "l": 194,
+   "l": 215,
    "r": true,
    "o": false,
    "x": false,
@@ -20569,6 +20587,7 @@
     5,
     1141,
     1143,
+    1201,
     1206
    ]
   },

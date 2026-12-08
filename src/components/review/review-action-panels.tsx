@@ -130,7 +130,7 @@ function NovelReviewActionBar(props: {
         }}
         className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
       >
-        对比改写
+        {t("review.compareRewrite")}
       </button>
       {hasBackup ? (
         <button
@@ -235,7 +235,7 @@ export function NovelReviewResultsSection(props: {
         className="flex items-center gap-1"
         data-testid="review-severity-filter"
         role="group"
-        aria-label={t("review.severityFilter", { defaultValue: "严重度筛选" })}
+        aria-label={t("review.severityFilter")}
       >
         {(["all", "error", "warning", "info"] as const).map((sev) => (
           <button
@@ -250,15 +250,13 @@ export function NovelReviewResultsSection(props: {
                 : "rounded border px-2 py-0.5 text-xs text-muted-foreground"
             }
           >
-            {t(`review.severity.${sev}`, {
-              defaultValue: sev === "all" ? "全部" : sev === "error" ? "严重" : sev === "warning" ? "警告" : "提示",
-            })}
+            {t(`review.severity.${sev}`)}
           </button>
         ))}
       </div>
       {props.filteredActionItems.length === 0 && props.novelReviewActionItemsCount > 0 && (
         <p className="text-xs text-muted-foreground" data-testid="review-severity-empty">
-          {t("review.severityEmpty", { defaultValue: "该严重度下暂无条目" })}
+          {t("review.severityEmpty")}
         </p>
       )}
       {props.filteredActionItems.map((item) => {

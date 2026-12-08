@@ -7,6 +7,7 @@
 
 import { createDirectory, writeFileAtomic, listDirectory, deleteFile, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
 import type { AgentChatSession } from "./types"
 import type { SerializedSimulationSnapshot } from "./simulation-serializer"
@@ -68,8 +69,12 @@ export async function saveInterview(
     const existing = await readFile(interviewFilePath(projectPath, id))
     const parsed = JSON.parse(existing) as SavedInterview
     payload.createdAt = parsed.createdAt
-  } catch {
+  } catch (err) {
     // 新文件，使用当前时间
+    logger.warn("interview-store", "failed to read existing interview metadata, using current timestamp", {
+      id,
+      error: toErrorMessage(err),
+    })
   }
 
   await writeFileAtomic(interviewFilePath(projectPath, id), JSON.stringify(payload, null, 2))
@@ -84,7 +89,11 @@ export async function loadInterviews(projectPath: string): Promise<SavedIntervie
   let entries: FileNode[]
   try {
     entries = await listDirectory(dir)
-  } catch {
+  } catch (err) {
+    logger.warn("interview-store", "failed to list interviews directory, fallback empty", {
+      dir,
+      error: toErrorMessage(err),
+    })
     return []
   }
 
@@ -98,8 +107,12 @@ export async function loadInterviews(projectPath: string): Promise<SavedIntervie
       if (parsed && parsed.session) {
         interviews.push(parsed)
       }
-    } catch {
+    } catch (err) {
       // 跳过无法读取的文件
+      logger.warn("interview-store", "failed to read or parse interview file, skipping", {
+        path: entry.path,
+        error: toErrorMessage(err),
+      })
     }
   }
 
@@ -120,7 +133,11 @@ export async function deleteInterview(
 ): Promise<void> {
   try {
     await deleteFile(interviewFilePath(projectPath, interviewId))
-  } catch {
+  } catch (err) {
     // 文件可能不存在
+    logger.warn("interview-store", "failed to delete interview file (may not exist)", {
+      interviewId,
+      error: toErrorMessage(err),
+    })
   }
 }

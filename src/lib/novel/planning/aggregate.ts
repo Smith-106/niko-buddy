@@ -62,6 +62,7 @@ import {
   recentChapterSummaries,
   type ChapterSummariesStore,
 } from "../chapter-summaries"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 /**
  * 逐维源装载结果（判别联合）。
@@ -368,7 +369,10 @@ async function loadAllSnapshotsForPlan(projectPath: string): Promise<Array<{ cha
 async function loadDim<TData>(load: () => Promise<TData>): Promise<PlanSource<TData>> {
   try {
     return { status: "ok", data: await load() }
-  } catch {
+  } catch (err) {
+    logger.warn("planning-aggregate", "failed to load planning dimension, marking degraded", {
+      error: toErrorMessage(err),
+    })
     return { status: "degraded", data: null }
   }
 }
@@ -395,9 +399,24 @@ export async function buildChapterPlan(
     chapterSummaries,
     povResolved,
   ] = await Promise.all([
-    loadForeshadowingTracker(projectPath).catch(() => null),
-    loadCharacterStates(projectPath).catch(() => null),
-    loadSubplotBoard(projectPath).catch(() => null),
+    loadForeshadowingTracker(projectPath).catch((err) => {
+      logger.warn("planning-aggregate", "failed to load foreshadowing tracker, fallback null", {
+        error: toErrorMessage(err),
+      })
+      return null
+    }),
+    loadCharacterStates(projectPath).catch((err) => {
+      logger.warn("planning-aggregate", "failed to load character states, fallback null", {
+        error: toErrorMessage(err),
+      })
+      return null
+    }),
+    loadSubplotBoard(projectPath).catch((err) => {
+      logger.warn("planning-aggregate", "failed to load subplot board, fallback null", {
+        error: toErrorMessage(err),
+      })
+      return null
+    }),
     loadAllSnapshotsForPlan(projectPath),
     // P2-IMP-11 扩载（逐维 catch → 判别联合；Promise.all 永不整体 reject）
     loadDim(() => loadCognitionState(projectPath)),
@@ -406,7 +425,13 @@ export async function buildChapterPlan(
     loadDim(() => loadParticleLedger(projectPath)),
     loadDim(() => loadChapterSummaries(projectPath)),
     // POV：显式穿参优先，缺省回退既有解析器（真源未落地 → null → 三维 degraded）
-    resolveChapterPovCharacter(projectPath, chapterNumber).catch(() => null),
+    resolveChapterPovCharacter(projectPath, chapterNumber).catch((err) => {
+      logger.warn("planning-aggregate", "failed to resolve chapter POV character, fallback null", {
+        chapterNumber,
+        error: toErrorMessage(err),
+      })
+      return null
+    }),
   ])
 
   const povCharacter = (options.povCharacter ?? "").trim() || (povResolved ?? "")

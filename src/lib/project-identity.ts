@@ -2,6 +2,7 @@ import { getStore } from "@/lib/web-store"
 import { createDirectory, pathIsDirectory, readFile, writeFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 const REGISTRY_KEY = "projectRegistry"
 
@@ -46,15 +47,24 @@ export async function ensureProjectId(projectPath: string): Promise<string> {
     if (parsed?.id && typeof parsed.id === "string") {
       return parsed.id
     }
-  } catch {
+  } catch (err) {
     // missing or corrupt — fall through to create
+    logger.warn("project-identity", "failed to read identity file, regenerating", {
+      path,
+      error: toErrorMessage(err),
+    })
   }
   const identity: ProjectIdentity = {
     id: crypto.randomUUID(),
     createdAt: Date.now(),
   }
   try {
-    await Promise.resolve(createDirectory(identityDirPath(projectPath))).catch(() => undefined)
+    await Promise.resolve(createDirectory(identityDirPath(projectPath))).catch((err) => {
+      logger.warn("project-identity", "failed to ensure identity directory", {
+        error: toErrorMessage(err),
+      })
+      return undefined
+    })
     await writeFile(path, JSON.stringify(identity, null, 2))
   } catch (err) {
     console.warn("[project-identity] failed to write identity file:", err)
@@ -67,7 +77,10 @@ export async function loadRegistry(): Promise<ProjectRegistry> {
     const store = await getStore()
     const registry = await store.get<ProjectRegistry>(REGISTRY_KEY)
     return registry ?? {}
-  } catch {
+  } catch (err) {
+    logger.warn("project-identity", "failed to load project registry, fallback empty", {
+      error: toErrorMessage(err),
+    })
     return {}
   }
 }
@@ -147,7 +160,11 @@ export async function pruneStaleProjects(
   const checkExists = existsCheck ?? (async (projectPath: string) => {
     try {
       return await pathIsDirectory(projectPath)
-    } catch {
+    } catch (err) {
+      logger.warn("project-identity", "failed to check project directory existence, assuming present", {
+        projectPath,
+        error: toErrorMessage(err),
+      })
       return true
     }
   })
@@ -161,7 +178,11 @@ export async function pruneStaleProjects(
     let exists = true
     try {
       exists = await checkExists(entry.path)
-    } catch {
+    } catch (err) {
+      logger.warn("project-identity", "existsCheck threw while pruning stale projects, assuming present", {
+        projectPath: entry.path,
+        error: toErrorMessage(err),
+      })
       exists = true
     }
     if (!exists) {

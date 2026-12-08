@@ -20,7 +20,11 @@ export async function loadStyleProfile(bookPath: string): Promise<BookStyleProfi
   try {
     const raw = await readFile(joinPath(bookPath, "style-profile.json"))
     return JSON.parse(raw) as BookStyleProfile
-  } catch {
+  } catch (err) {
+    logger.warn("Result Loader", "failed to load style profile, fallback null", {
+      bookPath,
+      error: toErrorMessage(err),
+    })
     return null
   }
 }
@@ -49,15 +53,24 @@ export async function loadBookAnalysisResult(
       jsonFiles.map((f) =>
         readFile(f.path).then(
           (content) => JSON.parse(content) as ExtractedCharacter,
-          () => null,
+          (err) => {
+            logger.warn("Result Loader", "failed to read character JSON file, skipping", {
+              path: f.path,
+              error: toErrorMessage(err),
+            })
+            return null
+          },
         ),
       ),
     )
     for (const item of parsed) {
       if (item) characters.push(item)
     }
-  } catch {
-    // 没有角色数据
+  } catch (err) {
+    logger.warn("Result Loader", "failed to load characters directory, fallback empty", {
+      bookId,
+      error: toErrorMessage(err),
+    })
   }
 
   const skills: CharacterSkill[] = []
@@ -85,8 +98,11 @@ export async function loadBookAnalysisResult(
         })
       }
     }
-  } catch {
-    // 没有 Skills 数据
+  } catch (err) {
+    logger.warn("Result Loader", "failed to load skills directory, fallback empty", {
+      bookId,
+      error: toErrorMessage(err),
+    })
   }
 
   const styleProfile = (await loadStyleProfile(bookPath)) ?? undefined

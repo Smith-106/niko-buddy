@@ -633,7 +633,13 @@
     "pageNotFound": "页面不存在: {{name}}",
     "reference": {
       "expand": "点击预览引用内容",
-      "remove": "移除引用"
+      "remove": "移除引用",
+      "kind": {
+        "character": "角色",
+        "chapter": "章节",
+        "setting": "设定",
+        "fallback": "引用"
+      }
     },
     "writeToWikiDone": "已写入 Wiki",
     "resizeHandle": "拖动调整输入框高度",
@@ -711,7 +717,11 @@
       "deleteFailed": "删除失败：{{message}}",
       "scoreRecorded": "已记录反馈 {{score}}★（{{mode}}）— 开启参考均分 {{enabledAvg}}，关闭参考均分 {{disabledAvg}}",
       "selectFirst": "请先在消息中选中一段文本"
-    }
+    },
+    "draftAcceptedSaved": "已接受草稿并保存为 {{title}}",
+    "draftAcceptedIngestFailed": "已接受草稿并保存为 {{title}}，但章节摄取未完成",
+    "draftAcceptedNoModel": "已接受草稿并保存为 {{title}}，但未配置可用 AI 模型",
+    "draftRejected": "已拒绝草稿"
   },
   "search": {
     "title": "搜索",
@@ -907,7 +917,8 @@
       "info": "提示"
     },
     "copyEvidence": "复制审稿依据",
-    "copyEvidenceTitle": "复制审稿依据 JSON（仅用于核查，不影响采纳）"
+    "copyEvidenceTitle": "复制审稿依据 JSON（仅用于核查，不影响采纳）",
+    "dimensionScore": "{{label}}评分：{{score}}"
   },
   "settings": {
     "title": "设置",
@@ -1799,7 +1810,11 @@
       "contact": "联系方式（选填）",
       "contactPlaceholder": "邮箱、微信或其他联系方式",
       "submitting": "提交中...",
-      "submit": "提交反馈"
+      "submit": "提交反馈",
+      "submitted": "反馈已提交，谢谢。",
+      "description": "反馈会发送到Niko Buddy的 Cloudflare D1 后台，用于排查问题和改进体验。",
+      "other": "其他",
+      "privacyHint": "请勿提交 API Key、项目原文或隐私信息。"
     },
     "saving": "正在保存…",
     "unsavedHint": "有未保存的改动。",
@@ -1898,7 +1913,15 @@
     "deAiEmpty": "请先输入章节正文，再运行去 AI 味。",
     "deAiNoModel": "请先在设置中配置模型，再运行去 AI 味。",
     "deAiFailed": "去 AI 味未完成，请检查模型连接后重试。",
-    "chapterTitle": "章节标题"
+    "chapterTitle": "章节标题",
+    "lifecycle": {
+      "adoptionCommittedFallback": "采纳已落盘但读回未完成：已接回未存输入，正文未被自动回写，请检查后重新编辑或保存。",
+      "adoptionUnconfirmedFallback": "采纳未确认落盘：已接回未存输入，正文未被自动回写，请检查后重新编辑或保存。",
+      "chapterTreeRefreshFailedPrefix": "章节目录刷新失败:",
+      "leaveFlushFailedPrefix": "切换章节前同步文件失败:",
+      "pendingTitleRetained": "未提交的章节输入已保留，请检查后继续编辑或保存。",
+      "readErrorRetainedSuffix": "；已保留未存输入，请检查后重新编辑或保存。"
+    }
   },
   "trash": {
     "title": "回收站",
@@ -4237,7 +4260,8 @@
         "history": "历史",
         "conflicts": "冲突",
         "factions": "阵营"
-      }
+      },
+      "corruptBlueprint": "世界蓝图存在，但无法解析"
     },
     "settingCenter": {
       "title": "设定中心（只读）",
@@ -4339,6 +4363,15 @@
       "openFolder": "打开所在文件夹",
       "openFolderFailed": "无法打开导出目录：{{message}}",
       "readChapterFailed": "读取章节内容失败：{{message}}"
+    },
+    "evidenceGate": {
+      "blockedBanner": "被 {{gate}} 阻塞",
+      "gateConsistency": "一致性 P0",
+      "gateAntiAi": "反AI P1",
+      "gateQuality": "质量 P2",
+      "evidenceCount": "证据 {{count}}",
+      "eventCoverage": "事件覆盖率 {{percent}}%",
+      "promptLineage": "裁判血缘 {{percent}}%"
     }
   },
   "storySimulation": {
@@ -4699,7 +4732,8 @@
     "degradedPartialReason": "连续 3 次 Agent 决策失败（可能为离线或 API 错误），推演结果仅含系统事件",
     "saveResultFailedLog": "保存推演结果失败:",
     "liveLines": "实时台词",
-    "waitingEvents": "等待推演事件…"
+    "waitingEvents": "等待推演事件…",
+    "noConflictActions": "本轮暂无可提取的冲突动作"
   },
   "wiki": {
     "gatingProgress": {
@@ -5103,6 +5137,15 @@
       "stageReadingFile": "读取文件中",
       "userCancelled": "用户取消分析",
       "restartInterruptedKeyword": "应用重启"
+    },
+    "selectFileFailed": "选择文件失败",
+    "browse": "浏览",
+    "largeNovelTip": "💡 提示：大型小说（500+章）分析耗时较长，支持随时暂停和继续",
+    "styleCard": {
+      "emptyHint": "尚未提取叙事文风。作品文风只约束叙事写法，不等同于角色说话方式。",
+      "disableBtn": "取消启用",
+      "collapseDetails": "收起详情",
+      "expandDetails": "查看全部维度、风格宪法与代表样本"
     }
   },
   "directorPanel": {

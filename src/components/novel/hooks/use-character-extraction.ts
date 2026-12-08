@@ -420,7 +420,8 @@ export function useCharacterExtraction({
     const failedNames = task.metadata?.failedCharacterNames as string[] | undefined
     if (!failedNames || failedNames.length === 0) return
 
-    const failedCharacters = (task.characters ?? []).filter((c) => failedNames.includes(c.name))
+    const taskCharacters = task.characters ?? []
+    const failedCharacters = taskCharacters.filter((c) => failedNames.includes(c.name))
     if (failedCharacters.length === 0) return
 
     const abortController = new AbortController()
@@ -466,8 +467,7 @@ export function useCharacterExtraction({
       simpleExtractionTotal: failedCharacters.length,
     })
 
-    /* v8 ignore next */
-    const updated = [...(task.characters ?? [])]
+    const updated = [...taskCharacters]
     let succeeded = 0
     const stillFailed: string[] = []
     for (let i = 0; i < failedCharacters.length; i++) {
@@ -489,7 +489,7 @@ export function useCharacterExtraction({
         _llmCall: realLlmCall,
       })
       const targetIdx = updated.findIndex((u) => u.id === ch.id)
-      if (targetIdx >= 0 && !singleResult.error) {
+      if (!singleResult.error) {
         updated[targetIdx] = {
           ...updated[targetIdx],
           personality: singleResult.profile.personality,
@@ -497,11 +497,9 @@ export function useCharacterExtraction({
           personalityProfile: singleResult.profile,
         }
         succeeded++
-      /* v8 ignore start */
-      } else if (singleResult.error) {
+      } else {
         stillFailed.push(ch.name)
       }
-      /* v8 ignore stop */
     }
     updateTaskCharacters(taskId, updated)
 

@@ -881,3 +881,427 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod w30_coverage_tests {
+    use super::*;
+    use crate::fs_scope::with_test_scope_override;
+
+    struct TempDirGuard {
+        path: PathBuf,
+        junctions: Vec<PathBuf>,
+    }
+
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-w30-wikifts-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self {
+                path,
+                junctions: Vec::new(),
+            }
+        }
+
+        #[cfg(windows)]
+        fn register_junction(&mut self, link: PathBuf) {
+            self.junctions.push(link);
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            for link in self.junctions.drain(..).rev() {
+                let _ = fs::remove_dir(&link);
+            }
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn dto_derives_and_text_helpers_cover_edge_cases() {
+        let rebuild = WikiFtsRebuildResult {
+            indexed: 2,
+            skipped_drafts: 1,
+            errors: vec!["err".to_string()],
+            elapsed_ms: 1.5,
+            db_path: "a.db".to_string(),
+        };
+        assert!(format!("{:?}", rebuild.clone()).contains("indexed"));
+        assert_eq!(serde_json::to_value(&rebuild).unwrap()["skippedDrafts"], 1);
+
+        let hit = WikiFtsHit {
+            path: "/p/QM/a.md".to_string(),
+            rel_path: "a.md".to_string(),
+            title: "T".to_string(),
+            snippet: "S".to_string(),
+            score: 1.2,
+        };
+        assert!(format!("{:?}", hit.clone()).contains("rel_path"));
+        assert_eq!(serde_json::to_value(&hit).unwrap()["relPath"], "a.md");
+
+        let stats = WikiFtsStats {
+            ready: true,
+            doc_count: 3,
+            wiki_dir: "QM".to_string(),
+            db_path: "b.db".to_string(),
+            updated_at: 100,
+        };
+        assert!(format!("{:?}", stats.clone()).contains("doc_count"));
+        assert_eq!(serde_json::to_value(&stats).unwrap()["docCount"], 3);
+
+        let upsert = WikiFtsUpsertResult {
+            updated: true,
+            skipped_draft: false,
+            rel_path: "a.md".to_string(),
+            virtual_path: "/p/QM/a.md".to_string(),
+        };
+        assert!(format!("{:?}", upsert.clone()).contains("virtual_path"));
+        assert_eq!(
+            serde_json::to_value(&upsert).unwrap()["virtualPath"],
+            "/p/QM/a.md"
+        );
+
+        let del = WikiFtsDeleteResult {
+            deleted: false,
+            rel_path: "a.md".to_string(),
+        };
+        assert!(format!("{:?}", del.clone()).contains("deleted"));
+        assert_eq!(serde_json::to_value(&del).unwrap()["relPath"], "a.md");
+
+        // extract_markdown_title
+        assert_eq!(
+            extract_markdown_title("dir/fallback.md", "#   \n# 真实标题\n正文"),
+            "真实标题"
+        );
+        let late_heading = format!("{}# 太晚了", "\n".repeat(25));
+        assert_eq!(
+            extract_markdown_title("dir/fallback.md", &late_heading),
+            "fallback"
+        );
+        assert_eq!(
+            extract_markdown_title("dir/plain.md", "无标题正文"),
+            "plain"
+        );
+
+        // build_quoted_fts_queries
+        assert_eq!(build_quoted_fts_queries(""), (String::new(), None));
+        assert_eq!(build_quoted_fts_queries("  \t\n "), (String::new(), None));
+        assert_eq!(
+            build_quoted_fts_queries("!@#$%^&*()"),
+            ("\"!@#$%^&*()\"".to_string(), None)
+        );
+        assert_eq!(
+            build_quoted_fts_queries("a\"b"),
+            (
+                "\"a\" \"b\"".to_string(),
+                Some("\"a\" OR \"b\"".to_string())
+            )
+        );
+        let (single_and, single_or) = build_quoted_fts_queries("alpha");
+        assert_eq!(single_and, "\"alpha\"");
+        assert!(single_or.is_none());
+        let (multi_and, multi_or) = build_quoted_fts_queries("alpha beta alpha");
+        assert_eq!(multi_and, "\"alpha\" \"beta\"");
+        assert_eq!(multi_or.as_deref(), Some("\"alpha\" OR \"beta\""));
+        let many_words = (0..30)
+            .map(|i| format!("tok{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (capped_and, capped_or) = build_quoted_fts_queries(&many_words);
+        assert_eq!(capped_and.split_whitespace().count(), MAX_QUERY_TOKENS);
+        assert!(capped_or.is_some());
+
+        // make_snippet
+        assert_eq!(make_snippet("   \r\n  ", "alpha"), "");
+        assert_eq!(make_snippet("line1\r\nline2", "line1"), "line1\nline2");
+        let head = "a".repeat(200);
+        let tail = "b".repeat(250);
+        let long_mid = format!("{head}NEEDLE{tail}");
+        let mid_snip = make_snippet(&long_mid, "needle");
+        assert!(mid_snip.starts_with('…') && mid_snip.ends_with('…'));
+        assert!(mid_snip.contains("NEEDLE"));
+
+        let long_start = format!("NEEDLE{}", "c".repeat(400));
+        let start_snip = make_snippet(&long_start, "needle");
+        assert!(!start_snip.starts_with('…') && start_snip.ends_with('…'));
+
+        let long_end = format!("{}NEEDLE", "d".repeat(400));
+        let end_snip = make_snippet(&long_end, "needle");
+        assert!(end_snip.starts_with('…') && !end_snip.ends_with('…'));
+
+        let nomatch_snip = make_snippet(&long_end, "absent");
+        assert!(!nomatch_snip.starts_with('…') && nomatch_snip.ends_with('…'));
+        let single_char_snip = make_snippet(&long_mid, "x");
+        assert!(!single_char_snip.is_empty());
+        let empty_q_snip = make_snippet(&long_mid, "   ");
+        assert!(empty_q_snip.ends_with('…'));
+    }
+
+    #[test]
+    fn sqlite_helpers_cover_error_and_edge_branches() {
+        let tmp = TempDirGuard::new("sql");
+
+        // init_write_connection 错误分支
+        let blocker = tmp.path.join("blocker");
+        fs::write(&blocker, b"x").unwrap();
+        assert!(init_write_connection(&blocker.join("wiki.db"))
+            .unwrap_err()
+            .contains("创建 wiki-fts 目录失败"));
+        let dir_as_db = tmp.path.join("dir-db");
+        fs::create_dir_all(&dir_as_db).unwrap();
+        assert!(init_write_connection(&dir_as_db)
+            .unwrap_err()
+            .contains("打开 wiki-fts 数据库失败"));
+
+        // open_read_only 缺失文件
+        assert!(open_read_only(&tmp.path.join("missing.db"))
+            .unwrap_err()
+            .contains("只读打开 wiki-fts 失败"));
+
+        // has_expected_tables 与 ensure_schema 只读报错
+        let db_file = tmp.path.join("ro.db");
+        {
+            let conn = init_write_connection(&db_file).unwrap();
+            assert!(!has_expected_tables(&conn));
+            conn.execute("CREATE TABLE wiki_docs (id INTEGER PRIMARY KEY)", [])
+                .unwrap();
+            assert!(!has_expected_tables(&conn));
+        }
+        let ro_conn = open_read_only(&db_file).unwrap();
+        assert!(ensure_schema(&ro_conn)
+            .unwrap_err()
+            .contains("初始化 wiki-fts schema 失败"));
+        drop(ro_conn);
+
+        // delete_doc_in_tx / upsert_doc_in_tx 正常与错误路径
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_schema(&conn).unwrap();
+        assert!(has_expected_tables(&conn));
+        assert!(!delete_doc_in_tx(&conn, "nope.md").unwrap());
+
+        // 仅有 wiki_docs 无 tokens 行（LEFT JOIN None 分支）
+        conn.execute(
+            "INSERT INTO wiki_docs(rel_path, virtual_path, title, content, updated_at)
+             VALUES('orphan.md', '/p/QM/orphan.md', 'Orphan', 'Body', 1)",
+            [],
+        )
+        .unwrap();
+        assert!(delete_doc_in_tx(&conn, "orphan.md").unwrap());
+
+        // 正常 upsert 与覆盖更新
+        upsert_doc_in_tx(&conn, "a.md", "/p/QM/a.md", "T1", "alpha", 1).unwrap();
+        upsert_doc_in_tx(&conn, "a.md", "/p/QM/a.md", "T2", "beta", 2).unwrap();
+
+        // 触发器覆盖 delete_doc_in_tx 两条 DELETE 错误路径
+        conn.execute_batch(
+            "CREATE TRIGGER block_del_docs BEFORE DELETE ON wiki_docs
+             BEGIN SELECT RAISE(ABORT, 'del-doc'); END;",
+        )
+        .unwrap();
+        assert!(delete_doc_in_tx(&conn, "a.md")
+            .unwrap_err()
+            .contains("删除文档记录失败"));
+        conn.execute_batch("DROP TRIGGER block_del_docs;").unwrap();
+
+        upsert_doc_in_tx(&conn, "b.md", "/p/QM/b.md", "T", "gamma", 3).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER block_del_tok BEFORE DELETE ON wiki_docs_tokens
+             BEGIN SELECT RAISE(ABORT, 'del-tok'); END;",
+        )
+        .unwrap();
+        assert!(delete_doc_in_tx(&conn, "b.md")
+            .unwrap_err()
+            .contains("删除分词表记录失败"));
+        conn.execute_batch("DROP TRIGGER block_del_tok;").unwrap();
+
+        // 触发器覆盖 upsert_doc_in_tx 写入错误路径
+        conn.execute_batch(
+            "CREATE TRIGGER block_ins_tok BEFORE INSERT ON wiki_docs_tokens
+             BEGIN SELECT RAISE(ABORT, 'ins-tok'); END;",
+        )
+        .unwrap();
+        assert!(
+            upsert_doc_in_tx(&conn, "c.md", "/p/QM/c.md", "T", "delta", 4)
+                .unwrap_err()
+                .contains("写入 wiki_docs_tokens 失败")
+        );
+        conn.execute_batch("DROP TRIGGER block_ins_tok;").unwrap();
+
+        conn.execute_batch(
+            "CREATE TRIGGER block_ins_doc BEFORE INSERT ON wiki_docs
+             BEGIN SELECT RAISE(ABORT, 'ins-doc'); END;",
+        )
+        .unwrap();
+        assert!(upsert_doc_in_tx(&conn, "d.md", "/p/QM/d.md", "T", "eps", 5)
+            .unwrap_err()
+            .contains("写入 wiki_docs 失败"));
+        conn.execute_batch("DROP TRIGGER block_ins_doc;").unwrap();
+
+        // 删除 FTS 表触发 FTS delete 与 FTS insert 错误
+        upsert_doc_in_tx(&conn, "e.md", "/p/QM/e.md", "T", "zeta", 6).unwrap();
+        conn.execute_batch("DROP TABLE wiki_docs_fts;").unwrap();
+        assert!(delete_doc_in_tx(&conn, "e.md")
+            .unwrap_err()
+            .contains("FTS5 删除旧索引项失败"));
+        assert!(upsert_doc_in_tx(&conn, "f.md", "/p/QM/f.md", "T", "eta", 7)
+            .unwrap_err()
+            .contains("写入 wiki_docs_fts 失败"));
+
+        // run_fts_query: prepare 错误 / query_map 语法错误 / row decode 错误
+        let empty_conn = Connection::open_in_memory().unwrap();
+        assert!(
+            run_fts_query(&empty_conn, "\"alpha\"", 5, "alpha", "/p", "QM")
+                .unwrap_err()
+                .contains("准备 wiki-fts 检索 SQL 失败")
+        );
+        let q_conn = Connection::open_in_memory().unwrap();
+        ensure_schema(&q_conn).unwrap();
+        assert!(
+            run_fts_query(&q_conn, "\"unclosed", 5, "unclosed", "/p", "QM")
+                .unwrap_err()
+                .contains("读取 wiki-fts 命中行失败")
+        );
+
+        let bad_row_conn = Connection::open_in_memory().unwrap();
+        bad_row_conn
+            .execute_batch(
+                "CREATE TABLE wiki_docs (id INTEGER PRIMARY KEY, rel_path TEXT, title BLOB, content TEXT);
+                 CREATE VIRTUAL TABLE wiki_docs_fts USING fts5(title_tokens, content_tokens);
+                 INSERT INTO wiki_docs(id, rel_path, title, content) VALUES(1, 'x.md', X'deadbeef', 'hello');
+                 INSERT INTO wiki_docs_fts(rowid, title_tokens, content_tokens) VALUES(1, 'alpha', 'alpha');",
+            )
+            .unwrap();
+        assert!(
+            run_fts_query(&bad_row_conn, "\"alpha\"", 5, "alpha", "/p", "QM")
+                .unwrap_err()
+                .contains("读取 wiki-fts 命中行失败")
+        );
+    }
+
+    #[test]
+    fn collect_and_sync_commands_cover_missing_empty_and_fallback_branches() {
+        let mut tmp = TempDirGuard::new("sync");
+
+        // collect_wiki_markdown_files: 缺失目录 / 普通文件 / 隐藏文件 / 非 md / 草稿 / junction
+        let absent = collect_wiki_markdown_files(&tmp.path.join("absent"));
+        assert!(absent.files.is_empty() && absent.errors.is_empty());
+
+        let as_file = tmp.path.join("not-dir.md");
+        fs::write(&as_file, b"hi").unwrap();
+        let file_res = collect_wiki_markdown_files(&as_file);
+        assert_eq!(file_res.errors.len(), 1);
+
+        let wiki_dir = tmp.path.join("scan-root");
+        fs::create_dir_all(wiki_dir.join("sub")).unwrap();
+        fs::write(wiki_dir.join(".hidden.md"), "# hidden").unwrap();
+        fs::write(wiki_dir.join("note.txt"), "skip").unwrap();
+        fs::write(wiki_dir.join("sub/doc.md"), "# doc").unwrap();
+        fs::write(wiki_dir.join("sub/doc.draft.md"), "# draft").unwrap();
+        #[cfg(windows)]
+        {
+            let ext = tmp.path.join("ext-wiki");
+            fs::create_dir_all(&ext).unwrap();
+            fs::write(ext.join("linked.md"), "# linked").unwrap();
+            let link = wiki_dir.join("linked");
+            if std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link.to_string_lossy(),
+                    &ext.to_string_lossy(),
+                ])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+            {
+                tmp.register_junction(link);
+            }
+        }
+        let scanned = collect_wiki_markdown_files(&wiki_dir);
+        assert_eq!(scanned.files.len(), 1);
+        assert_eq!(scanned.files[0].0, "sub/doc.md");
+        assert_eq!(scanned.skipped_drafts, 1);
+
+        // sync 入口边界
+        let proj_dir = tmp.path.join("proj");
+        fs::create_dir_all(&proj_dir).unwrap();
+        let proj = proj_dir.to_string_lossy().to_string();
+
+        with_test_scope_override(false, None, || {
+            // 无 DB 时 stats / search / delete
+            let st0 = wiki_fts_stats_sync(&proj).unwrap();
+            assert!(!st0.ready && st0.doc_count == 0);
+            assert!(wiki_fts_search_sync(&proj, "   ", None).unwrap().is_empty());
+            assert!(wiki_fts_search_sync(&proj, "alpha", None)
+                .unwrap()
+                .is_empty());
+            let d0 = wiki_fts_delete_sync(&proj, "QM/a.md").unwrap();
+            assert!(!d0.deleted);
+
+            // 空 DB（无期望表）时 stats / search / delete
+            let db_path = wiki_fts_db_path(&proj, Access::Write).unwrap();
+            {
+                let _c = init_write_connection(&db_path).unwrap();
+            }
+            assert!(!wiki_fts_stats_sync(&proj).unwrap().ready);
+            assert!(wiki_fts_search_sync(&proj, "alpha", None)
+                .unwrap()
+                .is_empty());
+            assert!(!wiki_fts_delete_sync(&proj, "QM/a.md").unwrap().deleted);
+
+            // 缺失 QM 目录 rebuild -> 0 篇
+            let r0 = wiki_fts_rebuild_sync(&proj).unwrap();
+            assert_eq!(r0.indexed, 0);
+
+            // 无效 UTF-8 文件进入 errors，正常文件可走 OR 回退与 limit 钳制
+            fs::create_dir_all(proj_dir.join("QM")).unwrap();
+            fs::write(proj_dir.join("QM/bad.md"), [0xFFu8, 0xFE, 0x80]).unwrap();
+            fs::write(proj_dir.join("QM/good.md"), "# 正常\n\nAlphaToken only").unwrap();
+            fs::write(proj_dir.join("QM/two.md"), "# 第二\n\nAlphaToken second").unwrap();
+            let r1 = wiki_fts_rebuild_sync(&proj).unwrap();
+            assert_eq!(r1.indexed, 2);
+            assert_eq!(r1.errors.len(), 1);
+
+            assert!(wiki_fts_search_sync(&proj, "!!!", None).unwrap().is_empty());
+            let or_hits =
+                wiki_fts_search_sync(&proj, "AlphaToken MissingTermXYZ", Some(0)).unwrap();
+            assert_eq!(or_hits.len(), 1);
+            let max_hits = wiki_fts_search_sync(&proj, "AlphaToken", Some(999)).unwrap();
+            assert_eq!(max_hits.len(), 2);
+
+            // upsert 跳过草稿 / 非 md / 缺失文件报错
+            let skip_draft = wiki_fts_upsert_sync(&proj, "QM/ch.draft.md").unwrap();
+            assert!(skip_draft.skipped_draft && !skip_draft.updated);
+            let skip_txt = wiki_fts_upsert_sync(&proj, "QM/note.txt").unwrap();
+            assert!(skip_txt.skipped_draft && !skip_txt.updated);
+            assert!(wiki_fts_upsert_sync(&proj, "QM/not-here.md")
+                .unwrap_err()
+                .contains("读取 Markdown 失败"));
+
+            // 删除不存在文档
+            assert!(!wiki_fts_delete_sync(&proj, "QM/absent.md").unwrap().deleted);
+        });
+    }
+
+    #[tokio::test]
+    async fn async_commands_reject_when_app_is_locked() {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let p = "C:/nonexistent/proj".to_string();
+        assert!(wiki_fts_rebuild(p.clone()).await.is_err());
+        assert!(wiki_fts_upsert(p.clone(), "QM/a.md".to_string())
+            .await
+            .is_err());
+        assert!(wiki_fts_delete(p.clone(), "QM/a.md".to_string())
+            .await
+            .is_err());
+        assert!(wiki_fts_search(p.clone(), "q".to_string(), None)
+            .await
+            .is_err());
+        assert!(wiki_fts_stats(p).await.is_err());
+    }
+}

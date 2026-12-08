@@ -38,12 +38,13 @@ describe("SEQ-45 collapsible a11y batch-1 (PAT-U5)", () => {
       styleStatus: "disabled",
     } as never
     render(<BookAnalysisStyleCard book={book} extracting={false} onExtractStyle={vi.fn()} onToggleStyle={vi.fn()} />)
-    const toggle = screen.getByRole("button", { name: /查看全部|收起详情/ })
+    const toggle = screen.getByRole("button", { name: "bookAnalysis.styleCard.expandDetails" })
     expect(toggle).toHaveAttribute("aria-expanded", "false")
     const controls = toggle.getAttribute("aria-controls")
     expect(controls).toBeTruthy()
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute("aria-expanded", "true")
+    expect(toggle).toHaveAccessibleName("bookAnalysis.styleCard.collapseDetails")
     const region = document.getElementById(controls as string)
     expect(region).not.toBeNull()
     expect((region as HTMLElement).getAttribute("role")).toBe("region")

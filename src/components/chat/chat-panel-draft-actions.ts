@@ -128,7 +128,7 @@ function formatIngestOutcomeStatus(
   chapterTitle: string,
   ingestOutcome: Awaited<ReturnType<typeof acceptDraftAndIngest>>,
 ): string {
-  let nextStatus = `已接受草稿并保存为 ${chapterTitle}`
+  let nextStatus = t("chat.draftAcceptedSaved", { title: chapterTitle })
   if (
     ingestOutcome.ingest === "ok" ||
     ingestOutcome.failReason === "memory_pending" ||
@@ -138,9 +138,9 @@ function formatIngestOutcomeStatus(
   ) {
     nextStatus += ` · ${formatMemoryIngest(t, ingestOutcome)}`
   } else if (ingestOutcome.ingest === "failed") {
-    nextStatus = `已接受草稿并保存为 ${chapterTitle}，但章节摄取未完成`
+    nextStatus = t("chat.draftAcceptedIngestFailed", { title: chapterTitle })
   } else if (ingestOutcome.ingest === "skipped-no-model") {
-    nextStatus = `已接受草稿并保存为 ${chapterTitle}，但未配置可用 AI 模型`
+    nextStatus = t("chat.draftAcceptedNoModel", { title: chapterTitle })
   }
   const postSummary = formatPostAcceptAnalysisSummary(t, ingestOutcome)
   if (postSummary) nextStatus += ` · ${postSummary}`
@@ -349,7 +349,7 @@ export async function executeDiscardDraftCore(params: ExecuteDiscardDraftParams)
     setChapterSaveState({
       conversationId: latestDraftContext.conversationId,
       messageId: latestDraftContext.assistantMessage.id,
-      status: "已拒绝草稿",
+      status: t("chat.draftRejected"),
       pendingAction: null,
     })
   } catch (error) {

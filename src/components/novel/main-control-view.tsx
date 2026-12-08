@@ -787,10 +787,10 @@ function MainControlRunTabSection(props: {
           className="flex w-full items-center gap-2 text-left text-xs font-semibold"
         >
           <span>{local.motionOpen ? "▾" : "▸"}</span>
-          {t("mainControl.motionTitle", "管线动态（实况拓扑）")}
+          {t("mainControl.motionTitle")}
         </button>
         {local.motionOpen && store.projectPath ? (
-          <div id={motionPanelId} role="region" aria-label={t("mainControl.motionTitle", "管线动态（实况拓扑）")} className="mt-2">
+          <div id={motionPanelId} role="region" aria-label={t("mainControl.motionTitle")} className="mt-2">
             <PipelineMotionView projectPath={store.projectPath} embedded traceEntries={activeTrace.length > 0 ? activeTrace : undefined} />
           </div>
         ) : null}

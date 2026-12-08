@@ -361,8 +361,6 @@ export function getCharShingles(
 }
 
 function shingleSetJaccard(setA: Set<string>, setB: Set<string>): number {
-  /* v8 ignore next -- 台账 search-strategy.ts L414：两个调用点均已 both-empty 短路 */
-  if (setA.size === 0 && setB.size === 0) return 1.0
   let intersection = 0
   const [smaller, larger] = setA.size <= setB.size ? [setA, setB] : [setB, setA]
   for (const item of smaller) {
@@ -501,40 +499,29 @@ export function mmrRerank<T>(candidates: T[], options: MmrOptions<T>): T[] {
       const mmrScore = lambda * normRelevance[u] - (1 - lambda) * maxSim
 
       if (bestIdx === -1) {
-          /* v8 ignore next 2 -- 台账 search-strategy.ts L563-565：unselected 升序插入，u < bestIdx 恒假 */
         bestMmrScore = mmrScore
         bestIdx = u
       } else if (mmrScore - bestMmrScore > 1e-9) {
         bestMmrScore = mmrScore
         bestIdx = u
       } else if (Math.abs(mmrScore - bestMmrScore) <= 1e-9) {
-        // Deterministic tie break: higher relevance, then earlier original index
+        // Deterministic tie break: higher relevance; unselected 按升序遍历，同分保留先出现的较小索引
         if (normRelevance[u] > normRelevance[bestIdx]) {
           bestMmrScore = mmrScore
           bestIdx = u
-        } else if (normRelevance[u] === normRelevance[bestIdx] && u < bestIdx) {
-          /* v8 ignore start -- 台账 search-strategy.ts L567-568：unselected 升序插入，bestIdx 在同一轮升序迭代中被先出现的 u 赋值，后续 u 恒 > bestIdx，故 u < bestIdx 恒假（与 L554 同机制） */
-          bestMmrScore = mmrScore
-          bestIdx = u
-          /* v8 ignore stop */
         }
       }
     }
 
-    if (bestIdx !== -1) {
-      selected.push(bestIdx)
-      unselected.delete(bestIdx)
+    selected.push(bestIdx)
+    unselected.delete(bestIdx)
 
-      // 仅更新剩余未选候选与当前最新加入候选的相似度
-      for (const u of unselected) {
-        const sim = simBetween(u, bestIdx)
-        if (sim > maxSimToSelected[u]) {
-          maxSimToSelected[u] = sim
-        }
+    // 仅更新剩余未选候选与当前最新加入候选的相似度
+    for (const u of unselected) {
+      const sim = simBetween(u, bestIdx)
+      if (sim > maxSimToSelected[u]) {
+        maxSimToSelected[u] = sim
       }
-    } else {
-        /* v8 ignore next -- 台账 search-strategy.ts L582：bestIdx 首轮必置位，else-break 不可达 */
-      break
     }
   }
 

@@ -29,6 +29,16 @@ interface BookItem {
   path: string
 }
 
+async function countBookSubdirFiles(dirPath: string, suffix: string, bookId: string, kind: string): Promise<number> {
+  try {
+    const entries = await listDirectory(dirPath)
+    return entries.filter((f) => !f.is_dir && f.name.endsWith(suffix)).length
+  } catch (err) {
+    logger.warn("BookAnalysisSidebar", `failed to list book ${kind} directory, assuming 0`, { bookId, error: toErrorMessage(err) })
+    return 0
+  }
+}
+
 export function BookAnalysisSidebarPanel() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -70,12 +80,6 @@ export function BookAnalysisSidebarPanel() {
 
   const loadBooksRef = useRef<() => Promise<void>>(async () => {})
 
-  useEffect(() => {
-    if (project?.path && sidebarRefreshCounter >= 0) {
-      void loadBooksRef.current()
-    }
-  }, [project?.path, sidebarRefreshCounter])
-
   async function loadBooks() {
     if (!project?.path) return
 
@@ -95,24 +99,8 @@ export function BookAnalysisSidebarPanel() {
               const metadata: BookAnalysisMetadata = JSON.parse(metadataContent)
 
               // 统计角色和技能数量
-              let charactersCount = 0
-              let skillsCount = 0
-
-              try {
-                const charactersDir = joinPath(item.path, "characters")
-                const characterFiles = await listDirectory(charactersDir)
-                charactersCount = characterFiles.filter(f => !f.is_dir && f.name.endsWith(".json")).length
-              } catch {
-                // 目录不存在
-              }
-
-              try {
-                const skillsDir = joinPath(item.path, "skills")
-                const skillFiles = await listDirectory(skillsDir)
-                skillsCount = skillFiles.filter(f => !f.is_dir && f.name.endsWith(".md")).length
-              } catch {
-                // 目录不存在
-              }
+              const charactersCount = await countBookSubdirFiles(joinPath(item.path, "characters"), ".json", item.name, "characters")
+              const skillsCount = await countBookSubdirFiles(joinPath(item.path, "skills"), ".md", item.name, "skills")
 
               bookItems.push({
                 id: item.name,
@@ -146,7 +134,16 @@ export function BookAnalysisSidebarPanel() {
       setLoading(false)
     }
   }
-  loadBooksRef.current = loadBooks
+
+  useEffect(() => {
+    loadBooksRef.current = loadBooks
+  })
+
+  useEffect(() => {
+    if (project?.path && sidebarRefreshCounter >= 0) {
+      void loadBooksRef.current()
+    }
+  }, [project?.path, sidebarRefreshCounter])
 
   async function refreshAuraCounts(items: BookItem[]) {
     /* v8 ignore next */
@@ -201,7 +198,13 @@ export function BookAnalysisSidebarPanel() {
     try {
       await deleteFile(book.path)
       // 同步清理由该作品生成的孤儿灵魂（feature 优化 4）
-      const cleaned = await deleteOrphanAurasForBook(projectPath, book.title).catch(() => 0)
+      const cleaned = await deleteOrphanAurasForBook(projectPath, book.title).catch((err) => {
+        logger.warn("BookAnalysisSidebar", "failed to clean orphan auras after book delete", {
+          bookId: book.id,
+          error: toErrorMessage(err),
+        })
+        return 0
+      })
       await loadBooks()
       if (selectedBookId === book.id) {
         setSelectedBookId(null)

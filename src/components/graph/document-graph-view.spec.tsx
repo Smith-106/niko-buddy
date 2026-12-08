@@ -188,4 +188,25 @@ describe("DocumentGraphView — 编辑跳转定位", () => {
     const editor = document.querySelector("textarea") as HTMLTextAreaElement
     expect(editor.value).toBe("# 秘密3 档案")
   })
+
+  it("空节点列表不渲染分组卡片，且展开悬空边节点时标签回退到原始 id", () => {
+    const empty = renderView({ nodes: [], edges: [] })
+    expect(empty.container.querySelector("section")).toBeNull()
+    empty.unmount()
+
+    const n1 = node({ id: "sc:1", label: "主秘密" })
+    const n2 = node({ id: "sc:2", label: "已知关联" })
+    renderView({
+      nodes: [n1, n2],
+      edges: [
+        { source: "sc:1", target: "sc:2", relation: "KNOWS", weight: 1 },
+        { source: "sc:1", target: "ghost-node-id", relation: "KNOWS", weight: 1 },
+      ],
+    })
+    fireEvent.click(screen.getByText("全部展开"))
+    const n1Card = document.getElementById("graph-doc-node-sc-1")
+    expect(n1Card).not.toBeNull()
+    expect(n1Card?.textContent).toContain("已知关联")
+    expect(n1Card?.textContent).toContain("ghost-node-id")
+  })
 })

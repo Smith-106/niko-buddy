@@ -52,28 +52,28 @@ export class ErrorBoundary extends Component<Props, State> {
       if (this.props.fallback) return this.props.fallback
       return (
         <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground">
-          <p className="text-destructive font-medium">{i18n.t("errorBoundary.title", { defaultValue: "出错了" })}</p>
+          <p className="text-destructive font-medium">{i18n.t("errorBoundary.title")}</p>
           <p className="text-xs max-w-md text-center">{this.state.error?.message}</p>
           <div className="flex items-center gap-2">
             <button
               className="rounded border px-3 py-1 text-xs hover:bg-muted"
               onClick={() => this.setState({ hasError: false, error: null, copied: false })}
             >
-              {i18n.t("errorBoundary.retry", { defaultValue: "重试" })}
+              {i18n.t("errorBoundary.retry")}
             </button>
             <button
               className="rounded border px-3 py-1 text-xs hover:bg-muted"
               onClick={() => this.copyDetails()}
             >
               {this.state.copied
-                ? i18n.t("errorBoundary.detailsCopied", { defaultValue: "已复制" })
-                : i18n.t("errorBoundary.copyDetails", { defaultValue: "复制错误详情" })}
+                ? i18n.t("errorBoundary.detailsCopied")
+                : i18n.t("errorBoundary.copyDetails")}
             </button>
             <button
               className="rounded border px-3 py-1 text-xs hover:bg-muted"
               onClick={() => window.location.reload()}
             >
-              {i18n.t("errorBoundary.reloadPage", { defaultValue: "刷新页面" })}
+              {i18n.t("errorBoundary.reloadPage")}
             </button>
           </div>
         </div>

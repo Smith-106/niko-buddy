@@ -31,18 +31,22 @@ export function BookAnalysisStyleCard({ book, extracting, onExtractStyle, onTogg
             )}
           </div>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
-            {profile?.narrativeDensity || "尚未提取叙事文风。作品文风只约束叙事写法，不等同于角色说话方式。"}
+            {profile?.narrativeDensity || t("bookAnalysis.styleCard.emptyHint")}
           </p>
         </div>
         <div className="flex shrink-0 gap-2">
           {profile && (
             <Button size="sm" variant={enabled ? "outline" : "default"} onClick={onToggleStyle}>
-              {enabled ? "取消启用" : "启用此文风"}
+              {enabled ? t("bookAnalysis.styleCard.disableBtn") : t("bookAnalysis.viewer.styleEnableBtn")}
             </Button>
           )}
           <Button size="sm" variant="outline" onClick={onExtractStyle} disabled={extracting}>
             {extracting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            {extracting ? "提取中..." : profile ? "重新提取文风" : "提取文风"}
+            {extracting
+              ? t("bookAnalysis.viewer.extracting")
+              : profile
+                ? t("bookAnalysis.viewer.reextractStyleBtn")
+                : t("bookAnalysis.viewer.extractStyleBtn")}
           </Button>
         </div>
       </div>
@@ -66,7 +70,7 @@ export function BookAnalysisStyleCard({ book, extracting, onExtractStyle, onTogg
             aria-controls={panelId}
           >
             {expanded ? <ChevronUp className="h-3 w-3" aria-hidden="true" /> : <ChevronDown className="h-3 w-3" aria-hidden="true" />}
-            {expanded ? "收起详情" : "查看全部维度、风格宪法与代表样本"}
+            {expanded ? t("bookAnalysis.styleCard.collapseDetails") : t("bookAnalysis.styleCard.expandDetails")}
           </button>
           {expanded && (
             <div id={panelId} role="region" aria-label={t("bookAnalysis.workStyle")} className="mt-3 space-y-4">

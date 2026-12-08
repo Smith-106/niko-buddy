@@ -444,3 +444,212 @@ describe("canon-dual-write-store — resolvePriorEdgesForSupersede & canonStoreW
     expect(unknownMissingReq.error).toContain("must be an object")
   })
 })
+
+describe("canon-dual-write-store — w30 complementary coverage", () => {
+  it("buildCanonEntitiesFromSnapshot 覆盖缺省 characters 与 details 字段为非字符串/undefined", () => {
+    const entities = buildCanonEntitiesFromSnapshot({
+      chapterNumber: 2,
+      locations: ["老街"],
+      locationDetails: {
+        老街: {
+          region: undefined,
+          type: undefined,
+          controller: undefined,
+          hiddenInfo: undefined,
+        } as unknown as NonNullable<Parameters<typeof buildCanonEntitiesFromSnapshot>[0]["locationDetails"]>[string],
+      },
+      organizations: ["青云社"],
+      organizationDetails: {
+        青云社: {} as unknown as NonNullable<Parameters<typeof buildCanonEntitiesFromSnapshot>[0]["organizationDetails"]>[string],
+      },
+      items: ["铜镜"],
+      itemDetails: {
+        铜镜: {} as unknown as NonNullable<Parameters<typeof buildCanonEntitiesFromSnapshot>[0]["itemDetails"]>[string],
+      },
+    })
+    expect(entities.map((e) => e.id)).toEqual(["location:老街", "faction:青云社", "item:铜镜"])
+    expect(entities[0]?.significant_details).toBeUndefined()
+  })
+
+  it("resolvePriorEdgesForSupersede 与 canonStoreWriter 覆盖 edges 缺省、valid_at 缺省、capChapter 虚拟封顶与 WARN subject 回退", async () => {
+    const write = (payload: Parameters<typeof canonStoreWriter>[1]) => canonStoreWriter("/proj", payload)
+
+    // resolvePriorEdgesForSupersede: res.edges 非数组 -> []
+    mockedStoreFns.canonQuery.mockResolvedValueOnce({})
+    expect(await resolvePriorEdgesForSupersede("/proj", [{ source_id: "s", predicate: "p" }])).toEqual([])
+
+    // supersede_by_digest: queryRes.edges 缺省 -> 幂等跳过
+    mockedStoreFns.canonQuery.mockResolvedValueOnce({})
+    expect(
+      await write({
+        kind: "supersede_by_digest",
+        request: { oldDigest: "d-empty", capChapter: 3, newDigest: "nd" },
+      }),
+    ).toEqual({ ok: true })
+
+    // supersede: new_edges / old_edge_ids 缺省回退 []（随后校验抛错 -> ok: false）
+    const missingNewEdges = await write({
+      kind: "supersede",
+      request: { cap_chapter: 5, old_edge_ids: [] } as unknown as Extract<
+        Parameters<typeof canonStoreWriter>[1],
+        { kind: "supersede" }
+      >["request"],
+    })
+    expect(missingNewEdges.ok).toBe(false)
+
+    const missingOldEdges = await write({
+      kind: "supersede",
+      request: { cap_chapter: 5, new_edges: [] } as unknown as Extract<
+        Parameters<typeof canonStoreWriter>[1],
+        { kind: "supersede" }
+      >["request"],
+    })
+    expect(missingOldEdges.ok).toBe(false)
+
+    // queryCandidateEdgesForPreWrite: res.edges 缺省
+    mockedStoreFns.canonQuery.mockResolvedValueOnce({})
+    mockedStoreFns.canonSupersedeEdges.mockResolvedValueOnce({ result: { capped: 0, inserted: 1 }, max_revision: 21 })
+    const noEdgesRes = await write({
+      kind: "supersede",
+      request: {
+        old_edge_ids: [],
+        cap_chapter: 4,
+        new_edges: [{ id: "e-no-prior", source_id: "s", target_id: "t", predicate: "p", valid_at: 4 }],
+      },
+    })
+    expect(noEdgesRes).toEqual({ ok: true, revision: 21 })
+
+    // old_edge_ids 含既有边且 existing.invalid_at != null -> Math.min(invalidAt, capChapter)，且 valid_at 缺省 -> null
+    mockedStoreFns.canonQuery.mockResolvedValueOnce({
+      edges: [
+        { id: "ex-capped", source_id: "s", target_id: "t-old", predicate: "rel", edge_kind: "world_fact", invalid_at: 10 },
+      ],
+      max_revision: 22,
+    })
+    mockedStoreFns.canonSupersedeEdges.mockResolvedValueOnce({ result: { capped: 1, inserted: 1 }, max_revision: 23 })
+    const cappedRes = await write({
+      kind: "supersede",
+      request: {
+        old_edge_ids: ["ex-capped"],
+        cap_chapter: 5,
+        new_edges: [{ id: "n-after", source_id: "s", target_id: "t-new", predicate: "rel", valid_at: 6 }],
+      },
+    })
+    expect(cappedRes).toEqual({ ok: true, revision: 23, gate: "pre_write_warn" })
+
+    // WARN 且 cap_chapter 缺省（capChapter=undefined + chapter="?"），批内含 duplicate("dup-edge") + 空 id 冲突边("")
+    // -> filteredNewEdges.map(id).join(",") === ""，subject 回退 newEdges.map(id).join(",") === "dup-edge,"
+    mockedStoreFns.appendFoldConflictLog.mockClear()
+    mockedStoreFns.canonQuery.mockResolvedValueOnce({
+      edges: [
+        { id: "ex-dup", source_id: "s", target_id: "t1", predicate: "rel", edge_kind: "world_fact", digest: "same", valid_at: 1 },
+        { id: "ex-conf", source_id: "s", target_id: "t2", predicate: "rel", edge_kind: "world_fact", digest: "diff", valid_at: 1 },
+      ],
+      max_revision: 24,
+    })
+    const warnDupRes = await write({
+      kind: "supersede",
+      request: {
+        old_edge_ids: [],
+        new_edges: [
+          { id: "dup-edge", source_id: "s", target_id: "t1", predicate: "rel", digest: "same", valid_at: 2 },
+          { id: "", source_id: "s", target_id: "t3", predicate: "rel", digest: "other", valid_at: 2 },
+        ],
+      } as unknown as Extract<Parameters<typeof canonStoreWriter>[1], { kind: "supersede" }>["request"],
+    })
+    expect(warnDupRes.ok).toBe(false)
+    expect(mockedStoreFns.appendFoldConflictLog).toHaveBeenCalledWith(
+      "/proj",
+      expect.objectContaining({ chapter: "?", subject: "dup-edge," }),
+    )
+
+    // WARN 且唯一新边 id 为 "" -> filteredNewEdges 与 newEdges 拼接均为空串，subject 回退 "supersede"
+    mockedStoreFns.appendFoldConflictLog.mockClear()
+    mockedStoreFns.canonQuery.mockResolvedValueOnce({
+      edges: [
+        { id: "ex-conf", source_id: "s", target_id: "t2", predicate: "rel", edge_kind: "world_fact", digest: "diff", valid_at: 1 },
+      ],
+      max_revision: 25,
+    })
+    const warnBlankIdRes = await write({
+      kind: "supersede",
+      request: {
+        old_edge_ids: [],
+        cap_chapter: 6,
+        new_edges: [{ id: "", source_id: "s", target_id: "t3", predicate: "rel", digest: "other", valid_at: 2 }],
+      },
+    })
+    expect(warnBlankIdRes.ok).toBe(false)
+    expect(mockedStoreFns.appendFoldConflictLog).toHaveBeenCalledWith(
+      "/proj",
+      expect.objectContaining({ chapter: "6", subject: "supersede" }),
+    )
+  })
+
+  it("buildCanonEntitiesFromSnapshot 与 canonStoreWriter 补充覆盖 location/org/item 缺省与原始键详情、edge_kind 过滤、warn 读错降级与未封顶旧边", async () => {
+    // 1) 无 details -> significant_details 回退 []；原始带空白键 -> fallback snapshot.*Details[raw]
+    const entities = buildCanonEntitiesFromSnapshot({
+      chapterNumber: 3,
+      locations: [" 青云山 ", " 落霞谷 "],
+      locationDetails: { " 落霞谷 ": { region: "南域" } },
+      organizations: [" 天剑宗 ", " 血煞阁 "],
+      organizationDetails: { " 血煞阁 ": { leader: "厉老魔" } },
+      items: [" 玄铁剑 ", " 青玉佩 "],
+      itemDetails: { " 青玉佩 ": { holder: "林澈" } },
+    })
+    expect(entities.find((e) => e.canonical_name === "青云山")?.significant_details).toBeUndefined()
+    expect(entities.find((e) => e.canonical_name === "落霞谷")?.significant_details).toEqual(["南域"])
+    expect(entities.find((e) => e.canonical_name === "天剑宗")?.significant_details).toBeUndefined()
+    expect(entities.find((e) => e.canonical_name === "血煞阁")?.significant_details).toEqual(["厉老魔"])
+    expect(entities.find((e) => e.canonical_name === "玄铁剑")?.significant_details).toBeUndefined()
+    expect(entities.find((e) => e.canonical_name === "青玉佩")?.significant_details).toEqual(["林澈"])
+
+    // 2) 全量合法 edge_kind 过滤 + 未在 old_edge_ids 的现存边保留 + invalid_at 为 null 虚拟封顶 + new_edge 缺省 valid_at
+    mockedStoreFns.canonQuery.mockResolvedValueOnce({
+      edges: [
+        { id: "ex-untouched", source_id: "other", target_id: "t0", predicate: "rel", edge_kind: "world_fact", valid_at: 1 },
+        { id: "ex-open", source_id: "s1", target_id: "t-old", predicate: "rel", edge_kind: "world_fact", valid_at: 1, invalid_at: null },
+      ],
+      max_revision: 30,
+    })
+    mockedStoreFns.canonSupersedeEdges.mockResolvedValueOnce({ result: { capped: 1, inserted: 1 }, max_revision: 31 })
+    const ekRes = await canonStoreWriter("/proj", {
+      kind: "supersede",
+      request: {
+        old_edge_ids: ["ex-open"],
+        cap_chapter: 5,
+        new_edges: [
+          { id: "ek1", source_id: "s1", target_id: "t-new", predicate: "rel", edge_kind: "world_fact" },
+        ],
+      },
+    })
+    expect(ekRes.ok).toBe(true)
+    expect(mockedStoreFns.canonQuery).toHaveBeenLastCalledWith("/proj", {
+      archived: false,
+      entity_ids: ["s1"],
+      predicates: ["rel"],
+      edge_kinds: ["world_fact"],
+    })
+
+    // 3) source_id/predicate 为空 + 非法 edge_kind 字符串 + warn 模式下 canonQuery 抛错降级空数组
+    mockedStoreFns.canonQuery.mockRejectedValueOnce(new Error("transient read err"))
+    const blankFilterRes = await canonStoreWriter("/proj", {
+      kind: "supersede",
+      request: {
+        old_edge_ids: [],
+        cap_chapter: 5,
+        new_edges: [
+          {
+            id: "blank-sp",
+            source_id: "",
+            target_id: "t1",
+            predicate: "",
+            edge_kind: "not_a_kind" as unknown as "world_fact",
+          },
+        ],
+      },
+    })
+    expect(blankFilterRes.ok).toBe(false)
+    expect(mockedStoreFns.canonQuery).toHaveBeenLastCalledWith("/proj", { archived: false })
+  })
+})

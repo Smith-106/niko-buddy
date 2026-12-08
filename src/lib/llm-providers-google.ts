@@ -1,6 +1,7 @@
 import { applyJsonSchemaOverride } from "./llm-schema-adapter"
 import type { ChatMessage, ContentBlock, RequestOverrides, StreamUsage } from "./llm-providers-shared"
 import { sanitizeToolSchema } from "./llm-providers-shared"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export function parseGoogleLine(line: string): string | null {
   if (!line.startsWith("data: ")) return null
@@ -19,7 +20,10 @@ export function parseGoogleLine(line: string): string | null {
       if (p.text) out += p.text
     }
     return out.length > 0 ? out : null
-  } catch {
+  } catch (err) {
+    logger.warn("llm-providers-google", "failed to parse Google SSE line JSON", {
+      error: toErrorMessage(err),
+    })
     return null
   }
 }
@@ -46,7 +50,10 @@ export function extractGoogleUsage(line: string): StreamUsage | null {
       }
     }
     return null
-  } catch {
+  } catch (err) {
+    logger.warn("llm-providers-google", "failed to parse Google SSE usage JSON", {
+      error: toErrorMessage(err),
+    })
     return null
   }
 }
@@ -99,7 +106,10 @@ function toGoogleArgs(rawArgs: string): Record<string, unknown> {
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : {}
-  } catch {
+  } catch (err) {
+    logger.warn("llm-providers-google", "failed to parse Google tool call arguments, fallback empty object", {
+      error: toErrorMessage(err),
+    })
     return {}
   }
 }
@@ -121,7 +131,11 @@ export function buildGoogleBody(
         try {
           const parsed = JSON.parse(m.content)
           if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) response = parsed as Record<string, unknown>
-        } catch { /* 非 JSON 就当纯文本结果 */ }
+        } catch (err) {
+          logger.warn("llm-providers-google", "tool message content is not JSON, treating as plain text", {
+            error: toErrorMessage(err),
+          })
+        }
       }
       contents.push({
         role: "user",

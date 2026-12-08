@@ -154,7 +154,7 @@ function useRestoreSelectedResultSnapshot(options: {
       const restored = tryRestoreSnapshotToMap(result.agentSnapshot, {
         lastAgentsRef,
         lastSimulationStateRef,
-        onError: (err) => console.error("反序列化历史结果失败:", err),
+        onError: (err) => console.error("Failed to deserialize simulation history result:", err),
       });
       if (restored) setCurrentAgents(restored);
     }
@@ -361,7 +361,7 @@ export function useSimulationFlowActions(params: UseSimulationFlowActionsParams)
   const handleExtractConflictsToDraft = () => {
     params.clearTransientErrorTimer();
     if (params.pickConflictEvents(params.timelineEvents).length === 0) {
-      params.showTransientError("本轮暂无可提取的冲突动作", 3000);
+      params.showTransientError(params.t("storySimulation.noConflictActions"), 3000);
       return;
     }
     params.setError(null);

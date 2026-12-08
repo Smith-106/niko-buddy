@@ -6,6 +6,7 @@ import {
   normalizeLexicalPath,
   normalizePath,
 } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
 
 interface MarkdownCandidate {
@@ -77,7 +78,11 @@ function extractChapterNumber(value: string): number | null {
 async function safeListDirectory(path: string): Promise<FileNode[]> {
   try {
     return await listDirectory(path)
-  } catch {
+  } catch (err) {
+    logger.warn("read-markdown-resource", "failed to list directory, fallback empty", {
+      path,
+      error: toErrorMessage(err),
+    })
     return []
   }
 }
@@ -204,9 +209,13 @@ async function resolveMarkdownResource(
     try {
       const content = await readTextFile(resolvedPath)
       return { kind: "file", content, resolvedPath }
-    } catch {
+    } catch (err) {
       // May be a directory path, or a bare folder name with .md wrongly appended.
       // Fall through to directory / fuzzy resolution using the basename.
+      logger.warn("read-markdown-resource", "explicit path read failed, falling back to fuzzy resolution", {
+        path: resolvedPath,
+        error: toErrorMessage(err),
+      })
     }
   }
 
@@ -228,8 +237,12 @@ async function resolveMarkdownResource(
   try {
     const content = await readTextFile(directPath)
     return { kind: "file", content, resolvedPath: directPath }
-  } catch {
+  } catch (err) {
     // 继续用目录候选纠错。
+    logger.warn("read-markdown-resource", "direct path read failed, falling back to directory scan", {
+      path: directPath,
+      error: toErrorMessage(err),
+    })
   }
 
   const normalizedBase = normalizeLexicalPath(baseDir)
@@ -260,7 +273,11 @@ async function resolveMarkdownResource(
     try {
       const content = await readTextFile(normalizedMatch)
       return { kind: "file", content, resolvedPath: normalizedMatch }
-    } catch {
+    } catch (err) {
+      logger.warn("read-markdown-resource", "matched resource read failed", {
+        path: normalizedMatch,
+        error: toErrorMessage(err),
+      })
       return {
         kind: "error",
         content: `错误：已匹配到${label}「${singleMatch.name}」，但无法读取文件，请确认文件存在`,

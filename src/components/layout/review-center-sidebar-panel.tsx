@@ -13,6 +13,7 @@ import { SIX_REVIEW_DIMENSIONS, SIX_REVIEW_DIMENSION_ORDER, summarizeScoringMode
 import type { ThrillCheckStatus } from "@/lib/novel/director"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { PanelHeaderWithHelp } from "@/components/layout/panel-header-with-help"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 const SIX_DIMENSIONS = SIX_REVIEW_DIMENSION_ORDER.map((key) => ({
   key,
@@ -24,6 +25,30 @@ const TRACK_A_KEYS = new Set(["consistency", "character", "continuity"])
 const TRACK_B_KEYS = new Set(["thrill", "pacing", "pull"])
 const TRACK_A_DIMENSIONS = SIX_DIMENSIONS.filter((d) => TRACK_A_KEYS.has(d.key))
 const TRACK_B_DIMENSIONS = SIX_DIMENSIONS.filter((d) => TRACK_B_KEYS.has(d.key))
+
+function statusGlyph(status: ThrillCheckStatus): string {
+  if (status === "pass") return "✓"
+  if (status === "fail") return "!"
+  return "?"
+}
+
+async function readFirstOutlinePreview(pp: string, n: number): Promise<string> {
+  const candidates = [
+    `${pp}/wiki/outlines/chapter-${n}-outline.md`,
+    `${pp}/wiki/outlines/Chapter-${n}-Outline.md`,
+    `${pp}/Chapter-${n}-Outline-FILLED.md`,
+    `${pp}/Chapter-${n}-Outline.md`,
+  ]
+  for (const path of candidates) {
+    try {
+      const content = await readFile(path)
+      if (content.trim()) return content
+    } catch (err) {
+      logger.warn("review-center-sidebar", "outline preview candidate read failed, trying next", { path, error: toErrorMessage(err) })
+    }
+  }
+  return ""
+}
 
 export function ReviewCenterSidebarPanel() {
   const { t } = useTranslation()
@@ -61,28 +86,9 @@ export function ReviewCenterSidebarPanel() {
       return
     }
     let cancelled = false
-    const n = selectedChapterNumber
-    const pp = project.path
-    const candidates = [
-      `${pp}/wiki/outlines/chapter-${n}-outline.md`,
-      `${pp}/wiki/outlines/Chapter-${n}-Outline.md`,
-      `${pp}/Chapter-${n}-Outline-FILLED.md`,
-      `${pp}/Chapter-${n}-Outline.md`,
-    ]
-    void (async () => {
-      for (const path of candidates) {
-        try {
-          const content = await readFile(path)
-          if (!cancelled && content.trim()) {
-            setOutlinePreviewText(content)
-            return
-          }
-        } catch {
-          // try next
-        }
-      }
-      if (!cancelled) setOutlinePreviewText("")
-    })()
+    void readFirstOutlinePreview(project.path, selectedChapterNumber).then((content) => {
+      if (!cancelled) setOutlinePreviewText(content)
+    })
     return () => {
       cancelled = true
     }
@@ -98,13 +104,6 @@ export function ReviewCenterSidebarPanel() {
       }),
     [outlinePreviewText, selectedChapterNumber, outlineThrillSoftGateEnabled, thrilSoftGateAcknowledgedByChapter],
   )
-
-  const statusGlyph = (status: ThrillCheckStatus) => {
-    if (status === "pass") return "✓"
-    if (status === "fail") return "!"
-    return "?"
-  }
-
 
   useEffect(() => {
     if (!project?.path) {
@@ -131,7 +130,11 @@ export function ReviewCenterSidebarPanel() {
               path: file.path,
               label,
             }
-          } catch {
+          } catch (err) {
+            logger.warn("review-center-sidebar", "failed to read chapter title, falling back to filename", {
+              path: file.path,
+              error: toErrorMessage(err),
+            })
             return {
               path: file.path,
               label: file.name.replace(/\.md$/i, ""),
@@ -148,7 +151,10 @@ export function ReviewCenterSidebarPanel() {
           setSelectedReviewFilePath(options[0]?.path ?? "")
         }
       })
-      .catch(() => {
+      .catch((err) => {
+        logger.warn("review-center-sidebar", "failed to list chapters directory for review center", {
+          error: toErrorMessage(err),
+        })
         if (cancelled) return
         setChapterOptions([])
         setSelectedReviewFilePath("")

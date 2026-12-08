@@ -76,7 +76,7 @@ import {
   buildImageMarkdownSection,
 } from "@/lib/extract-source-images"
 import { captionMarkdownImages, loadCaptionCache } from "@/lib/image-caption-pipeline"
-import { toErrorMessage, todayStamp } from "@/lib/utils"
+import { logger, toErrorMessage, todayStamp } from "@/lib/utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 
 interface PendingBlock {
@@ -189,8 +189,11 @@ async function ensureFallbackSourceSummary(
     try {
       await writeFileAtomic(sourceSummaryFullPath, fallbackContent)
       writtenPaths.push(sourceSummaryPath)
-    } catch {
-      // non-critical
+    } catch (err) {
+      logger.warn("ingest", "failed to write fallback source summary (non-critical)", {
+        path: sourceSummaryPath,
+        error: toErrorMessage(err),
+      })
     }
   }
 }
@@ -209,8 +212,10 @@ async function refreshWikiTreeAndCache(
       const tree = await listDirectory(pp)
       getWikiStorePort().getState().setFileTree(tree)
       getWikiStorePort().getState().bumpDataVersion()
-    } catch {
-      // ignore
+    } catch (err) {
+      logger.warn("ingest", "failed to refresh wiki tree after ingest", {
+        error: toErrorMessage(err),
+      })
     }
   }
 
@@ -249,13 +254,18 @@ async function embedAutoIngestedPages(pp: string, writtenPaths: string[]): Promi
           const { frontmatter } = parseFrontmatter(content)
           const title = (frontmatter?.title as string | undefined)?.trim() || pageId
           await embedPage(pp, pageId, title, content, embCfg)
-        } catch {
-          // non-critical
+        } catch (err) {
+          logger.warn("ingest", "failed to embed auto-ingested page (non-critical)", {
+            path: wpath,
+            error: toErrorMessage(err),
+          })
         }
       }),
     )
-  } catch {
-    // embedding module not available
+  } catch (err) {
+    logger.warn("ingest", "embedding module unavailable during auto-ingest", {
+      error: toErrorMessage(err),
+    })
   }
 }
 

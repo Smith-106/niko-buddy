@@ -418,7 +418,8 @@ describe("ChatPanel — 保存 / 丢弃章节草稿", () => {
     expect(mocks.wikiState.setSelectedFile).toHaveBeenCalledWith(chapterPath)
     expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("wiki")
     expect(mocks.refreshProjectState).toHaveBeenCalledWith(PROJECT.path)
-    expect(screen.getByTestId("save-status").textContent).toContain("已接受草稿并保存为 第12章 标题X")
+    expect(mocks.t).toHaveBeenCalledWith("chat.draftAcceptedSaved", { title: "第12章 标题X" })
+    expect(screen.getByTestId("save-status").textContent).toContain("已接受草稿并保存为")
     expect(mocks.ingestChapter).not.toHaveBeenCalled()
   })
 
@@ -548,8 +549,9 @@ ${body}`
     // 动态导入 chapter-ingest / canon-dual-write 超出单次 setTimeout(0) 的 flush 能力，改用轮询断言
     await waitFor(() => {
       const status = screen.getByTestId("save-status").textContent ?? ""
-      expect(status).toContain("已接受草稿并保存为 测试章")
+      expect(status).toContain("已接受草稿并保存为")
       expect(status).toContain("记忆回填完成")
+      expect(mocks.t).toHaveBeenCalledWith("chat.draftAcceptedSaved", { title: "测试章" })
     })
     expect(mocks.ingestChapter).toHaveBeenCalled()
   })

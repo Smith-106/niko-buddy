@@ -109,7 +109,7 @@ async function persistDeepOutputDraft({
     !(isStale?.() ?? false)
   try {
     const chapterName = targetChapter
-      ? `第${targetChapter}章`
+      ? t("dashboard.section.chapterOrdinal", { chapter: targetChapter })
       : fallbackTitleSource.trim().slice(0, 30) || t("mainControl.deepChapterOutputTitle")
     const adoptionGate = resolveRealDeepAdoptionGate(output)
     const saved = await writeDraft(targetProjectPath, chapterName, output.finalContent, {

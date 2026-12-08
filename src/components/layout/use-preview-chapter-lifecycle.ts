@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, type Dispatch, type RefObject, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
+import i18n from "@/i18n"
 import { useWikiStore, type WikiState } from "@/stores/wiki-store"
 import { writeFileAtomic } from "@/commands/fs"
 import { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
@@ -119,12 +120,24 @@ export interface UsePreviewChapterLifecycleParams {
 }
 
 const LIFECYCLE_MESSAGES: ChapterLifecycleMessages = {
-  adoptionCommittedFallback: "采纳已落盘但读回未完成：已接回未存输入，正文未被自动回写，请检查后重新编辑或保存。",
-  adoptionUnconfirmedFallback: "采纳未确认落盘：已接回未存输入，正文未被自动回写，请检查后重新编辑或保存。",
-  chapterTreeRefreshFailedPrefix: "章节目录刷新失败:",
-  leaveFlushFailedPrefix: "切换章节前同步文件失败:",
-  pendingTitleRetained: "未提交的章节输入已保留，请检查后继续编辑或保存。",
-  readErrorRetainedSuffix: "；已保留未存输入，请检查后重新编辑或保存。",
+  get adoptionCommittedFallback() {
+    return i18n.t("preview.lifecycle.adoptionCommittedFallback")
+  },
+  get adoptionUnconfirmedFallback() {
+    return i18n.t("preview.lifecycle.adoptionUnconfirmedFallback")
+  },
+  get chapterTreeRefreshFailedPrefix() {
+    return i18n.t("preview.lifecycle.chapterTreeRefreshFailedPrefix")
+  },
+  get leaveFlushFailedPrefix() {
+    return i18n.t("preview.lifecycle.leaveFlushFailedPrefix")
+  },
+  get pendingTitleRetained() {
+    return i18n.t("preview.lifecycle.pendingTitleRetained")
+  },
+  get readErrorRetainedSuffix() {
+    return i18n.t("preview.lifecycle.readErrorRetainedSuffix")
+  },
 }
 
 /** 唯一实际正文写入入口 hook。 */

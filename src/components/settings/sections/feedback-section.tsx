@@ -22,6 +22,7 @@ export function FeedbackSection() {
   const [contact, setContact] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [status, setStatus] = useState("")
+  const [isErrorStatus, setIsErrorStatus] = useState(false)
 
   const canSubmit = message.trim().length > 0 && !submitting
 
@@ -30,27 +31,27 @@ export function FeedbackSection() {
     if (!canSubmit) return
     setSubmitting(true)
     setStatus("")
+    setIsErrorStatus(false)
     try {
       await submitFeedback({ type, message, contact })
       setMessage("")
       setContact("")
-      setStatus("反馈已提交，谢谢。")
+      setStatus(t("settings.feedback.submitted"))
     } catch (err) {
       const text = toErrorMessage(err)
       setStatus(text)
+      setIsErrorStatus(true)
     } finally {
       setSubmitting(false)
     }
   }
-
-  const isErrorStatus = status.includes("失败") || status.includes("请输入")
 
   return (
     <div className="space-y-6">
       <div>
         <h2 className="text-xl font-semibold">{t("settings.feedback.title")}</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          反馈会发送到Niko Buddy的 Cloudflare D1 后台，用于排查问题和改进体验。
+          {t("settings.feedback.description")}
         </p>
       </div>
 
@@ -66,7 +67,7 @@ export function FeedbackSection() {
           >
             <option value="suggestion">{t("settings.feedback.feature")}</option>
             <option value="bug">{t("settings.feedback.bug")}</option>
-            <option value="other">其他</option>
+            <option value="other">{t("settings.feedback.other")}</option>
           </select>
         </div>
 
@@ -82,7 +83,7 @@ export function FeedbackSection() {
             placeholder={t("settings.feedback.contentPlaceholder")}
           />
           <p className="text-xs text-muted-foreground">
-            请勿提交 API Key、项目原文或隐私信息。
+            {t("settings.feedback.privacyHint")}
           </p>
         </div>
 

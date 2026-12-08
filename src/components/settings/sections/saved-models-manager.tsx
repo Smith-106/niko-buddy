@@ -117,9 +117,7 @@ export function SavedModelsManager({ savedModels, onChange }: SavedModelsManager
   async function handleFetchModels() {
     setFetchingModels(true)
     try {
-      /* v8 ignore start */
-      const endpoint = formData.customEndpoint.trim() || ""
-      /* v8 ignore stop */
+      const endpoint = formData.customEndpoint.trim()
       const apiKey = formData.apiKey.trim() || ""
 
       /* v8 ignore start */

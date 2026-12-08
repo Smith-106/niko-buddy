@@ -16,8 +16,7 @@ const TYPE_LABELS: Record<string, string> = {
   comparison: "对比", other: "其他",
 }
 
-// v8 ignore next -- typeLabel only called with distant-pair types, all present in TYPE_LABELS
-function typeLabel(t: string): string { return TYPE_LABELS[t] ?? t }
+function typeLabel(t: string): string { return TYPE_LABELS[t] }
 
 function formatNodeList(nodes: GraphNode[], total: number): string {
   const labels = nodes.map((n) => n.label).join("、")
@@ -55,7 +54,6 @@ export function findSurprisingConnections(
   limit: number = 5,
 ): SurprisingConnection[] {
   const nodeMap = new Map(nodes.map((n) => [n.id, n]))
-  const degreeMap = new Map(nodes.map((n) => [n.id, n.linkCount]))
   const maxDegree = Math.max(...nodes.map((n) => n.linkCount), 1)
   const structuralIds = new Set(["index", "log", "overview"])
 
@@ -94,10 +92,8 @@ export function findSurprisingConnections(
     }
 
     // Peripheral-to-hub
-    // v8 ignore next -- degreeMap seeded from the same node set; lookup never undefined
-    const srcDeg = degreeMap.get(src.id) ?? 0
-    // v8 ignore next -- degreeMap seeded from the same node set; lookup never undefined
-    const tgtDeg = degreeMap.get(tgt.id) ?? 0
+    const srcDeg = src.linkCount
+    const tgtDeg = tgt.linkCount
     if (Math.min(srcDeg, tgtDeg) <= 2 && Math.max(srcDeg, tgtDeg) >= maxDegree * 0.5) {
       score += 2
       reasons.push("边缘节点连接到核心节点")

@@ -387,3 +387,171 @@ describe("antigravity-acp-store coverage", () => {
     expect(okUnlisten).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("antigravity-acp-store complementary branch coverage", () => {
+  beforeEach(() => {
+    mocks.listen.mockReset()
+    mocks.isTauri.mockReturnValue(true)
+    disposeAcpEventListener()
+    useAntigravityAcpStore.getState().reset()
+  })
+
+  afterEach(() => {
+    disposeAcpEventListener()
+    useAntigravityAcpStore.getState().reset()
+  })
+
+  it("covers null status disconnects, legacy slot disconnect, stale without message, blank permSid, unknown evt, and title fallback", () => {
+    const store = useAntigravityAcpStore.getState()
+
+    // status === null 时 slot 断连与全量断连
+    store.handleAcpEvent({ kind: "disconnected", slot: "writer", reason: "eof" })
+    expect(useAntigravityAcpStore.getState().status).toBeNull()
+    store.handleAcpEvent({ kind: "disconnected", reason: "closed" })
+    expect(useAntigravityAcpStore.getState().status).toBeNull()
+
+    // legacy snapshot (slots === undefined) 后触发单槽断连，覆盖 state.status.slots ?? {}
+    store.applyStatusSnapshot(makeStatus({ slots: undefined, activeSlot: "writer", activeSessionId: "s-leg" }))
+    store.handleAcpEvent({ kind: "disconnected", slot: "writer", reason: "eof" })
+    expect(useAntigravityAcpStore.getState().status?.connected).toBe(false)
+
+    // 重连以覆盖 local_mcp_stale 无 message、permission_request 空白 sessionId、未知 evt.kind、tool_call_update 缺省 title
+    store.applyStatusSnapshot(
+      makeStatus({
+        slots: {
+          writer: {
+            slot: "writer",
+            sessionId: "sw-cov",
+            cwd: "C:/w",
+            pendingPermissions: [],
+            configOptions: [],
+            inFlightPrompt: false,
+            attachedLocalMcp: true,
+            readOnly: false,
+            localMcpStale: false,
+            localMcpStaleReason: null,
+          },
+        },
+      }),
+    )
+    store.handleAcpEvent({ kind: "local_mcp_stale", slot: "writer", reason: "token_expired" } as AcpEventPayload)
+    expect(useAntigravityAcpStore.getState().slots.writer.localMcpStale).toBe(true)
+
+    store.handleAcpEvent({
+      kind: "permission_request",
+      slot: "writer",
+      permission: { requestId: "p-blank-sid", sessionId: "   ", title: "Allow", options: [] },
+    })
+    expect(useAntigravityAcpStore.getState().slots.writer.pendingPermissions).toHaveLength(1)
+
+    store.handleAcpEvent({ kind: "unrecognized_event_kind" } as unknown as AcpEventPayload)
+
+    store.handleAcpEvent({
+      kind: "session_update",
+      params: {
+        sessionId: "sw-cov",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "tc-no-title", status: "in_progress" },
+      },
+    })
+    const writerTranscript = useAntigravityAcpStore.getState().slots.writer.transcript
+    expect(writerTranscript[0]?.tools?.[0]?.title).toBe("tc-no-title")
+  })
+
+  it("covers resumable mcpProfile fallback, missing activeSlot in slots map, legacy snapshot omitting resumableSlots/arrays, and default slotOverride mutators", () => {
+    const store = useAntigravityAcpStore.getState()
+
+    // disconnected + reviewer resumable mcpProfile 为 undefined
+    store.applyStatusSnapshot(
+      makeStatus({
+        connected: false,
+        resumableSlots: {
+          reviewer: { slot: "reviewer", sessionId: "rr-1", cwd: "C:/r", attachLocalMcp: false },
+        },
+      }),
+    )
+    expect(useAntigravityAcpStore.getState().slots.reviewer.resumableMcpProfile).toBeNull()
+
+    // connected + st.slots 为空对象（activeSlot === "writer" 不在 st.slots 中）
+    store.applyStatusSnapshot(
+      makeStatus({
+        connected: true,
+        activeSlot: "writer",
+        cwd: "C:/active-w",
+        parentCodeRepoWarning: "warn-active",
+        slots: {},
+      }),
+    )
+    expect(useAntigravityAcpStore.getState().slots.writer.cwd).toBe("C:/active-w")
+    expect(useAntigravityAcpStore.getState().slots.writer.parentCodeRepoWarning).toBe("warn-active")
+
+    store.applyStatusSnapshot(
+      makeStatus({
+        connected: true,
+        activeSlot: "writer",
+        cwd: undefined as unknown as string,
+        parentCodeRepoWarning: undefined,
+        slots: {},
+      }),
+    )
+    expect(useAntigravityAcpStore.getState().slots.writer.cwd).toBeNull()
+    expect(useAntigravityAcpStore.getState().slots.writer.parentCodeRepoWarning).toBeNull()
+
+    // legacy snapshot 不包含 resumableSlots 属性且 cwd/pendingPermissions/configOptions 缺省
+    const legacyNoResumable = makeStatus({
+      slots: undefined,
+      activeSlot: "writer",
+      activeSessionId: null,
+      cwd: undefined as unknown as string,
+      pendingPermissions: undefined as unknown as [],
+      configOptions: undefined as unknown as [],
+    })
+    delete (legacyNoResumable as { resumableSlots?: unknown }).resumableSlots
+    store.applyStatusSnapshot(legacyNoResumable)
+    expect(useAntigravityAcpStore.getState().slots.writer.pendingPermissions).toEqual([])
+
+    // applySessionCreated 省略 slotOverride（命中 res.slot 与 configOptions ?? []）
+    store.applySessionCreated({
+      slot: "reviewer",
+      sessionId: "sr-created",
+      cwd: "C:/r",
+      attachedLocalMcp: false,
+      readOnly: true,
+      configOptions: undefined as unknown as [],
+      rawResult: {},
+    })
+    expect(useAntigravityAcpStore.getState().slots.reviewer.sessionId).toBe("sr-created")
+
+    // 缺省 slotOverride 触发 ?? state.activeSlot 分支（上一步 applySessionCreated 已将 activeSlot 切为 reviewer）
+    store.setPrompting(true)
+    store.finishPromptTurn("end_turn")
+    store.appendSystemMessage("default-slot-msg")
+    expect(
+      useAntigravityAcpStore.getState().slots.reviewer.transcript.some((m) => m.text === "default-slot-msg"),
+    ).toBe(true)
+    store.clearTranscript()
+    expect(useAntigravityAcpStore.getState().slots.reviewer.transcript).toEqual([])
+  })
+
+  it("covers live listener callback dispatch and stale catch generation mismatch", async () => {
+    const holder: { handler: ((evt: { payload: AcpEventPayload }) => void) | null } = { handler: null }
+    mocks.listen.mockImplementationOnce(async (_event, cb) => {
+      holder.handler = cb
+      return () => {}
+    })
+    await ensureAcpEventListener()
+    holder.handler?.({ payload: { kind: "stderr", message: "live-stderr-line" } })
+    expect(useAntigravityAcpStore.getState().stderrLogs).toContain("live-stderr-line")
+
+    disposeAcpEventListener()
+    let rejectLate!: (err: Error) => void
+    mocks.listen.mockImplementationOnce(
+      () => new Promise<() => void>((_resolve, reject) => {
+        rejectLate = reject
+      }),
+    )
+    const pendingFail = ensureAcpEventListener()
+    disposeAcpEventListener()
+    rejectLate(new Error("late bus error"))
+    await expect(pendingFail).rejects.toThrow("late bus error")
+  })
+})

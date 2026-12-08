@@ -16,7 +16,7 @@ import {
 } from "@/lib/novel/export-kit"
 import { formatOperationError } from "@/lib/format-operation-error"
 import type { GraphEdgeStyle, GraphLabelDisplayMode } from "@/lib/graph-style"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { toast } from "@/lib/toast"
 
 type WikiState = ReturnType<typeof useWikiStore.getState>
@@ -31,7 +31,10 @@ export function useDashboardHiddenTypes(): ReadonlySet<string> {
   const [dashboardHiddenTypes, setDashboardHiddenTypes] = useState<ReadonlySet<string>>(() => {
     try {
       return loadDashboardHiddenTypes()
-    } catch {
+    } catch (err) {
+      logger.warn("graph-view-controller", "failed to load initial dashboard hidden types, fallback empty", {
+        error: toErrorMessage(err),
+      })
       return new Set<string>()
     }
   })
@@ -39,8 +42,10 @@ export function useDashboardHiddenTypes(): ReadonlySet<string> {
     const syncDashboardHidden = () => {
       try {
         setDashboardHiddenTypes(loadDashboardHiddenTypes())
-      } catch {
-        // localStorage 不可用时保持当前可见性
+      } catch (err) {
+        logger.warn("graph-view-controller", "failed to sync dashboard hidden types", {
+          error: toErrorMessage(err),
+        })
       }
     }
     window.addEventListener(DASHBOARD_FILTERS_EVENT, syncDashboardHidden)
@@ -299,7 +304,11 @@ export function useGraphCanvasInterop(params: UseGraphCanvasInteropParams) {
     let targetPath: string | null = null
     try {
       targetPath = await pickSave({ defaultPath, filters: [{ name: "JSON Canvas", extensions: ["canvas", "json"] }] })
-    } catch {
+    } catch (err) {
+      logger.warn("graph-view-controller", "pickSave failed for canvas export, using default path", {
+        defaultPath,
+        error: toErrorMessage(err),
+      })
       targetPath = defaultPath
     }
     if (!targetPath) return

@@ -8,7 +8,7 @@ import { normalizePath } from "@/lib/path-utils"
 import { detectLanguage } from "@/lib/detect-language"
 import { getHtmlLang, getTextDirection } from "@/lib/language-metadata"
 import { useWikiStore } from "@/stores/wiki-store"
-import { MermaidDiagram, unwrapMermaidPre } from "@/components/mermaid-diagram"
+import { MermaidDiagram } from "@/components/mermaid-diagram"
 
 interface WikiReaderProps {
   body: string
@@ -184,12 +184,9 @@ function createWikiMarkdownComponents(
         {children}
       </td>
     ),
-    pre: ({ children, ...props }) => {
-      const mermaid = unwrapMermaidPre(children)
-      /* v8 ignore next -- react-markdown v10 renders Mermaid through the code renderer. */
-      if (mermaid) return <>{mermaid}</>
-      return <pre className="my-4 overflow-x-auto rounded-lg border bg-muted p-4 text-sm" dir="ltr" style={{ textAlign: "left" }} {...props}>{children}</pre>
-    },
+    pre: ({ children, ...props }) => (
+      <pre className="my-4 overflow-x-auto rounded-lg border bg-muted p-4 text-sm" dir="ltr" style={{ textAlign: "left" }} {...props}>{children}</pre>
+    ),
     code: ({ className, children, ...props }) => {
       const lang = className?.replace("language-", "")
       const codeText = String(children).replace(/\n$/, "")

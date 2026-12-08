@@ -33,7 +33,7 @@ import {
   isRequiredToolExecutionFulfilled,
 } from "./required-tool-fallback"
 import { withWritingWakeLock } from "../writing-wake-lock"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export class ModelDoesNotSupportToolsError extends Error {
   constructor() {
@@ -207,8 +207,11 @@ async function persistTaskBreakpointSafely(
   if (!projectPath || !taskBreakpoint) return
   try {
     await saveTaskBreakpoint(projectPath, taskBreakpoint)
-  } catch {
+  } catch (err) {
     // 断点保存失败不应中断当前 AI 会话
+    logger.warn("agent-runner", "failed to persist task breakpoint (non-fatal)", {
+      error: toErrorMessage(err),
+    })
   }
 }
 
@@ -216,8 +219,11 @@ async function clearPersistedBreakpointSafely(projectPath: string | undefined): 
   if (!projectPath) return
   try {
     await clearTaskBreakpoint(projectPath)
-  } catch {
+  } catch (err) {
     // clearTaskBreakpoint 内部已吞掉错误，这里保持双保险
+    logger.warn("agent-runner", "failed to clear persisted task breakpoint (non-fatal)", {
+      error: toErrorMessage(err),
+    })
   }
 }
 
@@ -537,7 +543,10 @@ async function streamRoundWithFallbacks(
     if (openaiTools && isToolUnsupportedError(err)) {
       try {
         await retryWithoutTools()
-      } catch {
+      } catch (retryErr) {
+        logger.warn("agent-runner", "retry without tools failed after unsupported-tools error", {
+          error: toErrorMessage(retryErr),
+        })
         return failToolsUnsupported()
       }
     } else {
@@ -549,7 +558,10 @@ async function streamRoundWithFallbacks(
   if (state.streamError && openaiTools && isToolUnsupportedError(state.streamError)) {
     try {
       await retryWithoutTools()
-    } catch {
+    } catch (retryErr) {
+      logger.warn("agent-runner", "retry without tools failed after streamError", {
+        error: toErrorMessage(retryErr),
+      })
       return failToolsUnsupported()
     }
   }

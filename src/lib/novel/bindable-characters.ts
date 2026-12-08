@@ -13,6 +13,7 @@
 import { listDirectory, readFile } from "@/commands/fs"
 import { parseFrontmatter, type FrontmatterValue } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 function extractEntityTags(fm: Record<string, FrontmatterValue> | null): string[] {
   /* v8 ignore next */
@@ -173,7 +174,11 @@ export async function listBindableNovelCharacters(projectPath: string): Promise<
       entityFiles.map(async (file) => {
         try {
           return { file, content: await readFile(file.path) }
-        } catch {
+        } catch (err) {
+          logger.warn("bindable-characters", "failed to read entity page, skipping", {
+            path: file.path,
+            error: toErrorMessage(err),
+          })
           return null
         }
       }),
@@ -183,8 +188,11 @@ export async function listBindableNovelCharacters(projectPath: string): Promise<
       if (!isCharacterEntityContent(item.content)) continue
       addName(extractPrimaryTitle(item.content, item.file.name))
     }
-  } catch {
+  } catch (err) {
     // Projects may not have entity pages yet.
+    logger.warn("bindable-characters", "failed to list entity pages directory, skipping", {
+      error: toErrorMessage(err),
+    })
   }
 
   try {
@@ -195,7 +203,11 @@ export async function listBindableNovelCharacters(projectPath: string): Promise<
       outlineFiles.map(async (file) => {
         try {
           return { file, content: await readFile(file.path) }
-        } catch {
+        } catch (err) {
+          logger.warn("bindable-characters", "failed to read outline page, skipping", {
+            path: file.path,
+            error: toErrorMessage(err),
+          })
           return null
         }
       }),
@@ -213,8 +225,11 @@ export async function listBindableNovelCharacters(projectPath: string): Promise<
         addName(characterName)
       }
     }
-  } catch {
+  } catch (err) {
     // Projects may not have outline pages yet.
+    logger.warn("bindable-characters", "failed to list outline pages directory, skipping", {
+      error: toErrorMessage(err),
+    })
   }
 
   return [...names].sort((left, right) => left.localeCompare(right, "zh-CN"))

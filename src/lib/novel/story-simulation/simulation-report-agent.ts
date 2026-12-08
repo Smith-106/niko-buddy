@@ -1,5 +1,6 @@
 import type { ChatMessage } from "@/lib/llm-client"
 import { streamChatManaged } from "@/lib/llm-stream"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig } from "@/types/app-config"
 import type {
   CharacterAnalysis,
@@ -61,8 +62,10 @@ function extractJson(text: string): string | null {
   try {
     JSON.parse(trimmed)
     return trimmed
-  } catch {
-    // 继续
+  } catch (err) {
+    logger.warn("simulation-report-agent", "direct JSON parse failed, trying code block extraction", {
+      error: toErrorMessage(err),
+    })
   }
 
   // 从 markdown 代码块中提取
@@ -72,8 +75,10 @@ function extractJson(text: string): string | null {
     try {
       JSON.parse(candidate)
       return candidate
-    } catch {
-      // 继续
+    } catch (err) {
+      logger.warn("simulation-report-agent", "code block JSON parse failed, trying object scan", {
+        error: toErrorMessage(err),
+      })
     }
   }
 
@@ -84,8 +89,10 @@ function extractJson(text: string): string | null {
     try {
       JSON.parse(candidate)
       return candidate
-    } catch {
-      // 继续
+    } catch (err) {
+      logger.warn("simulation-report-agent", "extracted JSON object parse failed, fallback null", {
+        error: toErrorMessage(err),
+      })
     }
   }
 
@@ -342,8 +349,10 @@ function parseRecommendation(raw: unknown): string {
             typeof v === "string" ? v : Array.isArray(v) ? v.join("、") : "",
           ).filter(Boolean).join("；") || "模型未提供综合推荐建议"
         }
-      } catch {
-        // 解析失败，返回原字符串
+      } catch (err) {
+        logger.warn("simulation-report-agent", "recommendation JSON parse failed, keeping raw text", {
+          error: toErrorMessage(err),
+        })
       }
     }
     return trimmed
@@ -417,7 +426,10 @@ export async function generateSimulationReport(
       recommendation,
       createdAt,
     }
-  } catch {
+  } catch (err) {
+    logger.warn("simulation-report-agent", "report payload parse failed, returning fallback report", {
+      error: toErrorMessage(err),
+    })
     // 解析异常时同样降级：保留原始文本，避免中断调用方流程
     return {
       frameworkId: framework.id,

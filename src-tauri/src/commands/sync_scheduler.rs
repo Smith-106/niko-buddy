@@ -989,3 +989,229 @@ mod tests {
         assert!(inner.next_run_at.is_none());
     }
 }
+
+#[cfg(test)]
+mod w30_coverage_tests {
+    use super::*;
+    use crate::commands::sync_target::{save_config_file, LocalFolderConfig, LOCAL_ENDPOINT};
+    use crate::commands::sync_target_config::SyncScheduleFile;
+    use std::fs;
+    use std::net::TcpListener;
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-w30-sched-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn make_local_cfg(target: &Path, enabled: bool, interval: Option<u32>) -> SyncConfigFile {
+        SyncConfigFile {
+            endpoint: LOCAL_ENDPOINT.to_string(),
+            root: String::new(),
+            credential_ref: String::new(),
+            enabled,
+            github: None,
+            local: Some(LocalFolderConfig {
+                local_path: target.to_string_lossy().replace('\\', "/"),
+            }),
+            schedule: interval.map(|interval_minutes| SyncScheduleFile { interval_minutes }),
+        }
+    }
+
+    #[test]
+    fn derives_serde_roundtrips_and_state_helpers() {
+        let r = SkipReason::Offline;
+        let r_copy = r;
+        let r_clone = r;
+        assert_eq!(r_copy, r_clone);
+        assert!(format!("{r:?}").contains("Offline"));
+
+        let env = SyncEnvironment {
+            enabled: true,
+            window_open: true,
+            sleeping: false,
+            online: true,
+        };
+        let env_copy = env;
+        assert_eq!(env_copy, env.clone());
+        assert!(format!("{env:?}").contains("window_open"));
+
+        let tick = SyncTickResult {
+            ran: true,
+            skip_reason: None,
+            manifest_id: "m-1".to_string(),
+            revision: 3,
+            decision: "apply".to_string(),
+            message: "ok".to_string(),
+        };
+        let tick_rt: SyncTickResult =
+            serde_json::from_str(&serde_json::to_string(&tick).unwrap()).unwrap();
+        assert_eq!(tick_rt, tick.clone());
+        assert!(format!("{tick:?}").contains("apply"));
+        assert_eq!(outcome_label(&tick), "apply:3");
+
+        let skip_with_reason = SyncTickResult {
+            ran: false,
+            skip_reason: Some("offline".to_string()),
+            manifest_id: String::new(),
+            revision: 0,
+            decision: String::new(),
+            message: "offline".to_string(),
+        };
+        assert_eq!(outcome_label(&skip_with_reason), "skip:offline");
+
+        let skip_no_reason = SyncTickResult {
+            ran: false,
+            skip_reason: None,
+            manifest_id: String::new(),
+            revision: 0,
+            decision: String::new(),
+            message: String::new(),
+        };
+        assert_eq!(outcome_label(&skip_no_reason), "skip:unknown");
+
+        // SyncSchedulerState Debug / Clone / Default / clone_handle 与 status_of
+        let state = SyncSchedulerState::default();
+        let cloned = state.clone();
+        let handle = state.clone_handle();
+        assert!(format!("{state:?}").contains("SchedulerInner"));
+        {
+            let mut inner = cloned.lock();
+            inner.running = true;
+            inner.project_path = Some(PathBuf::from(r"C:\novels\book-a"));
+            inner.interval_minutes = 30;
+            inner.last_run_at = Some("2026-12-09T00:00:00Z".to_string());
+            inner.next_run_at = Some("2026-12-09T00:30:00Z".to_string());
+            inner.last_outcome = Some("apply:3".to_string());
+            assert!(format!("{inner:?}").contains("book-a"));
+        }
+        let running_status = status_of(&handle.lock(), true);
+        assert!(running_status.running);
+        assert_eq!(
+            running_status.project_path.as_deref(),
+            Some("C:/novels/book-a")
+        );
+        assert_eq!(
+            running_status.next_run_at.as_deref(),
+            Some("2026-12-09T00:30:00Z")
+        );
+        let status_rt: SyncSchedulerStatus =
+            serde_json::from_str(&serde_json::to_string(&running_status).unwrap()).unwrap();
+        assert_eq!(status_rt, running_status.clone());
+        assert!(format!("{running_status:?}").contains("interval_minutes"));
+
+        {
+            let mut inner = handle.lock();
+            inner.running = false;
+        }
+        let stopped_status = status_of(&state.lock(), false);
+        assert!(!stopped_status.running);
+        assert!(stopped_status.next_run_at.is_none());
+    }
+
+    #[test]
+    fn interval_time_enabled_probe_and_artifact_edge_cases() {
+        let tmp = TempDirGuard::new("helpers");
+        let paired = TempDirGuard::new("paired");
+
+        // configured_interval
+        assert_eq!(configured_interval(None), SCHEDULE_DEFAULT_INTERVAL_MINUTES);
+        let cfg_no_sched = make_local_cfg(&paired.root_path(), true, None);
+        assert_eq!(
+            configured_interval(Some(&cfg_no_sched)),
+            SCHEDULE_DEFAULT_INTERVAL_MINUTES
+        );
+        let cfg_60 = make_local_cfg(&paired.root_path(), true, Some(60));
+        assert_eq!(configured_interval(Some(&cfg_60)), 60);
+
+        // now_rfc3339 与 now_plus_minutes
+        let now_str = now_rfc3339();
+        let future_str = now_plus_minutes(15);
+        assert!(now_str.ends_with('Z'));
+        assert!(future_str.ends_with('Z'));
+        let now_dt = chrono::DateTime::parse_from_rfc3339(&now_str).unwrap();
+        let future_dt = chrono::DateTime::parse_from_rfc3339(&future_str).unwrap();
+        assert!(future_dt > now_dt);
+
+        // sync_enabled_of
+        assert!(!sync_enabled_of(None));
+        assert!(!sync_enabled_of(Some(&tmp.path.join("missing"))));
+        let dis_proj = tmp.path.join("disabled");
+        let en_proj = tmp.path.join("enabled");
+        fs::create_dir_all(&dis_proj).unwrap();
+        fs::create_dir_all(&en_proj).unwrap();
+        save_config_file(&dis_proj, &make_local_cfg(&paired.root_path(), false, None)).unwrap();
+        save_config_file(
+            &en_proj,
+            &make_local_cfg(&paired.root_path(), true, Some(30)),
+        )
+        .unwrap();
+        assert!(!sync_enabled_of(Some(&dis_proj)));
+        assert!(sync_enabled_of(Some(&en_proj)));
+
+        // endpoint_host_port 边界
+        assert_eq!(
+            endpoint_host_port("http://example.com"),
+            Some(("example.com".to_string(), 80))
+        );
+        assert_eq!(
+            endpoint_host_port("HTTPS://example.com:8443/dav"),
+            Some(("example.com".to_string(), 8443))
+        );
+        assert_eq!(endpoint_host_port("http:///only-path"), None);
+        assert_eq!(endpoint_host_port("http://example.com:notaport"), None);
+        assert_eq!(
+            endpoint_host_port("http://:8080"),
+            Some((":8080".to_string(), 80))
+        );
+
+        // network_reachable: 本地回环监听 / 非 http 协议 / 无效主机 / 已关闭端口
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let open_port = listener.local_addr().unwrap().port();
+        assert!(network_reachable(&format!(
+            "http://127.0.0.1:{open_port}/dav"
+        )));
+        drop(listener);
+        assert!(!network_reachable(&format!(
+            "http://127.0.0.1:{open_port}/dav"
+        )));
+        assert!(network_reachable("ftp://example.com/dav"));
+        assert!(network_reachable("http://[::1:bad/dav"));
+        assert!(!network_reachable("http://[::1:8080/dav"));
+
+        // latest_auto_artifact: 忽略子目录与无扩展名文件，接受大写 .ZIP，选最新修改
+        let auto_dir = tmp.path.join(AUTO_BACKUP_DIR);
+        fs::create_dir_all(auto_dir.join("nested.zip")).unwrap();
+        fs::write(auto_dir.join("noext"), b"ignored").unwrap();
+        assert_eq!(latest_auto_artifact(&tmp.path), None);
+
+        let first = auto_dir.join("a.zip");
+        fs::write(&first, b"1").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let second = auto_dir.join("B.ZIP");
+        fs::write(&second, b"2").unwrap();
+        assert_eq!(latest_auto_artifact(&tmp.path), Some(second));
+    }
+
+    impl TempDirGuard {
+        fn root_path(&self) -> PathBuf {
+            self.path.clone()
+        }
+    }
+}

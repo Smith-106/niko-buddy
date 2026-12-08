@@ -62,6 +62,7 @@ vi.mock("./module-heat", async (importOriginal) => ({
 const {
   acceptDraftAndIngest,
   buildIngestActivity,
+  classifyMemoryIngest,
   computeJudgeHumanAgreement,
   extractCandidateWritingRulesFromAgreement,
   formatDraftAdoptNote,
@@ -542,5 +543,133 @@ describe("accept-draft-with-ingest coverage", () => {
     readFileMock.mockResolvedValueOnce(JSON.stringify({ version: 1 }))
     const emptyPack = await loadAcceptedTrainingRulePackFromProposals("/proj")
     expect(emptyPack.rules).toEqual([])
+  })
+})
+
+describe("accept-draft-with-ingest w30 complementary coverage", () => {
+  it("classifyMemoryIngest 覆盖 snapshot=null 且 failReason=no_llm 分支", () => {
+    const out = classifyMemoryIngest({
+      snapshot: null,
+      failReason: "no_llm",
+    } as unknown as Parameters<typeof classifyMemoryIngest>[0])
+    expect(out).toEqual({ ingest: "skipped-no-model", failReason: "no_llm" })
+  })
+
+  it("hydrate stores/findings 缺省字段、无章号采纳提案落盘、无 previousContent 与空白 formalChapterPath", async () => {
+    const pp = "/proj-w30"
+    const noNumPath = `${pp}/wiki/chapters/epilogue.md`
+
+    // 1) preAccept 读失败（effectivePrev=undefined）+ editImpactStores={} + reviewFindings（无章号）
+    let calls = 0
+    readFileMock.mockImplementation(async (p: string) => {
+      if (p === noNumPath) {
+        calls += 1
+        if (calls === 1) throw new Error("ENOENT before accept")
+        return "---\ntype: chapter\nchapter_status: final\n---\n尾声正文内容。"
+      }
+      if (p.endsWith("/facts.json")) {
+        return JSON.stringify({
+          facts: [{ id: "f-novalid", subject: "林澈", predicate: "认识", object: "苏晴" }],
+        })
+      }
+      if (p.endsWith("/chapter-summaries.json")) {
+        return JSON.stringify({
+          entries: [{ chapter: 9 }],
+        })
+      }
+      if (p.endsWith("/status.json")) {
+        return JSON.stringify({
+          // 刻意省略 review_results 数组，仅保留 decision_gates.anti_ai.findings（含 null 与 suggestion）
+          decision_gates: {
+            anti_ai: {
+              findings: [
+                null,
+                "bad-item",
+                { type: "style", message: "第1段存在空泛词", suggestion: "替换为具体动作" },
+              ],
+            },
+          },
+        })
+      }
+      throw new Error("enoent")
+    })
+
+    const noPrevRes = await acceptDraftAndIngest({
+      projectPath: pp,
+      formalChapterPath: noNumPath,
+      draftId: "draft-epilogue-1",
+      accept: async () => {},
+      novelConfig: novelConfig({ autoIngestOnSave: false }),
+      llmConfig,
+      editImpactStores: {},
+    })
+    expect(noPrevRes.ingest).toBe("skipped-config")
+    // 无章号 -> finalizeAcceptedChapter 早退不调用
+    expect(finalizeAcceptedChapter).not.toHaveBeenCalled()
+    expect(noPrevRes.judgeAgreement?.totalFindings).toBe(1)
+
+    // 2) hydrateEditImpactStores 实际读取缺 valid_at 的 facts 与缺 happened/keyReveals/stateChanges 的 summary，
+    //    并触发无章号 candidateWritingRules -> persistPostAcceptProposals（chapterNumber ?? "ch"）
+    readFileMock.mockImplementation(async (p: string) => {
+      if (p === noNumPath) {
+        return "---\ntype: chapter\nchapter_status: final\n---\n他垂下眼帘，收起长剑。"
+      }
+      if (p.endsWith("/facts.json")) {
+        return JSON.stringify({
+          facts: [{ id: "f-novalid", subject: "林澈", predicate: "认识", object: "苏晴" }],
+        })
+      }
+      if (p.endsWith("/chapter-summaries.json")) {
+        return JSON.stringify({
+          entries: [{ chapter: 9 }],
+        })
+      }
+      if (p.endsWith("/status.json")) {
+        return JSON.stringify({
+          decision_gates: {
+            anti_ai: {
+              findings: [
+                null,
+                { type: "pacing", message: "第1段含「心中五味杂陈」", evidence: "心中五味杂陈", suggestion: "改动作" },
+                { type: "pacing", message: "第1段含「空气仿佛凝固」", evidence: "空气仿佛凝固", suggestion: "删套话" },
+              ],
+            },
+          },
+        })
+      }
+      throw new Error("enoent")
+    })
+
+    const withProposalRes = await acceptDraftAndIngest({
+      projectPath: pp,
+      formalChapterPath: noNumPath,
+      draftId: "draft-epilogue-2",
+      accept: async () => {},
+      novelConfig: novelConfig({ autoIngestOnSave: false }),
+      llmConfig,
+      previousContent: "他心中五味杂陈，空气仿佛凝固。",
+    })
+    expect(withProposalRes.ingest).toBe("skipped-config")
+    expect(withProposalRes.candidateWritingRules?.rules.length).toBeGreaterThanOrEqual(1)
+    expect(writeFileAtomicMock).toHaveBeenCalled()
+    const atomicCalls = writeFileAtomicMock.mock.calls
+    const writtenJson = String(atomicCalls[atomicCalls.length - 1]?.[1] ?? "")
+    expect(writtenJson).toContain(":ch\"")
+
+    // 3) formalChapterPath 为空白串 -> telemetry evidenceRefs 为 []
+    readFileMock.mockRejectedValue(new Error("enoent"))
+    recordPipelineRunEventsMock.mockClear()
+    const blankPathRes = await acceptDraftAndIngest({
+      projectPath: pp,
+      formalChapterPath: "   ",
+      accept: async () => {},
+      novelConfig: novelConfig({ autoIngestOnSave: false }),
+      llmConfig,
+    })
+    expect(blankPathRes.ingest).toBe("skipped-config")
+    expect(recordPipelineRunEventsMock).toHaveBeenCalledWith(
+      pp,
+      expect.arrayContaining([expect.objectContaining({ kind: "accept", evidenceRefs: [] })]),
+    )
   })
 })

@@ -570,3 +570,233 @@ describe("usePreviewDeAi branch coverage", () => {
     errSpy.mockRestore()
   })
 })
+
+describe("usePreviewDeAi stale and unmount complementary branch coverage", () => {
+  it("ignores stale stream status and pre-await import stale guards in handleDeAiProcess and handleDeAiModeChange", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    const params = makeParams()
+    const { result, rerender } = renderHook((p: UsePreviewDeAiParams) => usePreviewDeAi(p), {
+      initialProps: params,
+    })
+
+    // L114: onStatus when isStale() === true
+    mocks.streamChat.mockImplementationOnce(async (_cfg, _msgs, cbs: {
+      onStatus: (s: string) => void
+      onDone: () => void
+    }) => {
+      params.deAiGenerationRef.current += 1
+      cbs.onStatus("stale-status")
+      cbs.onDone()
+    })
+    await act(async () => {
+      await result.current.handleDeAiProcess("rewrite")
+    })
+    expect(params.setSaveStatus).not.toHaveBeenCalledWith("stale-status")
+
+    // L249: handleDeAiProcess("detect") becomes stale right after dynamic import
+    mocks.extractDeAiChapterBody.mockClear()
+    const pDetectStale = makeParams()
+    rerender(pDetectStale)
+    await act(async () => {
+      const pending = result.current.handleDeAiProcess("detect")
+      pDetectStale.deAiGenerationRef.current += 1
+      await pending
+    })
+    expect(mocks.extractDeAiChapterBody).not.toHaveBeenCalled()
+
+    // L283: handleDeAiProcess("rewrite") becomes stale right after dynamic import
+    mocks.loadUnifiedDeAiSkillPrompt.mockClear()
+    const pRewriteStale = makeParams()
+    rerender(pRewriteStale)
+    await act(async () => {
+      const pending = result.current.handleDeAiProcess("rewrite")
+      pRewriteStale.deAiGenerationRef.current += 1
+      await pending
+    })
+    expect(mocks.loadUnifiedDeAiSkillPrompt).not.toHaveBeenCalled()
+
+    // L341: handleDeAiModeChange("detect") import fails while unmounted
+    const pModeErrStale = makeParams({ deAiMode: "rewrite" })
+    rerender(pModeErrStale)
+    mocks.deAiAdapterImportError.value = new Error("late-import-err")
+    await act(async () => {
+      const pending = result.current.handleDeAiModeChange("detect")
+      pModeErrStale.mountedRef.current = false
+      await pending
+    })
+    expect(pModeErrStale.setSaveStatus).not.toHaveBeenCalled()
+    mocks.deAiAdapterImportError.value = null
+
+    // L347: handleDeAiModeChange("detect") becomes stale right after import succeeds
+    mocks.extractDeAiChapterBody.mockClear()
+    const pModeImportStale = makeParams({ deAiMode: "rewrite" })
+    rerender(pModeImportStale)
+    await act(async () => {
+      const pending = result.current.handleDeAiModeChange("detect")
+      pModeImportStale.deAiGenerationRef.current += 1
+      await pending
+    })
+    expect(mocks.extractDeAiChapterBody).not.toHaveBeenCalled()
+
+    // L353: handleDeAiModeChange("detect") runProjectDeAiDetection rejects after file switch
+    const pModeRunErrStale = makeParams({ deAiMode: "rewrite" })
+    rerender(pModeRunErrStale)
+    mocks.runProjectDeAiDetection.mockImplementationOnce(async () => {
+      pModeRunErrStale.selectedFileRef.current = "/proj/wiki/chapters/other.md"
+      throw new Error("late-detect-err")
+    })
+    await act(async () => {
+      await result.current.handleDeAiModeChange("detect")
+    })
+    expect(pModeRunErrStale.setSaveStatus).not.toHaveBeenCalled()
+
+    errSpy.mockRestore()
+  })
+
+  it("skips status and busy updates when file changed or unmounted across batch actions and draft save", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    const params = makeParams()
+    const { result, rerender } = renderHook((p: UsePreviewDeAiParams) => usePreviewDeAi(p), {
+      initialProps: params,
+    })
+
+    // L404 (onProgress when unmounted) + L411 (completed after file changed)
+    mocks.loadDeAiBatchState.mockResolvedValue(null)
+    mocks.runDeAiBatch.mockImplementationOnce(async (_path: string, opts: {
+      onProgress?: (p: DeAiBatchProgress) => void
+    }) => {
+      params.mountedRef.current = false
+      opts.onProgress?.({
+        phase: "running",
+        done: 1,
+        total: 1,
+        processed: 1,
+        failed: 0,
+        skipped: 0,
+        current: { chapterNumber: 1, status: "running" },
+        updatedAt: "2026-12-08T00:00:00.000Z",
+      })
+      params.mountedRef.current = true
+      params.selectedFileRef.current = "/proj/wiki/chapters/switched.md"
+      return {
+        schemaVersion: "de-ai-batch/1.0",
+        batchId: "b-sw",
+        phase: "completed",
+        total: 1,
+        processed: 1,
+        failed: [],
+        skipped: 0,
+        durationMs: 5,
+        startedAt: "t",
+        finishedAt: "t",
+      }
+    })
+    await act(async () => {
+      await result.current.handleDeAiBatchStart()
+    })
+    expect(params.setBatchProgress).toHaveBeenCalledTimes(1)
+    expect(params.setBatchProgress).toHaveBeenCalledWith(null)
+    expect(params.setSaveStatus).toHaveBeenLastCalledWith("批量去AI味处理中...")
+
+    // L419: batch start throws while unmounted
+    const pStartErr = makeParams()
+    rerender(pStartErr)
+    mocks.runDeAiBatch.mockImplementationOnce(async () => {
+      pStartErr.mountedRef.current = false
+      throw new Error("unmounted batch fail")
+    })
+    await act(async () => {
+      await result.current.handleDeAiBatchStart()
+    })
+    expect(pStartErr.setSaveStatus).toHaveBeenLastCalledWith("批量去AI味处理中...")
+
+    // L441: acceptAll succeeds after file switch
+    const pAccAll = makeParams()
+    rerender(pAccAll)
+    mocks.acceptAllDeAiBatchDrafts.mockImplementationOnce(async () => {
+      pAccAll.selectedFileRef.current = "/proj/wiki/chapters/other.md"
+      return { accepted: 1, skipped: 0 }
+    })
+    await act(async () => {
+      await result.current.handleDeAiBatchAcceptAll()
+    })
+    expect(pAccAll.setSaveStatus).not.toHaveBeenCalled()
+
+    // L447 + L452: acceptAll rejects while unmounted
+    const pAccAllErr = makeParams()
+    rerender(pAccAllErr)
+    mocks.acceptAllDeAiBatchDrafts.mockImplementationOnce(async () => {
+      pAccAllErr.mountedRef.current = false
+      throw new Error("accept all unmounted")
+    })
+    await act(async () => {
+      await result.current.handleDeAiBatchAcceptAll()
+    })
+    expect(pAccAllErr.setSaveStatus).not.toHaveBeenCalled()
+    expect(pAccAllErr.setDeAiBatchActionBusy).toHaveBeenCalledTimes(1)
+
+    // L463: acceptChapter succeeds after file switch
+    const pAccCh = makeParams()
+    rerender(pAccCh)
+    mocks.acceptDeAiBatchDraft.mockImplementationOnce(async () => {
+      pAccCh.selectedFileRef.current = "/proj/wiki/chapters/other.md"
+      return true
+    })
+    await act(async () => {
+      await result.current.handleDeAiBatchAcceptChapter(1)
+    })
+    expect(pAccCh.setSaveStatus).not.toHaveBeenCalled()
+
+    // L469 + L474: acceptChapter rejects while unmounted
+    const pAccChErr = makeParams()
+    rerender(pAccChErr)
+    mocks.acceptDeAiBatchDraft.mockImplementationOnce(async () => {
+      pAccChErr.mountedRef.current = false
+      throw new Error("accept ch unmounted")
+    })
+    await act(async () => {
+      await result.current.handleDeAiBatchAcceptChapter(1)
+    })
+    expect(pAccChErr.setSaveStatus).not.toHaveBeenCalled()
+    expect(pAccChErr.setDeAiBatchActionBusy).toHaveBeenCalledTimes(1)
+
+    // L485: rejectChapter succeeds after file switch
+    const pRejCh = makeParams()
+    rerender(pRejCh)
+    mocks.rejectDeAiBatchDraft.mockImplementationOnce(async () => {
+      pRejCh.selectedFileRef.current = "/proj/wiki/chapters/other.md"
+      return true
+    })
+    await act(async () => {
+      await result.current.handleDeAiBatchRejectChapter(1)
+    })
+    expect(pRejCh.setSaveStatus).not.toHaveBeenCalled()
+
+    // L490 + L495: rejectChapter rejects while unmounted
+    const pRejChErr = makeParams()
+    rerender(pRejChErr)
+    mocks.rejectDeAiBatchDraft.mockImplementationOnce(async () => {
+      pRejChErr.mountedRef.current = false
+      throw new Error("reject ch unmounted")
+    })
+    await act(async () => {
+      await result.current.handleDeAiBatchRejectChapter(1)
+    })
+    expect(pRejChErr.setSaveStatus).not.toHaveBeenCalled()
+    expect(pRejChErr.setDeAiBatchActionBusy).toHaveBeenCalledTimes(1)
+
+    // L557: handleDeAiSaveDraft error after file switched away
+    const pDraftErr = makeParams({ writeCoordinator: createChapterWriteCoordinator() })
+    rerender(pDraftErr)
+    mocks.writeFileAtomic.mockImplementationOnce(async () => {
+      pDraftErr.selectedFileRef.current = "/proj/wiki/chapters/other.md"
+      throw new Error("draft disk err")
+    })
+    await act(async () => {
+      await result.current.handleDeAiSaveDraft()
+    })
+    expect(pDraftErr.setSaveStatus).not.toHaveBeenCalled()
+
+    errSpy.mockRestore()
+  })
+})

@@ -9,6 +9,7 @@
 // 保持既有 import 面不变。
 
 import type { ContextUsage } from "@/lib/context-usage"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface DeepChapterDraftMarker {
   conversationId: string
@@ -19,7 +20,10 @@ export interface DeepChapterDraftMarker {
 export function appendHiddenNovelSessionDebug(content: string, debug: Record<string, unknown>): string {
   try {
     return `${content}\n<!-- niko-buddy-novel-session-debug:${encodeURIComponent(JSON.stringify(debug))} -->`
-  } catch {
+  } catch (err) {
+    logger.warn("chat-message-markers", "failed to encode novel session debug marker", {
+      error: toErrorMessage(err),
+    })
     return content
   }
 }
@@ -27,7 +31,10 @@ export function appendHiddenNovelSessionDebug(content: string, debug: Record<str
 export function appendManagedDeepChapterDraftMarker(content: string, marker: DeepChapterDraftMarker): string {
   try {
     return `${content}\n<!-- niko-buddy-deep-chapter-draft:${encodeURIComponent(JSON.stringify(marker))} -->`
-  } catch {
+  } catch (err) {
+    logger.warn("chat-message-markers", "failed to encode deep chapter draft marker", {
+      error: toErrorMessage(err),
+    })
     return content
   }
 }
@@ -46,7 +53,10 @@ export function appendContextUsageMarker(
   if (!usage) return content
   try {
     return `${content}\n<!-- niko-buddy-context-usage:${encodeURIComponent(JSON.stringify(usage))} -->`
-  } catch {
+  } catch (err) {
+    logger.warn("chat-message-markers", "failed to encode context usage marker", {
+      error: toErrorMessage(err),
+    })
     return content
   }
 }

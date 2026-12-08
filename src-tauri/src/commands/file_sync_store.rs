@@ -222,3 +222,260 @@ pub(super) fn is_app_write_ignored(path: &Path) -> bool {
         .keys()
         .any(|ignored| key == *ignored || key.starts_with(&format!("{ignored}/")))
 }
+
+#[cfg(test)]
+mod w30_coverage_tests {
+    use super::*;
+    use crate::commands::file_sync_watch::SourceWatchConfig;
+    use std::path::PathBuf;
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-w30-fsstore-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn make_task(
+        id: &str,
+        project_id: &str,
+        path: &str,
+        status: &str,
+        needs_rerun: bool,
+        error: Option<&str>,
+    ) -> FileChangeTask {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "projectId": project_id,
+            "path": path,
+            "kind": "modified",
+            "status": status,
+            "hashBefore": null,
+            "hashAfter": null,
+            "size": 12,
+            "mtimeMs": 1000,
+            "createdAt": 1000,
+            "updatedAt": 1000,
+            "retryCount": 0,
+            "error": error,
+            "needsRerun": needs_rerun,
+        }))
+        .expect("deserialize FileChangeTask")
+    }
+
+    #[test]
+    fn app_write_ignore_matches_exact_and_descendant_only() {
+        let tmp = TempDirGuard::new("ignore");
+        let target_dir = tmp.path.join("QM/chapters");
+        let child = target_dir.join("ch-01.md");
+        let sibling = tmp.path.join("QM/chapters-other/ch-01.md");
+
+        assert!(!is_app_write_ignored(&target_dir));
+        mark_app_write_path(&target_dir);
+        assert!(is_app_write_ignored(&target_dir));
+        assert!(is_app_write_ignored(&child));
+        assert!(!is_app_write_ignored(&sibling));
+    }
+
+    #[test]
+    fn snapshot_queue_and_task_reset_normalize_versions_and_state() {
+        let tmp = TempDirGuard::new("snap-queue");
+
+        // 缺失文件默认 version 归一化为 1
+        let snap_default = read_snapshot(&tmp.path).unwrap();
+        assert_eq!(snap_default.version, 1);
+        assert!(snap_default.files.is_empty());
+
+        // version: 0 归一化为 1，非 0 保留
+        write_snapshot(
+            &tmp.path,
+            &FileSnapshot {
+                version: 0,
+                updated_at: 10,
+                files: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(read_snapshot(&tmp.path).unwrap().version, 1);
+        write_snapshot(
+            &tmp.path,
+            &FileSnapshot {
+                version: 2,
+                updated_at: 20,
+                files: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(read_snapshot(&tmp.path).unwrap().version, 2);
+
+        // write_task_meta_to_snapshot 插入与移除
+        let t_meta = make_task("t1", "p1", "QM/a.md", "pending", false, None);
+        let meta = FileMeta {
+            hash: Some("abc".to_string()),
+            size: 3,
+            mtime_ms: 99,
+        };
+        write_task_meta_to_snapshot(&tmp.path, &t_meta, Some(meta)).unwrap();
+        let after_ins = read_snapshot(&tmp.path).unwrap();
+        assert_eq!(after_ins.version, 1);
+        assert_eq!(after_ins.files["QM/a.md"].size, 3);
+
+        write_task_meta_to_snapshot(&tmp.path, &t_meta, None).unwrap();
+        assert!(!read_snapshot(&tmp.path)
+            .unwrap()
+            .files
+            .contains_key("QM/a.md"));
+
+        // 队列读写与 version 归一化
+        assert_eq!(read_queue(&tmp.path).unwrap().version, 1);
+        write_queue(
+            &tmp.path,
+            &FileChangeQueue {
+                version: 0,
+                tasks: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(read_queue(&tmp.path).unwrap().version, 1);
+        write_queue(
+            &tmp.path,
+            &FileChangeQueue {
+                version: 3,
+                tasks: vec![
+                    make_task("t-pend", "p1", "QM/p.md", "pending", false, None),
+                    make_task("t-fail", "p1", "QM/f.md", "failed", false, Some("err")),
+                ],
+            },
+        )
+        .unwrap();
+        assert_eq!(read_queue(&tmp.path).unwrap().version, 3);
+
+        // 无 Processing 任务时不改写
+        reset_processing_tasks(&tmp.path, "p1").unwrap();
+        let q_unchanged = read_queue(&tmp.path).unwrap();
+        assert_eq!(q_unchanged.tasks.len(), 2);
+        assert_eq!(q_unchanged.tasks[1].status, FileChangeStatus::Failed);
+
+        // 含 Processing 与跨项目任务：仅保留匹配项目并将 Processing 重置为 Pending
+        write_queue(
+            &tmp.path,
+            &FileChangeQueue {
+                version: 1,
+                tasks: vec![
+                    make_task("t-proc", "p1", "QM/a.md", "processing", true, Some("old")),
+                    make_task("t-other", "p2", "QM/b.md", "processing", false, None),
+                    make_task("t-keep", "p1", "QM/c.md", "pending", false, None),
+                ],
+            },
+        )
+        .unwrap();
+        reset_processing_tasks(&tmp.path, "p1").unwrap();
+        let q_reset = read_queue(&tmp.path).unwrap();
+        assert_eq!(q_reset.tasks.len(), 2);
+        assert_eq!(q_reset.tasks[0].status, FileChangeStatus::Pending);
+        assert!(!q_reset.tasks[0].needs_rerun);
+        assert!(q_reset.tasks[0].error.is_none());
+        assert_eq!(q_reset.tasks[1].path, "QM/c.md");
+    }
+
+    #[test]
+    fn metadata_md5_watch_path_and_queue_lock_cover_all_branches() {
+        let tmp = TempDirGuard::new("meta-lock");
+        let other = TempDirGuard::new("outside");
+
+        // read_meta / read_meta_fast: 缺失与目录返回 None
+        assert!(read_meta(&tmp.path, "absent.md").unwrap().is_none());
+        assert!(read_meta_fast(&tmp.path, "absent.md").unwrap().is_none());
+        fs::create_dir_all(tmp.path.join("subdir")).unwrap();
+        assert!(read_meta(&tmp.path, "subdir").unwrap().is_none());
+        assert!(read_meta_fast(&tmp.path, "subdir").unwrap().is_none());
+
+        // 小文件 MD5 精确值与 read_meta_fast 无 hash
+        fs::write(tmp.path.join("hello.txt"), b"hello").unwrap();
+        let m = read_meta(&tmp.path, "hello.txt").unwrap().unwrap();
+        assert_eq!(m.size, 5);
+        assert_eq!(m.hash.as_deref(), Some("5d41402abc4b2a76b9719d911017c592"));
+        assert!(m.mtime_ms > 0);
+        let mf = read_meta_fast(&tmp.path, "hello.txt").unwrap().unwrap();
+        assert_eq!(mf.size, 5);
+        assert!(mf.hash.is_none());
+
+        // md5_file 缺失报错与多分片大文件 (> 64KB)
+        assert!(md5_file(&tmp.path.join("no-such"))
+            .unwrap_err()
+            .contains("open failed"));
+        let big_path = tmp.path.join("big.bin");
+        let big_data = vec![b'a'; 140_000];
+        fs::write(&big_path, &big_data).unwrap();
+        let big_hash = md5_file(&big_path).unwrap();
+        assert_eq!(big_hash.len(), 32);
+        assert_eq!(big_hash, format!("{:x}", Md5::digest(&big_data)));
+
+        // relative_watch_path
+        let cfg = SourceWatchConfig {
+            max_file_size_mb: 1,
+            ..Default::default()
+        };
+        let rules = SourceWatchRules::new(&cfg);
+        assert!(
+            relative_watch_path(&tmp.path, &other.path.join("wiki/a.md"), &rules, None).is_none()
+        );
+        assert!(relative_watch_path(
+            &tmp.path,
+            &tmp.path.join(".niko-buddy/a.json"),
+            &rules,
+            None
+        )
+        .is_none());
+        assert_eq!(
+            relative_watch_path(&tmp.path, &tmp.path.join("wiki/a.md"), &rules, None).as_deref(),
+            Some("wiki/a.md")
+        );
+        let raw_src = tmp.path.join("raw/sources/note.md");
+        fs::create_dir_all(raw_src.parent().unwrap()).unwrap();
+        fs::write(&raw_src, b"source text").unwrap();
+        assert_eq!(
+            relative_watch_path(&tmp.path, &raw_src, &rules, Some(11)).as_deref(),
+            Some("raw/sources/note.md")
+        );
+        assert!(relative_watch_path(&tmp.path, &raw_src, &rules, Some(2 * 1024 * 1024)).is_none());
+        assert_eq!(
+            relative_watch_path(&tmp.path, &raw_src, &rules, None).as_deref(),
+            Some("raw/sources/note.md")
+        );
+
+        // queue_lock_for & with_queue_lock（含 poisoned 恢复）
+        let l1 = queue_lock_for(&tmp.path);
+        let l2 = queue_lock_for(&tmp.path);
+        let l3 = queue_lock_for(&other.path);
+        assert!(Arc::ptr_eq(&l1, &l2));
+        assert!(!Arc::ptr_eq(&l1, &l3));
+        assert_eq!(with_queue_lock(&tmp.path, || Ok(7usize)).unwrap(), 7);
+        assert_eq!(
+            with_queue_lock::<()>(&tmp.path, || Err("boom".to_string())).unwrap_err(),
+            "boom"
+        );
+        let poison_lock = Arc::clone(&l3);
+        let _ = std::thread::spawn(move || {
+            let _g = poison_lock.lock().unwrap();
+            panic!("poison queue lock");
+        })
+        .join();
+        assert_eq!(with_queue_lock(&other.path, || Ok(99usize)).unwrap(), 99);
+    }
+}

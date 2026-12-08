@@ -22,6 +22,7 @@ import {
 } from "@/commands/file-sync"
 import { useTranslation } from "react-i18next"
 import { requestConfirm } from "@/lib/confirm-dialog"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 const FS_PAGE_SIZE = 50
 
@@ -61,6 +62,23 @@ function getFileTypeInfo(path: string): { icon: typeof FileText; labelKey: strin
   if (path.includes("index.md")) return { icon: Layout, labelKey: "activity.fileType.index" }
   if (path.includes("log.md")) return { icon: FileText, labelKey: "activity.fileType.log" }
   return { icon: FileText, labelKey: "activity.fileType.file" }
+}
+
+function runFileSyncAction(
+  promise: Promise<FileChangeTask[]>,
+  setFileSyncTasks: (tasks: FileChangeTask[]) => void,
+  message: string,
+  meta: Record<string, unknown>,
+): void {
+  promise
+    .then((tasks) => {
+      setFileSyncTasks(tasks)
+      useFileSyncStore.getState().setLastError(null)
+    })
+    .catch((err) => {
+      logger.warn("activity-panel", message, { ...meta, error: toErrorMessage(err) })
+      useFileSyncStore.getState().setLastError(String(err))
+    })
 }
 
 export function ActivityPanel() {
@@ -126,32 +144,20 @@ export function ActivityPanel() {
 
   const handleFileSyncRescan = useCallback(() => {
     if (!project) return
-    rescanProjectFiles(project.id, normalizePath(project.path), useWikiStore.getState().sourceWatchConfig)
-      .then((result) => {
-        setFileSyncTasks(result.queue.tasks)
-        useFileSyncStore.getState().setLastError(null)
-      })
-      .catch((err) => useFileSyncStore.getState().setLastError(String(err)))
+    const p = rescanProjectFiles(project.id, normalizePath(project.path), useWikiStore.getState().sourceWatchConfig).then((r) => r.queue.tasks)
+    runFileSyncAction(p, setFileSyncTasks, "file sync rescan failed", {})
   }, [project, setFileSyncTasks])
 
   const handleFileSyncRetry = useCallback((taskId: string) => {
     if (!project) return
-    retryFileChangeTask(project.id, normalizePath(project.path), taskId)
-      .then((queue) => {
-        setFileSyncTasks(queue.tasks)
-        useFileSyncStore.getState().setLastError(null)
-      })
-      .catch((err) => useFileSyncStore.getState().setLastError(String(err)))
+    const p = retryFileChangeTask(project.id, normalizePath(project.path), taskId).then((q) => q.tasks)
+    runFileSyncAction(p, setFileSyncTasks, "file sync task retry failed", { taskId })
   }, [project, setFileSyncTasks])
 
   const handleFileSyncIgnore = useCallback((taskId: string) => {
     if (!project) return
-    ignoreFileChangeTask(project.id, normalizePath(project.path), taskId)
-      .then((queue) => {
-        setFileSyncTasks(queue.tasks)
-        useFileSyncStore.getState().setLastError(null)
-      })
-      .catch((err) => useFileSyncStore.getState().setLastError(String(err)))
+    const p = ignoreFileChangeTask(project.id, normalizePath(project.path), taskId).then((q) => q.tasks)
+    runFileSyncAction(p, setFileSyncTasks, "file sync task ignore failed", { taskId })
   }, [project, setFileSyncTasks])
 
   // Auto-expand when a new task starts running

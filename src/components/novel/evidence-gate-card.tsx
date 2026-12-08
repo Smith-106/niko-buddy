@@ -43,7 +43,9 @@ export function EvidenceGateCards({ snapshot }: { snapshot: EvidenceSnapshot | n
           className="rounded-md border border-destructive bg-destructive px-3 py-2 text-xs text-destructive dark:border-destructive dark:bg-destructive/30 dark:text-destructive"
           data-testid="evidence-blocked-banner"
         >
-          被 P{snapshot.blockingGate === "consistency" ? "0" : snapshot.blockingGate === "anti_ai" ? "1" : "2"} 阻塞
+          {t("novel.evidenceGate.blockedBanner", {
+            gate: snapshot.blockingGate === "consistency" ? "P0" : snapshot.blockingGate === "anti_ai" ? "P1" : "P2",
+          })}
         </div>
       ) : null}
       <ul className="grid gap-2">
@@ -59,7 +61,11 @@ export function EvidenceGateCards({ snapshot }: { snapshot: EvidenceSnapshot | n
             />
             <span className={cn("font-medium", textClass(card.display))}>{card.label}</span>
             <span className="text-muted-foreground dark:text-muted-foreground">
-              {card.gate === "consistency" ? "一致性 P0" : card.gate === "anti_ai" ? "反AI P1" : "质量 P2"}
+              {card.gate === "consistency"
+                ? t("novel.evidenceGate.gateConsistency")
+                : card.gate === "anti_ai"
+                  ? t("novel.evidenceGate.gateAntiAi")
+                  : t("novel.evidenceGate.gateQuality")}
             </span>
             {card.score !== null ? <span className="tabular-nums">{card.score}</span> : null}
             {card.promptArtifact ? (
@@ -68,7 +74,9 @@ export function EvidenceGateCards({ snapshot }: { snapshot: EvidenceSnapshot | n
               </span>
             ) : null}
             {card.evidenceCount > 0 ? (
-              <span className="ml-auto text-muted-foreground">证据 {card.evidenceCount}</span>
+              <span className="ml-auto text-muted-foreground">
+                {t("novel.evidenceGate.evidenceCount", { count: card.evidenceCount })}
+              </span>
             ) : null}
             {card.replayId ? (
               <span className="text-xs text-muted-foreground" title={t("novel.replayable")}>
@@ -79,9 +87,13 @@ export function EvidenceGateCards({ snapshot }: { snapshot: EvidenceSnapshot | n
         ))}
       </ul>
       <div className="flex items-center gap-3 text-xs text-muted-foreground">
-        <span>事件覆盖率 {Math.round(snapshot.gateEventCoverage * 100)}%</span>
+        <span>
+          {t("novel.evidenceGate.eventCoverage", { percent: Math.round(snapshot.gateEventCoverage * 100) })}
+        </span>
         {snapshot.promptLineageRate !== null ? (
-          <span>裁判血缘 {Math.round(snapshot.promptLineageRate * 100)}%</span>
+          <span>
+            {t("novel.evidenceGate.promptLineage", { percent: Math.round(snapshot.promptLineageRate * 100) })}
+          </span>
         ) : null}
         {snapshot.budgetCost.tokens > 0 ? <span>token {snapshot.budgetCost.tokens}</span> : null}
       </div>

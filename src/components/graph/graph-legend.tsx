@@ -122,8 +122,7 @@ export function GraphLegend({
                     const baseTypes = ["entity", "concept", "source", "query", "synthesis", "overview", "comparison", "other"]
                     const renderTypeItem = (type: string, label: string) => {
                       const isHidden = hiddenTypes.has(type)
-                      /* v8 ignore next -- novelTypes/baseTypes 恒在 NODE_TYPE_COLORS */
-                      const shadowColor = NODE_TYPE_COLORS[type] ?? "#94a3b8"
+                      const shadowColor = NODE_TYPE_COLORS[type]
                       return (
                         <div
                           key={type}
@@ -155,11 +154,9 @@ export function GraphLegend({
                             <div className="text-muted-foreground text-xs font-semibold px-1 pt-1 border-t border-border/50 mt-0.5">
                               {t("novel.graph.novelNodeTypes")}
                             </div>
-                            {/* v8 ignore start */}
                             {novelTypes.filter((t) => (typeCounts[t] ?? 0) > 0).map((type) =>
                               renderTypeItem(type, nodeTypeLabels[type] ?? type)
                             )}
-                            {/* v8 ignore stop */}
                           </>
                         )}
                         {baseTypes.some((t) => (typeCounts[t] ?? 0) > 0) && (
@@ -167,11 +164,9 @@ export function GraphLegend({
                             <div className="text-muted-foreground text-xs font-semibold px-1 pt-1 border-t border-border/50 mt-0.5">
                               {t("novel.graph.baseNodeTypes")}
                             </div>
-                            {/* v8 ignore start */}
                             {baseTypes.filter((t) => (typeCounts[t] ?? 0) > 0).map((type) =>
                               renderTypeItem(type, nodeTypeLabels[type] ?? type)
                             )}
-                            {/* v8 ignore stop */}
                           </>
                         )}
                       </>
@@ -181,8 +176,7 @@ export function GraphLegend({
                     .filter(([type]) => (typeCounts[type] ?? 0) > 0)
                     .map(([type, label]) => {
                       const isHidden = hiddenTypes.has(type)
-                      /* v8 ignore next -- nodeTypeLabels 固定映射，type 恒在 NODE_TYPE_COLORS */
-                      const shadowColor = NODE_TYPE_COLORS[type] ?? "#94a3b8"
+                      const shadowColor = NODE_TYPE_COLORS[type]
                       return (
                         <div
                           key={type}

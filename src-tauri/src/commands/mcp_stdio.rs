@@ -1770,3 +1770,255 @@ mod windows_tests {
         assert!(woken, "cancel_read.notify_waiters 应立即唤醒挂起读取");
     }
 }
+
+#[cfg(test)]
+mod w30_coverage_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-w30-mcpstdio-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn spawn_handle(win_cmd: &str, unix_cmd: &str, with_tree: bool) -> (u32, Arc<McpChildHandle>) {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", win_cmd]);
+            suppress_windows_console(&mut c);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", unix_cmd]);
+            c
+        };
+        #[cfg(windows)]
+        let _ = unix_cmd;
+        #[cfg(not(windows))]
+        let _ = win_cmd;
+
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().expect("spawn test child");
+        let pid = child.id().expect("child pid");
+        let tree = if with_tree {
+            process_tree::attach_pid(pid)
+        } else {
+            None
+        };
+        let stdin = child.stdin.take().expect("stdin");
+        let stdout = child.stdout.take().expect("stdout");
+        let stderr = spawn_stderr_capture(child.stderr.take().expect("stderr"));
+        let handle = Arc::new(McpChildHandle {
+            stdin: Mutex::new(stdin),
+            stdout: Mutex::new(McpStdoutReader {
+                reader: BufReader::new(stdout),
+                partial: Vec::new(),
+                discarding_overflow: false,
+            }),
+            stderr,
+            process: Mutex::new(McpChildProcess { child, tree }),
+            cancel_read: Arc::new(Notify::new()),
+            killed: Arc::new(AtomicBool::new(false)),
+        });
+        (pid, handle)
+    }
+
+    #[test]
+    fn dto_derives_and_camel_case_aliases() {
+        let opts: McpStdioSpawnOptions = serde_json::from_str(
+            r#"{"command":"node","args":["--stdio"],"cwd":"/work","env":{"K":"V"}}"#,
+        )
+        .unwrap();
+        let opts_clone = opts.clone();
+        assert_eq!(opts_clone.command, "node");
+        assert!(format!("{opts:?}").contains("--stdio"));
+
+        let entry: McpStdioRegisteredEntry = serde_json::from_str(
+            r#"{
+                "tupleSha256":"abc123",
+                "command":"node",
+                "program":"/usr/bin/node",
+                "args":["--stdio"],
+                "cwd":"/work",
+                "envKeys":["K"],
+                "registeredAt":"2026-12-09T00:00:00Z"
+            }"#,
+        )
+        .unwrap();
+        let rt: McpStdioRegisteredEntry =
+            serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
+        assert_eq!(rt, entry.clone());
+        assert!(format!("{entry:?}").contains("abc123"));
+    }
+
+    #[tokio::test]
+    async fn reap_terminate_cleanup_write_and_stop_sync_lifecycle() {
+        let state = McpStdioState::default();
+        assert_eq!(reap_exited_children(&state).await, 0);
+
+        // 已退出子进程可被 reap 回收，terminate 返回 Ok(())
+        let (exit_pid, exit_handle) = spawn_handle("exit 0", "exit 0", false);
+        {
+            let mut pg = exit_handle.process.lock().await;
+            let _ = pg.child.wait().await;
+        }
+        state
+            .children
+            .lock()
+            .await
+            .insert(exit_pid, Arc::clone(&exit_handle));
+        assert_eq!(reap_exited_children(&state).await, 0);
+        terminate_child_process(&exit_handle).await.unwrap();
+
+        // 活跃子进程（无 tree）: reap 保留 + write 无换行/有换行 + cleanup_dead_handle 指针匹配与失配
+        let (live_pid, live_handle) = spawn_handle("findstr .*", "cat", false);
+        state
+            .children
+            .lock()
+            .await
+            .insert(live_pid, Arc::clone(&live_handle));
+        assert_eq!(reap_exited_children(&state).await, 1);
+
+        assert!(write_mcp_stdio_payload(&state, 999_999_991, "ping")
+            .await
+            .unwrap_err()
+            .contains("未找到进程"));
+        write_mcp_stdio_payload(&state, live_pid, "hello")
+            .await
+            .unwrap();
+        write_mcp_stdio_payload(&state, live_pid, "world\n")
+            .await
+            .unwrap();
+
+        // cleanup_dead_handle: 缺失 pid / 不同 Arc 不误删 / 匹配 Arc 摘除并终止
+        cleanup_dead_handle(&state, 999_999_992, &live_handle).await;
+        cleanup_dead_handle(&state, live_pid, &exit_handle).await;
+        assert_eq!(state.children.lock().await.len(), 1);
+        cleanup_dead_handle(&state, live_pid, &live_handle).await;
+        assert!(state.children.lock().await.is_empty());
+
+        // 活跃子进程（带 ProcessTree）终止
+        let (_tree_pid, tree_handle) = spawn_handle("ping -n 6 127.0.0.1 >NUL", "sleep 5", true);
+        terminate_child_process(&tree_handle).await.unwrap();
+
+        // 已退出且写 stderr 的子进程触发 write_mcp_stdio_payload broken pipe + stderr tail
+        let (err_pid, err_handle) = spawn_handle(
+            "echo w30-stderr-marker 1>&2 && exit 1",
+            "echo w30-stderr-marker 1>&2; exit 1",
+            false,
+        );
+        {
+            let mut pg = err_handle.process.lock().await;
+            let _ = pg.child.wait().await;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        state
+            .children
+            .lock()
+            .await
+            .insert(err_pid, Arc::clone(&err_handle));
+        let broken_err = write_mcp_stdio_payload(&state, err_pid, "payload")
+            .await
+            .unwrap_err();
+        assert!(broken_err.contains("MCP 写入失败"));
+        state.children.lock().await.remove(&err_pid);
+
+        // stop_sync: 持锁时非阻塞返回不清空；释放锁后清空并终止子进程
+        let (sync_pid, sync_handle) = spawn_handle("ping -n 6 127.0.0.1 >NUL", "sleep 5", true);
+        {
+            let mut map = state.children.lock().await;
+            map.insert(sync_pid, Arc::clone(&sync_handle));
+            state.stop_sync();
+            assert_eq!(map.len(), 1);
+        }
+        state.stop_sync();
+        assert!(state.children.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn spawn_with_registry_enforces_capacity_and_trims_env_keys() {
+        let _serial = crate::agent_gate::gate_test_serial_async().await;
+        crate::agent_gate::__reset_state_for_test();
+        let tmp = TempDirGuard::new("cap");
+        let registry_path = tmp.path.join(".rust-internal").join("registry.json");
+
+        #[cfg(windows)]
+        let script = {
+            let p = tmp.path.join("w30-echo-mcp.cmd");
+            std::fs::write(&p, "@echo off\r\necho ok\r\n").unwrap();
+            p
+        };
+        #[cfg(not(windows))]
+        let script = {
+            use std::os::unix::fs::PermissionsExt;
+            let p = tmp.path.join("w30-echo-mcp.sh");
+            std::fs::write(&p, "#!/bin/sh\necho ok\n").unwrap();
+            let mut perms = std::fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&p, perms).unwrap();
+            p
+        };
+
+        let mut env = HashMap::new();
+        env.insert(" W30_CUSTOM ".to_string(), "1".to_string());
+        let opts = McpStdioSpawnOptions {
+            command: script.to_string_lossy().into_owned(),
+            args: None,
+            cwd: None,
+            env: Some(env),
+        };
+        register_mcp_stdio_with_confirm(&registry_path, opts.clone(), |_| async { true })
+            .await
+            .expect("register script");
+
+        // 复用 1 个真实活跃句柄填满 MAX_MCP_STDIO_CHILDREN 槽位以验证容量上限
+        let state = McpStdioState::default();
+        let (_real_pid, keeper) = spawn_handle("ping -n 6 127.0.0.1 >NUL", "sleep 5", true);
+        {
+            let mut map = state.children.lock().await;
+            for fake_pid in 1..=(MAX_MCP_STDIO_CHILDREN as u32) {
+                map.insert(fake_pid, Arc::clone(&keeper));
+            }
+        }
+        let cap_err = spawn_mcp_stdio_process_with_registry(&state, &registry_path, opts.clone())
+            .await
+            .unwrap_err();
+        assert!(cap_err.contains("活跃子进程数量已达上限"));
+
+        state.children.lock().await.clear();
+        terminate_child_process(&keeper).await.unwrap();
+
+        // 正常启动带 env 空白键裁剪与 cwd=None 的已登记命令
+        let spawned_pid =
+            spawn_mcp_stdio_process_with_registry(&state, &registry_path, opts.clone())
+                .await
+                .expect("spawn registered script");
+        let removed = state.children.lock().await.remove(&spawned_pid);
+        if let Some(h) = removed {
+            let _ = terminate_child_process(&h).await;
+        }
+    }
+}

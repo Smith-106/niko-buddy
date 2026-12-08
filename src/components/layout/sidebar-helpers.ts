@@ -2,6 +2,7 @@ import { normalizePath } from "@/lib/path-utils"
 import { flattenMdFiles } from "@/lib/novel/chapter"
 import type { MemoryCenterFilePreview } from "@/lib/novel/memory"
 import { fileExists, listDirectory, readFile } from "@/commands/fs"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export function inferModeFromPath(path: string): "knowledge" | "files" {
   const normalized = normalizePath(path)
@@ -73,7 +74,13 @@ export async function getExistingChapterTitles(projectPath: string): Promise<Set
     const contents = await Promise.all(
       files.map((file) => readFile(file.path).then(
         (content) => ({ ok: true as const, content }),
-        () => ({ ok: false as const, content: "" }),
+        (err) => {
+          logger.warn("sidebar-helpers", "failed to read chapter file for title lookup, falling back to filename", {
+            path: file.path,
+            error: toErrorMessage(err),
+          })
+          return { ok: false as const, content: "" }
+        },
       )),
     )
     for (let index = 0; index < files.length; index += 1) {
@@ -91,12 +98,19 @@ export async function getExistingChapterTitles(projectPath: string): Promise<Set
         } else {
           titles.add(file.name.replace(/\.md$/, "").replace(/-/g, " ").trim())
         }
-      } catch {
+      } catch (err) {
+        logger.warn("sidebar-helpers", "failed to parse chapter title, falling back to filename", {
+          path: file.path,
+          error: toErrorMessage(err),
+        })
         titles.add(file.name.replace(/\.md$/, "").replace(/-/g, " ").trim())
       }
     }
-  } catch {
+  } catch (err) {
     // Ignore missing chapter directories.
+    logger.warn("sidebar-helpers", "failed to list chapters directory for existing titles", {
+      error: toErrorMessage(err),
+    })
   }
   return titles
 }

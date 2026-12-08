@@ -541,3 +541,115 @@ describe("chapter-import coverage", () => {
     expect(noFrontTitle).toHaveLength(1)
   })
 })
+
+describe("chapter-import (Wave 30 branch coverage)", () => {
+  it("extractEpubTextFromBytes 覆盖单引号 XML 属性、缺失 attr/rootfile、缺少 DecompressionStream 与解压体积超限", async () => {
+    const enc = new TextEncoder()
+
+    // 单引号属性 + 缺失 href 的 item + 缺失 idref 的 itemref
+    const singleQuoteEpub = buildSyntheticZip([
+      {
+        name: "META-INF/container.xml",
+        data: enc.encode("<container><rootfiles><rootfile full-path='OEBPS/content.opf'/></rootfiles></container>"),
+      },
+      {
+        name: "OEBPS/content.opf",
+        data: enc.encode(
+          "<package><manifest><item id='c1' href='ch1.xhtml'/><item id='nohref'/></manifest><spine><itemref/><itemref idref='c1'/></spine></package>",
+        ),
+      },
+      {
+        name: "OEBPS/ch1.xhtml",
+        data: enc.encode("<p>单引号属性提取成功</p>"),
+      },
+    ])
+    expect(await extractEpubTextFromBytes(singleQuoteEpub)).toBe("单引号属性提取成功")
+
+    // container.xml 缺少 <rootfile> 标签 -> rootTag 回退 "" 并走 fallback 扫描
+    const noRootfileEpub = buildSyntheticZip([
+      { name: "META-INF/container.xml", data: enc.encode("<container/>") },
+      { name: "fallback.xhtml", data: enc.encode("<p>无rootfile回退</p>") },
+    ])
+    expect(await extractEpubTextFromBytes(noRootfileEpub)).toBe("无rootfile回退")
+
+    // deflate-raw 在缺少 DecompressionStream 时抛错 (L517)
+    const deflatedZip = buildSyntheticZip([
+      { name: "c1.xhtml", compression: 8, data: enc.encode("<p>压缩页</p>") },
+    ])
+    const origDecomp = globalThis.DecompressionStream
+    Object.defineProperty(globalThis, "DecompressionStream", {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    })
+    try {
+      await expect(extractEpubTextFromBytes(deflatedZip)).rejects.toThrow("不支持 deflate-raw 解压")
+    } finally {
+      Object.defineProperty(globalThis, "DecompressionStream", {
+        value: origDecomp,
+        configurable: true,
+        writable: true,
+      })
+    }
+
+    // 解压后实际体积超出 EPUB_MAX_TOTAL_BYTES (L524)
+    const origResponse = globalThis.Response
+    class HugeResponseMock {
+      async arrayBuffer(): Promise<ArrayBuffer> {
+        return { byteLength: 100 * 1024 * 1024 } as unknown as ArrayBuffer
+      }
+    }
+    globalThis.Response = HugeResponseMock as unknown as typeof Response
+    try {
+      await expect(extractEpubTextFromBytes(deflatedZip)).rejects.toThrow("实际解压体积超限")
+    } finally {
+      globalThis.Response = origResponse
+    }
+  })
+
+  it("previewWholeTxtChapters 与 importWholeTxtNovel 覆盖跨页页眉清理、diagnosisMessage、无数字章号、无副标题与无 frontmatter 既有章", async () => {
+    // 1) chapters.length === 0 且含 diagnosisMessage (全空/乱码扫描件触发质量门诊断)
+    const emptyDiag = await previewWholeTxtChapters("E:/in/scan.txt", {
+      rawText: "   \uFFFD\uFFFD\uFFFD\uFFFD\uFFFD   ",
+    })
+    expect(emptyDiag.chapters).toEqual([])
+    expect(emptyDiag.warnings.length).toBeGreaterThanOrEqual(2)
+
+    // 2) \f 分页重复页眉触发 headerFooterRemovedCount > 0 + 第0章(detectedChapterNumber=null) + 纯 "第1章"(无副标题)
+    const multiPageTxt = [
+      "统一跨页页眉文字\n第0章 引子\n引子正文内容展开，雾港夜雨连绵不断，长街寂静无声。",
+      "统一跨页页眉文字\n第1章\n第一章正文没有副标题，林澈独自推开旧仓库的铁门。",
+      "统一跨页页眉文字\n第2章 尾声前夜\n第二章正文继续推进线索，铜铃在风中轻响。",
+      "统一跨页页眉文字\n第3章 归途\n第三章段落补充说明，全书暂时告一段落。",
+    ].join("\f")
+
+    const preview = await previewWholeTxtChapters("E:/in/pages.txt", { rawText: multiPageTxt })
+    expect(preview.qualityReport?.headerFooterRemovedCount).toBeGreaterThan(0)
+    expect(preview.warnings.some((w) => w.includes("跨页重复页眉"))).toBe(true)
+    expect(preview.warnings.some((w) => w.includes("未能解析出数字章号"))).toBe(true)
+
+    // 3) 既有章节目录含无 frontmatter 的 .md 文件 (L705 fm === null) 及降序章号 (L723 false)
+    fsMocks.listDirectory.mockResolvedValueOnce([
+      { name: "chapter-010.md", path: `${PROJ}/wiki/chapters/chapter-010.md`, is_dir: false },
+      { name: "chapter-005.md", path: `${PROJ}/wiki/chapters/chapter-005.md`, is_dir: false },
+    ])
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (p.endsWith("chapter-005.md")) return "纯正文没有 frontmatter 的旧章。"
+      if (p.endsWith("chapter-010.md")) return "---\nchapter_number: 10\n---\n第十章。"
+      return ""
+    })
+    const imp = await importWholeTxtNovel(PROJ, "E:/in/pages.txt", {
+      rawText: multiPageTxt,
+      conflictStrategy: "auto-offset",
+    })
+    expect(imp.imported.some((c) => /^第\d+章$/.test(c.title))).toBe(true)
+    expect(imp.warnings.some((w) => w.includes("跨页重复页眉"))).toBe(true)
+
+    // 4) importWholeTxtNovel 无章节标题且无 diagnosisMessage (L805 false)
+    const noChImp = await importWholeTxtNovel(PROJ, "E:/in/essay.txt", {
+      rawText: "纯随笔段落，包含足够正常中文正文但没有任何章节标题标记，用于覆盖空拆章路径。",
+    })
+    expect(noChImp.detectedCount).toBe(0)
+    expect(noChImp.warnings.some((w) => w.includes("未识别到可导入的章节标题"))).toBe(true)
+  })
+})
