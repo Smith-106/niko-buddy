@@ -432,4 +432,152 @@ describe("phase3-read-tools-health — window resolver & section collectors", ()
     const healthyRun = await runAuditLongformHealth("/proj", { currentChapter: 1, sections: ["canonRisk"] }, makeDeps())
     expect(healthyRun.overallStatus).toBe("healthy")
   })
+
+  it("W28: 补齐无窗口过滤、草稿后缀跳过、非数组防御、排序平局、armed 预警与无章号草稿分支", async () => {
+    // resolveHealthChapterWindow: 无窗口过滤 + .draft.md 跳过 + 非数组 foreshadowing + 无章号草稿
+    const malformedFs = { items: null, lastUpdated: undefined } as unknown as ForeshadowingStore
+    const noFilterRes = resolveHealthChapterWindow(
+      {
+        chapters: [
+          { name: "chapter-005.draft.md", path: "/p/chapter-005.draft.md" },
+          { name: "chapter-002.md", path: "/p/chapter-002.md" },
+        ],
+        outlineLoaded: { model: null },
+        foreshadowingStore: malformedFs,
+        sessionStatus: null,
+        subplotBoard: { items: [], lastUpdated: "" },
+        emotionLedger: { entries: [], lastUpdated: "" },
+        emotionalArcs: { beats: [], lastUpdated: "" },
+        drafts: [{ id: "d_no_num", chapterName: "序言", content: "c", createdAt: 1, status: "draft" } as ChapterDraft],
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      [],
+    )
+    expect(noFilterRes.hasWindowFilter).toBe(false)
+    expect(noFilterRes.chapterInWindow(null)).toBe(true)
+    expect(noFilterRes.effectiveCurrentChapter).toBe(2)
+
+    // collectForeshadowingHealth: 非数组 items 与 undefined lastUpdated
+    const fsBuckets = emptyBuckets()
+    const fsEmpty = collectForeshadowingHealth(malformedFs, false, () => true, 10, 5, false, fsBuckets)
+    expect(fsEmpty.total).toBe(0)
+
+    // collectChaseDebtHealth: 非数组 subplotBoard.items
+    const cdMalformed = collectChaseDebtHealth(
+      null,
+      { items: null, lastUpdated: "" } as unknown as SubplotBoardStore,
+      false,
+      () => true,
+      10,
+      5,
+      false,
+      emptyBuckets(),
+    )
+    expect(cdMalformed.activeSubplots).toBe(0)
+
+    // collectChaseDebtHealth: 非逾期债务同额 id 排序 + 支线四象限 score / startChapter / id 平局 + includeDetails=false
+    const tieStatus = {
+      chase_debt: {
+        debts: [
+          { id: "debt_b", debt_type: "promise", status: "active", source_chapter: 1, due_chapter: 20, current_amount: 10 },
+          { id: "debt_a", debt_type: "promise", status: "active", source_chapter: 2, due_chapter: 25, current_amount: 10 },
+          { id: "debt_over", debt_type: "timeline", status: "overdue", source_chapter: 1, due_chapter: 3, current_amount: 5 },
+        ],
+      },
+    } as unknown as NovelSessionStatus
+    const quadSubplots: SubplotBoardStore = {
+      items: [
+        { id: "sp_neither", title: "正常", status: "active", startChapter: 9, lastSeenChapter: 10, targetResolutionChapter: 30, relatedCharacters: [], summary: "s", progress: [], notes: "" },
+        { id: "sp_dorm", title: "仅休眠", status: "active", startChapter: 1, lastSeenChapter: 1, targetResolutionChapter: 30, relatedCharacters: [], summary: "s", progress: [], notes: "" },
+        { id: "sp_over", title: "仅逾期", status: "active", startChapter: 8, lastSeenChapter: 10, targetResolutionChapter: 5, relatedCharacters: [], summary: "s", progress: [], notes: "" },
+        { id: "sp_both_b", title: "双中B", status: "active", startChapter: 1, lastSeenChapter: 1, targetResolutionChapter: 4, relatedCharacters: [], summary: "s", progress: [], notes: "" },
+        { id: "sp_both_a", title: "双中A", status: "active", startChapter: 1, lastSeenChapter: 1, targetResolutionChapter: 4, relatedCharacters: [], summary: "s", progress: [], notes: "" },
+        { id: "sp_both_c", title: "双中C", status: "active", startChapter: 2, lastSeenChapter: 2, targetResolutionChapter: 4, relatedCharacters: [], summary: "s", progress: [], notes: "" },
+      ],
+      lastUpdated: "",
+    }
+    const cdRes = collectChaseDebtHealth(tieStatus, quadSubplots, false, () => true, 10, 10, false, emptyBuckets())
+    expect(cdRes.topDebts.map((d) => d.id)).toEqual(["debt_over", "debt_a", "debt_b"])
+    expect(cdRes.topSubplots.map((s) => s.id)).toEqual([
+      "sp_both_a",
+      "sp_both_b",
+      "sp_both_c",
+      "sp_over",
+      "sp_dorm",
+      "sp_neither",
+    ])
+    expect(cdRes.topSubplots[0]?.summary).toBeUndefined()
+
+    // collectEmotionHealth: 非数组 entries/beats + undefined lastUpdated
+    const malformedEmo = collectEmotionHealth(
+      { entries: null, lastUpdated: undefined } as unknown as EmotionLedgerStore,
+      { beats: null, lastUpdated: "" } as unknown as EmotionalArcStore,
+      false,
+      () => true,
+      -5,
+      5,
+      false,
+      emptyBuckets(),
+    )
+    expect(malformedEmo.trackedCharacters).toBe(0)
+
+    // collectEmotionHealth: armed 熔断预警（threshold <= netValue < threshold + 0.3）+ 非数组 history
+    const armedBuckets = emptyBuckets()
+    const armedLedger = {
+      entries: [
+        {
+          characterName: "林澈",
+          netValue: -4.85,
+          valence: -2,
+          arousal: 1,
+          dominance: -1,
+          lastUpdatedChapter: 3,
+          history: null,
+        },
+      ],
+      lastUpdated: "",
+    } as unknown as EmotionLedgerStore
+    const armedRes = collectEmotionHealth(armedLedger, { beats: [], lastUpdated: "" }, false, () => true, -5, 5, false, armedBuckets)
+    expect(armedRes.breakerStatus).toBe("armed")
+    expect(armedRes.topDebtCharacters[0]?.historyCount).toBe(0)
+    expect(armedBuckets.p2Triggers).toEqual(["P2:emotion_circuit_breaker_armed(threshold=-5)"])
+
+    // collectDraftsHealth: 已通过门控草稿（urgency=2, needsReview=false）+ 无章号 + 同 createdAt 按 id 排序
+    const draftRes = collectDraftsHealth(
+      [
+        { id: "d_pass_b", chapterName: "楔子", content: "b", createdAt: 500, status: "draft", adoptionGate: { status: "passed" } },
+        { id: "d_pass_a", chapterName: "尾声", content: "a", createdAt: 500, status: "draft", adoptionGate: { status: "passed" } },
+        { id: "d_un", chapterName: "第1章", content: "u", createdAt: 100, status: "draft", adoptionGate: { status: "unassessed" } },
+      ],
+      false,
+      () => true,
+      10,
+      false,
+      emptyBuckets(),
+    )
+    expect(draftRes.needsGateReviewCount).toBe(1)
+    expect(draftRes.topDrafts.map((d) => d.draftId)).toEqual(["d_un", "d_pass_a", "d_pass_b"])
+    expect(draftRes.topDrafts[1]?.chapterNumber).toBeNull()
+
+    // collectCanonRiskHealth: 同 severity 按 message 字典序排序
+    const canonRes = await collectCanonRiskHealth(
+      "/proj",
+      3,
+      false,
+      () => true,
+      10,
+      false,
+      makeDeps({
+        runContinuityPreflight: async () => [
+          { type: "continuity", severity: "warning", message: "z-warn", evidence: "e1", suggestion: "" } as NovelReviewResult,
+          { type: "continuity", severity: "warning", message: "a-warn", evidence: "e2", suggestion: "" } as NovelReviewResult,
+        ],
+      }),
+      emptyBuckets(),
+    )
+    expect(canonRes.topFindings.map((f) => f.message)).toEqual(["a-warn", "z-warn"])
+  })
 })

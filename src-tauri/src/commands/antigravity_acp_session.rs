@@ -1097,3 +1097,830 @@ pub(crate) async fn prompt_on_container<M: McpAttachmentSource>(
 
     Ok(parse_prompt_result(raw_result))
 }
+
+#[cfg(test)]
+mod w28_coverage_tests {
+    use super::super::antigravity_acp_demux::RunningConnectionFuture;
+    use super::super::antigravity_acp_types::{
+        AcpPendingPermission, AcpRpcError, PendingPermissionEntry,
+    };
+    use super::*;
+    use crate::mcp_server::session::SessionScope;
+    use crate::mcp_server::{LocalMcpBinding, ToolProfile};
+    use std::future::Future;
+    use std::path::PathBuf;
+    use std::pin::Pin;
+    use tokio::io::{AsyncBufReadExt, DuplexStream};
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-w28-acp-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[derive(Default)]
+    struct ScriptedMcpSource {
+        fingerprints: std::sync::Mutex<VecDeque<Option<LocalMcpBinding>>>,
+        conn_info: std::sync::Mutex<Option<(u16, String, LocalMcpBinding)>>,
+    }
+
+    impl ScriptedMcpSource {
+        fn fixed(
+            binding: Option<LocalMcpBinding>,
+            info: Option<(u16, String, LocalMcpBinding)>,
+        ) -> Self {
+            let mut q = VecDeque::new();
+            q.push_back(binding);
+            Self {
+                fingerprints: std::sync::Mutex::new(q),
+                conn_info: std::sync::Mutex::new(info),
+            }
+        }
+
+        fn sequence(
+            fps: Vec<Option<LocalMcpBinding>>,
+            info: Option<(u16, String, LocalMcpBinding)>,
+        ) -> Self {
+            Self {
+                fingerprints: std::sync::Mutex::new(fps.into()),
+                conn_info: std::sync::Mutex::new(info),
+            }
+        }
+    }
+
+    impl McpAttachmentSource for ScriptedMcpSource {
+        fn running_binding_fingerprint<'a>(
+            &'a self,
+        ) -> Pin<Box<dyn Future<Output = Option<LocalMcpBinding>> + Send + 'a>> {
+            let next = {
+                let mut g = self.fingerprints.lock().expect("fp lock");
+                if g.len() > 1 {
+                    g.pop_front().flatten()
+                } else {
+                    g.front().cloned().flatten()
+                }
+            };
+            Box::pin(async move { next })
+        }
+
+        fn running_connection_info_with_binding<'a>(&'a self) -> RunningConnectionFuture<'a> {
+            let val = self.conn_info.lock().expect("info lock").clone();
+            Box::pin(async move { val })
+        }
+    }
+
+    fn make_binding(gen_num: u64, fp: &str, scope: SessionScope) -> LocalMcpBinding {
+        LocalMcpBinding {
+            port: 7450,
+            scope,
+            token_fingerprint: fp.to_string(),
+            generation: gen_num,
+        }
+    }
+
+    fn make_perm(req_id: &str, session_id: &str, slot: Option<&str>) -> PendingPermissionEntry {
+        PendingPermissionEntry {
+            rpc_id: json!(req_id),
+            info: AcpPendingPermission {
+                request_id: req_id.to_string(),
+                session_id: session_id.to_string(),
+                slot: slot.map(str::to_string),
+                title: "Confirm".to_string(),
+                options: vec![],
+                tool_kind: None,
+                locations: vec![],
+                raw_input_summary: None,
+                raw_params: json!({}),
+            },
+        }
+    }
+
+    async fn install_conn(
+        state: &AntigravityAcpState,
+        slot: AcpRoleSlot,
+        session: Option<(&str, &str, Option<LocalMcpBinding>)>,
+        http_mcp_enabled: bool,
+        supports_http_mcp: Option<bool>,
+        supports_load_session: Option<bool>,
+    ) -> (DuplexStream, PendingRpcMap, PendingPermissionMap, u64) {
+        let container = state.slot_container(slot);
+        let epoch = container.bump_epoch();
+        let (stdin_w, stdin_r) = tokio::io::duplex(16_384);
+        let stdin: AcpStdinWriter = Arc::new(Mutex::new(Box::new(stdin_w)));
+        let pending_rpc: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
+        let pending_permissions: PendingPermissionMap = Arc::new(Mutex::new(HashMap::new()));
+        let mut slots = HashMap::new();
+        if let Some((sid, cwd, binding)) = session {
+            slots.insert(
+                slot,
+                AcpSlotSession {
+                    slot,
+                    session_id: sid.to_string(),
+                    cwd: cwd.to_string(),
+                    config_options: vec![],
+                    attached_local_mcp: binding.is_some(),
+                    local_mcp_scope: binding.as_ref().map(|b| b.scope.as_str().to_string()),
+                    effective_mcp_scope: binding
+                        .as_ref()
+                        .map(|b| slot.effective_scope(b.scope).as_str().to_string()),
+                    local_mcp_profile: Some(slot.default_profile().as_str().to_string()),
+                    attached_mcp_binding: binding,
+                    parent_code_repo_warning: None,
+                    in_flight_prompt: Arc::new(AtomicBool::new(false)),
+                },
+            );
+        }
+        let active = ActiveAcpConnection {
+            epoch,
+            child: None,
+            stdin,
+            next_id: AtomicU64::new(10),
+            pending_rpc: Arc::clone(&pending_rpc),
+            pending_permissions: Arc::clone(&pending_permissions),
+            binary_path: "/fake/agy".to_string(),
+            agent_name: Some("test-agent".to_string()),
+            agent_version: Some("1.0".to_string()),
+            protocol_version: Some(1),
+            auth_methods: vec![],
+            slots,
+            active_slot: slot,
+            resetting_slots: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            connect_cwd: None,
+            connect_parent_code_repo_warning: None,
+            http_mcp_enabled,
+            supports_http_mcp,
+            supports_load_session,
+            stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
+        };
+        *container.conn.lock().await = Some(active);
+        (stdin_r, pending_rpc, pending_permissions, epoch)
+    }
+
+    fn spawn_rpc_responder(
+        stdin_r: DuplexStream,
+        pending_rpc: PendingRpcMap,
+        responses: Vec<Result<Value, AcpRpcError>>,
+    ) -> tokio::task::JoinHandle<Vec<Value>> {
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stdin_r);
+            let mut captured = Vec::new();
+            let mut queue: VecDeque<Result<Value, AcpRpcError>> = responses.into();
+            while let Some(reply) = queue.pop_front() {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                let Ok(val) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if let Some(id_val) = val.get("id") {
+                    let key = id_val
+                        .as_u64()
+                        .map(|u| u.to_string())
+                        .or_else(|| id_val.as_str().map(str::to_string))
+                        .unwrap_or_default();
+                    if val.get("method").is_some() {
+                        captured.push(val);
+                        if let Some(tx) = pending_rpc.lock().await.remove(&key) {
+                            let _ = tx.send(reply);
+                        }
+                    } else {
+                        // Response frame written by drain_session_permissions; keep reply for next request.
+                        queue.push_front(reply);
+                    }
+                }
+            }
+            captured
+        })
+    }
+
+    #[test]
+    fn pure_slot_cwd_prompt_blocks_and_stale_event_helpers() {
+        assert_eq!(resolve_explicit_writer_slot(None).expect("none"), None);
+        assert_eq!(
+            resolve_explicit_writer_slot(Some("writer")).expect("w"),
+            Some(AcpRoleSlot::Writer)
+        );
+        assert_eq!(
+            resolve_explicit_writer_slot(Some("reviewer")).expect("r"),
+            Some(AcpRoleSlot::Reviewer)
+        );
+        assert_eq!(
+            resolve_explicit_writer_slot(Some("architect")).expect("a"),
+            Some(AcpRoleSlot::Architect)
+        );
+        assert!(resolve_explicit_writer_slot(Some("unknown")).is_err());
+
+        let tmp = TempDirGuard::new("cwd");
+        let dir_str = tmp.path.to_string_lossy().to_string();
+        assert_eq!(
+            validate_session_workspace_cwd(&format!("  {dir_str}  ")).expect("valid cwd"),
+            dir_str
+        );
+        assert!(validate_session_workspace_cwd("").is_err());
+        assert!(validate_session_workspace_cwd("relative/path").is_err());
+        assert!(
+            validate_session_workspace_cwd(&tmp.path.join("missing").to_string_lossy()).is_err()
+        );
+        let reg = tmp.path.join("file.txt");
+        std::fs::write(&reg, b"x").expect("write");
+        assert!(validate_session_workspace_cwd(&reg.to_string_lossy()).is_err());
+
+        #[cfg(windows)]
+        let outside = r"C:\Windows\System32\nb-w28-acp-deny";
+        #[cfg(not(windows))]
+        let outside = "/etc/nb-w28-acp-deny";
+        assert!(validate_session_workspace_cwd(outside)
+            .expect_err("out of scope")
+            .contains("FS_SCOPE_DENIED"));
+
+        let b1 = build_prompt_blocks(None, None, "hello".into());
+        assert_eq!(b1.len(), 1);
+        assert_eq!(b1[0]["text"], "hello");
+
+        let b2 = build_prompt_blocks(Some("T".into()), Some("   \n ".into()), "hello".into());
+        assert_eq!(b2.len(), 1);
+
+        let b3 = build_prompt_blocks(
+            Some("Chapter 1".into()),
+            Some("  scene text  ".into()),
+            "continue".into(),
+        );
+        assert_eq!(b3.len(), 2);
+        assert!(b3[0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("[Attached context: Chapter 1]\nscene text"));
+        assert_eq!(b3[1]["text"], "continue");
+
+        let sink = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let target = AcpEventTarget::TestSink(Arc::clone(&sink));
+        emit_local_mcp_stale_event(
+            &target,
+            AcpRoleSlot::Architect,
+            "s-1",
+            "server_restarted",
+            "msg",
+        );
+        let emitted = sink.lock().expect("sink").clone();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0]["kind"], "local_mcp_stale");
+        assert_eq!(emitted[0]["slot"], "architect");
+        assert_eq!(emitted[0]["sessionId"], "s-1");
+        assert_eq!(emitted[0]["reason"], "server_restarted");
+    }
+
+    #[tokio::test]
+    async fn find_container_and_spawn_child_missing_binary_errors() {
+        let tmp = TempDirGuard::new("find");
+        let missing_bin = tmp.path.join("definitely-missing-agy-binary-w28");
+        assert!(spawn_acp_child_process(&missing_bin, &[], &tmp.path, false)
+            .await
+            .expect_err("missing bin")
+            .contains("Failed to start official `agy acp`"));
+        assert!(spawn_acp_child_process(&missing_bin, &[], &tmp.path, true)
+            .await
+            .expect_err("missing bin http_mcp")
+            .contains("Failed to start official `agy acp`"));
+
+        let state = AntigravityAcpState::default();
+        assert!(find_container_for_session_or_slot(&state, "s1", None)
+            .await
+            .is_err());
+        assert!(
+            find_container_for_session_or_slot(&state, "s1", Some("writer"))
+                .await
+                .is_err()
+        );
+        assert!(
+            find_container_for_session_or_slot(&state, "s1", Some("bogus"))
+                .await
+                .is_err()
+        );
+
+        let cwd = tmp.path.to_string_lossy().to_string();
+        let _w = install_conn(
+            &state,
+            AcpRoleSlot::Writer,
+            Some(("sess-w", &cwd, None)),
+            true,
+            Some(true),
+            Some(true),
+        )
+        .await;
+        let _r = install_conn(
+            &state,
+            AcpRoleSlot::Reviewer,
+            Some(("sess-r", &cwd, None)),
+            true,
+            Some(true),
+            Some(true),
+        )
+        .await;
+        state.set_active_slot(AcpRoleSlot::Writer);
+
+        let (slot_w, _) = find_container_for_session_or_slot(&state, "sess-w", None)
+            .await
+            .expect("find writer");
+        assert_eq!(slot_w, AcpRoleSlot::Writer);
+
+        let (slot_r, _) = find_container_for_session_or_slot(&state, "sess-r", None)
+            .await
+            .expect("find reviewer via fallback order");
+        assert_eq!(slot_r, AcpRoleSlot::Reviewer);
+
+        let (slot_explicit, _) =
+            find_container_for_session_or_slot(&state, "sess-r", Some("reviewer"))
+                .await
+                .expect("explicit reviewer");
+        assert_eq!(slot_explicit, AcpRoleSlot::Reviewer);
+
+        assert!(
+            find_container_for_session_or_slot(&state, "sess-w", Some("reviewer"))
+                .await
+                .is_err()
+        );
+        let missing_err = find_container_for_session_or_slot(&state, "sess-nope", None)
+            .await
+            .err()
+            .expect("unknown session");
+        assert!(
+            missing_err.contains("not an active slot session"),
+            "{missing_err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn new_session_on_container_reset_drain_mcp_plan_and_error_paths() {
+        let tmp = TempDirGuard::new("new-sess");
+        let cwd = tmp.path.to_string_lossy().to_string();
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let event_target = AcpEventTarget::TestSink(Arc::clone(&events));
+        let state = AntigravityAcpState::default();
+
+        // Disconnected prepare_slot_session_reset fails closed.
+        assert!(prepare_slot_session_reset(
+            state.slot_container(AcpRoleSlot::Writer),
+            AcpRoleSlot::Writer,
+            &event_target,
+            false,
+            "reset",
+        )
+        .await
+        .is_err());
+
+        // Resolve MCP plan disabled vs enabled for Writer and read-only Reviewer.
+        let binding = make_binding(1, "fp-1", SessionScope::Full);
+        let mcp = ScriptedMcpSource::fixed(
+            Some(binding.clone()),
+            Some((7450, "tok-secret".to_string(), binding.clone())),
+        );
+        let (p_off, s_off, ro_off) = resolve_session_mcp_plan(
+            &mcp,
+            AcpRoleSlot::Writer,
+            Some(false),
+            true,
+            Some(true),
+            ToolProfile::WriterSub,
+        )
+        .await;
+        assert!(!p_off.attached_local_mcp);
+        assert!(s_off.is_none());
+        assert!(!ro_off);
+
+        let (p_rev, s_rev, ro_rev) = resolve_session_mcp_plan(
+            &mcp,
+            AcpRoleSlot::Reviewer,
+            Some(true),
+            true,
+            Some(true),
+            ToolProfile::Reviewer,
+        )
+        .await;
+        assert!(p_rev.attached_local_mcp);
+        assert_eq!(s_rev.as_deref(), Some("project"));
+        assert!(ro_rev);
+
+        // Happy path: drains orphaned permission from old session + unmapped late permission.
+        let (stdin_r, pending_rpc, pending_perms, _epoch) = install_conn(
+            &state,
+            AcpRoleSlot::Writer,
+            Some(("sess-old", &cwd, None)),
+            true,
+            Some(true),
+            Some(true),
+        )
+        .await;
+        {
+            let mut pm = pending_perms.lock().await;
+            pm.insert("p-old".into(), make_perm("p-old", "sess-old", None));
+            pm.insert(
+                "p-stale".into(),
+                make_perm("p-stale", "sess-orphan", Some("writer")),
+            );
+        }
+
+        // In-flight prompt blocks reset.
+        {
+            let g = state.slot_container(AcpRoleSlot::Writer).conn.lock().await;
+            g.as_ref().expect("conn").slots[&AcpRoleSlot::Writer]
+                .in_flight_prompt
+                .store(true, Ordering::Release);
+        }
+        assert!(prepare_slot_session_reset(
+            state.slot_container(AcpRoleSlot::Writer),
+            AcpRoleSlot::Writer,
+            &event_target,
+            false,
+            "reset ACP slot",
+        )
+        .await
+        .err()
+        .expect("in-flight blocks reset")
+        .contains("in flight"));
+        {
+            let g = state.slot_container(AcpRoleSlot::Writer).conn.lock().await;
+            g.as_ref().expect("conn").slots[&AcpRoleSlot::Writer]
+                .in_flight_prompt
+                .store(false, Ordering::Release);
+        }
+
+        let responder = spawn_rpc_responder(
+            stdin_r,
+            pending_rpc,
+            vec![
+                Ok(json!({
+                    "sessionId": "sess-fresh",
+                    "configOptions": [{"id": "mode", "value": "fast"}]
+                })),
+                Ok(json!({ "sessionId": "   " })),
+                Err(AcpRpcError {
+                    code: -32001,
+                    message: "failed auth Bearer secret-token-xyz".to_string(),
+                }),
+            ],
+        );
+
+        let res = new_session_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &mcp,
+            &event_target,
+            cwd.clone(),
+            Some(true),
+            ToolProfile::WriterSub,
+            Some("parent repo warning".to_string()),
+        )
+        .await
+        .expect("new_session ok");
+        assert_eq!(res.session_id, "sess-fresh");
+        assert_eq!(res.config_options.len(), 1);
+        assert!(res.attached_local_mcp);
+        assert_eq!(
+            res.parent_code_repo_warning.as_deref(),
+            Some("parent repo warning")
+        );
+        assert!(events.lock().expect("ev").len() >= 2);
+
+        // Missing/blank sessionId returns Err.
+        let miss = new_session_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &mcp,
+            &event_target,
+            cwd.clone(),
+            Some(false),
+            ToolProfile::WriterSub,
+            None,
+        )
+        .await
+        .expect_err("blank sessionId rejected");
+        assert!(miss.contains("missing sessionId"), "{miss}");
+
+        // RPC error is redacted.
+        let rpc_err = new_session_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &mcp,
+            &event_target,
+            cwd.clone(),
+            Some(false),
+            ToolProfile::WriterSub,
+            None,
+        )
+        .await
+        .expect_err("rpc err");
+        assert!(!rpc_err.contains("secret-token-xyz"), "{rpc_err}");
+        let _ = responder.await;
+
+        // Superseded epoch in commit_slot_session_and_drain returns superseded_error.
+        let c = state.slot_container(AcpRoleSlot::Writer);
+        let (stdin_ref, perms_ref) = {
+            let g = c.conn.lock().await;
+            let active = g.as_ref().expect("active");
+            (
+                Arc::clone(&active.stdin),
+                Arc::clone(&active.pending_permissions),
+            )
+        };
+        let sup_err = commit_slot_session_and_drain(
+            &state,
+            c,
+            &event_target,
+            999_999,
+            &stdin_ref,
+            &perms_ref,
+            AcpRoleSlot::Writer,
+            "s-x".into(),
+            cwd,
+            vec![],
+            p_off,
+            None,
+            false,
+            None,
+            json!({}),
+            "superseded!",
+        )
+        .await
+        .expect_err("superseded");
+        assert_eq!(sup_err, "superseded!");
+    }
+
+    #[tokio::test]
+    async fn load_session_and_prompt_preflight_refresh_branches() {
+        let tmp = TempDirGuard::new("prompt");
+        let cwd = tmp.path.to_string_lossy().to_string();
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let event_target = AcpEventTarget::TestSink(Arc::clone(&events));
+        let state = AntigravityAcpState::default();
+        let empty_mcp = ScriptedMcpSource::fixed(None, None);
+
+        // load_session_on_container input validation.
+        assert!(load_session_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &empty_mcp,
+            &event_target,
+            "   ".into(),
+            cwd.clone(),
+            None,
+            None,
+        )
+        .await
+        .expect_err("empty sid")
+        .contains("cannot be empty"));
+
+        assert!(load_session_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &empty_mcp,
+            &event_target,
+            "s-1".into(),
+            tmp.path.join("no-dir").to_string_lossy().to_string(),
+            None,
+            None,
+        )
+        .await
+        .expect_err("bad cwd")
+        .contains("Invalid session workspace directory"));
+
+        // Disconnected acquire_prompt_context fails closed.
+        assert!(acquire_prompt_context(
+            state.slot_container(AcpRoleSlot::Writer),
+            AcpRoleSlot::Writer,
+            "s-1",
+        )
+        .await
+        .is_err());
+
+        // perform_session_load_rpc falls back to requested sid when response omits sessionId.
+        let b1 = make_binding(1, "fp-old", SessionScope::Project);
+        let b2 = make_binding(2, "fp-new", SessionScope::Project);
+        let b3 = make_binding(3, "fp-changed-again", SessionScope::Project);
+        let (stdin_r, pending_rpc, _, _ep) = install_conn(
+            &state,
+            AcpRoleSlot::Writer,
+            Some(("sess-p", &cwd, Some(b1.clone()))),
+            true,
+            Some(true),
+            Some(true),
+        )
+        .await;
+
+        let responder = spawn_rpc_responder(
+            stdin_r,
+            pending_rpc,
+            vec![
+                // 1) load_session_on_container omitting sessionId
+                Ok(json!({ "configOptions": [{"k": 1}] })),
+                // 2) refresh_stale_mcp_binding_if_needed RPC error
+                Err(AcpRpcError {
+                    code: -1,
+                    message: "load fail".into(),
+                }),
+                // 3) refresh succeeds -> still stale after recheck
+                Ok(json!({ "sessionId": "sess-p", "configOptions": [{"k": 2}] })),
+                // 4) refresh succeeds + recheck fresh -> followed by 5) session/prompt ok
+                Ok(json!({ "sessionId": "sess-p", "configOptions": [{"k": 3}] })),
+                Ok(json!({ "stopReason": "end_turn" })),
+            ],
+        );
+
+        let loaded = load_session_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &ScriptedMcpSource::fixed(Some(b1.clone()), Some((7450, "t1".into(), b1.clone()))),
+            &event_target,
+            "sess-p".into(),
+            cwd.clone(),
+            Some(true),
+            None,
+        )
+        .await
+        .expect("load session ok");
+        assert_eq!(loaded.session_id, "sess-p");
+        assert_eq!(loaded.config_options.len(), 1);
+
+        // Resetting slot blocks acquire_prompt_context.
+        let resetting_set = {
+            let g = state.slot_container(AcpRoleSlot::Writer).conn.lock().await;
+            Arc::clone(&g.as_ref().expect("conn").resetting_slots)
+        };
+        let _reset_guard =
+            SlotResetGuard::try_acquire(resetting_set, AcpRoleSlot::Writer).expect("lock");
+        assert!(acquire_prompt_context(
+            state.slot_container(AcpRoleSlot::Writer),
+            AcpRoleSlot::Writer,
+            "sess-p",
+        )
+        .await
+        .err()
+        .expect("resetting blocks prompt")
+        .contains("resetting"));
+        drop(_reset_guard);
+
+        // Stale binding where running_connection_info_with_binding returns None fails closed.
+        let mcp_no_info = ScriptedMcpSource::fixed(Some(b2.clone()), None);
+        let no_info_err = prompt_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &mcp_no_info,
+            &event_target,
+            "sess-p".into(),
+            "hi".into(),
+            None,
+            None,
+        )
+        .await
+        .expect_err("missing attachment info");
+        assert!(
+            no_info_err.contains("Failed to build refreshed"),
+            "{no_info_err}"
+        );
+
+        // Clear cooldown, test refresh RPC error.
+        state.pool.refresh_cooldown.clear(AcpRoleSlot::Writer);
+        let mcp_b2 =
+            ScriptedMcpSource::fixed(Some(b2.clone()), Some((7450, "t2".into(), b2.clone())));
+        let load_fail_err = prompt_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &mcp_b2,
+            &event_target,
+            "sess-p".into(),
+            "hi".into(),
+            None,
+            None,
+        )
+        .await
+        .expect_err("refresh rpc fail");
+        assert!(load_fail_err.contains("refresh failed"), "{load_fail_err}");
+
+        // Cooldown active rejects immediate retry.
+        let cd_err = prompt_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &mcp_b2,
+            &event_target,
+            "sess-p".into(),
+            "hi".into(),
+            None,
+            None,
+        )
+        .await
+        .expect_err("cooldown");
+        assert!(cd_err.contains("cooldown"), "{cd_err}");
+
+        // Clear cooldown, refresh succeeds but recheck sees b3 (still stale).
+        state.pool.refresh_cooldown.clear(AcpRoleSlot::Writer);
+        let mcp_still_stale = ScriptedMcpSource::sequence(
+            vec![Some(b2.clone()), Some(b3.clone())],
+            Some((7450, "t2".into(), b2.clone())),
+        );
+        let still_err = prompt_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &mcp_still_stale,
+            &event_target,
+            "sess-p".into(),
+            "hi".into(),
+            None,
+            None,
+        )
+        .await
+        .expect_err("still stale");
+        assert!(still_err.contains("remained stale"), "{still_err}");
+
+        // Clear cooldown, refresh to b3 succeeds and recheck matches b3 -> prompt executes!
+        state.pool.refresh_cooldown.clear(AcpRoleSlot::Writer);
+        let mcp_b3 =
+            ScriptedMcpSource::fixed(Some(b3.clone()), Some((7450, "t3".into(), b3.clone())));
+        let prompt_res = prompt_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &mcp_b3,
+            &event_target,
+            "sess-p".into(),
+            "write next paragraph".into(),
+            Some("Outline".into()),
+            Some("hero arrives".into()),
+        )
+        .await
+        .expect("prompt after refresh ok");
+        assert_eq!(prompt_res.stop_reason.as_deref(), Some("end_turn"));
+
+        // Non-stale branch returns Ok directly without calling refresh.
+        {
+            let ctx = acquire_prompt_context(
+                state.slot_container(AcpRoleSlot::Writer),
+                AcpRoleSlot::Writer,
+                "sess-p",
+            )
+            .await
+            .expect("ctx");
+            refresh_stale_mcp_binding_if_needed(
+                &state,
+                state.slot_container(AcpRoleSlot::Writer),
+                &mcp_b3,
+                &event_target,
+                "sess-p",
+                &ctx,
+            )
+            .await
+            .expect("fresh binding no-op");
+        }
+
+        // Server stopped branch emits local_mcp_stale.
+        let stopped_err = prompt_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &empty_mcp,
+            &event_target,
+            "sess-p".into(),
+            "hi".into(),
+            None,
+            None,
+        )
+        .await
+        .expect_err("stopped");
+        assert!(stopped_err.contains("stopped"), "{stopped_err}");
+
+        // Unsupported loadSession when stale fails closed.
+        {
+            let mut g = state.slot_container(AcpRoleSlot::Writer).conn.lock().await;
+            g.as_mut().expect("conn").supports_load_session = Some(false);
+        }
+        let no_load_err = prompt_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &mcp_b2,
+            &event_target,
+            "sess-p".into(),
+            "hi".into(),
+            None,
+            None,
+        )
+        .await
+        .expect_err("no loadSession");
+        assert!(no_load_err.contains("loadSession"), "{no_load_err}");
+
+        let _ = responder.await;
+    }
+}

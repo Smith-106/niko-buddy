@@ -2,22 +2,22 @@
   "version": 1,
   "bootstrap": false,
   "measuredOn": "2026-12-08",
-  "lines": 83.49,
-  "functions": 71.01,
-  "regions": 84.77,
+  "lines": 85.5,
+  "functions": 73.57,
+  "regions": 86.61,
   "counts": {
     "lines": {
-      "covered": 75578,
-      "count": 90520
+      "covered": 79895,
+      "count": 93444
     },
     "functions": {
-      "covered": 6191,
-      "count": 8718
+      "covered": 6511,
+      "count": 8850
     },
     "regions": {
-      "covered": 120537,
-      "count": 142194
+      "covered": 127619,
+      "count": 147350
     }
   },
-  "note": "rustc 1.95.0 + LLVM 22.1.8 (x86_64-pc-windows-msvc) -C instrument-coverage --lib --tests 实测基线：src-only (141 src-tauri/src files) L=83.49% F=71.01% R=84.77%（with-tests 148 files: L=82.73% F=70.66% R=83.85%）。ubuntu-22.04 CI 首轮 cargo-llvm-cov 若因 #[cfg(unix/windows)] 分支存在合理平台差异，需人工复核后用 --write-baseline 对齐。"
+  "note": "rustc 1.95.0 + LLVM 22.1.8 (x86_64-pc-windows-msvc) -C instrument-coverage --lib --tests 实测基线（Wave 28，9 个二进制 1165 passed / 0 failed / 13 ignored）：src-only (141 src-tauri/src files) L=85.5% (79895/93444) F=73.57% (6511/8850) R=86.61% (127619/147350)，较 W22 基线（83.49% / 71.01% / 84.77%）提升 +2.01pp / +2.56pp / +1.84pp。"
 }

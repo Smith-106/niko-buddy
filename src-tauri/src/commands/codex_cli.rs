@@ -658,3 +658,261 @@ mod tests {
         state.stop_sync();
     }
 }
+
+#[cfg(test)]
+mod w28_coverage_tests {
+    use super::*;
+    use tokio::sync::Notify;
+
+    type DoneRecord = (String, Option<i32>, String, String);
+
+    #[derive(Clone, Default)]
+    struct MockCodexEmitter {
+        data: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        done: Arc<std::sync::Mutex<Vec<DoneRecord>>>,
+        notify: Arc<Notify>,
+    }
+
+    impl CodexEmitter for MockCodexEmitter {
+        fn emit_data(&self, stream_id: &str, data: String) {
+            self.data
+                .lock()
+                .expect("data lock")
+                .push((stream_id.to_string(), data));
+        }
+
+        fn emit_done(&self, stream_id: &str, code: Option<i32>, stderr: String, stdout: String) {
+            self.done.lock().expect("done lock").push((
+                stream_id.to_string(),
+                code,
+                stderr,
+                stdout,
+            ));
+            self.notify.notify_waiters();
+        }
+    }
+
+    #[test]
+    fn detect_result_serializes_and_cmd_helpers_configure_isolation() {
+        let res = DetectResult {
+            installed: true,
+            version: Some("1.2.3".into()),
+            path: Some("/bin/codex".into()),
+            model: Some("gpt-5".into()),
+            error: None,
+        };
+        let val = serde_json::to_value(&res).expect("serialize DetectResult");
+        assert_eq!(val["installed"], true);
+        assert_eq!(val["version"], "1.2.3");
+        assert_eq!(val["model"], "gpt-5");
+
+        let mut cmd = Command::new("codex");
+        suppress_windows_console(&mut cmd);
+        isolate_llm_api_key_env(&mut cmd);
+        configure_piped_isolated_cmd(&mut cmd);
+
+        let removed: Vec<String> = cmd
+            .as_std()
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for key in [
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "OPENAI_BASE_URL",
+            "OPENAI_API_BASE",
+            "ANTHROPIC_BASE_URL",
+        ] {
+            assert!(removed.contains(&key.to_string()), "missing removal {key}");
+        }
+
+        let args = build_codex_cli_args("   ", true);
+        assert!(!args.contains(&"--model".to_string()));
+        assert!(args.contains(&"--ignore-user-config".to_string()));
+
+        // Read-only local config lookup must not panic.
+        let _cfg = read_current_codex_local_config();
+    }
+
+    #[tokio::test]
+    async fn output_task_streams_flushes_batches_and_handles_tail() {
+        let state = CodexCliState::default();
+        let emitter = MockCodexEmitter::default();
+        let (mut out_w, out_r) = tokio::io::duplex(65_536);
+        let (mut err_w, err_r) = tokio::io::duplex(4_096);
+        let timed_out = Arc::new(AtomicBool::new(false));
+
+        let big_line = "a".repeat(9_000);
+        let writer = tokio::spawn(async move {
+            out_w
+                .write_all(format!("{big_line}\ntail-line\n").as_bytes())
+                .await
+                .expect("write stdout");
+            drop(out_w);
+            err_w.write_all(b"diag-line\n").await.expect("write stderr");
+            drop(err_w);
+        });
+
+        let notified = emitter.notify.notified();
+        spawn_codex_output_task(
+            &state,
+            emitter.clone(),
+            "s-batch".to_string(),
+            out_r,
+            err_r,
+            timed_out,
+            10,
+        );
+        writer.await.expect("writer join");
+        tokio::time::timeout(Duration::from_secs(5), notified)
+            .await
+            .expect("done emitted");
+
+        let data = emitter.data.lock().expect("data").clone();
+        assert!(!data.is_empty());
+        let combined: String = data
+            .iter()
+            .map(|(_, s)| s.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(combined.contains("tail-line"));
+
+        let done = emitter.done.lock().expect("done").clone();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].0, "s-batch");
+        assert_eq!(done[0].1, None);
+        assert_eq!(done[0].2, "diag-line\n");
+        assert!(done[0].3.contains("tail-line\n"));
+    }
+
+    #[tokio::test]
+    async fn output_task_handles_timeout_invalid_utf8_and_stderr_truncation() {
+        let state = CodexCliState::default();
+
+        // 1) Timed out with empty stderr -> timeout message without leading newline, code -1.
+        let em1 = MockCodexEmitter::default();
+        let (out_w1, out_r1) = tokio::io::duplex(64);
+        let (err_w1, err_r1) = tokio::io::duplex(64);
+        drop(out_w1);
+        drop(err_w1);
+        let n1 = em1.notify.notified();
+        spawn_codex_output_task(
+            &state,
+            em1.clone(),
+            "s-to-empty".to_string(),
+            out_r1,
+            err_r1,
+            Arc::new(AtomicBool::new(true)),
+            7,
+        );
+        tokio::time::timeout(Duration::from_secs(5), n1)
+            .await
+            .expect("done 1");
+        let d1 = em1.done.lock().expect("d1").clone();
+        assert_eq!(d1[0].1, Some(-1));
+        assert_eq!(d1[0].2, "Codex CLI timed out after 7 minutes.");
+        assert!(em1.data.lock().expect("data1").is_empty());
+
+        // 2) Timed out with non-empty stderr + invalid UTF-8 on stdout.
+        let em2 = MockCodexEmitter::default();
+        let (mut out_w2, out_r2) = tokio::io::duplex(64);
+        let (mut err_w2, err_r2) = tokio::io::duplex(64);
+        out_w2
+            .write_all(&[0xff, 0xfe, b'\n'])
+            .await
+            .expect("bad utf8");
+        drop(out_w2);
+        err_w2.write_all(b"partial err\n").await.expect("err line");
+        drop(err_w2);
+        let n2 = em2.notify.notified();
+        spawn_codex_output_task(
+            &state,
+            em2.clone(),
+            "s-to-err".to_string(),
+            out_r2,
+            err_r2,
+            Arc::new(AtomicBool::new(true)),
+            3,
+        );
+        tokio::time::timeout(Duration::from_secs(5), n2)
+            .await
+            .expect("done 2");
+        let d2 = em2.done.lock().expect("d2").clone();
+        assert_eq!(d2[0].1, Some(-1));
+        assert!(d2[0].2.contains("partial err"));
+        assert!(d2[0].2.contains("timed out after 3 minutes."));
+
+        // 3) Stderr exceeding STDERR_LIMIT_BYTES gets truncated marker.
+        let em3 = MockCodexEmitter::default();
+        let (out_w3, out_r3) = tokio::io::duplex(64);
+        let (mut err_w3, err_r3) = tokio::io::duplex(65_536);
+        drop(out_w3);
+        let err_writer = tokio::spawn(async move {
+            let chunk = format!("{}\n", "x".repeat(1024));
+            for _ in 0..1030 {
+                if err_w3.write_all(chunk.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+            drop(err_w3);
+        });
+        let n3 = em3.notify.notified();
+        spawn_codex_output_task(
+            &state,
+            em3.clone(),
+            "s-trunc".to_string(),
+            out_r3,
+            err_r3,
+            Arc::new(AtomicBool::new(false)),
+            1,
+        );
+        err_writer.await.expect("err writer");
+        tokio::time::timeout(Duration::from_secs(5), n3)
+            .await
+            .expect("done 3");
+        let d3 = em3.done.lock().expect("d3").clone();
+        assert!(d3[0].2.ends_with("\n[stderr truncated]"));
+    }
+
+    #[tokio::test]
+    async fn kill_timeout_empty_prompt_locked_detect_and_busy_stop_sync() {
+        let state = CodexCliState::default();
+        do_codex_cli_kill(&state, "nonexistent-stream")
+            .await
+            .expect("kill unknown is ok");
+
+        // Zero-minute timeout task resolves immediately against empty map.
+        let timed_out = Arc::new(AtomicBool::new(false));
+        spawn_codex_timeout_task(&state, "absent", 0, &timed_out);
+        tokio::task::yield_now().await;
+        assert!(!timed_out.load(Ordering::SeqCst));
+
+        // Blank prompt fails before binary lookup or process spawn.
+        let unique_model = format!("w28-m-{}", uuid::Uuid::new_v4().simple());
+        let err = do_codex_cli_spawn(
+            &state,
+            MockCodexEmitter::default(),
+            "s-empty".to_string(),
+            unique_model,
+            "   \t\n ".to_string(),
+            false,
+            None,
+        )
+        .await
+        .expect_err("empty prompt must fail");
+        assert!(err.contains("No prompt"), "{err}");
+
+        // Holding mutex locks tests non-blocking try_lock Err branch in stop_sync.
+        let _j = state.jobs.lock().await;
+        let _c = state.children.lock().await;
+        state.stop_sync();
+        drop(_c);
+        drop(_j);
+
+        // Locked app guard fails closed inside codex_cli_detect without spawning CLI.
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let locked_err = codex_cli_detect().await.err().expect("locked app denies");
+        assert!(!locked_err.is_empty());
+    }
+}

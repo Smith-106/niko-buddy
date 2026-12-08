@@ -286,7 +286,7 @@ function useProjectMaintenanceActions(projectPath?: string) {
   }, [loadVectorStats])
 
   async function handleCleanLegacy() {
-    /* v8 ignore next -- 台账 data-management-section.tsx L142：清理旧行按钮 disabled={!currentProject?.path || ...}（L668 相邻），守卫与禁用同条件 */
+    /* v8 ignore next -- 台账 data-management-section.tsx L290（原 L142）：清理旧行按钮 disabled={!currentProject?.path || ...}，守卫与禁用同条件 */
     if (!projectPath) return
     if (!(await requestConfirm(t("settings.sections.dataManagement.vectorCleanConfirm", { defaultValue: "确定清理遗留（legacy）向量表？此操作不可恢复。" })))) return
     if (!(await requestConfirm(t("settings.sections.dataManagement.vectorCleanConfirm2", { defaultValue: "再次确认：将删除 legacy 向量行并触发重建，继续吗？" })))) return

@@ -1102,3 +1102,335 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
+
+#[cfg(test)]
+mod w28_coverage_tests {
+    use super::*;
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-w28-img-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn make_png(width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(width, height, image::Rgba(color));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .expect("encode png");
+        buf
+    }
+
+    #[test]
+    fn dtos_mime_ext_and_hex_helpers_cover_all_variants() {
+        let prog = ExtractImagesProgressPayload {
+            current: 2,
+            total: 5,
+            file: "ppt/media/image2.png".into(),
+        };
+        let prog_clone = prog.clone();
+        assert!(format!("{prog_clone:?}").contains("image2.png"));
+        let prog_json = serde_json::to_value(&prog).expect("serialize progress");
+        assert_eq!(prog_json["current"], 2);
+        assert_eq!(prog_json["total"], 5);
+
+        let opts = ExtractOptions::default();
+        let opts_clone = opts.clone();
+        assert!(format!("{opts_clone:?}").contains("max_images: 500"));
+
+        let saved = SavedImage {
+            index: 1,
+            mime_type: "image/png".into(),
+            page: Some(3),
+            width: 120,
+            height: 110,
+            rel_path: "media/img-1.png".into(),
+            abs_path: "/tmp/media/img-1.png".into(),
+            sha256: "deadbeef".into(),
+        };
+        assert!(format!("{saved:?}").contains("img-1.png"));
+        let saved_json = serde_json::to_value(&saved).expect("serialize SavedImage");
+        assert_eq!(saved_json["mimeType"], "image/png");
+        assert_eq!(saved_json["relPath"], "media/img-1.png");
+        assert_eq!(saved_json["absPath"], "/tmp/media/img-1.png");
+
+        assert_eq!(
+            guess_mime_from_name("xl/media/a.gif").as_deref(),
+            Some("image/gif")
+        );
+        assert_eq!(
+            guess_mime_from_name("word/media/a.webp").as_deref(),
+            Some("image/webp")
+        );
+        assert_eq!(
+            guess_mime_from_name("ppt/media/a.BMP").as_deref(),
+            Some("image/bmp")
+        );
+        assert_eq!(guess_mime_from_name("ppt/media/no_extension"), None);
+
+        assert_eq!(ext_for_mime("image/png"), "png");
+        assert_eq!(ext_for_mime("image/jpeg"), "jpg");
+        assert_eq!(ext_for_mime("image/gif"), "gif");
+        assert_eq!(ext_for_mime("image/webp"), "webp");
+        assert_eq!(ext_for_mime("image/bmp"), "bmp");
+        assert_eq!(ext_for_mime("application/octet-stream"), "bin");
+
+        assert_eq!(hex_encode(&[]), "");
+        assert_eq!(hex_encode(&[0x00, 0x0f, 0x10, 0xab, 0xff]), "000f10abff");
+    }
+
+    #[test]
+    fn read_zip_entry_bounded_success_and_pptx_slide_map_edge_cases() {
+        let tmp = TempDirGuard::new("rels");
+        let zip_path = tmp.path.join("slides.pptx");
+        {
+            let f = File::create(&zip_path).expect("create zip");
+            let mut w = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("ppt/presentation.xml", opts).expect("pres");
+            w.write_all(b"<p:presentation/>").expect("w");
+            w.start_file("ppt/slides/_rels/slide1.xml.rels", opts)
+                .expect("s1");
+            w.write_all(
+                br#"<Relationships>
+                    <Relationship Target="../media/image1.png"/>
+                    <Relationship Target="../slideLayouts/slideLayout1.xml"/>
+                    <Relationship Target="https://example.com/ext.png"/>
+                </Relationships>"#,
+            )
+            .expect("w");
+            w.start_file("ppt/slides/_rels/slide2.xml.rels", opts)
+                .expect("s2");
+            w.write_all(br#"<R Target="../media/image2.png"/><R Target="../media/unclosed"#)
+                .expect("w");
+            w.start_file("ppt/slides/_rels/slideNaN.xml.rels", opts)
+                .expect("snan");
+            w.write_all(br#"<R Target="../media/image3.png"/>"#)
+                .expect("w");
+            w.start_file("ppt/slides/_rels/slide3.xml.rels", opts)
+                .expect("s3");
+            w.write_all(&[0xff, 0xfe, 0x00]).expect("invalid utf8");
+            w.finish().expect("finish");
+        }
+
+        let mut archive = zip::ZipArchive::new(File::open(&zip_path).expect("open")).expect("zip");
+        let mut total = 0u64;
+        let map = build_pptx_media_slide_map(&mut archive, &mut total).expect("slide map");
+        assert!(total > 0);
+        assert_eq!(map.get("ppt/media/image1.png"), Some(&Some(1)));
+        assert_eq!(map.get("ppt/media/image2.png"), Some(&Some(2)));
+        assert_eq!(map.get("ppt/media/image3.png"), Some(&None));
+        assert!(!map.contains_key("ppt/slideLayouts/slideLayout1.xml"));
+
+        let mut pres = archive.by_name("ppt/presentation.xml").expect("pres");
+        let mut read_total = 0u64;
+        let bytes =
+            read_zip_entry_bounded(&mut pres, "ppt/presentation.xml", 128, &mut read_total, 256)
+                .expect("bounded read ok");
+        assert_eq!(bytes, b"<p:presentation/>");
+        assert_eq!(read_total, bytes.len() as u64);
+    }
+
+    #[test]
+    fn extract_and_save_office_images_pptx_docx_cap_and_errors() {
+        let tmp = TempDirGuard::new("office");
+        let big_png_a = make_png(120, 110, [255, 0, 0, 255]);
+        let big_png_b = make_png(130, 115, [0, 255, 0, 255]);
+        let small_png = make_png(16, 16, [0, 0, 255, 255]);
+
+        let pptx_path = tmp.path.join("deck.pptx");
+        {
+            let f = File::create(&pptx_path).expect("create pptx");
+            let mut w = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("ppt/presentation.xml", opts).expect("pres");
+            w.write_all(b"<p/>").expect("w");
+            w.start_file("ppt/slides/_rels/slide2.xml.rels", opts)
+                .expect("rels");
+            w.write_all(br#"<R Target="../media/a.png"/>"#).expect("w");
+            w.start_file("ppt/media/icon.svg", opts).expect("svg");
+            w.write_all(b"<svg/>").expect("w");
+            w.start_file("ppt/media/corrupt.png", opts)
+                .expect("corrupt");
+            w.write_all(b"not a png").expect("w");
+            w.start_file("ppt/media/tiny.png", opts).expect("tiny");
+            w.write_all(&small_png).expect("w");
+            w.start_file("ppt/media/a.png", opts).expect("a");
+            w.write_all(&big_png_a).expect("w");
+            w.start_file("ppt/media/b.png", opts).expect("b");
+            w.write_all(&big_png_b).expect("w");
+            w.finish().expect("finish");
+        }
+
+        let dest = tmp.path.join("wiki").join("media").join("deck");
+        let rel_to = tmp.path.join("wiki");
+        std::fs::create_dir_all(&rel_to).expect("mkdir wiki");
+        let saved = extract_and_save_office_images(
+            None,
+            &pptx_path.to_string_lossy(),
+            &dest,
+            &rel_to,
+            &ExtractOptions::default(),
+        )
+        .expect("extract pptx");
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[0].index, 1);
+        assert_eq!(saved[0].mime_type, "image/png");
+        assert_eq!(saved[0].page, Some(2));
+        assert_eq!((saved[0].width, saved[0].height), (120, 110));
+        assert_eq!(saved[0].rel_path, "media/deck/img-1.png");
+        assert_eq!(saved[0].sha256, sha256_hex(&big_png_a));
+        assert_eq!(saved[1].page, None);
+
+        // max_images cap stops after 1 saved image.
+        let dest_cap = tmp.path.join("cap");
+        let capped = extract_and_save_office_images(
+            None,
+            &pptx_path.to_string_lossy(),
+            &dest_cap,
+            &tmp.path,
+            &ExtractOptions {
+                min_width: 100,
+                min_height: 100,
+                max_images: 1,
+            },
+        )
+        .expect("extract capped");
+        assert_eq!(capped.len(), 1);
+
+        // DOCX archive (is_pptx == false) extracts word/media/*.png.
+        let docx_path = tmp.path.join("doc.docx");
+        {
+            let f = File::create(&docx_path).expect("create docx");
+            let mut w = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("word/document.xml", opts).expect("doc");
+            w.write_all(b"<w/>").expect("w");
+            w.start_file("word/media/pic.png", opts).expect("pic");
+            w.write_all(&big_png_a).expect("w");
+            w.finish().expect("finish");
+        }
+        let docx_dest = tmp.path.join("docx-out");
+        let docx_saved = extract_and_save_office_images(
+            None,
+            &docx_path.to_string_lossy(),
+            &docx_dest,
+            &tmp.path,
+            &ExtractOptions::default(),
+        )
+        .expect("extract docx");
+        assert_eq!(docx_saved.len(), 1);
+        assert_eq!(docx_saved[0].page, None);
+
+        // Missing file and corrupt non-zip file error paths.
+        assert!(extract_and_save_office_images(
+            None,
+            &tmp.path.join("missing.pptx").to_string_lossy(),
+            &docx_dest,
+            &tmp.path,
+            &ExtractOptions::default(),
+        )
+        .expect_err("missing")
+        .contains("Failed to open"));
+
+        let bad_zip = tmp.path.join("bad.pptx");
+        std::fs::write(&bad_zip, b"not a zip").expect("write");
+        assert!(extract_and_save_office_images(
+            None,
+            &bad_zip.to_string_lossy(),
+            &docx_dest,
+            &tmp.path,
+            &ExtractOptions::default(),
+        )
+        .expect_err("bad zip")
+        .contains("Failed to read zip"));
+
+        // Entry count exceeding MAX_OFFICE_ZIP_ENTRIES fails closed.
+        let many_zip = tmp.path.join("many.pptx");
+        {
+            let f = File::create(&many_zip).expect("create many");
+            let mut w = zip::ZipWriter::new(f);
+            let stored = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for i in 0..=MAX_OFFICE_ZIP_ENTRIES {
+                w.start_file(format!("e/{i}"), stored).expect("entry");
+            }
+            w.finish().expect("finish");
+        }
+        assert!(extract_and_save_office_images(
+            None,
+            &many_zip.to_string_lossy(),
+            &docx_dest,
+            &tmp.path,
+            &ExtractOptions::default(),
+        )
+        .expect_err("too many entries")
+        .contains("exceeding limit"));
+    }
+
+    #[test]
+    fn save_one_image_error_paths_and_pdf_missing_file_errors() {
+        let tmp = TempDirGuard::new("save-edge");
+        let file_as_dir = tmp.path.join("regular-file");
+        std::fs::write(&file_as_dir, b"x").expect("write file");
+        assert!(save_one_image(b"img", &file_as_dir, &tmp.path, "a.png")
+            .expect_err("non-dir dest")
+            .contains("non-directory"));
+
+        // Creates missing dest_dir, overwrites regular file, falls back to file_name when unrelated rel_to.
+        let created_dir = tmp.path.join("new-sub").join("media");
+        let unrelated = tmp.path.join("other-root");
+        let (rel1, abs1) =
+            save_one_image(b"v1", &created_dir, &unrelated, "pic.png").expect("save");
+        assert_eq!(rel1, "pic.png");
+        assert_eq!(std::fs::read(&abs1).expect("read"), b"v1");
+        let (rel2, _) =
+            save_one_image(b"v2", &created_dir, &tmp.path, "pic.png").expect("overwrite");
+        assert_eq!(rel2, "new-sub/media/pic.png");
+        assert_eq!(std::fs::read(&abs1).expect("read v2"), b"v2");
+
+        // Existing directory at target file name rejected as non-regular file.
+        let sub_as_file = created_dir.join("dir.png");
+        std::fs::create_dir_all(&sub_as_file).expect("mkdir");
+        assert!(save_one_image(b"v3", &created_dir, &tmp.path, "dir.png")
+            .expect_err("dir as file")
+            .contains("non-regular file"));
+
+        // Invalid single segment rejected.
+        assert!(save_one_image(b"v3", &created_dir, &tmp.path, "../bad.png").is_err());
+
+        // Missing in-scope PDF fails cleanly in both PDF entry points (either pdfium missing or load error).
+        let missing_pdf = tmp.path.join("absent.pdf").to_string_lossy().to_string();
+        assert!(
+            extract_pdf_markdown(&missing_pdf, None, "/media/", &ExtractOptions::default())
+                .is_err()
+        );
+        assert!(extract_and_save_pdf_images(
+            None,
+            &missing_pdf,
+            &created_dir,
+            &tmp.path,
+            &ExtractOptions::default(),
+        )
+        .is_err());
+    }
+}

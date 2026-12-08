@@ -523,4 +523,315 @@ describe("usePreviewChapterLifecycle branch coverage", () => {
     // Recover writeRecovery fallback branch on null selectedFile unmount
     unmount()
   })
+
+  it("covers remaining relocation, release reload token, snapshot update, non-chapter flush/timer, and debounce edge branches", async () => {
+    const coordinator = createChapterWriteCoordinator()
+    const path = "/proj/wiki/chapters/第1章.md"
+    const otherPath = "/proj/wiki/chapters/第9章.md"
+    mocks.wikiState.selectedFile = path
+    mocks.readFile.mockResolvedValue("# 第1章 启程\n初始正文")
+
+    const setSaveStatus = vi.fn()
+    const setRecoveryReloadToken = vi.fn((updater: number | ((prev: number) => number)) =>
+      typeof updater === "function" ? updater(0) : updater,
+    )
+    const params = makeParams(coordinator, {
+      selectedFile: path,
+      setRecoveryReloadToken,
+      setSaveStatus,
+    })
+
+    const { result, rerender, unmount } = renderHook(
+      (p: UsePreviewChapterLifecycleParams) => usePreviewChapterLifecycle(p),
+      { initialProps: params },
+    )
+    await waitFor(() => {
+      expect(params.setLoadedFilePath).toHaveBeenCalledWith(path)
+    })
+
+    // L182: writeGate.begin on current target when committedInputPathRef !== path -> immediate resolve & idle
+    params.committedInputPathRef.current = null
+    const idleBegin = await result.current.writeGate.begin(path)
+    expect(idleBegin.status).toBe("idle")
+    act(() => {
+      result.current.writeGate.abort(idleBegin)
+      // L779 cond-expr#1 & L782 if#1: abort idle start with null lease -> no recovery
+      result.current.writeGate.abort({ status: "idle", lease: null })
+    })
+
+    // L205 cond-expr#1: setTitleInput editing=true when prev.path !== path and nextDirty undefined
+    params.chapterTitleInputRef.current = {
+      path: otherPath,
+      draft: "old",
+      editing: true,
+      dirty: true,
+      revision: 0,
+    }
+    params.committedInputPathRef.current = path
+    act(() => {
+      result.current.setTitleInput("新章题", true, false)
+    })
+    expect(params.chapterTitleInputRef.current.dirty).toBe(false)
+
+    // L222 cond-expr#1 & L223 if#1: active snapshot in adoptionStartsRef without coordinator lease
+    const orphanLease = { id: 999, path, owner: {} } as unknown as ChapterAdoptionLease
+    params.adoptionStartsRef.current.set(orphanLease, {
+      snapshot: { path, buffer: "buf", titleDraft: "", titleEditing: false },
+      admittedTail: Promise.resolve(),
+      handedOff: false,
+    })
+    act(() => {
+      result.current.setTitleInput("无租约标题", true, true)
+    })
+    expect(params.adoptionStartsRef.current.get(orphanLease)?.snapshot?.titleDraft).toBe("无租约标题")
+    params.adoptionStartsRef.current.delete(orphanLease)
+
+    // L226 cond-expr#1: setTitleInput userIntent when selectedFile & committedInputPathRef are both null
+    mocks.wikiState.selectedFile = null
+    params.committedInputPathRef.current = null
+    act(() => {
+      result.current.setTitleInput("", false, true)
+    })
+    mocks.wikiState.selectedFile = path
+    params.committedInputPathRef.current = path
+
+    // L429 if#1, L431 if#1, L438 if#0 (+ anonymous_17@440), L442 if#0 (+ anonymous_18@444)
+    const otherLeaseRes = coordinator.beginAdoption(otherPath, {})
+    expect(otherLeaseRes.ok).toBe(true)
+    const sameLeaseRes1 = coordinator.beginAdoption(path, {})
+    expect(sameLeaseRes1.ok).toBe(true)
+    if (otherLeaseRes.ok && otherLeaseRes.lease && sameLeaseRes1.ok && sameLeaseRes1.lease) {
+      params.adoptionStartsRef.current.set(otherLeaseRes.lease, {
+        snapshot: null,
+        admittedTail: otherLeaseRes.admittedTail,
+        handedOff: false,
+      })
+      params.adoptionStartsRef.current.set(sameLeaseRes1.lease, {
+        snapshot: null,
+        admittedTail: sameLeaseRes1.admittedTail,
+        handedOff: false,
+      })
+      // adoptionLeaseRef points elsewhere -> L431 if#1
+      params.adoptionLeaseRef.current = otherLeaseRes.lease
+      params.loadedFilePathRef.current = null
+      coordinator.retainRecovery({
+        path,
+        buffer: "pending",
+        titleDraft: "t",
+        titleEditing: false,
+        adoptionCommitted: true,
+      })
+      act(() => {
+        coordinator.releaseAdoption(sameLeaseRes1.lease!)
+      })
+      expect(setRecoveryReloadToken).toHaveBeenCalledTimes(1)
+
+      // release without recovery while loadedFilePathRef !== path -> L442 + anonymous_18@444
+      coordinator.dropRecovery(path)
+      const sameLeaseRes2 = coordinator.beginAdoption(path, {})
+      if (sameLeaseRes2.ok && sameLeaseRes2.lease) {
+        act(() => {
+          coordinator.releaseAdoption(sameLeaseRes2.lease!)
+        })
+      }
+      expect(setRecoveryReloadToken).toHaveBeenCalledTimes(2)
+      coordinator.releaseAdoption(otherLeaseRes.lease)
+      params.adoptionStartsRef.current.clear()
+      params.adoptionLeaseRef.current = null
+    }
+
+    // L725 & L728 (both with and without adoption recovery)
+    const fencedWithRec = coordinator.beginAdoption(path, {})
+    expect(fencedWithRec.ok).toBe(true)
+    if (fencedWithRec.ok && fencedWithRec.lease) {
+      params.adoptionStartsRef.current.set(fencedWithRec.lease, {
+        snapshot: { path, buffer: "old", titleDraft: "", titleEditing: false },
+        admittedTail: fencedWithRec.admittedTail,
+        handedOff: false,
+      })
+      coordinator.retainRecovery({
+        path,
+        buffer: "old",
+        titleDraft: "",
+        titleEditing: false,
+        adoptionId: fencedWithRec.lease.id,
+      })
+      act(() => {
+        result.current.handleSave("# 第1章 启程\n租约中更新1", true)
+      })
+      expect(coordinator.recoveryForAdoption(fencedWithRec.lease)?.buffer).toContain("租约中更新1")
+
+      // drop recovery -> L728 false branch
+      coordinator.dropRecovery(path)
+      act(() => {
+        result.current.handleSave("# 第1章 启程\n租约中更新2", true)
+      })
+      expect(params.adoptionStartsRef.current.get(fencedWithRec.lease)?.snapshot?.buffer).toContain("租约中更新2")
+      coordinator.releaseAdoption(fencedWithRec.lease)
+      params.adoptionStartsRef.current.clear()
+    }
+
+    // L354 cond-expr#0: commitChapter relocation where deleteFile rejects after writeFileAtomic
+    mocks.deleteFile.mockRejectedValueOnce(new Error("unlink failed"))
+    const intentDelFail = coordinator.captureIntent("title", path, 0)
+    const delFailRes = await result.current.commitChapter(
+      intentDelFail,
+      path,
+      "---\ntitle: 第1章 删除失败\nchapter_number: 1\n---\n\n# 第1章 删除失败\n正文",
+    )
+    expect(delFailRes.status).toBe("failed")
+    if (delFailRes.status === "failed") {
+      expect(delFailRes.recoveryPath).not.toBe(path)
+    }
+
+    // L506 cond-expr#0: switch away with dirty editing title AND modified previousContent
+    params.chapterTitleInputRef.current = {
+      path,
+      draft: "未提交标题",
+      editing: true,
+      dirty: true,
+      revision: 1,
+    }
+    act(() => {
+      result.current.fileContentRef.current = "# 第1章 启程\n未落盘正文改动"
+    })
+    coordinator.dropRecovery(path)
+    const ch4 = "/proj/wiki/chapters/第4章.md"
+    mocks.wikiState.selectedFile = ch4
+    params.committedInputPathRef.current = ch4
+    params.loadedFilePathRef.current = ch4
+    rerender({ ...params, selectedFile: ch4 })
+    expect(coordinator.peekRecovery(path)?.buffer).toBe("# 第1章 启程\n未落盘正文改动")
+    await waitFor(() => {
+      expect(params.setLoadedFilePath).toHaveBeenCalledWith(ch4)
+    })
+
+    // L672 binary-expr#1 (observedSeqFor returns undefined), L677 (relocated before timer fires),
+    // L691 (fenced when timer fires), L693 (relocated error ignored), L694 (unmounted/switched on error)
+    vi.useFakeTimers()
+    const ch5 = "/proj/wiki/chapters/第5章.md"
+    mocks.wikiState.selectedFile = ch5
+    const paramsSeqUndef = makeParams(coordinator, {
+      selectedFile: ch5,
+      observedSeqFor: () => undefined,
+      saveTimerRef: params.saveTimerRef,
+      committedInputPathRef: { current: ch5 },
+      loadedFilePathRef: { current: ch5 },
+      mountedRef: params.mountedRef,
+      setSaveStatus: params.setSaveStatus,
+      setLoadedFilePath: params.setLoadedFilePath,
+    })
+    rerender(paramsSeqUndef)
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    // L691: fenced when debounce timer fires
+    act(() => {
+      result.current.handleSave("# 第5章\n待防抖1", true)
+    })
+    const fenceForTimer = coordinator.beginAdoption(ch5, {})
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    if (fenceForTimer.ok && fenceForTimer.lease) coordinator.releaseAdoption(fenceForTimer.lease)
+
+    // L693: ChapterAdoptionUnavailableError("relocated") inside debounce timer
+    setSaveStatus.mockClear()
+    mocks.writeFileAtomic.mockRejectedValueOnce(new ChapterAdoptionUnavailableError("relocated"))
+    act(() => {
+      result.current.handleSave("# 第5章\n待防抖2", true)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    expect(setSaveStatus).not.toHaveBeenCalled()
+
+    // L694: error inside debounce timer after unmount/mountedRef=false
+    mocks.writeFileAtomic.mockRejectedValueOnce(new Error("late write error"))
+    act(() => {
+      result.current.handleSave("# 第5章\n待防抖3", true)
+    })
+    params.mountedRef.current = false
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    expect(setSaveStatus).not.toHaveBeenCalled()
+    params.mountedRef.current = true
+
+    // L677: relocated AFTER timer scheduled, BEFORE timer fires
+    const ch6 = "/proj/wiki/chapters/第6章.md"
+    mocks.wikiState.selectedFile = ch6
+    const paramsCh6 = makeParams(coordinator, {
+      selectedFile: ch6,
+      observedSeqFor: () => 0,
+      saveTimerRef: params.saveTimerRef,
+      committedInputPathRef: { current: ch6 },
+      loadedFilePathRef: { current: ch6 },
+      mountedRef: params.mountedRef,
+      setSaveStatus: params.setSaveStatus,
+      setLoadedFilePath: params.setLoadedFilePath,
+    })
+    rerender(paramsCh6)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    act(() => {
+      result.current.handleSave("# 第6章\n迁移前编辑", true)
+    })
+    const relocIntent = coordinator.captureIntent("title", ch6, 0)
+    const callsBeforeReloc = mocks.writeFileAtomic.mock.calls.length
+    // 暂避 subscribe relocation 广播清理 timer，使 1000ms 回调命中 L677 守卫
+    result.current.selectedFileRef.current = "/proj/other.md"
+    coordinator.noteRelocation(relocIntent, ch6, "/proj/wiki/chapters/第6章_新.md")
+    result.current.selectedFileRef.current = ch6
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    expect(mocks.writeFileAtomic.mock.calls.length).toBe(callsBeforeReloc)
+
+    // L707 & L708 (both with and without saveTimerRef) on relocated chapter
+    params.saveTimerRef.current = setTimeout(() => {}, 5000)
+    act(() => {
+      result.current.handleSave("# 第6章\n迁移后带timer", true)
+    })
+    expect(params.saveTimerRef.current).toBeNull()
+    act(() => {
+      result.current.handleSave("# 第6章\n迁移后无timer", true)
+    })
+
+    // L368: flushChapterBeforeLeave on pagehide skips relocated chapter
+    act(() => {
+      window.dispatchEvent(new Event("pagehide"))
+    })
+
+    // L490: switch away from relocated chapter while saveTimerRef is active
+    params.saveTimerRef.current = setTimeout(() => {}, 5000)
+    const readme = "/proj/README.md"
+    mocks.wikiState.selectedFile = readme
+    // L605 if#1: tailOf rejects after read is cancelled by unmount
+    let rejectTail!: (err: unknown) => void
+    const pendingTail = new Promise<void>((_res, rej) => {
+      rejectTail = rej
+    })
+    vi.spyOn(coordinator, "tailOf").mockReturnValueOnce(pendingTail)
+    rerender({ ...paramsCh6, selectedFile: readme })
+    expect(params.saveTimerRef.current).toBeNull()
+
+    // L647 if#1: pagehide on non-chapter; L653 if#1: visibilitychange when visible
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" })
+    act(() => {
+      window.dispatchEvent(new Event("pagehide"))
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+
+    // L638 if#0: unmount on non-chapter with active saveTimerRef
+    params.saveTimerRef.current = setTimeout(() => {}, 5000)
+    unmount()
+    rejectTail(new Error("cancelled tail rejection"))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    vi.useRealTimers()
+  })
 })

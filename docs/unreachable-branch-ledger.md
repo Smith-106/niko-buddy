@@ -1177,3 +1177,49 @@ L253 的 `decisionGates.overall === "pending"` 恒为假。
 
 - **`v8 ignore` 棘轮统计**：`node scripts/check-v8-ignore-ratchet.mjs` 实测 `total=647/647 across 264 files`（Wave 25 全程新增 `v8 ignore` 数为 **0**）。
 - **核心门槛配置未篡改确认**：已核验 `vite.config.ts:210-213`（`statements: 99.9, branches: 97, functions: 99.5, lines: 99.9`）及 `.github/workflows/checks.yml:272`（`run: npm run test:coverage:ratchet`）保持完全原样，未作任何放宽或修改。
+
+---
+
+## Wave 27–28 实测与残余缺口审计（2026-12-08）
+
+### 1. TS 与 Rust 全仓覆盖率推进总览
+
+| 维度 | 前序基线 | Wave 27 (`ab0e6203`) | Wave 28 实测 | 相对基线增量 | 距严格目标缺口（`99.9 / 97 / 99.5 / 99.9`） |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| TS Statements | `97.59%` (`103525/106073`) | `97.62%` (`104141/106673`) | **`98.27%`** (`104838/106673`) | **`+0.68pp`** (`+1313`) | `-1.63%` (`+1729`) |
+| TS Branches | `93.06%` (`76838/82563`) | `93.09%` (`76914/82623`) | **`94.76%`** (`78296/82623`) | **`+1.70pp`** (`+1458`；较 W27 **`+1382`**) | `-2.24%` (`+1849`，较 W27 `3231` 缩减 `1382`) |
+| TS Functions | `98.36%` (`21378/21734`) | `98.50%` (`21666/21994`) | **`98.82%`** (`21735/21994`) | **`+0.46pp`** (`+357`) | `-0.68%` (`+150`) |
+| TS Lines | `98.34%` (`91421/92957`) | `98.36%` (`91941/93473`) | **`98.83%`** (`92384/93473`) | **`+0.49pp`** (`+963`) | `-1.07%` (`+996`) |
+| Rust Lines (`141` 文件) | `83.49%` (`75578/90520`, W22) | —（`src-tauri/` 无 diff） | **`85.50%`** (`79895/93444`) | **`+2.01pp`** | 单调棘轮已收紧至 `85.5%` |
+| Rust Functions (`141` 文件) | `71.01%` (`6191/8718`, W22) | —（`src-tauri/` 无 diff） | **`73.57%`** (`6511/8850`) | **`+2.56pp`** (`+320`) | 单调棘轮已收紧至 `73.57%` |
+| Rust Regions (`141` 文件) | `84.77%` (`120537/142194`, W22) | —（`src-tauri/` 无 diff） | **`86.61%`** (`127619/147350`) | **`+1.84pp`** | 单调棘轮已收紧至 `86.61%` |
+
+### 2. Wave 28 分组实测说明（零生产行为改动）
+
+- **TS 覆盖率冲刺（43 份 `*.coverage.spec.ts(x)`：36 新建 + 7 扩充）**：覆盖原 Top 43 高缺口文件（含 `document-quality-gate.ts`、`chapter-draft-dock.tsx`、`writing-workspace.tsx`、`foreshadowing-helpers.ts`、`use-main-control-run-actions.ts`、`use-external-control.ts`、`draft-record-review-tool.ts`、`antigravity-acp-action-helpers.ts`、`chapter-ingest-extraction.ts`、`json-canvas-interop.ts`、`context-data-sources.ts` 等），全仓单文件最大未覆盖分支数由 **`87B` 降至 `27B`**。
+- **Rust 覆盖率冲刺（9 个 `src-tauri/src/commands/*.rs` 末尾 `#[cfg(test)] mod w28_coverage_tests`，+35 条离线单测）**：`sync_target_github.rs` (`29.7% -> 75.2%` F)、`skill_bundle.rs` (`37.5% -> 76.5%` F)、`codex_cli.rs` (`33.9% -> 70.0%` F)、`antigravity_acp_session.rs` (`43.1% -> 77.8%` F)、`extract_images.rs` (`42.4% -> 74.2%` F)、`cursor_cli.rs` (`38.3% -> 68.5%` F)、`claude_cli.rs` (`42.9% -> 71.9%` F)、`backup.rs` (`46.3% -> 59.4%` F) 及 `vectorstore_ann.rs` (`85.4%` F / `97.8%` L，含 34 目录 `DB_CONN_CACHE` LRU 淘汰实测)；全量 `rustc 1.95.0 + LLVM 22.1.8` 采集 9 个二进制 `1165 passed / 0 failed / 13 ignored`（归档于 `run-065/outputs/rust-coverage-summary.json`）。
+
+### 3. 最新 Top 15 残余未覆盖分支文件（取自 Wave 28 `coverage/coverage-summary.json`）
+
+| 排名 | 未覆盖分支数 | 文件 | 分支覆盖 | 语句覆盖 |
+| --- | ---: | --- | --- | --- |
+| 1 | 27 | `src/components/novel/diagnostics-center.tsx` | 171/198 (86.36%) | 94.22% |
+| 2 | 27 | `src/components/novel/main-control-draft-adopt-block.tsx` | 94/121 (77.68%) | 90.08% |
+| 3 | 25 | `src/components/chat/chat-panel-context-assembly.ts` | 106/131 (80.91%) | 88.88% |
+| 4 | 25 | `src/lib/novel/continuation-training.ts` | 136/161 (84.47%) | 93.21% |
+| 5 | 25 | `src/lib/novel/voiceprint-baseline-resolver.ts` | 95/120 (79.16%) | 85.48% |
+| 6 | 24 | `src/components/layout/knowledge-tree-actions.ts` | 128/152 (84.21%) | 94.2% |
+| 7 | 24 | `src/components/search/search-hitl-controls.tsx` | 100/124 (80.64%) | 92.62% |
+| 8 | 24 | `src/lib/mcp/deduction-read-tools.ts` | 149/173 (86.12%) | 90.56% |
+| 9 | 24 | `src/lib/novel/arbiter-triage.ts` | 116/140 (82.85%) | 90.98% |
+| 10 | 24 | `src/lib/novel/numeric-fact-checker.ts` | 107/131 (81.67%) | 93.98% |
+| 11 | 24 | `src/lib/novel/search-adapter.ts` | 263/287 (91.63%) | 97.18% |
+| 12 | 23 | `src/components/novel/antigravity-acp-view.tsx` | 80/103 (77.66%) | 92.2% |
+| 13 | 23 | `src/lib/mcp/atomic-read-tools-character.ts` | 111/134 (82.83%) | 93.28% |
+| 14 | 23 | `src/lib/novel/format-normalizer.ts` | 246/269 (91.44%) | 97.55% |
+| 15 | 23 | `src/lib/novel/md-lancedb-reconcile.ts` | 98/121 (80.99%) | 97.09% |
+
+### 4. Wave 27–28 不变量与 `v8 ignore` 核验
+
+- **`v8 ignore` 棘轮**：自 W25 `647`（`264` 文件）在 W27 压降至 **`553`**（`257` 文件，净 `-94`），W28 全程新增 `v8 ignore` 为 **0**，并同步刷新 2 处拆解后旧行号台账注释（`chapter-selection-panel.tsx:471`、`data-management-section.tsx:289`）。
+- **核心门槛配置未篡改**：`vite.config.ts:210-213`（`99.9 / 97 / 99.5 / 99.9`）、`src/lib/novel-config-defaults.ts` 与 `.github/workflows/checks.yml:272` 均保持原样，未作放宽。

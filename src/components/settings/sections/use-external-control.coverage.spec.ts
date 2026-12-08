@@ -1,0 +1,527 @@
+// @vitest-environment jsdom
+// MIT License - Copyright (c) 2026 Niko Buddy Contributors
+// SPDX-License-Identifier: MIT
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { act, renderHook, waitFor } from "@testing-library/react"
+import type {
+  WriterPluginGlobalResult,
+  WriterPluginStatus,
+  WriterPluginSyncResult,
+} from "@/lib/antigravity-acp-client"
+import type {
+  AntigravityMcpConfigWriteResult,
+  McpServerStatus,
+  McpTokenStatus,
+} from "@/commands/mcp-server"
+import {
+  buildProfiledEndpoint,
+  useExternalControlAntigravity,
+  useExternalControlServer,
+  useExternalControlWriterPlugin,
+} from "./use-external-control"
+
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const mocks = vi.hoisted(() => ({
+  getMcpServerStatus: vi.fn<() => Promise<McpServerStatus>>(),
+  getMcpServerTokenStatus: vi.fn<() => Promise<McpTokenStatus>>(),
+  grantMcpSessionFull: vi.fn<(sessionId: string) => Promise<void>>(),
+  revokeMcpSessionFull: vi.fn<(sessionId: string) => Promise<void>>(),
+  grantMcpSessionAuto: vi.fn<(sessionId: string) => Promise<void>>(),
+  revokeMcpSessionAuto: vi.fn<(sessionId: string) => Promise<void>>(),
+  rotateMcpServerToken: vi.fn<() => Promise<McpTokenStatus>>(),
+  startMcpServer: vi.fn<(scope: string) => Promise<number>>(),
+  stopMcpServer: vi.fn<() => Promise<void>>(),
+  writeAntigravityMcpConfig: vi.fn<(profile: string) => Promise<AntigravityMcpConfigWriteResult>>(),
+  getWriterPluginStatus: vi.fn<(projectPath: string) => Promise<WriterPluginStatus>>(),
+  syncProjectWriterPlugin: vi.fn<(projectPath: string, includeClaudeMd: boolean) => Promise<WriterPluginSyncResult>>(),
+  installGlobalWriterPlugin: vi.fn<(enable: boolean) => Promise<WriterPluginGlobalResult>>(),
+}))
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (key: string, opts?: Record<string, unknown>) =>
+      opts ? `${key}:${JSON.stringify(opts)}` : key,
+  }),
+}))
+
+vi.mock("@/commands/mcp-server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/mcp-server")>()
+  return {
+    ...actual,
+    getMcpServerStatus: mocks.getMcpServerStatus,
+    getMcpServerTokenStatus: mocks.getMcpServerTokenStatus,
+    grantMcpSessionFull: mocks.grantMcpSessionFull,
+    revokeMcpSessionFull: mocks.revokeMcpSessionFull,
+    grantMcpSessionAuto: mocks.grantMcpSessionAuto,
+    revokeMcpSessionAuto: mocks.revokeMcpSessionAuto,
+    rotateMcpServerToken: mocks.rotateMcpServerToken,
+    startMcpServer: mocks.startMcpServer,
+    stopMcpServer: mocks.stopMcpServer,
+    writeAntigravityMcpConfig: mocks.writeAntigravityMcpConfig,
+  }
+})
+
+vi.mock("@/lib/antigravity-acp-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/antigravity-acp-client")>()
+  return {
+    ...actual,
+    getWriterPluginStatus: mocks.getWriterPluginStatus,
+    syncProjectWriterPlugin: mocks.syncProjectWriterPlugin,
+    installGlobalWriterPlugin: mocks.installGlobalWriterPlugin,
+  }
+})
+
+const VALID_SERVER_STATUS: McpServerStatus = {
+  running: false,
+  port: null,
+  tool_count: 5,
+  tools: [],
+  sessions: [],
+  endpoint: "http://127.0.0.1:45871/mcp",
+  scope: "read",
+}
+
+const VALID_TOKEN_STATUS: McpTokenStatus = {
+  configured: true,
+  prefix: "abcd",
+  maskedPreview: "abcd••••",
+  fingerprint: "deadbeef",
+  length: 64,
+}
+
+const VALID_PLUGIN_STATUS: WriterPluginStatus = {
+  pluginName: "niko-buddy-writer",
+  pluginVersion: "1.0.0",
+  declarativeOnly: true,
+  skillCount: 3,
+  agentCount: 2,
+  isolatedPluginPath: "/isolated",
+  isolatedPluginUpToDate: true,
+  projectPath: "/proj",
+  projectState: "synced",
+  projectVersion: "1.0.0",
+  projectHasClaudeMd: true,
+  globalInstalled: true,
+  globalEnabled: false,
+  globalUpToDate: true,
+  globalPath: "/global",
+  parentCodeRepoWarning: null,
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.getMcpServerStatus.mockResolvedValue(VALID_SERVER_STATUS)
+  mocks.getMcpServerTokenStatus.mockResolvedValue(VALID_TOKEN_STATUS)
+  mocks.grantMcpSessionFull.mockResolvedValue(undefined)
+  mocks.revokeMcpSessionFull.mockResolvedValue(undefined)
+  mocks.grantMcpSessionAuto.mockResolvedValue(undefined)
+  mocks.revokeMcpSessionAuto.mockResolvedValue(undefined)
+  mocks.rotateMcpServerToken.mockResolvedValue(VALID_TOKEN_STATUS)
+  mocks.startMcpServer.mockResolvedValue(45871)
+  mocks.stopMcpServer.mockResolvedValue(undefined)
+  mocks.getWriterPluginStatus.mockResolvedValue(VALID_PLUGIN_STATUS)
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe("buildProfiledEndpoint", () => {
+  it("falls back to string concatenation with ? or & for non-URL endpoints", () => {
+    expect(buildProfiledEndpoint("relative/mcp", "reviewer")).toBe(
+      "relative/mcp?profile=reviewer",
+    )
+    expect(buildProfiledEndpoint("relative/mcp?v=1", "architect")).toBe(
+      "relative/mcp?v=1&profile=architect",
+    )
+  })
+})
+
+describe("useExternalControlServer coverage", () => {
+  it("handles non-object initial/refresh status, token catch, invalid rotated token, and unmount guards", async () => {
+    mocks.getMcpServerStatus.mockResolvedValueOnce(null as unknown as McpServerStatus)
+    const { result, unmount } = renderHook(() => useExternalControlServer())
+    await waitFor(() => {
+      expect(result.current.initialStatusSettled).toBe(true)
+    })
+    expect(result.current.status).toBeNull()
+
+    // refresh: token status rejects (caught -> null) and status is non-object
+    mocks.getMcpServerStatus.mockResolvedValueOnce(null as unknown as McpServerStatus)
+    mocks.getMcpServerTokenStatus.mockRejectedValueOnce(new Error("token probe failed"))
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(result.current.status).toBeNull()
+    expect(result.current.error).toBeNull()
+
+    // rotateToken: returns invalid token payload -> skips setTokenStatus
+    mocks.rotateMcpServerToken.mockResolvedValueOnce({ bad: true } as unknown as McpTokenStatus)
+    mocks.getMcpServerStatus.mockResolvedValueOnce(VALID_SERVER_STATUS)
+    mocks.getMcpServerTokenStatus.mockResolvedValueOnce({ bad: true } as unknown as McpTokenStatus)
+    await act(async () => {
+      await result.current.rotateToken()
+    })
+    expect(result.current.tokenStatus).toEqual(VALID_TOKEN_STATUS)
+
+    // refresh resolves after unmount -> L187 guard
+    const refreshOk = createDeferred<McpServerStatus>()
+    mocks.getMcpServerStatus.mockReturnValueOnce(refreshOk.promise)
+    mocks.getMcpServerTokenStatus.mockResolvedValueOnce(VALID_TOKEN_STATUS)
+    const pRefreshOk = result.current.refresh()
+
+    // refresh rejects after unmount -> L195 guard
+    const refreshErr = createDeferred<McpServerStatus>()
+    mocks.getMcpServerStatus.mockReturnValueOnce(refreshErr.promise)
+    mocks.getMcpServerTokenStatus.mockResolvedValueOnce(VALID_TOKEN_STATUS)
+    const pRefreshErr = result.current.refresh()
+
+    // mutation resolves after unmount -> L119 & L128 false branches
+    const mutOk = createDeferred<void>()
+    mocks.grantMcpSessionFull.mockReturnValueOnce(mutOk.promise)
+    const pMutOk = result.current.toggleFull("s1", true)
+
+    // mutation rejects after unmount -> L123 & L128 false branches
+    const mutErr = createDeferred<void>()
+    mocks.revokeMcpSessionFull.mockReturnValueOnce(mutErr.promise)
+    const pMutErr = result.current.toggleFull("s1", false)
+
+    unmount()
+
+    refreshOk.resolve(VALID_SERVER_STATUS)
+    refreshErr.reject(new Error("refresh boom"))
+    mutOk.resolve(undefined)
+    mutErr.reject(new Error("mutation boom"))
+    await Promise.all([pRefreshOk, pRefreshErr, pMutOk, pMutErr])
+  })
+})
+
+describe("useExternalControlWriterPlugin coverage", () => {
+  it("covers invalid status, probe reject (mounted + cancelled), null-project early return, fallback fields, and busy guards", async () => {
+    // invalid initial status -> null
+    mocks.getWriterPluginStatus.mockResolvedValueOnce({ bad: true } as unknown as WriterPluginStatus)
+    const { result, rerender, unmount } = renderHook(
+      ({ p }: { p: string | null }) => useExternalControlWriterPlugin(p),
+      { initialProps: { p: "/proj-a" as string | null } },
+    )
+    await waitFor(() => {
+      expect(mocks.getWriterPluginStatus).toHaveBeenCalledWith("/proj-a")
+    })
+    expect(result.current.writerPluginStatus).toBeNull()
+
+    // probe rejection while mounted -> sets null
+    mocks.getWriterPluginStatus.mockRejectedValueOnce(new Error("probe fail"))
+    rerender({ p: "/proj-b" })
+    await waitFor(() => {
+      expect(mocks.getWriterPluginStatus).toHaveBeenCalledWith("/proj-b")
+    })
+    expect(result.current.writerPluginStatus).toBeNull()
+
+    // probe rejection after projectPath changed (cancelled = true)
+    const pendingProbe = createDeferred<WriterPluginStatus>()
+    mocks.getWriterPluginStatus.mockReturnValueOnce(pendingProbe.promise)
+    rerender({ p: "/proj-c" })
+    rerender({ p: null })
+    pendingProbe.reject(new Error("cancelled probe"))
+    await Promise.resolve()
+
+    // sync early return when projectPath === null
+    await act(async () => {
+      await result.current.handleSyncProjectWriterPlugin()
+    })
+    expect(mocks.syncProjectWriterPlugin).not.toHaveBeenCalled()
+
+    // install global when projectPath === null -> skips refresh, uses fallback commands
+    mocks.installGlobalWriterPlugin.mockResolvedValueOnce({
+      ok: true,
+      pluginName: "niko-buddy-writer",
+      pluginVersion: "1.0.0",
+      installPath: "/global/path",
+      enabled: false,
+      disabled: true,
+      writtenFiles: [],
+      unchangedFiles: [],
+      enableCommand: "",
+      disableCommand: "",
+    })
+    await act(async () => {
+      await result.current.handleInstallGlobalWriterPlugin()
+    })
+    expect(result.current.pluginFeedback).toContain("agy plugin enable niko-buddy-writer")
+    expect(result.current.pluginFeedback).toContain("agy plugin disable niko-buddy-writer")
+
+    // install global error while mounted
+    mocks.installGlobalWriterPlugin.mockRejectedValueOnce(new Error("global err mounted"))
+    await act(async () => {
+      await result.current.handleInstallGlobalWriterPlugin()
+    })
+    expect(result.current.pluginError).toContain("global err mounted")
+
+    // install global busy guard
+    const globalHold = createDeferred<WriterPluginGlobalResult>()
+    mocks.installGlobalWriterPlugin.mockReturnValueOnce(globalHold.promise)
+    let pGlobal!: Promise<void>
+    act(() => {
+      pGlobal = result.current.handleInstallGlobalWriterPlugin()
+    })
+    await act(async () => {
+      await result.current.handleInstallGlobalWriterPlugin()
+    })
+    expect(mocks.installGlobalWriterPlugin).toHaveBeenCalledTimes(3)
+    globalHold.resolve({
+      ok: true,
+      pluginName: "niko-buddy-writer",
+      pluginVersion: "1.0.0",
+      installPath: "/g2",
+      enabled: false,
+      disabled: true,
+      writtenFiles: [],
+      unchangedFiles: [],
+      enableCommand: "en",
+      disableCommand: "dis",
+    })
+    await act(async () => {
+      await pGlobal
+    })
+
+    // sync when writerPluginStatus is null (projectHasClaudeMd ?? false) & missing writtenFiles/unchangedFiles
+    mocks.getWriterPluginStatus.mockResolvedValueOnce({ bad: true } as unknown as WriterPluginStatus)
+    rerender({ p: "/proj-d" })
+    await waitFor(() => {
+      expect(mocks.getWriterPluginStatus).toHaveBeenCalledWith("/proj-d")
+    })
+    const syncHold = createDeferred<WriterPluginSyncResult>()
+    mocks.syncProjectWriterPlugin.mockReturnValueOnce(syncHold.promise)
+    let pSync!: Promise<void>
+    act(() => {
+      pSync = result.current.handleSyncProjectWriterPlugin()
+    })
+    // busy guard
+    await act(async () => {
+      await result.current.handleSyncProjectWriterPlugin()
+    })
+    expect(mocks.syncProjectWriterPlugin).toHaveBeenCalledTimes(1)
+    expect(mocks.syncProjectWriterPlugin).toHaveBeenCalledWith("/proj-d", false)
+    syncHold.resolve({
+      status: VALID_PLUGIN_STATUS,
+      writtenFiles: undefined,
+      unchangedFiles: undefined,
+    } as unknown as WriterPluginSyncResult)
+    await act(async () => {
+      await pSync
+    })
+    expect(result.current.pluginFeedback).toContain('"written":0')
+    expect(result.current.pluginFeedback).toContain('"unchanged":0')
+    unmount()
+  })
+
+  it("covers unmount guards in handleSyncProjectWriterPlugin and handleInstallGlobalWriterPlugin", async () => {
+    // 1) sync resolves after unmount (L405 & L423)
+    const h1 = renderHook(() => useExternalControlWriterPlugin("/p1"))
+    await waitFor(() => expect(h1.result.current.writerPluginStatus).not.toBeNull())
+    const d1 = createDeferred<WriterPluginSyncResult>()
+    mocks.syncProjectWriterPlugin.mockReturnValueOnce(d1.promise)
+    const p1 = h1.result.current.handleSyncProjectWriterPlugin()
+    h1.unmount()
+    d1.resolve({ status: VALID_PLUGIN_STATUS, writtenFiles: [], unchangedFiles: [] } as unknown as WriterPluginSyncResult)
+    await p1
+
+    // 2) sync returns invalid status -> refreshWriterPluginStatusSafely -> unmount mid-refresh (L345 & L411)
+    const h2 = renderHook(() => useExternalControlWriterPlugin("/p2"))
+    await waitFor(() => expect(h2.result.current.writerPluginStatus).not.toBeNull())
+    const refresh2 = createDeferred<WriterPluginStatus>()
+    mocks.syncProjectWriterPlugin.mockResolvedValueOnce({
+      status: null,
+      writtenFiles: [],
+      unchangedFiles: [],
+    } as unknown as WriterPluginSyncResult)
+    mocks.getWriterPluginStatus.mockReturnValueOnce(refresh2.promise)
+    const p2 = h2.result.current.handleSyncProjectWriterPlugin()
+    await waitFor(() => expect(mocks.getWriterPluginStatus).toHaveBeenCalledTimes(3))
+    h2.unmount()
+    refresh2.resolve(VALID_PLUGIN_STATUS)
+    await p2
+
+    // 3) sync rejects after unmount (L421)
+    const h3 = renderHook(() => useExternalControlWriterPlugin("/p3"))
+    await waitFor(() => expect(h3.result.current.writerPluginStatus).not.toBeNull())
+    const d3 = createDeferred<WriterPluginSyncResult>()
+    mocks.syncProjectWriterPlugin.mockReturnValueOnce(d3.promise)
+    const p3 = h3.result.current.handleSyncProjectWriterPlugin()
+    h3.unmount()
+    d3.reject(new Error("sync unmount err"))
+    await p3
+
+    // 4) global install resolves after unmount (L434 & L451)
+    const h4 = renderHook(() => useExternalControlWriterPlugin("/p4"))
+    await waitFor(() => expect(h4.result.current.writerPluginStatus).not.toBeNull())
+    const d4 = createDeferred<WriterPluginGlobalResult>()
+    mocks.installGlobalWriterPlugin.mockReturnValueOnce(d4.promise)
+    const p4 = h4.result.current.handleInstallGlobalWriterPlugin()
+    h4.unmount()
+    d4.resolve({
+      ok: true,
+      pluginName: "p",
+      pluginVersion: "1",
+      installPath: "/g",
+      enabled: false,
+      disabled: true,
+      writtenFiles: [],
+      unchangedFiles: [],
+      enableCommand: "e",
+      disableCommand: "d",
+    })
+    await p4
+
+    // 5) global install with projectPath unmounts during refresh (L438)
+    const h5 = renderHook(() => useExternalControlWriterPlugin("/p5"))
+    await waitFor(() => expect(h5.result.current.writerPluginStatus).not.toBeNull())
+    const refresh5 = createDeferred<WriterPluginStatus>()
+    mocks.installGlobalWriterPlugin.mockResolvedValueOnce({
+      ok: true,
+      pluginName: "p",
+      pluginVersion: "1",
+      installPath: "/g",
+      enabled: false,
+      disabled: true,
+      writtenFiles: [],
+      unchangedFiles: [],
+      enableCommand: "e",
+      disableCommand: "d",
+    })
+    mocks.getWriterPluginStatus.mockReturnValueOnce(refresh5.promise)
+    const p5 = h5.result.current.handleInstallGlobalWriterPlugin()
+    await waitFor(() => expect(mocks.installGlobalWriterPlugin).toHaveBeenCalledTimes(2))
+    h5.unmount()
+    refresh5.resolve(VALID_PLUGIN_STATUS)
+    await p5
+
+    // 6) global install rejects after unmount (L449 false branch)
+    const h6 = renderHook(() => useExternalControlWriterPlugin(null))
+    const d6 = createDeferred<WriterPluginGlobalResult>()
+    mocks.installGlobalWriterPlugin.mockReturnValueOnce(d6.promise)
+    const p6 = h6.result.current.handleInstallGlobalWriterPlugin()
+    h6.unmount()
+    d6.reject(new Error("global unmount err"))
+    await p6
+  })
+})
+
+describe("useExternalControlAntigravity coverage", () => {
+  it("covers copy timer reset/expiry, clipboard errors, write config busy/invalid token, and unmount guards", async () => {
+    vi.useFakeTimers()
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => {})
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    })
+    const onError = vi.fn()
+    const onTokenStatus = vi.fn()
+
+    const { result, unmount } = renderHook(() =>
+      useExternalControlAntigravity({
+        endpoint: undefined,
+        running: false,
+        onError,
+        onTokenStatus,
+      }),
+    )
+
+    // 连续两次复制触发 clearTimeout (L528) 并在 1500ms 后复位 copiedAntigravity (L529-531)
+    await act(async () => {
+      await result.current.copyAntigravityConfig()
+    })
+    expect(result.current.copiedAntigravity).toBe(true)
+    expect(result.current.antigravityCopyWarning).toBe("stopped_and_masked")
+    await act(async () => {
+      await result.current.copyAntigravityConfig()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500)
+    })
+    expect(result.current.copiedAntigravity).toBe(false)
+
+    // 复制失败（挂载中 -> L534 true）
+    writeText.mockRejectedValueOnce(new Error("clipboard denied"))
+    await act(async () => {
+      await result.current.copyAntigravityConfig()
+    })
+    expect(onError).toHaveBeenCalledWith("clipboard denied")
+
+    // writeAntigravityConfig: busy 守卫 (L539) + 无效 tokenStatus (L547 false)
+    const cfgHold = createDeferred<AntigravityMcpConfigWriteResult>()
+    mocks.writeAntigravityMcpConfig.mockReturnValueOnce(cfgHold.promise)
+    let pCfg!: Promise<void>
+    act(() => {
+      pCfg = result.current.writeAntigravityConfig()
+    })
+    await act(async () => {
+      await result.current.writeAntigravityConfig()
+    })
+    expect(mocks.writeAntigravityMcpConfig).toHaveBeenCalledTimes(1)
+    cfgHold.resolve({
+      configPath: "/cfg.json",
+      serverName: "niko-buddy",
+      endpoint: "http://127.0.0.1:45871/mcp",
+      profile: "writer-sub",
+      tokenStatus: null as unknown as McpTokenStatus,
+    })
+    await act(async () => {
+      await pCfg
+    })
+    expect(onTokenStatus).not.toHaveBeenCalled()
+
+    // unmount 期间 copy resolve / copy reject / write resolve / write reject
+    const copyOk = createDeferred<void>()
+    writeText.mockReturnValueOnce(copyOk.promise)
+    const pCopyOk = result.current.copyAntigravityConfig()
+
+    const copyErr = createDeferred<void>()
+    writeText.mockReturnValueOnce(copyErr.promise)
+    const pCopyErr = result.current.copyAntigravityConfig()
+
+    const writeOk = createDeferred<AntigravityMcpConfigWriteResult>()
+    mocks.writeAntigravityMcpConfig.mockReturnValueOnce(writeOk.promise)
+    const pWriteOk = result.current.writeAntigravityConfig()
+
+    unmount()
+
+    copyOk.resolve(undefined)
+    copyErr.reject(new Error("clip unmounted"))
+    writeOk.resolve({
+      configPath: "/c",
+      serverName: "s",
+      endpoint: "e",
+      profile: "writer-sub",
+      tokenStatus: VALID_TOKEN_STATUS,
+    })
+    await Promise.all([pCopyOk, pCopyErr, pWriteOk])
+
+    // write rejects after unmount (L551 false & L553 false)
+    const h2 = renderHook(() =>
+      useExternalControlAntigravity({
+        endpoint: "http://127.0.0.1:45871/mcp",
+        running: true,
+        onError,
+        onTokenStatus,
+      }),
+    )
+    const writeErr = createDeferred<AntigravityMcpConfigWriteResult>()
+    mocks.writeAntigravityMcpConfig.mockReturnValueOnce(writeErr.promise)
+    const pWriteErr = h2.result.current.writeAntigravityConfig()
+    h2.unmount()
+    writeErr.reject(new Error("write unmounted"))
+    await pWriteErr
+    expect(onError).toHaveBeenCalledTimes(1)
+  })
+})

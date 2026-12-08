@@ -548,4 +548,160 @@ describe("canon-backfill coverage", () => {
     const divs = await detectSupersedeDivergences(PROJECT, 1, ops)
     expect(divs.length).toBeGreaterThanOrEqual(2)
   })
+
+  it("Wave 28: covers belief-only buildBackfillOps, empty options, prior-matched & non-superseded same-chapter edges, empty episode digest, non-array/invalidated store edges, and embeddingConfig passthrough", async () => {
+    // 1. 仅 beliefFacts（newCanonFacts 为空）-> 命中 episodeOps/worldFactDrafts 空数组分支 (L302/L345) + 空 options (L395 false)
+    const beliefOnlySnap = normalizeChapterSnapshot({
+      chapterId: "chapter-2",
+      chapterNumber: 2,
+      newCanonFacts: [],
+      beliefFacts: [
+        { subject: "林澈", predicate: "怀疑", object: "掌门", holder: "林澈", provenance: "观察", chapterNumber: 2 },
+      ],
+    })
+    if (!beliefOnlySnap) throw new Error("expected beliefOnlySnap")
+    const beliefOps = await buildBackfillOps(beliefOnlySnap, {})
+    expect(beliefOps).toHaveLength(1)
+    expect(beliefOps[0]?.canonPayload.kind).toBe("supersede")
+
+    // 2. resolveOldEdgeIds: 既有跨章匹配边 (L422 matched.has continue) + 同章未列入 supersededFacts 边 (L434 false)
+    const ch2Snap = normalizeChapterSnapshot({
+      chapterId: "chapter-2",
+      chapterNumber: 2,
+      newCanonFacts: ["林澈:持有:玄剑"],
+    })
+    if (!ch2Snap) throw new Error("expected ch2Snap")
+    const mixedEdges: RawCanonEdge[] = [
+      {
+        id: "ch1-prior-edge",
+        source_id: "林澈",
+        target_id: "旧木剑",
+        predicate: "持有",
+        edge_kind: "world_fact",
+        valid_at: 1,
+        invalid_at: null,
+        source_chapter: 1,
+        revealed_at: 1,
+        known_by: [],
+        modality: "assertive",
+        digest: "d-ch1",
+        archived: false,
+      },
+      {
+        id: "ch2-unrelated-same-ch",
+        source_id: "林澈",
+        target_id: "青锋剑",
+        predicate: "持有",
+        edge_kind: "world_fact",
+        valid_at: 2,
+        invalid_at: null,
+        source_chapter: 2,
+        revealed_at: 2,
+        known_by: [],
+        modality: "assertive",
+        digest: "d-ch2-keep",
+        archived: false,
+      },
+    ]
+    const opsSup = await buildBackfillOps(ch2Snap, {
+      existingEdges: mixedEdges,
+      includeSameChapterConflict: false,
+      supersededFacts: new Set(["other-edge-id"]),
+    })
+    const wfSup = opsSup.find((o) => o.canonPayload.kind === "supersede")
+    expect(wfSup?.canonPayload.kind).toBe("supersede")
+    if (wfSup?.canonPayload.kind === "supersede") {
+      expect(wfSup.canonPayload.request.old_edge_ids).toEqual(["ch1-prior-edge"])
+    }
+
+    // 3. detectSupersedeDivergences 含空 digest episode (L565 false)
+    vi.spyOn(CanonGraphClient, "queryEpisodesByChapter").mockResolvedValueOnce({
+      episodes: [{ id: "ch2-ep-cccccccccccc", digest: "" }],
+    } as Awaited<ReturnType<typeof CanonGraphClient.queryEpisodesByChapter>>)
+    const emptyDigestDivs = await detectSupersedeDivergences(PROJECT, 2, opsSup)
+    expect(Array.isArray(emptyDigestDivs)).toBe(true)
+
+    // 4. backfillCanonHistory: queryExistingEdges 返回非数组 (L832 false) 与跨章重复返回已作废旧边 (L835 true)
+    const snapMap: Record<string, string> = {
+      [`${PROJECT}/.novel/snapshots/001.snapshot.json`]: JSON.stringify({
+        chapterId: "chapter-1",
+        chapterNumber: 1,
+        newCanonFacts: ["林澈:持有:铁剑"],
+      }),
+      [`${PROJECT}/.novel/snapshots/002.snapshot.json`]: JSON.stringify({
+        chapterId: "chapter-2",
+        chapterNumber: 2,
+        newCanonFacts: ["林澈:持有:玄剑"],
+      }),
+      [`${PROJECT}/.novel/snapshots/003.snapshot.json`]: JSON.stringify({
+        chapterId: "chapter-3",
+        chapterNumber: 3,
+        newCanonFacts: ["林澈:持有:神剑"],
+      }),
+    }
+    const staleEdge: RawCanonEdge = {
+      id: "stale-store-edge",
+      source_id: "林澈",
+      target_id: "竹剑",
+      predicate: "持有",
+      edge_kind: "world_fact",
+      valid_at: 1,
+      invalid_at: null,
+      source_chapter: 1,
+      revealed_at: 1,
+      known_by: [],
+      modality: "assertive",
+      digest: "d-stale",
+      archived: false,
+    }
+    let queryCall = 0
+    vi.spyOn(PromotionBridge, "promote").mockResolvedValue({ ok: true } as unknown as Awaited<ReturnType<typeof PromotionBridge.promote>>)
+    vi.spyOn(PromotionBridge, "promotionAudit").mockResolvedValue({
+      consistent: true,
+      recordWithoutEntry: [],
+      entryWithoutRecord: [],
+    } as unknown as Awaited<ReturnType<typeof PromotionBridge.promotionAudit>>)
+    vi.spyOn(CanonGraphClient, "queryEpisodesByChapter").mockResolvedValue({
+      episodes: [],
+      total: 0,
+      max_revision: 0,
+    })
+    const deps: CanonBackfillDeps = {
+      listSnapshotsDir: async () => [
+        { name: "001.snapshot.json", path: `${PROJECT}/.novel/snapshots/001.snapshot.json`, is_dir: false },
+        { name: "002.snapshot.json", path: `${PROJECT}/.novel/snapshots/002.snapshot.json`, is_dir: false },
+        { name: "003.snapshot.json", path: `${PROJECT}/.novel/snapshots/003.snapshot.json`, is_dir: false },
+      ],
+      readSnapshotText: async (p) => snapMap[p] ?? "",
+      dualWrite: makeMockDualWrite(),
+      queryExistingEdges: async () => {
+        queryCall += 1
+        if (queryCall === 1) return [staleEdge]
+        if (queryCall === 2) return [staleEdge]
+        return null as unknown as RawCanonEdge[]
+      },
+    }
+    const report = await backfillCanonHistory(deps, PROJECT)
+    expect(report.selectedChapters).toEqual([1, 2, 3])
+    expect(report.consistent).toBe(true)
+    expect(queryCall).toBe(3)
+
+    // 5. activateCanonDualMigration 透传 embeddingConfig (L1115)
+    let savedStatus = ""
+    listDirectoryMock.mockResolvedValueOnce([])
+    writeFileAtomicMock.mockImplementation(async (p: string, content: string) => {
+      if (p.endsWith("status.json")) savedStatus = content
+    })
+    readFileMock.mockImplementation(async (p: string) => {
+      if (p.endsWith("status.json")) {
+        if (savedStatus) return savedStatus
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+      }
+      return ""
+    })
+    const actRes = await activateCanonDualMigration(PROJECT, undefined, {
+      embeddingConfig: { enabled: true, endpoint: "http://e", apiKey: "k", model: "m" },
+    })
+    expect(actRes.activated).toBe(true)
+  })
 })

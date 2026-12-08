@@ -814,3 +814,322 @@ mod tests {
         assert!(map.contains_key("e"));
     }
 }
+
+#[cfg(test)]
+mod w28_coverage_tests {
+    use super::*;
+    use arrow_array::Int32Array;
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-w28-vec-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn evict_lru_tie_breaks_lexically_and_handles_zero_and_full_capacity() {
+        let mut empty: HashMap<String, u64> = HashMap::new();
+        assert_eq!(evict_lru_if_full(&mut empty, 0, "k", |&v| v), None);
+
+        // Equal sequence numbers break ties by ascending lexical key.
+        let mut tied: HashMap<String, u64> = HashMap::new();
+        tied.insert("zeta".into(), 7);
+        tied.insert("alpha".into(), 7);
+        tied.insert("beta".into(), 7);
+        assert_eq!(
+            evict_lru_if_full(&mut tied, 3, "gamma", |&v| v).as_deref(),
+            Some("alpha")
+        );
+        assert!(!tied.contains_key("alpha"));
+
+        // Capacity equal to MAX_DB_CONN_CACHE_ENTRIES (32).
+        let mut full: HashMap<String, u64> = HashMap::new();
+        for i in 0..MAX_DB_CONN_CACHE_ENTRIES {
+            full.insert(format!("proj-{i:02}"), (i as u64) + 100);
+        }
+        assert_eq!(
+            evict_lru_if_full(&mut full, MAX_DB_CONN_CACHE_ENTRIES, "proj-05", |&v| v),
+            None
+        );
+        assert_eq!(
+            evict_lru_if_full(&mut full, MAX_DB_CONN_CACHE_ENTRIES, "proj-new", |&v| v).as_deref(),
+            Some("proj-00")
+        );
+        assert_eq!(full.len(), MAX_DB_CONN_CACHE_ENTRIES - 1);
+    }
+
+    #[test]
+    fn path_normalization_l2_normalize_and_ivf_pq_params_all_branches() {
+        assert_eq!(
+            strip_verbatim_prefix("//?/UNC/host/share/book"),
+            "//host/share/book"
+        );
+        assert_eq!(strip_verbatim_prefix("//?/C:/book"), "C:/book");
+        assert_eq!(strip_verbatim_prefix("/plain/path"), "/plain/path");
+
+        // Relative leading `..` preserved when no root/prefix; rooted `..` clamped at root.
+        assert_eq!(
+            lexical_normalize_path(Path::new("../a/b/../c")),
+            PathBuf::from("../a/c")
+        );
+        assert_eq!(
+            lexical_normalize_path(Path::new("/../../a")),
+            PathBuf::from("/a")
+        );
+        // "." normalizes to empty PathBuf, exercising the fallback base branch.
+        assert_eq!(normalized_db_path("."), "./.niko-buddy/lancedb");
+
+        assert_eq!(l2_normalize(&[]), Vec::<f32>::new());
+        assert_eq!(l2_normalize(&[0.0, 0.0, 0.0]), vec![0.0, 0.0, 0.0]);
+        let nan_out = l2_normalize(&[f32::NAN, 1.0]);
+        assert!(nan_out[0].is_nan());
+        let inf_out = l2_normalize(&[f32::INFINITY, 0.0]);
+        assert!(inf_out[0].is_infinite());
+        let unit = l2_normalize(&[3.0, 4.0]);
+        assert!((unit[0] - 0.6).abs() < 1e-5);
+        assert!((unit[1] - 0.8).abs() < 1e-5);
+
+        // compute_ivf_pq_params covers all 4 num_sub_vectors arms and partition clamping.
+        assert_eq!(compute_ivf_pq_params(1024, 1536), (32, 96));
+        assert_eq!(compute_ivf_pq_params(256, 128), (16, 16));
+        assert_eq!(compute_ivf_pq_params(256, 1032), (16, 129));
+        assert_eq!(compute_ivf_pq_params(256, 16), (16, 4));
+        assert_eq!(compute_ivf_pq_params(256, 68), (16, 17));
+        assert_eq!(compute_ivf_pq_params(256, 65), (16, 1));
+        assert_eq!(compute_ivf_pq_params(256, 3), (16, 1));
+        assert_eq!(compute_ivf_pq_params(0, 0), (1, 1));
+        assert_eq!(compute_ivf_pq_params(1_000_000, 1024), (128, 64));
+
+        // Dim mismatch error + empty batch success.
+        let bad_chunk = ChunkUpsertInput {
+            chunk_index: 2,
+            chunk_text: "bad".into(),
+            heading_path: "".into(),
+            embedding: vec![1.0, 2.0],
+        };
+        let err = make_batch_v2_f16(make_schema_v2_f16(4), "p1", &[bad_chunk], 4)
+            .expect_err("dim mismatch");
+        assert!(err.contains("embedding dim 2"), "{err}");
+
+        let empty_f16 = make_batch_v2_f16(make_schema_v2_f16(4), "p1", &[], 4).expect("empty f16");
+        assert_eq!(empty_f16.num_rows(), 0);
+        let empty_f32 = make_batch_v2_f32(make_schema_v2_f32(4), "p1", &[], 4).expect("empty f32");
+        assert_eq!(empty_f32.num_rows(), 0);
+    }
+
+    #[tokio::test]
+    async fn table_spec_matching_search_guards_index_and_rebuild_roundtrip() {
+        let tmp = TempDirGuard::new("tables");
+        let pp = tmp.path.to_string_lossy().to_string();
+        let db = get_or_connect_db(&pp).await.expect("connect");
+
+        let make_chunk = || ChunkUpsertInput {
+            chunk_index: 0,
+            chunk_text: "hello".into(),
+            heading_path: "# H".into(),
+            embedding: vec![1.0, 0.0, 0.0, 0.0],
+        };
+
+        // 1) Scalar-only table with >= IVF_PQ_MIN_ROWS rows -> no vector column.
+        let scalar_schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Utf8, false)]));
+        let ids: Vec<String> = (0..(IVF_PQ_MIN_ROWS + 4))
+            .map(|i| format!("r{i}"))
+            .collect();
+        let scalar_batch = RecordBatch::try_new(
+            scalar_schema,
+            vec![Arc::new(StringArray::from(ids)) as ArrayRef],
+        )
+        .expect("scalar batch");
+        let scalar_table = db
+            .create_table("scalar_only", vec![scalar_batch])
+            .execute()
+            .await
+            .expect("create scalar");
+        assert_eq!(
+            detect_vector_column_spec(&scalar_table)
+                .await
+                .expect("spec"),
+            None
+        );
+        assert!(!ensure_ivf_pq_index(&scalar_table).await.expect("no index"));
+        let fallback_batch = build_matching_batch_v2(&scalar_table, "p1", &[make_chunk()], 4)
+            .await
+            .expect("fallback f16");
+        assert_eq!(fallback_batch.num_rows(), 1);
+
+        // 2) Table where "vector" is Utf8 (not FixedSizeList) -> Ok(None).
+        let utf8_vec_schema = Arc::new(Schema::new(vec![Field::new(
+            "vector",
+            DataType::Utf8,
+            false,
+        )]));
+        let utf8_batch = RecordBatch::try_new(
+            utf8_vec_schema,
+            vec![Arc::new(StringArray::from(vec!["not-a-vec"])) as ArrayRef],
+        )
+        .expect("utf8 batch");
+        let utf8_table = db
+            .create_table("utf8_vec", vec![utf8_batch])
+            .execute()
+            .await
+            .expect("create utf8");
+        assert_eq!(
+            detect_vector_column_spec(&utf8_table).await.expect("spec"),
+            None
+        );
+        assert!(!ensure_ivf_pq_index(&utf8_table)
+            .await
+            .expect("below threshold"));
+
+        // 3) Table where "vector" is FixedSizeList(Int32, 4) -> unsupported element type error.
+        let i32_item = Arc::new(Field::new("item", DataType::Int32, true));
+        let i32_schema = Arc::new(Schema::new(vec![Field::new(
+            "vector",
+            DataType::FixedSizeList(Arc::clone(&i32_item), 4),
+            false,
+        )]));
+        let i32_list = FixedSizeListArray::new(
+            i32_item,
+            4,
+            Arc::new(Int32Array::from(vec![1, 2, 3, 4])),
+            None,
+        );
+        let i32_batch =
+            RecordBatch::try_new(i32_schema, vec![Arc::new(i32_list) as ArrayRef]).expect("i32");
+        let i32_table = db
+            .create_table("i32_vec", vec![i32_batch])
+            .execute()
+            .await
+            .expect("create i32");
+        let unsup = build_matching_batch_v2(&i32_table, "p1", &[make_chunk()], 4)
+            .await
+            .expect_err("unsupported int32");
+        assert!(unsup.contains("Unsupported vector column type"), "{unsup}");
+
+        // 4) Float16 & Float32 dim mismatches + execute_cosine_vector_search guards.
+        let f16_batch =
+            make_batch_v2_f16(make_schema_v2_f16(4), "p1", &[make_chunk()], 4).expect("b");
+        let f16_table = db
+            .create_table("f16_tbl", vec![f16_batch])
+            .execute()
+            .await
+            .expect("f16");
+        assert!(
+            build_matching_batch_v2(&f16_table, "p1", &[make_chunk()], 8)
+                .await
+                .expect_err("f16 dim mismatch")
+                .contains("Float16 table dim 4")
+        );
+        assert!(execute_cosine_vector_search(&f16_table, vec![], 5)
+            .await
+            .expect("empty query")
+            .is_empty());
+        assert!(
+            execute_cosine_vector_search(&f16_table, vec![1.0, 0.0, 0.0, 0.0], 0)
+                .await
+                .expect("zero top_k")
+                .is_empty()
+        );
+        assert!(execute_cosine_vector_search(&f16_table, vec![1.0, 0.0], 2)
+            .await
+            .expect_err("query dim mismatch")
+            .contains("does not match table dim 4"));
+
+        let f32_batch =
+            make_batch_v2_f32(make_schema_v2_f32(4), "p1", &[make_chunk()], 4).expect("b");
+        let f32_table = db
+            .create_table("f32_tbl", vec![f32_batch])
+            .execute()
+            .await
+            .expect("f32");
+        assert!(
+            build_matching_batch_v2(&f32_table, "p1", &[make_chunk()], 8)
+                .await
+                .expect_err("f32 dim mismatch")
+                .contains("Float32 table dim 4")
+        );
+
+        // 5) rebuild_chunks_table_f16 guards and create + replace cycle.
+        #[cfg(windows)]
+        let outside = r"C:\Windows\System32\nb-w28-vec-deny";
+        #[cfg(not(windows))]
+        let outside = "/etc/nb-w28-vec-deny";
+        assert!(rebuild_chunks_table_f16(outside, &[])
+            .await
+            .expect_err("out of scope")
+            .contains("FS_SCOPE_DENIED"));
+
+        assert_eq!(rebuild_chunks_table_f16(&pp, &[]).await.expect("empty"), 0);
+        assert_eq!(
+            rebuild_chunks_table_f16(&pp, &[("p1".into(), vec![])])
+                .await
+                .expect("empty chunks"),
+            0
+        );
+        let empty_emb = ChunkUpsertInput {
+            chunk_index: 0,
+            chunk_text: "bad".into(),
+            heading_path: "".into(),
+            embedding: vec![],
+        };
+        assert!(
+            rebuild_chunks_table_f16(&pp, &[("p1".into(), vec![empty_emb])])
+                .await
+                .expect_err("empty embedding")
+                .contains("empty embedding")
+        );
+
+        let inserted = rebuild_chunks_table_f16(&pp, &[("p1".into(), vec![make_chunk()])])
+            .await
+            .expect("rebuild create");
+        assert_eq!(inserted, 1);
+
+        let replaced = rebuild_chunks_table_f16(&pp, &[("p2".into(), vec![make_chunk()])])
+            .await
+            .expect("rebuild replace");
+        assert_eq!(replaced, 1);
+
+        invalidate_db_conn(&pp).await;
+    }
+
+    #[tokio::test]
+    async fn db_conn_cache_evicts_lru_above_max_entries() {
+        let root = TempDirGuard::new("lru33");
+        let mut paths = Vec::with_capacity(MAX_DB_CONN_CACHE_ENTRIES + 2);
+        for i in 0..(MAX_DB_CONN_CACHE_ENTRIES + 2) {
+            let sub = root.path.join(format!("p{i:02}"));
+            std::fs::create_dir_all(&sub).expect("mkdir");
+            let s = sub.to_string_lossy().to_string();
+            let _ = get_or_connect_db(&s).await.expect("connect");
+            paths.push(s);
+        }
+        {
+            let guard = DB_CONN_CACHE.read().await;
+            assert!(
+                guard.len() <= MAX_DB_CONN_CACHE_ENTRIES,
+                "cache size {} exceeded max {}",
+                guard.len(),
+                MAX_DB_CONN_CACHE_ENTRIES
+            );
+        }
+        for s in &paths {
+            invalidate_db_conn(s).await;
+        }
+    }
+}

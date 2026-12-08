@@ -907,3 +907,565 @@ pub(crate) async fn github_test(
         }),
     }
 }
+
+#[cfg(test)]
+mod w28_coverage_tests {
+    use super::*;
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-w28-gh-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn sample_config() -> GitHubConfig {
+        GitHubConfig {
+            owner: "niko-owner".to_string(),
+            repo: "novel_repo.v1".to_string(),
+            branch: "sync/main-v1".to_string(),
+            path_prefix: "backups/qmai".to_string(),
+        }
+    }
+
+    fn absent_credential_ref() -> String {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        format!("nb:github:w28absent{}", &id[..12])
+    }
+
+    #[test]
+    fn transfer_path_endpoint_and_config_serde_roundtrip() {
+        let small = choose_transfer_path(0);
+        let boundary = choose_transfer_path(CONTENTS_API_MAX_BYTES);
+        let large = choose_transfer_path(CONTENTS_API_MAX_BYTES + 1);
+        assert_eq!(small, TransferPath::ContentsApi);
+        assert_eq!(boundary, small);
+        assert_ne!(large, small);
+        let copied = large;
+        assert_eq!(format!("{copied:?}"), "GitDataApi");
+
+        assert!(is_github_endpoint("github"));
+        assert!(is_github_endpoint("  GiThUb\t"));
+        assert!(!is_github_endpoint("webdav"));
+        assert!(!is_github_endpoint(""));
+
+        let cfg = sample_config();
+        let cloned = cfg.clone();
+        assert_eq!(cfg, cloned);
+        assert!(format!("{cfg:?}").contains("niko-owner"));
+
+        let wire = serde_json::to_string(&cfg).expect("serialize camelCase");
+        assert!(wire.contains("\"pathPrefix\":\"backups/qmai\""), "{wire}");
+        let from_camel: GitHubConfig = serde_json::from_str(&wire).expect("parse camelCase");
+        assert_eq!(from_camel, cfg);
+
+        let snake = r#"{"owner":"a","repo":"b","branch":"main","path_prefix":"p/q"}"#;
+        let from_snake: GitHubConfig = serde_json::from_str(snake).expect("parse snake alias");
+        assert_eq!(from_snake.path_prefix, "p/q");
+
+        let unknown = r#"{"owner":"a","repo":"b","branch":"main","pathPrefix":"","extra":1}"#;
+        assert!(serde_json::from_str::<GitHubConfig>(unknown).is_err());
+    }
+
+    #[test]
+    fn validate_github_config_covers_all_rejection_branches() {
+        let base = sample_config();
+        let cred = "nb:github:acct1";
+        validate_github_config(&base, cred).expect("valid config");
+
+        let root_cfg = GitHubConfig {
+            path_prefix: String::new(),
+            ..base.clone()
+        };
+        validate_github_config(&root_cfg, cred).expect("empty pathPrefix valid");
+
+        let invalid_cases = [
+            (
+                GitHubConfig {
+                    owner: "bad owner".into(),
+                    ..base.clone()
+                },
+                "whitespace",
+            ),
+            (
+                GitHubConfig {
+                    owner: "bad\nowner".into(),
+                    ..base.clone()
+                },
+                "control",
+            ),
+            (
+                GitHubConfig {
+                    owner: "".into(),
+                    ..base.clone()
+                },
+                "empty",
+            ),
+            (
+                GitHubConfig {
+                    owner: ".".into(),
+                    ..base.clone()
+                },
+                "..",
+            ),
+            (
+                GitHubConfig {
+                    owner: "..".into(),
+                    ..base.clone()
+                },
+                "..",
+            ),
+            (
+                GitHubConfig {
+                    owner: "a..b".into(),
+                    ..base.clone()
+                },
+                "..",
+            ),
+            (
+                GitHubConfig {
+                    owner: "bad@owner".into(),
+                    ..base.clone()
+                },
+                "match",
+            ),
+            (
+                GitHubConfig {
+                    repo: "bad\trepo".into(),
+                    ..base.clone()
+                },
+                "whitespace",
+            ),
+            (
+                GitHubConfig {
+                    repo: "bad/repo".into(),
+                    ..base.clone()
+                },
+                "match",
+            ),
+            (
+                GitHubConfig {
+                    branch: "bad branch".into(),
+                    ..base.clone()
+                },
+                "whitespace",
+            ),
+            (
+                GitHubConfig {
+                    branch: "bad\x07branch".into(),
+                    ..base.clone()
+                },
+                "control",
+            ),
+            (
+                GitHubConfig {
+                    branch: "".into(),
+                    ..base.clone()
+                },
+                "empty",
+            ),
+            (
+                GitHubConfig {
+                    branch: "/main".into(),
+                    ..base.clone()
+                },
+                "relative ref",
+            ),
+            (
+                GitHubConfig {
+                    branch: "main/".into(),
+                    ..base.clone()
+                },
+                "relative ref",
+            ),
+            (
+                GitHubConfig {
+                    branch: "a..b".into(),
+                    ..base.clone()
+                },
+                "relative ref",
+            ),
+            (
+                GitHubConfig {
+                    branch: r"a\b".into(),
+                    ..base.clone()
+                },
+                "relative ref",
+            ),
+            (
+                GitHubConfig {
+                    branch: "heads:main".into(),
+                    ..base.clone()
+                },
+                "relative ref",
+            ),
+            (
+                GitHubConfig {
+                    branch: "feat@1".into(),
+                    ..base.clone()
+                },
+                "match",
+            ),
+            (
+                GitHubConfig {
+                    path_prefix: "a\0b".into(),
+                    ..base.clone()
+                },
+                "control",
+            ),
+            (
+                GitHubConfig {
+                    path_prefix: "a\x1fb".into(),
+                    ..base.clone()
+                },
+                "control",
+            ),
+            (
+                GitHubConfig {
+                    path_prefix: "/abs/prefix".into(),
+                    ..base.clone()
+                },
+                "pathPrefix",
+            ),
+            (
+                GitHubConfig {
+                    path_prefix: "a/../b".into(),
+                    ..base.clone()
+                },
+                "pathPrefix",
+            ),
+        ];
+
+        for (cfg, expected) in invalid_cases {
+            let err = validate_github_config(&cfg, cred).expect_err("must reject invalid config");
+            assert!(err.contains(expected), "cfg={cfg:?}, err={err}");
+        }
+
+        for bad_ref in ["nb:webdav:acct1", "ghp_raw", ""] {
+            assert!(validate_github_config(&base, bad_ref).is_err());
+        }
+    }
+
+    #[test]
+    fn response_json_status_classification_and_json_str() {
+        let ok_resp = GitHubResponse {
+            status: 200,
+            body: r#"{"sha":"abc123","num":42}"#.to_string(),
+            rate_limit_remaining: Some("4999".to_string()),
+            rate_limit_reset: None,
+        };
+        let parsed = ok_resp.json().expect("valid JSON");
+        assert_eq!(json_str(&parsed, "sha", "blob").as_deref(), Ok("abc123"));
+        let missing_err = json_str(&parsed, "missing", "blob").expect_err("missing field");
+        assert!(missing_err.contains("no 'missing'"), "{missing_err}");
+        let non_str_err = json_str(&parsed, "num", "blob").expect_err("non-string field");
+        assert!(non_str_err.contains("no 'num'"), "{non_str_err}");
+
+        let bad_resp = GitHubResponse {
+            status: 502,
+            body: "<html>bad gateway</html>".to_string(),
+            rate_limit_remaining: None,
+            rate_limit_reset: None,
+        };
+        let json_err = bad_resp.json().expect_err("invalid JSON");
+        assert!(json_err.contains("status 502"), "{json_err}");
+
+        for ok_code in [200, 204, 299] {
+            assert!(classify_status(ok_code, None, None, "", "ctx").is_ok());
+        }
+
+        let forbidden = classify_status(403, Some("99"), None, "protected branch", "put k")
+            .expect_err("plain 403 forbidden");
+        assert!(!forbidden.retryable);
+        assert_eq!(forbidden.status, 403);
+        assert_eq!(forbidden.rate_limit_reset, None);
+        assert!(
+            forbidden.message.contains("forbidden"),
+            "{}",
+            forbidden.message
+        );
+        let forbidden_clone = forbidden.clone();
+        assert_eq!(forbidden, forbidden_clone);
+        assert!(format!("{forbidden:?}").contains("403"));
+
+        let rl_ws = classify_status(403, Some(" 0 "), Some("1700000000"), "", "get k")
+            .expect_err("403 rate limited via remaining");
+        assert!(rl_ws.retryable);
+        assert!(rl_ws.message.contains("x-ratelimit-reset=1700000000"));
+
+        let rl_body = classify_status(403, None, None, "Secondary RATE LIMIT hit", "get k")
+            .expect_err("403 rate limited via body");
+        assert!(rl_body.retryable);
+
+        let e429 = classify_status(429, None, None, "", "get k").expect_err("429");
+        assert!(e429.retryable);
+        assert!(!e429.message.contains("x-ratelimit-reset="));
+
+        let e401 = classify_status(401, None, None, "", "ctx").expect_err("401");
+        assert!(!e401.retryable);
+        let e404 = classify_status(404, None, None, "", "ctx").expect_err("404");
+        assert!(!e404.retryable);
+        let e409 = classify_status(409, None, None, "", "ctx").expect_err("409");
+        assert!(e409.retryable);
+        let e422 = classify_status(422, None, None, "", "ctx").expect_err("422");
+        assert!(e422.retryable);
+        let e500 = classify_status(500, None, None, "", "ctx").expect_err("500");
+        assert!(e500.retryable);
+        let e418 = classify_status(418, None, None, "", "ctx").expect_err("418 fallback");
+        assert!(!e418.retryable);
+        assert!(e418.message.contains("status=418"), "{}", e418.message);
+    }
+
+    #[test]
+    fn digest_encoding_base64_paths_and_journal_errors() {
+        assert_eq!(
+            manifest_digest_of(br#"{"content_digest":"abc"}"#).as_deref(),
+            Ok("abc")
+        );
+        assert!(manifest_digest_of(b"not-json")
+            .expect_err("bad json")
+            .contains("not valid JSON"));
+        assert!(manifest_digest_of(b"{}")
+            .expect_err("missing digest")
+            .contains("no content_digest"));
+        assert!(manifest_digest_of(br#"{"content_digest":123}"#).is_err());
+
+        verify_manifest_digest(
+            br#"{"content_digest":"same"}"#,
+            br#"{"content_digest":"same"}"#,
+        )
+        .expect("matching digest");
+        assert!(
+            verify_manifest_digest(br#"{"content_digest":"a"}"#, br#"{"content_digest":"b"}"#,)
+                .expect_err("mismatch")
+                .contains("mismatch")
+        );
+        assert!(verify_manifest_digest(b"bad", br#"{"content_digest":"a"}"#).is_err());
+        assert!(verify_manifest_digest(br#"{"content_digest":"a"}"#, b"bad").is_err());
+
+        assert_eq!(
+            encode_path("AZaz09._~/- space#?%中"),
+            "AZaz09._~/-%20space%23%3F%25%E4%B8%AD"
+        );
+        assert_eq!(strip_whitespace("a b\tc\rd\ne"), "abcde");
+        assert_eq!(base64_decode("").expect("empty b64"), Vec::<u8>::new());
+        assert_eq!(base64_decode("aGVsbG8=").expect("hello b64"), b"hello");
+        assert!(base64_decode("%%%invalid%%%").is_err());
+
+        let cfg = sample_config();
+        let target = GitHubTarget::new(&cfg, "nb:github:acct1").expect("build target");
+        assert_eq!(target.remote_path(""), "backups/qmai");
+        assert_eq!(target.remote_path("/a/b/"), "backups/qmai/a/b");
+        assert_eq!(target.relative_key("backups/qmai"), None);
+        assert_eq!(target.relative_key("backups/qmai-extra/x"), None);
+        assert_eq!(
+            target.relative_key("backups/qmai/rev-1/manifest.json"),
+            Some("rev-1/manifest.json".to_string())
+        );
+        assert_eq!(
+            target.api_url("/git/blobs"),
+            "https://api.github.com/repos/niko-owner/novel_repo.v1/git/blobs"
+        );
+
+        let root_cfg = GitHubConfig {
+            path_prefix: String::new(),
+            ..cfg
+        };
+        let root = GitHubTarget::new(&root_cfg, "nb:github:acct1").expect("root target");
+        assert_eq!(root.remote_path(""), "");
+        assert_eq!(root.remote_path("/x/y"), "x/y");
+        assert_eq!(root.relative_key("/x/y/"), Some("x/y".to_string()));
+
+        assert!(GitHubTarget::new(&root_cfg, "nb:webdav:bad").is_err());
+
+        append_transport_journal(None, "retryable", "ctx", None, "noop").expect("none ok");
+        let tmp = TempDirGuard::new("journal");
+        append_transport_journal(
+            Some(&tmp.path),
+            "credential_degraded",
+            "sync_test",
+            None,
+            "degraded",
+        )
+        .expect("write degraded line");
+        let content = fs::read_to_string(tmp.path.join(SYNC_JOURNAL_FILE)).expect("read");
+        assert!(content.contains("\"retryable\":false"), "{content}");
+
+        // Regular file passed as project_path triggers create_dir_all / open error closure.
+        let file_root = tmp.path.join("not-a-dir");
+        fs::write(&file_root, b"x").expect("write file");
+        assert!(append_transport_journal(Some(&file_root), "retryable", "ctx", None, "m").is_err());
+    }
+
+    #[tokio::test]
+    async fn ensure_success_journals_only_retryable_errors_when_bound() {
+        let tmp = TempDirGuard::new("ensure");
+        let cfg = sample_config();
+        let cred = absent_credential_ref();
+
+        let unbound = GitHubTarget::new(&cfg, &cred).expect("target");
+        let ok_resp = GitHubResponse {
+            status: 201,
+            body: "{}".into(),
+            rate_limit_remaining: None,
+            rate_limit_reset: None,
+        };
+        unbound
+            .ensure_success(&ok_resp, "put")
+            .await
+            .expect("201 ok");
+
+        let rl_resp = GitHubResponse {
+            status: 429,
+            body: "slow down".into(),
+            rate_limit_remaining: Some("0".into()),
+            rate_limit_reset: Some("1735689600".into()),
+        };
+        assert!(unbound.ensure_success(&rl_resp, "put").await.is_err());
+
+        let bound = unbound.with_journal_root(&tmp.path);
+        let not_found = GitHubResponse {
+            status: 404,
+            body: String::new(),
+            rate_limit_remaining: None,
+            rate_limit_reset: None,
+        };
+        assert!(bound.ensure_success(&not_found, "get x").await.is_err());
+        assert!(!tmp.path.join(SYNC_JOURNAL_FILE).exists());
+
+        let err = bound
+            .ensure_success(&rl_resp, "put x")
+            .await
+            .expect_err("429 err");
+        assert!(err.contains("rate limited"), "{err}");
+
+        let server_err = GitHubResponse {
+            status: 503,
+            body: String::new(),
+            rate_limit_remaining: None,
+            rate_limit_reset: None,
+        };
+        assert!(bound
+            .ensure_success(&server_err, "patch ref")
+            .await
+            .is_err());
+
+        let journal = fs::read_to_string(tmp.path.join(SYNC_JOURNAL_FILE)).expect("journal");
+        let lines: Vec<&str> = journal.lines().collect();
+        assert_eq!(lines.len(), 2, "{journal}");
+        assert!(lines[0].contains("1735689600"));
+        assert!(lines[1].contains("status=503"));
+    }
+
+    #[tokio::test]
+    async fn offline_async_methods_fail_fast_before_network_on_absent_credential() {
+        let tmp = TempDirGuard::new("offline");
+        let cfg = sample_config();
+        let root_cfg = GitHubConfig {
+            path_prefix: String::new(),
+            ..cfg.clone()
+        };
+        let cred = absent_credential_ref();
+        let target = GitHubTarget::new(&cfg, &cred)
+            .expect("target")
+            .with_journal_root(&tmp.path);
+        let root = GitHubTarget::new(&root_cfg, &cred).expect("root");
+
+        // Pre-token validation paths (zero keyring / zero network).
+        let bad_method = target
+            .call("BAD METHOD", "/x", None, 256)
+            .await
+            .err()
+            .expect("invalid method");
+        assert!(bad_method.contains("method is invalid"), "{bad_method}");
+
+        let empty_key = root.get("").await.expect_err("empty key rejected");
+        assert!(empty_key.contains("requires an object key"), "{empty_key}");
+
+        assert!(target.put("../escape", b"nope").await.is_err());
+        target
+            .verify_manifest_write_back("demo/rev-1/blocks/abcd", b"data")
+            .await
+            .expect("non-manifest write-back is no-op");
+
+        // Guaranteed-absent credential fails inside token() before request.send().
+        assert!(target.token().await.is_err());
+        assert!(target.get_json("/x", "ctx", 256).await.is_err());
+        assert!(target
+            .post_json("/x", serde_json::json!({"k": "v"}), "ctx")
+            .await
+            .is_err());
+        assert!(target
+            .patch_json("/x", serde_json::json!({"k": "v"}), "ctx")
+            .await
+            .is_err());
+        assert!(target.contents_sha("backups/qmai/k", "k").await.is_err());
+        assert!(target
+            .put_via_contents("demo/rev-1/k", b"hi")
+            .await
+            .is_err());
+        assert!(target
+            .put_via_git_data("demo/rev-1/big", b"hi")
+            .await
+            .is_err());
+        assert!(target.get_blob("deadbeef").await.is_err());
+        assert!(target
+            .verify_manifest_write_back("demo/rev-1/manifest.json", b"{}")
+            .await
+            .is_err());
+        assert!(target.list("").await.is_err());
+        assert!(root.list("").await.is_err());
+        assert!(target.get("demo/rev-1/blocks/abcd").await.is_err());
+        assert!(target.put("demo/rev-1/blocks/small", b"hi").await.is_err());
+        let oversized = vec![0u8; CONTENTS_API_MAX_BYTES + 1];
+        assert!(target
+            .put("demo/rev-1/blocks/large", &oversized)
+            .await
+            .is_err());
+
+        // github_test degraded path (credential_available = false) writes journal.
+        let degraded = github_test(&tmp.path, &cfg, &cred, false)
+            .await
+            .expect("degraded result");
+        assert!(!degraded.ok);
+        assert!(!degraded.reachable);
+        assert!(!degraded.credential_available);
+        assert_eq!(degraded.endpoint, GITHUB_ENDPOINT);
+        assert_eq!(degraded.root, "backups/qmai");
+        assert!(!degraded.message.is_empty());
+        let journal = fs::read_to_string(tmp.path.join(SYNC_JOURNAL_FILE)).expect("journal");
+        assert!(journal.contains("credential_degraded"), "{journal}");
+
+        // github_test degraded path with unwriteable file root returns Err.
+        let file_root = tmp.path.join("file-root");
+        fs::write(&file_root, b"x").expect("write");
+        assert!(github_test(&file_root, &cfg, &cred, false).await.is_err());
+
+        // github_test invalid config returns Err; valid config with absent token returns ok=false.
+        assert!(github_test(&tmp.path, &cfg, "nb:webdav:bad", true)
+            .await
+            .is_err());
+        let missing_tok = github_test(&tmp.path, &cfg, &cred, true)
+            .await
+            .expect("missing token maps to SyncTestResult");
+        assert!(!missing_tok.ok);
+        assert!(!missing_tok.reachable);
+        assert!(missing_tok.credential_available);
+        assert!(!missing_tok.message.is_empty());
+    }
+}

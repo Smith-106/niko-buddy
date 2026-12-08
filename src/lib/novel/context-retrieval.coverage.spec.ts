@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   searchCanonHybrid: vi.fn(async (): Promise<CanonSearchHit[]> => []),
   fetchEmbedding: vi.fn(async (): Promise<number[] | null> => null),
   resolveChapterPovCharacter: vi.fn<(...args: unknown[]) => Promise<string | null>>(),
+  visibleInfoFor: vi.fn<(...args: unknown[]) => Promise<string>>(async () => ""),
   loadSourceTaintLedger: vi.fn(async () => null),
   buildRetrievalGraph: vi.fn(),
   getRelatedNodes: vi.fn(),
@@ -54,6 +55,11 @@ vi.mock("@/lib/embedding", async (importOriginal) => {
 vi.mock("./character-cognition", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./character-cognition")>()
   return { ...actual, resolveChapterPovCharacter: mocks.resolveChapterPovCharacter }
+})
+
+vi.mock("./process-library", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./process-library")>()
+  return { ...actual, visibleInfoFor: mocks.visibleInfoFor }
 })
 
 vi.mock("./source-taint-tracker", async (importOriginal) => {
@@ -181,6 +187,7 @@ describe("context-retrieval coverage", () => {
     mocks.runVectorSearchShared.mockResolvedValue([])
     mocks.rerankCandidates.mockImplementation(async (_q, items) => items)
     mocks.resolveChapterPovCharacter.mockResolvedValue("林渊")
+    mocks.visibleInfoFor.mockResolvedValue("")
     mocks.loadSourceTaintLedger.mockResolvedValue(null)
   })
 
@@ -373,5 +380,181 @@ describe("context-retrieval coverage", () => {
       }),
     ).toBe("")
     expect(recorded.some((g) => g.ref === "graphSearchResults")).toBe(true)
+  })
+
+  it("Wave 28: covers taintReasons/needs_review/undefined snippet, pathless rerank fallbacks, dual-track optional guards, POV reject & firewall strip, and graph truncation defaults", async () => {
+    const recorded: Array<{ ref: string; reason?: string }> = []
+
+    // 1. 空白 task (L747), dual-track 无 chapterNumber (L572), taintLedger: null (L589), trustFilterEnabled: false (L596/L821)
+    mocks.retrieveDualTrack.mockResolvedValueOnce({
+      ranked: [
+        {
+          type: "chapter",
+          path: "/proj/wiki/chapters/chapter-001.md",
+          title: "TaintedSem",
+          snippet: "带污点语义命中",
+          relevance: 0.5,
+          needs_review: true,
+          taintReasons: ["上游修订"],
+          dirtySources: ["chapter:1"],
+        },
+        {
+          type: "chapter",
+          path: "/proj/wiki/chapters/chapter-002.md",
+          title: "PeerSem",
+          snippet: "用于触发低置信度重排闸门",
+          relevance: 0.45,
+        },
+      ],
+      hardInject: [],
+      gaps: [],
+      usage: { hardInjectChars: 0, truncatedCount: 0 },
+      kbReferences: [],
+    })
+    mocks.searchWiki.mockResolvedValueOnce([
+      {
+        path: "/proj/wiki/entities/idx.md",
+        title: "TaintedIdx",
+        snippet: "带污点索引命中",
+        needs_review: true,
+      },
+    ])
+    mocks.runVectorSearchShared.mockResolvedValueOnce([
+      {
+        path: "/proj/wiki/entities/vec-empty.md",
+        title: "VecUndefSnippet",
+        snippet: undefined,
+      },
+    ])
+    // rerankCandidates 返回含无 path 的条目，触发 L318/L319/L322/L422/L426/L439/L443 回退
+    mocks.rerankCandidates.mockResolvedValueOnce([
+      {
+        id: "r1",
+        path: "/proj/wiki/chapters/chapter-001.md",
+        title: "TaintedSem",
+        snippet: "带污点语义命中",
+        source: "chapter",
+        needs_review: true,
+        taintReasons: ["上游修订"],
+        dirtySources: ["chapter:1"],
+      },
+      {
+        id: "r1b",
+        path: undefined,
+        title: "NoLicAdrOnly",
+        snippet: "only adr",
+        source: "index",
+        adrScore: 0.9,
+      },
+      {
+        id: "r2",
+        path: undefined,
+        title: "NoPathTrustFail",
+        snippet: "bad lic",
+        source: "index",
+        license: "BLOCKED_LIC",
+      },
+      {
+        id: "r3",
+        path: undefined,
+        title: "NoPathInjDrop",
+        snippet: "__INJ_DROP__",
+        source: "index",
+      },
+      {
+        id: "r4",
+        path: undefined,
+        title: "NoPathInjSan",
+        snippet: "__INJ_SAN_EMPTY__",
+        source: "index",
+      },
+    ])
+    mocks.searchCanonHybrid.mockResolvedValueOnce([
+      { id: "c-nosnip", kind: "fact", entityType: "rule", score: 0.6, title: "仅标题Canon", snippet: undefined as unknown as string },
+    ])
+    const out1 = await searchRelevantContentUnified("/proj", "   ", undefined, 4, {
+      novelConfig: { dualKbRoutingEnabled: true, trustFilterEnabled: false } as never,
+      taintLedger: null,
+      excludeTaintedFromDirectPool: false,
+      recordGap: (ref, reason) => recorded.push({ ref, reason }),
+    })
+    expect(out1).toContain("TaintedSem")
+    expect(out1).toContain("仅标题Canon")
+    expect(recorded.map((g) => g.ref)).toEqual(
+      expect.arrayContaining([
+        "searchResults:trust:NoPathTrustFail",
+        "searchResults:injection:NoPathInjDrop",
+        "searchResults:injection:NoPathInjSan",
+      ]),
+    )
+
+    // 2. filterCanonHitsWithPovMask: dualKbRoutingEnabled=false 时 resolveChapterPovCharacter 拒绝 -> 命中 L679-685 catch
+    mocks.novelMixedSearch.mockResolvedValueOnce([])
+    mocks.resolveChapterPovCharacter.mockRejectedValueOnce(new Error("pov store offline"))
+    mocks.searchCanonHybrid.mockResolvedValueOnce([
+      { id: "c-keep", kind: "fact", entityType: "rule", score: 0.8, title: "正史保留", snippet: "铁律正文" },
+    ])
+    const out2 = await searchRelevantContentUnified("/proj", "铁律", 3, 4, {
+      novelConfig: { dualKbRoutingEnabled: false } as never,
+    })
+    expect(out2).toContain("正史保留")
+
+    // 3. filterCanonHitsWithPovMask: visibleInfoFor 命中防火墙剥离 -> 命中 L701 strippedCount > 0
+    mocks.novelMixedSearch.mockResolvedValueOnce([])
+    mocks.resolveChapterPovCharacter.mockResolvedValueOnce("林渊")
+    mocks.visibleInfoFor.mockResolvedValueOnce("__FIREWALL_CLEAN_STRIP__")
+    mocks.searchCanonHybrid.mockResolvedValueOnce([
+      { id: "c-pov", kind: "fact", entityType: "rule", score: 0.8, title: "POV正史", snippet: "合法正文" },
+    ])
+    const out3 = await searchRelevantContentUnified("/proj", "合法", 3, 4, {
+      novelConfig: { dualKbRoutingEnabled: false } as never,
+    })
+    expect(out3).toContain("POV正史")
+
+    // 4. runVectorSearchForContext: 有过滤但无 buildSession 且 gapsActive=false (L884 false)
+    __setGapRecorderForTests(null, false)
+    mocks.runVectorSearchShared.mockImplementationOnce(async ({ selectCandidates }) =>
+      selectCandidates(
+        [
+          { title: "A", path: "wiki/a.md", snippet: "ok", score: 0.9, matchedChunks: [{ text: "ok", score: 0.9 }] },
+          { title: "B", path: "wiki/b.md", snippet: "noise", score: 0.1, matchedChunks: [{ text: "noise", score: 0.1 }] },
+        ],
+        5,
+      ),
+    )
+    expect(await runVectorSearchForContext("/proj", "q", 5)).toHaveLength(1)
+
+    // 5. searchGraphRelevantContent: truncated=true 但省略 originalCount/retainedCount (L918/L921), gapsActive=false (L938 false), embeddingConfig 有值且 offlineMode undefined (L1039)
+    const nodes = new Map([
+      [
+        "n1",
+        {
+          id: "n1",
+          title: "林渊",
+          type: "entity",
+          path: "/proj/wiki/n1.md",
+          sources: [],
+          outLinks: new Set<string>(),
+          inLinks: new Set<string>(),
+          relationEdges: [],
+        },
+      ],
+    ])
+    mocks.buildRetrievalGraph.mockResolvedValueOnce({ nodes, truncated: true })
+    mocks.getRelatedNodes.mockReturnValueOnce([{ node: nodes.get("n1"), relevance: 0.9 }])
+    mocks.readFile.mockResolvedValueOnce("林渊片段")
+    mocks.searchCommunitySummaries.mockResolvedValueOnce("")
+    const gOut = await searchGraphRelevantContent("/proj", "林渊线索", 2, {
+      embeddingConfig: { enabled: true, endpoint: "http://e", apiKey: "k", model: "m" },
+    })
+    expect(gOut).toContain("图检索截断警示")
+    expect(gOut).toContain("downstream_graph_truncated")
+    expect(mocks.searchCommunitySummaries).toHaveBeenCalledWith(
+      "/proj",
+      "林渊线索",
+      3,
+      expect.objectContaining({ model: "m" }),
+      undefined,
+    )
   })
 })

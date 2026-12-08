@@ -660,4 +660,177 @@ describe("state-bridge-handlers — atomic reads, workflow/drafts & planning wri
     expect(unknownOp.ok).toBe(false)
     expect(unknownOp.error).toContain("不支持的 op")
   })
+
+  it("W28: 补齐缺省 params、draft-write 提示分支、同时间戳排序、超长门控文本与 directorCheckDeps 透传", async () => {
+    // 1. project-activate 省略 mode 默认 open
+    const activateSpy = vi.fn(async (input: { path: string; mode: string }) => input)
+    const actRes = await dispatchStateRequest(
+      req("project-activate", { params: { path: "/proj-open" } }),
+      makeDeps({ activateProject: activateSpy }),
+      defaultFallbackDrafts,
+    )
+    expect(actRes.ok).toBe(true)
+    expect(activateSpy).toHaveBeenCalledWith({ path: "/proj-open", mode: "open" })
+
+    // 2. 缺省 payload.params 的各类 op
+    const d = makeDeps()
+    expect((await dispatchStateRequest(req("pipeline-start"), d, defaultFallbackDrafts)).ok).toBe(true)
+    expect((await dispatchStateRequest(req("character-upsert"), d, defaultFallbackDrafts)).ok).toBe(true)
+    await expect(dispatchStateRequest(req("outline-write"), d, defaultFallbackDrafts)).rejects.toThrow("filename")
+    expect((await dispatchStateRequest(req("gate-check-mechanical"), d, defaultFallbackDrafts)).ok).toBe(false)
+
+    mockedFns.runPrepareWriteContext.mockResolvedValueOnce({ prepared: true })
+    expect((await dispatchStateRequest(req("context-prepare-start"), d, defaultFallbackDrafts)).ok).toBe(true)
+
+    // rules-get 缺省 params 与 compact=false 注入分支
+    const readRulesSpy = vi.fn(async () => ({ sections: {} }))
+    expect(
+      (await dispatchStateRequest(req("rules-get"), makeDeps({ readRulesSnapshot: readRulesSpy }), defaultFallbackDrafts)).ok,
+    ).toBe(true)
+    expect(readRulesSpy).toHaveBeenCalledWith("/proj", expect.any(Array))
+
+    // 3. draft-write: 省略 params + 自定义 workflowHint + 空白 workflowHint 无 draftId + 非对象返回值
+    const customHintRes = await dispatchStateRequest(
+      req("draft-write"),
+      makeDeps({ writeChapterDraft: async () => ({ draftId: "d9", workflowHint: "  自定义提示  " }) }),
+      defaultFallbackDrafts,
+    )
+    expect((customHintRes.value as { workflowHint: string }).workflowHint).toBe("  自定义提示  ")
+
+    const blankHintNoId = await dispatchStateRequest(
+      req("draft-write", { params: {} }),
+      makeDeps({ writeChapterDraft: async () => ({ workflowHint: "   " }) }),
+      defaultFallbackDrafts,
+    )
+    expect((blankHintNoId.value as { workflowHint: string }).workflowHint).toContain("草稿已写入待审区")
+
+    const primitiveDraftRes = await dispatchStateRequest(
+      req("draft-write", { params: {} }),
+      makeDeps({ writeChapterDraft: async () => "raw-ok" }),
+      defaultFallbackDrafts,
+    )
+    expect(primitiveDraftRes.value).toBe("raw-ok")
+
+    // 4. draft-list 同 createdAt 按 id 降序 + draft-read 省略 params 走 payload.path
+    const tieDrafts = async (): Promise<ChapterDraft[]> => [
+      makeDraft({ id: "draft_a", createdAt: 1000 }),
+      makeDraft({ id: "draft_b", createdAt: 1000 }),
+    ]
+    const listRes = await dispatchStateRequest(req("draft-list"), d, tieDrafts)
+    expect((listRes.value as { drafts: Array<{ draftId: string }> }).drafts.map((x) => x.draftId)).toEqual([
+      "draft_b",
+      "draft_a",
+    ])
+    const readViaPath = await dispatchStateRequest(req("draft-read", { path: "draft_a" }), d, tieDrafts)
+    expect(readViaPath.ok).toBe(true)
+
+    // 5. gate-check-mechanical: draft/chapter 正文超长 + 空白 genre 归一为 undefined
+    const huge = "字".repeat(MAX_MECHANICAL_GATE_TEXT_CHARS + 1)
+    const hugeDraftRes = await dispatchStateRequest(
+      req("gate-check-mechanical", { params: { draftId: "draft_big" } }),
+      d,
+      async () => [makeDraft({ id: "draft_big", content: huge })],
+    )
+    expect(hugeDraftRes.ok).toBe(false)
+
+    const hugeChapRes = await dispatchStateRequest(
+      req("gate-check-mechanical", { params: { chapter: 1 } }),
+      makeDeps({ readFileText: async () => huge }),
+      defaultFallbackDrafts,
+    )
+    expect(hugeChapRes.ok).toBe(false)
+
+    const gateSpy = vi.fn(async () => ({
+      verdict: "mechanical_pass_pending_semantic",
+      blockingGate: null,
+      workflowHint: "ok",
+    }) as unknown as MechanicalGateAnyReport)
+    const blankGenreRes = await dispatchStateRequest(
+      req("gate-check-mechanical", { params: { text: "短正文", genre: "   " } }),
+      makeDeps({ runMechanicalGate: gateSpy }),
+      defaultFallbackDrafts,
+    )
+    expect(blankGenreRes.ok).toBe(true)
+    expect(gateSpy).toHaveBeenCalledWith(expect.objectContaining({ genre: undefined }))
+
+    // 6. audit-longform-health 回调 loadStatus 覆盖匿名箭头函数
+    mockedFns.runAuditLongformHealth.mockImplementationOnce(
+      async (pp: string, _p: Record<string, unknown>, extra: { loadStatus: (path: string) => Promise<unknown> }) => {
+        const st = await extra.loadStatus(pp)
+        return { healthy: true, st }
+      },
+    )
+    const healthRes = await dispatchStateRequest(req("audit-longform-health"), d, defaultFallbackDrafts)
+    expect(healthRes.ok).toBe(true)
+
+    // 7. workflow-next / director-commit-phase 省略 params 且透传完整 directorCheckDeps + draft-record-review 无 callerProfile
+    const fullDirectorDeps: NonNullable<StateBridgeDeps["directorCheckDeps"]> = {
+      hasPersistedDirectorState: async () => true,
+      loadDirectorPersisted: async () => ({
+        fileVersion: 1,
+        state: createDirectorPipeline(),
+        ideaInput: { title: "t", genre: "g", coreConflict: "c" },
+      }),
+      loadWorldBlueprint: async () => null,
+      collectProjectSnapshot: async (_pp, idea) => ({
+        idea,
+        worldComplete: false,
+        protagonistNamed: false,
+        antagonistNamed: false,
+        frameworkChosen: false,
+        volumesPlanned: false,
+        firstChapterReady: false,
+      }),
+    }
+    mockedFns.runWorkflowNext.mockImplementationOnce(
+      async (pp: string, _p: Record<string, unknown>, extra: { loadStatus: (path: string) => Promise<unknown> }) => {
+        const st = await extra.loadStatus(pp)
+        return { step: "context", st }
+      },
+    )
+    const wfRes = await dispatchStateRequest(
+      req("workflow-next"),
+      makeDeps({ directorCheckDeps: fullDirectorDeps }),
+      defaultFallbackDrafts,
+    )
+    expect(wfRes.ok).toBe(true)
+    expect(mockedFns.runWorkflowNext).toHaveBeenCalledWith(
+      "/proj",
+      {},
+      expect.objectContaining({
+        hasPersistedDirectorState: fullDirectorDeps.hasPersistedDirectorState,
+        loadDirectorPersisted: fullDirectorDeps.loadDirectorPersisted,
+        loadWorldBlueprint: fullDirectorDeps.loadWorldBlueprint,
+        collectProjectSnapshot: fullDirectorDeps.collectProjectSnapshot,
+      }),
+    )
+
+    mockedFns.runDirectorCommitPhase.mockResolvedValueOnce({ committed: true })
+    const commitRes = await dispatchStateRequest(
+      req("director-commit-phase"),
+      makeDeps({ directorCheckDeps: fullDirectorDeps }),
+      defaultFallbackDrafts,
+    )
+    expect(commitRes.ok).toBe(true)
+    expect(mockedFns.runDirectorCommitPhase).toHaveBeenCalledWith(
+      "/proj",
+      {},
+      expect.objectContaining({
+        loadDirectorPersisted: fullDirectorDeps.loadDirectorPersisted,
+        loadWorldBlueprint: fullDirectorDeps.loadWorldBlueprint,
+        collectProjectSnapshot: fullDirectorDeps.collectProjectSnapshot,
+      }),
+    )
+
+    mockedFns.runDraftRecordReview.mockResolvedValueOnce({ recorded: true })
+    const revNoProfile = await dispatchStateRequest(
+      req("draft-record-review", { params: { draftId: "draft_01" } }),
+      d,
+      defaultFallbackDrafts,
+    )
+    expect(revNoProfile.ok).toBe(true)
+    const revCalls = mockedFns.runDraftRecordReview.mock.calls
+    const revOpts = revCalls[revCalls.length - 1]?.[2] as Record<string, unknown>
+    expect("callerProfile" in revOpts).toBe(false)
+  })
 })

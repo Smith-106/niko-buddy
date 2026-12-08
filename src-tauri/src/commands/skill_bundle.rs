@@ -1351,3 +1351,180 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod w28_coverage_tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-w28-skill-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[tokio::test]
+    async fn async_tauri_command_wrappers_full_lifecycle_and_errors() {
+        let src = TempDirGuard::new("src");
+        let skill_dir = src.path.join("demo-a");
+        fs::create_dir_all(skill_dir.join("assets")).expect("mkdir skill");
+        fs::write(
+            skill_dir.join("skill.md"),
+            b"---\nname: Demo\ndescription: Crisp prose guide\n---\n\n# Demo A\n\nKeep details sharp.\n",
+        )
+        .expect("write skill.md");
+        fs::write(
+            skill_dir.join("assets").join("ref.md"),
+            b"# Ref\n\nNotes.\n",
+        )
+        .expect("write ref.md");
+
+        let zip_dir = TempDirGuard::new("zip");
+        let bundle = zip_dir.path.join("demo-a.nbskill.zip");
+        let bundle_str = bundle.to_string_lossy().to_string();
+
+        // 1) skill_bundle_export
+        let exported = skill_bundle_export(
+            vec!["demo-a".to_string()],
+            src.path.to_string_lossy().to_string(),
+            bundle_str.clone(),
+        )
+        .await
+        .expect("export command ok");
+        assert!(format!("{exported:?}").contains("content_hash"));
+        assert!(serde_json::to_value(&exported).is_ok());
+        assert!(bundle.is_file());
+
+        // 2) skill_bundle_verify
+        let verified = skill_bundle_verify(bundle_str.clone())
+            .await
+            .expect("verify command ok");
+        assert!(verified.ok, "rejected={:?}", verified.rejected);
+        assert!(serde_json::to_value(&verified).is_ok());
+
+        // 3) skill_bundle_import (unconfirmed denied, confirmed succeeds)
+        let proj = TempDirGuard::new("proj");
+        let asset_root = proj.path.join("user-assets");
+        fs::create_dir_all(&asset_root).expect("mkdir user-assets");
+        let asset_root_str = asset_root.to_string_lossy().to_string();
+
+        assert!(
+            skill_bundle_import(bundle_str.clone(), asset_root_str.clone(), false)
+                .await
+                .is_err()
+        );
+        let imported = skill_bundle_import(bundle_str.clone(), asset_root_str.clone(), true)
+            .await
+            .expect("confirmed import command ok");
+        assert_eq!(imported.trust_level, "untrusted");
+        assert!(serde_json::to_value(&imported).is_ok());
+
+        // 4) skill_bundle_list_installed (before review)
+        let installed = skill_bundle_list_installed(asset_root_str.clone())
+            .await
+            .expect("list_installed command ok");
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].trust_level, "untrusted");
+        assert!(serde_json::to_value(&installed).is_ok());
+
+        // 5) skill_bundle_export_declarative_skill_md rejected while untrusted
+        let out_dir = TempDirGuard::new("out");
+        let skills_out = out_dir.path.join(".agents").join("skills");
+        let skills_out_str = skills_out.to_string_lossy().to_string();
+        assert!(skill_bundle_export_declarative_skill_md(
+            imported.installed_dir.clone(),
+            skills_out_str.clone(),
+            None,
+            None,
+        )
+        .await
+        .is_err());
+
+        // 6) skill_bundle_mark_reviewed (unconfirmed denied, confirmed succeeds)
+        assert!(skill_bundle_mark_reviewed(
+            imported.installed_dir.clone(),
+            true,
+            false,
+            Some("nope".to_string()),
+        )
+        .await
+        .is_err());
+
+        let reviewed = skill_bundle_mark_reviewed(
+            imported.installed_dir.clone(),
+            true,
+            true,
+            Some("w28 verified".to_string()),
+        )
+        .await
+        .expect("mark_reviewed command ok");
+        assert!(reviewed.ok);
+        assert_eq!(reviewed.trust_level, "reviewed");
+        assert!(serde_json::to_value(&reviewed).is_ok());
+
+        // 7) skill_bundle_export_declarative_skill_md succeeds + overwrite=Some(true)
+        let decl = skill_bundle_export_declarative_skill_md(
+            imported.installed_dir.clone(),
+            skills_out_str.clone(),
+            None,
+            Some(false),
+        )
+        .await
+        .expect("declarative export ok");
+        assert!(serde_json::to_value(&decl).is_ok());
+        assert!(format!("{decl:?}").contains("demo-a"));
+
+        let decl_overwrite = skill_bundle_export_declarative_skill_md(
+            imported.installed_dir.clone(),
+            skills_out_str.clone(),
+            Some("demo-a".to_string()),
+            Some(true),
+        )
+        .await
+        .expect("declarative overwrite ok");
+        assert_eq!(decl_overwrite.exported_skill_name, "demo-a");
+
+        // 8) Revoke review via async wrapper and confirm untrusted again
+        let revoked = skill_bundle_mark_reviewed(imported.installed_dir.clone(), false, true, None)
+            .await
+            .expect("revoke ok");
+        assert_eq!(revoked.trust_level, "untrusted");
+
+        let after_revoke = skill_bundle_list_installed(asset_root_str)
+            .await
+            .expect("list after revoke");
+        assert_eq!(after_revoke.len(), 1);
+        assert_eq!(after_revoke[0].trust_level, "untrusted");
+
+        // 9) Error propagation across wrappers on missing / out-of-scope paths
+        #[cfg(windows)]
+        let outside = r"C:\Windows\System32\nb-w28-skill-deny".to_string();
+        #[cfg(not(windows))]
+        let outside = "/etc/nb-w28-skill-deny".to_string();
+
+        assert!(
+            skill_bundle_export(vec!["demo-a".into()], outside.clone(), bundle_str)
+                .await
+                .is_err()
+        );
+        assert!(skill_bundle_verify(outside.clone()).await.is_err());
+        assert!(skill_bundle_list_installed(outside).await.is_err());
+    }
+}

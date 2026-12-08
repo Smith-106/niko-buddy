@@ -1325,3 +1325,283 @@ mod tests {
         state.stop_sync();
     }
 }
+
+#[cfg(test)]
+mod w28_coverage_tests {
+    use super::*;
+    use tokio::sync::Notify;
+
+    type DoneRecord = (String, Option<i32>, String);
+
+    #[derive(Clone, Default)]
+    struct MockCliEmitter {
+        data: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        done: Arc<std::sync::Mutex<Vec<DoneRecord>>>,
+        notify: Arc<Notify>,
+    }
+
+    impl CliEmitter for MockCliEmitter {
+        fn emit_data(&self, stream_id: &str, data: String) {
+            self.data
+                .lock()
+                .expect("data lock")
+                .push((stream_id.to_string(), data));
+        }
+
+        fn emit_done(&self, stream_id: &str, code: Option<i32>, stderr: String) {
+            self.done
+                .lock()
+                .expect("done lock")
+                .push((stream_id.to_string(), code, stderr));
+            self.notify.notify_waiters();
+        }
+    }
+
+    fn parse_msgs(v: serde_json::Value) -> Vec<ClaudeMessage> {
+        serde_json::from_value(v).expect("deserialize ClaudeMessage list")
+    }
+
+    #[test]
+    fn detect_result_serialize_cmd_setup_and_build_turns() {
+        let det = DetectResult {
+            installed: true,
+            version: Some("2.0.0".into()),
+            path: Some("/usr/local/bin/claude".into()),
+            model: Some("sonnet".into()),
+            error: None,
+        };
+        let json = serde_json::to_value(&det).expect("serialize DetectResult");
+        assert_eq!(json["installed"], true);
+        assert_eq!(json["version"], "2.0.0");
+
+        let mut cmd = Command::new("claude");
+        suppress_windows_console(&mut cmd);
+        configure_piped_isolated_cmd(&mut cmd);
+
+        // Empty and system-only conversations fail closed.
+        assert!(build_claude_cli_turns(&[])
+            .expect_err("empty rejected")
+            .contains("No user/assistant messages"));
+        let sys_only = parse_msgs(serde_json::json!([
+            { "role": "system", "content": "be concise" },
+            { "role": "tool", "content": "ignored role" }
+        ]));
+        assert!(build_claude_cli_turns(&sys_only).is_err());
+
+        // Multiple system messages merge into ONLY the first user turn (after assistant).
+        let mixed = parse_msgs(serde_json::json!([
+            { "role": "system", "content": "rule one" },
+            { "role": "system", "content": [
+                { "type": "text", "text": "rule two" },
+                { "type": "image", "mediaType": "image/png", "dataBase64": "ignored" }
+            ]},
+            { "role": "assistant", "content": "earlier reply" },
+            { "role": "user", "content": [
+                { "type": "text", "text": "first question" },
+                { "type": "image", "mediaType": "image/png", "dataBase64": "kept" }
+            ]},
+            { "role": "user", "content": "second question" }
+        ]));
+        let (turns, mode) = build_claude_cli_turns(&mixed).expect("valid turns");
+        assert_eq!(mode, ClaudeCliInputMode::StreamJson);
+        assert_eq!(turns.len(), 3);
+        assert_eq!(turns[0].0, "assistant");
+        assert_eq!(turns[0].1.len(), 1);
+        assert_eq!(turns[1].0, "user");
+        assert_eq!(turns[1].1.len(), 3);
+        assert_eq!(turns[1].1[0]["text"], "rule one\n\nrule two\n\n");
+        assert_eq!(turns[2].0, "user");
+        assert_eq!(turns[2].1.len(), 1);
+
+        // User message without system preamble keeps content blocks unmodified.
+        let no_sys = parse_msgs(serde_json::json!([
+            { "role": "user", "content": "hello" }
+        ]));
+        let (turns_plain, _) = build_claude_cli_turns(&no_sys).expect("plain turn");
+        assert_eq!(turns_plain.len(), 1);
+        assert_eq!(turns_plain[0].1.len(), 1);
+    }
+
+    #[test]
+    fn emit_claude_cli_done_covers_timeout_truncation_and_overflow_branches() {
+        let em = MockCliEmitter::default();
+
+        // 1) Normal clean exit.
+        emit_claude_cli_done(
+            &em,
+            "s-ok",
+            String::new(),
+            &AtomicBool::new(false),
+            false,
+            Some(0),
+        );
+        // 2) Timeout with empty stderr -> code -1, no leading newline.
+        emit_claude_cli_done(
+            &em,
+            "s-to-empty",
+            String::new(),
+            &AtomicBool::new(true),
+            false,
+            Some(0),
+        );
+        // 3) Timeout with existing stderr + stdout overflow -> both notices separated by newline.
+        emit_claude_cli_done(
+            &em,
+            "s-to-ovf",
+            "existing err".to_string(),
+            &AtomicBool::new(true),
+            true,
+            Some(0),
+        );
+        // 4) Non-timeout stderr at limit -> [stderr truncated].
+        let full_stderr = "e".repeat(CLAUDE_STDERR_LIMIT_BYTES);
+        emit_claude_cli_done(
+            &em,
+            "s-trunc",
+            full_stderr,
+            &AtomicBool::new(false),
+            false,
+            Some(2),
+        );
+        // 5) Stdout overflow with empty stderr.
+        emit_claude_cli_done(
+            &em,
+            "s-ovf-empty",
+            String::new(),
+            &AtomicBool::new(false),
+            true,
+            None,
+        );
+
+        let done = em.done.lock().expect("done lock").clone();
+        assert_eq!(done.len(), 5);
+        assert_eq!(done[0], ("s-ok".into(), Some(0), String::new()));
+        assert_eq!(done[1].1, Some(-1));
+        assert!(!done[1].2.starts_with('\n'));
+        assert!(done[1].2.contains("produced no output"));
+        assert_eq!(done[2].1, Some(-1));
+        assert!(done[2].2.starts_with("existing err\n"));
+        assert!(done[2].2.contains("stdout-buffer-overflow"));
+        assert_eq!(done[3].1, Some(2));
+        assert!(done[3].2.ends_with("\n[stderr truncated]"));
+        assert_eq!(done[4].1, None);
+        assert!(done[4].2.starts_with("stdout-buffer-overflow"));
+    }
+
+    #[tokio::test]
+    async fn output_task_streams_stdout_batches_stderr_events_and_invalid_utf8() {
+        let state = ClaudeCliState::default();
+        let em = MockCliEmitter::default();
+        let (mut out_w, out_r) = tokio::io::duplex(65_536);
+        let (mut err_w, err_r) = tokio::io::duplex(4_096);
+        let saw_output = Arc::new(AtomicBool::new(false));
+        let timed_out = Arc::new(AtomicBool::new(false));
+
+        let big = "z".repeat(9_000);
+        let writer = tokio::spawn(async move {
+            out_w
+                .write_all(format!("{big}\ntail\n").as_bytes())
+                .await
+                .expect("write out");
+            drop(out_w);
+            err_w.write_all(b"warn line\n").await.expect("write err");
+            drop(err_w);
+        });
+
+        let notified = em.notify.notified();
+        spawn_claude_output_task(
+            &state,
+            em.clone(),
+            "c-stream".to_string(),
+            out_r,
+            err_r,
+            Arc::clone(&saw_output),
+            timed_out,
+        );
+        writer.await.expect("writer join");
+        tokio::time::timeout(Duration::from_secs(5), notified)
+            .await
+            .expect("done");
+
+        assert!(saw_output.load(Ordering::SeqCst));
+        let data = em.data.lock().expect("data").clone();
+        assert!(data
+            .iter()
+            .any(|(_, d)| d.contains("\"type\":\"stderr\"") && d.contains("warn line")));
+        assert!(data.iter().any(|(_, d)| d.contains("tail")));
+        let done = em.done.lock().expect("done").clone();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].1, None);
+        assert_eq!(done[0].2, "warn line\n");
+
+        // Invalid UTF-8 on stdout triggers read-error break cleanly; timed_out yields code -1.
+        let em2 = MockCliEmitter::default();
+        let (mut out_w2, out_r2) = tokio::io::duplex(64);
+        let (err_w2, err_r2) = tokio::io::duplex(64);
+        out_w2.write_all(&[0xff, 0xfe, b'\n']).await.expect("bad");
+        drop(out_w2);
+        drop(err_w2);
+        let n2 = em2.notify.notified();
+        spawn_claude_output_task(
+            &state,
+            em2.clone(),
+            "c-bad-utf8".to_string(),
+            out_r2,
+            err_r2,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(true)),
+        );
+        tokio::time::timeout(Duration::from_secs(5), n2)
+            .await
+            .expect("done 2");
+        let done2 = em2.done.lock().expect("done2").clone();
+        assert_eq!(done2[0].1, Some(-1));
+        assert!(done2[0].2.contains("produced no output"));
+    }
+
+    #[tokio::test]
+    async fn kill_terminate_empty_spawn_timeout_task_stop_sync_and_locked_detect() {
+        let state = ClaudeCliState::default();
+        do_claude_cli_kill(&state, "absent").await.expect("kill ok");
+        do_claude_cli_terminate(&state, "absent")
+            .await
+            .expect("terminate ok");
+
+        // Spawn startup watchdog task and yield once (cancelled on runtime teardown).
+        let saw = Arc::new(AtomicBool::new(true));
+        let hit = Arc::new(AtomicBool::new(false));
+        spawn_claude_startup_timeout_task(&state, "absent", &saw, &hit);
+        tokio::task::yield_now().await;
+
+        // System-only spawn fails at build_claude_cli_turns before find_claude_command.
+        let unique_model = format!("w28-c-{}", uuid::Uuid::new_v4().simple());
+        let err = do_claude_cli_spawn(
+            &state,
+            MockCliEmitter::default(),
+            ClaudeCliSpawnParams {
+                stream_id: "s-sys-only".to_string(),
+                model: unique_model,
+                messages: parse_msgs(
+                    serde_json::json!([{ "role": "system", "content": "only sys" }]),
+                ),
+                isolate_local_config: false,
+                json_schema: None,
+                retry_attempt: 0,
+            },
+        )
+        .await
+        .expect_err("system-only spawn rejected");
+        assert!(err.contains("No user/assistant messages"), "{err}");
+
+        // Holding mutex locks covers non-blocking try_lock Err branches in stop_sync.
+        let _j = state.jobs.lock().await;
+        let _c = state.children.lock().await;
+        state.stop_sync();
+        drop(_c);
+        drop(_j);
+
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let locked_err = claude_cli_detect().await.err().expect("locked denies");
+        assert!(!locked_err.is_empty());
+    }
+}

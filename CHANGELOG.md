@@ -18,10 +18,20 @@
   - 拆分 `src-tauri/src/commands/antigravity_acp.rs`（`3,936L -> 562L` 生产代码）为 `antigravity_acp_{types,sanitize,protocol,demux,session}.rs`，5 个超长函数全部收敛至 `<= 118L`。
   - 拆分 `src-tauri/src/commands/sync_target.rs`（`3,098L -> 1,139L`）为 `sync_target_{webdav,github,local,config}.rs`，并将 `pull_verified`（`231L`）拆分为 `stage_verified_pull_blocks` / `prepare_pull_commit_dir` / `record_pull_commit_outcome` / `commit_refused_pull` / `commit_pull_decision`（保持远端快照/冲突 manifest 单写者静态路径可追踪性与零 `file_sync` 引用不变量）；同步拆分 `writer_plugin_templates.rs` 并收敛 `writer_plugin.rs`（`830L`）、`file_sync.rs`（`1,147L`，纯路径/JSON 辅助迁入 `file_sync_watch.rs`）、`antigravity_subagent.rs`（`1,176L`）。
   - 严格单调收紧 `scripts/size-ratchet-baseline.json`（`38 文件 / 315 函数 -> 28 文件 / 297 函数`，消除全部 `> 2,500L` 超大文件），并同步 `CLAUDE.md` 文件锚点表与模块化索引。
+- **质量治理与多波次模块化/覆盖率/性能门禁收口（Wave 22–28）**：
+  - **体积与 `v8 ignore` 棘轮压降（W24 / W27）**：全仓 `> 1200L` 超限文件清零（`files: 0`）；`> 150L` 超限函数由 `212` 连续压降至 `177`（W24）与 **`140`**（W27，最大函数 `797L -> 683L`，并外提 `antigravity-acp-action-helpers.ts` 与 `accept-draft-training-rules.ts`，保持 `.novel/post-accept-proposals.json` 单一写入口在 `accept-draft-with-ingest.ts`）；`v8 ignore` 指令由 `741` 压降至 `647`（W24）与 **`553`**（W27，覆盖 `257` 文件，净 `-188`）。
+  - **TS 与 Rust 覆盖率基线跃升（W22 / W25 / W28）**：
+    - TS 覆盖率（不降低 `vite.config.ts` `99.9/97/99.5/99.9` 目标阈值）：W25 新增 30 份测试将基线收紧至 `97.59% / 93.06% / 98.36% / 98.34%`；W28 新增 36 份并扩充 7 份 `*.coverage.spec.ts(x)`（零生产改动、零新增 `v8 ignore`），将 `scripts/coverage-baseline.json` 单调收紧至 **`S=98.27% (104838/106673) / B=94.76% (78296/82623, 较 W27 +1382 分支) / F=98.82% (21735/21994) / L=98.83% (92384/93473)`**，全仓单文件最大未覆盖分支数降至 `27B`。
+    - Rust LLVM 覆盖率：W22 退出 bootstrap 建立实测基线（`83.49% L / 71.01% F / 84.77% R`，CI 启用 `--fail-on-bootstrap`）；W28 为 9 个低覆盖命令模块补充 `35` 条离线 `#[cfg(test)]` 单测（含 `vectorstore_ann.rs` 34 目录 LRU 淘汰实测），经 `rustc 1.95.0 + LLVM 22.1.8` 实测收紧 `scripts/rust-coverage-baseline.json` 至 **`L=85.50% (79895/93444) / F=73.57% (6511/8850, +2.56pp) / R=86.61% (127619/147350)`**。
+  - **检索治理、性能堆门槛与 i18n / WCAG 无障碍加固（W22 / W23 / W24 / W26）**：打通跨题材过滤、`craft` 规则注入、POV 解析与 hapax-bigram (`corpusDf < 2`) PRF（`eval:gov:gate` `110/110`，`canon_violation_rate=0`）；在 `bench-perf-node.mjs` 强制 `maxHeapDeltaMb` 门控与可选 `gc()` 预清理并收紧 Node/Rust 性能基线；持续迁移 UI 硬编码 CJK 至 i18n（`ANCHOR_FILES` 扩至 `52`，`MAX_CJK_COMPONENT_FILES` 收紧至 `184`，`zh/en.json` `5931/5931` 键与插值完全对齐）；升级 `ui-audit-walk.spec.ts` 至 4 主题 Axe 审计并修复 `.deep-blue` / `.eye-care` 与 `ConfirmGateDialog` 对比度。
+  - **文档与台账同步（W22 / W26 / W28）**：同步 `CLAUDE.md`、`docs/p0/gov-seed/README.md`、`docs-site/src/content/docs/features/settings.md`、`docs/history/execution-view-log.md` 与 `docs/unreachable-branch-ledger.md`。
 
 ### Fixed
 
 - **修复 `reference_pack.rs` 测试临时目录并发碰撞**：`temp_pack_path` 引入 `uuid::Uuid::new_v4().simple()` 后缀避免同进程并发竞争。
+- **静默异常捕获治理与防幽灵锚点加固（W23 / W26 / W27 / W28）**：引入 AST 级 `check-silent-catch.mjs` 棘轮（接入 `consistency #23`），将全仓静默捕获由 `1027` 收敛至 **`805`**（`333` 文件），移除 2 个幽灵路径并新增磁盘存在校验（`runSilentCatchCheck` 及 `--write-baseline` 双重拦截），零容忍锚点扩编至 **`84`** 个（全部在盘）。
+- **清零全仓 `react-hooks/exhaustive-deps` 豁免（W25 / W26）**：移除残余全部 9 处（W25 `6` 处 + W26 `3` 处）`eslint-disable` 注释，保持无过期闭包与无渲染循环。
+- **统一检索 POV 屏蔽、Rust `panic_guard` 与连接缓存上限（W26）**：在 `searchRelevantContentUnified` 接入 `filterCanonHitsWithPovMask`（保持 `dualKbRoutingEnabled: false` 默认值）；将 `sync_target.rs` 全部 `9/9` 异步命令的前置锁/路径校验纳入 `panic_guard::run_guarded_async`（`179/179` 全覆盖）；为 `vectorstore_ann::DB_CONN_CACHE` 增设 `MAX_DB_CONN_CACHE_ENTRIES=32` 的 `AtomicU64` LRU 淘汰；修复 `zh.json` `bindAndAdd` 双空格与 `bookAnalysis.viewer.aliasSeparator` 本地化分隔符（W27）。
 
 ## [2.41.0] - 2026-12-05
 

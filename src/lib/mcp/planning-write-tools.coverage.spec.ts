@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { WorldBlueprint } from "@/lib/novel/canon"
+import type { BookRules } from "@/lib/novel/canon"
 import { createDirectorPipeline } from "@/lib/novel/director"
 import { createEmptyForeshadowingStore, type ForeshadowingStore } from "@/lib/novel/memory"
 import { createEmptySubplotBoardStore, type SubplotBoardStore } from "@/lib/novel/canon"
@@ -304,7 +304,149 @@ describe("planning-write-tools — book rules, compass, foreshadowing & subplot 
     expect(sp3.item.progress).toEqual(["节点1", "节点2"])
 
     await expect(runSubplotUpsert("/proj-sp", { id: "missing_sp" })).rejects.toThrow("必须提供 `title`")
-    const worldBp: WorldBlueprint | null = null
-    expect(worldBp).toBeNull()
+  })
+
+  it("W28: 补齐 loadWorldBlueprint 降级、book-rules replace/merge 全组合、伏笔与支线可选字段更新分支", async () => {
+    // 1. runDirectorCommitPhase: loadWorldBlueprint 抛错时降级返回 null
+    const st = createDirectorPipeline()
+    const commitFallback = await runDirectorCommitPhase(
+      "/proj-bp-fail",
+      { idea: { title: "书名", genre: "悬疑", coreConflict: "冲突" } },
+      {
+        withLock: async (_pp, fn) => fn(),
+        loadDirectorPersisted: async () => ({
+          fileVersion: 1,
+          state: st,
+          ideaInput: { title: "书名", genre: "悬疑", coreConflict: "冲突" },
+        }),
+        saveDirectorPersisted: async () => {},
+        loadWorldBlueprint: async () => {
+          throw new Error("bp corrupt")
+        },
+        collectProjectSnapshot: async (_pp, idea) => ({
+          idea,
+          worldComplete: false,
+          protagonistNamed: false,
+          antagonistNamed: false,
+          frameworkChosen: false,
+          volumesPlanned: false,
+          firstChapterReady: false,
+        }),
+      },
+    )
+    expect(commitFallback.projectPath).toBe("/proj-bp-fail")
+
+    // 2. runRulesUpsertBookRules: base.version 缺失时回退 "1.0"
+    let savedRules: BookRules | null = null
+    const versionFallback = await runRulesUpsertBookRules(
+      "/proj-rules-v",
+      { prohibitions: ["规则1"] },
+      {
+        withLock: async (_pp, fn) => fn(),
+        loadBookRules: async () => ({ prohibitions: [], allowedDeviations: [] }) as unknown as BookRules,
+        saveBookRules: async (_pp, rules) => {
+          savedRules = rules
+        },
+      },
+    )
+    expect(versionFallback.rules.version).toBe("1.0")
+    expect(savedRules).not.toBeNull()
+
+    // 3. runRulesUpsertBookRules: replace 模式覆盖并省略子数组/period/region
+    const replaced = await runRulesUpsertBookRules("/proj-rules-w28", {
+      mode: "replace",
+      prohibitions: ["禁项A"],
+      allowedDeviations: ["允许A"],
+      protagonist: { name: "沈砚" },
+      genreLock: { primary: "科幻" },
+      eraConstraints: { enabled: true },
+    })
+    expect(replaced.mode).toBe("replace")
+    expect(replaced.rules.prohibitions).toEqual(["禁项A"])
+    expect(replaced.rules.allowedDeviations).toEqual(["允许A"])
+    expect(replaced.rules.protagonist).toEqual({
+      name: "沈砚",
+      personalityLock: [],
+      behavioralConstraints: [],
+    })
+    expect(replaced.rules.genreLock).toEqual({ primary: "科幻", forbidden: [] })
+    expect(replaced.rules.eraConstraints).toEqual({ enabled: true, anachronismTerms: [] })
+
+    // 4. runRulesUpsertBookRules: merge 模式合并既有子数组
+    const seeded = await runRulesUpsertBookRules("/proj-rules-w28", {
+      mode: "replace",
+      prohibitions: ["禁项A"],
+      protagonist: { name: "沈砚", personalityLock: ["冷静"], behavioralConstraints: ["守信"] },
+      genreLock: { primary: "科幻", forbidden: ["修仙"] },
+      eraConstraints: { enabled: true, anachronismTerms: ["马车"], region: "北平" },
+    })
+    expect(seeded.rules.eraConstraints?.region).toBe("北平")
+
+    const mergedArrays = await runRulesUpsertBookRules("/proj-rules-w28", {
+      mode: "merge",
+      protagonist: { name: "沈砚", personalityLock: ["冷静", "敏锐"], behavioralConstraints: ["不背叛"] },
+      genreLock: { primary: "科幻", forbidden: ["系统流"] },
+      eraConstraints: { enabled: true, anachronismTerms: ["飞剑"] },
+    })
+    expect(mergedArrays.rules.protagonist?.personalityLock).toEqual(["冷静", "敏锐"])
+    expect(mergedArrays.rules.protagonist?.behavioralConstraints).toEqual(["守信", "不背叛"])
+    expect(mergedArrays.rules.genreLock?.forbidden).toEqual(["修仙", "系统流"])
+    expect(mergedArrays.rules.eraConstraints?.anachronismTerms).toEqual(["马车", "飞剑"])
+    expect(mergedArrays.rules.eraConstraints?.region).toBe("北平")
+
+    // 5. runRulesUpsertBookRules: merge 模式省略子数组（继承 prev）与省略 eraConstraints（无 period 有 region）
+    const mergedPreserve = await runRulesUpsertBookRules("/proj-rules-w28", {
+      mode: "merge",
+      protagonist: { name: "沈砚" },
+      genreLock: { primary: "科幻" },
+    })
+    expect(mergedPreserve.rules.protagonist?.personalityLock).toEqual(["冷静", "敏锐"])
+    expect(mergedPreserve.rules.genreLock?.forbidden).toEqual(["修仙", "系统流"])
+    expect(mergedPreserve.rules.eraConstraints?.period).toBeUndefined()
+    expect(mergedPreserve.rules.eraConstraints?.region).toBe("北平")
+
+    const mergedEraNoTerms = await runRulesUpsertBookRules("/proj-rules-w28", {
+      mode: "merge",
+      eraConstraints: { enabled: false },
+    })
+    expect(mergedEraNoTerms.rules.eraConstraints?.anachronismTerms).toEqual(["马车", "飞剑"])
+
+    // 6. runForeshadowingUpsert: 新建带 resolvedChapter + 更新省略 status
+    const fsCreated = await runForeshadowingUpsert("/proj-fs-w28", {
+      name: "断剑",
+      status: "resolved",
+      plantedChapter: 1,
+      resolvedChapter: 6,
+    })
+    expect(fsCreated.item.resolvedChapter).toBe(6)
+    const fsUpdated = await runForeshadowingUpsert("/proj-fs-w28", {
+      id: fsCreated.item.id,
+      notes: "补充备注",
+    })
+    expect(fsUpdated.item.status).toBe("resolved")
+    expect(fsUpdated.item.notes).toBe("补充备注")
+
+    // 7. runSubplotUpsert: 无可选章号字段的更新 + 显式覆盖 progress/targetResolutionChapter/abandoned
+    const spMinimal = await runSubplotUpsert("/proj-sp-w28", {
+      title: "暗巷交易",
+      startChapter: 1,
+    })
+    const spKeepEmpty = await runSubplotUpsert("/proj-sp-w28", {
+      id: spMinimal.item.id,
+      notes: "暂无进展",
+    })
+    expect(spKeepEmpty.item.resolvedChapter).toBeUndefined()
+    expect(spKeepEmpty.item.lastSeenChapter).toBeUndefined()
+    expect(spKeepEmpty.item.targetResolutionChapter).toBeUndefined()
+
+    const spOverride = await runSubplotUpsert("/proj-sp-w28", {
+      id: spMinimal.item.id,
+      progress: ["初遇线人"],
+      targetResolutionChapter: 18,
+      abandoned: true,
+    })
+    expect(spOverride.item.progress).toEqual(["初遇线人"])
+    expect(spOverride.item.targetResolutionChapter).toBe(18)
+    expect(spOverride.item.abandoned).toBe(true)
   })
 })

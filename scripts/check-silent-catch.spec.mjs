@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest"
-import { resolve } from "node:path"
+import { describe, expect, it, vi } from "vitest"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 import {
   inspectSourceSilentCatches,
   isSilentCatchTargetFile,
+  main,
   runSilentCatchCheck,
   validateSilentCatchRatchet,
 } from "./check-silent-catch.mjs"
@@ -134,15 +137,29 @@ describe("check-silent-catch (R6-A05)", () => {
     expect(improved.decreased.length).toBe(3)
   })
 
-  it("passes on the live repository with 80 zero-catch anchor files", () => {
+  it("passes on the live repository with 84 zero-catch anchor files", () => {
     const report = runSilentCatchCheck(ROOT)
     expect(report.ok, report.details.join("\n")).toBe(true)
-    expect(report.summary.anchorCount).toBe(80)
+    expect(report.summary.anchorCount).toBe(84)
   })
 
   it("fails when a zero-catch anchor file path does not exist on disk (ghost path)", () => {
     const report = runSilentCatchCheck(ROOT, undefined, new Set(["src/does-not-exist-ghost.ts"]))
     expect(report.ok).toBe(false)
     expect(report.details.some((d) => d.includes("幽灵路径") && d.includes("src/does-not-exist-ghost.ts"))).toBe(true)
+  })
+
+  it("refuses --write-baseline when a zero-catch anchor path does not exist on disk", () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "silent-catch-ghost-"))
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const code = main(["--write-baseline"], tempRoot, new Set(["src/does-not-exist-ghost.ts"]))
+      expect(code).toBe(1)
+      expect(existsSync(join(tempRoot, "scripts/silent-catch-baseline.json"))).toBe(false)
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("幽灵路径"))
+    } finally {
+      errSpy.mockRestore()
+      rmSync(tempRoot, { recursive: true, force: true })
+    }
   })
 })

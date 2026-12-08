@@ -106,6 +106,10 @@ export const SILENT_CATCH_ZERO_ANCHOR_FILES = new Set([
   "src/lib/mcp/transport/json-rpc.ts",
   "src/lib/mcp/transport/remote.ts",
   "src/lib/mcp/transport/stdio.ts",
+  "src/components/novel/use-antigravity-acp-actions.ts",
+  "src/components/novel/antigravity-acp-action-helpers.ts",
+  "src/components/novel/chapter-selection-panel.tsx",
+  "src/lib/novel/accept-draft-training-rules.ts",
 ])
 
 const OBSERVABLE_CALL_RE =
@@ -351,10 +355,7 @@ export function runSilentCatchCheck(
     }
   }
 
-  const missingAnchorDetails = [...anchorFiles]
-    .sort()
-    .filter((anchor) => !existsSync(join(rootDir, anchor)))
-    .map((anchor) => `零容忍锚点文件不存在（幽灵路径）: ${anchor}`)
+  const missingAnchorDetails = findMissingAnchorDetails(rootDir, anchorFiles)
 
   const baseline = JSON.parse(readFileSync(baselinePath, "utf8"))
   const actual = measureSilentCatches(rootDir)
@@ -376,6 +377,13 @@ export function runSilentCatchCheck(
   }
 }
 
+export function findMissingAnchorDetails(rootDir, anchorFiles = SILENT_CATCH_ZERO_ANCHOR_FILES) {
+  return [...anchorFiles]
+    .sort()
+    .filter((anchor) => !existsSync(join(rootDir, anchor)))
+    .map((anchor) => `零容忍锚点文件不存在（幽灵路径）: ${anchor}`)
+}
+
 export function buildSilentCatchBaselinePayload(measured, anchorFiles = SILENT_CATCH_ZERO_ANCHOR_FILES) {
   return {
     version: 1,
@@ -386,16 +394,27 @@ export function buildSilentCatchBaselinePayload(measured, anchorFiles = SILENT_C
   }
 }
 
-export function main(argv = process.argv.slice(2), rootDir = ROOT) {
+export function main(
+  argv = process.argv.slice(2),
+  rootDir = ROOT,
+  anchorFiles = SILENT_CATCH_ZERO_ANCHOR_FILES,
+) {
   const baselinePath = join(rootDir, BASELINE_REL_PATH)
 
   if (argv.includes("--write-baseline")) {
+    const missingAnchorDetails = findMissingAnchorDetails(rootDir, anchorFiles)
+    if (missingAnchorDetails.length > 0) {
+      for (const line of missingAnchorDetails) console.error(`[silent-catch-ratchet] FAIL: ${line}`)
+      console.error("[silent-catch-ratchet] 拒绝写入基线：检测到不存在的幽灵零容忍锚点路径。")
+      return 1
+    }
+
     const allowDirtyAnchors = argv.includes("--allow-dirty-anchors")
     const actual = measureSilentCatches(rootDir)
 
     if (!allowDirtyAnchors) {
       const anchorViolations = []
-      for (const anchor of [...SILENT_CATCH_ZERO_ANCHOR_FILES].sort()) {
+      for (const anchor of [...anchorFiles].sort()) {
         const count = actual.files[anchor] ?? 0
         if (count > 0) anchorViolations.push(`${anchor} (${count})`)
       }
@@ -409,7 +428,7 @@ export function main(argv = process.argv.slice(2), rootDir = ROOT) {
 
     if (existsSync(baselinePath)) {
       const existing = JSON.parse(readFileSync(baselinePath, "utf8"))
-      const anchorSet = allowDirtyAnchors ? new Set() : SILENT_CATCH_ZERO_ANCHOR_FILES
+      const anchorSet = allowDirtyAnchors ? new Set() : anchorFiles
       const validation = validateSilentCatchRatchet(actual, existing, anchorSet)
       if (!validation.ok) {
         for (const line of validation.details) console.error(`[silent-catch-ratchet] FAIL: ${line}`)
@@ -418,7 +437,7 @@ export function main(argv = process.argv.slice(2), rootDir = ROOT) {
       }
     }
 
-    const payload = buildSilentCatchBaselinePayload(actual)
+    const payload = buildSilentCatchBaselinePayload(actual, anchorFiles)
     mkdirSync(dirname(baselinePath), { recursive: true })
     writeFileSync(baselinePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8")
     console.log(

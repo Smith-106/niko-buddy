@@ -1020,3 +1020,281 @@ mod tests {
         state.stop_sync();
     }
 }
+
+#[cfg(test)]
+mod w28_coverage_tests {
+    use super::*;
+    use std::path::PathBuf;
+    use tokio::net::TcpListener;
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-w28-cursor-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn dtos_serialize_and_url_helpers_cover_error_and_default_branches() {
+        let det = DetectResult {
+            installed: false,
+            version: None,
+            path: Some("/usr/bin/agent".into()),
+            model: None,
+            error: Some("missing".into()),
+        };
+        let det_json = serde_json::to_value(&det).expect("serialize DetectResult");
+        assert_eq!(det_json["installed"], false);
+        assert_eq!(det_json["error"], "missing");
+
+        let status = ProxyStatus {
+            healthy: true,
+            base_url: base_url_for_port(9876),
+            managed: true,
+            error: None,
+        };
+        assert_eq!(status.base_url, "http://127.0.0.1:9876");
+        let st_json = serde_json::to_value(&status).expect("serialize ProxyStatus");
+        assert_eq!(st_json["healthy"], true);
+        assert_eq!(st_json["managed"], true);
+
+        assert_eq!(
+            normalize_proxy_base(Some("  http://127.0.0.1:8765/V1///  ".into())),
+            "http://127.0.0.1:8765"
+        );
+        assert_eq!(
+            normalize_proxy_base(Some("http://127.0.0.1:8765/api".into())),
+            "http://127.0.0.1:8765/api"
+        );
+
+        let (h1, p1, path1) = parse_http_url("http://127.0.0.1").expect("default port 80");
+        assert_eq!((h1.as_str(), p1, path1.as_str()), ("127.0.0.1", 80, "/"));
+        let (h2, p2, path2) =
+            parse_http_url("  http://localhost:9000/v1/health  ").expect("custom path");
+        assert_eq!(
+            (h2.as_str(), p2, path2.as_str()),
+            ("localhost", 9000, "/v1/health")
+        );
+        assert!(parse_http_url("https://127.0.0.1:8765")
+            .expect_err("https rejected")
+            .contains("http://"));
+        assert!(parse_http_url("ftp://127.0.0.1:8765")
+            .expect_err("non-http rejected")
+            .contains("Invalid proxy base URL"));
+        assert!(parse_http_url("http://127.0.0.1:notaport")
+            .expect_err("bad port rejected")
+            .contains("Invalid port"));
+
+        let mut cmd = Command::new("agent");
+        suppress_windows_console(&mut cmd);
+        apply_cursor_auth_env(&mut cmd);
+        let envs: Vec<(String, Option<String>)> = cmd
+            .as_std()
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(envs
+            .iter()
+            .any(|(k, v)| k == "AGENT_CLI_CREDENTIAL_STORE" && v.is_some()));
+        for proxy_key in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ] {
+            assert!(
+                envs.iter().any(|(k, v)| {
+                    v.is_none()
+                        && if cfg!(windows) {
+                            k.eq_ignore_ascii_case(proxy_key)
+                        } else {
+                            k == proxy_key
+                        }
+                }),
+                "expected {proxy_key} removed"
+            );
+        }
+        assert_eq!(shell_quote("plain"), "'plain'");
+        assert_eq!(shell_quote("a'b"), "'a'\"'\"'b'");
+    }
+
+    #[test]
+    fn rc_parser_auth_cache_expiry_and_proxy_version_edge_cases() {
+        let tmp = TempDirGuard::new("rc");
+        assert_eq!(read_export_from_rc(&tmp.path.join("missing"), "K"), None);
+
+        let rc = tmp.path.join(".profile");
+        std::fs::write(
+            &rc,
+            "\n# comment\nPLAIN_KEY='single_val'\nexport DOUBLE_KEY=\"double_val\"\nexport EMPTY_KEY=\"\"\n",
+        )
+        .expect("write rc");
+        assert_eq!(
+            read_export_from_rc(&rc, "PLAIN_KEY").as_deref(),
+            Some("single_val")
+        );
+        assert_eq!(
+            read_export_from_rc(&rc, "DOUBLE_KEY").as_deref(),
+            Some("double_val")
+        );
+        assert_eq!(read_export_from_rc(&rc, "EMPTY_KEY"), None);
+        assert_eq!(read_export_from_rc(&rc, "UNKNOWN"), None);
+
+        assert_eq!(
+            read_nonempty_env(&["NB_W28_DEFINITELY_UNSET_ENV_VAR_999"]),
+            None
+        );
+
+        // Passive read-only user file helpers (no panic, exercises uncached + cached paths).
+        let _ = read_cursor_api_key_uncached();
+        let _ = read_credential_store_uncached();
+        let _ = read_cursor_api_key_from_user_files();
+        let _ = read_agent_credential_store_from_user_files();
+
+        // Expired cache entry triggers overwrite branch.
+        let cache = std::sync::OnceLock::new();
+        if let Some(expired) =
+            std::time::Instant::now().checked_sub(AUTH_CACHE_TTL + Duration::from_secs(5))
+        {
+            let _ = cache.set(std::sync::Mutex::new(AuthCacheEntry {
+                value: Some("stale".into()),
+                fetched: expired,
+            }));
+            let refreshed = read_cached_user_auth(&cache, || Some("fresh".into()));
+            assert_eq!(refreshed.as_deref(), Some("fresh"));
+        }
+
+        // Ancestor package.json walk, wrong package name, invalid JSON, missing version.
+        let pkg = tmp.path.join("pkg");
+        let dist = pkg.join("dist");
+        std::fs::create_dir_all(&dist).expect("mkdir");
+        let cli = dist.join("cli.js");
+        std::fs::write(&cli, b"// js").expect("write cli");
+
+        std::fs::write(pkg.join("package.json"), "{bad json").expect("write bad json");
+        assert_eq!(installed_proxy_version(&cli), None);
+
+        std::fs::write(
+            pkg.join("package.json"),
+            r#"{"name":"other-pkg","version":"1.7.0"}"#,
+        )
+        .expect("write other pkg");
+        assert_eq!(installed_proxy_version(&cli), None);
+
+        std::fs::write(pkg.join("package.json"), r#"{"name":"cursor-api-proxy"}"#)
+            .expect("write missing version");
+        assert_eq!(installed_proxy_version(&cli), None);
+
+        std::fs::write(
+            pkg.join("package.json"),
+            r#"{"name":"cursor-api-proxy","version":"1.7.0"}"#,
+        )
+        .expect("write valid pkg");
+        assert_eq!(installed_proxy_version(&cli).as_deref(), Some("1.7.0"));
+
+        // choose_proxy_launcher with path_bin=None and npx=Some.
+        let npx = PathBuf::from("/usr/bin/npx");
+        let (chosen, args) = choose_proxy_launcher(None, Some(npx.clone())).expect("npx fallback");
+        assert_eq!(chosen, npx);
+        assert_eq!(args, cursor_proxy_npx_args());
+    }
+
+    #[tokio::test]
+    async fn loopback_http_health_checks_and_wait_until_healthy() {
+        // Invalid URL fails before connecting.
+        assert!(http_get_status("https://127.0.0.1:1", "/health")
+            .await
+            .is_err());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let base = base_url_for_port(port);
+
+        let server = tokio::spawn(async move {
+            let responses = [
+                Some("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
+                Some("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
+                Some("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"),
+                Some("NOT_A_VALID_STATUS\r\n"),
+                None, // immediate EOF
+                Some("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"),
+                Some("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
+            ];
+            for resp in responses {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut req_buf = [0u8; 512];
+                let _ = socket.read(&mut req_buf).await;
+                if let Some(payload) = resp {
+                    let _ = socket.write_all(payload.as_bytes()).await;
+                }
+            }
+        });
+
+        assert_eq!(http_get_status(&base, "/health").await.expect("200"), 200);
+        assert_eq!(
+            http_get_status(&base, "health")
+                .await
+                .expect("no slash 200"),
+            200
+        );
+        assert!(!ping_health(&base).await);
+        assert!(http_get_status(&base, "/health")
+            .await
+            .expect_err("malformed status")
+            .contains("unexpected health response"));
+        assert!(http_get_status(&base, "/health").await.is_err());
+
+        // wait_until_healthy retries once after 503 then succeeds on 200.
+        assert!(wait_until_healthy(&base).await);
+        server.await.expect("server join");
+    }
+
+    #[tokio::test]
+    async fn stop_managed_child_stop_sync_and_locked_detect() {
+        let state = CursorProxyState::default();
+        {
+            let mut g = state.managed.lock().await;
+            g.base_url = Some("http://127.0.0.1:9999".into());
+        }
+        stop_managed_child(&state).await;
+        assert!(state.managed.lock().await.base_url.is_none());
+
+        {
+            let mut g = state.managed.lock().await;
+            g.base_url = Some("http://127.0.0.1:9998".into());
+            // While lock is held, stop_sync returns without blocking or clearing.
+            state.stop_sync();
+            assert!(g.base_url.is_some());
+        }
+        state.stop_sync();
+        assert!(state.managed.lock().await.base_url.is_none());
+
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let err = cursor_cli_detect().await.err().expect("locked app denies");
+        assert!(!err.is_empty());
+    }
+}
