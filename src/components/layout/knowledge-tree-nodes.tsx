@@ -221,7 +221,7 @@ function PageRow({
             />
           )}
           {page.type === "chapter" && page.wordCountLabel && (
-            <span className={`shrink-0 text-right text-xs tabular-nums ${isSelected ? "qm-selected-muted" : "text-muted-foreground"}`}>
+            <span className={`shrink-0 text-right text-xs tabular-nums transition-opacity group-hover:opacity-0 group-focus-within:opacity-0 ${isSelected ? "qm-selected-muted" : "text-muted-foreground"}`}>
               {page.wordCountLabel}
             </span>
           )}

@@ -218,7 +218,7 @@ export function SidebarHeaderBar(props: SidebarHeaderBarProps) {
           <Plus className="h-4 w-4" />
         </button>
       </div>
-      <div className="mt-1.5 flex items-center justify-end gap-1">
+      <div className="mt-1.5 flex flex-wrap items-center gap-1">
         {isChapter ? (
           <>
             <Button

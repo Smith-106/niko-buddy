@@ -525,8 +525,8 @@ function renderSettingsSectionBody(active: CategoryId, draft: SettingsDraft, set
 function SettingsNavSidebar({ active, onSelect }: { active: CategoryId; onSelect: (id: CategoryId) => void }) {
   const { t } = useTranslation()
   return (
-    <aside className="flex max-h-44 shrink-0 flex-col border-b bg-muted/30 md:max-h-none md:w-60 md:border-b-0 md:border-r">
-      <div className="flex items-center gap-1.5 px-4 pb-2 pt-3 md:pt-4 text-xs font-semibold uppercase tracking-wider">
+    <aside className="flex max-h-44 shrink-0 flex-col border-b bg-muted/30 lg:max-h-none lg:w-60 lg:border-b-0 lg:border-r">
+      <div className="flex items-center gap-1.5 px-4 pb-2 pt-3 text-xs font-semibold uppercase tracking-wider lg:pt-4">
         <PanelHeaderWithHelp
           title={t("settings.title")}
           helpKey="settings"
@@ -743,10 +743,10 @@ export function SettingsView() {
   const body = useMemo(() => renderSettingsSectionBody(active, draft, setDraft), [active, draft, setDraft])
 
   return (
-    <div className="flex h-full flex-col overflow-hidden md:flex-row">
+    <div className="flex h-full flex-col overflow-hidden lg:flex-row">
       <SettingsNavSidebar active={active} onSelect={setActive} />
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div tabIndex={0} className="subtle-scroll flex-1 overflow-y-auto px-4 py-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:px-8 md:py-6">
+        <div tabIndex={0} className="subtle-scroll flex-1 overflow-y-auto px-4 py-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring lg:px-8 lg:py-6">
           <div className="w-full min-w-0">{body}</div>
         </div>
         <SettingsSaveFooter

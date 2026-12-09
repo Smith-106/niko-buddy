@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 6446,
-  "loc": 378699
+  "loc": 378698
  },
  "modules": [
   {
@@ -2568,7 +2568,7 @@
   {
    "p": "src/components/layout/title-bar.tsx",
    "s": 16,
-   "l": 236,
+   "l": 235,
    "r": true,
    "o": false,
    "x": false,
