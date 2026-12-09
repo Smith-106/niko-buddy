@@ -44,6 +44,7 @@ pub(crate) mod mcp_stdio_windows;
 pub(crate) mod power;
 pub(crate) mod process_tree;
 pub(crate) mod project;
+pub(crate) mod project_migrate;
 pub(crate) mod reference_pack;
 pub(crate) mod secret_store;
 pub(crate) mod skill_bundle;

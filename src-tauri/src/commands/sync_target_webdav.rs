@@ -73,19 +73,17 @@ pub struct WebDavTarget {
     endpoint: String,
     root: String,
     credential_ref: String,
-    client: Result<reqwest::Client, String>,
     #[cfg(test)]
     allow_loopback_for_test: bool,
 }
 
 impl WebDavTarget {
-    /// 由配置构造（不做 I/O；凭据惰性读取，HTTP 客户端在实例生命周期内复用）。
+    /// 由配置构造（不做 I/O；凭据惰性读取，每次请求动态校验并 DNS 钉扎客户端）。
     pub fn new(endpoint: &str, root: &str, credential_ref: &str) -> Self {
         WebDavTarget {
             endpoint: endpoint.trim_end_matches('/').to_string(),
             root: root.trim_matches('/').to_string(),
             credential_ref: credential_ref.to_string(),
-            client: build_sync_http_client(None),
             #[cfg(test)]
             allow_loopback_for_test: false,
         }
@@ -122,7 +120,7 @@ impl WebDavTarget {
     async fn pinned_http_client(&self) -> Result<reqwest::Client, String> {
         #[cfg(test)]
         if self.allow_loopback_for_test {
-            return self.client.clone();
+            return build_sync_http_client(None);
         }
         let parsed = validate_webdav_endpoint_url(&self.endpoint)?;
         let host = parsed
