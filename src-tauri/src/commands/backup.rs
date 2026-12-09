@@ -507,7 +507,15 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
         message: "正在准备导出...".into(),
     });
 
-    let file = fs::File::create(save_path).map_err(|e| format!("无法创建备份文件: {e}"))?;
+    if save_path.is_dir() {
+        return Err(format!(
+            "无法创建备份文件: 目标路径是目录 {}",
+            save_path.display()
+        ));
+    }
+    let (file, mut staged) =
+        crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(save_path, None)
+            .map_err(|e| format!("无法创建备份文件: {e}"))?;
     let mut zip = ZipWriter::new(file);
     let mut file_count: usize = 0;
     let mut warnings: Vec<String> = Vec::new();
@@ -562,7 +570,8 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
 
     // ── 5. Per-project data ─────────────────────────────────────────────────
     for (idx, project) in params.projects.iter().enumerate() {
-        if let Err(err) = pack_backup_project(
+        // zip 声明晚于 staged；任意错误/取消早退时先释放 file 句柄，再由 StagedBytes::Drop 清理暂存文件。
+        pack_backup_project(
             &mut zip,
             opts,
             idx,
@@ -571,14 +580,7 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
             &mut file_count,
             &mut warnings,
             &on_progress,
-        ) {
-            if err == "备份已取消" || BACKUP_CANCEL.load(Ordering::SeqCst) {
-                // Release the zip/file handle before deletion so Windows allows remove_file.
-                drop(zip);
-                let _ = fs::remove_file(save_path);
-            }
-            return Err(err);
-        }
+        )?;
     }
 
     on_progress(&BackupProgressPayload {
@@ -589,15 +591,21 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
         message: "正在写入备份文件...".into(),
     });
 
-    zip.finish()
+    let file = zip
+        .finish()
         .map_err(|e| format!("完成 zip 写入失败: {e}"))?;
-
-    let total_size = fs::metadata(save_path).map(|m| m.len()).unwrap_or(0);
+    file.sync_all()
+        .map_err(|e| format!("同步备份文件失败: {e}"))?;
+    let total_size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    drop(file);
 
     if BACKUP_CANCEL.load(Ordering::SeqCst) {
-        let _ = fs::remove_file(save_path);
         return Err("备份已取消".into());
     }
+
+    staged
+        .commit(save_path, |from, to| fs::rename(from, to))
+        .map_err(|e| format!("写入备份文件失败: {e}"))?;
 
     on_progress(&BackupProgressPayload {
         operation: "export".into(),
@@ -1127,6 +1135,13 @@ pub async fn import_backup(
             restore_app_state_via_store(&app, app_state_json)?;
         }
 
+        // 恢复后失效受影响项目的内存 Canon revision / 检索缓存 / LanceDB 句柄（含部分失败场景）。
+        if let Some(canon_state) = app.try_state::<crate::canon::commands::CanonCommandState>() {
+            for proj in result.projects.iter().filter(|p| !p.path.trim().is_empty()) {
+                canon_state.invalidate_project(&proj.path);
+            }
+        }
+
         Ok(result)
     })
     .await
@@ -1265,6 +1280,70 @@ mod tests {
         let err = result.expect_err("取消后导出必须返回 Err 而非带 warnings 的 Ok");
         assert!(err.contains("取消"), "got: {err}");
         assert!(!save_path.exists(), "取消后不得残留半成品 zip 文件");
+        let leftovers: Vec<_> = std::fs::read_dir(&tmp)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "取消后不得残留 .tmp 暂存文件");
+
+        // 已有备份文件在取消时必须保持原样，正常重新导出时原子替换且无 .tmp 残留。
+        let sentinel = b"previous-valid-backup-bytes";
+        std::fs::write(&save_path, sentinel).unwrap();
+        let cancel_overwrite = do_export_backup(
+            ExportParams {
+                save_path: save_path.to_string_lossy().to_string(),
+                local_storage_data: serde_json::json!({}),
+                projects: vec![ProjectBackupInfo {
+                    id: "p1".into(),
+                    path: proj.to_string_lossy().to_string(),
+                    name: "Test".into(),
+                }],
+            },
+            &app_state_path,
+            |payload| {
+                if payload.stage == "writing" {
+                    BACKUP_CANCEL.store(true, Ordering::SeqCst);
+                }
+            },
+        );
+        BACKUP_CANCEL.store(false, Ordering::SeqCst);
+        assert!(cancel_overwrite.is_err());
+        assert_eq!(std::fs::read(&save_path).unwrap(), sentinel);
+
+        let dir_err = do_export_backup(
+            ExportParams {
+                save_path: tmp.to_string_lossy().to_string(),
+                local_storage_data: serde_json::json!({}),
+                projects: vec![],
+            },
+            &app_state_path,
+            |_| {},
+        )
+        .expect_err("directory save_path must be rejected");
+        assert!(dir_err.contains("目标路径是目录"), "got: {dir_err}");
+
+        let ok_overwrite = do_export_backup(
+            ExportParams {
+                save_path: save_path.to_string_lossy().to_string(),
+                local_storage_data: serde_json::json!({}),
+                projects: vec![],
+            },
+            &app_state_path,
+            |_| {},
+        )
+        .expect("atomic overwrite should succeed");
+        assert!(ok_overwrite.success && ok_overwrite.total_size > 0);
+        assert_ne!(std::fs::read(&save_path).unwrap(), sentinel);
+        let leftovers_after: Vec<_> = std::fs::read_dir(&tmp)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers_after.is_empty(),
+            "导出成功后不得残留 .tmp 暂存文件"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -2355,12 +2434,13 @@ mod w30_coverage_tests {
             }
         }
 
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         fn make_junction(&mut self, rel_link: &str, target: &Path) -> Option<PathBuf> {
             let link = self.root.join(rel_link);
             if let Some(parent) = link.parent() {
                 fs::create_dir_all(parent).ok()?;
             }
+            #[cfg(windows)]
             let ok = std::process::Command::new("cmd")
                 .args([
                     "/C",
@@ -2372,6 +2452,8 @@ mod w30_coverage_tests {
                 .output()
                 .map(|o| o.status.success())
                 .unwrap_or(false);
+            #[cfg(unix)]
+            let ok = std::os::unix::fs::symlink(target, &link).is_ok();
             if ok {
                 self.junctions.push(link.clone());
                 Some(link)
@@ -2383,9 +2465,12 @@ mod w30_coverage_tests {
 
     impl Drop for TempDirGuard {
         fn drop(&mut self) {
-            // 先移除 Windows junction，避免递归清理误触目标目录。
+            // 先移除目录 junction / symlink，避免递归清理误触目标目录。
             for j in self.junctions.iter().rev() {
+                #[cfg(windows)]
                 let _ = fs::remove_dir(j);
+                #[cfg(not(windows))]
+                let _ = fs::remove_file(j);
             }
             let _ = fs::remove_dir_all(&self.root);
         }
@@ -2536,6 +2621,7 @@ mod w30_coverage_tests {
 
     #[test]
     fn add_dir_to_zip_missing_cancel_and_junction_branches() {
+        #[cfg_attr(not(any(windows, unix)), allow(unused_mut))]
         let mut tmp = TempDirGuard::new("add-dir");
         let zip_path = tmp.root.join("out.zip");
         let file = fs::File::create(&zip_path).expect("create zip");
@@ -2561,13 +2647,13 @@ mod w30_coverage_tests {
             "warnings: {warnings:?}"
         );
 
-        // 2) 正常目录与嵌套 junction 跳过（Windows）。
+        // 2) 正常目录与嵌套 junction / symlink 跳过（Windows / Unix）。
         let src = tmp.root.join("src");
         let sub = src.join("sub");
         fs::create_dir_all(&sub).expect("create sub");
         fs::write(sub.join("note.md"), b"hello").expect("write note");
 
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         {
             let ext_target = tmp.root.join("external-target");
             fs::create_dir_all(&ext_target).expect("create ext target");
@@ -2664,6 +2750,7 @@ mod w30_coverage_tests {
 
     #[test]
     fn resolve_safe_zip_dest_and_symlink_chain_guards() {
+        #[cfg_attr(not(any(windows, unix)), allow(unused_mut))]
         let mut tmp = TempDirGuard::new("safe-dest");
         let target = tmp.root.join("target");
         fs::create_dir_all(&target).expect("create target");
@@ -2723,8 +2810,8 @@ mod w30_coverage_tests {
         .expect_err("strict scope must deny unallowed root");
         assert!(err_scope.contains("FS_SCOPE_DENIED"), "got: {err_scope}");
 
-        // Windows junction 祖先链校验。
-        #[cfg(windows)]
+        // Windows junction / Unix symlink 祖先链校验。
+        #[cfg(any(windows, unix))]
         {
             let ext = tmp.root.join("ext");
             fs::create_dir_all(&ext).expect("create ext");
@@ -2744,6 +2831,7 @@ mod w30_coverage_tests {
 
     #[test]
     fn extract_dir_from_zip_filesystem_and_deflate_error_paths() {
+        #[cfg_attr(not(any(windows, unix)), allow(unused_mut))]
         let mut tmp = TempDirGuard::new("extract-dir");
         let prefix = "projects/p1/";
 
@@ -2804,8 +2892,8 @@ mod w30_coverage_tests {
             let e4 = extract_dir_from_zip(&mut a4, prefix, &t4).expect_err("corrupt deflate");
             assert!(e4.contains("解压写入文件失败"), "got: {e4}");
 
-            // 5) 恢复目标目录为 junction 时拒绝。
-            #[cfg(windows)]
+            // 5) 恢复目标目录为 junction / symlink 时拒绝。
+            #[cfg(any(windows, unix))]
             {
                 let ext = tmp.root.join("ext-target");
                 fs::create_dir_all(&ext).expect("ext");

@@ -98,6 +98,7 @@ const ANCHOR_FILES = [
   "src/components/review/review-action-panels.tsx",
   "src/components/novel/evidence-gate-card.tsx",
   "src/components/novel/book-analysis-style-card.tsx",
+  "src/components/gate/ConfirmGateDialog.tsx",
 ] as const
 
 const MAX_CJK_COMPONENT_FILES = 144
@@ -511,6 +512,20 @@ const WAVE30_I18N_KEYS = [
   "bookAnalysis.styleCard.expandDetails",
 ] as const
 
+const WAVE31_I18N_KEYS = [
+  "reviewCenter.dimension.thrill",
+  "reviewCenter.dimension.consistency",
+  "reviewCenter.dimension.pacing",
+  "reviewCenter.dimension.character",
+  "reviewCenter.dimension.continuity",
+  "reviewCenter.dimension.pull",
+  "novel.cognition.knowsLabel",
+  "novel.cognition.doesNotKnowLabel",
+  "novel.webhook.dispatchOk",
+  "novel.webhook.dispatchFailed",
+  "novel.webhook.pingFailedWithError",
+] as const
+
 function assertKeysSynchronized(keys: readonly string[]) {
   const zh = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/zh.json"), "utf8")) as Record<string, unknown>
   const en = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/en.json"), "utf8")) as Record<string, unknown>
@@ -557,6 +572,10 @@ describe("A-08 i18n hardcoded CJK anchor guard", () => {
 
   it("keeps Wave 30 zh.json / en.json keys synchronized with zero CJK in en.json", () => {
     assertKeysSynchronized(WAVE30_I18N_KEYS)
+  })
+
+  it("keeps Wave 31 zh.json / en.json keys synchronized with zero CJK in en.json", () => {
+    assertKeysSynchronized(WAVE31_I18N_KEYS)
   })
 
   it("ratchets src/components files containing non-comment CJK literals", () => {

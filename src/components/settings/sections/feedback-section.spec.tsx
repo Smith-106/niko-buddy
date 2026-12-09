@@ -64,6 +64,9 @@ describe("FeedbackSection", () => {
     await waitFor(() => {
       expect(screen.getByText("反馈已提交，谢谢。")).toBeInTheDocument()
     })
+    const statusEl = screen.getByRole("status")
+    expect(statusEl).toHaveAttribute("aria-live", "polite")
+    expect(statusEl).toHaveTextContent("反馈已提交，谢谢。")
     expect(mocks.submitFeedback).toHaveBeenCalledWith({
       type: "suggestion",
       message: "  nice tool  ",
@@ -81,7 +84,9 @@ describe("FeedbackSection", () => {
     await waitFor(() => {
       expect(screen.getByText("反馈提交失败，请稍后再试")).toBeInTheDocument()
     })
-    const status = screen.getByText("反馈提交失败，请稍后再试")
+    const status = screen.getByRole("alert")
+    expect(status).toHaveAttribute("aria-live", "assertive")
+    expect(status).toHaveTextContent("反馈提交失败，请稍后再试")
     expect(status.className).toContain("text-destructive")
     // 提交失败后按钮恢复可点
     expect(screen.getByRole("button", { name: "提交反馈" })).not.toBeDisabled()

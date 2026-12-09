@@ -101,7 +101,11 @@ export function FeedbackSection() {
 
         {/* Submit row */}
         <div className="flex items-center justify-between gap-3">
-          <p className={`text-sm ${isErrorStatus ? "text-destructive" : "text-muted-foreground"}`}>
+          <p
+            role={isErrorStatus ? "alert" : "status"}
+            aria-live={isErrorStatus ? "assertive" : "polite"}
+            className={`text-sm ${isErrorStatus ? "text-destructive" : "text-muted-foreground"}`}
+          >
             {status}
           </p>
           <Button type="button" onClick={() => void handleSubmit()} disabled={!canSubmit} className="gap-2">

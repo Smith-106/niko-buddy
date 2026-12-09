@@ -1208,6 +1208,7 @@ mod tests {
         assert!(make_dir_link(&real_dest.root, &linked_dest));
 
         let linked_dest_str = linked_dest.to_string_lossy().to_string();
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut dest_cands = vec![
             linked_dest_str.clone(),
             format!("{linked_dest_str}/"),
@@ -1230,6 +1231,7 @@ mod tests {
             &linked_bundle
         ));
         let linked_bundle_str = linked_bundle.to_string_lossy().to_string();
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut bundle_cands = vec![linked_bundle_str.clone(), format!("{linked_bundle_str}/")];
         #[cfg(windows)]
         bundle_cands.push(format!("{linked_bundle_str}\\"));

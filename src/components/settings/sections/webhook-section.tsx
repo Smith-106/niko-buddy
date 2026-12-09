@@ -63,9 +63,13 @@ export function WebhookSection() {
         },
         request,
       )
-      setNotice(`dispatch=${result.ok ? "ok" : `failed(${result.status})`}`)
+      setNotice(
+        result.ok
+          ? t("novel.webhook.dispatchOk")
+          : t("novel.webhook.dispatchFailed", { status: result.status }),
+      )
     } catch (err) {
-      setNotice(`${t("novel.webhook.pingFailed")}：${toErrorMessage(err)}`)
+      setNotice(t("novel.webhook.pingFailedWithError", { error: toErrorMessage(err) }))
     }
   }, [url, secret, eventType, t])
 
@@ -82,7 +86,11 @@ export function WebhookSection() {
           {t("novel.webhook.title")}
         </div>
       <div className="space-y-3 pt-2">
-        {notice && <p className="text-xs text-muted-foreground">{notice}</p>}
+        {notice && (
+          <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
+            {notice}
+          </p>
+        )}
         <div className="flex flex-wrap gap-2">
           <Input
             aria-label={t("novel.webhook.urlLabel")}
@@ -106,6 +114,7 @@ export function WebhookSection() {
               key={e.value}
               size="sm"
               variant={eventType === e.value ? "default" : "outline"}
+              aria-pressed={eventType === e.value}
               onClick={() => setEventType(e.value)}
             >
               {e.label}

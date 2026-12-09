@@ -78,7 +78,9 @@ export function useWritingSkillDraft(
   )
 
   const selectedSkillRef = useRef(selectedSkill)
-  selectedSkillRef.current = selectedSkill
+  useEffect(() => {
+    selectedSkillRef.current = selectedSkill
+  }, [selectedSkill])
   const selectedSkillSyncKey = selectedSkill
     ? `${selectedSkill.id}\0${selectedSkill.name}\0${selectedSkill.description}\0${selectedSkill.content}`
     : ""

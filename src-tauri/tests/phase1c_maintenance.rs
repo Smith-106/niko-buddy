@@ -97,7 +97,7 @@ fn load_canon_vectors(path: &Path) -> Vec<CanonVectorRow> {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "manual maintenance benchmark: requires PHASE1C_PROJECT_DIR and PHASE1C_WIKI_STAGING_JSONL env vars pointing to a real staged dataset"]
 async fn phase1c_apply_and_verify() {
     let project_dir = std::env::var("PHASE1C_PROJECT_DIR")
         .expect("PHASE1C_PROJECT_DIR must be set")

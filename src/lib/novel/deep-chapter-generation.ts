@@ -12,23 +12,19 @@ import {
 } from "./context-engine"
 import { reviewChapter, type NovelReviewResult } from "./review-adapter"
 import { runSixDimensionReview } from "./dimension-review-adapter"
-import {  } from "./novel-skill-hooks"
 import { formatStageThinking } from "./chapter-utils"
 import { ensureChapterTitle, generateChapterTitle, type ChapterTitleSource } from "./chapter-title-generator"
 import i18n from "@/i18n"
 import { recordChapterGateEvidence } from "./deep-chapter-gate-evidence"
 import { formatNormalize } from "./format-normalizer"
 import { emitPipelineStageEvent } from "./pipeline-event-recorder"
-import {  } from "@/lib/user-memory/session"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
 import { loadNovelSessionStatus } from "./novel-session-status"
-import {} from "./character-cognition"
 import {
   formatThrillSoftGateThinkingWithAck,
   isThrillSoftGateAcknowledged,
   runOutlineThrillSoftGate,
 } from "./outline-thrill-checkpoints"
-import {  } from "./structure-first-rewrite"
 import {
   pollWatchdog,
   type WatchdogState,

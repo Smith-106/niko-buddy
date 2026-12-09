@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6445,
-  "loc": 378132
+  "edges": 6443,
+  "loc": 378187
  },
  "modules": [
   {
@@ -3547,7 +3547,7 @@
   {
    "p": "src/components/novel/book-analysis-result-viewer.tsx",
    "s": 16,
-   "l": 896,
+   "l": 895,
    "r": true,
    "o": false,
    "x": false,
@@ -4229,7 +4229,7 @@
   {
    "p": "src/components/novel/de-ai-skill-editor.tsx",
    "s": 16,
-   "l": 741,
+   "l": 744,
    "r": true,
    "o": false,
    "x": false,
@@ -5879,7 +5879,7 @@
   {
    "p": "src/components/novel/story-simulation/story-draft-view.tsx",
    "s": 16,
-   "l": 580,
+   "l": 611,
    "r": true,
    "o": false,
    "x": false,
@@ -5893,6 +5893,7 @@
     831,
     869,
     1150,
+    1201,
     1233,
     1235
    ],
@@ -6189,7 +6190,7 @@
   {
    "p": "src/components/novel/use-foreshadowing-panel-state.ts",
    "s": 16,
-   "l": 328,
+   "l": 331,
    "r": true,
    "o": false,
    "x": false,
@@ -6653,7 +6654,7 @@
   {
    "p": "src/components/review/review-section-panels.tsx",
    "s": 16,
-   "l": 651,
+   "l": 650,
    "r": true,
    "o": false,
    "x": false,
@@ -7191,7 +7192,7 @@
   {
    "p": "src/components/settings/sections/feedback-section.tsx",
    "s": 16,
-   "l": 116,
+   "l": 120,
    "r": true,
    "o": false,
    "x": false,
@@ -7682,7 +7683,7 @@
   {
    "p": "src/components/settings/sections/webhook-section.tsx",
    "s": 16,
-   "l": 129,
+   "l": 138,
    "r": true,
    "o": false,
    "x": false,
@@ -7937,7 +7938,7 @@
   {
    "p": "src/components/skill-library/use-writing-skill-draft.ts",
    "s": 16,
-   "l": 154,
+   "l": 156,
    "r": true,
    "o": false,
    "x": false,
@@ -10727,7 +10728,7 @@
   {
    "p": "src/lib/mcp/agent-consumer.ts",
    "s": 18,
-   "l": 387,
+   "l": 392,
    "r": true,
    "o": false,
    "x": false,
@@ -12620,14 +12621,15 @@
   {
    "p": "src/lib/novel/canon-graph-client.ts",
    "s": 9,
-   "l": 424,
+   "l": 428,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     674,
-    977
+    977,
+    1201
    ],
    "e": [
     "@tauri-apps/api"
@@ -15009,7 +15011,7 @@
   {
    "p": "src/lib/novel/deep-chapter-generation.ts",
    "s": 6,
-   "l": 900,
+   "l": 896,
    "r": true,
    "o": false,
    "x": false,
@@ -15019,7 +15021,6 @@
     528,
     706,
     708,
-    722,
     752,
     779,
     795,
@@ -15042,16 +15043,13 @@
     868,
     915,
     933,
-    934,
     954,
     964,
     965,
     974,
     1004,
     1060,
-    1087,
     1124,
-    1197,
     1199,
     1201,
     1236

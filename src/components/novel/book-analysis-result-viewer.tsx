@@ -396,7 +396,6 @@ function ViewerHeaderBar(props: {
           <Button
             variant="outline"
             size="sm"
-            aria-haspopup="dialog"
             aria-expanded={props.reextractOpen}
             aria-controls={props.reextractOpen ? reextractPanelId : undefined}
             onClick={() => props.setReextractOpen((v) => !v)}

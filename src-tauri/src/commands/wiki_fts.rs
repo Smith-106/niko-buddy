@@ -906,7 +906,7 @@ mod w30_coverage_tests {
             }
         }
 
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         fn register_junction(&mut self, link: PathBuf) {
             self.junctions.push(link);
         }
@@ -915,7 +915,10 @@ mod w30_coverage_tests {
     impl Drop for TempDirGuard {
         fn drop(&mut self) {
             for link in self.junctions.drain(..).rev() {
+                #[cfg(windows)]
                 let _ = fs::remove_dir(&link);
+                #[cfg(not(windows))]
+                let _ = fs::remove_file(&link);
             }
             let _ = fs::remove_dir_all(&self.path);
         }
@@ -1184,6 +1187,7 @@ mod w30_coverage_tests {
 
     #[test]
     fn collect_and_sync_commands_cover_missing_empty_and_fallback_branches() {
+        #[cfg_attr(not(any(windows, unix)), allow(unused_mut))]
         let mut tmp = TempDirGuard::new("sync");
 
         // collect_wiki_markdown_files: 缺失目录 / 普通文件 / 隐藏文件 / 非 md / 草稿 / junction
@@ -1201,13 +1205,14 @@ mod w30_coverage_tests {
         fs::write(wiki_dir.join("note.txt"), "skip").unwrap();
         fs::write(wiki_dir.join("sub/doc.md"), "# doc").unwrap();
         fs::write(wiki_dir.join("sub/doc.draft.md"), "# draft").unwrap();
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         {
             let ext = tmp.path.join("ext-wiki");
             fs::create_dir_all(&ext).unwrap();
             fs::write(ext.join("linked.md"), "# linked").unwrap();
             let link = wiki_dir.join("linked");
-            if std::process::Command::new("cmd")
+            #[cfg(windows)]
+            let linked = std::process::Command::new("cmd")
                 .args([
                     "/C",
                     "mklink",
@@ -1217,8 +1222,10 @@ mod w30_coverage_tests {
                 ])
                 .output()
                 .map(|o| o.status.success())
-                .unwrap_or(false)
-            {
+                .unwrap_or(false);
+            #[cfg(unix)]
+            let linked = std::os::unix::fs::symlink(&ext, &link).is_ok();
+            if linked {
                 tmp.register_junction(link);
             }
         }

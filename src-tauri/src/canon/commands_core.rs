@@ -1069,7 +1069,12 @@ pub async fn canon_search_with_pov_impl(
             recall_limit,
         )
         .await
-        .unwrap_or_default()
+        .unwrap_or_else(|e| {
+            log::warn!(
+                "[canon] recall_canon_vectors failed for '{project_id}' (falling back to FTS-only): {e}"
+            );
+            Vec::new()
+        })
     } else {
         Vec::new()
     };

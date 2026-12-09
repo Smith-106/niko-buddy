@@ -195,47 +195,66 @@ fn evict_lru_map_entry<V>(
 /// DEBT-20260820-13 偿还：revision 持久化。bump_revision 后自动持久化到
 /// store 的 meta 表；current_revision 在首次访问时从 store 延迟加载。
 /// 进程重启后，TS 侧缓存从持久化 revision 预热。
+type SearchSlotKey = (String, Option<i32>);
+
 /// 单项目检索缓存：组合 `CanonQueryCache`（RRF+revision 契约）与安全投影结果。
 pub(crate) struct ProjectSearchCache {
     capacity: usize,
+    access_seq: u64,
     query_cache: CanonQueryCache,
-    hits_by_key: HashMap<(String, Option<i32>), (u64, Vec<CanonSearchHit>)>,
+    hits_by_key: HashMap<SearchSlotKey, (u64, u64, Vec<CanonSearchHit>)>,
 }
 
 impl Default for ProjectSearchCache {
     fn default() -> Self {
-        let capacity = SearchConfig::default().cache_capacity.max(1);
-        Self {
-            capacity,
-            query_cache: CanonQueryCache::new(capacity),
-            hits_by_key: HashMap::new(),
-        }
+        Self::with_capacity(SearchConfig::default().cache_capacity)
     }
 }
 
 impl ProjectSearchCache {
-    fn get(&self, key: &CacheKey) -> Option<Vec<CanonSearchHit>> {
+    fn with_capacity(capacity: usize) -> Self {
+        let capacity = capacity.max(1);
+        Self {
+            capacity,
+            access_seq: 0,
+            query_cache: CanonQueryCache::new(capacity),
+            hits_by_key: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, key: &CacheKey) -> Option<Vec<CanonSearchHit>> {
         self.query_cache.get(key)?;
-        self.hits_by_key
-            .get(&(key.filter_canonical.clone(), key.at_chapter))
-            .and_then(|(rev, hits)| {
-                if *rev == key.canon_revision {
-                    Some(hits.clone())
-                } else {
-                    None
-                }
-            })
+        let slot = (key.filter_canonical.clone(), key.at_chapter);
+        let next_seq = self.access_seq.wrapping_add(1);
+        let entry = self.hits_by_key.get_mut(&slot)?;
+        if entry.0 == key.canon_revision {
+            self.access_seq = next_seq;
+            entry.1 = next_seq;
+            Some(entry.2.clone())
+        } else {
+            None
+        }
     }
 
     fn put(&mut self, key: CacheKey, fused: Vec<FusedResult>, hits: Vec<CanonSearchHit>) {
         let slot = (key.filter_canonical.clone(), key.at_chapter);
-        if !self.hits_by_key.contains_key(&slot) && self.hits_by_key.len() >= self.capacity {
-            self.query_cache.clear();
-            self.hits_by_key.clear();
+        while !self.hits_by_key.contains_key(&slot) && self.hits_by_key.len() >= self.capacity {
+            let Some(victim) = self
+                .hits_by_key
+                .iter()
+                .min_by(|(ka, (_, sa, _)), (kb, (_, sb, _))| sa.cmp(sb).then_with(|| ka.cmp(kb)))
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.hits_by_key.remove(&victim);
+            self.query_cache.remove_slot(&victim.0, victim.1);
         }
+        self.access_seq = self.access_seq.wrapping_add(1);
+        let seq = self.access_seq;
         let rev = key.canon_revision;
         self.query_cache.put(key, fused);
-        self.hits_by_key.insert(slot, (rev, hits));
+        self.hits_by_key.insert(slot, (rev, seq, hits));
     }
 }
 
@@ -2655,5 +2674,50 @@ mod tests {
                 "F-13 violation: {json}"
             );
         }
+    }
+
+    #[test]
+    fn project_search_cache_evicts_only_lru_entry_on_capacity() {
+        let make_key = |q: &str, rev: u64| CacheKey {
+            filter_canonical: q.to_string(),
+            at_chapter: Some(1),
+            canon_revision: rev,
+        };
+        let make_hit = |id: &str| {
+            vec![CanonSearchHit {
+                id: id.to_string(),
+                kind: "entity".to_string(),
+                entity_type: "character".to_string(),
+                title: id.to_string(),
+                snippet: String::new(),
+                reference_chapter: Some(1),
+                score: 1.0,
+            }]
+        };
+
+        let mut cache = ProjectSearchCache::with_capacity(2);
+        let k1 = make_key("alpha", 1);
+        let k2 = make_key("beta", 1);
+        let k3 = make_key("gamma", 1);
+
+        cache.put(k1.clone(), Vec::new(), make_hit("h1"));
+        cache.put(k2.clone(), Vec::new(), make_hit("h2"));
+        // 访问 k1 刷新 LRU 序号，使 k2 成为最久未访问条目。
+        assert_eq!(cache.get(&k1).unwrap()[0].id, "h1");
+
+        cache.put(k3.clone(), Vec::new(), make_hit("h3"));
+        assert_eq!(cache.hits_by_key.len(), 2);
+        assert_eq!(cache.query_cache.len(), 2);
+        assert!(cache.get(&k2).is_none(), "LRU entry k2 must be evicted");
+        assert_eq!(cache.get(&k1).unwrap()[0].id, "h1");
+        assert_eq!(cache.get(&k3).unwrap()[0].id, "h3");
+
+        // 覆盖既有键不触发淘汰，且 revision 变化后旧 revision 未命中。
+        let k1_v2 = make_key("alpha", 2);
+        cache.put(k1_v2.clone(), Vec::new(), make_hit("h1-v2"));
+        assert_eq!(cache.hits_by_key.len(), 2);
+        assert!(cache.get(&k1).is_none());
+        assert_eq!(cache.get(&k1_v2).unwrap()[0].id, "h1-v2");
+        assert_eq!(cache.get(&k3).unwrap()[0].id, "h3");
     }
 }

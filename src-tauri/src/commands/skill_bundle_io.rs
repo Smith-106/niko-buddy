@@ -668,7 +668,7 @@ mod w30_coverage_tests {
             }
         }
 
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         fn register_junction(&mut self, link: PathBuf) {
             self.junctions.push(link);
         }
@@ -677,28 +677,38 @@ mod w30_coverage_tests {
     impl Drop for TempDirGuard {
         fn drop(&mut self) {
             for link in self.junctions.drain(..).rev() {
+                #[cfg(windows)]
                 let _ = fs::remove_dir(&link);
+                #[cfg(not(windows))]
+                let _ = fs::remove_file(&link);
             }
             let _ = fs::remove_dir_all(&self.path);
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     fn create_dir_junction(target: &Path, link: &Path) -> bool {
         if let Some(parent) = link.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        std::process::Command::new("cmd")
-            .args([
-                "/C",
-                "mklink",
-                "/J",
-                &link.to_string_lossy(),
-                &target.to_string_lossy(),
-            ])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        #[cfg(windows)]
+        {
+            std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link.to_string_lossy(),
+                    &target.to_string_lossy(),
+                ])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
     }
 
     fn write_zip_entries(
@@ -952,6 +962,7 @@ mod w30_coverage_tests {
 
     #[test]
     fn stage_skill_directory_and_zip_writer_cover_validation_and_limits() {
+        #[cfg_attr(not(any(windows, unix)), allow(unused_mut))]
         let mut tmp = TempDirGuard::new("stage");
         let src = tmp.path.join("src");
         let staging = tmp.path.join("staging");
@@ -1000,8 +1011,8 @@ mod w30_coverage_tests {
             stage_skill_directory("demo", &src, &file_staging, &mut files, &mut total).unwrap_err();
         assert!(st_err.contains("create staging dir failed"));
 
-        // Windows junction：顶层拒绝 + 嵌套跳过
-        #[cfg(windows)]
+        // Windows junction / Unix symlink：顶层拒绝 + 嵌套跳过
+        #[cfg(any(windows, unix))]
         {
             let target = tmp.path.join("ext-target");
             fs::create_dir_all(&target).unwrap();

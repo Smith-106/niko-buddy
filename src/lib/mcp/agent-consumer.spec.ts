@@ -457,11 +457,16 @@ describe("loadEffectiveMcpConfig 与 buildMcpAgentTools.dispose 边界", () => {
 
   it("A-12: 工作区未受信任或信任 IPC 异常时 fail-closed 不读盘不解析覆盖配置", async () => {
     const readFileMock = vi.fn().mockResolvedValue('{"disabledServerIds":["s1"]}')
+    const warnSpy = vi.fn()
     const isWorkspaceTrustedMock = vi
       .fn()
       .mockResolvedValueOnce(false)
       .mockRejectedValueOnce(new Error("App locked"))
     vi.resetModules()
+    vi.doMock("@/lib/utils", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@/lib/utils")>()
+      return { ...actual, logger: { ...actual.logger, warn: warnSpy } }
+    })
     vi.doMock("@/commands/fs", async (importOriginal) => {
       const actual = await importOriginal<typeof import("@/commands/fs")>()
       return { ...actual, readFile: readFileMock }
@@ -476,7 +481,18 @@ describe("loadEffectiveMcpConfig 与 buildMcpAgentTools.dispose 边界", () => {
       expect(await loadEffectiveMcpConfig(baseConfig, "E:/Locked")).toEqual(baseConfig)
       expect(isWorkspaceTrustedMock).toHaveBeenCalledTimes(2)
       expect(readFileMock).not.toHaveBeenCalled()
+      expect(warnSpy).toHaveBeenCalledWith(
+        "MCP",
+        "workspace untrusted; skipped project mcp-overrides",
+        { projectPath: "E:/Untrusted" },
+      )
+      expect(warnSpy).toHaveBeenCalledWith(
+        "MCP",
+        "workspace trust check failed (fail-closed); skipped project mcp-overrides",
+        { projectPath: "E:/Locked", error: "App locked" },
+      )
     } finally {
+      vi.doUnmock("@/lib/utils")
       vi.doUnmock("@/commands/mcp-server")
       vi.doUnmock("@/commands/fs")
       vi.resetModules()
@@ -524,6 +540,8 @@ describe("loadEffectiveMcpConfig 与 buildMcpAgentTools.dispose 边界", () => {
   it("dispose 在空配置、正常关闭及 closeAll 抛错时均安全完成", async () => {
     const emptyBuilt = buildMcpAgentTools(null)
     await expect(emptyBuilt.dispose()).resolves.toBeUndefined()
+    expect(emptyBuilt.discoverRemoteTools).toBeTypeOf("function")
+    await expect(emptyBuilt.discoverRemoteTools?.()).resolves.toEqual([])
 
     const closeAllMock = vi.fn()
       .mockResolvedValueOnce(undefined)
@@ -537,6 +555,8 @@ describe("loadEffectiveMcpConfig 与 buildMcpAgentTools.dispose 边界", () => {
     try {
       const fresh = await import("./agent-consumer")
       const built1 = fresh.buildMcpAgentTools({ servers: [baseConfig.servers[0]] })
+      expect(built1.discoverRemoteTools).toBeTypeOf("function")
+      await expect(built1.discoverRemoteTools?.()).resolves.toEqual(built1.tools)
       await expect(built1.dispose()).resolves.toBeUndefined()
       const built2 = fresh.buildMcpAgentTools({ servers: [baseConfig.servers[0]] })
       await expect(built2.dispose()).resolves.toBeUndefined()
@@ -951,6 +971,67 @@ describe("W5-2: runMcpToolLoop 非只读/未授权工具 fail-closed 确认门�
       expect(warnSpy).toHaveBeenCalled()
     } finally {
       vi.doUnmock("@/lib/utils")
+      vi.doUnmock("./real-connector")
+      vi.resetModules()
+    }
+  })
+
+  it("runMcpToolLoop 正确识别 JSON 字符串错误、合法/非法 JSON、对象错误与 null 返回值", async () => {
+    const payloads: unknown[] = [
+      '{"status":"error","reason":"rate_limit"}',
+      '{"status":"ok"}',
+      "{not-valid-json",
+      { status: "error" },
+      { status: "ok" },
+      null,
+    ]
+    const okFlags: boolean[] = []
+    for (const payload of payloads) {
+      const tool: McpToolLike = {
+        name: "probe_tool",
+        description: "只读探针",
+        category: "read",
+        execute: vi.fn(async () => payload),
+      }
+      const res = await runMcpToolLoop({
+        llmConfig,
+        prompt: "探针",
+        mcpTools: [tool],
+        streamChatFn: fakeChat([`${MCP_TOOL_MARKER}{"name":"probe_tool","arguments":{}}`, "完成"]),
+      })
+      okFlags.push(res.toolCalls[0].ok)
+    }
+    expect(okFlags).toEqual([false, true, true, false, true, true])
+  })
+
+  it("discoverRemoteTools 覆盖无候选、sse 传输与空 name 回退 server.id 及 resolveDiscoveredMcpTools 无发现函数分支", async () => {
+    const listRemoteTools = vi.fn().mockRejectedValue(new Error("sse timeout"))
+    vi.resetModules()
+    vi.doMock("./real-connector", () => ({
+      RealMcpConnector: class {
+        closeAll = vi.fn().mockResolvedValue(undefined)
+        listRemoteTools = listRemoteTools
+      },
+    }))
+    try {
+      const fresh = await import("./agent-consumer")
+      const staticOnly: McpToolLike = { name: "only_static", description: "静态", execute: async () => "ok" }
+      const noDiscover = await fresh.resolveDiscoveredMcpTools({ tools: [staticOnly] })
+      expect(noDiscover.map((t) => t.name)).toEqual(["only_static"])
+      const disabledBuilt = fresh.buildMcpAgentTools({
+        servers: [{ id: "off", name: "Off", enabled: false, transport: "stdio", command: "npx", tools: [] }],
+      })
+      expect(disabledBuilt.discoverRemoteTools).toBeTypeOf("function")
+      await expect(disabledBuilt.discoverRemoteTools?.()).resolves.toEqual([])
+      expect(listRemoteTools).not.toHaveBeenCalled()
+
+      const sseBuilt = fresh.buildMcpAgentTools({
+        servers: [{ id: "sse-id", name: "", enabled: true, transport: "sse", endpoint: "https://example.com/sse", tools: [] }],
+      })
+      await sseBuilt.discoverRemoteTools?.()
+      expect(listRemoteTools).toHaveBeenCalledWith("sse-id")
+      expect(sseBuilt.warnings.some((w) => w.includes("[sse-id]") && w.includes("sse timeout"))).toBe(true)
+    } finally {
       vi.doUnmock("./real-connector")
       vi.resetModules()
     }

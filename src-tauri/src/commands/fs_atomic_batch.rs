@@ -8,7 +8,9 @@ use std::fs;
 use std::io::{ErrorKind, Read as IoRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(windows)]
 use std::thread;
+#[cfg(windows)]
 use std::time::Duration;
 
 use crate::commands::file_sync;
@@ -23,7 +25,7 @@ pub(super) struct StagedBytes {
 }
 
 impl StagedBytes {
-    fn create_staged_file(
+    pub(super) fn create_staged_file(
         target: &Path,
         reserved: Option<&HashSet<PathBuf>>,
     ) -> Result<(fs::File, Self), String> {

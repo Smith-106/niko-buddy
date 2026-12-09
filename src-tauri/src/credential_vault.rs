@@ -283,11 +283,15 @@ pub mod api {
 
     #[tauri::command]
     pub async fn vault_status() -> Result<bool, String> {
-        tauri::async_runtime::spawn_blocking(|| {
-            run_guarded("vault_status", || Ok(super::vault_available()))
+        // 仅返回 OS keyring 可用性布尔探针（不触及任何密钥），锁定态 UI/单测允许查询，故不加 require_unlocked_async。
+        crate::panic_guard::run_guarded_async("vault_status", async move {
+            tauri::async_runtime::spawn_blocking(|| {
+                run_guarded("vault_status", || Ok(super::vault_available()))
+            })
+            .await
+            .map_err(|e| format!("vault_status blocking task join error: {e}"))?
         })
         .await
-        .map_err(|e| format!("vault_status blocking task join error: {e}"))?
     }
 
     #[tauri::command]

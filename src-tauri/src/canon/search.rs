@@ -330,6 +330,16 @@ impl CanonQueryCache {
         self.entries.insert(storage_key, (key, value));
     }
 
+    /// 按 `(filter_canonical, at_chapter)` 移除单条缓存项，供上层 LRU 淘汰同步。
+    pub fn remove_slot(&mut self, filter_canonical: &str, at_chapter: Option<i32>) -> bool {
+        let storage_key = Self::storage_key_parts(filter_canonical, at_chapter);
+        let removed = self.entries.remove(&storage_key).is_some();
+        if removed {
+            self.order.retain(|k| k != &storage_key);
+        }
+        removed
+    }
+
     /// 清空（revision 自增的等价语义也可直接换 key，无需手动清空）。
     pub fn clear(&mut self) {
         self.entries.clear();
@@ -347,7 +357,11 @@ impl CanonQueryCache {
 
     /// storage_key = 规范串 + at_chapter（不含 revision：revision 差异在 get 时判）。
     fn storage_key(&self, key: &CacheKey) -> String {
-        format!("{}|{:?}", key.filter_canonical, key.at_chapter)
+        Self::storage_key_parts(&key.filter_canonical, key.at_chapter)
+    }
+
+    fn storage_key_parts(filter_canonical: &str, at_chapter: Option<i32>) -> String {
+        format!("{filter_canonical}|{at_chapter:?}")
     }
 }
 

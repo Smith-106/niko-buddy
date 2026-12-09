@@ -20,6 +20,7 @@
  */
 
 import { invoke } from "@tauri-apps/api/core"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 /**
  * B2 宿主解耦（P0-6）：Tauri invoke 安全壳。
@@ -36,7 +37,10 @@ async function invokeCanon<T>(command: "canon_facts_known_by" | "canon_query" | 
   try {
     return await invoke<T>(command, args)
   } catch (err) {
-    console.warn(`[canon-graph-client] ${command} 不可用（非 Tauri 宿主？），降级空结果:`, err)
+    logger.warn("canon-graph-client", `${command} unavailable; falling back to empty result`, {
+      command,
+      error: toErrorMessage(err),
+    })
     return fallback
   }
 }

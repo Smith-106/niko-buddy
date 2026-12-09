@@ -199,8 +199,22 @@ vi.mock("@/lib/path-utils", async (importOriginal) => {
 })
 
 vi.mock("@/components/ui/button", () => ({
-  Button: ({ children, onClick, disabled }: any) => (
-    <button type="button" onClick={onClick} disabled={disabled}>
+  Button: ({
+    children,
+    onClick,
+    disabled,
+    "aria-expanded": ariaExpanded,
+    "aria-controls": ariaControls,
+    "aria-haspopup": ariaHaspopup,
+  }: any) => (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-expanded={ariaExpanded}
+      aria-controls={ariaControls}
+      aria-haspopup={ariaHaspopup}
+    >
       {children}
     </button>
   ),
@@ -797,7 +811,15 @@ describe("BookAnalysisResultViewer", () => {
     }))
     const { container } = renderViewer()
 
-    await userEvent.click(screen.getByRole("button", { name: "重新提取角色" }))
+    const reextractTrigger = screen.getByRole("button", { name: "重新提取角色" })
+    expect(reextractTrigger).not.toHaveAttribute("aria-haspopup")
+    expect(reextractTrigger).toHaveAttribute("aria-expanded", "false")
+    expect(reextractTrigger).not.toHaveAttribute("aria-controls")
+    await userEvent.click(reextractTrigger)
+    const reextractPanel = screen.getByRole("group", { name: "选择提取方式" })
+    expect(reextractTrigger).toHaveAttribute("aria-expanded", "true")
+    expect(reextractTrigger).toHaveAttribute("aria-controls", reextractPanel.id)
+    expect(screen.getAllByRole("dialog")).toHaveLength(1)
     // 先切到深度再切回简单 → 两个 radio 的 onChange 都触发
     fireEvent.click(screen.getByLabelText("深度提取(6 维)"))
     fireEvent.click(screen.getByLabelText("简单提取(快速)"))

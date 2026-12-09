@@ -441,6 +441,16 @@ fn sync_enabled_of(project_path: Option<&Path>) -> bool {
         .unwrap_or(false)
 }
 
+/// 异步读取配置里的全局开关：避免在持锁或 Tokio worker 线程上执行同步读盘。
+async fn sync_enabled_of_async(project_path: Option<PathBuf>) -> bool {
+    let Some(path) = project_path else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || sync_enabled_of(Some(&path)))
+        .await
+        .unwrap_or(false)
+}
+
 fn outcome_label(result: &SyncTickResult) -> String {
     if result.ran {
         format!("{}:{}", result.decision, result.revision)
@@ -596,12 +606,15 @@ pub async fn sync_scheduler_stop(
 ) -> Result<SyncSchedulerStatus, String> {
     crate::panic_guard::run_guarded_async("sync_scheduler_stop", async move {
         crate::app_lock::require_unlocked_async().await?;
-        let mut inner = state.lock();
-        inner.generation += 1;
-        inner.running = false;
-        inner.next_run_at = None;
-        let enabled = sync_enabled_of(inner.project_path.as_deref());
-        Ok(status_of(&inner, enabled))
+        let (mut status, project_path) = {
+            let mut inner = state.lock();
+            inner.generation += 1;
+            inner.running = false;
+            inner.next_run_at = None;
+            (status_of(&inner, false), inner.project_path.clone())
+        };
+        status.sync_enabled = sync_enabled_of_async(project_path).await;
+        Ok(status)
     })
     .await
 }
@@ -613,9 +626,12 @@ pub async fn sync_scheduler_status(
 ) -> Result<SyncSchedulerStatus, String> {
     crate::panic_guard::run_guarded_async("sync_scheduler_status", async move {
         crate::app_lock::require_unlocked_async().await?;
-        let inner = state.lock();
-        let enabled = sync_enabled_of(inner.project_path.as_deref());
-        Ok(status_of(&inner, enabled))
+        let (mut status, project_path) = {
+            let inner = state.lock();
+            (status_of(&inner, false), inner.project_path.clone())
+        };
+        status.sync_enabled = sync_enabled_of_async(project_path).await;
+        Ok(status)
     })
     .await
 }
@@ -1164,6 +1180,11 @@ mod w30_coverage_tests {
         .unwrap();
         assert!(!sync_enabled_of(Some(&dis_proj)));
         assert!(sync_enabled_of(Some(&en_proj)));
+        tauri::async_runtime::block_on(async {
+            assert!(!sync_enabled_of_async(None).await);
+            assert!(!sync_enabled_of_async(Some(dis_proj.clone())).await);
+            assert!(sync_enabled_of_async(Some(en_proj.clone())).await);
+        });
 
         // endpoint_host_port 边界
         assert_eq!(

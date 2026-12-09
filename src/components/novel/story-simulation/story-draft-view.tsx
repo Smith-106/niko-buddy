@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowLeft, Check, Copy, Download, FileText, BookOpen, Pencil, Save } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -18,6 +18,7 @@ import { useStorySimulationStore } from "@/stores/story-simulation-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { formatOperationError } from "@/lib/format-operation-error"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 interface StoryDraftViewProps {
   onBack: () => void
@@ -57,6 +58,11 @@ function useStoryDraftImport({
   const [autoStartChapter, setAutoStartChapter] = useState(true)
   const [selectedIndices, setSelectedIndices] = useState<number[]>([])
   const [importProgress, setImportProgress] = useState<ImportProgress | null>(null)
+  const autoStartCancelRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => () => {
+    autoStartCancelRef.current?.()
+  }, [])
 
   // 打开对话框时自动计算下一个章节号，并默认全选
   useEffect(() => {
@@ -66,8 +72,12 @@ function useStoryDraftImport({
         try {
           const next = await getNextChapterNumber(projectPath)
           if (!cancelled) setStartChapter(next)
-        } catch {
+        } catch (err) {
           // 计算失败时使用默认值
+          logger.warn("StoryDraftView", "failed to compute next chapter number; keeping default", {
+            projectPath,
+            error: toErrorMessage(err),
+          })
         }
       })()
       if (selectedIndices.length === 0) {
@@ -134,9 +144,24 @@ function useStoryDraftImport({
   }
 
   const handleAutoStartChange = (checked: boolean) => {
+    autoStartCancelRef.current?.()
+    autoStartCancelRef.current = null
     setAutoStartChapter(checked)
     if (checked && projectPath) {
-      void getNextChapterNumber(projectPath).then(setStartChapter)
+      let cancelled = false
+      autoStartCancelRef.current = () => {
+        cancelled = true
+      }
+      void getNextChapterNumber(projectPath)
+        .then((next) => {
+          if (!cancelled) setStartChapter(next)
+        })
+        .catch((err: unknown) => {
+          logger.warn("StoryDraftView", "failed to recompute next chapter number on toggle", {
+            projectPath,
+            error: toErrorMessage(err),
+          })
+        })
     }
   }
 
@@ -514,9 +539,15 @@ export function StoryDraftView({ onBack }: StoryDraftViewProps) {
 
   const handleCopyAll = async () => {
     const text = draft.chapters.map((ch) => `${ch.title}\n\n${ch.content}`).join("\n\n---\n\n")
-    await navigator.clipboard.writeText(text)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch (err) {
+      logger.warn("StoryDraftView", "failed to copy draft chapters to clipboard", {
+        error: toErrorMessage(err),
+      })
+    }
   }
 
   const handleExport = async () => {

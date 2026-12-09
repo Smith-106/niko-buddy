@@ -21,6 +21,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }))
 
 import { invoke } from "@tauri-apps/api/core"
+import { logger } from "@/lib/utils"
 
 describe("buildCanonEdgeFilter (v2.8 P1-2 批量筛选构造器)", () => {
   it("空选项 → 全量 filter（所有字段 null）", () => {
@@ -325,9 +326,19 @@ describe("searchCanonHybrid（S2-PR3 Canon 混合检索）", () => {
     })
   })
 
-  it("invoke 抛错时优雅降级返回 []", async () => {
-    vi.mocked(invoke).mockRejectedValueOnce(new Error("tauri unavailable"))
-    await expect(searchCanonHybrid("proj-1", "林渊")).resolves.toEqual([])
+  it("invoke 抛错时通过 logger.warn 告警并优雅降级返回 []", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    try {
+      vi.mocked(invoke).mockRejectedValueOnce(new Error("tauri unavailable"))
+      await expect(searchCanonHybrid("proj-1", "林渊")).resolves.toEqual([])
+      expect(warnSpy).toHaveBeenCalledWith(
+        "canon-graph-client",
+        "canon_search unavailable; falling back to empty result",
+        { command: "canon_search", error: "tauri unavailable" },
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })
 

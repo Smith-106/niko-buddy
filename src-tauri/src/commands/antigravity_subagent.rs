@@ -1109,6 +1109,7 @@ mod tests {
             &self.path
         }
 
+        #[cfg(windows)]
         fn canon(&self) -> PathBuf {
             strip_verbatim_prefix(
                 &std::fs::canonicalize(&self.path).expect("canonicalize temp dir"),

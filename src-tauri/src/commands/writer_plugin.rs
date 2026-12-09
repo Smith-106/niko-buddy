@@ -814,6 +814,7 @@ pub async fn writer_plugin_sync_project(
     include_claude_md: Option<bool>,
 ) -> Result<WriterPluginSyncResult, String> {
     crate::panic_guard::run_guarded_async("writer_plugin_sync_project", async move {
+        crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
         let include_claude = include_claude_md.unwrap_or(false);
         tauri::async_runtime::spawn_blocking(move || {
@@ -1650,7 +1651,7 @@ mod w30_coverage_tests {
             }
         }
 
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         fn register_junction(&mut self, link: PathBuf) {
             self.junctions.push(link);
         }
@@ -1659,7 +1660,10 @@ mod w30_coverage_tests {
     impl Drop for TempDirGuard {
         fn drop(&mut self) {
             for link in self.junctions.drain(..).rev() {
+                #[cfg(windows)]
                 let _ = fs::remove_dir(&link);
+                #[cfg(not(windows))]
+                let _ = fs::remove_file(&link);
             }
             let _ = fs::remove_dir_all(&self.path);
         }
@@ -1783,6 +1787,7 @@ mod w30_coverage_tests {
 
     #[test]
     fn fs_guards_bundle_status_and_sync_error_branches() {
+        #[cfg_attr(not(any(windows, unix)), allow(unused_mut))]
         let mut tmp = TempDirGuard::new("fs-status");
         let home = tmp.path.join("home");
         let proj = tmp.path.join("proj");
@@ -1841,13 +1846,14 @@ mod w30_coverage_tests {
         fs::write(iso.join("plugin.json"), b"{}").unwrap();
         assert!(!is_plugin_bundle_up_to_date(&home, &iso, None));
 
-        // Windows junction 祖先 -> is_plugin_bundle_up_to_date -> false
-        #[cfg(windows)]
+        // Windows junction / Unix symlink 祖先 -> is_plugin_bundle_up_to_date -> false
+        #[cfg(any(windows, unix))]
         {
             let ext = tmp.path.join("ext-home");
             fs::create_dir_all(&ext).unwrap();
             let link = home.join("linked-anc");
-            if std::process::Command::new("cmd")
+            #[cfg(windows)]
+            let linked = std::process::Command::new("cmd")
                 .args([
                     "/C",
                     "mklink",
@@ -1857,8 +1863,10 @@ mod w30_coverage_tests {
                 ])
                 .output()
                 .map(|o| o.status.success())
-                .unwrap_or(false)
-            {
+                .unwrap_or(false);
+            #[cfg(unix)]
+            let linked = std::os::unix::fs::symlink(&ext, &link).is_ok();
+            if linked {
                 tmp.register_junction(link.clone());
                 assert!(!is_plugin_bundle_up_to_date(&home, &link.join("sub"), None));
             }
@@ -1976,6 +1984,11 @@ mod w30_coverage_tests {
     async fn async_commands_reject_when_app_is_locked() {
         let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
         assert!(writer_plugin_status(None).await.is_err());
+        assert!(
+            writer_plugin_sync_project("/tmp/proj".to_string(), Some(false))
+                .await
+                .is_err()
+        );
         assert!(writer_plugin_install_global(Some(false)).await.is_err());
     }
 }

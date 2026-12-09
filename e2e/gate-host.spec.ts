@@ -1,5 +1,10 @@
 import { test, expect, type Page } from "@playwright/test"
-import { assertNoSeriousAxeAcrossThemes, evaluateScopeA11yInBrowser } from "./a11y-audit"
+import {
+  assertNoSeriousAxeAcrossThemes,
+  evaluateScopeA11yInBrowser,
+  getModerateAxeSummary,
+  resetModerateAxeSummary,
+} from "./a11y-audit"
 import { MOCK_INIT } from "./tauri-mock"
 
 /**
@@ -46,6 +51,20 @@ function runningLoop(overrides: Record<string, unknown> = {}) {
 }
 
 test.describe("门与锁的壳层宿主", () => {
+  test.beforeAll(() => {
+    resetModerateAxeSummary()
+  })
+
+  // eslint-disable-next-line no-empty-pattern
+  test.afterAll(async ({}, testInfo) => {
+    const summary = getModerateAxeSummary()
+    console.log(`[axe moderate summary] gate-host: rules=${summary.totalRules} nodes=${summary.totalNodes} byRule=${JSON.stringify(summary.byRule)}`)
+    await testInfo.attach("moderate-axe-summary", {
+      body: JSON.stringify(summary, null, 2),
+      contentType: "application/json",
+    })
+  })
+
   test("锁屏：未解锁前遮挡，错误口令不放行，正确口令后消失", async ({ page }) => {
     await boot(page, { lock: "locked" })
 

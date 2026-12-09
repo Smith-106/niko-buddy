@@ -59,12 +59,15 @@ export function useForeshadowingStoreSync(params: {
 
   const mountedRef = useRef(true)
   const activeProjectPathRef = useRef<string | null>(projectPath)
-  activeProjectPathRef.current = projectPath
   const contextEpochRef = useRef(0)
   const savingRef = useRef(false)
   const loadedPathRef = useRef<string | null>(null)
   const onResetUiRef = useRef(onResetUi)
-  onResetUiRef.current = onResetUi
+
+  useEffect(() => {
+    activeProjectPathRef.current = projectPath
+    onResetUiRef.current = onResetUi
+  }, [projectPath, onResetUi])
 
   useEffect(() => {
     mountedRef.current = true

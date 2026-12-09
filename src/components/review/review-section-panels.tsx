@@ -4,7 +4,6 @@ import { WikiReader } from "@/components/editor/wiki-reader"
 import type { CognitionState } from "@/lib/novel/character"
 import { formatMeasurementFingerprintSummary } from "@/lib/novel/pipeline"
 import type { ContinuityOverrideReasonCode, GenerationHistoryEntry, NovelReviewResult, SixReviewDimensionKey } from "@/lib/novel/review"
-import { SIX_REVIEW_DIMENSIONS } from "@/lib/novel/review"
 import type { DashboardIssueState } from "@/lib/dashboard-issue-actions"
 import type { NovelReviewActionItem } from "@/lib/novel-review-action-items"
 import { NovelReviewResultsSection } from "./review-action-panels"
@@ -141,7 +140,7 @@ export function ReviewTopStatusBlocks(props: {
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-foreground">
               {t("review.dimensionScore", {
-                label: SIX_REVIEW_DIMENSIONS[props.dimensionKey].label,
+                label: t(`reviewCenter.dimension.${props.dimensionKey}`),
                 score: props.selectedDimensionResult.score,
               })}
             </span>
@@ -179,7 +178,7 @@ export function ReviewTopStatusBlocks(props: {
       {props.dimensionMeters.length > 0 && (
         <div className="mx-3 mt-3 flex flex-col gap-1" data-testid="review-dimension-strip">
           {props.dimensionMeters.map((row) => (
-            <MeterBar key={row.key} label={row.label} value={row.score} max={10} />
+            <MeterBar key={row.key} label={t(`reviewCenter.dimension.${row.key}`)} value={row.score} max={10} />
           ))}
         </div>
       )}
@@ -472,13 +471,13 @@ export function ReviewCognitionPanel(props: {
                     <p className="font-medium">{char.character}</p>
                     {(char.knows ?? []).length > 0 && (
                       <p className="ml-3 text-muted-foreground">
-                        {t("novel.cognition.knows")}：
+                        <span className="mr-1">{t("novel.cognition.knowsLabel")}</span>
                         <FactPillList facts={char.knows ?? []} />
                       </p>
                     )}
                     {(char.doesNotKnow ?? []).length > 0 && (
                       <p className="ml-3 text-muted-foreground">
-                        {t("novel.cognition.doesNotKnow")}：
+                        <span className="mr-1">{t("novel.cognition.doesNotKnowLabel")}</span>
                         <FactPillList facts={char.doesNotKnow ?? []} />
                       </p>
                     )}

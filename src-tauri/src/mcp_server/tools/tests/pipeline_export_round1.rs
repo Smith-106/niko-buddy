@@ -13,6 +13,7 @@ use crate::mcp_server::tools::pipeline_write::project_pipeline_status;
 use crate::mcp_server::tools::shared::JS_MAX_SAFE_INTEGER;
 use crate::mcp_server::tools::*;
 use serde_json::{json, Value};
+#[cfg(windows)]
 use std::path::Path;
 
 #[test]

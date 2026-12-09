@@ -30,11 +30,13 @@ describe("WebhookSection", () => {
   beforeEach(() => vi.clearAllMocks())
   afterEach(() => cleanup())
 
-  it("渲染配置卡（事件选项 + 输入槽）", () => {
+  it("渲染配置卡（事件选项 + 输入槽 + aria-pressed 语义）", () => {
     render(<WebhookSection />)
     expect(screen.getByTestId("webhook-section")).toBeTruthy()
-    expect(screen.getByText("run.stalled")).toBeTruthy()
-    expect(screen.getByText("run.completed")).toBeTruthy()
+    const stalledBtn = screen.getByRole("button", { name: "run.stalled" })
+    const completedBtn = screen.getByRole("button", { name: "run.completed" })
+    expect(stalledBtn.getAttribute("aria-pressed")).toBe("true")
+    expect(completedBtn.getAttribute("aria-pressed")).toBe("false")
   })
 
   it("URL 为空时 ping 按钮禁用（优雅降级）", () => {
@@ -78,12 +80,12 @@ describe("WebhookSection ping/验签行为（覆盖战役补齐）", () => {
     vi.unstubAllGlobals()
   })
 
-  it("默认事件 stalled：输入 URL 后 ping 成功，notice 显示 dispatch=ok", async () => {
+  it("默认事件 stalled：输入 URL 后 ping 成功，notice 显示本地化 dispatchOk 且带 status/polite 语义", async () => {
     render(<WebhookSection />)
     fireEvent.change(screen.getByLabelText("novel.webhook.urlLabel"), {
       target: { value: "https://example.com/hook" },
     })
-    fireEvent.click(screen.getByText("novel.webhook.ping").closest("button")!)
+    fireEvent.click(screen.getByRole("button", { name: "novel.webhook.ping" }))
     await waitFor(() => {
       expect(novelMocks.buildSignedWebhookRequest).toHaveBeenCalledWith(
         expect.objectContaining({ type: "run.stalled" }),
@@ -92,7 +94,9 @@ describe("WebhookSection ping/验签行为（覆盖战役补齐）", () => {
       )
     })
     await waitFor(() => {
-      expect(screen.getByText("dispatch=ok")).toBeTruthy()
+      const status = screen.getByRole("status")
+      expect(status.getAttribute("aria-live")).toBe("polite")
+      expect(status.textContent).toBe("novel.webhook.dispatchOk")
     })
     // 内联 transport 确经 fetch 发出（URL/方法/签名头透传）。
     expect(fetch).toHaveBeenCalledWith(
@@ -107,9 +111,13 @@ describe("WebhookSection ping/验签行为（覆盖战役补齐）", () => {
     expect(screen.getByText("novel.webhook.verify").closest("button")?.hasAttribute("disabled")).toBe(false)
   })
 
-  it("切换事件到 run.completed 后 ping 携带新类型", async () => {
+  it("切换事件到 run.completed 后更新 aria-pressed 且 ping 携带新类型", async () => {
     render(<WebhookSection />)
-    fireEvent.click(screen.getByText("run.completed"))
+    const stalledBtn = screen.getByRole("button", { name: "run.stalled" })
+    const completedBtn = screen.getByRole("button", { name: "run.completed" })
+    fireEvent.click(completedBtn)
+    expect(stalledBtn.getAttribute("aria-pressed")).toBe("false")
+    expect(completedBtn.getAttribute("aria-pressed")).toBe("true")
     fireEvent.change(screen.getByLabelText("novel.webhook.urlLabel"), {
       target: { value: "https://example.com/hook" },
     })
@@ -140,28 +148,32 @@ describe("WebhookSection ping/验签行为（覆盖战役补齐）", () => {
     expect(novelMocks.dispatchNotify).not.toHaveBeenCalled()
   })
 
-  it("dispatch 返回失败：notice 显示 dispatch=failed(500)", async () => {
+  it("dispatch 返回失败：notice 调用本地化 dispatchFailed(status)", async () => {
     novelMocks.dispatchNotify.mockResolvedValue({ ok: false, status: 500 })
     render(<WebhookSection />)
     fireEvent.change(screen.getByLabelText("novel.webhook.urlLabel"), {
       target: { value: "https://example.com/hook" },
     })
-    fireEvent.click(screen.getByText("novel.webhook.ping").closest("button")!)
+    fireEvent.click(screen.getByRole("button", { name: "novel.webhook.ping" }))
     await waitFor(() => {
-      expect(screen.getByText("dispatch=failed(500)")).toBeTruthy()
+      expect(screen.getByRole("status").textContent).toBe("novel.webhook.dispatchFailed")
     })
+    expect(mocks.t).toHaveBeenCalledWith("novel.webhook.dispatchFailed", { status: 500 })
   })
 
-  it("dispatch 抛错（断网）：notice 带 pingFailed 前缀且仍可验签", async () => {
+  it("dispatch 抛错（断网）：notice 调用本地化 pingFailedWithError 且仍可验签", async () => {
     novelMocks.dispatchNotify.mockRejectedValue(new Error("fetch failed"))
     render(<WebhookSection />)
     fireEvent.change(screen.getByLabelText("novel.webhook.urlLabel"), {
       target: { value: "https://example.com/hook" },
     })
-    fireEvent.click(screen.getByText("novel.webhook.ping").closest("button")!)
+    fireEvent.click(screen.getByRole("button", { name: "novel.webhook.ping" }))
     await waitFor(() => {
-      expect(screen.getByText(/novel\.webhook\.pingFailed.*fetch failed/)).toBeTruthy()
+      const status = screen.getByRole("status")
+      expect(status.textContent).toBe("novel.webhook.pingFailedWithError")
+      expect(status.textContent).not.toContain("：")
     })
+    expect(mocks.t).toHaveBeenCalledWith("novel.webhook.pingFailedWithError", { error: "fetch failed" })
     // 签名已生成（catch 之前 setLastSigned），验签可用
     expect(screen.getByText("novel.webhook.verify").closest("button")?.hasAttribute("disabled")).toBe(false)
   })

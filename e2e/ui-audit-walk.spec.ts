@@ -14,7 +14,12 @@
  */
 import { test, expect } from "@playwright/test"
 import { assertUsageGuideClearOfSettings, expandNavGroups } from "./nav"
-import { collectSeriousAxeAcrossThemes, evaluateScopeA11yInBrowser } from "./a11y-audit"
+import {
+  collectSeriousAxeAcrossThemes,
+  evaluateScopeA11yInBrowser,
+  getModerateAxeSummary,
+  resetModerateAxeSummary,
+} from "./a11y-audit"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
 import fs from "node:fs"
 import path from "node:path"
@@ -154,8 +159,9 @@ test.describe("UI 审计走查", () => {
     expect(errors, `console/page errors: ${errors.join(" | ")}`).toEqual([])
   })
 
-  test("18 视图逐屏度量 + 截图", async ({ page }) => {
+  test("18 视图逐屏度量 + 截图", async ({ page }, testInfo) => {
     test.setTimeout(360_000)
+    resetModerateAxeSummary()
     fs.mkdirSync(SHOT_DIR, { recursive: true })
     await page.addInitScript(MOCK_INIT)
     const errors = collectErrors(page)
@@ -183,6 +189,14 @@ test.describe("UI 审计走查", () => {
 
     const outFile = path.join(SHOT_DIR, "metrics.json")
     fs.writeFileSync(outFile, JSON.stringify(metrics, null, 2), "utf8")
+    const moderateSummary = getModerateAxeSummary()
+    console.log(
+      `[axe moderate summary] ui-audit-walk: rules=${moderateSummary.totalRules} nodes=${moderateSummary.totalNodes} byRule=${JSON.stringify(moderateSummary.byRule)}`,
+    )
+    await testInfo.attach("moderate-axe-summary", {
+      body: JSON.stringify(moderateSummary, null, 2),
+      contentType: "application/json",
+    })
     // 度量摘要（写入 stdout，便于审计报告引用）
     for (const m of metrics) {
       console.log(

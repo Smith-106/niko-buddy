@@ -227,10 +227,7 @@ async fn maybe_trigger_after_write(project_path: &str, delta: u64) {
     // re-checks the threshold and compacts above it).
     if let Err(e) = maybe_compact_chunks(project_path, total).await {
         // Best-effort background maintenance: log and continue.
-        #[cfg(debug_assertions)]
-        eprintln!("[vectorstore] chunk compaction failed (non-fatal): {e}");
-        #[cfg(not(debug_assertions))]
-        let _ = e;
+        log::warn!("[vectorstore] chunk compaction failed (non-fatal): {e}");
     }
 }
 

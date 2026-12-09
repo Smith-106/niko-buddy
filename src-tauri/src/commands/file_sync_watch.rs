@@ -187,7 +187,7 @@ pub(crate) fn should_watch_rel(rel: &str, rules: &SourceWatchRules) -> bool {
         // App-managed generated media is intentionally ignored here. The
         // source markdown references drive graph/index refresh; media bytes
         // themselves are not analyzed by the wiki pipeline.
-        || lower.starts_with("QM/media/")
+        || lower.starts_with("qm/media/")
         || lower.starts_with("wiki/media/")
         || lower.ends_with(".ds_store")
     {
@@ -388,27 +388,7 @@ pub(crate) fn write_json<T: Serialize>(path: PathBuf, value: &T) -> Result<(), S
     }
     let text =
         serde_json::to_string_pretty(value).map_err(|e| format!("JSON encode failed: {e}"))?;
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "file-sync.json".to_string());
-    let tmp_path = path.with_file_name(format!(
-        ".{file_name}.{}.tmp",
-        chrono::Utc::now()
-            .timestamp_nanos_opt()
-            .unwrap_or_else(now_ms)
-    ));
-    fs::write(&tmp_path, text)
-        .map_err(|e| format!("Failed to write '{}': {e}", tmp_path.display()))?;
-    // Windows 上 std::fs::rename 底层为 MOVEFILE_REPLACE_EXISTING，可直接原子替换已有文件
-    fs::rename(&tmp_path, &path).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
-        format!(
-            "Failed to move '{}' to '{}': {e}",
-            tmp_path.display(),
-            path.display()
-        )
-    })
+    crate::commands::fs_atomic_batch::write_atomic_physical_bytes(&path, text.as_bytes())
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -465,5 +445,39 @@ mod tests {
         let parsed: Option<SourceWatchConfig> =
             serde_json::from_str(DEFAULT_SOURCE_WATCH_CONFIG_JSON).ok();
         assert_eq!(parsed, Some(SourceWatchConfig::fallback_defaults()));
+    }
+
+    #[test]
+    fn should_watch_rel_ignores_qm_media_case_insensitively() {
+        let cfg = SourceWatchConfig::fallback_defaults();
+        let rules = SourceWatchRules::new(&cfg);
+        assert!(!should_watch_rel("QM/media/note.md", &rules));
+        assert!(!should_watch_rel("qm/Media/caption.md", &rules));
+        assert!(!should_watch_rel("QM/Media/caption.md", &rules));
+        assert!(!should_watch_rel("wiki/media/note.md", &rules));
+        assert!(should_watch_rel("QM/chapters/ch01.md", &rules));
+        assert!(should_watch_rel("wiki/chapters/ch01.md", &rules));
+        assert!(!should_watch_rel("chapters/ch01.md", &rules));
+    }
+
+    #[test]
+    fn write_json_writes_and_replaces_atomically_without_tmp_leftovers() {
+        let dir = std::env::temp_dir().join(format!(
+            "nb-fsw-write-json-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = dir.join("nested").join("state.json");
+        write_json(path.clone(), &serde_json::json!({ "seq": 1 })).unwrap();
+        write_json(path.clone(), &serde_json::json!({ "seq": 2 })).unwrap();
+        let parsed: serde_json::Value = read_json(path.clone()).unwrap();
+        assert_eq!(parsed["seq"], 2);
+        let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

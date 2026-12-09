@@ -8,6 +8,8 @@
  *      - 剥离注释与字符串/原始字符串/字符字面量后再匹配，杜绝注释或字符串伪造通过。
  *      - 必须直接调用 `run_guarded(` / `run_guarded_async(`，或调用已校验内部同样包含
  *        `run_guarded(` / `run_guarded_async(` 的受控委托 helper。
+ *      - 禁止在进入 `run_guarded[_async](`（或受控委托 helper）之前执行 `require_unlocked`、
+ *        `require_unlocked_async`、`fs_scope::` 调用或早退业务逻辑（`return` / `?` / `Err(` / `Ok(`）。
  *
  * 用法：
  *   node scripts/check-panic-guard.mjs [--json]
@@ -51,6 +53,30 @@ export const DELEGATED_GUARD_HELPERS = Object.freeze({
 })
 
 const RUN_GUARDED_CALL_RE = /\brun_guarded(?:_async)?\s*\(/
+
+export const PRE_GUARD_FORBIDDEN_RULES = Object.freeze([
+  { label: "require_unlocked_async", re: /\brequire_unlocked_async\s*\(/ },
+  { label: "require_unlocked", re: /\brequire_unlocked\s*\(/ },
+  { label: "fs_scope::", re: /\bfs_scope\s*::/ },
+  { label: "early-return(return)", re: /\breturn\b/ },
+  { label: "early-return(?)", re: /\?(?!\s*Sized\b)/ },
+  { label: "early-return(Err)", re: /\bErr\s*\(/ },
+  { label: "early-return(Ok)", re: /\bOk\s*\(/ },
+])
+
+/**
+ * 检查词法剥离后的 `#[tauri::command]` 函数体在进入 `run_guarded[_async](`
+ * 或受控委托 helper 之前是否存在未受保护的鉴权/作用域调用或早退业务逻辑。
+ */
+export function inspectPreGuardPrefix(sanitizedBody, entryIdx) {
+  if (entryIdx <= 1) return []
+  const prefix = sanitizedBody.slice(1, entryIdx)
+  const hits = []
+  for (const rule of PRE_GUARD_FORBIDDEN_RULES) {
+    if (rule.re.test(prefix)) hits.push(rule.label)
+  }
+  return hits
+}
 
 /**
  * 词法级剥离 Rust 行/块注释以及字符串/原始字符串/字符字面量内容，
@@ -287,6 +313,7 @@ export function validatePanicGuardCoverage({
 
   let directCount = 0
   let delegatedCount = 0
+  let preGuardIssueCount = 0
   const helperNames = Object.keys(delegatedHelpers)
 
   for (const name of [...handlerNames].sort()) {
@@ -295,12 +322,36 @@ export function validatePanicGuardCoverage({
       details.push(`已注册命令 \`${name}\` 未找到对应的 #[tauri::command] 函数体`)
       continue
     }
-    if (RUN_GUARDED_CALL_RE.test(def.body)) {
+    const guardMatch = def.body.match(RUN_GUARDED_CALL_RE)
+    if (guardMatch) {
+      const preGuardHits = inspectPreGuardPrefix(def.body, guardMatch.index)
+      if (preGuardHits.length > 0) {
+        preGuardIssueCount += 1
+        details.push(
+          `#[tauri::command] ${name} (${def.relPath}:${def.line}) 在进入 panic_guard::run_guarded[_async] 之前存在未受保护调用/早退：${preGuardHits.join(", ")}`,
+        )
+        continue
+      }
       directCount += 1
       continue
     }
-    const matchedHelper = helperNames.find((h) => new RegExp(`\\b${h}\\s*\\(`).test(def.body))
-    if (matchedHelper && isHelperGuarded(matchedHelper)) {
+    let earliestHelper = null
+    for (const h of helperNames) {
+      const m = def.body.match(new RegExp(`\\b${h}\\s*\\(`))
+      if (!m || !isHelperGuarded(h)) continue
+      if (!earliestHelper || m.index < earliestHelper.index) {
+        earliestHelper = { name: h, index: m.index }
+      }
+    }
+    if (earliestHelper) {
+      const preGuardHits = inspectPreGuardPrefix(def.body, earliestHelper.index)
+      if (preGuardHits.length > 0) {
+        preGuardIssueCount += 1
+        details.push(
+          `#[tauri::command] ${name} (${def.relPath}:${def.line}) 在调用受控委托 ${earliestHelper.name}() 之前存在未受保护调用/早退：${preGuardHits.join(", ")}`,
+        )
+        continue
+      }
       delegatedCount += 1
       continue
     }
@@ -316,6 +367,7 @@ export function validatePanicGuardCoverage({
       directGuarded: directCount,
       delegatedGuarded: delegatedCount,
       coveredTotal: directCount + delegatedCount,
+      preGuardIssues: preGuardIssueCount,
       violations: details.length,
     },
     details,
@@ -364,7 +416,7 @@ function main(argv = process.argv.slice(2)) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)
   } else if (report.ok) {
     process.stdout.write(
-      `PASS rust/panic-guard-coverage (${report.summary.coveredTotal}/${report.summary.totalRegistered} guarded: ${report.summary.directGuarded} direct + ${report.summary.delegatedGuarded} delegated)\n`,
+      `PASS rust/panic-guard-coverage (${report.summary.coveredTotal}/${report.summary.totalRegistered} guarded: ${report.summary.directGuarded} direct + ${report.summary.delegatedGuarded} delegated, pre_guard_issues=${report.summary.preGuardIssues})\n`,
     )
   } else {
     process.stdout.write("FAIL rust/panic-guard-coverage\n")

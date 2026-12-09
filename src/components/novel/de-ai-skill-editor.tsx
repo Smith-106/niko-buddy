@@ -339,9 +339,12 @@ export function DeAiSkillEditor() {
   }
 
   const loadSkillRef = useRef(loadSkill)
-  loadSkillRef.current = loadSkill
   const loadTieredOverridesRef = useRef(tiered.loadTieredOverrides)
-  loadTieredOverridesRef.current = tiered.loadTieredOverrides
+
+  useEffect(() => {
+    loadSkillRef.current = loadSkill
+    loadTieredOverridesRef.current = tiered.loadTieredOverrides
+  })
 
   useEffect(() => {
     if (!projectPath) return

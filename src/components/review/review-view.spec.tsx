@@ -1373,7 +1373,11 @@ describe("ReviewView — 维度模式 (dimensionKey / resultScoreDimensionKeys)"
     mocks.buildVisibleNovelReviewActionItemsForDimensionResults.mockReturnValue([makeActionItem({ id: "a1" })])
     renderView({ dimensionKey: "thrill" })
     expect(screen.getByText("review.dimensionScore")).toBeInTheDocument()
-    expect(mocks.t).toHaveBeenCalledWith("review.dimensionScore", { label: "惊悚", score: 8.5 })
+    expect(mocks.t).toHaveBeenCalledWith("reviewCenter.dimension.thrill")
+    expect(mocks.t).toHaveBeenCalledWith("review.dimensionScore", {
+      label: "reviewCenter.dimension.thrill",
+      score: 8.5,
+    })
     expect(screen.getByText("pass")).toBeInTheDocument()
     expect(screen.getByText("reviewCenter.trackBDimBadge")).toBeInTheDocument()
     expect(screen.getByText("reviewCenter.notProductGate")).toBeInTheDocument()

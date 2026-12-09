@@ -6,7 +6,6 @@ import { getCircuitBreakerStatus, loadCognitionState, loadEmotionLedger, type Co
 import { exportEvidenceChainForReview } from "@/lib/novel/export-kit"
 import {
   SIX_REVIEW_DIMENSION_ORDER,
-  SIX_REVIEW_DIMENSIONS,
   startNovelReviewRun,
   startSixDimensionReviewRun,
   type ContinuityOverrideReasonCode,
@@ -49,12 +48,13 @@ export interface DimensionMeterRow {
 
 export function computeReviewDimensionMeters(
   results: NonNullable<ReviewWikiState["reviewRun"]>["dimensionResults"] | undefined,
+  t: (key: string) => string = (key) => i18n.t(key),
 ): DimensionMeterRow[] {
   if (!results) return []
   return SIX_REVIEW_DIMENSION_ORDER.flatMap((key) => {
     const row = results[key]
     if (!row || typeof row.score !== "number" || !Number.isFinite(row.score)) return []
-    return [{ key, label: SIX_REVIEW_DIMENSIONS[key].label, score: row.score }]
+    return [{ key, label: t(`reviewCenter.dimension.${key}`), score: row.score }]
   })
 }
 

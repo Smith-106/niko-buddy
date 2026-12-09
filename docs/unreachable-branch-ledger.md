@@ -43,12 +43,12 @@
 - **L19 else 穿透 / L20-22 glob catch / L23-41 fs-walk / L42-44 webview catch**（loadSkillHubModules 运行时分区）：函数在模块顶层无条件执行一次。vitest 下 `import.meta.glob` 被 Vite 编译期内联，恒返回仓库 `skills/SkillHub` 实有的 75 个 SKILL.md（已数过），`Object.keys(...).length > 0` 恒真，故 L20 以下永不执行。`npx tsx` 实测无 glob 变换时抛错 → fs-walk 真实走通并加载 75 个 Skill（`SKILLS_VIA_FSWALK:75`），故 fs-walk 是 Node 脚本运行时的活代码，不是死代码；仅在 vitest 分区下不可达。L42-44 仅当 `node:fs` 为 throwing shim 的 webview 分区触发。运行时分区代码。
 - **L67 `?? ""`**（getSkillHubFolder 无匹配回退）：唯一调用链是 `DEFAULT_SKILL_HUB_SKILLS` 的 `Object.entries(skillHubModules).map(...)`，key 要么是 glob 的 `"../../../skills/SkillHub/<Folder>/SKILL.md"`，要么是 fs-walk 的绝对路径（同样含 `/skills/SkillHub/<Folder>/`），正则 `/SkillHub\/([^/]+)\//` 恒匹配 → 右端不可达。行本身被执行，仅分支边缺失。
 
-### lib/novel/search-strategy.ts
-- **L414 both-empty `return 1.0`**（shingleSetJaccard 私有函数）：仅有的两个调用点——`charShingleJaccard`（L443-447）与 mmr 内部 `simBetween`（L496-501）——都在调用前做了完全相同的 both-empty 短路（`a===b` / trim 相等 / 双空返回），故私函数内的该行永不可达。防御性代码。
-- **L563-565 tie-break `u < bestIdx` 分支**：`unselected` 是按候选下标升序插入的 `Set`（`candidates.map((_, i) => i)`），迭代顺序恒升序；每轮首个访问的 `u` 即走 `bestIdx===-1` 分支成为最小值，后续 `u` 恒大于 `bestIdx` → `u < bestIdx` 永假。防御性 tie-break。
-- **L582 `break`**：`while (selected<targetK && unselected.size>0)` 保证循环体进入时 `unselected` 非空，`for` 至少执行一次、首次即走 `bestIdx===-1` 分支置位，故循环结束时 `bestIdx!==-1` 恒成立 → else-`break` 不可达。
-- **L600 `?? str`**（extractNodeStem）：`String.split` 恒返回 ≥1 元数组，`pop()` 永不返回 undefined → 回退不可达（判例模式 1）。
-- **L976 `!has(anchor)` false 侧**：`resolvedAnchors` 的全部返回点都是 `Array.from(resolvedSet)`（去重），`distanceMap` 初始为空，故首见恒为 miss → 已存在跳过侧不可达。
+### lib/novel/search-strategy.ts（当前 `v8 ignore` 已清零）
+- ~~**原 L414 both-empty `return 1.0`**（`shingleSetJaccard`）~~：**已清除（Wave 30 `2268780e`）**。该死分支与对应 `v8 ignore` 已移除；现 `shingleSetJaccard` 位于 L363-373（仅保留 L372 `union === 0 ? 0 : intersection / union`），两个调用点 `charShingleJaccard`（L392-396）与 `simBetween`（L447-450）仍保留前置 both-empty 短路。
+- ~~**原 L563-565 tie-break `u < bestIdx` 分支**~~：**已清除（Wave 30 `2268780e`）**。该不可达 `else if` 分支与 `v8 ignore` 已移除；现 `mmrRerank` 位于 L507-513，仅比较 `normRelevance[u] > normRelevance[bestIdx]`，依赖 `unselected` 升序遍历保留先出现的较小索引。
+- ~~**原 L582 `else break`**~~：**已清除（Wave 30 `2268780e`）**。外层 `if (bestIdx !== -1) ... else break` 与 `v8 ignore` 已移除；现 L516-517 无条件执行 `selected.push(bestIdx); unselected.delete(bestIdx)`。
+- **L542（原 L600）`?? str`**（`extractNodeStem`，无 `v8 ignore`）：`String.split` 恒返回 ≥1 元数组，`pop()` 永不返回 `undefined` → 回退不可达（判例模式 1；当前以未忽略残余分支计入覆盖率）。
+- **L927（原 L976）`!distanceMap.has(anchorId)` false 侧**（`nodeDistanceRerank`，无 `v8 ignore`）：`resolveGraphAnchors`（L729-775）的全部返回点均为 `Array.from(resolvedSet)`（去重），`distanceMap` 初始为空，故首见恒为 miss → 已存在跳过侧不可达（当前以未忽略残余分支计入覆盖率）。
 
 ### lib/novel/deep-chapter-generation.ts
 - **L635-639 / L834-838 `flush().catch` 回退**（manualHandoff 与 run-end 两处）：`statusMerger` 为空（`input.snapshotWriter` 缺省）时 `if` 不进；非空时 legacy 路径下唯一的 `schedule` 生产点在 route 块 L468（`if (routeInstruction)` 内，现有测试/生产配置恒走 legacy、`routeInstruction===null`，且 route 块本身 v8 ignore），故 pending 恒空 → `flush()` 直接返 `false` 不抛错 → `.catch` 永不触发。防御性代码（判例模式 2；若未来测试启用 route 模式需重审）。
@@ -118,10 +118,10 @@
 - **L348-350 `pendingPositionByTaskId.get(task.id) ?? 0` 回退**：map 由全部 pending 任务构建，task.status==="pending" 时 id 必在 map 中。`?? 0` 不可达。
 
 ### components/settings/sections/saved-models-manager.tsx
-- **L97 `customEndpoint.trim() || ""` 回退 + L100-104 `if (!endpoint)` 早退**：拉取按钮 `disabled={!formData.customEndpoint.trim()}`，endpoint 为空时 handleFetchModels 无法经 UI 触发，防御性早退死代码。行级 start/stop。
+- **L123-128（原 L100-104）`if (!endpoint)` 早退**（~~原 L97 `customEndpoint.trim() || ""` 回退及其 `v8 ignore` 已于 Wave 30 `2268780e` 清除，现 L120 为 `const endpoint = formData.customEndpoint.trim()`~~）：拉取按钮 `disabled={fetchingModels || !formData.customEndpoint.trim()}`（L336），endpoint 为空时 `handleFetchModels` 无法经 UI 触发，防御性早退保留行级 `v8 ignore start/stop`。
 
 ### components/layout/activity-panel.tsx
-- **L44 `FILE_TYPE_LABELS[dir] ?? dir` 回退**：FILE_TYPE_ICONS 与 FILE_TYPE_LABELS 键集合完全一致（6 个 dir 相同），Record 查找必命中。
+- **L58-59（原 L44）`FILE_TYPE_LABEL_KEYS[dir] ?? dir` 回退**（原常量名 `FILE_TYPE_LABELS` 已随 i18n 迁移更名为 `FILE_TYPE_LABEL_KEYS`）：`FILE_TYPE_ICONS`（L37-44）与 `FILE_TYPE_LABEL_KEYS`（L46-53）键集合完全一致（6 个 dir 相同），`Record` 查找必命中，保留 `/* v8 ignore next */`。
 
 ### components/lint/lint-view.tsx
 - **L68 `typeof next === "function" ? next(prev) : next` 非函数侧**：内部 setResults 的 5 个调用点全部传函数，非函数侧不可达。
@@ -664,7 +664,7 @@ L253 的 `decisionGates.overall === "pending"` 恒为假。
 
 | 行 | 守卫 | 机制 |
 |----|------|------|
-| 237 | `if (lastMarkerIndex === undefined) return content` | 上一行已对偶数个标记早退（`markerIndices.length % 2 === 0`），到达此处时 length 必为奇数且 >= 1，末元素必然存在 |
+| 237-238 | `if (lastMarkerIndex === undefined) return content` | 上一行已对偶数个标记早退（`markerIndices.length % 2 === 0`），到达此处时 length 必为奇数且 >= 1，末元素必然存在（`v8 ignore` 注释在 L237） |
 
 ### lib/novel/anti-ai-corpus-fs.ts（2026-11-06）
 
@@ -679,11 +679,11 @@ L253 的 `decisionGates.overall === "pending"` 恒为假。
 | 424 | `loadReferenceBindings(pp).catch(() => null)` 的回退体 | `loadReferenceBindings`（reference-binding.ts L47-51）直委 `createAtomicJsonStore.load`，后者对缺失/损坏一律降级 `emptyCtor`，从不 reject |
 | 491 | `loadUserMemoryForProject(pp).catch(() => null)` 的回退体 | `loadUserMemoryForProject`（user-memory/session.ts L39-51）内部 `loadUserMemory`（store.ts L15-35）自带 try/catch，读失败/解析失败一律返回 `createDefaultStore`，从不 reject |
 
-### lib/novel/search-strategy.ts（2026-11-06）
+### lib/novel/search-strategy.ts（2026-11-06；已于 Wave 30 清除）
 
 | 行 | 守卫 | 机制 |
 |----|------|------|
-| 567-568 | MMR 平票内的 `u < bestIdx` 分支体 | `unselected` 升序插入，`bestIdx` 在同一轮升序迭代中被先出现的 `u` 赋值，后续 `u` 恒 > `bestIdx`，故条件恒假（与 L554 同机制）。注：`/* v8 ignore next 2 */` 在此只覆盖一条，必须用 start/stop 块 |
+| ~~567-568~~（已移除） | ~~MMR 平票内的 `u < bestIdx` 分支体~~ | **已清除（Wave 30 `2268780e`）**：原 `else if (normRelevance[u] === normRelevance[bestIdx] && u < bestIdx)` 与 `/* v8 ignore start/stop */` 已删除，现 `mmrRerank`（L507-513）仅保留 `normRelevance[u] > normRelevance[bestIdx]`，该文件当前 `v8 ignore` 为 `0` |
 
 
 ### lib/novel/numeric-fact-checker.ts（2026-11-06）
@@ -738,7 +738,7 @@ L253 的 `decisionGates.overall === "pending"` 恒为假。
 | 行 | 守卫 | 机制 |
 |----|------|------|
 | 726 | `trustLookup` 的 `if (!params.trustGrades) return undefined` | 两个调用点（L734/L735）都在 `if (params.trustFilterEnabled && params.trustGrades)` 内，`trustGrades` 必为真 |
-| 767 | `if (collection === "tech") continue` | `routeByQueryIntent` 的 `collections` 按 K-11 安全不变量恒不含 `tech`（见 search-strategy.ts L147 注释），此处是出口兜底 |
+| 767 | `if (collection === "tech") continue` | `routeByQueryIntent` 的 `collections` 按 K-11 安全不变量恒不含 `tech`（见 search-strategy.ts L135 注释，原 L147），此处是出口兜底 |
 
 ### 2026-11-06 第五批（lib 长尾）
 
@@ -827,7 +827,7 @@ L253 的 `decisionGates.overall === "pending"` 恒为假。
 
 | 文件:行 | 守卫 | 机制 |
 |---------|------|------|
-| components/layout/activity-panel.tsx:29 | `if (!raw) return ""` | 两处调用点带前置守卫（L269 `{fileSyncError && ...}`、L463 `task.status === "failed" && task.error && ...`），raw 恒非空 |
+| components/layout/activity-panel.tsx:31-32（原 L29） | `if (!raw) return ""` | 两处调用点带前置守卫（L267，原 L269 `{fileSyncError && ...}`；L463 `task.status === "failed" && task.error && ...`），raw 恒非空 |
 | components/novel/pipeline-motion-panel.tsx:354 | `if (total === 0) return` | `demoEvents()` 恒返回 8 条（L131-144），sourceEvents 为空时 total=8、非空时 total=length>0，两分支互补 |
 
 ### 2026-11-06 第十六批（定时器/上游过滤）
@@ -1093,7 +1093,7 @@ L253 的 `decisionGates.overall === "pending"` 恒为假。
 - `lib/novel/review-scoring.ts`
 - `lib/novel/scene-breakdown.ts`
 - `lib/novel/search-adapter.ts`
-- `lib/novel/search-strategy.ts`
+- ~~`lib/novel/search-strategy.ts`~~（Wave 30 `2268780e` 已清零 `v8 ignore`）
 - `lib/novel/skill-hub-seed.ts`
 - `lib/novel/state-delta-light-check.ts`
 - `lib/novel/story-simulation/simulation-engine.ts`
@@ -1240,13 +1240,13 @@ L253 的 `decisionGates.overall === "pending"` 恒为假。
 | Rust Functions (`144` 文件) | `71.01%` (`6191/8718`, W22, `141` 文件) | `73.57%` (`6511/8850`, `141` 文件) | **`75.86%`** (`6901/9097`) | **`+2.29pp`**（较 W22 `+4.85pp`） | 单调棘轮已收紧至 `75.86%` |
 | Rust Regions (`144` 文件) | `84.77%` (`120537/142194`, W22, `141` 文件) | `86.61%` (`127619/147350`, `141` 文件) | **`87.96%`** (`136286/154940`) | **`+1.35pp`**（较 W22 `+3.19pp`） | 单调棘轮已收紧至 `87.96%` |
 
-> 注：Wave 29（`57084aef`）重点收敛静默捕获（`805 -> 463`，零容忍锚点 `84 -> 157`）、`> 150L` 函数（`140 -> 122`，最大 `683L -> 541L`）、Rust 命令模块化拆出 `file_sync_store.rs` / `mcp_stdio_validate.rs`（`src-tauri/src/` `141 -> 144` 文件）、RAG 与 UI i18n（`ANCHOR_FILES` `52 -> 72`，`MAX_CJK_COMPONENT_FILES` `184 -> 164`）；Wave 30 在此基础上完成四路 TS 覆盖率冲刺、12 文件 Rust 离线单测冲刺、5 个 `>= 500L` 巨函数清零（`122 -> 117`，最大 `541L -> 482L`）、静默捕获压降至 `378`（零容忍锚点 `179`）、零 `!` 非空断言 `v8 ignore` 压降至 `498`，以及英文 E2E 门禁（`e2e/en-locale-integrity.spec.ts`）。
+> 注：Wave 29（`57084aef`）重点收敛静默捕获（`805 -> 463`，零容忍锚点 `84 -> 157`）、`> 150L` 函数（`140 -> 122`，最大 `683L -> 541L`）、Rust 模块化新增 4 个 `.rs` 文件（`src-tauri/src/` 总计 `146 -> 150`），其中 3 个含可执行代码的文件——`commands/file_sync_store.rs`、`commands/mcp_stdio_validate.rs` 与 `commands/antigravity_subagent_path.rs`——使 LLVM 覆盖率统计文件数由 `141 -> 144`（`+3`；另 1 个 `canon/commands_types.rs` 为纯 `serde` 响应 DTO，含 `0` 可执行行，不计入 LLVM 文件表）、RAG 与 UI i18n（`ANCHOR_FILES` `52 -> 72`，`MAX_CJK_COMPONENT_FILES` `184 -> 164`）；Wave 30 在此基础上完成四路 TS 覆盖率冲刺、12 文件 Rust 离线单测冲刺、5 个 `>= 500L` 巨函数清零（`122 -> 117`，最大 `541L -> 482L`）、静默捕获压降至 `378`（零容忍锚点 `179`）、零 `!` 非空断言 `v8 ignore` 压降至 `498`，以及英文 E2E 门禁（`e2e/en-locale-integrity.spec.ts`）。
 
 ### 2. Wave 30 TS 覆盖率冲刺说明（零生产行为改动）
 
 - 共新增 **`56`** 份并扩充 **`7`** 份 **`*.coverage.spec.ts(x)`**（合计 `63` 份：四路冲刺 `55` 新建 + `7` 追加，另含 `graph-legend.coverage.spec.tsx` `1` 份新建），零新增 `v8 ignore`、零跳过/禁用用例。
 - 全仓 `1,234` 个已测 TS/TSX 文件的单文件最大未覆盖分支数由 **`27B`（W28）降至 `20B`（W30）**。
-- `src/lib/novel/markdown-quality-pipeline.ts` 残余 `17B` 经逐行核实全部为 `noUncheckedIndexedAccess` 下非越界数组/正则分组 `?? ""` / `?? []` 防御回退，未编写空壳测试。
+- `src/lib/novel/markdown-quality-pipeline.ts` 语句/函数/行覆盖率均为 `100%`（`235/235` S / `33/33` F / `202/202` L），残余 `17B` 未覆盖分支（`156/173`，`90.17%`）。注：仓库 `tsconfig*.json` **未启用** `noUncheckedIndexedAccess`，这些残余分支并非由该编译选项强制引入，而是源码中手工编写的非越界数组/字符串下标与正则匹配/码点读取的防御性空值回退守卫（`?? ""` / `?? []` / `?.`，集中于 L31–32、L42–43、L50、L58、L120、L165–166、L170、L173、L217、L246、L256、L278–280、L287、L303、L330 等），未编写空壳测试。
 
 ### 3. Wave 30 Rust 12 文件离线覆盖率明细（`run-065` → `run-070`）
 

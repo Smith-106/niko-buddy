@@ -50,7 +50,7 @@
 | 批量提取与整本导入（P1-03） | `src/lib/novel/snapshot-scanner.ts`（60 章批量上限 + 起止章区间筛选 + 同号冲突路径定位）+ `src/lib/novel/chapter-import.ts`（整本 TXT 拆章导入，严禁自动触发 `ingestChapter`） |
 | 主控·配置视图（G1） | `src/lib/novel/main-control-settings.ts`（登记：`MainControlSettingsView` / `projectMainControlSettings` / `clampChapterTargetChars` / `MAIN_CONTROL_CHAPTER_TARGET_{MIN,MAX,FALLBACK}`；`writingModel` 不在此视图内 —— D2=C 死字段） |
 | 主控·配置落盘（G1） | `src/lib/novel/novel-config-persist.ts`（登记：`persistNovelConfigPatch` 唯一写入口；设置页与主控设置块共用，内存态 `setNovelConfig` 不算真源） |
-| 主控·采纳+记忆回填（G2） | `src/lib/novel/accept-draft-with-ingest.ts`（登记：`acceptDraftAndIngest` 顺序=先 accept 后 ingest，失败分类 `AcceptDraftIngestStatus` 四值；`buildIngestActivity` 把结果转 `AgentActivityEvent`；保持 `.novel/post-accept-proposals.json` 单一写入口与对外 re-export）+ `src/lib/novel/accept-draft-training-rules.ts`（W27 外提：判官吻合率统计、候选写作规则提炼与盲续写训练规则暂存/审阅）+ `main-control-draft-actions.ts`（登记：`createMainControlAcceptSeam` / `resolveMainControlDraftTarget` / `adoptMainControlDraft`，accept seam 复用 `draft-manager.acceptChapterDraft`） |
+| 主控·采纳+记忆回填（G2） | `src/lib/novel/accept-draft-with-ingest.ts`（登记：`acceptDraftAndIngest` 顺序=先 accept 后 ingest，状态分类 `AcceptDraftIngestStatus` 七值：`"ok"` / `"skipped-config"` / `"skipped-no-model"` / `"skipped-not-final"` / `"pending"` / `"partial"` / `"failed"`；`buildIngestActivity` 把结果转 `AgentActivityEvent`；保持 `.novel/post-accept-proposals.json` 单一写入口与对外 re-export）+ `src/lib/novel/accept-draft-training-rules.ts`（W27 外提：判官吻合率统计、候选写作规则提炼与盲续写训练规则暂存/审阅）+ `main-control-draft-actions.ts`（登记：`createMainControlAcceptSeam` / `resolveMainControlDraftTarget` / `adoptMainControlDraft`，accept seam 复用 `draft-manager.acceptChapterDraft`） |
 | 主控·门控重跑（G2） | `src/lib/novel/chapter-gate-evaluation.ts`（登记：`evaluateChapterGates` 薄编排 + `UNASSESSED_DIMENSION_{CHAPTER_CONTRACT,AI_REVIEW}`；判定仍归 `deep-chapter-decision-gates.ts` `buildDecisionGates`）+ `main-control-gate-rerun.ts`（登记：`rerunMainControlGates` / `buildMainControlGateRows`，未评估落 skipped 不落 pass） |
 | 主控·观测通道（G3） | `src/lib/novel/main-control.ts` `MainControlResult.activities` + `main-control-trace.ts` `buildTraceSnapshot`（fileVersion 2 投影）+ `src/lib/agent/tools/run-chapter-workflow.ts`（`stage_output` / 共识轨迹发射点）+ `chapter-title-generator.ts` `ensureChapterTitle`（`autoGenerateChapterTitle` 真开关，失败降级「第N章」） |
 | ACP 会话动作辅助（W27） | `src/components/novel/antigravity-acp-action-helpers.ts`（W27 从 `use-antigravity-acp-actions.ts` 外提的本地 MCP 启动、会话重建与草稿/权限动作辅助函数） |
@@ -113,7 +113,7 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 | StoryForge Surpass 文风与质量门 | `src/lib/novel/voiceprint-baseline-resolver.ts` + `src/lib/novel/deep-chapter-stage6-polish.ts` + `src/lib/novel/document-quality-gate.ts` + `src/lib/novel/revision-verdict-guard.ts` + `src/lib/novel/mechanical-slop-core.ts` + `src/lib/novel/style-dual-mode.ts` + `src/lib/novel/style-drift-guard.ts` |
 | StoryForge Surpass 溯源、物理与容错 | `src/lib/novel/source-taint-tracker.ts` + `src/lib/novel/context-firewall.ts` + `src/lib/novel/retrieval-confidence-gate.ts` + `src/lib/novel/physical-continuity-extractor.ts` + `src/lib/novel/openkb-linter.ts` + `src/lib/novel/json-canvas-interop.ts` + `src/lib/novel/arbiter-triage.ts` + `src/lib/llm-resilience.ts` |
 
-## 巨型模块模块化拆分锚点（Step B1–B3 收口）
+## 巨型模块模块化拆分锚点（Step B1–B3 & Wave 29 收口）
 
 | 能力域 | 拆分后模块群（原入口保持对外门面与单一写者不变） |
 |--------|--------------------------------------------------|
@@ -121,6 +121,23 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 | Antigravity ACP 容器会话（Step B2） | `src-tauri/src/commands/antigravity_acp.rs` + `antigravity_acp_{types,sanitize,protocol,demux,session}.rs` |
 | 云/本地同步目标与配置（Step B3） | `src-tauri/src/commands/sync_target.rs` + `sync_target_{webdav,github,local,config}.rs` |
 | Writer 声明式插件模板（Step B3） | `src-tauri/src/commands/writer_plugin.rs` + `writer_plugin_templates.rs` |
+| Canon 命令响应 DTO（W29） | `src-tauri/src/canon/commands_core.rs` + `src-tauri/src/canon/commands_types.rs`（纯 `serde` 响应 DTO，`0` 可执行行） |
+| Subagent 工作区路径校验（W29） | `src-tauri/src/commands/antigravity_subagent.rs` + `src-tauri/src/commands/antigravity_subagent_path.rs`（工作区路径 fail-closed 校验与解析） |
+| 文件同步持久化与队列锁（W29） | `src-tauri/src/commands/file_sync.rs` + `src-tauri/src/commands/file_sync_store.rs`（快照/队列持久化、MD5 元数据、项目队列锁与应用自写抑制） |
+| MCP stdio 启动校验（W29） | `src-tauri/src/commands/mcp_stdio.rs` + `src-tauri/src/commands/mcp_stdio_validate.rs`（启动参数、环境变量黑名单与 `agent_gate` 目标校验） |
+| 草稿审稿记录纯辅助（W29） | `src/lib/mcp/draft-record-review-tool.ts` + `src/lib/mcp/draft-record-review-helpers.ts`（`draft.record_review` 纯输入校验、门控映射与提示语辅助；`.novel/status.json` 读写留在主文件） |
+| Canon 历史回填纯辅助（W29） | `src/lib/novel/canon-backfill.ts` + `src/lib/novel/canon-backfill-ops.ts`（快照发现、操作派生、合并分类、审计与活跃边更新） |
+| 文档图谱分区组件（W29） | `src/components/graph/document-graph-view.tsx` + `src/components/graph/document-graph-sections.tsx`（风险汇总卡、筛选工具栏、节点卡片与内联编辑） |
+| 预览章节生命周期辅助（W29） | `src/components/layout/use-preview-chapter-lifecycle.ts` + `src/components/layout/preview-chapter-lifecycle-helpers.ts`（章节加载/迁移、协调器订阅、生命周期守卫、防抖保存与写闸） |
+| 侧栏动作与分区（W29） | `src/components/layout/sidebar-panel.tsx` + `src/components/layout/sidebar-panel-actions.ts`（新建章/条目动作）+ `src/components/layout/sidebar-panel-sections.tsx`（记忆中心视图、顶栏、导入下拉、内联创建与决策弹窗） |
+| ACP 运维条与对话记录分区（W29） | `src/components/novel/antigravity-acp-ops-strips.tsx` + `src/components/novel/antigravity-acp-ops-sections.tsx`（CLI 连接卡、MCP 状态/就绪条、记忆模式横幅与插件卡）；`src/components/novel/antigravity-acp-transcript-pane.tsx` + `src/components/novel/antigravity-acp-transcript-sections.tsx`（会话顶栏、草稿交接条、权限审批卡、消息条目、stderr 抽屉与输入器） |
+| 长程战役弹窗状态（W29） | `src/components/novel/campaign-dashboard-dialog.tsx` + `src/components/novel/campaign-dashboard-state.ts`（战役状态/弹窗同步、结果合并与执行器 Hook） |
+| 角色灵魂视图分区（W29） | `src/components/novel/character-aura-view.tsx` + `src/components/novel/character-aura-sections.tsx`（标签栏、侧栏、绑定卡、预览与详情） |
+| 伏笔面板状态与分区（W29） | `src/components/novel/foreshadowing-panel.tsx` + `src/components/novel/use-foreshadowing-panel-state.ts`（存储同步、清理与 CRUD 状态 Hook）+ `src/components/novel/foreshadowing-panel-sections.tsx`（顶栏、错误态、告警、清理区与主体列表） |
+| 主控运行控制区（W29） | `src/components/novel/main-control-view.tsx` + `src/components/novel/main-control-run-controls.tsx`（顶栏标签、目标编辑器、执行按钮栏、状态提示与可选开关） |
+| 写作技能库草稿与分区（W29） | `src/components/skill-library/writing-skill-library-view.tsx` + `src/components/skill-library/use-writing-skill-draft.ts`（草稿编辑状态 Hook）+ `src/components/skill-library/writing-skill-library-sections.tsx`（空态、编辑器顶栏、规则正文/元信息表单与技能包） |
+
+> 注：Wave 29（`57084aef`）共新增 **19** 个生产拆分文件（`4` Rust + `15` TS/TSX，不含测试文件 `scripts/check-v8-ignore-ratchet.spec.mjs`）。
 
 ## 修改优先顺序
 

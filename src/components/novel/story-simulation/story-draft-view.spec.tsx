@@ -15,6 +15,7 @@ import { useStorySimulationStore } from "@/stores/story-simulation-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { exportDraft, getNextChapterNumber, importDraftToChapters } from "@/lib/novel"
 import { refreshProjectState } from "@/lib/project-refresh"
+import { logger } from "@/lib/utils"
 import type { StoryDraft, StoryFramework } from "@/lib/novel/director"
 import zh from "@/i18n/zh.json"
 
@@ -149,6 +150,21 @@ describe("StoryDraftView 复制与导出", () => {
     expect(await screen.findByText(T.copied)).toBeTruthy()
   })
 
+  it("复制全部在 clipboard.writeText 拒绝时记录 logger.warn 且不显示已复制", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    writeText.mockRejectedValueOnce(new Error("clipboard denied"))
+    render(<StoryDraftView onBack={vi.fn()} />)
+    fireEvent.click(screen.getByText(T.copyAll))
+    await waitFor(() => {
+      expect(warnSpy).toHaveBeenCalledWith(
+        "StoryDraftView",
+        "failed to copy draft chapters to clipboard",
+        { error: "clipboard denied" },
+      )
+    })
+    expect(screen.queryByText(T.copied)).toBeNull()
+  })
+
   it("导出成功提示路径", async () => {
     vi.mocked(exportDraft).mockResolvedValue("/exports/draft.md")
     render(<StoryDraftView onBack={vi.fn()} />)
@@ -196,12 +212,78 @@ describe("StoryDraftView 导入对话框", () => {
     expect(document.body.textContent ?? "").toContain("7")
   })
 
-  it("起始章计算失败时保留默认值 1", async () => {
+  it("起始章计算失败时保留默认值 1 并记录 logger.warn", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
     vi.mocked(getNextChapterNumber).mockRejectedValue(new Error("no dir"))
     render(<StoryDraftView onBack={vi.fn()} />)
     await openImportDialog()
     await waitFor(() => {
-      expect(screen.getByText(T.selectedChapters.replace("{{selected}}", "2").replace("{{total}}", "2"))).toBeTruthy()
+      expect(warnSpy).toHaveBeenCalledWith(
+        "StoryDraftView",
+        "failed to compute next chapter number; keeping default",
+        { projectPath: "C:/proj", error: "no dir" },
+      )
+    })
+    expect(screen.getByText(T.selectedChapters.replace("{{selected}}", "2").replace("{{total}}", "2"))).toBeTruthy()
+  })
+
+  it("重勾自动起始章失败时记录 logger.warn", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    vi.mocked(getNextChapterNumber).mockResolvedValue(4)
+    render(<StoryDraftView onBack={vi.fn()} />)
+    await openImportDialog()
+    await waitFor(() => {
+      expect(vi.mocked(getNextChapterNumber)).toHaveBeenCalled()
+    })
+    const autoLabel = screen.getByText(T.autoStartChapter).closest("label")
+    const autoBox = autoLabel?.querySelector("input")
+    expect(autoBox).toBeTruthy()
+    fireEvent.click(autoBox as HTMLInputElement)
+    vi.mocked(getNextChapterNumber).mockRejectedValue(new Error("toggle fail"))
+    fireEvent.click(autoBox as HTMLInputElement)
+    await waitFor(() => {
+      expect(warnSpy).toHaveBeenCalledWith(
+        "StoryDraftView",
+        "failed to recompute next chapter number on toggle",
+        { projectPath: "C:/proj", error: "toggle fail" },
+      )
+    })
+  })
+
+  it("重勾自动起始章后若立刻取消或卸载，过期 Promise 结果不会覆写起始章", async () => {
+    vi.mocked(getNextChapterNumber).mockResolvedValue(3)
+    const view = render(<StoryDraftView onBack={vi.fn()} />)
+    await openImportDialog()
+    await waitFor(() => {
+      expect(vi.mocked(getNextChapterNumber)).toHaveBeenCalled()
+    })
+    const autoLabel = screen.getByText(T.autoStartChapter).closest("label")
+    const autoBox = autoLabel?.querySelector("input") as HTMLInputElement
+    fireEvent.click(autoBox)
+    const numInput = screen.getByText(T.startChapterLabel).parentElement?.querySelector("input") as HTMLInputElement
+    fireEvent.change(numInput, { target: { value: "8" } })
+    expect(numInput.value).toBe("8")
+
+    const pending: Array<(n: number) => void> = []
+    vi.mocked(getNextChapterNumber).mockImplementation(
+      () => new Promise<number>((resolve) => { pending.push(resolve) }),
+    )
+    // 勾选触发异步重算后立刻取消，触发 autoStartCancelRef.current?.()
+    fireEvent.click(autoBox)
+    fireEvent.click(autoBox)
+    await act(async () => {
+      for (const resolve of pending.splice(0)) resolve(42)
+      await Promise.resolve()
+    })
+    const refreshedInput = screen.getByText(T.startChapterLabel).parentElement?.querySelector("input") as HTMLInputElement
+    expect(refreshedInput.value).toBe("8")
+
+    // 再次勾选后直接卸载，覆盖 unmount cleanup 取消分支
+    fireEvent.click(autoBox)
+    view.unmount()
+    await act(async () => {
+      for (const resolve of pending.splice(0)) resolve(55)
+      await Promise.resolve()
     })
   })
 

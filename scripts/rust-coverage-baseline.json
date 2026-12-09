@@ -1,23 +1,23 @@
 {
   "version": 1,
   "bootstrap": false,
-  "measuredOn": "2026-12-08",
-  "lines": 86.95,
-  "functions": 75.86,
-  "regions": 87.96,
+  "measuredOn": "2026-12-09",
+  "lines": 86.98,
+  "functions": 75.9,
+  "regions": 87.99,
   "counts": {
     "lines": {
-      "covered": 85023,
-      "count": 97788
+      "covered": 85220,
+      "count": 97981
     },
     "functions": {
-      "covered": 6901,
-      "count": 9097
+      "covered": 6922,
+      "count": 9120
     },
     "regions": {
-      "covered": 136286,
-      "count": 154940
+      "covered": 136639,
+      "count": 155291
     }
   },
-  "note": "rustc 1.95.0 + LLVM 22.1.8 (x86_64-pc-windows-msvc) -C instrument-coverage --lib --tests 实测基线（Wave 30，9 个二进制 1211 passed / 0 failed / 13 ignored）：src-only (144 src-tauri/src files) L=86.95% (85023/97788) F=75.86% (6901/9097) R=87.96% (136286/154940)，较 W28 基线（85.50% / 73.57% / 86.61%）提升 +1.45pp / +2.29pp / +1.35pp，较 W22 基线（83.49% / 71.01% / 84.77%）提升 +3.46pp / +4.85pp / +3.19pp。"
+  "note": "cargo-llvm-cov --lib --tests 真实全仓基线（只升不降防回退棘轮）。"
 }

@@ -3072,12 +3072,13 @@ mod w30_coverage_tests {
             }
         }
 
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         fn make_junction(&mut self, rel_link: &str, target: &Path) -> Option<PathBuf> {
             let link = self.root.join(rel_link);
             if let Some(parent) = link.parent() {
                 fs::create_dir_all(parent).ok()?;
             }
+            #[cfg(windows)]
             let ok = std::process::Command::new("cmd")
                 .args([
                     "/C",
@@ -3089,6 +3090,8 @@ mod w30_coverage_tests {
                 .output()
                 .map(|o| o.status.success())
                 .unwrap_or(false);
+            #[cfg(unix)]
+            let ok = std::os::unix::fs::symlink(target, &link).is_ok();
             if ok {
                 self.junctions.push(link.clone());
                 Some(link)
@@ -3101,7 +3104,10 @@ mod w30_coverage_tests {
     impl Drop for TempDirGuard {
         fn drop(&mut self) {
             for j in self.junctions.iter().rev() {
+                #[cfg(windows)]
                 let _ = fs::remove_dir(j);
+                #[cfg(not(windows))]
+                let _ = fs::remove_file(j);
             }
             let _ = fs::remove_dir_all(&self.root);
         }
@@ -3422,6 +3428,7 @@ mod w30_coverage_tests {
 
     #[test]
     fn push_and_pull_impl_error_paths() {
+        #[cfg_attr(not(any(windows, unix)), allow(unused_mut))]
         let mut tmp = TempDirGuard::new("push-pull-err");
         let proj = tmp.root.join("Proj");
         fs::create_dir_all(&proj).expect("proj");
@@ -3481,8 +3488,8 @@ mod w30_coverage_tests {
                 .expect_err("protected data dir must fail");
             assert!(e_nb.contains("protected data directory"), "got: {e_nb}");
 
-            // 6) push_impl: Windows junction 产物拒绝。
-            #[cfg(windows)]
+            // 6) push_impl: Windows junction / Unix symlink 产物拒绝。
+            #[cfg(any(windows, unix))]
             {
                 let ext = tmp.root.join("ext-art");
                 fs::create_dir_all(&ext).expect("ext art");
@@ -3561,6 +3568,7 @@ mod w30_coverage_tests {
 
     #[test]
     fn copy_dir_and_commit_pull_decision_variants() {
+        #[cfg_attr(not(any(windows, unix)), allow(unused_mut))]
         let mut tmp = TempDirGuard::new("copy-and-commit");
 
         // 1) copy_dir: 源目录不存在。
@@ -3584,8 +3592,8 @@ mod w30_coverage_tests {
         let e_blk = copy_dir(&src, &blocked_dst).expect_err("parent blocked");
         assert!(e_blk.contains("failed"), "got: {e_blk}");
 
-        // 4) copy_dir: 源目录内含 Windows junction 拒绝拷贝。
-        #[cfg(windows)]
+        // 4) copy_dir: 源目录内含 Windows junction / Unix symlink 拒绝拷贝。
+        #[cfg(any(windows, unix))]
         {
             let ext = tmp.root.join("ext");
             fs::create_dir_all(&ext).expect("ext");

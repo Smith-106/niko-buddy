@@ -8,7 +8,12 @@
  */
 import { test, expect } from "@playwright/test"
 import { assertUsageGuideClearOfSettings, expandNavGroups } from "./nav"
-import { assertNoSeriousAxeAcrossThemes, evaluateScopeA11yInBrowser } from "./a11y-audit"
+import {
+  assertNoSeriousAxeAcrossThemes,
+  evaluateScopeA11yInBrowser,
+  getModerateAxeSummary,
+  resetModerateAxeSummary,
+} from "./a11y-audit"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
 import fs from "node:fs"
 import path from "node:path"
@@ -18,8 +23,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const LABEL = process.env.UI_AUDIT_LABEL ?? "before"
 const SHOT_DIR = path.resolve(HERE, "..", "test-results", "settings-ux-walk", LABEL)
 
-test("设置页逐分类度量 + 截图", async ({ page }) => {
+test("设置页逐分类度量 + 截图", async ({ page }, testInfo) => {
   test.setTimeout(180_000)
+  resetModerateAxeSummary()
   fs.mkdirSync(SHOT_DIR, { recursive: true })
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.addInitScript(MOCK_INIT)
@@ -59,6 +65,14 @@ test("设置页逐分类度量 + 截图", async ({ page }) => {
   expect(rows.length).toBeGreaterThan(0)
   fs.writeFileSync(path.join(SHOT_DIR, "metrics.tsv"), rows.join("\n") + "\n")
   console.log("[SETTINGS-UX]\n" + rows.join("\n"))
+  const moderateSummary = getModerateAxeSummary()
+  console.log(
+    `[axe moderate summary] settings-ux-walk: rules=${moderateSummary.totalRules} nodes=${moderateSummary.totalNodes} byRule=${JSON.stringify(moderateSummary.byRule)}`,
+  )
+  await testInfo.attach("moderate-axe-summary", {
+    body: JSON.stringify(moderateSummary, null, 2),
+    contentType: "application/json",
+  })
   expect(errors, `console/page errors: ${errors.join(" | ")}`).toEqual([])
   expect(allSwitchNoRole, "toggles missing role=\"switch\"").toEqual([])
   expect(allSmall, "small touch targets (<24x24)").toEqual([])

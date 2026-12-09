@@ -67,11 +67,16 @@ export async function loadEffectiveMcpConfig(
     // A-12 fail-closed：未列入受信任工作区白名单或信任校验失败时，禁止读取/解析项目级 mcp-overrides.json。
     const trusted = await isWorkspaceTrusted(normalizedProject)
     if (trusted !== true) {
-      console.warn(`[MCP] 工作区未受信任，已跳过项目覆盖配置：${normalizedProject}`)
+      logger.warn("MCP", "workspace untrusted; skipped project mcp-overrides", {
+        projectPath: normalizedProject,
+      })
       return { servers: baseServers }
     }
   } catch (err) {
-    console.warn(`[MCP] 工作区信任校验失败（fail-closed），已跳过项目覆盖配置：${toErrorMessage(err)}`)
+    logger.warn("MCP", "workspace trust check failed (fail-closed); skipped project mcp-overrides", {
+      projectPath: normalizedProject,
+      error: toErrorMessage(err),
+    })
     return { servers: baseServers }
   }
   try {

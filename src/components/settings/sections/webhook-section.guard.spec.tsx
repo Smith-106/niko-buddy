@@ -135,7 +135,7 @@ describe("WebhookSection i18n 契约与 urlPh 回退", () => {
     expect(screen.queryByText("验签")).toBeNull()
   })
 
-  it("ping 抛错时展示本地化 pingFailed key 前缀与错误消息", async () => {
+  it("ping 抛错时展示本地化 pingFailedWithError key 且无硬编码全角冒号", async () => {
     novelMocks.dispatchNotify.mockRejectedValue(new Error("fetch failed"))
     render(<WebhookSection />)
     fireEvent.change(screen.getByLabelText("novel.webhook.urlLabel"), {
@@ -143,8 +143,10 @@ describe("WebhookSection i18n 契约与 urlPh 回退", () => {
     })
     fireEvent.click(screen.getByText("novel.webhook.ping"))
     await waitFor(() => {
-      expect(screen.getByText(/^novel\.webhook\.pingFailed：fetch failed$/)).toBeTruthy()
+      expect(screen.getByRole("status").textContent).toBe("novel.webhook.pingFailedWithError")
     })
+    expect(mocks.t).toHaveBeenCalledWith("novel.webhook.pingFailedWithError", { error: "fetch failed" })
+    expect(screen.getByRole("status").textContent).not.toContain("：")
   })
 
   it("验签通过时展示本地化 sigOk key", async () => {
@@ -153,7 +155,7 @@ describe("WebhookSection i18n 契约与 urlPh 回退", () => {
       target: { value: "https://example.com/hook" },
     })
     fireEvent.click(screen.getByText("novel.webhook.ping"))
-    await waitFor(() => expect(screen.getByText("dispatch=ok")).toBeTruthy())
+    await waitFor(() => expect(screen.getByText("novel.webhook.dispatchOk")).toBeTruthy())
     fireEvent.click(screen.getByText("novel.webhook.verify"))
     await waitFor(() => expect(screen.getByText("novel.webhook.sigOk")).toBeTruthy())
     expect(novelMocks.verifyWebhookSignature).toHaveBeenCalledWith("test-secret", '{"t":1}', "sig-abc")
@@ -166,7 +168,7 @@ describe("WebhookSection i18n 契约与 urlPh 回退", () => {
       target: { value: "https://example.com/hook" },
     })
     fireEvent.click(screen.getByText("novel.webhook.ping"))
-    await waitFor(() => expect(screen.getByText("dispatch=ok")).toBeTruthy())
+    await waitFor(() => expect(screen.getByText("novel.webhook.dispatchOk")).toBeTruthy())
     fireEvent.click(screen.getByText("novel.webhook.verify"))
     await waitFor(() => expect(screen.getByText("novel.webhook.sigBad")).toBeTruthy())
   })
