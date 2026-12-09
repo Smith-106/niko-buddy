@@ -345,11 +345,11 @@ export function CorkboardView() {
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="flex items-center rounded border bg-muted/40 p-0.5 text-xs">
-              <button type="button" data-testid="corkboard-mode-grid" onClick={() => setViewMode("grid")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "grid" ? "bg-background font-medium text-foreground shadow-xs" : "text-muted-foreground"}`}>
+              <button type="button" data-testid="corkboard-mode-grid" onClick={() => setViewMode("grid")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "grid" ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground"}`}>
                 <LayoutGrid className="h-3 w-3" />
                 {t("novel.corkboard.modeGrid", { defaultValue: "排序网格" })}
               </button>
-              <button type="button" data-testid="corkboard-mode-canvas" onClick={() => setViewMode("canvas")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "canvas" ? "bg-background font-medium text-foreground shadow-xs" : "text-muted-foreground"}`}>
+              <button type="button" data-testid="corkboard-mode-canvas" onClick={() => setViewMode("canvas")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "canvas" ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground"}`}>
                 <Move className="h-3 w-3" />
                 {t("novel.corkboard.modeCanvas", { defaultValue: "自由 2D 画布" })}
               </button>

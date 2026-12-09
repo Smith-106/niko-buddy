@@ -110,7 +110,7 @@ export function NodeInspectorDrawer({
       ref={panelRef}
       tabIndex={-1}
       data-testid="node-inspector-drawer"
-      className="absolute top-3 right-14 bottom-3 z-20 flex w-80 max-w-[calc(100%-4rem)] flex-col rounded-xl border bg-background/95 shadow-2xl backdrop-blur-md animate-in slide-in-from-right-4 duration-200"
+      className="absolute top-3 right-14 bottom-3 z-20 flex w-80 max-w-[calc(100%-4rem)] flex-col rounded-xl border bg-background/95 elevation-3 backdrop-blur-md animate-in slide-in-from-right-4 duration-200"
     >
       {/* 头部标题与关闭按钮 */}
       <div className="flex shrink-0 items-center justify-between border-b px-4 py-3">
@@ -193,7 +193,7 @@ export function NodeInspectorDrawer({
                   <div className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
                     <ArrowRight className="h-3 w-3 text-primary" />
                     <span>{t("graph.inspectorOutgoing", { defaultValue: "指向关系 (Out)" })}</span>
-                    <span className="text-[10px] text-muted-foreground/80">({outgoing.length})</span>
+                    <span className="text-xs text-muted-foreground tabular-nums">({outgoing.length})</span>
                   </div>
                   <div className="space-y-1">
                     {outgoing.map((rel) => (
@@ -208,13 +208,13 @@ export function NodeInspectorDrawer({
                             <span className="font-medium text-foreground truncate group-hover:text-primary">
                               {rel.targetLabel}
                             </span>
-                            <span className="text-[10px] text-muted-foreground px-1.5 py-[1px] rounded bg-muted shrink-0">
+                            <span className="text-xs text-muted-foreground px-1.5 py-0.5 rounded bg-muted shrink-0">
                               {nodeTypeLabels?.[rel.targetType] ?? rel.targetType}
                             </span>
                             {visibleNodeIds && !visibleNodeIds.has(rel.targetNodeId) && (
                               <span
                                 data-testid="inspector-relation-filtered"
-                                className="text-[10px] text-muted-foreground/80 px-1.5 py-[1px] rounded border border-dashed shrink-0"
+                                className="text-xs text-muted-foreground px-1.5 py-0.5 rounded border border-dashed shrink-0"
                                 title={t("graph.inspectorFilteredHint", {
                                   defaultValue: "该节点被当前筛选隐藏，点击后需调整筛选才能在图谱中看到",
                                 })}
@@ -223,7 +223,7 @@ export function NodeInspectorDrawer({
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-muted-foreground truncate mt-0.5">
+                          <div className="text-xs text-muted-foreground truncate mt-0.5">
                             {rel.relation}
                           </div>
                         </div>
@@ -240,7 +240,7 @@ export function NodeInspectorDrawer({
                   <div className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
                     <ArrowLeft className="h-3 w-3 text-muted-foreground" />
                     <span>{t("graph.inspectorIncoming", { defaultValue: "指入关系 (In)" })}</span>
-                    <span className="text-[10px] text-muted-foreground/80">({incoming.length})</span>
+                    <span className="text-xs text-muted-foreground tabular-nums">({incoming.length})</span>
                   </div>
                   <div className="space-y-1">
                     {incoming.map((rel) => (
@@ -255,13 +255,13 @@ export function NodeInspectorDrawer({
                             <span className="font-medium text-foreground truncate group-hover:text-primary">
                               {rel.targetLabel}
                             </span>
-                            <span className="text-[10px] text-muted-foreground px-1.5 py-[1px] rounded bg-muted shrink-0">
+                            <span className="text-xs text-muted-foreground px-1.5 py-0.5 rounded bg-muted shrink-0">
                               {nodeTypeLabels?.[rel.targetType] ?? rel.targetType}
                             </span>
                             {visibleNodeIds && !visibleNodeIds.has(rel.targetNodeId) && (
                               <span
                                 data-testid="inspector-relation-filtered"
-                                className="text-[10px] text-muted-foreground/80 px-1.5 py-[1px] rounded border border-dashed shrink-0"
+                                className="text-xs text-muted-foreground px-1.5 py-0.5 rounded border border-dashed shrink-0"
                                 title={t("graph.inspectorFilteredHint", {
                                   defaultValue: "该节点被当前筛选隐藏，点击后需调整筛选才能在图谱中看到",
                                 })}
@@ -270,7 +270,7 @@ export function NodeInspectorDrawer({
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-muted-foreground truncate mt-0.5">
+                          <div className="text-xs text-muted-foreground truncate mt-0.5">
                             {rel.relation}
                           </div>
                         </div>

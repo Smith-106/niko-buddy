@@ -130,6 +130,7 @@
     --color-input: var(--input);
     --color-border: var(--border);
     --color-destructive: var(--destructive);
+    --color-destructive-foreground: var(--destructive-foreground);
     --color-warning: var(--warning);
     --color-success: var(--success);
     --color-warning-foreground: var(--warning-foreground);
@@ -168,6 +169,7 @@
 }
 
 :root {
+    color-scheme: light;
     --background: oklch(1 0 0);
     --foreground: oklch(0.145 0 0);
     --card: oklch(1 0 0);
@@ -183,6 +185,7 @@
     --accent: oklch(0.97 0 0);
     --accent-foreground: oklch(0.205 0 0);
     --destructive: oklch(0.577 0.245 27.325);
+    --destructive-foreground: oklch(0.985 0 0);
     --success: oklch(0.62 0.17 145);
     --warning: oklch(0.72 0.16 75);
     /* 状态色用作小字时的深色版本：白底对比度 >=4.5:1（WCAG AA）。 */
@@ -217,6 +220,7 @@
 }
 
 .dark {
+    color-scheme: dark;
     --background: oklch(0.145 0 0);
     --foreground: oklch(0.985 0 0);
     --card: oklch(0.205 0 0);
@@ -232,6 +236,7 @@
     --accent: oklch(0.269 0 0);
     --accent-foreground: oklch(0.985 0 0);
     --destructive: oklch(0.704 0.191 22.216);
+    --destructive-foreground: oklch(0.145 0 0);
     --success: oklch(0.7 0.15 145);
     --warning: oklch(0.78 0.14 75);
     --success-foreground: var(--success);
@@ -265,6 +270,7 @@
 
 /* 深蓝护眼主题 */
 .deep-blue {
+    color-scheme: dark;
     --background: oklch(0.18 0.05 240);
     --foreground: oklch(0.95 0.02 230);
     --card: oklch(0.22 0.06 238);
@@ -280,6 +286,7 @@
     --accent: oklch(0.32 0.08 233);
     --accent-foreground: oklch(0.95 0.02 230);
     --destructive: oklch(0.65 0.2 20);
+    --destructive-foreground: oklch(0.14 0.03 240);
     --success: oklch(0.68 0.14 150);
     --warning: oklch(0.75 0.13 75);
     --success-foreground: var(--success);
@@ -313,44 +320,46 @@
 
 /* 暖纸护眼主题（日间）：暖纸底 + 暖墨字，降蓝光，正文/次要文字对比仍达 AA */
 .eye-care {
-    --background: oklch(0.955 0.02 85);
+    color-scheme: light;
+    --background: oklch(0.945 0.024 85);
     --foreground: oklch(0.30 0.02 70);
-    --card: oklch(0.975 0.015 85);
+    --card: oklch(0.96 0.02 85);
     --card-foreground: oklch(0.30 0.02 70);
-    --popover: oklch(0.975 0.015 85);
+    --popover: oklch(0.96 0.02 85);
     --popover-foreground: oklch(0.30 0.02 70);
     --primary: oklch(0.45 0.06 75);
     --primary-foreground: oklch(0.985 0.01 85);
     --secondary: oklch(0.90 0.02 85);
     --secondary-foreground: oklch(0.32 0.02 70);
-    --muted: oklch(0.905 0.02 85);
-    --muted-foreground: oklch(0.44 0.02 72);
+    --muted: oklch(0.895 0.022 85);
+    --muted-foreground: oklch(0.43 0.02 72);
     --accent: oklch(0.90 0.025 85);
     --accent-foreground: oklch(0.32 0.02 70);
     --destructive: oklch(0.55 0.20 28);
+    --destructive-foreground: oklch(0.985 0.01 85);
     --success: oklch(0.58 0.14 150);
     --warning: oklch(0.68 0.14 80);
     --success-foreground: oklch(0.43 0.12 150);
     --warning-foreground: oklch(0.45 0.11 65);
     --info: oklch(0.55 0.12 240);
     --info-foreground: oklch(0.44 0.12 240);
-    --border: oklch(0.86 0.02 85);
-    --input: oklch(0.86 0.02 85);
+    --border: oklch(0.855 0.022 85);
+    --input: oklch(0.855 0.022 85);
     --ring: oklch(0.46 0.04 75);
     --chart-1: oklch(0.75 0.10 80);
     --chart-2: oklch(0.55 0.08 75);
     --chart-3: oklch(0.45 0.06 70);
     --chart-4: oklch(0.60 0.10 150);
     --chart-5: oklch(0.55 0.08 30);
-    --sidebar: oklch(0.93 0.02 85);
+    --sidebar: oklch(0.92 0.022 85);
     --sidebar-foreground: oklch(0.30 0.02 70);
     --sidebar-primary: oklch(0.45 0.06 75);
     --sidebar-primary-foreground: oklch(0.985 0.01 85);
-    --sidebar-accent: oklch(0.89 0.02 85);
+    --sidebar-accent: oklch(0.885 0.022 85);
     --sidebar-accent-foreground: oklch(0.32 0.02 70);
-    --sidebar-border: oklch(0.86 0.02 85);
+    --sidebar-border: oklch(0.855 0.022 85);
     --sidebar-ring: oklch(0.46 0.04 75);
-    --kind-purple: oklch(0.45 0.24 301.9);
+    --kind-purple: oklch(0.44 0.14 302);
     --kind-cyan: oklch(0.47 0.1 223.1);
     --kind-indigo: oklch(0.42 0.22 277);
     --kind-violet: oklch(0.45 0.25 292.6);
@@ -370,31 +379,58 @@
     @apply font-sans;
     font-synthesis-weight: none;
     }
+  select {
+    background-color: var(--background);
+    color: var(--foreground);
+    border-color: var(--input);
+  }
+  select option {
+    background-color: var(--popover);
+    color: var(--popover-foreground);
+  }
+  .dark select,
+  .deep-blue select {
+    background-color: color-mix(in oklch, var(--input) 30%, var(--background));
+  }
+  .eye-care select {
+    background-color: var(--card);
+  }
+  :root {
+    --sigma-background-color: var(--background);
+    --sigma-controls-background-color: var(--card);
+    --sigma-controls-color: var(--foreground);
+  }
 }
 
 @layer components {
   .qm-selected {
-    background: color-mix(in oklch, #9acaca 38%, transparent);
+    background: color-mix(in oklch, #9acaca 42%, transparent);
     color: #0f3f42;
+    font-weight: 600;
   }
 
   .qm-selected:hover {
-    background: color-mix(in oklch, #9acaca 46%, transparent);
+    background: color-mix(in oklch, #9acaca 50%, transparent);
   }
 
   .qm-selected-muted {
     color: color-mix(in oklch, #0f3f42 72%, var(--foreground));
   }
 
+  .qm-hover {
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
   .qm-hover:hover {
-    background: color-mix(in oklch, #9acaca 18%, transparent);
+    background: color-mix(in oklch, var(--accent) 85%, transparent);
     color: var(--foreground);
   }
 
   .dark .qm-selected,
   .deep-blue .qm-selected {
-    background: color-mix(in oklch, #9acaca 27%, transparent);
+    background: color-mix(in oklch, #9acaca 28%, transparent);
     color: #e8ffff;
+    font-weight: 600;
   }
 
   .dark .qm-selected-muted,
@@ -404,15 +440,45 @@
 
   .dark .qm-hover:hover,
   .deep-blue .qm-hover:hover {
-    background: color-mix(in oklch, #9acaca 17%, transparent);
+    background: color-mix(in oklch, var(--accent) 70%, transparent);
     color: var(--foreground);
+  }
+
+  /* 暖纸护眼主题专属选中/悬停态：以暖褐原色柔和混色，替代冷青 #9acaca */
+  .eye-care .qm-selected {
+    background: color-mix(in oklch, var(--primary) 18%, var(--background));
+    color: oklch(0.27 0.04 70);
+    font-weight: 600;
+  }
+
+  .eye-care .qm-selected:hover {
+    background: color-mix(in oklch, var(--primary) 25%, var(--background));
+  }
+
+  .eye-care .qm-selected-muted {
+    color: oklch(0.38 0.03 72);
+  }
+
+  .eye-care .qm-hover:hover {
+    background: color-mix(in oklch, var(--primary) 10%, var(--background));
+    color: var(--foreground);
+  }
+
+  /* 暖纸护眼模式下柔化 outline 按钮表面，避免纯白突兀眩光 */
+  .eye-care [data-slot="button"][data-variant="outline"] {
+    background-color: color-mix(in oklch, var(--secondary) 45%, var(--background));
+  }
+
+  .eye-care [data-slot="button"][data-variant="outline"]:hover {
+    background-color: var(--accent);
   }
 }
 
 /* Legend scrollbar - left side */
 /* 窄容器细滚动条：图例（graph 左面板）与图标侧栏（w-12）共用同一套规则。 */
 .legend-scroll,
-.nav-rail-scroll {
+.nav-rail-scroll,
+.subtle-scroll {
   scrollbar-width: thin;
   scrollbar-gutter: stable;
 }
@@ -424,30 +490,66 @@
 }
 
 .legend-scroll::-webkit-scrollbar,
-.nav-rail-scroll::-webkit-scrollbar {
-  width: 4px;
+.nav-rail-scroll::-webkit-scrollbar,
+.subtle-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
 }
 
 .legend-scroll::-webkit-scrollbar-track,
-.nav-rail-scroll::-webkit-scrollbar-track {
+.nav-rail-scroll::-webkit-scrollbar-track,
+.subtle-scroll::-webkit-scrollbar-track {
   background: transparent;
 }
 
 .legend-scroll::-webkit-scrollbar-thumb,
-.nav-rail-scroll::-webkit-scrollbar-thumb {
-  background: oklch(0.55 0 0);
-  border-radius: 2px;
+.nav-rail-scroll::-webkit-scrollbar-thumb,
+.subtle-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in oklch, var(--foreground) 18%, transparent);
+  border-radius: 999px;
+}
+
+.legend-scroll::-webkit-scrollbar-thumb:hover,
+.nav-rail-scroll::-webkit-scrollbar-thumb:hover,
+.subtle-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklch, var(--foreground) 32%, transparent);
 }
 
 .legend-scroll::-webkit-scrollbar-corner,
-.nav-rail-scroll::-webkit-scrollbar-corner {
+.nav-rail-scroll::-webkit-scrollbar-corner,
+.subtle-scroll::-webkit-scrollbar-corner {
   background: transparent;
+}
+
+/* 沉浸式写作编辑区主题感知细滚动条（替代内联浅灰硬编码） */
+.immersive-scroll-container {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--foreground) 18%, transparent) transparent;
+}
+.immersive-scroll-container::-webkit-scrollbar {
+  width: 6px;
+}
+.immersive-scroll-container::-webkit-scrollbar-track {
+  background: transparent;
+}
+.immersive-scroll-container::-webkit-scrollbar-thumb {
+  background: color-mix(in oklch, var(--foreground) 18%, transparent);
+  border-radius: 999px;
+}
+.immersive-scroll-container::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklch, var(--foreground) 32%, transparent);
 }
 
 /* 滚动容器边界渐隐遮罩 — 提示列表可滚动方向 (WCAG 感知) */
 .scroll-fade-y {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 14px, black calc(100% - 14px), transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 0, black 14px, black calc(100% - 14px), transparent 100%);
+}
+
+/* 底部单侧渐隐遮罩 — 适用于首项紧贴顶部的导航轨 */
+.scroll-fade-bottom {
+  -webkit-mask-image: linear-gradient(to bottom, black 0, black calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to bottom, black 0, black calc(100% - 18px), transparent 100%);
 }
 
 /* 折叠展开高度过渡 — grid-template-rows 0fr→1fr 无需测量内容高度 (Tailwind v4 原生) */
@@ -496,9 +598,11 @@ select:focus-visible,
   box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--ring);
 }
 
-/* 原生 button 禁用态基线：shadcn Button 的 disabled:pointer-events-none 特异性更高；
-   裸 button 由此获得可感知的禁用反馈（cursor + 降透明度） */
-button:disabled {
+/* 原生交互控件禁用态基线：确保所有表单与裸按钮均有可感知的禁用反馈 */
+button:disabled,
+input:disabled,
+select:disabled,
+textarea:disabled {
   cursor: not-allowed;
   opacity: 0.5;
 }
@@ -514,14 +618,16 @@ button:disabled {
   50% { opacity: 0.55; }
 }
 
-/* 前庭障碍降级 — 所有动画/过渡在 prefers-reduced-motion 下近禁用 (WCAG 2.3.3) */
+/* 前庭障碍降级 — 所有动画/过渡及延迟在 prefers-reduced-motion 下近禁用 (WCAG 2.3.3) */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
     scroll-behavior: auto !important;
   }
 
@@ -543,6 +649,21 @@ button:disabled {
   --elevation-1: var(--soft-shadow-sm);
   --elevation-2: var(--soft-shadow-md);
   --elevation-3: var(--soft-shadow-lg);
+}
+.dark {
+  --soft-shadow-sm: 0 1px 2px oklch(0 0 0 / 38%), inset 0 1px 0 oklch(1 0 0 / 5%);
+  --soft-shadow-md: 0 4px 14px oklch(0 0 0 / 46%), inset 0 1px 0 oklch(1 0 0 / 6%);
+  --soft-shadow-lg: 0 12px 32px oklch(0 0 0 / 55%), inset 0 1px 0 oklch(1 0 0 / 7%);
+}
+.deep-blue {
+  --soft-shadow-sm: 0 1px 2px oklch(0.08 0.04 240 / 42%), inset 0 1px 0 oklch(0.85 0.04 235 / 8%);
+  --soft-shadow-md: 0 4px 14px oklch(0.06 0.04 240 / 50%), inset 0 1px 0 oklch(0.85 0.04 235 / 9%);
+  --soft-shadow-lg: 0 12px 32px oklch(0.05 0.04 240 / 58%), inset 0 1px 0 oklch(0.85 0.04 235 / 10%);
+}
+.eye-care {
+  --soft-shadow-sm: 0 1px 2px oklch(0.28 0.03 75 / 7%), 0 1px 6px oklch(0.28 0.03 75 / 5%);
+  --soft-shadow-md: 0 2px 6px oklch(0.28 0.03 75 / 8%), 0 4px 16px oklch(0.28 0.03 75 / 6%);
+  --soft-shadow-lg: 0 4px 12px oklch(0.28 0.03 75 / 10%), 0 8px 28px oklch(0.28 0.03 75 / 8%);
 }
 @utility elevation-1 {
   box-shadow: var(--elevation-1);
@@ -574,20 +695,25 @@ button:disabled {
     border: 1px solid color-mix(in oklch, var(--border) 65%, transparent);
     box-shadow: var(--soft-shadow-sm);
   }
+  .dark .soft-card,
+  .deep-blue .soft-card {
+    border-color: var(--border);
+  }
   .soft-popover {
     border-radius: var(--radius-xl);
     border: 1px solid color-mix(in oklch, var(--border) 65%, transparent);
     box-shadow: var(--soft-shadow-md);
   }
+  .dark .soft-popover,
+  .deep-blue .soft-popover {
+    border-color: var(--border);
+  }
   .soft-button {
     border-radius: var(--radius-md);
-    transition: background-color 160ms ease, box-shadow 160ms ease, transform 120ms ease;
+    transition: color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
   }
-  .soft-button:hover {
+  .soft-button:hover:not(:disabled) {
     box-shadow: var(--soft-shadow-sm);
-  }
-  .soft-button:active {
-    transform: translateY(0.5px);
   }
   .soft-input {
     border-radius: var(--radius-md);

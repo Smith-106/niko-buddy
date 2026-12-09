@@ -215,7 +215,7 @@ export function CognitionPanel({ projectPath, onClose }: Props) {
                 )}
                 {(char.knows.length > 0 || char.doesNotKnow.length > 0) && (
                   <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                    <div className="rounded-md border-l-2 border-success/50 bg-success/5 p-2">
+                    <div className="rounded-md border border-success/35 bg-success/5 p-2">
                       <span className="text-xs font-medium text-success-foreground">
                         {t("novel.cognition.knows")}
                       </span>
@@ -229,7 +229,7 @@ export function CognitionPanel({ projectPath, onClose }: Props) {
                         <p className="mt-0.5 text-xs italic text-muted-foreground">{t("novel.cognition.empty")}</p>
                       )}
                     </div>
-                    <div className="rounded-md border-l-2 border-destructive/50 bg-destructive/5 p-2">
+                    <div className="rounded-md border border-destructive/35 bg-destructive/5 p-2">
                       <span className="text-xs font-medium text-destructive">
                         {t("novel.cognition.doesNotKnow")}
                       </span>

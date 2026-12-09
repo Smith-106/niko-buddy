@@ -40,7 +40,12 @@ export function MindMapBranch({ node, level = 0, onNodeClick, collapsedIds, onTo
   // PAT-U5（ISS-20260712-006 batch-2）：折叠触发点补 aria-controls + region。
   const branchPanelId = useId()
   const appTheme = useWikiStore((s) => s.theme)
-  const chipTint = appTheme === "dark" || appTheme === "deep-blue" || (appTheme === "system" && isSystemDark()) ? "#0f172a" : "#ffffff"
+  const chipTint =
+    appTheme === "dark" || appTheme === "deep-blue" || (appTheme === "system" && isSystemDark())
+      ? "#0f172a"
+      : appTheme === "eye-care"
+        ? "#f4ecdb"
+        : "#ffffff"
 
   return (
     <div className={level === 0 ? "space-y-1.5" : ""}>

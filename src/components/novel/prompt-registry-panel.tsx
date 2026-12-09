@@ -304,7 +304,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                     className="flex min-h-6 items-center gap-1.5 text-left font-medium text-foreground hover:underline"
                   >
                     <span>{descriptor.label}</span>
-                    <span className="font-mono text-[11px] text-muted-foreground">
+                    <span className="font-mono text-xs text-muted-foreground">
                       ({descriptor.id})
                     </span>
                   </button>
@@ -312,7 +312,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                     {descriptor.runtimeStatus === "legacy" ? (
                       <span
                         data-testid={`prompt-override-legacy-badge-${descriptor.id}`}
-                        className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                        className="rounded border border-warning/30 bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning-foreground"
                       >
                         {tOr("novel.promptRegistry.legacyBadge", "历史兼容（未消费）")}
                       </span>
@@ -320,7 +320,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                     {isCustomized ? (
                       <span
                         data-testid={`prompt-override-badge-${descriptor.id}`}
-                        className="rounded bg-primary/15 px-1.5 py-0.5 text-[11px] font-medium text-primary"
+                        className="rounded bg-primary/15 px-1.5 py-0.5 text-xs font-medium text-primary"
                       >
                         {tOr("novel.promptRegistry.customizedBadge", "已自定义")}
                       </span>
@@ -334,7 +334,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                     {descriptor.runtimeStatus === "legacy" ? (
                       <p
                         data-testid={`prompt-override-legacy-note-${descriptor.id}`}
-                        className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-800 dark:text-amber-200"
+                        className="rounded border border-warning/30 bg-warning/10 px-2 py-1 text-xs text-warning-foreground"
                       >
                         {descriptor.legacyNote
                           ?? tOr(
@@ -346,7 +346,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                     {descriptor.preservesStablePrefix ? (
                       <p
                         data-testid={`prompt-override-prefix-note-${descriptor.id}`}
-                        className="rounded bg-muted px-2 py-1 text-[11px] text-muted-foreground"
+                        className="rounded bg-muted px-2 py-1 text-xs text-muted-foreground"
                       >
                         {tOr(
                           "novel.promptRegistry.prefixCacheHint",
@@ -385,7 +385,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                           <div key={variable.name} className="flex flex-col gap-0.5">
                             <Label
                               htmlFor={`prompt-override-var-${descriptor.id}-${variable.name}`}
-                              className="text-[11px] text-muted-foreground"
+                              className="text-xs text-muted-foreground"
                             >
                               {`{{${variable.name}}} · ${variable.description}`}
                             </Label>

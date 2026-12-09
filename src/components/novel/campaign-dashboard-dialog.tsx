@@ -710,7 +710,7 @@ function CampaignDialogFooter({
             {isCancelling ? "正在终止..." : "终止战役"}
           </Button>
         ) : (
-          <Button variant="default" size="sm" disabled={isBusy} onClick={onStart} className="gap-1.5 bg-kind-orange hover:opacity-90 text-white">
+          <Button variant="default" size="sm" disabled={isBusy} onClick={onStart} className="gap-1.5">
             <Flame className="h-4 w-4 shrink-0" />
             启动战役
           </Button>

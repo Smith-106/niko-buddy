@@ -21,6 +21,7 @@ import { FrontmatterPanel } from "@/components/editor/frontmatter-panel"
 import { useWikiStore } from "@/stores/wiki-store"
 import { MermaidDiagram } from "@/components/mermaid-diagram"
 import { isTauri } from "@/lib/platform"
+import { preferredScrollBehavior } from "@/hooks/use-prefers-reduced-motion"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 interface FilePreviewProps {
@@ -194,7 +195,7 @@ function TextPreview({ filePath, content, label }: { filePath: string; content: 
     target.scrollIntoView({ behavior: "auto", block: "center" })
     if (!target.complete) {
       const onLoad = () => {
-        target.scrollIntoView({ behavior: "smooth", block: "center" })
+        target.scrollIntoView({ behavior: preferredScrollBehavior(), block: "center" })
         target.removeEventListener("load", onLoad)
       }
       target.addEventListener("load", onLoad)

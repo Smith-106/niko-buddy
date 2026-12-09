@@ -162,7 +162,7 @@ export function WorldLibraryErrorPanel({
                   onClick={() => void onConfirmCorruptReset()}
                   aria-label={t("novel.worldLibrary.corruptResetConfirmAction")}
                   data-testid="world-library-corrupt-reset-confirm-btn"
-                  className="inline-flex items-center gap-1 rounded bg-destructive px-2.5 py-1 text-xs font-medium text-white hover:bg-destructive/90 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded bg-destructive px-2.5 py-1 text-xs font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50"
                 >
                   <span>{saving ? t("novel.worldLibrary.saving") : t("novel.worldLibrary.corruptResetConfirmAction")}</span>
                 </button>

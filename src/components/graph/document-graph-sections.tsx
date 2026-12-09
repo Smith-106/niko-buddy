@@ -464,7 +464,7 @@ export function DocumentGraphNodeCard(props: DocumentGraphNodeCardProps) {
   return (
     <article
       id={graphDocumentNodeDomId(node.id)}
-      className={`scroll-mt-4 rounded-md border bg-background p-4 ${props.isDangerNode ? "border-l-4 border-l-destructive bg-destructive/[0.03]" : ""}`}
+      className={`scroll-mt-4 rounded-md border bg-background p-4 ${props.isDangerNode ? "border-destructive/45 bg-destructive/[0.04]" : ""}`}
     >
       <button type="button" className="flex w-full items-start justify-between gap-3 text-left" onClick={() => props.onToggleNode(node.id)}>
         <div>

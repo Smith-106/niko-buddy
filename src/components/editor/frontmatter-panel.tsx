@@ -138,7 +138,7 @@ export function FrontmatterPanel({ data }: FrontmatterPanelProps) {
       )}
 
       {origin && (
-        <div className="mx-4 mt-3 rounded border-l-2 border-primary/40 bg-primary/5 px-3 py-1.5 text-xs text-foreground">
+        <div className="mx-4 mt-3 rounded-md border border-border/70 bg-muted/40 px-3 py-1.5 text-xs text-foreground">
           <span className="font-medium text-muted-foreground">来源：</span>
           {origin}
         </div>

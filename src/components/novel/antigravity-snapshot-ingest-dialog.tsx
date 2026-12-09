@@ -558,7 +558,7 @@ export function AntigravitySnapshotIngestDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[1px]" onMouseDown={handleBackdropClick} data-testid="acp-snapshot-ingest-backdrop">
-      <div ref={lifecycle.dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descId} tabIndex={-1} data-testid="acp-snapshot-ingest-dialog" className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-border bg-background shadow-xl outline-none">
+      <div ref={lifecycle.dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descId} tabIndex={-1} data-testid="acp-snapshot-ingest-dialog" className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-border bg-background elevation-3 outline-none">
         <div className="flex items-start justify-between gap-3 border-b border-border/60 px-5 py-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">

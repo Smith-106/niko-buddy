@@ -1,6 +1,7 @@
 // MIT License - Copyright (c) 2026 Niko Buddy Contributors
 // SPDX-License-Identifier: MIT
 
+import { useId } from "react"
 import { useTranslation } from "react-i18next"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -58,7 +59,7 @@ function PillSwitch({
         }`}
       >
         <span
-          className={`inline-block h-5 w-5 rounded-full bg-white transition-transform ${
+          className={`inline-block h-5 w-5 rounded-full bg-background transition-transform ${
             checked ? "translate-x-5" : "translate-x-0"
           }`}
         />
@@ -69,6 +70,7 @@ function PillSwitch({
 
 export function MultimodalSection({ draft, setDraft }: Props) {
   const { t } = useTranslation()
+  const baseId = useId()
 
   return (
     <div className="space-y-6">
@@ -145,14 +147,8 @@ export function MultimodalSection({ draft, setDraft }: Props) {
               </div>
 
               <div className="space-y-2">
-                <Label>{t("settings.sections.multimodal.provider", "Provider")}</Label>
-                <select
-                  className="w-full rounded-md border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                  value={draft.multimodalProvider}
-                  onChange={(e) =>
-                    setDraft("multimodalProvider", e.target.value as SettingsDraft["multimodalProvider"])
-                  }
-                >
+                <Label htmlFor={`${baseId}-provider`}>{t("settings.sections.multimodal.provider", "Provider")}</Label>
+                <select id={`${baseId}-provider`} className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" value={draft.multimodalProvider} onChange={(e) => setDraft("multimodalProvider", e.target.value as SettingsDraft["multimodalProvider"])}>
                   {PROVIDER_OPTIONS.map((p) => (
                     <option key={p.value} value={p.value}>
                       {p.label}
@@ -163,23 +159,15 @@ export function MultimodalSection({ draft, setDraft }: Props) {
 
               {draft.multimodalProvider === "ollama" && (
                 <div className="space-y-2">
-                  <Label>{t("settings.sections.multimodal.ollamaUrl", "Ollama URL")}</Label>
-                  <Input
-                    value={draft.multimodalOllamaUrl}
-                    onChange={(e) => setDraft("multimodalOllamaUrl", e.target.value)}
-                    placeholder="http://localhost:11434"
-                  />
+                  <Label htmlFor={`${baseId}-ollama-url`}>{t("settings.sections.multimodal.ollamaUrl", "Ollama URL")}</Label>
+                  <Input id={`${baseId}-ollama-url`} value={draft.multimodalOllamaUrl} onChange={(e) => setDraft("multimodalOllamaUrl", e.target.value)} placeholder="http://localhost:11434" />
                 </div>
               )}
 
               {draft.multimodalProvider === "custom" && (
                 <div className="space-y-2">
-                  <Label>{t("settings.sections.multimodal.customEndpoint", "Endpoint URL")}</Label>
-                  <Input
-                    value={draft.multimodalCustomEndpoint}
-                    onChange={(e) => setDraft("multimodalCustomEndpoint", e.target.value)}
-                    placeholder="http://localhost:1234/v1"
-                  />
+                  <Label htmlFor={`${baseId}-custom-endpoint`}>{t("settings.sections.multimodal.customEndpoint", "Endpoint URL")}</Label>
+                  <Input id={`${baseId}-custom-endpoint`} value={draft.multimodalCustomEndpoint} onChange={(e) => setDraft("multimodalCustomEndpoint", e.target.value)} placeholder="http://localhost:1234/v1" />
                   <p className="text-xs text-muted-foreground">
                     {t(
                       "settings.sections.multimodal.customEndpointHint",
@@ -190,25 +178,13 @@ export function MultimodalSection({ draft, setDraft }: Props) {
               )}
 
               <div className="space-y-2">
-                <Label>{t("settings.sections.multimodal.apiKey", "API key")}</Label>
-                <Input
-                  type="password"
-                  value={draft.multimodalApiKey}
-                  onChange={(e) => setDraft("multimodalApiKey", e.target.value)}
-                  placeholder={t(
-                    "settings.sections.multimodal.apiKeyPlaceholder",
-                    "Leave blank for local / no-auth endpoints",
-                  )}
-                />
+                <Label htmlFor={`${baseId}-api-key`}>{t("settings.sections.multimodal.apiKey", "API key")}</Label>
+                <Input id={`${baseId}-api-key`} type="password" value={draft.multimodalApiKey} onChange={(e) => setDraft("multimodalApiKey", e.target.value)} placeholder={t("settings.sections.multimodal.apiKeyPlaceholder", "Leave blank for local / no-auth endpoints")} />
               </div>
 
               <div className="space-y-2">
-                <Label>{t("settings.sections.multimodal.model", "Model")}</Label>
-                <Input
-                  value={draft.multimodalModel}
-                  onChange={(e) => setDraft("multimodalModel", e.target.value)}
-                  placeholder="e.g. Qwen2.5-VL-7B-Instruct, claude-3-5-sonnet-latest, gemini-2.5-flash"
-                />
+                <Label htmlFor={`${baseId}-model`}>{t("settings.sections.multimodal.model", "Model")}</Label>
+                <Input id={`${baseId}-model`} value={draft.multimodalModel} onChange={(e) => setDraft("multimodalModel", e.target.value)} placeholder="e.g. Qwen2.5-VL-7B-Instruct, claude-3-5-sonnet-latest, gemini-2.5-flash" />
                 <p className="text-xs text-muted-foreground">
                   {t(
                     "settings.sections.multimodal.modelHint",
@@ -223,8 +199,8 @@ export function MultimodalSection({ draft, setDraft }: Props) {
               single-GPU server just causes queuing; 4 is a sensible
               default, 8+ only for beefy or hosted endpoints. */}
           <div className="space-y-2 rounded-md border p-3">
-            <Label>{t("settings.sections.multimodal.concurrency", "Concurrent caption requests")}</Label>
-            <Input
+            <Label htmlFor={`${baseId}-concurrency`}>{t("settings.sections.multimodal.concurrency", "Concurrent caption requests")}</Label>
+            <Input id={`${baseId}-concurrency`}
               type="number"
               min={1}
               max={16}

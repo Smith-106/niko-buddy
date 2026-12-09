@@ -1,5 +1,6 @@
 import type { KeyboardEvent } from "react"
 import { useTranslation } from "react-i18next"
+import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion"
 import { REWORK_EDGES } from "@/lib/novel"
 import type { MotionNodeProjection, PipelineMotionProjection } from "@/lib/novel/control-plane"
 import {
@@ -110,10 +111,12 @@ function ReworkEdgeGroup({
   from,
   to,
   count,
+  reducedMotion,
 }: {
   from: string
   to: string
   count: number
+  reducedMotion: boolean
 }) {
   const active = count > 0
   const { d, badge } = reworkGeometry(from, to)
@@ -133,9 +136,11 @@ function ReworkEdgeGroup({
       />
       {active ? (
         <>
-          <circle r="4" fill="#f85149" className="motion-pulse-dot">
-            <animateMotion dur="1.4s" repeatCount="indefinite" path={d} />
-          </circle>
+          {!reducedMotion ? (
+            <circle r="4" fill="#f85149" className="motion-pulse-dot">
+              <animateMotion dur="1.4s" repeatCount="indefinite" path={d} />
+            </circle>
+          ) : null}
           <circle
             cx={badge.x}
             cy={badge.y}
@@ -318,7 +323,13 @@ function ExternalDepNode({
   )
 }
 
-function TopologyAnnotations({ resolved }: { resolved: PipelineMotionProjection }) {
+function TopologyAnnotations({
+  resolved,
+  reducedMotion,
+}: {
+  resolved: PipelineMotionProjection
+  reducedMotion: boolean
+}) {
   const { t } = useTranslation()
   const dimLit = ["self-gate", "review", "review-gate"].some(
     (id) => resolved.nodes.find((n) => n.id === id)?.state !== "idle",
@@ -425,7 +436,7 @@ function TopologyAnnotations({ resolved }: { resolved: PipelineMotionProjection 
           strokeDasharray={reflowLit ? undefined : "6 4"}
           className={reflowLit ? "motion-glow" : undefined}
         />
-        {reflowLit ? (
+        {reflowLit && !reducedMotion ? (
           <circle r="4" fill="var(--success, #34d399)" className="motion-pulse-dot">
             <animateMotion dur="1.6s" repeatCount="indefinite" path={reflowPath} />
           </circle>
@@ -458,6 +469,7 @@ export function PipelineMotionSvg({
   focusedStage,
   onSelectNode,
 }: PipelineMotionSvgProps) {
+  const reducedMotion = usePrefersReducedMotion()
   const { hotEdge } = resolved
   const isHotEdge = (from: string, to: string): boolean =>
     Boolean(hotEdge && hotEdge.from === from && hotEdge.to === to)
@@ -485,7 +497,7 @@ export function PipelineMotionSvg({
                 data-hot={hot ? "true" : "false"}
                 className={hot ? "motion-glow" : undefined}
               />
-              {hot ? (
+              {hot && !reducedMotion ? (
                 <circle r="4" fill="var(--info, #38bdf8)" className="motion-pulse-dot">
                   <animateMotion dur="1.2s" repeatCount="indefinite" path={d} />
                 </circle>
@@ -500,6 +512,7 @@ export function PipelineMotionSvg({
             from={edge.from}
             to={edge.to}
             count={resolved.reworkCounts[`${edge.from}->${edge.to}`] ?? 0}
+            reducedMotion={reducedMotion}
           />
         ))}
 
@@ -522,7 +535,7 @@ export function PipelineMotionSvg({
           />
         ))}
 
-        <TopologyAnnotations resolved={resolved} />
+        <TopologyAnnotations resolved={resolved} reducedMotion={reducedMotion} />
       </svg>
     </div>
   )

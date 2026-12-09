@@ -106,7 +106,7 @@ export function AntigravityAcpSlotBar({
               onKeyDown={(e) => handleTabKeyDown(e, index)}
               className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 ${
                 isSelected
-                  ? "border-primary/60 bg-primary/15 text-foreground shadow-sm"
+                  ? "border-primary/60 bg-primary/15 text-foreground elevation-1"
                   : "border-border/60 bg-background/80 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
               }`}
             >

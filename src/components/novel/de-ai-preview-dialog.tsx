@@ -149,7 +149,7 @@ export function DeAiPreviewDialog({
                 className={cn(
                   "rounded-md px-3 py-1 font-medium transition-colors",
                   currentMode === "detect"
-                    ? "bg-background text-foreground shadow-xs"
+                    ? "bg-background text-foreground elevation-1"
                     : "text-muted-foreground hover:text-foreground",
                 )}
                 onClick={() => onModeChange?.("detect")}
@@ -165,7 +165,7 @@ export function DeAiPreviewDialog({
                 className={cn(
                   "rounded-md px-3 py-1 font-medium transition-colors",
                   currentMode === "rewrite"
-                    ? "bg-background text-foreground shadow-xs"
+                    ? "bg-background text-foreground elevation-1"
                     : "text-muted-foreground hover:text-foreground",
                 )}
                 onClick={() => onModeChange?.("rewrite")}
@@ -181,7 +181,7 @@ export function DeAiPreviewDialog({
                 className={cn(
                   "rounded-md px-3 py-1 font-medium transition-colors",
                   currentMode === "edit"
-                    ? "bg-background text-foreground shadow-xs"
+                    ? "bg-background text-foreground elevation-1"
                     : "text-muted-foreground hover:text-foreground",
                 )}
                 onClick={() => onModeChange?.("edit")}

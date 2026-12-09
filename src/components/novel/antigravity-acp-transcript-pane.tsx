@@ -198,7 +198,7 @@ export function AntigravityAcpTranscriptPane(props: AntigravityAcpTranscriptPane
               size="sm"
               onClick={props.jumpToLatest}
               data-testid="acp-jump-latest-btn"
-              className="absolute right-4 bottom-3 h-7 rounded-full px-2.5 text-xs shadow-sm"
+              className="absolute right-4 bottom-3 h-7 rounded-full px-2.5 text-xs elevation-1"
             >
               <ArrowDown className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
               {t("antigravityAcp.jumpToLatest")}

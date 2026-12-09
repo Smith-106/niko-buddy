@@ -28,6 +28,7 @@ import {
   sortGraphDocumentNodes,
 } from "@/lib/graph-readable"
 import { formatOperationError } from "@/lib/format-operation-error"
+import { preferredScrollBehavior } from "@/hooks/use-prefers-reduced-motion"
 import {
   DocumentGraphFilterToolbar,
   DocumentGraphNodeCard,
@@ -151,7 +152,7 @@ function useDocumentGraphState(nodes: GraphNode[], edges: GraphEdge[], editingNo
     const el = document.getElementById(graphDocumentNodeDomId(pendingScrollNodeId))
     /* v8 ignore next -- 台账 document-graph-view.tsx L145：visibleDocumentNodes 是同一 visibleNodes 的等页切片，React 提交 DOM 后元素必存在 */
     if (!el) return
-    el.scrollIntoView({ block: "start", behavior: "smooth" })
+    el.scrollIntoView({ block: "start", behavior: preferredScrollBehavior() })
     setPendingScrollNodeId(null)
   }, [pendingScrollNodeId, documentNodePage, visibleNodes])
 

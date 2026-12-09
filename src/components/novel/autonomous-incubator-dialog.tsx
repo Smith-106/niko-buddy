@@ -454,7 +454,7 @@ export function AutonomousIncubatorDialog({
                 size="sm"
                 disabled={isBusy || !idea.trim()}
                 onClick={handleStart}
-                className="gap-1.5 bg-gradient-to-r from-kind-purple to-kind-indigo text-white hover:from-kind-purple hover:to-kind-indigo"
+                className="gap-1.5"
               >
                 {isRunning ? (
                   <>

@@ -19,6 +19,7 @@
  * 遵循 Niko Buddy CLAUDE.md 锚点：新增组件落 `src/components/novel/`（与 snapshot-viewer
  * 同目录约定），中文标签直书（与 snapshot-viewer 历史版本/POV 区块同款约定）。
  */
+import { ChevronRight } from "lucide-react"
 import type { KbMetrics, MetricSample } from "@/lib/novel/governance"
 import { useTranslation } from "react-i18next"
 
@@ -65,13 +66,29 @@ export function KbHealthView({ metrics, onRebuild, rebuilding = false, selfHeale
   const drift = metrics.truth_fold_drift
   const driftAlarmed = isDriftAlarm(drift)
   const selfHealed = !driftAlarmed && Array.isArray(selfHealedFiles) && selfHealedFiles.length > 0
+  const hasMeasuredMetric = METRIC_ROWS.some((row) => metrics[row.key].value !== null)
+  const defaultOpen = hasMeasuredMetric || driftAlarmed || selfHealed
   return (
-    <div data-testid="kb-health-view" className="rounded-md border border-border bg-background px-3 py-2">
-      <div className="mb-2 flex items-center justify-between">
-        <h3 className="text-sm font-semibold text-foreground">{t("novel.kbHealth")}</h3>
-        <span className="text-xs text-muted-foreground">{t("novel.kbHealthMetrics")}</span>
-      </div>
-      <div className="space-y-1.5">
+    <details
+      open={defaultOpen}
+      data-testid="kb-health-view"
+      className="group/kb rounded-xl border border-border/70 bg-card px-3.5 py-2.5 elevation-1"
+    >
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-md py-0.5 transition-colors duration-150 hover:text-foreground [&::-webkit-details-marker]:hidden">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <ChevronRight
+            className="h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-150 group-open/kb:rotate-90 motion-reduce:transition-none"
+            aria-hidden="true"
+          />
+          <h3 className="text-sm font-semibold text-foreground">{t("novel.kbHealth")}</h3>
+        </div>
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {hasMeasuredMetric || driftAlarmed || selfHealed
+            ? t("novel.kbHealthMetrics")
+            : `${t("novel.kbHealthMetrics")} · 暂无采样`}
+        </span>
+      </summary>
+      <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
         {METRIC_ROWS.map((row) => {
           const sample: MetricSample = metrics[row.key]
           const isNa = sample.value === null
@@ -81,10 +98,10 @@ export function KbHealthView({ metrics, onRebuild, rebuilding = false, selfHeale
               key={row.key}
               data-testid={`kb-metric-${row.key}`}
               className={
-                "flex items-center justify-between gap-2 rounded border px-2 py-1.5 " +
+                "flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 " +
                 (rowAlarmed
-                  ? "border-warning bg-warning dark:border-warning/60 dark:bg-warning/40"
-                  : "border-transparent")
+                  ? "border-warning/45 bg-warning/15"
+                  : "border-border/50 bg-background/60")
               }
             >
               <div className="min-w-0">
@@ -94,21 +111,27 @@ export function KbHealthView({ metrics, onRebuild, rebuilding = false, selfHeale
                 </div>
                 {/* 缺源原因是开发口径（seed-missing 等），作者只需知道「暂无数据」；原文收进技术详情（批次三·13） */}
                 {isNa && sample.unavailableReason ? (
-                  <details className="text-xs text-muted-foreground">
-                    <summary className="cursor-pointer">{t("novel.kbMetricNoData")}</summary>
-                    <span className="font-mono">{sample.unavailableReason}</span>
+                  <details className="group mt-1 text-xs text-muted-foreground">
+                    <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded px-1 py-0.5 transition-colors duration-150 hover:bg-accent/60 hover:text-foreground [&::-webkit-details-marker]:hidden">
+                      <ChevronRight
+                        className="h-3 w-3 shrink-0 transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
+                        aria-hidden="true"
+                      />
+                      <span>{t("novel.kbMetricNoData")}</span>
+                    </summary>
+                    <span className="mt-1 block rounded bg-muted/50 px-2 py-1 font-mono text-foreground/90">{sample.unavailableReason}</span>
                   </details>
                 ) : null}
               </div>
               {isNa ? (
                 <span
                   data-testid={`kb-metric-${row.key}-na`}
-                  className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
+                  className="shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 text-xs font-medium text-foreground tabular-nums"
                 >
                   N/A
                 </span>
               ) : (
-                <span className="shrink-0 text-sm font-medium text-foreground">
+                <span className="shrink-0 text-sm font-medium text-foreground tabular-nums">
                   {formatMetricValue(row.kind, sample.value ?? 0)}
                 </span>
               )}
@@ -119,7 +142,7 @@ export function KbHealthView({ metrics, onRebuild, rebuilding = false, selfHeale
       {driftAlarmed ? (
         <div
           data-testid="kb-health-drift-alarm"
-          className="mt-2 flex items-center justify-between gap-2 rounded-md border border-warning bg-warning px-3 py-2 dark:border-warning/60 dark:bg-warning/40"
+          className="mt-2 flex items-center justify-between gap-2 rounded-md border border-warning/45 bg-warning/15 px-3 py-2"
         >
           <p className="text-sm text-warning-foreground">
             {t("novel.kbDriftAlarm", { count: drift.value ?? 0 })}
@@ -130,7 +153,7 @@ export function KbHealthView({ metrics, onRebuild, rebuilding = false, selfHeale
             onClick={onRebuild}
             disabled={!onRebuild || rebuilding}
             title={t("novel.kbRebuild")}
-            className="shrink-0 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+            className="shrink-0 rounded border border-border bg-background px-2 py-1 text-xs text-foreground transition-colors duration-150 hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
           >
             {rebuilding ? "重建中…" : "建议重建"}
           </button>
@@ -139,13 +162,13 @@ export function KbHealthView({ metrics, onRebuild, rebuilding = false, selfHeale
       {selfHealed ? (
         <div
           data-testid="kb-health-drift-selfhealed"
-          className="mt-2 rounded-md border border-success bg-success px-3 py-2 dark:border-success/60 dark:bg-success/40"
+          className="mt-2 rounded-md border border-success/45 bg-success/15 px-3 py-2"
         >
           <p className="text-sm text-success-foreground">
             漂移已自动修复：{selfHealedFiles!.length} 类真相文件经投影注册表重建，复测 drift=0。
           </p>
         </div>
       ) : null}
-    </div>
+    </details>
   )
 }

@@ -217,7 +217,7 @@ export function BranchManagerPanel({
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
                         {index === 0 && (
-                          <span className="shrink-0 rounded bg-gradient-to-r from-warning to-warning/60 px-1.5 py-0.5 text-xs font-medium text-white">
+                          <span className="shrink-0 rounded border border-warning/40 bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning-foreground">
                             {t("storySimulation.recommended")}
                           </span>
                         )}

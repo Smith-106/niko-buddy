@@ -47,7 +47,7 @@ const STATUS_BULB_CLASS: Record<string, string> = {
   planted: "text-warning/40",
   advanced: "text-warning/70 fill-warning/30",
   resolved: "text-success fill-success/40",
-  abandoned: "text-muted-foreground/50",
+  abandoned: "text-muted-foreground",
 }
 
 export interface ForeshadowingFilterBarProps {

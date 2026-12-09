@@ -202,11 +202,11 @@ export function PlotgridView() {
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center rounded border bg-muted/40 p-0.5 text-xs">
-              <button type="button" data-testid="plotgrid-mode-matrix" onClick={() => setViewMode("matrix")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "matrix" ? "bg-background font-medium text-foreground shadow-xs" : "text-muted-foreground"}`}>
+              <button type="button" data-testid="plotgrid-mode-matrix" onClick={() => setViewMode("matrix")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "matrix" ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground"}`}>
                 <Table className="h-3 w-3" />
                 {t("novel.plotgrid.modeMatrix", { defaultValue: "矩阵表格" })}
               </button>
-              <button type="button" data-testid="plotgrid-mode-subway" onClick={() => setViewMode("subway")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "subway" ? "bg-background font-medium text-foreground shadow-xs" : "text-muted-foreground"}`}>
+              <button type="button" data-testid="plotgrid-mode-subway" onClick={() => setViewMode("subway")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "subway" ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground"}`}>
                 <GitFork className="h-3 w-3" />
                 {t("novel.plotgrid.modeSubway", { defaultValue: "情节线地铁图" })}
               </button>

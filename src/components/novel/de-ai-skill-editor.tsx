@@ -2,7 +2,6 @@ import { useState, useEffect, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { useWikiStore } from "@/stores/wiki-store"
 import { readFile, writeFileAtomic } from "@/commands/fs"
@@ -377,7 +376,7 @@ export function DeAiSkillEditor() {
   return (
     <div className="flex flex-col gap-4 p-4">
       <div>
-        <Label>{t("novel.soul.deaiSkill")}</Label>
+        <h1 className="text-base font-semibold text-foreground">{t("novel.soul.deaiSkill")}</h1>
         <p className="text-sm text-muted-foreground mt-1">
           自定义去AI味规则，将应用到全局所有去AI味功能（章节去AI味、选中文本去AI味、AI会话深度思考阶段6）
         </p>
@@ -489,7 +488,7 @@ function DeAiTieredEntryRow(props: {
   return (
     <tr
       className={`border-b hover:bg-muted/30 ${
-        entry.disabled ? "opacity-55 bg-muted/20" : entry.dirty ? "bg-warning dark:bg-warning/20" : ""
+        entry.disabled ? "opacity-55 bg-muted/20" : entry.dirty ? "bg-warning/15" : ""
       }`}
     >
       <td className={`px-2 py-1.5 font-mono ${entry.disabled ? "line-through" : ""}`}>

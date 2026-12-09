@@ -170,7 +170,7 @@ function GraphNodeSearchDropdown({
     <div
       role="listbox"
       id={listboxId}
-      className="absolute top-full left-0 z-30 mt-1.5 max-h-64 w-64 overflow-y-auto rounded-lg border bg-popover/95 p-1 text-xs shadow-lg backdrop-blur-sm"
+      className="absolute top-full left-0 z-30 mt-1.5 max-h-64 w-64 overflow-y-auto rounded-lg border bg-popover/95 p-1 text-xs elevation-2 backdrop-blur-sm"
     >
       {results.length === 0 ? (
         <div className="px-2 py-2 text-center text-muted-foreground">{noResultsLabel}</div>

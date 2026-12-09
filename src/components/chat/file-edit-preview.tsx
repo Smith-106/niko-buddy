@@ -28,17 +28,17 @@ interface EditItemState {
 function EditDiffView({ search, replace }: { search: string; replace: string }) {
   return (
     <div className="space-y-1 text-xs font-mono">
-      <div className="rounded bg-destructive px-2 py-1.5 dark:bg-destructive/30">
+      <div className="rounded border border-destructive/35 bg-destructive/12 px-2 py-1.5">
         {search.split("\n").map((line, i) => (
-          <div key={`search-${i}-${line.slice(0, 24)}`} className="text-destructive">
-            <span className="mr-1 select-none text-destructive">-</span>{line}
+          <div key={`search-${i}-${line.slice(0, 24)}`} className="text-foreground">
+            <span className="mr-1 select-none font-semibold text-destructive">-</span>{line}
           </div>
         ))}
       </div>
-      <div className="rounded bg-success px-2 py-1.5 dark:bg-success/30">
+      <div className="rounded border border-success/35 bg-success/12 px-2 py-1.5">
         {replace.split("\n").map((line, i) => (
           <div key={`replace-${i}-${line.slice(0, 24)}`} className="text-success-foreground">
-            <span className="mr-1 select-none text-success-foreground">+</span>{line}
+            <span className="mr-1 select-none font-semibold text-success-foreground">+</span>{line}
           </div>
         ))}
       </div>
@@ -142,7 +142,7 @@ export function FileEditPreview({ edits, onApply, onDismiss, applied }: FileEdit
   // 全部已处理
   if (pendingCount === 0 && effectiveItemStates.every(s => s.status !== "editing")) {
     return (
-      <div className="mt-2 rounded-md border border-success bg-success p-3 dark:border-success/60 dark:bg-success/30">
+      <div className="mt-2 rounded-md border border-success/40 bg-success/12 p-3">
         <div className="flex items-center gap-2 text-sm font-medium text-success-foreground">
           <Check className="h-4 w-4 shrink-0" />
           已处理 {appliedCount} 条修改
@@ -179,7 +179,7 @@ export function FileEditPreview({ edits, onApply, onDismiss, applied }: FileEdit
   }
 
   return (
-    <div className="mt-2 rounded-md border border-warning bg-warning p-3 dark:border-warning/60 dark:bg-warning/30">
+    <div className="mt-2 rounded-md border border-warning/40 bg-warning/12 p-3">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0 text-sm font-medium text-warning-foreground">
           <FileText className="h-4 w-4 shrink-0" />
@@ -189,7 +189,7 @@ export function FileEditPreview({ edits, onApply, onDismiss, applied }: FileEdit
           {pendingCount > 1 && (
             <button
               onClick={() => void handleApplyAll()}
-              className="inline-flex items-center gap-1 rounded-md bg-success px-2.5 py-1 text-xs font-medium text-white hover:bg-success shrink-0"
+              className="inline-flex items-center gap-1 rounded-md border border-success/40 bg-success/15 px-2.5 py-1 text-xs font-medium text-success-foreground transition-colors duration-150 hover:bg-success/25 shrink-0"
             >
               <Check className="h-3 w-3 shrink-0" />
               全部应用 ({pendingCount})
@@ -217,7 +217,7 @@ export function FileEditPreview({ edits, onApply, onDismiss, applied }: FileEdit
           }
           if (state.status === "applied") {
             return (
-              <div key={`${edit.filePath}-applied-${i}`} className="rounded border border-success bg-success/50 px-2 py-1.5 dark:border-success/40 dark:bg-success/20">
+              <div key={`${edit.filePath}-applied-${i}`} className="rounded border border-success/40 bg-success/12 px-2 py-1.5">
                 <button onClick={() => toggleExpand(i)} className="flex w-full items-center gap-1 min-w-0 text-xs text-success-foreground text-left">
                   {expandedItems.has(i) ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />}
                   <span className="min-w-0 truncate">✓ {edit.filePath}</span>
@@ -234,9 +234,9 @@ export function FileEditPreview({ edits, onApply, onDismiss, applied }: FileEdit
             return (
               <div key={`${edit.filePath}-${edit.search.slice(0, 16)}-${i}`} className="rounded border bg-background p-2">
                 <div className="mb-1 text-xs font-medium text-muted-foreground truncate">{edit.filePath} — 编辑替换内容</div>
-                <div className="mb-2 rounded bg-destructive px-2 py-1 text-xs dark:bg-destructive/30">
+                <div className="mb-2 rounded border border-destructive/35 bg-destructive/12 px-2 py-1 text-xs">
                   <div className="mb-1 text-xs font-medium text-destructive">{t("chat.originalText")}</div>
-                  <pre className="whitespace-pre-wrap text-destructive">{edit.search}</pre>
+                  <pre className="whitespace-pre-wrap text-foreground">{edit.search}</pre>
                 </div>
                 <textarea
                   value={state.editedReplace ?? edit.replace}
@@ -279,7 +279,7 @@ export function FileEditPreview({ edits, onApply, onDismiss, applied }: FileEdit
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     onClick={() => void handleApplyOne(i)}
-                    className="rounded bg-success px-2 py-0.5 text-xs text-white hover:bg-success shrink-0"
+                    className="rounded border border-success/40 bg-success/15 px-2 py-0.5 text-xs font-medium text-success-foreground transition-colors duration-150 hover:bg-success/25 shrink-0"
                   >
                     应用
                   </button>

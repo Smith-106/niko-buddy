@@ -263,7 +263,7 @@ function Draggable2DCorkboardCard({
       data-corkboard-card={card.chapterNumber}
       data-pos-x={Math.round(position.x + tx)}
       data-pos-y={Math.round(position.y + ty)}
-      className="group absolute flex w-60 flex-col gap-2 rounded-lg border bg-card p-3 shadow-sm transition-colors hover:border-primary/40"
+      className="group absolute flex w-60 flex-col gap-2 rounded-lg border bg-card p-3 elevation-1 transition-colors hover:border-primary/40"
     >
       <div className="absolute right-2 top-2 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
         <button

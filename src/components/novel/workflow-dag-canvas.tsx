@@ -50,9 +50,9 @@ const WorkflowStageNodeCard = memo(function WorkflowStageNodeCard({
   return (
     <div
       data-testid={`workflow-flow-card-${data.id}`}
-      className={`w-60 rounded-lg border px-3 py-2 text-xs shadow-sm transition-colors ${
+      className={`w-60 rounded-lg border px-3 py-2 text-xs elevation-1 transition-colors ${
         isP0
-          ? "border-amber-500/70 bg-amber-500/10"
+          ? "border-warning/70 bg-warning/10"
           : selected
             ? "border-primary bg-card ring-2 ring-primary/30"
             : data.enabled
@@ -63,8 +63,8 @@ const WorkflowStageNodeCard = memo(function WorkflowStageNodeCard({
       <Handle type="target" position={Position.Left} className="!h-2 !w-2 !bg-primary" />
       <div className="flex items-center justify-between gap-1.5">
         <span className="truncate font-semibold text-foreground">{data.title}</span>
-        <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-[10px]">
-          {data.locked ? <Lock className="h-2.5 w-2.5 text-amber-600" /> : <Unlock className="h-2.5 w-2.5" />}
+        <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-xs">
+          {data.locked ? <Lock className="h-2.5 w-2.5 text-warning-foreground" /> : <Unlock className="h-2.5 w-2.5" />}
           {getWorkflowStageGroupLabel(t, data.group)}
         </span>
       </div>
@@ -85,7 +85,7 @@ const InteractiveFilmNodeCard = memo(function InteractiveFilmNodeCard({
   return (
     <div
       data-testid={`film-flow-card-${data.id}`}
-      className={`w-56 rounded-lg border px-3 py-2 text-xs shadow-sm ${
+      className={`w-56 rounded-lg border px-3 py-2 text-xs elevation-1 ${
         data.hasDiagnostic
           ? "border-destructive bg-destructive/10"
           : selected
