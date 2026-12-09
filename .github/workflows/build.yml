@@ -63,6 +63,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: false
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -283,6 +284,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: false
       - name: Install Windows dependencies
         shell: pwsh
         run: |

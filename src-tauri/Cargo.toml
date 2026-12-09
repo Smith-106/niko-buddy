@@ -123,9 +123,20 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsA
 [target.'cfg(target_os = "macos")'.dependencies]
 keepawake = "0.6"
 
+[profile.dev]
+# 保留本仓文件/行号栈回溯，同时大幅压缩 Windows MSVC PDB 与 CI Rust 缓存体积（~60%+），
+# 加速 cargo test / check (windows-latest) 链接并避免触发 GitHub 10 GB 缓存逐出。
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# 第三方依赖（lancedb/arrow/datafusion/windows 等）在 dev/test 下跳过全量 DWARF/PDB 符号生成。
+debug = 0
+
 [profile.release]
-codegen-units = 1
-lto = true
+# ThinLTO + 4 并行 codegen-units：保持 opt-level="s" 与 strip=true 小体积同时，
+# 利用 CI 4-vCPU 多核并行优化，大幅缩短 Windows 正式签名构建链接耗时。
+codegen-units = 4
+lto = "thin"
 opt-level = "s"
 # Unwind (not abort) so third-party parser panics can be caught at the
 # Tauri command boundary via panic_guard and turned into errors. Slightly

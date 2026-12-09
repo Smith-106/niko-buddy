@@ -93,15 +93,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Install frontend dependencies
-        run: npm ci
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Run Rust cargo test
         working-directory: src-tauri

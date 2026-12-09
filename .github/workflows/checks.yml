@@ -221,6 +221,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Ensure Linux PDFium resource placeholder for tauri-build
         if: runner.os == 'Linux'
@@ -322,6 +323,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Install PDFium binary (Linux x64)
         shell: bash
@@ -390,6 +392,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Ensure Linux PDFium resource placeholder for tauri-build
         run: mkdir -p src-tauri/pdfium && touch src-tauri/pdfium/libpdfium.so

@@ -291,6 +291,22 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     expect(allText).not.toMatch(/gh release (upload|edit|delete)/)
     expect(allText).not.toContain("--clobber")
   })
+
+  it("prevents tag-scoped Rust cache pollution across release and CI workflows", () => {
+    const checks = load(readFileSync(new URL("../.github/workflows/checks.yml", import.meta.url), "utf8"))
+    const assertRustCacheSaveGuard = (wf, label, allowed) => {
+      for (const [jobName, job] of Object.entries(wf.jobs ?? {})) {
+        for (const step of job.steps ?? []) {
+          if (typeof step.uses === "string" && step.uses.startsWith("Swatinem/rust-cache@")) {
+            expect(allowed, `${label}:${jobName} rust-cache save-if`).toContain(step.with?.["save-if"])
+          }
+        }
+      }
+    }
+    assertRustCacheSaveGuard(ci, "ci.yml", ["${{ github.ref == 'refs/heads/master' }}"])
+    assertRustCacheSaveGuard(checks, "checks.yml", ["${{ github.ref == 'refs/heads/master' }}"])
+    expect(findBuildStep("Rust cache")?.with?.["save-if"]).toBe(false)
+  })
 })
 
 describe("windowsAssetNames / checkUpdaterManifest / checkUploadedAssets", () => {
