@@ -10,8 +10,8 @@ import { BookOpen, Trash2, RefreshCw, Loader2, Square, CheckCircle2, AlertTriang
 import { listDirectory, readFile, deleteFile } from "@/commands/fs"
 import { joinPath, normalizePath, getFileName } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
-import { deleteOrphanAurasForBook, listCharacterAuras } from "@/lib/novel/character"
-import type { BookAnalysisMetadata } from "@/lib/novel/character"
+import { listCharacterAuras } from "@/lib/novel/character"
+import type { BookAnalysisMetadata } from "@/lib/novel/book-analysis"
 import { PanelHeaderWithHelp } from "@/components/layout/panel-header-with-help"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -198,7 +198,7 @@ export function BookAnalysisSidebarPanel() {
     try {
       await deleteFile(book.path)
       // 同步清理由该作品生成的孤儿灵魂（feature 优化 4）
-      const cleaned = await deleteOrphanAurasForBook(projectPath, book.title).catch((err) => {
+      const cleaned = await import("@/lib/novel/book-analysis").then((m) => m.deleteOrphanAurasForBook(projectPath, book.title)).catch((err) => {
         logger.warn("BookAnalysisSidebar", "failed to clean orphan auras after book delete", {
           bookId: book.id,
           error: toErrorMessage(err),

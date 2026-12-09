@@ -6,7 +6,7 @@
 
 import { readFile } from "@/commands/fs"
 import { computeContextBudget, type ContextBudget } from "@/lib/context-budget"
-import { fingerprintText } from "@/lib/novel/character"
+import { fingerprintText } from "@/lib/novel/book-analysis"
 import {
   buildContextPack as buildContextPackProduction,
   type BuildContextOptions,

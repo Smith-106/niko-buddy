@@ -96,17 +96,19 @@ export {
   saveDismantlingLibrary, selectNextDismantlingBatch, splitDismantlingTextIntoChapters,
   calculateEmotionNetValue, checkEmotionCircuitBreaker, evaluatePlayableEmotionPath,
   getCircuitBreakerStatus, getTopEmotionalDebt, loadEmotionLedger, loadEmotionalArcs,
-  DEFAULT_PERSONA_IDS, PERSONA_CATALOG, runPersonaCritique, splitNovelIntoChapters,
-  splitNovelTextToChapters, importBookAnalysisSkillsAsAuras, loadBookLibrary,
-  deleteOrphanAurasForBook, persistCharacterToDisk, extractCharactersFromChapters,
-  extractSingleCharacter, llmRecognizeCharacters, loadBookAnalysisLibraryState, toBookAnalysisResult,
-  saveRecognizedCharacters, loadBookAnalysisResult, extractSingleProfile, generateSkillsForCharacters,
-  analyzeWritingStyle, loadDepthPreference, saveDepthPreference, STYLE_DIMENSIONS,
-  attachTaskPersistence, loadTaskSummaries, fingerprintText, CHARACTER_WORKSTATION_STORE_VERSION,
+  DEFAULT_PERSONA_IDS, PERSONA_CATALOG, runPersonaCritique, CHARACTER_WORKSTATION_STORE_VERSION,
   LEGACY_WORKSTATION_DRAFTS_KEY, createEmptyCharacterWorkstationStore, loadCharacterWorkstationStore,
   migrateLegacyWorkstationDrafts, normalizeCharacterWorkstationStore, parseWorkstationDraftFields,
   saveCharacterWorkstationDraft, syncWorkstationDraftToCanonicalEntity, toCharacterWorkstationDraftMap,
 } from "./character"
+export {
+  splitNovelIntoChapters, splitNovelTextToChapters, importBookAnalysisSkillsAsAuras, loadBookLibrary,
+  deleteOrphanAurasForBook, persistCharacterToDisk, extractCharactersFromChapters,
+  extractSingleCharacter, llmRecognizeCharacters, loadBookAnalysisLibraryState, toBookAnalysisResult,
+  saveRecognizedCharacters, loadBookAnalysisResult, extractSingleProfile, generateSkillsForCharacters,
+  analyzeWritingStyle, loadDepthPreference, saveDepthPreference, STYLE_DIMENSIONS,
+  attachTaskPersistence, loadTaskSummaries, fingerprintText,
+} from "./book-analysis"
 export type {
   CharacterAuraGenerationProgress, CharacterAuraResearchFileName, CharacterAura,
   CharacterAuraBinding, CharacterAuraInput, CharacterAuraStore, CognitionState, ExemplarABSample,

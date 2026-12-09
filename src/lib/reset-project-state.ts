@@ -9,7 +9,6 @@
  */
 
 import { runWithAutoSaveSuspended } from "@/lib/auto-save"
-import { pauseQueue as pauseIngestQueue } from "@/lib/ingest-queue"
 import {
   getActivityStorePort,
   getChatStorePort,
@@ -45,7 +44,8 @@ export function resetProjectStores(): void {
 export async function resetProjectState(): Promise<void> {
   resetProjectStores()
 
-  const [dedupQueueMod, graphMod, fileSyncMod, scheduledImportMod] = await Promise.allSettled([
+  const [ingestQueueMod, dedupQueueMod, graphMod, fileSyncMod, scheduledImportMod] = await Promise.allSettled([
+    import("@/lib/ingest-queue"),
     import("@/lib/dedup-queue"),
     import("@/lib/graph-relevance"),
     import("@/lib/project-file-sync"),
@@ -62,11 +62,15 @@ export async function resetProjectState(): Promise<void> {
     console.warn("[Reset Project State] Failed to load scheduled-import:", scheduledImportMod.reason)
   }
 
-  try {
-    // Flush active ingest work to disk before the next project restores its own queue.
-    await pauseIngestQueue()
-  } catch (err) {
-    console.warn("[Reset Project State] pauseQueue failed:", err)
+  if (ingestQueueMod.status === "fulfilled") {
+    try {
+      // Flush active ingest work to disk before the next project restores its own queue.
+      await ingestQueueMod.value.pauseQueue()
+    } catch (err) {
+      console.warn("[Reset Project State] pauseQueue failed:", err)
+    }
+  } else {
+    console.warn("[Reset Project State] Failed to load ingest-queue:", ingestQueueMod.reason)
   }
 
   if (dedupQueueMod.status === "fulfilled") {

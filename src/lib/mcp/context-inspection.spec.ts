@@ -54,7 +54,7 @@ import {
   defaultInspectionRuntimeDeps,
   projectEffectiveConfig,
 } from "./context-inspection-projection"
-import { fingerprintText } from "@/lib/novel/character"
+import { fingerprintText } from "@/lib/novel/book-analysis"
 import { contextPackToPrompt, type BuildContextOptions, type ChapterPlanView, type ContextPack, type RoutingROISample } from "@/lib/novel/context"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
 import { assessGoldScaleReadiness, type LiteraryGoldAnchor } from "@/lib/novel/de-ai"

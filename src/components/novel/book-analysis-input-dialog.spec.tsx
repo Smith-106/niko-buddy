@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
-import { loadDepthPreference, saveDepthPreference } from "@/lib/novel/character"
+import { loadDepthPreference, saveDepthPreference } from "@/lib/novel/book-analysis"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
 
 const dialogMocks = vi.hoisted(() => ({

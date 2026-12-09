@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react"
+import { Suspense, lazy, useState, useEffect, useRef, useCallback } from "react"
 import i18n from "@/i18n"
 import { useWikiStore, type WikiState } from "@/stores/wiki-store"
 import { isTauri, pickDirectory } from "@/lib/platform"
@@ -6,10 +6,8 @@ import { openProject } from "@/commands/fs"
 import { saveScheduledImportConfig } from "@/lib/project-store"
 import { setupAutoSave } from "@/lib/auto-save"
 import { hydrateProjectOnOpen, initializeApp } from "@/lib/composition-root"
-import { AppLayout } from "@/components/layout/app-layout"
 import { APP_LOCK_CONFIGURED_STORAGE_KEY, AppLockOverlay } from "@/components/lock/AppLockOverlay"
 import { logger, safeStorageGet, toErrorMessage } from "@/lib/utils"
-import { GateHost } from "@/components/gate/GateHost"
 import { ConfirmDialogHost } from "@/components/ui/confirm-dialog-host"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import { WelcomeScreen } from "@/components/project/welcome-screen"
@@ -21,13 +19,34 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { LlmProviderSection } from "@/components/settings/sections/llm-provider-section"
 import { formatAppTitle } from "@/lib/app-title"
 import { resetProjectState } from "@/lib/reset-project-state"
 import { toast } from "@/lib/toast"
 import { formatOperationError } from "@/lib/format-operation-error"
 import type { WikiProject } from "@/types/wiki"
 import { applyTheme, watchSystemTheme } from "@/lib/theme-utils"
+
+// AUD-P01：将主工作台、写入确认门宿主与模型配置弹窗切到按需懒加载，
+// 避免冷启动首屏预载整个 novel 运行时、Milkdown/KaTeX 编辑器与大型设置视图。
+const AppLayout = lazy(() =>
+  import("@/components/layout/app-layout").then((m) => ({ default: m.AppLayout })),
+)
+const GateHost = lazy(() =>
+  import("@/components/gate/GateHost").then((m) => ({ default: m.GateHost })),
+)
+const LlmProviderSection = lazy(() =>
+  import("@/components/settings/sections/llm-provider-section").then((m) => ({
+    default: m.LlmProviderSection,
+  })),
+)
+
+function WorkspaceLoadingFallback() {
+  return (
+    <div className="flex h-screen items-center justify-center bg-background text-muted-foreground">
+      {i18n.t("common.loading")}
+    </div>
+  )
+}
 
 /** 已解锁并完成初始化后的主工作区壳层（含欢迎屏、工作台、建项与模型配置弹窗）。 */
 function AppWorkspaceShell() {
@@ -152,7 +171,9 @@ function AppWorkspaceShell() {
           onConfigureLlm={handleConfigureLlmFromWelcome}
         />
       ) : (
-        <AppLayout onSwitchProject={handleSwitchProject} />
+        <Suspense fallback={<WorkspaceLoadingFallback />}>
+          <AppLayout onSwitchProject={handleSwitchProject} />
+        </Suspense>
       )}
       <CreateProjectDialog
         open={showCreateDialog}
@@ -170,7 +191,7 @@ function AppWorkspaceShell() {
             <DialogTitle>{i18n.t("settings.sections.llm.title")}</DialogTitle>
             <DialogDescription>{i18n.t("settings.sections.llm.description")}</DialogDescription>
           </DialogHeader>
-          <LlmProviderSection />
+          {showLlmConfigDialog ? <Suspense fallback={null}><LlmProviderSection /></Suspense> : null}
         </DialogContent>
       </Dialog>
     </>
@@ -261,7 +282,9 @@ function App() {
       )}
       {/* 门与锁最后挂载：欢迎屏与主布局都是 fixed inset-0，先挂会被遮住指针事件。 */}
       <AppLockOverlay onReady={handleLockReady} />
-      <GateHost />
+      <Suspense fallback={null}>
+        <GateHost />
+      </Suspense>
       <ConfirmDialogHost />
     </>
   )

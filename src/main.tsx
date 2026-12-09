@@ -6,7 +6,7 @@ import { ToastProvider } from "@/lib/toast";
 import "./index.css";
 import "@/i18n";
 import { warmClaudeCliTimeouts } from "@/lib/claude-cli-transport";
-import { installStateBridge } from "@/lib/mcp/state-bridge";
+import { installStateBridge } from "@/lib/mcp/state-bridge-bootstrap";
 import { startModuleHeatFlushLoop, useModuleHeatStore } from "@/stores/module-heat-store";
 import { useWikiStore } from "@/stores/wiki-store";
 import { registerNovelHostPortsFromStores } from "@/stores/register-novel-host";
