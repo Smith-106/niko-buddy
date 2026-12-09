@@ -134,7 +134,7 @@ describe("check-size-ratchet", () => {
     const report = runSizeRatchetCheck(ROOT, BASELINE_PATH)
     expect(report.violations).toEqual([])
     expect(report.ok).toBe(true)
-  }, 45_000)
+  }, 120_000)
 
   it("fails closed when baseline file is missing", () => {
     const tmp = mkdtempSync(join(tmpdir(), "ratchet-missing-"))

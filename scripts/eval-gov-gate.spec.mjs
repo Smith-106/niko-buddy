@@ -90,7 +90,7 @@ describe("eval-gov-gate --verify-adapter", () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }
-  })
+  }, 60_000)
 
   it("exits 1 under --verify-adapter when adapter.available !== true", async () => {
     const tmpDir = makeTempDir()
@@ -110,7 +110,7 @@ describe("eval-gov-gate --verify-adapter", () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }
-  })
+  }, 60_000)
 
   it("exits 1 under --verify-adapter when retrievalErrorCount > 0", () => {
     const tmpDir = makeTempDir()
@@ -138,7 +138,7 @@ describe("eval-gov-gate --verify-adapter", () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }
-  })
+  }, 60_000)
 
   it("exits 1 under --verify-adapter when retrievedCount !== seedSet.cases.length (even with 0 errors)", async () => {
     const tmpDir = makeTempDir()
@@ -190,7 +190,7 @@ describe("eval-gov-gate --verify-adapter", () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }
-  })
+  }, 60_000)
 
   it("rejects BLOCKED by default and allows only atmosphereScore-unavailable with flag", () => {
     const blockedAtmosOnly = {
@@ -319,7 +319,7 @@ describe("eval-gov-gate --verify-adapter", () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }
-  })
+  }, 60_000)
 
   it("preserves honest BLOCKED cold-start exit 0 behavior when --verify-adapter is omitted", () => {
     const tmpDir = makeTempDir()

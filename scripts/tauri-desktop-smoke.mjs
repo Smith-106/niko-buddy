@@ -721,7 +721,7 @@ const ERROR_BOUNDARY_DETECT_EXPR = `((rootNode) => {
 
 async function assertViewHealthy(ui, viewId) {
   const viewReport = await ui.evalJs(`
-    const contentWrapper = document.querySelector("div.flex.min-h-0.flex-1 > div > div.min-w-0.flex-1");
+    const contentWrapper = document.querySelector("div.flex.min-h-0.flex-1 > div > main.min-w-0.flex-1");
     const hasContentWrapper = Boolean(contentWrapper);
     const rect = contentWrapper ? contentWrapper.getBoundingClientRect() : { width: 0, height: 0 };
     const eb = (${ERROR_BOUNDARY_DETECT_EXPR})(contentWrapper || document);
@@ -737,7 +737,7 @@ async function assertViewHealthy(ui, viewId) {
   assert.equal(
     viewReport?.hasContentWrapper,
     true,
-    `View "${viewId}" missing strict contentWrapper (div.flex.min-h-0.flex-1 > div > div.min-w-0.flex-1): ${JSON.stringify(viewReport)}`,
+    `View "${viewId}" missing strict contentWrapper (div.flex.min-h-0.flex-1 > div > main.min-w-0.flex-1): ${JSON.stringify(viewReport)}`,
   )
   assert.ok(
     viewReport && viewReport.width > 0 && viewReport.height > 0,
@@ -2892,7 +2892,7 @@ async function main() {
       await waitUntil(
         () =>
           ui.evalJs(`
-            const wrapper = document.querySelector("div.flex.min-h-0.flex-1 > div > div.min-w-0.flex-1");
+            const wrapper = document.querySelector("div.flex.min-h-0.flex-1 > div > main.min-w-0.flex-1");
             if (!wrapper) return false;
             const r = wrapper.getBoundingClientRect();
             const text = (wrapper.innerText || "").trim();
@@ -2909,7 +2909,7 @@ async function main() {
             ui.evalJs(`
               const eb = (${ERROR_BOUNDARY_DETECT_EXPR})(document);
               if (eb?.triggered) return true;
-              const wrapper = document.querySelector("div.flex.min-h-0.flex-1 > div > div.min-w-0.flex-1");
+              const wrapper = document.querySelector("div.flex.min-h-0.flex-1 > div > main.min-w-0.flex-1");
               return Boolean(wrapper && wrapper.querySelector('input[type="text"]'));
             `),
           'view "search" SearchView input rendered',

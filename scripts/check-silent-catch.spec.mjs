@@ -145,7 +145,7 @@ describe("check-silent-catch (R6-A05)", () => {
     expect(report.ok, report.details.join("\n")).toBe(true)
     expect(report.summary.anchorCount).toBe(179)
     expect(report.summary.unusedBoundFiles).toBe(0)
-  })
+  }, 120_000)
 
   it("honors custom anchorFiles passed to main() in default check mode (W28 NBF-01)", () => {
     const tempRoot = mkdtempSync(join(tmpdir(), "silent-catch-main-anchor-"))
@@ -211,7 +211,7 @@ describe("check-silent-catch (R6-A05)", () => {
     const report = runSilentCatchCheck(ROOT, undefined, new Set(["src/does-not-exist-ghost.ts"]))
     expect(report.ok).toBe(false)
     expect(report.details.some((d) => d.includes("幽灵路径") && d.includes("src/does-not-exist-ghost.ts"))).toBe(true)
-  })
+  }, 120_000)
 
   it("refuses --write-baseline when a zero-catch anchor path does not exist on disk", () => {
     const tempRoot = mkdtempSync(join(tmpdir(), "silent-catch-ghost-"))

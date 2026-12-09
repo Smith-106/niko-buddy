@@ -49,6 +49,8 @@ export const CONSENSUS_FLOOR_THRESHOLDS = {
 export const SERIAL_SCAN_SPECS = [
   "scripts/check-consistency.spec.mjs",
   "scripts/check-size-ratchet.spec.mjs",
+  "scripts/check-silent-catch.spec.mjs",
+  "scripts/eval-gov-gate.spec.mjs",
 ]
 
 const SHARED_EXCLUDES = [

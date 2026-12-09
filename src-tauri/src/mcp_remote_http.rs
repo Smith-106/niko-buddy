@@ -323,6 +323,11 @@ pub(crate) async fn send_plan_outcome(
 ) -> Result<RemoteSendOutcome, McpError> {
     let allow_loopback = plan.allow_loopback || override_loopback;
     let allow_plaintext_http = plan.allow_plaintext_http || override_plaintext_http;
+    // 纵深防御：先执行 SSRF / 端点策略校验，禁止在未校验目标前读取 OS 凭据库令牌。
+    validate_remote_endpoint_with_policy(&plan.endpoint, allow_loopback, allow_plaintext_http)?;
+    if let Some(ref msg_ep) = plan.message_endpoint {
+        validate_remote_endpoint_with_policy(msg_ep, allow_loopback, allow_plaintext_http)?;
+    }
     let stream_key = crate::mcp_remote_sse::legacy_stream_key(plan);
     let token_opt = read_vault_token(&plan.server_id).await?;
     let req_version = extract_request_protocol_version(&plan.body, &plan.protocol_version);

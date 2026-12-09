@@ -2863,7 +2863,13 @@ mod w30_coverage_tests {
             fs::write(t2.join("parent"), b"blocking parent").expect("block parent");
             let mut a2 = zip::ZipArchive::new(fs::File::open(&z2).unwrap()).unwrap();
             let e2 = extract_dir_from_zip(&mut a2, prefix, &t2).expect_err("parent blocked");
-            assert!(e2.contains("创建父目录失败"), "got: {e2}");
+            // Windows 下 fs_scope 对普通文件子路径返回 NotFound，错误落于 create_dir_all；
+            // Unix 下 fs_scope 按 STD-006 对 ENOTDIR 提前 fail-closed 拦截（FS_SCOPE_DENIED）。
+            assert!(
+                e2.contains("创建父目录失败")
+                    || (cfg!(not(windows)) && e2.contains("FS_SCOPE_DENIED")),
+                "got: {e2}"
+            );
 
             // 3) 文件条目目标位置已存在同名目录。
             let z3 = tmp.root.join("file-is-dir.zip");
