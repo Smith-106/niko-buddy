@@ -43,7 +43,8 @@ pub use handle::{
 #[cfg(test)]
 use http_guards::is_allowed_host;
 use http_guards::{
-    resolve_requested_profile, sanitize_client_info_field, verify_mcp_http_guards, RateLimiter,
+    log_mcp_dispatch_audit, next_mcp_request_id, resolve_requested_profile,
+    sanitize_client_info_field, verify_mcp_http_guards_traced, RateLimiter,
     MAX_CLIENT_INFO_NAME_CHARS, MAX_CLIENT_INFO_VERSION_CHARS,
 };
 pub use http_guards::{
@@ -420,20 +421,27 @@ async fn handle_mcp(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let req_id = next_mcp_request_id();
+    let started = std::time::Instant::now();
     if body.len() > MAX_BODY_BYTES {
+        log::warn!(
+            "[mcp_server] req_id={req_id} outcome=payload_too_large status=413 bytes={}",
+            body.len()
+        );
         return (
             StatusCode::PAYLOAD_TOO_LARGE,
             axum::Json(json!({ "error": "request body exceeds limit" })),
         )
             .into_response();
     }
-    if let Some(resp) = verify_mcp_http_guards(&state, &headers) {
+    if let Some(resp) = verify_mcp_http_guards_traced(&state, &headers, req_id) {
         return resp;
     }
 
     let requested_profile = match resolve_requested_profile(raw_query.as_deref(), &headers) {
         Ok(p) => p,
         Err(msg) => {
+            log::warn!("[mcp_server] req_id={req_id} outcome=invalid_profile status=400");
             return (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": msg }))).into_response();
         }
     };
@@ -441,6 +449,7 @@ async fn handle_mcp(
     let req: JsonRpcRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
         Err(e) => {
+            log::warn!("[mcp_server] req_id={req_id} outcome=parse_error");
             return (
                 StatusCode::OK,
                 axum::Json(error_response(
@@ -455,6 +464,10 @@ async fn handle_mcp(
 
     // jsonrpc 字段必须是 "2.0"，否则按无效请求处理（不做宽松兼容）。
     if req.jsonrpc != "2.0" {
+        log::warn!(
+            "[mcp_server] req_id={req_id} method={} outcome=invalid_jsonrpc",
+            req.method
+        );
         return (
             StatusCode::OK,
             axum::Json(error_response(
@@ -483,18 +496,55 @@ async fn handle_mcp(
                 caller_scope,
                 caller_profile,
             ),
-            McpSessionOutcome::Reject(resp) => return resp,
+            McpSessionOutcome::Reject(resp) => {
+                log_mcp_dispatch_audit(
+                    req_id,
+                    &req.method,
+                    None,
+                    headers.get("mcp-session-id").and_then(|v| v.to_str().ok()),
+                    "session_rejected",
+                    started.elapsed().as_millis(),
+                    true,
+                );
+                return resp;
+            }
         };
 
-    let mut resp = match dispatch_as_with_session(
+    let tool_name = if req.method == "tools/call" {
+        req.params
+            .as_ref()
+            .and_then(|p| p.get("name"))
+            .and_then(|v| v.as_str())
+    } else {
+        None
+    };
+    let dispatch_result = dispatch_as_with_session(
         &state,
         &req,
         caller_scope,
         caller_profile,
         active_session_id.as_deref(),
     )
-    .await
-    {
+    .await;
+    let sid_for_log = active_session_id
+        .as_deref()
+        .or(issued_session_id.as_deref());
+    let (outcome, is_warn) = match &dispatch_result {
+        None => ("accepted", false),
+        Some(val) if val.get("error").is_some() => ("rpc_error", true),
+        Some(_) => ("ok", false),
+    };
+    log_mcp_dispatch_audit(
+        req_id,
+        &req.method,
+        tool_name,
+        sid_for_log,
+        outcome,
+        started.elapsed().as_millis(),
+        is_warn,
+    );
+
+    let mut resp = match dispatch_result {
         None => StatusCode::ACCEPTED.into_response(),
         Some(value) => (StatusCode::OK, axum::Json(value)).into_response(),
     };
@@ -509,12 +559,24 @@ async fn handle_mcp(
 
 /// MCP Streamable HTTP 会话终止入口（`DELETE /mcp`）：校验同一套安全/鉴权闸门后移除对应 `Mcp-Session-Id`。
 async fn handle_mcp_delete(State(state): State<Arc<ServerState>>, headers: HeaderMap) -> Response {
-    if let Some(resp) = verify_mcp_http_guards(&state, &headers) {
+    let req_id = next_mcp_request_id();
+    let started = std::time::Instant::now();
+    if let Some(resp) = verify_mcp_http_guards_traced(&state, &headers, req_id) {
         return resp;
     }
-    if let Some(sid) = headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+    let sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
+    if let Some(sid) = sid {
         state.sessions.remove(sid);
     }
+    log_mcp_dispatch_audit(
+        req_id,
+        "DELETE",
+        None,
+        sid,
+        "session_deleted",
+        started.elapsed().as_millis(),
+        false,
+    );
     StatusCode::NO_CONTENT.into_response()
 }
 

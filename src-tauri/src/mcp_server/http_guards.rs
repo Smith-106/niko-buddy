@@ -203,10 +203,61 @@ fn rate_limited_response(error: &str, retry_after_secs: u64) -> Response {
     resp
 }
 
+static MCP_REQUEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(super) fn next_mcp_request_id() -> u64 {
+    MCP_REQUEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn mask_session_id_prefix(session_id: Option<&str>) -> String {
+    match session_id {
+        Some(sid) if !sid.is_empty() => sid.chars().take(8).collect(),
+        _ => "-".to_string(),
+    }
+}
+
+pub(super) fn format_mcp_audit_line(
+    req_id: u64,
+    method: &str,
+    tool: Option<&str>,
+    session_id: Option<&str>,
+    outcome: &str,
+    duration_ms: u128,
+) -> String {
+    let tool_tag = tool.filter(|t| !t.is_empty()).unwrap_or("-");
+    let sid_tag = mask_session_id_prefix(session_id);
+    format!(
+        "[mcp_server] req_id={req_id} method={method} tool={tool_tag} session={sid_tag} outcome={outcome} duration_ms={duration_ms}"
+    )
+}
+
+pub(super) fn log_mcp_dispatch_audit(
+    req_id: u64,
+    method: &str,
+    tool: Option<&str>,
+    session_id: Option<&str>,
+    outcome: &str,
+    duration_ms: u128,
+    is_warn: bool,
+) {
+    let line = format_mcp_audit_line(req_id, method, tool, session_id, outcome, duration_ms);
+    if is_warn {
+        log::warn!("{line}");
+    } else {
+        log::info!("{line}");
+    }
+}
+
 /// 共享 HTTP 安全与鉴权闸门（`POST /mcp` 与 `DELETE /mcp` 同源复用，零绕过）：
 /// 依次校验 Host（DNS Rebinding）、Origin（CSRF）、限流/退避与 Bearer Token。
-pub(super) fn verify_mcp_http_guards(state: &ServerState, headers: &HeaderMap) -> Option<Response> {
+/// AUD-O04：所有拒绝与鉴权失败均写入结构化 `log::warn!`，绝不记录 Bearer Token 原文。
+pub(super) fn verify_mcp_http_guards_traced(
+    state: &ServerState,
+    headers: &HeaderMap,
+    req_id: u64,
+) -> Option<Response> {
     if !is_allowed_host(headers, state.port) {
+        log::warn!("[mcp_server] req_id={req_id} outcome=reject_host status=403");
         return Some(
             (
                 StatusCode::FORBIDDEN,
@@ -216,6 +267,7 @@ pub(super) fn verify_mcp_http_guards(state: &ServerState, headers: &HeaderMap) -
         );
     }
     if !is_allowed_origin(headers) {
+        log::warn!("[mcp_server] req_id={req_id} outcome=reject_origin status=403");
         return Some(
             (
                 StatusCode::FORBIDDEN,
@@ -229,6 +281,9 @@ pub(super) fn verify_mcp_http_guards(state: &ServerState, headers: &HeaderMap) -
     {
         let mut limiter = state.rate_limiter.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(retry_after) = limiter.check_and_record_request(now) {
+            log::warn!(
+                "[mcp_server] req_id={req_id} outcome=rate_limited status=429 retry_after={retry_after}"
+            );
             return Some(rate_limited_response("rate limit exceeded", retry_after));
         }
     }
@@ -237,6 +292,7 @@ pub(super) fn verify_mcp_http_guards(state: &ServerState, headers: &HeaderMap) -
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
     if state.revoked.load(std::sync::atomic::Ordering::Acquire) {
+        log::warn!("[mcp_server] req_id={req_id} outcome=auth_revoked status=401");
         return Some(
             (
                 StatusCode::UNAUTHORIZED,
@@ -251,11 +307,18 @@ pub(super) fn verify_mcp_http_guards(state: &ServerState, headers: &HeaderMap) -
             limiter.record_auth_failure(now)
         };
         if let Some(retry_after) = backoff {
+            log::warn!(
+                "[mcp_server] req_id={req_id} outcome=auth_backoff status=429 retry_after={retry_after}"
+            );
             return Some(rate_limited_response(
                 "too many authentication failures",
                 retry_after,
             ));
         }
+        log::warn!(
+            "[mcp_server] req_id={req_id} outcome=auth_failed status=401 auth_header_present={}",
+            auth_header.is_some()
+        );
         return Some(
             (
                 StatusCode::UNAUTHORIZED,
@@ -355,5 +418,32 @@ pub(super) fn resolve_requested_profile(
         (Some(q), _) => Ok(Some(q)),
         (None, Some(h)) => Ok(Some(h)),
         (None, None) => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn aud_o04_audit_line_formats_structured_fields_and_truncates_session_id() {
+        let line = format_mcp_audit_line(
+            42,
+            "tools/call",
+            Some("project.list"),
+            Some("abcdef0123456789-full-secret-session"),
+            "ok",
+            17,
+        );
+        assert!(line.contains("req_id=42"), "{line}");
+        assert!(line.contains("method=tools/call"), "{line}");
+        assert!(line.contains("tool=project.list"), "{line}");
+        assert!(line.contains("session=abcdef01 "), "{line}");
+        assert!(!line.contains("full-secret-session"), "{line}");
+        assert!(line.contains("outcome=ok"), "{line}");
+        assert!(line.contains("duration_ms=17"), "{line}");
+
+        let no_tool = format_mcp_audit_line(43, "initialize", None, None, "ok", 2);
+        assert!(no_tool.contains("tool=- session=-"), "{no_tool}");
     }
 }
