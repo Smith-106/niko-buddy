@@ -127,63 +127,87 @@ export function mergeContinuityFindings(
  * ④ 同 ref 同 family 连续章重复 → 保留首条 (后续由 merge 链已处理, 此处兜底
  *    同章重复)。data_gap 不参与抑制 (独立分组守 IC-02)。
  */
+const SUPPRESS_SEVERITY_RANK: Record<ContinuitySeverity, number> = {
+  critical: 3,
+  warning: 2,
+  info: 1,
+}
+
+function makeSuppressionDupKey(f: ContinuityFinding): string {
+  return JSON.stringify([f.type, f.canonicalFamily, f.ref, f.chapter, f.message])
+}
+
+function addRefChapterIndex(map: Map<string, Set<number>>, ref: string, chapter: number): void {
+  let chapters = map.get(ref)
+  if (!chapters) {
+    chapters = new Set<number>()
+    map.set(ref, chapters)
+  }
+  chapters.add(chapter)
+}
+
 export function suppressContinuityFindings(
   findings: readonly ContinuityFinding[],
 ): ContinuityFinding[] {
   const result: ContinuityFinding[] = []
+  const dupIndexByKey = new Map<string, number>()
+  const barrierCriticalByRef = new Map<string, Set<number>>()
+  const knowledgeCriticalByRef = new Map<string, Set<number>>()
+
+  const indexCriticalSuppression = (entry: ContinuityFinding): void => {
+    if (entry.severity !== "critical") return
+    if (entry.type === "barrier_state") {
+      addRefChapterIndex(barrierCriticalByRef, entry.ref, entry.chapter)
+    } else if (entry.type === "knowledge_boundary") {
+      addRefChapterIndex(knowledgeCriticalByRef, entry.ref, entry.chapter)
+    }
+  }
+
+  const pushAndIndex = (entry: ContinuityFinding): void => {
+    const idx = result.length
+    result.push(entry)
+    if (entry.canonicalFamily) {
+      const k = makeSuppressionDupKey(entry)
+      if (!dupIndexByKey.has(k)) dupIndexByKey.set(k, idx)
+    }
+    indexCriticalSuppression(entry)
+  }
+
   for (const finding of findings) {
     if (finding.subtype === "data_gap" || !finding.canonicalFamily) {
-      result.push(finding)
+      pushAndIndex(finding)
       continue
-    }
-    const rank: Record<ContinuitySeverity, number> = {
-      critical: 3,
-      warning: 2,
-      info: 1,
     }
     // 同键冗余候选: 同 type+family+ref+chapter+message (检测器重复产出)
-    const dupIndex = result.findIndex(
-      (prev) =>
-        prev.type === finding.type &&
-        prev.canonicalFamily === finding.canonicalFamily &&
-        prev.ref === finding.ref &&
-        prev.chapter === finding.chapter &&
-        prev.message === finding.message,
-    )
-    if (dupIndex >= 0) {
+    const dupIndex = dupIndexByKey.get(makeSuppressionDupKey(finding))
+    if (dupIndex !== undefined) {
       // 当前 severity 更高 → 替换已保留 (保留最高); 否则抑制当前
-      if (rank[finding.severity] > rank[result[dupIndex]!.severity]) {
+      if (SUPPRESS_SEVERITY_RANK[finding.severity] > SUPPRESS_SEVERITY_RANK[result[dupIndex]!.severity]) {
         result[dupIndex] = finding
+        indexCriticalSuppression(finding)
       }
       continue
     }
-    let suppressed = false
-    for (const prev of result) {
-      // ② barrier_entry_then_lock: barrier critical 抑制相邻章 presence_path 同 ref 同因
+    // ② barrier_entry_then_lock: barrier critical 抑制相邻章 presence_path 同 ref 同因
+    if (finding.type === "presence_path") {
+      const barrierChapters = barrierCriticalByRef.get(finding.ref)
       if (
-        finding.type === "presence_path" &&
-        prev.type === "barrier_state" &&
-        prev.severity === "critical" &&
-        prev.ref === finding.ref &&
-        Math.abs(finding.chapter - prev.chapter) <= 1
+        barrierChapters &&
+        (barrierChapters.has(finding.chapter) ||
+          barrierChapters.has(finding.chapter - 1) ||
+          barrierChapters.has(finding.chapter + 1))
       ) {
-        suppressed = true
-        break
-      }
-      // ③ knowledge_shadowed_custody: knowledge_boundary critical 抑制同 ref
-      //    同章 lost_item warning
-      if (
-        finding.type === "lost_item" &&
-        prev.type === "knowledge_boundary" &&
-        prev.severity === "critical" &&
-        prev.ref === finding.ref &&
-        prev.chapter === finding.chapter
-      ) {
-        suppressed = true
-        break
+        continue
       }
     }
-    if (!suppressed) result.push(finding)
+    // ③ knowledge_shadowed_custody: knowledge_boundary critical 抑制同 ref 同章 lost_item warning
+    if (finding.type === "lost_item") {
+      const knowledgeChapters = knowledgeCriticalByRef.get(finding.ref)
+      if (knowledgeChapters?.has(finding.chapter)) {
+        continue
+      }
+    }
+    pushAndIndex(finding)
   }
   return result
 }

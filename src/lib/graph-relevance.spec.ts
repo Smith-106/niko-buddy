@@ -358,3 +358,20 @@ test("有 frontmatter 但无 title → 标题回退到正文 H1", async () => {
   const n = [...graph.nodes.values()].find((x) => x.id === "H1")!
   expect(n.title).toBe("标题来自 H1")
 })
+
+test("AUD-P09: evicts stale versions for the same project and bounds cross-project cache size", async () => {
+  mockedListDirectory.mockResolvedValue([])
+  await buildRetrievalGraph("/SameProj", 1)
+  await buildRetrievalGraph("/SameProj", 2)
+  // v1 was evicted when v2 was built, so requesting v1 rebuilds
+  await buildRetrievalGraph("/SameProj", 1)
+  expect(mockedListDirectory).toHaveBeenCalledTimes(3)
+
+  mockedListDirectory.mockClear()
+  for (let i = 0; i < 10; i += 1) {
+    await buildRetrievalGraph(`/Proj-${i}`, 1)
+  }
+  // Proj-0 was evicted once cache exceeded MAX_GRAPH_CACHE_ENTRIES (8), so rebuilding triggers listDirectory again
+  await buildRetrievalGraph("/Proj-0", 1)
+  expect(mockedListDirectory).toHaveBeenCalledTimes(11)
+})

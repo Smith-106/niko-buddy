@@ -65,6 +65,7 @@ const RELATION_WEIGHT: Record<string, number> = {
 
 // ── Cache ──────────────────────────────────────────────────────────
 
+const MAX_GRAPH_CACHE_ENTRIES = 8
 const graphCache = new Map<string, Promise<RetrievalGraph>>()
 
 // ── Helpers ────────────────────────────────────────────────────────
@@ -164,23 +165,40 @@ function resolveNodeTitle(content: string, fileName: string, fmTitle: string): s
   return fileName.replace(/\.md$/, "").replace(/-/g, " ")
 }
 
-function resolveTarget(raw: string, nodeIds: ReadonlySet<string>, nodeTitles?: ReadonlyMap<string, string>): string | null {
-  if (nodeIds.has(raw)) return raw
-  const rawLo = raw.toLowerCase()
-  const norm = rawLo.replace(/\s+/g, "-")
-  for (const id of nodeIds) {
-    const lo = id.toLowerCase()
-    if (lo === norm || lo === rawLo || lo.replace(/\s+/g, "-") === norm) return id
+interface TargetLookup {
+  readonly nodeIds: ReadonlySet<string>
+  readonly idByNorm: ReadonlyMap<string, string>
+  readonly titleByNorm: ReadonlyMap<string, string>
+}
+
+function normalizeLookupKey(raw: string): string {
+  return raw.trim().toLowerCase().replace(/\s+/g, "-")
+}
+
+function buildTargetLookup(
+  rawNodes: ReadonlyArray<{ id: string; title: string }>,
+): TargetLookup {
+  const nodeIds = new Set<string>()
+  const idByNorm = new Map<string, string>()
+  const titleByNorm = new Map<string, string>()
+  for (const n of rawNodes) {
+    nodeIds.add(n.id)
+    const idNorm = n.id.toLowerCase().replace(/\s+/g, "-")
+    if (!idByNorm.has(idNorm)) idByNorm.set(idNorm, n.id)
+    const titleNorm = normalizeLookupKey(n.title)
+    if (titleNorm && !titleByNorm.has(titleNorm)) titleByNorm.set(titleNorm, n.id)
   }
+  return { nodeIds, idByNorm, titleByNorm }
+}
+
+function resolveTarget(raw: string, lookup: TargetLookup): string | null {
+  if (lookup.nodeIds.has(raw)) return raw
+  const norm = raw.toLowerCase().replace(/\s+/g, "-")
+  const byId = lookup.idByNorm.get(norm)
+  if (byId) return byId
   // 与 wiki-graph 侧对齐:CJK 显示名链接经标题兜底(如 [[林烬]] → lin-jin),
   // 否则检索图恒空、相关度坍缩到类型亲和 floor(0.5),边权阈值全灭零边渲染。
-  if (nodeTitles) {
-    for (const [id, title] of nodeTitles) {
-      const t = title.trim().toLowerCase()
-      if (t === rawLo || t.replace(/\s+/g, "-") === norm) return id
-    }
-  }
-  return null
+  return lookup.titleByNorm.get(norm) ?? null
 }
 
 function neighbors(node: RetrievalNode): ReadonlySet<string> {
@@ -204,10 +222,28 @@ export async function buildRetrievalGraph(
   const pp = normalizePath(projectPath)
   const key = `${pp}:${dataVersion}`
   const cached = graphCache.get(key)
-  if (cached) return cached
+  if (cached) {
+    // LRU 刷新最近访问顺序
+    graphCache.delete(key)
+    graphCache.set(key, cached)
+    return cached
+  }
+
+  // 同一项目升级 dataVersion 时淘汰旧版本条目，并限制总缓存上限防止无界增长
+  const projectPrefix = `${pp}:`
+  for (const existingKey of graphCache.keys()) {
+    if (existingKey.startsWith(projectPrefix)) {
+      graphCache.delete(existingKey)
+    }
+  }
+  while (graphCache.size >= MAX_GRAPH_CACHE_ENTRIES) {
+    const oldestKey = graphCache.keys().next().value
+    if (oldestKey === undefined) break
+    graphCache.delete(oldestKey)
+  }
 
   const promise = buildGraphInternal(pp, dataVersion).catch((err) => {
-    graphCache.delete(key)
+    if (graphCache.get(key) === promise) graphCache.delete(key)
     throw err
   })
   graphCache.set(key, promise)
@@ -256,25 +292,23 @@ async function buildGraphInternal(projectPath: string, dataVersion: number): Pro
     })
   }
 
-  const nodeIds = new Set(rawNodes.map((n) => n.id))
-  const nodeTitles = new Map<string, string>()
-  for (const n of rawNodes) nodeTitles.set(n.id, n.title)
+  const targetLookup = buildTargetLookup(rawNodes)
 
-  // Second pass — resolve links
+  // Second pass — resolve links in O(V + E)
   const outLinks = new Map<string, Set<string>>()
   const inLinks = new Map<string, Set<string>>()
   const relEdges = new Map<string, RelationEdge[]>()
-  for (const id of nodeIds) { outLinks.set(id, new Set()); inLinks.set(id, new Set()); relEdges.set(id, []) }
+  for (const id of targetLookup.nodeIds) { outLinks.set(id, new Set()); inLinks.set(id, new Set()); relEdges.set(id, []) }
 
   for (const raw of rawNodes) {
     for (const target of raw.rawLinks) {
-      const rid = resolveTarget(target, nodeIds, nodeTitles)
+      const rid = resolveTarget(target, targetLookup)
       if (!rid || rid === raw.id) continue
       outLinks.get(raw.id)!.add(rid)
       inLinks.get(rid)!.add(raw.id)
     }
     for (const rel of raw.rawRels) {
-      const rid = resolveTarget(rel.target, nodeIds, nodeTitles)
+      const rid = resolveTarget(rel.target, targetLookup)
       if (!rid || rid === raw.id) continue
       relEdges.get(raw.id)!.push({ target: rid, relation: rel.relation })
     }

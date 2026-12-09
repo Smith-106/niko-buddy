@@ -82,10 +82,17 @@ export function detectDormantThread(
 ): ContinuityFinding[] {
   const findings: ContinuityFinding[] = []
   const threshold = resolveDormantThreshold(store.currentChapter, config)
+  let snapshotIndex: ReadonlyArray<SortedSnapshotHaystack> | null = null
   for (const s of store.subplots) {
     if (s.status === "resolved") continue
     const stored = (s as SubplotWithLastSeen).lastSeenChapter
-    const lastSeen = stored ?? deriveSubplotLastSeenChapter(s, store.snapshots)
+    let lastSeen = stored
+    if (lastSeen === undefined) {
+      if (snapshotIndex === null) {
+        snapshotIndex = buildSortedSnapshotHaystacks(store.snapshots)
+      }
+      lastSeen = findSubplotLastSeenInIndex(s.title, snapshotIndex)
+    }
     if (lastSeen === undefined) {
       findings.push({
         type: "data_gap",
@@ -361,21 +368,42 @@ export function detectThreadArcFinding(
  * O(C×S) 大书下放大但只在线下 backfill (writehook 未接入或旧数据一次性计算) 触发,
  * 正常运行时 writehook 增量更新 lastSeenChapter 落盘, 引擎直接读落盘值不调 fold。
  */
+interface SortedSnapshotHaystack {
+  readonly chapterNumber: number
+  readonly haystack: string
+}
+
+function buildSortedSnapshotHaystacks(
+  snapshots: readonly ChapterSnapshot[],
+): SortedSnapshotHaystack[] {
+  // 按章号降序预排一次并预拼接检索文本，避免多条 subplot 重复 O(M * N log N) 排序与拼接。
+  return [...snapshots]
+    .sort((a, b) => b.chapterNumber - a.chapterNumber)
+    .map((snap) => ({
+      chapterNumber: snap.chapterNumber,
+      haystack: [
+        snap.summary,
+        ...snap.characterStateChanges,
+        ...snap.foreshadowingChanges,
+      ].join("\n"),
+    }))
+}
+
+function findSubplotLastSeenInIndex(
+  subplotTitle: string,
+  index: readonly SortedSnapshotHaystack[],
+): number | undefined {
+  for (const item of index) {
+    if (item.haystack.includes(subplotTitle)) {
+      return item.chapterNumber
+    }
+  }
+  return undefined
+}
+
 export function deriveSubplotLastSeenChapter(
   subplot: Subplot,
   snapshots: readonly ChapterSnapshot[],
 ): number | undefined {
-  // 按章号降序取最新匹配 (snapshots 可能未预排序, 显式排序保证最新优先)。
-  const sorted = [...snapshots].sort((a, b) => b.chapterNumber - a.chapterNumber)
-  for (const snap of sorted) {
-    const haystack = [
-      snap.summary,
-      ...snap.characterStateChanges,
-      ...snap.foreshadowingChanges,
-    ].join("\n")
-    if (haystack.includes(subplot.title)) {
-      return snap.chapterNumber
-    }
-  }
-  return undefined
+  return findSubplotLastSeenInIndex(subplot.title, buildSortedSnapshotHaystacks(snapshots))
 }

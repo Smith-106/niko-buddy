@@ -130,6 +130,22 @@ describe("suppressContinuityFindings — 抑制规则分支", () => {
     )
     expect(out).toHaveLength(2)
   })
+
+  it("AUD-P09: dup 升级为 critical 后立即触发 barrier 相邻章 presence_path 抑制", () => {
+    const out = suppressContinuityFindings(
+      fillCanonicalFamily([
+        mk("barrier_state", "character:A", 5, "warning", { message: "locked" }),
+        mk("barrier_state", "character:A", 5, "critical", { message: "locked" }),
+        mk("presence_path", "character:A", 6, "warning"),
+        mk("presence_path", "character:A", 8, "warning"),
+      ]),
+    )
+    expect(out).toHaveLength(2)
+    expect(out[0]!.type).toBe("barrier_state")
+    expect(out[0]!.severity).toBe("critical")
+    expect(out[1]!.type).toBe("presence_path")
+    expect(out[1]!.chapter).toBe(8)
+  })
 })
 
 describe("denoiseContinuityFindings — 链路冒烟", () => {
