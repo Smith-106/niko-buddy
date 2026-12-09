@@ -56,6 +56,27 @@ export interface RequestOverrides {
   traceRunId?: string
 }
 
+export interface StreamCallbacks {
+  onToken: (token: string) => void
+  onReasoningToken?: (token: string) => void
+  onDone: () => void
+  onError: (error: Error) => void
+  /** Optional agent extensions (port of v3 agent chain). */
+  onToolCallDelta?: (delta: { index: number; type?: string; id?: string; name?: string; arguments?: string }) => void
+  /**
+   * Anthropic 思考块增量（含 signature）。
+   *
+   * 开 thinking 后带 tool_use 的回合必须原样回传思考块，否则下一次请求 400。
+   * 不接这个回调 = 拿不到 signature = 无法回放。
+   */
+  onThinkingDelta?: (delta: StreamThinkingDelta) => void
+  onFinishReason?: (reason: string) => void
+  onUsage?: (usage: { input: number; output: number; cachedInput?: number; cacheWriteInput?: number }) => void
+  onUserMemoryDecision?: (decision: { memoryKey: string; action: "accept" | "reject" }) => void
+  /** Optional transport status updates (e.g. failover switch notices). */
+  onStatus?: (status: string) => void
+}
+
 export type PromptCacheStrategy = "explicit" | "implicit" | "none"
 
 /**

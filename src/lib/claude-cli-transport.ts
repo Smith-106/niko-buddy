@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { ChatMessage, RequestOverrides } from "./llm-providers"
-import type { StreamCallbacks } from "./llm-client"
+import type { StreamCallbacks } from "./llm-providers-shared"
 import { classifyTransportError, type TransportError } from "./transport-error"
 import { hasAnthropicApiKey } from "@/lib/llm-config/preset-resolver"
 import { logger, toErrorMessage, todayStamp } from "@/lib/utils"
@@ -649,12 +649,21 @@ function runClaudeCliAttempt(input: ClaudeCliAttemptInput): Promise<ClaudeCliAtt
   })
 }
 
+export type ClaudeCliStallFallback = (
+  config: LlmConfig,
+  messages: ChatMessage[],
+  callbacks: StreamCallbacks,
+  signal?: AbortSignal,
+  overrides?: RequestOverrides,
+) => Promise<void>
+
 async function attemptAnthropicStallFallback(
   config: LlmConfig,
   messages: ChatMessage[],
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
   overrides?: RequestOverrides,
+  fallbackStreamChat?: ClaudeCliStallFallback,
 ): Promise<void> {
   const fallbackNote = "[SessionTransportFallback] Claude Code CLI stalled twice; rerouting to the Anthropic API (HTTP) using your saved API key. The CLI transport will retry on the next request."
   try {
@@ -662,10 +671,15 @@ async function attemptAnthropicStallFallback(
   } catch (err) {
     logger.warn("ClaudeCliTransport", "onToken fallback note failed", { error: toErrorMessage(err) })
   }
+  if (!fallbackStreamChat) {
+    callbacks.onError(new Error(
+      "SessionTransportFallback to the Anthropic API failed after the CLI stalled twice: HTTP fallback handler is not configured. The CLI transport will retry on the next request.",
+    ))
+    return
+  }
   try {
-    const { streamChat } = await import("./llm-client")
     const fallbackConfig = { ...config, provider: "anthropic" as const } // stream-chat-allow-raw: CLI stall 回退至 anthropic API，禁止反向回切 claude-code
-    await streamChat(fallbackConfig, messages, callbacks, signal, overrides)
+    await fallbackStreamChat(fallbackConfig, messages, callbacks, signal, overrides)
   } catch (fallbackErr) {
     const fallbackMessage = toErrorMessage(fallbackErr)
     callbacks.onError(new Error(
@@ -680,6 +694,7 @@ export async function streamClaudeCodeCli(
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
   overrides?: RequestOverrides,
+  fallbackStreamChat?: ClaudeCliStallFallback,
 ): Promise<void> {
   const { onToken, onDone, onError, onStatus } = callbacks
   warnUnsupportedCliOverrides(overrides)
@@ -757,7 +772,7 @@ export async function streamClaudeCodeCli(
         transportRetryAttempt += 1
         void spoolStalledStreamToDisk(streamId, transportRetryAttempt, attemptResult.message)
         if (transportRetryAttempt >= 2 && hasAnthropicApiKey(config)) {
-          await attemptAnthropicStallFallback(config, messages, callbacks, signal, overrides)
+          await attemptAnthropicStallFallback(config, messages, callbacks, signal, overrides, fallbackStreamChat)
           return
         }
         if (await waitForClaudeCliRetry(retryDelay, signal)) continue

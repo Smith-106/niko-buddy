@@ -3,7 +3,8 @@
 import type { LlmConfig } from "@/stores/wiki-store"
 import { isAzureOpenAiEndpoint } from "@/lib/azure-openai"
 import { type RequestOverrides } from "./llm-providers"
-import { parseSseDataPayload, type StreamThinkingDelta, type StreamUsage } from "./llm-stream-parsers"
+import type { StreamCallbacks } from "./llm-providers-shared"
+import { parseSseDataPayload, type StreamUsage } from "./llm-stream-parsers"
 import { defaultRegistry } from "./llm/provider-registry"
 import { isFetchNetworkError } from "./tauri-fetch"
 import {
@@ -47,28 +48,8 @@ export function resolveHttpTimeouts(config: Pick<LlmConfig, "httpConnectTimeoutM
 }
 
 export type { ChatMessage, RequestOverrides } from "./llm-providers"
+export type { StreamCallbacks } from "./llm-providers-shared"
 export { isFetchNetworkError } from "./tauri-fetch"
-
-export interface StreamCallbacks {
-  onToken: (token: string) => void
-  onReasoningToken?: (token: string) => void
-  onDone: () => void
-  onError: (error: Error) => void
-  /** Optional agent extensions (port of v3 agent chain). */
-  onToolCallDelta?: (delta: { index: number; type?: string; id?: string; name?: string; arguments?: string }) => void
-  /**
-   * Anthropic 思考块增量（含 signature）。
-   *
-   * 开 thinking 后带 tool_use 的回合必须原样回传思考块，否则下一次请求 400。
-   * 不接这个回调 = 拿不到 signature = 无法回放。
-   */
-  onThinkingDelta?: (delta: StreamThinkingDelta) => void
-  onFinishReason?: (reason: string) => void
-  onUsage?: (usage: { input: number; output: number; cachedInput?: number; cacheWriteInput?: number }) => void
-  onUserMemoryDecision?: (decision: { memoryKey: string; action: "accept" | "reject" }) => void
-  /** Optional transport status updates (e.g. failover switch notices). */
-  onStatus?: (status: string) => void
-}
 
 export {
   assertSalvageAllowedForGate, computePromptLimitBackoff, defaultModelHealthRegistry, isOutputTruncatedError,
@@ -171,7 +152,7 @@ async function streamViaClaudeCodeCli(
   requestOverrides?: RequestOverrides,
 ) {
   const mod = await import("./claude-cli-transport")
-  return mod.streamClaudeCodeCli(config, messages, callbacks, signal, requestOverrides)
+  return mod.streamClaudeCodeCli(config, messages, callbacks, signal, requestOverrides, streamChat)
 }
 
 async function streamViaCodexCli(

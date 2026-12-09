@@ -21,7 +21,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }))
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }))
 vi.mock("./web-store", () => ({ getStore: mocks.getStore }))
-vi.mock("./llm-client", () => ({ streamChat: mocks.streamChat }))
 
 import {
   buildExitError,
@@ -235,6 +234,9 @@ describe("SessionTransportFallback failure path", () => {
       claudeCliConfig({ apiKey: "sk-ant-key", localCliIsolation: true }),
       [{ role: "user", content: "fallback failure" }],
       cb,
+      undefined,
+      undefined,
+      mocks.streamChat,
     )
     await Promise.resolve()
     await Promise.resolve()
@@ -1275,6 +1277,9 @@ describe("non-Error and stringify edge cases", () => {
       claudeCliConfig({ apiKey: "sk-ant-key", localCliIsolation: true }),
       [{ role: "user", content: "string fallback err" }],
       cb,
+      undefined,
+      undefined,
+      mocks.streamChat,
     )
     await Promise.resolve()
     await Promise.resolve()
@@ -1287,6 +1292,30 @@ describe("non-Error and stringify edge cases", () => {
     await expect(streamPromise).resolves.toBeUndefined()
 
     expect(cb.onError.mock.calls[0]?.[0]?.message).toContain("fallback exploded")
+  })
+
+  it("AUD-A08: surfaces explicit error when stall fallback handler is omitted", async () => {
+    vi.useFakeTimers()
+    const listeners = installListeners()
+    mocks.invoke.mockResolvedValue(undefined)
+    const cb = callbacks()
+
+    const streamPromise = streamClaudeCodeCli(
+      claudeCliConfig({ apiKey: "sk-ant-key", localCliIsolation: true }),
+      [{ role: "user", content: "no fallback handler" }],
+      cb,
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    findEvents(listeners)
+
+    await vi.advanceTimersByTimeAsync(90_001)
+    await vi.advanceTimersByTimeAsync(5_001)
+    await vi.advanceTimersByTimeAsync(90_001)
+    await vi.runAllTimersAsync()
+    await expect(streamPromise).resolves.toBeUndefined()
+
+    expect(cb.onError.mock.calls[0]?.[0]?.message).toContain("HTTP fallback handler is not configured")
   })
 
   it("surfaces non-Error callback throws via the outer catch", async () => {

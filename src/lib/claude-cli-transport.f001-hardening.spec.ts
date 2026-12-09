@@ -9,18 +9,14 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
 }))
-// F-001 (ANL-010): stub the F-004 fallback target so SessionTransportFallback
-// tests can assert the reroute happens without pulling the real HTTP path.
-vi.mock("./llm-client", () => ({
-  streamChat: vi.fn().mockResolvedValue(undefined),
-}))
 
 import {
   createClaudeCodeStreamParser,
   gracefulAbortStream,
   streamClaudeCodeCli,
 } from "./claude-cli-transport"
-import { streamChat } from "./llm-client"
+
+const streamChat = vi.fn().mockResolvedValue(undefined)
 
 function claudeCliConfig(overrides: Partial<LlmConfig> = {}): LlmConfig {
   return {
@@ -233,6 +229,9 @@ describe("F-001 SessionTransportFallback (Fix 5) — TS-02 Chapter-12 recovery",
       claudeCliConfig({ apiKey: "sk-ant-key", localCliIsolation: true }),
       [{ role: "user", content: "chapter 12 stall reproduction" }],
       callbacks,
+      undefined,
+      undefined,
+      streamChat,
     )
     await Promise.resolve()
     await Promise.resolve()

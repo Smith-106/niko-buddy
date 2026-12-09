@@ -14,7 +14,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { ChatMessage, ContentBlock, RequestOverrides } from "./llm-providers"
-import type { StreamCallbacks } from "./llm-client"
+import type { StreamCallbacks } from "./llm-providers-shared"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 /**

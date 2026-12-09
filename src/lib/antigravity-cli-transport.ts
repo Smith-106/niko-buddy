@@ -22,7 +22,7 @@ import { z } from "zod"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { ChatMessage, ContentBlock, RequestOverrides } from "./llm-providers"
-import type { StreamCallbacks } from "./llm-client"
+import type { StreamCallbacks } from "./llm-providers-shared"
 
 export const ANTIGRAVITY_CLI_RETIRED_ERROR =
   "Legacy Antigravity CLI raw-model-proxy transport remains retired under Google Antigravity Terms of Service (§6(b), updated 2026-11-30), which still prohibits repurposing the Antigravity harness as a raw model proxy for an external agent loop. " +
