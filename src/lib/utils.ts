@@ -194,13 +194,19 @@ function sanitizeLogContext(context?: Record<string, unknown>): Record<string, u
   return sanitizeLogValue(context, 0) as Record<string, unknown>
 }
 
+let rustDiagnosticBridgeWarned = false
+
 function bridgeDiagnosticLogToRust(level: LogLevel, line: string): void {
   if (level === "info") return
   if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return
   void import("@tauri-apps/api/core")
     .then(({ invoke }) => invoke("log_diagnostic", { message: line, level }))
-    .catch(() => {
+    .catch((err) => {
       // Best-effort bridge; never throw from logger.
+      if (!rustDiagnosticBridgeWarned) {
+        rustDiagnosticBridgeWarned = true
+        console.warn("[logger] Rust log_diagnostic bridge failed:", toErrorMessage(err))
+      }
     })
 }
 

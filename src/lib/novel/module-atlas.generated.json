@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6483,
-  "loc": 379940
+  "edges": 6484,
+  "loc": 379986
  },
  "modules": [
   {
@@ -1033,7 +1033,7 @@
   {
    "p": "src/components/chat/wiki-link-resolver.ts",
    "s": 16,
-   "l": 145,
+   "l": 156,
    "r": true,
    "o": false,
    "x": false,
@@ -1042,6 +1042,7 @@
     5,
     1149,
     1151,
+    1209,
     1246
    ]
   },
@@ -10461,7 +10462,7 @@
   {
    "p": "src/lib/llm-client.ts",
    "s": 18,
-   "l": 1170,
+   "l": 1162,
    "r": true,
    "o": false,
    "x": false,
@@ -10645,7 +10646,7 @@
   {
    "p": "src/lib/llm-request-attempt.ts",
    "s": 18,
-   "l": 225,
+   "l": 228,
    "r": true,
    "o": false,
    "x": false,
@@ -13039,7 +13040,7 @@
   {
    "p": "src/lib/novel/chapter-ingest-extraction.ts",
    "s": 8,
-   "l": 796,
+   "l": 793,
    "r": true,
    "o": false,
    "x": false,
@@ -13751,7 +13752,7 @@
   {
    "p": "src/lib/novel/character-cognition.ts",
    "s": 3,
-   "l": 638,
+   "l": 637,
    "r": true,
    "o": false,
    "x": false,
@@ -14055,7 +14056,7 @@
   {
    "p": "src/lib/novel/context-data-sources.ts",
    "s": 5,
-   "l": 1200,
+   "l": 1203,
    "r": true,
    "o": false,
    "x": false,
@@ -18179,7 +18180,7 @@
   {
    "p": "src/lib/novel/projection-store.ts",
    "s": 9,
-   "l": 383,
+   "l": 407,
    "r": true,
    "o": false,
    "x": false,
@@ -18193,7 +18194,7 @@
   {
    "p": "src/lib/novel/promotion-bridge.ts",
    "s": 18,
-   "l": 948,
+   "l": 954,
    "r": true,
    "o": false,
    "x": false,
@@ -21346,7 +21347,7 @@
   {
    "p": "src/lib/trash.ts",
    "s": 18,
-   "l": 378,
+   "l": 383,
    "r": true,
    "o": false,
    "x": false,
@@ -21468,7 +21469,7 @@
   {
    "p": "src/lib/utils.ts",
    "s": 18,
-   "l": 264,
+   "l": 270,
    "r": true,
    "o": false,
    "x": false,

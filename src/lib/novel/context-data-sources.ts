@@ -310,8 +310,8 @@ async function resolveSnapshotLookup(
         numbers.sort((a, b) => a - b)
         return { snapshotNumbers: numbers, preloadedByNumber }
       }
-    } catch {
-      // Fall back to direct snapshot listing when shared valid-snapshot loader fails.
+    } catch (err) {
+      logger.warn("context-data-sources", "shared valid-snapshot loader failed", { error: toErrorMessage(err) })
     }
   }
   return {

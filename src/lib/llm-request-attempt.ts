@@ -4,7 +4,7 @@
 import { assertSafeUrl, getGuardedBrowserFetch, getHttpFetch, isFetchNetworkError } from "./tauri-fetch"
 import { probeEndpointReachability } from "./endpoint-probe"
 import { acquireEndpointSlot } from "./llm-endpoint-slot"
-import { redactLogText } from "./utils"
+import { logger, redactLogText, toErrorMessage } from "./utils"
 
 const MAX_RESPONSE_ERROR_BODY_CHARS = 1024
 
@@ -17,7 +17,10 @@ export function redactEndpointUrl(rawUrl: string): string {
     const hostPart = parsed.host
     const pathPart = parsed.pathname === "/" ? "" : parsed.pathname
     return `${parsed.protocol}//${hostPart}${pathPart}`
-  } catch {
+  } catch (err) {
+    logger.warn("llm-request-attempt", "invalid endpoint URL fell back to regex redaction", {
+      error: toErrorMessage(err),
+    })
     return redactLogText(trimmed.split(/[?#]/)[0] ?? trimmed)
   }
 }

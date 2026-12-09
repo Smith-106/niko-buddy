@@ -39,7 +39,12 @@ function withTrashLock<T>(projectPath: string, fn: () => Promise<T>): Promise<T>
   const run = prev.then(() => fn())
   const tracked = run.then(
     () => undefined,
-    () => undefined,
+    (err) => {
+      logger.warn("trash", "queued trash mutation rejected", {
+        projectPath: key,
+        error: toErrorMessage(err),
+      })
+    },
   )
   const cleanup = tracked.then(() => {
     if (trashLocks.get(key) === cleanup) {

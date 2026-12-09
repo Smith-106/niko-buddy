@@ -4,6 +4,7 @@
 import { fileExists, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
 
 const MAX_WIKI_LINK_CACHE_ENTRIES = 500
@@ -80,7 +81,11 @@ async function probeCandidates(candidates: readonly string[]): Promise<string | 
       candidates.map(async (path) => {
         try {
           return (await fileExists(path)) ? path : null
-        } catch {
+        } catch (err) {
+          logger.warn("wiki-link-resolver", "fileExists probe failed", {
+            path,
+            error: toErrorMessage(err),
+          })
           return null
         }
       }),
@@ -91,8 +96,14 @@ async function probeCandidates(candidates: readonly string[]): Promise<string | 
     try {
       await readFile(path)
       return path
-    } catch {
+    } catch (err) {
       // Candidate miss; continue to next priority bucket.
+      if (!isFileNotFoundError(err)) {
+        logger.warn("wiki-link-resolver", "readFile probe failed", {
+          path,
+          error: toErrorMessage(err),
+        })
+      }
     }
   }
   return null
