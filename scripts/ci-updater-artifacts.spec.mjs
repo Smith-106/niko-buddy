@@ -307,6 +307,18 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     assertRustCacheSaveGuard(checks, "checks.yml", ["${{ github.ref == 'refs/heads/master' }}"])
     expect(findBuildStep("Rust cache")?.with?.["save-if"]).toBe(false)
   })
+
+  it("keeps desktop target checks Windows-only with zero macOS runners", () => {
+    const checks = load(readFileSync(new URL("../.github/workflows/checks.yml", import.meta.url), "utf8"))
+    const ciRaw = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8")
+    const checksRaw = readFileSync(new URL("../.github/workflows/checks.yml", import.meta.url), "utf8")
+    expect(ciRaw).not.toContain("macos-latest")
+    expect(checksRaw).not.toContain("macos-latest")
+    expect(allText).not.toContain("macos-latest")
+    expect(ci.jobs.check["runs-on"]).toBe("windows-latest")
+    expect(ci.jobs.e2e["runs-on"]).toBe("windows-latest")
+    expect(checks.jobs["rust-clippy"]["runs-on"]).toBe("windows-latest")
+  })
 })
 
 describe("windowsAssetNames / checkUpdaterManifest / checkUploadedAssets", () => {

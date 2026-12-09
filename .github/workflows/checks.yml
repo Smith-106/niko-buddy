@@ -179,12 +179,8 @@ jobs:
         run: npx wrangler deploy --dry-run --outdir /tmp/wrangler-dryrun
 
   rust-clippy:
-    # R3-E05 / NON_BLOCKING-02：Rust Clippy 硬门禁（-D warnings），覆盖 Linux 与 Windows 双平台目标。
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, windows-latest]
-    runs-on: ${{ matrix.os }}
+    # R3-E05 / NON_BLOCKING-02：Rust Clippy 硬门禁（-D warnings），Windows-only 目标。
+    runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -196,25 +192,7 @@ jobs:
         with:
           components: clippy
 
-      - name: Install dependencies (Ubuntu)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            curl \
-            wget \
-            file \
-            libxdo-dev \
-            libssl-dev \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            protobuf-compiler
-
       - name: Install dependencies (Windows)
-        if: runner.os == 'Windows'
         run: choco install protoc -y
 
       - name: Rust cache
@@ -222,10 +200,6 @@ jobs:
         with:
           workspaces: src-tauri
           save-if: ${{ github.ref == 'refs/heads/master' }}
-
-      - name: Ensure Linux PDFium resource placeholder for tauri-build
-        if: runner.os == 'Linux'
-        run: mkdir -p src-tauri/pdfium && touch src-tauri/pdfium/libpdfium.so
 
       - name: Run cargo clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings

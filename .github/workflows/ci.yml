@@ -37,21 +37,8 @@ jobs:
         working-directory: src-tauri
         run: cargo fmt --check
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            pdfium_asset: pdfium-mac-arm64.tgz
-            pdfium_library: libpdfium.dylib
-          - platform: ubuntu-22.04
-            pdfium_asset: pdfium-linux-x64.tgz
-            pdfium_library: libpdfium.so
-          - platform: windows-latest
-            pdfium_asset: ""
-            pdfium_library: ""
-
-    runs-on: ${{ matrix.platform }}
+    # Windows-only 目标（用户仅使用 Windows，移除 macOS / Linux 桌面目标矩阵以节省 runner 额度与 ~3 GB 缓存；需恢复时可从 git 历史找回）
+    runs-on: windows-latest
 
     steps:
       - name: Checkout
@@ -62,32 +49,8 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install protoc (macOS)
-        if: matrix.platform == 'macos-latest'
-        run: brew install protobuf
-
-      - name: Install dependencies (Ubuntu)
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y curl libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf protobuf-compiler
-
       - name: Install protoc (Windows)
-        if: matrix.platform == 'windows-latest'
         run: choco install protoc -y
-
-      - name: Install PDFium binary
-        if: matrix.pdfium_asset != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/pdfium" src-tauri/pdfium
-          curl -L --fail --retry 5 --retry-delay 2 \
-            -o "$RUNNER_TEMP/pdfium.tgz" \
-            "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/${{ matrix.pdfium_asset }}"
-          tar -xzf "$RUNNER_TEMP/pdfium.tgz" -C "$RUNNER_TEMP/pdfium"
-          cp "$RUNNER_TEMP/pdfium/lib/${{ matrix.pdfium_library }}" "src-tauri/pdfium/${{ matrix.pdfium_library }}"
-          ls -la src-tauri/pdfium
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -105,15 +68,13 @@ jobs:
 
   e2e:
     # E2E 为 web 层测试（vite preview 预构建产物 + Tauri mock，详见 vite.config.ts:121）；
-    # macOS runner 上预构建/渲染偶发 #root 挂起且本地无法复现，保留 ubuntu-22.04 +
-    # windows-latest 双平台 2-shard 并行 Playwright E2E，并由 desktop-smoke-windows 补齐真 WebView2 烟雾测试。
+    # Windows-only 目标下保留 windows-latest 2-shard 并行 Playwright E2E，并由 desktop-smoke-windows 补齐真 WebView2 烟雾测试。
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        platform: [ubuntu-22.04, windows-latest]
         shard: [1, 2]
-    runs-on: ${{ matrix.platform }}
+    runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
