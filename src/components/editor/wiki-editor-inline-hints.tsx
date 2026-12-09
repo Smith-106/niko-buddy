@@ -61,7 +61,7 @@ function InlineHintsPopover({
           <div className="font-medium text-foreground">
             {t("editor.inlineHints.popoverTitle", { defaultValue: "Tidy Scan 本地内联审校（零 LLM）" })}
           </div>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">
+          <p className="mt-0.5 text-xs text-muted-foreground">
             {t("editor.inlineHints.popoverSubtitle", {
               defaultValue: "点击条目可高亮定位段落；采纳仅存入建议笔记，绝不自动改写正文。",
             })}
@@ -72,7 +72,7 @@ function InlineHintsPopover({
           data-testid="inline-hints-popover-close"
           onClick={onClose}
           aria-label={t("editor.inlineHints.closePopover", { defaultValue: "收起审校列表" })}
-          className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="inline-flex min-h-6 min-w-6 items-center justify-center rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -91,21 +91,21 @@ function InlineHintsPopover({
                   <span
                     className={
                       hint.kind === "show-tell"
-                        ? "rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
-                        : "rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-400"
+                        ? "rounded bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning-foreground"
+                        : "rounded bg-info/15 px-1.5 py-0.5 text-xs font-medium text-info-foreground"
                     }
                   >
                     {hint.kind === "show-tell"
                       ? t("editor.inlineHints.kindShowTell", { defaultValue: "Show / Tell" })
                       : t("editor.inlineHints.kindVoice", { defaultValue: "角色口吻" })}
                   </span>
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-xs tabular-nums text-muted-foreground">
                     {t("editor.inlineHints.lineLabel", { line: hint.line, defaultValue: `第 ${hint.line} 行` })}
                   </span>
                   <span
                     data-testid="inline-hint-wavy-excerpt"
                     className={`font-medium underline decoration-wavy underline-offset-4 ${
-                      hint.kind === "show-tell" ? "decoration-amber-500/80" : "decoration-sky-500/80"
+                      hint.kind === "show-tell" ? "decoration-warning/80" : "decoration-info/80"
                     }`}
                   >
                     {hint.excerpt}
@@ -116,7 +116,7 @@ function InlineHintsPopover({
                     type="button"
                     data-testid={`inline-hint-locate-${hint.id}`}
                     onClick={() => onLocate(hint)}
-                    className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[11px] hover:bg-accent"
+                    className="inline-flex min-h-6 items-center gap-1 rounded border border-border px-1.5 py-0.5 text-xs hover:bg-accent"
                   >
                     <MapPin className="h-3 w-3" />
                     {t("editor.inlineHints.locate", { defaultValue: "定位" })}
@@ -125,7 +125,7 @@ function InlineHintsPopover({
                     type="button"
                     data-testid={`inline-hint-adopt-${hint.id}`}
                     onClick={() => onAdopt(hint)}
-                    className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+                    className="inline-flex min-h-6 items-center gap-1 rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary hover:bg-primary/20"
                   >
                     <BookmarkPlus className="h-3 w-3" />
                     {t("editor.inlineHints.adoptNote", { defaultValue: "采纳为建议笔记" })}
@@ -134,14 +134,14 @@ function InlineHintsPopover({
                     type="button"
                     data-testid={`inline-hint-dismiss-${hint.id}`}
                     onClick={() => onDismiss(hint.id)}
-                    className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                    className="inline-flex min-h-6 items-center rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
                   >
                     {t("editor.inlineHints.dismiss", { defaultValue: "忽略本条" })}
                   </button>
                 </div>
               </div>
               <p className="mt-1 text-foreground/90">{hint.message}</p>
-              <p className="mt-0.5 text-[11px] text-muted-foreground">{hint.suggestion}</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">{hint.suggestion}</p>
             </li>
           ))}
         </ul>
@@ -149,19 +149,19 @@ function InlineHintsPopover({
 
       {notes.length > 0 && (
         <div data-testid="inline-hint-notes-list" className="mt-2.5 border-t pt-2">
-          <div className="mb-1.5 text-[11px] font-medium text-foreground">
+          <div className="mb-1.5 text-xs font-medium text-foreground">
             {t("editor.inlineHints.notesSectionTitle", { defaultValue: "已采纳建议笔记（Draft-first · 未改写正文）" })}
           </div>
           <ul className="space-y-1">
             {notes.map((note) => (
-              <li key={note.id} className="flex items-center justify-between gap-2 rounded bg-muted/40 px-2 py-1 text-[11px]">
+              <li key={note.id} className="flex items-center justify-between gap-2 rounded bg-muted/40 px-2 py-1 text-xs">
                 <span className="min-w-0 truncate">{note.noteText}</span>
                 <button
                   type="button"
                   data-testid={`inline-hint-note-remove-${note.id}`}
                   aria-label={t("editor.inlineHints.removeNote", { defaultValue: "移除笔记" })}
                   onClick={() => onRemoveNote(note.id)}
-                  className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
@@ -184,7 +184,7 @@ function InlineHintGutterStrip({
   return (
     <div
       data-testid="inline-hint-gutter"
-      className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]"
+      className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs"
     >
       {[...hintsByLine.entries()].map(([lineNumber, lineHints]) => {
         const first = lineHints[0]!
@@ -195,10 +195,10 @@ function InlineHintGutterStrip({
             data-testid={`inline-hint-gutter-line-${lineNumber}`}
             data-hint-kind={first.kind}
             onClick={() => onSelectLineHint(first)}
-            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 transition-colors hover:bg-accent ${
+            className={`inline-flex min-h-6 items-center gap-1 rounded border px-1.5 py-0.5 tabular-nums transition-colors hover:bg-accent ${
               first.kind === "show-tell"
-                ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
-                : "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                ? "border-warning/40 bg-warning/10 text-warning-foreground"
+                : "border-info/40 bg-info/10 text-info-foreground"
             }`}
           >
             <span className="underline decoration-wavy underline-offset-2">L{lineNumber}</span>
@@ -286,9 +286,9 @@ export function WikiEditorInlineHints({
             data-testid="tidy-scan-popover-trigger"
             aria-expanded={popoverOpen}
             onClick={() => setPopoverOpen((prev) => !prev)}
-            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 transition-colors hover:bg-accent ${
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 tabular-nums transition-colors hover:bg-accent ${
               visibleHints.length > 0
-                ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                ? "border-warning/40 bg-warning/10 text-warning-foreground"
                 : "border-border/70 bg-background"
             }`}
           >
@@ -307,7 +307,7 @@ export function WikiEditorInlineHints({
         {notes.length > 0 && (
           <span
             data-testid="inline-hints-notes-badge"
-            className="rounded-full border border-primary/30 bg-primary/5 px-2 py-0.5 text-[11px] text-primary"
+            className="rounded-full border border-primary/30 bg-primary/5 px-2 py-0.5 text-xs tabular-nums text-primary"
           >
             {t("editor.inlineHints.notesCount", {
               count: notes.length,

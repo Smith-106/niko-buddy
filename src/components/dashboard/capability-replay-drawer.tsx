@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { Button } from "@/components/ui/button"
 import { useWikiStore } from "@/stores/wiki-store"
 import { readCapabilityTraces, type CapabilityTraceRecord } from "@/lib/agent/capability-trace-store"
 import { toErrorMessage } from "@/lib/utils"
@@ -31,18 +32,20 @@ export function CapabilityReplayDrawer() {
 
   return (
     <div data-testid="capability-replay-drawer">
-      <button
+      <Button
         type="button"
+        size="sm"
+        variant="outline"
         onClick={() => {
           const next = !open
           setOpen(next)
           if (next) void load()
         }}
         disabled={!projectPath}
-        className="inline-flex min-h-6 items-center rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+        aria-expanded={open}
       >
         {t("novel.doctor.capabilityReplay")}
-      </button>
+      </Button>
       {open && (
         <div className="mt-2 max-h-64 space-y-1.5 overflow-y-auto rounded-md border border-border/50 p-2 text-xs">
           {error && <p className="text-destructive">{error}</p>}

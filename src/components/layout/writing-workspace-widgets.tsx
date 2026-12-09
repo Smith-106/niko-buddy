@@ -3,7 +3,7 @@
 
 // 写作区工具条子组件（UX 审计批次二·6/8）：从 writing-workspace.tsx 拆出，主文件只做编排。
 
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { ChevronDown, Sparkles } from "lucide-react"
 import { listChapterDrafts } from "@/lib/novel"
@@ -41,24 +41,36 @@ export function usePendingDraftCount(
   return count
 }
 
-/** 工具条主操作：生成本章草稿（只跳主控并预填目标，不直接调模型）。 */
-export function GenerateDraftButton({ onClick }: { onClick: () => void }) {
+export function GenerateDraftButton({
+  onClick,
+  hasSelectedFile = true,
+}: {
+  onClick: () => void
+  hasSelectedFile?: boolean
+}) {
   const { t } = useTranslation()
   return (
     <button
       type="button"
       data-testid="workspace-generate-draft"
       title={t("workspace.widgets.generateDraftTitle")}
-      className="inline-flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+      className={
+        hasSelectedFile
+          ? "inline-flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          : "inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-background px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      }
       onClick={onClick}
     >
       <Sparkles className="h-3 w-3" aria-hidden="true" />
-      <span>{t("workspace.widgets.generateDraft")}</span>
+      <span>
+        {hasSelectedFile
+          ? t("workspace.widgets.generateDraft")
+          : t("workspace.widgets.generateNextDraft")}
+      </span>
     </button>
   )
 }
 
-/** 「本章草稿」按钮 + 待采纳数徽标。 */
 export function DraftsToggleButton({
   pressed,
   pendingCount,
@@ -77,14 +89,14 @@ export function DraftsToggleButton({
       aria-pressed={pressed}
       className={
         hasPending
-          ? "inline-flex items-center gap-1 rounded border border-warning/50 bg-warning/10 px-2 py-1 text-xs text-warning-foreground hover:bg-warning/20"
-          : "rounded border px-2 py-1 text-xs hover:bg-accent/50"
+          ? "inline-flex items-center gap-1 rounded border border-warning/50 bg-warning/10 px-2 py-1 text-xs text-warning-foreground transition-colors hover:bg-warning/20 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          : "rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       }
       onClick={onClick}
     >
       <span>{t("workspace.widgets.chapterDrafts")}</span>
       {hasPending ? (
-        <span data-testid="workspace-pending-draft-badge" className="font-medium">
+        <span data-testid="workspace-pending-draft-badge" className="font-medium tabular-nums">
           {t("workspace.widgets.pendingDraftBadge", { count: pendingCount })}
         </span>
       ) : null}
@@ -92,30 +104,40 @@ export function DraftsToggleButton({
   )
 }
 
-/**
- * 低频工具收纳（导出 PDF / 批量替换 / 导出书稿 / 长程战役调度）。
- * 用原生 details 实现：子按钮常驻 DOM，键盘可达，窄屏不再挤满一行。
- */
 export function WorkspaceMoreTools({ active, children }: { active: boolean; children: ReactNode }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
+  const [alignRight, setAlignRight] = useState(false)
+  const summaryRef = useRef<HTMLElement>(null)
   return (
     <details
       className="relative"
       data-testid="workspace-more-tools"
       open={open}
-      onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}
+      onToggle={(event) => {
+        const nextOpen = (event.currentTarget as HTMLDetailsElement).open
+        setOpen(nextOpen)
+        if (nextOpen && summaryRef.current && typeof window !== "undefined") {
+          const rect = summaryRef.current.getBoundingClientRect()
+          setAlignRight(rect.left + 176 > window.innerWidth - 12)
+        }
+      }}
     >
       <summary
+        ref={summaryRef}
         className={
-          "inline-flex cursor-pointer list-none items-center gap-1 rounded border px-2 py-1 text-xs hover:bg-accent/50 [&::-webkit-details-marker]:hidden"
-          + (active ? " border-primary/50 text-foreground" : "")
+          "inline-flex cursor-pointer list-none items-center gap-1 rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"
+          + (active ? " border-primary/50 bg-accent text-foreground" : "")
         }
       >
         {t("workspace.widgets.moreTools")}
-        <ChevronDown className="h-3 w-3" aria-hidden="true" />
+        <ChevronDown className={`h-3 w-3 transition-transform duration-150 ${open ? "rotate-180" : ""}`} aria-hidden="true" />
       </summary>
-      <div className="absolute bottom-full left-0 z-30 mb-1 flex w-44 flex-col gap-1 rounded-md border bg-popover p-1 text-popover-foreground elevation-3 [&>button]:w-full [&>button]:justify-start [&>button]:text-left">
+      <div
+        className={`absolute bottom-full z-30 mb-1 flex w-44 flex-col gap-1 rounded-md border bg-popover p-1 text-popover-foreground elevation-3 [&>button]:w-full [&>button]:justify-start [&>button]:text-left ${
+          alignRight ? "right-0" : "left-0"
+        }`}
+      >
         {children}
       </div>
     </details>

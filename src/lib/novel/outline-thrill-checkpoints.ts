@@ -425,7 +425,7 @@ export function summarizeThrillSoftGate(results: ThrillCheckResult[]): {
   const unknownCount = results.filter((r) => r.status === "unknown").length
   const fix1Blocked = results.some((r) => r.id === "fix1_no_conflict" && r.status === "fail")
   const structural = results.filter((r) => r.id !== "fix1_no_conflict")
-  const allStructuralOk = structural.every((r) => r.status === "pass" || r.status === "unknown")
+  const allStructuralOk = structural.length > 0 && structural.every((r) => r.status === "pass")
   return { passCount, failCount, unknownCount, fix1Blocked, allStructuralOk }
 }
 

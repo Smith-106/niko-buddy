@@ -42,7 +42,7 @@ interface NovelSearchUiOptions {
 function tokenizeSearchQuery(query: string): string[] {
   const rawTokens = query
     .toLowerCase()
-    .split(/[\s,锛屻€傦紒锛熴€侊紱:"''锛堬級()\-_/\\路~锝炩€?]+/)
+    .split(/[\s,，。！？、；:"''（）()\-_/\\·~～—]+/)
     .filter((token) => token.length > 1)
     .filter((token) => !STOP_WORDS.has(token))
 
@@ -210,6 +210,46 @@ async function jumpFromLightboxToSource(
   }
 }
 
+const NOVEL_SEARCH_FILTER_CHIPS = [
+  ["keyword", "includeKeyword"],
+  ["vector", "includeVector"],
+  ["graph", "includeGraph"],
+  ["recentChapters", "includeRecentChapters"],
+  ["canon", "includeCanon"],
+] as const
+
+function SearchFilterChips({
+  searchOpts,
+  onToggle,
+}: {
+  searchOpts: NovelSearchUiOptions
+  onToggle: (key: keyof NovelSearchUiOptions) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {NOVEL_SEARCH_FILTER_CHIPS.map(([labelKey, optKey]) => {
+        const active = searchOpts[optKey]
+        return (
+          <button
+            key={optKey}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onToggle(optKey)}
+            className={`inline-flex min-h-6 items-center rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              active
+                ? "bg-primary text-primary-foreground"
+                : "bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground"
+            }`}
+          >
+            {t(`novel.search.${labelKey}`)}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
   const { t } = useTranslation()
   const novelMode = useWikiStore((s) => s.novelMode)
@@ -364,21 +404,28 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <div className="shrink-0 border-b px-4 py-3">
-        <div className="flex items-center gap-2">
+        <h1 className="sr-only">{t(novelMode ? "novel.search.title" : "search.title")}</h1>
+        <form
+          className="flex items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void doSearch(query)
+          }}
+        >
           <div className="relative flex-1">
-            <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
             <input
               type="text" value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (isImeComposing(e)) return
-                if (e.key === "Enter") doSearch(query)
+                if (e.key === "Enter") {
+                  e.preventDefault()
+                  void doSearch(query)
+                }
                 if (e.key === "Escape") {
-                  if (query) {
-                    setQuery("")
-                  } else {
-                    onClose?.()
-                  }
+                  if (query) setQuery("")
+                  else onClose?.()
                 }
               }}
               aria-label={t(novelMode ? "novel.search.placeholder" : "search.placeholder")} placeholder={t(novelMode ? "novel.search.placeholder" : "search.placeholder")}
@@ -393,10 +440,17 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
                 aria-label={t("common.clear", { defaultValue: "清空" })}
                 className="absolute right-1.5 top-1/2 inline-flex min-h-6 min-w-6 -translate-y-1/2 items-center justify-center rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
           </div>
+          <button
+            type="submit"
+            disabled={searching || !query.trim()}
+            className="shrink-0 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t("search.submit")}
+          </button>
           {onClose ? (
             <button
               type="button"
@@ -408,34 +462,8 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
               关闭
             </button>
           ) : null}
-        </div>
-        {novelMode && (
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {([
-              ["keyword", "includeKeyword"],
-              ["vector", "includeVector"],
-              ["graph", "includeGraph"],
-              ["recentChapters", "includeRecentChapters"],
-              ["canon", "includeCanon"],
-            ] as const).map(([labelKey, optKey]) => {
-              const active = searchOpts[optKey] as boolean
-              return (
-                <button
-                  key={optKey}
-                  type="button"
-                  onClick={() => toggleSearchOpt(optKey)}
-                  className={`inline-flex min-h-6 items-center rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors ${
-                    active
-                      ? "bg-primary/10 text-primary ring-1 ring-primary/30"
-                      : "bg-muted text-muted-foreground hover:bg-muted/80"
-                  }`}
-                >
-                  {t(`novel.search.${labelKey}`)}
-                </button>
-              )
-            })}
-          </div>
-        )}
+        </form>
+        {novelMode && <SearchFilterChips searchOpts={searchOpts} onToggle={toggleSearchOpt} />}
       </div>
 
       {/*
@@ -461,13 +489,13 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="shrink-0 px-3 pt-3 pb-1 text-xs text-muted-foreground">
+          <div className="shrink-0 px-3 pt-3 pb-1 text-xs tabular-nums text-muted-foreground">
             {t("search.pageCount", { count: results.length })}
             {imageHits.length > 0 && (
               <>
-                {" 路 "}
+                {" · "}
                 {t("search.imageMatchCount", { count: matchingImages.length })}
-                {supportingImages.length > 0 && ` 路 ${t("search.supportingImagesHint", { count: supportingImages.length })}`}
+                {supportingImages.length > 0 && ` · ${t("search.supportingImagesHint", { count: supportingImages.length })}`}
               </>
             )}
           </div>
@@ -712,11 +740,11 @@ function SectionHeader({
 }) {
   return (
     <div className="flex items-center justify-between border-b pb-1">
-      <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+      <h2 className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
         {icon}
         {label}
-        <span className="text-muted-foreground">({count})</span>
-      </div>
+        <span className="tabular-nums text-muted-foreground">({count})</span>
+      </h2>
       {trailing}
     </div>
   )

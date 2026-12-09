@@ -42,6 +42,7 @@
     "dragSort": "Drag to reorder",
     "loading": "Loading",
     "error": "Error",
+    "on": "On",
     "off": "Off",
     "techDetails": "Technical details",
     "success": "Success",
@@ -1122,6 +1123,7 @@
     "startSearching": "Start typing to search",
     "searching": "Searching...",
     "pressEnter": "Press Enter to search",
+    "submit": "Search",
     "emptyHint": "Search across manuscripts, wiki notes, and the knowledge graph by keyword or semantics; toggle filters above to narrow results.",
     "pageCount": "{{count}} page(s)",
     "imageMatchCount": "{{count}} image match(es)",
@@ -2517,7 +2519,8 @@
       "outlineTitle": "No outline open",
       "outlineHint": "Pick an outline in the Outline panel on the left, or click Generate outline above to let AI draft one.",
       "trashTitle": "Nothing selected in the trash",
-      "trashHint": "Pick an item in the trash list on the left to preview it before restoring or deleting it for good."
+      "trashHint": "Pick an item in the trash list on the left to preview it before restoring or deleting it for good.",
+      "backToWriting": "Back to chapters"
     },
     "chatSession": "AI Session",
     "openChatSession": "Open session panel",
@@ -2974,6 +2977,7 @@
       "outlineThrillStatusUnknown": "unknown",
       "outlineThrillFix1Blocked": "Outline may spoil too early; revise it first",
       "outlineThrillAllOk": "All five structure points met",
+      "outlineThrillPending": "Add outline to verify",
       "chatHistoryLength": "Chat history length",
       "chatHistoryLengthHint": "Number of messages to keep",
       "chatHistoryLengthHelp": "Controls how much context the chat retains",
@@ -3013,6 +3017,7 @@
       "saveProjectSoulFailed": "Failed to save project soul, check project file permissions",
       "readMode": "Read",
       "editMode": "Edit",
+      "startWriting": "Start writing book soul",
       "projectSoulItem": "Project Soul Document",
       "builtInSoul": "Built-in Soul",
       "customSoul": "Custom Soul",
@@ -6283,6 +6288,7 @@
     "widgets": {
       "chapterDrafts": "Chapter Drafts",
       "generateDraft": "Generate Chapter Draft",
+      "generateNextDraft": "Draft next chapter",
       "generateDraftTitle": "Pre-fill target in Main Control to generate an AI draft; your manuscript remains untouched until accepted",
       "moreTools": "More Tools",
       "pendingDraftBadge": "· {{count}} pending"

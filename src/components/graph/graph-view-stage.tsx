@@ -67,7 +67,8 @@ export function GraphEmptyStateView(props: GraphEmptyStateViewProps) {
   if (!props.hasProject) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground">
-        <Network className="h-10 w-10 opacity-30" />
+        <h1 className="sr-only">{t("novel.graph.title")}</h1>
+        <Network className="h-10 w-10 opacity-30" aria-hidden="true" />
         <p className="text-sm">{t("graph.openProject")}</p>
         <Button variant="outline" size="sm" onClick={() => void openProjectFromGraph()}>打开项目</Button>
       </div>
@@ -76,6 +77,7 @@ export function GraphEmptyStateView(props: GraphEmptyStateViewProps) {
   if (props.loading) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4 text-muted-foreground" data-testid="graph-loading-skeleton" aria-busy="true" aria-label={t("graph.buildingGraph")}>
+        <h1 className="sr-only">{t("novel.graph.title")}</h1>
         <div className="relative h-40 w-64" aria-hidden="true">
           <div className="absolute left-6 top-16 h-px w-14 rotate-12 animate-pulse bg-muted" />
           <div className="absolute left-24 top-10 h-px w-16 -rotate-12 animate-pulse bg-muted" />
@@ -90,7 +92,8 @@ export function GraphEmptyStateView(props: GraphEmptyStateViewProps) {
   if (props.error) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground">
-        <Network className="h-10 w-10 opacity-30" />
+        <h1 className="sr-only">{t("novel.graph.title")}</h1>
+        <Network className="h-10 w-10 opacity-30" aria-hidden="true" />
         <p className="text-sm text-destructive">{props.error}</p>
         <Button variant="outline" size="sm" onClick={props.onRetry}>{t("graph.retry")}</Button>
       </div>
@@ -98,7 +101,8 @@ export function GraphEmptyStateView(props: GraphEmptyStateViewProps) {
   }
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground">
-      <Network className="h-10 w-10 opacity-30" />
+      <h1 className="sr-only">{t("novel.graph.title")}</h1>
+      <Network className="h-10 w-10 opacity-30" aria-hidden="true" />
       <p className="text-sm">{t("graph.noPages")}</p>
       <p className="text-xs">{t(props.novelMode ? "novel.graph.importSourcesHint" : "graph.importSourcesHint")}</p>
       <Button variant="outline" size="sm" onClick={props.onGoToSources}>去导入资料</Button>
@@ -127,6 +131,7 @@ export function GraphCanvasInteropBar({
   const { t } = useTranslation()
   return (
     <div data-testid="graph-canvas-toolbar" className="shrink-0 border-b bg-background/95 px-3 py-1.5 text-xs">
+      <h1 className="sr-only">{t("novel.graph.title")}</h1>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-muted-foreground">{t("graph.jsonCanvasBadge", { defaultValue: "JSON Canvas 1.0 (.canvas)" })}</span>
         <div className="flex items-center gap-1.5">

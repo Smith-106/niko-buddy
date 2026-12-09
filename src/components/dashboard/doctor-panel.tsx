@@ -26,31 +26,39 @@ function DoctorFindings({ report }: { readonly report: DoctorReport }) {
   const ok = report.findings.filter((finding) => finding.severity === "ok")
   const verdict =
     report.verdict === "critical" ? "严重" : report.verdict === "degraded" ? "退化" : report.verdict === "healthy" ? "健康" : report.verdict
+  const verdictBadgeClass =
+    report.verdict === "critical"
+      ? "border-destructive/40 bg-destructive/15 text-destructive"
+      : report.verdict === "degraded"
+        ? "border-warning/40 bg-warning/15 text-warning-foreground"
+        : "border-success/40 bg-success/15 text-success-foreground"
   return (
     <div className="space-y-2 text-sm">
-      <p className="font-medium">
-        {verdict}
-        <span className="sr-only">（{report.verdict}）</span>
-      </p>
+      <div className="flex items-center gap-2">
+        <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${verdictBadgeClass}`}>
+          {verdict}
+          <span className="sr-only">（{report.verdict}）</span>
+        </span>
+      </div>
       {problems.length === 0 ? (
         <p className="text-muted-foreground">没有需要立刻处理的诊断</p>
       ) : (
-        <ul className="space-y-1">
+        <ul className="space-y-1.5">
           {problems.map((finding) => (
-            <li key={finding.id}>
-              <span className="font-medium">{finding.name}</span>
+            <li key={finding.id} className="rounded-md border border-border/60 bg-background/70 px-2.5 py-1.5 text-xs">
+              <span className="font-medium text-foreground">{finding.name}</span>
               <span className="text-muted-foreground">：{finding.message}</span>
             </li>
           ))}
         </ul>
       )}
       {ok.length > 0 ? (
-        <p className="text-xs text-muted-foreground">
-          {ok.length} 项正常：
+        <div className="flex flex-wrap items-center gap-1 text-xs tabular-nums text-muted-foreground">
+          <span>{ok.length} 项正常：</span>
           {ok?.map((finding) => (
-            <span key={finding.name} className="inline-flex items-center px-1.5 py-0.5 rounded text-xs bg-muted text-muted-foreground mr-1 mb-1">{finding.name}</span>
+            <span key={finding.name} className="inline-flex items-center rounded border border-border/50 bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{finding.name}</span>
           ))}
-        </p>
+        </div>
       ) : null}
     </div>
   )

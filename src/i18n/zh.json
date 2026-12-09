@@ -16,6 +16,7 @@
     "clear": "清空",
     "loading": "加载中...",
     "error": "错误",
+    "on": "已开启",
     "off": "已关闭",
     "techDetails": "技术详情",
     "success": "成功",
@@ -730,6 +731,7 @@
     "startSearching": "输入关键词搜索资料库页面",
     "searching": "正在搜索...",
     "pressEnter": "按回车键搜索",
+    "submit": "搜索",
     "emptyHint": "支持按关键词、正文语义与知识图谱联合检索人物、事件、伏笔及设定页；可使用上方筛选标签缩小范围。",
     "pageCount": "{{count}} 页",
     "imageMatchCount": "{{count}} 张图片匹配",
@@ -1874,7 +1876,8 @@
       "outlineTitle": "还没有打开大纲",
       "outlineHint": "在左侧「大纲」面板点一份大纲查看；也可以点上方「生成大纲」让 AI 起草。",
       "trashTitle": "还没有选中回收站里的内容",
-      "trashHint": "在左侧回收站列表点一项即可预览，确认后再恢复或彻底删除。"
+      "trashHint": "在左侧回收站列表点一项即可预览，确认后再恢复或彻底删除。",
+      "backToWriting": "返回章节写作"
     },
     "chatSession": "AI会话",
     "openChatSession": "打开会话栏",
@@ -2579,6 +2582,7 @@
       "outlineThrillStatusUnknown": "未知",
       "outlineThrillFix1Blocked": "大纲可能提前剧透，需先改大纲",
       "outlineThrillAllOk": "五个结构点都满足",
+      "outlineThrillPending": "待补充大纲以校验",
       "consensusTitle": "多模型共识",
       "consensusHelp": "开启后，章节生成与六维审查将以多个模型并行独立执行，再经辩论轮互看与聚合取优。关闭时行为与单模型完全一致。成本约为单模型的 N 倍。",
       "consensusEnabled": "启用多模型共识（审查分维 + 章节生成）",
@@ -2610,6 +2614,7 @@
       "saveProjectSoulFailed": "项目灵魂保存失败，请检查项目文件权限后重试",
       "readMode": "阅读",
       "editMode": "编辑",
+      "startWriting": "开始编写书魂",
       "projectSoulItem": "项目灵魂文档",
       "builtInSoul": "内置灵魂",
       "customSoul": "自定义灵魂",
@@ -6283,6 +6288,7 @@
     "widgets": {
       "chapterDrafts": "本章草稿",
       "generateDraft": "生成本章草稿",
+      "generateNextDraft": "生成下一章草稿",
       "generateDraftTitle": "到主控预填目标，确认后由 AI 生成草稿；草稿采纳前不会改动正文",
       "moreTools": "更多工具",
       "pendingDraftBadge": "· {{count}} 份待采纳"

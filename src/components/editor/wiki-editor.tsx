@@ -421,7 +421,7 @@ function WritingTextarea({
             resize()
           })
         }}
-        className="w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-lg leading-8 text-foreground outline-none"
+        className="w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-lg leading-8 text-foreground outline-none focus-visible:shadow-none"
         style={{ 
           fontFamily: "inherit",
           minHeight: "100%",
@@ -528,14 +528,14 @@ export function WikiEditor({
   const effectiveMode = immersiveWriting ? "edit" : mode
 
   return (
-    <div className={immersiveWriting ? "relative h-full overflow-hidden" : "relative h-full overflow-auto"}>
+    <div className={immersiveWriting ? "relative flex h-full min-h-0 flex-col overflow-hidden" : "relative flex h-full min-h-0 flex-col overflow-auto"}>
       <ChapterGatingProgress />
       {!immersiveWriting && (
         <button
           type="button"
           onClick={() => setMode((m) => (m === "read" ? "edit" : "read"))}
           title={mode === "read" ? "Edit (raw markdown)" : "Done editing"}
-          className="absolute right-3 top-3 z-10 inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/90 px-2 py-1 text-xs text-muted-foreground elevation-1 hover:bg-accent hover:text-foreground"
+          className="absolute right-3 top-3 z-10 inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/90 px-2 py-1 text-xs text-muted-foreground elevation-1 transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {mode === "read" ? <Pencil className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
           {mode === "read" ? "Edit" : "Done"}
@@ -543,47 +543,31 @@ export function WikiEditor({
       )}
 
       {effectiveMode === "read" ? (
-        <div className="px-6 py-6">
+        <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
           {!immersiveWriting && frontmatter && <FrontmatterPanel data={frontmatter} />}
           <WikiReader body={body} />
         </div>
       ) : (
         immersiveWriting ? (
-          <div className="immersive-scroll-container flex h-full w-full flex-col overflow-auto" style={{ 
-            scrollbarWidth: "thin",
-            scrollbarColor: "oklch(0.75 0 0) transparent"
-          }}>
-            <style>{`
-              .immersive-scroll-container::-webkit-scrollbar {
-                width: 8px;
-              }
-              .immersive-scroll-container::-webkit-scrollbar-track {
-                background: transparent;
-              }
-              .immersive-scroll-container::-webkit-scrollbar-thumb {
-                background: oklch(0.75 0 0);
-                border-radius: 4px;
-              }
-              .immersive-scroll-container::-webkit-scrollbar-thumb:hover {
-                background: oklch(0.65 0 0);
-              }
-            `}</style>
-            <div className="w-full min-w-0 px-8 py-10">
-              <WritingTextarea
-                content={body}
-                onSave={handleSave}
-                autoFocus={immersiveWriting}
-                onSelectionAction={onSelectionAction}
-                selectionActionDisabled={selectionActionDisabled}
-                highlightRequest={highlightRequest}
-                onHighlightHandled={onHighlightHandled}
-                onAdoptHintNote={onAdoptHintNote}
-              />
+          <div className="immersive-scroll-container subtle-scroll flex min-h-0 w-full flex-1 flex-col overflow-auto bg-muted/20">
+            <div className="mx-auto w-full min-w-0 max-w-[46rem] px-6 py-6 sm:px-8">
+              <div className="soft-card rounded-2xl border bg-background px-7 py-6 pb-[24vh] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/20">
+                <WritingTextarea
+                  content={body}
+                  onSave={handleSave}
+                  autoFocus={immersiveWriting}
+                  onSelectionAction={onSelectionAction}
+                  selectionActionDisabled={selectionActionDisabled}
+                  highlightRequest={highlightRequest}
+                  onHighlightHandled={onHighlightHandled}
+                  onAdoptHintNote={onAdoptHintNote}
+                />
+              </div>
             </div>
           </div>
         ) : (
           <MilkdownProvider>
-            <div className="prose prose-invert min-w-0 max-w-none overflow-hidden p-6">
+            <div className="prose prose-invert min-h-0 min-w-0 flex-1 max-w-none overflow-auto p-6">
               {!immersiveWriting && frontmatter && <FrontmatterPanel data={frontmatter} />}
               <WikiEditorInlineHints text={body} onAdoptHintNote={onAdoptHintNote} />
               <WikiEditorInner content={processedBody} onSave={handleSave} />

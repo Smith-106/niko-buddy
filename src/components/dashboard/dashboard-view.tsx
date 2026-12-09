@@ -575,7 +575,7 @@ function DashboardHeaderBar({
       <h2 className="min-w-0 truncate text-sm font-semibold">{t("dashboard.title")}</h2>
       <div className="flex flex-wrap items-center gap-3">
         {items.length > 0 && (
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="flex items-center gap-2 text-xs tabular-nums text-muted-foreground">
             <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full bg-destructive" aria-hidden="true" />{grouped.blocking.length} {t("dashboard.severity.blocking")}</span>
             <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full bg-warning" aria-hidden="true" />{grouped.high.length} {t("dashboard.severity.high")}</span>
             <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full bg-warning" aria-hidden="true" />{grouped.medium.length} {t("dashboard.severity.medium")}</span>
@@ -660,7 +660,7 @@ function DashboardDebtAndFactSection({
           <div className="mb-2 flex items-center gap-2">
             <ShieldAlert className="h-4 w-4 text-muted-foreground" />
             <h3 className="text-sm font-medium">{t("dashboard.section.factCheck")}</h3>
-            <span className="ml-auto text-xs text-muted-foreground">
+            <span className="ml-auto text-xs tabular-nums text-muted-foreground">
               {factReport.checkedChapterCount} {t("dashboard.section.chapters")}
             </span>
           </div>
@@ -672,7 +672,7 @@ function DashboardDebtAndFactSection({
           <div className="mb-2 flex items-center gap-2">
             <AlertOctagon className="h-4 w-4 text-muted-foreground" />
             <h3 className="text-sm font-medium">{t("dashboard.section.foreshadowingDebt")}</h3>
-            <span className="ml-auto text-xs text-muted-foreground">
+            <span className="ml-auto text-xs tabular-nums text-muted-foreground">
               {t("dashboard.section.debtScore")}: {debtReport.debtScore}/100
             </span>
           </div>
@@ -693,7 +693,7 @@ function DashboardDebtAndFactSection({
                   ? t("dashboard.debt.plantedAgo", { chapter: item.plantedChapter, since: item.chaptersSincePlanted })
                   : t("dashboard.debt.advancedAgo", { chapter: item.lastAdvancedChapter, since: item.chaptersSinceAdvanced })}
               </p>
-              <p className="text-muted-foreground italic">{item.description}</p>
+              <p className="text-muted-foreground">{item.description}</p>
             </div>
           ))}
         </div>
@@ -766,7 +766,7 @@ function DashboardIssueGroupsList({
       <div className="flex flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
         <Info className="h-8 w-8 text-success/50" />
         <p>{t("dashboard.noIssues")}</p>
-        <p className="text-xs italic">{t("dashboard.noIssuesHint")}</p>
+        <p className="text-xs text-muted-foreground">{t("dashboard.noIssuesHint")}</p>
       </div>
     )
   }
@@ -791,7 +791,7 @@ function DashboardIssueGroupsList({
               {isCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
               <Icon className="h-4 w-4" />
               <span>{t(config.labelKey)}</span>
-              <span className="ml-auto rounded-full bg-muted px-2 py-0.5 text-xs">{group.length}</span>
+              <span className="ml-auto rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums">{group.length}</span>
             </button>
             <div id={panelId} role="region" aria-label={t(config.labelKey)} className="collapsible-panel mt-1" data-open={!isCollapsed}>
               <div>

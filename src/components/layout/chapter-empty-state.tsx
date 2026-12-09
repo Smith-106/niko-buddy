@@ -1,7 +1,7 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { BookOpen, FileText, Network, PlusCircle } from "lucide-react"
+import { ArrowLeft, BookOpen, FileText, Network, PlusCircle, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 
@@ -56,7 +56,13 @@ export function ChapterEmptyState({ recentChapters, onSelectChapter }: ChapterEm
     >
       <div className="flex w-full max-w-md flex-col items-center gap-4 text-center">
         <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted">
-          <BookOpen className="h-6 w-6 text-muted-foreground" />
+          {variant === "trash" ? (
+            <Trash2 className="h-6 w-6 text-muted-foreground" aria-hidden="true" />
+          ) : variant === "outline" ? (
+            <FileText className="h-6 w-6 text-muted-foreground" aria-hidden="true" />
+          ) : (
+            <BookOpen className="h-6 w-6 text-muted-foreground" aria-hidden="true" />
+          )}
         </div>
         <div className="space-y-1.5">
           <h2 className="text-base font-semibold text-foreground">
@@ -94,21 +100,33 @@ export function ChapterEmptyState({ recentChapters, onSelectChapter }: ChapterEm
               type="button"
               onClick={requestChapterCreate}
               data-testid="preview-empty-create"
-              className="inline-flex items-center gap-2 rounded-md border border-accent/50 bg-accent/10 px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className="inline-flex items-center gap-2 rounded-md bg-primary px-3.5 py-2 text-xs font-medium text-primary-foreground elevation-1 transition-colors hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
-              <PlusCircle className="h-3.5 w-3.5 shrink-0" />
+              <PlusCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>{t("sidebar.newChapter")}</span>
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={() => setActiveView("graph")}
-            data-testid="preview-empty-graph"
-            className="inline-flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          >
-            <Network className="h-3.5 w-3.5 shrink-0" />
-            <span>{t("preview.emptyState.viewGraph")}</span>
-          </button>
+          {variant === "trash" ? (
+            <button
+              type="button"
+              onClick={() => setActiveView("wiki")}
+              data-testid="preview-empty-back-writing"
+              className="inline-flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{t("preview.emptyState.backToWriting")}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setActiveView("graph")}
+              data-testid="preview-empty-graph"
+              className="inline-flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <Network className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{t("preview.emptyState.viewGraph")}</span>
+            </button>
+          )}
         </div>
 
         {!project ? (

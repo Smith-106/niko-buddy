@@ -49,11 +49,12 @@ export function SoulDocEditor() {
     <div className="flex flex-col gap-4 p-4">
       <div>
         <div className="flex items-center justify-between gap-2">
-          <span id="project-soul-heading" className="text-sm leading-none font-medium">{i18n.t("novel.soul.projectSoul")}</span>
+          <h1 id="project-soul-heading" className="text-base leading-none font-semibold">{i18n.t("novel.soul.projectSoul")}</h1>
           <div className="flex shrink-0 gap-1" role="group" aria-label={i18n.t("novel.soul.projectSoul")}>
             <Button
               size="sm"
               variant={mode === "read" ? "secondary" : "ghost"}
+              aria-pressed={mode === "read"}
               onClick={() => setMode("read")}
             >
               {i18n.t("novel.soul.readMode")}
@@ -61,6 +62,7 @@ export function SoulDocEditor() {
             <Button
               size="sm"
               variant={mode === "edit" ? "secondary" : "ghost"}
+              aria-pressed={mode === "edit"}
               onClick={() => setMode("edit")}
             >
               {i18n.t("novel.soul.editMode")}
@@ -72,15 +74,20 @@ export function SoulDocEditor() {
         </p>
       </div>
       {mode === "read" ? (
-        <div className="min-h-[300px] rounded-md border bg-card p-4">
-          {content.trim() ? (
+        content.trim() ? (
+          <div className="min-h-[300px] rounded-md border bg-card p-4">
             <WikiReader body={content} />
-          ) : (
-            <p className="text-sm text-muted-foreground">
+          </div>
+        ) : (
+          <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-md border border-dashed border-border/80 bg-muted/20 p-6 text-center">
+            <p className="max-w-md text-sm text-muted-foreground">
               {i18n.t("novel.soul.projectSoulPlaceholder")}
             </p>
-          )}
-        </div>
+            <Button size="sm" variant="outline" onClick={() => setMode("edit")}>
+              {i18n.t("novel.soul.startWriting")}
+            </Button>
+          </div>
+        )
       ) : (
         <>
           <Textarea

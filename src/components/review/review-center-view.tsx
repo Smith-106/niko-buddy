@@ -213,14 +213,15 @@ export function ReviewCenterView() {
   }
 
   return (
-    <div className="relative h-full min-h-0">
+    <div className="relative flex h-full min-h-0 flex-col overflow-hidden">
       {/* 第 6 块：顶部审校概览条（当前分区 + 分镜/技法快捷入口，复用浮钮开关，零新路由）。 */}
       <div
-        className="flex items-center gap-2 border-b px-3 py-1.5 text-xs"
+        className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-xs"
         data-testid="review-center-summary-strip"
         aria-label={t("reviewCenter.summaryStrip")}
       >
-        <span className="font-medium">{t("reviewCenter.title")}</span>
+        <h1 className="font-medium text-xs">{t("reviewCenter.title")}</h1>
+        <span aria-hidden="true" className="text-muted-foreground/60">/</span>
         <span className="truncate text-muted-foreground">{sectionLabel}</span>
         <span className="ml-auto flex shrink-0 items-center gap-1">
           <button
@@ -228,7 +229,7 @@ export function ReviewCenterView() {
             data-testid="review-center-summary-storyboard"
             onClick={() => setStoryboardOpen(true)}
             disabled={storyboardOpen}
-            className="inline-flex min-h-6 items-center rounded-md border px-2 py-0.5 text-muted-foreground hover:bg-accent disabled:cursor-default disabled:opacity-50"
+            className="inline-flex min-h-6 items-center rounded-md border px-2 py-0.5 text-muted-foreground transition-colors hover:bg-accent disabled:cursor-default disabled:opacity-50"
           >
             {t("reviewCenter.storyboard.toggle")}
           </button>
@@ -237,25 +238,28 @@ export function ReviewCenterView() {
             data-testid="review-center-summary-craft"
             onClick={() => setCraftOpen(true)}
             disabled={craftOpen}
-            className="inline-flex min-h-6 items-center rounded-md border px-2 py-0.5 text-muted-foreground hover:bg-accent disabled:cursor-default disabled:opacity-50"
+            className="inline-flex min-h-6 items-center rounded-md border px-2 py-0.5 text-muted-foreground transition-colors hover:bg-accent disabled:cursor-default disabled:opacity-50"
           >
             {t("reviewCenter.craftToggle")}
           </button>
         </span>
       </div>
-      {content}
-      {/* F-010: storyboard opt-in 入口（右下角悬浮按钮，默认隐藏） */}
-      {!storyboardOpen && (
-        <button
-          type="button"
-          onClick={() => setStoryboardOpen(true)}
-          data-storyboard-toggle="true"
-          title={t("reviewCenter.storyboard.title")}
-          className="absolute bottom-4 right-4 z-20 flex items-center gap-1.5 rounded-full border bg-background px-3 py-2 text-xs font-medium elevation-2 transition-colors hover:bg-accent hover:text-accent-foreground"
-        >
-          <Clapperboard className="h-4 w-4" aria-hidden="true" />
-          {t("reviewCenter.storyboard.toggle")}
-        </button>
+      <div className="min-h-0 flex-1 overflow-hidden">{content}</div>
+      {(!craftOpen || !storyboardOpen) && (
+        <div className="absolute bottom-4 right-4 z-20 flex items-center gap-2">
+          {!craftOpen && (
+            <button type="button" onClick={() => setCraftOpen(true)} data-craft-toggle="true" title={t("reviewCenter.craftWorkbench")} className="flex items-center gap-1.5 rounded-full border bg-background px-3 py-2 text-xs font-medium elevation-2 transition-colors hover:bg-accent hover:text-accent-foreground">
+              <Wrench className="h-4 w-4" aria-hidden="true" />
+              {t("reviewCenter.craftToggle")}
+            </button>
+          )}
+          {!storyboardOpen && (
+            <button type="button" onClick={() => setStoryboardOpen(true)} data-storyboard-toggle="true" title={t("reviewCenter.storyboard.title")} className="flex items-center gap-1.5 rounded-full border bg-background px-3 py-2 text-xs font-medium elevation-2 transition-colors hover:bg-accent hover:text-accent-foreground">
+              <Clapperboard className="h-4 w-4" aria-hidden="true" />
+              {t("reviewCenter.storyboard.toggle")}
+            </button>
+          )}
+        </div>
       )}
       {storyboardOpen && (
         <aside
@@ -295,19 +299,6 @@ export function ReviewCenterView() {
             {storyboardTab === "timeline" && <TimelineView />}
           </div>
         </aside>
-      )}
-      {/* T29a: craft 子面板入口（右下角第二个悬浮按钮，与 storyboard 并列） */}
-      {!craftOpen && (
-        <button
-          type="button"
-          onClick={() => setCraftOpen(true)}
-          data-craft-toggle="true"
-          title={t("reviewCenter.craftWorkbench")}
-          className="absolute bottom-4 right-20 z-20 flex items-center gap-1.5 rounded-full border bg-background px-3 py-2 text-xs font-medium elevation-2 transition-colors hover:bg-accent hover:text-accent-foreground"
-        >
-          <Wrench className="h-4 w-4" aria-hidden="true" />
-          {t("reviewCenter.craftToggle")}
-        </button>
       )}
       {craftOpen && (
         <aside

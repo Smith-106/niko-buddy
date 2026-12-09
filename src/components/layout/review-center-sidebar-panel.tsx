@@ -203,7 +203,7 @@ export function ReviewCenterSidebarPanel() {
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-2 py-3">
+      <div className="flex-1 overflow-y-auto scroll-fade-bottom subtle-scroll px-2 py-3 pb-5">
         <div className="mb-3">
           <div className="px-1 mb-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">
             {t("reviewCenter.chapterTarget")}
@@ -233,7 +233,7 @@ export function ReviewCenterSidebarPanel() {
           <button
             type="button"
             onClick={() => setSelectedReviewDimension("ai-review")}
-            className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
+            className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
               selectedReviewDimension === "ai-review" ? "qm-selected" : "text-muted-foreground qm-hover"
             }`}
           >
@@ -245,7 +245,7 @@ export function ReviewCenterSidebarPanel() {
           <button
             type="button"
             onClick={() => setSelectedReviewDimension("character-report")}
-            className={`mt-1 w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
+            className={`mt-1 w-full rounded-md px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
               selectedReviewDimension === "character-report" ? "qm-selected" : "text-muted-foreground qm-hover"
             }`}
           >
@@ -268,16 +268,13 @@ export function ReviewCenterSidebarPanel() {
           ) : (
             <>
               <div className="mb-1 flex flex-wrap gap-1 px-1 text-xs">
-                {thrilLiveStatus.fix1Blocked && (
-                  <span className="rounded border border-destructive/40 px-1.5 py-0.5 text-destructive">
-                    {t("novel.settings.outlineThrillFix1Blocked")}
-                  </span>
-                )}
-                {thrilLiveStatus.allStructuralOk && !thrilLiveStatus.fix1Blocked && (
-                  <span className="rounded border border-success/30 px-1.5 py-0.5 text-success-foreground">
-                    {t("novel.settings.outlineThrillAllOk")}
-                  </span>
-                )}
+                {thrilLiveStatus.fix1Blocked ? (
+                  <span className="rounded border border-destructive/40 bg-destructive/10 px-1.5 py-0.5 text-destructive">{t("novel.settings.outlineThrillFix1Blocked")}</span>
+                ) : thrilLiveStatus.allStructuralOk ? (
+                  <span className="rounded border border-success/30 bg-success/10 px-1.5 py-0.5 text-success-foreground">{t("novel.settings.outlineThrillAllOk")}</span>
+                ) : thrilLiveStatus.unknownCount > 0 ? (
+                  <span className="rounded border border-border bg-muted/50 px-1.5 py-0.5 text-muted-foreground">{t("novel.settings.outlineThrillPending")}</span>
+                ) : null}
               </div>
               <ul className="space-y-1 px-1 text-xs leading-4 text-muted-foreground">
                 {(thrilLiveStatus.results.length > 0
@@ -320,7 +317,7 @@ export function ReviewCenterSidebarPanel() {
             <button
               type="button"
               onClick={() => setThrillSoftGateAcknowledged(selectedChapterNumber, !thrilAcknowledged)}
-              className={`w-full rounded-md border px-3 py-2 text-left text-xs transition-colors ${
+              className={`w-full rounded-md border px-3 py-2 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 thrilAcknowledged
                   ? "border-success/40 bg-success/10 text-success-foreground"
                   : "border-input bg-background text-muted-foreground qm-hover"
@@ -358,7 +355,7 @@ export function ReviewCenterSidebarPanel() {
               <p className="font-mono text-xs leading-4 text-muted-foreground break-all">
                 {formatMeasurementFingerprintSummary(reviewRun.measurementFingerprint)}
               </p>
-              <div className="mt-1.5 flex flex-wrap gap-1 text-xs text-muted-foreground">
+              <div className="mt-1.5 flex flex-wrap gap-1 text-xs tabular-nums text-muted-foreground">
                 <span className="rounded border px-1 py-0.5">
                   outline {reviewRun.measurementFingerprint.shape?.outlineChars ?? 0}
                 </span>
@@ -416,7 +413,7 @@ export function ReviewCenterSidebarPanel() {
                   key={dim.key}
                   type="button"
                   onClick={() => setSelectedReviewDimension(dim.key)}
-                  className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
+                  className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     selectedReviewDimension === dim.key ? "qm-selected" : "text-muted-foreground qm-hover"
                   }`}
                 >
@@ -425,7 +422,7 @@ export function ReviewCenterSidebarPanel() {
                       <span className="truncate">{t(dim.labelKey)}</span>
                     </div>
                     {dimensionCounts[dim.key] > 0 && (
-                      <span className="rounded bg-muted px-1.5 py-0.5 text-xs">{dimensionCounts[dim.key]}</span>
+                      <span className="rounded bg-muted px-1.5 py-0.5 text-xs tabular-nums">{dimensionCounts[dim.key]}</span>
                     )}
                     {(reviewRun?.running && reviewRun.activeDimension === dim.key) && (
                       <span className="text-xs text-primary">{t(dim.labelKey)}</span>
@@ -446,7 +443,7 @@ export function ReviewCenterSidebarPanel() {
                   key={dim.key}
                   type="button"
                   onClick={() => setSelectedReviewDimension(dim.key)}
-                  className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
+                  className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     selectedReviewDimension === dim.key ? "qm-selected" : "text-muted-foreground qm-hover"
                   }`}
                 >
@@ -455,7 +452,7 @@ export function ReviewCenterSidebarPanel() {
                       <span className="truncate">{t(dim.labelKey)}</span>
                     </div>
                     {dimensionCounts[dim.key] > 0 && (
-                      <span className="rounded bg-muted px-1.5 py-0.5 text-xs">{dimensionCounts[dim.key]}</span>
+                      <span className="rounded bg-muted px-1.5 py-0.5 text-xs tabular-nums">{dimensionCounts[dim.key]}</span>
                     )}
                     {(reviewRun?.running && reviewRun.activeDimension === dim.key) && (
                       <span className="text-xs text-primary">{t(dim.labelKey)}</span>
@@ -467,7 +464,7 @@ export function ReviewCenterSidebarPanel() {
           </div>
         </div>
 
-        <div className="px-1 text-xs text-muted-foreground">
+        <div className="px-1 text-xs tabular-nums text-muted-foreground">
           {t("reviewCenter.stats", totalBySeverity)}
         </div>
       </div>

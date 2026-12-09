@@ -497,38 +497,38 @@ function WorkspaceToolsBar(props: {
         <button
           type="button" data-testid="workspace-zen-toggle" aria-pressed={focusMode}
           title={t("layout.focusMode.label", { defaultValue: "专注模式 (Zen)" })}
-          className="rounded-full border px-2.5 py-1 text-xs font-medium hover:bg-accent/60"
+          className="rounded-full border px-2.5 py-1 text-xs font-medium transition-colors hover:bg-accent/60 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => props.setFocusMode?.(!focusMode)}
         >
           {focusMode ? t("layout.focusMode.exit", { defaultValue: "退出专注" }) : t("layout.focusMode.enter", { defaultValue: "专注" })}
         </button>
-        {!focusMode && <><GenerateDraftButton onClick={props.onGenerateDraft} />
+        {!focusMode && <><GenerateDraftButton hasSelectedFile={Boolean(selectedFile)} onClick={props.onGenerateDraft} />
         <DraftsToggleButton pressed={deskTab === "drafts"} pendingCount={props.pendingDraftCount} onClick={() => props.setDeskTab((current) => (current === "drafts" ? null : "drafts"))} />
-        <button type="button" data-testid="workspace-desk-outline" aria-pressed={deskTab === "outline"} className="rounded border px-2 py-1 text-xs hover:bg-accent/50" onClick={() => props.setDeskTab((current) => (current === "outline" ? null : "outline"))}>
+        <button type="button" data-testid="workspace-desk-outline" aria-pressed={deskTab === "outline"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => props.setDeskTab((current) => (current === "outline" ? null : "outline"))}>
           {t("workspace.tools.outline", { defaultValue: "大纲" })}
         </button>
-        <button type="button" data-testid="workspace-desk-search" aria-pressed={deskTab === "search"} className="rounded border px-2 py-1 text-xs hover:bg-accent/50" onClick={() => props.setDeskTab((current) => (current === "search" ? null : "search"))}>
+        <button type="button" data-testid="workspace-desk-search" aria-pressed={deskTab === "search"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => props.setDeskTab((current) => (current === "search" ? null : "search"))}>
           {t("workspace.tools.search", { defaultValue: "搜索" })}
         </button>
-        <button type="button" data-testid="workspace-desk-foreshadow" aria-pressed={deskTab === "foreshadow"} className="rounded border px-2 py-1 text-xs hover:bg-accent/50" onClick={() => props.setDeskTab((current) => (current === "foreshadow" ? null : "foreshadow"))}>
+        <button type="button" data-testid="workspace-desk-foreshadow" aria-pressed={deskTab === "foreshadow"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => props.setDeskTab((current) => (current === "foreshadow" ? null : "foreshadow"))}>
           {t("workspace.tools.foreshadow", { defaultValue: "本章伏笔" })}
         </button>
         <WorkspaceMoreTools active={toolsPanel !== null}>
-        <button type="button" data-testid="workspace-tools-toggle-pdf" aria-pressed={toolsPanel === "pdf"} className="rounded border px-2 py-1 text-xs hover:bg-accent/50" onClick={() => props.setToolsPanel((current) => (current === "pdf" ? null : "pdf"))}>
+        <button type="button" data-testid="workspace-tools-toggle-pdf" aria-pressed={toolsPanel === "pdf"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground" onClick={() => props.setToolsPanel((current) => (current === "pdf" ? null : "pdf"))}>
           {t("workspace.tools.exportPdf")}
         </button>
-        <button type="button" data-testid="workspace-tools-toggle-batch" aria-pressed={toolsPanel === "batch"} className="rounded border px-2 py-1 text-xs hover:bg-accent/50" onClick={() => props.setToolsPanel((current) => (current === "batch" ? null : "batch"))}>
+        <button type="button" data-testid="workspace-tools-toggle-batch" aria-pressed={toolsPanel === "batch"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground" onClick={() => props.setToolsPanel((current) => (current === "batch" ? null : "batch"))}>
           {t("workspace.tools.batchReplace")}
         </button>
-        <button type="button" data-testid="workspace-tools-toggle-manuscript" aria-pressed={toolsPanel === "manuscript"} className="rounded border px-2 py-1 text-xs hover:bg-accent/50" onClick={() => props.setToolsPanel((current) => (current === "manuscript" ? null : "manuscript"))}>
+        <button type="button" data-testid="workspace-tools-toggle-manuscript" aria-pressed={toolsPanel === "manuscript"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground" onClick={() => props.setToolsPanel((current) => (current === "manuscript" ? null : "manuscript"))}>
           {t("workspace.tools.exportManuscript", { defaultValue: "导出书稿" })}
         </button>
-        <button type="button" data-testid="workspace-tools-toggle-campaign" className="inline-flex items-center gap-1.5 rounded border px-2 py-1 text-xs hover:bg-accent/50" onClick={props.onOpenCampaign}>
+        <button type="button" data-testid="workspace-tools-toggle-campaign" className="inline-flex items-center gap-1.5 rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50" onClick={props.onOpenCampaign}>
           <Flame className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
           <span>{t("workspace.tools.campaign", { defaultValue: "长程战役调度" })}</span>
         </button>
         </WorkspaceMoreTools></>}
-        <span className="truncate text-xs text-muted-foreground" data-testid="workspace-tools-target">
+        <span className="min-w-0 max-w-full truncate text-xs tabular-nums text-muted-foreground" data-testid="workspace-tools-target">
           {selectedFile
             ? `${chapterTitle} · ${fileName}${props.wordCountLabel ? ` · ${props.wordCountLabel}` : ""}${props.saveLabel ? ` · ${props.saveLabel}` : ""}${props.snapshotMtime ? ` · 本地快照 ${new Date(props.snapshotMtime).toLocaleString()}` : ""}`
             : t("workspace.tools.noFile")}
@@ -693,6 +693,8 @@ function useWorkspaceAdoptionRefs(projectPath: string) {
 export function WritingWorkspace() {
   const containerRef = useRef<HTMLDivElement>(null)
   const { t } = useTranslation()
+  const activeView = useWikiStore((s) => s.activeView)
+  const isTrashView = activeView === "trash"
   const chatExpanded = useWikiStore((s) => s.chatExpanded)
   const chatDockPosition = useWikiStore((s) => s.chatDockPosition)
   const focusMode = useWikiStore((s) => s.focusMode)
@@ -763,19 +765,19 @@ export function WritingWorkspace() {
 
   const saveLabel = matchedSave?.saving ? t("novel.chapter.savingAsFinal") : (matchedSave?.phase === "saved" || matchedSave?.phase === "ingested") && chapterHeader?.status === "final" ? t("novel.chapter.savedAsFinal") : chapterHeader?.statusLabel
   const batchTargets = useMemo(() => (selectedFile ? [getRelativePath(selectedFile, projectPath)] : []), [selectedFile, projectPath])
-  const showBottomChat = focusMode ? focusAiOpen : shouldShowWritingChat(chatExpanded, chatDockPosition)
-  const showRightChat = !focusMode && shouldShowRightDockChat(chatExpanded, chatDockPosition)
+  const showBottomChat = !isTrashView && (focusMode ? focusAiOpen : shouldShowWritingChat(chatExpanded, chatDockPosition))
+  const showRightChat = !isTrashView && !focusMode && shouldShowRightDockChat(chatExpanded, chatDockPosition)
   const chatLoadingText = t("common.loading", { defaultValue: "加载中..." })
 
   return (
     <div ref={containerRef} className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className={focusMode ? "flex min-w-0 flex-1 justify-center overflow-auto bg-muted/20" : "min-w-0 flex-1 overflow-hidden"}>
-          <div className={focusMode ? "w-full max-w-4xl px-6 py-4" : "h-full w-full"}>
+        <div className={focusMode && !isTrashView ? "flex min-w-0 flex-1 justify-center overflow-auto bg-muted/20" : "min-w-0 flex-1 overflow-hidden"}>
+          <div className={focusMode && !isTrashView ? "w-full max-w-4xl px-6 py-4" : "h-full w-full"}>
             <PreviewPanel adoptionRefreshToken={chapterAdoptionRefresh.token} adoptionRefreshPath={chapterAdoptionRefresh.path} writeGateRef={previewWriteGateRef} />
           </div>
         </div>
-        {!focusMode && (
+        {!focusMode && !isTrashView && (
           <WorkspaceChapterDock
             deskTab={deskTab} setDeskTab={setDeskTab} projectPath={projectPath} selectedFile={selectedFile}
             foreshadowOverdue={foreshadowOverdue} setSelectedFile={setSelectedFile} setActiveView={setActiveView}
@@ -795,14 +797,16 @@ export function WritingWorkspace() {
           />
         )}
       </div>
-      <WorkspaceToolsBar
-        t={t} projectPath={projectPath} selectedFile={selectedFile} chapterTitle={chapterTitle} fileName={fileName}
-        paragraphs={paragraphs} batchTargets={batchTargets} wordCountLabel={chapterHeader?.wordCountLabel} saveLabel={saveLabel}
-        snapshotMtime={snapshotMtime} focusMode={focusMode} setFocusMode={setFocusMode} deskTab={deskTab} setDeskTab={setDeskTab}
-        toolsPanel={toolsPanel} setToolsPanel={setToolsPanel} pendingDraftCount={pendingDraftCount}
-        foreshadowOverdue={foreshadowOverdue} onGenerateDraft={openMainControlForDraft} onOpenCampaign={() => setCampaignOpen(true)}
-      />
-      {focusMode && (
+      {!isTrashView && (
+        <WorkspaceToolsBar
+          t={t} projectPath={projectPath} selectedFile={selectedFile} chapterTitle={chapterTitle} fileName={fileName}
+          paragraphs={paragraphs} batchTargets={batchTargets} wordCountLabel={chapterHeader?.wordCountLabel} saveLabel={saveLabel}
+          snapshotMtime={snapshotMtime} focusMode={focusMode} setFocusMode={setFocusMode} deskTab={deskTab} setDeskTab={setDeskTab}
+          toolsPanel={toolsPanel} setToolsPanel={setToolsPanel} pendingDraftCount={pendingDraftCount}
+          foreshadowOverdue={foreshadowOverdue} onGenerateDraft={openMainControlForDraft} onOpenCampaign={() => setCampaignOpen(true)}
+        />
+      )}
+      {focusMode && !isTrashView && (
         <WorkspaceFocusAiStrip
           focusAiOpen={focusAiOpen}
           selectedFile={selectedFile}

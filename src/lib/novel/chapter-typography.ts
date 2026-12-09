@@ -43,6 +43,9 @@ const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/
 /** frontmatter 内的 title 行。 */
 const FRONTMATTER_TITLE_RE = /^title:[ \t]*["']?(.*?)["']?[ \t]*$/m
 
+/** frontmatter 内的 chapter_name 行（兼容章名元信息字段）。 */
+const FRONTMATTER_CHAPTER_NAME_RE = /^chapter_name:[ \t]*["']?(.*?)["']?[ \t]*$/m
+
 /**
  * 是否为「无章节名」的裸章节标签。
  * 例：`第3章` → true；`第3章 律师说没漏洞` → false；`第三章` → true。
@@ -104,6 +107,13 @@ export function readFrontmatterTitle(content: string): string | undefined {
   return match?.[1]?.trim() || undefined
 }
 
+function readFrontmatterChapterName(content: string): string | undefined {
+  const fm = content.match(FRONTMATTER_RE)
+  if (!fm) return undefined
+  const match = fm[1].match(FRONTMATTER_CHAPTER_NAME_RE)
+  return match?.[1]?.trim() || undefined
+}
+
 /** 提取正文全部 H1 文本（按出现顺序）。 */
 export function extractH1Headings(content: string): string[] {
   const body = stripFrontmatter(content)
@@ -139,13 +149,18 @@ export function stripCodeFence(text: string): string {
 
 export function resolveChapterTitle(content: string, fallback?: string): string {
   const fmTitle = readFrontmatterTitle(content)
+  const fmChapterName = readFrontmatterChapterName(content)
   const headings = extractH1Headings(content)
   const richHeading = headings.find((h) => isRichChapterTitle(h))
   const nonBareHeading = headings.find((h) => !isBareChapterLabel(h))
 
   if (fmTitle && isRichChapterTitle(fmTitle)) return fmTitle
+  if (fmChapterName && isRichChapterTitle(fmChapterName)) return fmChapterName
   if (richHeading) return richHeading
+  if (fmTitle && !isBareChapterLabel(fmTitle)) return fmTitle
+  if (fmChapterName && !isBareChapterLabel(fmChapterName)) return fmChapterName
   if (fmTitle) return fmTitle
+  if (fmChapterName) return fmChapterName
   if (nonBareHeading) return nonBareHeading
   const firstHeading = headings[0]
   if (firstHeading) return firstHeading

@@ -63,17 +63,40 @@ export function ChapterGatingProgress({ totalChapters, acknowledgedChapters }: C
 
   return (
     <div
-      className="flex flex-col gap-1.5 rounded-md border bg-muted/30 px-3 py-2 text-xs"
+      className="flex shrink-0 flex-col gap-1.5 border-b border-border/50 bg-muted/20 px-4 py-1.5 text-xs"
       data-testid="wiki-gating-progress"
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-medium text-muted-foreground">{t("wiki.gatingProgress.title")}</span>
-        <span data-testid="wiki-gating-ratio">
-          {t("wiki.gatingProgress.ratio", { passed, total, percent })}
-        </span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium text-muted-foreground">{t("wiki.gatingProgress.title")}</span>
+          <span className="tabular-nums text-foreground/90" data-testid="wiki-gating-ratio">
+            {t("wiki.gatingProgress.ratio", { passed, total, percent })}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {gates.map((g) => (
+            <span
+              key={g.key}
+              title={`${g.label}：${g.on ? t("common.on") : t("common.off")}`}
+              className={
+                g.on
+                  ? "inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-xs font-medium text-success-foreground"
+                  : "inline-flex items-center gap-1 rounded-full bg-muted-foreground/10 px-2 py-0.5 text-xs font-medium text-muted-foreground"
+              }
+              data-testid={`wiki-gating-gate-${g.key}`}
+              data-on={g.on}
+            >
+              <span
+                aria-hidden="true"
+                className={g.on ? "h-1.5 w-1.5 rounded-full bg-success" : "h-1.5 w-1.5 rounded-full bg-muted-foreground/50"}
+              />
+              {g.label}
+            </span>
+          ))}
+        </div>
       </div>
       <div
-        className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+        className="h-1 w-full overflow-hidden rounded-full bg-muted"
         role="progressbar"
         aria-label={t("wiki.gatingProgress.title")}
         aria-valuenow={percent}
@@ -82,25 +105,9 @@ export function ChapterGatingProgress({ totalChapters, acknowledgedChapters }: C
         data-testid="wiki-gating-bar"
       >
         <div
-          className="h-full rounded-full bg-primary transition-all"
+          className="h-full rounded-full bg-primary transition-[width] duration-300"
           style={{ width: `${percent}%` }}
         />
-      </div>
-      <div className="flex flex-wrap gap-1.5">
-        {gates.map((g) => (
-          <span
-            key={g.key}
-            className={
-              g.on
-                ? "rounded-full bg-success/15 px-2 py-0.5 text-xs font-medium text-success-foreground"
-                : "rounded-full bg-muted-foreground/10 px-2 py-0.5 text-xs font-medium text-muted-foreground"
-            }
-            data-testid={`wiki-gating-gate-${g.key}`}
-            data-on={g.on}
-          >
-            {g.label}
-          </span>
-        ))}
       </div>
     </div>
   )

@@ -1053,7 +1053,7 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
     )
   }
 
-  if (!store.selectedFile) {
+  if (!store.selectedFile || store.activeView === "trash") {
     return <ChapterEmptyState recentChapters={recentChapterFiles} onSelectChapter={(path) => store.setSelectedFile(path)} />
   }
 
