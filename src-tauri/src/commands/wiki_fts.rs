@@ -1,9 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde::Serialize;
 
 use crate::agent_gate_policy::metadata_is_symlink_or_reparse_point;
@@ -18,6 +19,30 @@ const SCHEMA_VERSION: &str = "1";
 const MAX_SNIPPET_CHARS: usize = 300;
 const MAX_QUERY_TOKENS: usize = 24;
 const MAX_SEARCH_LIMIT: usize = 100;
+
+static WIKI_FTS_WRITE_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn wiki_fts_lock_key(db_path: &Path) -> String {
+    let normalized = db_path.to_string_lossy().replace('\\', "/");
+    #[cfg(target_os = "windows")]
+    {
+        normalized.trim_start_matches("//?/").to_ascii_lowercase()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        normalized
+    }
+}
+
+fn wiki_fts_write_lock(db_path: &Path) -> Arc<Mutex<()>> {
+    let key = wiki_fts_lock_key(db_path);
+    let map = WIKI_FTS_WRITE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .entry(key)
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -428,9 +453,11 @@ fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, Str
         mut errors,
     } = collect_wiki_markdown_files(&root.wiki_root);
 
+    let write_lock = wiki_fts_write_lock(&db_path);
+    let _write_guard = write_lock.lock().unwrap_or_else(|p| p.into_inner());
     let mut conn = init_write_connection(&db_path)?;
     let tx = conn
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| format!("开启 wiki-fts 重建事务失败: {e}"))?;
     tx.execute_batch(
         "DROP TABLE IF EXISTS wiki_docs_fts;
@@ -502,9 +529,11 @@ fn wiki_fts_upsert_sync(
     let title = extract_markdown_title(&resolved.rel_path, &content);
     let now = unix_timestamp_secs();
 
+    let write_lock = wiki_fts_write_lock(&db_path);
+    let _write_guard = write_lock.lock().unwrap_or_else(|p| p.into_inner());
     let mut conn = init_write_connection(&db_path)?;
     let tx = conn
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| format!("开启 wiki-fts 增量更新事务失败: {e}"))?;
     ensure_schema(&tx)?;
     upsert_doc_in_tx(
@@ -537,6 +566,8 @@ fn wiki_fts_delete_sync(
 ) -> Result<WikiFtsDeleteResult, String> {
     let resolved = resolve_wiki_file_path(project_path, file_path, Access::Read)?;
     let db_path = wiki_fts_db_path(project_path, Access::Write)?;
+    let write_lock = wiki_fts_write_lock(&db_path);
+    let _write_guard = write_lock.lock().unwrap_or_else(|p| p.into_inner());
     if !db_path.is_file() {
         return Ok(WikiFtsDeleteResult {
             deleted: false,
@@ -552,7 +583,7 @@ fn wiki_fts_delete_sync(
         });
     }
     let tx = conn
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| format!("开启 wiki-fts 删除事务失败: {e}"))?;
     let deleted = delete_doc_in_tx(&tx, &resolved.rel_path)?;
     tx.commit()
@@ -1292,6 +1323,60 @@ mod w30_coverage_tests {
 
             // 删除不存在文档
             assert!(!wiki_fts_delete_sync(&proj, "QM/absent.md").unwrap().deleted);
+        });
+    }
+
+    #[test]
+    fn concurrent_rebuild_upsert_delete_do_not_hit_sqlite_busy() {
+        let tmp = TempDirGuard::new("concurrent");
+        let proj_dir = tmp.path.join("proj");
+        let qm_dir = proj_dir.join("QM");
+        fs::create_dir_all(&qm_dir).unwrap();
+        for idx in 0..8 {
+            fs::write(
+                qm_dir.join(format!("doc-{idx}.md")),
+                format!("# 文档 {idx}\n\n并发检索关键词 Token{idx}"),
+            )
+            .unwrap();
+        }
+        let proj = proj_dir.to_string_lossy().to_string();
+
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let mut handles = Vec::new();
+        for worker in 0..4 {
+            let proj_clone = proj.clone();
+            let barrier_clone = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                with_test_scope_override(false, None, || {
+                    barrier_clone.wait();
+                    for round in 0..4 {
+                        match (worker + round) % 3 {
+                            0 => {
+                                wiki_fts_rebuild_sync(&proj_clone)
+                                    .expect("concurrent rebuild should not hit SQLITE_BUSY");
+                            }
+                            1 => {
+                                wiki_fts_upsert_sync(&proj_clone, "QM/doc-0.md")
+                                    .expect("concurrent upsert should not hit SQLITE_BUSY");
+                            }
+                            _ => {
+                                wiki_fts_delete_sync(&proj_clone, "QM/doc-7.md")
+                                    .expect("concurrent delete should not hit SQLITE_BUSY");
+                            }
+                        }
+                    }
+                });
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        with_test_scope_override(false, None, || {
+            let rebuilt = wiki_fts_rebuild_sync(&proj).unwrap();
+            assert_eq!(rebuilt.indexed, 8);
+            let hits = wiki_fts_search_sync(&proj, "Token0", None).unwrap();
+            assert_eq!(hits.len(), 1);
         });
     }
 
