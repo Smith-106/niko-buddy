@@ -15,6 +15,25 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.42.2（2026-12-09）：发布门禁全绿收口正式版，汇总交付未产出资产的 v2.42.0 与 v2.42.1 全部成果并清零剩余 5 项 CI 阻断。
+    version: "2.42.2",
+    date: "2026-12-09",
+    highlights: {
+      en: [
+        "Consolidated unreleased v2.42.0 and v2.42.1 milestones into this public release (preserving immutable tags per RELEASING.md): delivers all 31 waves of full-stack quality remediation, serde_json 1.0.157 advisory fixes, and cross-platform POSIX hardening.",
+        "Reordered remote MCP endpoint SSRF validation ahead of OS credential vault lookups in mcp_remote_http for defense-in-depth and headless Linux compatibility, and aligned non-Windows backup extraction tests with fs_scope POSIX ENOTDIR fail-closed guards.",
+        "Fixed rust-coverage Linux PDFium runtime loading by downloading real pdfium-linux-x64.tgz instead of a zero-byte stub, and tuned CI-only rust-perf-gate PERF_GATE_MULTIPLIER to 2.5 for 2-vCPU runner variance while keeping local baselines unchanged.",
+        "Updated Windows desktop smoke selectors to match the accessible main landmark in AppLayout and isolated AST-heavy check-silent-catch and subprocess-heavy eval-gov-gate specs into SERIAL_SCAN_SPECS with extended timeouts under V8 coverage.",
+      ],
+      zh: [
+        "汇总正式发布未产出公开资产的 v2.42.0 与 v2.42.1 里程碑（遵循 RELEASING.md 保留既有不可变 tag）：完整面向用户交付 31 波全栈质量治理、serde_json 1.0.157 安全修复与跨平台 POSIX 加固成果。",
+        "调整 mcp_remote_http 远程 MCP 校验顺序使 SSRF 端点拦截先于系统凭据库读取（增强纵深防御并消除无头 Linux 键环报错），并对齐非 Windows 平台备份解压单测与 fs_scope POSIX ENOTDIR fail-closed 安全守卫。",
+        "修复 rust-coverage 作业改下真实 pdfium-linux-x64.tgz 替代零字节占位文件以清零 5 项 pdf_export 加载失败，并将仅限 2-vCPU CI 环境的 rust-perf-gate 倍率调整为 2.5（本地性能基线保持不变）。",
+        "将 Windows 桌面烟测主容器选择器同步为 AppLayout 无障碍 main 语义标签，并将全仓 AST 扫描的 check-silent-catch 与高子进程负载的 eval-gov-gate 纳入 SERIAL_SCAN_SPECS 串行分片且扩充 V8 覆盖率超时预算。",
+      ],
+    },
+  },
+  {
     // 2.42.1（2026-12-09）：跨平台发布门禁与安全补丁正式版，汇总交付未产出资产的 v2.42.0 全部 31 波质量治理成果并清零 6 类 CI/安全/烟测缺陷。
     version: "2.42.1",
     date: "2026-12-09",

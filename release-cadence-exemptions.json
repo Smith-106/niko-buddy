@@ -324,6 +324,15 @@
       "scope": [
         "thirty-day-stable"
       ]
+    },
+    {
+      "tag": "v2.42.2",
+      "reason": "用户于 2026-12-09 明确指令发布新版本并推送至 smith；因 v2.42.0 与 v2.42.1 在 Release CI Gate 阶段分别被安全/跨平台/桌面烟测/覆盖率超时门禁阻断且均未产出任何 GitHub Release 资产，严格遵循 RELEASING.md 禁止移动或删除已推送 tag 的原则，以 v2.42.2 向前修复（fix-forward）汇总交付 v2.42.0 全栈 31 波质量治理、v2.42.1 安全与 POSIX 加固及剩余 5 项 CI 收口修复（mcp_remote_http SSRF 前置、backup POSIX ENOTDIR 测试对齐、rust-coverage 真实 PDFium、rust-perf-gate CI 倍率、desktop-smoke main 选择器与 coverage-gate 串行扫描超时）。规则事实（UTC 2026-12-09）：v2.42.0 与 v2.42.1 均未形成已发布 Release，上一已发布正式版仍为 v2.41.0（UTC 2026-12-04T21:14:30Z，ISO 周 2026-11-30），v2.42.2 为 UTC 2026-12-09 当日及 ISO 周 2026-12-07 唯一已发布正式版，仅触发 thirty-day-stable 节奏豁免。",
+      "approvedBy": "user",
+      "approvedAt": "2026-12-09",
+      "scope": [
+        "thirty-day-stable"
+      ]
     }
   ]
 }

@@ -7,6 +7,24 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.42.2] - 2026-12-09
+
+> 发布门禁全绿收口正式版：汇总交付因 `Release CI Gate` 阻断未产生公开资产的 `v2.42.0` 与 `v2.42.1`（保留既有不可变 tag），清零其余 5 项跨平台 Rust/覆盖率/性能/桌面冒烟 CI 阻断，使自 `v2.41.0` 以来累计 31 波全栈质量治理与跨平台加固成果完整面向用户发布。
+
+### Changed
+
+- **汇总正式发布 `v2.42.0` + `v2.42.1` 全栈质量治理与跨平台安全加固交付**：严格遵守 `RELEASING.md` 不移动或删除已推送 tag 的铁律，以 `v2.42.2` 向前修复合并交付 `v2.42.0`（31 波全栈质量治理、第 10 轮盲审 10/10 维度双精度 `>= 9.0`）与 `v2.42.1`（`serde_json 1.0.157` 安全升级、POSIX `process_tree` 与 `test-vault-stub`）全部内容。
+
+### Fixed
+
+- **加固远程 MCP SSRF 前置校验与跨平台备份测试对齐**：
+  - `src-tauri/src/mcp_remote_http.rs` 在 `send_plan_outcome` 中将 `validate_remote_endpoint_with_policy` 提前至 `read_vault_token` 之前，既避免向 SSRF 拦截地址提前拉取系统凭据库（纵深防御），也消除无头 Ubuntu runner 上 `send_plan_blocks_ssrf_targets_by_default` 的 OS Keyring 访问错误。
+  - `src-tauri/src/commands/backup.rs` 保留 `fs_scope.rs` 对 POSIX `ENOTDIR` 的 `STD-006` fail-closed 安全不变量，在非 Windows 平台的 `extract_dir_from_zip_filesystem_and_deflate_error_paths` 用例中显式兼容 `FS_SCOPE_DENIED`。
+- **修复 `rust-coverage` 真实 PDFium 运行时与 `rust-perf-gate` CI 虚拟机容差**：`.github/workflows/checks.yml` 的 `rust-coverage` 作业改为下载真实 `pdfium-linux-x64.tgz`（与 `ci.yml` 对齐，清零 5 项 `pdf_export` 动态库加载失败）；将 `rust-perf-gate` 仅限 2-vCPU CI 环境的 `PERF_GATE_MULTIPLIER` 由 `1.5` 调整至 `2.5`（本地 `scripts/perf-gate-baseline.json` 保持严格不变）。
+- **对齐 Windows 桌面烟测 `<main>` 语义化容器与消除 `coverage-gate` V8 插桩超时**：
+  - `scripts/tauri-desktop-smoke.mjs` 将 4 处主内容区选择器由旧 `div.min-w-0.flex-1` 更新为 W31 无障碍升级后的 `main.min-w-0.flex-1`，消除 DESKTOP-E2E-12 视图遍历超时。
+  - 将全仓 AST 扫描型 `scripts/check-silent-catch.spec.mjs` 与子进程密集型 `scripts/eval-gov-gate.spec.mjs` 纳入 `scripts/run-coverage.mjs` 的 `SERIAL_SCAN_SPECS` 串行分片，并为重型全仓扫描用例补充充裕显式超时预算。
+
 ## [2.42.1] - 2026-12-09
 
 > 跨平台发布门禁收口与安全补丁正式版：汇总交付因 `Release CI Gate` 阻断未产生公开资产的 `v2.42.0`（保留既有不可变 `v2.42.0` tag），并一次性清零 6 类安全漏洞、跨平台 Rust CI、无头集成测试与 Windows 桌面冒烟缺陷，使 `v2.42.0` 全栈 31 波质量治理成果正式面向用户发布。

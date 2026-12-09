@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.42.1-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.42.2-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License" />
 </p>
@@ -23,14 +23,14 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.42.1（2026-12-09 发布，当前主干版本）
+## v2.42.2（2026-12-09 发布，当前主干版本）
 
-**当前主干版本（2026-12-09 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.42.1_windows_X64.exe`、便携版 `niko-buddy_2.42.1_windows_X64_portable.zip`）。
+**当前主干版本（2026-12-09 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.42.2_windows_X64.exe`、便携版 `niko-buddy_2.42.2_windows_X64_portable.zip`）。
 
-- 汇总正式发布未产出公开资产的 v2.42.0 里程碑（保留既有不可变 v2.42.0 tag）：面向用户完整交付自 v2.41.0 以来 96 个提交的 31 波全栈质量治理成果，涵盖安全与凭据库加固、核心巨型模块拆解、MCP 2025-06-18 互通、检索治理、i18n/WCAG 无障碍深化与 TS/Rust 双栈覆盖率棘轮。
-- 将 serde_json 由 1.0.149 升级至 1.0.157，清零 RUSTSEC-2026-0649、RUSTSEC-2026-0650 与 RUSTSEC-2026-0659 三项 Rust 安全公告。
-- 修复 Unix 与 macOS 跨平台 Rust 运行时与 CI 缺陷：process_tree 改用直接 POSIX kill/getpgid 并补齐进程组隔离护栏以规避 procps kill 解析风险，agent_gate_policy 兼容普通文件父路径 ENOTDIR 而不削弱符号链接防护，vectorstore_ann 分离 Windows UNC 断言，并清除 3 处 Linux clippy 未使用导入。
-- 加固无头 CI 集成测试与 Windows 桌面冒烟校验：新增仅限测试期的 test-vault-stub 特性（生产发布构建绝不启用）适配无 D-Bus 的 Linux runner，更新桌面冒烟校验严格 opt-in 遥测默认关闭及 false -> true -> false 持久化往返，并为 eval-gov-gate 高负载子进程用例设置 60 秒显式超时。
+- 汇总正式发布未产出公开资产的 v2.42.0 与 v2.42.1 里程碑（遵循 RELEASING.md 保留既有不可变 tag）：完整面向用户交付 31 波全栈质量治理、serde_json 1.0.157 安全修复与跨平台 POSIX 加固成果。
+- 调整 mcp_remote_http 远程 MCP 校验顺序使 SSRF 端点拦截先于系统凭据库读取（增强纵深防御并消除无头 Linux 键环报错），并对齐非 Windows 平台备份解压单测与 fs_scope POSIX ENOTDIR fail-closed 安全守卫。
+- 修复 rust-coverage 作业改下真实 pdfium-linux-x64.tgz 替代零字节占位文件以清零 5 项 pdf_export 加载失败，并将仅限 2-vCPU CI 环境的 rust-perf-gate 倍率调整为 2.5（本地性能基线保持不变）。
+- 将 Windows 桌面烟测主容器选择器同步为 AppLayout 无障碍 main 语义标签，并将全仓 AST 扫描的 check-silent-catch 与高子进程负载的 eval-gov-gate 纳入 SERIAL_SCAN_SPECS 串行分片且扩充 V8 覆盖率超时预算。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**
