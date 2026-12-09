@@ -15,7 +15,7 @@ import {
 } from "@/commands/file-sync"
 import { getFileSyncStorePort, getWikiStorePort } from "@/lib/novel/host-port"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { resolveDefaultModel } from "@/lib/novel"
 import type { WikiProject } from "@/types/wiki"
 import type { SourceWatchConfig } from "@/stores/wiki-store"
@@ -36,35 +36,81 @@ let pendingPaths = new Set<string>()
 let pendingTasks = new Map<string, FileChangeTask>()
 let activeWatchConfig = normalizeSourceWatchConfig()
 
+async function teardownProjectFileSync(): Promise<void> {
+  unlistenQueue?.(); unlistenChanged?.()
+  unlistenQueue = null; unlistenChanged = null
+  if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null }
+  pendingPaths.clear(); pendingTasks.clear()
+  getFileSyncStorePort().getState().clear()
+  try { await stopProjectFileWatcher() } catch { /* stale watcher */ }
+}
+
 export async function startProjectFileSync(
   project: WikiProject,
   sourceWatchConfig?: SourceWatchConfig,
 ): Promise<void> {
-  await stopProjectFileSync()
   const seq = ++startSeq
+  await teardownProjectFileSync()
+  if (seq !== startSeq || project.id !== getWikiStorePort().getState().project?.id) return
   activeWatchConfig = normalizeSourceWatchConfig(sourceWatchConfig)
   getFileSyncStorePort().getState().setRunning(true)
   getFileSyncStorePort().getState().setLastError(null)
 
-  unlistenQueue = await listen<FileSyncPayload>("file-sync://queue-updated", (event) => {
-    if (event.payload.projectId !== getWikiStorePort().getState().project?.id) return
-    getFileSyncStorePort().getState().setTasks(event.payload.tasks)
-  })
-
-  unlistenChanged = await listen<FileSyncPayload>("file-sync://changed", (event) => {
-    const current = getWikiStorePort().getState().project
-    if (!current || event.payload.projectId !== current.id) return
-    scheduleRefresh(event.payload.tasks)
-  })
+  let nextUnlistenQueue: UnlistenFn | null = null
+  let nextUnlistenChanged: UnlistenFn | null = null
+  const releaseLocalListeners = () => {
+    if (nextUnlistenQueue) {
+      if (unlistenQueue === nextUnlistenQueue) unlistenQueue = null
+      nextUnlistenQueue()
+      nextUnlistenQueue = null
+    }
+    if (nextUnlistenChanged) {
+      if (unlistenChanged === nextUnlistenChanged) unlistenChanged = null
+      nextUnlistenChanged()
+      nextUnlistenChanged = null
+    }
+  }
+  const isCurrentStart = () =>
+    seq === startSeq && project.id === getWikiStorePort().getState().project?.id
 
   try {
+    nextUnlistenQueue = await listen<FileSyncPayload>("file-sync://queue-updated", (event) => {
+      if (event.payload.projectId !== getWikiStorePort().getState().project?.id) return
+      getFileSyncStorePort().getState().setTasks(event.payload.tasks)
+    })
+    if (!isCurrentStart()) {
+      releaseLocalListeners()
+      return
+    }
+
+    nextUnlistenChanged = await listen<FileSyncPayload>("file-sync://changed", (event) => {
+      const current = getWikiStorePort().getState().project
+      if (!current || event.payload.projectId !== current.id) return
+      scheduleRefresh(event.payload.tasks)
+    })
+    if (!isCurrentStart()) {
+      releaseLocalListeners()
+      return
+    }
+
+    unlistenQueue = nextUnlistenQueue
+    unlistenChanged = nextUnlistenChanged
+
     const queue = await startProjectFileWatcher(project.id, normalizePath(project.path), activeWatchConfig)
-    if (seq !== startSeq || project.id !== getWikiStorePort().getState().project?.id) return
+    if (!isCurrentStart()) {
+      releaseLocalListeners()
+      const currentProject = getWikiStorePort().getState().project
+      if (seq === startSeq || !currentProject) {
+        await stopProjectFileWatcher().catch((stopErr) => {
+          logger.warn("file-sync", "stop stale watcher after race failed", { error: toErrorMessage(stopErr) })
+        })
+      }
+      return
+    }
     getFileSyncStorePort().getState().setTasks(queue.tasks)
   } catch (err) {
-    unlistenQueue?.(); unlistenChanged?.()
-    unlistenQueue = null; unlistenChanged = null
-    getFileSyncStorePort().getState().setLastError(String(err))
+    releaseLocalListeners()
+    if (seq === startSeq) getFileSyncStorePort().getState().setLastError(String(err))
     throw err
   } finally {
     if (seq === startSeq) getFileSyncStorePort().getState().setRunning(false)
@@ -73,12 +119,7 @@ export async function startProjectFileSync(
 
 export async function stopProjectFileSync(): Promise<void> {
   startSeq++
-  unlistenQueue?.(); unlistenChanged?.()
-  unlistenQueue = null; unlistenChanged = null
-  if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null }
-  pendingPaths.clear(); pendingTasks.clear()
-  getFileSyncStorePort().getState().clear()
-  try { await stopProjectFileWatcher() } catch { /* stale watcher */ }
+  await teardownProjectFileSync()
 }
 
 export async function rescanProjectFileSync(
@@ -114,7 +155,9 @@ function scheduleRefresh(tasks: FileChangeTask[]): void {
     const paths = [...pendingPaths]
     const tasks = [...pendingTasks.values()]
     pendingPaths.clear(); pendingTasks.clear()
-    void processBatch(project, paths, tasks)
+    void processBatch(project, paths, tasks).catch((err) => {
+      logger.warn("file-sync", "scheduled processBatch failed", { error: toErrorMessage(err) })
+    })
   }, 250)
 }
 
@@ -126,12 +169,15 @@ async function processBatch(project: WikiProject, paths: string[], tasks: FileCh
 
 async function refreshTree(project: WikiProject, relativePaths: string[]): Promise<void> {
   const pp = normalizePath(project.path)
-  const store = getWikiStorePort().getState()
+  if (getWikiStorePort().getState().project?.id !== project.id) return
   try {
     const tree = await listDirectory(pp)
+    if (getWikiStorePort().getState().project?.id !== project.id) return
     getWikiStorePort().getState().setFileTree(tree)
   } catch (err) { console.warn("[file-sync] failed to refresh file tree:", err) }
 
+  const store = getWikiStorePort().getState()
+  if (store.project?.id !== project.id) return
   store.bumpDataVersion()
 
   const selected = store.selectedFile ? normalizePath(store.selectedFile) : null
@@ -142,15 +188,19 @@ async function refreshTree(project: WikiProject, relativePaths: string[]): Promi
 
   try {
     const content = await readFile(selected)
-    const current = getWikiStorePort().getState().fileContent
+    const latest = getWikiStorePort().getState()
+    if (latest.project?.id !== project.id) return
+    const current = latest.fileContent
     if (current && current !== content) {
       console.warn("[file-sync] 检测到编辑器有未保存内容，跳过文件刷新:", selected)
       return
     }
-    getWikiStorePort().getState().setFileContent(content)
+    latest.setFileContent(content)
   } catch {
-    getWikiStorePort().getState().setSelectedFile(null)
-    getWikiStorePort().getState().setFileContent("")
+    const latest = getWikiStorePort().getState()
+    if (latest.project?.id !== project.id) return
+    latest.setSelectedFile(null)
+    latest.setFileContent("")
   }
 }
 

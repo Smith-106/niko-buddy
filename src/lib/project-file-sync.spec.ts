@@ -217,6 +217,7 @@ describe("startProjectFileSync", () => {
     const gate = deferred<{ version: number; tasks: unknown[] }>()
     mocks.startProjectFileWatcher.mockReturnValueOnce(gate.promise)
     const first = startProjectFileSync(project)
+    await vi.waitFor(() => expect(mocks.startProjectFileWatcher).toHaveBeenCalledTimes(1))
     // second start increments startSeq and completes immediately
     await startProjectFileSync(project)
     gate.resolve({ version: 1, tasks: [task({ id: "stale" })] })
@@ -613,6 +614,51 @@ describe("cleanupDeleted", () => {
     mocks.rescanProjectFiles.mockResolvedValue({ queue: { version: 1, tasks: changed }, changedTasks: changed })
     await rescanProjectFileSync(project)
     expect(mocks.cleanupDeletedWikiPages).toHaveBeenCalledWith("/proj", ["WIKI/UPPER.MD"])
+  })
+})
+
+describe("AUD-R09 race hardening", () => {
+  it("cleans up leaked listener when stopProjectFileSync races with first await listen", async () => {
+    const listenGate = deferred<() => void>()
+    const leakedUnlisten = vi.fn()
+    mocks.listen.mockReturnValueOnce(listenGate.promise)
+    const starting = startProjectFileSync(project)
+    await vi.waitFor(() => expect(mocks.listen).toHaveBeenCalledTimes(1))
+    await stopProjectFileSync()
+    listenGate.resolve(leakedUnlisten)
+    await starting
+    expect(leakedUnlisten).toHaveBeenCalledTimes(1)
+    expect(mocks.startProjectFileWatcher).not.toHaveBeenCalled()
+  })
+
+  it("unlistens and stops backend watcher when active project switches mid-start", async () => {
+    const gate = deferred<{ version: number; tasks: unknown[] }>()
+    const qUnlisten = vi.fn()
+    const cUnlisten = vi.fn()
+    mocks.listen.mockResolvedValueOnce(qUnlisten).mockResolvedValueOnce(cUnlisten)
+    mocks.startProjectFileWatcher.mockReturnValueOnce(gate.promise)
+    mocks.stopProjectFileWatcher.mockClear()
+
+    const starting = startProjectFileSync(project)
+    await vi.waitFor(() => expect(mocks.startProjectFileWatcher).toHaveBeenCalledTimes(1))
+    wikiStore.project = { id: "other", name: "O", path: "/other" }
+    gate.resolve({ version: 1, tasks: [task()] })
+    await starting
+
+    expect(qUnlisten).toHaveBeenCalledTimes(1)
+    expect(cUnlisten).toHaveBeenCalledTimes(1)
+    expect(mocks.stopProjectFileWatcher).toHaveBeenCalledTimes(2) // initial teardown + race cleanup stop
+  })
+
+  it("does not overwrite new project file tree when stale listDirectory resolves late", async () => {
+    const dirGate = deferred<unknown[]>()
+    mocks.listDirectory.mockReturnValueOnce(dirGate.promise)
+    const rescan = rescanProjectFileSync(project)
+    wikiStore.project = { id: "other", name: "O", path: "/other" }
+    dirGate.resolve([{ name: "stale.md", path: "/proj/stale.md", is_dir: false }])
+    await rescan
+    expect(wikiStore.setFileTree).not.toHaveBeenCalled()
+    expect(wikiStore.bumpDataVersion).not.toHaveBeenCalled()
   })
 })
 
