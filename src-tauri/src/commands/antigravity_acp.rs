@@ -68,8 +68,10 @@ use super::antigravity_acp_types::{AcpRpcError, DEFAULT_ACP_SLOT};
 use super::antigravity_acp_resilience::clear_slot_exit_guard_if_epoch as clear_exit_guard_if_epoch;
 #[cfg(test)]
 use super::local_cli_config::ensure_cli_workspace_dir;
+#[cfg(all(test, windows))]
+use super::process_tree;
 #[cfg(test)]
-use super::process_tree::{self, ProcessTree};
+use super::process_tree::ProcessTree;
 #[cfg(test)]
 use super::{
     antigravity_acp_demux::*, antigravity_acp_protocol::*, antigravity_acp_resilience::*,

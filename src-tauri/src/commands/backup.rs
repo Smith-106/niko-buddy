@@ -1129,17 +1129,18 @@ pub async fn import_backup(
             }
         })??;
 
-        // Re-hydrate the in-memory plugin-store so the app doesn't revert to
-        // the old state on next shutdown.
-        if let Some(ref app_state_json) = result.app_state {
-            restore_app_state_via_store(&app, app_state_json)?;
-        }
-
-        // 恢复后失效受影响项目的内存 Canon revision / 检索缓存 / LanceDB 句柄（含部分失败场景）。
+        // 恢复落盘后立即失效受影响项目的内存 Canon revision / 检索缓存 / LanceDB 句柄，
+        // 避免后续 plugin-store 写回失败触发早退时残留旧态。
         if let Some(canon_state) = app.try_state::<crate::canon::commands::CanonCommandState>() {
             for proj in result.projects.iter().filter(|p| !p.path.trim().is_empty()) {
                 canon_state.invalidate_project(&proj.path);
             }
+        }
+
+        // Re-hydrate the in-memory plugin-store so the app doesn't revert to
+        // the old state on next shutdown.
+        if let Some(ref app_state_json) = result.app_state {
+            restore_app_state_via_store(&app, app_state_json)?;
         }
 
         Ok(result)

@@ -9,7 +9,7 @@ import { listDirectory, readFile } from "@/commands/fs"
 import { flattenMdFiles } from "@/lib/novel/chapter"
 import { getOutlineThrillSoftGateRuntimeStatus, isThrillSoftGateAcknowledged, thrilAckChapterKey, THRILL_CHECKPOINT_LABELS, THRILL_CHECKPOINT_ORDER } from "@/lib/novel/director"
 import { formatMeasurementFingerprintSummary } from "@/lib/novel/pipeline"
-import { SIX_REVIEW_DIMENSIONS, SIX_REVIEW_DIMENSION_ORDER, summarizeScoringModels } from "@/lib/novel/review"
+import { SIX_REVIEW_DIMENSION_ORDER, summarizeScoringModels } from "@/lib/novel/review"
 import type { ThrillCheckStatus } from "@/lib/novel/director"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { PanelHeaderWithHelp } from "@/components/layout/panel-header-with-help"
@@ -428,7 +428,7 @@ export function ReviewCenterSidebarPanel() {
                       <span className="rounded bg-muted px-1.5 py-0.5 text-xs">{dimensionCounts[dim.key]}</span>
                     )}
                     {(reviewRun?.running && reviewRun.activeDimension === dim.key) && (
-                      <span className="text-xs text-primary">{SIX_REVIEW_DIMENSIONS[dim.key].label}</span>
+                      <span className="text-xs text-primary">{t(dim.labelKey)}</span>
                     )}
                   </div>
                 </button>
@@ -458,7 +458,7 @@ export function ReviewCenterSidebarPanel() {
                       <span className="rounded bg-muted px-1.5 py-0.5 text-xs">{dimensionCounts[dim.key]}</span>
                     )}
                     {(reviewRun?.running && reviewRun.activeDimension === dim.key) && (
-                      <span className="text-xs text-primary">{SIX_REVIEW_DIMENSIONS[dim.key].label}</span>
+                      <span className="text-xs text-primary">{t(dim.labelKey)}</span>
                     )}
                   </div>
                 </button>

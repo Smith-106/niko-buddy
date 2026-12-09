@@ -98,14 +98,6 @@ vi.mock("@/lib/novel/dimension-review-adapter", async (importOriginal) => {
   return {
     ...actual,
       SIX_REVIEW_DIMENSION_ORDER: ["consistency", "character", "continuity", "thrill", "pacing", "pull"],
-      SIX_REVIEW_DIMENSIONS: {
-        consistency: { key: "consistency", label: "一致性" },
-        character: { key: "character", label: "人物" },
-        continuity: { key: "continuity", label: "连续性" },
-        thrill: { key: "thrill", label: "张力" },
-        pacing: { key: "pacing", label: "节奏" },
-        pull: { key: "pull", label: "吸引力" },
-      },
     
   }
 })
@@ -343,8 +335,10 @@ describe("ReviewCenterSidebarPanel", () => {
     const dimButtons = screen.getAllByRole("button", { name: /设定自治|人设一致|叙事衔接|爽感密度|节奏张力|追读引力/ })
     const badgeCount = dimButtons.filter((b) => within(b).queryByText("1")).length
     expect(badgeCount).toBe(4)
-    // 运行中维度标签
-    expect(screen.getByText("一致性")).toBeInTheDocument()
+    // 运行中维度标签复用本地化 reviewCenter.dimension.* 键（不再读取 SIX_REVIEW_DIMENSIONS 硬编码中文）
+    const consistencyBtn = screen.getByRole("button", { name: /设定自治/ })
+    expect(within(consistencyBtn).getAllByText("设定自治")).toHaveLength(2)
+    expect(consistencyBtn.querySelector("span.text-primary")?.textContent).toBe("设定自治")
     expect(mocks.t).toHaveBeenCalledWith("reviewCenter.stats", {
       // findings-2 W-08：blocking 此前声明后从不累加（恒为 0）；
       // 现按 P0 门控口径统计 consistency 维度的 error 级问题 → 本 fixture 为 1。
@@ -361,7 +355,8 @@ describe("ReviewCenterSidebarPanel", () => {
     const view = await renderPanel()
     const thrillBtn = screen.getByRole("button", { name: /爽感密度/ })
     expect(thrillBtn.className).toContain("qm-selected")
-    expect(screen.getByText("张力")).toBeInTheDocument()
+    expect(within(thrillBtn).getAllByText("爽感密度")).toHaveLength(2)
+    expect(thrillBtn.querySelector("span.text-primary")?.textContent).toBe("爽感密度")
     view.unmount()
   })
 
