@@ -373,6 +373,45 @@ describe("sanitizeMermaidSvg", () => {
     }
   })
 
+  it("AUD-S09: scopes SVG <style> selectors to root SVG id and blocks global CSS leakage", () => {
+    const input = [
+      '<svg xmlns="http://www.w3.org/2000/svg" id="mermaid-42">',
+      "<style>",
+      "body { display: none; }",
+      ".btn, h1 { color: red; }",
+      "#mermaid-42 .edge { stroke: #333; }",
+      "#mermaid-42-spoof .x { opacity: 0; }",
+      "@media (prefers-color-scheme: dark) { .node { fill: #111; } }",
+      "@keyframes dash { from { stroke-dashoffset: 10; } to { stroke-dashoffset: 0; } }",
+      "@font-face { font-family: evil; }",
+      "</style>",
+      "<g><text>Scoped</text></g>",
+      "</svg>",
+    ].join("")
+
+    const clean = sanitizeMermaidSvg(input)
+    expect(clean).toContain("#mermaid-42 body { display: none; }")
+    expect(clean).toContain("#mermaid-42 .btn, #mermaid-42 h1 { color: red; }")
+    expect(clean).toContain("#mermaid-42 .edge { stroke: #333; }")
+    expect(clean).toContain("#mermaid-42 #mermaid-42-spoof .x { opacity: 0; }")
+    expect(clean).toContain("@media (prefers-color-scheme: dark) { #mermaid-42 .node { fill: #111; } }")
+    expect(clean).toContain("@keyframes dash { from { stroke-dashoffset: 10; } to { stroke-dashoffset: 0; } }")
+    expect(clean).not.toContain("@font-face")
+  })
+
+  it("AUD-S09: assigns safe deterministic scope id when SVG id is missing or unsafe, and drops malformed <style>", () => {
+    const noId = '<svg xmlns="http://www.w3.org/2000/svg" id="bad id!"><style>.node { fill: #fff; }</style><text>Ok</text></svg>'
+    const cleanNoId = sanitizeMermaidSvg(noId)
+    const idMatch = cleanNoId.match(/id="(mermaid-svg-[a-z0-9]+)"/)
+    expect(idMatch).not.toBeNull()
+    expect(cleanNoId).toContain(`#${idMatch![1]} .node { fill: #fff; }`)
+
+    const malformed = '<svg xmlns="http://www.w3.org/2000/svg" id="m1"><style>.a { color: red } }</style><text>Safe</text></svg>'
+    const cleanMalformed = sanitizeMermaidSvg(malformed)
+    expect(cleanMalformed).toContain("Safe")
+    expect(cleanMalformed).not.toContain("<style")
+  })
+
   it("MermaidDiagram renders error state when sanitized SVG is empty", async () => {
     mocks.render.mockResolvedValueOnce({ svg: "<div>not-svg</div>" })
     renderDiagram()

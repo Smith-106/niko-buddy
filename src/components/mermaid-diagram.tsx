@@ -111,11 +111,174 @@ const ALLOWED_SVG_ATTRS = new Set([
 ])
 
 const FRAGMENT_HREF_RE = /^#[a-zA-Z0-9_.:-]+$/
+const SAFE_SVG_ID_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/
 const CSS_DANGEROUS_RE =
   /(?:<|\\|\/\*|\*\/|@import|@charset|image-set\s*\(|javascript\s*:|vbscript\s*:|expression\s*\(|behavior\s*:|-moz-binding)/i
 const CSS_URL_OPEN_RE = /url\s*\(/gi
 const CSS_URL_RE = /url\s*\(\s*([^)]*?)\s*\)/gi
 const SAFE_URL_FRAGMENT_RE = /^['"]?#[a-zA-Z0-9_.:-]+['"]?$/
+const ALLOWED_NESTED_AT_RULES = new Set(["media", "supports"])
+const ALLOWED_RAW_AT_RULES = new Set(["keyframes", "-webkit-keyframes"])
+
+function hashSvgScope(input: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return `mermaid-svg-${(h >>> 0).toString(36)}`
+}
+
+function ensureSafeSvgScopeId(root: Element, rawSvg: string): string {
+  const existing = root.getAttribute("id")?.trim() ?? ""
+  if (SAFE_SVG_ID_RE.test(existing)) {
+    return existing
+  }
+  const generated = hashSvgScope(rawSvg)
+  root.setAttribute("id", generated)
+  return generated
+}
+
+function splitCssSelectorList(selectorList: string): string[] | null {
+  const parts: string[] = []
+  let start = 0
+  let parenDepth = 0
+  let bracketDepth = 0
+  let quote: string | null = null
+  for (let i = 0; i < selectorList.length; i += 1) {
+    const ch = selectorList[i]
+    if (quote) {
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+    } else if (ch === "(") {
+      parenDepth += 1
+    } else if (ch === ")") {
+      if (parenDepth === 0) return null
+      parenDepth -= 1
+    } else if (ch === "[") {
+      bracketDepth += 1
+    } else if (ch === "]") {
+      if (bracketDepth === 0) return null
+      bracketDepth -= 1
+    } else if (ch === "," && parenDepth === 0 && bracketDepth === 0) {
+      parts.push(selectorList.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  if (quote || parenDepth !== 0 || bracketDepth !== 0) return null
+  parts.push(selectorList.slice(start).trim())
+  return parts.filter(Boolean)
+}
+
+function scopeSingleSelector(selector: string, scopeId: string): string | null {
+  if (!selector || /[;@{}]/.test(selector)) return null
+  const scopePrefix = `#${scopeId}`
+  if (selector.startsWith(scopePrefix)) {
+    const next = selector[scopePrefix.length]
+    if (!next || /[\s.:[>+~]/.test(next)) {
+      return selector
+    }
+  }
+  if (/^svg$/i.test(selector)) {
+    return scopePrefix
+  }
+  if (/^svg(?=[\s.:[>+~])/i.test(selector)) {
+    return `${scopePrefix}${selector.slice(3)}`
+  }
+  return `${scopePrefix} ${selector}`
+}
+
+function findMatchingBrace(css: string, openIndex: number): number {
+  let depth = 0
+  let quote: string | null = null
+  for (let i = openIndex; i < css.length; i += 1) {
+    const ch = css[i]
+    if (quote) {
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+    } else if (ch === "{") {
+      depth += 1
+    } else if (ch === "}") {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function scopeCssRules(css: string, scopeId: string, depth = 0): string | null {
+  if (depth > 4) return null
+  const scopedChunks: string[] = []
+  let i = 0
+  const len = css.length
+
+  while (i < len) {
+    while (i < len && /\s/.test(css[i])) i += 1
+    if (i >= len) break
+    if (css[i] === "}") return null
+
+    let quote: string | null = null
+    let cursor = i
+    while (cursor < len) {
+      const ch = css[cursor]
+      if (quote) {
+        if (ch === quote) quote = null
+      } else if (ch === "'" || ch === '"') {
+        quote = ch
+      } else if (ch === "{" || ch === ";" || ch === "}") {
+        break
+      }
+      cursor += 1
+    }
+    if (quote || cursor >= len || css[cursor] === "}") return null
+
+    const prelude = css.slice(i, cursor).trim()
+    if (css[cursor] === ";") {
+      // 仅允许丢弃非块级未知 @ 规则（如 @namespace），拒绝裸声明或非法语法
+      if (!prelude.startsWith("@")) return null
+      i = cursor + 1
+      continue
+    }
+
+    const closeIndex = findMatchingBrace(css, cursor)
+    if (closeIndex < 0) return null
+    const body = css.slice(cursor + 1, closeIndex)
+    i = closeIndex + 1
+
+    if (!prelude) return null
+    if (prelude.startsWith("@")) {
+      const atName = prelude.slice(1).match(/^[a-zA-Z-]+/)?.[0]?.toLowerCase() ?? ""
+      if (ALLOWED_NESTED_AT_RULES.has(atName)) {
+        const inner = scopeCssRules(body, scopeId, depth + 1)
+        if (inner === null) return null
+        if (inner) scopedChunks.push(`${prelude} { ${inner} }`)
+      } else if (ALLOWED_RAW_AT_RULES.has(atName)) {
+        scopedChunks.push(`${prelude} {${body}}`)
+      }
+      continue
+    }
+
+    // 普通规则体内不允许嵌套花括号，防止非标准 CSS 嵌套逃逸作用域
+    if (/[{}]/.test(body)) return null
+    const selectors = splitCssSelectorList(prelude)
+    if (!selectors || selectors.length === 0) return null
+    const scopedSelectors: string[] = []
+    for (const sel of selectors) {
+      const scoped = scopeSingleSelector(sel, scopeId)
+      if (!scoped) return null
+      scopedSelectors.push(scoped)
+    }
+    scopedChunks.push(`${scopedSelectors.join(", ")} {${body}}`)
+  }
+
+  return scopedChunks.join(" ")
+}
 
 function hasSafeCssUrls(value: string): boolean {
   if (CSS_DANGEROUS_RE.test(value)) return false
@@ -133,7 +296,7 @@ function hasSafeCssUrls(value: string): boolean {
   return matchedCount === openCount
 }
 
-function sanitizeStyleElement(parent: Element, el: Element): void {
+function sanitizeStyleElement(parent: Element, el: Element, scopeId: string): void {
   const childNodes = Array.from(el.childNodes)
   const textParts: string[] = []
   for (const child of childNodes) {
@@ -154,17 +317,22 @@ function sanitizeStyleElement(parent: Element, el: Element): void {
     parent.removeChild(el)
     return
   }
+  const scopedCss = scopeCssRules(css, scopeId)
+  if (scopedCss === null) {
+    parent.removeChild(el)
+    return
+  }
   for (const attr of Array.from(el.attributes)) {
     const attrName = attr.name.toLowerCase()
     if (attrName !== "id" && attrName !== "class") {
       el.removeAttribute(attr.name)
     }
   }
-  // 展平为单一纯文本节点，彻底消除多节点/CDATA 拼接歧义
-  el.textContent = css
+  // 展平为单一纯文本节点并限定全部选择器作用域到当前根 SVG，防止样式泄漏到宿主 DOM
+  el.textContent = scopedCss
 }
 
-function sanitizeElementTree(node: Element): void {
+function sanitizeElementTree(node: Element, scopeId: string): void {
   const children = Array.from(node.childNodes)
   for (const child of children) {
     // 仅允许元素节点（1）与纯文本节点（3）；一律移除 CDATA（4）、PI（7）、Comment（8）及其他节点
@@ -185,11 +353,11 @@ function sanitizeElementTree(node: Element): void {
       continue
     }
     if (tag === "style") {
-      sanitizeStyleElement(node, el)
+      sanitizeStyleElement(node, el, scopeId)
       continue
     }
     sanitizeElementAttributes(el, tag, false)
-    sanitizeElementTree(el)
+    sanitizeElementTree(el, scopeId)
   }
 }
 
@@ -261,7 +429,8 @@ export function sanitizeMermaidSvg(rawSvg: string): string {
   }
 
   sanitizeElementAttributes(root, "svg", true)
-  sanitizeElementTree(root)
+  const scopeId = ensureSafeSvgScopeId(root, rawSvg)
+  sanitizeElementTree(root, scopeId)
   return new XMLSerializer().serializeToString(root)
 }
 
