@@ -302,6 +302,23 @@ fn assert_startup_hard_rules() {
         .unwrap_or_else(|v| panic!("[write_authority] hard rule violation at startup: {v}"));
 }
 
+#[cfg(not(target_os = "macos"))]
+static EXIT_CONFIRM_OPEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(not(target_os = "macos"))]
+fn try_acquire_exit_confirm() -> bool {
+    use std::sync::atomic::Ordering;
+    EXIT_CONFIRM_OPEN
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn release_exit_confirm() {
+    EXIT_CONFIRM_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
 fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         #[cfg(target_os = "macos")]
@@ -313,22 +330,23 @@ fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         #[cfg(not(target_os = "macos"))]
         {
             use tauri::Manager;
+            use tauri_plugin_dialog::DialogExt;
             api.prevent_close();
+            if !try_acquire_exit_confirm() {
+                return;
+            }
             let win = window.clone();
             let app = window.app_handle().clone();
-            tauri::async_runtime::spawn(async move {
-                use tauri_plugin_dialog::DialogExt;
-                let confirmed = app
-                    .dialog()
-                    .message("确定要退出小说写作助手吗？")
-                    .title("确认退出")
-                    .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
-                    .blocking_show();
-
-                if confirmed {
-                    let _ = win.destroy();
-                }
-            });
+            app.dialog()
+                .message("确定要退出小说写作助手吗？")
+                .title("确认退出")
+                .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+                .show(move |confirmed| {
+                    release_exit_confirm();
+                    if confirmed {
+                        let _ = win.destroy();
+                    }
+                });
         }
     }
 }
@@ -579,4 +597,19 @@ pub fn run() {
         .build(tauri::generate_context!())
         .unwrap_or_else(exit_on_build_error)
         .run(handle_run_event);
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod exit_confirm_tests {
+    use super::{release_exit_confirm, try_acquire_exit_confirm};
+
+    #[test]
+    fn exit_confirm_guard_blocks_reentrant_close_and_resets_after_release() {
+        release_exit_confirm();
+        assert!(try_acquire_exit_confirm());
+        assert!(!try_acquire_exit_confirm());
+        release_exit_confirm();
+        assert!(try_acquire_exit_confirm());
+        release_exit_confirm();
+    }
 }
