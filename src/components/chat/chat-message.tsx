@@ -9,6 +9,11 @@ import {
 import { useWikiStore } from "@/stores/wiki-store"
 import { useTranslation } from "react-i18next"
 import { readFile } from "@/commands/fs"
+import {
+  clearWikiLinkResolutionCache,
+  resolveWikiLinkPathCached,
+  resolveWikiLinkSyncFromTree,
+} from "./wiki-link-resolver"
 import { normalizePath, getFileName } from "@/lib/path-utils"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { getLastQueryPages } from "@/components/chat/chat-shared"
@@ -454,6 +459,7 @@ export function getCitedImageCacheKey(projectPath: string, pagePath: string): st
 
 export function __resetCitedImageCacheForTests(): void {
   citedPageImageCache.clear()
+  clearWikiLinkResolutionCache()
 }
 
 export function __getCitedImageCacheSizeForTests(): number {
@@ -904,6 +910,69 @@ function AgentAwareContent({ content, projectPath }: { content: string; projectP
 // ISS-20260709-010 (EC-004): MarkdownContent memo — content 不变时跳过
 // ReactMarkdown/remark/rehype 重新解析(KaTeX/Mermaid 重算昂贵)。content 是
 // string 浅比较即可,父 ChatMessage 已 memo 保证 content 引用稳定。
+function buildChatMarkdownComponents(
+  projectPath: string | undefined,
+): React.ComponentProps<typeof ReactMarkdown>["components"] {
+  return {
+    a: ({ href, children }) => {
+      if (href?.startsWith("wikilink:")) {
+        const pageName = href.slice("wikilink:".length)
+        return <WikiLink pageName={pageName}>{children}</WikiLink>
+      }
+      return (
+        <span className="text-primary underline cursor-default" title={href}>
+          {children}
+        </span>
+      )
+    },
+    img: ({ src, alt, ...props }) => (
+      <img
+        src={typeof src === "string" ? resolveMarkdownImageSrc(src, projectPath) : undefined}
+        alt={alt ?? ""}
+        className="my-2 max-w-full rounded border border-border/40"
+        loading="lazy"
+        {...props}
+      />
+    ),
+    table: ({ children, ...props }) => (
+      <div className="my-2 overflow-x-auto rounded border border-border">
+        <table className="w-full border-collapse text-xs" {...props}>{children}</table>
+      </div>
+    ),
+    thead: ({ children, ...props }) => (
+      <thead className="bg-muted" {...props}>{children}</thead>
+    ),
+    th: ({ children, ...props }) => (
+      <th className="border border-border/80 px-3 py-1.5 text-start font-semibold bg-muted" {...props}>{children}</th>
+    ),
+    td: ({ children, ...props }) => (
+      <td className="border border-border/60 px-3 py-1.5" {...props}>{children}</td>
+    ),
+    pre: ({ children, ...props }) => {
+      const mermaid = unwrapMermaidPre(children)
+      if (mermaid) return <>{mermaid}</>
+      return (
+        <pre
+          dir="ltr"
+          className="rounded bg-background/50 p-2 text-xs overflow-x-auto"
+          style={{ textAlign: "left" }}
+          {...props}
+        >
+          {children}
+        </pre>
+      )
+    },
+    code: ({ className, children, ...props }) => {
+      const lang = className?.replace("language-", "")
+      const codeText = String(children).replace(/\n$/, "")
+      if (lang === "mermaid") {
+        return <MermaidDiagram code={codeText} />
+      }
+      return <code dir="ltr" className={className} {...props}>{children}</code>
+    },
+  }
+}
+
 const MarkdownContent = memo(function MarkdownContent({ content }: { content: string }) {
   const { t } = useTranslation()
   // Strip hidden comments
@@ -919,6 +988,7 @@ const MarkdownContent = memo(function MarkdownContent({ content }: { content: st
   const { thinking, answer } = useMemo(() => separateThinking(cleaned), [cleaned])
   const processed = useMemo(() => processContent(answer), [answer])
   const renderLanguage = useMemo(() => detectLanguage(answer), [answer])
+  const markdownComponents = useMemo(() => buildChatMarkdownComponents(projectPath), [projectPath])
   const direction = getTextDirection(renderLanguage)
   const htmlLang = getHtmlLang(renderLanguage)
 
@@ -945,68 +1015,11 @@ const MarkdownContent = memo(function MarkdownContent({ content }: { content: st
           }
         >
           <ReactMarkdown
-          remarkPlugins={sharedRemarkPlugins}
-          rehypePlugins={sharedRehypePlugins}
-          components={{
-            a: ({ href, children }) => {
-              if (href?.startsWith("wikilink:")) {
-                const pageName = href.slice("wikilink:".length)
-                return <WikiLink pageName={pageName}>{children}</WikiLink>
-              }
-              return (
-                <span className="text-primary underline cursor-default" title={href}>
-                  {children}
-                </span>
-              )
-            },
-            img: ({ src, alt, ...props }) => (
-              <img
-                src={typeof src === "string" ? resolveMarkdownImageSrc(src, projectPath) : undefined}
-                alt={alt ?? ""}
-                className="my-2 max-w-full rounded border border-border/40"
-                loading="lazy"
-                {...props}
-              />
-            ),
-            table: ({ children, ...props }) => (
-              <div className="my-2 overflow-x-auto rounded border border-border">
-                <table className="w-full border-collapse text-xs" {...props}>{children}</table>
-              </div>
-            ),
-            thead: ({ children, ...props }) => (
-              <thead className="bg-muted" {...props}>{children}</thead>
-            ),
-            th: ({ children, ...props }) => (
-              <th className="border border-border/80 px-3 py-1.5 text-start font-semibold bg-muted" {...props}>{children}</th>
-            ),
-            td: ({ children, ...props }) => (
-              <td className="border border-border/60 px-3 py-1.5" {...props}>{children}</td>
-            ),
-            pre: ({ children, ...props }) => {
-              const mermaid = unwrapMermaidPre(children)
-              if (mermaid) return <>{mermaid}</>
-              return (
-                <pre
-                  dir="ltr"
-                  className="rounded bg-background/50 p-2 text-xs overflow-x-auto"
-                  style={{ textAlign: "left" }}
-                  {...props}
-                >
-                  {children}
-                </pre>
-              )
-            },
-            code: ({ className, children, ...props }) => {
-              const lang = className?.replace("language-", "")
-              const codeText = String(children).replace(/\n$/, "")
-              if (lang === "mermaid") {
-                return <MermaidDiagram code={codeText} />
-              }
-              return <code dir="ltr" className={className} {...props}>{children}</code>
-            },
-          }}
-        >
-          {processed}
+            remarkPlugins={sharedRemarkPlugins}
+            rehypePlugins={sharedRehypePlugins}
+            components={markdownComponents}
+          >
+            {processed}
           </ReactMarkdown>
         </ErrorBoundary>
       </div>
@@ -1071,49 +1084,32 @@ function WorkflowBlock({ content }: { content: string }) {
 function WikiLink({ pageName, children }: { pageName: string; children: React.ReactNode }) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
+  const fileTree = useWikiStore((s) => s.fileTree)
+  const dataVersion = useWikiStore((s) => s.dataVersion ?? 0)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const setFileContent = useWikiStore((s) => s.setFileContent)
   const setActiveView = useWikiStore((s) => s.setActiveView)
-  const [exists, setExists] = useState<boolean | null>(null)
-  const resolvedPath = useRef<string | null>(null)
+  const syncPath = project ? resolveWikiLinkSyncFromTree(project.path, pageName, fileTree) : null
+  const [exists, setExists] = useState<boolean | null>(() => (syncPath ? true : null))
+  const resolvedPath = useRef<string | null>(syncPath)
 
   useEffect(() => {
     if (!project) return
-    const pp = normalizePath(project.path)
-    const candidates = [
-      `${pp}/wiki/entities/${pageName}.md`,
-      `${pp}/wiki/entities/characters/${pageName}.md`,
-      `${pp}/wiki/entities/items/${pageName}.md`,
-      `${pp}/wiki/entities/locations/${pageName}.md`,
-      `${pp}/wiki/entities/organizations/${pageName}.md`,
-      `${pp}/wiki/entities/events/${pageName}.md`,
-      `${pp}/wiki/concepts/${pageName}.md`,
-      `${pp}/wiki/sources/${pageName}.md`,
-      `${pp}/wiki/queries/${pageName}.md`,
-      `${pp}/wiki/comparisons/${pageName}.md`,
-      `${pp}/wiki/synthesis/${pageName}.md`,
-      `${pp}/wiki/${pageName}.md`,
-    ]
+    const immediate = resolveWikiLinkSyncFromTree(project.path, pageName, fileTree)
+    if (immediate) {
+      resolvedPath.current = immediate
+      setExists(true)
+      return
+    }
 
     let cancelled = false
-    async function check() {
-      for (const path of candidates) {
-        try {
-          await readFile(path)
-          if (!cancelled) {
-            resolvedPath.current = path
-            setExists(true)
-          }
-          return
-        } catch (err) {
-          logger.warn("ChatMessage", "wiki link candidate probe miss", { path, error: toErrorMessage(err) })
-        }
-      }
-      if (!cancelled) setExists(false)
-    }
-    check()
+    void resolveWikiLinkPathCached(project.path, pageName, dataVersion, fileTree).then((matched) => {
+      if (cancelled) return
+      resolvedPath.current = matched
+      setExists(matched !== null)
+    })
     return () => { cancelled = true }
-  }, [project, pageName])
+  }, [project, pageName, dataVersion, fileTree])
 
   const handleClick = useCallback(async () => {
     if (!resolvedPath.current) return
