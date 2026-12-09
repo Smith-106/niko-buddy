@@ -201,6 +201,12 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     expect(setup).toBeDefined()
     expect(build.steps.indexOf(source)).toBeGreaterThan(build.steps.indexOf(setup))
     expect(build.steps.indexOf(signedBuild)).toBeGreaterThan(build.steps.indexOf(source))
+    const cadence = findBuildStep("Check release cadence")
+    expect(cadence).toBeDefined()
+    expect(build.steps.indexOf(cadence)).toBeGreaterThan(build.steps.indexOf(source))
+    expect(build.steps.indexOf(signedBuild)).toBeGreaterThan(build.steps.indexOf(cadence))
+    expect(cadence?.run).toBe("npm run release:cadence")
+    expect(cadence?.env?.GH_TOKEN).toBe("${{ secrets.GITHUB_TOKEN }}")
     expect(source).toMatchObject({ shell: "bash" })
     expect(source.run.trimEnd().split("\n")).toEqual([
       "set -euo pipefail",
