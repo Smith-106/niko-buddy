@@ -51,6 +51,7 @@ export const SERIAL_SCAN_SPECS = [
   "scripts/check-size-ratchet.spec.mjs",
   "scripts/check-silent-catch.spec.mjs",
   "scripts/eval-gov-gate.spec.mjs",
+  "src/i18n/no-hardcoded-cjk-anchors.spec.ts",
 ]
 
 const SHARED_EXCLUDES = [
@@ -568,6 +569,14 @@ export function main(argv = process.argv.slice(2), rootDir = ROOT) {
   for (let i = 0; i < shardSteps.length; i += 1) {
     const res = runVitestStep(shardSteps[i], `step ${i + 1}/${steps.length}`, rootDir)
     if (!res.ok) {
+      // 分片步仅使用 --reporter=blob，失败时回放已落盘的 blob 报告以输出失败用例与堆栈
+      if (existsSync(blobDir)) {
+        runVitestStep(
+          ["vitest", "--merge-reports", BLOB_DIR_REL, "--reporter=default"],
+          `step ${i + 1}/${steps.length} failure-summary`,
+          rootDir,
+        )
+      }
       return res.status
     }
   }

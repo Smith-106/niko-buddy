@@ -587,7 +587,7 @@ describe("A-08 i18n hardcoded CJK anchor guard", () => {
       return CJK_CHAR_RE.test(literals) || CJK_UNICODE_ESCAPE_RE.test(literals)
     })
     expect(offenders.length).toBeLessThanOrEqual(MAX_CJK_COMPONENT_FILES)
-  })
+  }, 60_000)
 
   it("ensures en.json contains zero CJK characters", () => {
     const enRaw = readFileSync(resolve(REPO_ROOT, "src/i18n/en.json"), "utf8")

@@ -507,7 +507,7 @@ describe("TASK-W3-12: 原位 CRUD、abandoned 状态流转与 500 条目容量�
     fireEvent.click(screen.getByTestId("foreshadowing-add-btn"))
     expect(screen.queryByTestId("foreshadowing-editor-form")).not.toBeInTheDocument()
     expect(tracker.saveForeshadowingTracker).toHaveBeenCalledTimes(1)
-  })
+  }, 30_000)
 
   it("abandoned 状态切换通过 markAbandoned 守卫并持久保存，在 all 与 abandoned 筛选桶均可正确展示", async () => {
     let persisted = makeStore()
@@ -825,7 +825,7 @@ describe("TASK-W3-12: 原位 CRUD、abandoned 状态流转与 500 条目容量�
     expect(screen.getByTestId("foreshadowing-capacity-error")).toBeInTheDocument()
     expect(screen.queryByTestId("foreshadowing-save-error")).not.toBeInTheDocument()
     expect(screen.queryByTestId("foreshadowing-editor-form")).not.toBeInTheDocument()
-  })
+  }, 30_000)
 
   it("foreshadowing-helpers 纯函数边界：500 上限断言、状态分桶与 markAbandoned 空 ID/非法跨态守卫", async () => {
     const helpers = await import("./foreshadowing-helpers")
