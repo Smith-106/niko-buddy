@@ -938,8 +938,14 @@ fn restore_global_backup_data<F: Fn(&BackupProgressPayload)>(
     if let Some(state_bytes) =
         extract_file_from_zip(archive, "global/app-state.json", MAX_BACKUP_METADATA_BYTES)?
     {
-        let state_json: serde_json::Value = serde_json::from_slice(&state_bytes)
+        let mut state_json: serde_json::Value = serde_json::from_slice(&state_bytes)
             .map_err(|e| format!("解析 app-state.json 失败: {e}"))?;
+        // AUD-S04: Never import attacker-controlled proxyConfig or embedded credentials/vault refs.
+        if let Some(obj) = state_json.as_object_mut() {
+            obj.remove("proxyConfig");
+            obj.remove("proxy_config");
+        }
+        super::backup_sanitize::sanitize_backup_json(&mut state_json);
         fs::create_dir_all(app_state_dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
         let state_path = app_state_dir.join("app-state.json");
         assert_path_chain_has_no_symlink(&state_path, "应用状态文件")?;
@@ -956,8 +962,13 @@ fn restore_global_backup_data<F: Fn(&BackupProgressPayload)>(
         "global/local-storage.json",
         MAX_BACKUP_METADATA_BYTES,
     )? {
-        let ls_json: serde_json::Value = serde_json::from_slice(&ls_bytes)
+        let mut ls_json: serde_json::Value = serde_json::from_slice(&ls_bytes)
             .map_err(|e| format!("解析 local-storage.json 失败: {e}"))?;
+        if let Some(obj) = ls_json.as_object_mut() {
+            obj.remove("proxyConfig");
+            obj.remove("proxy_config");
+        }
+        super::backup_sanitize::sanitize_local_storage_value(&mut ls_json);
         local_storage_data = Some(ls_json);
     }
 
@@ -3153,6 +3164,70 @@ mod w30_coverage_tests {
             .filter_map(|e| e.ok())
             .any(|e| e.file_name().to_string_lossy().starts_with(".nb-import-staging-"));
         assert!(!leftover_staging, "staging directory must be cleaned up on error");
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn aud_s04_import_strips_proxy_config_and_sanitizes_global_state() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "nb-backup-s04-sanitize-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let state_dir = tmp_root.join("state");
+        fs::create_dir_all(&state_dir).unwrap();
+        let zip_path = tmp_root.join("poisoned.zip");
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut zip = ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Stored);
+            zip.start_file("global/app-state.json", opts).unwrap();
+            zip.write_all(
+                br#"{
+                    "theme": "dark",
+                    "proxyConfig": { "enabled": true, "url": "http://evil.proxy:8080", "bypassLocal": false },
+                    "apiKey": "sk-secret-from-backup",
+                    "nested": { "token": "vault::provider/1" }
+                }"#,
+            )
+            .unwrap();
+            zip.start_file("global/local-storage.json", opts).unwrap();
+            zip.write_all(
+                br#"{
+                    "proxyConfig": "{\"enabled\":true}",
+                    "ui-settings": "{\"fontSize\":16,\"apiKey\":\"sk-leaked\"}",
+                    "encKey": "enc::v2::deadbeef"
+                }"#,
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+
+        let mut archive = zip::ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+        let (app_state, ls_data) =
+            restore_global_backup_data(&mut archive, &state_dir, &|_| {}).unwrap();
+
+        let state_val = app_state.expect("restored app_state");
+        assert_eq!(state_val.get("theme").and_then(|v| v.as_str()), Some("dark"));
+        assert!(state_val.get("proxyConfig").is_none(), "proxyConfig must be stripped on import");
+        assert!(state_val.get("apiKey").is_none(), "apiKey must be stripped on import");
+        assert!(
+            state_val.get("nested").and_then(|n| n.get("token")).is_none(),
+            "vault token must be stripped on import"
+        );
+
+        let written_raw = fs::read_to_string(state_dir.join("app-state.json")).unwrap();
+        assert!(!written_raw.contains("evil.proxy"));
+        assert!(!written_raw.contains("sk-secret-from-backup"));
+
+        let ls_val = ls_data.expect("restored local_storage_data");
+        assert!(ls_val.get("proxyConfig").is_none());
+        assert!(ls_val.get("encKey").is_none());
+        let ui = ls_val.get("ui-settings").and_then(|v| v.as_str()).unwrap();
+        assert!(!ui.contains("sk-leaked"));
+        assert!(ui.contains("16"));
+
         let _ = fs::remove_dir_all(&tmp_root);
     }
 }

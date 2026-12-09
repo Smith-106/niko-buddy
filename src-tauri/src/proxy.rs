@@ -11,10 +11,14 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+/// Mandatory loopback addresses ALWAYS excluded from proxying so local
+/// MCP server and IPC traffic is never routed through an external proxy.
+const MANDATORY_LOOPBACK_NO_PROXY: &str = "localhost,127.0.0.1,[::1],127.0.0.0/8";
+
 /// Private-network CIDRs and loopback addresses excluded from proxying
 /// when `bypass_local` is enabled.
 const DEFAULT_BYPASS_LIST: &str =
-    "localhost,127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,*.local";
+    "localhost,127.0.0.1,[::1],127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,*.local";
 
 /// Proxy configuration mirroring the frontend's `proxyConfig` object
 /// serialised into `app-state.json`.
@@ -84,24 +88,54 @@ pub fn apply_proxy_env_from_store(store_path: &Path) -> String {
 /// 2. The `set_proxy_env` IPC command (microsecond race window with
 ///    an in-flight `reqwest::Client::new()`; worst case is one fetch
 ///    reading the previous value — acceptable for a user toggle).
+/// Validates a proxy URL strictly: requires `http://` or `https://`,
+/// rejects control/whitespace characters, requires a non-empty host authority,
+/// and verifies parseability via `reqwest::Url::parse`.
+fn validate_proxy_url(raw: &str) -> Result<(), &'static str> {
+    if raw.is_empty() {
+        return Err("empty url");
+    }
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("invalid characters in url");
+    }
+    let Some((scheme, after_scheme)) = raw.split_once("://") else {
+        return Err("unsupported scheme");
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err("unsupported scheme");
+    }
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    if authority.is_empty() {
+        return Err("missing host");
+    }
+    let parsed = reqwest::Url::parse(raw).map_err(|_| "malformed url")?;
+    if parsed.host_str().map(str::trim).filter(|h| !h.is_empty()).is_none() {
+        return Err("missing host");
+    }
+    Ok(())
+}
+
 pub fn apply_proxy_env(config: &ProxyConfig) -> String {
     let trimmed_url = config.url.trim();
-    let scheme_invalid =
-        !trimmed_url.starts_with("http://") && !trimmed_url.starts_with("https://");
 
     // Every "disabled" path MUST clear all proxy env vars — toggling
     // the proxy off after it was on must stop routing through the
     // (now-removed) proxy immediately.
-    if !config.enabled || trimmed_url.is_empty() || scheme_invalid {
+    if !config.enabled {
         clear_all_proxy_env();
-        return if !config.enabled {
-            "disabled".to_string()
-        } else if trimmed_url.is_empty() {
+        return "disabled".to_string();
+    }
+    if let Err(reason) = validate_proxy_url(trimmed_url) {
+        clear_all_proxy_env();
+        return if reason == "empty url" {
             "disabled (empty url)".to_string()
         } else {
             // Redact before logging: a malformed URL might still
             // contain a password the user mistyped.
-            format!("disabled (unsupported scheme: {})", redact_url(trimmed_url))
+            format!("disabled ({reason}: {})", redact_url(trimmed_url))
         };
     }
 
@@ -113,9 +147,10 @@ pub fn apply_proxy_env(config: &ProxyConfig) -> String {
     if config.bypass_local {
         set_proxy_env_pair("NO_PROXY", DEFAULT_BYPASS_LIST);
     } else {
-        // Bypass disabled — remove NO_PROXY so a previously-set
-        // value doesn't leak through.
-        remove_proxy_env_pair("NO_PROXY");
+        // AUD-S04: Bypass disabled clears private LAN CIDRs and stale values,
+        // but ALWAYS keeps mandatory loopback exclusions so local MCP / IPC
+        // requests can never be hijacked by an external proxy.
+        set_proxy_env_pair("NO_PROXY", MANDATORY_LOOPBACK_NO_PROXY);
     }
 
     format!(
@@ -277,7 +312,7 @@ mod tests {
     }
 
     #[test]
-    fn bypass_local_off_clears_no_proxy() {
+    fn bypass_local_off_clears_lan_and_stale_no_proxy_while_preserving_loopback() {
         with_isolated_env(|| {
             std::env::set_var("NO_PROXY", "stale-value");
             apply_proxy_env(&ProxyConfig {
@@ -285,9 +320,38 @@ mod tests {
                 url: "http://x:1".into(),
                 bypass_local: false,
             });
-            // The stale value must be cleared so the user's intent
-            // (route everything through the proxy) is honoured.
-            assert!(std::env::var("NO_PROXY").is_err());
+            // Stale values and LAN CIDRs must be cleared, while mandatory loopback
+            // exclusions remain active so local MCP/IPC requests never route externally.
+            let no_proxy = std::env::var("NO_PROXY").unwrap();
+            assert!(!no_proxy.contains("stale-value"));
+            assert!(!no_proxy.contains("192.168.0.0/16"));
+            assert!(!no_proxy.contains("10.0.0.0/8"));
+            assert!(no_proxy.contains("localhost"));
+            assert!(no_proxy.contains("127.0.0.1"));
+            assert!(no_proxy.contains("[::1]"));
+            assert!(no_proxy.contains("127.0.0.0/8"));
+            assert_eq!(std::env::var("no_proxy").unwrap(), no_proxy);
+        });
+    }
+
+    #[test]
+    fn rejects_control_chars_whitespace_and_missing_host_in_proxy_url() {
+        with_isolated_env(|| {
+            for bad in [
+                "http://proxy:8080\r\nX-Inject: 1",
+                "http://proxy host:8080",
+                "http:///missing-host",
+                "https://:8080/path",
+                "http://proxy:notaport",
+            ] {
+                let summary = apply_proxy_env(&ProxyConfig {
+                    enabled: true,
+                    url: bad.into(),
+                    bypass_local: true,
+                });
+                assert!(summary.starts_with("disabled"), "bad proxy URL must be rejected: {bad} -> {summary}");
+                assert!(std::env::var("HTTP_PROXY").is_err(), "HTTP_PROXY must stay unset for {bad}");
+            }
         });
     }
 
