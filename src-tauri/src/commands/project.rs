@@ -433,24 +433,107 @@ fn open_file_location_impl(app: &AppHandle, path: &str) -> Result<(), String> {
 
 // ── Validation ──────────────────────────────────────────────────────────────
 
+fn reject_if_symlink_or_reparse(path: &Path, label: &str) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) => {
+            Err(format!(
+                "安全拒绝：{}不允许为符号链接或重解析点：'{}'",
+                label,
+                path.display()
+            ))
+        }
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!(
+            "读取{}元数据失败 '{}'：{}",
+            label,
+            path.display(),
+            err
+        )),
+    }
+}
+
+fn ensure_no_symlink_under_root(root: &Path, target: &Path, label: &str) -> Result<(), String> {
+    reject_if_symlink_or_reparse(root, "项目根目录")?;
+    let rel = target
+        .strip_prefix(root)
+        .map_err(|_| format!("安全拒绝：{}超出项目根目录：'{}'", label, target.display()))?;
+    let mut cur = root.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp.as_os_str());
+        reject_if_symlink_or_reparse(&cur, label)?;
+    }
+    Ok(())
+}
+
 /// Confirm that `root` looks like a valid Niko Buddy project directory.
 /// If lightweight markers are missing they are auto-created for convenience.
 pub fn validate_wiki_project_root(root: &Path) -> Result<(), String> {
-    if !root.exists() {
-        return Err(format!("路径不存在：'{}'", root.display()));
+    let root_meta = match fs::symlink_metadata(root) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!("路径不存在：'{}'", root.display()));
+        }
+        Err(err) => {
+            return Err(format!("读取项目根目录 '{}' 失败：{}", root.display(), err));
+        }
+    };
+    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&root_meta) {
+        return Err(format!(
+            "安全拒绝：项目根目录不允许为符号链接或重解析点：'{}'",
+            root.display()
+        ));
     }
-    if !root.is_dir() {
+    if !root_meta.is_dir() {
         return Err(format!("路径不是文件夹：'{}'", root.display()));
     }
 
-    let has_schema = root.join("schema.md").exists();
-    let has_wiki = root.join(KNOWLEDGE_DIR).is_dir() || root.join(LEGACY_KNOWLEDGE_DIR).is_dir();
-    let has_novel = root.join(".novel").is_dir();
+    let inspect_marker = |name: &str| -> Result<Option<fs::Metadata>, String> {
+        let candidate = root.join(name);
+        match fs::symlink_metadata(&candidate) {
+            Ok(meta) => {
+                if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                    return Err(format!(
+                        "安全拒绝：项目标记 '{}' 不允许为符号链接或重解析点：'{}'",
+                        name,
+                        candidate.display()
+                    ));
+                }
+                Ok(Some(meta))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!(
+                "读取项目标记 '{}' 元数据失败：{}",
+                candidate.display(),
+                err
+            )),
+        }
+    };
+
+    let schema_meta = inspect_marker("schema.md")?;
+    let qm_meta = inspect_marker(KNOWLEDGE_DIR)?;
+    let legacy_wiki_meta = inspect_marker(LEGACY_KNOWLEDGE_DIR)?;
+    let novel_meta = inspect_marker(".novel")?;
+
+    let has_schema = schema_meta.is_some();
+    let has_wiki = qm_meta.as_ref().is_some_and(fs::Metadata::is_dir)
+        || legacy_wiki_meta.as_ref().is_some_and(fs::Metadata::is_dir);
+    let has_novel = novel_meta.as_ref().is_some_and(fs::Metadata::is_dir);
     let has_md_files = fs::read_dir(root)
         .map(|mut entries| {
             entries.any(|entry| {
                 entry
-                    .map(|e| e.path().extension().map(|ext| ext == "md").unwrap_or(false))
+                    .ok()
+                    .and_then(|e| {
+                        let path = e.path();
+                        let meta = fs::symlink_metadata(&path).ok()?;
+                        if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
+                            || !meta.is_file()
+                        {
+                            return None;
+                        }
+                        Some(path.extension().is_some_and(|ext| ext == "md"))
+                    })
                     .unwrap_or(false)
             })
         })
@@ -471,6 +554,7 @@ pub fn validate_wiki_project_root(root: &Path) -> Result<(), String> {
 
     // Ensure the knowledge directory exists (new name).
     if !has_wiki {
+        reject_if_symlink_or_reparse(&root.join(KNOWLEDGE_DIR), "wiki 目录")?;
         fs::create_dir_all(root.join(KNOWLEDGE_DIR))
             .map_err(|e| format!("自动创建 wiki 目录失败：{}", e))?;
     }
@@ -578,7 +662,7 @@ pub fn migrate_project_dirs(root: &Path) -> Result<MigrationReport, String> {
             Err(err) => {
                 // 合并中途失败时 record 里已记录完成的文件搬动，一并回滚。
                 merges.push(record);
-                let rolled_back_merges = rollback_merges(&merges);
+                let rolled_back_merges = rollback_merges(root, &merges);
                 let rolled_back = rollback_renames(root, &completed);
                 return Err(format!(
                     "{err}（已回滚 {rolled_back}/{} 步已完成迁移、{rolled_back_merges} 个已合并文件）",
@@ -617,15 +701,48 @@ fn apply_migration_step(
     to: &'static str,
     record: &mut MergeRecord,
 ) -> Result<MigrationAction, String> {
+    reject_if_symlink_or_reparse(root, "项目根目录")?;
     let source = root.join(from);
     let target = root.join(to);
-    if !source.exists() {
-        return Ok(MigrationAction::SkippedSourceMissing);
-    }
-    if !target.exists() {
-        return rename_dir_if_safe(root, from, to);
-    }
-    if !target.is_dir() || !source.is_dir() {
+    let source_meta = match fs::symlink_metadata(&source) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "安全拒绝：迁移源路径不允许为符号链接或重解析点：'{}'",
+                    source.display()
+                ));
+            }
+            meta
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(MigrationAction::SkippedSourceMissing);
+        }
+        Err(err) => {
+            return Err(format!("读取迁移源 '{}' 元数据失败：{}", source.display(), err));
+        }
+    };
+    let target_meta = match fs::symlink_metadata(&target) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "安全拒绝：迁移目标路径不允许为符号链接或重解析点：'{}'",
+                    target.display()
+                ));
+            }
+            meta
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return rename_dir_if_safe(root, from, to);
+        }
+        Err(err) => {
+            return Err(format!(
+                "读取迁移目标 '{}' 元数据失败：{}",
+                target.display(),
+                err
+            ));
+        }
+    };
+    if !target_meta.is_dir() || !source_meta.is_dir() {
         // 同名文件占位：无法逐文件合并，保持原样（不覆盖、不删除）。
         return Ok(MigrationAction::SkippedTargetExists);
     }
@@ -649,42 +766,58 @@ fn merge_legacy_into_target(
     to: &str,
     record: &mut MergeRecord,
 ) -> Result<(), String> {
+    reject_if_symlink_or_reparse(root, "项目根目录")?;
     let legacy = root.join(from);
     let target = root.join(to);
-    let backup_root = root.join(LEGACY_CONFLICTS_DIR).join(from);
+    let conflicts_dir = root.join(LEGACY_CONFLICTS_DIR);
+    let backup_root = conflicts_dir.join(from);
+    reject_if_symlink_or_reparse(&legacy, "迁移源目录")?;
+    reject_if_symlink_or_reparse(&target, "迁移目标目录")?;
+    reject_if_symlink_or_reparse(&conflicts_dir, "冲突备份目录")?;
+    reject_if_symlink_or_reparse(&backup_root, "冲突备份子目录")?;
+
     let mut files = Vec::new();
     collect_relative_files(&legacy, &legacy, &mut files)?;
     files.sort();
     for rel in files {
         let src = legacy.join(&rel);
         let dst = target.join(&rel);
-        if !dst.exists() {
-            ensure_parent_dir(&dst)?;
-            fs::rename(&src, &dst).map_err(|e| {
-                format!(
-                    "合并搬入 '{}' 到 '{}' 失败：{}",
-                    src.display(),
-                    dst.display(),
-                    e
-                )
-            })?;
-            record.moved_in.push((src, dst));
-        } else if dst.is_file() && files_identical(&src, &dst)? {
-            fs::remove_file(&src)
-                .map_err(|e| format!("丢弃同名一致旧副本 '{}' 失败：{}", src.display(), e))?;
-            record.discarded.push(src);
-        } else {
-            let backup = backup_root.join(&rel);
-            ensure_parent_dir(&backup)?;
-            fs::rename(&src, &backup).map_err(|e| {
-                format!(
-                    "冲突文件 '{}' 备份到 '{}' 失败：{}",
-                    src.display(),
-                    backup.display(),
-                    e
-                )
-            })?;
-            record.backed_up.push((src, backup));
+        reject_if_symlink_or_reparse(&src, "旧目录源文件")?;
+        ensure_no_symlink_under_root(root, &dst, "迁移目标路径")?;
+        match fs::symlink_metadata(&dst) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                ensure_parent_dir_safe(root, &dst)?;
+                fs::rename(&src, &dst).map_err(|e| {
+                    format!(
+                        "合并搬入 '{}' 到 '{}' 失败：{}",
+                        src.display(),
+                        dst.display(),
+                        e
+                    )
+                })?;
+                record.moved_in.push((src, dst));
+            }
+            Ok(dst_meta) if dst_meta.is_file() && files_identical(&src, &dst)? => {
+                fs::remove_file(&src)
+                    .map_err(|e| format!("丢弃同名一致旧副本 '{}' 失败：{}", src.display(), e))?;
+                record.discarded.push(src);
+            }
+            Ok(_) => {
+                let backup = backup_root.join(&rel);
+                ensure_parent_dir_safe(root, &backup)?;
+                fs::rename(&src, &backup).map_err(|e| {
+                    format!(
+                        "冲突文件 '{}' 备份到 '{}' 失败：{}",
+                        src.display(),
+                        backup.display(),
+                        e
+                    )
+                })?;
+                record.backed_up.push((src, backup));
+            }
+            Err(err) => {
+                return Err(format!("读取目标 '{}' 元数据失败：{}", dst.display(), err));
+            }
         }
     }
     prune_empty_dirs(&legacy)?;
@@ -702,26 +835,61 @@ fn merge_legacy_into_target(
     Ok(())
 }
 
-/// 建父目录（`dst` 的父路径）。
-fn ensure_parent_dir(path: &Path) -> Result<(), String> {
+/// 逐级安全建父目录（校验 `root` 下任意层级均非符号链接/重解析点）。
+fn ensure_parent_dir_safe(root: &Path, path: &Path) -> Result<(), String> {
+    ensure_no_symlink_under_root(root, path, "迁移目标路径")?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("创建目录 '{}' 失败：{}", parent.display(), e))?;
+        let rel = parent.strip_prefix(root).map_err(|_| {
+            format!(
+                "安全拒绝：目标父目录超出项目根目录：'{}'",
+                parent.display()
+            )
+        })?;
+        let mut cur = root.to_path_buf();
+        for comp in rel.components() {
+            cur.push(comp.as_os_str());
+            reject_if_symlink_or_reparse(&cur, "目录")?;
+            match fs::symlink_metadata(&cur) {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => {
+                    return Err(format!("路径不是目录：'{}'", cur.display()));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    fs::create_dir(&cur)
+                        .map_err(|e| format!("创建目录 '{}' 失败：{}", cur.display(), e))?;
+                }
+                Err(err) => {
+                    return Err(format!("读取目录 '{}' 元数据失败：{}", cur.display(), err));
+                }
+            }
+        }
     }
     Ok(())
 }
 
-/// 递归剪掉空目录；非空目录保留（`remove_dir` 本身拒绝删非空目录）。
+/// 递归剪掉空目录；非空目录保留（`remove_dir` 本身拒绝删非空目录），且绝不递归符号链接/重解析点。
 fn prune_empty_dirs(dir: &Path) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+            return Ok(());
+        }
+    }
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(_) => return Ok(()),
     };
     for entry in entries {
         let entry = entry.map_err(|e| format!("读取目录项失败（{}）：{}", dir.display(), e))?;
-        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        if is_dir {
-            prune_empty_dirs(&entry.path())?;
+        let path = entry.path();
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+            continue;
+        }
+        if meta.is_dir() {
+            prune_empty_dirs(&path)?;
         }
     }
     let _ = fs::remove_dir(dir);
@@ -732,13 +900,13 @@ fn prune_empty_dirs(dir: &Path) -> Result<(), String> {
 ///
 /// 只在源位置空缺时动手（避免覆盖回滚期间被外部创建的同名文件）。
 /// 返回实际撤回的文件数（尽力而为：单文件失败不阻断后续撤回）。
-fn rollback_merges(records: &[MergeRecord]) -> usize {
+fn rollback_merges(root: &Path, records: &[MergeRecord]) -> usize {
     let mut rolled_back = 0usize;
     for record in records.iter().rev() {
         for (src, backup) in record.backed_up.iter().rev() {
             if backup.exists()
                 && !src.exists()
-                && ensure_parent_dir(src).is_ok()
+                && ensure_parent_dir_safe(root, src).is_ok()
                 && fs::rename(backup, src).is_ok()
             {
                 rolled_back += 1;
@@ -747,7 +915,7 @@ fn rollback_merges(records: &[MergeRecord]) -> usize {
         for (src, dst) in record.moved_in.iter().rev() {
             if dst.exists()
                 && !src.exists()
-                && ensure_parent_dir(src).is_ok()
+                && ensure_parent_dir_safe(root, src).is_ok()
                 && fs::rename(dst, src).is_ok()
             {
                 rolled_back += 1;
@@ -847,6 +1015,12 @@ pub fn migrate_project_dirs_conflicts(root: &Path) -> Result<Vec<MigrationConfli
     for (from, to) in MIGRATION_STEPS {
         let legacy_root = root.join(from);
         let target_root = root.join(to);
+        if let Err(err) = reject_if_symlink_or_reparse(&legacy_root, "旧目录") {
+            return Err(err);
+        }
+        if let Err(err) = reject_if_symlink_or_reparse(&target_root, "目标目录") {
+            return Err(err);
+        }
         if !legacy_root.exists() || !target_root.exists() {
             continue;
         }
@@ -869,14 +1043,27 @@ pub fn migrate_project_dirs_conflicts(root: &Path) -> Result<Vec<MigrationConfli
         for rel in legacy_files {
             let legacy_path = legacy_root.join(&rel);
             let target_path = target_root.join(&rel);
-            if !target_path.exists() {
-                report.only_in_legacy.push(rel);
-            } else if !target_path.is_file() {
-                report.conflicting.push(rel);
-            } else if files_identical(&legacy_path, &target_path)? {
-                report.identical.push(rel);
-            } else {
-                report.conflicting.push(rel);
+            ensure_no_symlink_under_root(root, &target_path, "迁移目标路径")?;
+            match fs::symlink_metadata(&target_path) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    report.only_in_legacy.push(rel);
+                }
+                Ok(meta) if !meta.is_file() => {
+                    report.conflicting.push(rel);
+                }
+                Ok(_) if files_identical(&legacy_path, &target_path)? => {
+                    report.identical.push(rel);
+                }
+                Ok(_) => {
+                    report.conflicting.push(rel);
+                }
+                Err(err) => {
+                    return Err(format!(
+                        "读取目标 '{}' 元数据失败：{}",
+                        target_path.display(),
+                        err
+                    ));
+                }
             }
         }
         reports.push(report);
@@ -884,19 +1071,21 @@ pub fn migrate_project_dirs_conflicts(root: &Path) -> Result<Vec<MigrationConfli
     Ok(reports)
 }
 
-/// 递归收集 `dir` 下所有普通文件相对 `base` 的路径（`/` 分隔）。符号链接不跟随、不收集。
+/// 递归收集 `dir` 下所有普通文件相对 `base` 的路径（`/` 分隔）。符号链接及重解析点不跟随、不收集。
 fn collect_relative_files(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
     let entries =
         fs::read_dir(dir).map_err(|e| format!("读取目录 '{}' 失败：{}", dir.display(), e))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("读取目录项失败（{}）：{}", dir.display(), e))?;
         let path = entry.path();
-        let file_type = entry
-            .file_type()
+        let meta = fs::symlink_metadata(&path)
             .map_err(|e| format!("读取文件类型 '{}' 失败：{}", path.display(), e))?;
-        if file_type.is_dir() {
+        if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+            continue;
+        }
+        if meta.is_dir() {
             collect_relative_files(base, &path, out)?;
-        } else if file_type.is_file() {
+        } else if meta.is_file() {
             let rel = path
                 .strip_prefix(base)
                 .map_err(|e| format!("计算相对路径 '{}' 失败：{}", path.display(), e))?;
@@ -923,15 +1112,44 @@ fn files_identical(a: &Path, b: &Path) -> Result<bool, String> {
 }
 
 /// Rename `root/from` to `root/to` only when `from` exists and `to` does not,
-/// preventing accidental overwrites. 返回本次动作供迁移报告使用。
+/// preventing accidental overwrites or symlink/reparse traversal. 返回本次动作供迁移报告使用。
 fn rename_dir_if_safe(root: &Path, from: &str, to: &str) -> Result<MigrationAction, String> {
+    reject_if_symlink_or_reparse(root, "项目根目录")?;
     let source = root.join(from);
     let target = root.join(to);
-    if !source.exists() {
-        return Ok(MigrationAction::SkippedSourceMissing);
+    match fs::symlink_metadata(&source) {
+        Ok(meta) if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) => {
+            return Err(format!(
+                "安全拒绝：迁移源路径不允许为符号链接或重解析点：'{}'",
+                source.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(MigrationAction::SkippedSourceMissing);
+        }
+        Err(err) => {
+            return Err(format!("读取迁移源 '{}' 元数据失败：{}", source.display(), err));
+        }
     }
-    if target.exists() {
-        return Ok(MigrationAction::SkippedTargetExists); // Nothing to do or target already present.
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) => {
+            return Err(format!(
+                "安全拒绝：迁移目标路径不允许为符号链接或重解析点：'{}'",
+                target.display()
+            ));
+        }
+        Ok(_) => {
+            return Ok(MigrationAction::SkippedTargetExists); // Nothing to do or target already present.
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(format!(
+                "读取迁移目标 '{}' 元数据失败：{}",
+                target.display(),
+                err
+            ));
+        }
     }
     fs::rename(&source, &target).map_err(|e| {
         format!(
@@ -946,9 +1164,11 @@ fn rename_dir_if_safe(root: &Path, from: &str, to: &str) -> Result<MigrationActi
 
 // ── File-writing helper ─────────────────────────────────────────────────────
 
-/// Write `contents` to `path`, creating all missing parent directories first.
+/// Write `contents` to `path` atomically, rejecting symlinks/reparse points on target or parent.
 fn write_project_file(path: std::path::PathBuf, contents: &str) -> Result<(), String> {
+    reject_if_symlink_or_reparse(&path, "项目文件")?;
     if let Some(parent) = path.parent() {
+        reject_if_symlink_or_reparse(parent, "父目录")?;
         fs::create_dir_all(parent).map_err(|e| {
             format!(
                 "Failed to create parent dirs for '{}': {}",
@@ -957,7 +1177,7 @@ fn write_project_file(path: std::path::PathBuf, contents: &str) -> Result<(), St
             )
         })?;
     }
-    fs::write(&path, contents)
+    crate::commands::fs::write_atomic_physical_bytes(&path, contents.as_bytes())
         .map_err(|e| format!("Failed to write file '{}': {}", path.display(), e))
 }
 
@@ -1751,7 +1971,7 @@ mod migration_tests {
             "合并后旧侧文件应已搬走"
         );
 
-        let rolled_back = rollback_merges(&[record]);
+        let rolled_back = rollback_merges(root.path(), &[record]);
 
         // 搬入 1 个（sub/old.md）+ 备份 2 个（marker.txt、diff.json）均应撤回。
         assert_eq!(rolled_back, 3);
@@ -2238,5 +2458,80 @@ mod migration_tests {
                 .expect("registered project file should pass open_file_location guard");
             assert_eq!(ok_file, fs::canonicalize(&registered_file).unwrap());
         });
+    }
+
+    #[test]
+    fn aud_s03_validate_and_migrate_reject_symlink_and_reparse_escapes() {
+        let outside = TempRoot::new("aud-s03-outside");
+        let outside_missing = outside.path().join("never-create-here");
+
+        // 1) Dangling symlink/reparse point at schema.md must be rejected without writing outside.
+        let proj_schema = TempRoot::new("aud-s03-schema");
+        fs::create_dir_all(proj_schema.path().join(KNOWLEDGE_DIR)).unwrap();
+        let schema_link = proj_schema.path().join("schema.md");
+        #[cfg(unix)]
+        let linked_schema = std::os::unix::fs::symlink(&outside_missing, &schema_link).is_ok();
+        #[cfg(windows)]
+        let linked_schema = std::os::windows::fs::symlink_file(&outside_missing, &schema_link)
+            .is_ok()
+            || std::process::Command::new("cmd")
+                .args([
+                    "/c",
+                    "mklink",
+                    "/J",
+                    &schema_link.to_string_lossy(),
+                    &outside_missing.to_string_lossy(),
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+        if linked_schema {
+            let err = validate_wiki_project_root(proj_schema.path())
+                .expect_err("dangling schema.md symlink/reparse must be rejected");
+            assert!(err.contains("符号链接或重解析点"), "{err}");
+            assert!(
+                !outside_missing.exists(),
+                "must never write through dangling schema.md symlink"
+            );
+            #[cfg(windows)]
+            let _ = fs::remove_dir(&schema_link).or_else(|_| fs::remove_file(&schema_link));
+        }
+
+        // 2) Migration merge must reject symlink/junction subdir inside target QM/ before moving files.
+        let proj_mig = TempRoot::new("aud-s03-migrate");
+        let legacy_sub = proj_mig.path().join(LEGACY_KNOWLEDGE_DIR).join("escape");
+        fs::create_dir_all(&legacy_sub).unwrap();
+        fs::write(legacy_sub.join("secret.md"), "payload").unwrap();
+        let target_qm = proj_mig.path().join(KNOWLEDGE_DIR);
+        fs::create_dir_all(&target_qm).unwrap();
+        let target_escape = target_qm.join("escape");
+        #[cfg(unix)]
+        let linked_dir = std::os::unix::fs::symlink(outside.path(), &target_escape).is_ok();
+        #[cfg(windows)]
+        let linked_dir = std::os::windows::fs::symlink_dir(outside.path(), &target_escape).is_ok()
+            || std::process::Command::new("cmd")
+                .args([
+                    "/c",
+                    "mklink",
+                    "/J",
+                    &target_escape.to_string_lossy(),
+                    &outside.path().to_string_lossy(),
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+        if linked_dir {
+            let err = migrate_project_dirs(proj_mig.path())
+                .expect_err("migration merge into symlink/junction subdir must fail");
+            assert!(err.contains("符号链接或重解析点"), "{err}");
+            assert!(
+                !outside.path().join("secret.md").exists(),
+                "migration must not move files outside project via symlink/junction"
+            );
+            #[cfg(windows)]
+            let _ = fs::remove_dir(&target_escape);
+        }
     }
 }
