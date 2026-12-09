@@ -12,14 +12,26 @@
 #[cfg(test)]
 static TEST_LOGGED_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// 桥接前端诊断消息到 tauri-plugin-log（debug 级，防刷屏）。
+/// 桥接前端诊断消息到 tauri-plugin-log。
+/// 默认 `debug` 级防刷屏；前端严重告警/错误可显式传 `level: Some("warn" | "error" | "info")` 落盘。
 #[tauri::command]
-pub fn log_diagnostic(message: String) {
+pub fn log_diagnostic(message: String, level: Option<String>) {
     let _ = crate::panic_guard::run_guarded("log_diagnostic", || {
         if crate::app_lock::require_unlocked().is_err() {
             return Ok(());
         }
-        log::debug!("[diagnostic] {message}");
+        let safe = super::antigravity_acp::redact_sensitive_text(&message);
+        match level
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("error") => log::error!("[diagnostic] {safe}"),
+            Some("warn") | Some("warning") => log::warn!("[diagnostic] {safe}"),
+            Some("info") => log::info!("[diagnostic] {safe}"),
+            _ => log::debug!("[diagnostic] {safe}"),
+        }
         #[cfg(test)]
         TEST_LOGGED_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
@@ -35,11 +47,13 @@ mod tests {
     fn log_diagnostic_noops_when_app_locked_and_logs_when_unlocked() {
         let _locked = crate::app_lock::TestLockedAppGuard::locked_sync();
         let before = TEST_LOGGED_COUNT.load(Ordering::SeqCst);
-        log_diagnostic("locked message".into());
+        log_diagnostic("locked message".into(), None);
         assert_eq!(TEST_LOGGED_COUNT.load(Ordering::SeqCst), before);
 
         crate::app_lock::__set_unlocked_for_test(true);
-        log_diagnostic("unlocked message".into());
-        assert_eq!(TEST_LOGGED_COUNT.load(Ordering::SeqCst), before + 1);
+        log_diagnostic("unlocked message".into(), None);
+        log_diagnostic("warn message".into(), Some("warn".into()));
+        log_diagnostic("error message".into(), Some("error".into()));
+        assert_eq!(TEST_LOGGED_COUNT.load(Ordering::SeqCst), before + 3);
     }
 }

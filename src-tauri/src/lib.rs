@@ -247,6 +247,37 @@ fn show_startup_error_box(msg: &str) {
 fn show_startup_error_box(_msg: &str) {}
 
 /// 注册桌面端核心 Tauri 插件（日志、窗口状态、对话框、HTTP 代理与更新器）。
+fn parse_log_level_filter(raw: &str) -> Option<log::LevelFilter> {
+    // Support bare levels ("debug", "warn") or RUST_LOG directives ("foo=info,debug").
+    for part in raw.split(',').rev() {
+        let token = part.trim();
+        if token.is_empty() || token.contains('=') {
+            continue;
+        }
+        return match token.to_ascii_lowercase().as_str() {
+            "off" => Some(log::LevelFilter::Off),
+            "error" => Some(log::LevelFilter::Error),
+            "warn" | "warning" => Some(log::LevelFilter::Warn),
+            "info" => Some(log::LevelFilter::Info),
+            "debug" => Some(log::LevelFilter::Debug),
+            "trace" => Some(log::LevelFilter::Trace),
+            _ => None,
+        };
+    }
+    None
+}
+
+fn resolve_log_level_filter() -> log::LevelFilter {
+    for var in ["QMAI_LOG_LEVEL", "RUST_LOG"] {
+        if let Ok(val) = std::env::var(var) {
+            if let Some(level) = parse_log_level_filter(&val) {
+                return level;
+            }
+        }
+    }
+    log::LevelFilter::Info
+}
+
 fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -259,9 +290,9 @@ fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
             }
         }))
         .plugin(tauri_plugin_opener::init())
-        // T34 sentinel hardening (TASK-P6-34), additive wiring only:
-        //   - log: leveled structured logging (Rust-side; println sweep in
-        //     command modules is deferred — this task touches lib.rs only)
+        // T34 sentinel hardening + AUD-O03 bounded rotation & env level override:
+        //   - log: leveled structured logging, honoring QMAI_LOG_LEVEL / RUST_LOG,
+        //     bounded to 5 MB × 5 rotated files so disk usage stays capped.
         //   - window-state: remember main window size/position across restarts.
         //     DECORATIONS 必须从恢复集里排除：插件默认 StateFlags::all() 包含它，
         //     启动时会用持久化的 decorated 值调 set_decorations()，把
@@ -270,7 +301,9 @@ fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         //     配置，不应被运行时状态恢复。
         .plugin(
             tauri_plugin_log::Builder::new()
-                .level(log::LevelFilter::Info)
+                .level(resolve_log_level_filter())
+                .max_file_size(5 * 1024 * 1024)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(5))
                 .level_for("hyper", log::LevelFilter::Warn)
                 .level_for("hyper_util", log::LevelFilter::Warn)
                 .level_for("reqwest", log::LevelFilter::Warn)
@@ -601,7 +634,7 @@ pub fn run() {
 
 #[cfg(all(test, not(target_os = "macos")))]
 mod exit_confirm_tests {
-    use super::{release_exit_confirm, try_acquire_exit_confirm};
+    use super::{parse_log_level_filter, release_exit_confirm, try_acquire_exit_confirm};
 
     #[test]
     fn exit_confirm_guard_blocks_reentrant_close_and_resets_after_release() {
@@ -611,5 +644,16 @@ mod exit_confirm_tests {
         release_exit_confirm();
         assert!(try_acquire_exit_confirm());
         release_exit_confirm();
+    }
+
+    #[test]
+    fn aud_o03_parse_log_level_filter_handles_bare_and_directive_strings() {
+        assert_eq!(parse_log_level_filter("debug"), Some(log::LevelFilter::Debug));
+        assert_eq!(parse_log_level_filter("WARN"), Some(log::LevelFilter::Warn));
+        assert_eq!(
+            parse_log_level_filter("hyper=warn,error"),
+            Some(log::LevelFilter::Error)
+        );
+        assert_eq!(parse_log_level_filter("invalid_level"), None);
     }
 }

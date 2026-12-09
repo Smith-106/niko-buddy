@@ -421,11 +421,8 @@ pub(crate) fn append_reconcile_pending(project_path: &str, page_id: &str, digest
     });
     if let Err(e) = result {
         // Best-effort queueing: a queue hiccup must never mask the original
-        // upsert error or fail the host write path.
-        #[cfg(debug_assertions)]
-        eprintln!("[vectorstore] reconcile-pending append failed (non-fatal): {e}");
-        #[cfg(not(debug_assertions))]
-        let _ = e;
+        // upsert error or fail the host write path, but MUST be logged in release builds too.
+        log::warn!("[vectorstore] reconcile-pending append failed (non-fatal): {e}");
     }
 }
 
