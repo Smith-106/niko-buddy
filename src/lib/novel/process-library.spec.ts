@@ -413,4 +413,32 @@ describe("审计检测器（Grok 三口诀）", () => {
     const gap = findings[0] as Extract<ContinuityFinding, { subtype: "data_gap" }>
     expect(gap.missingField).toBe("plantedChapter")
   })
+
+  it("AUD-M02: advanced 伏笔经 analyzeForeshadowingDebt 判定陈化 warning，且 detectKnowledgeLeak 允许省略 metBefore", () => {
+    const staleAdv = detectForeshadowingConfiscation({
+      items: [{
+        id: "F-008",
+        name: "古镜",
+        description: "",
+        status: "advanced",
+        plantedChapter: 1,
+        advancedChapters: [2],
+        relatedCharacters: [],
+        relatedEvents: [],
+        notes: "",
+      }],
+      currentChapter: 12,
+    })
+    expect(staleAdv).toHaveLength(1)
+    expect(staleAdv[0].evidence).toBe("stale:F-008")
+
+    const leak = detectKnowledgeLeak({
+      presentCharacters: ["甲"],
+      doesNotKnow: { 甲: ["暗号"] },
+      chapter: 5,
+      chapterBody: "甲低声念出暗号。",
+    })
+    expect(leak).toHaveLength(1)
+    expect(leak[0].severity).toBe("critical")
+  })
 })

@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6482,
-  "loc": 379944
+  "edges": 6483,
+  "loc": 379940
  },
  "modules": [
   {
@@ -15034,7 +15034,7 @@
   {
    "p": "src/lib/novel/deep-chapter-continuity.ts",
    "s": 18,
-   "l": 328,
+   "l": 310,
    "r": true,
    "o": false,
    "x": false,
@@ -15515,7 +15515,7 @@
   {
    "p": "src/lib/novel/deterministic-continuity-engine.ts",
    "s": 18,
-   "l": 1178,
+   "l": 1192,
    "r": true,
    "o": false,
    "x": false,
@@ -15526,6 +15526,7 @@
     729,
     821,
     822,
+    860,
     861,
     970,
     1101

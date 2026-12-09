@@ -85,6 +85,54 @@ function buildPhysicalContinuityInput(
   }
 }
 
+async function loadAndEvaluateContinuity(
+  projectPath: string,
+  chapterNum: number,
+  options: ContinuityPhysicalCheckOptions | undefined,
+  logSuffix: string,
+): Promise<{
+  subplotStore: Awaited<ReturnType<typeof loadSubplotBoard>>
+  findings: ContinuityFinding[]
+  summary: ReturnType<typeof summarizeContinuityFindings>
+}> {
+  const [foreshadowingStore, subplotStore, characterStore, loadedSnapshots] = await Promise.all([
+    loadForeshadowingTracker(projectPath).catch((err) => { logger.warn("continuity-engine", `loadForeshadowingTracker degraded${logSuffix}`, { error: toErrorMessage(err) }); return { items: [], lastUpdated: "" } }),
+    loadSubplotBoard(projectPath).catch((err) => { logger.warn("continuity-engine", `loadSubplotBoard degraded${logSuffix}`, { error: toErrorMessage(err) }); return { items: [], lastUpdated: "" } }),
+    loadCharacterStates(projectPath).catch((err) => { logger.warn("continuity-engine", `loadCharacterStates degraded${logSuffix}`, { error: toErrorMessage(err) }); return { characters: [], lastUpdated: "" } }),
+    options?.snapshots !== undefined
+      ? Promise.resolve(options.snapshots)
+      : loadChapterPhysicalSnapshots(projectPath, chapterNum > 0 ? chapterNum : undefined),
+  ])
+  const continuityInput = buildPhysicalContinuityInput(
+    {
+      foreshadowing: foreshadowingStore.items,
+      subplots: subplotStore.items,
+      characters: characterStore.characters,
+      currentChapter: chapterNum,
+    },
+    loadedSnapshots,
+    chapterNum,
+    options,
+  )
+  // G3 override 写入端接线 (AC-006.5): loadContinuityOverrides try/catch 降级, 失败
+  // 返 undefined 走 rawFindings 不阻断 (守 fold_rebuildable)。生成层不双跑
+  // (不关心 overrides_hit metric, Decision 5)。overrideStore 仅传非空。
+  let overrideStore: ContinuityOverrideStore | undefined
+  try {
+    const loaded = await loadContinuityOverrides(projectPath)
+    overrideStore = loaded.overrides.length > 0 ? loaded : undefined
+  } catch (err) {
+    logger.warn("continuity-engine", `override store load degraded: ${toErrorMessage(err)}`)
+    overrideStore = undefined
+  }
+  const findings = checkContinuity(
+    buildReadonlyStoreFromInput(continuityInput),
+    DEFAULT_CONTINUITY_CONFIG,
+    overrideStore,
+  )
+  return { subplotStore, findings, summary: summarizeContinuityFindings(findings) }
+}
+
 export async function runContinuityPreCheck(
   projectPath: string,
   currentChapter: number | undefined,
@@ -94,45 +142,12 @@ export async function runContinuityPreCheck(
   const startMs = Date.now()
   try {
     const chapterNum = currentChapter ?? 0
-    const [foreshadowingStore, subplotStore, characterStore, loadedSnapshots] = await Promise.all([
-      loadForeshadowingTracker(projectPath).catch((err) => { logger.warn("continuity-engine", "loadForeshadowingTracker degraded", { error: toErrorMessage(err) }); return { items: [], lastUpdated: "" } }),
-      loadSubplotBoard(projectPath).catch((err) => { logger.warn("continuity-engine", "loadSubplotBoard degraded", { error: toErrorMessage(err) }); return { items: [], lastUpdated: "" } }),
-      loadCharacterStates(projectPath).catch((err) => { logger.warn("continuity-engine", "loadCharacterStates degraded", { error: toErrorMessage(err) }); return { characters: [], lastUpdated: "" } }),
-      options?.snapshots !== undefined
-        ? Promise.resolve(options.snapshots)
-        : loadChapterPhysicalSnapshots(projectPath, chapterNum > 0 ? chapterNum : undefined),
-    ])
-    const continuityInput = buildPhysicalContinuityInput(
-      {
-        foreshadowing: foreshadowingStore.items,
-        subplots: subplotStore.items,
-        characters: characterStore.characters,
-        currentChapter: chapterNum,
-      },
-      loadedSnapshots,
+    const { subplotStore, findings, summary } = await loadAndEvaluateContinuity(
+      projectPath,
       chapterNum,
       options,
+      "",
     )
-    // G3 override 写入端接线 (AC-006.5): loadContinuityOverrides try/catch 降级, 失败
-    // 返 undefined 走 rawFindings 不阻断 (守 fold_rebuildable)。生成层不双跑
-    // (不关心 overrides_hit metric, Decision 5)。overrideStore 仅传非空。
-    let overrideStore: ContinuityOverrideStore | undefined
-    try {
-      const loaded = await loadContinuityOverrides(projectPath)
-      overrideStore = loaded.overrides.length > 0 ? loaded : undefined
-    } catch (err) {
-      logger.warn(
-        "continuity-engine",
-        `override store load degraded: ${toErrorMessage(err)}`,
-      )
-      overrideStore = undefined
-    }
-    const findings: ContinuityFinding[] = checkContinuity(
-      buildReadonlyStoreFromInput(continuityInput),
-      DEFAULT_CONTINUITY_CONFIG,
-      overrideStore,
-    )
-    const summary = summarizeContinuityFindings(findings)
     // ADR-30: 3 级 severity (critical/warning/info) — blueprint 对齐 (非 4 级无 high)。
     // 生成层预检注入 critical+warning 提醒级 (非阻断守 Draft-first)。
     // warning 级 = dormant_thread/absent_character/unresolved_foreshadowing (3 级方案)。
@@ -190,45 +205,12 @@ export async function checkContinuityCritical(
   const startMs = Date.now()
   try {
     const chapterNum = currentChapter ?? 0
-    const [foreshadowingStore, subplotStore, characterStore, loadedSnapshots] = await Promise.all([
-      loadForeshadowingTracker(projectPath).catch((err) => { logger.warn("continuity-engine", "loadForeshadowingTracker degraded in critical check", { error: toErrorMessage(err) }); return { items: [], lastUpdated: "" } }),
-      loadSubplotBoard(projectPath).catch((err) => { logger.warn("continuity-engine", "loadSubplotBoard degraded in critical check", { error: toErrorMessage(err) }); return { items: [], lastUpdated: "" } }),
-      loadCharacterStates(projectPath).catch((err) => { logger.warn("continuity-engine", "loadCharacterStates degraded in critical check", { error: toErrorMessage(err) }); return { characters: [], lastUpdated: "" } }),
-      options?.snapshots !== undefined
-        ? Promise.resolve(options.snapshots)
-        : loadChapterPhysicalSnapshots(projectPath, chapterNum > 0 ? chapterNum : undefined),
-    ])
-    const continuityInput = buildPhysicalContinuityInput(
-      {
-        foreshadowing: foreshadowingStore.items,
-        subplots: subplotStore.items,
-        characters: characterStore.characters,
-        currentChapter: chapterNum,
-      },
-      loadedSnapshots,
+    const { findings, summary } = await loadAndEvaluateContinuity(
+      projectPath,
       chapterNum,
       { ...options, currentText: chapterText },
+      " in critical check",
     )
-    // G3 override 写入端接线 (AC-006.5): loadContinuityOverrides try/catch 降级, 失败
-    // 返 undefined 走 rawFindings 不阻断 (守 fold_rebuildable)。生成层不双跑
-    // (不关心 overrides_hit metric, Decision 5)。overrideStore 仅传非空。
-    let overrideStore: ContinuityOverrideStore | undefined
-    try {
-      const loaded = await loadContinuityOverrides(projectPath)
-      overrideStore = loaded.overrides.length > 0 ? loaded : undefined
-    } catch (err) {
-      logger.warn(
-        "continuity-engine",
-        `override store load degraded: ${toErrorMessage(err)}`,
-      )
-      overrideStore = undefined
-    }
-    const findings: ContinuityFinding[] = checkContinuity(
-      buildReadonlyStoreFromInput(continuityInput),
-      DEFAULT_CONTINUITY_CONFIG,
-      overrideStore,
-    )
-    const summary = summarizeContinuityFindings(findings)
     const critical = findings.filter(
       (f) => f.severity === "critical" && f.subtype === "consistency_mechanical",
     )

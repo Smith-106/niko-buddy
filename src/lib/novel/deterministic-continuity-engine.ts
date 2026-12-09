@@ -45,6 +45,7 @@ import type { ChapterSnapshot } from "./chapter-ingest"
 // T24 (TASK-P3-24): taxonomyDimId 映射目标 = T22 audit-taxonomy 37 维 id。
 // 仅 type-only import (零运行时依赖, 守本文件 ADR-29 纯函数零 IO 零 LLM 纪律)。
 import type { AuditDimensionId } from "./audit-taxonomy"
+import { analyzeForeshadowingDebt } from "./foreshadowing-debt"
 import {
   detectAbsentCharacter,
   detectDeadCharacterState,
@@ -936,8 +937,9 @@ export function runContinuityEngine(
 
 /**
  * detectKnowledgeLeak — 「他不该知道」POV 信息边界泄露检测。
- * 输入: 本章出场角色 + 其 doesNotKnow 事实清单 (cognition-state) + 见面矩阵
- * (未共场=不应互通信息)。产出 knowledge_boundary finding (critical)。
+ * 输入: 本章出场角色 + 其 doesNotKnow 事实清单 (cognition-state) + 可选证据通道
+ * (chapterFacts / chapterBody)。命中禁知事实时产出 knowledge_boundary finding (critical)，
+ * 无证据命中时降级 data_gap (info)。
  * 纯函数: 不 reload, 数据由调用方 (process-library) 加载传入。
  */
 export interface KnowledgeLeakInput {
@@ -945,8 +947,12 @@ export interface KnowledgeLeakInput {
   presentCharacters: string[]
   /** 角色 → 其不应知道的事实 (cognition.doesNotKnow 解析结果). */
   doesNotKnow: Record<string, string[]>
-  /** 角色 → 本章之前已见过面的角色集合 (encounter-matrix metBefore). */
-  metBefore: Record<string, string[]>
+  /**
+   * 可选预留字段：角色 → 本章之前已见过面的角色集合 (encounter-matrix metBefore)。
+   * 当前 detectKnowledgeLeak 仅依据 doesNotKnow + chapterFacts/chapterBody 做确定性证据分级，
+   * 保留本字段以向后兼容调用方透传与未来共场启发式扩展。
+   */
+  metBefore?: Record<string, string[]>
   /** 本章号. */
   chapter: number
   /**
@@ -1130,7 +1136,23 @@ export function detectForeshadowingConfiscation(
 ): ContinuityFinding[] {
   const findings: ContinuityFinding[] = []
   const threshold = input.confiscatedThreshold ?? 20
-  for (const item of input.items) {
+  const deadSet = new Set(input.deadCharacters ?? [])
+
+  // 仅将含合法 plantedChapter 的活跃伏笔委托给 analyzeForeshadowingDebt（单一陈化阈值真源）
+  const activeWithPlanted: ForeshadowingStore["items"][number][] = []
+  const activeIndices = new Map<number, number>()
+  input.items.forEach((item, idx) => {
+    if ((item.status === "planted" || item.status === "advanced") && item.plantedChapter && item.plantedChapter >= 1) {
+      activeIndices.set(idx, activeWithPlanted.length)
+      activeWithPlanted.push(item)
+    }
+  })
+  const debtReport = activeWithPlanted.length > 0
+    ? analyzeForeshadowingDebt({ items: activeWithPlanted, lastUpdated: "" }, input.currentChapter)
+    : null
+
+  for (let idx = 0; idx < input.items.length; idx += 1) {
+    const item = input.items[idx]!
     if (item.status !== "planted" && item.status !== "advanced") continue
     if (!item.plantedChapter || item.plantedChapter < 1) {
       findings.push({
@@ -1145,21 +1167,13 @@ export function detectForeshadowingConfiscation(
       })
       continue
     }
-    const chaptersSincePlanted = input.currentChapter - item.plantedChapter
-    const lastAdvanced = item.advancedChapters.length > 0
-      ? Math.max(...item.advancedChapters)
-      : undefined
-    const chaptersSinceAdvanced = lastAdvanced
-      ? input.currentChapter - lastAdvanced
-      : undefined
-    // 陈化分级 (与 analyzeForeshadowingDebt 同阈值, 不重复实现)
-    const debtCritical = item.status === "planted" && chaptersSincePlanted >= 5
-    const debtWarning = item.status === "advanced"
-      && chaptersSinceAdvanced !== undefined && chaptersSinceAdvanced >= 10
+    const debt = debtReport?.items[activeIndices.get(idx)!]
+    const chaptersSincePlanted = debt?.chaptersSincePlanted ?? (input.currentChapter - item.plantedChapter)
+    const isStale = debt?.debtLevel === "critical" || debt?.debtLevel === "warning"
     // 终态信号: 关联角色死亡 或 超长未收
-    const relatedDead = (input.deadCharacters ?? []).some((d) => item.relatedCharacters.includes(d))
+    const relatedDead = deadSet.size > 0 && item.relatedCharacters.some((c) => deadSet.has(c))
     const confiscated = relatedDead || chaptersSincePlanted >= threshold
-    if (confiscated || debtCritical || debtWarning) {
+    if (confiscated || isStale) {
       findings.push({
         type: "unresolved_foreshadowing",
         subtype: "consistency_mechanical",
