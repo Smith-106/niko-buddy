@@ -45,7 +45,12 @@ fn split_ident_words(key: &str) -> Vec<String> {
 /// Preserves non-secret telemetry/config counters such as `maxTokens` or `tokenCount`.
 pub fn is_sensitive_backup_key(key: &str) -> bool {
     let lower = key.trim().to_ascii_lowercase();
-    if lower == "niko_buddy_fallback_fingerprint" || lower == "niko_buddy_install_salt_v2" {
+    if lower == "niko_buddy_fallback_fingerprint"
+        || lower == "niko_buddy_install_salt_v2"
+        || lower == "proxyconfig"
+        || lower == "proxy_config"
+        || lower == "authorization"
+    {
         return true;
     }
     if lower.contains("apikey")
@@ -78,7 +83,44 @@ fn is_sensitive_string_value(raw: &str) -> bool {
         || trimmed.starts_with("vault::")
 }
 
-/// Recursively strips credential fields and encrypted/vault reference strings from a JSON value.
+/// Strips embedded URL credentials (`scheme://user:pass@host` or `scheme://token@host`)
+/// within the authority component only, leaving query/path `@` and plain emails untouched.
+pub fn strip_url_userinfo(raw: &str) -> Option<String> {
+    if !raw.contains("://") || !raw.contains('@') {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut cursor = 0usize;
+    let mut changed = false;
+
+    while let Some(rel) = raw[cursor..].find("://") {
+        let auth_start = cursor + rel + 3;
+        let mut auth_end = auth_start;
+        while auth_end < bytes.len()
+            && !matches!(bytes[auth_end], b'/' | b'?' | b'#' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'')
+        {
+            auth_end += 1;
+        }
+        let authority = &raw[auth_start..auth_end];
+        if let Some(at_rel) = authority.rfind('@') {
+            out.push_str(&raw[cursor..auth_start]);
+            cursor = auth_start + at_rel + 1;
+            changed = true;
+        } else {
+            out.push_str(&raw[cursor..auth_end]);
+            cursor = auth_end;
+        }
+    }
+
+    if !changed {
+        return None;
+    }
+    out.push_str(&raw[cursor..]);
+    Some(out)
+}
+
+/// Recursively strips credential fields, proxyConfig, URL userinfo, and encrypted/vault reference strings from a JSON value.
 pub fn sanitize_backup_json(val: &mut serde_json::Value) {
     match val {
         serde_json::Value::Object(map) => {
@@ -104,6 +146,11 @@ pub fn sanitize_backup_json(val: &mut serde_json::Value) {
             });
             for item in arr.iter_mut() {
                 sanitize_backup_json(item);
+            }
+        }
+        serde_json::Value::String(s) => {
+            if let Some(cleaned) = strip_url_userinfo(s) {
+                *s = cleaned;
             }
         }
         _ => {}
@@ -204,5 +251,30 @@ mod tests {
             obj.get("safeField").and_then(|v| v.as_str()),
             Some("keep-me")
         );
+    }
+
+    #[test]
+    fn aud_s06_strips_proxy_config_and_url_userinfo_on_export() {
+        let mut payload = serde_json::json!({
+            "proxyConfig": { "enabled": true, "url": "http://u:p@127.0.0.1:7890" },
+            "proxy_config": { "enabled": true },
+            "Authorization": "Bearer secret-val",
+            "webdavEndpoint": "https://alice:s3cr3t@dav.example.com/wiki",
+            "endpoints": ["socks5://token@proxy.internal:1080/path", "https://api.example.com/v1?email=a@b.com"],
+            "contact": "author@example.com"
+        });
+        sanitize_backup_json(&mut payload);
+        let obj = payload.as_object().unwrap();
+        assert!(!obj.contains_key("proxyConfig"));
+        assert!(!obj.contains_key("proxy_config"));
+        assert!(!obj.contains_key("Authorization"));
+        assert_eq!(
+            obj.get("webdavEndpoint").and_then(|v| v.as_str()),
+            Some("https://dav.example.com/wiki")
+        );
+        let endpoints = obj.get("endpoints").and_then(|v| v.as_array()).unwrap();
+        assert_eq!(endpoints[0].as_str(), Some("socks5://proxy.internal:1080/path"));
+        assert_eq!(endpoints[1].as_str(), Some("https://api.example.com/v1?email=a@b.com"));
+        assert_eq!(obj.get("contact").and_then(|v| v.as_str()), Some("author@example.com"));
     }
 }
