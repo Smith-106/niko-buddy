@@ -991,10 +991,10 @@ async function streamChatHeld(
       )
 
     const response = await executeHttpRequestWithResilience({
-      runtimeConfig,
+      runtimeConfig: mutableRuntimeConfig,
       providerConfig,
       messages,
-      promptLimitTokens: resolveEffectivePromptLimit(runtimeConfig.provider, runtimeConfig.model, requestOverrides?.promptLimitTokens),
+      promptLimitTokens: resolveEffectivePromptLimit(mutableRuntimeConfig.provider, mutableRuntimeConfig.model, requestOverrides?.promptLimitTokens),
       timeoutMs,
       signal,
       combinedSignal,
@@ -1065,22 +1065,24 @@ async function streamChatHeld(
       for (const delta of deltas) callbacks.onThinkingDelta?.(delta)
     }
 
+    const processSseLine = (trimmed: string) => {
+      reasoningCharsObserved += countReasoningCharsInLine(trimmed)
+      recordReasoning(trimmed)
+      const token = providerConfig.parseStream(trimmed)
+      if (token !== null) recordToken(token)
+      recordUsage(trimmed)
+      recordToolDeltas(trimmed)
+      recordThinkingDeltas(trimmed)
+    }
+
     try {
       while (true) {
         const { done, value } = await reader.read()
         resetStreamIdleTimer()
 
         if (done) {
-          if (lineBuffer.trim()) {
-            const trimmed = lineBuffer.trim()
-            reasoningCharsObserved += countReasoningCharsInLine(trimmed)
-            recordReasoning(trimmed)
-            const token = providerConfig.parseStream(trimmed)
-            if (token !== null) recordToken(token)
-            recordUsage(trimmed)
-            recordToolDeltas(trimmed)
-            recordThinkingDeltas(trimmed)
-          }
+          const trimmed = lineBuffer.trim()
+          if (trimmed) processSseLine(trimmed)
           break
         }
 
@@ -1090,13 +1092,7 @@ async function streamChatHeld(
         for (const line of lines) {
           const trimmed = line.trim()
           if (!trimmed) continue
-          reasoningCharsObserved += countReasoningCharsInLine(trimmed)
-          recordReasoning(trimmed)
-          const token = providerConfig.parseStream(trimmed)
-          if (token !== null) recordToken(token)
-          recordUsage(trimmed)
-          recordToolDeltas(trimmed)
-          recordThinkingDeltas(trimmed)
+          processSseLine(trimmed)
         }
       }
 
@@ -1151,9 +1147,7 @@ async function streamChatHeld(
       }
       onError(err instanceof Error ? err : new Error(String(err)))
     } finally {
-      if (streamIdleTimer !== undefined) clearTimeout(streamIdleTimer)
       reader.releaseLock()
-      releaseSlotHandle(slotHandle)
     }
   } finally {
     releaseSlotHandle(slotHandle)
