@@ -10,6 +10,7 @@ pub(crate) mod antigravity_subagent;
 pub(crate) mod antigravity_subagent_path;
 pub(crate) mod backup;
 pub(crate) mod backup_sanitize;
+pub(crate) mod backup_stage;
 pub(crate) mod claude_cli;
 pub(crate) mod claude_cli_launch;
 pub(crate) mod cli_emit;

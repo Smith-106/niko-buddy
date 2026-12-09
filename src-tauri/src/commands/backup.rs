@@ -400,9 +400,6 @@ fn extract_dir_from_zip(
     }
     assert_path_chain_has_no_symlink(target_dir, "恢复目标目录")?;
 
-    let mut written = 0usize;
-    let mut total_bytes: u64 = 0;
-
     // Collect matching entry names up front to avoid borrow issues; reject malformed entry names.
     let names: Vec<String> = archive
         .file_names()
@@ -428,53 +425,57 @@ fn extract_dir_from_zip(
         }
     }
 
-    for (name, safe_dest, is_dir_entry) in planned {
-        crate::agent_gate_policy::assert_no_symlink_in_ancestors(&canonical_target, &safe_dest)
-            .map_err(|e| format!("安全拦截：目标路径包含符号链接或重解析点 ({e})"))?;
-
-        // Directory entry — just create and move on.
-        if is_dir_entry {
-            fs::create_dir_all(&safe_dest)
-                .map_err(|e| format!("创建目录失败 {}: {e}", safe_dest.display()))?;
-            continue;
-        }
-
-        // File entry — ensure parent dirs then stream contents with strict limits.
-        if let Some(parent) = safe_dest.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("创建父目录失败 {}: {e}", parent.display()))?;
-            crate::agent_gate_policy::assert_no_symlink_in_ancestors(&canonical_target, parent)
-                .map_err(|e| format!("安全拦截：目标父目录包含符号链接或重解析点 ({e})"))?;
-        }
-        if crate::agent_gate_policy::is_symlink_or_reparse_point(&safe_dest) {
-            return Err(format!(
-                "安全拦截：目标文件不允许为符号链接或重解析点 {}",
-                safe_dest.display()
-            ));
-        }
-
-        let remaining = MAX_BACKUP_TOTAL_BYTES.saturating_sub(total_bytes);
-        let limit = MAX_BACKUP_ENTRY_BYTES.min(remaining);
-        let zip_file = archive
-            .by_name(&name)
-            .map_err(|e| format!("打开 zip 内文件 {} 失败: {e}", name))?;
-        let mut out_file = fs::File::create(&safe_dest)
-            .map_err(|e| format!("创建目标文件失败 {}: {e}", safe_dest.display()))?;
-        let mut limited = zip_file.take(limit.saturating_add(1));
-        let copied = std::io::copy(&mut limited, &mut out_file)
-            .map_err(|e| format!("解压写入文件失败 {}: {e}", safe_dest.display()))?;
-        drop(out_file);
-        if copied > limit {
-            let _ = fs::remove_file(&safe_dest);
-            return Err(format!(
-                "安全拦截：zip 条目 \"{}\" 解压体积超过安全上限",
-                name
-            ));
-        }
-        total_bytes = total_bytes.saturating_add(copied);
-        written += 1;
+    if planned.is_empty() {
+        return Ok(0);
     }
-    Ok(written)
+
+    let staging_root = canonical_target.join(format!(
+        ".nb-import-staging-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let staging_files_root = staging_root.join("files");
+    let staging_backup_root = staging_root.join("backups");
+
+    // 阶段 1：先全部解压至同卷暂存目录并完成大小与完整性校验，失败时零污染现役目录。
+    let staged = match super::backup_stage::stage_zip_entries_to_dir(
+        archive,
+        &planned,
+        &canonical_target,
+        &staging_files_root,
+        MAX_BACKUP_ENTRY_BYTES,
+        MAX_BACKUP_TOTAL_BYTES,
+    ) {
+        Ok(items) => items,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&staging_root);
+            return Err(e);
+        }
+    };
+
+    // 阶段 2：暂存校验通过后再事务提交到现役目录，任一落盘异常自动回滚已覆写原件。
+    match super::backup_stage::commit_staged_entries_with_rollback(
+        &canonical_target,
+        &staging_backup_root,
+        &staged,
+    ) {
+        Ok(written) => {
+            let _ = fs::remove_dir_all(&staging_root);
+            Ok(written)
+        }
+        Err((err_msg, preserved_backups)) => {
+            let _ = fs::remove_dir_all(&staging_files_root);
+            if preserved_backups.is_empty() {
+                let _ = fs::remove_dir_all(&staging_root);
+                Err(err_msg)
+            } else {
+                Err(format!(
+                    "{err_msg}（部分回滚备份保留于 {}）",
+                    staging_backup_root.display()
+                ))
+            }
+        }
+    }
 }
 
 // ── Core export logic (Tauri-agnostic) ──────────────────────────────────────
@@ -855,16 +856,25 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
         validate_restore_target_path(target_path)?;
     }
 
-    // ── Global restore ──────────────────────────────────────────────────────
-    let (app_state, local_storage_data) = if need_global {
+    let started = std::time::Instant::now();
+    log::info!(
+        "[backup] import start: targets={}, need_global={}",
+        restore_targets.len(),
+        need_global
+    );
+
+    // ── Project restore FIRST (staged atomic) before mutating global app-state ──
+    let (project_results, extracted_for_migration) =
+        restore_projects_from_zip(&mut archive, &restore_targets, &on_progress)?;
+
+    let any_failed = project_results.iter().any(|p| !p.success);
+
+    // ── Global restore (skip if any project failed in Full strategy) ────────
+    let (app_state, local_storage_data) = if need_global && !any_failed {
         restore_global_backup_data(&mut archive, app_state_dir, &on_progress)?
     } else {
         (None, None)
     };
-
-    // ── Project restore ─────────────────────────────────────────────────────
-    let (project_results, extracted_for_migration) =
-        restore_projects_from_zip(&mut archive, &restore_targets, &on_progress)?;
 
     // 严格遵守全局锁序 T3 (MIGRATE_LOCK) -> T4 (FILE_MUTATION_LOCK)：
     // 必须显式释放 T4 后再调用获取 T3 的 `migrate_project_dirs`，杜绝锁序反转死锁。
@@ -885,7 +895,21 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
         message: "导入完成".into(),
     });
 
-    let any_failed = project_results.iter().any(|p| !p.success);
+    if any_failed {
+        log::error!(
+            "[backup] import finished with project failure(s) in {}ms: total_projects={}, failed={}",
+            started.elapsed().as_millis(),
+            project_results.len(),
+            project_results.iter().filter(|p| !p.success).count()
+        );
+    } else {
+        log::info!(
+            "[backup] import complete in {}ms: projects={}, warnings={}",
+            started.elapsed().as_millis(),
+            project_results.len(),
+            warnings.len()
+        );
+    }
 
     Ok(ImportResult {
         success: !any_failed,
@@ -3039,5 +3063,96 @@ mod w30_coverage_tests {
         let e_g2 = restore_global_backup_data(&mut a_g2, &dir_state, &|_| {})
             .expect_err("app-state.json is a directory");
         assert!(e_g2.contains("写入 app-state.json 失败"), "got: {e_g2}");
+    }
+
+    #[test]
+    fn aud_r02_corrupted_second_entry_preserves_live_project_and_app_state() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "nb-backup-staged-rollback-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let live_proj = tmp_root.join("live-proj");
+        fs::create_dir_all(live_proj.join("QM")).unwrap();
+        fs::write(live_proj.join("QM").join("ch1.md"), "ORIGINAL-LIVE-CH1").unwrap();
+
+        let state_dir = tmp_root.join("state");
+        fs::create_dir_all(&state_dir).unwrap();
+        let state_file = state_dir.join("app-state.json");
+        fs::write(&state_file, r#"{"theme":"original-keep"}"#).unwrap();
+
+        let zip_path = tmp_root.join("corrupted.zip");
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut zip = ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Stored);
+            let manifest = BackupManifest {
+                backup_version: 1,
+                credentials_included: false,
+                created_at: "2026-12-09T00:00:00Z".into(),
+                app_version: env!("CARGO_PKG_VERSION").into(),
+                projects: vec![ProjectBackupInfo {
+                    id: "p1".into(),
+                    path: live_proj.to_string_lossy().to_string(),
+                    name: "LiveProj".into(),
+                }],
+            };
+            zip.start_file("manifest.json", opts).unwrap();
+            zip.write_all(&serde_json::to_vec(&manifest).unwrap())
+                .unwrap();
+            zip.start_file("global/app-state.json", opts).unwrap();
+            zip.write_all(br#"{"theme":"overwritten"}"#).unwrap();
+            zip.start_file("projects/p1/QM/ch1.md", opts).unwrap();
+            zip.write_all(b"NEW-CH1-SHOULD-NOT-COMMIT").unwrap();
+            zip.start_file("projects/p1/QM/ch2.md", opts).unwrap();
+            zip.write_all(b"CORRUPT-ME-SENTINEL-PAYLOAD").unwrap();
+            zip.finish().unwrap();
+        }
+
+        // Flip a byte inside the stored payload of ch2.md to trigger a real CRC mismatch mid-import.
+        let mut raw = fs::read(&zip_path).unwrap();
+        let needle = b"CORRUPT-ME-SENTINEL-PAYLOAD";
+        let pos = raw
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .expect("find stored ch2 payload");
+        raw[pos] ^= 0xFF;
+        fs::write(&zip_path, &raw).unwrap();
+
+        let res = crate::fs_scope::with_test_scope_override(false, None, || {
+            do_import_backup(
+                ImportParams {
+                    zip_path: zip_path.to_string_lossy().to_string(),
+                    strategy: ImportStrategy::Full,
+                    projects: None,
+                },
+                &state_dir,
+                |_| {},
+            )
+        })
+        .expect("do_import_backup returns ImportResult with failed project");
+
+        assert!(!res.success, "corrupted zip import must report failure");
+        assert_eq!(
+            fs::read_to_string(live_proj.join("QM").join("ch1.md")).unwrap(),
+            "ORIGINAL-LIVE-CH1",
+            "existing live file must remain byte-for-byte intact"
+        );
+        assert!(
+            !live_proj.join("QM").join("ch2.md").exists(),
+            "corrupted second entry must not leave partial file"
+        );
+        assert_eq!(
+            fs::read_to_string(&state_file).unwrap(),
+            r#"{"theme":"original-keep"}"#,
+            "app-state.json must not be overwritten when project import fails"
+        );
+        let leftover_staging = fs::read_dir(&live_proj)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().starts_with(".nb-import-staging-"));
+        assert!(!leftover_staging, "staging directory must be cleaned up on error");
+        let _ = fs::remove_dir_all(&tmp_root);
     }
 }
