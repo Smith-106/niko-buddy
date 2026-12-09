@@ -22,7 +22,7 @@ export function toErrorMessage(error: unknown): string {
 }
 
 const FILE_NOT_FOUND_ERROR_RE =
-  /\b(ENOENT|os error 2|os error 3)\b|no such file|cannot find the (file|path)|file not found|not found|不存在|找不到/i
+  /\b(ENOENT|os error 2|os error 3)\b|no such file|no file|does not exist|cannot find the (file|path)|file not found|not found|不存在|找不到/i
 
 /** Returns true when a filesystem error indicates the target file/path does not exist. */
 export function isFileNotFoundError(err: unknown): boolean {
@@ -150,7 +150,8 @@ export function clearRecentLogs(): void {
 }
 
 const SENSITIVE_CONTEXT_KEY_RE = /(api[_-]?key|secret|password|passphrase|authorization|bearer|cookie|credential)/i
-const NON_SECRET_TOKEN_COUNTER_RE = /^(max|min|total|prompt|completion|input|output|cached|estimated|budget|used)?tokens?(count|limit|used|budget)?$/i
+const NON_SECRET_TOKEN_COUNTER_RE =
+  /^(?:max|min|total|prompt|completion|input|output|cached|estimated|budget|used|limit|window|context|remaining|target)+tokens?(?:count|limit|used|budget|cap|size)?$|^tokens?(?:count|limit|used|budget|cap|size)$/i
 
 /**
  * Redacts credentials, Bearer tokens, provider API keys, URL userinfo, and

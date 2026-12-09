@@ -100,6 +100,7 @@ vi.mock("./cursor-cli-proxy", () => ({
 import {
   __clearContinuityMetricsBufferForTest,
   __clearMetricsBufferForTest,
+  __peekMetricsBufferForTest,
   __resetRequestTraceCollectorForTest,
   collectContinuityMetric,
   collectLLMMetric,
@@ -313,7 +314,7 @@ describe("LLM metrics buffer + flush", () => {
   it("flushMetrics: on failure restores the buffer and returns 0", async () => {
     setMetricsFilePath("/tmp/metrics.jsonl")
     collectLLMMetric({ ts: "t", model: "m", provider: "openai", durationMs: 1, success: false, errorKind: "timeout" })
-    mocks.fsReadFile.mockRejectedValue(new Error("boom"))
+    mocks.fsReadFile.mockRejectedValue(new Error("ENOENT: no such file"))
     mocks.fsWriteFileAtomic.mockRejectedValue(new Error("disk full"))
     expect(await flushMetrics()).toBe(0)
     // buffer restored → next flush succeeds
@@ -348,7 +349,7 @@ describe("LLM metrics buffer + flush", () => {
       timestamp: "t",
     }
     collectContinuityMetric(metric)
-    mocks.fsReadFile.mockRejectedValue(new Error("disk full"))
+    mocks.fsReadFile.mockRejectedValue(new Error("ENOENT: no such file"))
     mocks.fsWriteFileAtomic.mockRejectedValue(new Error("disk full"))
     expect(await flushContinuityMetrics()).toBe(0)
     mocks.fsWriteFileAtomic.mockResolvedValue(undefined)
@@ -3087,5 +3088,33 @@ describe("W11 A-05 browser fallback SSRF / redirect closure", () => {
     } finally {
       ;(globalThis as { fetch: unknown }).fetch = original
     }
+  })
+})
+
+describe("AUD-O07 CLI telemetry, traceRunId propagation, and structured failover logging", () => {
+  it("records TTFT, token usage, and traceRunId into LLM metrics for CLI transports", async () => {
+    __clearMetricsBufferForTest()
+    mocks.streamClaudeCodeCli.mockImplementationOnce(
+      async (_c, _m, cb: { onToken: (t: string) => void; onUsage?: (u: { input: number; output: number; cachedInput?: number }) => void; onDone: () => void }) => {
+        cb.onToken("hello")
+        cb.onUsage?.({ input: 420, output: 88, cachedInput: 120 })
+        cb.onDone()
+      },
+    )
+    const cb = makeCallbacks()
+    await streamChat(
+      { ...llmConfig(), provider: "claude-code", apiKey: "" },
+      [{ role: "user", content: "hi" }],
+      cb,
+      undefined,
+      { traceRunId: "trace-cli-77" },
+    )
+    const buffered = __peekMetricsBufferForTest()
+    const last = buffered[buffered.length - 1]
+    expect(last?.traceId).toBe("trace-cli-77")
+    expect(last?.inputTokens).toBe(420)
+    expect(last?.outputTokens).toBe(88)
+    expect(last?.cachedInputTokens).toBe(120)
+    expect(typeof last?.cache?.firstResponseMs).toBe("number")
   })
 })

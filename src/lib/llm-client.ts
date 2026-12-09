@@ -81,6 +81,7 @@ export type {
 }
 
 import { collectLLMMetric } from "./llm-metrics"
+import { logger } from "./utils"
 import {
   buildLlmRequestCacheTrace,
   buildLlmRequestPrefixDescriptor,
@@ -580,6 +581,10 @@ export async function streamChatWithFailover(
     detected = null
   }
   if (!detected?.installed) {
+    logger.warn("llm-client", "Failover to claude-code CLI unavailable; CLI not detected", {
+      provider: config.provider,
+      model: config.model,
+    })
     callbacks.onError(
       new Error(
         `${unreachableError.message}（已开启"自动切换 Claude 重试"，但未检测到可用的 claude 命令行。` +
@@ -589,6 +594,11 @@ export async function streamChatWithFailover(
     return
   }
 
+  logger.warn("llm-client", "Primary endpoint unreachable; failing over to claude-code CLI", {
+    fromProvider: config.provider,
+    toProvider: "claude-code",
+    model: config.model,
+  })
   callbacks.onStatus?.("主接口不可达，已自动切换到 Claude 主模型重试")
   const capturedFailover: Error[] = []
   try {
@@ -680,6 +690,13 @@ async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Pro
       defaultModelHealthRegistry.recordOomPromptLimit(ctx.runtimeConfig.provider, ctx.runtimeConfig.model, learnedCap)
       const nextInit = ctx.buildRequestInit(nextMessages)
       if (nextInit.body !== requestInit.body) {
+        logger.warn("llm-client", "Prompt overflow/OOM backoff retry", {
+          provider: ctx.runtimeConfig.provider,
+          model: ctx.runtimeConfig.model,
+          attempt: backoffAttempt,
+          maxAttempts: DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS,
+          promptLimitTokens: backoff.prompt_limit_tokens,
+        })
         activeMessages = nextMessages
         requestInit = nextInit
         if (!currentLimit) {
@@ -719,6 +736,39 @@ async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Pro
 function reportStreamSetupError(onError: (error: Error) => void, recordMetric: () => void, err: unknown): void {
   onError(err instanceof Error ? err : new Error(String(err)))
   recordMetric()
+}
+
+function resolveCliStreamFn(provider: LlmConfig["provider"]) {
+  if (provider === "claude-code") return streamViaClaudeCodeCli
+  if (provider === "codex-cli") return streamViaCodexCli
+  if (provider === "antigravity-cli") return streamViaAntigravityCli
+  return null
+}
+
+function wrapCliTelemetryCallbacks(
+  callbacks: StreamCallbacks,
+  onError: (error: Error) => void,
+  onFirstResponse: () => void,
+  onUsageUpdate: (usage: { input: number; output: number; cachedInput?: number; cacheWriteInput?: number }) => void,
+): StreamCallbacks {
+  return {
+    ...callbacks,
+    onToken: (token) => {
+      if (token.length > 0) onFirstResponse()
+      callbacks.onToken(token)
+    },
+    onThinkingDelta: callbacks.onThinkingDelta
+      ? (delta) => {
+          onFirstResponse()
+          callbacks.onThinkingDelta?.(delta)
+        }
+      : undefined,
+    onUsage: (usage) => {
+      onUsageUpdate(usage)
+      callbacks.onUsage?.(usage)
+    },
+    onError,
+  }
 }
 
 async function streamChatHeld(
@@ -806,6 +856,7 @@ async function streamChatHeld(
       durationMs: Date.now() - metricsStart,
       success: metricsErrorKind === undefined,
       errorKind: metricsErrorKind,
+      ...(requestOverrides?.traceRunId ? { traceId: requestOverrides.traceRunId } : {}),
       ...(metricsInputTokens > 0 || metricsOutputTokens > 0
         ? { inputTokens: metricsInputTokens, outputTokens: metricsOutputTokens }
         : {}),
@@ -827,28 +878,21 @@ async function streamChatHeld(
     ? resolvedLocal
     : { ...resolvedLocal, provider: effectiveProvider }
 
-  if (runtimeConfig.provider === "claude-code") {
-    const wrappedCallbacks = { ...callbacks, onError }
+  const cliStreamFn = resolveCliStreamFn(runtimeConfig.provider)
+  if (cliStreamFn) {
+    const wrappedCallbacks = wrapCliTelemetryCallbacks(
+      callbacks,
+      onError,
+      () => { if (metricsFirstResponseAt === undefined) metricsFirstResponseAt = Date.now() },
+      (usage) => {
+        if (usage.input > 0) metricsInputTokens = usage.input
+        if (usage.output > 0) metricsOutputTokens = usage.output
+        if (usage.cachedInput !== undefined && usage.cachedInput > 0) metricsCachedInputTokens = usage.cachedInput
+        if (usage.cacheWriteInput !== undefined && usage.cacheWriteInput > 0) metricsCacheWriteInputTokens = usage.cacheWriteInput
+      },
+    )
     try {
-      return await streamViaClaudeCodeCli(runtimeConfig, messages, wrappedCallbacks, signal, wireOverrides)
-    } finally {
-      recordMetric()
-    }
-  }
-
-  if (runtimeConfig.provider === "codex-cli") {
-    const wrappedCallbacks = { ...callbacks, onError }
-    try {
-      return await streamViaCodexCli(runtimeConfig, messages, wrappedCallbacks, signal, wireOverrides)
-    } finally {
-      recordMetric()
-    }
-  }
-
-  if (runtimeConfig.provider === "antigravity-cli") {
-    const wrappedCallbacks = { ...callbacks, onError }
-    try {
-      return await streamViaAntigravityCli(runtimeConfig, messages, wrappedCallbacks, signal, wireOverrides)
+      return await cliStreamFn(runtimeConfig, messages, wrappedCallbacks, signal, wireOverrides)
     } finally {
       recordMetric()
     }
