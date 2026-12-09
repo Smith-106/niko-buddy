@@ -33,7 +33,7 @@ function isBlank(s: string | undefined | null): boolean {
 }
 
 const UNCONFIGURED_NEXT_STEP =
-  "内置 AI 写作功能需要模型服务——可立即配置，或先跳过并在建项后通过「Antigravity 面板 (ACP)」使用官方 Antigravity 订阅零 API Key 写作（或仅使用本地编辑）"
+  "内置 AI 写作功能需要模型服务——可立即配置，或先跳过并在建项后通过「Antigravity 面板（ACP）」使用官方 Antigravity 订阅零 API Key 写作（或仅使用本地编辑）"
 
 /** CLI provider 两档：
  * - claude-code/codex-cli：二进制自带默认模型，零配置即可用（hasUsableLlm 恒 true）

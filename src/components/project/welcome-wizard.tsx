@@ -213,7 +213,7 @@ function WizardStep2Panel({
           </div>
           <p className="mt-1 text-muted-foreground">
             {t("welcome.wizard.acpDesc", {
-              defaultValue: "无需填写 Key：建项后在左侧打开「Antigravity 面板 (ACP)」，启动官方未修改 agy acp 订阅协作，工具调用需人工逐条授权。",
+              defaultValue: "无需填写 Key：建项后在左侧打开「Antigravity 面板（ACP）」，启动官方未修改 agy acp 订阅协作，工具调用需人工逐条授权。",
             })}
           </p>
         </div>
@@ -301,7 +301,7 @@ function WizardQuickStartChecklist({
         >
           {t("welcome.quickStart2", {
             defaultValue:
-              "配置 AI 模型（零 API Key 也可直接写作）：可在新建窗口配置 API Key，或建项后打开左侧「Antigravity 面板 (ACP)」直接使用官方 Antigravity 订阅",
+              "配置 AI 模型（零 API Key 也可直接写作）：可在新建窗口配置 API Key，或建项后打开左侧「Antigravity 面板（ACP）」直接使用官方 Antigravity 订阅",
           })}
         </button>
       </li>
