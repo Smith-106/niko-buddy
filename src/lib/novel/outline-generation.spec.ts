@@ -99,10 +99,13 @@ vi.mock("@/lib/path-utils", async (importOriginal) => {
     ...actual,
       normalizePath: (...args: unknown[]) => mocks.normalizePath(...args),
       getFileName: (...args: unknown[]) => mocks.getFileName(...args),
-      getUniqueOutlinePath: (...args: unknown[]) => mocks.getUniqueOutlinePath(...args),
     
   }
 })
+
+vi.mock("./outline-path", () => ({
+  getUniqueOutlinePath: (...args: unknown[]) => mocks.getUniqueOutlinePath(...args),
+}))
 
 vi.mock("@/lib/project-refresh", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/project-refresh")>()

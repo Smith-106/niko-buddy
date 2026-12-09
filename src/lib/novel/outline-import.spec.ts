@@ -38,6 +38,9 @@ vi.mock("@/lib/path-utils", () => ({
     return dot > 0 ? name.slice(0, dot) : name
   },
   getRelativePath: (fullPath: string, basePath: string) => fullPath.replace(basePath, "").replace(/^\//, ""),
+}))
+
+vi.mock("./outline-path", () => ({
   getUniqueOutlinePath: async (dir: string, fileName: string) => `${dir}/${fileName}`,
 }))
 

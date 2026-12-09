@@ -1,5 +1,6 @@
 import { createDirectory, listDirectory, readFile, writeFile } from "@/commands/fs"
-import { getFileName, getFileStem, getRelativePath, getUniqueOutlinePath, normalizePath } from "@/lib/path-utils"
+import { getFileName, getFileStem, getRelativePath, normalizePath } from "@/lib/path-utils"
+import { getUniqueOutlinePath } from "./outline-path"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
 import { makeSafeFileSlug, yamlEscape } from "@/lib/wiki-filename"
