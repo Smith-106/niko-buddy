@@ -223,7 +223,7 @@ export function TitleBar({
       >
         <Search className="h-3.5 w-3.5 shrink-0" />
         <span className="hidden text-xs lg:inline">{t("commandPalette.placeholder", { defaultValue: "搜索章节与功能" })}</span>
-        <kbd className="hidden shrink-0 rounded border border-border px-1 text-xs lg:inline">{isMac ? "⌘ K" : "Ctrl K"}</kbd>
+        <kbd aria-hidden="true" className="hidden shrink-0 rounded border border-border px-1 text-xs lg:inline">{isMac ? "⌘ K" : "Ctrl K"}</kbd>
       </button>
       <div className="flex-1" />
       {/* 中：主题 / 专注 / 字号快捷入口 */}

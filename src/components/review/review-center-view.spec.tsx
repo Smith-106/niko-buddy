@@ -199,7 +199,7 @@ describe("ReviewCenterView — 路由", () => {
     render(<ReviewCenterView />)
     const view = document.querySelector("[data-review-view]") as HTMLElement
     expect(view.getAttribute("data-title")).toBe("角色命中报告")
-    expect(view.getAttribute("data-empty")).toBe("暂无角色命中报告，请先运行AI审稿。")
+    expect(view.getAttribute("data-empty")).toBe("暂无角色命中报告，请先运行 AI 审稿。")
     expect(view.getAttribute("data-character-only")).toBe("true")
   })
 

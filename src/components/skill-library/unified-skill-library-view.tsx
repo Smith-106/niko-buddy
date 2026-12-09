@@ -542,7 +542,7 @@ export function UnifiedSkillLibrarySidebarPanel() {
               </button>
               <button
                 type="button"
-                className={`absolute top-2 right-2 shrink-0 rounded p-0.5 transition-colors ${
+                className={`absolute top-1.5 right-1.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors ${
                   isFavorited(entry.type === "writing" ? "writing" : "de-ai", entry.sourceId)
                     ? "text-warning-foreground hover:text-warning-foreground"
                     : "text-muted-foreground hover:text-foreground"

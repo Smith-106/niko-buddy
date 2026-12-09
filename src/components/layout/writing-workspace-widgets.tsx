@@ -107,7 +107,7 @@ export function DraftsToggleButton({
 export function WorkspaceMoreTools({ active, children }: { active: boolean; children: ReactNode }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
-  const [alignRight, setAlignRight] = useState(false)
+  const [alignRight, setAlignRight] = useState(true)
   const summaryRef = useRef<HTMLElement>(null)
   return (
     <details
@@ -119,7 +119,7 @@ export function WorkspaceMoreTools({ active, children }: { active: boolean; chil
         setOpen(nextOpen)
         if (nextOpen && summaryRef.current && typeof window !== "undefined") {
           const rect = summaryRef.current.getBoundingClientRect()
-          setAlignRight(rect.left + 176 > window.innerWidth - 12)
+          setAlignRight(!(rect.right < 188 && rect.left + 176 <= window.innerWidth - 12))
         }
       }}
     >

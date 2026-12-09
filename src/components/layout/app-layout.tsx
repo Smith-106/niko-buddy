@@ -443,12 +443,12 @@ function UsageGuidePromptStrip({
   return (
     <div
       data-testid="usage-guide-prompt"
-      className="flex shrink-0 items-center justify-between gap-2 border-b border-primary/20 bg-primary/5 px-3 py-1.5 text-xs"
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-primary/20 bg-primary/5 px-3 py-0.5 text-xs"
     >
       <button
         type="button"
         onClick={onOpenGuide}
-        className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:text-primary"
+        className="flex min-h-7 min-w-0 flex-1 items-center gap-2 py-1 text-left transition-colors hover:text-primary"
       >
         <HelpCircle className="h-3.5 w-3.5 shrink-0 text-primary" />
         <span className="shrink-0 font-medium text-foreground">{t("appLayout.usageGuidePrompt.title")}</span>
