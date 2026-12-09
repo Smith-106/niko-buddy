@@ -818,4 +818,33 @@ describe("WikiEditor", () => {
       clearTimeoutSpy.mockRestore()
     }
   })
+
+  it("AUD-P04 快速键入防抖延迟内联审校并缓存滚动容器避免每次击键重排", async () => {
+    vi.useFakeTimers()
+    const getComputedStyleSpy = vi
+      .spyOn(window, "getComputedStyle")
+      .mockImplementation(() => ({ overflowY: "auto" }) as CSSStyleDeclaration)
+    try {
+      const { container } = render(
+        <WikiEditor content={"# 第1章\n\n平静开场。"} onSave={() => {}} immersiveWriting />,
+      )
+      const textarea = queryTextarea(container)
+      const initialStyleCalls = getComputedStyleSpy.mock.calls.length
+      expect(screen.queryByTestId("inline-hint-gutter")).not.toBeInTheDocument()
+
+      // 连续键入触发 Show/Tell 提示的文本：防抖期内不应立刻同步重算，也不应重复扫描 getComputedStyle
+      setTextareaValue(textarea, "他感到非常愤怒")
+      setTextareaValue(textarea, "他感到非常愤怒，心里十分悲伤。")
+      expect(screen.queryByTestId("inline-hint-gutter")).not.toBeInTheDocument()
+      expect(getComputedStyleSpy.mock.calls.length).toBe(initialStyleCalls)
+
+      await act(async () => {
+        vi.advanceTimersByTime(300)
+      })
+      expect(screen.getByTestId("inline-hint-gutter")).toBeInTheDocument()
+    } finally {
+      getComputedStyleSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
 })

@@ -1,7 +1,7 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { useMemo, useState } from "react"
+import { memo, useDeferredValue, useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { BookmarkPlus, ChevronDown, ChevronUp, MapPin, ScanText, Trash2, X } from "lucide-react"
 import {
@@ -210,10 +210,12 @@ function InlineHintGutterStrip({
   )
 }
 
+const INLINE_HINTS_DEBOUNCE_MS = 250
+
 /**
  * 紧凑可交互的 Tidy Scan / 内联审校开关条 + 非阻断波浪线边栏标记与提示列表弹出层。
  */
-export function WikiEditorInlineHints({
+export const WikiEditorInlineHints = memo(function WikiEditorInlineHints({
   text,
   defaultEnabled = true,
   onLocateHint,
@@ -225,10 +227,22 @@ export function WikiEditorInlineHints({
   const [popoverOpen, setPopoverOpen] = useState(false)
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set())
   const [notes, setNotes] = useState<InlineSuggestionNote[]>([])
+  const [debouncedText, setDebouncedText] = useState(text)
+
+  useEffect(() => {
+    if (!enabled) return
+    if (text === debouncedText) return
+    const timer = window.setTimeout(() => {
+      setDebouncedText(text)
+    }, INLINE_HINTS_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [enabled, text, debouncedText])
+
+  const deferredText = useDeferredValue(debouncedText)
 
   const allHints = useMemo(
-    () => (enabled ? analyzeInlineWritingHints(text) : []),
-    [enabled, text],
+    () => (enabled ? analyzeInlineWritingHints(deferredText) : []),
+    [enabled, deferredText],
   )
   const visibleHints = useMemo(
     () => allHints.filter((hint) => !dismissedIds.has(hint.id)),
@@ -340,4 +354,4 @@ export function WikiEditorInlineHints({
       )}
     </div>
   )
-}
+})

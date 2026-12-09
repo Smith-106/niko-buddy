@@ -50,27 +50,94 @@ interface FloatingToolbarPosition {
   left: number
 }
 
-function autoResizeTextarea(el: HTMLTextAreaElement | null): void {
-  if (!el) return
+interface TextareaResizeState {
+  scrollContainer: HTMLElement | null
+  scrollContainerResolved: boolean
+  length: number
+  lineCount: number
+  heightPx: number
+}
+
+function countTextLines(text: string): number {
+  let lines = 1
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) lines += 1
+  }
+  return lines
+}
+
+function resolveScrollContainer(
+  el: HTMLTextAreaElement,
+  state?: TextareaResizeState,
+): HTMLElement | null {
+  if (state?.scrollContainerResolved) {
+    if (!state.scrollContainer || state.scrollContainer.isConnected) {
+      return state.scrollContainer
+    }
+  }
   let scrollContainer: HTMLElement | null = null
-  let savedScrollTop = 0
-  let savedScrollLeft = 0
   let parent: HTMLElement | null = el.parentElement
   while (parent) {
     const overflowY = window.getComputedStyle(parent).overflowY
     if (overflowY === "auto" || overflowY === "scroll") {
       scrollContainer = parent
-      savedScrollTop = parent.scrollTop
-      savedScrollLeft = parent.scrollLeft
       break
     }
     parent = parent.parentElement
   }
+  if (state) {
+    state.scrollContainer = scrollContainer
+    state.scrollContainerResolved = true
+  }
+  return scrollContainer
+}
+
+function autoResizeTextarea(
+  el: HTMLTextAreaElement | null,
+  state?: TextareaResizeState,
+  forceFullReflow = true,
+): void {
+  if (!el) return
+  const nextText = el.value
+  const nextLength = nextText.length
+  const nextLineCount = countTextLines(nextText)
+
+  // Fast path: growing on the same line count cannot shrink the textarea.
+  // Avoid the destructive `height = "auto"` collapse when content still fits
+  // or can expand directly to `scrollHeight`.
+  if (
+    !forceFullReflow
+    && state
+    && state.heightPx > 0
+    && nextLength >= state.length
+    && nextLineCount === state.lineCount
+  ) {
+    const currentScrollHeight = el.scrollHeight
+    if (currentScrollHeight <= el.clientHeight) {
+      state.length = nextLength
+      return
+    }
+    el.style.height = `${currentScrollHeight}px`
+    state.length = nextLength
+    state.heightPx = currentScrollHeight
+    return
+  }
+
+  const scrollContainer = resolveScrollContainer(el, state)
+  const savedScrollTop = scrollContainer ? scrollContainer.scrollTop : 0
+  const savedScrollLeft = scrollContainer ? scrollContainer.scrollLeft : 0
+
   el.style.height = "auto"
-  el.style.height = `${el.scrollHeight}px`
+  const measuredHeight = el.scrollHeight
+  el.style.height = `${measuredHeight}px`
   if (scrollContainer) {
     scrollContainer.scrollTop = savedScrollTop
     scrollContainer.scrollLeft = savedScrollLeft
+  }
+  if (state) {
+    state.length = nextLength
+    state.lineCount = nextLineCount
+    state.heightPx = measuredHeight
   }
 }
 
@@ -163,6 +230,69 @@ function useWritingTextareaDeferredTasks() {
   return { scheduleRaf, scheduleBlurClear }
 }
 
+function useAutoResizeTextarea(
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>,
+  value: string,
+  scheduleRaf: (key: string, fn: () => void) => () => void,
+): (forceFullReflow?: boolean) => void {
+  const resizeStateRef = useRef<TextareaResizeState>({
+    scrollContainer: null,
+    scrollContainerResolved: false,
+    length: -1,
+    lineCount: -1,
+    heightPx: -1,
+  })
+
+  const resize = useCallback((forceFullReflow = true) => {
+    autoResizeTextarea(textareaRef.current, resizeStateRef.current, forceFullReflow)
+  }, [textareaRef])
+
+  useEffect(() => {
+    if (resizeStateRef.current.length < 0) {
+      resize(true)
+      return
+    }
+    return scheduleRaf("valueResize", () => {
+      resize(false)
+    })
+  }, [value, resize, scheduleRaf])
+
+  useEffect(() => {
+    const el = textareaRef.current
+    /* v8 ignore next */
+    if (!el) return
+    /* v8 ignore next */
+    const resizeTarget = el.parentElement ?? el
+    let frame: number | null = null
+
+    const scheduleResize = () => {
+      if (frame !== null) cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        frame = null
+        resize(true)
+      })
+    }
+
+    scheduleResize()
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", scheduleResize)
+      return () => {
+        if (frame !== null) cancelAnimationFrame(frame)
+        window.removeEventListener("resize", scheduleResize)
+      }
+    }
+
+    const observer = new ResizeObserver(scheduleResize)
+    observer.observe(resizeTarget)
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [textareaRef, resize])
+
+  return resize
+}
+
 function WritingTextarea({
   content,
   onSave,
@@ -217,46 +347,7 @@ function WritingTextarea({
     onSave(h ? `# ${h}\n\n${b}` : b)
   }, [onSave])
 
-  const resize = useCallback(() => {
-    autoResizeTextarea(textareaRef.current)
-  }, [])
-
-  useEffect(() => {
-    resize()
-  }, [value, resize])
-
-  useEffect(() => {
-    const el = textareaRef.current
-    /* v8 ignore next */
-    if (!el) return
-    /* v8 ignore next */
-    const resizeTarget = el.parentElement ?? el
-    let frame: number | null = null
-
-    const scheduleResize = () => {
-      if (frame !== null) cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        frame = null
-        resize()
-      })
-    }
-
-    scheduleResize()
-    if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", scheduleResize)
-      return () => {
-        if (frame !== null) cancelAnimationFrame(frame)
-        window.removeEventListener("resize", scheduleResize)
-      }
-    }
-
-    const observer = new ResizeObserver(scheduleResize)
-    observer.observe(resizeTarget)
-    return () => {
-      if (frame !== null) cancelAnimationFrame(frame)
-      observer.disconnect()
-    }
-  }, [resize])
+  const resize = useAutoResizeTextarea(textareaRef, value, scheduleRaf)
 
   const refreshSelection = useCallback(() => {
     const el = textareaRef.current
