@@ -104,6 +104,18 @@ export function validateSeverity(value: unknown): "error" | "warning" | "info" {
  */
 export type LogLevel = "error" | "warn" | "info"
 
+export interface LogEntry {
+  ts: string
+  level: LogLevel
+  scope: string
+  traceId: string
+  message: string
+  context?: Record<string, unknown>
+}
+
+const MAX_LOG_ENTRIES = 200
+const recentLogs: LogEntry[] = []
+
 let logTraceId = ""
 
 /** Set the trace-id for the current run (e.g. a chapter-generation run id). */
@@ -116,32 +128,114 @@ export function getLogTraceId(): string {
   return logTraceId
 }
 
+/** Returns a snapshot of recent in-memory structured logs (bounded ring buffer). */
+export function getRecentLogs(): readonly LogEntry[] {
+  return recentLogs.slice()
+}
+
+/** Clears the in-memory diagnostic log buffer (useful in tests / diagnostics reset). */
+export function clearRecentLogs(): void {
+  recentLogs.length = 0
+}
+
+const SENSITIVE_CONTEXT_KEY_RE = /(api[_-]?key|secret|password|passphrase|authorization|bearer|cookie|credential)/i
+const NON_SECRET_TOKEN_COUNTER_RE = /^(max|min|total|prompt|completion|input|output|cached|estimated|budget|used)?tokens?(count|limit|used|budget)?$/i
+
+/**
+ * Redacts credentials, Bearer tokens, provider API keys, URL userinfo, and
+ * sensitive query parameters from diagnostic strings before logging or display.
+ */
+export function redactLogText(raw: string): string {
+  if (!raw) return raw
+  return raw
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1***")
+    .replace(/\b(sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_-]{16,})/g, "***")
+    .replace(/(https?:\/\/)([^/\s@]+)@/gi, "$1***@")
+    .replace(/([?&](?:api_?key|key|token|access_token|secret|password|auth)=)[^&#\s]+/gi, "$1***")
+    .replace(/((?:x-api-key|authorization)\s*:\s*(?:Bearer\s+)?)[^\r\n\s,;]+/gi, "$1***")
+}
+
+function isSensitiveContextKey(key: string): boolean {
+  if (SENSITIVE_CONTEXT_KEY_RE.test(key)) return true
+  const normalized = key.replace(/[^a-zA-Z0-9]/g, "")
+  if (/token/i.test(normalized) && !NON_SECRET_TOKEN_COUNTER_RE.test(normalized)) {
+    return true
+  }
+  return false
+}
+
+function sanitizeLogValue(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return redactLogText(value)
+  if (depth >= 4 || value === null || typeof value !== "object") return value
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeLogValue(item, depth + 1))
+  }
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = isSensitiveContextKey(k) ? "***" : sanitizeLogValue(v, depth + 1)
+  }
+  return out
+}
+
+function sanitizeLogContext(context?: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (!context || Object.keys(context).length === 0) return undefined
+  return sanitizeLogValue(context, 0) as Record<string, unknown>
+}
+
+function bridgeDiagnosticLogToRust(level: LogLevel, line: string): void {
+  if (level === "info") return
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return
+  void import("@tauri-apps/api/core")
+    .then(({ invoke }) => invoke("log_diagnostic", { message: line, level }))
+    .catch(() => {
+      // Best-effort bridge; never throw from logger.
+    })
+}
+
 function isLogJson(): boolean {
   return typeof process !== "undefined" && !!process.env && !!process.env.NOVEL_LOG_JSON
 }
 
 function emitLog(level: LogLevel, scope: string, message: string, context?: Record<string, unknown>): void {
   const traceId = logTraceId
+  const safeMessage = redactLogText(message)
+  const safeContext = sanitizeLogContext(context)
+  const ts = new Date().toISOString()
+
+  const entry: LogEntry = {
+    ts,
+    level,
+    scope,
+    traceId,
+    message: safeMessage,
+    ...(safeContext ? { context: safeContext } : {}),
+  }
+  recentLogs.push(entry)
+  if (recentLogs.length > MAX_LOG_ENTRIES) {
+    recentLogs.splice(0, recentLogs.length - MAX_LOG_ENTRIES)
+  }
+
   if (isLogJson()) {
     // JSON line to stderr — machine-consumable, one object per call.
     const line = JSON.stringify({
-      ts: new Date().toISOString(),
+      ts,
       level,
       scope,
       traceId,
-      message,
-      context: context ?? {},
+      message: safeMessage,
+      context: safeContext ?? {},
     })
-     
+
     console.error(line)
+    bridgeDiagnosticLogToRust(level, line)
     return
   }
-  const ctx = context && Object.keys(context).length > 0
-    ? " " + JSON.stringify(context)
-    : ""
-   
+  const ctx = safeContext ? " " + JSON.stringify(safeContext) : ""
+  const formatted = `[${scope}]${traceId ? ` [${traceId}]` : ""} ${safeMessage}${ctx}`
+
   const fn = level === "error" ? console.error : level === "warn" ? console.warn : console.info
-  fn(`[${scope}]${traceId ? ` [${traceId}]` : ""} ${message}${ctx}`)
+  fn(formatted)
+  bridgeDiagnosticLogToRust(level, formatted)
 }
 
 export const logger = {

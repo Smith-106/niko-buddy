@@ -1,5 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { logger, setLogTraceId, getLogTraceId, cn, pad, toErrorMessage, uniqueNonEmpty, validateSeverity } from "./utils"
+import {
+  logger,
+  setLogTraceId,
+  getLogTraceId,
+  getRecentLogs,
+  clearRecentLogs,
+  redactLogText,
+  cn,
+  pad,
+  toErrorMessage,
+  uniqueNonEmpty,
+  validateSeverity,
+} from "./utils"
 
 /**
  * ISS-20260709-019: structured logger tests.
@@ -15,6 +27,7 @@ describe("ISS-20260709-019 structured logger", () => {
 
   beforeEach(() => {
     setLogTraceId("")
+    clearRecentLogs()
     delete process.env.NOVEL_LOG_JSON
     errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
     warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
@@ -85,6 +98,46 @@ describe("ISS-20260709-019 structured logger", () => {
   it("getLogTraceId returns the current trace-id", () => {
     setLogTraceId("run-99")
     expect(getLogTraceId()).toBe("run-99")
+  })
+
+  it("AUD-O02: stores bounded ring buffer up to 200 entries and supports clearRecentLogs", () => {
+    for (let i = 0; i < 215; i += 1) {
+      logger.info("Ring", `entry-${i}`)
+    }
+    const logs = getRecentLogs()
+    expect(logs).toHaveLength(200)
+    expect(logs[0]?.message).toBe("entry-15")
+    expect(logs[199]?.message).toBe("entry-214")
+    clearRecentLogs()
+    expect(getRecentLogs()).toHaveLength(0)
+  })
+
+  it("AUD-O02: redacts Bearer tokens, API keys, URL userinfo, query secrets, and sensitive context keys", () => {
+    const raw = "Authorization: Bearer secret-tok-123 key=sk-ant-1234567890abcd https://user:pw@api.example.com/v1?api_key=abc123&ok=1"
+    const clean = redactLogText(raw)
+    expect(clean).not.toContain("secret-tok-123")
+    expect(clean).not.toContain("sk-ant-1234567890abcd")
+    expect(clean).not.toContain("user:pw")
+    expect(clean).not.toContain("abc123")
+    expect(clean).toContain("ok=1")
+
+    logger.error("Sec", "failed with Bearer super-secret-xyz", {
+      apiKey: "sk-live-abcdef123456",
+      accessToken: "tok-999",
+      maxTokens: 4096,
+      endpoint: "https://alice:hunter2@proxy.local/api?token=zzz",
+    })
+    const emitted = errorSpy.mock.calls[0]?.[0] as string
+    expect(emitted).not.toContain("super-secret-xyz")
+    expect(emitted).not.toContain("sk-live-abcdef123456")
+    expect(emitted).not.toContain("tok-999")
+    expect(emitted).not.toContain("hunter2")
+    expect(emitted).not.toContain("zzz")
+    expect(emitted).toContain('"maxTokens":4096')
+    const buffered = getRecentLogs()
+    expect(buffered).toHaveLength(1)
+    expect(buffered[0]?.context?.apiKey).toBe("***")
+    expect(buffered[0]?.context?.maxTokens).toBe(4096)
   })
 })
 
