@@ -203,7 +203,7 @@ async function collectContinuityPreflightInput(
     validSnapshotNumbers.map((n) => loadSnapshot(projectPath, n)),
   )).filter(
     (s): s is NonNullable<typeof s> =>
-      Boolean(s) && Number.isSafeInteger(s.chapterNumber) && s.chapterNumber > 0,
+      s !== null && Number.isSafeInteger(s.chapterNumber) && s.chapterNumber > 0,
   )
 
   const baseInput: ContinuityInput = {

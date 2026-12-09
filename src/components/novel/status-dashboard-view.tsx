@@ -51,7 +51,6 @@ import type { CanonFact } from "@/lib/novel/canon"
 import type { CharacterState } from "@/lib/novel/character"
 import type { ForeshadowingStore } from "@/lib/novel/memory"
 import { isTauri } from "@/lib/platform"
-import { logger, toErrorMessage } from "@/lib/utils"
 import {
   DASHBOARD_DIM_TYPES,
   DASHBOARD_FILTER_KEY,

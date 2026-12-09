@@ -911,7 +911,7 @@ function AgentAwareContent({ content, projectPath }: { content: string; projectP
 // ReactMarkdown/remark/rehype 重新解析(KaTeX/Mermaid 重算昂贵)。content 是
 // string 浅比较即可,父 ChatMessage 已 memo 保证 content 引用稳定。
 function buildChatMarkdownComponents(
-  projectPath: string | undefined,
+  projectPath: string | null,
 ): React.ComponentProps<typeof ReactMarkdown>["components"] {
   return {
     a: ({ href, children }) => {

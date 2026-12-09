@@ -150,7 +150,7 @@ async function runInitializeApp(): Promise<void> {
     // #34 退出 flush：webview 关闭/刷新时通过统一协调器 flush 遥测缓冲 + 90 天清理（非致命）。
     registerLifecycleFlush("composition-root:telemetry", async () => {
       await Promise.allSettled([
-        import("@/lib/novel/anti-ai-telemetry-sink").then(({ shutdownAntiAiTelemetrySink }) =>
+        import("@/lib/novel/startup").then(({ shutdownAntiAiTelemetrySink }) =>
           shutdownAntiAiTelemetrySink(),
         ),
         flushMetrics(),
@@ -218,7 +218,7 @@ async function hydrateProjectCoreSettings(
   useWikiStore.getState().setProject(proj)
   // #34 反 AI 影子遥测：按 F-34 显式同意（默认关）在项目打开处接线；
   // 切换项目前会先 flush 上一项目残留缓冲（applyAntiAiTelemetryConsentOnProjectOpen 内部）。
-  const { applyAntiAiTelemetryConsentOnProjectOpen } = await import("@/lib/novel/anti-ai-telemetry-wiring")
+  const { applyAntiAiTelemetryConsentOnProjectOpen } = await import("@/lib/novel/startup")
   await applyAntiAiTelemetryConsentOnProjectOpen(proj.path)
   await configureProjectMetricsPaths(proj.path)
   useWikiStore.getState().clearTransientTaskState()
@@ -315,7 +315,7 @@ async function hydrateProjectChatAndTasks(proj: WikiProject): Promise<void> {
       { hydrateChatHistoryWithInterruptedDeepChapter },
     ] = await Promise.all([
       loadChatHistory(proj.path),
-      import("@/lib/novel/novel-session-status"),
+      import("@/lib/novel/startup"),
       import("@/lib/chat/resume"),
     ])
     const interruptedStatus = await loadNovelSessionStatus(proj.path).catch((err) => { logger.warn("composition-root", "loadNovelSessionStatus fallback null", { error: toErrorMessage(err) }); return null })
@@ -325,7 +325,7 @@ async function hydrateProjectChatAndTasks(proj: WikiProject): Promise<void> {
       useWikiStore.getState().novelMode &&
       interruptedStatus?.canon_migration === undefined
     ) {
-      void import("@/lib/novel/canon-backfill")
+      void import("@/lib/novel/startup")
         .then(({ activateCanonDualMigration }) => activateCanonDualMigration(proj.path))
         .catch((err) => {
           console.warn("[composition-root] 自动激活 Canon 双写迁移失败（非阻断）:", err)
@@ -353,7 +353,7 @@ async function hydrateProjectChatAndTasks(proj: WikiProject): Promise<void> {
     console.error("加载聊天历史失败:", err)
   }
   try {
-    const { loadTaskSummaries, attachTaskPersistence } = await import("@/lib/novel/book-analysis/task-persistence")
+    const { loadTaskSummaries, attachTaskPersistence } = await import("@/lib/novel/startup")
     const persistedTasks = await loadTaskSummaries(proj.path)
     if (persistedTasks.length > 0) {
       // Restart recovery: running/paused tasks could not survive the process restart.

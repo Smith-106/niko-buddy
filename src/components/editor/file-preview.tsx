@@ -227,7 +227,6 @@ function TextPreview({ filePath, content, label }: { filePath: string; content: 
           rehypePlugins={sharedRehypePlugins}
           components={{
             a: ({ href, children, ...props }) => {
-              /* v8 ignore next -- ReactMarkdown supplies link href values as strings. */
               const h = typeof href === "string" ? href.trim() : ""
               const isFragment = h.startsWith("#")
               const safeExternal = !isFragment && isSafeExternalUrl(h)

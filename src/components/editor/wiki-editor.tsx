@@ -176,15 +176,18 @@ function scrollWritingTextareaToRange(
   onHighlightHandled?.()
 }
 
+type WritingRafKey = "autoFocus" | "highlight" | "enter" | "valueResize"
+
 function useWritingTextareaDeferredTasks() {
-  const rafs = useRef<{ autoFocus: number | null; highlight: number | null; enter: number | null }>({
+  const rafs = useRef<Record<WritingRafKey, number | null>>({
     autoFocus: null,
     highlight: null,
     enter: null,
+    valueResize: null,
   })
   const blurTimerRef = useRef<number | null>(null)
 
-  const cancelRafKey = useCallback((key: "autoFocus" | "highlight" | "enter") => {
+  const cancelRafKey = useCallback((key: WritingRafKey) => {
     const id = rafs.current[key]
     if (id !== null) {
       cancelAnimationFrame(id)
@@ -193,7 +196,7 @@ function useWritingTextareaDeferredTasks() {
   }, [])
 
   const scheduleRaf = useCallback(
-    (key: "autoFocus" | "highlight" | "enter", task: () => void) => {
+    (key: WritingRafKey, task: () => void) => {
       cancelRafKey(key)
       rafs.current[key] = requestAnimationFrame(() => {
         rafs.current[key] = null
@@ -220,6 +223,7 @@ function useWritingTextareaDeferredTasks() {
       cancelRafKey("autoFocus")
       cancelRafKey("highlight")
       cancelRafKey("enter")
+      cancelRafKey("valueResize")
       if (blurTimerRef.current !== null) {
         window.clearTimeout(blurTimerRef.current)
         blurTimerRef.current = null
@@ -233,7 +237,7 @@ function useWritingTextareaDeferredTasks() {
 function useAutoResizeTextarea(
   textareaRef: React.RefObject<HTMLTextAreaElement | null>,
   value: string,
-  scheduleRaf: (key: string, fn: () => void) => () => void,
+  scheduleRaf: (key: WritingRafKey, fn: () => void) => () => void,
 ): (forceFullReflow?: boolean) => void {
   const resizeStateRef = useRef<TextareaResizeState>({
     scrollContainer: null,

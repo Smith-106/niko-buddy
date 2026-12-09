@@ -4,7 +4,7 @@ import { getWikiStorePort } from "@/lib/novel/host-port"
 import { normalizePath, isAbsolutePath } from "@/lib/path-utils"
 import { getProjectPathById } from "@/lib/project-identity"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
-import { resolveDefaultModel } from "@/lib/novel/model-resolver"
+import { resolveDefaultModel } from "@/lib/novel/kernel"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 
 // ── Types ─────────────────────────────────────────────────────────────────

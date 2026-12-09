@@ -245,13 +245,6 @@ export default tseslint.config(
             'src/lib/novel/book-analysis/character-llm-recognizer.ts',
             'src/lib/novel/book-analysis/simple-extraction-engine.ts',
             'src/lib/novel/book-analysis/skill-generator.ts',
-            // AUD-P01：composition-root 按需动态导入的叶子模块（遵循 T18，避免动态 import 拉起整张 barrel 图）。
-            'src/lib/novel/novel-session-status.ts',
-            'src/lib/novel/anti-ai-telemetry-wiring.ts',
-            'src/lib/novel/anti-ai-telemetry-sink.ts',
-            'src/lib/novel/canon-backfill.ts',
-            'src/lib/novel/book-analysis/task-persistence.ts',
-            'src/lib/novel/model-resolver.ts',
           ],
         },
         {

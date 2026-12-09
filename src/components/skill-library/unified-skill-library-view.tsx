@@ -1,5 +1,4 @@
 import { useState } from "react"
-import { useTranslation } from "react-i18next"
 import { pickOpen, readFile } from "@/commands/fs"
 import { useWikiStore } from "@/stores/wiki-store"
 import { createBlankProjectDeAiSkill, loadDeAiSkillConfig, normalizeDeAiSkillConfig, saveDeAiSkillConfig } from "@/lib/novel/de-ai"
