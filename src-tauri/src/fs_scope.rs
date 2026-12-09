@@ -19,14 +19,12 @@ use crate::agent_gate_policy::{
 };
 use crate::mcp_server::trusted_workspaces::strip_verbatim_prefix;
 
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Access {
     Read,
     Write,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Grant {
     OpenFile(PathBuf),
@@ -34,7 +32,6 @@ pub(crate) enum Grant {
     DirSubtree(PathBuf),
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct AppDirs {
     pub app_data_dir: Option<PathBuf>,
@@ -45,7 +42,6 @@ pub(crate) struct AppDirs {
     pub user_assets_root: Option<PathBuf>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ScopeConfig {
     pub project_roots: Vec<PathBuf>,
@@ -305,7 +301,6 @@ fn rel_hits_blocked_security_truth(rel: &[NormComponent]) -> bool {
 }
 
 /// 纯策略裁决函数：按 7 步优先级验证 `path` 的 `access` 请求是否处于授权作用域内。
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn check(path: &Path, access: Access, cfg: &ScopeConfig) -> Result<(), String> {
     let denied = || Err(format!("FS_SCOPE_DENIED: '{}'", path.display()));
 
@@ -491,13 +486,11 @@ fn effective_scope_config() -> ScopeConfig {
 }
 
 /// 初始化应用受保护目录与只读目录配置（仅在 Tauri `setup` 写入一次）。
-#[allow(dead_code)] // 将在 W2 (TASK-002) 由 lib.rs setup 接入
 pub(crate) fn init_app_dirs(dirs: AppDirs) {
     let _ = APP_DIRS.set(dirs);
 }
 
 /// 按当前运行时作用域状态校验路径访问权限。
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn assert_path(path: &Path, access: Access) -> Result<(), String> {
     crate::app_lock::require_unlocked()?;
     let cfg = effective_scope_config();
@@ -553,7 +546,6 @@ fn push_unique_grant(grants: &mut Vec<Grant>, new_grant: Grant, comps: &[NormCom
 }
 
 /// 校验并注册项目根目录至内存作用域白名单（按归一化组件去重）。
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn register_project_root(root: &Path) -> Result<(), String> {
     validate_project_root(root)?;
     let (normalized, comps) = resolve_path_and_components(root)
@@ -576,7 +568,6 @@ pub(crate) fn register_project_root(root: &Path) -> Result<(), String> {
 }
 
 /// 授予单个打开文件的精确只读权限。
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn grant_open_file(path: &Path) -> Result<(), String> {
     let (normalized, comps) = normalize_grant_target(path, GrantTargetKind::File)?;
     let mut state = lock_scope_state();
@@ -585,7 +576,6 @@ pub(crate) fn grant_open_file(path: &Path) -> Result<(), String> {
 }
 
 /// 授予单个保存文件的精确读写权限（绝不放行父目录或同级文件）。
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn grant_save_file(path: &Path) -> Result<(), String> {
     let (normalized, comps) = normalize_grant_target(path, GrantTargetKind::File)?;
     let mut state = lock_scope_state();
@@ -594,7 +584,6 @@ pub(crate) fn grant_save_file(path: &Path) -> Result<(), String> {
 }
 
 /// 授予选定目录子树的读写权限。
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn grant_dir_subtree(dir: &Path) -> Result<(), String> {
     let (normalized, comps) = normalize_grant_target(dir, GrantTargetKind::Dir)?;
     let mut state = lock_scope_state();
@@ -828,7 +817,6 @@ fn check_root_components_policy(
 }
 
 /// 纯项目根目录校验（允许注入测试用 `AppDirs`，避免污染全局 `OnceLock`）。
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn validate_project_root_with_app_dirs(
     root: &Path,
     app_dirs: Option<&AppDirs>,
@@ -909,7 +897,6 @@ pub(crate) fn validate_project_root_with_app_dirs(
 }
 
 /// 校验项目根目录是否合法且安全（使用进程初始化的 `AppDirs`）。
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn validate_project_root(root: &Path) -> Result<(), String> {
     #[cfg(test)]
     {
@@ -921,7 +908,6 @@ pub(crate) fn validate_project_root(root: &Path) -> Result<(), String> {
 }
 
 /// 校验待登记为可信工作区的候选路径（独立于已授权项目根之外，屏蔽系统目录、凭据目录、受保护应用目录与 `.git`）。
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn assert_safe_workspace_root_candidate(path: &Path) -> Result<(), String> {
     validate_project_root(path)?;
     let (_, comps) = resolve_path_and_components(path).map_err(|()| {

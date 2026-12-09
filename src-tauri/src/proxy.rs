@@ -71,23 +71,6 @@ pub fn apply_proxy_env_from_store(store_path: &Path) -> String {
     apply_proxy_env(&config)
 }
 
-/// Applies a `ProxyConfig` by setting the environment variables that
-/// reqwest reads at client construction time.
-///
-/// Returns a short human-readable summary suitable for debug logging.
-/// URL validation is strict: only `http://` and `https://` schemes are
-/// accepted — anything else (SOCKS5, malformed, missing scheme) is
-/// treated as disabled to avoid silent half-working proxies.
-///
-/// # Concurrency note
-///
-/// `std::env::set_var` mutates process-wide state and is technically
-/// racy if another thread reads env simultaneously. Two call sites
-/// exist today:
-/// 1. The Tauri setup hook (runs before any HTTP thread starts — safe).
-/// 2. The `set_proxy_env` IPC command (microsecond race window with
-///    an in-flight `reqwest::Client::new()`; worst case is one fetch
-///    reading the previous value — acceptable for a user toggle).
 /// Validates a proxy URL strictly: requires `http://` or `https://`,
 /// rejects control/whitespace characters, requires a non-empty host authority,
 /// and verifies parseability via `reqwest::Url::parse`.
@@ -118,6 +101,23 @@ fn validate_proxy_url(raw: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Applies a `ProxyConfig` by setting the environment variables that
+/// reqwest reads at client construction time.
+///
+/// Returns a short human-readable summary suitable for debug logging.
+/// URL validation is strict: only `http://` and `https://` schemes are
+/// accepted — anything else (SOCKS5, malformed, missing scheme) is
+/// treated as disabled to avoid silent half-working proxies.
+///
+/// # Concurrency note
+///
+/// `std::env::set_var` mutates process-wide state and is technically
+/// racy if another thread reads env simultaneously. Two call sites
+/// exist today:
+/// 1. The Tauri setup hook (runs before any HTTP thread starts — safe).
+/// 2. The `set_proxy_env` IPC command (microsecond race window with
+///    an in-flight `reqwest::Client::new()`; worst case is one fetch
+///    reading the previous value — acceptable for a user toggle).
 pub fn apply_proxy_env(config: &ProxyConfig) -> String {
     let trimmed_url = config.url.trim();
 
