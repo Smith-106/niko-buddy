@@ -15,6 +15,12 @@ import type {
   AuraInjectedConfig,
 } from "./character-aura-types"
 import { clipText, markdownToPlainText, splitSourceLines } from "./character-aura-utils"
+import {
+  customSourceIndexMarkdown,
+  urlDocumentContentMarkdown,
+  localDocumentContentMarkdown,
+  searchDocumentContentMarkdown,
+} from "./character-aura-source-markdown"
 
 export const AURA_WORKFLOW_STAGES: AuraWorkflowStage[] = [
   {
@@ -543,11 +549,3 @@ function buildFallbackCustomAuraFields(
 function stageDisplayTitle(stage: AuraWorkflowStage): string {
   return stage.label.replace(/^\d+\s*/, "")
 }
-
-// Import markdown helpers from character-aura-markdown module
-import {
-  customSourceIndexMarkdown,
-  urlDocumentContentMarkdown,
-  localDocumentContentMarkdown,
-  searchDocumentContentMarkdown,
-} from "./character-aura-markdown"

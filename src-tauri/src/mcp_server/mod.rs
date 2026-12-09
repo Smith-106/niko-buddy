@@ -935,12 +935,12 @@ pub async fn mcp_server_status(
     crate::panic_guard::run_guarded_async("mcp_server_status", async move {
         crate::app_lock::require_unlocked_async().await?;
         let port = handle.port();
-        let registry = tools::build_registry();
+        let tool_names = tools::cached_tool_names();
         Ok(McpServerStatus {
             running: port.is_some(),
             port,
-            tool_count: registry.len(),
-            tools: registry.names(),
+            tool_count: tool_names.len(),
+            tools: tool_names.to_vec(),
             scope: handle.scope().unwrap_or(session::SessionScope::Read),
             sessions: handle.sessions(),
             endpoint: format!("http://127.0.0.1:{}/mcp", port.unwrap_or(DEFAULT_PORT)),

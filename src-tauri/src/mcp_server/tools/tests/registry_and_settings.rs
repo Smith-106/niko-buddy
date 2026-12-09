@@ -905,4 +905,13 @@ fn value_hash_is_stable_and_distinguishes_types() {
     assert_ne!(value_hash(&json!(null)), value_hash(&json!(false)));
 }
 
+#[test]
+fn aud_a10_cached_tool_names_matches_build_registry_and_reuses_slice() {
+    let first = crate::mcp_server::tools::cached_tool_names();
+    let second = crate::mcp_server::tools::cached_tool_names();
+    assert_eq!(first.as_ptr(), second.as_ptr());
+    assert_eq!(first, build_registry().names().as_slice());
+    assert!(!first.is_empty());
+}
+
 // ===== pipeline.status 投影：additive 补 5 键，10 个老键名字/来源不变 =====

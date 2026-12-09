@@ -33,7 +33,7 @@ mod skills_deduction;
 mod world_mutations_lore;
 mod world_mutations_outline;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub use app_settings::{
     AppStatusTool, SettingsGetTool, SettingsListTool, SettingsSchemaTool, SettingsSetTool,
@@ -172,6 +172,12 @@ pub fn build_registry() -> super::registry::ToolRegistry {
         "需要权限的工具集合变了：确认新工具确实需要 Project/Settings，再改这行"
     );
     r
+}
+
+/// 缓存静态 MCP 工具名清单，供 `mcp_server_status` 等高频状态轮询复用，避免每次重新构建完整注册表。
+pub fn cached_tool_names() -> &'static [&'static str] {
+    static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
+    NAMES.get_or_init(|| build_registry().names()).as_slice()
 }
 
 #[cfg(test)]
