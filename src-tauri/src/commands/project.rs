@@ -1446,6 +1446,11 @@ mod migration_tests {
             "http://(100\\.(?:6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3})",
             "http://(0\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})",
             "http://*.internal",
+            "https://(2(?:2[4-9]|[34]\\d|5[0-5])\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})",
+            "http://(2(?:2[4-9]|[34]\\d|5[0-5])\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})",
+            "https://(\\[[fF]{2}[0-9a-fA-F:]*\\])",
+            "https://(\\[2002:[^\\]]*\\])",
+            "https://(\\[0*:0*:0*:0*:0*:[fF]{4}:[^\\]]+\\])",
         ] {
             assert!(
                 deny_urls.contains(&required_deny),
@@ -1478,6 +1483,14 @@ mod migration_tests {
         assert!(
             scope.is_empty(),
             "assetProtocol.scope 静态白名单应为空，由项目打开/创建时动态放行: {scope:?}"
+        );
+        let csp = parsed
+            .pointer("/app/security/csp")
+            .and_then(|v| v.as_str())
+            .expect("app.security.csp");
+        assert!(
+            !csp.contains("worker-src 'self' blob: data:") && !csp.contains(" data:;"),
+            "AUD-S07: CSP worker-src 不得放行 data: URI: {csp}"
         );
     }
 
