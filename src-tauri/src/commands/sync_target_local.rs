@@ -159,6 +159,17 @@ pub fn validate_local_config(
     Ok(path)
 }
 
+/// 运行期本地同步目录作用域门禁：强制受控工作区候选校验与 FsScope 授权校验，
+/// 防止恶意 `.niko-buddy/sync-config.json` 指向作用域外任意目录或敏感路径。
+pub fn assert_local_target_scope(
+    root: &Path,
+    access: crate::fs_scope::Access,
+) -> Result<(), String> {
+    crate::fs_scope::assert_safe_workspace_root_candidate(root)?;
+    crate::fs_scope::assert_path(root, access)?;
+    Ok(())
+}
+
 /// 本地文件夹传输目标（文件拷贝 + manifest content_hash 写后比对）。
 pub struct LocalFolderTarget {
     root: PathBuf,
@@ -177,6 +188,10 @@ impl LocalFolderTarget {
         LocalFolderTarget { root }
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// 对象键 → 目标目录内的绝对路径。
     ///
     /// 键守卫（[`assert_remote_key_allowed`]）在**触碰文件系统之前**执行：拒绝绝对路径、
@@ -189,6 +204,7 @@ impl LocalFolderTarget {
 
 impl SyncTarget for LocalFolderTarget {
     async fn list(&self, path: &str) -> Result<Vec<String>, String> {
+        assert_local_target_scope(&self.root, crate::fs_scope::Access::Read)?;
         let root = self.root.clone();
         let prefix = path.trim_matches('/').to_string();
         tokio::task::spawn_blocking(move || {
@@ -238,8 +254,10 @@ impl SyncTarget for LocalFolderTarget {
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
+        assert_local_target_scope(&self.root, crate::fs_scope::Access::Read)?;
         let root = self.root.clone();
         let source = self.resolve(path)?;
+        crate::fs_scope::assert_path(&source, crate::fs_scope::Access::Read)?;
         tokio::task::spawn_blocking(move || {
             crate::agent_gate_policy::assert_no_symlink_in_ancestors(&root, &source)?;
             let meta = fs::symlink_metadata(&source).map_err(|e| {
@@ -267,8 +285,10 @@ impl SyncTarget for LocalFolderTarget {
     }
 
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        assert_local_target_scope(&self.root, crate::fs_scope::Access::Write)?;
         let root = self.root.clone();
         let destination = self.resolve(path)?;
+        crate::fs_scope::assert_path(&destination, crate::fs_scope::Access::Write)?;
         let payload = bytes.to_vec();
         let verify_manifest = path.ends_with(REMOTE_MANIFEST_FILE);
         tokio::task::spawn_blocking(move || {
@@ -311,13 +331,13 @@ pub(crate) async fn local_test(
     local: &LocalFolderConfig,
     credential_ref: &str,
 ) -> Result<SyncTestResult, String> {
-    let local_owned = local.clone();
-    let cred_owned = credential_ref.to_string();
-    let (root, exists, creatable) = tokio::task::spawn_blocking(move || {
-        let root = validate_local_config(&local_owned, &cred_owned)?;
-        let exists = root.is_dir();
-        let creatable = root.parent().is_some_and(|parent| parent.is_dir());
-        Ok::<(PathBuf, bool, bool), String>((root, exists, creatable))
+    let root = validate_local_config(local, credential_ref)?;
+    assert_local_target_scope(&root, crate::fs_scope::Access::Read)?;
+    let root_for_probe = root.clone();
+    let (exists, creatable) = tokio::task::spawn_blocking(move || {
+        let exists = root_for_probe.is_dir();
+        let creatable = root_for_probe.parent().is_some_and(|parent| parent.is_dir());
+        Ok::<(bool, bool), String>((exists, creatable))
     })
     .await
     .map_err(|e| format!("[sync_target] local_test blocking task join error: {e}"))??;

@@ -565,6 +565,18 @@ pub async fn sync_scheduler_start(
         }
         crate::fs_scope::assert_path(&project, crate::fs_scope::Access::Write)?;
         let file = load_config_file(&project)?;
+        if let Some(ref cfg) = file {
+            if cfg.is_local() {
+                if let Some(ref local) = cfg.local {
+                    let local_root =
+                        super::sync_target_local::validate_local_config(local, &cfg.credential_ref)?;
+                    super::sync_target_local::assert_local_target_scope(
+                        &local_root,
+                        crate::fs_scope::Access::Write,
+                    )?;
+                }
+            }
+        }
         let enabled = file.as_ref().map(|file| file.enabled).unwrap_or(false);
         if !enabled {
             return Err(

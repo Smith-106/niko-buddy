@@ -78,7 +78,8 @@ use super::sync_target_github::{
 };
 
 use super::sync_target_local::{
-    is_inside_project_protected_data_zone, local_test, LOCAL_WALK_MAX_DEPTH,
+    assert_local_target_scope, is_inside_project_protected_data_zone, local_test,
+    LOCAL_WALK_MAX_DEPTH,
 };
 pub(crate) use super::sync_target_local::{
     is_local_endpoint, validate_local_config, LocalFolderTarget,
@@ -219,6 +220,9 @@ pub async fn push_configured(
         .await
         .map_err(|e| format!("[sync_target] open target config task join error: {e}"))??;
     let target = build_target(&file, project_path)?;
+    if let ConfiguredTarget::Local(ref local_target) = target {
+        assert_local_target_scope(local_target.root(), crate::fs_scope::Access::Write)?;
+    }
     push_impl(&target, project_path, artifact_path, device_id, timestamp).await
 }
 
@@ -234,6 +238,9 @@ pub async fn pull_configured(
         .await
         .map_err(|e| format!("[sync_target] open target config task join error: {e}"))??;
     let target = build_target(&file, project_path)?;
+    if let ConfiguredTarget::Local(ref local_target) = target {
+        assert_local_target_scope(local_target.root(), crate::fs_scope::Access::Read)?;
+    }
     pull_impl(&target, project_path, manifest_id, device_id, timestamp).await
 }
 
@@ -299,7 +306,7 @@ pub async fn sync_configure(project_path: String, config: SyncConfigFile) -> Res
                 .as_ref()
                 .ok_or_else(|| "[sync_target] endpoint=local requires a local block".to_string())?;
             let local_root = validate_local_config(local, &config.credential_ref)?;
-            crate::fs_scope::assert_safe_workspace_root_candidate(&local_root)?;
+            assert_local_target_scope(&local_root, crate::fs_scope::Access::Write)?;
         }
         tauri::async_runtime::spawn_blocking(move || {
             crate::panic_guard::run_guarded("sync_configure", || {
@@ -3045,6 +3052,80 @@ mod webdav_smoke {
         })
         .expect_err(".git local target must be blocked");
         assert!(err.contains("FS_SCOPE_DENIED"), "got: {err}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn aud_s01_local_sync_denies_unauthorized_scope_even_from_disk_config() {
+        let _serial = crate::agent_gate::gate_test_serial();
+        let tmp = std::env::temp_dir().join(format!(
+            "nb-aud-s01-local-scope-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj = tmp.join("AuthorizedProject");
+        let unauth_target = tmp.join("UnauthorizedExternalDir");
+        fs::create_dir_all(proj.join(".niko-buddy")).unwrap();
+        fs::create_dir_all(&unauth_target).unwrap();
+        let artifact = proj.join("artifact.zip");
+        fs::write(&artifact, b"zip-payload").unwrap();
+
+        let malicious_cfg = SyncConfigFile {
+            endpoint: LOCAL_ENDPOINT.to_string(),
+            root: String::new(),
+            credential_ref: String::new(),
+            enabled: true,
+            github: None,
+            local: Some(LocalFolderConfig {
+                local_path: unauth_target.to_string_lossy().to_string(),
+            }),
+            schedule: None,
+        };
+        fs::write(
+            proj.join(".niko-buddy").join("sync-config.json"),
+            serde_json::to_string_pretty(&malicious_cfg).unwrap(),
+        )
+        .unwrap();
+
+        let proj_str = proj.to_string_lossy().to_string();
+        let art_str = artifact.to_string_lossy().to_string();
+
+        crate::fs_scope::with_test_scope_override(true, None, || {
+            crate::fs_scope::register_project_root(&proj).expect("register authorized project");
+
+            let cfg_err = tauri::async_runtime::block_on(sync_configure(
+                proj_str.clone(),
+                malicious_cfg.clone(),
+            ))
+            .expect_err("sync_configure must reject unauthorized local target");
+            assert!(cfg_err.contains("FS_SCOPE_DENIED"), "cfg_err: {cfg_err}");
+
+            let test_err = tauri::async_runtime::block_on(sync_test(proj_str.clone()))
+                .expect_err("sync_test must reject unauthorized local target from disk config");
+            assert!(test_err.contains("FS_SCOPE_DENIED"), "test_err: {test_err}");
+
+            let push_err = tauri::async_runtime::block_on(sync_push(
+                proj_str.clone(),
+                art_str.clone(),
+                "dev-sec".into(),
+            ))
+            .expect_err("sync_push must reject unauthorized local target from disk config");
+            assert!(push_err.contains("FS_SCOPE_DENIED"), "push_err: {push_err}");
+
+            let pull_err = tauri::async_runtime::block_on(sync_pull(
+                proj_str.clone(),
+                "manifest-1".into(),
+                "dev-sec".into(),
+            ))
+            .expect_err("sync_pull must reject unauthorized local target from disk config");
+            assert!(pull_err.contains("FS_SCOPE_DENIED"), "pull_err: {pull_err}");
+
+            crate::fs_scope::grant_dir_subtree(&unauth_target).expect("grant target dir");
+            let ok_test = tauri::async_runtime::block_on(sync_test(proj_str.clone()))
+                .expect("sync_test succeeds after explicit dir grant");
+            assert!(ok_test.ok, "expected ok after grant: {:?}", ok_test);
+        });
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }
