@@ -155,6 +155,19 @@ pub(crate) fn invalidate_canon_store_cache(project_path: &str) {
 
 const UPSERT_CHUNK_SIZE: usize = 200;
 
+async fn rollback_table_to_version(table: &lancedb::Table, version: u64, context: &str) {
+    match table.checkout(version).await {
+        Ok(()) => {
+            if let Err(err) = table.restore().await {
+                log::error!("[canon] rollback restore({version}) failed during {context}: {err}");
+            }
+        }
+        Err(err) => {
+            log::error!("[canon] rollback checkout({version}) failed during {context}: {err}");
+        }
+    }
+}
+
 impl CanonStore {
     /// 打开/初始化 canon 库但不自动执行 schema 迁移（供显式迁移/回滚路径与测试使用）。
     ///
@@ -311,24 +324,53 @@ impl CanonStore {
 
     // ── CRUD ──
 
-    /// 幂等 upsert 实体：同 id 先 delete 再 add。
+    pub(crate) async fn table_version(&self, table_name: &str) -> Result<u64, String> {
+        let table = self
+            .db
+            .open_table(table_name)
+            .execute()
+            .await
+            .map_err(|x| format!("open {table_name} for version: {x}"))?;
+        table
+            .version()
+            .await
+            .map_err(|x| format!("read {table_name} version: {x}"))
+    }
+
+    pub(crate) async fn rollback_table_version(
+        &self,
+        table_name: &str,
+        version: u64,
+        context: &str,
+    ) {
+        match self.db.open_table(table_name).execute().await {
+            Ok(table) => rollback_table_to_version(&table, version, context).await,
+            Err(err) => log::error!(
+                "[canon] open {table_name} for rollback({version}) failed during {context}: {err}"
+            ),
+        }
+    }
+
     pub async fn upsert_entity(&self, e: CanonEntity) -> Result<(), String> {
+        let batch = entities_batch(&e)?;
         let table = self
             .db
             .open_table(CANON_TABLE_ENTITIES)
             .execute()
             .await
             .map_err(|x| format!("open entities: {x}"))?;
+        let pre_version = table
+            .version()
+            .await
+            .map_err(|x| format!("entities version: {x}"))?;
         table
             .delete(&format!("id = {}", sql_str(&e.id)))
             .await
             .map_err(|x| format!("entities delete: {x}"))?;
-        let batch = entities_batch(&e)?;
-        table
-            .add(vec![batch])
-            .execute()
-            .await
-            .map_err(|x| format!("entities add: {x}"))?;
+        if let Err(x) = table.add(vec![batch]).execute().await {
+            rollback_table_to_version(&table, pre_version, "upsert_entity").await;
+            return Err(format!("entities add: {x}"));
+        }
         self.ingest_count.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -411,16 +453,19 @@ impl CanonStore {
             prepared_chunks.push((delete_filter, batch));
         }
 
+        let pre_version = table
+            .version()
+            .await
+            .map_err(|x| format!("entities batch version: {x}"))?;
         for (delete_filter, batch) in prepared_chunks {
-            table
-                .delete(&delete_filter)
-                .await
-                .map_err(|x| format!("entities delete batch: {x}"))?;
-            table
-                .add(vec![batch])
-                .execute()
-                .await
-                .map_err(|x| format!("entities add batch: {x}"))?;
+            if let Err(x) = table.delete(&delete_filter).await {
+                rollback_table_to_version(&table, pre_version, "upsert_entities/delete").await;
+                return Err(format!("entities delete batch: {x}"));
+            }
+            if let Err(x) = table.add(vec![batch]).execute().await {
+                rollback_table_to_version(&table, pre_version, "upsert_entities/add").await;
+                return Err(format!("entities add batch: {x}"));
+            }
         }
         let count = merged_entities.len();
         self.ingest_count.fetch_add(count as u64, Ordering::Relaxed);
@@ -459,16 +504,19 @@ impl CanonStore {
                 .await
                 .map_err(|x| format!("edges bulk add: {x}"))?;
         } else {
+            let pre_version = table
+                .version()
+                .await
+                .map_err(|x| format!("edges batch version: {x}"))?;
             for (delete_filter, batch) in prepared {
-                table
-                    .delete(&delete_filter)
-                    .await
-                    .map_err(|x| format!("edges delete batch: {x}"))?;
-                table
-                    .add(vec![batch])
-                    .execute()
-                    .await
-                    .map_err(|x| format!("edges add batch: {x}"))?;
+                if let Err(x) = table.delete(&delete_filter).await {
+                    rollback_table_to_version(&table, pre_version, "upsert_edges/delete").await;
+                    return Err(format!("edges delete batch: {x}"));
+                }
+                if let Err(x) = table.add(vec![batch]).execute().await {
+                    rollback_table_to_version(&table, pre_version, "upsert_edges/add").await;
+                    return Err(format!("edges add batch: {x}"));
+                }
             }
         }
         self.ingest_count.fetch_add(count as u64, Ordering::Relaxed);
@@ -503,17 +551,20 @@ impl CanonStore {
         if !crate::canon::bitemporal::apply_monotonic_story_cap(&mut e, cap_chapter, None) {
             return Ok(true); // 命中但跳过（已封顶）
         }
-        // delete 旧行 + add 封顶后行
+        // 先构造 Arrow RecordBatch，再记录版本并 delete 旧行 + add 封顶后行（失败自动回滚表版本）。
+        let batch = edges_batch(&e)?;
+        let pre_version = table
+            .version()
+            .await
+            .map_err(|x| format!("edges version: {x}"))?;
         table
             .delete(&format!("id = {}", sql_str(edge_id)))
             .await
             .map_err(|x| format!("edges delete: {x}"))?;
-        let batch = edges_batch(&e)?;
-        table
-            .add(vec![batch])
-            .execute()
-            .await
-            .map_err(|x| format!("edges re-add: {x}"))?;
+        if let Err(x) = table.add(vec![batch]).execute().await {
+            rollback_table_to_version(&table, pre_version, "invalidate_edge").await;
+            return Err(format!("edges re-add: {x}"));
+        }
         Ok(true)
     }
 
@@ -555,45 +606,61 @@ impl CanonStore {
                 }
             }
         }
-        // 2) 先封顶旧边，使后续快照反映封顶后的半开有效窗
-        let mut capped = 0usize;
-        let mut missing = Vec::new();
-        for old_id in &req.old_edge_ids {
-            if self.invalidate_edge(old_id, req.cap_chapter).await? {
-                capped += 1;
-            } else {
-                missing.push(old_id.clone());
+        // 2) 记录写前 edges 表版本：封顶或新边插入任一步失败则整表回滚至 pre_edges_version。
+        let pre_edges_version = self.table_version(CANON_TABLE_EDGES).await?;
+        let outcome: Result<SupersedeResult, String> = async {
+            let mut capped = 0usize;
+            let mut missing = Vec::new();
+            for old_id in &req.old_edge_ids {
+                if self.invalidate_edge(old_id, req.cap_chapter).await? {
+                    capped += 1;
+                } else {
+                    missing.push(old_id.clone());
+                }
+            }
+            // 3) 封顶后拉取最新边快照（失败 fail-closed 上抛，不再吞错）
+            let mut edges_snapshot = self.query_edges(&CanonEdgeFilter::default()).await?;
+            let mut inserted = 0usize;
+            let mut duplicate_skipped = 0usize;
+            let mut conflict_notes = Vec::new();
+            for ne in req.new_edges {
+                // 53 号报告 P0-2: 写时确定性冲突分类 (graphiti dedupe 语义, 零 LLM)
+                let class = classify_conflict(&ne, &edges_snapshot);
+                conflict_notes.push(format!("new_edge_id={}:{}", ne.id, class.as_str()));
+                if class == ConflictClass::Duplicate {
+                    duplicate_skipped += 1;
+                    continue;
+                }
+                self.upsert_edge(ne.clone()).await?;
+                // 同步更新本地快照，使同批后续边能看见已插入新边
+                if let Some(slot) = edges_snapshot.iter_mut().find(|e| e.id == ne.id) {
+                    *slot = ne;
+                } else {
+                    edges_snapshot.push(ne);
+                }
+                inserted += 1;
+            }
+            Ok(SupersedeResult {
+                capped,
+                inserted,
+                missing,
+                duplicate_skipped,
+                conflict_notes,
+            })
+        }
+        .await;
+        match outcome {
+            Ok(res) => Ok(res),
+            Err(err) => {
+                self.rollback_table_version(
+                    CANON_TABLE_EDGES,
+                    pre_edges_version,
+                    "supersede_edges",
+                )
+                .await;
+                Err(err)
             }
         }
-        // 3) 封顶后拉取最新边快照（失败 fail-closed 上抛，不再吞错）
-        let mut edges_snapshot = self.query_edges(&CanonEdgeFilter::default()).await?;
-        let mut inserted = 0usize;
-        let mut duplicate_skipped = 0usize;
-        let mut conflict_notes = Vec::new();
-        for ne in req.new_edges {
-            // 53 号报告 P0-2: 写时确定性冲突分类 (graphiti dedupe 语义, 零 LLM)
-            let class = classify_conflict(&ne, &edges_snapshot);
-            conflict_notes.push(format!("new_edge_id={}:{}", ne.id, class.as_str()));
-            if class == ConflictClass::Duplicate {
-                duplicate_skipped += 1;
-                continue;
-            }
-            self.upsert_edge(ne.clone()).await?;
-            // 同步更新本地快照，使同批后续边能看见已插入新边
-            if let Some(slot) = edges_snapshot.iter_mut().find(|e| e.id == ne.id) {
-                *slot = ne;
-            } else {
-                edges_snapshot.push(ne);
-            }
-            inserted += 1;
-        }
-        Ok(SupersedeResult {
-            capped,
-            inserted,
-            missing,
-            duplicate_skipped,
-            conflict_notes,
-        })
     }
 
     /// 查询边：LanceDB 推 down archived + edge_kind + digest + predicates + entity_ids + valid_at_chapter，Rust 精细过滤认知轴/双时态。
@@ -791,17 +858,20 @@ impl CanonStore {
         {
             return Ok(false);
         }
-        // 同 id 先 delete（防御性幂等）
+        // 先构批并记录版本，再 delete + add（失败自动回滚表版本，防止旧 episode 丢失）。
+        let batch = episodes_batch(&ep)?;
+        let pre_version = table
+            .version()
+            .await
+            .map_err(|x| format!("episodes version: {x}"))?;
         table
             .delete(&format!("id = {}", sql_str(&ep.id)))
             .await
             .map_err(|x| format!("episodes delete: {x}"))?;
-        let batch = episodes_batch(&ep)?;
-        table
-            .add(vec![batch])
-            .execute()
-            .await
-            .map_err(|x| format!("episodes add: {x}"))?;
+        if let Err(x) = table.add(vec![batch]).execute().await {
+            rollback_table_to_version(&table, pre_version, "ingest_episode").await;
+            return Err(format!("episodes add: {x}"));
+        }
         self.ingest_count.fetch_add(1, Ordering::Relaxed);
         Ok(true)
     }
@@ -934,6 +1004,28 @@ mod tests {
         e.invalid_at = inv;
         e.known_by = vec!["pov".into()];
         e
+    }
+
+    #[tokio::test]
+    async fn aud_r03_rollback_table_version_restores_pre_mutation_edges() {
+        let dir = tmp_project();
+        let store = CanonStore::open(&dir.to_string_lossy()).await.unwrap();
+        store.upsert_edge(edge("e-keep", Some(1), None)).await.unwrap();
+        let pre_ver = store.table_version(CANON_TABLE_EDGES).await.unwrap();
+
+        assert!(store.invalidate_edge("e-keep", 5).await.unwrap());
+        store.upsert_edge(edge("e-orphan", Some(5), None)).await.unwrap();
+        store
+            .rollback_table_version(CANON_TABLE_EDGES, pre_ver, "test-rollback")
+            .await;
+
+        let edges = store.query_edges(&CanonEdgeFilter::default()).await.unwrap();
+        assert_eq!(edges.len(), 1, "rollback must drop post-mutation orphan edge");
+        assert_eq!(edges[0].id, "e-keep");
+        assert_eq!(
+            edges[0].invalid_at, None,
+            "rollback must restore pre-cap invalid_at on old edge"
+        );
     }
 
     // ── 纯逻辑：upsert 幂等 ──

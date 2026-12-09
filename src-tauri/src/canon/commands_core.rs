@@ -226,8 +226,15 @@ pub async fn canon_supersede_edges_impl(
     for e in &mut request.new_edges {
         e.recorded_revision = Some(next_revision);
     }
-    // §B：先落审计日志，再改状态（done-when #3：日志失败即中止变更，零边变更）。
-    // event_id 服务端派生 f(project_id, next_revision, payload-hash)，caused_by 透传。
+    // §B：先落审计日志，再改状态（done-when #3：日志失败即中止变更，零边变更）；
+    // 同时记录写前表版本，后续 supersede_edges / save_revision 任一步失败均回滚
+    // canon_events 与 edges 表，避免审计日志与边表状态分裂。
+    let pre_events_version = store
+        .table_version(crate::canon::types::CANON_TABLE_EVENTS)
+        .await?;
+    let pre_edges_version = store
+        .table_version(crate::canon::types::CANON_TABLE_EDGES)
+        .await?;
     let mut ev = CanonEvent::new_supersede(next_revision, &request);
     if let Err(err) = store.append_canon_event(&mut ev).await {
         state.invalidate_project(&project_id);
@@ -236,11 +243,32 @@ pub async fn canon_supersede_edges_impl(
     let result = match store.supersede_edges(request).await {
         Ok(r) => r,
         Err(err) => {
+            store
+                .rollback_table_version(
+                    crate::canon::types::CANON_TABLE_EVENTS,
+                    pre_events_version,
+                    "canon_supersede_edges_impl/supersede_err",
+                )
+                .await;
             state.invalidate_project(&project_id);
             return Err(err);
         }
     };
     if let Err(err) = store.save_revision(next_revision).await {
+        store
+            .rollback_table_version(
+                crate::canon::types::CANON_TABLE_EDGES,
+                pre_edges_version,
+                "canon_supersede_edges_impl/save_rev_err",
+            )
+            .await;
+        store
+            .rollback_table_version(
+                crate::canon::types::CANON_TABLE_EVENTS,
+                pre_events_version,
+                "canon_supersede_edges_impl/save_rev_err",
+            )
+            .await;
         state.invalidate_project(&project_id);
         return Err(err);
     }
