@@ -458,7 +458,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
               onNextPage={() => setAuraPage((p) => Math.min(auraPageCount - 1, p + 1))}
             />
           )}
-          <div role="region" aria-label={CHARACTER_AURA_LABELS.sectionTitle ?? "人物气场"} className="subtle-scroll flex-1 overflow-y-auto p-6">
+          <div role="region" aria-label="人物气场" className="subtle-scroll flex-1 overflow-y-auto p-6">
             <div className="w-full min-w-0 space-y-6">
               <CharacterAuraBindingCard
                 fieldIdPrefix={fieldIdPrefix} hasSelected={Boolean(selected)} characterName={characterName}

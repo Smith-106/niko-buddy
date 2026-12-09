@@ -124,6 +124,7 @@ function usePreviewStoreBindings() {
   const selectedFile = useWikiStore((s) => s.selectedFile)
   const selectedTrashItem = useWikiStore((s) => s.selectedTrashItem)
   const setSelectedTrashItem = useWikiStore((s) => s.setSelectedTrashItem)
+  const activeView = useWikiStore((s) => s.activeView)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const fileContent = useWikiStore((s) => s.fileContent)
   const novelMode = useWikiStore((s) => s.novelMode)
@@ -142,7 +143,7 @@ function usePreviewStoreBindings() {
   const outlineTasks = useOutlineGenerationStore((s) => s.tasks)
 
   return {
-    project, selectedFile, selectedTrashItem, setSelectedTrashItem, setActiveView,
+    project, selectedFile, selectedTrashItem, setSelectedTrashItem, activeView, setActiveView,
     fileContent, novelMode, chatExpanded, setChatExpanded, setFileContent,
     setFileTree, setSelectedFile, fileTree, pendingEditorHighlight, setPendingEditorHighlight,
     bumpDataVersion, finalChapterSave, setFinalChapterSave, clearFinalChapterSaveForPath, outlineTasks,

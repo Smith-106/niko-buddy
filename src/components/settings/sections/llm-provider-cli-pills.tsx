@@ -418,8 +418,11 @@ export function CursorProxyStatusBadge() {
     }
   }
 
+  const refreshRef = useRef<() => Promise<void>>(async () => {})
+  refreshRef.current = refresh
+
   useEffect(() => {
-    void refresh()
+    void refreshRef.current()
   }, [])
 
   const endpointLabel = status ? proxyEndpointLabel(status.base_url) : ""
