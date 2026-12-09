@@ -267,6 +267,59 @@ export const volumeContextDataSource: DataSource<string> = {
   },
 }
 
+function selectFallbackSummaryCandidates<T extends { path: string }>(
+  results: readonly T[],
+  chapterNumber: number | undefined,
+  windowLimit: number,
+): T[] {
+  if (!chapterNumber || windowLimit <= 0) {
+    return results.slice(0, Math.max(0, windowLimit))
+  }
+  const numbered: Array<{ item: T; chapter: number }> = []
+  const unnumbered: T[] = []
+  for (const item of results) {
+    const normalized = normalizePath(item.path)
+    const baseName = normalized.slice(normalized.lastIndexOf("/") + 1).replace(/\.md$/i, "")
+    const byName = extractChapterNumber(baseName)
+    if (byName !== null && byName > 0) {
+      if (byName < chapterNumber) {
+        numbered.push({ item, chapter: byName })
+      }
+    } else {
+      unnumbered.push(item)
+    }
+  }
+  numbered.sort((a, b) => b.chapter - a.chapter)
+  const cap = Math.max(windowLimit * 2, windowLimit + 2)
+  return [...numbered.slice(0, cap).map((entry) => entry.item), ...unnumbered]
+}
+
+async function resolveSnapshotLookup(
+  context: ContextLoadContext,
+): Promise<{ snapshotNumbers: number[]; preloadedByNumber: Map<number, ChapterSnapshot> | null }> {
+  if (context.getSharedValidSnapshots) {
+    try {
+      const shared = await context.getSharedValidSnapshots()
+      if (shared.length > 0) {
+        const preloadedByNumber = new Map<number, ChapterSnapshot>()
+        const numbers: number[] = []
+        for (const snap of shared) {
+          preloadedByNumber.set(snap.chapterNumber, snap)
+          numbers.push(snap.chapterNumber)
+        }
+        numbers.sort((a, b) => a - b)
+        return { snapshotNumbers: numbers, preloadedByNumber }
+      }
+    } catch {
+      // Fall back to direct snapshot listing when shared valid-snapshot loader fails.
+    }
+  }
+  return {
+    snapshotNumbers: await listSnapshots(context.projectPath),
+    preloadedByNumber: null,
+  }
+}
+
 /**
  * 快照上下文数据源
  */
@@ -287,8 +340,8 @@ export const snapshotDataSource: DataSource<{
   priority: 4,
   async load(context: ContextLoadContext) {
     const { projectPath, chapterNumber, config } = context
-    const snapshotNumbers = await listSnapshots(projectPath)
-    
+    const { snapshotNumbers, preloadedByNumber } = await resolveSnapshotLookup(context)
+
     if (snapshotNumbers.length === 0) {
       return {
         recentSummaries: [],
@@ -302,18 +355,30 @@ export const snapshotDataSource: DataSource<{
     const lookbackNumbers = chapterNumber
       ? selectLookbackChapterNumbers(chapterNumber, config.snapshotLookback)
       : [...snapshotNumbers].sort((a, b) => b - a).slice(0, config.snapshotLookback)
-    
+
     const summaryNumbers = chapterNumber
       ? snapshotNumbers.filter((n) => n < chapterNumber).slice(-config.recentSummaryWindow)
       : snapshotNumbers.slice(-config.recentSummaryWindow)
 
-    const [lookbackSnapshots, summarySnapshots] = await Promise.all([
-      Promise.all(lookbackNumbers.map((n) => loadSnapshot(projectPath, n))),
-      Promise.all(summaryNumbers.map((n) => loadSnapshot(projectPath, n))),
-    ])
+    let snapshotByNumber: Map<number, ChapterSnapshot>
+    if (preloadedByNumber) {
+      snapshotByNumber = preloadedByNumber
+    } else {
+      const uniqueNumbers = Array.from(new Set([...lookbackNumbers, ...summaryNumbers]))
+      const loadedSnapshots = await Promise.all(uniqueNumbers.map((n) => loadSnapshot(projectPath, n)))
+      snapshotByNumber = new Map<number, ChapterSnapshot>()
+      for (let i = 0; i < uniqueNumbers.length; i += 1) {
+        const snap = loadedSnapshots[i]
+        if (snap) snapshotByNumber.set(uniqueNumbers[i], snap)
+      }
+    }
 
-    const validLookback = lookbackSnapshots.filter((snapshot): snapshot is ChapterSnapshot => Boolean(snapshot))
-    const validSummarySnapshots = summarySnapshots.filter((snapshot): snapshot is ChapterSnapshot => Boolean(snapshot))
+    const validLookback = lookbackNumbers
+      .map((n) => snapshotByNumber.get(n))
+      .filter((snapshot): snapshot is ChapterSnapshot => Boolean(snapshot))
+    const validSummarySnapshots = summaryNumbers
+      .map((n) => snapshotByNumber.get(n))
+      .filter((snapshot): snapshot is ChapterSnapshot => Boolean(snapshot))
 
     const previousSnapshot = validLookback[0]
     const recentSummaries = validSummarySnapshots.map((snapshot) => `第${snapshot.chapterNumber}章：${snapshot.summary}`)
@@ -418,6 +483,10 @@ function buildSearchWikiDiOptions(context: ContextLoadContext): SearchWikiOption
 export const fallbackRecentSummariesDataSource: DataSource<string[]> = {
   name: "fallbackRecentSummaries",
   priority: 5,
+  shouldLoad(loaded) {
+    const snapshots = loaded.snapshots as { recentSummaries?: unknown } | undefined
+    return !Array.isArray(snapshots?.recentSummaries) || snapshots.recentSummaries.length === 0
+  },
   async load(context: ContextLoadContext): Promise<string[]> {
     const summaries: string[] = []
     try {
@@ -435,9 +504,11 @@ export const fallbackRecentSummariesDataSource: DataSource<string[]> = {
       // item-level drops without double-counting when both fire (the outer
       // throw path never sets the flag).
       let itemLoadFailed = false
-      const candidates = context.chapterNumber && context.config.recentSummaryWindow > 0
-        ? results
-        : results.slice(0, context.config.recentSummaryWindow)
+      const candidates = selectFallbackSummaryCandidates(
+        results,
+        context.chapterNumber,
+        context.config.recentSummaryWindow,
+      )
       const fetched = await Promise.all(
         candidates.map(async (r) => {
           try {
@@ -495,6 +566,10 @@ export const fallbackRecentSummariesDataSource: DataSource<string[]> = {
 export const fallbackPreviousEndingDataSource: DataSource<string> = {
   name: "fallbackPreviousEnding",
   priority: 6,
+  shouldLoad(loaded) {
+    const snapshots = loaded.snapshots as { previousChapterEnding?: unknown } | undefined
+    return typeof snapshots?.previousChapterEnding !== "string" || snapshots.previousChapterEnding.length === 0
+  },
   async load(context: ContextLoadContext): Promise<string> {
     if (!context.chapterNumber || context.chapterNumber <= 1) return ""
     const chapterNumber = context.chapterNumber - 1
@@ -692,6 +767,10 @@ export const fallbackCharacterStatesDataSource: DataSource<string> = {
 export const fallbackForeshadowingStatesDataSource: DataSource<string> = {
   name: "fallbackForeshadowingStates",
   priority: 8,
+  shouldLoad(loaded) {
+    const snapshots = loaded.snapshots as { foreshadowingSignals?: unknown } | undefined
+    return !Array.isArray(snapshots?.foreshadowingSignals) || snapshots.foreshadowingSignals.length === 0
+  },
   async load(context: ContextLoadContext): Promise<string> {
     try {
       const wikiOpts = buildSearchWikiDiOptions(context)

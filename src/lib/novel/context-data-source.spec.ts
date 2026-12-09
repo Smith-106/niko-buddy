@@ -229,4 +229,45 @@ describe("IC-02 gaps 恰好一次 (P0)", () => {
     expect(loaded.outline).toBe("真实大纲")
     expect(recordGap).not.toHaveBeenCalled()
   })
+
+  it("AUD-P05: shouldLoad 返回 false 时跳过降级数据源加载并填充默认值", async () => {
+    const registry = new DataSourceRegistry()
+    const skippedLoad = vi.fn(async () => ["should-not-run"])
+    const triggeredLoad = vi.fn(async () => "fallback-ending")
+    registry.register({
+      name: "snapshots",
+      priority: 4,
+      load: async () => ({
+        recentSummaries: ["第1章：已有快照摘要"],
+        previousChapterEnding: "",
+        characterStates: "",
+        foreshadowingSignals: [],
+        timeline: "",
+      }),
+    })
+    registry.register({
+      name: "fallbackRecentSummaries",
+      priority: 5,
+      shouldLoad: (loaded) => {
+        const snap = loaded.snapshots as { recentSummaries?: unknown[] } | undefined
+        return !snap?.recentSummaries?.length
+      },
+      load: skippedLoad,
+    })
+    registry.register({
+      name: "fallbackPreviousEnding",
+      priority: 6,
+      shouldLoad: (loaded) => {
+        const snap = loaded.snapshots as { previousChapterEnding?: string } | undefined
+        return !snap?.previousChapterEnding
+      },
+      load: triggeredLoad,
+    })
+
+    const loaded = await registry.loadAll(context)
+    expect(skippedLoad).not.toHaveBeenCalled()
+    expect(loaded.fallbackRecentSummaries).toEqual([])
+    expect(triggeredLoad).toHaveBeenCalledTimes(1)
+    expect(loaded.fallbackPreviousEnding).toBe("fallback-ending")
+  })
 })

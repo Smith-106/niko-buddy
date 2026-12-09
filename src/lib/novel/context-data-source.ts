@@ -138,6 +138,11 @@ export interface DataSource<T> {
   priority: number
   load(context: ContextLoadContext): Promise<T>
   fallback?(context: ContextLoadContext): Promise<T>
+  /**
+   * Optional lazy gate evaluated after primary sources finish.
+   * When present and returning false, the registry skips `load()` and fills the default value.
+   */
+  shouldLoad?(loaded: Readonly<Record<string, unknown>>, context: ContextLoadContext): boolean
 }
 
 /**
@@ -172,48 +177,71 @@ export class DataSourceRegistry {
     }
   }
 
+  private async loadOne(source: DataSource<unknown>, context: ContextLoadContext): Promise<DataSourceResult> {
+    try {
+      const loadedValue = await source.load(context)
+      const value = loadedValue === undefined || loadedValue === null
+        ? this.getDefaultValue(source.name)
+        : loadedValue
+      return { name: source.name, value, error: null }
+    } catch (error) {
+      logger.warn("DataSource", `${source.name} failed to load`, { error: toErrorMessage(error) })
+      context.recordGap?.(source.name, "datasource_error")
+
+      // 尝试使用降级策略
+      try {
+        const fallbackValue = source.fallback
+          ? await source.fallback(context)
+          : this.getDefaultValue(source.name)
+        return { name: source.name, value: fallbackValue, error: error as Error }
+      } catch (fallbackError) {
+        logger.warn("DataSource", `${source.name} fallback also failed`, { error: toErrorMessage(fallbackError) })
+        return {
+          name: source.name,
+          value: this.getDefaultValue(source.name),
+          error: fallbackError as Error,
+        }
+      }
+    }
+  }
+
   /**
    * 并发加载所有数据源
-   * 单个数据源失败不会影响整体加载
+   * 单个数据源失败不会影响整体加载；声明了 shouldLoad 的降级源在主源完成后按需触发。
    */
   async loadAll(context: ContextLoadContext): Promise<Record<string, unknown>> {
     const sources = Array.from(this.sources.values())
+    const primarySources: DataSource<unknown>[] = []
+    const deferredSources: DataSource<unknown>[] = []
+    for (const source of sources) {
+      if (source.shouldLoad) deferredSources.push(source)
+      else primarySources.push(source)
+    }
 
-    const promises = sources.map(async (source): Promise<DataSourceResult> => {
-      try {
-        const loadedValue = await source.load(context)
-        const value = loadedValue === undefined || loadedValue === null
-          ? this.getDefaultValue(source.name)
-          : loadedValue
-        return { name: source.name, value, error: null }
-      } catch (error) {
-        logger.warn("DataSource", `${source.name} failed to load`, { error: toErrorMessage(error) })
-        context.recordGap?.(source.name, "datasource_error")
-        
-        // 尝试使用降级策略
-        try {
-          const fallbackValue = source.fallback 
-            ? await source.fallback(context) 
-            : this.getDefaultValue(source.name)
-          return { name: source.name, value: fallbackValue, error: error as Error }
-        } catch (fallbackError) {
-          logger.warn("DataSource", `${source.name} fallback also failed`, { error: toErrorMessage(fallbackError) })
-          return { 
-            name: source.name, 
-            value: this.getDefaultValue(source.name), 
-            error: fallbackError as Error 
-          }
+    const primaryResults = await Promise.all(primarySources.map((source) => this.loadOne(source, context)))
+    const acc: Record<string, unknown> = {}
+    for (const { name, value } of primaryResults) {
+      acc[name] = value
+    }
+
+    if (deferredSources.length > 0) {
+      const toRun: DataSource<unknown>[] = []
+      for (const source of deferredSources) {
+        if (source.shouldLoad!(acc, context)) {
+          toRun.push(source)
+        } else {
+          acc[source.name] = this.getDefaultValue(source.name)
         }
       }
-    })
+      if (toRun.length > 0) {
+        const deferredResults = await Promise.all(toRun.map((source) => this.loadOne(source, context)))
+        for (const { name, value } of deferredResults) {
+          acc[name] = value
+        }
+      }
+    }
 
-    const results = await Promise.all(promises)
-
-    // 转换为记录对象
-    return results.reduce((acc, { name, value }) => {
-      acc[name] = value
-      return acc
-    }, {} as Record<string, unknown>)
+    return acc
   }
 
   /**

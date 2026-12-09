@@ -1815,4 +1815,60 @@ describe("IC-02 gaps 恰好一次 (P0)", () => {
     const segFallback = await segmentSummariesDataSource.load({ ...context, chapterNumber: 4, recordGap })
     expect(segFallback).not.toContain("未来第二卷终局")
   })
+
+  it("AUD-P05/A09: snapshotDataSource 去重读取并复用 getSharedValidSnapshots，fallbackRecentSummaries 按文件名预筛", async () => {
+    mocks.selectLookbackChapterNumbers.mockReturnValue([3, 2])
+    mocks.listSnapshots.mockResolvedValue([1, 2, 3])
+    mocks.loadSnapshot.mockImplementation(async (_pp: string, n: number) => ({
+      chapterNumber: n,
+      summary: `摘要${n}`,
+      endingHook: `钩子${n}`,
+      characterStateChanges: [],
+      foreshadowingChanges: [],
+      timelineEvents: [],
+    }))
+    await snapshotDataSource.load({
+      ...context,
+      chapterNumber: 4,
+      config: { ...context.config, snapshotLookback: 2, recentSummaryWindow: 3 },
+    })
+    // lookback [3,2] ∪ summary [1,2,3] = 3 unique chapters (not 5 reads)
+    expect(mocks.loadSnapshot).toHaveBeenCalledTimes(3)
+
+    mocks.listSnapshots.mockClear()
+    mocks.loadSnapshot.mockClear()
+    const sharedSnap = {
+      chapterNumber: 3,
+      summary: "共享摘要3",
+      endingHook: "共享钩子3",
+      characterStateChanges: [],
+      foreshadowingChanges: ["伏笔A"],
+      timelineEvents: [],
+    }
+    const resShared = await snapshotDataSource.load({
+      ...context,
+      chapterNumber: 4,
+      getSharedValidSnapshots: async () => [sharedSnap as never],
+    })
+    expect(mocks.listSnapshots).not.toHaveBeenCalled()
+    expect(mocks.loadSnapshot).not.toHaveBeenCalled()
+    expect(resShared.recentSummaries).toEqual(["第3章：共享摘要3"])
+
+    // fallbackRecentSummaries pre-filters 50-chapter list down to recent candidates
+    mocks.readFile.mockClear()
+    const fifty = Array.from({ length: 50 }, (_, idx) => ({ path: `E:/Novel/wiki/chapters/chapter-${idx + 1}.md` }))
+    mocks.searchWiki.mockResolvedValue(fifty)
+    mocks.readFile.mockImplementation(async (p: string) => {
+      const m = p.match(/chapter-(\d+)\.md$/)
+      const ch = Number(m?.[1] ?? 0)
+      return `---\ntype: chapter\nchapter_number: ${ch}\nchapter_status: final\n---\n正文${ch}`
+    })
+    const summaries = await fallbackRecentSummariesDataSource.load({
+      ...context,
+      chapterNumber: 45,
+      config: { ...context.config, recentSummaryWindow: 2 },
+    })
+    expect(summaries).toEqual(["第43章 (final): 正文43", "第44章 (final): 正文44"])
+    expect(mocks.readFile.mock.calls.length).toBeLessThanOrEqual(6)
+  })
 })
