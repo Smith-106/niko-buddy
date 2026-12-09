@@ -39,6 +39,7 @@ import { loadSubplotBoard } from "./subplot-board"
 import { runBookRulesMechanicalPreflight } from "./book-rules"
 import { loadCharacterStates } from "./character-state"
 import { listSnapshots, loadSnapshot } from "./chapter-ingest"
+import { mergeChapterPhysicalSlices } from "./physical-continuity-extractor"
 import { runAuditTriadPreflight } from "./review-audit-triad"
 import {
   clampReviewStageTimeoutMs,
@@ -180,6 +181,7 @@ export interface ReviewChapterOptions extends NovelReviewCallbacks {
 async function collectContinuityPreflightInput(
   projectPath: string,
   chapterNumber: number,
+  chapterText?: string,
 ): Promise<{
   foreshadowingStore: Awaited<ReturnType<typeof loadForeshadowingTracker>>
   characterStateStore: Awaited<ReturnType<typeof loadCharacterStates>>
@@ -194,17 +196,38 @@ async function collectContinuityPreflightInput(
       Promise.resolve().then(() => loadCharacterStates(projectPath)),
       Promise.resolve().then(() => listSnapshots(projectPath)),
     ])
+  const validSnapshotNumbers = snapshotNumbers.filter(
+    (n) => Number.isSafeInteger(n) && n > 0 && n <= chapterNumber,
+  )
   const snapshots = (await Promise.all(
-    snapshotNumbers.map((n) => loadSnapshot(projectPath, n)),
-  )).filter((s): s is NonNullable<typeof s> => Boolean(s))
+    validSnapshotNumbers.map((n) => loadSnapshot(projectPath, n)),
+  )).filter(
+    (s): s is NonNullable<typeof s> =>
+      Boolean(s) && Number.isSafeInteger(s.chapterNumber) && s.chapterNumber > 0,
+  )
 
-  const continuityInput: ContinuityInput = {
+  const baseInput: ContinuityInput = {
     foreshadowing: foreshadowingStore.items,
     subplots: subplotBoard.items,
     characters: characterStateStore.characters,
     snapshots,
     currentChapter: chapterNumber,
   }
+  const mergedSlices =
+    snapshots.length > 0 || chapterText?.trim()
+      ? mergeChapterPhysicalSlices(snapshots, chapterText, chapterNumber)
+      : null
+  const continuityInput: ContinuityInput = mergedSlices
+    ? {
+        ...baseInput,
+        ...(mergedSlices.timelineEvents.length > 0 ? { timelineEvents: mergedSlices.timelineEvents } : {}),
+        ...(mergedSlices.barrierEvents.length > 0 ? { barrierEvents: mergedSlices.barrierEvents } : {}),
+        ...(mergedSlices.presenceEvents.length > 0 ? { presenceEvents: mergedSlices.presenceEvents } : {}),
+        ...(mergedSlices.containerEvents.length > 0 ? { containerEvents: mergedSlices.containerEvents } : {}),
+        ...(mergedSlices.setCountSnapshots.length > 0 ? { setCountSnapshots: mergedSlices.setCountSnapshots } : {}),
+        ...(mergedSlices.characterClaims.length > 0 ? { characterClaims: mergedSlices.characterClaims } : {}),
+      }
+    : baseInput
   let overrideStore: ContinuityOverrideStore | undefined
   try {
     overrideStore = await loadContinuityOverrides(projectPath)
@@ -298,7 +321,7 @@ export async function runContinuityMechanicalPreflight(
   const startMs = Date.now()
   try {
     const { foreshadowingStore, characterStateStore, continuityInput, overrideStore } =
-      await collectContinuityPreflightInput(projectPath, chapterNumber)
+      await collectContinuityPreflightInput(projectPath, chapterNumber, options?.chapterText)
     // 审查层双跑 (Decision 5): raw 跑拿降级前 findings, override 跑拿降级后 findings。
     const store = buildReadonlyStoreFromInput(continuityInput)
     const rawFindings = checkContinuity(store, DEFAULT_CONTINUITY_CONFIG)

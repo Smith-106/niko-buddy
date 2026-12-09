@@ -69,7 +69,7 @@ function makeForeshadowing(over: Partial<Foreshadowing> = {}): Foreshadowing {
 }
 
 describe("continuity-pack 包结构", () => {
-  it("包 id 固定 + 7 条规则全属 consistency 门", () => {
+  it("包 id 固定 + 14 条规则穷举全属 consistency 门", () => {
     const pack = createContinuityPack(EMPTY_CONTINUITY_INPUT)
     expect(pack.id).toBe(CONTINUITY_PACK_ID)
     expect(pack.rules.map((r) => r.id)).toEqual([
@@ -80,10 +80,36 @@ describe("continuity-pack 包结构", () => {
       "continuity.dead-character-state",
       "continuity.timeline-drift",
       "continuity.data-gap",
+      "continuity.knowledge-boundary",
+      "continuity.lost-item",
+      "continuity.barrier-state",
+      "continuity.presence-path",
+      "continuity.container-state",
+      "continuity.set-count-drift",
+      "continuity.numeric-drift",
     ])
     for (const rule of pack.rules) {
       expect(rule.gate).toBe("consistency")
     }
+  })
+
+  it("AUD-A03/M01: 透传 barrierEvents 物理切片并输出 continuity.barrier-state 规则（不静默丢弃）", () => {
+    const pack = createContinuityPack({
+      foreshadowing: [],
+      subplots: [],
+      characters: [],
+      snapshots: [],
+      currentChapter: 5,
+      barrierEvents: [
+        { ref: "barrier:密室石门", chapter: 4, isOpen: false },
+        { ref: "barrier:密室石门", chapter: 5, isOpen: false, crossedChapter: 5 },
+      ],
+    })
+    const result = runRuleStack(combinePacks([pack]), { isFinale: false })
+    const barrierFindings = result.allFindings.filter((f) => f.ruleId === "continuity.barrier-state")
+    expect(barrierFindings).toHaveLength(1)
+    expect(barrierFindings[0]!.severity).toBe("error")
+    expect(result.shortCircuited).toBe(true)
   })
 
   it("combinePacks 接受本包且 runRuleStack 拒绝未冻栈（冻结语义边界在本包外）", () => {
@@ -214,7 +240,7 @@ describe("continuity-pack finding 投影 + taxonomyDimId 透传", () => {
     const result = runRuleStack(combinePacks([pack]), { isFinale: false })
     expect(result.allFindings).toEqual([])
     expect(result.verdicts.consistency).toBe("pass")
-    expect(result.executedRuleCount).toBe(7)
+    expect(result.executedRuleCount).toBe(14)
   })
 
   it("共享预计算：同包两次运行结果恒等（引擎单次求值快照复用）", () => {

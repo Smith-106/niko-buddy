@@ -959,6 +959,47 @@ describe("review-adapter — 全口径收口 (可达分支 100%) ", () => {
     expect(results).toEqual([])
   })
 
+  it("AUD-A03/M01: preflight 过滤负章号/超前章快照并将物理切片并入 checkContinuity", async () => {
+    mocks.listSnapshotsMock.mockResolvedValue([-1, 0, 1, 99])
+    mocks.loadSnapshotMock.mockImplementation(async (_pp: string, n: number) => ({
+      chapterId: `chapter-${n}`,
+      chapterNumber: n,
+      summary: "摘要",
+      characters: [],
+      locations: [],
+      organizations: [],
+      items: [],
+      events: [],
+      characterStateChanges: [],
+      relationshipChanges: [],
+      knowledgeChanges: [],
+      foreshadowingChanges: [],
+      newCanonFacts: [],
+      timelineEvents: [],
+      conflicts: [],
+      endingHook: "",
+      graphNodes: [],
+      graphEdges: [],
+      sourceType: "chapter",
+      sourceSequence: n,
+      revision: 1,
+      snapshotId: `chapter-${n}-r1`,
+    }))
+    streamChatMock.mockImplementation(async (
+      _config: LlmConfig,
+      _messages: Array<{ role: string; content: string }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      callbacks.onToken("[]")
+      callbacks.onDone()
+    })
+
+    await reviewChapter("E:/Novel", "林晚走进祠堂。", 5, { contextPack })
+    // 仅正整数且 <= 5 的第 1 章被加载，-1 / 0 / 99 全部跳过
+    expect(mocks.loadSnapshotMock).toHaveBeenCalledTimes(1)
+    expect(mocks.loadSnapshotMock).toHaveBeenCalledWith("E:/Novel", 1)
+  })
+
   it("override store 加载失败时降级到 raw findings, 不阻断审查", async () => {
     // 非 Error 抛出值 → catch 内 toErrorMessage(err) 的 String 侧
     mocks.overrideLoadError = "override store corrupt"

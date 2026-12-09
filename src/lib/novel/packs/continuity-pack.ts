@@ -24,14 +24,15 @@
  */
 
 import {
+  buildReadonlyStoreFromInput,
   checkContinuity,
   DEFAULT_CONTINUITY_CONFIG,
   type ContinuityEngineConfig,
   type ContinuityFinding,
+  type ContinuityFindingType,
   type ContinuityInput,
   type ContinuityOverrideStore,
   type ReadonlyStore,
-  type TimelineDriftEvent,
 } from "../deterministic-continuity-engine"
 import type { AuditDimensionId } from "../audit-taxonomy"
 import type { RawRuleFinding, RuleDefinition, RulePackDefinition, RuleSeverity } from "../rule-stack"
@@ -40,12 +41,10 @@ import type { RawRuleFinding, RuleDefinition, RulePackDefinition, RuleSeverity }
 // 类型
 // ============================================================================
 
-/** createContinuityPack 输入：引擎入参 + 可选 config/override/timelineEvents。 */
+/** createContinuityPack 输入：完整 ContinuityInput（含全部物理切片）+ 可选 config/override。 */
 export interface ContinuityPackInput extends ContinuityInput {
   readonly config?: ContinuityEngineConfig
   readonly overrides?: ContinuityOverrideStore
-  /** F-002 时间线漂移检测入参（ReadonlyStore.timelineEvents 同名透传，可选）。 */
-  readonly timelineEvents?: readonly TimelineDriftEvent[]
 }
 
 /** continuity-pack 唯一包 id（经 combinePacks 后进入栈 id 字典序拼接）。 */
@@ -70,19 +69,8 @@ function bucketKeyOf(finding: ContinuityFinding): string {
   return finding.type
 }
 
-/** 六条规则的分桶键（与 RULE_ID_BY_BUCKET 一一对应）。 */
-const BUCKET_KEYS = [
-  "dormant_thread",
-  "absent_character",
-  "overdue_thread",
-  "unresolved_foreshadowing",
-  "dead_character_state",
-  "timeline_drift",
-  "data_gap",
-] as const
-
-/** 规则 id（bucket → 全栈唯一 ruleId）。 */
-const RULE_ID_BY_BUCKET: Record<(typeof BUCKET_KEYS)[number], string> = {
+/** 全部 14 类 ContinuityFindingType → 全栈唯一 ruleId（Record 强制编译期穷举，防新增类型被静默丢弃）。 */
+const RULE_ID_BY_BUCKET: Record<ContinuityFindingType, string> = {
   dormant_thread: "continuity.dormant-thread",
   absent_character: "continuity.absent-character",
   overdue_thread: "continuity.overdue-thread",
@@ -90,7 +78,16 @@ const RULE_ID_BY_BUCKET: Record<(typeof BUCKET_KEYS)[number], string> = {
   dead_character_state: "continuity.dead-character-state",
   timeline_drift: "continuity.timeline-drift",
   data_gap: "continuity.data-gap",
+  knowledge_boundary: "continuity.knowledge-boundary",
+  lost_item: "continuity.lost-item",
+  barrier_state: "continuity.barrier-state",
+  presence_path: "continuity.presence-path",
+  container_state: "continuity.container-state",
+  set_count_drift: "continuity.set-count-drift",
+  numeric_drift: "continuity.numeric-drift",
 }
+
+const BUCKET_KEYS = Object.keys(RULE_ID_BY_BUCKET) as ContinuityFindingType[]
 
 // ============================================================================
 // 工厂
@@ -107,15 +104,8 @@ export function createContinuityPack(input: ContinuityPackInput): RulePackDefini
   const overrideStore =
     input.overrides && input.overrides.overrides.length > 0 ? input.overrides : undefined
 
-  // 共享预计算（consistency 域）: 引擎单次求值，全部规则复用同一 findings 快照。
-  const store: ReadonlyStore = {
-    foreshadowing: input.foreshadowing,
-    subplots: input.subplots,
-    characters: input.characters,
-    snapshots: input.snapshots,
-    currentChapter: input.currentChapter,
-    ...(input.timelineEvents ? { timelineEvents: input.timelineEvents } : {}),
-  }
+  // 共享预计算（consistency 域）: 复用 buildReadonlyStoreFromInput 完整透传 6 物理切片，单次求值。
+  const store: ReadonlyStore = buildReadonlyStoreFromInput(input)
   const sharedFindings: readonly ContinuityFinding[] = Object.freeze(
     checkContinuity(store, config, overrideStore),
   )

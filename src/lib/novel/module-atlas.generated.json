@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6479,
-  "loc": 379852
+  "edges": 6480,
+  "loc": 379943
  },
  "modules": [
   {
@@ -10196,7 +10196,7 @@
   {
    "p": "src/lib/graph-relevance.ts",
    "s": 18,
-   "l": 369,
+   "l": 403,
    "r": true,
    "o": false,
    "x": false,
@@ -15485,7 +15485,7 @@
   {
    "p": "src/lib/novel/deterministic-continuity-core-detectors.ts",
    "s": 18,
-   "l": 382,
+   "l": 410,
    "r": true,
    "o": false,
    "x": false,
@@ -15503,7 +15503,7 @@
   {
    "p": "src/lib/novel/deterministic-continuity-denoise.ts",
    "s": 18,
-   "l": 217,
+   "l": 241,
    "r": true,
    "o": false,
    "x": false,
@@ -17816,7 +17816,7 @@
   {
    "p": "src/lib/novel/packs/continuity-pack.ts",
    "s": 18,
-   "l": 150,
+   "l": 140,
    "r": true,
    "o": false,
    "x": false,
@@ -17845,7 +17845,7 @@
   {
    "p": "src/lib/novel/packs/shared-text-features.ts",
    "s": 18,
-   "l": 266,
+   "l": 258,
    "r": true,
    "o": false,
    "x": false,
@@ -18499,7 +18499,7 @@
   {
    "p": "src/lib/novel/review-adapter.ts",
    "s": 10,
-   "l": 714,
+   "l": 737,
    "r": true,
    "o": false,
    "x": false,
@@ -18521,6 +18521,7 @@
     874,
     915,
     921,
+    969,
     990,
     1011,
     1016,

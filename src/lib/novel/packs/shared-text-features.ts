@@ -225,15 +225,7 @@ export function composeCoreRulePacks(inputs: CorePackInputs): RulePackDefinition
     inputs.chapterContent !== undefined ? precomputeTextFeatures(inputs.chapterContent) : undefined
 
   const continuityPack = inputs.continuity
-    ? createContinuityPack({
-        foreshadowing: inputs.continuity.foreshadowing,
-        subplots: inputs.continuity.subplots,
-        characters: inputs.continuity.characters,
-        snapshots: inputs.continuity.snapshots,
-        currentChapter: inputs.continuity.currentChapter,
-        ...(inputs.continuity.config ? { config: inputs.continuity.config } : {}),
-        ...(inputs.continuity.overrides ? { overrides: inputs.continuity.overrides } : {}),
-      })
+    ? createContinuityPack({ ...inputs.continuity })
     : createContinuityPack(EMPTY_CONTINUITY_INPUT)
 
   // 生产池装配：调用方未注入 pool 时惰性构造默认池实例（保留 DI 覆盖，

@@ -113,6 +113,25 @@ describe("composeCoreRulePacks 核心四包组合", () => {
     expect(findings[0]!.message).toContain(`CV ${direct.sentenceLengthCV.toFixed(3)}`)
     expect(findings[0]!.message).toContain(`${direct.trigramUnique}/${direct.trigramTotal}`)
   })
+
+  it("AUD-A03/M01: composeCoreRulePacks 透传全部物理切片（barrierEvents）至 continuity-pack", () => {
+    const packs = composeCoreRulePacks({
+      continuity: {
+        foreshadowing: [],
+        subplots: [],
+        characters: [],
+        snapshots: [],
+        currentChapter: 5,
+        barrierEvents: [
+          { ref: "barrier:城门", chapter: 4, isOpen: false },
+          { ref: "barrier:城门", chapter: 5, isOpen: false, crossedChapter: 5 },
+        ],
+      },
+    })
+    const result = runRuleStack(combinePacks(packs), { isFinale: false })
+    expect(result.allFindings.some((f) => f.ruleId === "continuity.barrier-state")).toBe(true)
+    expect(result.shortCircuited).toBe(true)
+  })
 })
 
 // ============================================================================
