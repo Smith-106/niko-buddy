@@ -160,9 +160,20 @@ interface ChapterIndex {
   entries: ChapterIndexEntry[]
 }
 
+const MAX_CHAPTER_INDEX_PROJECTS = 16
 const chapterIndexCache = new Map<string, ChapterIndex>()
 const chapterIndexInflight = new Map<string, Promise<ChapterIndex>>()
 const chapterIndexVersions = new Map<string, number>()
+
+function setBoundedChapterIndex(key: string, index: ChapterIndex): void {
+  if (chapterIndexCache.has(key)) chapterIndexCache.delete(key)
+  while (chapterIndexCache.size >= MAX_CHAPTER_INDEX_PROJECTS) {
+    const oldest = chapterIndexCache.keys().next().value
+    if (oldest === undefined) break
+    chapterIndexCache.delete(oldest)
+  }
+  chapterIndexCache.set(key, index)
+}
 
 /**
  * 归一化项目路径作为缓存键：统一分隔符并去掉尾部斜杠，
@@ -231,7 +242,7 @@ async function getChapterIndex(projectPath: string): Promise<ChapterIndex> {
       const index = await loadChapterIndex(projectPath)
       // 加载期间若发生过失效（写入/删除），丢弃本次快照，避免缓存过期数据
       if ((chapterIndexVersions.get(key) ?? 0) === version) {
-        chapterIndexCache.set(key, index)
+        setBoundedChapterIndex(key, index)
       }
       return index
     } finally {

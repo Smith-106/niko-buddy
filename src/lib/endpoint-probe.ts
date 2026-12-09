@@ -38,6 +38,8 @@ export const DEFAULT_ENDPOINT_PROBE_CONNECT_TIMEOUT_MS = 4_000
 
 /** Probe results stay fresh for 5 minutes (keyed by probe URL + proxy state). */
 const PROBE_CACHE_TTL_MS = 5 * 60 * 1000
+/** Cap cached probe results to prevent unbounded memory growth in long sessions. */
+const MAX_PROBE_CACHE_ENTRIES = 128
 
 interface ProbeCacheEntry {
   result: EndpointProbeResult
@@ -46,6 +48,22 @@ interface ProbeCacheEntry {
 
 const probeCache = new Map<string, ProbeCacheEntry>()
 const inFlightProbes = new Map<string, Promise<EndpointProbeResult>>()
+
+function setBoundedProbeCache(key: string, entry: ProbeCacheEntry): void {
+  if (probeCache.has(key)) probeCache.delete(key)
+  if (probeCache.size >= MAX_PROBE_CACHE_ENTRIES) {
+    const now = Date.now()
+    for (const [k, v] of probeCache) {
+      if (v.expiresAt <= now) probeCache.delete(k)
+    }
+    while (probeCache.size >= MAX_PROBE_CACHE_ENTRIES) {
+      const oldestKey = probeCache.keys().next().value
+      if (oldestKey === undefined) break
+      probeCache.delete(oldestKey)
+    }
+  }
+  probeCache.set(key, entry)
+}
 
 /** Test helper: drop all cached probe results and in-flight dedupe entries. */
 export function clearEndpointProbeCacheForTests(): void {
@@ -110,7 +128,7 @@ async function performProbe(
       status: response.status,
       latencyMs: Date.now() - startedAt,
     }
-    probeCache.set(cacheKey, { result, expiresAt: Date.now() + PROBE_CACHE_TTL_MS })
+    setBoundedProbeCache(cacheKey, { result, expiresAt: Date.now() + PROBE_CACHE_TTL_MS })
     return result
   } catch {
     const result: EndpointProbeResult = {
@@ -118,7 +136,7 @@ async function performProbe(
       latencyMs: Date.now() - startedAt,
       errorKind: controller.signal.aborted ? "deadline" : "network",
     }
-    probeCache.set(cacheKey, { result, expiresAt: Date.now() + PROBE_CACHE_TTL_MS })
+    setBoundedProbeCache(cacheKey, { result, expiresAt: Date.now() + PROBE_CACHE_TTL_MS })
     return result
   } finally {
     clearTimeout(deadlineTimer)

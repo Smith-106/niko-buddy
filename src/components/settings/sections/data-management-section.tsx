@@ -135,12 +135,22 @@ function useBookExportListeners(
     let cancelled = false
     void (async () => {
       try {
-        unlistenDocx = await listen<{ current: number; total: number }>("docx-export-progress", (event) => {
+        const offDocx = await listen<{ current: number; total: number }>("docx-export-progress", (event) => {
           if (!cancelled) setDocxProgress(event.payload)
         })
-        unlistenEpub = await listen<{ current: number; total: number }>("epub-export-progress", (event) => {
+        if (cancelled) {
+          offDocx()
+          return
+        }
+        unlistenDocx = offDocx
+        const offEpub = await listen<{ current: number; total: number }>("epub-export-progress", (event) => {
           if (!cancelled) setEpubProgress(event.payload)
         })
+        if (cancelled) {
+          offEpub()
+          return
+        }
+        unlistenEpub = offEpub
       } catch {
         // 非 Tauri 环境（vite 预览）无事件通道，进度条直接不显示。
       }

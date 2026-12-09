@@ -12,9 +12,13 @@ const mocks = vi.hoisted(() => ({
   openExternalUrl: vi.fn(async () => {}),
 }))
 
-vi.mock("@/lib/open-external-url", () => ({
-  openExternalUrl: mocks.openExternalUrl,
-}))
+vi.mock("@/lib/open-external-url", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/open-external-url")>()
+  return {
+    ...actual,
+    openExternalUrl: mocks.openExternalUrl,
+  }
+})
 
 import { ResourceLink } from "./resource-link"
 
@@ -36,7 +40,7 @@ describe("ResourceLink", () => {
     const link = screen.getByRole("link", { name: /Open docs/ })
     expect(link).toHaveAttribute("href", "https://docs.example.com")
     expect(link).toHaveAttribute("target", "_blank")
-    expect(link).toHaveAttribute("rel", "noreferrer")
+    expect(link).toHaveAttribute("rel", "noopener noreferrer")
     expect(link).toHaveAttribute("title", "Docs")
   })
 
@@ -52,5 +56,15 @@ describe("ResourceLink", () => {
     fireEvent.click(link)
     expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://docs.example.com")
     expect(link).toHaveAttribute("href", "https://docs.example.com")
+  })
+
+  it("DISC-002: blocks unsafe protocols (javascript:/file:) without calling openExternalUrl", () => {
+    render(<ResourceLink href="javascript:alert(1)">Bad</ResourceLink>)
+    const el = screen.getByText("Bad").closest("a")
+    expect(el).not.toBeNull()
+    expect(el).not.toHaveAttribute("href")
+    expect(el).not.toHaveAttribute("target")
+    fireEvent.click(el!)
+    expect(mocks.openExternalUrl).not.toHaveBeenCalled()
   })
 })

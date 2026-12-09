@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6496,
-  "loc": 380316
+  "edges": 6497,
+  "loc": 380361
  },
  "modules": [
   {
@@ -6977,13 +6977,14 @@
   {
    "p": "src/components/settings/resource-link.tsx",
    "s": 16,
-   "l": 36,
+   "l": 42,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
-    1147
+    1147,
+    1212
    ],
    "e": [
     "lucide-react",
@@ -7097,7 +7098,7 @@
   {
    "p": "src/components/settings/sections/data-management-section.tsx",
    "s": 16,
-   "l": 982,
+   "l": 992,
    "r": true,
    "o": false,
    "x": false,
@@ -9946,7 +9947,7 @@
   {
    "p": "src/lib/endpoint-probe.ts",
    "s": 18,
-   "l": 160,
+   "l": 178,
    "r": true,
    "o": false,
    "x": false,
@@ -13509,7 +13510,7 @@
   {
    "p": "src/lib/novel/chapter-utils.ts",
    "s": 18,
-   "l": 463,
+   "l": 474,
    "r": true,
    "o": false,
    "x": false,

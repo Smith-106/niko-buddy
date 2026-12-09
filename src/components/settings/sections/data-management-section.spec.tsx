@@ -1047,4 +1047,18 @@ describe("DataManagementSection", () => {
     await flushAsync()
     expect(document.body.textContent).not.toContain("settings.sections.dataManagement.docxExportProgress")
   })
+
+  it("DISC-001: 卸载早于 listen resolve 时立即调用迟到的 unlisten 防止监听器泄漏", async () => {
+    let resolveDocx: ((fn: () => void) => void) | undefined
+    const lateDocxUnlisten = vi.fn()
+    mocks.listen.mockReset().mockImplementationOnce(
+      () => new Promise<() => void>((resolve) => { resolveDocx = resolve }),
+    )
+    const view = render(<DataManagementSection />)
+    view.unmount()
+    resolveDocx?.(lateDocxUnlisten)
+    await flushAsync()
+    expect(lateDocxUnlisten).toHaveBeenCalledTimes(1)
+    expect(mocks.listen).toHaveBeenCalledTimes(1)
+  })
 })
