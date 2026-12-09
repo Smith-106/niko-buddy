@@ -617,20 +617,26 @@ async fn load_search_maps(
         }
     }
 
+    let (entity_rows, episode_rows, edge_rows) = tokio::try_join!(
+        load_raw_rows_by_ids(search, CANON_TABLE_ENTITIES, &entity_ids),
+        load_raw_rows_by_ids(search, CANON_TABLE_EPISODES, &episode_ids),
+        load_raw_rows_by_ids(search, CANON_TABLE_EDGES, &edge_ids),
+    )?;
+
     let mut entities = HashMap::new();
-    for json in load_raw_rows_by_ids(search, CANON_TABLE_ENTITIES, &entity_ids).await? {
+    for json in entity_rows {
         if let Ok(ent) = serde_json::from_str::<CanonEntity>(&json) {
             entities.insert(namespaced_recall_id("entity", &ent.id), ent);
         }
     }
     let mut episodes = HashMap::new();
-    for json in load_raw_rows_by_ids(search, CANON_TABLE_EPISODES, &episode_ids).await? {
+    for json in episode_rows {
         if let Ok(ep) = serde_json::from_str::<CanonEpisode>(&json) {
             episodes.insert(namespaced_recall_id("episode", &ep.id), ep);
         }
     }
     let mut edges = HashMap::new();
-    for json in load_raw_rows_by_ids(search, CANON_TABLE_EDGES, &edge_ids).await? {
+    for json in edge_rows {
         if let Ok(edge) = serde_json::from_str::<CanonEdge>(&json) {
             edges.insert(namespaced_recall_id("edge", &edge.id), edge);
         }
@@ -919,20 +925,24 @@ async fn recall_fts_all_tables(
     if trimmed.is_empty() {
         return Vec::new();
     }
-    let tables: &[(&str, CanonFtsTable)] = match entity_type_norm {
-        Some("episode") => &[("episode", CanonFtsTable::Episodes)],
-        Some("edge") => &[("edge", CanonFtsTable::Edges)],
-        _ => &[
-            ("entity", CanonFtsTable::Entities),
-            ("episode", CanonFtsTable::Episodes),
-            ("edge", CanonFtsTable::Edges),
-        ],
-    };
-    let mut all_fts = Vec::new();
-    for (kind, table) in tables {
-        all_fts.extend(recall_table_fts_or_like(search, *table, kind, trimmed, recall_limit).await);
+    match entity_type_norm {
+        Some("episode") => {
+            recall_table_fts_or_like(search, CanonFtsTable::Episodes, "episode", trimmed, recall_limit).await
+        }
+        Some("edge") => {
+            recall_table_fts_or_like(search, CanonFtsTable::Edges, "edge", trimmed, recall_limit).await
+        }
+        _ => {
+            let (mut entities, episodes, edges) = tokio::join!(
+                recall_table_fts_or_like(search, CanonFtsTable::Entities, "entity", trimmed, recall_limit),
+                recall_table_fts_or_like(search, CanonFtsTable::Episodes, "episode", trimmed, recall_limit),
+                recall_table_fts_or_like(search, CanonFtsTable::Edges, "edge", trimmed, recall_limit),
+            );
+            entities.extend(episodes);
+            entities.extend(edges);
+            entities
+        }
     }
-    all_fts
 }
 
 /// 带显式 `budget_ms` 图邻域硬预算的混合检索入口（MOD-06-rust；不含外部向量，向后兼容）。
@@ -1083,29 +1093,31 @@ pub async fn canon_search_with_pov_impl(
         }
     }
 
-    let search = CanonSearch::open(&project_id).await?;
+    let search = CanonSearch::from_connection(&project_id, store.db.clone());
     let recall_limit = (top_k * 4).clamp(20, 200);
-    let all_fts =
-        recall_fts_all_tables(&search, trimmed, entity_type_norm.as_deref(), recall_limit).await;
-
-    let vec_hits = if let Some(emb) = query_embedding.as_deref().filter(|v| !v.is_empty()) {
-        crate::canon::backfill::recall_canon_vectors(
-            &project_id,
-            emb,
-            entity_type_norm.as_deref(),
-            chapter_max,
-            recall_limit,
-        )
-        .await
-        .unwrap_or_else(|e| {
-            log::warn!(
-                "[canon] recall_canon_vectors failed for '{project_id}' (falling back to FTS-only): {e}"
-            );
-            Vec::new()
-        })
-    } else {
-        Vec::new()
-    };
+    let (all_fts, vec_hits) = tokio::join!(
+        recall_fts_all_tables(&search, trimmed, entity_type_norm.as_deref(), recall_limit),
+        async {
+            if let Some(emb) = query_embedding.as_deref().filter(|v| !v.is_empty()) {
+                crate::canon::backfill::recall_canon_vectors(
+                    &project_id,
+                    emb,
+                    entity_type_norm.as_deref(),
+                    chapter_max,
+                    recall_limit,
+                )
+                .await
+                .unwrap_or_else(|e| {
+                    log::warn!(
+                        "[canon] recall_canon_vectors failed for '{project_id}' (falling back to FTS-only): {e}"
+                    );
+                    Vec::new()
+                })
+            } else {
+                Vec::new()
+            }
+        }
+    );
 
     let fused = CanonSearchEngine::default().search(&all_fts, &vec_hits, chapter_max, recall_limit);
     let mut maps = load_search_maps(&search, &fused).await?;

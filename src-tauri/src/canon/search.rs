@@ -644,12 +644,16 @@ impl CanonGraph {
 //   - 本任务 convergence = `cargo test canon_search 全绿`：纯逻辑层 proptest
 //     全覆盖 + LanceDB 集成测试（FTS 索引路径 / 向量召回）在本文件内。
 
+use super::search_io::{
+    append_legacy_null_fts_matches, collect_fts_recall_items, ensure_fts_index_on_table,
+    get_or_open_connection, table_has_legacy_null_fts_text,
+};
 use crate::canon::types::{CANON_TABLE_EDGES, CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES};
 use arrow_array::{Array, Float32Array, StringArray};
 use futures::TryStreamExt;
-use lancedb::connect;
-use lancedb::index::scalar::{FtsIndexBuilder, FullTextSearchQuery};
-use lancedb::index::{Index, IndexType};
+use lancedb::index::scalar::FullTextSearchQuery;
+#[cfg(test)]
+use lancedb::index::IndexType;
 use lancedb::query::{ExecutableQuery, QueryBase};
 
 /// canon LanceDB 库路径（与 store.rs 同源约定：<project>/.niko-buddy/lancedb）。
@@ -658,26 +662,29 @@ fn db_path(project_path: &str) -> String {
 }
 
 /// canon 混合检索 IO 包装：持有 LanceDB 连接，提供 FTS / 向量召回。
-///
-/// 自包含（不依赖 [`CanonStore`] 私有字段）：通过 [`CanonSearch::open`] 连接
-/// 同一 canon 库。融合/衰减/缓存由纯逻辑层承担；本层只召回。
 pub struct CanonSearch {
     db: lancedb::Connection,
+    db_key: String,
 }
 
 impl CanonSearch {
-    /// 打开 canon 库连接（与 [`CanonStore::open`] 同库路径）。三表存在性由
-    /// T11 `CanonStore::open` 保证；本构造假定库已初始化。
+    /// 复用已有 [`lancedb::Connection`]（如 `CanonStore` 已打开连接）构造检索包装，避免重复建连。
+    pub(crate) fn from_connection(project_path: &str, db: lancedb::Connection) -> Self {
+        Self {
+            db,
+            db_key: db_path(project_path),
+        }
+    }
+
+    /// 打开 canon 库连接（与 [`CanonStore::open`] 同库路径），按规范化库路径缓存复用连接句柄。
     pub async fn open(project_path: &str) -> Result<Self, String> {
         crate::commands::vectorstore_ann::validate_absolute_project_path(
             "CanonSearch",
             project_path,
         )?;
-        let db = connect(&db_path(project_path))
-            .execute()
-            .await
-            .map_err(|e| format!("canon_search DB connect: {e}"))?;
-        Ok(Self { db })
+        let path = db_path(project_path);
+        let db = get_or_open_connection(&path).await?;
+        Ok(Self { db, db_key: path })
     }
 
     /// 底层连接引用（诊断/T13 包装用）。
@@ -686,11 +693,6 @@ impl CanonSearch {
     }
 
     /// 确保 `data` 列上有 LanceDB FTS 索引（幂等：已存在则跳过）。
-    ///
-    /// LanceDB 0.27 内置 tantivy FTS（T04 spike §5 裁决）。默认 tokenizer
-    /// 对中文退化（空格分词），中文通道按 T04 §4 裁决（[`tokenizer_verdict`]）
-    /// 在 T32 调参期接入 jieba 自定义 tokenizer；本函数用默认参数建索引
-    /// （内置通道，少一层依赖）。
     pub async fn ensure_fts_index(&self, table_name: &str, column: &str) -> Result<(), String> {
         let db_table = self
             .db
@@ -698,31 +700,13 @@ impl CanonSearch {
             .execute()
             .await
             .map_err(|e| format!("open {table_name}: {e}"))?;
-        let indices = db_table
-            .list_indices()
+        let version = db_table.version().await.unwrap_or(0);
+        ensure_fts_index_on_table(&self.db_key, &db_table, table_name, column, version)
             .await
-            .map_err(|e| format!("list indices {table_name}: {e}"))?;
-        let has_fts = indices
-            .iter()
-            .any(|i| i.index_type == IndexType::FTS && i.columns.iter().any(|c| c == column));
-        if has_fts {
-            return Ok(());
-        }
-        db_table
-            .create_index(&[column], Index::FTS(FtsIndexBuilder::default()))
-            .execute()
-            .await
-            .map_err(|e| format!("create fts index on {table_name}.{column}: {e}"))?;
-        Ok(())
+            .map(|_| ())
     }
 
     /// FTS 召回（LanceDB tantivy 索引路径）：`full_text_search` + `_score`。
-    ///
-    /// 先幂等确保 `data` 列 FTS 索引，再走 `Query::full_text_search`（BM25
-    /// 打分，`_score` 列入 `raw_score`）。建索引失败（表不存在/列类型不支持）
-    /// → 返回 Err，调用方可降级 [`Self::fts_query_like`]。`reference_chapter`
-    /// 从 `data` JSON 抽取（entities→first_seen_chapter / episodes→
-    /// chapter_number / edges→source_chapter 或 reference_time）。
     pub async fn fts_query(
         &self,
         table: CanonFtsTable,
@@ -733,7 +717,7 @@ impl CanonSearch {
             return Ok(Vec::new());
         }
         let table_name = table.table_name();
-        let db_table = self
+        let mut db_table = self
             .db
             .open_table(table_name)
             .execute()
@@ -751,15 +735,19 @@ impl CanonSearch {
         }
         let fts_column = "fts_text";
         let fts_query_term = tokenize_fts_query(term);
-        drop(db_table);
+        let mut version = db_table.version().await.unwrap_or(0);
 
-        self.ensure_fts_index(table_name, fts_column).await?;
-        let db_table = self
-            .db
-            .open_table(table_name)
-            .execute()
-            .await
-            .map_err(|e| format!("open {table_name}: {e}"))?;
+        if ensure_fts_index_on_table(&self.db_key, &db_table, table_name, fts_column, version)
+            .await?
+        {
+            db_table = self
+                .db
+                .open_table(table_name)
+                .execute()
+                .await
+                .map_err(|e| format!("open {table_name}: {e}"))?;
+            version = db_table.version().await.unwrap_or(version);
+        }
         let fts = FullTextSearchQuery::new(fts_query_term)
             .with_column(fts_column.to_string())
             .map_err(|e| format!("fts column: {e}"))?;
@@ -774,97 +762,27 @@ impl CanonSearch {
             .try_collect::<Vec<_>>()
             .await
             .map_err(|e| format!("fts collect: {e}"))?;
-        let mut out = Vec::new();
-        'fts: for b in &batches {
-            let Some(arr) = b
-                .column_by_name("data")
-                .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-            else {
-                continue;
-            };
-            let scores = b
-                .column_by_name("_score")
-                .and_then(|c| c.as_any().downcast_ref::<Float32Array>());
-            for i in 0..arr.len() {
-                if arr.is_null(i) {
-                    continue;
-                }
-                let json = arr.value(i);
-                let (id, ref_ch, archived) = extract_id_chapter_archived(table, json);
-                if archived {
-                    continue;
-                }
-                let raw = match scores {
-                    Some(s) if !s.is_null(i) => s.value(i) as f64,
-                    _ => 1.0,
-                };
-                out.push(RecallItem::new(
-                    id,
-                    RecallSource::Fts,
-                    out.len(),
-                    raw,
-                    ref_ch,
-                ));
-                if out.len() >= limit {
-                    break 'fts;
-                }
-            }
-        }
-        // v4 -> v5 迁移后同表可能并存「带 fts_text 的新行」与「fts_text IS NULL 的遗留行」。
-        // Tantivy 仅索引 fts_text 非空行，因此按 F-13 安全校验补充召回 fts_text IS NULL 遗留行并去重，
-        // 避免新行命中时静默丢弃旧行。
-        if has_fts_text_col && out.len() < limit && !term.trim().is_empty() {
-            let mut seen_ids: HashSet<String> = out.iter().map(|item| item.id.clone()).collect();
-            let like = sql_like(term);
-            let legacy_filter = if has_archived_col {
-                format!(
-                    "(archived = false OR archived IS NULL) AND fts_text IS NULL AND LOWER(data) LIKE LOWER({like})"
-                )
-            } else {
-                format!("fts_text IS NULL AND LOWER(data) LIKE LOWER({like})")
-            };
-            if let Ok(mut stream) = db_table.query().only_if(legacy_filter).execute().await {
-                'legacy: while let Ok(Some(b)) = stream.try_next().await {
-                    let Some(arr) = b
-                        .column_by_name("data")
-                        .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-                    else {
-                        continue;
-                    };
-                    for i in 0..arr.len() {
-                        if arr.is_null(i) {
-                            continue;
-                        }
-                        let json = arr.value(i);
-                        let (id, ref_ch, archived) = extract_id_chapter_archived(table, json);
-                        if archived || seen_ids.contains(&id) {
-                            continue;
-                        }
-                        if !row_matches_safe_fts(table, json, term) {
-                            continue;
-                        }
-                        seen_ids.insert(id.clone());
-                        out.push(RecallItem::new(
-                            id,
-                            RecallSource::Fts,
-                            out.len(),
-                            1.0,
-                            ref_ch,
-                        ));
-                        if out.len() >= limit {
-                            break 'legacy;
-                        }
-                    }
-                }
-            }
+        let mut out = collect_fts_recall_items(table, &batches, limit);
+
+        if has_fts_text_col
+            && out.len() < limit
+            && !term.trim().is_empty()
+            && table_has_legacy_null_fts_text(&self.db_key, &db_table, table_name, version).await
+        {
+            append_legacy_null_fts_matches(
+                &db_table,
+                table,
+                term,
+                has_archived_col,
+                limit,
+                &mut out,
+            )
+            .await;
         }
         Ok(out)
     }
 
     /// FTS 兼容退化：SQL `LOWER(data) LIKE` 子串召回（无 FTS 索引/建索引失败时）。
-    ///
-    /// `raw_score` 固定 1.0（命中计数语义；BM25 由索引路径 [`Self::fts_query`]
-    /// 提供）。与 store.query_edges 的「推 down + 精细过滤」一致。
     pub async fn fts_query_like(
         &self,
         table: CanonFtsTable,
@@ -887,13 +805,25 @@ impl CanonSearch {
             .map_err(|e| format!("schema {table_name}: {e}"))?;
         let has_archived_col = schema.field_with_name("archived").is_ok();
         let has_fts_text_col = schema.field_with_name("fts_text").is_ok();
+        let version = db_table.version().await.unwrap_or(0);
+        let has_legacy_null = if has_fts_text_col {
+            table_has_legacy_null_fts_text(&self.db_key, &db_table, table_name, version).await
+        } else {
+            true
+        };
         let like = sql_like(term);
         let match_clause = if has_fts_text_col {
             let tokenized = tokenize_fts_query(term);
             let token_like = sql_like(&tokenized);
-            format!(
-                "(LOWER(fts_text) LIKE LOWER({like}) OR LOWER(fts_text) LIKE LOWER({token_like}) OR (fts_text IS NULL AND LOWER(data) LIKE LOWER({like})))"
-            )
+            if has_legacy_null {
+                format!(
+                    "(LOWER(fts_text) LIKE LOWER({like}) OR LOWER(fts_text) LIKE LOWER({token_like}) OR (fts_text IS NULL AND LOWER(data) LIKE LOWER({like})))"
+                )
+            } else {
+                format!(
+                    "(LOWER(fts_text) LIKE LOWER({like}) OR LOWER(fts_text) LIKE LOWER({token_like}))"
+                )
+            }
         } else {
             format!("LOWER(data) LIKE LOWER({like})")
         };
@@ -902,9 +832,12 @@ impl CanonSearch {
         } else {
             match_clause
         };
-        let mut stream = db_table
-            .query()
-            .only_if(filter)
+        let mut query = db_table.query().only_if(filter);
+        // Safe SQL pushdown limit when all rows have clean F-13 fts_text and SQL already filters archived.
+        if has_fts_text_col && !has_legacy_null && has_archived_col {
+            query = query.limit(limit);
+        }
+        let mut stream = query
             .execute()
             .await
             .map_err(|e| format!("fts like query: {e}"))?;
@@ -1057,7 +990,7 @@ impl CanonFtsTable {
 }
 
 /// 从 `data` JSON 列抽取 id、参考章节与 archived 软删标记（按表类型）。
-fn extract_id_chapter_archived(table: CanonFtsTable, json: &str) -> (String, Option<i32>, bool) {
+pub(crate) fn extract_id_chapter_archived(table: CanonFtsTable, json: &str) -> (String, Option<i32>, bool) {
     // 轻量解析：优先 serde_json；失败则退化（id 占位，archived=false）。
     let v: serde_json::Value = match serde_json::from_str(json) {
         Ok(v) => v,
@@ -1088,7 +1021,7 @@ fn extract_id_and_chapter(table: CanonFtsTable, json: &str) -> (String, Option<i
 }
 
 /// F-13 安全匹配：`fts_text IS NULL` 的 v4 遗留行只允许按安全投影字段匹配，绝不命中 `known_by`/`digest`。
-fn row_matches_safe_fts(table: CanonFtsTable, json: &str, term: &str) -> bool {
+pub(crate) fn row_matches_safe_fts(table: CanonFtsTable, json: &str, term: &str) -> bool {
     let term_lower = term.trim().to_lowercase();
     if term_lower.is_empty() {
         return false;
@@ -1124,7 +1057,7 @@ fn row_matches_safe_fts(table: CanonFtsTable, json: &str, term: &str) -> bool {
 
 /// SQL LIKE 转义（先转义 `\` → `\\`，再转义 `%` / `_` 与 SQL 单引号 `'` → `''`，最后以 `'%...%'` 包裹）。
 /// DataFusion 52 / arrow-string 默认以 `\` 为 LIKE 转义符，顺序不可颠倒，防通配符与 SQL 注入。
-fn sql_like(term: &str) -> String {
+pub(crate) fn sql_like(term: &str) -> String {
     let escaped = term
         .replace('\\', "\\\\")
         .replace('%', "\\%")

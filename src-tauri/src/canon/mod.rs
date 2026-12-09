@@ -18,6 +18,7 @@ pub mod export_sandbox;
 pub mod export_types;
 pub mod rerank_local;
 pub mod search;
+pub(crate) mod search_io;
 pub mod search_scoring;
 pub mod store;
 pub mod store_helpers;
