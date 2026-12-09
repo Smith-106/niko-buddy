@@ -219,11 +219,11 @@ describe("E-05 幂等复合键（C-2/C-3：可重放语义，与 ingest 内容�
     installStatefulFs()
     const first = await promote(makeInput())
     expect(first.replayed).toBe(false)
-    expect(first.record.replayKey).toBe("formal-writeback:chapter-3:chapter-3:2")
+    expect(first.record?.replayKey).toBe("formal-writeback:chapter-3:chapter-3:2")
     // 第二次 promote：store 已含该 record → 幂等返回
     const second = await promote(makeInput())
     expect(second.replayed).toBe(true)
-    expect(second.record.replayKey).toBe(first.record.replayKey)
+    expect(second.record?.replayKey).toBe(first.record?.replayKey)
     // 事件日志含 promote_replayed
     const events = fsMocks.writeFileAtomic.mock.calls
       .map((c) => String(c[1]))
@@ -260,6 +260,7 @@ describe("E-05 原子提交点（C-4：写失败旧文件完好 = 结构上无�
     installStatefulFs()
     const result = await promote(makeInput({ gateContext: { draftStatus: "rejected", ambiguous: true } }))
     expect(result.blocked).toBeTruthy()
+    expect(result.record).toBeNull()
     expect(result.blocked?.reason).toMatch(/gate-ambiguous/)
     const events = fsMocks.writeFileAtomic.mock.calls
       .map((c) => String(c[1]))
@@ -324,11 +325,11 @@ describe("R3-M01 晋升桥 fail-closed、并发三段短锁、补写 sink 与重
     await firstStarted
     const p2 = promote(makeInput({ chapterId: "chapter-2", chapterNumber: 2, entity: "ep-2" }), slowSink)
     const r2 = await p2
-    expect(r2.record.targetRef.entryId).toBe("entry-formal-writeback:chapter-2:ep-2:2")
+    expect(r2.record?.targetRef.entryId).toBe("entry-formal-writeback:chapter-2:ep-2:2")
 
     releaseFirst()
     const r1 = await p1
-    expect(r1.record.targetRef.entryId).toBe("entry-formal-writeback:chapter-1:ep-1:2")
+    expect(r1.record?.targetRef.entryId).toBe("entry-formal-writeback:chapter-1:ep-1:2")
 
     const stored = JSON.parse(disk.get(`${PROJECT}/.novel/promotions.json`)!) as { records: Record<string, PromotionRecord> }
     expect(Object.keys(stored.records)).toHaveLength(2)
@@ -350,13 +351,13 @@ describe("R3-M01 晋升桥 fail-closed、并发三段短锁、补写 sink 与重
     const { sink: healthySink } = makeDrillSink()
 
     const first = await promote(makeInput(), failingSink)
-    expect(first.record.targetRef.entryId).toBeUndefined()
+    expect(first.record?.targetRef.entryId).toBeUndefined()
     expect((await promotionAudit(PROJECT)).consistent).toBe(false)
 
     // 再次 promote：检测到缺 entryId → 补写 sink
     const second = await promote(makeInput(), healthySink)
     expect(second.replayed).toBe(true)
-    expect(second.record.targetRef.entryId).toBe("prom-formal-writeback:chapter-3:chapter-3:2")
+    expect(second.record?.targetRef.entryId).toBe("prom-formal-writeback:chapter-3:chapter-3:2")
     expect((await promotionAudit(PROJECT)).consistent).toBe(true)
   })
 
@@ -450,8 +451,9 @@ describe("E-05 finalSnapshot 引用级（C-14：不存终稿全文）", () => {
   it("record 只存 contentDigestPrefix，无正文全文字段", async () => {
     mockStore()
     const { record } = await promote(makeInput())
-    expect(record.finalSnapshot.contentDigestPrefix).toBe("a1b2c3d4e5f6a1b2")
-    expect(record.finalSnapshot.contentDigestPrefix.length).toBeLessThanOrEqual(16)
+    expect(record).not.toBeNull()
+    expect(record!.finalSnapshot.contentDigestPrefix).toBe("a1b2c3d4e5f6a1b2")
+    expect(record!.finalSnapshot.contentDigestPrefix.length).toBeLessThanOrEqual(16)
     // 类型层缺回写字段：无 writebackRef / reverseTarget / draftPatch / processStatus
     const rec = record as unknown as Record<string, unknown>
     expect(rec.writebackRef).toBeUndefined()
@@ -538,7 +540,7 @@ describe("E-05 重建演练（验收 7：sink reset+重放×3 → hash 恒定）
           makeInput({ chapterId: `chapter-${i + 1}`, chapterNumber: i + 1, entity: `chapter-${i + 1}` }),
           sink,
         )
-        results.push(r.record.replayKey)
+        results.push(r.record!.replayKey)
       }
       return sink.fingerprint(PROJECT)
     }

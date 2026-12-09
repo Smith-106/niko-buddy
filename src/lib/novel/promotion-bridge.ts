@@ -169,12 +169,18 @@ export interface PromoteInput {
   contentDigestPrefix?: string
 }
 
-/** 晋升编排结果。 */
-export interface PromoteResult {
-  record: PromotionRecord
-  replayed: boolean
-  blocked?: { reason: string }
-}
+/** 晋升编排结果（可辨识联合：blocked=true 时 record 精确为 null，非阻断时 record 必非空）。 */
+export type PromoteResult =
+  | {
+      record: PromotionRecord
+      replayed: boolean
+      blocked?: undefined
+    }
+  | {
+      record: null
+      replayed: false
+      blocked: { reason: string }
+    }
 
 /** 对账报告（promotionAudit）。 */
 export interface PromotionAuditReport {
@@ -639,7 +645,7 @@ async function promoteInternal(
       detail: phase1.reason,
       ts: nowIso,
     })
-    return { record: null as unknown as PromotionRecord, replayed: false, blocked: { reason: phase1.reason } }
+    return { record: null, replayed: false, blocked: { reason: phase1.reason } }
   }
 
   if (phase1.kind === "save_failed") {

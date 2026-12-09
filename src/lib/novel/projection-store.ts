@@ -190,13 +190,37 @@ export function isDefaultMissingFileError(err: unknown): boolean {
  */
 export function createAtomicJsonStore<T>(
   relativePath: string,
+  emptyCtor: undefined,
+  options: AtomicJsonStoreOptions & { onMissing: "null"; onCorrupt: "throw" },
+): {
+  save: (projectPath: string, store: T) => Promise<void>
+  load: (projectPath: string) => Promise<T | null>
+}
+export function createAtomicJsonStore<T>(
+  relativePath: string,
+  emptyCtor: undefined,
+  options: AtomicJsonStoreOptions & { onMissing: "throw"; onCorrupt: "throw" },
+): AtomicJsonStore<T>
+export function createAtomicJsonStore<T>(
+  relativePath: string,
   emptyCtor: () => T,
+  options?: AtomicJsonStoreOptions,
+): AtomicJsonStore<T>
+export function createAtomicJsonStore<T>(
+  relativePath: string,
+  emptyCtor: (() => T) | undefined,
   options: AtomicJsonStoreOptions = {},
-): AtomicJsonStore<T> {
+): AtomicJsonStore<T> | {
+  save: (projectPath: string, store: T) => Promise<void>
+  load: (projectPath: string) => Promise<T | null>
+} {
   const currentVersion = options.currentVersion ?? 1
   const migrations = [...(options.migrations ?? [])].sort((a, b) => a.to - b.to)
   const onMissing = options.onMissing ?? "empty"
   const onCorrupt = options.onCorrupt ?? "empty"
+  if (!emptyCtor && (onMissing === "empty" || onCorrupt === "empty")) {
+    throw new Error(`createAtomicJsonStore(.novel/${relativePath}) requires emptyCtor when onMissing/onCorrupt is "empty"`)
+  }
   const isMissingError = options.isMissingError ?? isDefaultMissingFileError
   const arrayFieldCaps = options.arrayFieldCaps ? { ...options.arrayFieldCaps } : undefined
 
@@ -234,13 +258,13 @@ export function createAtomicJsonStore<T>(
         // 文件不存在 — 按 onMissing 语义处理 (缺省降级为空 store)。
         if (onMissing === "throw") throw new Error(`Missing truth file: .novel/${relativePath}`)
         if (onMissing === "null") return null as T
-        return emptyCtor()
+        return emptyCtor!()
       }
       if (!raw || !raw.trim()) {
         // 空文件 — 与 missing 同语义 (cognition 的 ISS-20260712-010: no-data)。
         if (onMissing === "throw") throw new Error(`Empty truth file: .novel/${relativePath}`)
         if (onMissing === "null") return null as T
-        return emptyCtor()
+        return emptyCtor!()
       }
       let parsed: Record<string, unknown>
       try {
@@ -252,7 +276,7 @@ export function createAtomicJsonStore<T>(
         }
         // 文件损坏 (截断/撕裂) — 降级为空 store, 不抛。投影可从 committed
         // snapshot 重建 (fold_rebuildable)。
-        return emptyCtor()
+        return emptyCtor!()
       }
       // E-03: schema 版本化 — 读 fileVersion (缺省 1 = 隐式 v1, 旧文件永不拒绝)。
       const fileVersion = typeof parsed.fileVersion === "number" ? parsed.fileVersion : 1

@@ -156,9 +156,9 @@ describe("promotion-bridge / 缺省 entity 与 digest 兜底", () => {
       makeInput({ chapterId: "chapter-6", chapterNumber: 6, entity: undefined, contentDigestPrefix: undefined }),
     )
     expect(result.replayed).toBe(false)
-    expect(result.record.replayKey).toBe("formal-writeback:chapter-6:chapter-6:1")
+    expect(result.record?.replayKey).toBe("formal-writeback:chapter-6:chapter-6:1")
     // 无摘要输入 → 空串，绝不从正文推导（铁律③：只存引用不存全文）
-    expect(result.record.finalSnapshot.contentDigestPrefix).toBe("")
+    expect(result.record?.finalSnapshot.contentDigestPrefix).toBe("")
   })
 })
 
@@ -351,7 +351,7 @@ describe("promotion-bridge / sha256Prefix 与 replayPromotionRetryQueue 全分�
       okSink,
     )
     expect(stage3FailRes.replayed).toBe(false)
-    expect(stage3FailRes.record.status).toBe("promoted")
+    expect(stage3FailRes.record?.status).toBe("promoted")
     const retryWritten = fsMocks.writeFileAtomic.mock.calls.find((c) => String(c[0]).endsWith("promotion-retry.jsonl"))
     expect(retryWritten).toBeDefined()
     expect(String(retryWritten![1])).toContain("sink-ref-save-failed")
