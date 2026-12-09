@@ -149,10 +149,83 @@ pub(crate) fn redact_basic_auth_tokens(input: &str) -> String {
     out
 }
 
-/// Redact sensitive credential patterns (`Bearer <token>` and `Authorization: Basic <token>`).
+fn is_api_key_body_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+}
+
+fn redact_provider_api_keys(input: &str) -> String {
+    const PREFIXES: &[(&str, usize)] = &[
+        ("sk-ant-", 8),
+        ("sk-", 8),
+        ("AIza", 16),
+        ("ghp_", 16),
+        ("gho_", 16),
+        ("ghu_", 16),
+        ("ghs_", 16),
+        ("ghr_", 16),
+    ];
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let prev_boundary = i == 0 || !is_api_key_body_byte(bytes[i - 1]);
+        let mut matched_end: Option<usize> = None;
+        if prev_boundary {
+            for &(prefix, min_tail) in PREFIXES {
+                if bytes[i..].starts_with(prefix.as_bytes()) {
+                    let mut end = i + prefix.len();
+                    while end < bytes.len() && is_api_key_body_byte(bytes[end]) {
+                        end += 1;
+                    }
+                    if end - (i + prefix.len()) >= min_tail {
+                        matched_end = Some(end);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(end) = matched_end {
+            out.push_str("[REDACTED]");
+            i = end;
+        } else {
+            let ch = input[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn redact_embedded_url_userinfo(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("://") {
+        let after_scheme = &rest[pos + 3..];
+        let end = after_scheme
+            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')' | ']'))
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..end];
+        if let Some(at_pos) = authority.rfind('@') {
+            out.push_str(&rest[..pos + 3]);
+            out.push_str("***@");
+            out.push_str(&authority[at_pos + 1..]);
+            rest = &after_scheme[end..];
+        } else {
+            out.push_str(&rest[..pos + 3 + end]);
+            rest = &after_scheme[end..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Redact sensitive credential patterns (`Bearer <token>`, `Authorization: Basic <token>`,
+/// provider API key prefixes, and embedded URL userinfo credentials).
 pub(crate) fn redact_sensitive_text(input: &str) -> String {
     let bearer_redacted = redact_bearer_tokens(input);
-    redact_basic_auth_tokens(&bearer_redacted)
+    let basic_redacted = redact_basic_auth_tokens(&bearer_redacted);
+    let key_redacted = redact_provider_api_keys(&basic_redacted);
+    redact_embedded_url_userinfo(&key_redacted)
 }
 
 /// UTF-8 char-safe truncation guaranteed to return `<= max_chars` Unicode scalar values.

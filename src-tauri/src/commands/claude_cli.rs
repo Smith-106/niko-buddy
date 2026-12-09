@@ -228,7 +228,9 @@ pub async fn do_claude_cli_detect() -> Result<DetectResult, String> {
             })
         }
         Ok(Ok(out)) => {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stderr = super::antigravity_acp::redact_sensitive_text(
+                String::from_utf8_lossy(&out.stderr).trim(),
+            );
             // macOS Gatekeeper quarantines produce a predictable error. If
             // we detect it, surface the remediation hint directly; the UI
             // renders this string into an actionable message.
@@ -612,7 +614,8 @@ fn emit_claude_cli_done<E: CliEmitter>(
         exit_code
     };
 
-    emitter_task.emit_done(stream_id_task, code, stderr_text);
+    let safe_stderr = super::antigravity_acp::redact_sensitive_text(&stderr_text);
+    emitter_task.emit_done(stream_id_task, code, safe_stderr);
 }
 
 fn spawn_claude_output_task<E, R1, R2>(

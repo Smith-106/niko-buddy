@@ -4,6 +4,23 @@
 import { assertSafeUrl, getGuardedBrowserFetch, getHttpFetch, isFetchNetworkError } from "./tauri-fetch"
 import { probeEndpointReachability } from "./endpoint-probe"
 import { acquireEndpointSlot } from "./llm-endpoint-slot"
+import { redactLogText } from "./utils"
+
+const MAX_RESPONSE_ERROR_BODY_CHARS = 1024
+
+/** Strips userinfo credentials, query string, and fragment from endpoint URLs before surfacing in errors/logs. */
+export function redactEndpointUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return trimmed
+  try {
+    const parsed = new URL(trimmed)
+    const hostPart = parsed.host
+    const pathPart = parsed.pathname === "/" ? "" : parsed.pathname
+    return `${parsed.protocol}//${hostPart}${pathPart}`
+  } catch {
+    return redactLogText(trimmed.split(/[?#]/)[0] ?? trimmed)
+  }
+}
 
 export interface SlotHandle {
   release: (() => void) | null
@@ -19,8 +36,14 @@ export function releaseSlotHandle(handle: SlotHandle): void {
 export async function readResponseErrorDetail(response: Response): Promise<string> {
   let detail = `HTTP ${response.status}: ${response.statusText}`
   try {
-    const body = await response.text()
-    if (body) detail += ` — ${body}`
+    const rawBody = await response.text()
+    if (rawBody) {
+      const redacted = redactLogText(rawBody)
+      const bounded = redacted.length > MAX_RESPONSE_ERROR_BODY_CHARS
+        ? `${redacted.slice(0, MAX_RESPONSE_ERROR_BODY_CHARS)}…[truncated]`
+        : redacted
+      detail += ` — ${bounded}`
+    }
   } catch {
     // 忽略读取错误体失败，保留 HTTP 状态行
   }

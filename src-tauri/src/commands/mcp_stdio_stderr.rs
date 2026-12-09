@@ -52,7 +52,8 @@ impl StderrRingBuffer {
         if self.max_bytes == 0 {
             return;
         }
-        let entry = fit_utf8_bytes(trimmed, self.max_bytes);
+        let redacted = super::antigravity_acp::redact_sensitive_text(trimmed);
+        let entry = fit_utf8_bytes(&redacted, self.max_bytes);
         let entry_len = entry.len();
         while self.lines.len() >= self.max_lines
             || self.total_bytes.saturating_add(entry_len) > self.max_bytes
@@ -348,5 +349,14 @@ mod tests {
         let err = format_mcp_error_with_stderr("MCP 读取失败：进程已结束", Some(&tail));
         assert!(err.contains("MCP 读取失败：进程已结束"));
         assert!(err.contains("fatal: boom"));
+    }
+
+    #[test]
+    fn aud_o05_stderr_ring_buffer_redacts_secrets_and_bearer_tokens() {
+        let mut buf = StderrRingBuffer::new(16, 4096);
+        buf.push_line("error: Authorization: Bearer secret-mcp-tok-12345 sk-ant-abcdef1234567890");
+        let tail = buf.render_tail(5).expect("captured tail");
+        assert!(!tail.contains("secret-mcp-tok-12345"), "{tail}");
+        assert!(!tail.contains("sk-ant-abcdef1234567890"), "{tail}");
     }
 }

@@ -9,6 +9,7 @@ import { isFetchNetworkError } from "./tauri-fetch"
 import {
   fetchWithBrowserFallback,
   readResponseErrorDetail,
+  redactEndpointUrl,
   releaseSlotHandle,
   sendRequestWithRetries,
   type SlotHandle,
@@ -646,7 +647,7 @@ async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Pro
       if (err instanceof Error && err.name === "AbortError") { ctx.onError(ctx.isTimeoutFired() ? timeoutError() : makeRequestCancelledError()); return null }
       if (isFetchNetworkError(err)) {
         /* v8 ignore start */
-        ctx.onError(ctx.isTimeoutFired() ? timeoutError() : new Error(`网络连接中断，请检查网络、代理或接口地址后重试。接口地址：${ctx.providerConfig.url}`))
+        ctx.onError(ctx.isTimeoutFired() ? timeoutError() : new Error(`网络连接中断，请检查网络、代理或接口地址后重试。接口地址：${redactEndpointUrl(ctx.providerConfig.url)}`))
         return null
         /* v8 ignore stop */
       }
