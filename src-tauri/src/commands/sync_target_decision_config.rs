@@ -3,11 +3,14 @@
 
 //! sync-target 传输配置校验、路径安全守卫与同步状态/结果 DTO——自 `sync_target_decision.rs` 剥离（M9 收敛拆分）。
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::canon::write_authority::{may_write, WriteDecision, WriteSource};
+use crate::commands::secret_store::require_webdav_credential_ref;
+use crate::commands::web_fetch::is_blocked_ip;
 
 use super::sync_target::REMOTE_REVISION_PREFIX;
 
@@ -49,11 +52,115 @@ pub(crate) fn redact_sync_url(raw: &str) -> String {
     }
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host == "127.0.0.1"
-        || host == "::1"
-        || host == "[::1]"
+fn is_blocked_webdav_hostname(host: &str) -> bool {
+    let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    normalized == "localhost"
+        || normalized.ends_with(".localhost")
+        || normalized.ends_with(".local")
+        || normalized.ends_with(".internal")
+}
+
+/// 校验 WebDAV 远端端点 URL（AUD-S02 SSRF 门禁）：
+/// 仅接受公网 `https://` URL，拒绝空白/控制字符、内嵌凭据、本机/内网/云元数据/保留 IP 与本地保留域名。
+pub(crate) fn validate_webdav_endpoint_url(endpoint: &str) -> Result<reqwest::Url, String> {
+    if endpoint.is_empty() {
+        return Err("[sync_target] endpoint must not be empty".to_string());
+    }
+    if endpoint
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(format!(
+            "[sync_target] endpoint must not contain whitespace or control characters: {}",
+            redact_sync_url(endpoint)
+        ));
+    }
+    let Some((scheme, after_scheme)) = endpoint.split_once("://") else {
+        return Err(format!(
+            "[sync_target] endpoint must use https://: {}",
+            redact_sync_url(endpoint)
+        ));
+    };
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    if authority.contains('@') {
+        return Err(format!(
+            "[sync_target] endpoint must not embed userinfo credentials: {}",
+            redact_sync_url(endpoint)
+        ));
+    }
+    if !scheme.eq_ignore_ascii_case("https") {
+        return Err(format!(
+            "[sync_target] endpoint must use https://: {}",
+            redact_sync_url(endpoint)
+        ));
+    }
+    if authority.is_empty() {
+        return Err(format!(
+            "[sync_target] endpoint must have a non-empty host: {}",
+            redact_sync_url(endpoint)
+        ));
+    }
+    let parsed = reqwest::Url::parse(endpoint).map_err(|_| {
+        format!(
+            "[sync_target] endpoint is not a valid https:// URL: {}",
+            redact_sync_url(endpoint)
+        )
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!(
+            "[sync_target] endpoint must not embed userinfo credentials: {}",
+            redact_sync_url(endpoint)
+        ));
+    }
+    let Some(raw_host) = parsed.host_str().map(str::trim).filter(|h| !h.is_empty()) else {
+        return Err(format!(
+            "[sync_target] endpoint must have a non-empty host: {}",
+            redact_sync_url(endpoint)
+        ));
+    };
+    let host_trimmed = raw_host.trim_end_matches('.');
+    if host_trimmed.is_empty() || is_blocked_webdav_hostname(host_trimmed) {
+        return Err(format!(
+            "[sync_target] endpoint host is blocked (loopback/local/internal not permitted): {}",
+            redact_sync_url(endpoint)
+        ));
+    }
+    if let Ok(v4) = host_trimmed.parse::<Ipv4Addr>() {
+        if is_blocked_ip(IpAddr::V4(v4)) {
+            return Err(format!(
+                "[sync_target] endpoint IP is blocked (private/loopback/metadata/reserved not permitted): {}",
+                redact_sync_url(endpoint)
+            ));
+        }
+    } else if let Some(inner) = host_trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        let without_zone = inner.split('%').next().unwrap_or(inner);
+        let v6 = without_zone.parse::<Ipv6Addr>().map_err(|_| {
+            format!(
+                "[sync_target] endpoint has malformed IPv6 host: {}",
+                redact_sync_url(endpoint)
+            )
+        })?;
+        if is_blocked_ip(IpAddr::V6(v6)) {
+            return Err(format!(
+                "[sync_target] endpoint IP is blocked (private/loopback/metadata/reserved not permitted): {}",
+                redact_sync_url(endpoint)
+            ));
+        }
+    } else if let Ok(v6) = host_trimmed.parse::<Ipv6Addr>() {
+        if is_blocked_ip(IpAddr::V6(v6)) {
+            return Err(format!(
+                "[sync_target] endpoint IP is blocked (private/loopback/metadata/reserved not permitted): {}",
+                redact_sync_url(endpoint)
+            ));
+        }
+    }
+    Ok(parsed)
 }
 
 /// 校验同步路径前缀（允许空串；非空时拒绝 `\`、`:`、控制字符、前导 `/` 及任意非法段）。
@@ -79,94 +186,11 @@ pub(crate) fn validate_relative_posix_prefix(raw: &str, field_name: &str) -> Res
 
 /// 配置校验（纯函数）。
 pub fn validate_config(config: &SyncConfig) -> Result<(), String> {
-    let endpoint = &config.endpoint;
-    if endpoint.is_empty() {
-        return Err("[sync_target] endpoint must not be empty".to_string());
-    }
-    if endpoint
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace())
-    {
-        return Err(format!(
-            "[sync_target] endpoint must not contain whitespace or control characters: {}",
-            redact_sync_url(endpoint)
-        ));
-    }
-    let Some((scheme, after_scheme)) = endpoint.split_once("://") else {
-        return Err(format!(
-            "[sync_target] endpoint must be an http(s) URL: {}",
-            redact_sync_url(endpoint)
-        ));
-    };
-    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
-        return Err(format!(
-            "[sync_target] endpoint must be an http(s) URL: {}",
-            redact_sync_url(endpoint)
-        ));
-    }
-    let authority = after_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
-    if authority.contains('@') {
-        return Err(format!(
-            "[sync_target] endpoint must not embed userinfo credentials: {}",
-            redact_sync_url(endpoint)
-        ));
-    }
-    let host = if let Some(rest) = authority.strip_prefix('[') {
-        let Some((ipv6_host, after_bracket)) = rest.split_once(']') else {
-            return Err(format!(
-                "[sync_target] endpoint has malformed IPv6 host: {}",
-                redact_sync_url(endpoint)
-            ));
-        };
-        if !after_bracket.is_empty() {
-            let Some(port_str) = after_bracket.strip_prefix(':') else {
-                return Err(format!(
-                    "[sync_target] endpoint has malformed authority: {}",
-                    redact_sync_url(endpoint)
-                ));
-            };
-            if port_str.is_empty() || port_str.parse::<u16>().is_err() {
-                return Err(format!(
-                    "[sync_target] endpoint has invalid port: {}",
-                    redact_sync_url(endpoint)
-                ));
-            }
-        }
-        ipv6_host
-    } else if let Some((h, port_str)) = authority.rsplit_once(':') {
-        if port_str.is_empty() || port_str.parse::<u16>().is_err() {
-            return Err(format!(
-                "[sync_target] endpoint has invalid port: {}",
-                redact_sync_url(endpoint)
-            ));
-        }
-        h
-    } else {
-        authority
-    };
-    if host.is_empty() {
-        return Err(format!(
-            "[sync_target] endpoint must have a non-empty host: {}",
-            redact_sync_url(endpoint)
-        ));
-    }
-    if scheme.eq_ignore_ascii_case("http") && !is_loopback_host(host) {
-        return Err(format!(
-            "[sync_target] non-loopback endpoint must use https://: {}",
-            redact_sync_url(endpoint)
-        ));
-    }
-
+    validate_webdav_endpoint_url(&config.endpoint)?;
     validate_relative_posix_prefix(&config.root, "root")?;
 
-    if !config.credential_ref.starts_with("nb:") {
-        return Err(
-            "[sync_target] credential_ref must look like nb:<domain>:<account>".to_string(),
-        );
-    }
+    require_webdav_credential_ref(&config.credential_ref)
+        .map_err(|e| format!("[sync_target] invalid credential_ref: {e}"))?;
     // 拒绝把疑似明文口令写进凭据引用字段。
     for suspicious in ["password", "passwd", "token", "secret", "apikey", "api_key"] {
         if config

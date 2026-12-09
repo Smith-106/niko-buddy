@@ -3,11 +3,14 @@
 
 //! WebDAV 传输目标与共享 Sync HTTP / Base64 基础设施（自 `sync_target.rs` 剥离）。
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use super::sync_target::{assert_remote_key_allowed, SyncTarget, REMOTE_MANIFEST_FILE};
 use super::sync_target_decision::redact_sync_url;
-use crate::commands::secret_store::read_secret_sync;
+use super::sync_target_decision_config::validate_webdav_endpoint_url;
+use crate::commands::secret_store::{read_secret_sync, require_webdav_credential_ref};
+use crate::commands::web_fetch::is_blocked_ip;
 
 const SYNC_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SYNC_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -15,12 +18,13 @@ pub(crate) const SYNC_MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const SYNC_MAX_BLOB_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const SYNC_MAX_GITHUB_B64_JSON_BYTES: usize = 90 * 1024 * 1024;
 
-/// 共享同步 HTTP 客户端：统一连接超时（10s）、请求超时（60s）并禁用一切 HTTP 重定向，
-/// 防止跨源 3xx 重定向导致 Authorization 凭据泄露或 SSRF。
+/// 共享同步 HTTP 客户端：统一连接超时（10s）、请求超时（60s）、禁用环境代理与一切 HTTP 重定向，
+/// 防止跨源 3xx 重定向或代理劫持导致 Authorization 凭据泄露或 SSRF。
 pub(crate) fn build_sync_http_client(user_agent: Option<&str>) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(SYNC_HTTP_CONNECT_TIMEOUT)
         .timeout(SYNC_HTTP_REQUEST_TIMEOUT)
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none());
     if let Some(ua) = user_agent {
         builder = builder.user_agent(ua);
@@ -70,6 +74,8 @@ pub struct WebDavTarget {
     root: String,
     credential_ref: String,
     client: Result<reqwest::Client, String>,
+    #[cfg(test)]
+    allow_loopback_for_test: bool,
 }
 
 impl WebDavTarget {
@@ -80,7 +86,15 @@ impl WebDavTarget {
             root: root.trim_matches('/').to_string(),
             credential_ref: credential_ref.to_string(),
             client: build_sync_http_client(None),
+            #[cfg(test)]
+            allow_loopback_for_test: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn allow_loopback_for_test(mut self) -> Self {
+        self.allow_loopback_for_test = true;
+        self
     }
 
     /// 换算远端对象 URL。
@@ -93,8 +107,10 @@ impl WebDavTarget {
         }
     }
 
-    /// 惰性取凭据（不可用即失败，**不降级为匿名**；经 `spawn_blocking` 避免阻塞异步 worker）。
+    /// 惰性取凭据（不可用即失败，**不降级为匿名**；强制 `nb:webdav:` 域隔离；经 `spawn_blocking` 避免阻塞异步 worker）。
     async fn authorization(&self) -> Result<String, String> {
+        require_webdav_credential_ref(&self.credential_ref)
+            .map_err(|e| format!("[sync_target] invalid credential_ref: {e}"))?;
         let credential_ref = self.credential_ref.clone();
         let raw = tokio::task::spawn_blocking(move || read_secret_sync("", &credential_ref))
             .await
@@ -102,8 +118,49 @@ impl WebDavTarget {
         encode_authorization(&raw)
     }
 
-    fn http_client(&self) -> Result<&reqwest::Client, String> {
-        self.client.as_ref().map_err(String::clone)
+    /// 每次请求前做公网 URL 复核 + DNS 预解析 + 非法内网/回环 IP 拦截 + `resolve_to_addrs` 固定（防 DNS rebinding）。
+    async fn pinned_http_client(&self) -> Result<reqwest::Client, String> {
+        #[cfg(test)]
+        if self.allow_loopback_for_test {
+            return self.client.clone();
+        }
+        let parsed = validate_webdav_endpoint_url(&self.endpoint)?;
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| "[sync_target] endpoint missing host".to_string())?;
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|e| {
+                format!(
+                    "[sync_target] DNS resolution failed for {}: {e}",
+                    redact_sync_url(&self.endpoint)
+                )
+            })?
+            .collect();
+        if resolved.is_empty() {
+            return Err(format!(
+                "[sync_target] DNS resolution returned no addresses for {}",
+                redact_sync_url(&self.endpoint)
+            ));
+        }
+        for addr in &resolved {
+            if is_blocked_ip(addr.ip()) {
+                return Err(format!(
+                    "[sync_target] endpoint resolved to blocked private/loopback/metadata IP ({}): {}",
+                    addr.ip(),
+                    redact_sync_url(&self.endpoint)
+                ));
+            }
+        }
+        reqwest::Client::builder()
+            .connect_timeout(SYNC_HTTP_CONNECT_TIMEOUT)
+            .timeout(SYNC_HTTP_REQUEST_TIMEOUT)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(host, &resolved)
+            .build()
+            .map_err(|e| format!("[sync_target] build pinned http client failed: {e}"))
     }
 }
 
@@ -197,9 +254,9 @@ impl SyncTarget for WebDavTarget {
             .map_err(|e| format!("[sync_target] PROPFIND method failed: {e}"))?;
         let url = self.url_for(path);
         let redacted = redact_sync_url(&url);
+        let client = self.pinned_http_client().await?;
         let auth = self.authorization().await?;
-        let response = self
-            .http_client()?
+        let response = client
             .request(method, &url)
             .header("Authorization", auth)
             .header("Depth", "1")
@@ -226,9 +283,9 @@ impl SyncTarget for WebDavTarget {
     async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
         let url = self.url_for(path);
         let redacted = redact_sync_url(&url);
+        let client = self.pinned_http_client().await?;
         let auth = self.authorization().await?;
-        let response = self
-            .http_client()?
+        let response = client
             .get(&url)
             .header("Authorization", auth)
             .send()
@@ -252,9 +309,9 @@ impl SyncTarget for WebDavTarget {
         assert_remote_key_allowed(path)?;
         let url = self.url_for(path);
         let redacted = redact_sync_url(&url);
+        let client = self.pinned_http_client().await?;
         let auth = self.authorization().await?;
-        let response = self
-            .http_client()?
+        let response = client
             .put(&url)
             .header("Authorization", auth)
             .header("Content-Type", "application/octet-stream")
@@ -269,5 +326,25 @@ impl SyncTarget for WebDavTarget {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod s02_security_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn webdav_target_rejects_ssrf_and_cross_domain_credentials_at_runtime() {
+        let ssrf = WebDavTarget::new("https://169.254.169.254", "root", "nb:webdav:proj1");
+        let err = ssrf.get("manifest.json").await.unwrap_err();
+        assert!(err.contains("blocked"), "{err}");
+
+        let loopback = WebDavTarget::new("http://127.0.0.1:9999", "root", "nb:webdav:proj1");
+        let err = loopback.list("manifest").await.unwrap_err();
+        assert!(err.contains("https://"), "{err}");
+
+        let cross = WebDavTarget::new("https://dav.example.com", "root", "nb:github:acct1");
+        let err = cross.authorization().await.unwrap_err();
+        assert!(err.contains("nb:webdav:"), "{err}");
     }
 }

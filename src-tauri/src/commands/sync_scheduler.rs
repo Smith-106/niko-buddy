@@ -566,6 +566,7 @@ pub async fn sync_scheduler_start(
         crate::fs_scope::assert_path(&project, crate::fs_scope::Access::Write)?;
         let file = load_config_file(&project)?;
         if let Some(ref cfg) = file {
+            super::sync_target_config::validate_config_file(cfg)?;
             if cfg.is_local() {
                 if let Some(ref local) = cfg.local {
                     let local_root =

@@ -2828,7 +2828,7 @@ mod webdav_smoke {
 
         let project_a = root.join("proj-a");
         seed_project(&project_a);
-        let target = WebDavTarget::new(ENDPOINT, ROOT, &credential_ref);
+        let target = WebDavTarget::new(ENDPOINT, ROOT, &credential_ref).allow_loopback_for_test();
 
         // [1] 推送：真实 HTTP PUT（块 + manifest，manifest 最后写）。
         let pushed = push_impl(

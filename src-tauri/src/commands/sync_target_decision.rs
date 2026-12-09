@@ -1358,17 +1358,41 @@ mod g2b_tests {
         };
         validate_config(&base).expect("https remote endpoint should pass");
 
-        // loopback 允许 http://（兼容本地冒烟与本地 WebDAV）。
-        for loopback in [
+        // AUD-S02: 拒绝回环、内网、云元数据、本地保留域名与明文 http:// 端点。
+        for blocked in [
             "http://127.0.0.1:8792",
             "http://localhost:8080/dav",
             "http://[::1]:8080/dav",
+            "https://127.0.0.1:8792/dav",
+            "https://localhost/dav",
+            "https://[::1]/dav",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.1/dav",
+            "https://192.168.1.10/dav",
+            "https://[::ffff:127.0.0.1]/dav",
+            "https://nas.local/dav",
+            "https://metadata.internal/dav",
         ] {
-            validate_config(&SyncConfig {
-                endpoint: loopback.to_string(),
-                ..base.clone()
-            })
-            .expect("loopback http endpoint should pass");
+            assert!(
+                validate_config(&SyncConfig {
+                    endpoint: blocked.to_string(),
+                    ..base.clone()
+                })
+                .is_err(),
+                "blocked/SSRF endpoint must be rejected: {blocked}"
+            );
+        }
+
+        // AUD-S02: 仅接受 nb:webdav:<account> 凭据域，拒绝跨凭据域复用。
+        for cross_domain in ["nb:github:acct1", "nb:mcp-server:primary", "nb:other:acct1", ""] {
+            assert!(
+                validate_config(&SyncConfig {
+                    credential_ref: cross_domain.to_string(),
+                    ..base.clone()
+                })
+                .is_err(),
+                "cross-domain credential_ref must be rejected: {cross_domain:?}"
+            );
         }
 
         // 非 loopback 拒绝 http://。

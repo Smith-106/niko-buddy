@@ -347,6 +347,34 @@ pub fn is_github_credential_ref(credential_ref: &str) -> bool {
         .starts_with(GITHUB_CREDENTIAL_REF_PREFIX)
 }
 
+/// WebDAV 传输目标的专用凭据域与前缀（AUD-S02：禁止跨凭据域复用）。
+pub const WEBDAV_SECRET_DOMAIN: &str = "webdav";
+pub const WEBDAV_CREDENTIAL_REF_PREFIX: &str = "nb:webdav:";
+
+/// 判别凭据引用是否属于 WebDAV 域。
+pub fn is_webdav_credential_ref(credential_ref: &str) -> bool {
+    credential_ref
+        .trim()
+        .starts_with(WEBDAV_CREDENTIAL_REF_PREFIX)
+}
+
+/// 解析 WebDAV 域引用；**非 `nb:webdav:` 域一律拒绝**（防止 WebDAV 端点读取 `nb:github:` 等跨域凭据）。
+pub fn require_webdav_credential_ref(credential_ref: &str) -> Result<(String, String), String> {
+    let raw = credential_ref.trim();
+    if !is_webdav_credential_ref(raw) {
+        return Err(format!(
+            "[secret_store] webdav credential_ref must start with {WEBDAV_CREDENTIAL_REF_PREFIX} (a different credential domain cannot be reused)"
+        ));
+    }
+    let (domain, account) = resolve_credential_ref(raw)?;
+    if domain != WEBDAV_SECRET_DOMAIN {
+        return Err(format!(
+            "[secret_store] webdav credential_ref must use the {WEBDAV_SECRET_DOMAIN} domain, got '{domain}'"
+        ));
+    }
+    Ok((domain, account))
+}
+
 /// 解析 GitHub 域引用；**非 `nb:github:` 域一律拒绝**（配置期门禁）。
 ///
 /// 这是「GitHub 传输目标只能用 GitHub 凭据」的唯一判据：把 WebDAV 口令或任意
