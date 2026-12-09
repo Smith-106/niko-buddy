@@ -14,6 +14,7 @@ let chatUnsub: (() => void) | null = null
 let unregisterLifecycleFlush: (() => void) | null = null
 let pagehideHandler: (() => void) | null = null
 let dirtyWhileStreaming = false
+let autoSaveSuspendedDepth = 0
 
 /**
  * ISS-20260709-033: 项目路径解析注入点。默认回退直读 UI store
@@ -69,7 +70,7 @@ function clearStreamingCheckpoint(): void {
   }
 }
 
-function clearAutoSaveState(): void {
+function cancelPendingAutoSaveTimers(): void {
   if (reviewTimer) {
     clearTimeout(reviewTimer)
     reviewTimer = null
@@ -79,13 +80,32 @@ function clearAutoSaveState(): void {
     chatTimer = null
   }
   clearStreamingCheckpoint()
+  dirtyWhileStreaming = false
+}
+
+/**
+ * 在项目切换/状态重置期间暂停自动保存并取消待执行的旧防抖定时器，
+ * 防止清空 chatStore / reviewStore 时将空状态回写到旧项目磁盘。
+ */
+export function runWithAutoSaveSuspended<T>(fn: () => T): T {
+  autoSaveSuspendedDepth += 1
+  cancelPendingAutoSaveTimers()
+  try {
+    return fn()
+  } finally {
+    autoSaveSuspendedDepth = Math.max(0, autoSaveSuspendedDepth - 1)
+  }
+}
+
+function clearAutoSaveState(): void {
+  cancelPendingAutoSaveTimers()
+  autoSaveSuspendedDepth = 0
   reviewUnsub?.()
   reviewUnsub = null
   chatUnsub?.()
   chatUnsub = null
   unregisterLifecycleFlush?.()
   unregisterLifecycleFlush = null
-  dirtyWhileStreaming = false
   if (
     pagehideHandler &&
     typeof window !== "undefined" &&
@@ -101,10 +121,13 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
   clearAutoSaveState()
   const getProjectPath = deps?.getProjectPath ?? defaultGetProjectPath
   const maybeReviewUnsub = getReviewStorePort().subscribe((state) => {
+    if (autoSaveSuspendedDepth > 0) return
     const projectPath = getProjectPath()
     if (reviewTimer) clearTimeout(reviewTimer)
     reviewTimer = setTimeout(() => {
-      if (projectPath && isTauri()) {
+      reviewTimer = null
+      if (autoSaveSuspendedDepth > 0) return
+      if (projectPath && getProjectPath() === projectPath && isTauri()) {
         saveReviewItems(projectPath, state.items).catch((err) => console.error("自动保存失败:", err))
       }
     }, 1000)
@@ -112,6 +135,7 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
   reviewUnsub = typeof maybeReviewUnsub === "function" ? (maybeReviewUnsub as () => void) : null
 
   const maybeChatUnsub = getChatStorePort().subscribe((state) => {
+    if (autoSaveSuspendedDepth > 0) return
     if (Object.keys(state.streamingContents).length > 0) {
       dirtyWhileStreaming = true
       if (chatTimer) {
@@ -120,6 +144,7 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
       }
       if (!streamingCheckpointTimer) {
         streamingCheckpointTimer = setInterval(() => {
+          if (autoSaveSuspendedDepth > 0) return
           const currentProjectPath = getProjectPath()
           if (!currentProjectPath || !isTauri()) return
           const currentChat = getChatStorePort().getState()
@@ -142,8 +167,10 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
     if (chatTimer) clearTimeout(chatTimer)
     const debounceMs = dirtyWhileStreaming ? 500 : 2000
     chatTimer = setTimeout(() => {
+      chatTimer = null
       dirtyWhileStreaming = false
-      if (projectPath && isTauri()) {
+      if (autoSaveSuspendedDepth > 0) return
+      if (projectPath && getProjectPath() === projectPath && isTauri()) {
         saveChatHistory(projectPath, state.conversations, state.messages, getChatStorePort().getState().maxHistoryMessages).catch((err) => console.error("自动保存失败:", err))
       }
     }, debounceMs)

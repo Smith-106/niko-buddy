@@ -8,6 +8,7 @@
  * cleanup.
  */
 
+import { runWithAutoSaveSuspended } from "@/lib/auto-save"
 import { pauseQueue as pauseIngestQueue } from "@/lib/ingest-queue"
 import {
   getActivityStorePort,
@@ -21,21 +22,23 @@ import {
 // 才加载（reset 本就是项目切换时的后台动作，无首屏成本）。
 
 export function resetProjectStores(): void {
-  getChatStorePort().setState({
-    conversations: [],
-    messages: [],
-    activeConversationId: null,
-    mode: "chat",
-    ingestSource: null,
-    streamingContents: {},
-  })
+  runWithAutoSaveSuspended(() => {
+    getChatStorePort().setState({
+      conversations: [],
+      messages: [],
+      activeConversationId: null,
+      mode: "chat",
+      ingestSource: null,
+      streamingContents: {},
+    })
 
-  getReviewStorePort().setState({
-    items: [],
-  })
+    getReviewStorePort().setState({
+      items: [],
+    })
 
-  getActivityStorePort().setState({
-    items: [],
+    getActivityStorePort().setState({
+      items: [],
+    })
   })
 }
 

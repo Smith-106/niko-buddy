@@ -66,7 +66,7 @@ vi.mock("@/lib/platform", async (importOriginal) => {
   }
 })
 
-import { flushAutoSave, setupAutoSave } from "./auto-save"
+import { flushAutoSave, runWithAutoSaveSuspended, setupAutoSave } from "./auto-save"
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -478,5 +478,42 @@ describe("R4-A10 streaming 10s checkpoint 与 lifecycle-flush 集成", () => {
     cleanup()
     const res2 = await runLifecycleFlushes()
     expect(res2.total).toBe(0)
+  })
+
+  it("AUD-R01: 切换项目后旧防抖定时器不再将陈旧或空状态写回旧项目", async () => {
+    mocks.getProject.mockReturnValue({ path: "E:/ProjectA" })
+    const cleanup = setupAutoSave()
+
+    // 项目 A 触发变更并排期防抖
+    mocks.reviewListener()?.({ items: [] })
+    mocks.chatListener()?.({ streamingContents: {}, conversations: [], messages: [] })
+
+    // 在防抖到期前切换到空项目 B
+    mocks.getProject.mockReturnValue({ path: "E:/ProjectB" })
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    expect(mocks.saveReviewItems).not.toHaveBeenCalled()
+    expect(mocks.saveChatHistory).not.toHaveBeenCalled()
+    cleanup()
+  })
+
+  it("AUD-R01: runWithAutoSaveSuspended 取消挂起定时器且重置期间不排期空写盘", async () => {
+    mocks.getProject.mockReturnValue({ path: "E:/ProjectA" })
+    const cleanup = setupAutoSave()
+
+    // 旧项目已有挂起的防抖保存
+    mocks.reviewListener()?.({ items: [{ id: "r1" }] })
+    mocks.chatListener()?.({ streamingContents: {}, conversations: [{ id: "c1" }], messages: [{ id: "m1" }] })
+
+    // 模拟 resetProjectStores：在 project 仍指向 A 时清空 store
+    runWithAutoSaveSuspended(() => {
+      mocks.reviewListener()?.({ items: [] })
+      mocks.chatListener()?.({ streamingContents: {}, conversations: [], messages: [] })
+    })
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(mocks.saveReviewItems).not.toHaveBeenCalled()
+    expect(mocks.saveChatHistory).not.toHaveBeenCalled()
+    cleanup()
   })
 })

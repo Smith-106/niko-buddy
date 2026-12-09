@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6446,
-  "loc": 378698
+  "edges": 6447,
+  "loc": 378728
  },
  "modules": [
   {
@@ -9256,7 +9256,7 @@
   {
    "p": "src/lib/auto-save.ts",
    "s": 18,
-   "l": 169,
+   "l": 196,
    "r": true,
    "o": false,
    "x": false,
@@ -20873,12 +20873,13 @@
   {
    "p": "src/lib/reset-project-state.ts",
    "s": 18,
-   "l": 112,
+   "l": 115,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    451,
     478,
     511,
     521,
