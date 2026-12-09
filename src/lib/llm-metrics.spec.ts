@@ -320,4 +320,32 @@ describe("R4-A10 JSONL active-line cache & Windows path lock key", () => {
     expect(String(writeFileAtomicMock.mock.calls[1][1])).toContain("win-1")
     expect(String(writeFileAtomicMock.mock.calls[1][1])).toContain('"execution_ms":99')
   })
+
+  it("AUD-O06: retains buffer and never overwrites metrics.jsonl on non-ENOENT read error", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    const readFileMock = vi.fn().mockRejectedValue(new Error("EACCES: permission denied"))
+    const writeFileAtomicMock = vi.fn().mockResolvedValue(undefined)
+    vi.doMock("@/commands/fs", () => ({
+      readFile: readFileMock,
+      writeFileAtomic: writeFileAtomicMock,
+      fileExists: vi.fn().mockResolvedValue(true),
+      createDirectory: vi.fn().mockResolvedValue(undefined),
+      listDirectory: vi.fn().mockResolvedValue([]),
+      deleteFile: vi.fn().mockResolvedValue(undefined),
+    }))
+
+    setMetricsFilePath("/project/.novel/metrics-o06.jsonl")
+    collectLLMMetric({
+      ts: "2026-12-10T00:00:00.000Z",
+      model: "claude",
+      provider: "anthropic",
+      durationMs: 120,
+      success: true,
+    })
+
+    const flushed = await flushMetrics()
+    expect(flushed).toBe(0)
+    expect(writeFileAtomicMock).not.toHaveBeenCalled()
+    expect(errSpy).toHaveBeenCalled()
+  })
 })

@@ -21,6 +21,17 @@ export function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+const FILE_NOT_FOUND_ERROR_RE =
+  /\b(ENOENT|os error 2|os error 3)\b|no such file|cannot find the (file|path)|file not found|not found|不存在|找不到/i
+
+/** Returns true when a filesystem error indicates the target file/path does not exist. */
+export function isFileNotFoundError(err: unknown): boolean {
+  if (err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "ENOENT") {
+    return true
+  }
+  return FILE_NOT_FOUND_ERROR_RE.test(toErrorMessage(err))
+}
+
 /**
  * 今日戳 YYYY-MM-DD（UTC）。收敛散落的 new Date().toISOString().slice(0, 10)。
  */

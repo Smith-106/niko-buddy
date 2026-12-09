@@ -19,7 +19,7 @@
  * @license MIT © Niko Buddy
  */
 
-import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { createDirectory, fileExists, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import {
   RunEventLedgerError,
@@ -31,7 +31,7 @@ import {
   type RunEventLedger,
 } from "./run-event-ledger"
 import { withProjectLock } from "./novel-locks"
-import { toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 
 // ============================================================================
 // 路径与 DI
@@ -61,25 +61,32 @@ export interface RunEventLedgerStoreDeps {
   appendTextLocked?: (path: string, buildChunk: (existing: string) => string) => Promise<void>
 }
 
+async function readLedgerFileOrNull(path: string): Promise<string | null> {
+  try {
+    return await readFile(path)
+  } catch (err) {
+    if (isFileNotFoundError(err)) return null
+    try {
+      if (typeof fileExists === "function" && !(await fileExists(path))) return null
+    } catch {
+      // Fall through and fail-loud with original read error.
+    }
+    logger.warn("run-event-ledger", "Unexpected read error on ledger file", {
+      path,
+      error: toErrorMessage(err),
+    })
+    throw err
+  }
+}
+
 /** 默认生产 deps：Tauri fs 直 invoke；追加 = withProjectLock 内读+原子写。 */
 export function createFsRunEventLedgerStoreDeps(): RunEventLedgerStoreDeps {
   return {
-    readText: async (path) => {
-      try {
-        return await readFile(path)
-      } catch {
-        return null
-      }
-    },
+    readText: async (path) => readLedgerFileOrNull(path),
     appendText: async (path, text) => {
       // 单写者假设 + 进程内互斥锁（锁键含文件路径，与 status 锁族键前缀区分）。
       await withProjectLock(`run-events:${path}`, async () => {
-        let existing = ""
-        try {
-          existing = await readFile(path)
-        } catch {
-          existing = ""
-        }
+        const existing = (await readLedgerFileOrNull(path)) ?? ""
         await writeFileAtomic(path, existing + text)
       })
     },
@@ -87,12 +94,7 @@ export function createFsRunEventLedgerStoreDeps(): RunEventLedgerStoreDeps {
     // 锁内读+分配 seq+写：并发写作时 seq/eventId 不会重号（单写者假设不再依赖调用方）。
     appendTextLocked: async (path, buildChunk) => {
       await withProjectLock(`run-events:${path}`, async () => {
-        let existing = ""
-        try {
-          existing = await readFile(path)
-        } catch {
-          existing = ""
-        }
+        const existing = (await readLedgerFileOrNull(path)) ?? ""
         await writeFileAtomic(path, existing + buildChunk(existing))
       })
     },

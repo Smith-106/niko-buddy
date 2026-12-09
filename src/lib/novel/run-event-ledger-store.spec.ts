@@ -286,6 +286,15 @@ describe("createFsRunEventLedgerStoreDeps（生产 Tauri deps）", () => {
     const ledger = await appendRunEventToStore(deps, PP, validEvent(TS))
     expect(ledger.events).toHaveLength(1)
   })
+
+  it("AUD-O06: 非 ENOENT 读错误 fail-loud，绝不静默清空既有账本", async () => {
+    vi.mocked(fsReadFile).mockRejectedValue(new Error("EACCES: permission denied"))
+    const deps = createFsRunEventLedgerStoreDeps()
+    await expect(deps.readText("C:/proj/.novel/run-events.jsonl")).rejects.toThrow("EACCES")
+    await expect(deps.appendText("C:/proj/.novel/run-events.jsonl", "A\n")).rejects.toThrow("EACCES")
+    await expect(deps.appendTextLocked!("C:/proj/.novel/run-events.jsonl", () => "A\n")).rejects.toThrow("EACCES")
+    expect(fsWriteFileAtomic).not.toHaveBeenCalled()
+  })
 })
 
 describe("appendRunEventsToStore 非锁路径 eventId 缺省与空批量", () => {

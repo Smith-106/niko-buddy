@@ -1,6 +1,6 @@
 import { readFile, writeFileAtomic, fileExists } from "@/commands/fs"
 import { normalizePath, isAbsolutePath } from "@/lib/path-utils"
-import { bytesToHex } from "@/lib/utils"
+import { bytesToHex, isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 
 /**
  * SHA256-based ingest cache.
@@ -34,7 +34,12 @@ async function loadCache(projectPath: string): Promise<CacheData> {
   try {
     const raw = await readFile(cachePath(projectPath))
     return JSON.parse(raw) as CacheData
-  } catch {
+  } catch (err) {
+    if (!isFileNotFoundError(err)) {
+      logger.warn("ingest-cache", "Failed to load ingest cache; treating as cold cache", {
+        error: toErrorMessage(err),
+      })
+    }
     return { entries: {} }
   }
 }
@@ -42,8 +47,10 @@ async function loadCache(projectPath: string): Promise<CacheData> {
 async function saveCache(projectPath: string, cache: CacheData): Promise<void> {
   try {
     await writeFileAtomic(cachePath(projectPath), JSON.stringify(cache, null, 2))
-  } catch {
-    // non-critical
+  } catch (err) {
+    logger.warn("ingest-cache", "Failed to save ingest cache", {
+      error: toErrorMessage(err),
+    })
   }
 }
 

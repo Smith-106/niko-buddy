@@ -5,7 +5,7 @@ import { normalizePath, isAbsolutePath } from "@/lib/path-utils"
 import { getProjectPathById } from "@/lib/project-identity"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { resolveDefaultModel } from "@/lib/novel/model-resolver"
-import { toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -55,8 +55,10 @@ async function saveQueue(projectPath: string): Promise<void> {
     // Only save pending and failed tasks (done tasks are removed)
     const toSave = queue.filter((t) => t.status !== "done")
     await writeFileAtomic(queueFilePath(projectPath), JSON.stringify(toSave, null, 2))
-  } catch {
-    // non-critical
+  } catch (err) {
+    logger.warn("ingest-queue", "Failed to persist ingest queue", {
+      error: toErrorMessage(err),
+    })
   }
 }
 
@@ -71,7 +73,12 @@ async function loadQueue(projectPath: string, projectId: string): Promise<Ingest
       ...t,
       projectId: t.projectId ?? projectId,
     }))
-  } catch {
+  } catch (err) {
+    if (!isFileNotFoundError(err)) {
+      logger.warn("ingest-queue", "Failed to load ingest queue; falling back to empty queue", {
+        error: toErrorMessage(err),
+      })
+    }
     return []
   }
 }

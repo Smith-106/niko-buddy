@@ -4,7 +4,7 @@
 // Pure logic (buffer/collect/flush); re-exported verbatim from llm-client
 // so every existing import path, symbol name and signature stays compatible.
 
-import { toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, toErrorMessage } from "@/lib/utils"
 
 /**
  * 单次请求的 prompt 缓存诊断。
@@ -128,7 +128,18 @@ async function doFlushJsonlBuffer<T>(
       let existing = ""
       try {
         existing = await fs.readFile(filePath)
-      } catch {
+      } catch (err) {
+        if (!isFileNotFoundError(err)) {
+          let missing = false
+          if (typeof fs.fileExists === "function") {
+            try {
+              missing = !(await fs.fileExists(filePath))
+            } catch {
+              missing = false
+            }
+          }
+          if (!missing) throw err
+        }
         existing = ""
       }
       baseLines = splitJsonlLines(existing)
