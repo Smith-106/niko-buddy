@@ -7,6 +7,7 @@ const fsState = vi.hoisted(() => ({
   fileExists: vi.fn(),
   readFile: vi.fn(),
   writeFile: vi.fn(),
+  writeFileAtomic: vi.fn(),
 }))
 
 const ftsState = vi.hoisted(() => ({
@@ -65,6 +66,7 @@ beforeEach(() => {
   fsState.fileExists.mockReset().mockResolvedValue(false)
   fsState.readFile.mockReset().mockRejectedValue(new Error("no file"))
   fsState.writeFile.mockReset().mockResolvedValue(undefined)
+  fsState.writeFileAtomic.mockReset().mockResolvedValue(undefined)
   ftsState.syncWikiFtsAfterDelete.mockReset().mockResolvedValue(undefined)
   ftsState.syncWikiFtsAfterWrite.mockReset().mockResolvedValue(undefined)
 })
@@ -133,20 +135,69 @@ describe("moveFileToTrash", () => {
     expect(item.kind).toBe("chapter")
     expect(fsState.createDirectory).toHaveBeenCalledWith(ROOT)
     expect(fsState.createDirectory).toHaveBeenCalledWith(FILES)
-    expect(fsState.writeFile).toHaveBeenCalledWith(`${FILES}/${item.id}.md`, "content")
+    expect(fsState.writeFileAtomic).toHaveBeenCalledWith(`${FILES}/${item.id}.md`, "content")
     expect(fsState.deleteFile).toHaveBeenCalledWith("/P/wiki/old.md")
     expect(ftsState.syncWikiFtsAfterDelete).toHaveBeenCalledWith("/P", ["/P/wiki/old.md"])
-    // index written with the new item prepended
-    const indexCall = fsState.writeFile.mock.calls.find((c) => c[0] === INDEX)
+    // index written atomically with the new item prepended
+    const indexCall = fsState.writeFileAtomic.mock.calls.find((c) => c[0] === INDEX)
     expect(indexCall).toBeDefined()
     expect(JSON.parse(indexCall![1] as string)[0]).toMatchObject({ id: item.id, name: "old.md" })
   })
 
-  it("writes empty content when the source cannot be read", async () => {
+  it("writes empty content when the source does not exist", async () => {
     resolveRead({ [INDEX]: "[]" })
     const item = await moveFileToTrash("/P", "/P/wiki/ghost.md", "file", NOW)
     expect(item.name).toBe("ghost.md")
-    expect(fsState.writeFile).toHaveBeenCalledWith(`${FILES}/${item.id}.md`, "")
+    expect(fsState.writeFileAtomic).toHaveBeenCalledWith(`${FILES}/${item.id}.md`, "")
+  })
+
+  it("aborts fail-closed without deleting original when source exists but readFile fails", async () => {
+    resolveRead({
+      "/P/wiki/locked.md": new Error("EBUSY: resource busy"),
+      [INDEX]: "[]",
+    })
+    fsState.fileExists.mockImplementation(async (p: string) => p === "/P/wiki/locked.md")
+    await expect(moveFileToTrash("/P", "/P/wiki/locked.md", "chapter", NOW)).rejects.toThrow("EBUSY")
+    expect(fsState.writeFileAtomic).not.toHaveBeenCalled()
+    expect(fsState.deleteFile).not.toHaveBeenCalled()
+    expect(ftsState.syncWikiFtsAfterDelete).not.toHaveBeenCalled()
+  })
+
+  it("backs up corrupt items.json before overwriting on mutation", async () => {
+    resolveRead({
+      "/P/wiki/old.md": "hello",
+      [INDEX]: "{corrupted-json",
+    })
+    await moveFileToTrash("/P", "/P/wiki/old.md", "chapter", NOW)
+    const backupCall = fsState.writeFileAtomic.mock.calls.find((c) =>
+      String(c[0]).startsWith(`${ROOT}/items.corrupt-`),
+    )
+    expect(backupCall).toBeDefined()
+    expect(backupCall![1]).toBe("{corrupted-json")
+    const indexCall = fsState.writeFileAtomic.mock.calls.find((c) => c[0] === INDEX)
+    expect(JSON.parse(indexCall![1] as string)).toHaveLength(1)
+  })
+
+  it("serializes concurrent moveFileToTrash calls so no index entry is lost", async () => {
+    const files: Record<string, string> = {
+      "/P/wiki/one.md": "body-1",
+      "/P/wiki/two.md": "body-2",
+      [INDEX]: "[]",
+    }
+    fsState.readFile.mockImplementation(async (p: string) => {
+      if (p === INDEX) await new Promise((r) => setTimeout(r, 10))
+      if (p in files) return files[p]
+      throw new Error(`unexpected read: ${p}`)
+    })
+    fsState.writeFileAtomic.mockImplementation(async (p: string, data: string) => {
+      files[p] = data
+    })
+    const [first, second] = await Promise.all([
+      moveFileToTrash("/P", "/P/wiki/one.md", "chapter", NOW),
+      moveFileToTrash("/P", "/P/wiki/two.md", "chapter", NOW + 1000),
+    ])
+    const saved = JSON.parse(files[INDEX]) as TrashItem[]
+    expect(saved.map((x) => x.id).sort()).toEqual([first.id, second.id].sort())
   })
 
   it("keeps the trash entry when deleting the source fails (ghost entry)", async () => {
@@ -186,11 +237,11 @@ describe("restoreTrashItem", () => {
     expect(result.restoredPath).toBe("/P/wiki/a.md")
     expect(result.renamed).toBe(false)
     expect(fsState.createDirectory).toHaveBeenCalledWith("/P/wiki")
-    expect(fsState.writeFile).toHaveBeenCalledWith("/P/wiki/a.md", "content")
+    expect(fsState.writeFileAtomic).toHaveBeenCalledWith("/P/wiki/a.md", "content")
     expect(fsState.deleteFile).toHaveBeenCalledWith(item.trashPath)
     expect(ftsState.syncWikiFtsAfterWrite).toHaveBeenCalledWith("/P", ["/P/wiki/a.md"])
     // index rewritten without the item
-    const indexCall = fsState.writeFile.mock.calls.find((c) => c[0] === INDEX)
+    const indexCall = fsState.writeFileAtomic.mock.calls.find((c) => c[0] === INDEX)
     expect(JSON.parse(indexCall![1] as string)).toEqual([])
   })
 
@@ -210,7 +261,7 @@ describe("restoreTrashItem", () => {
     const result = await restoreTrashItem("/P", "c1", NOW)
     expect(result.restoredPath).toBe("/P/wiki/第2章-B.md")
     expect(result.renamed).toBe(true)
-    expect(fsState.writeFile).toHaveBeenCalledWith("/P/wiki/第2章-B.md", "---\ntitle: B\nchapter_number: 2\n---\n# body")
+    expect(fsState.writeFileAtomic).toHaveBeenCalledWith("/P/wiki/第2章-B.md", "---\ntitle: B\nchapter_number: 2\n---\n# body")
   })
 
   it("appends a counter until a free path is found", async () => {
@@ -371,7 +422,7 @@ describe("restoreTrashItem", () => {
     // only writeItems' createDirectory(ROOT) is issued
     expect(fsState.createDirectory).toHaveBeenCalledTimes(1)
     expect(fsState.createDirectory).toHaveBeenCalledWith(ROOT)
-    expect(fsState.writeFile).toHaveBeenCalledWith("b.md", "data")
+    expect(fsState.writeFileAtomic).toHaveBeenCalledWith("b.md", "data")
   })
 
   it("throws when the item id does not exist", async () => {
@@ -388,7 +439,7 @@ describe("cleanupExpiredTrashItems", () => {
     const result = await cleanupExpiredTrashItems("/P", 200)
     expect(result).toEqual({ deletedCount: 1 })
     expect(fsState.deleteFile).toHaveBeenCalledWith("/P/.trash/files/e1.md")
-    const indexCall = fsState.writeFile.mock.calls.find((c) => c[0] === INDEX)
+    const indexCall = fsState.writeFileAtomic.mock.calls.find((c) => c[0] === INDEX)
     expect(JSON.parse(indexCall![1] as string)).toEqual([keep])
   })
 
@@ -403,7 +454,7 @@ describe("cleanupExpiredTrashItems", () => {
     const keep = makeItem({ id: "k1", expiresAt: 300 })
     resolveRead({ [INDEX]: JSON.stringify([keep]) })
     await expect(cleanupExpiredTrashItems("/P", 100)).resolves.toEqual({ deletedCount: 0 })
-    expect(fsState.writeFile).not.toHaveBeenCalled()
+    expect(fsState.writeFileAtomic).not.toHaveBeenCalled()
   })
 })
 
@@ -432,7 +483,7 @@ describe("permanentlyDeleteTrashItem", () => {
     resolveRead({ [INDEX]: JSON.stringify([item]) })
     await permanentlyDeleteTrashItem("/P", "abc123")
     expect(fsState.deleteFile).toHaveBeenCalledWith(item.trashPath)
-    const indexCall = fsState.writeFile.mock.calls.find((c) => c[0] === INDEX)
+    const indexCall = fsState.writeFileAtomic.mock.calls.find((c) => c[0] === INDEX)
     expect(JSON.parse(indexCall![1] as string)).toEqual([])
   })
 
@@ -441,7 +492,7 @@ describe("permanentlyDeleteTrashItem", () => {
     resolveRead({ [INDEX]: JSON.stringify([item]) })
     fsState.deleteFile.mockRejectedValueOnce(new Error("ENOENT"))
     await permanentlyDeleteTrashItem("/P", "abc123")
-    expect(fsState.writeFile).toHaveBeenCalledWith(INDEX, expect.any(String))
+    expect(fsState.writeFileAtomic).toHaveBeenCalledWith(INDEX, expect.any(String))
   })
 
   it("throws when the item id does not exist", async () => {
@@ -459,7 +510,7 @@ describe("permanentlyDeleteAllTrashItems", () => {
     await expect(permanentlyDeleteAllTrashItems("/P")).resolves.toBe(2)
     expect(fsState.deleteFile).toHaveBeenCalledWith("/P/.trash/files/a1.md")
     expect(fsState.deleteFile).toHaveBeenCalledWith("/P/.trash/files/b1.md")
-    const indexCall = fsState.writeFile.mock.calls.find((c) => c[0] === INDEX)
+    const indexCall = fsState.writeFileAtomic.mock.calls.find((c) => c[0] === INDEX)
     expect(JSON.parse(indexCall![1] as string)).toEqual([])
   })
 })

@@ -4,7 +4,7 @@
  * Soft-delete trash system: move files to `.trash/`, restore them,
  * and periodically purge expired items.
  */
-import { createDirectory, deleteFile, fileExists, readFile, writeFile } from "@/commands/fs"
+import { createDirectory, deleteFile, fileExists, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { makeChapterFileStem, makeSafeFileSlug } from "@/lib/wiki-filename"
 import { logger, pad, toErrorMessage } from "@/lib/utils"
@@ -30,6 +30,25 @@ export interface RestoreTrashResult {
 
 const RETENTION_DAYS = 30
 const DAY_MS = 86_400_000
+
+const trashLocks = new Map<string, Promise<unknown>>()
+
+function withTrashLock<T>(projectPath: string, fn: () => Promise<T>): Promise<T> {
+  const key = normalizePath(projectPath).replace(/\/+$/, "").toLowerCase()
+  const prev = trashLocks.get(key) ?? Promise.resolve()
+  const run = prev.then(() => fn())
+  const tracked = run.then(
+    () => undefined,
+    () => undefined,
+  )
+  const cleanup = tracked.then(() => {
+    if (trashLocks.get(key) === cleanup) {
+      trashLocks.delete(key)
+    }
+  })
+  trashLocks.set(key, cleanup)
+  return run
+}
 
 // ── Path helpers ───────────────────────────────────────────────────
 
@@ -114,13 +133,61 @@ function parseItems(raw: string): TrashItem[] {
   )
 }
 
-async function readItems(pp: string): Promise<TrashItem[]> {
-  try { return parseItems(await readFile(trashIndexFile(pp))) } catch (err) { logger.warn("trash", "readItems index fallback empty", { error: toErrorMessage(err) }); return [] }
+async function readItems(
+  pp: string,
+  options?: { backupCorrupt?: boolean; failOnReadError?: boolean; now?: number },
+): Promise<TrashItem[]> {
+  const indexPath = trashIndexFile(pp)
+  let raw: string
+  try {
+    raw = await readFile(indexPath)
+  } catch (err) {
+    if (options?.failOnReadError) {
+      let exists = true
+      try {
+        exists = await fileExists(indexPath)
+      } catch (existsErr) {
+        logger.warn("trash", "fileExists check on trash index failed; failing closed", {
+          indexPath,
+          error: toErrorMessage(existsErr),
+        })
+        exists = true
+      }
+      if (exists) {
+        logger.error("trash", "readItems failed while trash index exists; aborting mutation", {
+          indexPath,
+          error: toErrorMessage(err),
+        })
+        throw err
+      }
+    }
+    logger.warn("trash", "readItems index fallback empty", { error: toErrorMessage(err) })
+    return []
+  }
+  try {
+    return parseItems(raw)
+  } catch (err) {
+    logger.warn("trash", "readItems index JSON parse failed", { indexPath, error: toErrorMessage(err) })
+    if (options?.backupCorrupt && raw.trim().length > 0) {
+      const stamp = formatTimestamp(options.now ?? Date.now())
+      const backupPath = `${trashRoot(pp)}/items.corrupt-${stamp}.json`
+      try {
+        await createDirectory(trashRoot(pp))
+        await writeFileAtomic(backupPath, raw)
+      } catch (backupErr) {
+        logger.warn("trash", "backup corrupt trash index failed", {
+          backupPath,
+          error: toErrorMessage(backupErr),
+        })
+      }
+    }
+    return []
+  }
 }
 
 async function writeItems(pp: string, items: TrashItem[]): Promise<void> {
   await createDirectory(trashRoot(pp))
-  await writeFile(trashIndexFile(pp), JSON.stringify(items, null, 2))
+  await writeFileAtomic(trashIndexFile(pp), JSON.stringify(items, null, 2))
 }
 
 async function ensureDirs(pp: string): Promise<void> {
@@ -143,33 +210,60 @@ export async function moveFileToTrash(
   kind: TrashItemKind,
   now = Date.now(),
 ): Promise<TrashItem> {
-  const pp = normalizePath(projectPath)
-  const fullPath = normalizePath(filePath)
-  const name = basename(fullPath)
-  const id = generateId(now)
-  const destPath = `${trashFilesDir(pp)}/${id}${extOf(name)}`
+  return withTrashLock(projectPath, async () => {
+    const pp = normalizePath(projectPath)
+    const fullPath = normalizePath(filePath)
+    const name = basename(fullPath)
+    const id = generateId(now)
+    const destPath = `${trashFilesDir(pp)}/${id}${extOf(name)}`
 
-  let content: string
-  try { content = await readFile(fullPath) } catch (err) { logger.warn("trash", "read source before trashing failed fallback empty", { fullPath, error: toErrorMessage(err) }); content = "" }
+    let content: string
+    try {
+      content = await readFile(fullPath)
+    } catch (err) {
+      let stillExists = true
+      try {
+        stillExists = await fileExists(fullPath)
+      } catch (existsErr) {
+        logger.warn("trash", "fileExists check failed after readFile error; failing closed", {
+          fullPath,
+          error: toErrorMessage(existsErr),
+        })
+        stillExists = true
+      }
+      if (stillExists) {
+        logger.error("trash", "read source before trashing failed while file exists; aborting", {
+          fullPath,
+          error: toErrorMessage(err),
+        })
+        throw err
+      }
+      logger.warn("trash", "read source before trashing failed and file is absent; recording empty tombstone", {
+        fullPath,
+        error: toErrorMessage(err),
+      })
+      content = ""
+    }
 
-  await ensureDirs(pp)
-  await writeFile(destPath, content)
+    await ensureDirs(pp)
+    await writeFileAtomic(destPath, content)
 
-  const item: TrashItem = {
-    id,
-    name,
-    originalPath: fullPath,
-    trashPath: destPath,
-    deletedAt: now,
-    expiresAt: now + RETENTION_DAYS * DAY_MS,
-    kind,
-  }
-  const items = await readItems(pp)
-  await writeItems(pp, [item, ...items])
+    const item: TrashItem = {
+      id,
+      name,
+      originalPath: fullPath,
+      trashPath: destPath,
+      deletedAt: now,
+      expiresAt: now + RETENTION_DAYS * DAY_MS,
+      kind,
+    }
+    const items = await readItems(pp, { backupCorrupt: true, failOnReadError: true, now })
+    await writeItems(pp, [item, ...items])
 
-  try { await deleteFile(fullPath) } catch (err) { logger.warn("trash", "deleteFile original after trashing failed (ghost entry)", { fullPath, error: toErrorMessage(err) }) }
-  await syncWikiFtsAfterDelete(pp, [fullPath])
-  return item
+    try { await deleteFile(fullPath) } catch (err) { logger.warn("trash", "deleteFile original after trashing failed (ghost entry)", { fullPath, error: toErrorMessage(err) }) }
+    await syncWikiFtsAfterDelete(pp, [fullPath])
+    return item
+  })
 }
 
 /** Resolve a conflict-free restore path, appending a counter if needed. */
@@ -198,23 +292,24 @@ export async function restoreTrashItem(
   itemId: string,
   now = Date.now(),
 ): Promise<RestoreTrashResult> {
-  const pp = normalizePath(projectPath)
-  const items = await readItems(pp)
-  const item = items.find((c) => c.id === itemId)
-  if (!item) throw new Error("回收站项目不存在")
+  return withTrashLock(projectPath, async () => {
+    const pp = normalizePath(projectPath)
+    const items = await readItems(pp, { failOnReadError: true, now })
+    const item = items.find((c) => c.id === itemId)
+    if (!item) throw new Error("回收站项目不存在")
 
-  const content = await readFile(item.trashPath)
-  void now
+    const content = await readFile(item.trashPath)
 
-  const target = await resolveRestoreTarget(item, content)
-  const dir = dirname(target.path)
-  if (dir) await createDirectory(dir)
-  await writeFile(target.path, content)
-  await deleteFile(item.trashPath)
-  await writeItems(pp, items.filter((c) => c.id !== itemId))
-  await syncWikiFtsAfterWrite(pp, [target.path])
+    const target = await resolveRestoreTarget(item, content)
+    const dir = dirname(target.path)
+    if (dir) await createDirectory(dir)
+    await writeFileAtomic(target.path, content)
+    await deleteFile(item.trashPath)
+    await writeItems(pp, items.filter((c) => c.id !== itemId))
+    await syncWikiFtsAfterWrite(pp, [target.path])
 
-  return { item, restoredPath: target.path, renamed: target.renamed }
+    return { item, restoredPath: target.path, renamed: target.renamed }
+  })
 }
 
 /** Delete trash items whose retention period has expired. */
@@ -222,21 +317,23 @@ export async function cleanupExpiredTrashItems(
   projectPath: string,
   now = Date.now(),
 ): Promise<{ deletedCount: number }> {
-  const pp = normalizePath(projectPath)
-  const items = await readItems(pp)
-  const surviving: TrashItem[] = []
-  let deletedCount = 0
+  return withTrashLock(projectPath, async () => {
+    const pp = normalizePath(projectPath)
+    const items = await readItems(pp, { failOnReadError: true, now })
+    const surviving: TrashItem[] = []
+    let deletedCount = 0
 
-  for (const item of items) {
-    if (item.expiresAt <= now) {
-      try { await deleteFile(item.trashPath) } catch (err) { logger.warn("trash", "purge expired trashPath failed (already gone)", { trashPath: item.trashPath, error: toErrorMessage(err) }) }
-      deletedCount++
-    } else {
-      surviving.push(item)
+    for (const item of items) {
+      if (item.expiresAt <= now) {
+        try { await deleteFile(item.trashPath) } catch (err) { logger.warn("trash", "purge expired trashPath failed (already gone)", { trashPath: item.trashPath, error: toErrorMessage(err) }) }
+        deletedCount++
+      } else {
+        surviving.push(item)
+      }
     }
-  }
-  if (deletedCount > 0) await writeItems(pp, surviving)
-  return { deletedCount }
+    if (deletedCount > 0) await writeItems(pp, surviving)
+    return { deletedCount }
+  })
 }
 
 /** Days remaining before a trash item auto-expires. */
@@ -254,23 +351,27 @@ export async function permanentlyDeleteTrashItem(
   projectPath: string,
   itemId: string,
 ): Promise<void> {
-  const pp = normalizePath(projectPath)
-  const items = await readItems(pp)
-  const item = items.find((c) => c.id === itemId)
-  if (!item) throw new Error("回收站项目不存在")
-  try { await deleteFile(item.trashPath) } catch (err) { logger.warn("trash", "delete trashPath failed on permanent delete", { trashPath: item.trashPath, error: toErrorMessage(err) }) }
-  await writeItems(pp, items.filter((c) => c.id !== itemId))
+  return withTrashLock(projectPath, async () => {
+    const pp = normalizePath(projectPath)
+    const items = await readItems(pp, { failOnReadError: true })
+    const item = items.find((c) => c.id === itemId)
+    if (!item) throw new Error("回收站项目不存在")
+    try { await deleteFile(item.trashPath) } catch (err) { logger.warn("trash", "delete trashPath failed on permanent delete", { trashPath: item.trashPath, error: toErrorMessage(err) }) }
+    await writeItems(pp, items.filter((c) => c.id !== itemId))
+  })
 }
 
 /** Permanently delete every trash item. Returns the count removed. */
 export async function permanentlyDeleteAllTrashItems(
   projectPath: string,
 ): Promise<number> {
-  const pp = normalizePath(projectPath)
-  const items = await readItems(pp)
-  for (const item of items) {
-    try { await deleteFile(item.trashPath) } catch (err) { logger.warn("trash", "delete trashPath failed on clear all", { trashPath: item.trashPath, error: toErrorMessage(err) }) }
-  }
-  await writeItems(pp, [])
-  return items.length
+  return withTrashLock(projectPath, async () => {
+    const pp = normalizePath(projectPath)
+    const items = await readItems(pp, { failOnReadError: true })
+    for (const item of items) {
+      try { await deleteFile(item.trashPath) } catch (err) { logger.warn("trash", "delete trashPath failed on clear all", { trashPath: item.trashPath, error: toErrorMessage(err) }) }
+    }
+    await writeItems(pp, [])
+    return items.length
+  })
 }
