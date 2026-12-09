@@ -385,8 +385,8 @@ pub(crate) fn build_claude_cli_args(
         ]);
     }
 
-    if !model.trim().is_empty() {
-        args.extend(["--model".to_string(), model.to_string()]);
+    if let Some(validated_model) = crate::commands::cli_resolver::validate_cli_model_name(model)? {
+        args.extend(["--model".to_string(), validated_model]);
     }
     if let Some(schema) = json_schema {
         if let Ok(text) = serde_json::to_string(schema) {

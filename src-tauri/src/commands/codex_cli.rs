@@ -158,13 +158,25 @@ pub async fn do_codex_cli_detect() -> Result<DetectResult, String> {
     };
 
     let path_str = path.to_string_lossy().to_string();
-    let mut cmd = Command::new(&path);
+    let mut cmd =
+        match super::cli_resolver::build_safe_cli_command(&path, &["--version".to_string()], None) {
+            Ok(cmd) => cmd,
+            Err(error) => {
+                return Ok(DetectResult {
+                    installed: false,
+                    version: None,
+                    path: Some(path_str),
+                    model: local_config.model,
+                    error: Some(error),
+                });
+            }
+        };
     suppress_windows_console(&mut cmd);
     apply_local_cli_environment(&mut cmd);
     if let Some(path_env) = child_path_env().await {
         cmd.env("PATH", path_env);
     }
-    let output = tokio::time::timeout(Duration::from_secs(3), cmd.arg("--version").output()).await;
+    let output = tokio::time::timeout(Duration::from_secs(3), cmd.output()).await;
 
     match output {
         Ok(Ok(out)) if out.status.success() => {
@@ -257,7 +269,12 @@ pub async fn do_codex_cli_spawn<E: CodexEmitter>(
     }
 
     let codex = find_codex_command().await?;
-    let mut cmd = Command::new(&codex);
+    let codex_args = build_codex_cli_args(&model, isolate_local_config)?;
+    let mut cmd = super::cli_resolver::build_safe_cli_command(
+        &codex,
+        &codex_args,
+        Some(working_dir.as_path()),
+    )?;
     suppress_windows_console(&mut cmd);
     apply_local_cli_environment(&mut cmd);
     // Dedicated app-owned cwd instead of the app's inherited one (install dir, `/`,
@@ -269,7 +286,6 @@ pub async fn do_codex_cli_spawn<E: CodexEmitter>(
     if isolate_local_config {
         isolate_llm_api_key_env(&mut cmd);
     }
-    cmd.args(build_codex_cli_args(&model, isolate_local_config));
 
     configure_piped_isolated_cmd(&mut cmd);
 
@@ -475,7 +491,7 @@ fn codex_spawn_timeout_minutes(value: Option<u64>) -> u64 {
     )
 }
 
-fn build_codex_cli_args(model: &str, isolate_local_config: bool) -> Vec<String> {
+fn build_codex_cli_args(model: &str, isolate_local_config: bool) -> Result<Vec<String>, String> {
     let mut args = vec!["-a".to_string(), "never".to_string(), "exec".to_string()];
 
     if isolate_local_config {
@@ -492,11 +508,11 @@ fn build_codex_cli_args(model: &str, isolate_local_config: bool) -> Vec<String> 
         "read-only".to_string(),
         "--ephemeral".to_string(),
     ]);
-    if !model.trim().is_empty() {
-        args.extend(["--model".to_string(), model.to_string()]);
+    if let Some(validated_model) = crate::commands::cli_resolver::validate_cli_model_name(model)? {
+        args.extend(["--model".to_string(), validated_model]);
     }
     args.push("-".to_string());
-    args
+    Ok(args)
 }
 
 fn read_current_codex_local_config() -> LocalCliConfigInfo {
@@ -594,7 +610,7 @@ mod tests {
 
     #[test]
     fn codex_args_do_not_isolate_local_config_by_default() {
-        let args = build_codex_cli_args("gpt-5", false);
+        let args = build_codex_cli_args("gpt-5", false).unwrap();
 
         assert!(args
             .windows(3)
@@ -607,7 +623,7 @@ mod tests {
 
     #[test]
     fn codex_args_can_isolate_user_config_and_rules() {
-        let args = build_codex_cli_args("gpt-5", true);
+        let args = build_codex_cli_args("gpt-5", true).unwrap();
         let exec_pos = args.iter().position(|arg| arg == "exec").expect("exec arg");
         let ignore_config_pos = args
             .iter()
@@ -624,7 +640,7 @@ mod tests {
 
     #[test]
     fn codex_args_do_not_isolate_user_api_key_by_default() {
-        let args = build_codex_cli_args("gpt-5", false);
+        let args = build_codex_cli_args("gpt-5", false).unwrap();
 
         assert!(!args.contains(&"--ignore-user-config".to_string()));
         assert!(!args.contains(&"--ignore-rules".to_string()));
@@ -632,9 +648,17 @@ mod tests {
 
     #[test]
     fn codex_args_skip_model_flag_when_model_is_empty() {
-        let args = build_codex_cli_args("", false);
+        let args = build_codex_cli_args("", false).unwrap();
         assert!(!args.contains(&"--model".to_string()));
         assert_eq!(args.last().map(String::as_str), Some("-"));
+    }
+
+    #[test]
+    fn aud_s05_codex_args_reject_option_and_shell_injection_models() {
+        for bad in ["--sandbox", "-a", "gpt-5&calc", "gpt-5 | whoami"] {
+            let err = build_codex_cli_args(bad, true).expect_err("unsafe model must be rejected");
+            assert!(err.contains("Invalid CLI model name"), "{err}");
+        }
     }
 
     #[test]
@@ -727,7 +751,7 @@ mod w28_coverage_tests {
             assert!(removed.contains(&key.to_string()), "missing removal {key}");
         }
 
-        let args = build_codex_cli_args("   ", true);
+        let args = build_codex_cli_args("   ", true).unwrap();
         assert!(!args.contains(&"--model".to_string()));
         assert!(args.contains(&"--ignore-user-config".to_string()));
 

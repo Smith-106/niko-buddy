@@ -199,10 +199,22 @@ pub async fn do_claude_cli_detect() -> Result<DetectResult, String> {
 
     let path_str = path.to_string_lossy().to_string();
 
-    let mut cmd = Command::new(&path);
+    let mut cmd =
+        match super::cli_resolver::build_safe_cli_command(&path, &["--version".to_string()], None) {
+            Ok(cmd) => cmd,
+            Err(error) => {
+                return Ok(DetectResult {
+                    installed: false,
+                    version: None,
+                    path: Some(path_str),
+                    model: local_config.model,
+                    error: Some(error),
+                });
+            }
+        };
     suppress_windows_console(&mut cmd);
     apply_local_cli_environment(&mut cmd);
-    let output = tokio::time::timeout(Duration::from_secs(3), cmd.arg("--version").output()).await;
+    let output = tokio::time::timeout(Duration::from_secs(3), cmd.output()).await;
 
     match output {
         Ok(Ok(out)) if out.status.success() => {
@@ -377,11 +389,14 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
         Some(working_dir.as_path()),
         &local_config,
     );
-    let mut cmd = Command::new(&claude);
+    let mut cmd = super::cli_resolver::build_safe_cli_command(
+        &claude,
+        &launch_config.args,
+        Some(working_dir.as_path()),
+    )?;
     suppress_windows_console(&mut cmd);
     apply_local_cli_environment(&mut cmd);
     cmd.current_dir(&working_dir);
-    cmd.args(&launch_config.args);
 
     configure_piped_isolated_cmd(&mut cmd);
 
@@ -1603,5 +1618,25 @@ mod w28_coverage_tests {
         let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
         let locked_err = claude_cli_detect().await.err().expect("locked denies");
         assert!(!locked_err.is_empty());
+    }
+
+    #[test]
+    fn aud_s05_claude_args_reject_option_and_shell_injection_models() {
+        for bad in [
+            "--dangerously-skip-permissions",
+            "-p",
+            "sonnet & calc.exe",
+            "sonnet\n--tools=bash",
+        ] {
+            let err = build_claude_cli_args(
+                bad,
+                false,
+                None,
+                None,
+                &ClaudeCliInputMode::StreamJson,
+            )
+            .expect_err("unsafe model must be rejected");
+            assert!(err.contains("Invalid CLI model name"), "{err}");
+        }
     }
 }

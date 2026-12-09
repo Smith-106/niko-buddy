@@ -1,13 +1,94 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-#[cfg(windows)]
-use std::path::Path;
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
 #[cfg(not(windows))]
 use std::time::Duration;
+
+const MAX_CLI_MODEL_LEN: usize = 128;
+
+/// AUD-S05: Strict model identifier validation before passing `--model <value>` to external CLIs.
+/// Rejects leading `-` (CLI flag injection), whitespace, control characters, and shell/batch metacharacters.
+pub(crate) fn validate_cli_model_name(model: &str) -> Result<Option<String>, String> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > MAX_CLI_MODEL_LEN {
+        return Err(format!(
+            "Invalid CLI model name: exceeds {MAX_CLI_MODEL_LEN} characters"
+        ));
+    }
+    if trimmed.starts_with('-') {
+        return Err(
+            "Invalid CLI model name: must not start with '-' (option injection rejected)"
+                .to_string(),
+        );
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
+    {
+        return Err(
+            "Invalid CLI model name: contains unsupported or unsafe characters".to_string(),
+        );
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+/// AUD-S05: Build a `tokio::process::Command` for spawning external CLIs safely.
+/// On Windows, rejects `.ps1` scripts and unwraps npm `.cmd`/`.bat` shims directly to
+/// `node.exe <script.js>` (falling back to strict batch metacharacter rejection if non-npm).
+pub(crate) fn build_safe_cli_command(
+    program: &Path,
+    args: &[String],
+    cwd: Option<&Path>,
+) -> Result<tokio::process::Command, String> {
+    #[cfg(windows)]
+    {
+        let clean = super::mcp_stdio_windows::normalized_windows_leaf_name(
+            &program.to_string_lossy(),
+        );
+        if clean.ends_with(".ps1") {
+            return Err(format!(
+                "Refusing to execute PowerShell script CLI directly: '{}'",
+                program.display()
+            ));
+        }
+        if super::mcp_stdio_windows::is_batch_extension(program) {
+            let search_paths = super::mcp_stdio_windows::build_windows_search_paths();
+            let effective_cwd = cwd.unwrap_or_else(|| Path::new("."));
+            if let Some(unpacked) = super::mcp_stdio_windows::try_unpack_windows_npm_shim(
+                program,
+                args,
+                search_paths.as_deref(),
+                effective_cwd,
+            ) {
+                let mut cmd = tokio::process::Command::new(&unpacked.program);
+                cmd.args(&unpacked.args);
+                return Ok(cmd);
+            }
+            super::mcp_stdio_windows::reject_windows_batch_metachars(
+                &program.to_string_lossy(),
+                "CLI 批处理路径",
+            )?;
+            for (idx, arg) in args.iter().enumerate() {
+                super::mcp_stdio_windows::reject_windows_batch_metachars(
+                    arg,
+                    &format!("CLI 第 {} 个参数", idx + 1),
+                )?;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = cwd;
+
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args);
+    Ok(cmd)
+}
 
 #[cfg(not(windows))]
 const LOGIN_SHELL_PATH_TIMEOUT: Duration = Duration::from_secs(3);
@@ -145,22 +226,17 @@ fn find_windows_cli_command(command: &str, windows_candidates: &[String]) -> Opt
 
 #[cfg(windows)]
 fn find_windows_cli_command_with_env(
-    command: &str,
+    _command: &str,
     windows_candidates: &[String],
     app_data: Option<&Path>,
     user_profile: Option<&Path>,
 ) -> Option<PathBuf> {
     let npm_dir = windows_user_npm_bin_dir(app_data, user_profile)?;
-    let mut candidates = windows_candidates.to_vec();
-    let ps1_candidate = format!("{command}.ps1");
-    if !candidates
-        .iter()
-        .any(|candidate| candidate.eq_ignore_ascii_case(&ps1_candidate))
-    {
-        candidates.push(ps1_candidate);
-    }
-
-    for candidate in candidates {
+    for candidate in windows_candidates {
+        // AUD-S05: Never fall back to `.ps1` PowerShell shims.
+        if candidate.to_ascii_lowercase().ends_with(".ps1") {
+            continue;
+        }
         let path = npm_dir.join(candidate);
         if path.is_file() {
             return Some(path);
@@ -328,7 +404,7 @@ mod windows_tests {
     }
 
     #[test]
-    fn finds_windows_powershell_shim_when_cmd_is_missing() {
+    fn ignores_windows_powershell_shim_when_cmd_is_missing() {
         let root = tempdir_for_test();
         let app_data = root.join("Roaming");
         let npm_dir = app_data.join("npm");
@@ -343,7 +419,64 @@ mod windows_tests {
             None,
         );
 
-        assert_eq!(resolved, Some(shim));
+        assert_eq!(resolved, None);
+        assert!(
+            super::build_safe_cli_command(&shim, &["--version".to_string()], None).is_err(),
+            "direct .ps1 execution must be rejected"
+        );
+    }
+
+    #[test]
+    fn aud_s05_validate_cli_model_name_rejects_option_and_shell_injection() {
+        assert_eq!(super::validate_cli_model_name("").unwrap(), None);
+        assert_eq!(super::validate_cli_model_name("   ").unwrap(), None);
+        assert_eq!(
+            super::validate_cli_model_name("claude-sonnet-4-5").unwrap(),
+            Some("claude-sonnet-4-5".to_string())
+        );
+        assert_eq!(
+            super::validate_cli_model_name("openai/gpt-5.2:latest").unwrap(),
+            Some("openai/gpt-5.2:latest".to_string())
+        );
+        for bad in [
+            "--dangerously-skip-permissions",
+            "-c",
+            "gpt-5 & calc.exe",
+            "gpt-5|whoami",
+            "gpt-5\n--flag",
+            "gpt-5%PATH%",
+        ] {
+            assert!(
+                super::validate_cli_model_name(bad).is_err(),
+                "must reject unsafe model string: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn aud_s05_batch_fallback_rejects_cmd_metachars_when_not_npm_shim() {
+        let root = tempdir_for_test();
+        let custom_cmd = root.join("custom-cli.cmd");
+        std::fs::write(&custom_cmd, "@echo off\r\necho hi\r\n").unwrap();
+
+        assert!(
+            super::build_safe_cli_command(
+                &custom_cmd,
+                &["--model".to_string(), "gpt-5&calc".to_string()],
+                Some(&root),
+            )
+            .is_err(),
+            "non-npm .cmd with metacharacter arg must be rejected"
+        );
+        assert!(
+            super::build_safe_cli_command(
+                &custom_cmd,
+                &["--model".to_string(), "gpt-5".to_string()],
+                Some(&root),
+            )
+            .is_ok(),
+            "non-npm .cmd with clean args should still be allowed"
+        );
     }
 
     fn tempdir_for_test() -> PathBuf {
