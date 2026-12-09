@@ -3,7 +3,7 @@
 import type { LlmConfig } from "@/stores/wiki-store"
 import { isAzureOpenAiEndpoint } from "@/lib/azure-openai"
 import { type RequestOverrides } from "./llm-providers"
-import type { StreamThinkingDelta } from "./llm-stream-parsers"
+import { parseSseDataPayload, type StreamThinkingDelta, type StreamUsage } from "./llm-stream-parsers"
 import { defaultRegistry } from "./llm/provider-registry"
 import { isFetchNetworkError } from "./tauri-fetch"
 import {
@@ -14,7 +14,7 @@ import {
   sendRequestWithRetries,
   type SlotHandle,
 } from "./llm-request-attempt"
-import { countReasoningCharsInLine, extractReasoningTextFromLine } from "./reasoning-detector"
+import { countReasoningCharsFromExtracted, extractReasoningTextFromParsed } from "./reasoning-detector"
 import { isReasoningDisabled, isReasoningOnlyResponseError, withReasoningDisabled } from "./reasoning-retry"
 import { detectLocalCliConfig, resolveRuntimeLocalCliConfig } from "./local-cli-config"
 import { trimChatMessagesToBudget, trimChatMessagesToTokenBudget, estimateChatMessagesTokens } from "./chat-request-budget"
@@ -1030,14 +1030,7 @@ async function streamChatHeld(
       contentCharsEmitted += text.length
       onToken(text)
     }
-    const recordReasoning = (line: string) => {
-      const reasoningParts = extractReasoningTextFromLine(line)
-      for (const part of reasoningParts) {
-        callbacks.onReasoningToken?.(part)
-      }
-    }
-    const recordUsage = (line: string) => {
-      const usage = providerConfig.extractUsage?.(line)
+    const recordUsage = (usage: StreamUsage | null | undefined) => {
       if (!usage) return
       if (usage.input > 0) metricsInputTokens = usage.input
       if (usage.output > 0) metricsOutputTokens = usage.output
@@ -1050,27 +1043,30 @@ async function streamChatHeld(
       }
       callbacks.onUsage?.(usage)
     }
-    // 原生工具调用增量：不转发则 agent 的流式工具循环收不到任何工具意图。
-    const recordToolDeltas = (line: string) => {
-      const deltas = providerConfig.parseToolDelta?.(line)
-      if (!deltas || deltas.length === 0) return
-      for (const delta of deltas) callbacks.onToolCallDelta?.(delta)
-    }
-    // 思考块增量：signature 是下一轮回放的凭证，丢了就会 400
-    const recordThinkingDeltas = (line: string) => {
-      const deltas = providerConfig.parseThinkingDelta?.(line)
-      if (!deltas || deltas.length === 0) return
-      for (const delta of deltas) callbacks.onThinkingDelta?.(delta)
-    }
 
     const processSseLine = (trimmed: string) => {
-      reasoningCharsObserved += countReasoningCharsInLine(trimmed)
-      recordReasoning(trimmed)
-      const token = providerConfig.parseStream(trimmed)
+      const sse = parseSseDataPayload(trimmed)
+      const preParsed = sse.ok ? sse.value : undefined
+      const reasoningParts = sse.ok ? extractReasoningTextFromParsed(sse.value) : []
+      reasoningCharsObserved += countReasoningCharsFromExtracted(trimmed, reasoningParts)
+      for (const part of reasoningParts) callbacks.onReasoningToken?.(part)
+      const token = providerConfig.parseStream(trimmed, preParsed)
       if (token !== null) recordToken(token)
-      recordUsage(trimmed)
-      recordToolDeltas(trimmed)
-      recordThinkingDeltas(trimmed)
+      if (sse.ok) {
+        recordUsage(providerConfig.extractUsage?.(trimmed, preParsed))
+        const toolDeltas = providerConfig.parseToolDelta?.(trimmed, preParsed)
+        if (toolDeltas && toolDeltas.length > 0) {
+          for (const delta of toolDeltas) callbacks.onToolCallDelta?.(delta)
+        }
+        const thinkingDeltas = providerConfig.parseThinkingDelta?.(trimmed, preParsed)
+        if (thinkingDeltas && thinkingDeltas.length > 0) {
+          for (const delta of thinkingDeltas) callbacks.onThinkingDelta?.(delta)
+        }
+      } else if (!sse.skipped) {
+        logger.warn("LlmClient", "failed to parse SSE data payload", {
+          error: sse.error instanceof Error ? sse.error.message : String(sse.error),
+        })
+      }
     }
 
     try {

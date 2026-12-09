@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 6492,
-  "loc": 380115
+  "loc": 380094
  },
  "modules": [
   {
@@ -9915,7 +9915,7 @@
   {
    "p": "src/lib/embedding.ts",
    "s": 18,
-   "l": 1177,
+   "l": 1183,
    "r": true,
    "o": false,
    "x": false,
@@ -10478,7 +10478,7 @@
   {
    "p": "src/lib/llm-client.ts",
    "s": 18,
-   "l": 1162,
+   "l": 1158,
    "r": true,
    "o": false,
    "x": false,
@@ -10599,7 +10599,7 @@
   {
    "p": "src/lib/llm-providers-google.ts",
    "s": 18,
-   "l": 200,
+   "l": 210,
    "r": true,
    "o": false,
    "x": false,
@@ -10718,7 +10718,7 @@
   {
    "p": "src/lib/llm-stream-parsers.ts",
    "s": 18,
-   "l": 597,
+   "l": 554,
    "r": true,
    "o": false,
    "x": false,
@@ -20867,7 +20867,7 @@
   {
    "p": "src/lib/reasoning-detector.ts",
    "s": 18,
-   "l": 94,
+   "l": 104,
    "r": true,
    "o": false,
    "x": false,

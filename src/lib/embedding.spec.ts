@@ -459,7 +459,7 @@ describe("embedAllPages", () => {
 
   it("uses the file id as title when no frontmatter title exists", async () => {
     fsState.listDirectory.mockResolvedValue(wikiTree("/P"))
-    fsState.readFile.mockResolvedValue("no frontmatter here at all ".repeat(20))
+    fsState.readFile.mockImplementation(async (path: string) => `no frontmatter here for ${path} `.repeat(20))
     fetchMock.mockImplementation(async () => okJsonResponse({ data: [{ embedding: [1] }] }))
     await embedAllPages("/P", cfg())
     // both files still embedded (title fell back to id)

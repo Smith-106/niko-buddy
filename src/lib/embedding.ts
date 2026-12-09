@@ -700,33 +700,24 @@ async function mapWithConcurrency<T, R>(
  * 与 `embedPage`/`embedAllPages` 共用，保证「实际写入的行集」与「对账清单」同源，
  * 对账不会凭另一套推断去删写。
  */
+const FINGERPRINT_BATCH_FLUSH_EVERY = 25
+type FingerprintBatchSession = { index: ChunkFingerprintIndex | null; dirty: boolean; pendingPages: number }
+
 async function collectPageChunkRows(
   projectPath: string,
   pageId: string,
   title: string,
   content: string,
   cfg: EmbeddingConfig,
-  options?: { signal?: AbortSignal; offlineMode?: boolean },
+  options?: { signal?: AbortSignal; offlineMode?: boolean; fingerprintBatch?: FingerprintBatchSession },
 ): Promise<EmbedPageRows> {
-  if (!cfg.enabled || !cfg.model) {
-    return { rows: [], failedChunks: 0, dedupedChunks: 0, chunksTotal: 0 }
-  }
-
+  if (!cfg.enabled || !cfg.model) return { rows: [], failedChunks: 0, dedupedChunks: 0, chunksTotal: 0 }
   const chunks = chunkMarkdown(content, {
     targetChars: cfg.maxChunkChars ?? 1000,
     overlapChars: cfg.overlapChunkChars ?? 200,
   })
-  if (chunks.length === 0) {
-    return { rows: [], failedChunks: 0, dedupedChunks: 0, chunksTotal: 0 }
-  }
-
-  // Cross-page chunk dedup (A12): before upserting, skip any chunk whose
-  // content fingerprint already exists in the project's fingerprint index
-  // (owned by another page). This prevents the same content, ingested into
-  // multiple pages, from creating duplicate vectors that pollute retrieval.
-  // K-5: 同项目 ChunkFingerprintIndex 读-改-写经 FIFO 队列串行，避免并发丢写。
-  return withFingerprintIndexQueue(projectPath, async () => {
-    const fingerprintIndex = await ChunkFingerprintIndex.load(projectPath)
+  if (chunks.length === 0) return { rows: [], failedChunks: 0, dedupedChunks: 0, chunksTotal: 0 }
+  const runWithIndex = async (fingerprintIndex: ChunkFingerprintIndex): Promise<EmbedPageRows> => {
     fingerprintIndex.removeByPage(pageId)
 
     const rows: ChunkUpsertInput[] = []
@@ -798,9 +789,19 @@ async function collectPageChunkRows(
     } else if (hasReported) {
       lastEmbeddingError = null
     }
-    await fingerprintIndex.save(projectPath)
+    if (options?.fingerprintBatch) {
+      options.fingerprintBatch.dirty = true
+      options.fingerprintBatch.pendingPages++
+    } else {
+      await fingerprintIndex.save(projectPath)
+    }
     return { rows, failedChunks, dedupedChunks, chunksTotal: chunks.length }
-  })
+  }
+  if (options?.fingerprintBatch) {
+    options.fingerprintBatch.index ??= await ChunkFingerprintIndex.load(projectPath)
+    return runWithIndex(options.fingerprintBatch.index)
+  }
+  return withFingerprintIndexQueue(projectPath, async () => runWithIndex(await ChunkFingerprintIndex.load(projectPath)))
 }
 
 /**
@@ -992,46 +993,50 @@ export async function embedAllPages(
   const failedPageIds: string[] = []
   let aborted = false
   let done = 0
-  for (const file of mdFiles) {
-    if (options?.signal?.aborted) {
-      aborted = true
-      break
-    }
+  await withFingerprintIndexQueue(pp, async () => {
+    const fingerprintBatch: FingerprintBatchSession = { index: null, dirty: false, pendingPages: 0 }
     try {
-      const content = await readFile(file.path)
-      // 收敛 canonical frontmatter 解析（arch-risk W3）——私有 regex → parseFrontmatter
-      const { frontmatter } = parseFrontmatter(content)
-      const title = (frontmatter?.title as string | undefined)?.trim() || file.id
-      const page = await collectPageChunkRows(pp, file.id, title, content, cfg, options)
-      if (options?.signal?.aborted) {
-        aborted = true
-        break
-      }
-      if (page.failedChunks > 0) failedPageIds.push(file.id)
-      if (page.chunksTotal > 0 && page.rows.length === 0) {
-        console.warn(
-          `[Embedding] Indexed nothing for "${file.id}" — ${page.failedChunks} chunks failed, ${page.dedupedChunks} deduped. See getLastEmbeddingError().`,
-        )
-      } else if (page.rows.length > 0) {
-        for (const row of page.rows) {
-          expected.push({
-            page_id: file.id,
-            chunk_index: row.chunkIndex,
-            chunk_text: row.chunkText,
-            heading_path: row.headingPath,
-            embedding: row.embedding.map((v) => Math.fround(v)),
-          })
+      for (const file of mdFiles) {
+        if (options?.signal?.aborted) { aborted = true; break }
+        try {
+          const content = await readFile(file.path)
+          const { frontmatter } = parseFrontmatter(content)
+          const title = (frontmatter?.title as string | undefined)?.trim() || file.id
+          const page = await collectPageChunkRows(pp, file.id, title, content, cfg, { ...options, fingerprintBatch })
+          if (options?.signal?.aborted) { aborted = true; break }
+          if (page.failedChunks > 0) failedPageIds.push(file.id)
+          if (page.chunksTotal > 0 && page.rows.length === 0) {
+            console.warn(
+              `[Embedding] Indexed nothing for "${file.id}" — ${page.failedChunks} chunks failed, ${page.dedupedChunks} deduped. See getLastEmbeddingError().`,
+            )
+          } else if (page.rows.length > 0) {
+            for (const row of page.rows) {
+              expected.push({
+                page_id: file.id,
+                chunk_index: row.chunkIndex,
+                chunk_text: row.chunkText,
+                heading_path: row.headingPath,
+                embedding: row.embedding.map((v) => Math.fround(v)),
+              })
+            }
+            await vectorUpsertChunks(pp, file.id, page.rows)
+          }
+          if (fingerprintBatch.index && fingerprintBatch.pendingPages >= FINGERPRINT_BATCH_FLUSH_EVERY) {
+            await fingerprintBatch.index.save(pp)
+            fingerprintBatch.dirty = false
+            fingerprintBatch.pendingPages = 0
+          }
+        } catch (err) {
+          logger.warn("Embedding", "reconcile page embedding failed", { pageId: file.id, error: toErrorMessage(err) })
+          failedPageIds.push(file.id)
         }
-        await vectorUpsertChunks(pp, file.id, page.rows)
+        done++
+        if (onProgress) onProgress(done, mdFiles.length)
       }
-    } catch (err) {
-      // skip — individual file failure doesn't halt the batch
-      logger.warn("Embedding", "reconcile page embedding failed", { pageId: file.id, error: toErrorMessage(err) })
-      failedPageIds.push(file.id)
+    } finally {
+      if (fingerprintBatch.dirty && fingerprintBatch.index) await fingerprintBatch.index.save(pp)
     }
-    done++
-    if (onProgress) onProgress(done, mdFiles.length)
-  }
+  })
 
   if (failedPageIds.length > 0 || aborted) {
     // 清单不完整（失败页或中止批可能只是暂时不可用）→ 本批不对账，避免误删其向量。

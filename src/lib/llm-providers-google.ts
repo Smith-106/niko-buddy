@@ -3,59 +3,69 @@ import type { ChatMessage, ContentBlock, RequestOverrides, StreamUsage } from ".
 import { sanitizeToolSchema } from "./llm-providers-shared"
 import { logger, toErrorMessage } from "@/lib/utils"
 
-export function parseGoogleLine(line: string): string | null {
-  if (!line.startsWith("data: ")) return null
-  const data = line.slice(6).trim()
-  try {
-    const parsed = JSON.parse(data) as {
-      candidates: Array<{
-        content: { parts: Array<{ text?: string; thought?: boolean }> }
-      }>
-    }
-    const parts = parsed.candidates?.[0]?.content?.parts
-    if (!parts || parts.length === 0) return null
-    let out = ""
-    for (const p of parts) {
-      if (p.thought) continue
-      if (p.text) out += p.text
-    }
-    return out.length > 0 ? out : null
-  } catch (err) {
-    logger.warn("llm-providers-google", "failed to parse Google SSE line JSON", {
-      error: toErrorMessage(err),
-    })
-    return null
+export function parseGoogleLine(line: string, preParsed?: unknown): string | null {
+  let parsed: {
+    candidates?: Array<{
+      content?: { parts?: Array<{ text?: string; thought?: boolean }> }
+    }>
   }
+  if (preParsed !== undefined) {
+    parsed = preParsed as typeof parsed
+  } else {
+    if (!line.startsWith("data: ")) return null
+    const data = line.slice(6).trim()
+    try {
+      parsed = JSON.parse(data) as typeof parsed
+    } catch (err) {
+      logger.warn("llm-providers-google", "failed to parse Google SSE line JSON", {
+        error: toErrorMessage(err),
+      })
+      return null
+    }
+  }
+  const parts = parsed?.candidates?.[0]?.content?.parts
+  if (!parts || parts.length === 0) return null
+  let out = ""
+  for (const p of parts) {
+    if (p.thought) continue
+    if (p.text) out += p.text
+  }
+  return out.length > 0 ? out : null
 }
 
-export function extractGoogleUsage(line: string): StreamUsage | null {
-  if (!line.startsWith("data: ")) return null
-  const data = line.slice(6).trim()
-  try {
-    const parsed = JSON.parse(data) as {
-      usageMetadata?: {
-        promptTokenCount?: number
-        candidatesTokenCount?: number
-        thoughtsTokenCount?: number
-        /** Gemini 的 promptTokenCount 已包含缓存部分，cached 是子集。 */
-        cachedContentTokenCount?: number
-      }
+export function extractGoogleUsage(line: string, preParsed?: unknown): StreamUsage | null {
+  let parsed: {
+    usageMetadata?: {
+      promptTokenCount?: number
+      candidatesTokenCount?: number
+      thoughtsTokenCount?: number
+      /** Gemini 的 promptTokenCount 已包含缓存部分，cached 是子集。 */
+      cachedContentTokenCount?: number
     }
-    if (parsed.usageMetadata) {
-      const cached = parsed.usageMetadata.cachedContentTokenCount
-      return {
-        input: parsed.usageMetadata.promptTokenCount ?? 0,
-        output: (parsed.usageMetadata.candidatesTokenCount ?? 0) + (parsed.usageMetadata.thoughtsTokenCount ?? 0),
-        ...(typeof cached === "number" && cached > 0 ? { cachedInput: cached } : {}),
-      }
-    }
-    return null
-  } catch (err) {
-    logger.warn("llm-providers-google", "failed to parse Google SSE usage JSON", {
-      error: toErrorMessage(err),
-    })
-    return null
   }
+  if (preParsed !== undefined) {
+    parsed = preParsed as typeof parsed
+  } else {
+    if (!line.startsWith("data: ")) return null
+    const data = line.slice(6).trim()
+    try {
+      parsed = JSON.parse(data) as typeof parsed
+    } catch (err) {
+      logger.warn("llm-providers-google", "failed to parse Google SSE usage JSON", {
+        error: toErrorMessage(err),
+      })
+      return null
+    }
+  }
+  if (parsed?.usageMetadata) {
+    const cached = parsed.usageMetadata.cachedContentTokenCount
+    return {
+      input: parsed.usageMetadata.promptTokenCount ?? 0,
+      output: (parsed.usageMetadata.candidatesTokenCount ?? 0) + (parsed.usageMetadata.thoughtsTokenCount ?? 0),
+      ...(typeof cached === "number" && cached > 0 ? { cachedInput: cached } : {}),
+    }
+  }
+  return null
 }
 
 function toGoogleParts(content: string | ContentBlock[]): unknown[] {

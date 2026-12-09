@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import {
   createResponsesToolDeltaParser,
   extractOpenAiUsage,
   extractResponsesUsage,
   parseAnthropicThinkingDelta,
+  parseOpenAiLine,
+  parseOpenAiToolDelta,
+  parseSseDataPayload,
 } from "./llm-stream-parsers"
 
 /**
@@ -178,5 +181,24 @@ describe("TASK-002: extractOpenAiUsage / extractResponsesUsage 缓存字段回�
         }),
       ),
     ).toEqual({ input: 800, output: 20, cachedInput: 500 })
+  })
+
+  it("AUD-P10: parseSseDataPayload + preParsed avoids redundant JSON.parse across downstream parsers", () => {
+    const rawLine = sse({
+      choices: [{ delta: { content: "hi", tool_calls: [{ index: 0, id: "t1", function: { name: "ping", arguments: "{}" } }] } }],
+      usage: { prompt_tokens: 12, completion_tokens: 3 },
+    })
+    const parseSpy = vi.spyOn(JSON, "parse")
+    try {
+      const parsed = parseSseDataPayload(rawLine)
+      expect(parsed.ok).toBe(true)
+      const value = parsed.ok ? parsed.value : undefined
+      expect(parseOpenAiLine(rawLine, value)).toBe("hi")
+      expect(extractOpenAiUsage(rawLine, value)).toEqual({ input: 12, output: 3 })
+      expect(parseOpenAiToolDelta(rawLine, value)).toEqual([{ index: 0, id: "t1", name: "ping", arguments: "{}" }])
+      expect(parseSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      parseSpy.mockRestore()
+    }
   })
 })

@@ -112,18 +112,18 @@ export interface ProviderConfig {
   url: string
   headers: Record<string, string>
   buildBody: (messages: ChatMessage[], overrides?: RequestOverrides) => unknown
-  parseStream: (line: string) => string | null
-  extractUsage?: (line: string) => StreamUsage | null
+  parseStream: (line: string, preParsed?: unknown) => string | null
+  extractUsage?: (line: string, preParsed?: unknown) => StreamUsage | null
   /**
    * 解析流式行里的工具调用增量。缺省 = 该 provider 不回原生 tool_calls。
    * 不实现则 agent 的按流式工具循环永远收不到工具意图（正文为空即一轮空转）。
    */
-  parseToolDelta?: (line: string) => StreamToolCallDelta[] | null
+  parseToolDelta?: (line: string, preParsed?: unknown) => StreamToolCallDelta[] | null
   /**
    * 解析流式行里的思考块增量（仅 Anthropic 系）。缺省 = 该 provider 不回思考块。
    * 不实现则开 thinking 后带 tool_use 的回合拿不到 signature，下一轮请求 400。
    */
-  parseThinkingDelta?: (line: string) => StreamThinkingDelta[] | null
+  parseThinkingDelta?: (line: string, preParsed?: unknown) => StreamThinkingDelta[] | null
 }
 
 export const JSON_CONTENT_TYPE = "application/json"

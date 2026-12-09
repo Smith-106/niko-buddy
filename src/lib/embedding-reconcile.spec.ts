@@ -32,6 +32,7 @@ vi.mock("@/lib/tauri-fetch", async (importOriginal) => {
   }
 })
 
+import { ChunkFingerprintIndex } from "@/lib/chunk-fingerprint"
 import { embedAllPages, embedPage, getLastReconcileOutcome } from "./embedding"
 
 function cfg(overrides: Partial<EmbeddingConfig> = {}): EmbeddingConfig {
@@ -235,5 +236,18 @@ describe("embedAllPages 尾部对账（B4）", () => {
       false,
     )
     expect(getLastReconcileOutcome()).toBeNull()
+  })
+
+  it("AUD-P10: embedAllPages 批量复用 ChunkFingerprintIndex（仅 1 次 load 与 1 次 save）", async () => {
+    const loadSpy = vi.spyOn(ChunkFingerprintIndex, "load")
+    const saveSpy = vi.spyOn(ChunkFingerprintIndex.prototype, "save")
+    try {
+      expect(await embedAllPages("/P", cfg())).toBe(2)
+      expect(loadSpy).toHaveBeenCalledTimes(1)
+      expect(saveSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      loadSpy.mockRestore()
+      saveSpy.mockRestore()
+    }
   })
 })
