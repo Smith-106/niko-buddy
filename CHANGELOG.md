@@ -7,6 +7,24 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.42.1] - 2026-12-09
+
+> 跨平台发布门禁收口与安全补丁正式版：汇总交付因 `Release CI Gate` 阻断未产生公开资产的 `v2.42.0`（保留既有不可变 `v2.42.0` tag），并一次性清零 6 类安全漏洞、跨平台 Rust CI、无头集成测试与 Windows 桌面冒烟缺陷，使 `v2.42.0` 全栈 31 波质量治理成果正式面向用户发布。
+
+### Changed
+
+- **汇总发布 `v2.42.0` 全栈 31 波质量治理交付**：因 `v2.42.0` 在 `Release CI Gate` 阶段被跨平台 CI 与新近 `serde_json` 安全公告阻断而未产出 GitHub Release 资产（严格遵守 `RELEASING.md` 不移动或删除已推送 tag），其自 `v2.41.0` 以来累计 96 个提交的 31 波全栈质量治理（安全与凭据库加固、巨型模块拆解、MCP `2025-06-18`、检索治理与性能门控、i18n/WCAG 无障碍、TS/Rust 双栈覆盖率跃升及第 10 轮盲审 10/10 维度双精度 `>= 9.0`）随 `v2.42.1` 正式发布。
+
+### Fixed
+
+- **升级 `serde_json` 至 `1.0.157` 清零 Rust 安全公告**：消除 `serde_json 1.0.149` 命中的 `RUSTSEC-2026-0649`、`RUSTSEC-2026-0650`、`RUSTSEC-2026-0659` 三项安全通告，通过 `cargo audit`。
+- **修复 Unix/macOS 跨平台 Rust CI 与进程组终止缺陷**：
+  - `process_tree.rs`（`#[cfg(unix)]`）改用直接 POSIX `kill`/`getpgid` 替代 `Command::new("kill")`（规避 Ubuntu `procps` 缺 `--` 时的 `getopt` 解析缺陷导致误杀 CI runner），并在 `cursor_cli.rs` / `mcp_stdio.rs` 测试子进程补齐 `configure_isolated_process_group`。
+  - `agent_gate_policy.rs` 在父路径为普通文件时兼容 Unix `ErrorKind::NotADirectory`（`ENOTDIR`），保持 macOS canonical symlink 防护同时对齐 Windows 报错语义；`vectorstore_ann.rs` 将 Windows UNC 断言收归 `#[cfg(windows)]` 并补齐跨平台 POSIX 词法断言。
+  - 修复 Linux `cargo clippy --all-targets -- -D warnings` 下 3 处被 `#[cfg(windows)]` 掩盖的未使用导入（`agent_gate_policy.rs`、`file_sync.rs`、`fs.rs`）。
+- **新增仅测试期 `test-vault-stub` feature 解决无头 Linux CI 集成测试阻塞**：在无 D-Bus Secret Service 的 Ubuntu runner 上为 `tests/perf_canon_fts_regression.rs` 与 `tests/sec_path_ssrf.rs` 复用 `MemoryVault` 使 `app_lock` 走真实 `NotConfigured` 路径；生产发布构建（`cargo build --release`）绝不启用此 feature，`app_lock` 保持 fail-closed。
+- **对齐 Windows 桌面烟测与 Vitest 超时基线**：更新 `scripts/tauri-desktop-smoke.mjs` 校验严格 opt-in 遥测默认值（`aria-checked="false"`）及完整 `false -> true -> false` 落盘与重入往返；为 `scripts/eval-gov-gate.spec.mjs` 4 处 `spawnSync` 密集用例配置显式 `60s` 超时以消除 `coverage-gate` V8 插桩超时。
+
 ## [2.42.0] - 2026-12-09
 
 > 全栈 31 波质量治理里程碑正式版（自 `v2.41.0` 累计 `96` 个提交）：涵盖安全与凭据库加固、核心巨型模块拆解与依赖边界清零、MCP `2025-06-18` 协议互通、检索治理与性能基线门控、i18n / WCAG 无障碍深化、TS/Rust 双栈覆盖率跃升及全仓 158 个 Rust 文件跨平台 `clippy -D warnings` 风险清零；经第 10 轮盲审蚁群评估（`run-077`），全部 `10` 项校准共识维度在 `1dp`（`ROUND_HALF_UP`）与严格未舍入 `4dp` 口径下均 `>= 9.0`（最低 `9.0200`，算术均分 `9.2165`，加权总分 `9.2208`）。

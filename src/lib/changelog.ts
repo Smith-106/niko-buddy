@@ -15,6 +15,25 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.42.1（2026-12-09）：跨平台发布门禁与安全补丁正式版，汇总交付未产出资产的 v2.42.0 全部 31 波质量治理成果并清零 6 类 CI/安全/烟测缺陷。
+    version: "2.42.1",
+    date: "2026-12-09",
+    highlights: {
+      en: [
+        "Consolidated unreleased v2.42.0 milestone into this public release (preserving the immutable v2.42.0 tag): delivers all 31 waves of full-stack quality remediation across 96 commits since v2.41.0, including security/vault hardening, core monolith decomposition, MCP 2025-06-18 interoperability, retrieval governance, i18n/WCAG accessibility, and dual TS/Rust coverage ratchets.",
+        "Cleared Rust security advisories RUSTSEC-2026-0649, RUSTSEC-2026-0650, and RUSTSEC-2026-0659 by upgrading serde_json from 1.0.149 to 1.0.157.",
+        "Fixed cross-platform Unix and macOS Rust runtime and CI issues: replaced procps shell kill invocations in process_tree with direct POSIX kill/getpgid plus process-group isolation guards, aligned Unix ENOTDIR handling in agent_gate_policy without weakening symlink checks, scoped Windows UNC assertions in vectorstore_ann, and cleared three Windows-masked Linux clippy unused imports.",
+        "Hardened headless CI integration tests and Windows desktop smoke coverage: added a test-only test-vault-stub Cargo feature (excluded from production release builds) for headless Linux runners, updated desktop smoke Check 11 to verify strict opt-in analytics roundtrip (false to true to false), and raised explicit 60s timeouts for spawnSync-heavy eval-gov-gate tests under V8 coverage.",
+      ],
+      zh: [
+        "汇总正式发布未产出公开资产的 v2.42.0 里程碑（保留既有不可变 v2.42.0 tag）：面向用户完整交付自 v2.41.0 以来 96 个提交的 31 波全栈质量治理成果，涵盖安全与凭据库加固、核心巨型模块拆解、MCP 2025-06-18 互通、检索治理、i18n/WCAG 无障碍深化与 TS/Rust 双栈覆盖率棘轮。",
+        "将 serde_json 由 1.0.149 升级至 1.0.157，清零 RUSTSEC-2026-0649、RUSTSEC-2026-0650 与 RUSTSEC-2026-0659 三项 Rust 安全公告。",
+        "修复 Unix 与 macOS 跨平台 Rust 运行时与 CI 缺陷：process_tree 改用直接 POSIX kill/getpgid 并补齐进程组隔离护栏以规避 procps kill 解析风险，agent_gate_policy 兼容普通文件父路径 ENOTDIR 而不削弱符号链接防护，vectorstore_ann 分离 Windows UNC 断言，并清除 3 处 Linux clippy 未使用导入。",
+        "加固无头 CI 集成测试与 Windows 桌面冒烟校验：新增仅限测试期的 test-vault-stub 特性（生产发布构建绝不启用）适配无 D-Bus 的 Linux runner，更新桌面冒烟校验严格 opt-in 遥测默认关闭及 false -> true -> false 持久化往返，并为 eval-gov-gate 高负载子进程用例设置 60 秒显式超时。",
+      ],
+    },
+  },
+  {
     // 2.42.0（2026-12-09）：31 波全栈质量治理里程碑正式版（96 提交），安全/架构/MCP/RAG/i18n/A11y/覆盖率与跨平台 CI 全面收敛，第 10 轮盲审 10/10 维度双精度 >= 9.0。
     version: "2.42.0",
     date: "2026-12-09",
