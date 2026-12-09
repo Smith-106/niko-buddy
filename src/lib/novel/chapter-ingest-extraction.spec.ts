@@ -116,4 +116,13 @@ describe("chapter-ingest-extraction — extractSnapshotWithLLM", () => {
 
     await expect(extractSnapshotWithLLM(3, "正文", testLlmConfig)).rejects.toThrow("upstream socket closed")
   })
+
+  it("AUD-M06-core: 单引号脏候选经 jsonrepair 仍不满足快照契约时触发 SyntaxError 分支并 fail-closed 返回 null", async () => {
+    mocks.streamChat.mockImplementationOnce(async (_cfg: unknown, _msgs: unknown, callbacks: StreamCallbacks) => {
+      callbacks.onToken("{'summary': 123, 'unrelated': 'only'}")
+      callbacks.onDone()
+    })
+
+    await expect(extractSnapshotWithLLM(3, "正文", testLlmConfig)).resolves.toBeNull()
+  })
 })

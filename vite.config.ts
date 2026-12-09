@@ -197,11 +197,7 @@ export default defineConfig(async () => ({
         //
         // 2026-11-07 棘轮门（用户裁决，覆盖率战役收口后）：四维贴近实测值设门，锁住战役成果，
         // 任何维度回退即 exit 非零 —— 不再是「已知恒红」的战役期临时值。
-        //   实测基线（HEAD 539b6d3e，串行全量 1401 文件）：statements 99.99% / branches 97.55%
-        //   / functions 99.80% / lines 99.98%。
-        // statements 天花板是 99.99% 而非 100%：src/lib/novel/deep-chapter-review-repair.ts
-        //   L254/261-266 共 7 条为 p1-dedup-016 护栏明令禁止标注的结构性死分支，
-        //   经用户裁决接受为永久地板（见 docs/unreachable-branch-ledger.md）。
+        // 历史不可达分支登记详见 docs/unreachable-branch-ledger.md。
         // 下调仍受 58 号 C 共识约束：四维不得低于 80/75/80/80。
         statements: 99.9,
         branches: 97,

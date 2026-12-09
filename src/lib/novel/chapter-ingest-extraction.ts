@@ -387,7 +387,6 @@ ${sliceChapterForReview(chapterBody)}
     try {
       parsed = parseSnapshotJsonWithRepair(jsonText)
     } catch (error) {
-      /* v8 ignore next */
       if (error instanceof SyntaxError) {
         logger.error("Chapter Ingest", "Malformed snapshot JSON", { error: error.message })
         return null
@@ -399,9 +398,7 @@ ${sliceChapterForReview(chapterBody)}
         })
         return null
       }
-      /* v8 ignore start */
       throw error
-      /* v8 ignore stop */
     }
     const record = (parsed ?? {}) as Record<string, unknown>
     return normalizeChapterSnapshot({

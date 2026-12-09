@@ -3118,3 +3118,25 @@ describe("AUD-O07 CLI telemetry, traceRunId propagation, and structured failover
     expect(typeof last?.cache?.firstResponseMs).toBe("number")
   })
 })
+
+describe("AUD-M06-core error-branch coverage without bare v8 ignore", () => {
+  it("reports timeout when a fetch network error escapes after the 30-min total budget fires", async () => {
+    vi.useFakeTimers()
+    try {
+      const mockFetch = (() =>
+        new Promise<Response>((_resolve, reject) => {
+          setTimeout(() => reject(Object.assign(new TypeError("Failed to fetch"), { __network: true })), 31 * 60 * 1000)
+        })) as typeof fetch
+      setupHttpFetch(mockFetch)
+      const cb = makeCallbacks()
+      const p = streamChat(llmConfig(), [{ role: "user", content: "hi" }], cb)
+      await vi.advanceTimersByTimeAsync(31 * 60 * 1000 + 1_000)
+      await p
+      expect(cb.onDone).not.toHaveBeenCalled()
+      expect(cb.onError).toHaveBeenCalledTimes(1)
+      expect((cb.onError.mock.calls[0]?.[0] as Error)?.message).toContain("Request timed out after 30 min")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
