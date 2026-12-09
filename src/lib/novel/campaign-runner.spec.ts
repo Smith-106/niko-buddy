@@ -2673,4 +2673,42 @@ describe("P1-2 campaign-runner overlapped gate(n-1) || writer(n) wiring", () => 
       warnSpy.mockRestore()
     }
   })
+
+  it("AUD-R10: 串行战役被取消时 finally 仍收敛 status.json 离开 running", async () => {
+    const ac = new AbortController()
+    ac.abort()
+    await expect(
+      runAutonomousDraftCampaign({
+        projectPath: "/mock/project",
+        startChapter: 3,
+        chapterCount: 2,
+        llmConfig: mockLlmConfig,
+        signal: ac.signal,
+      }),
+    ).rejects.toThrow("批量战役已被用户取消")
+    expect(mocks.updateNovelSessionStatus).toHaveBeenCalledTimes(2)
+    const startMutator = mocks.updateNovelSessionStatus.mock.calls[0]?.[1] as (s: Record<string, unknown>) => Record<string, unknown>
+    const endMutator = mocks.updateNovelSessionStatus.mock.calls[1]?.[1] as (s: Record<string, unknown>) => Record<string, unknown>
+    expect(startMutator({ status: "idle" })).toMatchObject({ status: "running", active_step_index: 3 })
+    expect(endMutator({ status: "running" })).toMatchObject({ status: "blocked", active_step_index: 3 })
+  })
+
+  it("AUD-R10: 重叠模式战役异常抛出时 finally 仍收敛 status.json 离开 running", async () => {
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce(generatedBody("第一章正文"))
+    await expect(
+      runAutonomousDraftCampaign({
+        projectPath: "/mock/project",
+        startChapter: 5,
+        chapterCount: 1,
+        llmConfig: mockLlmConfig,
+        overlapGateWithWriter: true,
+        overlapGateEvaluator: async () => {
+          throw new Error("gate exploded")
+        },
+      }),
+    ).rejects.toThrow("gate exploded")
+    expect(mocks.updateNovelSessionStatus).toHaveBeenCalledTimes(2)
+    const endMutator = mocks.updateNovelSessionStatus.mock.calls[1]?.[1] as (s: Record<string, unknown>) => Record<string, unknown>
+    expect(endMutator({ status: "running" })).toMatchObject({ status: "blocked", active_step_index: 5 })
+  })
 })
