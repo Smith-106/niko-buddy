@@ -40,8 +40,11 @@ export function CliProbeStrip() {
     const results = await Promise.all(
       PROBES.map(async (p) => {
         try {
-          const r = await invoke<{ installed: boolean; version: string | null; error: string | null }>(p.command)
-          return [p.key, { status: r.installed ? "ok" : "err", version: r.version, error: r.error }] as const
+          const r = await invoke<{ installed?: boolean; version?: string | null; error?: string | null } | null | undefined>(p.command)
+          if (!r || typeof r !== "object" || typeof r.installed !== "boolean") {
+            return [p.key, { status: "err", version: null, error: null }] as const
+          }
+          return [p.key, { status: r.installed ? "ok" : "err", version: r.version ?? null, error: r.error ?? null }] as const
         } catch (err) {
           return [p.key, { status: "err", version: null, error: toErrorMessage(err) }] as const
         }
@@ -56,7 +59,7 @@ export function CliProbeStrip() {
   }, [run])
 
   return (
-    <div className="rounded-lg border border-border/60 bg-muted/20 p-3" data-testid="cli-probe-strip">
+    <div className="@container rounded-lg border border-border/60 bg-muted/20 p-3" data-testid="cli-probe-strip">
       <div className="flex items-center gap-2">
         <h3 className="text-sm font-semibold">{t("settings.sections.llm.cliStrip.title")}</h3>
         <button
@@ -70,17 +73,17 @@ export function CliProbeStrip() {
             : t("settings.sections.llm.cliStatus.recheck")}
         </button>
       </div>
-      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4" aria-live="polite">
+      <div className="mt-2 grid grid-cols-1 gap-2 @[340px]:grid-cols-2 @[560px]:grid-cols-4" aria-live="polite">
         {PROBES.map((p) => {
           const s = states[p.key]
           const dot = !s || s.status === "loading" ? "bg-muted-foreground" : s.status === "ok" ? "bg-success" : "bg-destructive"
           return (
-            <div key={p.key} className="rounded-md border border-border/50 px-2 py-1.5 text-xs" data-testid={`cli-probe-${p.key}`}>
+            <div key={p.key} className="min-w-0 overflow-hidden rounded-md border border-border/50 px-2 py-1.5 text-xs" data-testid={`cli-probe-${p.key}`}>
               <div className="flex items-center gap-1.5 font-medium">
-                <span className={`inline-block h-2 w-2 rounded-full ${dot}`} aria-hidden="true" />
-                {p.key}
+                <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${dot}`} aria-hidden="true" />
+                <span className="truncate">{p.key}</span>
               </div>
-              <div className="mt-0.5 truncate text-muted-foreground">
+              <div className="mt-0.5 truncate tabular-nums text-muted-foreground" title={s?.status === "ok" ? (s.version ?? "ok") : (s?.error ?? undefined)}>
                 {!s
                   ? "…"
                   : s.status === "ok"

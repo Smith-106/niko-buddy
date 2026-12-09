@@ -264,7 +264,7 @@ function DirectorHeroView({
   return (
     <div className="flex h-full flex-col items-center justify-center gap-4 p-8">
       <Rocket className="h-10 w-10 text-primary" />
-      <h2 className="text-lg font-semibold">{t("directorPanel.heroTitle")}</h2>
+      <h1 className="text-lg font-semibold">{t("directorPanel.heroTitle")}</h1>
       <p className="max-w-md text-center text-sm text-muted-foreground">{t("directorPanel.heroDesc")}</p>
       {/* J05-04/F-010：LLM 不可用时，开书管线 CTA 禁用 + 本地写作分流 */}
       {llmBlocked ? (
@@ -417,7 +417,7 @@ function DirectorRunLogSection({ runLog }: { runLog: RunLogEntry[] }) {
             <ol className="flex flex-col gap-1">
               {filteredLog.map((entry, idx) => (
                 <li key={`${entry.t}-${idx}`} data-testid="director-runlog-item" data-level={entry.level} className="flex items-center gap-2 text-xs">
-                  <span className="text-muted-foreground">[{new Date(entry.t).toLocaleTimeString()}]</span>
+                  <span className="shrink-0 tabular-nums text-muted-foreground">[{new Date(entry.t).toLocaleTimeString()}]</span>
                   <span className={entry.level === "error" ? "text-destructive" : entry.level === "success" ? "text-success-foreground" : "text-foreground"}>
                     {entry.text}
                   </span>
@@ -597,7 +597,8 @@ export function DirectorView({ projectId }: DirectorViewProps) {
   }
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-6">
+    <div className="@container subtle-scroll flex h-full flex-col gap-4 overflow-y-auto p-6">
+      <h1 className="sr-only">{t("directorPanel.title")}</h1>
       {llmBlocked && (
         <DirectorLlmBlockedBanner
           llmHealthLabel={llmHealth.label}
@@ -607,7 +608,7 @@ export function DirectorView({ projectId }: DirectorViewProps) {
           onConfigureLlm={() => setActiveView("settings")}
         />
       )}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 @[780px]:grid-cols-2">
         <DirectorIdeaCard ideaInput={ideaInput} onUpdateIdea={updateIdea} />
         <DirectorPanel
           state={persisted.state}

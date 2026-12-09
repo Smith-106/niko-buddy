@@ -16,6 +16,20 @@ export interface DetectResult {
   error: string | null
 }
 
+function normalizeDetectResult(raw: unknown, fallbackError: string): DetectResult {
+  if (!raw || typeof raw !== "object" || typeof (raw as DetectResult).installed !== "boolean") {
+    return { installed: false, version: null, path: null, error: fallbackError }
+  }
+  const r = raw as DetectResult
+  return {
+    installed: r.installed,
+    version: r.version ?? null,
+    path: r.path ?? null,
+    fallback_path: r.fallback_path ?? null,
+    error: r.error ?? null,
+  }
+}
+
 /**
  * Health-check pill for the Claude Code CLI provider. Auto-runs
  * `claude --version` on mount, with a refresh button for when the user
@@ -36,7 +50,10 @@ export function ClaudeCliStatusPill() {
       return
     }
     try {
-      const r = await invoke<DetectResult>("claude_cli_detect")
+      const r = normalizeDetectResult(
+        await invoke<DetectResult | null>("claude_cli_detect"),
+        t("settings.sections.llm.cliStatus.invalidResponse"),
+      )
       setResult(r)
       setState(r.installed ? "ok" : "err")
     } catch (e) {
@@ -146,7 +163,10 @@ export function CodexCliStatusPill() {
       return
     }
     try {
-      const r = await invoke<DetectResult>("codex_cli_detect")
+      const r = normalizeDetectResult(
+        await invoke<DetectResult | null>("codex_cli_detect"),
+        t("settings.sections.llm.cliStatus.invalidResponse"),
+      )
       setResult(r)
       setState(r.installed ? "ok" : "err")
     } catch (e) {
@@ -256,7 +276,10 @@ export function AntigravityCliStatusPill() {
       return
     }
     try {
-      const r = await invoke<DetectResult>("antigravity_cli_detect")
+      const r = normalizeDetectResult(
+        await invoke<DetectResult | null>("antigravity_cli_detect"),
+        t("settings.sections.llm.cliStatus.invalidResponse"),
+      )
       setResult(r)
       setState(r.installed ? "ok" : "err")
     } catch (e) {
@@ -363,7 +386,11 @@ export function CursorProxyStatusBadge() {
   async function refresh() {
     setState("loading")
     try {
-      const s = await getCursorProxyStatus()
+      const raw = await getCursorProxyStatus()
+      const s: CursorProxyStatusPayload =
+        raw && typeof raw === "object" && typeof raw.healthy === "boolean"
+          ? raw
+          : { healthy: false, base_url: "", managed: false, error: t("settings.sections.llm.cliStatus.invalidResponse") }
       setStatus(s)
       setState(s.healthy ? "ok" : "err")
     } catch (e) {

@@ -113,7 +113,7 @@ export function WorkbenchView() {
   )
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto p-6" data-testid="workbench-view">
+    <div className="@container subtle-scroll flex h-full flex-col overflow-y-auto p-6" data-testid="workbench-view">
       {/* 顶部状态条：项目/模式 */}
       <div className="mb-5 flex items-center justify-between rounded-lg border bg-muted/30 px-4 py-3">
         <div>
@@ -132,7 +132,7 @@ export function WorkbenchView() {
       {/* 分组模块卡片 */}
       {groups.map(({ group, cards }) => {
         const grid = (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2 @[680px]:grid-cols-3 @[960px]:grid-cols-4">
             {cards.map((card) => {
               const Icon = card.icon
               // 计划态唯一真源：planned-views 登记表（与 content-area 占位页共用），
@@ -145,14 +145,16 @@ export function WorkbenchView() {
                   disabled={planned}
                   onClick={() => setActiveView(card.view)}
                   data-workbench-card={card.view}
-                  className={`group flex flex-col items-start gap-2 rounded-lg border p-4 text-left transition-colors ${
+                  className={`soft-card group flex min-w-0 flex-col items-start gap-2 rounded-lg border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     planned
                       ? "cursor-not-allowed opacity-50"
                       : "hover:border-primary/50 hover:bg-accent/50"
                   }`}
                 >
                   <div className="flex w-full items-center justify-between">
-                    <Icon className="h-5 w-5 text-muted-foreground group-hover:text-primary" />
+                    <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors group-hover:bg-primary/10 group-hover:text-primary">
+                      <Icon className="h-5 w-5" aria-hidden="true" />
+                    </span>
                     {planned && (
                       <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
                         {t("wb.planned")}

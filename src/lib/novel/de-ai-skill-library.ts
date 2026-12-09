@@ -797,10 +797,12 @@ export async function loadDeAiSkillConfig(projectPath: string | null | undefined
   const configPath = await join(projectPath, DE_AI_SKILL_CONFIG_FILE)
   try {
     const content = await readFile(configPath)
-    try {
-      return normalizeDeAiSkillConfig(JSON.parse(content))
-    } catch {
-      throw new DeAiSkillConfigCorruptError(configPath)
+    if (content.trim()) {
+      try {
+        return normalizeDeAiSkillConfig(JSON.parse(content))
+      } catch {
+        throw new DeAiSkillConfigCorruptError(configPath)
+      }
     }
   } catch (error) {
     if (isDeAiSkillConfigCorruptError(error)) throw error

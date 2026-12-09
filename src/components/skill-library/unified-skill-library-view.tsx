@@ -388,10 +388,7 @@ export function UnifiedSkillLibrarySidebarPanel() {
   useEffect(() => {
     let cancelled = false
     setLoadError("")
-    Promise.all([
-      loadUserSkillConfig(project?.path),
-      loadDeAiSkillConfig(project?.path),
-    ])
+    Promise.all([loadUserSkillConfig(project?.path), loadDeAiSkillConfig(project?.path)])
       .then(([writingConfig, deAiConfig]) => {
         if (cancelled) return
         setEntries([
@@ -401,14 +398,13 @@ export function UnifiedSkillLibrarySidebarPanel() {
         setSkillsLoaded(true)
       })
       .catch((err) => {
-        logger.warn("UnifiedSkillLibrary", "load unified skill configs failed", { error: toErrorMessage(err) }); if (cancelled) return
+        logger.warn("UnifiedSkillLibrary", "load unified skill configs failed", { error: toErrorMessage(err) })
+        if (cancelled) return
         setEntries([])
         setSkillsLoaded(false)
         setLoadError("技能库加载失败")
       })
-    return () => {
-      cancelled = true
-    }
+    return () => { cancelled = true }
   }, [dataVersion, project?.path])
 
   const activeEntryId = useMemo(() => {
@@ -472,7 +468,7 @@ export function UnifiedSkillLibrarySidebarPanel() {
   return (
     <div data-testid="unified-skill-library-sidebar" className="flex h-full flex-col overflow-hidden">
       <div className="shrink-0 border-b px-3 py-2">
-        <h1 className="text-sm font-semibold">技能库</h1>
+        <h2 className="text-sm font-semibold">技能库</h2>
         <p className="mt-0.5 text-xs text-muted-foreground">{t("skillLibrary.unifiedHint")}</p>
       </div>
       <div className="shrink-0 border-b px-3 py-2">
@@ -481,7 +477,7 @@ export function UnifiedSkillLibrarySidebarPanel() {
           value={query} onChange={(event) => setQuery(event.target.value)}
           aria-label={t("skillLibrary.searchPlaceholder")}
           placeholder={t("skillLibrary.searchPlaceholder")}
-          className="w-full rounded-md border bg-background px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-ring"
+          className="w-full rounded-md border bg-background px-2 py-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
         <div className="mt-2 flex flex-wrap gap-1.5">
           {unifiedSkillCategories.map((item) => (

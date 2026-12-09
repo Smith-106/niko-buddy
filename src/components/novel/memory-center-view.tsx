@@ -479,9 +479,9 @@ export function MemoryCenterView() {
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between border-b px-4 py-3">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold">
-            {detailView?.title ?? t("novel.memoryCenter.nextStepTitle")}
-          </h2>
+          <h1 className="text-sm font-semibold">
+            {detailView?.title ?? t("novel.memoryCenter.title")}
+          </h1>
           <p className="mt-1 text-xs text-muted-foreground">
             {detailView?.description ?? t("novel.memoryCenter.nextStepEmpty")}
           </p>
@@ -504,7 +504,7 @@ export function MemoryCenterView() {
         )}
       </div>
 
-      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-4 py-4">
+      <div ref={scrollContainerRef} className="subtle-scroll flex-1 overflow-y-auto px-4 py-4">
         {error ? (
           <div className="mb-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
             {error}
@@ -517,11 +517,7 @@ export function MemoryCenterView() {
         ) : null}
 
         {!selectedMemoryCenterEntry ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground">
-            <FileText className="h-8 w-8 text-muted-foreground" />
-            <p>{t("novel.memoryCenter.selectPrompt")}</p>
-            <p className="text-xs">{t("novel.memoryCenter.selectHint")}</p>
-          </div>
+          <MemoryCenterEmptyState t={t} onGoToWriting={() => useWikiStore.getState().setActiveView("wiki")} />
         ) : detailView ? (
           <MemoryCenterDetailPanel
             detailView={detailView}
@@ -559,6 +555,31 @@ export function MemoryCenterView() {
         onConfirm={() => void confirmDelete()}
         t={t}
       />
+    </div>
+  )
+}
+
+function MemoryCenterEmptyState({
+  t,
+  onGoToWriting,
+}: {
+  t: (key: string, opts?: Record<string, unknown>) => string
+  onGoToWriting: () => void
+}) {
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground">
+      <FileText className="h-8 w-8 text-muted-foreground" aria-hidden="true" />
+      <p className="font-medium text-foreground/85">{t("novel.memoryCenter.selectPrompt")}</p>
+      <p className="max-w-sm text-xs">{t("novel.memoryCenter.selectHint")}</p>
+      <Button
+        size="sm"
+        variant="outline"
+        className="mt-2"
+        data-testid="memory-center-goto-writing"
+        onClick={onGoToWriting}
+      >
+        {t("novel.memoryCenter.goToWriting")}
+      </Button>
     </div>
   )
 }

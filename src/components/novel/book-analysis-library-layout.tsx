@@ -504,10 +504,10 @@ export function BookAnalysisLibraryLayout({
 
   return (
     <div className="flex h-full min-h-0 bg-muted/20">
-      <main className="flex min-w-0 flex-1 flex-col">
+      <div role="region" aria-label="拆文库" className="flex min-w-0 flex-1 flex-col">
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-background px-5 py-3">
           <div>
-            <h2 className="text-xl font-semibold">拆文库</h2>
+            <h1 className="text-xl font-semibold">拆文库</h1>
             <p className="mt-1 text-xs text-muted-foreground">{t("bookAnalysis.libraryManageHint")}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -533,7 +533,7 @@ export function BookAnalysisLibraryLayout({
                 </Button>
               </>
             )}
-            <Button onClick={onImportNovel}>
+            <Button variant={selectedBook ? "default" : "outline"} onClick={onImportNovel}>
               <Plus className="mr-2 h-4 w-4" />
               导入小说
             </Button>
@@ -593,7 +593,7 @@ export function BookAnalysisLibraryLayout({
             onSaveLibrary={onSaveDismantlingLibrary}
           />
         </div>
-      </main>
+      </div>
       <BookAnalysisActiveContext enabledStyle={state.enabledStyle} bindings={state.bindings} />
     </div>
   )

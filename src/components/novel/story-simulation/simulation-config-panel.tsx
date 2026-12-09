@@ -53,14 +53,14 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
   const selectedModeInfo = MODE_VISUAL_INFO[mode]
 
   return (
-    <div className="flex w-full min-w-0 flex-col gap-6 p-6">
+    <div className="@container flex w-full min-w-0 flex-col gap-6 p-6 pb-0">
       {/* 1. 仿真模式选择 */}
       <section className="flex flex-col gap-3">
         <h3 className="flex items-center gap-1.5 text-sm font-medium">
           {t("storySimulation.selectMode")}
           <Info className="h-3.5 w-3.5 text-muted-foreground" />
         </h3>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 @[520px]:grid-cols-2">
           {MODES.map((m) => {
             const info = MODE_VISUAL_INFO[m.mode]
             const isSelected = mode === m.mode
@@ -68,9 +68,10 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
               <button
                 key={m.mode}
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => setMode(m.mode)}
                 className={cn(
-                  "flex flex-col items-start gap-2 rounded-lg border p-3 text-left transition-all",
+                  "flex flex-col items-start gap-2 rounded-lg border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   isSelected
                     ? "border-primary bg-primary/5 ring-2 ring-primary/20"
                     : "border-border hover:border-primary/50 hover:bg-accent/30"
@@ -233,11 +234,9 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
         </p>
       </section>
 
-      {/* 7. 开始按钮 */}
-      <div className="flex justify-end pt-2">
-        <Button onClick={onStart} size="lg">
-          {t("storySimulation.startExtract")}
-        </Button>
+      {/* 7. 开始按钮（粘底可见） */}
+      <div className="sticky bottom-0 -mx-6 flex justify-end border-t bg-background px-6 py-3 elevation-1">
+        <Button onClick={onStart} size="lg">{t("storySimulation.startExtract")}</Button>
       </div>
     </div>
   )

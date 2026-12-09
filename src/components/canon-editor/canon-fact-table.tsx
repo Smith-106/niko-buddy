@@ -4,6 +4,7 @@
 // 不发起任何 IPC，不做过滤——过滤逻辑在父组件 canon-editor.tsx 中，
 // 通过 canon_query_batch 的 filter 参数下推到 Rust 侧。
 
+import { Database } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { EDGE_KIND_LABELS, type CanonEdge, type EdgeKind } from "./canon-types"
 
@@ -80,16 +81,16 @@ export function CanonFactTable({ edges, maxRevision }: CanonFactTableProps) {
     }
   }
   return (
-    <div className="rounded-lg border bg-card elevation-1">
+    <div className="rounded-lg border bg-card">
       <div className="flex items-center justify-between border-b px-4 py-3">
         <div className="text-sm font-medium">
           {t("canon.factTableTitle")}
-          <span className="ml-2 text-xs font-normal text-muted-foreground">
+          <span className="ml-2 text-xs font-normal tabular-nums text-muted-foreground">
             {t("canon.factTableEdgeCount", { count: edges.length })}
           </span>
         </div>
         <div
-          className="rounded-md border bg-muted/30 px-2 py-1 text-xs"
+          className="rounded-md border bg-muted/30 px-2 py-1 text-xs tabular-nums"
           data-testid="canon-max-revision"
         >
           {t("canon.maxRevision")}:{" "}
@@ -98,12 +99,15 @@ export function CanonFactTable({ edges, maxRevision }: CanonFactTableProps) {
           </span>
         </div>
       </div>
-      <div className="overflow-x-auto">
+      <div className="subtle-scroll max-h-[28rem] overflow-auto">
         <table className="w-full border-collapse text-sm">
-          <thead>
+          <thead className="sticky top-0 z-10 bg-card">
             <tr className="border-b text-left text-xs text-muted-foreground">
-              {COLUMNS.map((col) => (
-                <th key={col} className="whitespace-nowrap px-3 py-2 font-medium">
+              {COLUMNS.map((col, idx) => (
+                <th
+                  key={col}
+                  className={idx === 0 ? "sticky left-0 z-20 whitespace-nowrap bg-card px-3 py-2 font-medium" : "whitespace-nowrap px-3 py-2 font-medium"}
+                >
                   {columnLabel(col)}
                 </th>
               ))}
@@ -114,9 +118,10 @@ export function CanonFactTable({ edges, maxRevision }: CanonFactTableProps) {
               <tr data-testid="canon-fact-table-empty">
                 <td
                   colSpan={COLUMNS.length}
-                  className="px-3 py-6 text-center text-muted-foreground"
+                  className="px-3 py-8 text-center text-muted-foreground"
                 >
-                  {t("canon.factTableEmptyTitle")}
+                  <Database className="mx-auto mb-2 h-6 w-6 text-muted-foreground/60" aria-hidden="true" />
+                  <div className="text-sm font-medium text-foreground/80">{t("canon.factTableEmptyTitle")}</div>
                   <div className="mt-1 text-xs">{t("canon.factTableEmptyHint")}</div>
                 </td>
               </tr>
@@ -125,19 +130,19 @@ export function CanonFactTable({ edges, maxRevision }: CanonFactTableProps) {
                 <tr
                   key={edge.id}
                   data-testid={`canon-fact-row-${edge.id}`}
-                  className="border-b last:border-0 hover:bg-muted/20"
+                  className="group border-b last:border-0 hover:bg-muted/20"
                 >
-                  <td className="px-3 py-2">{edge.predicate}</td>
+                  <td className="sticky left-0 bg-card px-3 py-2 font-medium group-hover:bg-muted/20">{edge.predicate}</td>
                   <td className="px-3 py-2">{edgeKindLabel(edge.edge_kind, t)}</td>
                   <td className="whitespace-nowrap px-3 py-2">
                     <span data-testid={`canon-fact-source-${edge.id}`}>{edge.source_id}</span>
                     {" → "}
                     <span data-testid={`canon-fact-target-${edge.id}`}>{edge.target_id}</span>
                   </td>
-                  <td className="px-3 py-2" data-testid={`canon-fact-valid-at-${edge.id}`}>
+                  <td className="px-3 py-2 tabular-nums" data-testid={`canon-fact-valid-at-${edge.id}`}>
                     {formatChapter(edge.valid_at)}
                   </td>
-                  <td className="px-3 py-2" data-testid={`canon-fact-invalid-at-${edge.id}`}>
+                  <td className="px-3 py-2 tabular-nums" data-testid={`canon-fact-invalid-at-${edge.id}`}>
                     {formatChapter(edge.invalid_at)}
                   </td>
                   <td
@@ -146,14 +151,14 @@ export function CanonFactTable({ edges, maxRevision }: CanonFactTableProps) {
                   >
                     {formatKnownBy(edge.known_by)}
                   </td>
-                  <td className="px-3 py-2">{formatChapter(edge.revealed_at)}</td>
+                  <td className="px-3 py-2 tabular-nums">{formatChapter(edge.revealed_at)}</td>
                   <td
-                    className="px-3 py-2"
+                    className="px-3 py-2 tabular-nums"
                     data-testid={`canon-fact-confidence-${edge.id}`}
                   >
                     {formatConfidence(edge.confidence)}
                   </td>
-                  <td className="px-3 py-2">{formatChapter(edge.source_chapter)}</td>
+                  <td className="px-3 py-2 tabular-nums">{formatChapter(edge.source_chapter)}</td>
                   <td
                     className="px-3 py-2 font-mono text-xs"
                     title={edge.digest ?? ""}

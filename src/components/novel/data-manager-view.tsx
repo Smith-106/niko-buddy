@@ -57,6 +57,18 @@ const RISK_BADGE: Record<DataDomain["risk"], string> = {
   user: "bg-warning/15 text-warning-foreground",
 }
 
+function DomainConfirmIdPill({ id, hint }: { id: string; hint: string }) {
+  return (
+    <code
+      title={hint}
+      data-testid={`data-domain-id-${id}`}
+      className="select-all rounded border border-border/70 bg-muted/50 px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
+    >
+      {id}
+    </code>
+  )
+}
+
 export function DataManagerView() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -203,17 +215,18 @@ export function DataManagerView() {
     )
   }
 
+  const trimmedConfirm = confirmText.trim()
+  const confirmReady = trimmedConfirm === "RESET" || DATA_DOMAINS.some((d) => domainRequiresTypedConfirm(d) && d.id === trimmedConfirm)
+
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-6" data-testid="data-manager-view">
+    <div className="subtle-scroll flex h-full flex-col gap-4 overflow-y-auto p-6" data-testid="data-manager-view">
       {/* 头部：总占用 + 刷新 + 整项目重置 */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-3">
           <Database className="h-5 w-5 shrink-0 text-muted-foreground" />
           <div>
-            <h2 className="text-base font-semibold">{t("dataManager.title")}</h2>
-            <p className="text-xs text-muted-foreground">
-              {t("dataManager.total", { size: formatBytes(totalBytes) })}
-            </p>
+            <h1 className="text-base font-semibold">{t("dataManager.title")}</h1>
+            <p className="text-xs tabular-nums text-muted-foreground">{t("dataManager.total", { size: formatBytes(totalBytes) })}</p>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -221,12 +234,7 @@ export function DataManagerView() {
             {loading ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <RefreshCw className="h-4 w-4 shrink-0" />}
             <span className="ml-1">{t("dataManager.refresh")}</span>
           </Button>
-          <Button
-            variant="destructive"
-            size="sm"
-            onClick={() => void doResetAll()}
-            disabled={busyId !== null}
-          >
+          <Button variant="destructive" size="sm" onClick={() => void doResetAll()} disabled={busyId !== null}>
             {busyId === "__all__" ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <Eraser className="h-4 w-4 shrink-0" />}
             <span className="ml-1">{t("dataManager.resetAll")}</span>
           </Button>
@@ -234,14 +242,15 @@ export function DataManagerView() {
       </div>
 
       {/* 确认输入：用户域需输入 id，整项目重置需输入 RESET */}
-      <div className="flex items-center gap-2 rounded-md border border-dashed p-3">
+      <div className="flex flex-wrap items-center gap-2 rounded-md border border-dashed p-3">
         <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
-        <p className="flex-1 text-xs text-muted-foreground">{t("dataManager.confirmHint")}</p>
+        <p className="min-w-0 flex-1 text-xs text-muted-foreground">{t("dataManager.confirmHint")}</p>
         <Input
           value={confirmText}
           onChange={(e) => setConfirmText(e.target.value)}
-          aria-label={t("dataManager.confirmPlaceholder")} placeholder={t("dataManager.confirmPlaceholder")}
-          className="h-8 w-44"
+          aria-label={t("dataManager.confirmPlaceholder")}
+          placeholder={t("dataManager.confirmPlaceholder")}
+          className={`h-8 w-44 font-mono text-xs ${confirmReady ? "border-success ring-1 ring-success/40" : ""}`}
           data-testid="data-manager-confirm-input"
         />
       </div>
@@ -252,35 +261,21 @@ export function DataManagerView() {
           const s = stats[domain.id]
           const busy = busyId === domain.id
           return (
-            <div
-              key={domain.id}
-              className="flex items-center justify-between rounded-lg border p-4"
-              data-testid={`data-domain-${domain.id}`}
-            >
+            <div key={domain.id} className="flex items-center justify-between rounded-lg border p-4" data-testid={`data-domain-${domain.id}`}>
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-medium">{t(domain.labelKey)}</span>
-                  <span className={`rounded px-1.5 py-0.5 text-xs ${RISK_BADGE[domain.risk]}`}>
-                    {t(`dataManager.risk.${domain.risk}`)}
-                  </span>
+                  <span className={`rounded px-1.5 py-0.5 text-xs ${RISK_BADGE[domain.risk]}`}>{t(`dataManager.risk.${domain.risk}`)}</span>
+                  {domainRequiresTypedConfirm(domain) ? (
+                    <DomainConfirmIdPill id={domain.id} hint={t("dataManager.copyIdHint", { id: domain.id })} />
+                  ) : null}
                 </div>
                 <p className="mt-0.5 truncate text-xs text-muted-foreground">{t(domain.descKey)}</p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {s
-                    ? t("dataManager.stat", {
-                        size: formatBytes(s.totalBytes),
-                        count: s.presentPaths,
-                      })
-                    : "…"}
+                <p className="mt-1 text-xs tabular-nums text-muted-foreground">
+                  {s ? t("dataManager.stat", { size: formatBytes(s.totalBytes), count: s.presentPaths }) : "…"}
                 </p>
               </div>
-              <Button
-                variant="outline"
-                size="sm"
-                className="ml-3 shrink-0"
-                onClick={() => void doClearDomain(domain)}
-                disabled={busyId !== null || !s || s.presentPaths === 0}
-              >
+              <Button variant="outline" size="sm" className="ml-3 shrink-0" onClick={() => void doClearDomain(domain)} disabled={busyId !== null || !s || s.presentPaths === 0}>
                 {busy ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <Trash2 className="h-4 w-4 shrink-0" />}
                 <span className="ml-1">{t("dataManager.clear")}</span>
               </Button>

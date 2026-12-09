@@ -18,7 +18,7 @@
  *   `canon_auto_backup`。
  */
 
-import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from "react"
+import { useCallback, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react"
 import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
 import { useTranslation } from "react-i18next"
 import {
@@ -27,6 +27,8 @@ import {
   BadgeCheck,
   CheckCircle2,
   Download,
+  Eye,
+  EyeOff,
   FileSearch,
   History,
   KeyRound,
@@ -401,22 +403,61 @@ function BackupPassphraseCard({
   disabled: boolean
   tOr: BackupTranslateFn
 }) {
+  const [showPassphrase, setShowPassphrase] = useState(false)
+  const [capsLockOn, setCapsLockOn] = useState(false)
+
+  const syncCapsLock = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    setCapsLockOn(Boolean(e.getModifierState?.("CapsLock")))
+  }
+
   return (
     <div className="rounded-lg border p-4 space-y-2">
-      <div className="flex items-center gap-2">
-        <KeyRound className="h-4 w-4 shrink-0 text-primary" />
-        <Label htmlFor="backup-passphrase" className="font-medium">
-          {tOr("novel.backupExport.passphraseLabel", "本地口令（可选）")}
-        </Label>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <KeyRound className="h-4 w-4 shrink-0 text-primary" />
+          <Label htmlFor="backup-passphrase" className="font-medium">
+            {tOr("novel.backupExport.passphraseLabel", "本地口令（可选）")}
+          </Label>
+        </div>
+        {capsLockOn ? (
+          <span
+            role="status"
+            data-testid="backup-passphrase-capslock"
+            className="rounded bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning-foreground"
+          >
+            {tOr("novel.backupExport.capsLockOn", "大写锁定（Caps Lock）已开启")}
+          </span>
+        ) : null}
       </div>
-      <Input
-        id="backup-passphrase"
-        type="password"
-        value={passphrase}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={tOr("novel.backupExport.passphrasePlaceholder", "留空则不加密；仅用于本次操作")}
-        disabled={disabled}
-      />
+      <div className="relative">
+        <Input
+          id="backup-passphrase"
+          type={showPassphrase ? "text" : "password"}
+          value={passphrase}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={syncCapsLock}
+          onKeyUp={syncCapsLock}
+          onBlur={() => setCapsLockOn(false)}
+          placeholder={tOr("novel.backupExport.passphrasePlaceholder", "留空则不加密；仅用于本次操作")}
+          disabled={disabled}
+          className="pr-9"
+        />
+        <button
+          type="button"
+          data-testid="backup-passphrase-toggle"
+          onClick={() => setShowPassphrase((v) => !v)}
+          disabled={disabled}
+          aria-pressed={showPassphrase}
+          aria-label={
+            showPassphrase
+              ? tOr("novel.backupExport.hidePassphrase", "隐藏口令")
+              : tOr("novel.backupExport.showPassphrase", "显示口令")
+          }
+          className="absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {showPassphrase ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+        </button>
+      </div>
       <p className="text-xs text-muted-foreground">
         {tOr(
           "novel.backupExport.passphraseNote",
@@ -448,7 +489,7 @@ function BackupProgressArea({
           {progress?.stage || progress?.message || tOr("novel.backupExport.progressWorking", "处理中...")}
         </span>
         {progress && progress.total > 0 ? (
-          <span className="shrink-0 font-mono text-xs">
+          <span className="shrink-0 font-mono text-xs tabular-nums">
             {progress.current}/{progress.total} ({percent}%)
           </span>
         ) : null}
@@ -462,7 +503,7 @@ function BackupProgressArea({
           aria-valuemax={progress.total}
           aria-valuenow={progress.current}
         >
-          <div className="h-full bg-primary transition-all" style={{ width: `${percent}%` }} />
+          <div className="h-full bg-primary transition-[width] duration-200" style={{ width: `${percent}%` }} />
         </div>
       ) : null}
       <Button
@@ -513,15 +554,15 @@ function ExportBackupCard({
         <h3 className="font-medium">{tOr("novel.backupExport.exportTitle", "导出项目备份包")}</h3>
       </div>
       {projectPath ? (
-        <div className="rounded-md border bg-muted/20 p-3 space-y-2 text-xs" data-testid="backup-scope-inventory">
+        <div className="@container rounded-md border bg-muted/20 p-3 space-y-2 text-xs" data-testid="backup-scope-inventory">
           <p className="font-medium text-foreground">
             {tOr("novel.backupExport.scopeTitle", "本次备份包含的项目内容")}
           </p>
-          <div className="grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-4 text-muted-foreground">
+          <div className="grid grid-cols-1 gap-x-4 gap-y-1 @[340px]:grid-cols-2 @[620px]:grid-cols-4 text-muted-foreground">
             {scopeRows.map(([key, label, count]) => (
-              <div key={key} className="flex items-center justify-between gap-2" data-testid={`backup-scope-${key}`}>
+              <div key={key} className="flex min-w-0 items-center justify-between gap-2" data-testid={`backup-scope-${key}`}>
                 <span className="truncate">{label}</span>
-                <span className="shrink-0 font-mono text-foreground">{count}</span>
+                <span className="shrink-0 font-mono tabular-nums text-foreground">{count}</span>
               </div>
             ))}
           </div>
@@ -966,11 +1007,12 @@ export function BackupExportView() {
     // 自身必须持滚动：内容（口令卡 + 进度 + 5 张操作卡 + 云端备份 + 快照时间线）
     // 实测 1962px > 720px 视口，缺 overflow-y-auto 时整块被裁剪且鼠标滚轮会去滚
     // document（落到外壳泄露出来的 200px 上），用户观感『不能滚动』。
-    <div className="h-full space-y-6 overflow-y-auto p-6" data-testid="backup-export-view">
+    <div className="subtle-scroll h-full overflow-y-auto p-6" data-testid="backup-export-view">
+      <div className="mx-auto max-w-5xl space-y-6">
       <div>
-        <h2 className="text-xl font-semibold">
+        <h1 className="text-xl font-semibold">
           {tOr("novel.backupExport.title", "项目备份与恢复")}
-        </h2>
+        </h1>
         <p className="mt-1 text-sm text-muted-foreground">
           {tOr(
             "novel.backupExport.description",
@@ -1059,6 +1101,7 @@ export function BackupExportView() {
           <SnapshotTimeline projectPath={projectPath} />
         </div>
       ) : null}
+      </div>
     </div>
   )
 }

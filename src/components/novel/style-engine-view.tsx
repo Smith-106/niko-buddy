@@ -333,7 +333,7 @@ function StyleEnginePresetSplitView({
           })}
         </ul>
       </aside>
-      <main className="flex-1 overflow-y-auto p-6">
+      <div role="region" aria-label={t("novel.styleEngine.previewTitle", { name: selected.name })} className="subtle-scroll flex-1 overflow-y-auto p-6">
         <div data-testid="style-preview" className="w-full min-w-0 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-sm font-medium">
@@ -358,7 +358,7 @@ function StyleEnginePresetSplitView({
             </div>
           ) : null}
         </div>
-      </main>
+      </div>
     </div>
   )
 }

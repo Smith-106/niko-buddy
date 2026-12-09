@@ -154,7 +154,7 @@ export function CanonFactsKnownByPanel({
         <label className="flex flex-col gap-1 text-sm">
           <span className="text-xs text-muted-foreground">{t("canon.factsPanel.povLabel")}</span>
           <select
-            className="h-8 min-w-44 rounded-md border bg-background px-2 text-sm outline-none focus:ring-2 focus:ring-ring"
+            className="h-8 min-w-44 rounded-md border bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
             value={pov}
             onChange={(e) => handlePovChange(e.target.value)}
             data-testid="canon-facts-pov"
@@ -172,7 +172,7 @@ export function CanonFactsKnownByPanel({
           <span className="text-xs text-muted-foreground">{t("canon.factsPanel.chapterLabel")}</span>
           <input
             type="number"
-            className="h-8 w-32 rounded-md border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring"
+            className="h-8 w-44 rounded-md border bg-background px-3 text-sm tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring"
             placeholder={t("canon.factsPanel.chapterPlaceholder")}
             value={atChapter}
             onChange={(e) => handleChapterChange(e.target.value)}

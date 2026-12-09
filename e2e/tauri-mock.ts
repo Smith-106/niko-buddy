@@ -49,7 +49,8 @@ export const MOCK_INIT = `
         "plugin:path|join", "plugin:event|listen", "plugin:event|unlisten",
         "plugin:dialog|open", "fs_pick_open", "fs_pick_save", "open_project", "list_directory", "read_file",
         "write_file", "write_file_atomic", "file_exists", "create_directory",
-        "claude_cli_spawn",
+        "claude_cli_spawn", "claude_cli_detect", "codex_cli_detect", "cursor_cli_detect",
+        "antigravity_cli_detect", "cursor_proxy_status",
       ])
       if (!UNHANDLED.has(cmd)) console.log("UNHANDLED_CMD", cmd)
       switch (cmd) {
@@ -448,6 +449,16 @@ export const MOCK_INIT = `
             dbPath: ((args && args.projectPath) || "") + "/.niko-buddy/wiki-fts.sqlite",
             updatedAt: 0,
           };
+        case "claude_cli_detect":
+          return { installed: true, version: "2.1.0 (mock)", path: "C:/mock/bin/claude", error: null };
+        case "codex_cli_detect":
+          return { installed: false, version: null, path: null, error: "未检测到 codex（模拟环境）" };
+        case "cursor_cli_detect":
+          return { installed: false, version: null, path: null, error: "未检测到 cursor（模拟环境）" };
+        case "antigravity_cli_detect":
+          return { installed: true, version: "1.5.0 (mock)", path: "C:/mock/bin/agy", fallback_path: null, error: null };
+        case "cursor_proxy_status":
+          return { healthy: false, base_url: "http://127.0.0.1:8765", managed: false, error: "未启动（模拟环境）" };
         default: return null;
       }
     }

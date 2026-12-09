@@ -596,21 +596,20 @@ function CanonBrowseView({
 }) {
   return (
     <div
-      className={className ?? "h-full overflow-auto bg-background p-6"}
+      className={className ?? "subtle-scroll h-full overflow-auto bg-background p-6"}
       data-testid="canon-editor-root"
     >
       <div className="w-full min-w-0 space-y-5">
-        <header className="rounded-lg border bg-card p-5 elevation-1">
-          <div className="flex items-center justify-between gap-3">
-            <h1 className="text-xl font-semibold" data-testid="canon-editor-title">
-              {t("canon.title")}
-              <span className="ml-2 text-sm font-normal text-muted-foreground">{t("canon.browseMode")}</span>
-              <span className="sr-only">Canon</span>
+        <header className="rounded-lg border bg-card p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h1 className="flex flex-wrap items-baseline gap-2 text-xl font-semibold" data-testid="canon-editor-title">
+              <span>{t("canon.title")}</span>
+              <span className="text-sm font-normal text-muted-foreground">{t("canon.browseMode")}</span>
             </h1>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                className="h-8 rounded-md border bg-background px-3 text-sm transition-colors hover:bg-muted"
+                className="h-8 rounded-md border bg-background px-3 text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={onEnterRules}
                 data-testid="canon-enter-rules"
               >
@@ -618,7 +617,7 @@ function CanonBrowseView({
               </button>
               <button
                 type="button"
-                className="h-8 rounded-md border bg-background px-3 text-sm transition-colors hover:bg-muted"
+                className="h-8 rounded-md border bg-background px-3 text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={onEnterCorrect}
                 data-testid="canon-enter-correct"
               >

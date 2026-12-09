@@ -115,8 +115,8 @@ test.describe("面板滚动与布局回归", () => {
     expect(pack.overflowY).toBe("auto")
     expect(pack.h).toBeLessThanOrEqual(Math.round(viewportH * 0.38) + 2)
 
-    // 修复前 main 被挤到约 40px；它必须重新拿到可观高度且真的能滚
-    const main = page.locator('[data-testid="writing-skill-library-view"] main')
+    // 修复前正文滚动区被挤到约 40px；它必须重新拿到可观高度且真的能滚
+    const main = page.locator('[data-testid="writing-skill-library-main"]')
     const mainGeo = await main.evaluate((node) => ({
       clientH: node.clientHeight,
       scrollH: node.scrollHeight,

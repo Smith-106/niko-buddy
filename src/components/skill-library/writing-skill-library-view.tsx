@@ -595,7 +595,12 @@ export function WritingSkillLibraryView() {
         <p className="mt-1 text-sm text-muted-foreground">{t("skillLibrary.writingEditHint")}</p>
         {!project ? <p className="mt-1 text-sm text-destructive">请先打开项目</p> : null}
       </div>
-      <main className="min-h-0 flex-1 overflow-y-auto p-5">
+      <div
+        role="region"
+        aria-label={t("skillLibrary.writingSkill")}
+        data-testid="writing-skill-library-main"
+        className="subtle-scroll min-h-0 flex-1 overflow-y-auto p-5"
+      >
         {loadError ? (
           <div className="rounded-md border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">{loadError}</div>
         ) : !selectedSkill ? (
@@ -621,7 +626,7 @@ export function WritingSkillLibraryView() {
             onSaveSkill={() => void crud.handleSaveSkill()}
           />
         )}
-      </main>
+      </div>
       <WritingSkillMdPanel
         open={mdPanelOpen} hasSelectedSkill={Boolean(selectedSkill)} previewMarkdown={mdPreview.markdown}
         previewError={mdPreview.error} pasteMarkdown={pasteMarkdown} canImport={Boolean(config && project)} saving={saving}

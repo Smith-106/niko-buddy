@@ -25,7 +25,7 @@ import { PromptRegistryPanel } from "./prompt-registry-panel"
 import { SkillPromptCoveragePanel } from "./skill-prompt-coverage-panel"
 import { WorkflowTemplatePanel } from "./workflow-template-panel"
 import { useTranslation } from "react-i18next"
-import { AlertTriangle, Download, Eye, FileSearch, RefreshCw, Wrench } from "lucide-react"
+import { AlertTriangle, ChevronRight, Download, Eye, FileSearch, RefreshCw, Wrench } from "lucide-react"
 import { ask } from "@tauri-apps/plugin-dialog"
 import { pickSave, writeFileAtomic } from "@/commands/fs"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -69,6 +69,14 @@ const HISTORY_STATUS_ZH: Record<ExportHistoryViewEntry["status"], string> = {
   output_missing: "产物缺失",
   partially_available: "部分可用",
   invalid: "记录损坏",
+}
+
+function formatLocalTimestamp(iso: string): string {
+  const parsed = Date.parse(iso)
+  if (Number.isNaN(parsed)) return iso
+  const d = new Date(parsed)
+  const pad2 = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
 }
 
 function statusBadgeClass(status: HealthStatus): string {
@@ -154,7 +162,9 @@ function HealthItemRow({
       {expanded ? (
         <div id={panelId} role="region" aria-label={`${item.objectName}详情`} className="mt-1 space-y-0.5 text-xs text-muted-foreground">
           <p data-testid={`health-evidence-${item.id}`}>证据来源：{item.evidenceSource}</p>
-          <p>检测时间：{item.checkedAt}</p>
+          <p className="tabular-nums">
+            检测时间：<time dateTime={item.checkedAt} title={item.checkedAt}>{formatLocalTimestamp(item.checkedAt)}</time>
+          </p>
           {item.errorCode ? (
             <p data-testid={`health-error-${item.id}`}>错误码：{item.errorCode}</p>
           ) : null}
@@ -248,8 +258,8 @@ function HistoryViewSection({ historyView }: { historyView: ExportHistoryViewEnt
                 {open ? "收起" : "溯源"}
               </button>
             </div>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              导出于 {v.entry.exportedAt} · {v.entry.pages} 页
+            <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
+              导出于 <time dateTime={v.entry.exportedAt} title={v.entry.exportedAt}>{formatLocalTimestamp(v.entry.exportedAt)}</time> · {v.entry.pages} 页
             </p>
             {open ? (
               <div id={`history-provenance-${v.entry.id}`} role="region" aria-label={`${v.entry.chapterTitle}溯源`} data-testid={`export-provenance-${v.entry.id}`} className="mt-1 space-y-0.5 text-xs text-muted-foreground">
@@ -387,25 +397,26 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
   ).map((status) => ({ status, items: report.items.filter((i) => i.status === status) }))
 
   return (
-    <section data-testid="diagnostics-center" className="flex flex-col gap-3 p-4">
+    <section data-testid="diagnostics-center" className="subtle-scroll flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-4">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold text-foreground">诊断中心</h2>
+        <h1 className="text-lg font-semibold text-foreground">诊断中心</h1>
         <button
           type="button"
           data-testid="diagnostics-recheck"
           disabled={props.loading}
           onClick={props.onRecheck}
-          className="flex shrink-0 items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex shrink-0 items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <RefreshCw className="h-3 w-3" />
+          <RefreshCw className={`h-3 w-3 ${props.loading ? "animate-spin" : ""}`} />
           {props.loading ? "检测中…" : "重新检测"}
         </button>
       </div>
       <p
         data-testid="diagnostics-overall"
-        className={`rounded-md px-3 py-2 text-sm font-medium ${statusBadgeClass(report.overall)}`}
+        className={`rounded-md px-3 py-2 text-sm font-medium tabular-nums ${statusBadgeClass(report.overall)}`}
       >
-        总体{HEALTH_STATUS_ZH[report.overall]} · {report.items.length} 项 · {report.checkedAt}
+        总体{HEALTH_STATUS_ZH[report.overall]} · {report.items.length} 项 ·{" "}
+        <time dateTime={report.checkedAt} title={report.checkedAt}>{formatLocalTimestamp(report.checkedAt)}</time>
       </p>
       {props.recheckError ? (
         <div
@@ -419,15 +430,7 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
       ) : null}
       {/* KB/记忆健康 6 指标（GOV-OBS-01）：数据源 collectKbMetricsLive，缺源显式 N/A，
           绝不伪造数值。metrics 缺省（未拿到项目路径/未装载）→ 不渲染，避免假面板。 */}
-      {props.kbMetrics ? (
-        <>
-          <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
-            <FileSearch className="h-4 w-4" />
-            知识库与记忆健康（6 指标）
-          </h3>
-          <KbHealthView metrics={props.kbMetrics} />
-        </>
-      ) : null}
+      {props.kbMetrics ? <KbHealthView metrics={props.kbMetrics} /> : null}
       {props.recoverNote ? (
         <p data-testid="recover-note" role="status" className="flex items-center gap-1 text-xs text-foreground">
           {props.recoverNote}
@@ -470,9 +473,16 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
         诊断数据仅保存在本地，不会自动上传；删除项目、覆盖正文等危险操作不在此执行。
       </p>
       {/* 只读审计区（默认折叠）：健康/恢复/导出仍是首屏主角，审计不抢首屏。 */}
-      <details data-testid="diagnostics-audit-section" className="rounded-md border border-border px-3 py-2">
-        <summary className="cursor-pointer text-xs font-medium text-foreground">
-          只读审计（提示词 / 方法论 / 模板 / 技能覆盖 / 叙事结构 / 设置盘点）
+      <details
+        data-testid="diagnostics-audit-section"
+        className="group/audit rounded-md border border-border px-3 py-2"
+      >
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-foreground [&::-webkit-details-marker]:hidden">
+          <ChevronRight
+            className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-open/audit:rotate-90 motion-reduce:transition-none"
+            aria-hidden="true"
+          />
+          <span>只读审计（提示词 / 方法论 / 模板 / 技能覆盖 / 叙事结构 / 设置盘点）</span>
         </summary>
         <div className="mt-3 space-y-4">
           <PromptRegistryPanel projectPath={report.projectPath} />

@@ -525,15 +525,15 @@ function renderSettingsSectionBody(active: CategoryId, draft: SettingsDraft, set
 function SettingsNavSidebar({ active, onSelect }: { active: CategoryId; onSelect: (id: CategoryId) => void }) {
   const { t } = useTranslation()
   return (
-    <aside className="flex w-56 shrink-0 flex-col border-r bg-muted/30">
-      <div className="flex items-center gap-1.5 px-4 pb-2 pt-4 text-xs font-semibold uppercase tracking-wider">
+    <aside className="flex max-h-44 shrink-0 flex-col border-b bg-muted/30 md:max-h-none md:w-60 md:border-b-0 md:border-r">
+      <div className="flex items-center gap-1.5 px-4 pb-2 pt-3 md:pt-4 text-xs font-semibold uppercase tracking-wider">
         <PanelHeaderWithHelp
           title={t("settings.title")}
           helpKey="settings"
           className="cursor-pointer text-muted-foreground transition-colors hover:text-primary"
         />
       </div>
-      <nav aria-label={t("settings.title")} className="flex-1 overflow-y-auto px-2 pb-3">
+      <nav aria-label={t("settings.title")} className="subtle-scroll flex-1 overflow-y-auto px-2 pb-3">
         {SETTINGS_NAV_GROUPS.map((group) => {
           const headingId = `settings-nav-group-${group.id}`
           return (
@@ -591,7 +591,7 @@ function SettingsSaveFooter(props: {
   const { saveMode, activeDomain, activeDirty, otherDirty, saved, saving, onSave } = props
   if (saveMode === "auto") {
     return (
-      <div className="shrink-0 border-t bg-background/80 backdrop-blur px-8 py-3">
+      <div className="shrink-0 border-t bg-background px-4 py-3 elevation-1 md:px-8">
         <p className="text-xs text-muted-foreground" data-testid="settings-autosave-hint">
           {t("settings.autoSaveHint")}
         </p>
@@ -600,7 +600,7 @@ function SettingsSaveFooter(props: {
   }
   if (saveMode !== "draft") return null
   return (
-    <div className="shrink-0 border-t bg-background/80 backdrop-blur px-8 py-3">
+    <div className="shrink-0 border-t bg-background px-4 py-3 elevation-1 md:px-8">
       <div className="flex w-full min-w-0 items-center justify-between gap-4">
         <div className="min-w-0 space-y-0.5" role="status" aria-live="polite">
           <p className={`text-xs ${activeDirty && !saved ? "font-medium text-foreground" : "text-muted-foreground"}`}>
@@ -743,10 +743,10 @@ export function SettingsView() {
   const body = useMemo(() => renderSettingsSectionBody(active, draft, setDraft), [active, draft, setDraft])
 
   return (
-    <div className="flex h-full overflow-hidden">
+    <div className="flex h-full flex-col overflow-hidden md:flex-row">
       <SettingsNavSidebar active={active} onSelect={setActive} />
-      <div className="flex flex-1 flex-col overflow-hidden">
-        <div tabIndex={0} className="flex-1 overflow-y-auto px-8 py-6 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div tabIndex={0} className="subtle-scroll flex-1 overflow-y-auto px-4 py-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:px-8 md:py-6">
           <div className="w-full min-w-0">{body}</div>
         </div>
         <SettingsSaveFooter

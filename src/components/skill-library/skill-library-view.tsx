@@ -139,7 +139,7 @@ export function SkillLibrarySidebarPanel() {
   return (
     <div data-testid="skill-library-sidebar" className="flex h-full flex-col overflow-hidden">
       <div className="shrink-0 border-b px-3 py-2">
-        <h1 className="text-sm font-semibold">技能库</h1>
+        <h2 className="text-sm font-semibold">技能库</h2>
         <p className="mt-0.5 text-xs text-muted-foreground">{t("skillLibrary.manageHint")}</p>
       </div>
 
@@ -422,7 +422,7 @@ export function SkillLibraryView() {
         {!project ? <p className="mt-1 text-sm text-destructive">请先打开项目</p> : null}
       </div>
 
-      <main className="min-h-0 flex-1 overflow-y-auto p-5">
+      <div role="region" aria-label={t("skillLibrary.deaiSkill")} className="subtle-scroll min-h-0 flex-1 overflow-y-auto p-5">
         {loadError ? (
           <div className="w-full min-w-0 rounded-lg border border-destructive/30 bg-destructive/5 p-4">
             <div className="text-sm font-medium text-foreground">{loadError}</div>
@@ -606,7 +606,7 @@ export function SkillLibraryView() {
             </div>
           </div>
         )}
-      </main>
+      </div>
     </div>
   )
 }
