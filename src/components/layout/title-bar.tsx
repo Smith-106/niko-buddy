@@ -217,13 +217,12 @@ export function TitleBar({
         type="button"
         onClick={() => onOpenCommandPalette?.()}
         data-testid="command-palette-trigger"
-        aria-label={t("commandPalette.placeholder", { defaultValue: "搜索章节与功能" })}
         title={t("commandPalette.hint", { defaultValue: "Ctrl/⌘+K 打开命令面板" })}
         className="soft-button flex h-7 shrink-0 items-center gap-2 rounded-xl border border-border/70 px-2 text-muted-foreground hover:bg-accent/60 hover:text-foreground lg:px-2.5"
       >
-        <Search className="h-3.5 w-3.5 shrink-0" />
-        <span className="hidden text-xs lg:inline">{t("commandPalette.placeholder", { defaultValue: "搜索章节与功能" })}</span>
-        <kbd aria-hidden="true" className="hidden shrink-0 rounded border border-border px-1 text-xs lg:inline">{isMac ? "⌘ K" : "Ctrl K"}</kbd>
+        <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span className="sr-only text-xs lg:not-sr-only">{t("commandPalette.placeholder", { defaultValue: "搜索章节与功能" })}</span>
+        <kbd className="hidden shrink-0 rounded border border-border px-1 text-xs lg:inline">{isMac ? "⌘ K" : "Ctrl K"}</kbd>
       </button>
       <div className="flex-1" />
       {/* 中：主题 / 专注 / 字号快捷入口 */}
