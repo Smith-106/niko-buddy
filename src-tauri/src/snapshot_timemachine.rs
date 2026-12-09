@@ -558,22 +558,55 @@ fn do_restore_atomic(
 
     static SNAP_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
+    let started = std::time::Instant::now();
+    log::info!(
+        "[snapshot_timemachine] restore start: snapshot_id={}, targets={}",
+        snapshot_id,
+        targets.len()
+    );
     let mut tracker = AtomicRestoreTracker::default();
 
     for (source, target) in &targets {
         if let Err(reason) =
             tracker.apply_target(&canonical_root, source, target, pid, &SNAP_TMP_SEQ)
         {
-            tracker.rollback();
+            let rollback_failures = tracker.rollback();
+            if rollback_failures.is_empty() {
+                log::warn!(
+                    "[snapshot_timemachine] restore aborted at {} (rolled back cleanly in {}ms): {}",
+                    target.display(),
+                    started.elapsed().as_millis(),
+                    reason
+                );
+                return Err(format!(
+                    "restore aborted at {}: {} (rolled back)",
+                    target.to_string_lossy(),
+                    reason
+                ));
+            }
+            log::error!(
+                "[snapshot_timemachine] restore aborted at {} with partial rollback failure ({} backups preserved): {}; rollback_errors={:?}",
+                target.display(),
+                rollback_failures.len(),
+                reason,
+                rollback_failures
+            );
             return Err(format!(
-                "restore aborted at {}: {} (rolled back)",
+                "restore aborted at {}: {} (partial rollback failed: {}; .bak preserved)",
                 target.to_string_lossy(),
-                reason
+                reason,
+                rollback_failures.join("; ")
             ));
         }
     }
 
     tracker.cleanup_staging();
+    log::info!(
+        "[snapshot_timemachine] restore complete: snapshot_id={}, restored={}, elapsed_ms={}",
+        snapshot_id,
+        tracker.restored.len(),
+        started.elapsed().as_millis()
+    );
 
     Ok(RestoreOutcome {
         snapshot_id: snapshot_id.to_string(),
@@ -654,29 +687,92 @@ impl AtomicRestoreTracker {
         Ok(())
     }
 
-    fn rollback(&self) {
-        // 逆序还原已覆盖的文件，并逆序清理此前不存在而本次新建的目标文件。
+    fn rollback(&self) -> Vec<String> {
+        // 逆序还原已覆盖的文件，并逆序清理此前不存在而本次新建的目标文件；
+        // 任一文件还原失败时必须保留对应 `.bak` 备份并返回详细失败清单（严禁静默删除原件）。
+        let mut failures: Vec<String> = Vec::new();
+        let mut preserved_backups: std::collections::HashSet<PathBuf> =
+            std::collections::HashSet::new();
+
         for (path, backup) in self.staged.iter().rev() {
-            if is_safe_regular_file(backup) {
-                crate::commands::file_sync::mark_app_write_path(path);
-                let _ = std::fs::rename(backup, path);
-                crate::commands::file_sync::mark_app_write_path(path);
+            if !is_safe_regular_file(backup) {
+                let msg = format!(
+                    "backup missing or unsafe for {}: {}",
+                    path.display(),
+                    backup.display()
+                );
+                log::error!("[snapshot_timemachine] rollback error: {msg}");
+                failures.push(msg);
+                continue;
+            }
+            crate::commands::file_sync::mark_app_write_path(path);
+            match std::fs::rename(backup, path) {
+                Ok(()) => {
+                    crate::commands::file_sync::mark_app_write_path(path);
+                }
+                Err(e) => {
+                    crate::commands::file_sync::mark_app_write_path(path);
+                    log::error!(
+                        "[snapshot_timemachine] rollback rename failed ({} -> {}): {e}; preserving backup",
+                        backup.display(),
+                        path.display()
+                    );
+                    preserved_backups.insert(backup.clone());
+                    failures.push(format!(
+                        "restore {} from {} failed: {e}",
+                        path.display(),
+                        backup.display()
+                    ));
+                }
             }
         }
         for path in self.created_targets.iter().rev() {
             crate::commands::file_sync::mark_app_write_path(path);
-            let _ = std::fs::remove_file(path);
+            if let Err(e) = std::fs::remove_file(path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::error!(
+                        "[snapshot_timemachine] rollback remove created target failed ({}): {e}",
+                        path.display()
+                    );
+                    failures.push(format!(
+                        "remove created target {} failed: {e}",
+                        path.display()
+                    ));
+                }
+            }
             crate::commands::file_sync::mark_app_write_path(path);
         }
-        self.cleanup_staging();
+        self.cleanup_staging_preserving(&preserved_backups);
+        failures
     }
 
     fn cleanup_staging(&self) {
+        self.cleanup_staging_preserving(&std::collections::HashSet::new());
+    }
+
+    fn cleanup_staging_preserving(&self, preserved_backups: &std::collections::HashSet<PathBuf>) {
         for (_, backup) in &self.staged {
-            let _ = std::fs::remove_file(backup);
+            if preserved_backups.contains(backup) {
+                continue;
+            }
+            if let Err(e) = std::fs::remove_file(backup) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!(
+                        "[snapshot_timemachine] cleanup backup failed ({}): {e}",
+                        backup.display()
+                    );
+                }
+            }
         }
         for tmp in &self.created_tmps {
-            let _ = std::fs::remove_file(tmp);
+            if let Err(e) = std::fs::remove_file(tmp) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!(
+                        "[snapshot_timemachine] cleanup tmp failed ({}): {e}",
+                        tmp.display()
+                    );
+                }
+            }
         }
     }
 }
@@ -1158,6 +1254,42 @@ pub mod snapshot {
             })
             .expect_err("unregistered snapshot_restore_atomic must fail fs_scope");
             assert!(err_rest.contains("FS_SCOPE_DENIED"), "got: {err_rest}");
+        }
+
+        #[test]
+        fn rollback_preserves_backup_and_reports_failure_when_rename_fails() {
+            let t = fixture("rollback-preserve-bak");
+            let target_dir_blocking_rename = t.root.join(".novel").join("blocked-target");
+            std::fs::create_dir_all(&target_dir_blocking_rename).expect("mkdir target");
+            std::fs::write(target_dir_blocking_rename.join("sentinel.txt"), "keep")
+                .expect("write sentinel");
+
+            let backup = t.root.join(".novel").join(".nb-snap-test.bak");
+            let tmp = t.root.join(".novel").join(".nb-snap-test.tmp");
+            std::fs::write(&backup, "original-bytes").expect("write bak");
+            std::fs::write(&tmp, "staged-tmp").expect("write tmp");
+
+            let tracker = AtomicRestoreTracker {
+                restored: vec![".novel/blocked-target".to_string()],
+                staged: vec![(target_dir_blocking_rename.clone(), backup.clone())],
+                created_targets: Vec::new(),
+                created_tmps: vec![tmp.clone()],
+            };
+
+            let failures = tracker.rollback();
+            assert!(
+                !failures.is_empty(),
+                "rollback must report failure when rename onto target fails"
+            );
+            assert!(
+                backup.exists(),
+                "rollback failure must preserve .bak file instead of deleting it"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&backup).expect("read preserved bak"),
+                "original-bytes"
+            );
+            assert!(!tmp.exists(), "temporary staging file should still be cleaned up");
         }
     }
 
