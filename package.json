@@ -39,7 +39,7 @@
     "normalize:chapters": "rolldown scripts/normalize-chapter-typography.mts -o .tmp/normalize-chapter-typography.mjs -f esm -p node && node .tmp/normalize-chapter-typography.mjs",
     "bench": "vitest run .bench.ts --reporter=verbose",
     "bench:perf:node": "node scripts/bench-perf-node.mjs",
-    "bench:perf:rust": "cargo test --manifest-path src-tauri/Cargo.toml --features test-vault-stub --test perf_canon_fts_regression -- --ignored --nocapture",
+    "bench:perf:rust": "cargo test --manifest-path src-tauri/Cargo.toml --features test-vault-stub --test perf_canon_fts_regression -- --ignored --nocapture --test-threads=1",
     "bench:perf": "npm run bench:perf:node && npm run bench:perf:rust",
     "bench:llm": "cross-env REAL_LLM=1 vitest run src/lib/novel/llm-latency.bench.ts",
     "eval:baseline": "node scripts/eval-baseline.mjs",

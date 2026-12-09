@@ -400,4 +400,4 @@ jobs:
       - name: Rust non-mock perf gate
         env:
           PERF_GATE_MULTIPLIER: "2.5"
-        run: cargo test --manifest-path src-tauri/Cargo.toml --features test-vault-stub --test perf_canon_fts_regression -- --ignored --nocapture
+        run: cargo test --manifest-path src-tauri/Cargo.toml --features test-vault-stub --test perf_canon_fts_regression -- --ignored --nocapture --test-threads=1
