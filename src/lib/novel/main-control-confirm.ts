@@ -91,6 +91,8 @@ export interface MainControlConfirmControllerOptions {
   onContinueAfterApproval?: (
     input: MainControlPostApprovalContinuationInput,
   ) => Promise<MainControlPostApprovalContinuationResult>
+  /** 当所有待确认步骤均已落定（批准/拒绝/取消）后触发一次资源清理（释放租约与 MCP runtime）。 */
+  onSettled?: () => Promise<void> | void
 }
 
 export interface MainControlConfirmController {
@@ -350,6 +352,15 @@ export function createMainControlConfirmController(
     options.onStep?.({ ...step })
   }
 
+  let settledNotified = false
+  const hasPendingSteps = () =>
+    currentSteps.some((item) => item.status === "approval_required" || item.status === "running")
+  const notifySettledIfDone = async (): Promise<void> => {
+    if (settledNotified || hasPendingSteps()) return
+    settledNotified = true
+    await options.onSettled?.()
+  }
+
   return {
     registerPendingCall(call: ToolCall) {
       pendingCalls.set(call.id, call)
@@ -394,6 +405,7 @@ export function createMainControlConfirmController(
         step.finishedAt = options.now()
         pendingCalls.delete(callId)
         emitStep(step)
+        await notifySettledIfDone()
         return {
           ok: false,
           approved: false,
@@ -402,26 +414,30 @@ export function createMainControlConfirmController(
           error: step.error,
         }
       }
-      return executeApprovedConfirmStep({
-        callId,
-        step,
-        options,
-        currentSteps,
-        currentDrafts,
-        pendingCalls,
-        emitStep,
-        canContinueAfterApproval: (toolName) =>
-          options.continueAfterApproval === true &&
-          typeof options.onContinueAfterApproval === "function" &&
-          POST_APPROVAL_CONTINUATION_TOOLS.has(toolName) &&
-          continuationsUsed < maxContinuations &&
-          !signal?.aborted,
-        claimContinuationIndex: () => {
-          continuationsUsed += 1
-          return continuationsUsed
-        },
-        signal,
-      })
+      try {
+        return await executeApprovedConfirmStep({
+          callId,
+          step,
+          options,
+          currentSteps,
+          currentDrafts,
+          pendingCalls,
+          emitStep,
+          canContinueAfterApproval: (toolName) =>
+            options.continueAfterApproval === true &&
+            typeof options.onContinueAfterApproval === "function" &&
+            POST_APPROVAL_CONTINUATION_TOOLS.has(toolName) &&
+            continuationsUsed < maxContinuations &&
+            !signal?.aborted,
+          claimContinuationIndex: () => {
+            continuationsUsed += 1
+            return continuationsUsed
+          },
+          signal,
+        })
+      } finally {
+        await notifySettledIfDone()
+      }
     },
 
     rejectToolCall(callId: string, reason = "用户已拒绝执行"): boolean {
@@ -434,6 +450,7 @@ export function createMainControlConfirmController(
       step.error = reason
       step.finishedAt = options.now()
       emitStep(step)
+      void notifySettledIfDone()
       return true
     },
 
@@ -448,6 +465,7 @@ export function createMainControlConfirmController(
           emitStep(step)
         }
       }
+      void notifySettledIfDone()
       return currentSteps
     },
   }

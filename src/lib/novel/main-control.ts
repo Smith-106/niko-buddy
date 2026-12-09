@@ -719,7 +719,15 @@ async function loadOptInUserMcpTools(
   ])
   const effectiveConfig = await loadEffectiveMcpConfig(rawConfig, options.projectPath)
   const runtime = buildMcpAgentTools(effectiveConfig, { projectPath: options.projectPath })
-  const discoveredTools = await resolveDiscoveredMcpTools(runtime)
+  let discoveredTools: Awaited<ReturnType<typeof resolveDiscoveredMcpTools>>
+  try {
+    discoveredTools = await resolveDiscoveredMcpTools(runtime)
+  } catch (err) {
+    await runtime.dispose().catch((disposeErr) => {
+      logger.warn("MainControl", "userMcp runtime.dispose failed after discovery error", { error: toErrorMessage(disposeErr) })
+    })
+    throw err
+  }
   const names: string[] = []
   const tools: Tool[] = []
   for (const tool of discoveredTools) {
@@ -915,6 +923,53 @@ function prepareMainControlAgentSetup(params: {
   return { config, messages }
 }
 
+function createMainControlResourceGuard(
+  initialLease: LeaseToken | null,
+  signal: AbortSignal | undefined,
+) {
+  let ownedLease = initialLease
+  let userMcpDispose: (() => Promise<void>) | undefined
+  let handedOffToConfirm = false
+  let resourcesReleased = false
+  let abortListener: (() => void) | undefined
+
+  const cleanup = async (): Promise<void> => {
+    if (resourcesReleased) return
+    resourcesReleased = true
+    if (abortListener && signal) {
+      signal.removeEventListener("abort", abortListener)
+      abortListener = undefined
+    }
+    const lease = ownedLease
+    ownedLease = null
+    if (lease) releaseProjectRunLease(lease)
+    const dispose = userMcpDispose
+    userMcpDispose = undefined
+    if (dispose) {
+      await dispose().catch((err) => {
+        logger.warn("MainControl", "userMcpDispose failed during cleanup", { error: toErrorMessage(err) })
+      })
+    }
+  }
+
+  return {
+    setUserMcpDispose(dispose: () => Promise<void>) {
+      userMcpDispose = dispose
+    },
+    handoffToConfirm(onAbort: () => void) {
+      handedOffToConfirm = true
+      if (signal) {
+        abortListener = onAbort
+        signal.addEventListener("abort", abortListener, { once: true })
+      }
+    },
+    cleanup,
+    async cleanupUnlessHandedOff(): Promise<void> {
+      if (!handedOffToConfirm) await cleanup()
+    },
+  }
+}
+
 export async function runMainControlAgent(options: RunMainControlOptions): Promise<MainControlResult> {
   const goal = options.goal.trim()
   if (!goal) {
@@ -927,7 +982,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   } catch (err) {
     return { ok: false, finalText: "", steps: [], drafts: [], roundsUsed: 0, error: toErrorMessage(err) }
   }
-  let userMcpDispose: (() => Promise<void>) | undefined
+  const resourceGuard = createMainControlResourceGuard(ownedLease, options.signal)
   try {
     const taskRoute = routeTask(goal)
     const preloaded = await preloadMainControlRuntimeInputs(options, taskRoute, goal)
@@ -939,7 +994,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       ...optInNames,
     ])
     const userMcpRuntime = await loadOptInUserMcpTools(options, reservedBaseNames)
-    userMcpDispose = userMcpRuntime.dispose
+    resourceGuard.setUserMcpDispose(userMcpRuntime.dispose)
     const registry = options.deps?.registry ?? new ToolRegistry()
     const runner = options.deps?.runner ?? new AgentRunner()
     let runConfig: AgentConfig | undefined
@@ -969,6 +1024,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
         getExecutionContext: () => ({ runConfig, runMessages }),
         createRunCollector: createMainControlRunCollector,
       }),
+      onSettled: resourceGuard.cleanup,
     })
 
     initialCollector = createMainControlRunCollector({
@@ -1019,6 +1075,13 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       confirmController,
     })
 
+    const hasPendingApproval =
+      !options.signal?.aborted &&
+      finalized.steps.some((step) => step.status === "approval_required")
+    if (hasPendingApproval) {
+      resourceGuard.handoffToConfirm(() => confirmController.cancelPendingSteps("操作已取消"))
+    }
+
     recordModuleHit({
       path: "src/lib/novel/main-control.ts",
       at: now(),
@@ -1027,11 +1090,6 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
     })
     return result
   } finally {
-    if (userMcpDispose) {
-      await userMcpDispose().catch((err) => {
-        logger.warn("MainControl", "userMcpDispose failed during cleanup", { error: toErrorMessage(err) })
-      })
-    }
-    if (ownedLease) releaseProjectRunLease(ownedLease)
+    await resourceGuard.cleanupUnlessHandedOff()
   }
 }

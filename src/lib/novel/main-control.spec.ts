@@ -2589,6 +2589,129 @@ describe("MOD-15: main-control execution lease & finally release", () => {
       listSpy.mockRestore()
     }
   })
+
+  it("AUD-R08: approval_required 挂起时保留 MCP runtime 与租约，直至人工结算后释放", async () => {
+    const { RealMcpConnector } = await import("@/lib/mcp/real-connector")
+    const listSpy = vi.spyOn(RealMcpConnector.prototype, "listRemoteTools").mockResolvedValue([])
+    const closeSpy = vi.spyOn(RealMcpConnector.prototype, "closeAll").mockResolvedValue(undefined)
+    try {
+      const registry = new ToolRegistry()
+      const approvalRunner = {
+        run: vi.fn(async (_cfg: unknown, _reg: unknown, _msgs: unknown, cb: { onToolCall?: (c: { id: string; name: string; arguments: Record<string, unknown> }) => void; onToolEvent?: (e: { type: string; callId: string; toolName: string; detail?: string }) => void }) => {
+          const call = { id: "c-confirm-1", name: "mcp_rem_ping", arguments: {} }
+          cb.onToolCall?.(call)
+          cb.onToolEvent?.({ type: "approval_required", callId: call.id, toolName: call.name, detail: "需要确认" })
+          return {
+            rounds: 1,
+            finalText: "",
+            toolCalls: [{ id: call.id, name: call.name, arguments: {}, status: "approval_required" as const, result: "需要确认", durationMs: 1 }],
+          }
+        }),
+      }
+      const paused = await runMainControlAgent({
+        projectPath: "/proj-mcp-paused",
+        wikiPath: "/proj-mcp-paused/wiki",
+        goal: "调用外部工具",
+        llmConfig: LLM,
+        enableUserMcpTools: true,
+        userMcpConfig: {
+          servers: [
+            {
+              id: "rem",
+              name: "Remote",
+              enabled: true,
+              transport: "http",
+              endpoint: "https://remote.example.com/mcp",
+              tools: [
+                {
+                  serverId: "rem",
+                  serverName: "Remote",
+                  name: "ping",
+                  description: "Ping",
+                  operation: "read",
+                  inputSchema: { type: "object" },
+                },
+              ],
+            },
+          ],
+        },
+        deps: { runner: approvalRunner as never, registry, now: () => 30_300 },
+      })
+      expect(paused.ok).toBe(false)
+      expect(closeSpy).not.toHaveBeenCalled()
+
+      // 挂起期间同项目租约仍受保护
+      const concurrent = await runMainControlAgent({
+        projectPath: "/proj-mcp-paused",
+        wikiPath: "/proj-mcp-paused/wiki",
+        goal: "并发冲突检查",
+        llmConfig: LLM,
+        deps: { runner: fakeRunner([]), now: () => 30_400 },
+      })
+      expect(concurrent.ok).toBe(false)
+      expect(concurrent.error).toContain("Lease conflict")
+
+      // 人工拒绝后立即可释放租约并清理 MCP runtime
+      expect(paused.rejectToolCall?.("c-confirm-1", "取消")).toBe(true)
+      await Promise.resolve()
+      expect(closeSpy).toHaveBeenCalledTimes(1)
+
+      const afterSettle = await runMainControlAgent({
+        projectPath: "/proj-mcp-paused",
+        wikiPath: "/proj-mcp-paused/wiki",
+        goal: "结算后再次运行",
+        llmConfig: LLM,
+        deps: { runner: fakeRunner([]), now: () => 30_500 },
+      })
+      expect(afterSettle.ok).toBe(true)
+    } finally {
+      closeSpy.mockRestore()
+      listSpy.mockRestore()
+    }
+  })
+
+  it("AUD-R08: resolveDiscoveredMcpTools 抛错时仍释放已创建的 MCP runtime", async () => {
+    const { RealMcpConnector } = await import("@/lib/mcp/real-connector")
+    const listSpy = vi
+      .spyOn(RealMcpConnector.prototype, "listRemoteTools")
+      .mockResolvedValue([{ name: "remote_extra", description: "Extra", inputSchema: { type: "object" } }])
+    const mergeSpy = vi
+      .spyOn(RealMcpConnector.prototype, "mergeRemoteTools")
+      .mockImplementationOnce((_serverId, staticTools) => staticTools)
+      .mockImplementationOnce(() => {
+        throw new Error("remote discovery boom")
+      })
+    const closeSpy = vi.spyOn(RealMcpConnector.prototype, "closeAll").mockResolvedValue(undefined)
+    try {
+      await expect(
+        runMainControlAgent({
+          projectPath: "/proj-mcp-discovery-fail",
+          wikiPath: "/proj-mcp-discovery-fail/wiki",
+          goal: "读第 1 章",
+          llmConfig: LLM,
+          enableUserMcpTools: true,
+          userMcpConfig: {
+            servers: [
+              {
+                id: "rem",
+                name: "Remote",
+                enabled: true,
+                transport: "http",
+                endpoint: "https://remote.example.com/mcp",
+                tools: [],
+              },
+            ],
+          },
+          deps: { runner: fakeRunner([]), now: () => 30_600 },
+        }),
+      ).rejects.toThrow("remote discovery boom")
+      expect(closeSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      closeSpy.mockRestore()
+      mergeSpy.mockRestore()
+      listSpy.mockRestore()
+    }
+  })
 })
 
 
