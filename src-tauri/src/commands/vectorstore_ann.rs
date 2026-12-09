@@ -715,12 +715,16 @@ mod tests {
             "//fileserver/share/Novel"
         );
         assert_eq!(
-            normalized_db_path(r"\\?\UNC\fileserver\share\Novel\sub\.."),
-            "//fileserver/share/Novel/.niko-buddy/lancedb"
+            normalized_db_path("/proj/book/draft/.."),
+            "/proj/book/.niko-buddy/lancedb"
         );
 
         #[cfg(windows)]
         {
+            assert_eq!(
+                normalized_db_path(r"\\?\UNC\fileserver\share\Novel\sub\.."),
+                "//fileserver/share/Novel/.niko-buddy/lancedb"
+            );
             assert_eq!(normalized_db_path(r"C:\"), "C:/.niko-buddy/lancedb");
             assert_eq!(normalized_db_path("C:/"), "C:/.niko-buddy/lancedb");
             assert_eq!(

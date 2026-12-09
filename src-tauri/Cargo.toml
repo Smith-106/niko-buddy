@@ -23,7 +23,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 chrono = { version = "0.4", features = ["clock"] }
 tauri-plugin-dialog = "2.7.1"
 tauri-plugin-updater = "2"
@@ -102,6 +102,9 @@ keyring = "4.2.0"
 # - release-test: cargo build --release --features mcp-test + -c withGlobalTauri:true
 # - production:   cargo build --release (无此feature)→二进制无mcp-bridge代码,不可启用
 mcp-test = ["dep:tauri-plugin-mcp-bridge"]
+# test-vault-stub: 仅用于无 D-Bus Secret Service 的无头 Linux CI 集成测试（tests/）；
+# 生产发布构建（cargo build --release）绝不启用此 feature，二进制零注入代码，app_lock 保持 fail-closed。
+test-vault-stub = []
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }

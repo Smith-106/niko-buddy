@@ -145,6 +145,7 @@ pub(crate) fn is_os_canonical_system_symlink(path: &Path) -> bool {
 fn assert_no_symlink_chain(target: &Path) -> Result<(), String> {
     let mut cur = PathBuf::new();
     let mut ancestor_missing = false;
+    let mut prev_was_non_dir = false;
     for comp in target.components() {
         match comp {
             Component::Prefix(p) => cur.push(p.as_os_str()),
@@ -171,8 +172,14 @@ fn assert_no_symlink_chain(target: &Path) -> Result<(), String> {
                                 cur.display()
                             ));
                         }
+                        prev_was_non_dir = !metadata_is_symlink_or_reparse_point(&meta)
+                            && !meta.file_type().is_dir();
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::NotFound
+                            || (prev_was_non_dir
+                                && e.kind() == std::io::ErrorKind::NotADirectory) =>
+                    {
                         ancestor_missing = true;
                     }
                     Err(e) => {
@@ -190,6 +197,7 @@ fn assert_no_symlink_chain(target: &Path) -> Result<(), String> {
 pub(crate) fn assert_no_symlink_in_ancestors(root: &Path, target: &Path) -> Result<(), String> {
     let normalized_root = strip_trailing_entry_traversal(root);
     let root_ref = normalized_root.as_path();
+    let mut prev_was_non_dir = false;
     match std::fs::symlink_metadata(root_ref) {
         Ok(meta) if metadata_is_symlink_or_reparse_point(&meta) => {
             return Err(format!(
@@ -197,7 +205,9 @@ pub(crate) fn assert_no_symlink_in_ancestors(root: &Path, target: &Path) -> Resu
                 root_ref.display()
             ));
         }
-        Ok(_) => {}
+        Ok(meta) => {
+            prev_was_non_dir = !meta.file_type().is_dir();
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
             return Err(format!(
@@ -243,8 +253,13 @@ pub(crate) fn assert_no_symlink_in_ancestors(root: &Path, target: &Path) -> Resu
                                 current.display()
                             ));
                         }
+                        prev_was_non_dir = !meta.file_type().is_dir();
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::NotFound
+                            || (prev_was_non_dir
+                                && e.kind() == std::io::ErrorKind::NotADirectory) =>
+                    {
                         ancestor_missing = true;
                     }
                     Err(e) => {
@@ -684,6 +699,7 @@ pub(crate) fn effective_decision(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use super::*;
 
     #[cfg(windows)]

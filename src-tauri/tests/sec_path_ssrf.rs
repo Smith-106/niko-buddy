@@ -288,6 +288,11 @@ fn assert_fs_ops_reject_link(link_dir: &Path, normal_file: &Path, other_normal_d
 
 #[test]
 fn fs_commands_reject_links_in_both_active_project_and_temp_dir_scopes() {
+    #[cfg(feature = "test-vault-stub")]
+    if !niko_buddy_lib::credential_vault::vault_available() {
+        niko_buddy_lib::credential_vault::install_empty_memory_vault_for_integration_test();
+    }
+
     let mut guard = TempDirGuard::new("fs");
     let project = guard.path().join("project");
     let proj_normal_dir = project.join("notes");

@@ -1438,6 +1438,7 @@ mod w30_coverage_tests {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
+        process_tree::configure_isolated_process_group(cmd.as_std_mut());
         cmd.spawn().expect("spawn short-lived child")
     }
 

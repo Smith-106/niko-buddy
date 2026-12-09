@@ -91,17 +91,27 @@ mod imp {
 
 #[cfg(unix)]
 mod imp {
-    use std::process::{Command, Stdio};
     use std::time::Duration;
 
+    // SIGTERM = 15、SIGKILL = 9 在 Linux / macOS 等全部目标 Unix 平台通用。
+    const SIGTERM: i32 = 15;
+    const SIGKILL: i32 = 9;
+
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+        fn getpgid(pid: i32) -> i32;
+    }
+
     /// Unix：基于独立进程组 (`-pgid`) 的进程树守卫，drop / terminate 时强杀整棵子树。
+    /// 直接调用 libc `kill`/`getpgid` 以规避 procps `kill -TERM -<pgid>` 缺 `--` 时的
+    /// `getopt` 解析缺陷（可能误发 `kill(0, SIGTERM)` 波及调用方进程组与 CI runner）。
     pub struct ProcessTree {
         pgid: Option<u32>,
     }
 
     impl ProcessTree {
         pub fn attach_pid(pid: u32) -> Option<Self> {
-            // 严禁把 pid <= 1 或超 i32::MAX 交给 `kill -pgid`（-0 误杀自身进程组，-1 误杀当前用户全部进程）。
+            // 严禁把 pid <= 1 或超 i32::MAX 交给 `kill(-pgid)`（-0 误杀自身进程组，-1 误杀当前用户全部进程）。
             if pid <= 1 || pid > i32::MAX as u32 {
                 return None;
             }
@@ -115,23 +125,23 @@ mod imp {
             if pgid <= 1 || pgid > i32::MAX as u32 {
                 return;
             }
-            let neg_pgid = format!("-{pgid}");
-            let term_sent = Command::new("kill")
-                .args(["-TERM", &neg_pgid])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
+            let target_pgid = pgid as i32;
+            // 安全护栏：绝不向当前进程所在进程组发信号，防止误杀宿主或测试 runner。
+            let own_pgid = unsafe { getpgid(0) };
+            if own_pgid > 0 && own_pgid == target_pgid {
+                return;
+            }
+            // 若主进程仍存活且未处于独立进程组（调用方漏调 configure_isolated_process_group），跳过整组信号。
+            let child_pgid = unsafe { getpgid(target_pgid) };
+            if child_pgid > 0 && child_pgid != target_pgid {
+                return;
+            }
+            let neg_pgid = -target_pgid;
+            let term_sent = unsafe { kill(neg_pgid, SIGTERM) } == 0;
             if term_sent {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            let _ = Command::new("kill")
-                .args(["-KILL", &neg_pgid])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            let _ = unsafe { kill(neg_pgid, SIGKILL) };
         }
     }
 

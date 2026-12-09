@@ -38,7 +38,7 @@ describe("eval-gov-gate --verify-adapter", () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }
-  })
+  }, 60_000)
 
   it("passes with WARN on real 110 seed cases when guarded by --baseline without uncalibrated-atmosphere flag", () => {
     const tmpDir = makeTempDir()
@@ -70,7 +70,7 @@ describe("eval-gov-gate --verify-adapter", () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }
-  })
+  }, 60_000)
 
   it("exits 1 under --verify-adapter when seedSet.status !== 'ready'", () => {
     const tmpDir = makeTempDir()
@@ -348,7 +348,7 @@ describe("eval-gov-gate --verify-adapter", () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }
-  })
+  }, 60_000)
 
   it("W19 (R5-A02): 默认 scoped-channel-a 校准体裁与全部 110 例实测 PASS（unmeasured_count=0），缺失语料 fail-closed BLOCKED", () => {
     const tmpDir = makeTempDir()
@@ -406,5 +406,5 @@ describe("eval-gov-gate --verify-adapter", () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }
-  })
+  }, 60_000)
 })

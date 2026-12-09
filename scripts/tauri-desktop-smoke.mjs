@@ -2632,25 +2632,54 @@ async function main() {
       }
     }, ".novel/foreshadowing-tracker.json persisted with status=abandoned")
 
-    // Settings -> InterfaceSection -> disable analytics_enabled & confirm disk + re-entry persistence
+    // Settings -> InterfaceSection -> verify strict opt-in default (false), toggle true -> false & confirm disk + re-entry persistence
     await ui.navigateToView("settings")
     await ui.clickSelector('[data-settings-category="interface"]', "Settings interface category")
     const analyticsInitial = await waitUntil(
       () => ui.evalJs('document.querySelector(\'[role="switch"][id$="-analytics"]\')?.getAttribute("aria-checked")'),
       "analytics switch aria-checked",
     )
-    assert.equal(analyticsInitial, "true", `Expected initial analytics switch aria-checked="true", got ${analyticsInitial}`)
-    await ui.clickSelector('[role="switch"][id$="-analytics"]', "toggle analytics off")
-    await waitUntil(
-      () => ui.evalJs('document.querySelector(\'[role="switch"][id$="-analytics"]\')?.getAttribute("aria-checked") === "false"'),
-      "analytics switch aria-checked=false",
-    )
+    assert.equal(analyticsInitial, "false", `Expected strict opt-in initial analytics switch aria-checked="false", got ${analyticsInitial}`)
 
     const appStateCandidates = [
       HOST_ROAMING_APPDATA ? path.join(HOST_ROAMING_APPDATA, SMOKE_IDENTIFIER, "app-state.json") : "",
       path.join(isolatedRoaming, SMOKE_IDENTIFIER, "app-state.json"),
     ].filter(Boolean)
 
+    await ui.clickSelector('[role="switch"][id$="-analytics"]', "toggle analytics on")
+    await waitUntil(
+      () => ui.evalJs('document.querySelector(\'[role="switch"][id$="-analytics"]\')?.getAttribute("aria-checked") === "true"'),
+      "analytics switch aria-checked=true",
+    )
+    const matchedEnabledState = await waitUntil(() => {
+      for (const candidate of appStateCandidates) {
+        if (!fs.existsSync(candidate)) continue
+        try {
+          const data = JSON.parse(fs.readFileSync(candidate, "utf8"))
+          if (data?.analytics_enabled === true) return { path: candidate, data }
+        } catch {
+          // wait for atomic write completion
+        }
+      }
+      return null
+    }, "app-state.json analytics_enabled === true persistence")
+    assert.equal(matchedEnabledState.data.analytics_enabled, true)
+
+    await ui.navigateToView("wiki")
+    await ui.navigateToView("settings")
+    await ui.clickSelector('[data-settings-category="interface"]', "Settings interface category (re-enter after enable)")
+    const analyticsTrueAfterReenter = await waitUntil(
+      () => ui.evalJs('document.querySelector(\'[role="switch"][id$="-analytics"]\')?.getAttribute("aria-checked") === "true"'),
+      "analytics switch stays aria-checked=true after re-entering Settings",
+      15000,
+    )
+    assert.equal(analyticsTrueAfterReenter, true, "analytics_enabled did not reload as true after re-entering Settings!")
+
+    await ui.clickSelector('[role="switch"][id$="-analytics"]', "toggle analytics off")
+    await waitUntil(
+      () => ui.evalJs('document.querySelector(\'[role="switch"][id$="-analytics"]\')?.getAttribute("aria-checked") === "false"'),
+      "analytics switch aria-checked=false",
+    )
     const matchedAppState = await waitUntil(() => {
       for (const candidate of appStateCandidates) {
         if (!fs.existsSync(candidate)) continue
@@ -2677,7 +2706,7 @@ async function main() {
     assert.equal(analyticsAfterReenter, true, "analytics_enabled did not reload as false after re-entering Settings!")
     const persistedAfterReenter = JSON.parse(fs.readFileSync(matchedAppState.path, "utf8"))
     assert.equal(persistedAfterReenter.analytics_enabled, false)
-    log(`[PASS] 11/12 WorldLibrary + ForeshadowingPanel abandon + InterfaceSection analytics_enabled=false persisted`)
+    log(`[PASS] 11/12 WorldLibrary + ForeshadowingPanel abandon + InterfaceSection analytics_enabled opt-in (false->true->false) persisted`)
 
     // DESKTOP-E2E-12 Wave 4 Studios under zero LLM key on active project bookBPath (before Check #12 full view sweep & cleanup)
     await runWave4StudiosSmoke(ui, bookBPath)

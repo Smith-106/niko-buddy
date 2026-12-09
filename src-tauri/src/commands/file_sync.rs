@@ -33,13 +33,15 @@ use super::file_sync_store::{
 use super::file_sync_store::{queue_lock_for, SNAPSHOT_FILE};
 
 // M2-1：watch-filter 纯函数层已剥离至 `file_sync_watch.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
+#[cfg(all(test, windows))]
+pub(crate) use super::file_sync_watch::normalize_path_key;
 pub(crate) use super::file_sync_watch::{
     dedup_event_paths, drain_watcher_overflow, ensure_sync_dir, merge_kind, normalize_key,
     normalize_rel_path, normalize_source_watch_config, now_ms, should_watch_rel, stable_path_hash,
     supplemental_watch_dirs, SourceWatchRules,
 };
 #[cfg(test)]
-pub(crate) use super::file_sync_watch::{normalize_path_key, path_key, write_json};
+pub(crate) use super::file_sync_watch::{path_key, write_json};
 pub use super::file_sync_watch::{FileChangeKind, SourceWatchConfig};
 
 static WATCHER_GENERATION: AtomicU64 = AtomicU64::new(0);

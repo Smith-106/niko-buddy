@@ -14,7 +14,7 @@
 //! （源码级 + 运行期落盘扫描）。
 
 use std::sync::Arc;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-vault-stub"))]
 use std::sync::Mutex;
 
 /// 应用级凭据库的 service 名（OS 凭据库命名空间）。
@@ -78,7 +78,7 @@ fn opaque(error: &keyring::Error) -> String {
 
 type BackendHandle = Arc<dyn VaultBackend>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-vault-stub"))]
 static TEST_BACKEND: Mutex<Option<BackendHandle>> = Mutex::new(None);
 
 #[cfg(test)]
@@ -105,7 +105,7 @@ fn data_section_names() -> [String; 3] {
 }
 
 fn backend() -> BackendHandle {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-vault-stub"))]
     if let Some(injected) = TEST_BACKEND
         .lock()
         .unwrap_or_else(|poisoned| {
@@ -140,9 +140,54 @@ pub(crate) fn has_test_backend() -> bool {
         .is_some()
 }
 
+/// 内存后端：测试与无头 CI 集成测试（`--features test-vault-stub`）复用，不触碰真实 OS 凭据库。
+#[cfg(any(test, feature = "test-vault-stub"))]
+#[derive(Default)]
+struct MemoryVault {
+    entries: Mutex<Vec<(String, String, String)>>,
+}
+
+#[cfg(any(test, feature = "test-vault-stub"))]
+impl VaultBackend for MemoryVault {
+    fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|(s, a, _)| !(s == service && a == account));
+        guard.push((service.to_string(), account.to_string(), secret.to_string()));
+        Ok(())
+    }
+
+    fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(guard
+            .iter()
+            .find(|(s, a, _)| s == service && a == account)
+            .map(|(_, _, secret)| secret.clone()))
+    }
+
+    fn delete(&self, service: &str, account: &str) -> Result<bool, String> {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let before = guard.len();
+        guard.retain(|(s, a, _)| !(s == service && a == account));
+        Ok(guard.len() != before)
+    }
+}
+
+/// 仅供无头 CI 集成测试（`--features test-vault-stub`）在 OS 凭据库不可用时注入空内存后端，
+/// 使 `app_lock` 沿真实 `NotConfigured` 路径校验；生产发布构建绝不启用此 feature。
+#[cfg(feature = "test-vault-stub")]
+#[doc(hidden)]
+pub fn install_empty_memory_vault_for_integration_test() {
+    let mut slot = TEST_BACKEND
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if slot.is_none() {
+        *slot = Some(Arc::new(MemoryVault::default()));
+    }
+}
+
 /// OS 凭据库当前是否可用。`false` 时调用方 MUST 走设备绑定降级或关闭依赖凭据的功能（禁止明文回退）。
 pub fn vault_available() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-vault-stub"))]
     if TEST_BACKEND
         .lock()
         .map(|guard| guard.is_some())
@@ -312,36 +357,6 @@ pub mod api {
 #[cfg(test)]
 mod vault {
     use super::*;
-
-    /// 内存后端：测试不触碰真实 OS 凭据库。
-    #[derive(Default)]
-    struct MemoryVault {
-        entries: Mutex<Vec<(String, String, String)>>,
-    }
-
-    impl VaultBackend for MemoryVault {
-        fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
-            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            guard.retain(|(s, a, _)| !(s == service && a == account));
-            guard.push((service.to_string(), account.to_string(), secret.to_string()));
-            Ok(())
-        }
-
-        fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
-            let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(guard
-                .iter()
-                .find(|(s, a, _)| s == service && a == account)
-                .map(|(_, _, secret)| secret.clone()))
-        }
-
-        fn delete(&self, service: &str, account: &str) -> Result<bool, String> {
-            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            let before = guard.len();
-            guard.retain(|(s, a, _)| !(s == service && a == account));
-            Ok(guard.len() != before)
-        }
-    }
 
     struct Guard {
         _lock: tokio::sync::MutexGuard<'static, ()>,
@@ -621,5 +636,25 @@ mod vault {
                 .unwrap()
         );
         crate::app_lock::__set_unlocked_for_test(false);
+    }
+
+    #[cfg(feature = "test-vault-stub")]
+    #[test]
+    fn integration_stub_install_is_idempotent_and_restorable() {
+        let _lock = vault_test_serial();
+        __set_test_backend(None);
+        install_empty_memory_vault_for_integration_test();
+        assert!(has_test_backend());
+        assert!(vault_available());
+        vault_put_secret("stub-check".to_string(), "v1".to_string()).unwrap();
+        // 二次调用不得覆盖已注入的后端实例。
+        install_empty_memory_vault_for_integration_test();
+        assert_eq!(
+            vault_get_secret("stub-check".to_string())
+                .unwrap()
+                .as_deref(),
+            Some("v1")
+        );
+        __set_test_backend(None);
     }
 }

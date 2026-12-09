@@ -179,9 +179,17 @@ async fn perf_canon_10k_edges_upsert_and_query() {
     check_threshold("canon_10k_edges_query_known_by_ms", query_known_by_ms);
 }
 
+fn ensure_vault_ready_for_headless_ci() {
+    #[cfg(feature = "test-vault-stub")]
+    if !niko_buddy_lib::credential_vault::vault_available() {
+        niko_buddy_lib::credential_vault::install_empty_memory_vault_for_integration_test();
+    }
+}
+
 #[tokio::test]
 #[ignore = "non-mock performance gate; run via npm run bench:perf:rust"]
 async fn perf_wiki_fts_500_pages_cjk_rebuild_and_search() {
+    ensure_vault_ready_for_headless_ci();
     let guard = make_temp_project("wiki_fts_500");
     let entities_dir = guard.0.join("QM/entities");
     let chapters_dir = guard.0.join("QM/chapters");
@@ -256,6 +264,7 @@ async fn perf_wiki_fts_500_pages_cjk_rebuild_and_search() {
 #[tokio::test]
 #[ignore = "non-mock performance gate; run via npm run bench:perf:rust"]
 async fn perf_vectorstore_2k_chunks_f16_upsert_and_search() {
+    ensure_vault_ready_for_headless_ci();
     let guard = make_temp_project("vectorstore_2k");
     register_fs_scope_project_root_for_test(&guard.0).expect("register fs scope root");
     let proj_str = guard.0.to_string_lossy().to_string();

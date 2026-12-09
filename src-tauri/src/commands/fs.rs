@@ -962,7 +962,8 @@ mod tests {
     use super::super::fs_atomic_batch::*;
     use super::super::fs_dialog::*;
     use super::super::fs_office::{extract_legacy_doc_text_from_bytes, EXTRACT_MAX_ENTRIES};
-    use super::super::fs_transfer::*;
+    #[cfg(windows)]
+    use super::super::fs_transfer::delete_path_locked_with_retries;
     use super::super::fs_wiki_related::*;
     use super::*;
     use std::io::Write;

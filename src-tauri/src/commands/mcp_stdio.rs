@@ -1821,6 +1821,9 @@ mod w30_coverage_tests {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if with_tree {
+            process_tree::configure_isolated_process_group(cmd.as_std_mut());
+        }
         let mut child = cmd.spawn().expect("spawn test child");
         let pid = child.id().expect("child pid");
         let tree = if with_tree {

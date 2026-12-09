@@ -335,7 +335,7 @@ jobs:
           node-version: ${{ inputs.node-version }}
 
       - name: Generate Rust coverage summary
-        run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --lib --tests --json --summary-only --output-path rust-coverage-summary.json
+        run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --features test-vault-stub --lib --tests --json --summary-only --output-path rust-coverage-summary.json
 
       - name: Upload Rust coverage summary
         if: always()
@@ -386,4 +386,4 @@ jobs:
       - name: Rust non-mock perf gate
         env:
           PERF_GATE_MULTIPLIER: "1.5"
-        run: cargo test --manifest-path src-tauri/Cargo.toml --test perf_canon_fts_regression -- --ignored --nocapture
+        run: cargo test --manifest-path src-tauri/Cargo.toml --features test-vault-stub --test perf_canon_fts_regression -- --ignored --nocapture
