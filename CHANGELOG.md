@@ -7,12 +7,19 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
-## Unreleased
+## [2.42.0] - 2026-12-09
 
-> 注：未发布区标题采用无方括号形式，以便 `version/single-source` 门禁继续校验最新已发布版本 `[2.41.0]`。
+> 全栈 31 波质量治理里程碑正式版（自 `v2.41.0` 累计 `96` 个提交）：涵盖安全与凭据库加固、核心巨型模块拆解与依赖边界清零、MCP `2025-06-18` 协议互通、检索治理与性能基线门控、i18n / WCAG 无障碍深化、TS/Rust 双栈覆盖率跃升及全仓 158 个 Rust 文件跨平台 `clippy -D warnings` 风险清零；经第 10 轮盲审蚁群评估（`run-077`），全部 `10` 项校准共识维度在 `1dp`（`ROUND_HALF_UP`）与严格未舍入 `4dp` 口径下均 `>= 9.0`（最低 `9.0200`，算术均分 `9.2165`，加权总分 `9.2208`）。
+
+### Added
+
+- **MCP `2025-06-18` 互通增强、单服务覆写与旧版 SSE 兼容（Wave 12 / 16 / 20）**：补齐远程 MCP runtime 与 endpoint/transport 透传闭环、JSON-RPC notification 路由、动态工具合并、stderr 环形缓冲、SSE 流式解析、单服务配置覆写与 `AbortSignal` 取消支持；注册 Tauri IPC 命令由 `170` 增至 **`179`**（含 `vault_status`、`get_device_key_material_v2_cmd` 等，`0` 死命令）。
+- **无障碍确认弹层与前后端非 mock 性能门控（Wave 1 / 19）**：以带焦点陷阱的确认弹层替代原生确认框并接入一致性守卫；新增 `scripts/bench-perf-node.mjs`（含 `maxHeapDeltaMb` 堆门槛）与 Rust `perf_canon_fts_regression` 基准门控及 `scripts/perf-gate-baseline.json`。
+- **工程治理与静态防回归门禁体系（Wave 1 / 13 / 17 / 23 / 31）**：新增 TS/Rust 双栈覆盖率只升不降棘轮、`v8 ignore` 棘轮、AST 级 `check-silent-catch.mjs`、`check-panic-guard.mjs`（含前置早退/锁校验 `inspectPreGuardPrefix`）与 `check-stream-chat-facade.mjs`，并将 `scripts/` 与 `eval-harness/` 纳入 ESLint 检查。
 
 ### Changed
 
+- **架构分层与超级 Barrel 拆解（Wave 1–21）**：将 `1,809L` `src/lib/novel/index.ts` 超级 barrel 拆分为 `14` 个领域子入口并建立 `NovelHostPorts` 端口反转，消除 `novel` 对 `stores` 的逆向依赖并将边界白名单清零（`boundaries 18/18`）；同步拆分 `mcp_stdio`、`export`、`fs`、`state-bridge` 与 `context-inspection` 至 `1,200L` 以内。
 - **核心大文件模块化拆分与体积收敛（Phase B Steps B1–B3）**：
   - 拆分 `src/lib/novel/novel-session-status.ts`（`3,027L -> 1,099L`）为 `novel-session-status-{types,chase-debt,validation,external,lifecycle-helpers}.ts`，保持 `.novel/status.json` 单一写入口与 `acceptDeepChapterDraftWithinLock` / `markExternalDraftAcceptedInStatus` 行数 `<= 150L`。
   - 拆分 `src-tauri/src/commands/antigravity_acp.rs`（`3,936L -> 562L` 生产代码）为 `antigravity_acp_{types,sanitize,protocol,demux,session}.rs`，5 个超长函数全部收敛至 `<= 118L`。
@@ -28,6 +35,8 @@
 
 ### Fixed
 
+- **安全基线、凭据库与隐私防线全面加固（Wave 1–14）**：API Key 迁入 OS 凭据库并脱敏备份，落地 `enc::v2::` 密钥派生与显式 opt-in 遥测（加固 `analytics-worker` 鉴权与隐私）；强化 CSP、HTTP 重定向 SSRF 防护、Windows `mcp_config` ACL、持久化 `AppLock` fail-closed 限流、提示注入全规则审计、战役并发仲裁、写工具确认门禁及 Unix 进程树隔离。
+- **检索、流式主链与异步稳定性修复（Wave 1–18）**：消除 `ContextPack` 双检索并补齐 `referencePackPath` 透传、wiki FTS 删写同步与启动对账、LanceDB 扫描分页与信任过滤；统一 `streamChatManaged` 门面与流式 failover 回归单测，支持 LLM 并发槽 abort 与幂等释放，并将 `file_sync` 与对账队列异步非阻塞化。
 - **修复 `reference_pack.rs` 测试临时目录并发碰撞**：`temp_pack_path` 引入 `uuid::Uuid::new_v4().simple()` 后缀避免同进程并发竞争。
 - **静默异常捕获治理与防幽灵锚点加固（W23 / W26 / W27 / W28 / W29 / W30）**：引入 AST 级 `check-silent-catch.mjs` 棘轮（接入 `consistency #23`）及 `unusedBoundCatch = 0` 全仓强制门禁，将全仓静默捕获由 `1027` 连续收敛至 `805`（W28）、`463`（W29，`157` 锚点）与 **`378`**（W30，`240` 文件：`silentPromiseCatch=97 / emptyTryCatch=79 / bareTryCatchFallback=202`），零容忍锚点扩编至 **`179`** 个（全部在盘、启用 `runSilentCatchCheck` 及 `--write-baseline` 双重防幽灵校验）；同步修复 `book-analysis-sidebar-panel.tsx` 渲染期 `loadBooksRef` 写入及 W30 本地化排查发现的 `review-view*` 插值缺参 / `feedback-section.tsx` `isErrorStatus` 布尔判断缺陷。
 - **清零全仓 `react-hooks/exhaustive-deps` 豁免（W25 / W26）**：移除残余全部 9 处（W25 `6` 处 + W26 `3` 处）`eslint-disable` 注释，保持无过期闭包与无渲染循环。

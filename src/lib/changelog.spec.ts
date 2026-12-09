@@ -8,7 +8,7 @@ describe("changelog", () => {
 
     // 上限已放开：头部是当前最新发布链，不再冻结在 2.6.3
     expect(versions.slice(0, 10)).toEqual([
-      "2.41.0", "2.40.0", "2.39.0", "2.38.1", "2.38.0", "2.37.1", "2.37.0", "2.36.0", "2.35.0", "2.34.0",
+      "2.42.0", "2.41.0", "2.40.0", "2.39.0", "2.38.1", "2.38.0", "2.37.1", "2.37.0", "2.36.0", "2.35.0",
     ])
     // 2.6.3 发布后整体后移的中段链保持可见
     expect(versions).toEqual(expect.arrayContaining([
@@ -377,6 +377,31 @@ describe("changelog", () => {
     expect(zh).toContain("SPEC-4")
     expect(zh).toContain("GAP-01/02/03/05/06/07")
     expect(zh).toContain("a99de1f6cbb29183")
+    expect(en).not.toContain("`")
+    expect(zh).not.toContain("`")
+  })
+
+  it("returns the 2.42.0 changelog entry with balanced zh/en highlights and zero backticks", () => {
+    const entries = currentVersionChangelog("2.42.0")
+    expect(entries).toHaveLength(1)
+
+    const release = entries[0]!
+    expect(release.version).toBe("2.42.0")
+    expect(release.highlights.en.length).toBeGreaterThanOrEqual(6)
+    expect(release.highlights.zh.length).toBe(release.highlights.en.length)
+
+    const en = release.highlights.en.join("\n")
+    const zh = release.highlights.zh.join("\n")
+    expect(en).toContain("9.0200")
+    expect(en).toContain("panic_guard")
+    expect(en).toContain("NovelHostPorts")
+    expect(en).toContain("MCP 2025-06-18")
+    expect(en).toContain("98.68%")
+    expect(zh).toContain("9.0200")
+    expect(zh).toContain("panic_guard")
+    expect(zh).toContain("NovelHostPorts")
+    expect(zh).toContain("MCP 2025-06-18")
+    expect(zh).toContain("98.68%")
     expect(en).not.toContain("`")
     expect(zh).not.toContain("`")
   })

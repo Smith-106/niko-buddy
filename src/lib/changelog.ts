@@ -15,6 +15,29 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.42.0（2026-12-09）：31 波全栈质量治理里程碑正式版（96 提交），安全/架构/MCP/RAG/i18n/A11y/覆盖率与跨平台 CI 全面收敛，第 10 轮盲审 10/10 维度双精度 >= 9.0。
+    version: "2.42.0",
+    date: "2026-12-09",
+    highlights: {
+      en: [
+        "Completed 31-wave full-stack quality remediation across 96 commits since v2.41.0: achieved 10/10 calibrated consensus dimensions at or above 9.0 in both 1dp (ROUND_HALF_UP) and strict unrounded 4dp (minimum 9.0200, arithmetic 9.2165, weighted 9.2208) during Round 10 blind ACO evaluation with 133/150 verified live spot-checks and 0 hallucinated claims.",
+        "Hardened security, privacy, and Rust IPC boundaries (170 to 179 registered commands, 0 dead commands): migrated API keys into the OS credential vault with redacted backups, enabled enc::v2:: key derivation and explicit opt-in telemetry, added redirect SSRF guards and Windows mcp_config ACLs, enforced persistent AppLock rate limiting, and covered 179/179 Tauri commands with panic_guard plus static pre-guard checks.",
+        "Decomposed core monoliths and locked maintainability ratchets: split the 1,809-line novel barrel into 14 domain entrypoints with NovelHostPorts dependency inversion and zero boundary allowlist exceptions, broke down novel-session-status, antigravity_acp, sync_target, mcp_stdio, export, and fs below 1,200 lines (0 files over 1,200L), eliminated all 500L+ functions (117 over 150L, max 482L), and cut v8 ignore directives to 498 and silent catches from 1,027 to 377 (179 zero-tolerance anchors).",
+        "Upgraded MCP 2025-06-18 interoperability, retrieval governance, and streaming reliability: added per-server MCP overrides, legacy SSE compatibility, JSON-RPC notification routing, dynamic tool merging, and AbortSignal cancellation; wired unified POV masking (keeping dualKbRoutingEnabled off by default), cross-genre and craft rule injection, LanceDB scan pagination, hapax-bigram PRF (110/110 offline governance gate), and unified streamChatManaged failover with non-mock Node and Rust perf gates.",
+        "Advanced UX localization and WCAG accessibility: replaced native confirm dialogs with focus-trapped accessible dialogs, achieved 6,005/6,005 aligned zh/en i18n leaf keys (93 zero-CJK anchor files, max 144 CJK component files), added 4-theme Axe contrast audits (0 moderate violations across gate-host, settings-ux-walk, and ui-audit-walk), and expanded EN locale integrity Playwright E2E coverage across all 18 sidebar views (97 passed).",
+        "Raised cross-platform CI parity and dual coverage ratchets: eliminated 15 Windows-masked non-Windows cargo clippy --all-targets -D warnings hazards across all 158 Rust files, added Unix symlink parity tests, tightened runtime durability across file_sync_watch, sync_scheduler, backup, and ProjectSearchCache LRU, lifted TS coverage baseline to S 98.68% / B 96.15% / F 98.93% / L 99.08%, and exited Rust LLVM coverage bootstrap at L 86.98% / F 75.90% / R 87.99%.",
+      ],
+      zh: [
+        "完成自 v2.41.0 以来横跨 96 个提交的 31 波全栈质量治理：在第 10 轮盲审蚁群评估中 10 项校准共识维度在 1dp（ROUND_HALF_UP）与严格未舍入 4dp 口径下均全部达到 9.0 以上（最低 9.0200，算术均分 9.2165，加权总分 9.2208；150 项实时代码抽查 133 验证 / 0 幻觉）。",
+        "深化安全、隐私与 Rust IPC 边界防护（注册命令 170 增至 179，0 死命令）：API Key 迁入系统凭据库并实现备份脱敏，落地 enc::v2:: 密钥派生与显式 opt-in 遥测，补齐 HTTP 重定向 SSRF 防护、Windows mcp_config ACL 与持久化 AppLock 限流，并完成全部 179 个 Tauri 命令的 panic_guard 守卫与前置早退静态门禁。",
+        "拆解核心巨型模块并收紧可维护性棘轮：将 1809 行 novel 超级 barrel 拆为 14 个领域子入口并引入 NovelHostPorts 端口反转（边界白名单清零），拆分 novel-session-status、antigravity_acp、sync_target、mcp_stdio、export 与 fs 至 1200 行以内（全仓 0 文件超 1200 行），清零全部 500 行以上巨函数（超 150 行降至 117 个、最大 482 行），并将 v8 ignore 压降至 498、静默异常捕获由 1027 收敛至 377（179 个零容忍锚点）。",
+        "升级 MCP 2025-06-18 协议互通、检索治理与流式可靠性：新增 MCP 单服务覆写、旧版 SSE 兼容、JSON-RPC 通知路由、动态工具合并与 AbortSignal 取消；打通统一检索 POV 遮蔽（保持 dualKbRoutingEnabled 默认关闭）、跨题材与技法规则注入、LanceDB 分页扫描与 hapax-bigram PRF（离线治理门 110/110），统一 streamChatManaged 故障切换并接入 Node / Rust 真实性能基线门控。",
+        "推进界面国际化与 WCAG 无障碍体验：以带焦点陷阱的无障碍弹层替代原生确认框，达成 zh/en 共 6005/6005 键与插值完全对齐（93 个零 CJK 锚点文件、组件上限 144），上线 4 主题 Axe 对比度审计（gate-host / settings-ux-walk / ui-audit-walk 均 0 moderate），并将英文 locale 完整性 Playwright E2E 覆盖扩展至全部 18 个侧栏视图（97 项全过）。",
+        "提升跨平台 CI 对等性与双栈覆盖率棘轮：清零全仓 158 个 Rust 文件中 15 处仅在 Windows 下被掩盖的非 Windows cargo clippy --all-targets -D warnings 风险并补齐 Unix 符号链接对称测试，加固 file_sync_watch、sync_scheduler、backup 与 ProjectSearchCache LRU 运行时可靠性；TS 覆盖率基线收紧至 S 98.68% / B 96.15% / F 98.93% / L 99.08%，Rust LLVM 覆盖率退出 bootstrap 并收紧至 L 86.98% / F 75.90% / R 87.99%。",
+      ],
+    },
+  },
+  {
     // 2.41.0（2026-12-05）：Wave 2–5（MOD-01..20）、StoryForge/Benchmark 超越合流、GAP-01..07 可靠性收口、参考知识库 sha256:a99de1f6cbb29183 对齐，以及汇总装载未单独发版的 v2.40.0 Hybrid A+B 检索架构。
     version: "2.41.0",
     date: "2026-12-05",

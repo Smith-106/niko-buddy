@@ -306,6 +306,15 @@
         "weekly-stable",
         "thirty-day-stable"
       ]
+    },
+    {
+      "tag": "v2.42.0",
+      "reason": "用户于 2026-12-09 明确指令并二次确认发布 v2.42.0 正式版并推送至 smith（合并自 v2.41.0 以来 96 个提交、31 波全栈质量治理，在第 10 轮盲审蚁群评估中 10/10 校准共识维度在 1dp 与严格未舍入 4dp 口径下均 >= 9.0，最低 9.0200，算术均分 9.2165，加权总分 9.2208；清零全仓 158 个 Rust 文件 15 处非 Windows clippy -D warnings 风险）。规则事实（UTC 2026-12-09）：所属 ISO 周起于 2026-12-07，上一正式版 v2.41.0 发布于 UTC 2026-12-04T21:14:30Z（ISO 周 2026-11-30），故不触发 weekly-stable 与 same-day-duplicate，仅因历史近 30 天内 stable 数量超限触发 thirty-day-stable；未重打任何已发布 tag，全部工程门禁及独立复审均已通过。",
+      "approvedBy": "user",
+      "approvedAt": "2026-12-09",
+      "scope": [
+        "thirty-day-stable"
+      ]
     }
   ]
 }

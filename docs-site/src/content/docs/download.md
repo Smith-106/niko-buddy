@@ -8,21 +8,21 @@ description: 下载 Niko Buddy 最新版本安装包
 ## 最新版本
 
 <!-- release-sync:latest:start -->
-**v2.41.0**（2026-12-05 发布 —— **当前版本，GitHub Releases**）
+**v2.42.0**（2026-12-09 发布 —— **当前版本，GitHub Releases**）
 
-- 前往 [GitHub Releases v2.41.0](https://github.com/Smith-106/niko-buddy/releases/tag/v2.41.0) 获取 Windows x64 构建资产：
-  - 安装包：`niko-buddy_2.41.0_windows_X64.exe`（配签名 `niko-buddy_2.41.0_windows_X64.exe.sig`）
-  - 便携版：`niko-buddy_2.41.0_windows_X64_portable.zip`
+- 前往 [GitHub Releases v2.42.0](https://github.com/Smith-106/niko-buddy/releases/tag/v2.42.0) 获取 Windows x64 构建资产：
+  - 安装包：`niko-buddy_2.42.0_windows_X64.exe`（配签名 `niko-buddy_2.42.0_windows_X64.exe.sig`）
+  - 便携版：`niko-buddy_2.42.0_windows_X64_portable.zip`
   - 自动更新清单：`latest.json`
 
-### v2.41.0 更新要点
+### v2.42.0 更新要点
 
-- 落地 Wave 2-5 写作连续性、记忆图谱 RAG、@xyflow/react 可视化画布、清洗分词与 RuleStack/CAS 及 5 题材扩展（MOD-01..20）：升级双时态 Canon 查询、场景切分、SIMD 文本分块、关系/时间线/大纲可视化画布视图及 GPL-3.0 上游溯源台账。
-- 合流 StoryForge 与 Benchmark 超越分支：完成 SPEC-4 原语生产接线、evidenceSpan 持久化与污点锁安全收敛；落地 Track A 模型网关韧性、盲续写训练晋升与并发脱敏诊断，以及 Track B SKILL.md 包、TTF/OTF 字体子集化 PDF 导出、双源 OTA、严格模式审稿 Schema 与 D3/D4 控制面 UI。
-- 闭环 GAP-01/02/03/05/06/07 可靠性与质量门禁：新增声纹基线检查、Stage6 润色守卫、Track C-Cont 连续性评测、JSONL 有界轮转与完本 fail-closed 门禁。
-- 完成安全、合规与发布门禁加固：强化 Canon 与 LanceDB 绝对路径防线、rerank 原子迁移与配置脱敏、avoid-ai-writing MIT 归属与洁净室注释规范；升级 dompurify（3.5.1）、calamine（0.39.0）与 rusqlite（0.43.0）清零安全公告，并修复 E2E 模拟脚本与 Rust lint 格式问题。
-- 同步参考知识库视图指纹至 sha256:a99de1f6cbb29183：完成 220 个参考仓全量编目收口与 7 个画布仓分流，校准 102 篇写作参考条目、重生成 N=361 内部评测集并同步归因与策展快照。
-- 汇总装载未独立发版的 v2.40.0 Hybrid A+B 混合检索架构：随本版正式面向用户交付只读 SQLite FTS5 参考包检索、Rust 原生 wiki_fts 全文索引、LanceDB Float16 x 1024 与 Canon RRF 联合召回，以及主控 Agent 22 个只读工具与 stdio 安全审计。
+- 完成自 v2.41.0 以来横跨 96 个提交的 31 波全栈质量治理：在第 10 轮盲审蚁群评估中 10 项校准共识维度在 1dp（ROUND_HALF_UP）与严格未舍入 4dp 口径下均全部达到 9.0 以上（最低 9.0200，算术均分 9.2165，加权总分 9.2208；150 项实时代码抽查 133 验证 / 0 幻觉）。
+- 深化安全、隐私与 Rust IPC 边界防护（注册命令 170 增至 179，0 死命令）：API Key 迁入系统凭据库并实现备份脱敏，落地 enc::v2:: 密钥派生与显式 opt-in 遥测，补齐 HTTP 重定向 SSRF 防护、Windows mcp_config ACL 与持久化 AppLock 限流，并完成全部 179 个 Tauri 命令的 panic_guard 守卫与前置早退静态门禁。
+- 拆解核心巨型模块并收紧可维护性棘轮：将 1809 行 novel 超级 barrel 拆为 14 个领域子入口并引入 NovelHostPorts 端口反转（边界白名单清零），拆分 novel-session-status、antigravity_acp、sync_target、mcp_stdio、export 与 fs 至 1200 行以内（全仓 0 文件超 1200 行），清零全部 500 行以上巨函数（超 150 行降至 117 个、最大 482 行），并将 v8 ignore 压降至 498、静默异常捕获由 1027 收敛至 377（179 个零容忍锚点）。
+- 升级 MCP 2025-06-18 协议互通、检索治理与流式可靠性：新增 MCP 单服务覆写、旧版 SSE 兼容、JSON-RPC 通知路由、动态工具合并与 AbortSignal 取消；打通统一检索 POV 遮蔽（保持 dualKbRoutingEnabled 默认关闭）、跨题材与技法规则注入、LanceDB 分页扫描与 hapax-bigram PRF（离线治理门 110/110），统一 streamChatManaged 故障切换并接入 Node / Rust 真实性能基线门控。
+- 推进界面国际化与 WCAG 无障碍体验：以带焦点陷阱的无障碍弹层替代原生确认框，达成 zh/en 共 6005/6005 键与插值完全对齐（93 个零 CJK 锚点文件、组件上限 144），上线 4 主题 Axe 对比度审计（gate-host / settings-ux-walk / ui-audit-walk 均 0 moderate），并将英文 locale 完整性 Playwright E2E 覆盖扩展至全部 18 个侧栏视图（97 项全过）。
+- 提升跨平台 CI 对等性与双栈覆盖率棘轮：清零全仓 158 个 Rust 文件中 15 处仅在 Windows 下被掩盖的非 Windows cargo clippy --all-targets -D warnings 风险并补齐 Unix 符号链接对称测试，加固 file_sync_watch、sync_scheduler、backup 与 ProjectSearchCache LRU 运行时可靠性；TS 覆盖率基线收紧至 S 98.68% / B 96.15% / F 98.93% / L 99.08%，Rust LLVM 覆盖率退出 bootstrap 并收紧至 L 86.98% / F 75.90% / R 87.99%。
 <!-- release-sync:latest:end -->
 
 > **上一稳定版 v2.39.0（2026-12-02）**：主控 Agent 闭环三工具（`workflow_settle_arc` / `draft_record_review` / `export_book`）与防剧透段摘要注入、大纲/Brief 四契约与前置事实拦截、默认 6 核心视图「作家模式」、第 18 项体积棘轮门控，以及 `backup` / `STD-004` 安全作用域收口。
@@ -486,13 +486,13 @@ description: 下载 Niko Buddy 最新版本安装包
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前版本为 **v2.41.0**（2026-12-05 发布）。
+当前版本为 **v2.42.0**（2026-12-09 发布）。
 
-下载 [`niko-buddy_2.41.0_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.41.0/niko-buddy_2.41.0_windows_X64.exe)，双击运行 NSIS 安装程序即可。
+下载 [`niko-buddy_2.42.0_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.42.0/niko-buddy_2.42.0_windows_X64.exe)，双击运行 NSIS 安装程序即可。
 
 ## 便携版
 
-下载 [`niko-buddy_2.41.0_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.41.0/niko-buddy_2.41.0_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
+下载 [`niko-buddy_2.42.0_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.42.0/niko-buddy_2.42.0_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
 <!-- release-sync:assets:end -->
 
 ## 系统要求
