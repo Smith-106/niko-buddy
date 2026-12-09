@@ -96,6 +96,7 @@ export async function setAuditTheme(page: Page, theme: AuditTheme): Promise<void
     const html = document.documentElement
     html.classList.remove("dark", "deep-blue", "eye-care")
     if (targetTheme !== "light") html.classList.add(targetTheme)
+    window.dispatchEvent(new CustomEvent("qmai:sync-theme", { detail: targetTheme }))
   }, theme)
   await page.waitForTimeout(200)
 }

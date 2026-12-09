@@ -161,7 +161,7 @@ export function TrashPanel() {
           <div className="text-sm font-medium">{t("trash.title", { defaultValue: "回收站" })}</div>
           <div className="text-xs text-muted-foreground">{t("trash.retention", { defaultValue: "内容默认保留30天" })}</div>
         </div>
-        <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{items.length}</span>
+        <span className="rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums text-muted-foreground">{items.length}</span>
         {items.length > 0 && (
           <Button
             type="button"
@@ -176,7 +176,7 @@ export function TrashPanel() {
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto p-2">
+      <div className="scroll-fade-bottom subtle-scroll flex-1 overflow-y-auto p-2 pb-5">
         {loading ? (
           <div className="px-2 py-3 text-xs text-muted-foreground">{t("trash.loading", { defaultValue: "正在加载回收站…" })}</div>
         ) : items.length === 0 ? (

@@ -156,7 +156,7 @@ function UnsavedCloseConfirmDialog({
             type="button"
             data-testid="unsaved-close-guard-confirm"
             onClick={onConfirmExit}
-            className="rounded-md bg-destructive px-3 py-1.5 text-xs font-medium text-white hover:bg-destructive/90"
+            className="rounded-md bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
           >
             {t("appLayout.closeGuard.confirmExit")}
           </button>
@@ -212,7 +212,7 @@ function OutlineNotificationCard({
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-3 right-3 z-50 w-80 rounded-lg border bg-background p-3 elevation-3"
+      className="fixed bottom-3 right-3 z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-lg border bg-background p-3 elevation-3"
     >
       <div className="text-sm font-medium">
         {task.status === "generating"
@@ -241,7 +241,7 @@ function OutlineNotificationCard({
           <>
             <button
               type="button"
-              className="rounded-md border px-3 py-1.5 text-xs"
+              className="rounded-md border px-3 py-1.5 text-xs transition-colors hover:bg-accent"
               onClick={async () => {
                 await onOpenOutline(task.id)
               }}
@@ -251,7 +251,7 @@ function OutlineNotificationCard({
             {task.kind === "outline" ? (
               <button
                 type="button"
-                className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground"
+                className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground transition-colors hover:bg-primary/90"
                 onClick={async () => {
                   await onRunOutlineIngest(task.id)
                 }}
@@ -263,7 +263,7 @@ function OutlineNotificationCard({
         ) : null}
         <button
           type="button"
-          className="rounded-md px-3 py-1.5 text-xs text-muted-foreground"
+          className="rounded-md px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           onClick={() => onRemoveOutline(task.id)}
         >
           {t("novel.outlineGenerator.handleLater")}
@@ -303,7 +303,7 @@ function BookAnalysisNotificationCard({
     <div
       role="status"
       aria-live="polite"
-      className={`fixed z-50 w-80 rounded-lg border bg-background p-3 elevation-3 ${hasOutlineToast ? "bottom-[calc(0.75rem+13rem)]" : "bottom-3"} right-3`}
+      className={`fixed z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-lg border bg-background p-3 elevation-3 ${hasOutlineToast ? "bottom-[calc(0.75rem+13rem)]" : "bottom-3"} right-3`}
     >
       <button
         type="button"
@@ -320,7 +320,7 @@ function BookAnalysisNotificationCard({
         <div className="mt-2">
           <div className="h-1.5 bg-secondary rounded-full overflow-hidden">
             <div
-              className="h-full bg-primary transition-all duration-300"
+              className="h-full bg-primary transition-[width] duration-300"
               style={{ width: `${task.progress.percentage ?? 0}%` }}
             />
           </div>
@@ -335,7 +335,7 @@ function BookAnalysisNotificationCard({
         {task.status === "error" && isRestartInterruptedError(task.error) && (
           <button
             type="button"
-            className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground"
+            className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground transition-colors hover:bg-primary/90"
             onClick={() => onRetry(task.id)}
           >
             {t("appLayout.bookAnalysis.retry")}
@@ -344,7 +344,7 @@ function BookAnalysisNotificationCard({
         {task.status === "completed" && (
           <button
             type="button"
-            className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground"
+            className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground transition-colors hover:bg-primary/90"
             onClick={() => {
               onOpenView()
               onRemove(task.id)
@@ -355,7 +355,7 @@ function BookAnalysisNotificationCard({
         )}
         <button
           type="button"
-          className="rounded-md px-3 py-1.5 text-xs text-muted-foreground"
+          className="rounded-md px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           onClick={handleDismiss}
         >
           {dismissLabel}
@@ -406,6 +406,142 @@ function AppLayoutFloatingNotifications({
   )
 }
 
+function useResponsiveShellMode(): { isMobile: boolean; isTablet: boolean } {
+  const readMatches = (query: string) =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(query).matches
+      : false
+  const [isMobile, setIsMobile] = useState(() => readMatches("(max-width: 767px)"))
+  const [isTablet, setIsTablet] = useState(() => readMatches("(min-width: 768px) and (max-width: 1023px)"))
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return
+    const mqMobile = window.matchMedia("(max-width: 767px)")
+    const mqTablet = window.matchMedia("(min-width: 768px) and (max-width: 1023px)")
+    const sync = () => {
+      setIsMobile(mqMobile.matches)
+      setIsTablet(mqTablet.matches)
+    }
+    sync()
+    mqMobile.addEventListener?.("change", sync)
+    mqTablet.addEventListener?.("change", sync)
+    return () => {
+      mqMobile.removeEventListener?.("change", sync)
+      mqTablet.removeEventListener?.("change", sync)
+    }
+  }, [])
+  return { isMobile, isTablet }
+}
+
+function UsageGuidePromptStrip({
+  onDismiss,
+  onOpenGuide,
+}: {
+  onDismiss: () => void
+  onOpenGuide: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div
+      data-testid="usage-guide-prompt"
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-primary/20 bg-primary/5 px-3 py-1.5 text-xs"
+    >
+      <button
+        type="button"
+        onClick={onOpenGuide}
+        className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:text-primary"
+      >
+        <HelpCircle className="h-3.5 w-3.5 shrink-0 text-primary" />
+        <span className="shrink-0 font-medium text-foreground">{t("appLayout.usageGuidePrompt.title")}</span>
+        <span className="min-w-0 truncate text-muted-foreground">
+          {t("appLayout.usageGuidePrompt.description")}
+        </span>
+      </button>
+      <button
+        type="button"
+        onClick={onDismiss}
+        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        title={t("common.close")}
+        aria-label={t("appLayout.usageGuidePrompt.close")}
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  )
+}
+
+function useResponsiveShellDrawers(focusMode: boolean, isSettings: boolean) {
+  const { isMobile, isTablet } = useResponsiveShellMode()
+  const isCompactViewport = isMobile || isTablet
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [compactSidebarOpen, setCompactSidebarOpen] = useState(false)
+
+  useEffect(() => {
+    if (localStorage.getItem("lk-sidebar-collapsed") === "1") setSidebarCollapsed(true)
+  }, [])
+  useEffect(() => {
+    localStorage.setItem("lk-sidebar-collapsed", sidebarCollapsed ? "1" : "0")
+  }, [sidebarCollapsed])
+  useEffect(() => {
+    if (!isCompactViewport) {
+      setMobileNavOpen(false)
+      setCompactSidebarOpen(false)
+    }
+  }, [isCompactViewport])
+  useEffect(() => {
+    if (!mobileNavOpen && !compactSidebarOpen) return
+    const onEsc = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMobileNavOpen(false)
+        setCompactSidebarOpen(false)
+      }
+    }
+    window.addEventListener("keydown", onEsc)
+    return () => window.removeEventListener("keydown", onEsc)
+  }, [mobileNavOpen, compactSidebarOpen])
+
+  const closeOverlays = useCallback(() => {
+    setMobileNavOpen(false)
+    setCompactSidebarOpen(false)
+  }, [])
+  const handleToggleSidebar = useCallback(() => {
+    if (isCompactViewport) {
+      setMobileNavOpen(false)
+      setCompactSidebarOpen((v) => !v)
+      return
+    }
+    setSidebarCollapsed((v) => !v)
+  }, [isCompactViewport])
+  const handleOpenSidebar = useCallback(() => {
+    if (isCompactViewport) {
+      setMobileNavOpen(false)
+      setCompactSidebarOpen(true)
+      return
+    }
+    setSidebarCollapsed(false)
+  }, [isCompactViewport])
+  const handleToggleMobileNav = useCallback(() => {
+    setCompactSidebarOpen(false)
+    setMobileNavOpen((v) => !v)
+  }, [])
+
+  const showOverlayBackdrop = !focusMode && ((isMobile && mobileNavOpen) || (isCompactViewport && !isSettings && compactSidebarOpen))
+  const showSidebar = !isSettings && !focusMode && (isCompactViewport ? compactSidebarOpen : !sidebarCollapsed)
+
+  return {
+    isMobile,
+    isCompactViewport,
+    mobileNavOpen,
+    showOverlayBackdrop,
+    showSidebar,
+    closeOverlays,
+    closeMobileNav: () => setMobileNavOpen(false),
+    handleToggleSidebar,
+    handleOpenSidebar,
+    handleToggleMobileNav,
+  }
+}
+
 export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOptions }: AppLayoutProps) {
   const { t } = useTranslation()
   const effectiveHasUnsavedChanges = useAggregatedUnsavedChanges(hasUnsavedChanges)
@@ -428,10 +564,11 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
   const removeBookAnalysisTask = useBookAnalysisStore((s) => s.removeTask)
   const retryBookAnalysisTask = useBookAnalysisStore((s) => s.retryTask)
   const [leftWidth, setLeftWidth] = useState(220)
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   // 写作专注模式（store 持久化，默认关）：开时隐藏图标侧边栏与侧边面板，编辑区全宽。
   const focusMode = useWikiStore((s) => s.focusMode)
   const setFocusMode = useWikiStore((s) => s.setFocusMode)
+  const isSettings = activeView === "settings"
+  const drawers = useResponsiveShellDrawers(focusMode, isSettings)
   // 命令面板（Ctrl/⌘+K）：findings-1 F-12 / findings-4 ROI #1 — 键盘直达全部视图与章节
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [usageGuidePromptDismissed, setUsageGuidePromptDismissed] = useState(() => {
@@ -482,25 +619,6 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
     return clampSidebarWidth(clientX - rect.left)
   }, [])
 
-  // Settings is a full-width admin view — the file tree / activity panel
-  // are irrelevant there and their narrow column makes the settings form
-  // cramped. Hide both the left sidebar (and the file preview on the
-  // right) so the settings screen uses the whole content area.
-  const isSettings = activeView === "settings"
-  // Novel mode keeps the writing editor inside the chapter workspace only.
-  // Outline/search/graph views no longer mount a secondary preview panel.
-
-  useEffect(() => {
-    const savedCollapsed = localStorage.getItem("lk-sidebar-collapsed")
-    if (savedCollapsed === "1") {
-      setSidebarCollapsed(true)
-    }
-  }, [])
-
-  useEffect(() => {
-    localStorage.setItem("lk-sidebar-collapsed", sidebarCollapsed ? "1" : "0")
-  }, [sidebarCollapsed])
-
   // 命令面板热键：Ctrl/⌘+K（findings-1 F-12）。用捕获阶段监听，避免输入框里
   // 未处理的按键被吞掉；Ctrl/⌘+Shift+K 同样命中，便于 macOS 上避开浏览器快捷键。
   // Ctrl/⌘+\ 切换写作专注模式（与 Ctrl+K 不冲突；状态走 store，刷新后保持）。
@@ -538,7 +656,11 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
       className="flex h-screen flex-col bg-background text-foreground"
       data-has-unsaved-changes={effectiveHasUnsavedChanges ? "true" : "false"}
     >
-      <TitleBar onOpenCommandPalette={() => setCommandPaletteOpen(true)} />
+      <TitleBar
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        mobileNavOpen={drawers.mobileNavOpen}
+        onToggleMobileNav={drawers.isMobile && !focusMode ? drawers.handleToggleMobileNav : undefined}
+      />
       <AppLayoutFloatingNotifications
         latestOutlineTask={latestOutlineTask}
         latestBookAnalysisTask={latestBookAnalysisTask}
@@ -558,67 +680,62 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
         }}
         onOpenBookAnalysisView={() => setActiveView("bookAnalysis")}
       />
-      {!isSettings && !usageGuidePromptDismissed && (
-        <div data-testid="usage-guide-prompt" className="fixed bottom-4 right-4 z-50 w-56 rounded-lg border border-primary/40 bg-background/95 p-3 elevation-3 backdrop-blur">
-          <button
-            type="button"
-            onClick={dismissUsageGuidePrompt}
-            className="absolute right-1.5 top-1.5 inline-flex min-h-6 min-w-6 items-center justify-center rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-            title={t("common.close")}
-            aria-label={t("appLayout.usageGuidePrompt.close")}
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              dismissUsageGuidePrompt()
-              setActiveSettingsCategory("usage-guide")
-              setActiveView("settings")
-            }}
-            className="flex w-full items-start gap-2 pr-5 text-left"
-          >
-            <span className="mt-0.5 rounded-md bg-primary/10 p-1.5 text-primary">
-              <HelpCircle className="h-4 w-4" />
-            </span>
-            <span className="min-w-0">
-              <span className="block text-sm font-medium">{t("appLayout.usageGuidePrompt.title")}</span>
-              <span className="mt-1 block text-xs leading-5 text-muted-foreground">
-                {t("appLayout.usageGuidePrompt.description")}
-              </span>
-            </span>
-          </button>
-        </div>
+      {!isSettings && !usageGuidePromptDismissed && !focusMode && (
+        <UsageGuidePromptStrip
+          onDismiss={dismissUsageGuidePrompt}
+          onOpenGuide={() => {
+            dismissUsageGuidePrompt()
+            setActiveSettingsCategory("usage-guide")
+            setActiveView("settings")
+          }}
+        />
       )}
-      <div className="flex min-h-0 flex-1">
-        {!focusMode && (
-          <IconSidebar
-            onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
-            onOpenSidebar={() => setSidebarCollapsed(false)}
-            onSwitchProject={onSwitchProject}
+      <div className="relative flex min-h-0 flex-1">
+        {drawers.showOverlayBackdrop && (
+          <div
+            aria-hidden="true"
+            onClick={drawers.closeOverlays}
+            className="fixed inset-x-0 bottom-0 top-10 z-30 bg-black/40"
           />
-        )}        <div ref={containerRef} className="flex min-w-0 flex-1 overflow-hidden">
-        {!isSettings && !sidebarCollapsed && !focusMode && (
+        )}
+        {!focusMode && (!drawers.isMobile || drawers.mobileNavOpen) && (
+          <div className={drawers.isMobile ? "fixed bottom-0 left-0 top-10 z-40 elevation-3" : "flex h-full shrink-0"}>
+            <IconSidebar
+              onToggleSidebar={drawers.handleToggleSidebar}
+              onOpenSidebar={drawers.handleOpenSidebar}
+              onNavigate={drawers.isMobile ? drawers.closeMobileNav : undefined}
+              onSwitchProject={onSwitchProject}
+            />
+          </div>
+        )}
+        <div ref={containerRef} className="flex min-w-0 flex-1 overflow-hidden">
+        {drawers.showSidebar && (
           <>
             <aside
               aria-label={t("appLayout.sidebar")}
-              className="flex shrink-0 flex-col overflow-hidden border-r"
-              style={{ width: leftWidth }}
+              className={
+                drawers.isCompactViewport
+                  ? `fixed bottom-0 top-10 z-40 flex w-72 max-w-[85vw] flex-col overflow-hidden border-r bg-sidebar elevation-3 ${drawers.isMobile ? "left-0" : "left-44"}`
+                  : "flex shrink-0 flex-col overflow-hidden border-r bg-sidebar"
+              }
+              style={drawers.isCompactViewport ? undefined : { width: leftWidth }}
             >
-              <div className="flex-1 overflow-hidden">
+              <div className="min-h-0 flex-1 overflow-hidden">
                 <ErrorBoundary><SidebarPanel /></ErrorBoundary>
               </div>
               <ErrorBoundary><ActivityPanel /></ErrorBoundary>
             </aside>
-            <ResizeSplitter
-              orientation="vertical"
-              value={leftWidth}
-              min={150}
-              max={400}
-              ariaLabel={t("appLayout.resizeSidebar")}
-              resolveDragValue={resolveSidebarWidth}
-              onChange={setLeftWidth}
-            />
+            {!drawers.isCompactViewport && (
+              <ResizeSplitter
+                orientation="vertical"
+                value={leftWidth}
+                min={150}
+                max={400}
+                ariaLabel={t("appLayout.resizeSidebar")}
+                resolveDragValue={resolveSidebarWidth}
+                onChange={setLeftWidth}
+              />
+            )}
           </>
         )}
         <main className="min-w-0 flex-1 overflow-hidden">

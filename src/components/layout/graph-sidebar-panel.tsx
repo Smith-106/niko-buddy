@@ -68,7 +68,7 @@ export function GraphSidebarPanel() {
         </Button>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+      <div className="scroll-fade-bottom subtle-scroll flex-1 space-y-3 overflow-y-auto px-3 py-3 pb-5">
         <div>
           <label htmlFor="graph-mode-select" className="text-xs text-muted-foreground mb-1 block">{t("graph.graphMode")}</label>
           <select id="graph-mode-select" value={graphMode}
@@ -173,12 +173,12 @@ export function GraphSidebarPanel() {
                 onChange={(e) => setEdgeStrengthPercent(Number(e.target.value))}
                 className="flex-1"
               />
-              <span className="w-11 text-right text-muted-foreground">{edgeStrengthPercent}%</span>
+              <span className="w-11 text-right tabular-nums text-muted-foreground">{edgeStrengthPercent}%</span>
             </div>
           </div>
         )}
 
-        <div className="flex flex-wrap gap-1.5 text-xs text-muted-foreground">
+        <div className="flex flex-wrap gap-1.5 text-xs tabular-nums text-muted-foreground">
           <span className="rounded bg-muted px-1.5 py-0.5">{graphStats.filteredNodeCount}/{graphStats.nodeCount} {t("graph.pages", { count: graphStats.nodeCount })}</span>
           <span className="rounded bg-muted px-1.5 py-0.5">{graphStats.filteredEdgeCount}/{graphStats.edgeCount} {t("graph.links", { count: graphStats.edgeCount })}</span>
           {graphStats.hiddenCount > 0 && (

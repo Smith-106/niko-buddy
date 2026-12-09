@@ -34,10 +34,11 @@ import {
 interface IconSidebarProps {
   onToggleSidebar?: () => void
   onOpenSidebar?: () => void
+  onNavigate?: () => void
   onSwitchProject: () => void
 }
 
-export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }: IconSidebarProps) {
+export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwitchProject }: IconSidebarProps) {
   const { t } = useTranslation()
   const activeView = useWikiStore((s) => s.activeView)
   const setActiveView = useWikiStore((s) => s.setActiveView)
@@ -101,23 +102,17 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
   }
 
   // 没有书且还没点过分组时展开开书组。当前页所在组即使被折起也展开，避免高亮落在看不见的地方。
-  // secondary 命中时同步展开该组 More，保证 data-view 可达。
+  // secondary 项由渲染期 activeIsSecondary 自动临时展开，切回非 secondary 视图时自动收起，不残留多个「收起」按钮。
   useEffect(() => {
     const activeItem = NAV_ITEMS.find((item) => item.view === activeView)
     const activeGroup = activeItem?.group
     const hasStoredPreference = typeof localStorage !== "undefined" && localStorage.getItem(NAV_COLLAPSED_GROUPS_KEY) !== null
     if (!hasStoredPreference) {
       setCollapsedGroups(initialCollapsedGroups(project === null).filter((group) => group !== activeGroup))
-      if (activeItem && !isNavPrimaryTier(activeItem) && activeGroup) {
-        setExpandedMore((prev) => (prev.includes(activeGroup) ? prev : [...prev, activeGroup]))
-      }
       return
     }
     if (activeGroup) {
       setCollapsedGroups((prev) => (prev.includes(activeGroup) ? prev.filter((group) => group !== activeGroup) : prev))
-      if (activeItem && !isNavPrimaryTier(activeItem)) {
-        setExpandedMore((prev) => (prev.includes(activeGroup) ? prev : [...prev, activeGroup]))
-      }
     }
   }, [activeView, project])
 
@@ -172,21 +167,23 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
       setSelectedFile(null)
     }
     setActiveView(view)
+    onNavigate?.()
   }
 
   const handleSearchClick = () => {
     setSearchPanelOpen(false)
     setActiveView("search")
+    onNavigate?.()
   }
 
   return (
     <>
-      <div className="flex h-full w-44 shrink-0 flex-col border-r bg-muted/50 py-2">
+      <div className="flex h-full w-44 shrink-0 flex-col border-r bg-sidebar py-2">
         <button
           type="button"
           onClick={onToggleSidebar}
           aria-label={t("iconSidebar.toggleSidebar")}
-          className="soft-button mx-2 mb-2 flex items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-accent/50"
+          className="soft-button mx-2 mb-2 flex items-center gap-2 rounded-xl px-2 py-1.5 text-left hover:bg-accent/50"
           title={t("iconSidebar.toggleSidebar")}
         >
           {/* 品牌名只在顶栏 TitleBar 出现一次（无边框窗口下那里是唯一窗口外框）。
@@ -204,7 +201,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
         <nav
           aria-label={t("novel.nav.railLabel")}
           data-nav-mode={navMode}
-          className="nav-rail-scroll flex min-h-0 w-full flex-1 flex-col gap-1 overflow-y-auto px-2"
+          className="nav-rail-scroll scroll-fade-bottom subtle-scroll flex min-h-0 w-full flex-1 flex-col gap-1 overflow-y-auto px-2 pb-4"
         >
           {navMode === "writer" ? (
             <>
@@ -221,7 +218,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
                     data-writer-core="true"
                     title={t(item.labelKey)}
                     aria-current={activeView === item.view ? "page" : undefined}
-                    className={`soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors ${
+                    className={`soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left ${
                       activeView === item.view
                         ? "qm-selected"
                         : "text-muted-foreground qm-hover"
@@ -230,7 +227,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
                     <Icon className="h-[1.125rem] w-[1.125rem] shrink-0" />
                     <span className="min-w-0 flex-1 truncate text-sm">{t(item.labelKey)}</span>
                     {item.view === "reviewCenter" && pendingCount > 0 && (
-                      <span data-testid="nav-badge" className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-xs font-bold text-primary-foreground">
+                      <span data-testid="nav-badge" className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-xs font-bold tabular-nums text-primary-foreground">
                         {pendingCount > 99 ? "99+" : pendingCount}
                       </span>
                     )}
@@ -252,7 +249,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
                         data-view={activeExtra.view}
                         title={t(activeExtra.labelKey)}
                         aria-current="page"
-                        className="soft-button qm-selected flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors"
+                        className="soft-button qm-selected flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left"
                       >
                         <ExtraIcon className="h-[1.125rem] w-[1.125rem] shrink-0" />
                         <span className="min-w-0 flex-1 truncate text-sm">{t(activeExtra.labelKey)}</span>
@@ -295,7 +292,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
                         data-view={view}
                         title={t(labelKey)}
                         aria-current={activeView === view ? "page" : undefined}
-                        className={`soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors ${
+                        className={`soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left ${
                           activeView === view
                             ? "qm-selected"
                             : "text-muted-foreground qm-hover"
@@ -304,7 +301,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
                         <Icon className="h-[1.125rem] w-[1.125rem] shrink-0" />
                         <span className="min-w-0 flex-1 truncate text-sm">{t(labelKey)}</span>
                         {view === "reviewCenter" && pendingCount > 0 && (
-                          <span data-testid="nav-badge" className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-xs font-bold text-primary-foreground">
+                          <span data-testid="nav-badge" className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-xs font-bold tabular-nums text-primary-foreground">
                             {pendingCount > 99 ? "99+" : pendingCount}
                           </span>
                         )}
@@ -317,7 +314,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
                       data-testid={`nav-more-${group}`}
                       aria-expanded={false}
                       aria-controls={groupPanelId}
-                      className="soft-button flex h-7 w-full items-center gap-2 rounded-xl px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
+                      className="soft-button flex h-7 w-full items-center gap-2 rounded-xl px-2.5 text-left text-xs text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
                     >
                       <span className="min-w-0 flex-1 truncate text-left">
                         {t("novel.nav.more", { count: secondaryItems.length })}
@@ -332,7 +329,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
                       data-testid={`nav-more-${group}`}
                       aria-expanded={true}
                       aria-controls={groupPanelId}
-                      className="soft-button flex h-7 w-full items-center gap-2 rounded-xl px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
+                      className="soft-button flex h-7 w-full items-center gap-2 rounded-xl px-2.5 text-left text-xs text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
                     >
                       <span className="min-w-0 flex-1 truncate text-left">
                         {t("novel.nav.less")}
@@ -351,7 +348,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
             data-view="search"
             title={t(SEARCH_NAV_ITEM.labelKey)}
             aria-current={activeView === "search" ? "page" : undefined}
-            className={`soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors ${
+            className={`soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left ${
               activeView === "search"
                 ? "qm-selected"
                 : "text-muted-foreground qm-hover"
@@ -371,7 +368,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
               data-cover-workbench-entry="true"
               title={t("novel.nav.coverWorkbench")}
               aria-label={t("novel.nav.coverWorkbench")}
-              className="soft-button flex h-8 w-8 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
+              className="soft-button flex h-8 w-8 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
             >
               <Image className="h-[1.125rem] w-[1.125rem] shrink-0" />
             </button>
@@ -381,12 +378,13 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
                 setSearchPanelOpen(false)
                 setActiveView("trash")
                 onOpenSidebar?.()
+                onNavigate?.()
               }}
               data-view="trash"
               title={t("nav.trash")}
               aria-label={t("nav.trash")}
               aria-current={activeView === "trash" ? "page" : undefined}
-              className={`soft-button flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
+              className={`soft-button flex h-8 w-8 items-center justify-center rounded-xl ${
                 activeView === "trash"
                   ? "qm-selected"
                   : "text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
@@ -400,7 +398,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
               data-testid="nav-mode-toggle"
               aria-pressed={navMode === "advanced"}
               title={t(navMode === "writer" ? "novel.nav.switchToAdvanced" : "novel.nav.switchToWriter")}
-              className="soft-button ml-auto flex h-7 items-center rounded-lg border border-border/60 px-2 text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
+              className="soft-button ml-auto flex h-7 items-center rounded-lg border border-border/60 px-2 text-xs text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
             >
               <span>{t(navMode === "writer" ? "novel.nav.writerMode" : "novel.nav.advancedMode")}</span>
             </button>
@@ -410,7 +408,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
             type="button"
             onClick={handleCycleTheme}
             title={getThemeTooltip()}
-            className="soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
+            className="soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
           >
             {getThemeIcon()}
             <span className="min-w-0 flex-1 truncate text-sm">{getThemeTooltip()}</span>
@@ -420,11 +418,12 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
             onClick={() => {
               setSearchPanelOpen(false)
               setActiveView("settings")
+              onNavigate?.()
             }}
             data-view="settings"
             title={t("novel.nav.settings")}
             aria-current={activeView === "settings" ? "page" : undefined}
-            className={`soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors ${
+            className={`soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left ${
               activeView === "settings"
                 ? "qm-selected"
                 : "text-muted-foreground qm-hover"
@@ -437,10 +436,11 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
             type="button"
             onClick={() => {
               setSearchPanelOpen(false)
+              onNavigate?.()
               onSwitchProject()
             }}
             title={t("nav.switchProject")}
-            className="soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
+            className="soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
           >
             <ArrowLeftRight className="h-[1.125rem] w-[1.125rem] shrink-0" />
             <span className="min-w-0 flex-1 truncate text-sm">{t("nav.switchProject")}</span>

@@ -248,7 +248,7 @@ export function BookAnalysisSidebarPanel() {
       </div>
 
       {/* 作品列表 */}
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
+      <div className="scroll-fade-bottom subtle-scroll min-h-0 flex-1 space-y-2 overflow-y-auto p-2 pb-5">
         {loading ? (
           <div className="px-2 py-4 text-xs text-muted-foreground">正在加载...</div>
         ) : books.length === 0 ? (
@@ -278,7 +278,7 @@ export function BookAnalysisSidebarPanel() {
                       {book.author}
                     </span>
                   )}
-                  <span className="mt-1 block text-xs text-muted-foreground">
+                  <span className="mt-1 block text-xs tabular-nums text-muted-foreground">
                     {book.totalChapters} 章 · {book.charactersCount} 角色 · {book.skillsCount} 技能
                   </span>
                   {(bookAuraCount[book.id] ?? 0) > 0 && (
@@ -359,7 +359,7 @@ export function BookAnalysisSidebarPanel() {
                 <div className="flex items-center gap-1.5 text-xs min-w-0">
                   <Loader2 className="h-3 w-3 shrink-0 animate-spin text-primary" />
                   <span className="font-medium text-foreground truncate min-w-0">{stageLabel}</span>
-                  <span className="ml-auto text-muted-foreground shrink-0">{percentage}%</span>
+                  <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{percentage}%</span>
                   <button
                     type="button"
                     onClick={() => cancelTask(task.id)}
@@ -372,7 +372,7 @@ export function BookAnalysisSidebarPanel() {
                 </div>
                 <div className="h-1.5 bg-secondary rounded-full overflow-hidden">
                   <div
-                    className="h-full bg-primary transition-all duration-300"
+                    className="h-full bg-primary transition-[width] duration-300"
                     style={{ width: `${percentage}%` }}
                   />
                 </div>

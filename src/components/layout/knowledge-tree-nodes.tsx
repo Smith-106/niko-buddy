@@ -72,7 +72,7 @@ function FolderRow({
         type="button"
         aria-expanded={!isCollapsed}
         onClick={() => onToggleFolder(normalizedPath)}
-        className="flex flex-1 items-center gap-1.5 text-left"
+        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
       >
         {isCollapsed ? (
           <ChevronRight className="h-3.5 w-3.5 shrink-0" />
@@ -81,7 +81,7 @@ function FolderRow({
         )}
         <Folder className="h-4 w-4 shrink-0 text-warning" />
         <span className="truncate font-medium">{node.name}</span>
-        <span className="ml-auto text-xs text-muted-foreground">{countMarkdownDescendants(node)}</span>
+        <span className="ml-auto shrink-0 tabular-nums text-xs text-muted-foreground">{countMarkdownDescendants(node)}</span>
       </button>
     </div>
   )
@@ -146,7 +146,7 @@ function PageRow({
       role="treeitem"
       aria-level={depth + 1}
       aria-selected={isSelected}
-      className={`group flex items-center gap-1 rounded-md ${isSelected ? "qm-selected" : "qm-hover"} ${isDragSource ? "ring-2 ring-primary/50" : ""} ${isInsertTarget ? "border-t-[3px] border-primary/70" : ""}`}
+      className={`group relative flex items-center gap-1 rounded-md ${isSelected ? "qm-selected" : "qm-hover"} ${isDragSource ? "ring-2 ring-primary/50" : ""} ${isInsertTarget ? "border-t-[3px] border-primary/70" : ""}`}
       onContextMenu={(event) => onPageContextMenu(event, normalizedPath)}
       onPointerDown={(event) => onItemPointerDown(event, normalizedPath)}
       style={{
@@ -196,7 +196,7 @@ function PageRow({
             />
           </div>
           {renameError ? (
-            <p id={renameErrorId} role="alert" className="pl-5 text-[11px] leading-tight text-destructive">
+            <p id={renameErrorId} role="alert" className="pl-5 text-xs leading-tight text-destructive">
               {renameError}
             </p>
           ) : null}
@@ -221,7 +221,7 @@ function PageRow({
             />
           )}
           {page.type === "chapter" && page.wordCountLabel && (
-            <span className={`shrink-0 text-right text-xs ${isSelected ? "qm-selected-muted" : "text-muted-foreground"}`}>
+            <span className={`shrink-0 text-right text-xs tabular-nums ${isSelected ? "qm-selected-muted" : "text-muted-foreground"}`}>
               {page.wordCountLabel}
             </span>
           )}
@@ -230,7 +230,11 @@ function PageRow({
       <DeleteButton
         armed={isArmed}
         deleting={isDeleting}
-        className={`mr-1 transition-opacity ${isArmed || isDeleting ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus:opacity-100"}`}
+        className={
+          isArmed || isDeleting
+            ? "mr-1 opacity-100"
+            : "absolute right-1 top-1/2 -translate-y-1/2 bg-background/95 opacity-0 transition-opacity group-hover:bg-accent/95 group-hover:opacity-100 focus-visible:opacity-100 focus:opacity-100"
+        }
         onClick={() => onDeleteClick(normalizedPath)}
         name={page.title}
       />

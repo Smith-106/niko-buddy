@@ -219,6 +219,16 @@ function App() {
   // 监听系统主题变化，当设置为跟随系统时自动切换
   const theme = useWikiStore((s) => s.theme)
   useEffect(() => {
+    const handleSyncTheme = (event: Event) => {
+      const next = (event as CustomEvent<string>).detail
+      if (next === "light" || next === "dark" || next === "deep-blue" || next === "eye-care" || next === "system") {
+        useWikiStore.getState().setTheme(next)
+      }
+    }
+    window.addEventListener("qmai:sync-theme", handleSyncTheme)
+    return () => window.removeEventListener("qmai:sync-theme", handleSyncTheme)
+  }, [])
+  useEffect(() => {
     if (theme === "system") {
       applyTheme("system")
       const unwatch = watchSystemTheme(() => {

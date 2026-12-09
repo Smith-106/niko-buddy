@@ -6293,7 +6293,8 @@
     "increaseFont": "Increase font size",
     "fontSizeSettings": "Interface font size settings (currently {{percent}}%)",
     "minimize": "Minimize",
-    "toggleMaximize": "Maximize / Restore"
+    "toggleMaximize": "Maximize / Restore",
+    "toggleNav": "Toggle navigation menu"
   },
   "diagnostics": {
     "confirmActionPrompt": "Run \"{{label}}\"?",

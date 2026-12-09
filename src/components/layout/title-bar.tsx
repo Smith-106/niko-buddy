@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useTranslation } from "react-i18next"
-import { Sun, Moon, Monitor, Eye, ArrowLeftRight, Minus, Square, X, Type, Search, Expand, Shrink } from "lucide-react"
+import { Sun, Moon, Monitor, Eye, ArrowLeftRight, Minus, Square, X, Type, Search, Expand, Shrink, Menu } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
 import { saveTheme } from "@/lib/project-store"
 import { applyTheme, type ThemeMode } from "@/lib/theme-utils"
@@ -54,12 +54,12 @@ function TitleBarQuickActions() {
         aria-pressed={focusMode ?? false}
         title={`${t(focusMode ? "layout.focusMode.exit" : "layout.focusMode.enter", { defaultValue: focusMode ? "退出专注模式" : "进入专注模式" })} (${t("layout.focusMode.shortcut", { defaultValue: "Ctrl+\\" })})`}
         aria-label={t(focusMode ? "layout.focusMode.exit" : "layout.focusMode.enter", { defaultValue: focusMode ? "退出专注模式" : "进入专注模式" })}
-        className={`soft-button flex h-7 shrink-0 items-center gap-1.5 rounded-xl px-2 text-xs transition-colors hover:bg-accent/60 hover:text-foreground ${
+        className={`soft-button flex h-7 shrink-0 items-center gap-1.5 rounded-xl px-2 text-xs hover:bg-accent/60 hover:text-foreground ${
           focusMode ? "bg-accent text-foreground" : "text-muted-foreground"
         }`}
       >
         {focusMode ? <Shrink className="h-3.5 w-3.5" /> : <Expand className="h-3.5 w-3.5" />}
-        <span className="hidden sm:inline">{t("layout.focusMode.label", { defaultValue: "专注" })}</span>
+        <span className="hidden lg:inline">{t("layout.focusMode.label", { defaultValue: "专注" })}</span>
       </button>
       <button
         type="button"
@@ -70,40 +70,42 @@ function TitleBarQuickActions() {
       >
         {renderThemeIcon(theme)}
       </button>
-      <button
-        type="button"
-        onClick={() => bumpFont(-0.05)}
-        disabled={uiFontSizeScale <= 0.85}
-        className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-        title={t("titleBar.decreaseFont", { defaultValue: "减小字号" })}
-        aria-label={t("titleBar.decreaseFont", { defaultValue: "减小字号" })}
-      >
-        <Type className="h-3.5 w-3.5" />
-        <span className="text-xs">−</span>
-      </button>
-      <button
-        type="button"
-        onClick={() => {
-          setActiveSettingsCategory("interface")
-          setActiveView("settings")
-        }}
-        className="soft-button flex h-7 items-center rounded-xl px-2 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-        title={t("settings.sections.interface.fontSize")}
-      >
-        <span className="sr-only">{t("settings.sections.interface.fontSize")} </span>
-        <span>{Math.round(uiFontSizeScale * 100)}%</span>
-      </button>
-      <button
-        type="button"
-        onClick={() => bumpFont(0.05)}
-        disabled={uiFontSizeScale >= 1.3}
-        className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-        title={t("titleBar.increaseFont", { defaultValue: "增大字号" })}
-        aria-label={t("titleBar.increaseFont", { defaultValue: "增大字号" })}
-      >
-        <Type className="h-3.5 w-3.5" />
-        <span className="text-xs">＋</span>
-      </button>
+      <div className="hidden items-center gap-1 md:flex">
+        <button
+          type="button"
+          onClick={() => bumpFont(-0.05)}
+          disabled={uiFontSizeScale <= 0.85}
+          className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+          title={t("titleBar.decreaseFont", { defaultValue: "减小字号" })}
+          aria-label={t("titleBar.decreaseFont", { defaultValue: "减小字号" })}
+        >
+          <Type className="h-3.5 w-3.5" />
+          <span className="text-xs">−</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveSettingsCategory("interface")
+            setActiveView("settings")
+          }}
+          className="soft-button flex h-7 items-center rounded-xl px-2 text-xs tabular-nums text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+          title={t("settings.sections.interface.fontSize")}
+        >
+          <span className="sr-only">{t("settings.sections.interface.fontSize")} </span>
+          <span>{Math.round(uiFontSizeScale * 100)}%</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => bumpFont(0.05)}
+          disabled={uiFontSizeScale >= 1.3}
+          className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+          title={t("titleBar.increaseFont", { defaultValue: "增大字号" })}
+          aria-label={t("titleBar.increaseFont", { defaultValue: "增大字号" })}
+        >
+          <Type className="h-3.5 w-3.5" />
+          <span className="text-xs">＋</span>
+        </button>
+      </div>
     </div>
   )
 }
@@ -159,9 +161,18 @@ function WindowControlButtons() {
  * 应用顶栏：logo+项目名（左）· 主题/字号快捷入口（中）· 窗口控制（右，仅 Tauri）。
  * 收纳 icon-sidebar 底部操作组的高频项，缓解窄栏拥挤；原底部按钮保留（不删入口）。
  */
-export function TitleBar({ onOpenCommandPalette }: { onOpenCommandPalette?: () => void } = {}) {
+export function TitleBar({
+  onOpenCommandPalette,
+  onToggleMobileNav,
+  mobileNavOpen = false,
+}: {
+  onOpenCommandPalette?: () => void
+  onToggleMobileNav?: () => void
+  mobileNavOpen?: boolean
+} = {}) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
+  const isMac = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "")
 
   return (
     <header
@@ -171,15 +182,31 @@ export function TitleBar({ onOpenCommandPalette }: { onOpenCommandPalette?: () =
       // "deep" 让整个子树可拖；BUTTON/A/INPUT 等可点元素会自动阻断拖拽，
       // 双击该区域由 Tauri 内置处理为最大化/还原。
       data-tauri-drag-region="deep"
-      className="flex h-10 shrink-0 items-center gap-2 border-b bg-muted/40 px-3"
+      className="flex h-10 shrink-0 items-center justify-between gap-2 overflow-hidden border-b bg-muted/40 px-3"
     >
-      {/* 左：应用名 + 项目名 */}
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="shrink-0 text-sm font-semibold">Niko Buddy</span>
+      {/* 左：窄屏导航按钮 + 应用名 + 项目名 */}
+      <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+        {onToggleMobileNav && (
+          <button
+            type="button"
+            onClick={onToggleMobileNav}
+            data-testid="mobile-nav-toggle"
+            aria-expanded={mobileNavOpen}
+            aria-label={t("titleBar.toggleNav")}
+            title={t("titleBar.toggleNav")}
+            className="soft-button flex h-7 w-7 shrink-0 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground md:hidden"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+        )}
+        <span className="truncate text-sm font-semibold">Niko Buddy</span>
         {project && (
-          <span className="truncate text-xs text-muted-foreground" title={project.name}>
-            · {project.name}
-          </span>
+          <>
+            <span aria-hidden="true" className="hidden shrink-0 text-xs text-muted-foreground md:inline">·</span>
+            <span className="hidden truncate text-xs text-muted-foreground md:inline" title={project.name}>
+              {project.name}
+            </span>
+          </>
         )}
       </div>
       <div className="flex-1" />
@@ -190,12 +217,13 @@ export function TitleBar({ onOpenCommandPalette }: { onOpenCommandPalette?: () =
         type="button"
         onClick={() => onOpenCommandPalette?.()}
         data-testid="command-palette-trigger"
+        aria-label={t("commandPalette.placeholder", { defaultValue: "搜索章节与功能" })}
         title={t("commandPalette.hint", { defaultValue: "Ctrl/⌘+K 打开命令面板" })}
-        className="soft-button flex h-7 shrink-0 items-center gap-2 rounded-xl border border-border/70 px-2.5 text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+        className="soft-button flex h-7 shrink-0 items-center gap-2 rounded-xl border border-border/70 px-2 text-muted-foreground hover:bg-accent/60 hover:text-foreground lg:px-2.5"
       >
         <Search className="h-3.5 w-3.5 shrink-0" />
-        <span className="hidden text-xs sm:inline">{t("commandPalette.placeholder", { defaultValue: "搜索章节与功能" })}</span>
-        <kbd className="hidden shrink-0 rounded border border-border px-1 text-xs sm:inline">Ctrl K</kbd>
+        <span className="hidden text-xs lg:inline">{t("commandPalette.placeholder", { defaultValue: "搜索章节与功能" })}</span>
+        <kbd className="hidden shrink-0 rounded border border-border px-1 text-xs lg:inline">{isMac ? "⌘ K" : "Ctrl K"}</kbd>
       </button>
       <div className="flex-1" />
       {/* 中：主题 / 专注 / 字号快捷入口 */}

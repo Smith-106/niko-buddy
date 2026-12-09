@@ -6293,7 +6293,8 @@
     "increaseFont": "增大字号",
     "fontSizeSettings": "界面字号设置（当前 {{percent}}%）",
     "minimize": "最小化",
-    "toggleMaximize": "最大化/还原"
+    "toggleMaximize": "最大化/还原",
+    "toggleNav": "展开或收起导航菜单"
   },
   "diagnostics": {
     "confirmActionPrompt": "执行「{{label}}」？",

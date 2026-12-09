@@ -74,7 +74,7 @@ export function SidebarMemoryCenterView({
         </Button>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-2 py-3">
+      <div className="scroll-fade-bottom subtle-scroll flex-1 overflow-y-auto px-2 py-3 pb-5">
         {memoryError ? (
           <div className="mb-3 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
             {memoryError}
@@ -158,14 +158,14 @@ function SidebarImportDropdown({
         type="button"
         size="sm"
         variant="outline"
-        className="h-7 px-2 text-xs"
+        className="h-7 px-1.5 text-xs"
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
         disabled={importing}
       >
         {importing ? t("sources.importing") : t("sources.import")}
-        <ChevronDown className="ml-1 h-3.5 w-3.5" />
+        <ChevronDown className={`ml-0.5 h-3.5 w-3.5 transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
       </Button>
       {open ? (
         <div
@@ -188,9 +188,9 @@ function SidebarImportDropdown({
 export function SidebarHeaderBar(props: SidebarHeaderBarProps) {
   const { isChapter, labels, t } = props
   return (
-    <div className="flex shrink-0 flex-col border-b px-3 py-2">
-      <div className="flex min-w-0 items-center gap-2">
-        <div className="flex min-w-0 items-center gap-1.5 text-sm font-semibold whitespace-nowrap">
+    <div className="flex shrink-0 flex-col border-b px-2.5 py-2">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1 text-sm font-semibold whitespace-nowrap">
           <PanelHeaderWithHelp
             title={isChapter ? t("sidebar.knowledge") : t("sidebar.files")}
             helpKey={isChapter ? "chapter" : "outline"}
@@ -198,7 +198,7 @@ export function SidebarHeaderBar(props: SidebarHeaderBarProps) {
           />
         </div>
         {isChapter && props.sidebarTotalWordCount !== null ? (
-          <div className="shrink-0 whitespace-nowrap rounded-md bg-muted px-1.5 py-0.5 text-[13px] font-medium tabular-nums text-foreground/80">
+          <div className="shrink-0 whitespace-nowrap rounded-md border border-border/70 bg-muted px-1.5 py-0.5 text-xs font-medium tabular-nums text-foreground">
             {buildChapterTotalWordCountLabel(props.sidebarTotalWordCount)}
             {props.sidebarWordCountFailed > 0 ? (
               <span role="note" className="text-xs font-normal text-muted-foreground">
@@ -207,19 +207,29 @@ export function SidebarHeaderBar(props: SidebarHeaderBarProps) {
             ) : null}
           </div>
         ) : null}
+        <button
+          type="button"
+          onClick={props.onClickCreate}
+          className="ml-auto inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          title={isChapter ? t("sidebar.newChapter") : t("sidebar.newOutline")}
+          aria-label={isChapter ? t("sidebar.newChapter") : t("sidebar.newOutline")}
+          disabled={props.creating || props.outlineImporting || props.chapterImporting}
+        >
+          <Plus className="h-4 w-4" />
+        </button>
       </div>
-      <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1">
+      <div className="mt-1.5 flex items-center justify-end gap-1">
         {isChapter ? (
           <>
             <Button
               type="button"
               size="sm"
               variant="outline"
-              className="h-7 px-2 text-xs gap-1 text-kind-purple dark:text-kind-purple border-kind-purple/30 hover:bg-kind-purple/10"
+              className="h-7 shrink-0 gap-1 border-kind-purple/30 px-1.5 text-xs text-kind-purple hover:bg-kind-purple/10 dark:text-kind-purple"
               onClick={props.onOpenIncubator}
               title={t("sidebar.incubatorTitle")}
             >
-              <Wand2 className="h-3.5 w-3.5" />
+              <Wand2 className="h-3.5 w-3.5 shrink-0" />
               <span>{t("sidebar.incubatorShort")}</span>
             </Button>
             <Button
@@ -227,12 +237,12 @@ export function SidebarHeaderBar(props: SidebarHeaderBarProps) {
               size="sm"
               variant="outline"
               data-testid="sidebar-batch-extract-button"
-              className="h-7 px-2 text-xs gap-1"
+              className="h-7 shrink-0 gap-1 px-1.5 text-xs"
               onClick={props.onOpenBatchExtract}
               disabled={!props.hasProject}
               title={t("extract.batchEntry")}
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
               <span>{labels.batchExtract}</span>
             </Button>
             <SidebarImportDropdown
@@ -265,16 +275,6 @@ export function SidebarHeaderBar(props: SidebarHeaderBarProps) {
             ]}
           />
         )}
-        <button
-          type="button"
-          onClick={props.onClickCreate}
-          className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          title={isChapter ? t("sidebar.newChapter") : t("sidebar.newOutline")}
-          aria-label={isChapter ? t("sidebar.newChapter") : t("sidebar.newOutline")}
-          disabled={props.creating || props.outlineImporting || props.chapterImporting}
-        >
-          <Plus className="h-4 w-4" />
-        </button>
       </div>
     </div>
   )

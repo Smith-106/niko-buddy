@@ -132,7 +132,7 @@ export function SoulSidebarPanel() {
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-2">
+      <div className="scroll-fade-bottom subtle-scroll flex-1 overflow-y-auto p-2 pb-5">
         {selectedSoulTab === "project" ? (
           <>
             <button

@@ -16,7 +16,7 @@ export function SearchHistoryPanel() {
           {t("novel.nav.search")}
         </div>
       </div>
-      <div className="flex-1 overflow-y-auto px-2 py-3">
+      <div className="scroll-fade-bottom subtle-scroll flex-1 overflow-y-auto px-2 py-3 pb-5">
         {searchHistory.length === 0 ? (
           <div className="px-2 py-4 text-xs text-muted-foreground">{t("novel.outlineImport.noHistory")}</div>
         ) : (
@@ -69,7 +69,7 @@ export function MemoryCenterListButton({
         <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
         <span className="truncate">{label}</span>
       </span>
-      <span className="ml-3 shrink-0 text-sm font-semibold leading-none">{count}</span>
+      <span className={`ml-3 shrink-0 text-sm font-semibold tabular-nums leading-none ${count === 0 ? "text-muted-foreground" : ""}`}>{count}</span>
     </Button>
   )
 }
