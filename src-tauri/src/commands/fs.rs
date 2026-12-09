@@ -230,8 +230,13 @@ pub fn do_read_file(path: &str) -> Result<String, String> {
             .unwrap_or("")
             .to_lowercase();
 
-        if let Some(cached) = read_cache(p) {
-            return Ok(cached);
+        let may_have_cache = lookup_text_extractor(&ext).is_some()
+            || OFFICE_EXTS.contains(&ext.as_str())
+            || is_plain_text_ext(&ext);
+        if may_have_cache {
+            if let Some(cached) = read_cache(p) {
+                return Ok(cached);
+            }
         }
 
         // B3: 注册表命中的格式先走统一提取器 (原 pdf/epub/html/doc 分支等价迁移)
@@ -388,16 +393,18 @@ fn cache_path_for(original: &Path) -> std::path::PathBuf {
 
 fn read_cache(original: &Path) -> Option<String> {
     let cache_path = cache_path_for(original);
-    // 安全不变量（STD-001）：读取缓存前必须校验读作用域与符号链接安全，且绝不创建目录或溢写到 temp_dir。
-    crate::fs_scope::assert_path(&cache_path, crate::fs_scope::Access::Read).ok()?;
-    assert_safe_fs_path(&cache_path).ok()?;
-    let original_modified = fs::symlink_metadata(original).ok()?.modified().ok()?;
+    // Fast-path: single non-following symlink_metadata avoids ancestor walks & fs_scope checks
+    // when no `.cache` entry exists (the common case for raw .md/.txt reads).
     let cache_meta = fs::symlink_metadata(&cache_path).ok()?;
     if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&cache_meta)
         || !cache_meta.is_file()
     {
         return None;
     }
+    // 安全不变量（STD-001）：读取缓存前必须校验读作用域与符号链接安全，且绝不创建目录或溢写到 temp_dir。
+    crate::fs_scope::assert_path(&cache_path, crate::fs_scope::Access::Read).ok()?;
+    assert_safe_fs_path(&cache_path).ok()?;
+    let original_modified = fs::symlink_metadata(original).ok()?.modified().ok()?;
     let cache_modified = cache_meta.modified().ok()?;
     if cache_modified >= original_modified {
         fs::read_to_string(&cache_path).ok()
@@ -591,7 +598,7 @@ fn build_tree(
         return Ok(vec![]);
     }
 
-    let mut entries: Vec<(fs::DirEntry, bool)> = fs::read_dir(dir)
+    let mut entries: Vec<(fs::DirEntry, bool, Option<u64>)> = fs::read_dir(dir)
         .map_err(|e| format!("Failed to read directory '{}': {}", dir.display(), e))?
         .filter_map(|entry| entry.ok())
         .filter_map(|entry| {
@@ -599,25 +606,35 @@ fn build_tree(
             if entry.file_name().to_string_lossy().starts_with('.') {
                 return None;
             }
-            let ft = entry.file_type().ok()?;
             let entry_path = entry.path();
-            if ft.is_symlink() || crate::agent_gate_policy::is_symlink_or_reparse_point(&entry_path)
-            {
+            // Single non-following symlink_metadata yields symlink/reparse check, is_dir, and mtime_ms
+            // in one syscall instead of file_type + is_symlink_or_reparse_point + metadata.
+            let meta = fs::symlink_metadata(&entry_path).ok()?;
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
                 return None;
             }
-            Some((entry, ft.is_dir()))
+            let is_dir = meta.is_dir();
+            let mtime_ms = if is_dir {
+                None
+            } else {
+                meta.modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+            };
+            Some((entry, is_dir, mtime_ms))
         })
         .collect();
 
     // Sort: directories first, then alphabetical within each group (without following symlinks)
-    entries.sort_by(|(a, a_is_dir), (b, b_is_dir)| match (a_is_dir, b_is_dir) {
+    entries.sort_by(|(a, a_is_dir, _), (b, b_is_dir, _)| match (a_is_dir, b_is_dir) {
         (true, false) => std::cmp::Ordering::Less,
         (false, true) => std::cmp::Ordering::Greater,
         _ => a.file_name().cmp(&b.file_name()),
     });
 
     let mut nodes = Vec::new();
-    for (entry, is_dir) in entries {
+    for (entry, is_dir, mtime_ms) in entries {
         if *remaining == 0 {
             break;
         }
@@ -641,19 +658,6 @@ fn build_tree(
             }
         } else {
             None
-        };
-
-        // ISS-20260709-032: reuse the readdir metadata for mtime so callers do
-        // not pay an extra getFileModifiedTime IPC per file.
-        let mtime_ms = if is_dir {
-            None
-        } else {
-            entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as u64)
         };
 
         nodes.push(FileNode {
