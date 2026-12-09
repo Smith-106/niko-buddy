@@ -268,7 +268,7 @@ export function NovelReviewResultsSection(props: {
         return (
           <article
             key={item.id}
-            className={`group rounded-lg border p-3 text-sm transition-all duration-150 hover:border-primary/60 hover:elevation-1 ${
+            className={`group rounded-lg border p-3 text-sm transition-[border-color,background-color,box-shadow] duration-150 hover:border-primary/60 hover:elevation-1 ${
               item.reviewSeverity === "error"
                 ? "border-destructive/30 bg-destructive/5"
                 : item.reviewSeverity === "warning"

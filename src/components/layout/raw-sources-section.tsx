@@ -82,7 +82,7 @@ function RawSourceTaskItem({ task, batchLabel }: RawSourceTaskItemProps) {
       {isRunning && (
         <div className="h-1 overflow-hidden rounded-full bg-border">
           <div
-            className="h-full rounded-full bg-primary transition-all"
+            className="h-full rounded-full bg-primary transition-[width]"
             style={{ width: `${progressPercent}%` }}
           />
         </div>

@@ -139,7 +139,7 @@ export function MultiPovMeshPanel({ agents, events, className = "" }: MultiPovMe
                   key={t.id}
                   type="button"
                   onClick={() => setSelectedPovId(t.id)}
-                  className={`w-full rounded-md p-2.5 text-left transition-all ${
+                  className={`w-full rounded-md p-2.5 text-left transition-colors ${
                     isSelected
                       ? "bg-primary text-primary-foreground elevation-1"
                       : "hover:bg-accent hover:text-accent-foreground"

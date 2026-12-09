@@ -43,7 +43,7 @@ export function LlmCacheStatsCard({ snapshot: controlledSnapshot }: LlmCacheStat
 
   return (
     <div
-      className="space-y-3 rounded-lg border border-border/60 bg-muted/20 p-4"
+      className="@container space-y-3 rounded-lg border border-border/60 bg-muted/20 p-4"
       data-testid="llm-cache-stats-card"
     >
       <div className="flex items-start justify-between gap-3">
@@ -79,15 +79,15 @@ export function LlmCacheStatsCard({ snapshot: controlledSnapshot }: LlmCacheStat
         </p>
       ) : (
         <div className="space-y-3">
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 @sm:grid-cols-3">
             <div className="rounded-md border border-border/50 bg-background/70 px-3 py-2">
-              <div className="text-[11px] text-muted-foreground">
+              <div className="text-xs text-muted-foreground">
                 {t("settings.llmCacheStats.hitRate", { defaultValue: "命中率" })}
               </div>
               <div className="text-base font-semibold tabular-nums" data-testid="llm-cache-hit-rate">
                 {summary.hitRatePct.toFixed(1)}%
               </div>
-              <div className="text-[11px] text-muted-foreground">
+              <div className="text-xs text-muted-foreground">
                 {t("settings.llmCacheStats.hitsRatio", {
                   defaultValue: "{{hits}} / {{requests}} 次命中",
                   hits: summary.hits,
@@ -97,13 +97,13 @@ export function LlmCacheStatsCard({ snapshot: controlledSnapshot }: LlmCacheStat
             </div>
 
             <div className="rounded-md border border-border/50 bg-background/70 px-3 py-2">
-              <div className="text-[11px] text-muted-foreground">
+              <div className="text-xs text-muted-foreground">
                 {t("settings.llmCacheStats.savedTokens", { defaultValue: "节省输入" })}
               </div>
               <div className="text-base font-semibold tabular-nums" data-testid="llm-cache-saved-tokens">
                 {summary.savedTokens.toLocaleString()}
               </div>
-              <div className="text-[11px] text-muted-foreground">
+              <div className="text-xs text-muted-foreground">
                 {t("settings.llmCacheStats.savedPct", {
                   defaultValue: "占总输入 {{pct}}%",
                   pct: summary.savedInputPct.toFixed(1),
@@ -112,7 +112,7 @@ export function LlmCacheStatsCard({ snapshot: controlledSnapshot }: LlmCacheStat
             </div>
 
             <div className="rounded-md border border-border/50 bg-background/70 px-3 py-2">
-              <div className="text-[11px] text-muted-foreground">
+              <div className="text-xs text-muted-foreground">
                 {t("settings.llmCacheStats.totalInput", { defaultValue: "累计输入" })}
               </div>
               <div className="text-base font-semibold tabular-nums" data-testid="llm-cache-total-input">

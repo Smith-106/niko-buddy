@@ -344,7 +344,7 @@ export function ActivityPanel() {
                 className="h-1.5 rounded-full bg-muted overflow-hidden"
               >
                 <div
-                  className="h-full rounded-full bg-primary transition-all"
+                  className="h-full rounded-full bg-primary transition-[width]"
                   style={{ width: `${((queueSummary.total - queueSummary.pending - queueSummary.processing) / Math.max(queueSummary.total, 1)) * 100}%` }}
                 />
               </div>

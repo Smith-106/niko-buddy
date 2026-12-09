@@ -237,7 +237,7 @@ function TextPreview({ filePath, content, label }: { filePath: string; content: 
                   src={resolvedSrc}
                   data-mdsrc={rawSrc}
                   alt={altText}
-                  className="max-w-full rounded border border-border/40 transition-all"
+                  className="max-w-full rounded border border-border/40 transition-opacity"
                   loading="lazy"
                   {...props}
                 />

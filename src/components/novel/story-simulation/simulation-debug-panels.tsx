@@ -173,7 +173,7 @@ export function SimulatingTimelinePanel({
         <div className="text-base font-medium">{label}</div>
         <div className="h-2 w-64 max-w-full overflow-hidden rounded-full bg-muted">
           <div
-            className="h-full rounded-full bg-primary transition-all"
+            className="h-full rounded-full bg-primary transition-[width]"
             style={{ width: `${clamped}%` }}
           />
         </div>

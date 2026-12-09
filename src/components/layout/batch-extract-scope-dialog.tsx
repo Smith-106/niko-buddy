@@ -366,7 +366,7 @@ function BatchExtractProgressBar({ batchTask, preview, queue, running }: BatchEx
         className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
       >
         <div
-          className="h-full bg-primary transition-all"
+          className="h-full bg-primary transition-[width]"
           style={{ width: `${progressPercent}%` }}
         />
       </div>

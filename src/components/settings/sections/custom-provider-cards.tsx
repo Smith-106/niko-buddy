@@ -424,7 +424,7 @@ function CustomProviderCardItem({
   }
 
   return (
-    <div className={`rounded-lg border transition-all ${isEnabled ? "border-primary/60 bg-primary/5" : "border-border"}`}>
+    <div className={`rounded-lg border transition-colors ${isEnabled ? "border-primary/60 bg-primary/5" : "border-border"}`}>
       <CustomProviderCardHeader
         card={card}
         isEnabled={isEnabled}

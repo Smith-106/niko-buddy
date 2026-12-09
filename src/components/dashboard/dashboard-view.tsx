@@ -105,7 +105,7 @@ interface DashCardArticleProps {
 function DashCardArticle({ item, config, onOpen, actionBar, t }: DashCardArticleProps) {
   return (
     <article
-      className={`group rounded-lg border p-2 text-sm transition-all duration-150 hover:border-primary/60 hover:elevation-1 ${config.bgColor}`}
+      className={`group rounded-lg border p-2 text-sm transition-[border-color,background-color,box-shadow] duration-150 hover:border-primary/60 hover:elevation-1 ${config.bgColor}`}
       data-dash-card={item.id}
     >
       <button

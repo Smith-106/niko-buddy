@@ -233,12 +233,12 @@ function useAcpLifecycleSync(params: {
     setDetecting(true)
     try {
       const [det, st, mcp] = await Promise.all([
-        invoke<DetectResult>("antigravity_cli_detect"),
+        invoke<DetectResult | null>("antigravity_cli_detect"),
         getAntigravityAcpStatus(),
         fetchMcpStatus(),
       ])
       if (!mountedRef.current) return
-      setDetect(det)
+      setDetect(det && typeof det === "object" && typeof det.installed === "boolean" ? det : null)
       if (st) {
         applyStatusSnapshot(st)
         setEnableHttpMcp(st.httpMcpEnabled)

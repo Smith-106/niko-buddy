@@ -439,7 +439,7 @@ function StoryDraftImportDialog({ draft, state }: StoryDraftImportDialogProps) {
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
                 <div
-                  className="h-full rounded-full bg-primary transition-all duration-300"
+                  className="h-full rounded-full bg-primary transition-[width] duration-300"
                   style={{ width: `${(state.importProgress.current / state.importProgress.total) * 100}%` }}
                 />
               </div>

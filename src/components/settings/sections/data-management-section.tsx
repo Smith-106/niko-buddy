@@ -341,7 +341,7 @@ function BackupProgressBanner({ progress }: { progress: BackupProgressPayload })
       <p className="text-sm font-medium">{progress.message}</p>
       <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
         <div
-          className="h-full bg-primary transition-all duration-300"
+          className="h-full bg-primary transition-[width] duration-300"
           style={{
             width: `${progress.total > 0 ? (progress.current / progress.total) * 100 : 0}%`,
           }}
@@ -506,7 +506,7 @@ function NovelBookExportCard({
         <div className="space-y-1.5">
           <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
             <div
-              className="h-full bg-primary transition-all duration-300"
+              className="h-full bg-primary transition-[width] duration-300"
               style={{ width: `${Math.round((progress.current / progress.total) * 100)}%` }}
             />
           </div>
