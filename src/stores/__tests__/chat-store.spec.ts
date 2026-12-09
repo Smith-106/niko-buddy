@@ -629,4 +629,50 @@ describe("stream 批刷定时器", () => {
     expect(useChatStore.getState().streamingContents[convId]).toBe("x".repeat(1025))
     expect(useChatStore.getState().getStreamingContent(convId)).toBe("x".repeat(1025))
   })
+
+  it("AUD-P03：setStreamingContent 正文超过 1KB 后按增量批刷，不每 token 同步触发 setState", () => {
+    vi.useFakeTimers()
+    try {
+      const convId = createActiveConv()
+      useChatStore.getState().startStreaming(convId)
+      const base = "正".repeat(2000)
+      // 首次从 0 → 2000 增量 >= 1KB，立即刷盘一次
+      useChatStore.getState().setStreamingContent(base, convId)
+      expect(useChatStore.getState().streamingContents[convId]).toBe(base)
+
+      let notifications = 0
+      const unsub = useChatStore.subscribe(() => { notifications += 1 })
+      // 连续 50 次小增量全量替换（长度始终 > 2000，但每次仅增 4 字）
+      let acc = base
+      for (let i = 0; i < 50; i++) {
+        acc += "吐字续写"
+        useChatStore.getState().setStreamingContent(acc, convId)
+      }
+      // 50 * 4 = 200 < 1024：定时器未到期前 0 次同步 setState
+      expect(notifications).toBe(0)
+      expect(useChatStore.getState().getStreamingContent(convId)).toBe(acc)
+
+      // 32ms 后一次批刷合并落盘
+      vi.advanceTimersByTime(40)
+      expect(notifications).toBe(1)
+      expect(useChatStore.getState().streamingContents[convId]).toBe(acc)
+      unsub()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("AUD-P03：deleteConversation 同步丢弃待刷流式缓冲，定时器到期不会复活已删会话", () => {
+    vi.useFakeTimers()
+    try {
+      const convId = createActiveConv()
+      useChatStore.getState().startStreaming(convId)
+      useChatStore.getState().appendStreamToken("待刷内容", convId)
+      useChatStore.getState().deleteConversation(convId)
+      vi.advanceTimersByTime(50)
+      expect(useChatStore.getState().streamingContents).not.toHaveProperty(convId)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

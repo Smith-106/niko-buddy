@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 6447,
-  "loc": 378728
+  "loc": 378795
  },
  "modules": [
   {
@@ -740,7 +740,7 @@
   {
    "p": "src/components/chat/chat-panel-message-list.tsx",
    "s": 16,
-   "l": 159,
+   "l": 193,
    "r": true,
    "o": false,
    "x": false,
@@ -762,7 +762,7 @@
   {
    "p": "src/components/chat/chat-panel-stream-send.ts",
    "s": 16,
-   "l": 530,
+   "l": 531,
    "r": true,
    "o": false,
    "x": false,
@@ -794,7 +794,7 @@
   {
    "p": "src/components/chat/chat-panel-widgets.tsx",
    "s": 16,
-   "l": 223,
+   "l": 228,
    "r": true,
    "o": false,
    "x": false,
@@ -999,7 +999,7 @@
   {
    "p": "src/components/chat/use-chat-scroll.ts",
    "s": 16,
-   "l": 86,
+   "l": 90,
    "r": true,
    "o": false,
    "x": false,
@@ -21650,7 +21650,7 @@
   {
    "p": "src/stores/chat-store.ts",
    "s": 17,
-   "l": 413,
+   "l": 436,
    "r": true,
    "o": false,
    "x": false,

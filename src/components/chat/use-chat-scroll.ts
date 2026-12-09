@@ -10,7 +10,7 @@ import { useRef, useState, useEffect, useCallback } from "react"
  */
 export function useChatAutoScroll(deps: {
   activeMessages: unknown[]
-  streamingContent: string
+  streamingContent?: string
   isStreaming: boolean
   activeConversationId: string | null
 }) {
@@ -20,16 +20,19 @@ export function useChatAutoScroll(deps: {
   const lastScrollTopRef = useRef(0)
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
 
+  // AUD-P03：供叶组件 ActiveStreamingMessage 在流式内容增长时原地滚底，不迫使父组件订阅文本。
+  const scrollIfPinned = useCallback(() => {
+    const container = scrollContainerRef.current
+    if (!container || userScrolledUpRef.current) return
+    container.scrollTop = container.scrollHeight
+    lastScrollTopRef.current = container.scrollTop
+  }, [])
+
   // Auto-scroll to bottom when messages change or streaming content updates,
   // but stop if user manually scrolled up.
   useEffect(() => {
-    const container = scrollContainerRef.current
-    if (!container) return
-    if (!userScrolledUpRef.current) {
-      container.scrollTop = container.scrollHeight
-      lastScrollTopRef.current = container.scrollTop
-    }
-  }, [deps.activeMessages, deps.streamingContent])
+    scrollIfPinned()
+  }, [deps.activeMessages, deps.streamingContent, scrollIfPinned])
 
   // Detect user scroll: if user scrolls up, stop auto-scroll; if at bottom, resume.
   useEffect(() => {
@@ -81,5 +84,6 @@ export function useChatAutoScroll(deps: {
     bottomRef,
     showScrollToBottom,
     scrollToBottom,
+    scrollIfPinned,
   }
 }

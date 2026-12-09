@@ -1,18 +1,37 @@
-import type { ReactNode, RefObject } from "react"
+import { useEffect, useMemo, type ReactNode, type RefObject } from "react"
 import type { TFunction } from "i18next"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { ArrowDown, BookOpen } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import type { DisplayMessage } from "@/stores/chat-store"
+import { useChatStore, type DisplayMessage } from "@/stores/chat-store"
 import { StreamingMessage } from "./chat-message"
 import { ChatPanelEmptyState } from "./chat-panel-empty-state"
 import type { ChapterSaveState } from "./chat-panel-draft-actions"
+
+/** AUD-P03：隔离流式文本订阅到叶组件，避免每 32ms token 刷新牵连虚拟列表与父组件重渲染 */
+function ActiveStreamingMessage({
+  conversationId,
+  fallbackContent,
+  onContentUpdate,
+}: {
+  conversationId: string
+  fallbackContent?: string
+  onContentUpdate?: () => void
+}) {
+  const storeContent = useChatStore((s) => s.streamingContents[conversationId] ?? "")
+  const content = storeContent || fallbackContent || ""
+  useEffect(() => {
+    onContentUpdate?.()
+  }, [content, onContentUpdate])
+  return <StreamingMessage content={content} />
+}
 
 export interface ChatPanelMessageListProps {
   activeConversationId: string | null
   activeMessages: DisplayMessage[]
   isStreaming: boolean
-  streamingContent: string
+  streamingContent?: string
+  onStreamingContentUpdate?: () => void
   novelMode: boolean
   chapterSaveState: ChapterSaveState | null
   scrollContainerRef: RefObject<HTMLDivElement | null>
@@ -40,6 +59,7 @@ export function ChatPanelMessageList(props: ChatPanelMessageListProps) {
     activeMessages,
     isStreaming,
     streamingContent,
+    onStreamingContentUpdate,
     novelMode,
     chapterSaveState,
     scrollContainerRef,
@@ -55,6 +75,16 @@ export function ChatPanelMessageList(props: ChatPanelMessageListProps) {
     onWriteToWiki,
     renderMessageItem,
   } = props
+
+  // AUD-P03：在列表外单次 O(N) 算出最后一条 assistant 消息 ID，消除虚拟项循环内 slice+some 的 O(N²)
+  const lastAssistantMessageId = useMemo(() => {
+    for (let i = activeMessages.length - 1; i >= 0; i--) {
+      if (activeMessages[i]?.role === "assistant") {
+        return activeMessages[i]!.id
+      }
+    }
+    return null
+  }, [activeMessages])
 
   const virtualizer = useVirtualizer({
     getScrollElement: () => scrollContainerRef.current,
@@ -85,9 +115,7 @@ export function ChatPanelMessageList(props: ChatPanelMessageListProps) {
                     {virtualizer.getVirtualItems().map((virtualItem) => {
                       const msg = activeMessages[virtualItem.index]
                       if (!msg) return null
-                      const isLastAssistant =
-                        msg.role === "assistant" &&
-                        !activeMessages.slice(virtualItem.index + 1).some((m) => m.role === "assistant")
+                      const isLastAssistant = msg.role === "assistant" && msg.id === lastAssistantMessageId
                       const messageSaveState =
                         chapterSaveState &&
                         chapterSaveState.conversationId === msg.conversationId &&
@@ -113,7 +141,13 @@ export function ChatPanelMessageList(props: ChatPanelMessageListProps) {
                       )
                     })}
                   </div>
-                  {isStreaming && <StreamingMessage content={streamingContent} />}
+                  {isStreaming && (
+                    <ActiveStreamingMessage
+                      conversationId={activeConversationId}
+                      fallbackContent={streamingContent}
+                      onContentUpdate={onStreamingContentUpdate}
+                    />
+                  )}
                   <div ref={bottomRef} />
                 </div>
               </div>

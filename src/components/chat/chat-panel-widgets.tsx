@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Plus, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -46,7 +46,12 @@ export function ConversationTabs({ onAbortStream }: { onAbortStream: (convId: st
   const conversations = useChatStore((s) => s.conversations)
   const activeConversationId = useChatStore((s) => s.activeConversationId)
   const messages = useChatStore((s) => s.messages)
-  const streamingContents = useChatStore((s) => s.streamingContents)
+  // AUD-P03：仅订阅流式会话 ID 集合的稳定键值，避免单会话吐字时整栏标签随 token 重渲染。
+  const streamingIdsKey = useChatStore((s) => Object.keys(s.streamingContents).sort().join("\0"))
+  const streamingIdSet = useMemo(
+    () => new Set(streamingIdsKey ? streamingIdsKey.split("\0") : []),
+    [streamingIdsKey],
+  )
   const createConversation = useChatStore((s) => s.createConversation)
   const deleteConversation = useChatStore((s) => s.deleteConversation)
   const setActiveConversation = useChatStore((s) => s.setActiveConversation)
@@ -104,7 +109,7 @@ export function ConversationTabs({ onAbortStream }: { onAbortStream: (convId: st
                 key={conv.id}
                 conv={conv}
                 isActive={conv.id === activeConversationId}
-                isThisStreaming={conv.id in streamingContents}
+                isThisStreaming={streamingIdSet.has(conv.id)}
                 msgCount={getMessageCount(conv.id)}
                 isHovered={hoveredId === conv.id}
                 armed={confirmDeleteId === conv.id}

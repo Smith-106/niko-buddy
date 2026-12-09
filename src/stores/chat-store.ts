@@ -112,21 +112,34 @@ const STREAM_FLUSH_CHARS = 1024
 const pendingStreamTokens: Record<string, string> = {}
 // P0-7：整体替换缓冲（deep-thinking 每 token 全量替换显示，与 append 共用批刷）。
 const pendingStreamReplaces: Record<string, string> = {}
-let pendingStreamChars = 0
+// AUD-P03：整体替换仅按相对已提交长度的增量计入 1KB 阈值，避免正文 >1KB 后每 token 同步刷盘。
+const pendingStreamReplaceDeltas: Record<string, number> = {}
 let streamFlushTimer: ReturnType<typeof setTimeout> | null = null
 
 function hasPendingStreamData(): boolean {
   return Object.keys(pendingStreamTokens).length > 0 || Object.keys(pendingStreamReplaces).length > 0
 }
 
+function getPendingBatchChars(): number {
+  let total = 0
+  for (const id in pendingStreamTokens) {
+    total += pendingStreamTokens[id]!.length
+  }
+  for (const id in pendingStreamReplaceDeltas) {
+    total += pendingStreamReplaceDeltas[id]!
+  }
+  return total
+}
+
 function dropPendingStreamTokens(conversationId: string): void {
   if (pendingStreamTokens[conversationId] !== undefined) {
-    pendingStreamChars -= pendingStreamTokens[conversationId]!.length
     delete pendingStreamTokens[conversationId]
   }
   if (pendingStreamReplaces[conversationId] !== undefined) {
-    pendingStreamChars -= pendingStreamReplaces[conversationId]!.length
     delete pendingStreamReplaces[conversationId]
+  }
+  if (pendingStreamReplaceDeltas[conversationId] !== undefined) {
+    delete pendingStreamReplaceDeltas[conversationId]
   }
   if (!hasPendingStreamData() && streamFlushTimer !== null) {
     clearTimeout(streamFlushTimer)
@@ -146,14 +159,13 @@ export function flushStreamTokens(conversationId?: string): void {
       const replace = pendingStreamReplaces[id]
       if (replace !== undefined) {
         next[id] = replace
-        pendingStreamChars -= replace.length
         delete pendingStreamReplaces[id]
+        delete pendingStreamReplaceDeltas[id]
         continue
       }
       const pending = pendingStreamTokens[id]
       if (pending === undefined) continue
       next[id] = (next[id] ?? "") + pending
-      pendingStreamChars -= pending.length
       delete pendingStreamTokens[id]
     }
     return { streamingContents: next }
@@ -165,8 +177,12 @@ export function flushStreamTokens(conversationId?: string): void {
 }
 
 function scheduleStreamFlush(): void {
-  if (streamFlushTimer !== null || pendingStreamChars >= STREAM_FLUSH_CHARS) {
-    if (pendingStreamChars >= STREAM_FLUSH_CHARS) flushStreamTokens()
+  const pendingChars = getPendingBatchChars()
+  if (pendingChars >= STREAM_FLUSH_CHARS) {
+    flushStreamTokens()
+    return
+  }
+  if (streamFlushTimer !== null) {
     return
   }
   streamFlushTimer = setTimeout(() => {
@@ -207,7 +223,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     return convId
   },
 
-  deleteConversation: (convId) =>
+  deleteConversation: (convId) => {
+    dropPendingStreamTokens(convId)
     set((prev) => {
       const remaining = prev.conversations.filter((c) => c.id !== convId)
       const newActiveId =
@@ -220,7 +237,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         activeConversationId: newActiveId,
         streamingContents: withoutKey(prev.streamingContents, convId),
       }
-    }),
+    })
+  },
 
   setActiveConversation: (convId) => set({ activeConversationId: convId }),
 
@@ -293,7 +311,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   appendStreamToken: (token, conversationId) => {
     pendingStreamTokens[conversationId] = (pendingStreamTokens[conversationId] ?? "") + token
-    pendingStreamChars += token.length
     scheduleStreamFlush()
   },
 
@@ -306,11 +323,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }))
       return
     }
-    // P0-7：非空整体替换同样走批刷（deep-thinking 每 token 全量替换显示）；
-    // 先丢弃该会话旧缓冲（替换语义），flush 时覆盖而非拼接。
+    // P0-7 + AUD-P03：非空整体替换走批刷，但仅按相对已提交长度的增量计入 1KB 阈值；
+    // 否则正文超过 1024 字符后每次替换都会触发同步刷盘，批刷彻底失效。
+    const committedLen = get().streamingContents[conversationId]?.length ?? 0
+    const deltaChars = Math.abs(content.length - committedLen)
     dropPendingStreamTokens(conversationId)
     pendingStreamReplaces[conversationId] = content
-    pendingStreamChars += content.length
+    pendingStreamReplaceDeltas[conversationId] = deltaChars
     scheduleStreamFlush()
   },
 
@@ -393,14 +412,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   isConversationStreaming: (conversationId) =>
-    conversationId in get().streamingContents || conversationId in pendingStreamTokens,
+    conversationId in get().streamingContents ||
+    conversationId in pendingStreamTokens ||
+    conversationId in pendingStreamReplaces,
 
   getStreamingContent: (conversationId) =>
     pendingStreamReplaces[conversationId] ??
     ((get().streamingContents[conversationId] ?? "") + (pendingStreamTokens[conversationId] ?? "")),
 
   isAnyStreaming: () =>
-    Object.keys(get().streamingContents).length > 0 || Object.keys(pendingStreamTokens).length > 0,
+    Object.keys(get().streamingContents).length > 0 ||
+    Object.keys(pendingStreamTokens).length > 0 ||
+    Object.keys(pendingStreamReplaces).length > 0,
 }))
 
 /** Converts display messages to the LLM wire format for API submission. */

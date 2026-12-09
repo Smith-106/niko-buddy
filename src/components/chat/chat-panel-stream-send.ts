@@ -158,7 +158,11 @@ export function applyLongSessionSummaryContext(params: {
 /** 聚合 ChatPanel 的单字段原子 store selector 与派生消息列表 */
 export function useChatPanelStoreBindings() {
   const activeConversationId = useChatStore((s) => s.activeConversationId)
-  const streamingContents = useChatStore((s) => s.streamingContents)
+  // AUD-P03：仅订阅当前会话是否处于流式状态的布尔值，避免每 token 触发整个 ChatPanel 树重渲染；
+  // 流式文本本身由消息列表内的叶组件 ActiveStreamingMessage 独立订阅。
+  const isStreaming = useChatStore((s) =>
+    s.activeConversationId ? s.isConversationStreaming(s.activeConversationId) : false,
+  )
   const mode = useChatStore((s) => s.mode)
   const addMessage = useChatStore((s) => s.addMessage)
   const startStreaming = useChatStore((s) => s.startStreaming)
@@ -169,14 +173,11 @@ export function useChatPanelStoreBindings() {
   const removeLastAssistantMessage = useChatStore((s) => s.removeLastAssistantMessage)
   const markLastAssistantDiscarded = useChatStore((s) => s.markLastAssistantDiscarded)
   const maxHistoryMessages = useChatStore((s) => s.maxHistoryMessages)
-  const isConversationStreaming = useChatStore((s) => s.isConversationStreaming)
   const allMessages = useChatStore((s) => s.messages)
   const activeMessages = useMemo(
     () => (activeConversationId ? allMessages.filter((m) => m.conversationId === activeConversationId) : []),
     [activeConversationId, allMessages],
   )
-  const streamingContent = activeConversationId ? streamingContents[activeConversationId] ?? "" : ""
-  const isStreaming = activeConversationId ? isConversationStreaming(activeConversationId) : false
 
   const project = useWikiStore((s) => s.project)
   const novelMode = useWikiStore((s) => s.novelMode)
@@ -192,7 +193,7 @@ export function useChatPanelStoreBindings() {
   return {
     activeConversationId, mode, addMessage, startStreaming, setStreamingContent,
     appendStreamToken, finalizeStream, createConversation, removeLastAssistantMessage,
-    markLastAssistantDiscarded, maxHistoryMessages, activeMessages, streamingContent, isStreaming,
+    markLastAssistantDiscarded, maxHistoryMessages, activeMessages, isStreaming,
     project, novelMode, novelConfig, llmConfig, providerConfigs, aiChatModel, setAiChatModel,
     chatEditModeEnabled, setChatEditModeEnabled, selectedFile,
   }

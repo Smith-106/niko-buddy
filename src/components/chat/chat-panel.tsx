@@ -676,13 +676,13 @@ export function ChatPanel() {
   const {
     activeConversationId, mode, addMessage, startStreaming, setStreamingContent,
     appendStreamToken, finalizeStream, createConversation, removeLastAssistantMessage,
-    markLastAssistantDiscarded, maxHistoryMessages, activeMessages, streamingContent, isStreaming,
+    markLastAssistantDiscarded, maxHistoryMessages, activeMessages, isStreaming,
     project, novelMode, novelConfig, llmConfig, providerConfigs, aiChatModel, setAiChatModel,
     chatEditModeEnabled, setChatEditModeEnabled, selectedFile,
   } = store
 
-  const { scrollContainerRef, bottomRef, showScrollToBottom, scrollToBottom } = useChatAutoScroll({
-    activeMessages, streamingContent, isStreaming, activeConversationId,
+  const { scrollContainerRef, bottomRef, showScrollToBottom, scrollToBottom, scrollIfPinned } = useChatAutoScroll({
+    activeMessages, isStreaming, activeConversationId,
   })
   const sessionSummariesRef = useRef<Record<string, SessionContextSummary>>({})
   const {
@@ -757,7 +757,7 @@ export function ChatPanel() {
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <ChatPanelMessageList
           activeConversationId={activeConversationId} activeMessages={activeMessages}
-          isStreaming={isStreaming} streamingContent={streamingContent} novelMode={novelMode}
+          isStreaming={isStreaming} onStreamingContentUpdate={scrollIfPinned} novelMode={novelMode}
           chapterSaveState={chapterSaveState} scrollContainerRef={scrollContainerRef} bottomRef={bottomRef}
           showScrollToBottom={showScrollToBottom} showWriteButton={showWriteButton}
           writeWikiError={writeWikiError} writeWikiOk={writeWikiOk} t={t}
