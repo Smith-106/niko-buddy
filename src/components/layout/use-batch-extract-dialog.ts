@@ -26,9 +26,11 @@ import {
   updatePageTitleContent,
 } from "./knowledge-tree-helpers"
 import {
+  acceptBatchExtractionDrafts,
   discardBatchExtractionDrafts,
   getBatchExtractQueue,
   resetCorruptBatchExtractionDrafts,
+  runBatchMemoryExtraction,
   setAsideUncertainBatchDrafts,
 } from "./sidebar-panel-import"
 
@@ -181,7 +183,6 @@ export async function runBatchStartAction(params: RunBatchStartParams): Promise<
   setRunning("extract")
   const scopeAtStart = scanScopeRef.current
   try {
-    const { runBatchMemoryExtraction } = await import("./sidebar-panel-import")
     const result = await runBatchMemoryExtraction({
       projectPath,
       chapters: preview.chapters,
@@ -258,7 +259,6 @@ export async function runBatchAcceptAction(params: RunBatchAcceptParams): Promis
   setStatusMessage("")
   setRunning("accept")
   try {
-    const { acceptBatchExtractionDrafts } = await import("./sidebar-panel-import")
     const result = await acceptBatchExtractionDrafts({ projectPath, expectedQueue: queue })
     if (scopeAtStart !== scanScopeRef.current) return
     setQueue(getBatchExtractQueue(projectPath))

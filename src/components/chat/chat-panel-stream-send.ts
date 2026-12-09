@@ -16,7 +16,7 @@ import {
 import type { SessionContextSummary } from "@/lib/novel/memory"
 import { streamChat, streamChatWithFailover, type ChatMessage as LLMMessage } from "@/lib/llm-client"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
-import { activeRustStreamIds } from "@/lib/claude-cli-transport"
+import { activeRustStreamIds, gracefulAbortStream } from "@/lib/claude-cli-transport"
 import { executeIngestWrites } from "@/lib/ingest"
 import { normalizePath } from "@/lib/path-utils"
 import { refreshProjectState } from "@/lib/project-refresh"
@@ -486,7 +486,6 @@ export function forceStopConversationStream(
   if (isTauri()) {
     const killPromises = activeRustStreamIds().map(async (streamId: string) => {
       try {
-        const { gracefulAbortStream } = await import("@/lib/claude-cli-transport")
         await gracefulAbortStream(streamId, 0)
       } catch (err) {
         killFailed += 1

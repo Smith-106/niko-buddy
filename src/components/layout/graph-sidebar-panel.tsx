@@ -13,7 +13,7 @@ import {
   loadDashboardHiddenTypes,
   saveDashboardHiddenTypes,
   toggleDashboardHiddenType,
-} from "@/components/novel/status-dashboard-view"
+} from "@/components/novel/dashboard-filter-storage"
 
 type ColorMode = "type" | "community"
 type GraphDisplayMode = "graph" | "document" | "mindmap"

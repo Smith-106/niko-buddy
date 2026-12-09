@@ -270,9 +270,10 @@ describe("ContentArea", () => {
     cleanup()
   })
 
-  it("search 视图 → SearchView", () => {
+  it("search 视图 → SearchView", async () => {
     mocks.state.activeView = "search"
     const { container, cleanup } = renderContentArea()
+    await flushAsync()
     expect(container.textContent).toContain("mock-search")
     cleanup()
   })

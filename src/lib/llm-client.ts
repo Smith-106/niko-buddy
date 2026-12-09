@@ -16,7 +16,7 @@ import {
 } from "./llm-request-attempt"
 import { countReasoningCharsInLine, extractReasoningTextFromLine } from "./reasoning-detector"
 import { isReasoningDisabled, isReasoningOnlyResponseError, withReasoningDisabled } from "./reasoning-retry"
-import { resolveRuntimeLocalCliConfig } from "./local-cli-config"
+import { detectLocalCliConfig, resolveRuntimeLocalCliConfig } from "./local-cli-config"
 import { trimChatMessagesToBudget, trimChatMessagesToTokenBudget, estimateChatMessagesTokens } from "./chat-request-budget"
 import { clampHttpTimeoutMs, resolveProviderOverride } from "@/lib/llm-config/preset-resolver"
 import {
@@ -573,7 +573,6 @@ export async function streamChatWithFailover(
     return
   }
 
-  const { detectLocalCliConfig } = await import("./local-cli-config")
   let detected: Awaited<ReturnType<typeof detectLocalCliConfig>> = null
   try {
     detected = await detectLocalCliConfig("claude-code")

@@ -6,7 +6,7 @@ import { buildWikiGraph, type CommunityInfo, type GraphEdge, type GraphNode } fr
 import { buildEditableGraphNodePage } from "@/lib/graph-node-page"
 import { detectKnowledgeGaps, findSurprisingConnections, type KnowledgeGap, type SurprisingConnection } from "@/lib/graph-insights"
 import { normalizePath } from "@/lib/path-utils"
-import { DASHBOARD_FILTERS_EVENT, loadDashboardHiddenTypes } from "@/components/novel/status-dashboard-view"
+import { DASHBOARD_FILTERS_EVENT, loadDashboardHiddenTypes } from "@/components/novel/dashboard-filter-storage"
 import {
   graphToJsonCanvas,
   parseJsonCanvas,

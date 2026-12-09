@@ -442,7 +442,7 @@ vi.mock("./book-analysis-sidebar-panel", () => ({
 vi.mock("./director-sidebar-panel", () => ({
   DirectorSidebarPanel: () => <div data-testid="director-panel">director</div>,
 }))
-vi.mock("@/components/skill-library/unified-skill-library-view", () => ({
+vi.mock("@/components/skill-library/unified-skill-library-sidebar-panel", () => ({
   UnifiedSkillLibrarySidebarPanel: () => <div data-testid="skill-library-panel">skills</div>,
 }))
 

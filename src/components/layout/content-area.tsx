@@ -6,9 +6,13 @@ import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { WritingWorkspace } from "./writing-workspace"
-import { SearchView } from "@/components/search/search-view"
 import { PlannedView } from "./planned-view"
 import { isPlannedView } from "./planned-views"
+
+const SearchView = lazy(async () => {
+  const mod = await import("@/components/search/search-view")
+  return { default: mod.SearchView }
+})
 
 const ChatPanel = lazy(async () => {
   const mod = await import("@/components/chat/chat-panel")
@@ -223,7 +227,7 @@ export function ContentArea() {
         )
         break
       case "search":
-        content = <SearchView />
+        content = <Suspense fallback={<LoadingView />}><SearchView /></Suspense>
         break
       case "soul":
         content = (

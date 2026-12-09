@@ -209,8 +209,8 @@ vi.mock("@/lib/composition-root", async (importOriginal) => {
 // 默认直通真实实现，仅 flag 开启时抛错；既有 T2 用例行为不受影响。
 const dashFlags = vi.hoisted(() => ({ throwOnLoad: false }))
 
-vi.mock("@/components/novel/status-dashboard-view", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/novel/status-dashboard-view")>()
+vi.mock("@/components/novel/dashboard-filter-storage", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/novel/dashboard-filter-storage")>()
   return {
     ...actual,
     loadDashboardHiddenTypes: (): Set<string> => {
