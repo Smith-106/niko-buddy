@@ -15,6 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.42.3（2026-12-09）：发布门禁 18/18 全绿收口正式版，汇总交付未产出资产的 v2.42.0 / v2.42.1 / v2.42.2 全部成果并零降阈清零双平台与单仓覆盖率基线差异。
+    version: "2.42.3",
+    date: "2026-12-09",
+    highlights: {
+      en: [
+        "Consolidated unreleased v2.42.0, v2.42.1, and v2.42.2 milestones into this public release (preserving immutable tags per RELEASING.md): delivers all 31 waves of full-stack quality remediation, serde_json 1.0.157 advisory fixes, cross-platform POSIX hardening, SSRF-before-vault ordering, real Linux PDFium coverage, and Windows desktop smoke alignment.",
+        "Added a dedicated Linux ELF Rust coverage baseline at scripts/rust-coverage-baseline-linux.json generated from real ubuntu-22.04 llvm-cov output while keeping the stricter Windows MSVC baseline intact, and updated checks.yml and check-rust-coverage.spec.mjs to enforce zero-regression ratchets on both platforms.",
+        "Closed the -0.02% standalone GitHub CI checkout coverage delta without lowering scripts/coverage-baseline.json by adding graph-insights-panel.spec.tsx and expanding deterministic unit tests across workflow-mode, subplot-board, remote MCP transport, module-heatmap-view, nav-items, and main-control-view.",
+      ],
+      zh: [
+        "汇总正式发布未产出公开资产的 v2.42.0、v2.42.1 与 v2.42.2 里程碑（遵循 RELEASING.md 保留既有不可变 tag）：完整向用户交付 31 波全栈质量治理、serde_json 1.0.157 安全修复、跨平台 POSIX 加固、SSRF 前置校验、Linux 真实 PDFium 覆盖率与 Windows 桌面烟测对齐成果。",
+        "基于 ubuntu-22.04 真实 llvm-cov 产物新增 Linux ELF Rust 独立基线 scripts/rust-coverage-baseline-linux.json，完整保留 Windows MSVC 基线不变，并由 checks.yml 与 check-rust-coverage.spec.mjs 同步守卫双平台防回退棘轮。",
+        "在不降低 scripts/coverage-baseline.json 任何阈值的前提下，新增 graph-insights-panel.spec.tsx 并扩充 workflow-mode、subplot-board、remote MCP 传输、module-heatmap-view、nav-items 与 main-control-view 共 7 组确定性单测，彻底消除单仓 CI 缺少同级目录造成的 -0.02% 覆盖率缺口。",
+      ],
+    },
+  },
+  {
     // 2.42.2（2026-12-09）：发布门禁全绿收口正式版，汇总交付未产出资产的 v2.42.0 与 v2.42.1 全部成果并清零剩余 5 项 CI 阻断。
     version: "2.42.2",
     date: "2026-12-09",

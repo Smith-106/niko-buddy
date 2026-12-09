@@ -7,6 +7,19 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.42.3] - 2026-12-09
+
+> 发布门禁 18/18 全绿收口正式版：汇总交付因 `Release CI Gate` 阻断未产生公开资产的 `v2.42.0`、`v2.42.1` 与 `v2.42.2`（保留既有不可变 tag），在不削弱任何基线阈值的前提下清零最后 2 项跨平台/单仓覆盖率基线环境差异，将自 `v2.41.0` 以来累计 31 波全栈质量治理与跨平台加固成果完整发布至用户。
+
+### Changed
+
+- **汇总正式发布 `v2.42.0` + `v2.42.1` + `v2.42.2` 完整质量治理与跨平台加固成果**：严格遵守 `RELEASING.md` 不移动或删除已推送 tag 的铁律，以 `v2.42.3` 向前修复合并交付 `v2.42.0`（31 波全栈质量治理、第 10 轮盲审 10/10 维度双精度 `>= 9.0`）、`v2.42.1`（`serde_json 1.0.157` 安全升级、POSIX `process_tree` 与无头 `test-vault-stub`）及 `v2.42.2`（SSRF 前置校验、`rust-coverage` 真实 PDFium、`rust-perf-gate` CI 容差、桌面烟测 `<main>` 对齐与 V8 串行分片）全部内容。
+
+### Fixed
+
+- **建立 Linux ELF Rust 覆盖率独立防退化基线（不削弱 Windows 基线）**：基于 `ubuntu-22.04` 真实 `cargo llvm-cov` 产物新增 `scripts/rust-coverage-baseline-linux.json`（`85.62% lines / 75.47% functions / 85.48% regions`，`bootstrap: false`），保持既有 Windows MSVC 基线 `scripts/rust-coverage-baseline.json`（`86.98% / 75.90% / 87.99%`）原样不变；`.github/workflows/checks.yml` 的 `rust-coverage` 作业切换至 Linux 基线并由 `scripts/check-rust-coverage.spec.mjs` 同步守卫双平台防回退棘轮。
+- **零降阈补齐 7 项独立 TS 单测消除单仓 CI `-0.02%` 覆盖率缺口**：针对 GitHub 单仓检出缺少同级 `../reference` 与 `../corpus` 导致 21 项 hub 专属用例跳过的客观差额，保持 `scripts/coverage-baseline.json`（`98.68% / 96.15% / 98.93% / 99.08%`）丝毫不降，新增 `src/components/graph/graph-insights-panel.spec.tsx` 并扩充 `workflow-mode.spec.ts`、`subplot-board.spec.ts`、`remote.spec.ts`、`module-heatmap-view.spec.tsx`、`nav-items.spec.ts` 与 `main-control-view.spec.tsx` 共 7 组确定性单测，使单仓 CI 全量测试稳定越过基线。
+
 ## [2.42.2] - 2026-12-09
 
 > 发布门禁全绿收口正式版：汇总交付因 `Release CI Gate` 阻断未产生公开资产的 `v2.42.0` 与 `v2.42.1`（保留既有不可变 tag），清零其余 5 项跨平台 Rust/覆盖率/性能/桌面冒烟 CI 阻断，使自 `v2.41.0` 以来累计 31 波全栈质量治理与跨平台加固成果完整面向用户发布。

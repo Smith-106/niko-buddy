@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.42.2-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.42.3-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License" />
 </p>
@@ -23,14 +23,13 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.42.2（2026-12-09 发布，当前主干版本）
+## v2.42.3（2026-12-09 发布，当前主干版本）
 
-**当前主干版本（2026-12-09 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.42.2_windows_X64.exe`、便携版 `niko-buddy_2.42.2_windows_X64_portable.zip`）。
+**当前主干版本（2026-12-09 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.42.3_windows_X64.exe`、便携版 `niko-buddy_2.42.3_windows_X64_portable.zip`）。
 
-- 汇总正式发布未产出公开资产的 v2.42.0 与 v2.42.1 里程碑（遵循 RELEASING.md 保留既有不可变 tag）：完整面向用户交付 31 波全栈质量治理、serde_json 1.0.157 安全修复与跨平台 POSIX 加固成果。
-- 调整 mcp_remote_http 远程 MCP 校验顺序使 SSRF 端点拦截先于系统凭据库读取（增强纵深防御并消除无头 Linux 键环报错），并对齐非 Windows 平台备份解压单测与 fs_scope POSIX ENOTDIR fail-closed 安全守卫。
-- 修复 rust-coverage 作业改下真实 pdfium-linux-x64.tgz 替代零字节占位文件以清零 5 项 pdf_export 加载失败，并将仅限 2-vCPU CI 环境的 rust-perf-gate 倍率调整为 2.5（本地性能基线保持不变）。
-- 将 Windows 桌面烟测主容器选择器同步为 AppLayout 无障碍 main 语义标签，并将全仓 AST 扫描的 check-silent-catch 与高子进程负载的 eval-gov-gate 纳入 SERIAL_SCAN_SPECS 串行分片且扩充 V8 覆盖率超时预算。
+- 汇总正式发布未产出公开资产的 v2.42.0、v2.42.1 与 v2.42.2 里程碑（遵循 RELEASING.md 保留既有不可变 tag）：完整向用户交付 31 波全栈质量治理、serde_json 1.0.157 安全修复、跨平台 POSIX 加固、SSRF 前置校验、Linux 真实 PDFium 覆盖率与 Windows 桌面烟测对齐成果。
+- 基于 ubuntu-22.04 真实 llvm-cov 产物新增 Linux ELF Rust 独立基线 scripts/rust-coverage-baseline-linux.json，完整保留 Windows MSVC 基线不变，并由 checks.yml 与 check-rust-coverage.spec.mjs 同步守卫双平台防回退棘轮。
+- 在不降低 scripts/coverage-baseline.json 任何阈值的前提下，新增 graph-insights-panel.spec.tsx 并扩充 workflow-mode、subplot-board、remote MCP 传输、module-heatmap-view、nav-items 与 main-control-view 共 7 组确定性单测，彻底消除单仓 CI 缺少同级目录造成的 -0.02% 覆盖率缺口。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**
