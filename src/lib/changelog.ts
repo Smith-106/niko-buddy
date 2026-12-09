@@ -15,6 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.42.4（2026-12-09）：Windows 签名构建与发布收口正式版，汇总交付未产出资产的 v2.42.0–v2.42.3（v2.42.3 已达 18/18 门禁全绿），修复 build.yml Check release cadence 缺失 GH_TOKEN。
+    version: "2.42.4",
+    date: "2026-12-09",
+    highlights: {
+      en: [
+        "Consolidated unreleased v2.42.0, v2.42.1, v2.42.2, and v2.42.3 milestones into this public Windows release (preserving immutable tags per RELEASING.md): delivers all 31 waves of full-stack quality remediation, 10/10 blind-evaluation consensus scores at or above 9.0, serde_json 1.0.157 security fixes, cross-platform POSIX hardening, dual-platform Rust coverage ratchets, and 18/18 green Release CI Gate verification.",
+        "Fixed the signed Windows release workflow by passing GH_TOKEN from GITHUB_TOKEN to the Check release cadence step in build.yml (strictly scoped outside the Tauri signing step under read-only contents permission) so gh api cadence verification succeeds on GitHub Actions runners.",
+        "Added a static workflow regression assertion in scripts/ci-updater-artifacts.spec.mjs verifying Check release cadence ordering, command, and GH_TOKEN wiring before Build signed Tauri app.",
+      ],
+      zh: [
+        "汇总正式发布未产出公开资产的 v2.42.0、v2.42.1、v2.42.2 与 v2.42.3 里程碑（遵循 RELEASING.md 保留既有不可变 tag）：完整向用户交付 31 波全栈质量治理、第 10 轮盲审 10/10 维度双精度达标、serde_json 1.0.157 安全修复、跨平台 POSIX 加固、双平台 Rust 覆盖率棘轮与 18/18 全绿门禁验证成果。",
+        "修复 Windows 签名发布工作流：在 build.yml 的 Check release cadence 步骤中以只读最小权限显式传入源自 GITHUB_TOKEN 的 GH_TOKEN（与 Tauri 签名步骤完全隔离），解决 GitHub Actions 环境中 gh api 校验发布节奏失败的问题。",
+        "在 scripts/ci-updater-artifacts.spec.mjs 中补充工作流回归断言，守卫 Check release cadence 步骤位置、执行命令与 GH_TOKEN 注入配置，防止后续回归阻断正式发版。",
+      ],
+    },
+  },
+  {
     // 2.42.3（2026-12-09）：发布门禁 18/18 全绿收口正式版，汇总交付未产出资产的 v2.42.0 / v2.42.1 / v2.42.2 全部成果并零降阈清零双平台与单仓覆盖率基线差异。
     version: "2.42.3",
     date: "2026-12-09",

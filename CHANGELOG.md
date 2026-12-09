@@ -7,6 +7,18 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.42.4] - 2026-12-09
+
+> Windows 签名构建与发布收口正式版：汇总交付均未产生公开资产的 `v2.42.0`、`v2.42.1`、`v2.42.2` 与 `v2.42.3`（其中 `v2.42.3` 已实现 `CI` 与 `Release CI Gate` 双 `18/18` 全绿，保留既有不可变 tag），修复 `.github/workflows/build.yml` 签名构建作业 `Check release cadence` 步骤缺失 `GH_TOKEN` 环境变量的问题，完整面向用户发布自 `v2.41.0` 以来累计 31 波全栈质量治理与跨平台加固成果。
+
+### Changed
+
+- **汇总正式发布 `v2.42.0`–`v2.42.3` 全栈质量治理与跨平台加固成果**：严格遵守 `RELEASING.md` 不移动或删除已推送 tag 的铁律，以 `v2.42.4` 向前修复合并交付 `v2.42.0`（31 波全栈质量治理、第 10 轮盲审 10/10 维度双精度 `>= 9.0`）、`v2.42.1`（`serde_json 1.0.157` 安全修复、POSIX `process_tree` 与无头 `test-vault-stub`）、`v2.42.2`（SSRF 前置、真实 PDFium、性能容差、桌面烟测 `<main>` 与 V8 串行分片）及 `v2.42.3`（Linux ELF Rust 独立覆盖率基线与 7 项独立 TS 单测，达成 `18/18` 门禁全绿）全部内容。
+
+### Fixed
+
+- **修复签名构建作业 `Check release cadence` 步骤缺失 `GH_TOKEN`**：`.github/workflows/build.yml` 的 `build` 作业（`contents: read` 最小权限）为 `Check release cadence` 步骤显式注入 `env.GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}`（不接触 `Build signed Tauri app` 签名步骤），并在 `scripts/ci-updater-artifacts.spec.mjs` 增加静态工作流回归断言，杜绝 `gh api` 鉴权缺失阻断签名构建。
+
 ## [2.42.3] - 2026-12-09
 
 > 发布门禁 18/18 全绿收口正式版：汇总交付因 `Release CI Gate` 阻断未产生公开资产的 `v2.42.0`、`v2.42.1` 与 `v2.42.2`（保留既有不可变 tag），在不削弱任何基线阈值的前提下清零最后 2 项跨平台/单仓覆盖率基线环境差异，将自 `v2.41.0` 以来累计 31 波全栈质量治理与跨平台加固成果完整发布至用户。

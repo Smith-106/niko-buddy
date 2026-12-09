@@ -342,6 +342,15 @@
       "scope": [
         "thirty-day-stable"
       ]
+    },
+    {
+      "tag": "v2.42.4",
+      "reason": "用户于 2026-12-09 明确指令发布新版本并推送至 smith；前序 v2.42.3 已在 CI（48248025964）与 Release CI Gate（48248039764）实现双 18/18 全绿通过，但因 build.yml Check release cadence 步骤缺失 GH_TOKEN 环境变量导致签名构建前置校验失败，故 v2.42.0–v2.42.3 均未产出任何 GitHub Release 资产。严格遵循 RELEASING.md 禁止移动或删除已推送 tag 的原则，以 v2.42.4 向前修复（fix-forward）补齐 GH_TOKEN 及回归断言并汇总发布自 v2.41.0 以来全部 31 波全栈质量治理与跨平台加固成果。规则事实（UTC 2026-12-09）：v2.42.0–v2.42.3 均未形成已发布 Release，上一已发布正式版仍为 v2.41.0（UTC 2026-12-04T21:14:30Z，ISO 周 2026-11-30），v2.42.4 为 UTC 2026-12-09 当日及 ISO 周 2026-12-07 唯一已发布正式版，仅触发 thirty-day-stable 节奏豁免。",
+      "approvedBy": "user",
+      "approvedAt": "2026-12-09",
+      "scope": [
+        "thirty-day-stable"
+      ]
     }
   ]
 }

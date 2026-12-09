@@ -8,7 +8,7 @@ describe("changelog", () => {
 
     // 上限已放开：头部是当前最新发布链，不再冻结在 2.6.3
     expect(versions.slice(0, 10)).toEqual([
-      "2.42.3", "2.42.2", "2.42.1", "2.42.0", "2.41.0", "2.40.0", "2.39.0", "2.38.1", "2.38.0", "2.37.1",
+      "2.42.4", "2.42.3", "2.42.2", "2.42.1", "2.42.0", "2.41.0", "2.40.0", "2.39.0", "2.38.1", "2.38.0",
     ])
     // 2.6.3 发布后整体后移的中段链保持可见
     expect(versions).toEqual(expect.arrayContaining([
@@ -471,6 +471,29 @@ describe("changelog", () => {
     expect(zh).toContain("v2.42.2")
     expect(zh).toContain("rust-coverage-baseline-linux.json")
     expect(zh).toContain("coverage-baseline.json")
+    expect(en).not.toContain("`")
+    expect(zh).not.toContain("`")
+  })
+
+  it("returns the 2.42.4 changelog entry with balanced zh/en highlights and zero backticks", () => {
+    const entries = currentVersionChangelog("2.42.4")
+    expect(entries).toHaveLength(1)
+
+    const release = entries[0]!
+    expect(release.version).toBe("2.42.4")
+    expect(release.highlights.en.length).toBeGreaterThanOrEqual(3)
+    expect(release.highlights.zh.length).toBe(release.highlights.en.length)
+
+    const en = release.highlights.en.join("\n")
+    const zh = release.highlights.zh.join("\n")
+    expect(en).toContain("v2.42.0")
+    expect(en).toContain("v2.42.3")
+    expect(en).toContain("GH_TOKEN")
+    expect(en).toContain("build.yml")
+    expect(zh).toContain("v2.42.0")
+    expect(zh).toContain("v2.42.3")
+    expect(zh).toContain("GH_TOKEN")
+    expect(zh).toContain("build.yml")
     expect(en).not.toContain("`")
     expect(zh).not.toContain("`")
   })
