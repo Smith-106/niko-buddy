@@ -136,4 +136,89 @@ describe("TauriRemoteMcpTransport", () => {
     await transport.send('{"jsonrpc":"2.0","id":7,"method":"ping"}')
     await expect(transport.receive(10)).resolves.toBeNull()
   })
+
+  it("覆盖非法 JSON 报文、并发 receive 立即唤醒、建连失败重置重试、关闭后拒绝及清理异常降级", async () => {
+    // 1) connectRemote 首次失败后清空 connectPromise，二次 send 可重试成功
+    remoteMocks.connectRemote.mockRejectedValueOnce(new Error("connect refused"))
+    const transport = new TauriRemoteMcpTransport({
+      projectPath: "D:/Book",
+      serverId: "srv-edge",
+      transport: "http",
+    })
+    await expect(transport.send('{"jsonrpc":"2.0","id":1}')).rejects.toThrow("connect refused")
+
+    // 2) receive 先挂起等待，随后 send 到达立即唤醒 waiter 并清理 timer
+    remoteMocks.requestRemote
+      .mockResolvedValueOnce({
+        server_id: "srv-edge",
+        transport: "http",
+        body: '{"jsonrpc":"2.0","id":2,"result":"ok"}',
+        audit_pending: false,
+        origin: "https://edge.example.com",
+      })
+      .mockResolvedValueOnce({
+        server_id: "srv-edge",
+        transport: "http",
+        body: '{"ignored":true}',
+        audit_pending: false,
+        origin: "",
+      })
+    const waiting = transport.receive(5_000)
+    await transport.send('{"jsonrpc":"2.0","id":2,"method":"ping"}')
+    await expect(waiting).resolves.toBe('{"jsonrpc":"2.0","id":2,"result":"ok"}')
+
+    // 3) 非法 JSON payload 触发 hasJsonRpcId catch 降级（不入队）
+    await transport.send("{not-valid-json")
+    await expect(transport.receive(10)).resolves.toBeNull()
+
+    // 4) requestRemote 进行中触发 close() 拒绝写回，且关闭后 send/receive 均抛错
+    let resolveReq!: (v: unknown) => void
+    remoteMocks.requestRemote.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveReq = resolve
+        }),
+    )
+    const inflightSend = transport.send('{"jsonrpc":"2.0","id":3}')
+    await vi.waitFor(() => expect(resolveReq).toBeTypeOf("function"))
+    const closeTask = transport.close()
+    resolveReq({
+      server_id: "srv-edge",
+      transport: "http",
+      body: '{"jsonrpc":"2.0","id":3,"result":1}',
+      audit_pending: false,
+      origin: "https://edge.example.com",
+    })
+    await expect(inflightSend).rejects.toThrow("已关闭")
+    await closeTask
+    await expect(transport.send('{"jsonrpc":"2.0","id":4}')).rejects.toThrow("已关闭")
+    await expect(transport.receive()).rejects.toThrow("已关闭")
+
+    // 5) connectRemote 进行中 close() 且 closeRemote 清理失败时记录日志并安全结束
+    let resolveLateConnect!: (v: unknown) => void
+    remoteMocks.connectRemote.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLateConnect = resolve
+        }),
+    )
+    remoteMocks.closeRemote.mockRejectedValueOnce(new Error("cleanup failed"))
+    const lateTransport = new TauriRemoteMcpTransport({
+      projectPath: "D:/Book",
+      serverId: "srv-late",
+      transport: "http",
+    })
+    const lateSend = lateTransport.send('{"jsonrpc":"2.0","id":9}')
+    await vi.waitFor(() => expect(resolveLateConnect).toBeTypeOf("function"))
+    const lateClose = lateTransport.close()
+    resolveLateConnect({
+      server_id: "srv-late",
+      transport: "http",
+      endpoint: "",
+      credential_present: false,
+      opt_in: true,
+    })
+    await expect(lateSend).rejects.toThrow("已关闭")
+    await expect(lateClose).resolves.toBeUndefined()
+  })
 })

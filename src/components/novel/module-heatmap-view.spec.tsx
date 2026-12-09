@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { ModuleAtlas } from "@/lib/novel/tools"
+import { ModuleHeatmapDrill } from "./module-heatmap-drill"
 import { heatBackgroundStyle } from "./module-heatmap-helpers"
 
 const mocks = vi.hoisted(() => ({
@@ -518,5 +519,70 @@ describe("ModuleHeatmapView G2/G4 交互与联动", () => {
       useModuleHeatStore.getState().setFocusStage(null)
       useWikiStore.setState({ activeView: beforeView })
     }
+  })
+
+  it("ModuleHeatmapDrill 直接覆盖跳转回退、溢出引用按钮点击、外链依赖、错误日志与 specOnly/orphan 理由", () => {
+    const onSelect = vi.fn()
+    const onJumpToPipeline = vi.fn()
+    const manyPaths = Array.from({ length: 10 }, (_, idx) => `src/lib/mod-${idx}.ts`)
+    const atlasModules = manyPaths.map((p) => ({
+      p,
+      s: 0,
+      l: 12,
+      r: true,
+      o: false,
+      x: false,
+      i: [] as number[],
+    }))
+    const entrySpecOnly = {
+      p: "src/lib/custom/entry.ts",
+      s: 99, // 故意越界，验证 stageId 回退 "other" 与 STAGE_TO_PIPELINE_STAGE 回退 "goal"
+      l: 88,
+      r: true,
+      o: false,
+      x: true,
+      i: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+      e: ["lucide-react", "zod"],
+    }
+    const { rerender } = render(
+      <ModuleHeatmapDrill
+        entry={entrySpecOnly}
+        heat={{ count: 5, errors: 2, lastAt: 1_700_000_000_000, totalMs: 250 }}
+        stages={[{ id: "draft", label: "正文起草" }]}
+        selectedLog={[
+          { at: 1_700_000_000_000, path: entrySpecOnly.p, label: "entry", ok: true, ms: 42, detail: "done" },
+          { at: 1_700_000_001_000, path: entrySpecOnly.p, label: "entry", ok: false },
+        ]}
+        inboundPaths={manyPaths}
+        atlasModules={atlasModules}
+        onSelect={onSelect}
+        onJumpToPipeline={onJumpToPipeline}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId("heatmap-drill-jump"))
+    expect(onJumpToPipeline).toHaveBeenCalledWith("goal", "other")
+    expect(screen.getByTestId("heatmap-drill-unwired-reason").textContent).toBeTruthy()
+    expect(screen.getByTestId("heatmap-drill-latency").textContent).toBeTruthy()
+    expect(screen.getByTestId("heatmap-drill-log").textContent).toContain("42ms")
+    expect(screen.getByTestId("heatmap-drill-log").textContent).toContain("✗")
+    expect(screen.getByText("lucide-react")).toBeTruthy()
+    expect(screen.getAllByText("+2").length).toBeGreaterThanOrEqual(2)
+
+    fireEvent.click(screen.getAllByTitle("src/lib/mod-0.ts")[0])
+    expect(onSelect).toHaveBeenCalledWith("src/lib/mod-0.ts")
+
+    // orphan (o: true, x: false) 理由分支
+    rerender(
+      <ModuleHeatmapDrill
+        entry={{ ...entrySpecOnly, x: false, o: true, e: [] }}
+        stages={[{ id: "draft", label: "正文起草" }]}
+        selectedLog={[]}
+        inboundPaths={[]}
+        atlasModules={atlasModules}
+        onSelect={onSelect}
+      />,
+    )
+    expect(screen.getByTestId("heatmap-drill-unwired-reason").textContent).toBeTruthy()
   })
 })

@@ -5,7 +5,7 @@
 // Spec for src/components/layout/nav-items.ts — 批5入口收敛：
 // 首刷默认只展开「码字」组；用户动过分组后存储优先不再回退。
 
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   DEFAULT_COLLAPSED_GROUPS,
   NAV_COLLAPSED_GROUPS_KEY,
@@ -160,6 +160,26 @@ describe("作家模式 / 高级模式（S3-PR1）", () => {
       expect(observed).toEqual(["advanced", "writer"])
     } finally {
       window.removeEventListener(NAV_EXPERIENCE_MODE_EVENT, onChange)
+    }
+  })
+
+  it("localStorage / dispatchEvent 异常时降级回退 writer 且不抛错", () => {
+    const getSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("storage blocked")
+    })
+    const setSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("quota exceeded")
+    })
+    const dispatchSpy = vi.spyOn(window, "dispatchEvent").mockImplementation(() => {
+      throw new Error("dispatch blocked")
+    })
+    try {
+      expect(readNavExperienceMode()).toBe("writer")
+      expect(writeNavExperienceMode("advanced")).toBe("advanced")
+    } finally {
+      getSpy.mockRestore()
+      setSpy.mockRestore()
+      dispatchSpy.mockRestore()
     }
   })
 })

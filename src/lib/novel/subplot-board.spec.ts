@@ -176,4 +176,31 @@ describe("R4 SubplotBoard projection (S4 / ANL-013)", () => {
     expect(parsed.items[0].id).toBe("early-active")
     expect(parsed.items.some((s) => s.id === "abandoned-late")).toBe(false)
   })
+
+  it("retainSubplots 覆盖 cap<=0、不超限浅拷贝及同层级进度/索引决胜分支", () => {
+    const mk = (overrides: Partial<Subplot>): Subplot => ({
+      id: "sp",
+      title: "支线",
+      status: "active",
+      startChapter: 5,
+      relatedCharacters: [],
+      summary: "",
+      progress: [],
+      notes: "",
+      ...overrides,
+    })
+    const a = mk({ id: "a", progress: ["p1"] })
+    const b = mk({ id: "b", progress: ["p1", "p2"] })
+    const c = mk({ id: "c", progress: ["p1"] })
+
+    expect(retainSubplots([a, b], 0)).toEqual([])
+    expect(retainSubplots([a, b], -3)).toEqual([])
+    const unchanged = retainSubplots([a, b], 5)
+    expect(unchanged).toEqual([a, b])
+    expect(unchanged).not.toBe([a, b])
+
+    // 同一 status/recency 下优先保留 progress 更多者，再次优先靠后 idx
+    const keptTwo = retainSubplots([a, b, c], 2)
+    expect(keptTwo.map((s) => s.id)).toEqual(["b", "c"])
+  })
 })

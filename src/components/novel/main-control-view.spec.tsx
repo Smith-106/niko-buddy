@@ -3569,6 +3569,28 @@ describe("REV-MC-01 / REV-MC-02 / REV-002 / REV-003：切项目本地状态隔�
       Object.defineProperty(navigator, "clipboard", { value: originalClipboard, configurable: true })
     }
   })
+
+  it("主控标签页支持 ArrowRight / ArrowLeft / Home / End 键盘焦点循环导航", () => {
+    render(<MainControlView />)
+    const runTab = screen.getByTestId("main-control-tab-run")
+    const draftsTab = screen.getByTestId("main-control-tab-drafts")
+    const liveTab = screen.getByTestId("main-control-tab-live")
+
+    fireEvent.keyDown(runTab, { key: "Enter" })
+    expect(runTab.getAttribute("aria-selected")).toBe("true")
+
+    fireEvent.keyDown(runTab, { key: "ArrowRight" })
+    expect(draftsTab.getAttribute("aria-selected")).toBe("true")
+
+    fireEvent.keyDown(draftsTab, { key: "ArrowLeft" })
+    expect(runTab.getAttribute("aria-selected")).toBe("true")
+
+    fireEvent.keyDown(runTab, { key: "End" })
+    expect(liveTab.getAttribute("aria-selected")).toBe("true")
+
+    fireEvent.keyDown(liveTab, { key: "Home" })
+    expect(runTab.getAttribute("aria-selected")).toBe("true")
+  })
 })
 
 

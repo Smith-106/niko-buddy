@@ -36,4 +36,20 @@ describe("workflow-mode.ts smoke", () => {
     expect(resolveOutlineWorkflowMode("standard")).toBe(DEFAULT_OUTLINE_WORKFLOW_MODE)
     expect(resolveOutlineWorkflowMode(undefined)).toBe(DEFAULT_OUTLINE_WORKFLOW_MODE)
   })
+
+  it("isAiWorkflowMode / resolveAiWorkflowMode / getWorkflowModeLabel 覆盖全部模式与回退分支", () => {
+    expect(isAiWorkflowMode("fast")).toBe(true)
+    expect(isAiWorkflowMode("standard")).toBe(true)
+    expect(isAiWorkflowMode("strict")).toBe(true)
+    expect(isAiWorkflowMode("unknown")).toBe(false)
+    expect(isAiWorkflowMode(123)).toBe(false)
+
+    expect(resolveAiWorkflowMode("fast")).toBe("fast")
+    expect(resolveAiWorkflowMode("strict")).toBe("strict")
+    expect(resolveAiWorkflowMode("invalid")).toBe(DEFAULT_AI_WORKFLOW_MODE)
+
+    expect(getWorkflowModeLabel("fast")).toBe("快速")
+    expect(getWorkflowModeLabel("strict")).toBe("严格")
+    expect(getWorkflowModeLabel("standard")).toBe("标准")
+  })
 })

@@ -110,20 +110,22 @@ describe("check-rust-coverage: ratchet & fail-closed validation", () => {
   })
 
   it("validates the repo non-bootstrap baseline file resolves cleanly and enforces failOnBootstrap on bootstrap fixtures", () => {
-    const parsed = JSON.parse(
-      readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "rust-coverage-baseline.json"), "utf8"),
-    )
-    expect(parsed.bootstrap).toBe(false)
-    expect(parsed.lines).toBeGreaterThan(0)
-    expect(parsed.functions).toBeGreaterThan(0)
-    expect(parsed.regions).toBeGreaterThan(0)
+    for (const fileName of ["rust-coverage-baseline.json", "rust-coverage-baseline-linux.json"]) {
+      const parsed = JSON.parse(
+        readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), fileName), "utf8"),
+      )
+      expect(parsed.bootstrap).toBe(false)
+      expect(parsed.lines).toBeGreaterThan(0)
+      expect(parsed.functions).toBeGreaterThan(0)
+      expect(parsed.regions).toBeGreaterThan(0)
 
-    const matchingSummary = makeRustSummary({
-      lines: parsed.lines,
-      functions: parsed.functions,
-      regions: parsed.regions,
-    })
-    expect(validateRustCoverageRatchet(matchingSummary, parsed, { failOnBootstrap: true }).ok).toBe(true)
+      const matchingSummary = makeRustSummary({
+        lines: parsed.lines,
+        functions: parsed.functions,
+        regions: parsed.regions,
+      })
+      expect(validateRustCoverageRatchet(matchingSummary, parsed, { failOnBootstrap: true }).ok).toBe(true)
+    }
 
     const bootstrapBaseline = { version: 1, bootstrap: true, lines: 0, functions: 0, regions: 0 }
     expect(validateRustCoverageRatchet(makeRustSummary(), bootstrapBaseline).ok).toBe(true)

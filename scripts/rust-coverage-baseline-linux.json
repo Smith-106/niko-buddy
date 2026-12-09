@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "bootstrap": false,
+  "measuredOn": "2026-12-09",
+  "lines": 85.62,
+  "functions": 75.47,
+  "regions": 85.48,
+  "counts": {
+    "lines": {
+      "covered": 77228,
+      "count": 90194
+    },
+    "functions": {
+      "covered": 6713,
+      "count": 8895
+    },
+    "regions": {
+      "covered": 89644,
+      "count": 104867
+    }
+  },
+  "note": "Linux (ubuntu-22.04) cargo-llvm-cov --features test-vault-stub --lib --tests 真实全仓基线（Windows MSVC 基线独立保留于 scripts/rust-coverage-baseline.json，双平台均实行只升不降防回退棘轮）。"
+}
