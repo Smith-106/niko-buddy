@@ -1973,6 +1973,36 @@ describe("executeIngestWrites", () => {
     expect(content).toContain("plain string failure")
   })
 
+  it("skips partial file writes when stream errors after emitting a complete block", async () => {
+    installChatState()
+    installReads(defaultReads())
+    mocks.streamChat.mockImplementationOnce(async (_cfg: unknown, _msgs: unknown, handlers: StreamHandlers) => {
+      handlers.onToken?.(fileBlock("wiki/concepts/partial.md", "# Partial\nBody."))
+      handlers.onError?.(new Error("connection reset mid-stream"))
+    })
+
+    const written = await executeIngestWrites(PP, LLM)
+
+    expect(written).toEqual([])
+    expect(writtenFiles()).toEqual([])
+  })
+
+  it("skips writes when AbortSignal is aborted during stream", async () => {
+    installChatState()
+    installReads(defaultReads())
+    const ac = new AbortController()
+    mocks.streamChat.mockImplementationOnce(async (_cfg: unknown, _msgs: unknown, handlers: StreamHandlers) => {
+      handlers.onToken?.(blocksText)
+      ac.abort()
+      handlers.onDone?.()
+    })
+
+    const written = await executeIngestWrites(PP, LLM, undefined, ac.signal)
+
+    expect(written).toEqual([])
+    expect(writtenFiles()).toEqual([])
+  })
+
   it("uses wiki schema in prompts and tolerates a missing index", async () => {
     installReads(
       defaultReads({

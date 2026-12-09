@@ -688,6 +688,8 @@ export async function executeIngestWrites(
   if (writeConvId) store.startStreaming(writeConvId)
 
   let accumulated = ""
+  let streamCompleted = false
+  let streamFailed = false
 
   await streamChatManaged(
     llmConfig,
@@ -699,9 +701,11 @@ export async function executeIngestWrites(
         if (cid) getStore().appendStreamToken(token, cid)
       },
       onDone: () => {
+        streamCompleted = true
         getStore().finalizeStream(accumulated)
       },
       onError: (err) => {
+        streamFailed = true
         // F-16 (CWE-532 / PAT-DC1-MSG-UI): ISS-20260709-050: 控制台只记 safe。
         const safe = redactIngestError(err)
         console.error("[ingest] executeIngestWrites stream error:", safe)
@@ -712,6 +716,10 @@ export async function executeIngestWrites(
     undefined,
     { source: "IngestWrites" },
   )
+
+  if (streamFailed || !streamCompleted || signal?.aborted) {
+    return []
+  }
 
   const writePlan = buildIngestWritePlan(pp, accumulated)
   for (const w of writePlan.warnings) store.addMessage("system", w)
