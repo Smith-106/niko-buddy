@@ -8,7 +8,82 @@
 //! boundary and convert them into a Tauri Err the frontend can display.
 
 use std::any::Any;
+use std::backtrace::Backtrace;
+use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Mutex, Once, OnceLock};
+
+const MAX_RECENT_PANICS: usize = 32;
+const MAX_BACKTRACE_BYTES: usize = 4096;
+
+static PANIC_HOOK_ONCE: Once = Once::new();
+static RECENT_PANICS: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
+
+fn recent_panics_store() -> &'static Mutex<VecDeque<String>> {
+    RECENT_PANICS.get_or_init(|| Mutex::new(VecDeque::with_capacity(MAX_RECENT_PANICS)))
+}
+
+fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...(truncated)", &input[..end])
+}
+
+fn record_panic_summary(summary: String) {
+    let mut guard = recent_panics_store()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.len() >= MAX_RECENT_PANICS {
+        guard.pop_front();
+    }
+    guard.push_back(summary);
+}
+
+/// Returns recent panic summaries recorded by the global panic hook or command guards.
+pub fn recent_panic_summaries() -> Vec<String> {
+    let guard = recent_panics_store()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.iter().cloned().collect()
+}
+
+fn extract_panic_payload(payload: &(dyn Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else {
+        "(non-string panic payload)".to_string()
+    }
+}
+
+/// Installs an idempotent global panic hook that logs redacted panic details +
+/// bounded backtrace via `log::error!` and chains the previous panic hook.
+pub fn install_global_panic_hook() {
+    PANIC_HOOK_ONCE.call_once(|| {
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let raw_msg = extract_panic_payload(info.payload());
+            let safe_msg = crate::commands::antigravity_acp::redact_sensitive_text(&raw_msg);
+            let location = info
+                .location()
+                .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+                .unwrap_or_else(|| "<unknown>".to_string());
+            let bt_raw = Backtrace::capture().to_string();
+            let bt_safe = crate::commands::antigravity_acp::redact_sensitive_text(&bt_raw);
+            let bt_bounded = truncate_utf8_bytes(&bt_safe, MAX_BACKTRACE_BYTES);
+            let summary = format!("[panic_hook] panic at {location}: {safe_msg}");
+            record_panic_summary(summary.clone());
+            log::error!("{summary}\n{bt_bounded}");
+            prev_hook(info);
+        }));
+    });
+}
 
 /// Run a synchronous command body, converting any panic into an Err.
 pub fn run_guarded<T, F>(label: &str, f: F) -> Result<T, String>
@@ -34,14 +109,11 @@ where
 }
 
 fn report(label: &str, payload: Box<dyn Any + Send>) -> String {
-    let msg = if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else {
-        "(non-string panic payload)".to_string()
-    };
-    log::error!("[panic_guard] command '{label}' panicked: {msg}");
+    let raw_msg = extract_panic_payload(payload.as_ref());
+    let msg = crate::commands::antigravity_acp::redact_sensitive_text(&raw_msg);
+    let summary = format!("[panic_guard] command '{label}' panicked: {msg}");
+    record_panic_summary(summary.clone());
+    log::error!("{summary}");
     format!("Internal error in {label}: {msg}")
 }
 
@@ -95,5 +167,48 @@ mod tests {
         .await;
         let err = result.expect_err("panic should produce Err");
         assert!(err.contains("post-await boom"), "got: {err}");
+    }
+
+    #[test]
+    fn report_redacts_secrets_and_records_ring_buffer() {
+        let result: Result<(), String> = run_guarded("secret_cmd", || {
+            panic!("failed with Authorization: Bearer super-secret-jwt and sk-ant-1234567890abcdef");
+        });
+        let err = result.expect_err("panic should produce Err");
+        assert!(!err.contains("super-secret-jwt"), "token leaked: {err}");
+        assert!(!err.contains("sk-ant-1234567890abcdef"), "api key leaked: {err}");
+        let summaries = recent_panic_summaries();
+        assert!(summaries.iter().any(|s| s.contains("secret_cmd") && !s.contains("super-secret-jwt")));
+    }
+
+    #[test]
+    fn ring_buffer_is_bounded_to_max_recent_panics() {
+        for i in 0..(MAX_RECENT_PANICS + 10) {
+            record_panic_summary(format!("synthetic panic #{i}"));
+        }
+        let summaries = recent_panic_summaries();
+        assert!(summaries.len() <= MAX_RECENT_PANICS);
+        assert!(summaries.last().is_some_and(|s| s.contains("synthetic panic")));
+    }
+
+    #[test]
+    fn truncate_utf8_respects_char_boundaries() {
+        let s = "中文边界测试abcdef";
+        let truncated = truncate_utf8_bytes(s, 7);
+        assert!(truncated.ends_with("...(truncated)"));
+        assert!(truncated.starts_with("中文"));
+    }
+
+    #[test]
+    fn install_global_panic_hook_is_idempotent_and_captures_redacted_panics() {
+        install_global_panic_hook();
+        install_global_panic_hook();
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            panic!("hook-captured sk-proj-9876543210abcdef");
+        }));
+        let summaries = recent_panic_summaries();
+        assert!(summaries
+            .iter()
+            .any(|s| s.contains("[panic_hook]") && s.contains("hook-captured") && !s.contains("sk-proj-9876543210abcdef")));
     }
 }

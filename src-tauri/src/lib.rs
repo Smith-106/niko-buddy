@@ -12,7 +12,7 @@ pub(crate) mod mcp_remote_sse;
 // 对外 MCP 控制面（方案 d23eb1df）：仅回环监听、bearer token、P0 零写入。
 pub mod mcp_server;
 pub mod mcp_transport;
-mod panic_guard;
+pub mod panic_guard;
 pub mod pdf_export;
 pub mod pdf_subset;
 mod proxy;
@@ -612,6 +612,7 @@ macro_rules! register_app_commands {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    panic_guard::install_global_panic_hook();
     assert_startup_hard_rules();
     let builder = register_core_plugins(tauri::Builder::default());
 
