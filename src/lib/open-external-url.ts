@@ -6,8 +6,25 @@
  */
 
 import { isTauri } from "@/lib/platform"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(["http:", "https:"])
+
+/** Returns true only for syntactically valid http: / https: external URLs. */
+export function isSafeExternalUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim()
+  if (!/^https?:\/\//i.test(trimmed)) return false
+  if (typeof URL.canParse === "function" && !URL.canParse(trimmed)) return false
+  try {
+    const parsed = new URL(trimmed)
+    return ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol)
+  } catch (err) {
+    logger.warn("open-external-url", "rejected malformed external URL", {
+      error: toErrorMessage(err),
+    })
+    return false
+  }
+}
 
 function assertSafeExternalUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim()

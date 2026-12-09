@@ -21,6 +21,7 @@ import { FrontmatterPanel } from "@/components/editor/frontmatter-panel"
 import { useWikiStore } from "@/stores/wiki-store"
 import { MermaidDiagram } from "@/components/mermaid-diagram"
 import { isTauri } from "@/lib/platform"
+import { isSafeExternalUrl, openExternalUrl } from "@/lib/open-external-url"
 import { preferredScrollBehavior } from "@/hooks/use-prefers-reduced-motion"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -225,6 +226,33 @@ function TextPreview({ filePath, content, label }: { filePath: string; content: 
           remarkPlugins={sharedRemarkPlugins}
           rehypePlugins={sharedRehypePlugins}
           components={{
+            a: ({ href, children, ...props }) => {
+              /* v8 ignore next -- ReactMarkdown supplies link href values as strings. */
+              const h = typeof href === "string" ? href.trim() : ""
+              const isFragment = h.startsWith("#")
+              const safeExternal = !isFragment && isSafeExternalUrl(h)
+              return (
+                <a
+                  href={isFragment || safeExternal ? h : undefined}
+                  target={safeExternal ? "_blank" : undefined}
+                  rel={safeExternal ? "noopener noreferrer" : undefined}
+                  onClick={(e) => {
+                    if (isFragment) return
+                    e.preventDefault()
+                    if (safeExternal) {
+                      void openExternalUrl(h).catch((err) => {
+                        logger.warn("file-preview", "failed to open external URL", {
+                          error: toErrorMessage(err),
+                        })
+                      })
+                    }
+                  }}
+                  {...props}
+                >
+                  {children}
+                </a>
+              )
+            },
             img: ({ src, alt, ...props }) => {
               /* v8 ignore next -- ReactMarkdown supplies image sources as strings. */
               const resolvedSrc = typeof src === "string" ? resolveMarkdownImageSrc(src, projectPath) : undefined

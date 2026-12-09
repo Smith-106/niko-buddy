@@ -15,7 +15,7 @@ vi.mock("@/lib/platform", async (importOriginal) => {
 const openUrlMock = mocks.openUrl
 const isTauriMock = mocks.isTauri
 
-import { openExternalUrl } from "./open-external-url"
+import { isSafeExternalUrl, openExternalUrl } from "./open-external-url"
 
 const originalWindow = globalThis.window
 
@@ -88,5 +88,15 @@ describe("openExternalUrl", () => {
     }
     expect(openUrlMock).not.toHaveBeenCalled()
     expect(globalThis.window.open).not.toHaveBeenCalled()
+  })
+
+  it("isSafeExternalUrl accepts only http/https URLs", () => {
+    expect(isSafeExternalUrl("https://example.com/a?b=1")).toBe(true)
+    expect(isSafeExternalUrl("http://example.com")).toBe(true)
+    expect(isSafeExternalUrl("javascript:alert(1)")).toBe(false)
+    expect(isSafeExternalUrl("file:///etc/passwd")).toBe(false)
+    expect(isSafeExternalUrl("data:text/html,hi")).toBe(false)
+    expect(isSafeExternalUrl("#slug")).toBe(false)
+    expect(isSafeExternalUrl("")).toBe(false)
   })
 })

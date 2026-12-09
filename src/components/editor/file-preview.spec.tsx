@@ -41,6 +41,15 @@ const mocks = vi.hoisted(() => {
     parseFrontmatter: vi.fn<(content: string) => FrontmatterParseResult>((content) => ({ frontmatter: null, body: content, rawBlock: "" })),
     isTauri: vi.fn(() => false),
     convertFileSrc: vi.fn((p: string) => `asset://${p}`),
+    openExternalUrl: vi.fn(async () => {}),
+  }
+})
+
+vi.mock("@/lib/open-external-url", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/open-external-url")>()
+  return {
+    ...actual,
+    openExternalUrl: mocks.openExternalUrl,
   }
 })
 
@@ -388,5 +397,24 @@ describe("FilePreview", () => {
   it("无项目时图片解析传入 null", () => {
     render(<FilePreview filePath="/p/page.md" textContent="![图](pic.png)" />)
     expect(mocks.resolveMarkdownImageSrc).toHaveBeenCalledWith("pic.png", null)
+  })
+
+  it("AUD-S08: Markdown 外部链接通过 openExternalUrl 打开且危险协议链接被阻断", () => {
+    render(
+      <FilePreview
+        filePath="/p/page.md"
+        textContent={"[官网](https://example.com/docs) [本地](file:///etc/passwd)"}
+      />,
+    )
+    const safeLink = screen.getByText("官网").closest("a") as HTMLAnchorElement
+    expect(safeLink.getAttribute("href")).toBe("https://example.com/docs")
+    expect(safeLink.getAttribute("rel")).toBe("noopener noreferrer")
+    expect(!fireEvent.click(safeLink)).toBe(true)
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://example.com/docs")
+
+    const unsafeLink = screen.getByText("本地").closest("a") as HTMLAnchorElement
+    expect(unsafeLink.hasAttribute("href")).toBe(false)
+    expect(!fireEvent.click(unsafeLink)).toBe(true)
+    expect(mocks.openExternalUrl).toHaveBeenCalledTimes(1)
   })
 })

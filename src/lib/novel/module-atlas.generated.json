@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6484,
-  "loc": 379986
+  "edges": 6488,
+  "loc": 380046
  },
  "modules": [
   {
@@ -1159,7 +1159,7 @@
   {
    "p": "src/components/editor/file-preview.tsx",
    "s": 16,
-   "l": 309,
+   "l": 337,
    "r": true,
    "o": false,
    "x": false,
@@ -1173,6 +1173,7 @@
     505,
     528,
     554,
+    1144,
     1149,
     1151,
     1209,
@@ -1288,7 +1289,7 @@
   {
    "p": "src/components/editor/wiki-reader.tsx",
    "s": 16,
-   "l": 198,
+   "l": 216,
    "r": true,
    "o": false,
    "x": false,
@@ -1298,7 +1299,9 @@
     487,
     528,
     554,
+    1144,
     1149,
+    1209,
     1220,
     1222,
     1243
@@ -14056,7 +14059,7 @@
   {
    "p": "src/lib/novel/context-data-sources.ts",
    "s": 5,
-   "l": 1203,
+   "l": 1200,
    "r": true,
    "o": false,
    "x": false,
@@ -20550,13 +20553,14 @@
   {
    "p": "src/lib/open-external-url.ts",
    "s": 18,
-   "l": 50,
+   "l": 67,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
-    1151
+    1151,
+    1209
    ],
    "e": [
     "@tauri-apps/plugin-opener"

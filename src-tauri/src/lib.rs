@@ -278,8 +278,48 @@ fn resolve_log_level_filter() -> log::LevelFilter {
     log::LevelFilter::Info
 }
 
+/// AUD-S08: WebView 顶层导航白名单——仅允许应用自身原点、空白页以及开发态 Vite 原点，
+/// 阻断外部网页或 `file:` / `javascript:` / `data:` 劫持整个 WebView 窗口。
+fn is_allowed_webview_navigation(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "about" => url.as_str() == "about:blank",
+        "tauri" => matches!(url.host_str(), Some("localhost")),
+        "http" | "https" => {
+            if matches!(url.host_str(), Some("tauri.localhost")) {
+                return true;
+            }
+            #[cfg(debug_assertions)]
+            {
+                if url.scheme() == "http"
+                    && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+                    && url.port() == Some(2420)
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("navigation-guard")
+                .on_navigation(|_webview, url| {
+                    let allowed = is_allowed_webview_navigation(url);
+                    if !allowed {
+                        log::warn!(
+                            "[navigation-guard] blocked untrusted webview navigation: scheme={} host={:?}",
+                            url.scheme(),
+                            url.host_str()
+                        );
+                    }
+                    allowed
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             use tauri::Manager;
             if let Some(window) = app.get_webview_window("main") {
@@ -656,5 +696,48 @@ mod exit_confirm_tests {
             Some(log::LevelFilter::Error)
         );
         assert_eq!(parse_log_level_filter("invalid_level"), None);
+    }
+}
+
+#[cfg(test)]
+mod navigation_guard_tests {
+    use super::is_allowed_webview_navigation;
+
+    #[test]
+    fn aud_s08_webview_navigation_allowlist_blocks_untrusted_origins() {
+        for allowed in [
+            "about:blank",
+            "tauri://localhost/index.html",
+            "http://tauri.localhost/",
+            "https://tauri.localhost/app",
+        ] {
+            let url = tauri::Url::parse(allowed).expect("valid allowed url");
+            assert!(
+                is_allowed_webview_navigation(&url),
+                "expected allowed navigation for {allowed}"
+            );
+        }
+
+        for blocked in [
+            "https://example.com/",
+            "http://evil.com/phish",
+            "https://tauri.localhost.evil.com/",
+            "file:///C:/Windows/System32/calc.exe",
+            "javascript:alert(1)",
+            "data:text/html,<h1>x</h1>",
+            "http://127.0.0.1:8080/admin",
+        ] {
+            let url = tauri::Url::parse(blocked).expect("valid blocked url");
+            assert!(
+                !is_allowed_webview_navigation(&url),
+                "expected blocked navigation for {blocked}"
+            );
+        }
+
+        #[cfg(debug_assertions)]
+        {
+            let dev_url = tauri::Url::parse("http://localhost:2420/").expect("dev url");
+            assert!(is_allowed_webview_navigation(&dev_url));
+        }
     }
 }

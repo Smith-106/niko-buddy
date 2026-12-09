@@ -9,6 +9,8 @@ import { detectLanguage } from "@/lib/detect-language"
 import { getHtmlLang, getTextDirection } from "@/lib/language-metadata"
 import { useWikiStore } from "@/stores/wiki-store"
 import { MermaidDiagram } from "@/components/mermaid-diagram"
+import { isSafeExternalUrl, openExternalUrl } from "@/lib/open-external-url"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 interface WikiReaderProps {
   body: string
@@ -124,12 +126,28 @@ function createWikiMarkdownComponents(
     ),
     a: ({ href, children, ...props }) => {
       /* v8 ignore next -- ReactMarkdown supplies link href values as strings. */
-      const h = typeof href === "string" ? href : ""
+      const h = typeof href === "string" ? href.trim() : ""
       const isWikilink = h.startsWith("#")
+      const safeExternal = !isWikilink && isSafeExternalUrl(h)
       return (
         <a
-          href={h || undefined}
-          onClick={(e) => isWikilink && handleAnchorClick(e, h)}
+          href={isWikilink || safeExternal ? h : undefined}
+          target={safeExternal ? "_blank" : undefined}
+          rel={safeExternal ? "noopener noreferrer" : undefined}
+          onClick={(e) => {
+            if (isWikilink) {
+              handleAnchorClick(e, h)
+              return
+            }
+            e.preventDefault()
+            if (safeExternal) {
+              void openExternalUrl(h).catch((err) => {
+                logger.warn("wiki-reader", "failed to open external URL", {
+                  error: toErrorMessage(err),
+                })
+              })
+            }
+          }}
           className={
             isWikilink
               ? "cursor-pointer text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"

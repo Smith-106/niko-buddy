@@ -26,6 +26,15 @@ const mocks = vi.hoisted(() => {
   return {
     state,
     resolveMarkdownImageSrc: vi.fn((src: string) => `resolved:${src}`),
+    openExternalUrl: vi.fn(async () => {}),
+  }
+})
+
+vi.mock("@/lib/open-external-url", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/open-external-url")>()
+  return {
+    ...actual,
+    openExternalUrl: mocks.openExternalUrl,
   }
 })
 
@@ -151,12 +160,24 @@ describe("WikiReader", () => {
     expect(mocks.state.setSelectedFile).toHaveBeenCalledTimes(1)
   })
 
-  it("外部链接不拦截（href 非 # 前缀）", () => {
+  it("外部链接拦截默认导航并交由 openExternalUrl 打开", () => {
     render(<WikiReader body="[外部链接](https://example.com)" />)
-    const link = screen.getByText("外部链接").closest("a")
-    expect(link?.getAttribute("href")).toBe("https://example.com")
-    fireEvent.click(link as HTMLAnchorElement)
+    const link = screen.getByText("外部链接").closest("a") as HTMLAnchorElement
+    expect(link.getAttribute("href")).toBe("https://example.com")
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer")
+    const prevented = !fireEvent.click(link)
+    expect(prevented).toBe(true)
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://example.com")
     expect(mocks.state.setSelectedFile).not.toHaveBeenCalled()
+  })
+
+  it("危险协议链接（file:/javascript:）剥离 href 且禁止触发外部打开", () => {
+    render(<WikiReader body="[本地文件](file:///C:/Windows/win.ini)" />)
+    const link = screen.getByText("本地文件").closest("a") as HTMLAnchorElement
+    expect(link.hasAttribute("href")).toBe(false)
+    const prevented = !fireEvent.click(link)
+    expect(prevented).toBe(true)
+    expect(mocks.openExternalUrl).not.toHaveBeenCalled()
   })
 
   it("decodeURIComponent 抛错时走 catch 分支（非法百分号编码）", () => {
