@@ -7,6 +7,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen } from "@/test-helpers/component-test-utils"
+import { clearRecentLogs, getRecentLogs } from "@/lib/utils"
 import { ErrorBoundary } from "./error-boundary"
 
 /** Throws on render while `shouldThrow` is true. */
@@ -56,14 +57,23 @@ describe("ErrorBoundary", () => {
   })
 
   it("logs the error and component stack through componentDidCatch", () => {
+    clearRecentLogs()
     const spy = renderWithErrorSpy(
       <ErrorBoundary>
         <Bomb />
       </ErrorBoundary>,
     )
-    const logged = spy.mock.calls.find((args) => args[0] === "ErrorBoundary caught:")
+    const logged = spy.mock.calls.find(
+      (args) => typeof args[0] === "string" && args[0].includes("[ErrorBoundary]") && args[0].includes("kapow"),
+    )
     expect(logged).toBeDefined()
-    expect(logged?.[1]).toBeInstanceOf(Error)
+    const entry = getRecentLogs().find((item) => item.scope === "ErrorBoundary")
+    expect(entry).toMatchObject({
+      level: "error",
+      scope: "ErrorBoundary",
+      message: "kapow",
+    })
+    expect(entry?.context).toHaveProperty("componentStack")
   })
 
   it("renders the custom fallback prop instead of the default UI", () => {

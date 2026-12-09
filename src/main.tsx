@@ -6,11 +6,14 @@ import { ToastProvider } from "@/lib/toast";
 import "./index.css";
 import "@/i18n";
 import { warmClaudeCliTimeouts } from "@/lib/claude-cli-transport";
+import { installGlobalErrorHandlers } from "@/lib/global-error-handlers";
 import { installStateBridge } from "@/lib/mcp/state-bridge-bootstrap";
+import { logger, toErrorMessage } from "@/lib/utils";
 import { startModuleHeatFlushLoop, useModuleHeatStore } from "@/stores/module-heat-store";
 import { useWikiStore } from "@/stores/wiki-store";
 import { registerNovelHostPortsFromStores } from "@/stores/register-novel-host";
 
+const disposeGlobalErrorHandlers = installGlobalErrorHandlers();
 registerNovelHostPortsFromStores();
 
 // C-101 (GRL-008): pull configurable CLI transport timeouts from app-state at
@@ -20,7 +23,7 @@ void warmClaudeCliTimeouts();
 // MCP 状态桥（方案 d23eb1df）：Rust 侧 MCP 服务端读 WebView 设置时经此往返。
 // 同样非阻塞——桥装不上只意味着 settings.* 工具会报超时，不应拖住应用启动。
 void installStateBridge().catch((error) => {
-  console.error("[mcp-state-bridge] 安装失败", error);
+  logger.error("mcp-state-bridge", "安装失败", { error: toErrorMessage(error) });
 });
 
 // TASK-006: 运行热力 sink 必须在启动时安装（幂等、零 IO）。只装在热力图视图里时，
@@ -48,7 +51,10 @@ window.addEventListener("beforeunload", flushModuleHeatOnExit);
 
 // HMR 热替换时先停心跳，避免多份定时器叠加写同一份快照。
 if (import.meta.hot) {
-  import.meta.hot.dispose(() => stopModuleHeatFlushLoop());
+  import.meta.hot.dispose(() => {
+    stopModuleHeatFlushLoop();
+    disposeGlobalErrorHandlers();
+  });
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
