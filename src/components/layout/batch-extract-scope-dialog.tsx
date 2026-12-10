@@ -452,6 +452,7 @@ export interface BatchExtractDialogBodyProps {
   onSetAside: () => void
   onCopyReceipts: () => void
   onStart: () => void
+  onOpenBookOptimization?: () => void
 }
 
 export function BatchExtractDialogBody(props: BatchExtractDialogBodyProps) {
@@ -463,6 +464,7 @@ export function BatchExtractDialogBody(props: BatchExtractDialogBodyProps) {
     budget, budgetMax, setBudget, readyCount, uncertainCount, activeConfirm, activeConfirmText,
     setPendingConfirm, outcomes, batchTask, queue, statusMessage, onClose, onLocateDuplicate,
     onRelocateDuplicate, onAccept, onDiscard, onResetCorrupt, onSetAside, onCopyReceipts, onStart,
+    onOpenBookOptimization,
   } = props
 
   return (
@@ -529,7 +531,20 @@ export function BatchExtractDialogBody(props: BatchExtractDialogBodyProps) {
 
         <p role="status" aria-atomic="true" className="min-h-4 text-xs text-muted-foreground">{statusMessage}</p>
 
-        <div className="mt-2 flex justify-end gap-2">
+        <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+          {onOpenBookOptimization ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              data-testid="batch-extract-open-book-optimization"
+              onClick={onOpenBookOptimization}
+              className="mr-auto"
+            >
+              {t("extract.batchGoBookOptimization")}
+            </Button>
+          ) : null}
           <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onClose}>
             {t("common.close")}
           </Button>

@@ -74,9 +74,12 @@ describe("TitleBar", () => {
     expect(screen.getByText(/长篇/)).toBeInTheDocument()
   })
 
-  it("主题按钮循环到下一主题并持久化", () => {
+  it("主题选择器弹出 6 主题并点击切换与持久化", async () => {
     render(<TitleBar />)
     fireEvent.click(screen.getByLabelText("theme.switch"))
+    const darkOption = await screen.findByTestId("theme-option-dark")
+    expect(screen.getByTestId("theme-option-paper-ink")).toBeInTheDocument()
+    fireEvent.click(darkOption)
     expect(mocks.setTheme).toHaveBeenCalledWith("dark")
     expect(mocks.saveTheme).toHaveBeenCalledWith("dark")
     expect(mocks.applyTheme).toHaveBeenCalledWith("dark")
@@ -132,6 +135,7 @@ describe("TitleBar", () => {
 // ── statements 补测：主题图标四态 + win() 的非 Tauri 早退守卫 ──────────
 describe("TitleBar — 主题图标与非 Tauri 守卫", () => {
   const cases: Array<{ theme: string; icon: string }> = [
+    { theme: "paper-ink", icon: "lucide-feather" },
     { theme: "dark", icon: "lucide-moon" },
     { theme: "deep-blue", icon: "lucide-palette" },
     { theme: "eye-care", icon: "lucide-eye" },

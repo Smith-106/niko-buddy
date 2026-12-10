@@ -35,9 +35,25 @@
  * 宿主通过 onBasicDraftChange 处理。未修改任何共享布局文件。
  */
 
-import { useId, useMemo, useRef, useState } from "react"
+import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { User } from "lucide-react"
+import { ArrowUpRight, Globe2, Network, ShieldCheck, User } from "lucide-react"
+import { EditorialRailCard, EditorialStudioShell } from "@/components/ui/editorial-studio-shell"
+import type { CastRow, RelationshipEdge } from "@/lib/novel/control-plane"
+
+const CharacterRelationSection = lazy(() =>
+  import("./character-relation-canvas").then((m) => ({ default: m.CharacterRelationSection })),
+)
+
+export interface StructuredWorkstationRelation {
+  readonly from: string
+  readonly to: string
+  readonly kind: string
+  readonly strength?: number
+  readonly note?: string
+}
+
+type StudioPaneMode = "station" | "split" | "graph"
 
 /** 一个角色工位的输入数据。字段取自既有角色类型（RecognizedCharacter /
  *  ExtractedCharacter / book.characters）的无耦合公共子集，宿主可用 map 收敛传入。 */
@@ -74,18 +90,188 @@ export interface CharacterWorkstationViewProps {
   commitNotice?: string | null
   /** 写入正式设定失败后的错误提示文本。 */
   commitError?: string | null
+  /** 布局模式：embedded（默认，弹窗内嵌）或 studio（三区工作室全画布）。 */
+  layout?: "embedded" | "studio"
+  /** 内嵌模式下“在工作室打开”深链回调。 */
+  onOpenInStudio?: () => void
+  /** 工作室右轨：跳转世界库人物与关系。 */
+  onJumpToWorldLibrary?: () => void
+  /** 工作室右轨：跳转审校中心角色一致性报告。 */
+  onJumpToReview?: () => void
+  /** 可选：来自 SettingProjection 的出场角色元数据（用于人物关系网可视化）。 */
+  castRows?: readonly CastRow[]
+  /** 可选：来自 SettingProjection 的角色关系边。 */
+  relationEdges?: readonly RelationshipEdge[]
+  /** 可选：来自关系资产库的结构化关系条目。 */
+  structuredEntries?: readonly StructuredWorkstationRelation[]
 }
 
-const EMPTY_CHARACTERS_HINT =
-  "暂无可编辑角色工位。请先完成角色识别或在角色列表选择角色后再开始分角色写作。"
-const EMPTY_STATION_HINT =
-  "此角色工位为空。此处保存该角色专属草稿：切换角色不会互相覆盖，数据按角色隔离。"
-const EMPTY_DRAFT_PLACEHOLDER = "为该角色填写专属草稿（内容按工位隔离，不影响其他角色）…"
-const DRAFT_SAVED_HINT = "草稿已保存在本角色工位，切换角色不会丢失或覆盖。"
-const DRAFT_EMPTY_HINT = "当前工位草稿为空。此角色工位已就绪，输入内容按角色隔离保存。"
+function resolveCategoryLabel(
+  c: CharacterWorkstationItem,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): string {
+  return c.category ?? t("novel.workstation.defaultCategory")
+}
 
-function categoryLabel(c: CharacterWorkstationItem): string {
-  return c.category ?? "角色"
+function CharacterWorkstationEmbeddedShell({
+  characters,
+  effectiveActiveId,
+  onSelect,
+  onOpenInStudio,
+  stationMain,
+}: {
+  characters: CharacterWorkstationItem[]
+  effectiveActiveId: string
+  onSelect: (id: string) => void
+  onOpenInStudio?: () => void
+  stationMain: React.ReactNode
+}) {
+  const { t } = useTranslation()
+  return (
+    <section
+      aria-label={t("novel.characterSplitWorkstation")}
+      className="editorial-studio-canvas flex h-full min-h-0 flex-col overflow-hidden"
+    >
+      <div className="flex shrink-0 items-center justify-between border-b border-border/75 bg-card/85 px-5 py-3.5">
+        <div>
+          <h2 className="text-base font-semibold tracking-tight text-foreground">{t("novel.characterWorkstation")}</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">{t("novel.workstation.subtitle")}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          {characters.length > 0 ? (
+            <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs tabular-nums text-muted-foreground">
+              {t("novel.workstation.stationCount", { count: characters.length })}
+            </span>
+          ) : null}
+          {onOpenInStudio ? (
+            <button
+              type="button"
+              data-testid="workstation-open-studio-btn"
+              onClick={onOpenInStudio}
+              className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <span>{t("novel.workstation.openInStudio")}</span>
+              <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      <CharacterStationSwitcher
+        characters={characters}
+        activeId={effectiveActiveId}
+        onSelect={onSelect}
+      />
+
+      <div className="min-h-0 flex-1 overflow-y-auto subtle-scroll p-4 sm:p-5">
+        {stationMain}
+      </div>
+    </section>
+  )
+}
+
+function CharacterWorkstationStudioModeTabs({
+  studioMode,
+  onChange,
+}: {
+  studioMode: StudioPaneMode
+  onChange: (mode: StudioPaneMode) => void
+}) {
+  const { t } = useTranslation()
+  const tabs: ReadonlyArray<{ id: StudioPaneMode; label: string }> = [
+    { id: "station", label: t("novel.characterRelation.modeStation", { defaultValue: "工位编辑" }) },
+    { id: "split", label: t("novel.characterRelation.modeSplit", { defaultValue: "图谱联动" }) },
+    { id: "graph", label: t("novel.characterRelation.modeGraph", { defaultValue: "全屏关系网" }) },
+  ]
+  return (
+    <div
+      role="group"
+      aria-label={t("novel.characterRelation.modeLabel", { defaultValue: "工作区视图模式" })}
+      data-testid="workstation-studio-mode-switcher"
+      className="inline-flex items-center gap-0.5 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[11px]"
+    >
+      {tabs.map((tab) => (
+        <button
+          key={tab.id}
+          type="button"
+          aria-pressed={studioMode === tab.id}
+          data-testid={`workstation-studio-mode-${tab.id}`}
+          onClick={() => onChange(tab.id)}
+          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 transition-colors ${
+            studioMode === tab.id
+              ? "bg-card font-semibold text-foreground elevation-1"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          {tab.id === "graph" ? <Network className="h-3 w-3" aria-hidden="true" /> : null}
+          <span>{tab.label}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function CharacterWorkstationStudioMain({
+  studioMode,
+  stationMain,
+  characters,
+  castRows,
+  relationEdges,
+  structuredEntries,
+  effectiveActiveId,
+  onSelect,
+}: {
+  studioMode: StudioPaneMode
+  stationMain: React.ReactNode
+  characters: CharacterWorkstationItem[]
+  castRows?: readonly CastRow[]
+  relationEdges?: readonly RelationshipEdge[]
+  structuredEntries?: readonly StructuredWorkstationRelation[]
+  effectiveActiveId: string
+  onSelect: (id: string) => void
+}) {
+  const { t } = useTranslation()
+  const mappedCharacters = useMemo(
+    () =>
+      characters.map((ch) => ({
+        id: ch.id,
+        name: ch.name,
+        category: ch.category,
+        location: ch.description,
+        relationCount: ch.appearances,
+      })),
+    [characters],
+  )
+  const relationNode = (
+    <Suspense
+      fallback={
+        <div className="editorial-paper-sheet flex h-40 items-center justify-center text-xs text-muted-foreground">
+          {t("common.loading", { defaultValue: "加载中…" })}
+        </div>
+      }
+    >
+      <CharacterRelationSection
+        characters={mappedCharacters}
+        castRows={castRows}
+        relationEdges={relationEdges}
+        structuredEntries={structuredEntries}
+        activeCharacterId={effectiveActiveId || null}
+        onSelectCharacter={onSelect}
+        tall={studioMode === "graph"}
+      />
+    </Suspense>
+  )
+
+  if (studioMode === "graph") return relationNode
+  if (studioMode === "split") {
+    return (
+      <div className="flex flex-col gap-4">
+        {relationNode}
+        {stationMain}
+      </div>
+    )
+  }
+  return <>{stationMain}</>
 }
 
 export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
@@ -101,15 +287,24 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
     committingId = null,
     commitNotice = null,
     commitError = null,
+    layout = "embedded",
+    onOpenInStudio,
+    onJumpToWorldLibrary,
+    onJumpToReview,
+    castRows,
+    relationEdges,
+    structuredEntries,
   } = props
+
+  const hasGraphData = Boolean(
+    (relationEdges && relationEdges.length > 0) || (structuredEntries && structuredEntries.length > 0),
+  )
+  const [studioMode, setStudioMode] = useState<StudioPaneMode>(() => (hasGraphData ? "split" : "station"))
 
   const isControlled = activeCharacterId !== undefined
   const firstId = characters[0]?.id ?? ""
-  // 非受控：内部维护 activeId；受控：直接用传入值。
   const [internalActiveId, setInternalActiveId] = useState<string>(firstId)
   const activeId = isControlled ? (activeCharacterId ?? null) : internalActiveId
-
-  // 全站角色草稿缓冲 —— 角色隔离的关键：按 id 分桶，切角色只换当前桶。
   const [drafts, setDrafts] = useState<Record<string, string>>(() => ({ ...initialDrafts }))
 
   const effectiveActiveId =
@@ -123,99 +318,204 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
   }
 
   function handleDraft(nextDraft: string) {
-    /* v8 ignore next -- 台账 character-workstation-view.tsx L111：handleDraft 只作为 onDraftChange 传给 CharacterStation，而它仅在 activeCharacter 非空时渲染（L146 三元） */
+    /* v8 ignore next -- handleDraft is only passed to CharacterStation when activeCharacter is non-null */
     if (!activeCharacter) return
     if (!controlledDrafts) {
-      // 仅写入当前角色分区，其它角色草稿保持原样（隔离）。
       setDrafts((prev) => ({ ...prev, [activeCharacter.id]: nextDraft }))
     }
     onBasicDraftChange?.(activeCharacter.id, nextDraft)
   }
 
-  return (
-    <section
-      aria-label={t("novel.characterSplitWorkstation")}
-      className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border bg-background"
+  const activeDraft = activeCharacter
+    ? controlledDrafts
+      ? controlledDrafts[activeCharacter.id]
+      : drafts[activeCharacter.id]
+    : undefined
+
+  const stationMain = activeCharacter ? (
+    <CharacterStation
+      key={activeCharacter.id}
+      character={activeCharacter}
+      draft={activeDraft}
+      onDraftChange={handleDraft}
+      onCommitToCharacter={onCommitToCharacter}
+      committing={committingId === activeCharacter.id}
+      commitNotice={commitNotice}
+      commitError={commitError}
+    />
+  ) : (
+    <div
+      role="status"
+      className="editorial-paper-sheet flex min-h-40 w-full items-center justify-center p-6 text-center text-sm text-muted-foreground"
     >
-      <div className="flex shrink-0 items-center justify-between border-b px-4 py-3">
-        <div>
-          <h2 className="text-sm font-semibold">{t("novel.characterWorkstation")}</h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            每位角色独立工位：草稿与编辑焦点互不干扰，可随时切换往返。
-          </p>
-        </div>
-        {characters.length > 0 && (
-          <span className="rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
-            {characters.length} 个角色工位
-          </span>
-        )}
-      </div>
+      {characters.length === 0
+        ? t("novel.workstation.emptyCharactersHint")
+        : t("novel.workstation.emptyStationHint")}
+    </div>
+  )
 
-      <CharacterStationSwitcher
-        characters={characters}
-        activeId={effectiveActiveId}
-        onSelect={handleSelect}
-      />
-
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {activeCharacter ? (
-          // key={id} 隔离编辑焦点：切走即卸载整棵工位 DOM，切回全新挂载。
-          <CharacterStation
-            key={activeCharacter.id}
-            character={activeCharacter}
-            draft={controlledDrafts ? controlledDrafts[activeCharacter.id] : drafts[activeCharacter.id]}
-            onDraftChange={handleDraft}
-            onCommitToCharacter={onCommitToCharacter}
-            committing={committingId === activeCharacter.id}
-            commitNotice={commitNotice}
-            commitError={commitError}
-          />
-        ) : (
-          <div
-            role="status"
-            className="flex h-full min-h-40 items-center justify-center p-6 text-center text-sm text-muted-foreground"
-          >
-            {characters.length === 0 ? EMPTY_CHARACTERS_HINT : EMPTY_STATION_HINT}
+  if (layout === "studio") {
+    return (
+      <EditorialStudioShell
+        testId="character-workstation-studio"
+        header={
+          <>
+            <div className="flex items-center gap-2.5">
+              <User className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+              <h1 className="text-base font-semibold tracking-tight text-foreground">
+                {t("novel.characterWorkstation")}
+              </h1>
+              {characters.length > 0 ? (
+                <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs tabular-nums text-muted-foreground">
+                  {t("novel.workstation.stationCount", { count: characters.length })}
+                </span>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {characters.length > 0 ? (
+                <CharacterWorkstationStudioModeTabs studioMode={studioMode} onChange={setStudioMode} />
+              ) : null}
+              <p className="text-xs text-muted-foreground">{t("novel.workstation.subtitle")}</p>
+            </div>
+          </>
+        }
+        leftRail={
+          <div className="flex flex-col gap-2">
+            <div className="px-3 text-xs font-medium text-muted-foreground">
+              {t("novel.workstation.studioRosterTitle")}
+            </div>
+            <CharacterStationSwitcher
+              characters={characters}
+              activeId={effectiveActiveId}
+              onSelect={handleSelect}
+              orientation="vertical"
+            />
           </div>
-        )}
-      </div>
-    </section>
+        }
+        main={
+          <CharacterWorkstationStudioMain
+            studioMode={studioMode}
+            stationMain={stationMain}
+            characters={characters}
+            castRows={castRows}
+            relationEdges={relationEdges}
+            structuredEntries={structuredEntries}
+            effectiveActiveId={effectiveActiveId}
+            onSelect={handleSelect}
+          />
+        }
+        rightRail={
+          <CharacterWorkstationStudioRail
+            onJumpToWorldLibrary={onJumpToWorldLibrary}
+            onJumpToReview={onJumpToReview}
+          />
+        }
+      />
+    )
+  }
+
+  return (
+    <CharacterWorkstationEmbeddedShell
+      characters={characters}
+      effectiveActiveId={effectiveActiveId}
+      onSelect={handleSelect}
+      onOpenInStudio={onOpenInStudio}
+      stationMain={stationMain}
+    />
   )
 }
 
-/** 顶部角色切换条：roving tabindex 键盘可达（←/→/Home/End），选中态互斥。 */
+function CharacterWorkstationStudioRail({
+  onJumpToWorldLibrary,
+  onJumpToReview,
+}: {
+  onJumpToWorldLibrary?: () => void
+  onJumpToReview?: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <EditorialRailCard
+        testId="workstation-rail-status"
+        title={t("novel.workstation.studioStatusCardTitle")}
+        icon={<User className="h-4 w-4" />}
+        description={t("novel.workstation.studioStatusCardDesc")}
+      />
+      <EditorialRailCard
+        testId="workstation-rail-links"
+        title={t("novel.workstation.studioLinksCardTitle")}
+        icon={<Globe2 className="h-4 w-4" />}
+        description={t("novel.workstation.studioLinksCardDesc")}
+      >
+        <div className="flex flex-col gap-2">
+          {onJumpToWorldLibrary ? (
+            <button
+              type="button"
+              data-testid="workstation-jump-world-btn"
+              onClick={onJumpToWorldLibrary}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Globe2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>{t("novel.workstation.jumpToWorldLibrary")}</span>
+            </button>
+          ) : null}
+          {onJumpToReview ? (
+            <button
+              type="button"
+              data-testid="workstation-jump-review-btn"
+              onClick={onJumpToReview}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>{t("novel.workstation.jumpToReview")}</span>
+            </button>
+          ) : null}
+        </div>
+      </EditorialRailCard>
+    </>
+  )
+}
+
+/** 角色切换条：roving tabindex 键盘可达（←/→/↑/↓/Home/End），支持横向（内嵌）与纵向（工作室花名册）。 */
 export function CharacterStationSwitcher({
   characters,
   activeId,
   onSelect,
+  orientation = "horizontal",
 }: {
   characters: CharacterWorkstationItem[]
   activeId: string | null
   onSelect: (id: string) => void
+  orientation?: "horizontal" | "vertical"
 }) {
   const { t } = useTranslation()
   const baseId = useId()
   const tablistId = `${baseId}-tabs`
   const [focusedId, setFocusedId] = useState<string | null>(null)
+  const isVertical = orientation === "vertical"
 
   const tabs = useMemo(
-    () => characters.map((c) => ({ id: c.id, label: `${categoryLabel(c)} · ${c.name}` })),
-    [characters],
+    () => characters.map((c) => ({ id: c.id, label: `${resolveCategoryLabel(c, t)} · ${c.name}` })),
+    [characters, t],
   )
 
-  /** roving tabindex：←/→ 循环移动，Home/End 跳首尾。焦点随选中移动（UAT C7-2b）。 */
   const tabRefs = useRef(new Map<string, HTMLButtonElement>())
 
   if (tabs.length === 0) {
     return (
-      <div role="tablist" aria-label={t("novel.characterStationSwitch")} className="flex shrink-0 border-b px-4 py-2">
+      <div
+        role="tablist"
+        aria-orientation={orientation}
+        aria-label={t("novel.characterStationSwitch")}
+        className={isVertical ? "px-3 py-2" : "flex shrink-0 border-b border-border/70 bg-card/60 px-5 py-2.5"}
+      >
         <span className="px-2 py-1 text-xs text-muted-foreground">{t("novel.noStationToSwitch")}</span>
       </div>
     )
   }
 
   function moveFocus(delta: number, edge: "start" | "end" | null) {
-    const currentIdx = tabs.findIndex((t) => t.id === (focusedId ?? activeId))
+    const currentIdx = tabs.findIndex((item) => item.id === (focusedId ?? activeId))
     let nextIdx: number
     if (edge === "start") nextIdx = 0
     else if (edge === "end") nextIdx = tabs.length - 1
@@ -224,7 +524,6 @@ export function CharacterStationSwitcher({
     const target = tabs[nextIdx]
     setFocusedId(target.id)
     onSelect(target.id)
-    // APG tab 模式：真实 DOM 焦点须随选中移动，而非仅更新状态
     queueMicrotask(() => {
       tabRefs.current.get(target.id)?.focus()
     })
@@ -233,10 +532,14 @@ export function CharacterStationSwitcher({
   return (
     <div
       role="tablist"
-      aria-orientation="horizontal"
+      aria-orientation={orientation}
       aria-label={t("novel.characterStationSwitch")}
       onBlur={() => setFocusedId(null)}
-      className="flex shrink-0 flex-wrap gap-1 border-b bg-popover p-2"
+      className={
+        isVertical
+          ? "flex max-h-[calc(100vh-14rem)] flex-col gap-1 overflow-y-auto subtle-scroll"
+          : "flex shrink-0 flex-wrap gap-1.5 border-b border-border/70 bg-card/60 px-4 py-2.5"
+      }
     >
       {tabs.map((tab) => {
         const selected = activeId === tab.id
@@ -279,9 +582,13 @@ export function CharacterStationSwitcher({
               }
               if (consumed) event.preventDefault()
             }}
-            className={`rounded-md px-3 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+            className={`${
+              isVertical
+                ? "flex w-full items-center rounded-lg px-3 py-2 text-left text-sm"
+                : "rounded-full px-3.5 py-1.5 text-sm"
+            } transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
               selected
-                ? "bg-primary text-primary-foreground"
+                ? "bg-accent font-semibold text-foreground"
                 : "text-muted-foreground qm-hover"
             }`}
           >
@@ -289,6 +596,72 @@ export function CharacterStationSwitcher({
           </button>
         )
       })}
+    </div>
+  )
+}
+
+function CharacterStationCommitConfirm({
+  character,
+  committing,
+  onConfirm,
+  onCancel,
+}: {
+  character: CharacterWorkstationItem
+  committing: boolean
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  const { t } = useTranslation()
+  const titleId = useId()
+  const descId = useId()
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null)
+
+  useEffect(() => {
+    cancelBtnRef.current?.focus()
+  }, [])
+
+  return (
+    <div
+      role="alertdialog"
+      data-inline-alert="true"
+      aria-labelledby={titleId}
+      aria-describedby={descId}
+      data-testid={`station-commit-confirm-${character.id}`}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation()
+          onCancel()
+        }
+      }}
+      className="mt-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs"
+    >
+      <p id={titleId} className="font-medium text-foreground">
+        {t("novel.workstation.commitConfirmTitle", { name: character.name })}
+      </p>
+      <p id={descId} className="mt-1 text-muted-foreground">
+        {t("novel.workstation.commitConfirmDesc")}
+      </p>
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+        <button
+          ref={cancelBtnRef}
+          type="button"
+          data-testid={`station-commit-cancel-${character.id}`}
+          disabled={committing}
+          onClick={onCancel}
+          className="rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        >
+          {t("novel.workstation.commitCancel")}
+        </button>
+        <button
+          type="button"
+          data-testid={`station-commit-confirm-action-${character.id}`}
+          disabled={committing}
+          onClick={onConfirm}
+          className="rounded-full bg-primary px-3.5 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        >
+          {committing ? t("novel.workstation.committing") : t("novel.workstation.commitConfirmAction")}
+        </button>
+      </div>
     </div>
   )
 }
@@ -313,60 +686,86 @@ function CharacterStation({
 }) {
   const { t } = useTranslation()
   const draftText = draft ?? ""
+  const category = resolveCategoryLabel(character, t)
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const commitTriggerRef = useRef<HTMLButtonElement | null>(null)
+
+  const handleCloseConfirm = () => {
+    setConfirmOpen(false)
+    queueMicrotask(() => {
+      commitTriggerRef.current?.focus()
+    })
+  }
+
   return (
     <div
       id="character-station-panel"
       role="tabpanel"
-      className="flex h-full flex-col gap-4 p-4"
+      className="editorial-paper-sheet flex w-full flex-col gap-5 p-5 sm:p-6"
     >
-      <header className="flex flex-wrap items-center gap-2">
+      <header className="flex flex-wrap items-center gap-2.5 border-b border-border/65 pb-4">
         <div className="flex items-center gap-2">
-          <User className="h-4 w-4 text-primary" />
-          <h3 className="text-lg font-semibold">{character.name}</h3>
-          <span className="rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
-            {categoryLabel(character)}
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-secondary text-primary" aria-hidden="true">
+            <User className="h-4 w-4" />
+          </span>
+          <h3 className="text-lg font-semibold tracking-tight text-foreground">{character.name}</h3>
+          <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs text-muted-foreground">
+            {category}
           </span>
         </div>
-        {character.importanceScore !== undefined && (
-          <span className="text-xs text-muted-foreground">重要度 {character.importanceScore}</span>
-        )}
-        {character.appearances !== undefined && (
-          <span className="text-xs text-muted-foreground">出场 {character.appearances}</span>
-        )}
-        <span className="text-xs text-muted-foreground">{categoryLabel(character)}工位待写</span>
-        <span data-testid={`station-draft-indicator-${character.id}`} className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs text-muted-foreground" aria-label="草稿指示器">
+        {character.importanceScore !== undefined ? (
+          <span className="text-xs tabular-nums text-muted-foreground">
+            {t("novel.workstation.importanceLabel", { score: character.importanceScore })}
+          </span>
+        ) : null}
+        {character.appearances !== undefined ? (
+          <span className="text-xs tabular-nums text-muted-foreground">
+            {t("novel.workstation.appearancesLabel", { count: character.appearances })}
+          </span>
+        ) : null}
+        <span className="text-xs text-muted-foreground">
+          {t("novel.workstation.stationReady", { category })}
+        </span>
+        <span
+          data-testid={`station-draft-indicator-${character.id}`}
+          className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-background/70 px-2.5 py-0.5 text-xs text-muted-foreground"
+          aria-label={t("novel.workstation.draftIndicatorAria")}
+        >
           <span className={`inline-block h-1.5 w-1.5 rounded-full ${draftText.trim() ? "bg-success" : "bg-muted-foreground/40"}`} aria-hidden="true" />
-          {draftText.trim() ? `已保存 · ${draftText.trim().length}字` : "空草稿"}
+          {draftText.trim()
+            ? t("novel.workstation.draftSavedChars", { count: draftText.trim().length })
+            : t("novel.workstation.draftEmpty")}
         </span>
       </header>
 
-      {character.description && (
-        <p className="text-sm leading-6 text-muted-foreground">{character.description}</p>
-      )}
+      {character.description ? (
+        <p className="text-sm leading-relaxed text-muted-foreground">{character.description}</p>
+      ) : null}
 
       <label className="flex flex-col gap-2">
-        <span className="text-sm font-medium">{t("novel.draftByCharacter")}</span>
+        <span className="text-sm font-medium text-foreground">{t("novel.draftByCharacter")}</span>
         <textarea
           data-testid={`station-draft-${character.id}`}
           value={draftText}
           onChange={(event) => onDraftChange(event.target.value)}
-          placeholder={EMPTY_DRAFT_PLACEHOLDER}
+          placeholder={t("novel.workstation.emptyDraftPlaceholder")}
           rows={8}
-          className="min-h-40 w-full resize-y rounded-md border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring"
+          className="min-h-48 w-full resize-y rounded-lg border border-border/80 bg-background/70 px-3.5 py-3 text-sm leading-relaxed outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring"
         />
       </label>
 
       <p role="status" className="text-xs text-muted-foreground">
-        {draftText.trim() ? DRAFT_SAVED_HINT : DRAFT_EMPTY_HINT}
+        {draftText.trim() ? t("novel.workstation.draftSavedHint") : t("novel.workstation.draftEmptyHint")}
       </p>
 
       {onCommitToCharacter ? (
-        <div className="flex flex-col gap-2 border-t pt-3">
+        <div className="flex flex-col gap-2 border-t border-border/65 pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-muted-foreground">
               {t("novel.workstation.commitHint")}
             </span>
             <button
+              ref={commitTriggerRef}
               type="button"
               data-testid={`station-commit-btn-${character.id}`}
               disabled={!draftText.trim() || committing}
@@ -375,19 +774,30 @@ function CharacterStation({
                   ? t("novel.workstation.committing")
                   : t("novel.workstation.commitToCharacter")
               }
-              onClick={() => void onCommitToCharacter(character, draftText)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+              onClick={() => setConfirmOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-xs font-medium text-primary-foreground transition-colors duration-150 hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             >
               {committing
                 ? t("novel.workstation.committing")
                 : t("novel.workstation.commitToCharacter")}
             </button>
           </div>
+          {confirmOpen ? (
+            <CharacterStationCommitConfirm
+              character={character}
+              committing={committing}
+              onCancel={handleCloseConfirm}
+              onConfirm={() => {
+                setConfirmOpen(false)
+                void onCommitToCharacter(character, draftText)
+              }}
+            />
+          ) : null}
           {commitNotice ? (
             <p
               role="status"
               data-testid={`station-commit-notice-${character.id}`}
-              className="text-xs text-emerald-600 dark:text-emerald-400"
+              className="text-xs text-success-foreground"
             >
               {commitNotice}
             </p>

@@ -1,7 +1,7 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import {
@@ -24,10 +24,11 @@ import { DirectorSidebarPanel } from "./director-sidebar-panel"
 import { UnifiedSkillLibrarySidebarPanel } from "@/components/skill-library/unified-skill-library-sidebar-panel"
 import { ReviewCenterSidebarPanel } from "./review-center-sidebar-panel"
 import { BookAnalysisSidebarPanel } from "./book-analysis-sidebar-panel"
-import { AutonomousIncubatorDialog } from "@/components/novel/autonomous-incubator-dialog"
 import { useWikiStore } from "@/stores/wiki-store"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { flattenMdFiles } from "@/lib/novel/chapter"
 import type { MemoryCenterData } from "@/lib/novel/memory"
+import type { FileNode } from "@/types/wiki"
 import { listDirectory, readFile } from "@/commands/fs"
 import { countChapterBodyWords } from "@/lib/chapter-word-count"
 import { normalizePath } from "@/lib/path-utils"
@@ -35,6 +36,7 @@ import { useSidebarImport } from "./sidebar-panel-import"
 import { openExternalUrl } from "@/lib/open-external-url"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { createNextChapterPage, createSidebarEntryFromInput } from "./sidebar-panel-actions"
+import { getViewChromePolicy } from "./view-chrome-policy"
 import {
   SidebarHeaderBar,
   SidebarInlineCreateBar,
@@ -46,6 +48,62 @@ import {
 
 const USAGE_GUIDE_URL = "https://tcnk9ik08e1c.feishu.cn/wiki/FWiSwYQKoifpwBk6mSRcSlB8nrh?from=from_copylink"
 const WORD_COUNT_READ_CONCURRENCY = 6
+
+const AutonomousIncubatorDialog = lazy(() =>
+  import("@/components/novel/autonomous-incubator-dialog").then((m) => ({
+    default: m.AutonomousIncubatorDialog,
+  })),
+)
+
+interface SidebarWordCountCacheEntry {
+  dataVersion: number
+  total: number
+  failed: number
+  perChapterCache: Map<string, { mtimeMs: number; words: number }>
+}
+
+const sidebarWordCountCache = new Map<string, SidebarWordCountCacheEntry>()
+
+registerProjectResetCallback("sidebar-word-count", () => {
+  sidebarWordCountCache.clear()
+})
+
+/** 清空侧栏模块级字数缓存（供项目重置或测试隔离使用）。 */
+export function resetSidebarWordCountCache(): void {
+  sidebarWordCountCache.clear()
+}
+
+function findDirectoryChildrenByPath(
+  nodes: FileNode[] | null | undefined,
+  targetDir: string,
+): FileNode[] | null {
+  if (!Array.isArray(nodes) || nodes.length === 0) return null
+  for (const node of nodes) {
+    if (!node.is_dir) continue
+    const nodePath = normalizePath(node.path)
+    if (nodePath === targetDir) {
+      return node.children ?? []
+    }
+    if (targetDir.startsWith(`${nodePath}/`) && node.children) {
+      const found = findDirectoryChildrenByPath(node.children, targetDir)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+function collectFileMtimeMap(nodes: FileNode[], out = new Map<string, number>()): Map<string, number> {
+  for (const node of nodes) {
+    if (node.is_dir) {
+      if (node.children) collectFileMtimeMap(node.children, out)
+      continue
+    }
+    if (typeof node.mtime_ms === "number" && Number.isFinite(node.mtime_ms) && node.mtime_ms > 0) {
+      out.set(normalizePath(node.path), node.mtime_ms)
+    }
+  }
+  return out
+}
 
 const MEMORY_ICONS: Record<string, typeof Users> = {
   snapshots: FileText,
@@ -141,7 +199,59 @@ async function readFilesWithBoundedConcurrency(
   return results
 }
 
-function useSidebarTotalWordCount(project: { path: string } | null, isChapter: boolean, dataVersion: number) {
+async function computeSidebarWordCount(
+  normalizedProjectPath: string,
+  fileTree: FileNode[] | null | undefined,
+  prevPerChapterCache: Map<string, { mtimeMs: number; words: number }> | undefined,
+): Promise<{ total: number; failed: number; perChapterCache: Map<string, { mtimeMs: number; words: number }> }> {
+  const chaptersDir = `${normalizedProjectPath}/wiki/chapters`
+  // 优先复用 store 已缓存的 fileTree 提取章节节点，跳过多余 listDirectory(wiki/chapters) IPC。
+  const treeChapterNodes = findDirectoryChildrenByPath(fileTree, chaptersDir)
+  const chapterNodes = treeChapterNodes ?? (await listDirectory(chaptersDir))
+  const mtimeByPath = collectFileMtimeMap(chapterNodes)
+  const files = flattenMdFiles(chapterNodes)
+
+  const nextPerChapterCache = new Map<string, { mtimeMs: number; words: number }>()
+  const filesToRead: Array<{ name: string; path: string; normPath: string; mtimeMs?: number }> = []
+  let total = 0
+
+  for (const file of files) {
+    const normPath = normalizePath(file.path)
+    const mtimeMs = mtimeByPath.get(normPath)
+    const cachedChapter = mtimeMs !== undefined ? prevPerChapterCache?.get(normPath) : undefined
+    if (cachedChapter && cachedChapter.mtimeMs === mtimeMs) {
+      total += cachedChapter.words
+      nextPerChapterCache.set(normPath, cachedChapter)
+    } else {
+      filesToRead.push({ ...file, normPath, mtimeMs })
+    }
+  }
+
+  const contents = await readFilesWithBoundedConcurrency(filesToRead)
+  let failed = 0
+  for (let i = 0; i < filesToRead.length; i += 1) {
+    const content = contents[i]
+    if (content === null) {
+      failed += 1
+      continue
+    }
+    const words = countChapterBodyWords(content)
+    total += words
+    const meta = filesToRead[i]
+    if (meta.mtimeMs !== undefined) {
+      nextPerChapterCache.set(meta.normPath, { mtimeMs: meta.mtimeMs, words })
+    }
+  }
+
+  return { total, failed, perChapterCache: nextPerChapterCache }
+}
+
+function useSidebarTotalWordCount(
+  project: { path: string } | null,
+  isChapter: boolean,
+  dataVersion: number,
+  fileTree: FileNode[] | null | undefined,
+) {
   const [sidebarTotalWordCount, setSidebarTotalWordCount] = useState<number | null>(null)
   const [sidebarWordCountFailed, setSidebarWordCountFailed] = useState(0)
   const wordCountCacheRef = useRef<{ key: string; total: number; failed: number } | null>(null)
@@ -152,25 +262,46 @@ function useSidebarTotalWordCount(project: { path: string } | null, isChapter: b
       setSidebarWordCountFailed(0)
       return
     }
-    const cacheKey = `${normalizePath(project.path)}::${dataVersion}`
-    const cached = wordCountCacheRef.current
-    if (cached && cached.key === cacheKey) {
-      setSidebarTotalWordCount(cached.total)
-      setSidebarWordCountFailed(cached.failed)
-      return
+    const normalizedProjectPath = normalizePath(project.path)
+    const cacheKey = `${normalizedProjectPath}::${dataVersion}`
+    const useSharedCache = dataVersion > 0 || (Array.isArray(fileTree) && fileTree.length > 0)
+
+    if (useSharedCache) {
+      const moduleCached = sidebarWordCountCache.get(normalizedProjectPath)
+      if (moduleCached && moduleCached.dataVersion === dataVersion) {
+        wordCountCacheRef.current = { key: cacheKey, total: moduleCached.total, failed: moduleCached.failed }
+        setSidebarTotalWordCount(moduleCached.total)
+        setSidebarWordCountFailed(moduleCached.failed)
+        return
+      }
+    } else {
+      const localCached = wordCountCacheRef.current
+      if (localCached && localCached.key === cacheKey) {
+        setSidebarTotalWordCount(localCached.total)
+        setSidebarWordCountFailed(localCached.failed)
+        return
+      }
     }
+
     let cancelled = false
     const loadSidebarTotalWordCount = async () => {
       try {
-        const chapterNodes = await listDirectory(`${normalizePath(project.path)}/wiki/chapters`)
-        const files = flattenMdFiles(chapterNodes)
-        const contents = await readFilesWithBoundedConcurrency(files)
-        const failed = contents.filter((c) => c === null).length
-        const total = contents.reduce((sum, markdown) => sum + countChapterBodyWords(markdown ?? ""), 0)
+        const prevPerChapterCache = useSharedCache
+          ? sidebarWordCountCache.get(normalizedProjectPath)?.perChapterCache
+          : undefined
+        const result = await computeSidebarWordCount(normalizedProjectPath, fileTree, prevPerChapterCache)
         if (!cancelled) {
-          wordCountCacheRef.current = { key: cacheKey, total, failed }
-          setSidebarTotalWordCount(total)
-          setSidebarWordCountFailed(failed)
+          wordCountCacheRef.current = { key: cacheKey, total: result.total, failed: result.failed }
+          if (useSharedCache) {
+            sidebarWordCountCache.set(normalizedProjectPath, {
+              dataVersion,
+              total: result.total,
+              failed: result.failed,
+              perChapterCache: result.perChapterCache,
+            })
+          }
+          setSidebarTotalWordCount(result.total)
+          setSidebarWordCountFailed(result.failed)
         }
       } catch (err) {
         logger.warn("sidebar-panel", "failed to load sidebar total word count", {
@@ -186,7 +317,7 @@ function useSidebarTotalWordCount(project: { path: string } | null, isChapter: b
     return () => {
       cancelled = true
     }
-  }, [dataVersion, isChapter, project])
+  }, [dataVersion, fileTree, isChapter, project])
 
   return { sidebarTotalWordCount, sidebarWordCountFailed }
 }
@@ -351,6 +482,9 @@ export function SidebarPanel() {
   const selectedMemoryCenterEntry = useWikiStore((s) => s.selectedMemoryCenterEntry)
   const setSelectedMemoryCenterEntry = useWikiStore((s) => s.setSelectedMemoryCenterEntry)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
+  const navigateWithReturn = useWikiStore((s) => s.navigateWithReturn)
+  const fileTree = useWikiStore((s) => s.fileTree)
   const setFileTree = useWikiStore((s) => s.setFileTree)
   const dataVersion = useWikiStore((s) => s.dataVersion)
   const chapterCreateNonce = useWikiStore((s) => s.chapterCreateNonce)
@@ -369,7 +503,12 @@ export function SidebarPanel() {
   }, [activeView, selectedFile])
 
   const isChapter = mode === "knowledge"
-  const { sidebarTotalWordCount, sidebarWordCountFailed } = useSidebarTotalWordCount(project, isChapter, dataVersion)
+  const { sidebarTotalWordCount, sidebarWordCountFailed } = useSidebarTotalWordCount(
+    project,
+    isChapter,
+    dataVersion,
+    fileTree,
+  )
 
   async function refreshTree(projectPath: string, selectedPath?: string) {
     const tree = await listDirectory(projectPath)
@@ -387,6 +526,10 @@ export function SidebarPanel() {
   }, [isChapter, setOutlineImportMenuOpen, setChapterImportMenuOpen])
 
   const createState = useSidebarCreateActions({ project, isChapter, chapterCreateNonce, refreshTree })
+  const filteredPendingPages = useMemo(
+    () => createState.pendingPages.filter((page) => page.type === (isChapter ? "chapter" : "outline")),
+    [createState.pendingPages, isChapter],
+  )
   const memory = useSidebarMemoryCenter(activeView, novelMode, project?.path, dataVersion, selectedMemoryCenterEntry, setSelectedMemoryCenterEntry)
   const delegated = renderDelegatedSidebar(activeView)
   if (delegated) return delegated
@@ -403,6 +546,9 @@ export function SidebarPanel() {
         onSelectEntry={setSelectedMemoryCenterEntry}
       />
     )
+  }
+  if (getViewChromePolicy(activeView, novelMode).sidebarMode === "collapsed") {
+    return null
   }
 
   const labels = buildSidebarLabels(t)
@@ -429,6 +575,15 @@ export function SidebarPanel() {
         onImportOutlineFiles={() => void importState.handleImportOutlineFiles()}
         onImportOutlineFolder={() => void importState.handleImportOutlineFolder()}
         onClickCreate={() => { if (isChapter) void createState.handleCreateNextChapter(); else createState.beginCreate({ kind: "outline" }) }}
+        onSwitchTreeMode={(next) => setActiveView(next === "chapter" ? "wiki" : "sources")}
+        onQuickOpenWorld={() => {
+          if (navigateWithReturn) navigateWithReturn("worldLibrary")
+          else setActiveView("worldLibrary")
+        }}
+        onQuickOpenWorkstation={() => {
+          if (navigateWithReturn) navigateWithReturn("soul", { soulTab: "workstation" })
+          else setActiveView("soul")
+        }}
       />
       {createState.pendingCreate && (
         <SidebarInlineCreateBar
@@ -439,7 +594,7 @@ export function SidebarPanel() {
       <div className="flex-1 overflow-hidden">
         <KnowledgeTree
           filterType={isChapter ? "chapter" : "outline"} refreshKey={refreshKey}
-          pendingPages={createState.pendingPages.filter((page) => page.type === (isChapter ? "chapter" : "outline"))}
+          pendingPages={filteredPendingPages}
           onRemovePendingPage={(pagePath) => createState.setPendingPages((prev) => prev.filter((page) => page.path !== pagePath))}
           onRequestCreate={createState.beginCreate} batchExtractTrigger={batchExtractTrigger}
         />
@@ -456,7 +611,11 @@ export function SidebarPanel() {
       </div>
       <RawSourcesSection />
       <SidebarMemoryDecisionDialog request={importState.memoryDecisionRequest} labels={labels} t={t} onDecision={importState.closeMemoryDecision} />
-      <AutonomousIncubatorDialog open={incubatorOpen} onOpenChange={setIncubatorOpen} />
+      {incubatorOpen ? (
+        <Suspense fallback={null}>
+          <AutonomousIncubatorDialog open={incubatorOpen} onOpenChange={setIncubatorOpen} />
+        </Suspense>
+      ) : null}
     </div>
   )
 }

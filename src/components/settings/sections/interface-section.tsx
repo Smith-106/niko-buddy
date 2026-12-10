@@ -5,9 +5,84 @@ import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Label } from "@/components/ui/label"
 import { isAnalyticsEnabled, setAnalyticsEnabled } from "@/lib/analytics"
-import { toErrorMessage } from "@/lib/utils"
+import { saveTheme } from "@/lib/project-store"
+import { applyTheme, type ThemeMode } from "@/lib/theme-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
+import { useWikiStore } from "@/stores/wiki-store"
 import { SettingsSwitch } from "../settings-widgets"
 import type { SettingsDraft, DraftSetter } from "../settings-types"
+
+const THEME_SWATCHES: ReadonlyArray<{
+  mode: ThemeMode
+  labelKey: string
+  descKey: string
+  defaultLabel: string
+  defaultDesc: string
+  canvas: string
+  card: string
+  accent: string
+}> = [
+  {
+    mode: "paper-ink",
+    labelKey: "paperInk",
+    descKey: "paperInkDesc",
+    defaultLabel: "书卷宣纸",
+    defaultDesc: "宣纸暖白 + 枯墨 + 印泥朱砂",
+    canvas: "oklch(0.942 0.015 84)",
+    card: "oklch(0.980 0.008 86)",
+    accent: "oklch(0.465 0.108 32)",
+  },
+  {
+    mode: "light",
+    labelKey: "light",
+    descKey: "lightDesc",
+    defaultLabel: "明净浅色",
+    defaultDesc: "高对比纯白经典界面",
+    canvas: "oklch(0.97 0 0)",
+    card: "oklch(1 0 0)",
+    accent: "oklch(0.205 0 0)",
+  },
+  {
+    mode: "eye-care",
+    labelKey: "eyeCare",
+    descKey: "eyeCareDesc",
+    defaultLabel: "暖纸护眼",
+    defaultDesc: "低蓝光米黄日间护眼",
+    canvas: "oklch(0.945 0.024 85)",
+    card: "oklch(0.96 0.02 85)",
+    accent: "oklch(0.45 0.06 75)",
+  },
+  {
+    mode: "dark",
+    labelKey: "dark",
+    descKey: "darkDesc",
+    defaultLabel: "静夜深色",
+    defaultDesc: "柔和炭黑夜间写作",
+    canvas: "oklch(0.145 0 0)",
+    card: "oklch(0.205 0 0)",
+    accent: "oklch(0.922 0 0)",
+  },
+  {
+    mode: "deep-blue",
+    labelKey: "deepBlue",
+    descKey: "deepBlueDesc",
+    defaultLabel: "深蓝护眼",
+    defaultDesc: "低眩光深海蓝夜读",
+    canvas: "oklch(0.18 0.05 240)",
+    card: "oklch(0.22 0.06 238)",
+    accent: "oklch(0.65 0.15 240)",
+  },
+  {
+    mode: "system",
+    labelKey: "system",
+    descKey: "systemDesc",
+    defaultLabel: "跟随系统",
+    defaultDesc: "自动匹配系统明暗外观",
+    canvas: "oklch(0.92 0 0)",
+    card: "oklch(0.22 0 0)",
+    accent: "oklch(0.55 0 0)",
+  },
+]
 
 interface Props {
   draft: SettingsDraft
@@ -31,6 +106,77 @@ const FONT_SIZE_PRESETS = [
 const CHOICE_FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 
 type TranslateFn = ReturnType<typeof useTranslation>["t"]
+
+function ThemeAppearanceSection({
+  theme,
+  onSelectTheme,
+  t,
+}: {
+  theme: ThemeMode
+  onSelectTheme: (next: ThemeMode) => void
+  t: TranslateFn
+}) {
+  const themeLabelId = `${useId()}-theme`
+  return (
+    <div className="space-y-3 rounded-xl border border-border/80 bg-card p-4 elevation-1">
+      <div className="space-y-1">
+        <span id={themeLabelId} className="block text-sm leading-none font-semibold text-foreground">
+          {t("settings.sections.interface.themeLabel", { defaultValue: "书房外观主题" })}
+        </span>
+        <p className="text-xs text-muted-foreground">
+          {t("settings.sections.interface.themeHint", { defaultValue: "切换后立即生效并持久保存。推荐「书卷宣纸」体验温润长篇写作台。" })}
+        </p>
+      </div>
+      <div
+        role="group"
+        aria-labelledby={themeLabelId}
+        className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3"
+      >
+        {THEME_SWATCHES.map((item) => {
+          const isActive = theme === item.mode
+          return (
+            <button
+              key={item.mode}
+              type="button"
+              data-testid={`theme-swatch-${item.mode}`}
+              aria-pressed={isActive}
+              onClick={() => onSelectTheme(item.mode)}
+              className={`flex items-center gap-3 rounded-xl border p-3 text-left transition-colors ${CHOICE_FOCUS} ${
+                isActive
+                  ? "border-primary bg-accent/60 text-foreground"
+                  : "border-border/80 bg-background/60 hover:bg-accent/40"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border/70"
+                style={{ backgroundColor: item.canvas }}
+              >
+                <span
+                  className="flex h-5 w-5 items-center justify-center rounded-full border border-border/50"
+                  style={{ backgroundColor: item.card }}
+                >
+                  <span
+                    className="h-2.5 w-2.5 rounded-full"
+                    style={{ backgroundColor: item.accent }}
+                  />
+                </span>
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-semibold text-foreground">
+                  {t(`settings.sections.interface.themes.${item.labelKey}`, { defaultValue: item.defaultLabel })}
+                </span>
+                <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                  {t(`settings.sections.interface.themes.${item.descKey}`, { defaultValue: item.defaultDesc })}
+                </span>
+              </span>
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
 
 function LanguageSelectorSection({
   uiLanguage,
@@ -194,11 +340,21 @@ function AnalyticsOptInSection({
  */
 export function InterfaceSection({ draft, setDraft }: Props) {
   const { t } = useTranslation()
+  const theme = useWikiStore((s) => s.theme)
+  const setTheme = useWikiStore((s) => s.setTheme)
   const [analyticsEnabled, setAnalyticsEnabledState] = useState(false)
   const [analyticsError, setAnalyticsError] = useState<string | null>(null)
   const hasInteractedAnalyticsRef = useRef(false)
   const mountedRef = useRef(true)
   const toggleEpochRef = useRef(0)
+
+  const handleSelectTheme = (next: ThemeMode) => {
+    setTheme(next)
+    applyTheme(next)
+    void saveTheme(next).catch((error) => {
+      logger.warn("InterfaceSection", "saveTheme failed", { theme: next, error: toErrorMessage(error) })
+    })
+  }
 
   useEffect(() => {
     mountedRef.current = true
@@ -238,6 +394,13 @@ export function InterfaceSection({ draft, setDraft }: Props) {
           {t("settings.sections.interface.description")}
         </p>
       </div>
+
+      {/* Appearance theme swatches */}
+      <ThemeAppearanceSection
+        theme={theme}
+        onSelectTheme={handleSelectTheme}
+        t={t}
+      />
 
       {/* UI language selector */}
       <LanguageSelectorSection

@@ -1,13 +1,26 @@
-import { useEffect, useRef, useState } from "react"
+import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
-import { Globe2, Loader2 } from "lucide-react"
+import { ArrowLeft, Globe2, Loader2 } from "lucide-react"
 import { fileExists } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { WORLD_LAYERS, loadAssetLibraryArtifact, loadAssetLibrarySnapshot, loadSettingProjection, loadWorldBlueprint, saveWorldBlueprint, validateWorldBlueprint } from "@/lib/novel"
+import {
+  WORLD_LAYERS,
+  loadAssetLibraryArtifact,
+  loadAssetLibrarySnapshot,
+  loadSettingProjection,
+  loadWorldBlueprint,
+  saveWorldBlueprint,
+  validateWorldBlueprint,
+} from "@/lib/novel"
 import type { WorldBlueprint, WorldLayer, WorldValidation } from "@/lib/novel/canon"
 import type { SettingProjection, SettingProjectionLoader } from "@/lib/novel/control-plane"
 import { useWikiStore } from "@/stores/wiki-store"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
+import {
+  EditorialCategoryNav,
+  EditorialOverviewGrid,
+  EditorialStudioShell,
+} from "@/components/ui/editorial-studio-shell"
 import {
   CORRUPT_BLUEPRINT_ERROR,
   addCrossRefInBlueprint,
@@ -15,6 +28,7 @@ import {
   buildSnapshotFromBlueprint,
   createSeedWorldBlueprint,
   isCorruptWorldBlueprintError,
+  isRequiredWorldLayer,
   removeCrossRefInBlueprint,
   removeLayerEntryInBlueprint,
   updateCrossRefInBlueprint,
@@ -29,10 +43,40 @@ import {
   WorldLibraryErrorPanel,
   WorldTypeSummaryEditor,
 } from "./world-library-widgets"
+import {
+  WORLD_EDITORIAL_LAYER_GROUPS,
+  WorldLibraryFindingsSection,
+  WorldLibraryRightRail,
+  WorldLibrarySettingCenterSection,
+  buildWorldNavItems,
+  buildWorldOverviewTiles,
+  type WorldEditorialSectionId,
+} from "./world-library-editorial"
+import { WorldHistoryTimeline } from "./world-history-timeline"
+
+const WorldTopologySection = lazy(() =>
+  import("./world-topology-canvas").then((m) => ({ default: m.WorldTopologySection })),
+)
+const CharacterRelationSection = lazy(() =>
+  import("./character-relation-canvas").then((m) => ({ default: m.CharacterRelationSection })),
+)
+
+function resolveSectionForLayer(layer: WorldLayer): WorldEditorialSectionId {
+  return WORLD_EDITORIAL_LAYER_GROUPS.find((g) => g.layers.includes(layer))?.id ?? "all-layers"
+}
+
+function WorldVisualLoadingPlaceholder({ label }: { label: string }) {
+  return (
+    <div className="editorial-paper-sheet flex h-40 items-center justify-center text-xs text-muted-foreground">
+      {label}
+    </div>
+  )
+}
 
 /**
- * 世界设定库工作室（Wave 3）：复用 `loadWorldBlueprint` + `validateWorldBlueprint` +
- * `saveWorldBlueprint`（Check #15 单写手合规，零新真源，保存后统一 `bumpDataVersion`）。
+ * 世界设定库工作室（Paper Ink Studio 三栏渐进式书卷门户）：
+ * 复用 `loadWorldBlueprint` + `validateWorldBlueprint` + `saveWorldBlueprint`
+ * （Check #15 单写手合规，零新真源，保存后统一 `bumpDataVersion`）。
  */
 export interface WorldBlueprintSnapshot {
   blueprint: WorldBlueprint
@@ -91,55 +135,23 @@ export interface WorldLibraryViewProps {
   saver?: WorldBlueprintSaver
 }
 
-export function WorldLibraryView({
-  loader = loadWorldBlueprintSnapshot,
-  settingLoader = loadSettingProjection,
-  relationshipLoader = loadRelationshipLibrarySnapshot,
-  saver = saveWorldBlueprint,
-}: WorldLibraryViewProps) {
-  const { t } = useTranslation()
-  const project = useWikiStore((s) => s.project)
-  const dataVersion = useWikiStore((s) => s.dataVersion)
-  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
+function useWorldLibraryReadState(args: {
+  projectPath: string | null
+  dataVersion: number
+  reloadNonce: number
+  loader: WorldBlueprintLoader
+  settingLoader: SettingProjectionLoader
+  relationshipLoader: RelationshipLibraryLoader
+  onResetPending: () => void
+}) {
+  const { projectPath, dataVersion, reloadNonce, loader, settingLoader, relationshipLoader, onResetPending } = args
   const [snapshot, setSnapshot] = useState<WorldBlueprintSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [reloadNonce, setReloadNonce] = useState(0)
-  const [saving, setSaving] = useState(false)
-  const [saveError, setSaveError] = useState<string | null>(null)
-  const [corruptResetPending, setCorruptResetPending] = useState(false)
   const [setting, setSetting] = useState<SettingProjection | null>(null)
   const [settingError, setSettingError] = useState<string | null>(null)
   const [settingLoading, setSettingLoading] = useState(true)
   const [structured, setStructured] = useState<RelationshipLibrarySnapshotView | null>(null)
-
-  const projectPath = project ? normalizePath(project.path) : null
-
-  // 异步安全守卫：防止卸载后写状态、切换项目后旧保存结果污染新项目或连点并发写盘
-  const mountedRef = useRef(true)
-  const activeProjectPathRef = useRef<string | null>(projectPath)
-  activeProjectPathRef.current = projectPath
-  const contextEpochRef = useRef(0)
-  const savingRef = useRef(false)
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-      contextEpochRef.current += 1
-    }
-  }, [])
-
-  // 项目切换时强制重置两步确认待定态、保存错误信息与并发锁
-  useEffect(() => {
-    savingRef.current = false
-    setSaving(false)
-    setSaveError(null)
-    setCorruptResetPending(false)
-    return () => {
-      contextEpochRef.current += 1
-    }
-  }, [projectPath])
 
   useEffect(() => {
     if (!projectPath) {
@@ -151,7 +163,7 @@ export function WorldLibraryView({
     let cancelled = false
     setLoading(true)
     setError(null)
-    setCorruptResetPending(false)
+    onResetPending()
     void loader(projectPath)
       .then((next) => {
         if (!cancelled) setSnapshot(next)
@@ -168,7 +180,7 @@ export function WorldLibraryView({
     return () => {
       cancelled = true
     }
-  }, [loader, projectPath, dataVersion, reloadNonce])
+  }, [loader, projectPath, dataVersion, reloadNonce, onResetPending])
 
   useEffect(() => {
     if (!projectPath) {
@@ -178,7 +190,6 @@ export function WorldLibraryView({
       return
     }
     let cancelled = false
-    // 换项目先清空：否则新蓝图先到时，旧的 cast 会挂在新世界下面
     setSetting(null)
     setSettingError(null)
     setSettingLoading(true)
@@ -211,14 +222,428 @@ export function WorldLibraryView({
       .then((next) => {
         if (!cancelled) setStructured(next)
       })
-      .catch(() => {
-        // 关系库坏了不阻塞设定中心：按"未迁移"处理（下面显式标注未迁移）
+      .catch((err: unknown) => {
+        // 关系库坏了不阻塞设定中心：记录告警并按"未迁移"降级
+        logger.warn("WorldLibraryView", "relationship library load failed, falling back to unmigrated", {
+          error: toErrorMessage(err),
+        })
         if (!cancelled) setStructured(null)
       })
     return () => {
       cancelled = true
     }
   }, [relationshipLoader, projectPath, dataVersion])
+
+  return {
+    snapshot,
+    setSnapshot,
+    loading,
+    error,
+    setError,
+    setting,
+    settingError,
+    settingLoading,
+    structured,
+  }
+}
+
+interface WorldLibrarySummaryBarProps {
+  snapshot: WorldBlueprintSnapshot
+  saving: boolean
+  projectPath: string | null
+  filledLayers: number
+  errorCount: number
+  warnCount: number
+  onSaveWorldType: (nextWorldType: string) => Promise<boolean>
+}
+
+function WorldLibrarySummaryBar({
+  snapshot,
+  saving,
+  projectPath,
+  filledLayers,
+  errorCount,
+  warnCount,
+  onSaveWorldType,
+}: WorldLibrarySummaryBarProps) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-wrap items-center gap-3 text-xs" data-testid="world-library-summary">
+      <WorldTypeSummaryEditor
+        worldType={snapshot.blueprint.worldType}
+        saving={saving}
+        resetKey={projectPath}
+        onSaveWorldType={onSaveWorldType}
+      />
+      <span className="text-muted-foreground tabular-nums" data-testid="world-library-layer-count">
+        {t("novel.worldLibrary.layerCount", { filled: filledLayers, total: WORLD_LAYERS.length })}
+      </span>
+      <span
+        className={snapshot.validation.verdict === "complete" ? "font-medium text-success-foreground" : "font-medium text-warning-foreground"}
+        data-testid="world-library-verdict"
+      >
+        {snapshot.validation.verdict === "complete"
+          ? t("novel.worldLibrary.verdictComplete")
+          : t("novel.worldLibrary.verdictIncomplete")}
+      </span>
+      <span className="text-muted-foreground tabular-nums" data-testid="world-library-findings-count">
+        {t("novel.worldLibrary.findings", { errors: errorCount, warns: warnCount })}
+      </span>
+    </div>
+  )
+}
+
+interface WorldLibrarySnapshotBodyProps {
+  activeSection: WorldEditorialSectionId
+  onSelectSection: (section: WorldEditorialSectionId) => void
+  snapshot: WorldBlueprintSnapshot
+  saving: boolean
+  saveError: string | null
+  projectPath: string | null
+  filledLayers: number
+  errorCount: number
+  warnCount: number
+  setting: SettingProjection | null
+  settingError: string | null
+  settingLoading: boolean
+  structuredEntries: readonly { from: string; to: string; kind: string; strength?: number; note?: string }[]
+  onSaveWorldType: (nextWorldType: string) => Promise<boolean>
+  onAddEntry: (layer: WorldLayer, entry: string) => Promise<boolean>
+  onUpdateEntry: (layer: WorldLayer, index: number, nextEntry: string) => Promise<boolean>
+  onDeleteEntry: (layer: WorldLayer, index: number) => Promise<boolean>
+  onAddCrossRef: (ref: WorldCrossRef) => Promise<boolean>
+  onUpdateCrossRef: (index: number, ref: WorldCrossRef) => Promise<boolean>
+  onDeleteCrossRef: (index: number) => Promise<boolean>
+}
+
+function WorldLayerCoverageStrip({
+  blueprint,
+  onSelectSection,
+}: {
+  blueprint: WorldBlueprint
+  onSelectSection: (section: WorldEditorialSectionId) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div
+      data-testid="world-library-layer-coverage"
+      className="grid grid-cols-2 gap-2 border-t border-border/60 pt-4 sm:grid-cols-3 @[52rem]/main:grid-cols-4 @[76rem]/main:grid-cols-5"
+    >
+      {WORLD_LAYERS.map((layer) => {
+        const count = blueprint.layers[layer]?.length ?? 0
+        const required = isRequiredWorldLayer(layer)
+        const missingRequired = required && count === 0
+        const targetGroup =
+          WORLD_EDITORIAL_LAYER_GROUPS.find((g) => g.layers.includes(layer))?.id ?? "all-layers"
+        return (
+          <button
+            key={layer}
+            type="button"
+            data-testid={`world-library-overview-layer-${layer}`}
+            onClick={() => onSelectSection(targetGroup)}
+            className={`editorial-press flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              missingRequired
+                ? "border-warning/50 bg-warning/10 text-warning-foreground hover:bg-warning/15"
+                : count > 0
+                  ? "border-border/75 bg-background/70 text-foreground hover:bg-accent/55"
+                  : "border-border/50 bg-muted/25 text-muted-foreground hover:bg-accent/45 hover:text-foreground"
+            }`}
+          >
+            <span className="truncate font-medium">
+              {t(`novel.worldLibrary.layer.${layer}`, { defaultValue: layer })}
+            </span>
+            <span className="shrink-0 tabular-nums opacity-85">
+              {count > 0 ? count : required ? t("novel.worldLibrary.requiredBadge") : "0"}
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+function WorldLibraryOverviewBody({
+  props,
+  summaryBar,
+  saveErrorNode,
+}: {
+  props: WorldLibrarySnapshotBodyProps
+  summaryBar: ReactNode
+  saveErrorNode: ReactNode
+}) {
+  const { t } = useTranslation()
+  const { onSelectSection, snapshot, setting } = props
+  const findings = snapshot.validation.findings ?? []
+  const relationsCount = (snapshot.blueprint.crossRefs?.length ?? 0) + (setting?.edges.length ?? 0)
+  const overviewTiles = buildWorldOverviewTiles({
+    t,
+    blueprint: snapshot.blueprint,
+    relationsCount,
+    onSelectSection,
+  })
+
+  return (
+    <div className="flex flex-col gap-5">
+      <EditorialOverviewGrid
+        heading={t("novel.worldLibrary.editorial.heroTitle")}
+        subtitle={t("novel.worldLibrary.editorial.heroSubtitle")}
+        tiles={overviewTiles}
+      />
+      <section className="editorial-paper-sheet flex flex-col gap-4 p-5 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/65 pb-4">
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-foreground">
+              {t("novel.worldLibrary.editorial.overviewSummaryHeading")}
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              {t("novel.worldLibrary.editorial.overviewSummaryHint")}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="world-library-open-all-layers-btn"
+            onClick={() => onSelectSection("all-layers")}
+            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span>{t("novel.worldLibrary.editorial.openAllLayersCta")}</span>
+          </button>
+        </div>
+        {summaryBar}
+        {saveErrorNode}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => onSelectSection("people-relations")}
+            className="inline-flex items-center rounded-full bg-secondary px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+          >
+            {t("novel.worldLibrary.editorial.overviewRelationsSummary", { count: relationsCount })}
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectSection("validation")}
+            className="inline-flex items-center rounded-full bg-secondary px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+          >
+            {t("novel.worldLibrary.editorial.overviewFindingsSummary", { count: findings.length })}
+          </button>
+        </div>
+        <WorldLayerCoverageStrip
+          blueprint={snapshot.blueprint}
+          onSelectSection={onSelectSection}
+        />
+      </section>
+      <Suspense fallback={<WorldVisualLoadingPlaceholder label={t("common.loading", { defaultValue: "加载中…" })} />}>
+        <WorldTopologySection
+          blueprint={snapshot.blueprint}
+          onSelectSection={onSelectSection}
+        />
+      </Suspense>
+    </div>
+  )
+}
+
+function WorldLibraryFocusedBody({
+  props,
+  summaryBar,
+  saveErrorNode,
+  onOpenWorkstation,
+}: {
+  props: WorldLibrarySnapshotBodyProps
+  summaryBar: ReactNode
+  saveErrorNode: ReactNode
+  onOpenWorkstation?: () => void
+}) {
+  const { t } = useTranslation()
+  const {
+    activeSection,
+    onSelectSection,
+    snapshot,
+    saving,
+    projectPath,
+    setting,
+    settingError,
+    settingLoading,
+    structuredEntries,
+    onAddEntry,
+    onUpdateEntry,
+    onDeleteEntry,
+    onAddCrossRef,
+    onUpdateCrossRef,
+    onDeleteCrossRef,
+  } = props
+  const findings = snapshot.validation.findings ?? []
+  const activeGroup = WORLD_EDITORIAL_LAYER_GROUPS.find((g) => g.id === activeSection) ?? null
+  const isAllLayers = activeSection === "all-layers"
+  const focusedTitle = activeGroup
+    ? t(activeGroup.titleKey)
+    : isAllLayers
+      ? t("novel.worldLibrary.editorial.allLayersHeading")
+      : activeSection === "people-relations"
+        ? t("novel.worldLibrary.editorial.groups.peopleRelationsTitle")
+        : t("novel.worldLibrary.editorial.navValidation")
+  const focusedDesc = activeGroup
+    ? t(activeGroup.descKey)
+    : activeSection === "people-relations"
+      ? t("novel.worldLibrary.editorial.groups.peopleRelationsDesc")
+      : undefined
+
+  return (
+    <section className="editorial-paper-sheet flex flex-col gap-5 p-5 sm:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/65 pb-4">
+        <div className="space-y-1">
+          <h2 className="text-lg font-semibold tracking-tight text-foreground">{focusedTitle}</h2>
+          {focusedDesc ? (
+            <p className="text-xs leading-relaxed text-muted-foreground">{focusedDesc}</p>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {activeSection === "people-relations" && onOpenWorkstation ? (
+            <button
+              type="button"
+              data-testid="world-library-open-workstation-btn"
+              onClick={onOpenWorkstation}
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <span>{t("novel.worldLibrary.editorial.openWorkstationCta")}</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            data-testid="world-library-back-overview-btn"
+            onClick={() => onSelectSection("overview")}
+            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("novel.worldLibrary.editorial.backToOverview")}</span>
+          </button>
+        </div>
+      </div>
+      {summaryBar}
+      {saveErrorNode}
+      {activeSection === "history-conflict" ? (
+        <WorldHistoryTimeline blueprint={snapshot.blueprint} />
+      ) : null}
+      {activeGroup || isAllLayers ? (
+        <WorldLayersEditorTable
+          blueprint={snapshot.blueprint}
+          saving={saving}
+          resetKey={projectPath}
+          visibleLayers={activeGroup ? activeGroup.layers : undefined}
+          onAddEntry={onAddEntry}
+          onUpdateEntry={onUpdateEntry}
+          onDeleteEntry={onDeleteEntry}
+        />
+      ) : null}
+      {activeSection === "people-relations" || isAllLayers ? (
+        <>
+          {activeSection === "people-relations" ? (
+            <Suspense fallback={<WorldVisualLoadingPlaceholder label={t("common.loading", { defaultValue: "加载中…" })} />}>
+              <CharacterRelationSection
+                castRows={setting?.cast ?? []}
+                relationEdges={setting?.edges ?? []}
+                structuredEntries={structuredEntries}
+                onSelectCharacter={onOpenWorkstation ? () => onOpenWorkstation() : undefined}
+              />
+            </Suspense>
+          ) : null}
+          <div className={isAllLayers ? "border-t border-border/65 pt-5" : undefined}>
+            <WorldCrossRefsSection
+              blueprint={snapshot.blueprint}
+              saving={saving}
+              resetKey={projectPath}
+              onAddCrossRef={onAddCrossRef}
+              onUpdateCrossRef={onUpdateCrossRef}
+              onDeleteCrossRef={onDeleteCrossRef}
+              onJumpToLayer={(layer) => onSelectSection(resolveSectionForLayer(layer))}
+            />
+          </div>
+          <div className="border-t border-border/65 pt-5">
+            <WorldLibrarySettingCenterSection
+              setting={setting}
+              settingError={settingError}
+              settingLoading={settingLoading}
+              structuredEntries={structuredEntries}
+            />
+          </div>
+        </>
+      ) : null}
+      {activeSection === "validation" || isAllLayers ? (
+        <div className={isAllLayers ? "border-t border-border/65 pt-5" : undefined}>
+          <WorldLibraryFindingsSection findings={findings} />
+        </div>
+      ) : null}
+    </section>
+  )
+}
+
+function WorldLibrarySnapshotBody(props: WorldLibrarySnapshotBodyProps & { onOpenWorkstation?: () => void }) {
+  const { t } = useTranslation()
+  const summaryBar = (
+    <WorldLibrarySummaryBar
+      snapshot={props.snapshot}
+      saving={props.saving}
+      projectPath={props.projectPath}
+      filledLayers={props.filledLayers}
+      errorCount={props.errorCount}
+      warnCount={props.warnCount}
+      onSaveWorldType={props.onSaveWorldType}
+    />
+  )
+  const saveErrorNode = props.saveError ? (
+    <p className="text-xs text-destructive" data-testid="world-library-save-error">
+      {t("novel.worldLibrary.saveFailed", { error: props.saveError })}
+    </p>
+  ) : null
+
+  return props.activeSection === "overview" ? (
+    <WorldLibraryOverviewBody props={props} summaryBar={summaryBar} saveErrorNode={saveErrorNode} />
+  ) : (
+    <WorldLibraryFocusedBody
+      props={props}
+      summaryBar={summaryBar}
+      saveErrorNode={saveErrorNode}
+      onOpenWorkstation={props.onOpenWorkstation}
+    />
+  )
+}
+
+function useWorldLibraryPersistence(args: {
+  projectPath: string | null
+  saver: WorldBlueprintSaver
+  onSaved: (next: WorldBlueprint) => void
+  onProjectChange: () => void
+}) {
+  const { projectPath, saver, onSaved, onProjectChange } = args
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+  const activeProjectPathRef = useRef<string | null>(projectPath)
+  activeProjectPathRef.current = projectPath
+  const contextEpochRef = useRef(0)
+  const savingRef = useRef(false)
+  const onProjectChangeRef = useRef(onProjectChange)
+  onProjectChangeRef.current = onProjectChange
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      contextEpochRef.current += 1
+    }
+  }, [])
+
+  const prevProjectPathRef = useRef(projectPath)
+  useEffect(() => {
+    savingRef.current = false
+    setSaving(false)
+    setSaveError(null)
+    if (prevProjectPathRef.current !== projectPath) {
+      prevProjectPathRef.current = projectPath
+      onProjectChangeRef.current()
+    }
+    return () => {
+      contextEpochRef.current += 1
+    }
+  }, [projectPath])
 
   const persistBlueprint = async (next: WorldBlueprint): Promise<boolean> => {
     const targetPath = activeProjectPathRef.current
@@ -232,10 +657,7 @@ export function WorldLibraryView({
       if (!mountedRef.current || contextEpochRef.current !== startEpoch || activeProjectPathRef.current !== targetPath) {
         return false
       }
-      setSnapshot(buildSnapshotFromBlueprint(next))
-      setError(null)
-      setCorruptResetPending(false)
-      bumpDataVersion?.()
+      onSaved(next)
       return true
     } catch (err: unknown) {
       if (!mountedRef.current || contextEpochRef.current !== startEpoch || activeProjectPathRef.current !== targetPath) {
@@ -251,66 +673,89 @@ export function WorldLibraryView({
     }
   }
 
-  const handleCreateSeed = async (worldType: string, mode: "seed" | "empty") => {
-    const next = createSeedWorldBlueprint(worldType, mode)
-    await persistBlueprint(next)
-  }
+  return { saving, saveError, persistBlueprint }
+}
 
+export function WorldLibraryView({
+  loader = loadWorldBlueprintSnapshot,
+  settingLoader = loadSettingProjection,
+  relationshipLoader = loadRelationshipLibrarySnapshot,
+  saver = saveWorldBlueprint,
+}: WorldLibraryViewProps) {
+  const { t } = useTranslation()
+  const project = useWikiStore((s) => s.project)
+  const dataVersion = useWikiStore((s) => s.dataVersion)
+  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
+  const worldLibraryTarget = useWikiStore((s) => s.worldLibraryTarget)
+  const setWorldLibraryTarget = useWikiStore((s) => s.setWorldLibraryTarget)
+  const navigateWithReturn = useWikiStore((s) => s.navigateWithReturn)
+  const [reloadNonce, setReloadNonce] = useState(0)
+  const [corruptResetPending, setCorruptResetPending] = useState(false)
+  const [activeSection, setActiveSection] = useState<WorldEditorialSectionId>("overview")
+  const projectPath = project ? normalizePath(project.path) : null
+  const resetPendingRef = useRef(() => setCorruptResetPending(false))
+
+  useEffect(() => {
+    if (!worldLibraryTarget) return
+    const validSections: readonly WorldEditorialSectionId[] = [
+      "overview", "rules-origin", "nature-geo", "society-culture",
+      "power-politics", "history-conflict", "people-relations", "validation", "all-layers",
+    ]
+    if (worldLibraryTarget.sectionId && validSections.includes(worldLibraryTarget.sectionId as WorldEditorialSectionId)) {
+      setActiveSection(worldLibraryTarget.sectionId as WorldEditorialSectionId)
+    } else if (worldLibraryTarget.layerKey) {
+      const group = WORLD_EDITORIAL_LAYER_GROUPS.find((g) =>
+        g.layers.includes(worldLibraryTarget.layerKey as WorldLayer),
+      )
+      setActiveSection(group ? group.id : "all-layers")
+    }
+    setWorldLibraryTarget?.(null)
+  }, [worldLibraryTarget, setWorldLibraryTarget])
+
+  const readState = useWorldLibraryReadState({
+    projectPath,
+    dataVersion,
+    reloadNonce,
+    loader,
+    settingLoader,
+    relationshipLoader,
+    onResetPending: resetPendingRef.current,
+  })
+  const { snapshot, setSnapshot, loading, error, setError, setting, settingError, settingLoading, structured } =
+    readState
+
+  const { saving, saveError, persistBlueprint } = useWorldLibraryPersistence({
+    projectPath,
+    saver,
+    onSaved: (next) => {
+      setSnapshot(buildSnapshotFromBlueprint(next))
+      setError(null)
+      setCorruptResetPending(false)
+      bumpDataVersion?.()
+    },
+    onProjectChange: () => {
+      setCorruptResetPending(false)
+      setActiveSection("overview")
+    },
+  })
+
+  const handleCreateSeed = async (worldType: string, mode: "seed" | "empty") => {
+    await persistBlueprint(createSeedWorldBlueprint(worldType, mode))
+  }
   const handleConfirmCorruptReset = async () => {
     if (!corruptResetPending) return
-    const next = createSeedWorldBlueprint(undefined, "seed")
-    await persistBlueprint(next)
-  }
-
-  const handleSaveWorldType = async (nextWorldType: string): Promise<boolean> => {
-    if (!snapshot) return false
-    return persistBlueprint(updateWorldTypeInBlueprint(snapshot.blueprint, nextWorldType))
-  }
-
-  const handleAddEntry = async (layer: WorldLayer, entry: string): Promise<boolean> => {
-    if (!snapshot) return false
-    return persistBlueprint(addLayerEntryInBlueprint(snapshot.blueprint, layer, entry))
-  }
-
-  const handleUpdateEntry = async (
-    layer: WorldLayer,
-    index: number,
-    nextEntry: string,
-  ): Promise<boolean> => {
-    if (!snapshot) return false
-    return persistBlueprint(updateLayerEntryInBlueprint(snapshot.blueprint, layer, index, nextEntry))
-  }
-
-  const handleDeleteEntry = async (layer: WorldLayer, index: number): Promise<boolean> => {
-    if (!snapshot) return false
-    return persistBlueprint(removeLayerEntryInBlueprint(snapshot.blueprint, layer, index))
-  }
-
-  const handleAddCrossRef = async (ref: WorldCrossRef): Promise<boolean> => {
-    if (!snapshot) return false
-    return persistBlueprint(addCrossRefInBlueprint(snapshot.blueprint, ref))
-  }
-
-  const handleUpdateCrossRef = async (index: number, ref: WorldCrossRef): Promise<boolean> => {
-    if (!snapshot) return false
-    return persistBlueprint(updateCrossRefInBlueprint(snapshot.blueprint, index, ref))
-  }
-
-  const handleDeleteCrossRef = async (index: number): Promise<boolean> => {
-    if (!snapshot) return false
-    return persistBlueprint(removeCrossRefInBlueprint(snapshot.blueprint, index))
+    await persistBlueprint(createSeedWorldBlueprint(undefined, "seed"))
   }
 
   const isCorruptError = isCorruptWorldBlueprintError(error)
-  const layerCount = (layer: WorldLayer): number => snapshot?.blueprint.layers[layer]?.length ?? 0
-  const filledLayers = WORLD_LAYERS.filter((layer) => layerCount(layer) > 0).length
+  const filledLayers = WORLD_LAYERS.filter((layer) => (snapshot?.blueprint.layers[layer]?.length ?? 0) > 0).length
   const findings = snapshot?.validation.findings ?? []
   const errors = findings.filter((f) => f.severity === "error")
   const warns = findings.filter((f) => f.severity === "warn")
   const cast = setting?.cast ?? []
   const edges = setting?.edges ?? []
   const structuredEntries = structured?.entries ?? []
-
+  const crossRefsCount = snapshot?.blueprint.crossRefs?.length ?? 0
   const worldNextStep = !projectPath
     ? t("novel.worldLibrary.nextStepNoProject")
     : loading
@@ -325,200 +770,127 @@ export function WorldLibraryView({
             ? t("novel.worldLibrary.nextStepComplete")
             : t("novel.worldLibrary.nextStepIncomplete")
 
+  const navItems = buildWorldNavItems({
+    t,
+    blueprint: snapshot?.blueprint ?? null,
+    filledLayers,
+    totalLayers: WORLD_LAYERS.length,
+    findingsCount: findings.length,
+    relationsCount: crossRefsCount + edges.length,
+  })
+
   return (
-    <div className="flex h-full flex-col gap-3 overflow-y-auto p-4" data-testid="world-library-view">
-      <div className="flex items-center gap-2">
-        <Globe2 className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <h1 className="text-sm font-semibold">{t("novel.worldLibrary.title")}</h1>
-        <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-          {t("novel.worldLibrary.studioEditable")}
-        </span>
-      </div>
-      {worldNextStep ? <p className="text-sm font-medium">{worldNextStep}</p> : null}
-
-      {!projectPath ? (
-        <p className="text-xs text-muted-foreground" data-testid="world-library-no-project">
-          {t("novel.worldLibrary.noProject")}
-        </p>
-      ) : loading ? (
-        <p className="flex items-center gap-1 text-xs text-muted-foreground" data-testid="world-library-loading">
-          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-          …
-        </p>
-      ) : error ? (
-        <WorldLibraryErrorPanel
-          error={error}
-          isCorrupt={isCorruptError}
-          saving={saving}
-          saveError={saveError}
-          resetConfirmPending={corruptResetPending}
-          onRequestCorruptReset={() => setCorruptResetPending(true)}
-          onCancelCorruptReset={() => setCorruptResetPending(false)}
-          onConfirmCorruptReset={handleConfirmCorruptReset}
-          onRetry={() => setReloadNonce((n) => n + 1)}
-        />
-      ) : !snapshot ? (
-        <WorldLibraryEmptySeedCard
-          key={projectPath}
-          saving={saving}
-          saveError={saveError}
-          onCreateSeed={handleCreateSeed}
-        />
-      ) : (
+    <EditorialStudioShell
+      testId="world-library-view"
+      header={
         <>
-          <div className="flex flex-wrap items-center gap-2 text-xs" data-testid="world-library-summary">
-            <WorldTypeSummaryEditor
-              worldType={snapshot.blueprint.worldType}
-              saving={saving}
-              resetKey={projectPath}
-              onSaveWorldType={handleSaveWorldType}
-            />
-            <span className="text-muted-foreground" data-testid="world-library-layer-count">
-              {t("novel.worldLibrary.layerCount", { filled: filledLayers, total: WORLD_LAYERS.length })}
-            </span>
-            <span
-              className={snapshot.validation.verdict === "complete" ? "text-success-foreground" : "text-warning-foreground"}
-              data-testid="world-library-verdict"
-            >
-              {snapshot.validation.verdict === "complete"
-                ? t("novel.worldLibrary.verdictComplete")
-                : t("novel.worldLibrary.verdictIncomplete")}
-            </span>
-            <span className="text-muted-foreground" data-testid="world-library-findings-count">
-              {t("novel.worldLibrary.findings", { errors: errors.length, warns: warns.length })}
+          <div className="flex items-center gap-2.5">
+            <Globe2 className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+            <h1 className="text-base font-semibold tracking-tight text-foreground">
+              {t("novel.worldLibrary.title")}
+            </h1>
+            <span className="rounded-full bg-secondary px-2 py-0.5 text-xs text-muted-foreground">
+              {t("novel.worldLibrary.studioEditable")}
             </span>
           </div>
-
-          {saveError ? (
-            <p className="text-xs text-destructive" data-testid="world-library-save-error">
-              {t("novel.worldLibrary.saveFailed", { error: saveError })}
-            </p>
-          ) : null}
-
-          <WorldLayersEditorTable
-            blueprint={snapshot.blueprint}
-            saving={saving}
-            resetKey={projectPath}
-            onAddEntry={handleAddEntry}
-            onUpdateEntry={handleUpdateEntry}
-            onDeleteEntry={handleDeleteEntry}
-          />
-
-          <WorldCrossRefsSection
-            blueprint={snapshot.blueprint}
-            saving={saving}
-            resetKey={projectPath}
-            onAddCrossRef={handleAddCrossRef}
-            onUpdateCrossRef={handleUpdateCrossRef}
-            onDeleteCrossRef={handleDeleteCrossRef}
-          />
-
-          <div className="flex flex-col gap-1 text-xs" data-testid="world-library-findings">
-            <span className="text-xs font-semibold">{t("novel.worldLibrary.findingsTitle")}</span>
-            {findings.length === 0 ? (
-              <p className="text-muted-foreground" data-testid="world-library-findings-empty">
-                {t("novel.worldLibrary.findingsEmpty")}
-              </p>
-            ) : (
-              <ul className="flex flex-col gap-0.5">
-                {findings.map((finding, index) => (
-                  <li
-                    key={`${finding.code}-${finding.layer ?? "any"}-${index}`}
-                    className={finding.severity === "error" ? "text-destructive" : "text-warning-foreground"}
-                    data-testid={`world-library-finding-${index}`}
-                  >
-                    {finding.message}
-                    <span className="sr-only">{finding.code}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          {/* 设定中心 3A：角色与关系只读投影（自由文本，缺结构化字段处显式 N/A） */}
-          <div className="flex flex-col gap-1 text-xs" data-testid="setting-center">
-            <span className="text-xs font-semibold">{t("novel.settingCenter.title")}</span>
-            {settingError ? (
-              <p className="text-destructive" data-testid="setting-center-error">
-                {t("novel.settingCenter.loadFailed")}: {settingError}
-              </p>
-            ) : settingLoading ? (
-              <p className="text-muted-foreground" data-testid="setting-center-loading">
-                {t("novel.settingCenter.loading")}
-              </p>
-            ) : !setting || cast.length === 0 ? (
-              <p className="text-muted-foreground" data-testid="setting-center-empty">
-                {t("novel.settingCenter.empty")}
-              </p>
-            ) : (
-              <>
-                <p className="text-muted-foreground" data-testid="setting-center-summary">
-                  {t("novel.settingCenter.summary", {
-                    cast: cast.length,
-                    edges: edges.length,
-                    missing: setting.charactersWithoutRelations,
-                  })}
-                </p>
-                <ul className="flex flex-col gap-0.5" data-testid="setting-center-cast">
-                  {cast.map((row) => (
-                    <li
-                      key={row.name}
-                      className="flex flex-wrap items-center gap-1"
-                      data-testid={`setting-center-cast-${row.name}`}
-                    >
-                      <span className="font-medium">{row.name}</span>
-                      <span className="text-muted-foreground">
-                        {row.location ?? t("novel.settingCenter.na")}
-                      </span>
-                      <span className="text-muted-foreground">
-                        {row.lastChapter === null
-                          ? t("novel.settingCenter.lastChapterNa")
-                          : t("novel.settingCenter.lastChapter", { chapter: row.lastChapter })}
-                      </span>
-                      {row.isAlive === false ? (
-                        <span className="text-destructive">{t("novel.settingCenter.dead")}</span>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-                {edges.length === 0 ? (
-                  <p className="text-muted-foreground" data-testid="setting-center-edges-empty">
-                    {t("novel.settingCenter.edgesEmpty")}
-                  </p>
-                ) : (
-                  <ul className="flex flex-col gap-0.5" data-testid="setting-center-edges">
-                    {edges.map((edge, index) => (
-                      <li key={`${edge.from}-${edge.to}-${index}`} data-testid={`setting-center-edge-${index}`}>
-                        {`${edge.from} → ${edge.to}：${edge.description}`}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {structuredEntries.length > 0 ? (
-                  <ul className="flex flex-col gap-0.5" data-testid="setting-center-structured">
-                    {structuredEntries.map((edge, index) => (
-                      <li key={`${edge.from}-${edge.to}-${index}`} data-testid={`setting-center-structured-${index}`}>
-                        {`${edge.from} → ${edge.to} · ${edge.kind}${edge.strength === undefined ? "" : ` · ${edge.strength}`}`}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-                <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
-                  {structuredEntries.length > 0 ? (
-                    <li data-testid="setting-center-structured-source">{t("novel.settingCenter.structuredSource")}</li>
-                  ) : (
-                    <>
-                      <li data-testid="setting-center-na-type">{t("novel.settingCenter.naType")}</li>
-                      <li data-testid="setting-center-na-strength">{t("novel.settingCenter.naStrength")}</li>
-                    </>
-                  )}
-                  <li data-testid="setting-center-na-graph">{t("novel.settingCenter.naGraph")}</li>
-                </ul>
-              </>
-            )}
-          </div>
+          {worldNextStep ? <p className="text-xs text-muted-foreground">{worldNextStep}</p> : null}
         </>
-      )}
-    </div>
+      }
+      leftRail={
+        <EditorialCategoryNav
+          title={t("novel.worldLibrary.editorial.categoryNavTitle")}
+          items={navItems}
+          activeId={activeSection}
+          onSelect={(id) => setActiveSection(id as WorldEditorialSectionId)}
+        />
+      }
+      main={
+        !projectPath ? (
+          <section className="editorial-paper-sheet p-5 sm:p-6">
+            <p className="text-xs text-muted-foreground" data-testid="world-library-no-project">
+              {t("novel.worldLibrary.noProject")}
+            </p>
+          </section>
+        ) : loading ? (
+          <section className="editorial-paper-sheet p-5 sm:p-6">
+            <p className="flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="world-library-loading">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              …
+            </p>
+          </section>
+        ) : error ? (
+          <section className="editorial-paper-sheet p-5 sm:p-6">
+            <WorldLibraryErrorPanel
+              error={error}
+              isCorrupt={isCorruptError}
+              saving={saving}
+              saveError={saveError}
+              resetConfirmPending={corruptResetPending}
+              onRequestCorruptReset={() => setCorruptResetPending(true)}
+              onCancelCorruptReset={() => setCorruptResetPending(false)}
+              onConfirmCorruptReset={handleConfirmCorruptReset}
+              onRetry={() => setReloadNonce((n) => n + 1)}
+            />
+          </section>
+        ) : !snapshot ? (
+          <section className="editorial-paper-sheet p-5 sm:p-6">
+            <WorldLibraryEmptySeedCard
+              key={projectPath}
+              saving={saving}
+              saveError={saveError}
+              onCreateSeed={handleCreateSeed}
+            />
+          </section>
+        ) : (
+          <WorldLibrarySnapshotBody
+            activeSection={activeSection}
+            onSelectSection={setActiveSection}
+            snapshot={snapshot}
+            saving={saving}
+            saveError={saveError}
+            projectPath={projectPath}
+            filledLayers={filledLayers}
+            errorCount={errors.length}
+            warnCount={warns.length}
+            setting={setting}
+            settingError={settingError}
+            settingLoading={settingLoading}
+            structuredEntries={structuredEntries}
+            onOpenWorkstation={
+              navigateWithReturn
+                ? () => navigateWithReturn("soul", { soulTab: "workstation" })
+                : undefined
+            }
+            onSaveWorldType={(nextType) => persistBlueprint(updateWorldTypeInBlueprint(snapshot.blueprint, nextType))}
+            onAddEntry={(layer, entry) => persistBlueprint(addLayerEntryInBlueprint(snapshot.blueprint, layer, entry))}
+            onUpdateEntry={(layer, idx, next) =>
+              persistBlueprint(updateLayerEntryInBlueprint(snapshot.blueprint, layer, idx, next))
+            }
+            onDeleteEntry={(layer, idx) => persistBlueprint(removeLayerEntryInBlueprint(snapshot.blueprint, layer, idx))}
+            onAddCrossRef={(ref) => persistBlueprint(addCrossRefInBlueprint(snapshot.blueprint, ref))}
+            onUpdateCrossRef={(idx, ref) => persistBlueprint(updateCrossRefInBlueprint(snapshot.blueprint, idx, ref))}
+            onDeleteCrossRef={(idx) => persistBlueprint(removeCrossRefInBlueprint(snapshot.blueprint, idx))}
+          />
+        )
+      }
+      rightRail={
+        <WorldLibraryRightRail
+          hasProject={Boolean(projectPath)}
+          hasSnapshot={Boolean(snapshot)}
+          loading={loading}
+          hasError={Boolean(error)}
+          saving={saving}
+          verdict={snapshot?.validation.verdict ?? null}
+          filledLayers={filledLayers}
+          totalLayers={WORLD_LAYERS.length}
+          crossRefsCount={crossRefsCount}
+          castCount={cast.length}
+          edgesCount={edges.length}
+          activeSection={activeSection}
+          onSelectSection={setActiveSection}
+          onQuickSeed={() => void handleCreateSeed("", "seed")}
+        />
+      }
+    />
   )
 }

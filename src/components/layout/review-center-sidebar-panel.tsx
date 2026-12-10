@@ -3,16 +3,16 @@
 
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
-import { ClipboardCheck, Sparkles, Users } from "lucide-react"
+import { BookOpenCheck, Clapperboard, ClipboardCheck, Sparkles, Users } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import { listDirectory, readFile } from "@/commands/fs"
 import { flattenMdFiles } from "@/lib/novel/chapter"
-import { getOutlineThrillSoftGateRuntimeStatus, isThrillSoftGateAcknowledged, thrilAckChapterKey, THRILL_CHECKPOINT_LABELS, THRILL_CHECKPOINT_ORDER } from "@/lib/novel/director"
-import { formatMeasurementFingerprintSummary } from "@/lib/novel/pipeline"
+import { getOutlineThrillSoftGateRuntimeStatus, isThrillSoftGateAcknowledged } from "@/lib/novel/director"
 import { SIX_REVIEW_DIMENSION_ORDER, summarizeScoringModels } from "@/lib/novel/review"
-import type { ThrillCheckStatus } from "@/lib/novel/director"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { PanelHeaderWithHelp } from "@/components/layout/panel-header-with-help"
+import { ReviewDimensionNav } from "@/components/layout/review-dimension-nav"
+import { ReviewDiagnosticsDisclosure } from "@/components/layout/review-diagnostics-disclosure"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 const SIX_DIMENSIONS = SIX_REVIEW_DIMENSION_ORDER.map((key) => ({
@@ -25,12 +25,6 @@ const TRACK_A_KEYS = new Set(["consistency", "character", "continuity"])
 const TRACK_B_KEYS = new Set(["thrill", "pacing", "pull"])
 const TRACK_A_DIMENSIONS = SIX_DIMENSIONS.filter((d) => TRACK_A_KEYS.has(d.key))
 const TRACK_B_DIMENSIONS = SIX_DIMENSIONS.filter((d) => TRACK_B_KEYS.has(d.key))
-
-function statusGlyph(status: ThrillCheckStatus): string {
-  if (status === "pass") return "✓"
-  if (status === "fail") return "!"
-  return "?"
-}
 
 async function readFirstOutlinePreview(pp: string, n: number): Promise<string> {
   const candidates = [
@@ -48,6 +42,61 @@ async function readFirstOutlinePreview(pp: string, n: number): Promise<string> {
     }
   }
   return ""
+}
+
+function ReviewCenterTopNavButtons({
+  selectedReviewDimension,
+  onSelect,
+}: {
+  selectedReviewDimension: string | null
+  onSelect: (dimension: string) => void
+}) {
+  const { t } = useTranslation()
+  const btnCls = (active: boolean) =>
+    `w-full rounded-lg px-3 py-2 text-left text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+      active ? "qm-selected" : "text-muted-foreground qm-hover"
+    }`
+  return (
+    <div className="mb-3 space-y-1">
+      <div className="mb-1.5 px-1 text-xs font-medium text-muted-foreground">
+        {t("reviewCenter.aiReview")}
+      </div>
+      <button type="button" onClick={() => onSelect("ai-review")} className={btnCls(selectedReviewDimension === "ai-review")}>
+        <div className="flex items-center gap-2">
+          <Sparkles className="h-4 w-4" />
+          <span>{t("reviewCenter.aiReview")}</span>
+        </div>
+      </button>
+      <button type="button" onClick={() => onSelect("character-report")} className={btnCls(selectedReviewDimension === "character-report")}>
+        <div className="flex items-center gap-2">
+          <Users className="h-4 w-4" />
+          <span>{t("reviewCenter.characterHitReport")}</span>
+        </div>
+      </button>
+      <button
+        type="button"
+        data-testid="review-center-book-optimization-tab"
+        onClick={() => onSelect("book-optimization")}
+        className={btnCls(selectedReviewDimension === "book-optimization")}
+      >
+        <div className="flex items-center gap-2">
+          <BookOpenCheck className="h-4 w-4" />
+          <span>{t("reviewCenter.bookOptimizationTab")}</span>
+        </div>
+      </button>
+      <button
+        type="button"
+        data-testid="review-center-storyboard-studio-tab"
+        onClick={() => onSelect("storyboard-studio")}
+        className={btnCls(selectedReviewDimension === "storyboard-studio")}
+      >
+        <div className="flex items-center gap-2">
+          <Clapperboard className="h-4 w-4" />
+          <span>{t("novel.storyboardStudio.sidebarTab", { defaultValue: "全屏故事板" })}</span>
+        </div>
+      </button>
+    </div>
+  )
 }
 
 export function ReviewCenterSidebarPanel() {
@@ -194,6 +243,16 @@ export function ReviewCenterSidebarPanel() {
     [reviewRun?.dimensionResults],
   )
 
+  const sixDimMedian = useMemo(() => {
+    const scores = SIX_REVIEW_DIMENSION_ORDER
+      .map((key) => reviewRun?.dimensionResults?.[key]?.score)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+      .sort((a, b) => a - b)
+    if (scores.length === 0) return null
+    const mid = Math.floor(scores.length / 2)
+    return scores.length % 2 === 1 ? scores[mid] : (scores[mid - 1] + scores[mid]) / 2
+  }, [reviewRun?.dimensionResults])
+
   return (
     <div className="flex h-full flex-col">
       <div className="flex shrink-0 items-center border-b px-3 py-2">
@@ -205,7 +264,7 @@ export function ReviewCenterSidebarPanel() {
 
       <div className="flex-1 overflow-y-auto scroll-fade-bottom subtle-scroll px-2 py-3 pb-5">
         <div className="mb-3">
-          <div className="px-1 mb-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">
+          <div className="mb-1.5 px-1 text-xs font-semibold text-muted-foreground">
             {t("reviewCenter.chapterTarget")}
           </div>
           <select
@@ -226,243 +285,32 @@ export function ReviewCenterSidebarPanel() {
           </select>
         </div>
 
-        <div className="mb-3">
-          <div className="px-1 mb-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">
-            {t("reviewCenter.aiReview")}
-          </div>
-          <button
-            type="button"
-            onClick={() => setSelectedReviewDimension("ai-review")}
-            className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-              selectedReviewDimension === "ai-review" ? "qm-selected" : "text-muted-foreground qm-hover"
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4" />
-              <span>{t("reviewCenter.aiReview")}</span>
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSelectedReviewDimension("character-report")}
-            className={`mt-1 w-full rounded-md px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-              selectedReviewDimension === "character-report" ? "qm-selected" : "text-muted-foreground qm-hover"
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              <Users className="h-4 w-4" />
-              <span>{t("reviewCenter.characterHitReport")}</span>
-            </div>
-          </button>
-        </div>
+        <ReviewDimensionNav
+          trackADimensions={TRACK_A_DIMENSIONS}
+          trackBDimensions={TRACK_B_DIMENSIONS}
+          selectedReviewDimension={selectedReviewDimension}
+          dimensionCounts={dimensionCounts}
+          blockingCount={totalBySeverity.blocking}
+          sixDimMedian={sixDimMedian}
+          running={Boolean(reviewRun?.running)}
+          activeDimension={reviewRun?.activeDimension}
+          scoringModels={scoringModels}
+          onSelect={setSelectedReviewDimension}
+        />
 
-        <div className="mb-3" data-testid="outline-thril-soft-gate-live">
-          <div className="px-1 mb-1 text-xs font-medium text-muted-foreground uppercase tracking-wider">
-            {t("novel.settings.outlineThrillLiveStatusTitle")}
-          </div>
-          <p className="px-1 mb-2 text-xs leading-4 text-muted-foreground">
-            {t("novel.settings.outlineThrillLiveStatusHint")}
-          </p>
-          {!outlineThrillSoftGateEnabled ? (
-            <p className="px-1 text-xs text-muted-foreground">{t("novel.settings.outlineThrillSoftGateEnabled")}：{t("common.off")}</p>
-          ) : (
-            <>
-              <div className="mb-1 flex flex-wrap gap-1 px-1 text-xs">
-                {thrilLiveStatus.fix1Blocked ? (
-                  <span className="rounded border border-destructive/40 bg-destructive/10 px-1.5 py-0.5 text-destructive">{t("novel.settings.outlineThrillFix1Blocked")}</span>
-                ) : thrilLiveStatus.allStructuralOk ? (
-                  <span className="rounded border border-success/30 bg-success/10 px-1.5 py-0.5 text-success-foreground">{t("novel.settings.outlineThrillAllOk")}</span>
-                ) : thrilLiveStatus.unknownCount > 0 ? (
-                  <span className="rounded border border-border bg-muted/50 px-1.5 py-0.5 text-muted-foreground">{t("novel.settings.outlineThrillPending")}</span>
-                ) : null}
-              </div>
-              <ul className="space-y-1 px-1 text-xs leading-4 text-muted-foreground">
-                {(thrilLiveStatus.results.length > 0
-                  ? thrilLiveStatus.results
-                  : THRILL_CHECKPOINT_ORDER.map((id) => ({
-                      id,
-                      status: "unknown" as ThrillCheckStatus,
-                      label: THRILL_CHECKPOINT_LABELS[id],
-                    }))
-                ).map((row) => (
-                  <li key={row.id} className="flex gap-1.5" data-status={row.status}>
-                    <span
-                      className={`shrink-0 font-mono ${
-                        row.status === "pass"
-                          ? "text-success-foreground"
-                          : row.status === "fail"
-                            ? "text-destructive"
-                            : "text-muted-foreground"
-                      }`}
-                      aria-hidden
-                    >
-                      {statusGlyph(row.status)}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="text-foreground/90">{row.label}</span>
-                      {/* 判定依据是英文启发式标签，作者用不上，收进技术详情（批次三·13） */}
-                      {"evidence" in row && (row as { evidence?: string }).evidence ? (
-                        <details className="mt-0.5 text-xs text-muted-foreground">
-                          <summary className="cursor-pointer">{t("common.techDetails")}</summary>
-                          <span className="block font-mono">{(row as { evidence?: string }).evidence}</span>
-                        </details>
-                      ) : null}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          <div className="mt-2 px-1">
-            <button
-              type="button"
-              onClick={() => setThrillSoftGateAcknowledged(selectedChapterNumber, !thrilAcknowledged)}
-              className={`w-full rounded-md border px-3 py-2 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                thrilAcknowledged
-                  ? "border-success/40 bg-success/10 text-success-foreground"
-                  : "border-input bg-background text-muted-foreground qm-hover"
-              }`}
-              aria-pressed={thrilAcknowledged}
-              aria-label={
-                thrilAcknowledged
-                  ? t("novel.settings.outlineThrillAckDone", {
-                      chapter: thrilAckChapterKey(selectedChapterNumber),
-                    })
-                  : t("novel.settings.outlineThrillAckButton")
-              }
-            >
-              {thrilAcknowledged
-                ? t("novel.settings.outlineThrillAckDone", {
-                    chapter: thrilAckChapterKey(selectedChapterNumber),
-                  })
-                : t("novel.settings.outlineThrillAckButton")}
-            </button>
-            <p className="mt-1 text-xs leading-4 text-muted-foreground">
-              {t("novel.settings.outlineThrillAckHint")}
-            </p>
-          </div>
-        </div>
+        <ReviewCenterTopNavButtons
+          selectedReviewDimension={selectedReviewDimension}
+          onSelect={setSelectedReviewDimension}
+        />
 
-        <div className="mb-3" data-testid="measurement-fingerprint-sidebar">
-          <div className="px-1 mb-1 text-xs font-medium text-muted-foreground uppercase tracking-wider">
-            {t("reviewCenter.measurementFingerprintTitle")}
-          </div>
-          <p className="px-1 mb-2 text-xs leading-4 text-muted-foreground">
-            {t("reviewCenter.measurementFingerprintHint")}
-          </p>
-          {reviewRun?.measurementFingerprint ? (
-            <div className="mx-1 rounded-md border border-border/60 bg-muted/30 px-2 py-2">
-              <p className="font-mono text-xs leading-4 text-muted-foreground break-all">
-                {formatMeasurementFingerprintSummary(reviewRun.measurementFingerprint)}
-              </p>
-              <div className="mt-1.5 flex flex-wrap gap-1 text-xs tabular-nums text-muted-foreground">
-                <span className="rounded border px-1 py-0.5">
-                  outline {reviewRun.measurementFingerprint.shape?.outlineChars ?? 0}
-                </span>
-                <span className="rounded border px-1 py-0.5">
-                  ex {reviewRun.measurementFingerprint.shape?.styleExemplarCount ?? 0}
-                </span>
-                <span className="rounded border px-1 py-0.5">
-                  recent {reviewRun.measurementFingerprint.shape?.recentChapterCount ?? 0}
-                </span>
-                {reviewRun.measurementFingerprint.packKind ? (
-                  <span className="rounded border px-1 py-0.5 truncate max-w-[140px]" title={reviewRun.measurementFingerprint.packKind}>
-                    {reviewRun.measurementFingerprint.packKind}
-                  </span>
-                ) : null}
-              </div>
-            </div>
-          ) : (
-            <p className="px-1 text-xs text-muted-foreground">
-              {t("reviewCenter.measurementFingerprintEmpty")}
-            </p>
-          )}
-        </div>
-
-        <div className="mb-3">
-          <div className="px-1 mb-1 text-xs font-medium text-muted-foreground uppercase tracking-wider">
-            {t("reviewCenter.sixDimensions")}
-          </div>
-          <p className="px-1 mb-2 text-xs leading-4 text-muted-foreground">
-            {t("reviewCenter.splitAcceptanceHint")}
-          </p>
-          {scoringModels.models.length > 0 || scoringModels.hasUnknown ? (
-            <div className="px-1 mb-2 space-y-1" data-testid="review-scoring-models">
-              <p className="text-xs leading-4 text-muted-foreground">
-                {t("reviewCenter.scoringModel", {
-                  models: scoringModels.models.length > 0
-                    ? scoringModels.models.join(" / ")
-                    : t("reviewCenter.scoringModelUnknown"),
-                })}
-              </p>
-              {scoringModels.mixed ? (
-                <p className="text-xs leading-4 text-warning-foreground" role="status" data-testid="review-scoring-models-mixed">
-                  {t("reviewCenter.scoringModelMixed")}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-          <div className="mb-2">
-            <div className="px-1 mb-1 flex items-center gap-1.5 text-xs font-medium text-success-foreground">
-              <span className="rounded border border-success/40 px-1 py-0.5">{t("reviewCenter.trackABadge")}</span>
-              <span className="text-muted-foreground font-normal">{t("reviewCenter.trackAHint")}</span>
-            </div>
-            <div className="space-y-1">
-              {TRACK_A_DIMENSIONS.map((dim) => (
-                <button
-                  key={dim.key}
-                  type="button"
-                  onClick={() => setSelectedReviewDimension(dim.key)}
-                  className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                    selectedReviewDimension === dim.key ? "qm-selected" : "text-muted-foreground qm-hover"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <span className="truncate">{t(dim.labelKey)}</span>
-                    </div>
-                    {dimensionCounts[dim.key] > 0 && (
-                      <span className="rounded bg-muted px-1.5 py-0.5 text-xs tabular-nums">{dimensionCounts[dim.key]}</span>
-                    )}
-                    {(reviewRun?.running && reviewRun.activeDimension === dim.key) && (
-                      <span className="text-xs text-primary">{t(dim.labelKey)}</span>
-                    )}
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="mb-1">
-            <div className="px-1 mb-1 flex items-center gap-1.5 text-xs font-medium text-kind-violet dark:text-kind-violet">
-              <span className="rounded border border-kind-violet/40 px-1 py-0.5">{t("reviewCenter.trackBBadge")}</span>
-              <span className="text-muted-foreground font-normal">{t("reviewCenter.trackBHint")}</span>
-            </div>
-            <div className="space-y-1">
-              {TRACK_B_DIMENSIONS.map((dim) => (
-                <button
-                  key={dim.key}
-                  type="button"
-                  onClick={() => setSelectedReviewDimension(dim.key)}
-                  className={`w-full rounded-md px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                    selectedReviewDimension === dim.key ? "qm-selected" : "text-muted-foreground qm-hover"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <span className="truncate">{t(dim.labelKey)}</span>
-                    </div>
-                    {dimensionCounts[dim.key] > 0 && (
-                      <span className="rounded bg-muted px-1.5 py-0.5 text-xs tabular-nums">{dimensionCounts[dim.key]}</span>
-                    )}
-                    {(reviewRun?.running && reviewRun.activeDimension === dim.key) && (
-                      <span className="text-xs text-primary">{t(dim.labelKey)}</span>
-                    )}
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
+        <ReviewDiagnosticsDisclosure
+          outlineThrillSoftGateEnabled={outlineThrillSoftGateEnabled}
+          selectedChapterNumber={selectedChapterNumber}
+          thrilAcknowledged={thrilAcknowledged}
+          thrilLiveStatus={thrilLiveStatus}
+          measurementFingerprint={reviewRun?.measurementFingerprint}
+          onToggleAck={() => setThrillSoftGateAcknowledged(selectedChapterNumber, !thrilAcknowledged)}
+        />
 
         <div className="px-1 text-xs tabular-nums text-muted-foreground">
           {t("reviewCenter.stats", totalBySeverity)}

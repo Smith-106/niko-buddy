@@ -12,7 +12,7 @@ import { ConfirmDialogHost } from "@/components/ui/confirm-dialog-host"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import { WelcomeScreen } from "@/components/project/welcome-screen"
-import { CreateProjectDialog } from "@/components/project/create-project-dialog"
+import { advanceProjectGeneration, armColdStartResetSkip } from "@/lib/project-reset-registry"
 import {
   Dialog,
   DialogContent,
@@ -32,6 +32,11 @@ import { applyTheme, watchSystemTheme } from "@/lib/theme-utils"
 const AppLayout = lazy(() =>
   import("@/components/layout/app-layout").then((m) => ({ default: m.AppLayout })),
 )
+const CreateProjectDialog = lazy(() =>
+  import("@/components/project/create-project-dialog").then((m) => ({
+    default: m.CreateProjectDialog,
+  })),
+)
 const GateHost = lazy(() =>
   import("@/components/gate/GateHost").then((m) => ({ default: m.GateHost })),
 )
@@ -49,6 +54,26 @@ function WorkspaceLoadingFallback() {
   )
 }
 
+function releaseCurrentProjectBeforeSwitch(): void {
+  // 立即推进代际令牌，令旧项目尚未完成的 fire-and-forget 后台同步任务失效。
+  advanceProjectGeneration()
+  // Stop scheduled import before switching projects
+  import("@/lib/scheduled-import").then(({ stopScheduledImport }) => {
+    stopScheduledImport()
+  }).catch((err) => { logger.warn("App", "stopScheduledImport failed on switch", { error: toErrorMessage(err) }) })
+
+  // Save current project's scheduled import config before clearing
+  const currentProject = useWikiStore.getState().project
+  if (currentProject) {
+    const currentConfig = useWikiStore.getState().scheduledImportConfig
+    saveScheduledImportConfig(currentProject.path, currentConfig).catch((err) => { logger.warn("App", "saveScheduledImportConfig failed on switch", { error: toErrorMessage(err) }) })
+    // 54 号设计隐患 1: 切换项目时释放占用 (仅释放本应用记录, fire-and-forget)
+    import("@/lib/project-owner").then(({ releaseProjectOwnership }) =>
+      releaseProjectOwnership(currentProject.path),
+    ).catch((err) => { logger.warn("App", "releaseProjectOwnership failed on switch", { error: toErrorMessage(err) }) })
+  }
+}
+
 /** 已解锁并完成初始化后的主工作区壳层（含欢迎屏、工作台、建项与模型配置弹窗）。 */
 function AppWorkspaceShell() {
   const project = useWikiStore((s) => s.project)
@@ -56,9 +81,11 @@ function AppWorkspaceShell() {
   const setFileTree = useWikiStore((s) => s.setFileTree)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const [showCreateDialog, setShowCreateDialog] = useState(false)
+  const [hasOpenedCreateDialog, setHasOpenedCreateDialog] = useState(false)
   const [showLlmConfigDialog, setShowLlmConfigDialog] = useState(false)
   // 记录是否从新建项目弹窗跳转去配置模型，关闭模型配置后自动回到建项弹窗并保留草稿。
   const returnToCreateAfterLlmRef = useRef(false)
+  const openCreateDialog = () => { setHasOpenedCreateDialog(true); setShowCreateDialog(true) }
 
   async function openAndHydrateProject(targetPath: string) {
     try {
@@ -120,22 +147,7 @@ function AppWorkspaceShell() {
   }
 
   async function handleSwitchProject() {
-    // Stop scheduled import before switching projects
-    import("@/lib/scheduled-import").then(({ stopScheduledImport }) => {
-      stopScheduledImport()
-    }).catch((err) => { logger.warn("App", "stopScheduledImport failed on switch", { error: toErrorMessage(err) }) })
-
-    // Save current project's scheduled import config before clearing
-    const currentProject = useWikiStore.getState().project
-    if (currentProject) {
-      const currentConfig = useWikiStore.getState().scheduledImportConfig
-      saveScheduledImportConfig(currentProject.path, currentConfig).catch((err) => { logger.warn("App", "saveScheduledImportConfig failed on switch", { error: toErrorMessage(err) }) })
-      // 54 号设计隐患 1: 切换项目时释放占用 (仅释放本应用记录, fire-and-forget)
-      import("@/lib/project-owner").then(({ releaseProjectOwnership }) =>
-        releaseProjectOwnership(currentProject.path),
-      ).catch((err) => { logger.warn("App", "releaseProjectOwnership failed on switch", { error: toErrorMessage(err) }) })
-    }
-
+    releaseCurrentProjectBeforeSwitch()
     // Clear all per-project state BEFORE flipping back to the welcome screen
     // so old data cannot leak in via any async render pass.
     await resetProjectState()
@@ -158,7 +170,7 @@ function AppWorkspaceShell() {
     setShowLlmConfigDialog(open)
     if (!open && returnToCreateAfterLlmRef.current) {
       returnToCreateAfterLlmRef.current = false
-      setShowCreateDialog(true)
+      openCreateDialog()
     }
   }
 
@@ -166,7 +178,7 @@ function AppWorkspaceShell() {
     <>
       {!project ? (
         <WelcomeScreen
-          onCreateProject={() => setShowCreateDialog(true)}
+          onCreateProject={openCreateDialog}
           onOpenProject={handleOpenProject}
           onSelectProject={handleSelectRecent}
           onConfigureLlm={handleConfigureLlmFromWelcome}
@@ -176,12 +188,16 @@ function AppWorkspaceShell() {
           <AppLayout onSwitchProject={handleSwitchProject} />
         </Suspense>
       )}
-      <CreateProjectDialog
-        open={showCreateDialog}
-        onOpenChange={setShowCreateDialog}
-        onCreated={handleProjectCreated}
-        onConfigureLlm={handleConfigureLlmFromCreate}
-      />
+      {hasOpenedCreateDialog ? (
+        <Suspense fallback={null}>
+          <CreateProjectDialog
+            open={showCreateDialog}
+            onOpenChange={setShowCreateDialog}
+            onCreated={handleProjectCreated}
+            onConfigureLlm={handleConfigureLlmFromCreate}
+          />
+        </Suspense>
+      ) : null}
       {/* P0-02：独立模型配置框在无项目欢迎屏与已开项目建项弹窗中统一可用，关闭后按来源回到建项弹窗 */}
       <Dialog open={showLlmConfigDialog} onOpenChange={handleLlmConfigOpenChange}>
         <DialogContent
@@ -231,8 +247,14 @@ function App() {
     return setupAutoSave()
   }, [lockReady])
 
+  const coldStartArmedRef = useRef(false)
   useEffect(() => {
     if (!lockReady) return
+    // 冷启动初始化前仅启用一次空会话跳过守卫，避免首次打开项目时无条件加载重型后台清理模块。
+    if (!coldStartArmedRef.current) {
+      coldStartArmedRef.current = true
+      armColdStartResetSkip()
+    }
     let cancelled = false
     void initializeApp().finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
@@ -243,7 +265,7 @@ function App() {
   useEffect(() => {
     const handleSyncTheme = (event: Event) => {
       const next = (event as CustomEvent<string>).detail
-      if (next === "light" || next === "dark" || next === "deep-blue" || next === "eye-care" || next === "system") {
+      if (next === "light" || next === "dark" || next === "deep-blue" || next === "eye-care" || next === "paper-ink" || next === "system") {
         useWikiStore.getState().setTheme(next)
       }
     }
@@ -283,11 +305,13 @@ function App() {
       )}
       {/* 门与锁最后挂载：欢迎屏与主布局都是 fixed inset-0，先挂会被遮住指针事件。 */}
       <AppLockOverlay onReady={handleLockReady} />
-      <ErrorBoundary fallback={null}>
-        <Suspense fallback={null}>
-          <GateHost />
-        </Suspense>
-      </ErrorBoundary>
+      {lockReady && !loading && Boolean(project) && isTauri() ? (
+        <ErrorBoundary fallback={null}>
+          <Suspense fallback={null}>
+            <GateHost />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
       <ConfirmDialogHost />
     </>
   )

@@ -2,10 +2,15 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { SoulDocEditor } from "./soul-doc-editor"
 import { CharacterAuraView } from "./character-aura-view"
 import { DeAiSkillEditor } from "./de-ai-skill-editor"
+import { SoulCharacterWorkstation } from "./soul-character-workstation"
 
 export function SoulView() {
   const selectedSoulId = useWikiStore((s) => s.selectedSoulId)
   const selectedSoulTab = useWikiStore((s) => s.selectedSoulTab)
+
+  if (selectedSoulTab === "workstation") {
+    return <SoulCharacterWorkstation />
+  }
 
   if (selectedSoulId === "de-ai-skill") {
     return (

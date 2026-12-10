@@ -88,8 +88,6 @@
     "src/components/novel/world-library-widgets.tsx::WorldCrossRefsSection": 206,
     "src/components/novel/world-library-widgets.tsx::WorldLayersEditorTable": 254,
     "src/components/project/create-project-dialog.tsx::CreateProjectDialog": 311,
-    "src/components/review/finding-compare-dialog.tsx::FindingCompareDialog": 200,
-    "src/components/review/review-center-view.tsx::ReviewCenterView": 221,
     "src/components/review/use-review-rewrite.ts::useReviewRewrite": 319,
     "src/components/search/search-view.tsx::SearchView": 357,
     "src/components/settings/sections/changelog-section.tsx::ChangelogSection": 251,

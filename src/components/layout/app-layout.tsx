@@ -11,7 +11,6 @@ import { ContentArea } from "./content-area"
 import { ActivityPanel } from "./activity-panel"
 import { useOutlineGenerationStore, type OutlineGenerationTask, type OutlineGenerationState } from "@/stores/outline-generation-store"
 import type { BookAnalysisTask } from "@/lib/novel/character"
-import { openGeneratedOutline, runOutlineIngestTask } from "@/lib/novel/director"
 import { useBookAnalysisStore, isRestartInterruptedError } from "@/stores/book-analysis-store"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { ResizeSplitter } from "@/components/ui/resize-splitter"
@@ -19,6 +18,12 @@ import { clampSidebarWidth } from "@/lib/workspace-layout"
 import { recordRecentView } from "./workbench-helpers"
 import { TitleBar } from "./title-bar"
 import { CommandPalette } from "./command-palette"
+import { AppLayoutFloatingNotifications } from "./notification-stack"
+import {
+  BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT,
+  getViewChromePolicy,
+  shouldAutoCollapseForBookOptimization,
+} from "./view-chrome-policy"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, HelpCircle, X } from "lucide-react"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
@@ -93,6 +98,75 @@ function resolveBookAnalysisCopy(
     : t("common.close")
 
   return { title, description, dismissLabel }
+}
+
+/**
+ * 独立承接后台任务（大纲生成/拆书分析）store 订阅的通知宿主，
+ * 避免后台进度每次刷新触发整个 AppLayout 壳层重渲染。
+ */
+function AppLayoutNotificationsHost() {
+  const { t } = useTranslation()
+  const setActiveView = useWikiStore((s) => s.setActiveView)
+  const outlineTasks = useOutlineGenerationStore((s: OutlineGenerationState) => s.tasks)
+  const removeOutlineTask = useOutlineGenerationStore((s: OutlineGenerationState) => s.removeTask)
+  const bookAnalysisTasks = useBookAnalysisStore((s) => s.tasks)
+  const removeBookAnalysisTask = useBookAnalysisStore((s) => s.removeTask)
+  const retryBookAnalysisTask = useBookAnalysisStore((s) => s.retryTask)
+  // 拆书分析通知：用户手动关闭的任务 ID 集合（运行中关闭后不再显示，完成后重新弹出）
+  const [dismissedBookAnalysisTaskIds, setDismissedBookAnalysisTaskIds] = useState<Set<string>>(
+    () => new Set(),
+  )
+
+  const latestOutlineTask = outlineTasks
+    .filter((task: OutlineGenerationTask) => (
+      task.status === "generating" ||
+      task.status === "generated" ||
+      task.status === "error"
+    ))
+    .sort((a: OutlineGenerationTask, b: OutlineGenerationTask) => b.updatedAt - a.updatedAt)[0] ?? null
+
+  // 拆书分析后台任务：运行中若被用户手动关闭则隐藏，完成或出错时重新弹出
+  const latestBookAnalysisTask = bookAnalysisTasks
+    .filter((task) => {
+      if (task.status !== "running" && task.status !== "completed" && task.status !== "error") return false
+      if (task.status === "completed" || task.status === "error") return true
+      return !dismissedBookAnalysisTaskIds.has(task.id)
+    })
+    .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
+
+  const handleOpenOutline = useCallback(async (taskId: string) => {
+    const { openGeneratedOutline } = await import("@/lib/novel/director")
+    return openGeneratedOutline(taskId)
+  }, [])
+
+  const handleRunOutlineIngest = useCallback(async (taskId: string) => {
+    const { runOutlineIngestTask } = await import("@/lib/novel/director")
+    return runOutlineIngestTask(taskId)
+  }, [])
+
+  const bookAnalysisCopy = resolveBookAnalysisCopy(latestBookAnalysisTask, t)
+
+  return (
+    <AppLayoutFloatingNotifications
+      latestOutlineTask={latestOutlineTask}
+      latestBookAnalysisTask={latestBookAnalysisTask}
+      bookAnalysisTitle={bookAnalysisCopy.title}
+      bookAnalysisDescription={bookAnalysisCopy.description}
+      bookAnalysisDismissLabel={bookAnalysisCopy.dismissLabel}
+      onOpenOutline={handleOpenOutline}
+      onRunOutlineIngest={handleRunOutlineIngest}
+      onRemoveOutline={removeOutlineTask}
+      onDismissRunningBookAnalysis={(id) =>
+        setDismissedBookAnalysisTaskIds((prev) => new Set(prev).add(id))
+      }
+      onRemoveBookAnalysis={removeBookAnalysisTask}
+      onRetryBookAnalysis={(id) => {
+        const result = retryBookAnalysisTask(id)
+        if (result.ok) setActiveView("bookAnalysis")
+      }}
+      onOpenBookAnalysisView={() => setActiveView("bookAnalysis")}
+    />
+  )
 }
 
 function useAggregatedUnsavedChanges(explicitHasUnsavedChanges?: boolean): boolean {
@@ -195,246 +269,6 @@ function UnsavedCloseConfirmDialog({
   )
 }
 
-interface AppLayoutFloatingNotificationsProps {
-  latestOutlineTask: {
-    id: string
-    status: string
-    kind: string
-    displayTitle?: string | null
-    message?: string | null
-    outlinePath?: string | null
-  } | null
-  latestBookAnalysisTask: {
-    id: string
-    status: string
-    error?: string | null
-    progress: { percentage?: number; currentItem?: string }
-  } | null
-  bookAnalysisTitle: string
-  bookAnalysisDescription: string
-  bookAnalysisDismissLabel: string
-  onOpenOutline: (id: string) => Promise<void>
-  onRunOutlineIngest: (id: string) => Promise<unknown>
-  onRemoveOutline: (id: string) => void
-  onDismissRunningBookAnalysis: (id: string) => void
-  onRemoveBookAnalysis: (id: string) => void
-  onRetryBookAnalysis: (id: string) => void
-  onOpenBookAnalysisView: () => void
-}
-
-type OutlineToastTask = NonNullable<AppLayoutFloatingNotificationsProps["latestOutlineTask"]>
-type BookAnalysisToastTask = NonNullable<AppLayoutFloatingNotificationsProps["latestBookAnalysisTask"]>
-
-function OutlineNotificationCard({
-  task,
-  onOpenOutline,
-  onRunOutlineIngest,
-  onRemoveOutline,
-}: {
-  task: OutlineToastTask
-  onOpenOutline: (taskId: string) => Promise<void>
-  onRunOutlineIngest: (taskId: string) => Promise<unknown>
-  onRemoveOutline: (taskId: string) => void
-}) {
-  const { t } = useTranslation()
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="fixed bottom-3 right-3 z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-lg border bg-background p-3 elevation-3"
-    >
-      <div className="text-sm font-medium">
-        {task.status === "generating"
-          ? task.kind === "refine"
-            ? (task.displayTitle && task.displayTitle !== t("novel.outlineGenerator.refineTitle")
-              ? t("novel.outlineGenerator.sectionGenerating", { title: task.displayTitle })
-              : t("novel.outlineGenerator.refining"))
-            : t("novel.outlineGenerator.generatingTitle")
-          : task.status === "error"
-            ? t("novel.outlineGenerator.error")
-            : task.kind === "refine"
-              ? t("novel.outlineGenerator.refineTitle")
-              : t("novel.outlineGenerator.generatedTitle")}
-      </div>
-      <div className="mt-1 text-xs text-muted-foreground">
-        {task.status === "generating"
-          ? t("novel.outlineGenerator.generationMayTakeLong")
-          : task.status === "error"
-            ? task.message
-            : task.kind === "refine"
-              ? task.message
-              : t("novel.outlineGenerator.generatedDescription")}
-      </div>
-      <div className="mt-3 flex gap-2">
-        {task.outlinePath ? (
-          <>
-            <button
-              type="button"
-              className="rounded-md border px-3 py-1.5 text-xs transition-colors hover:bg-accent"
-              onClick={async () => {
-                await onOpenOutline(task.id)
-              }}
-            >
-              {t("novel.outlineGenerator.openOutline")}
-            </button>
-            {task.kind === "outline" ? (
-              <button
-                type="button"
-                className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground transition-colors hover:bg-primary/90"
-                onClick={async () => {
-                  await onRunOutlineIngest(task.id)
-                }}
-              >
-                {t("novel.outlineGenerator.ingestNow")}
-              </button>
-            ) : null}
-          </>
-        ) : null}
-        <button
-          type="button"
-          className="rounded-md px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          onClick={() => onRemoveOutline(task.id)}
-        >
-          {t("novel.outlineGenerator.handleLater")}
-        </button>
-      </div>
-    </div>
-  )
-}
-
-function BookAnalysisNotificationCard({
-  task,
-  hasOutlineToast,
-  title,
-  description,
-  dismissLabel,
-  onDismissRunning,
-  onRemove,
-  onRetry,
-  onOpenView,
-}: {
-  task: BookAnalysisToastTask
-  hasOutlineToast: boolean
-  title: string
-  description: string
-  dismissLabel: string
-  onDismissRunning: (taskId: string) => void
-  onRemove: (taskId: string) => void
-  onRetry: (taskId: string) => void
-  onOpenView: () => void
-}) {
-  const { t } = useTranslation()
-  const handleDismiss = () => {
-    if (task.status === "running") onDismissRunning(task.id)
-    else onRemove(task.id)
-  }
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      className={`fixed z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-lg border bg-background p-3 elevation-3 ${hasOutlineToast ? "bottom-[calc(0.75rem+13rem)]" : "bottom-3"} right-3`}
-    >
-      <button
-        type="button"
-        onClick={handleDismiss}
-        className="absolute right-1.5 top-1.5 inline-flex min-h-6 min-w-6 items-center justify-center rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-        title={t("common.close")}
-        aria-label={t("appLayout.bookAnalysis.closeNotification")}
-      >
-        <X className="h-3.5 w-3.5" />
-      </button>
-      <div className="text-sm font-medium pr-5">{title}</div>
-      <div className="mt-1 text-xs text-muted-foreground">{description}</div>
-      {task.status === "running" && (
-        <div className="mt-2">
-          <div className="h-1.5 bg-secondary rounded-full overflow-hidden">
-            <div
-              className="h-full bg-primary transition-[width] duration-300"
-              style={{ width: `${task.progress.percentage ?? 0}%` }}
-            />
-          </div>
-          {task.progress.currentItem && (
-            <div className="mt-1 text-xs text-muted-foreground truncate">
-              {task.progress.currentItem}
-            </div>
-          )}
-        </div>
-      )}
-      <div className="mt-3 flex gap-2">
-        {task.status === "error" && isRestartInterruptedError(task.error) && (
-          <button
-            type="button"
-            className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground transition-colors hover:bg-primary/90"
-            onClick={() => onRetry(task.id)}
-          >
-            {t("appLayout.bookAnalysis.retry")}
-          </button>
-        )}
-        {task.status === "completed" && (
-          <button
-            type="button"
-            className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground transition-colors hover:bg-primary/90"
-            onClick={() => {
-              onOpenView()
-              onRemove(task.id)
-            }}
-          >
-            {t("appLayout.bookAnalysis.viewResult")}
-          </button>
-        )}
-        <button
-          type="button"
-          className="rounded-md px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          onClick={handleDismiss}
-        >
-          {dismissLabel}
-        </button>
-      </div>
-    </div>
-  )
-}
-
-function AppLayoutFloatingNotifications({
-  latestOutlineTask,
-  latestBookAnalysisTask,
-  bookAnalysisTitle,
-  bookAnalysisDescription,
-  bookAnalysisDismissLabel,
-  onOpenOutline,
-  onRunOutlineIngest,
-  onRemoveOutline,
-  onDismissRunningBookAnalysis,
-  onRemoveBookAnalysis,
-  onRetryBookAnalysis,
-  onOpenBookAnalysisView,
-}: AppLayoutFloatingNotificationsProps) {
-  return (
-    <>
-      {latestOutlineTask && (
-        <OutlineNotificationCard
-          task={latestOutlineTask}
-          onOpenOutline={onOpenOutline}
-          onRunOutlineIngest={onRunOutlineIngest}
-          onRemoveOutline={onRemoveOutline}
-        />
-      )}
-      {latestBookAnalysisTask && (
-        <BookAnalysisNotificationCard
-          task={latestBookAnalysisTask}
-          hasOutlineToast={Boolean(latestOutlineTask)}
-          title={bookAnalysisTitle}
-          description={bookAnalysisDescription}
-          dismissLabel={bookAnalysisDismissLabel}
-          onDismissRunning={onDismissRunningBookAnalysis}
-          onRemove={onRemoveBookAnalysis}
-          onRetry={onRetryBookAnalysis}
-          onOpenView={onOpenBookAnalysisView}
-        />
-      )}
-    </>
-  )
-}
-
 function useResponsiveShellMode(): { isMobile: boolean; isTablet: boolean } {
   const readMatches = (query: string) =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -500,10 +334,23 @@ function UsageGuidePromptStrip({
   )
 }
 
-function useResponsiveShellDrawers(focusMode: boolean, isSettings: boolean) {
+function useResponsiveShellDrawers(
+  focusMode: boolean,
+  activeView: string,
+  novelMode: boolean,
+  selectedReviewDimension: string | null,
+) {
   const { isMobile, isTablet } = useResponsiveShellMode()
   const isCompactViewport = isMobile || isTablet
+  const isSettings = activeView === "settings"
+  const chromePolicy = getViewChromePolicy(activeView, novelMode)
+  const isPolicyCollapsed = chromePolicy.sidebarMode === "collapsed"
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [bookOptExpandedOverride, setBookOptExpandedOverride] = useState(false)
+  // 仅追踪是否跨过整书优化自动收起断点（1360px），避免窗口 resize 每像素重渲染整个壳层。
+  const [isBelowBookOptBreakpoint, setIsBelowBookOptBreakpoint] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT : false,
+  )
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [compactSidebarOpen, setCompactSidebarOpen] = useState(false)
 
@@ -513,6 +360,20 @@ function useResponsiveShellDrawers(focusMode: boolean, isSettings: boolean) {
   useEffect(() => {
     localStorage.setItem("lk-sidebar-collapsed", sidebarCollapsed ? "1" : "0")
   }, [sidebarCollapsed])
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const onResize = () => {
+      const next = window.innerWidth < BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT
+      setIsBelowBookOptBreakpoint((prev) => (prev === next ? prev : next))
+    }
+    window.addEventListener("resize", onResize)
+    return () => window.removeEventListener("resize", onResize)
+  }, [])
+  useEffect(() => {
+    if (selectedReviewDimension !== "book-optimization") {
+      setBookOptExpandedOverride(false)
+    }
+  }, [selectedReviewDimension])
   useEffect(() => {
     if (!isCompactViewport) {
       setMobileNavOpen(false)
@@ -534,6 +395,13 @@ function useResponsiveShellDrawers(focusMode: boolean, isSettings: boolean) {
     return () => window.removeEventListener("keydown", onEsc)
   }, [mobileNavOpen, compactSidebarOpen])
 
+  const effectiveViewportWidth = isBelowBookOptBreakpoint
+    ? BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT - 1
+    : BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT
+  const autoCollapsedBookOpt =
+    shouldAutoCollapseForBookOptimization(activeView, selectedReviewDimension, effectiveViewportWidth) &&
+    !bookOptExpandedOverride
+
   const closeOverlays = useCallback(() => {
     setMobileNavOpen(false)
     setCompactSidebarOpen(false)
@@ -544,23 +412,42 @@ function useResponsiveShellDrawers(focusMode: boolean, isSettings: boolean) {
       setCompactSidebarOpen((v) => !v)
       return
     }
+    if (shouldAutoCollapseForBookOptimization(activeView, selectedReviewDimension, effectiveViewportWidth)) {
+      setBookOptExpandedOverride((v) => !v)
+      return
+    }
     setSidebarCollapsed((v) => !v)
-  }, [isCompactViewport])
+  }, [activeView, isCompactViewport, selectedReviewDimension, effectiveViewportWidth])
   const handleOpenSidebar = useCallback(() => {
     if (isCompactViewport) {
       setMobileNavOpen(false)
       setCompactSidebarOpen(true)
       return
     }
+    if (shouldAutoCollapseForBookOptimization(activeView, selectedReviewDimension, effectiveViewportWidth)) {
+      setBookOptExpandedOverride(true)
+      return
+    }
     setSidebarCollapsed(false)
-  }, [isCompactViewport])
+  }, [activeView, isCompactViewport, selectedReviewDimension, effectiveViewportWidth])
   const handleToggleMobileNav = useCallback(() => {
     setCompactSidebarOpen(false)
     setMobileNavOpen((v) => !v)
   }, [])
 
-  const showOverlayBackdrop = !focusMode && ((isMobile && mobileNavOpen) || (isCompactViewport && !isSettings && compactSidebarOpen))
-  const showSidebar = !isSettings && !focusMode && (isCompactViewport ? compactSidebarOpen : !sidebarCollapsed)
+  useEffect(() => {
+    const onExpandSidebar = () => handleOpenSidebar()
+    window.addEventListener("niko-expand-sidebar", onExpandSidebar)
+    return () => window.removeEventListener("niko-expand-sidebar", onExpandSidebar)
+  }, [handleOpenSidebar])
+
+  const showOverlayBackdrop =
+    !focusMode && ((isMobile && mobileNavOpen) || (isCompactViewport && !isSettings && !isPolicyCollapsed && compactSidebarOpen))
+  const showSidebar =
+    !isSettings &&
+    !isPolicyCollapsed &&
+    !focusMode &&
+    (isCompactViewport ? compactSidebarOpen : !sidebarCollapsed && !autoCollapsedBookOpt)
 
   return {
     isMobile,
@@ -638,17 +525,17 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
   const setFileTree = useWikiStore((s) => s.setFileTree)
-  const outlineTasks = useOutlineGenerationStore((s: OutlineGenerationState) => s.tasks)
-  const removeOutlineTask = useOutlineGenerationStore((s: OutlineGenerationState) => s.removeTask)
-  const bookAnalysisTasks = useBookAnalysisStore((s) => s.tasks)
-  const removeBookAnalysisTask = useBookAnalysisStore((s) => s.removeTask)
-  const retryBookAnalysisTask = useBookAnalysisStore((s) => s.retryTask)
   const [leftWidth, setLeftWidth] = useState(220)
+  const sidebarPanelRef = useRef<HTMLDivElement>(null)
+  const widthRafRef = useRef<number | null>(null)
+  const pendingWidthRef = useRef<number | null>(null)
   // 写作专注模式（store 持久化，默认关）：开时隐藏图标侧边栏与侧边面板，编辑区全宽。
   const focusMode = useWikiStore((s) => s.focusMode)
   const setFocusMode = useWikiStore((s) => s.setFocusMode)
+  const novelMode = useWikiStore((s) => s.novelMode ?? true)
+  const selectedReviewDimension = useWikiStore((s) => s.selectedReviewDimension ?? null)
   const isSettings = activeView === "settings"
-  const drawers = useResponsiveShellDrawers(focusMode, isSettings)
+  const drawers = useResponsiveShellDrawers(focusMode, activeView, novelMode, selectedReviewDimension)
   // 命令面板（Ctrl/⌘+K）：findings-1 F-12 / findings-4 ROI #1 — 键盘直达全部视图与章节
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [usageGuidePromptDismissed, setUsageGuidePromptDismissed] = useState(() => {
@@ -656,35 +543,51 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
     if (typeof localStorage === "undefined") return false
     return localStorage.getItem(USAGE_GUIDE_PROMPT_DISMISSED_KEY) === "1"
   })
-  // 拆书分析通知：用户手动关闭的任务ID集合（运行中关闭后不再显示，完成后重新弹出）
-  const [dismissedBookAnalysisTaskIds, setDismissedBookAnalysisTaskIds] = useState<Set<string>>(new Set())
   const containerRef = useRef<HTMLDivElement>(null)
-  const latestOutlineTask = outlineTasks
-    .filter((task: OutlineGenerationTask) => (
-      task.status === "generating" ||
-      task.status === "generated" ||
-      task.status === "error"
-    ))
-    .sort((a: OutlineGenerationTask, b: OutlineGenerationTask) => b.updatedAt - a.updatedAt)[0] ?? null
 
-  // 拆书分析后台任务：正在运行或刚完成
-  // 运行中的任务如果被用户关闭则不显示，但完成后重新弹出
-  const latestBookAnalysisTask = bookAnalysisTasks
-    .filter((task) => {
-      if (task.status !== "running" && task.status !== "completed" && task.status !== "error") return false
-      // 完成或出错时总是显示
-      if (task.status === "completed" || task.status === "error") return true
-      // 运行中：如果用户关闭过则不显示
-      return !dismissedBookAnalysisTaskIds.has(task.id)
+  useEffect(() => {
+    return () => {
+      if (widthRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(widthRafRef.current)
+        widthRafRef.current = null
+      }
+    }
+  }, [])
+
+  // 拖拽侧栏宽度时即时写 DOM 宽度并用 rAF 合并 React 状态更新，避免高刷鼠标每帧多次整壳重渲染。
+  const handleSidebarWidthChange = useCallback((nextWidth: number) => {
+    if (sidebarPanelRef.current) {
+      sidebarPanelRef.current.style.width = `${nextWidth}px`
+    }
+    pendingWidthRef.current = nextWidth
+    if (typeof requestAnimationFrame !== "function") {
+      setLeftWidth(nextWidth)
+      return
+    }
+    if (widthRafRef.current !== null) return
+    widthRafRef.current = requestAnimationFrame(() => {
+      widthRafRef.current = null
+      const latest = pendingWidthRef.current
+      if (latest !== null) setLeftWidth(latest)
     })
-    .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
+  }, [])
 
   useEffect(() => {
     let cancelled = false
     void (async () => {
       if (!project) return
+      const normalizedPath = normalizePath(project.path)
+      // composition-root 已为当前项目完成首次文件树加载时跳过重复 listDirectory IPC。
+      const storeState = useWikiStore.getState?.()
+      if (
+        storeState?.fileTreeProjectPath === normalizedPath &&
+        Array.isArray(storeState.fileTree) &&
+        storeState.fileTree.length > 0
+      ) {
+        return
+      }
       try {
-        const tree = await listDirectory(normalizePath(project.path))
+        const tree = await listDirectory(normalizedPath)
         if (!cancelled) setFileTree(tree)
       } catch (err) {
         console.error("Failed to load file tree:", err)
@@ -706,8 +609,6 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
     localStorage.setItem(USAGE_GUIDE_PROMPT_DISMISSED_KEY, "1")
   }, [])
 
-  const bookAnalysisCopy = resolveBookAnalysisCopy(latestBookAnalysisTask, t)
-
   return (
     <div
       className="flex h-screen flex-col bg-background text-foreground"
@@ -724,25 +625,7 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
         mobileNavOpen={drawers.mobileNavOpen}
         onToggleMobileNav={drawers.isMobile && !focusMode ? drawers.handleToggleMobileNav : undefined}
       />
-      <AppLayoutFloatingNotifications
-        latestOutlineTask={latestOutlineTask}
-        latestBookAnalysisTask={latestBookAnalysisTask}
-        bookAnalysisTitle={bookAnalysisCopy.title}
-        bookAnalysisDescription={bookAnalysisCopy.description}
-        bookAnalysisDismissLabel={bookAnalysisCopy.dismissLabel}
-        onOpenOutline={openGeneratedOutline}
-        onRunOutlineIngest={runOutlineIngestTask}
-        onRemoveOutline={removeOutlineTask}
-        onDismissRunningBookAnalysis={(id) =>
-          setDismissedBookAnalysisTaskIds((prev) => new Set(prev).add(id))
-        }
-        onRemoveBookAnalysis={removeBookAnalysisTask}
-        onRetryBookAnalysis={(id) => {
-          const result = retryBookAnalysisTask(id)
-          if (result.ok) setActiveView("bookAnalysis")
-        }}
-        onOpenBookAnalysisView={() => setActiveView("bookAnalysis")}
-      />
+      <AppLayoutNotificationsHost />
       {!isSettings && !usageGuidePromptDismissed && !focusMode && (
         <UsageGuidePromptStrip
           onDismiss={dismissUsageGuidePrompt}
@@ -782,11 +665,14 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
             }
           >
             <div
+              ref={sidebarPanelRef}
               className="flex min-h-0 flex-1 flex-col overflow-hidden border-r bg-sidebar"
               style={drawers.isCompactViewport ? undefined : { width: leftWidth }}
             >
               <div className="min-h-0 flex-1 overflow-hidden">
-                <ErrorBoundary key={`sidebar:${project?.id ?? "none"}:${activeView}`}><SidebarPanel /></ErrorBoundary>
+                <ErrorBoundary key={`sidebar:${project?.id ?? "none"}`} resetKeys={[project?.id, activeView]}>
+                  <SidebarPanel />
+                </ErrorBoundary>
               </div>
               <ErrorBoundary key={`activity:${project?.id ?? "none"}`}><ActivityPanel /></ErrorBoundary>
             </div>
@@ -798,19 +684,23 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
                 max={400}
                 ariaLabel={t("appLayout.resizeSidebar")}
                 resolveDragValue={resolveSidebarWidth}
-                onChange={setLeftWidth}
+                onChange={handleSidebarWidthChange}
               />
             )}
           </aside>
         )}
         <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 overflow-hidden outline-none">
-          <ErrorBoundary key={`main:${project?.id ?? "none"}:${activeView}`}>
+          <ErrorBoundary key={`main:${project?.id ?? "none"}`} resetKeys={[project?.id, activeView]}>
             <ContentArea />
           </ErrorBoundary>
         </main>
         </div>
       </div>
-      <ErrorBoundary key={`palette:${project?.id ?? "none"}:${commandPaletteOpen ? "open" : "closed"}`}><CommandPalette open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen} /></ErrorBoundary>
+      {commandPaletteOpen ? (
+        <ErrorBoundary key={`palette:${project?.id ?? "none"}`} resetKeys={[project?.id]}>
+          <CommandPalette open onOpenChange={setCommandPaletteOpen} />
+        </ErrorBoundary>
+      ) : null}
       <UnsavedCloseConfirmDialog
         open={closeGuard.closeConfirmOpen}
         onStay={closeGuard.cancelClose}

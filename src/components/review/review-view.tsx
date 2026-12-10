@@ -397,6 +397,9 @@ export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dime
     [project?.path, setIssueState],
   )
   const { setAlertMessage, setFindingCompareTarget, resetDismissState, setReviewActionError, setCognitionExpanded } = ui
+  const rawLlmConfig = useWikiStore((s) => s.llmConfig)
+  const findingCompareLlmConfig = useMemo(() => resolveDefaultModel(rawLlmConfig), [rawLlmConfig])
+  const closeFindingCompare = useCallback(() => setFindingCompareTarget(null), [setFindingCompareTarget])
   const showAiRewriteAlert = useCallback((msg: string) => setAlertMessage(msg), [setAlertMessage])
   const rewrite = useReviewRewrite({ project, issueState, persistIssueState, showAiRewriteAlert, t, bumpDataVersion, selectedFile, setFileContent, setPendingEditorHighlight, setSelectedFile, setActiveView })
   setRewriteErrorRef.current = rewrite.setRewriteError
@@ -480,9 +483,14 @@ export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dime
       />
       {ui.findingCompareTarget ? (
         <FindingCompareDialog
-          open finding={ui.findingCompareTarget} chapterContent={fileContent}
-          llmConfig={resolveDefaultModel(useWikiStore.getState().llmConfig)} projectPath={project?.path ?? ""} sessionId={reviewRunId ?? ""}
-          onClose={() => setFindingCompareTarget(null)} onAccept={() => setFindingCompareTarget(null)} onReject={() => setFindingCompareTarget(null)}
+          open finding={ui.findingCompareTarget}
+          chapterContent={
+            selectedFile && normalizePath(selectedFile) === normalizePath(ui.findingCompareTarget.targetPath)
+              ? fileContent
+              : ""
+          }
+          llmConfig={findingCompareLlmConfig} projectPath={project?.path ?? ""} sessionId={reviewRunId ?? ""}
+          onClose={closeFindingCompare} onAccept={closeFindingCompare} onReject={closeFindingCompare}
         />
       ) : null}
     </div>

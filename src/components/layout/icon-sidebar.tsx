@@ -1,18 +1,16 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useState } from "react"
+import { Suspense, lazy, useEffect, useState } from "react"
 import {
-  ArrowLeftRight, ChevronRight, Eye, Image, Monitor, Moon, Palette, Search, Settings, Sun, Trash2,
+  ArrowLeftRight, ChevronRight, Image, Search, Settings, Trash2,
 } from "lucide-react"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { CoverPromptWorkbench } from "@/components/novel/cover-prompt-workbench"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useReviewStore } from "@/stores/review-store"
 import { useTranslation } from "react-i18next"
 import logoImg from "@/assets/niko-buddy-logo.png"
-import { saveTheme } from "@/lib/project-store"
-import { applyTheme } from "@/lib/theme-utils"
+import { ThemePickerPopover } from "./theme-picker-popover"
 import {
   NAV_COLLAPSED_GROUPS_KEY,
   NAV_EXPERIENCE_MODE_EVENT,
@@ -31,34 +29,17 @@ import {
   type NavView,
 } from "./nav-items"
 
+const CoverPromptWorkbench = lazy(() =>
+  import("@/components/novel/cover-prompt-workbench").then((m) => ({
+    default: m.CoverPromptWorkbench,
+  })),
+)
+
 interface IconSidebarProps {
   onToggleSidebar?: () => void
   onOpenSidebar?: () => void
   onNavigate?: () => void
   onSwitchProject: () => void
-}
-
-/** 渲染与下一个切换动作语义一致的主题图标（避免与切换项目按钮撞图标）。 */
-function renderSidebarThemeIcon(theme: string) {
-  switch (theme) {
-    case "system": return <Sun className="h-5 w-5 shrink-0" aria-hidden="true" />
-    case "light": return <Moon className="h-5 w-5 shrink-0" aria-hidden="true" />
-    case "dark": return <Palette className="h-5 w-5 shrink-0" aria-hidden="true" />
-    case "deep-blue": return <Eye className="h-5 w-5 shrink-0" aria-hidden="true" />
-    case "eye-care": return <Monitor className="h-5 w-5 shrink-0" aria-hidden="true" />
-    default: return <Sun className="h-5 w-5 shrink-0" aria-hidden="true" />
-  }
-}
-
-function resolveSidebarThemeTooltip(theme: string, t: (key: string) => string): string {
-  switch (theme) {
-    case "system": return t("theme.toLight")
-    case "light": return t("theme.toDark")
-    case "dark": return t("theme.toDeepBlue")
-    case "deep-blue": return t("theme.toEyeCare")
-    case "eye-care": return t("theme.toSystem")
-    default: return t("theme.switch")
-  }
 }
 
 export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwitchProject }: IconSidebarProps) {
@@ -68,8 +49,6 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwit
   const setSearchPanelOpen = useWikiStore((s) => s.setSearchPanelOpen)
   const selectedFile = useWikiStore((s) => s.selectedFile)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
-  const theme = useWikiStore((s) => s.theme)
-  const setTheme = useWikiStore((s) => s.setTheme)
   // F-09（findings-1）/ W-08（findings-2）：旧版只统计六维审查的 items，
   // 「保存前审稿」写入的 novelReviewEntries 不进任何计数 → 导航上连一个红点都没有。
   // 这里合并两个未解决来源（消费点仍待补，见交付报告残留项）。
@@ -138,19 +117,6 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwit
       setCollapsedGroups((prev) => (prev.includes(activeGroup) ? prev.filter((group) => group !== activeGroup) : prev))
     }
   }, [activeView, project])
-
-  const handleCycleTheme = () => {
-    const themes: ("light" | "dark" | "deep-blue" | "eye-care" | "system")[] = ["system", "light", "dark", "deep-blue", "eye-care"]
-    const currentIndex = themes.indexOf(theme)
-    const nextIndex = (currentIndex + 1) % themes.length
-    const nextTheme = themes[nextIndex]
-    
-    setTheme(nextTheme)
-    saveTheme(nextTheme)
-    applyTheme(nextTheme)
-  }
-
-  const themeTooltip = resolveSidebarThemeTooltip(theme, t)
 
   const handleNavClick = (view: NavView) => {
     setSearchPanelOpen(false)
@@ -409,16 +375,8 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwit
               <span>{t(navMode === "writer" ? "novel.nav.writerMode" : "novel.nav.advancedMode")}</span>
             </button>
           </div>
-          {/* Theme toggle */}
-          <button
-            type="button"
-            onClick={handleCycleTheme}
-            title={themeTooltip}
-            className="soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
-          >
-            {renderSidebarThemeIcon(theme)}
-            <span className="min-w-0 flex-1 truncate text-sm">{themeTooltip}</span>
-          </button>
+          {/* Shared 6-theme picker */}
+          <ThemePickerPopover variant="sidebar" side="right" align="end" />
           <button
             type="button"
             onClick={() => {
@@ -460,7 +418,11 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwit
             <DialogTitle>{t("novel.coverWorkbench.title")}</DialogTitle>
             <DialogDescription>{t("novel.coverWorkbench.dialogHint")}</DialogDescription>
           </DialogHeader>
-          <CoverPromptWorkbench />
+          {coverWorkbenchOpen ? (
+            <Suspense fallback={null}>
+              <CoverPromptWorkbench />
+            </Suspense>
+          ) : null}
         </DialogContent>
       </Dialog>
     </>

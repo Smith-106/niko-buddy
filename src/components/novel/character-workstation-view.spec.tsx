@@ -316,6 +316,21 @@ describe("受控 drafts 与 Draft-first 写入正式角色设定", () => {
     const commitBtn = screen.getByTestId("station-commit-btn-char-linjing") as HTMLButtonElement
     expect(commitBtn).not.toBeDisabled()
     fireEvent.click(commitBtn)
+    // Draft-first：首次点击只弹出内联 alertdialog 确认条，不直接覆写正典实体
+    expect(onCommit).not.toHaveBeenCalled()
+    const confirmBar = screen.getByTestId("station-commit-confirm-char-linjing")
+    expect(confirmBar).toHaveAttribute("role", "alertdialog")
+    expect(confirmBar).toHaveAttribute("data-inline-alert", "true")
+    expect(confirmBar).not.toHaveAttribute("aria-modal")
+
+    // Escape 取消不触发写入
+    fireEvent.keyDown(confirmBar, { key: "Escape" })
+    expect(screen.queryByTestId("station-commit-confirm-char-linjing")).toBeNull()
+    expect(onCommit).not.toHaveBeenCalled()
+
+    // 再次点击并确认后才调用 onCommit
+    fireEvent.click(commitBtn)
+    fireEvent.click(screen.getByTestId("station-commit-confirm-action-char-linjing"))
     expect(onCommit).toHaveBeenCalledWith(characters[0], "欲望：守住旧城")
 
     // committingId 匹配当前角色时禁用按钮并显示提交中提示；展示成功与错误提示
@@ -335,5 +350,28 @@ describe("受控 drafts 与 Draft-first 写入正式角色设定", () => {
       "已写入 wiki/entities/characters/林烬.md",
     )
     expect(screen.getByTestId("station-commit-error-char-linjing")).toHaveTextContent("写入失败：权限不足")
+  })
+
+  it("studio 模式：三区工作室布局渲染纵向花名册、高亮不与提交钮撞色，并支持右轨跳转", () => {
+    const onJumpWorld = vi.fn()
+    const onJumpReview = vi.fn()
+    render(
+      <CharacterWorkstationView
+        layout="studio"
+        characters={characters}
+        onJumpToWorldLibrary={onJumpWorld}
+        onJumpToReview={onJumpReview}
+      />,
+    )
+    expect(screen.getByTestId("character-workstation-studio")).toBeInTheDocument()
+    const tablist = screen.getByRole("tablist")
+    expect(tablist).toHaveAttribute("aria-orientation", "vertical")
+    const activeTab = screen.getByTestId("workstation-tab-char-linjing")
+    expect(activeTab.className).toContain("bg-accent")
+    expect(activeTab.className).not.toContain("bg-primary")
+    fireEvent.click(screen.getByTestId("workstation-jump-world-btn"))
+    expect(onJumpWorld).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByTestId("workstation-jump-review-btn"))
+    expect(onJumpReview).toHaveBeenCalledTimes(1)
   })
 })

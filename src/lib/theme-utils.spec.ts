@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { applyTheme, getSystemTheme, isSystemDark, watchSystemTheme } from "./theme-utils"
+import {
+  applyTheme,
+  getSystemTheme,
+  isDarkEffectiveTheme,
+  isSystemDark,
+  readEffectiveThemeFromDocument,
+  resolveEffectiveTheme,
+  watchSystemTheme,
+} from "./theme-utils"
 
 function installMatchMedia(matches: boolean, legacy: boolean) {
   const listeners = new Set<() => void>()
@@ -73,9 +81,19 @@ describe("applyTheme", () => {
     expect(document.documentElement.classList.contains("deep-blue")).toBe(false)
   })
 
-  it("clears both classes for light themes", () => {
+  it("adds the paper-ink class for paper-ink themes and clears previous classes", () => {
     installMatchMedia(false, false)
     applyTheme("dark")
+    applyTheme("paper-ink")
+    expect(document.documentElement.classList.contains("paper-ink")).toBe(true)
+    expect(document.documentElement.classList.contains("dark")).toBe(false)
+    expect(document.documentElement.classList.contains("deep-blue")).toBe(false)
+    expect(document.documentElement.classList.contains("eye-care")).toBe(false)
+  })
+
+  it("clears all theme classes for light themes", () => {
+    installMatchMedia(false, false)
+    applyTheme("paper-ink")
     applyTheme("light")
     expect(document.documentElement.className).toBe("")
   })
@@ -124,5 +142,42 @@ describe("applyTheme deep-blue", () => {
   it("显式 deep-blue 主题 → html 挂 deep-blue 类", () => {
     applyTheme("deep-blue")
     expect(document.documentElement.classList.contains("deep-blue")).toBe(true)
+  })
+})
+
+describe("resolveEffectiveTheme / isDarkEffectiveTheme / readEffectiveThemeFromDocument", () => {
+  it("resolves all 6 themes including system dark/light and deep-blue", () => {
+    installMatchMedia(true, false)
+    expect(resolveEffectiveTheme("system")).toBe("dark")
+    expect(isDarkEffectiveTheme("system")).toBe(true)
+
+    installMatchMedia(false, false)
+    expect(resolveEffectiveTheme("system")).toBe("light")
+    expect(isDarkEffectiveTheme("system")).toBe(false)
+
+    expect(resolveEffectiveTheme("dark")).toBe("dark")
+    expect(resolveEffectiveTheme("deep-blue")).toBe("deep-blue")
+    expect(resolveEffectiveTheme("paper-ink")).toBe("paper-ink")
+    expect(resolveEffectiveTheme("eye-care")).toBe("eye-care")
+    expect(resolveEffectiveTheme("light")).toBe("light")
+
+    expect(isDarkEffectiveTheme("dark")).toBe(true)
+    expect(isDarkEffectiveTheme("deep-blue")).toBe(true)
+    expect(isDarkEffectiveTheme("paper-ink")).toBe(false)
+    expect(isDarkEffectiveTheme("eye-care")).toBe(false)
+    expect(isDarkEffectiveTheme("light")).toBe(false)
+  })
+
+  it("reads effective theme class from documentElement", () => {
+    applyTheme("deep-blue")
+    expect(readEffectiveThemeFromDocument()).toBe("deep-blue")
+    applyTheme("dark")
+    expect(readEffectiveThemeFromDocument()).toBe("dark")
+    applyTheme("paper-ink")
+    expect(readEffectiveThemeFromDocument()).toBe("paper-ink")
+    applyTheme("eye-care")
+    expect(readEffectiveThemeFromDocument()).toBe("eye-care")
+    applyTheme("light")
+    expect(readEffectiveThemeFromDocument()).toBe("light")
   })
 })

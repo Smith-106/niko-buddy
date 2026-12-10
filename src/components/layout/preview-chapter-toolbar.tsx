@@ -1,6 +1,7 @@
 import type { ReactNode, RefObject } from "react"
-import { useId, useRef } from "react"
+import { useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { Popover } from "@base-ui/react/popover"
 import { AlertTriangle, MoreHorizontal, X } from "lucide-react"
 import { InspectorPanel } from "@/components/inspector/inspector-panel"
 import type { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
@@ -259,101 +260,150 @@ function ChapterToolbarCompactMenu({ p }: { p: ChapterToolbarHeaderProps }) {
   )
 }
 
+function ChapterToolbarExpandedMoreMenu({ p }: { p: ChapterToolbarHeaderProps }) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const batchLabel = p.batchRunning ? t("preview.deAiBatchRunning") : t("preview.deAiBatch")
+  const hasOutlineSnapshot = p.canIngestOutline && p.outlineIngested && p.outlineSnapshotNumber !== null
+  const hasSecondaryItems = Boolean(
+    p.canFormatWriting ||
+      p.hasProject ||
+      p.canIngestOutline ||
+      p.canViewSnapshot,
+  )
+  if (!hasSecondaryItems) return null
+
+  const runAndClose = (fn: () => void) => () => {
+    setOpen(false)
+    fn()
+  }
+
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger
+        type="button"
+        data-testid="chapter-toolbar-more-btn"
+        aria-label={t("preview.moreActions")}
+        title={t("preview.moreActions")}
+        className="shrink-0 rounded-md border border-border px-2 py-1 text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <MoreHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner side="bottom" align="end" sideOffset={6} className="z-40">
+          <Popover.Popup
+            role="group"
+            data-testid="chapter-toolbar-more-popover"
+            aria-label={t("preview.moreActions")}
+            className="w-44 max-h-[min(60vh,24rem)] overflow-y-auto rounded-lg border border-border/80 bg-popover p-1 text-xs text-popover-foreground elevation-3 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+          >
+            {p.canFormatWriting ? (
+              <CompactMenuItem label={t("preview.formatWriting")} onSelect={runAndClose(p.onFormatWriting)} />
+            ) : null}
+            {p.hasProject ? (
+              <CompactMenuItem
+                label={batchLabel}
+                ariaLabel={batchLabel}
+                disabled={p.batchRunning || p.deAiProcessing}
+                onSelect={runAndClose(p.onDeAiBatchStart)}
+              />
+            ) : null}
+            {p.canIngestOutline ? (
+              <CompactMenuItem label={t("preview.unpackOutline")} onSelect={runAndClose(p.onOpenUnpackOutline)} />
+            ) : null}
+            {hasOutlineSnapshot ? (
+              <CompactMenuItem label={t("novel.snapshot.viewButton")} onSelect={runAndClose(p.onShowOutlineSnapshot)} />
+            ) : null}
+            {p.canViewSnapshot ? (
+              <CompactMenuItem label={t("novel.snapshot.viewButton")} onSelect={runAndClose(p.onShowSnapshot)} />
+            ) : null}
+            {p.novelMode && p.hasProject ? (
+              <CompactMenuItem label={t("novel.cognition.title")} onSelect={runAndClose(p.onShowCognition)} />
+            ) : null}
+            {p.novelMode && p.hasProject ? (
+              <CompactMenuItem label={t("novel.persona.title")} onSelect={runAndClose(p.onShowPersona)} />
+            ) : null}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  )
+}
+
 function ChapterToolbarExpandedActions({ p }: { p: ChapterToolbarHeaderProps }) {
   const { t } = useTranslation()
-  const baseBtn = "shrink-0 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
-  const disableBtn = `${baseBtn} disabled:cursor-not-allowed disabled:opacity-50`
+  const secondaryBtn = "shrink-0 rounded-md border border-border px-2 py-1 text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+  const primaryBtn = "shrink-0 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
   const deAiLabel = p.deAiProcessing ? t("preview.deAiProcessing") : t("preview.deAi")
-  const batchLabel = p.batchRunning ? t("preview.deAiBatchRunning") : t("preview.deAiBatch")
   return (
-    <>
-      {p.chapterHeader ? (
+    <div className="flex shrink-0 items-center gap-1" data-testid="chapter-toolbar-calm-slots">
+      {/* 槽位 1：唯一上下文主操作胶囊 */}
+      {p.canSaveAsFinal && !p.alreadyFinal ? (
         <button
           type="button"
-          onClick={p.onToggleChat}
-          className={`shrink-0 rounded border border-border px-2 py-1 text-xs hover:bg-accent ${
-            p.chatExpanded ? "bg-accent text-foreground" : "text-foreground"
-          }`}
-          title={p.chatExpanded ? t("preview.closeChatSession", { defaultValue: "关闭会话栏" }) : t("preview.openChatSession", { defaultValue: "打开会话栏" })}
+          onClick={p.onSaveAsFinal}
+          disabled={p.isFinalChapterSaving}
+          className={primaryBtn}
+          title={t("novel.chapter.saveAsCanon")}
         >
-          {t("preview.chatSession", { defaultValue: "AI会话" })}
+          {p.isFinalChapterSaving ? t("novel.chapter.savingAsFinal") : t("novel.chapter.saveAsCanon")}
         </button>
-      ) : null}
-      {p.chapterHeader ? (
-        <div className="relative shrink-0">
-          <button type="button" onClick={p.onDeAiProcess} disabled={p.deAiProcessing} aria-label={deAiLabel} className={disableBtn}>
-            {deAiLabel}
-          </button>
-        </div>
-      ) : null}
-      {p.hasProject ? (
-        <div className="relative shrink-0">
-          <button type="button" onClick={p.onDeAiBatchStart} disabled={p.batchRunning || p.deAiProcessing} aria-label={batchLabel} className={disableBtn}>
-            {batchLabel}
-          </button>
-        </div>
-      ) : null}
-      {p.canIngestOutline ? (
+      ) : p.canSaveAsFinal && p.alreadyFinal ? (
+        <button
+          type="button"
+          onClick={p.onReingest}
+          disabled={p.isFinalChapterSaving}
+          className={`${secondaryBtn} bg-accent/55 font-medium`}
+          title={t("preview.reingestTitle")}
+        >
+          {p.isFinalChapterSaving ? t("novel.chapter.savingAsFinal") : t("novel.chapter.reingestButton")}
+        </button>
+      ) : p.canIngestOutline ? (
         <button
           type="button"
           onClick={p.onIngestOutline}
           disabled={p.isOutlineIngesting}
-          className={`shrink-0 rounded border px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-50 ${
+          className={`shrink-0 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
             p.outlineIngested
-              ? "border-success/50 text-success-foreground hover:bg-success dark:text-success-foreground dark:hover:bg-success/30"
-              : "border-border text-foreground hover:bg-accent"
+              ? "border-success/50 bg-success/10 text-success-foreground hover:bg-success/20"
+              : "border-primary bg-primary text-primary-foreground hover:bg-primary/90"
           }`}
           title={p.outlineIngested ? t("preview.reingestTitleTip") : t("novel.outlineGenerator.ingest")}
         >
-          {p.isOutlineIngesting ? t("novel.outlineGenerator.ingesting") : p.outlineIngested ? t("preview.deAiIngested") : t("novel.outlineGenerator.ingest")}
+          {p.isOutlineIngesting
+            ? t("novel.outlineGenerator.ingesting")
+            : p.outlineIngested
+              ? t("preview.deAiIngested")
+              : t("novel.outlineGenerator.ingest")}
         </button>
       ) : null}
-      {p.canIngestOutline ? (
-        <button type="button" onClick={p.onOpenUnpackOutline} className={baseBtn} title={t("preview.unpackOutlineTip")}>
-          {t("preview.unpackOutline")}
-        </button>
-      ) : null}
-      {p.canIngestOutline && p.outlineIngested && p.outlineSnapshotNumber !== null ? (
-        <button type="button" onClick={p.onShowOutlineSnapshot} className={baseBtn} title={t("preview.viewSnapshotDetail")}>
-          {t("novel.snapshot.viewButton")}
-        </button>
-      ) : null}
-      {p.canSaveAsFinal && !p.alreadyFinal ? (
-        <button type="button" onClick={p.onSaveAsFinal} disabled={p.isFinalChapterSaving} className={disableBtn} title={t("novel.chapter.saveAsCanon")}>
-          {p.isFinalChapterSaving ? t("novel.chapter.savingAsFinal") : t("novel.chapter.saveAsCanon")}
-        </button>
-      ) : null}
-      {p.canSaveAsFinal && p.alreadyFinal ? (
-        <button type="button" onClick={p.onReingest} disabled={p.isFinalChapterSaving} className={disableBtn} title={t("preview.reingestTitle")}>
-          {p.isFinalChapterSaving ? t("novel.chapter.savingAsFinal") : t("novel.chapter.reingestButton")}
-        </button>
-      ) : null}
-      {p.canFormatWriting ? (
+
+      {/* 槽位 2：高频双开关（AI 会话 + 去 AI 味） */}
+      {p.chapterHeader ? (
         <button
           type="button"
-          onClick={p.onFormatWriting}
-          className={baseBtn}
-          title={t("preview.formatWritingTitle", { defaultValue: "自动整理正文段落格式，并为段落添加首行缩进" })}
+          onClick={p.onToggleChat}
+          className={`${secondaryBtn} ${p.chatExpanded ? "bg-accent font-medium" : ""}`}
+          title={p.chatExpanded ? t("preview.closeChatSession") : t("preview.openChatSession")}
         >
-          {t("preview.formatWriting", { defaultValue: "一键排版" })}
+          {t("preview.chatSession")}
         </button>
       ) : null}
-      {p.canViewSnapshot ? (
-        <button type="button" onClick={p.onShowSnapshot} className={baseBtn} title={t("preview.snapshotTitle")}>
-          {t("novel.snapshot.viewButton")}
+      {p.chapterHeader ? (
+        <button
+          type="button"
+          onClick={p.onDeAiProcess}
+          disabled={p.deAiProcessing}
+          aria-label={deAiLabel}
+          className={secondaryBtn}
+        >
+          {deAiLabel}
         </button>
       ) : null}
-      {p.novelMode && p.hasProject ? (
-        <button type="button" onClick={p.onShowCognition} className={baseBtn} title={t("preview.cognitionTitle")}>
-          {t("novel.cognition.title")}
-        </button>
-      ) : null}
-      {p.novelMode && p.hasProject ? (
-        <button type="button" onClick={p.onShowPersona} className={baseBtn} title={t("novel.persona.title")}>
-          {t("novel.persona.title")}
-        </button>
-      ) : null}
-    </>
+
+      {/* 槽位 3：Base UI 更多操作弹层收纳低频工具 */}
+      <ChapterToolbarExpandedMoreMenu p={p} />
+    </div>
   )
 }
 

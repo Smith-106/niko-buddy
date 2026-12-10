@@ -35,11 +35,11 @@ const mocks = vi.hoisted(() => {
     project: { id: string; name: string; path: string } | null
     dataVersion: number
     selectedSoulId: string | null
-    selectedSoulTab: "project" | "character"
+    selectedSoulTab: "project" | "character" | "workstation"
     selectedSoulSection: "builtIn" | "custom"
     bumpDataVersion: ReturnType<typeof vi.fn>
     setSelectedSoulId: (id: string | null) => void
-    setSelectedSoulTab: (tab: "project" | "character") => void
+    setSelectedSoulTab: (tab: "project" | "character" | "workstation") => void
     setSelectedSoulSection: (section: "builtIn" | "custom") => void
   } = {
     project: null,

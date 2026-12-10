@@ -207,3 +207,36 @@ describe("ChapterToolbarHeader — 章节标题 IME 组合态防护", () => {
     expect(props.onTitleCommit).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("ChapterToolbarHeader — 展开态三槽位收敛与 Base UI 更多弹层", () => {
+  it("展开态主栏仅呈现主 CTA + 高频双开关 + 更多按钮，次级操作收纳于 Popover 弹层", () => {
+    const props = makeProps({
+      canSaveAsFinal: true,
+      alreadyFinal: false,
+      canIngestOutline: false,
+      canFormatWriting: true,
+      canViewSnapshot: true,
+      novelMode: true,
+    })
+    render(<ChapterToolbarHeader {...props} />)
+
+    expect(screen.getByText("novel.chapter.saveAsCanon")).toBeInTheDocument()
+    expect(screen.getByText("preview.chatSession")).toBeInTheDocument()
+    expect(screen.getByText("preview.deAi")).toBeInTheDocument()
+    expect(screen.queryByText("preview.formatWriting")).toBeNull()
+    expect(screen.queryByText("preview.deAiBatch")).toBeNull()
+
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
+    expect(screen.getByTestId("chapter-toolbar-more-popover")).toBeInTheDocument()
+    fireEvent.click(screen.getByText("preview.formatWriting"))
+    expect(props.onFormatWriting).toHaveBeenCalledTimes(1)
+  })
+
+  it("大纲已入库按钮使用高对比度语义悬停样式，不再出现 hover:bg-success 失对比类", () => {
+    const props = makeProps({ canIngestOutline: true, outlineIngested: true })
+    render(<ChapterToolbarHeader {...props} />)
+    const btn = screen.getByText("preview.deAiIngested")
+    expect(btn.className).toContain("hover:bg-success/20")
+    expect(btn.className).not.toMatch(/hover:bg-success(?:\s|$)/)
+  })
+})

@@ -11,7 +11,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
-import { render, screen, fireEvent, setupDomGlobals } from "@/test-helpers/component-test-utils"
+import { render, screen, fireEvent, waitFor, setupDomGlobals } from "@/test-helpers/component-test-utils"
 import { WritingWorkspace } from "./writing-workspace"
 
 const mocks = vi.hoisted(() => {
@@ -83,12 +83,14 @@ afterEach(() => {
 })
 
 describe("WritingWorkspace 写作工具抽屉传参", () => {
-  it("PDF 导出收到当前章节标题与去标题后的非空段落", () => {
+  it("PDF 导出收到当前章节标题与去标题后的非空段落", async () => {
     render(<WritingWorkspace />)
     expect(mocks.pdfProps).toHaveLength(0)
 
     fireEvent.click(screen.getByTestId("workspace-tools-toggle-pdf"))
-    expect(mocks.pdfProps).toHaveLength(1)
+    await waitFor(() => {
+      expect(mocks.pdfProps).toHaveLength(1)
+    })
     expect(mocks.pdfProps[0]).toEqual({
       projectPath: "C:/novels/demo",
       title: "第一章 起点",
@@ -97,28 +99,36 @@ describe("WritingWorkspace 写作工具抽屉传参", () => {
     })
   })
 
-  it("批量替换收到项目相对路径（绝对路径被裁掉项目根）", () => {
+  it("批量替换收到项目相对路径（绝对路径被裁掉项目根）", async () => {
     render(<WritingWorkspace />)
     fireEvent.click(screen.getByTestId("workspace-tools-toggle-batch"))
-    expect(mocks.batchProps).toHaveLength(1)
+    await waitFor(() => {
+      expect(mocks.batchProps).toHaveLength(1)
+    })
     expect(mocks.batchProps[0]).toEqual({
       projectPath: "C:/novels/demo",
       targets: ["正文/第01章.md"],
     })
   })
 
-  it("未选中文件时批量替换 targets 为空数组（不猜目标）", () => {
+  it("未选中文件时批量替换 targets 为空数组（不猜目标）", async () => {
     mocks.wikiState.selectedFile = null
     render(<WritingWorkspace />)
     fireEvent.click(screen.getByTestId("workspace-tools-toggle-batch"))
+    await waitFor(() => {
+      expect(mocks.batchProps).toHaveLength(1)
+    })
     expect(mocks.batchProps[0]?.targets).toEqual([])
   })
 
-  it("无章节标题时标题回退为文件名", () => {
+  it("无章节标题时标题回退为文件名", async () => {
     mocks.wikiState.selectedFile = "C:/novels/demo/正文/未命名.md"
     mocks.wikiState.fileContent = "没有标题的正文。"
     render(<WritingWorkspace />)
     fireEvent.click(screen.getByTestId("workspace-tools-toggle-pdf"))
+    await waitFor(() => {
+      expect(mocks.pdfProps).toHaveLength(1)
+    })
     expect(mocks.pdfProps[0]?.title).toBe("未命名")
     expect(mocks.pdfProps[0]?.paragraphs).toEqual(["没有标题的正文。"])
   })

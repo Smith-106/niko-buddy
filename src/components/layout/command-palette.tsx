@@ -78,6 +78,7 @@ const SETTINGS_CATEGORY_LABEL_KEYS: Record<SettingsCategoryId, string> = {
 }
 
 const PALETTE_THEMES: ReadonlyArray<{ mode: ThemeMode; labelKey: string; fallback: string; aliases: string }> = [
+  { mode: "paper-ink", labelKey: "commandPalette.themePaperInk", fallback: "主题：书卷宣纸", aliases: "theme paper ink editorial scroll cinnabar 书卷 宣纸 水墨 印泥" },
   { mode: "system", labelKey: "commandPalette.themeSystem", fallback: "主题：跟随系统", aliases: "theme system auto 跟随系统 自动主题" },
   { mode: "light", labelKey: "commandPalette.themeLight", fallback: "主题：浅色模式", aliases: "theme light day 浅色 明亮 白色" },
   { mode: "dark", labelKey: "commandPalette.themeDark", fallback: "主题：深色模式", aliases: "theme dark night 深色 暗色 夜间" },
@@ -145,6 +146,9 @@ export function buildChapterKeywords(title: string, path: string): string {
   return `第${n}章 第${pad3}章 chapter${n} ch${n} ${path}`
 }
 
+const EMPTY_FILE_TREE: FileNode[] = []
+const EMPTY_ENTRIES: PaletteEntry[] = []
+
 function useNavExperienceModeState(open: boolean) {
   const [navMode, setNavMode] = useState<NavExperienceMode>(() => readNavExperienceMode())
   const navModeRef = useRef(navMode)
@@ -152,9 +156,8 @@ function useNavExperienceModeState(open: boolean) {
     navModeRef.current = navMode
   }, [navMode])
   useEffect(() => {
-    if (open) setNavMode(readNavExperienceMode())
-  }, [open])
-  useEffect(() => {
+    if (!open) return undefined
+    setNavMode(readNavExperienceMode())
     if (typeof window === "undefined") return undefined
     const handleModeEvent = (event: Event) => {
       const detail = (event as CustomEvent<NavExperienceMode | undefined>).detail
@@ -171,7 +174,7 @@ function useNavExperienceModeState(open: boolean) {
       window.removeEventListener(NAV_EXPERIENCE_MODE_EVENT, handleModeEvent)
       window.removeEventListener("storage", handleStorage)
     }
-  }, [])
+  }, [open])
   const toggleNavMode = useCallback(() => {
     const next = writeNavExperienceMode(navModeRef.current === "writer" ? "advanced" : "writer")
     navModeRef.current = next
@@ -403,7 +406,8 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const focusMode = useWikiStore((s) => s.focusMode)
   const setFocusMode = useWikiStore((s) => s.setFocusMode)
   const setTheme = useWikiStore((s) => s.setTheme)
-  const fileTree = useWikiStore((s) => s.fileTree)
+  // 关闭态不订阅 fileTree，避免后台树刷新触发无意义的面板重渲染与全书章节索引重建。
+  const fileTree = useWikiStore((s) => (open ? s.fileTree : EMPTY_FILE_TREE))
   const [query, setQuery] = useState("")
   const [activeIndex, setActiveIndex] = useState(0)
   const [navMode, toggleNavMode] = useNavExperienceModeState(open)
@@ -420,29 +424,32 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
 
   const { defaultEntries, allEntries } = useMemo(
     () =>
-      buildPaletteEntries({
-        t,
-        isMac,
-        focusMode,
-        navMode,
-        fileTree,
-        setActiveView,
-        setActiveSettingsCategory,
-        setSelectedFile,
-        setFocusMode,
-        setTheme,
-        toggleNavMode,
-      }),
-    [fileTree, focusMode, isMac, navMode, setActiveSettingsCategory, setActiveView, setFocusMode, setSelectedFile, setTheme, t, toggleNavMode],
+      open
+        ? buildPaletteEntries({
+            t,
+            isMac,
+            focusMode,
+            navMode,
+            fileTree,
+            setActiveView,
+            setActiveSettingsCategory,
+            setSelectedFile,
+            setFocusMode,
+            setTheme,
+            toggleNavMode,
+          })
+        : { defaultEntries: EMPTY_ENTRIES, allEntries: EMPTY_ENTRIES },
+    [fileTree, focusMode, isMac, navMode, open, setActiveSettingsCategory, setActiveView, setFocusMode, setSelectedFile, setTheme, t, toggleNavMode],
   )
 
   const filtered = useMemo(() => {
+    if (!open) return EMPTY_ENTRIES
     const q = normalizeQuery(query)
     if (!q) return defaultEntries
     return allEntries
       .filter((entry) => normalizeQuery(`${entry.label}${entry.keywords}`).includes(q))
       .slice(0, 40)
-  }, [allEntries, defaultEntries, query])
+  }, [allEntries, defaultEntries, open, query])
 
   const runEntry = useCallback(
     (entry: PaletteEntry | undefined) => {

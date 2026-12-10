@@ -1,19 +1,12 @@
+// Copyright © Niko Buddy
+// SPDX-License-Identifier: MIT
+
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
-import { Clapperboard, X, Wrench } from "lucide-react"
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { ReviewView } from "./review-view"
 import { DashboardView } from "@/components/dashboard/dashboard-view"
 import { Button } from "@/components/ui/button"
-import { CorkboardView } from "@/components/novel/corkboard-view"
-import { PlotgridView } from "@/components/novel/plotgrid-view"
-import { TimelineView } from "@/components/novel/timeline-view"
-import { ArcWorkbench } from "@/components/novel/craft/arc-workbench"
-import { ThrillDashboard } from "@/components/novel/craft/thrill-dashboard"
-import { StyleRadarPanel } from "@/components/novel/style-radar-panel"
-import { loadStyleRadarInput } from "@/lib/novel/de-ai"
-import { TechniquePanel } from "@/components/novel/craft/technique-panel"
-import { WishDrive } from "@/components/novel/wish-drive"
 import type { WishDriveProfile } from "@/components/novel/wish-drive"
 import { queryCanonBatch } from "@/components/canon-editor/canon-editor-client"
 import { isArcStage } from "@/lib/novel/canon"
@@ -22,33 +15,28 @@ import { startSixDimensionReviewRun, SIX_REVIEW_DIMENSION_ORDER } from "@/lib/no
 import type { DimensionReviewResult, SixReviewDimensionKey } from "@/lib/novel/review"
 import { toErrorMessage } from "@/lib/utils"
 import { summarizeReviewRunDone } from "./review-center-helpers"
+import { ReviewCenterHeader, type ReviewCenterActiveDrawer } from "./review-center-header"
+import { ReviewCenterDrawers, type CraftTab, type StoryboardTab } from "./review-center-drawers"
+import { BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT } from "@/components/layout/view-chrome-policy"
 
 function isSixReviewDimensionKey(value: string | null): value is SixReviewDimensionKey {
   return SIX_REVIEW_DIMENSION_ORDER.includes(value as SixReviewDimensionKey)
 }
 
-// F-010: storyboard 可视化子面板 tab（不新增 activeView，opt-in 默认隐藏）
-type StoryboardTab = "corkboard" | "plotgrid" | "timeline"
-
-const STORYBOARD_TABS: Array<{ key: StoryboardTab; labelKey: string }> = [
-  { key: "corkboard", labelKey: "reviewCenter.storyboard.corkboard" },
-  { key: "plotgrid", labelKey: "reviewCenter.storyboard.plotgrid" },
-  { key: "timeline", labelKey: "reviewCenter.storyboard.timeline" },
-]
-
-// T29a: craft 子面板 tab（F-06 弧光工作台 / F-07 爽点仪表盘 / F-08 技法面板）
-// F8 (Round-8 断链修复): + wish-drive 卡文引导 tab（F-27/T29b 装配可见；props-DI + null 空态安全，
-//   数据源走 canon_query_batch motivation/arc 边投影→WishDriveProfile；零 IO/零 invoke 由 canon-editor-client 承载，
-//   本组件只做只读投影映射；关闭/空数据时零行为变化）。
-type CraftTab = "arc-workbench" | "thrill-dashboard" | "technique-panel" | "wish-drive" | "style-radar"
-
-const CRAFT_TABS: Array<{ key: CraftTab; labelKey: string }> = [
-  { key: "arc-workbench", labelKey: "reviewCenter.craftTabs.arcWorkbench" },
-  { key: "thrill-dashboard", labelKey: "reviewCenter.craftTabs.thrillDashboard" },
-  { key: "technique-panel", labelKey: "reviewCenter.craftTabs.techniquePanel" },
-  { key: "wish-drive", labelKey: "reviewCenter.craftTabs.wishDrive" },
-  { key: "style-radar", labelKey: "reviewCenter.craftTabs.styleRadar" },
-]
+function useIsNarrowBookOptimizationViewport(): boolean {
+  const [narrow, setNarrow] = useState(
+    () => typeof window !== "undefined" && window.innerWidth < BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT,
+  )
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const handleResize = () => {
+      setNarrow(window.innerWidth < BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT)
+    }
+    window.addEventListener("resize", handleResize)
+    return () => window.removeEventListener("resize", handleResize)
+  }, [])
+  return narrow
+}
 
 export interface WishDriveEdgeProjection {
   edge_kind: string
@@ -56,13 +44,6 @@ export interface WishDriveEdgeProjection {
   target_id: string
 }
 
-/**
- * TASK-008：reviewRun.dimensionResults（DEC-R6=A，结构不动）→ 六维雷达图入参。
- *
- * 只搬真实分数：缺维度 / 非有限数（NaN、Infinity）一律跳过，不补 0 —— 雷达图内部用 0
- * 表示「该维缺席」，伪造 0 会把「这一维没跑」画成「跑出来 0 分」。一条有效分数都没有时
- * 返回 undefined，调用方据此继续走「暂无爽点量化数据」空态（不渲染空雷达）。
- */
 export function deriveSixDimScores(
   dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> | null | undefined,
 ): Partial<Record<SixReviewDimensionKey, number>> | undefined {
@@ -78,55 +59,134 @@ export function deriveSixDimScores(
   return valid > 0 ? scores : undefined
 }
 
-/**
- * 六维雷达块（TASK-008）。
- *
- * 复用 thrill-dashboard 同一条懒加载路径（`thrill-echarts` 内 echarts bundle 不进主包）。
- * 这里单独渲染的理由：`ThrillDashboard` 在 `result` 为空时直接 return 空态，它内部的
- * 雷达块（thrill-dashboard.tsx 懒加载包装内）需要 `result` 非空才可达；而 reviewCenter
- * 没有任何 thrill-quantifier 结果可传（全仓无 producer）。为不伪造 `ThrillQuantifierResult`
- * 也不改 thrill-dashboard.tsx，只在本组件内把「真实存在的六维分数」画出来。
- */
-const SixDimRadar = lazy(() =>
+const BookOptimizationPanel = lazy(() =>
+  import("@/components/novel/book-optimization-panel").then((m) => ({ default: m.BookOptimizationPanel })),
+)
+const StoryboardStudioView = lazy(() =>
+  import("@/components/novel/storyboard-studio-view").then((m) => ({ default: m.StoryboardStudioView })),
+)
+const DashboardSixDimRadar = lazy(() =>
   import("@/components/novel/craft/thrill-echarts").then((m) => ({ default: m.SixDimRadarChart })),
 )
 
-function SixDimRadarBlock({ scores }: { scores: Partial<Record<SixReviewDimensionKey, number>> }) {
+function resolveReviewSectionLabel(
+  selectedReviewDimension: string | null,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): string {
+  if (selectedReviewDimension === "ai-review") return t("reviewCenter.aiReview")
+  if (selectedReviewDimension === "character-report") return t("reviewCenter.characterHitReport")
+  if (selectedReviewDimension === "book-optimization") return t("reviewCenter.bookOptimizationTab")
+  if (selectedReviewDimension === "storyboard-studio") {
+    return t("novel.storyboardStudio.title")
+  }
+  if (selectedReviewDimension && isSixReviewDimensionKey(selectedReviewDimension)) {
+    return t(`reviewCenter.dimension.${selectedReviewDimension}`)
+  }
+  return t("dashboard.title")
+}
+
+function ReviewDashboardRadarCard({
+  scores,
+}: {
+  scores: Partial<Record<SixReviewDimensionKey, number>>
+}) {
+  const { t } = useTranslation()
   return (
-    <div
-      className="rounded-lg border bg-card p-2"
-      data-testid="review-center-six-dim-radar"
-      data-six-dim-scores={JSON.stringify(scores)}
-    >
-      <div className="mb-1 px-1 text-sm font-semibold text-foreground" title="六维评分 0–10 分，越高越好">
-        六维雷达（0–10 分，越高越好）
-      </div>
-      <div className="mx-auto max-w-sm">
+    <div className="px-4 pt-4 sm:px-6">
+      <section
+        data-testid="review-center-dashboard-six-dim-radar"
+        aria-label={t("reviewCenter.sixDimRadarTitle")}
+        className="editorial-paper-sheet mx-auto max-w-5xl p-4"
+      >
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-foreground">
+            {t("reviewCenter.sixDimRadarTitle")}
+          </h3>
+          <span className="text-[11px] tabular-nums text-muted-foreground">
+            {Object.values(scores).filter((v) => typeof v === "number").length} / 6
+          </span>
+        </div>
         <Suspense
           fallback={
-            <div className="flex h-52 items-center justify-center text-xs text-muted-foreground">
-              图表加载中…
+            <div className="flex h-48 items-center justify-center text-xs text-muted-foreground">
+              {t("common.loading")}
             </div>
           }
         >
-          <SixDimRadar scores={scores} />
+          <DashboardSixDimRadar scores={scores} />
         </Suspense>
-      </div>
+      </section>
     </div>
   )
 }
 
-/**
- * F8 wish-drive 数据源投影：canon motivation/arc 边 → WishDriveProfile（只读映射，fail-open）。
- * 边缺字段/空集 → 返回 null（WishDrive 空态，不拦其余 tab）。wish 取 motivation 边 predicate 首句；
- * motive 取 motivation 边 target_id 非空去重；wmaAction 暂无专列边→空（A-22.6 自洽第3条仅在承诺后段要求行动证据，
- * 空数组语义=无证据而非缺省值）；arcStage 取 arc 边 predicate 经 isArcStage 兜底（脏值→null→arc_stage_invalid 门拦下）。
- */
+function renderReviewCenterContent(args: {
+  selectedReviewDimension: string | null
+  novelMode: boolean
+  storyboardTab: StoryboardTab
+  sixDimScores?: Partial<Record<SixReviewDimensionKey, number>>
+  onStoryboardTabChange: (tab: StoryboardTab) => void
+  onChapterOpened: () => void
+  t: (key: string) => string
+}): ReactNode {
+  const {
+    selectedReviewDimension,
+    novelMode,
+    storyboardTab,
+    sixDimScores,
+    onStoryboardTabChange,
+    onChapterOpened,
+    t,
+  } = args
+  if (selectedReviewDimension === "storyboard-studio") {
+    return (
+      <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-muted-foreground">{t("common.loading")}</div>}>
+        <StoryboardStudioView
+          initialTab={storyboardTab}
+          onTabChange={onStoryboardTabChange}
+          onChapterOpened={onChapterOpened}
+        />
+      </Suspense>
+    )
+  }
+  if (selectedReviewDimension === "book-optimization") {
+    return (
+      <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-muted-foreground">{t("common.loading")}</div>}>
+        <BookOptimizationPanel />
+      </Suspense>
+    )
+  }
+  if (selectedReviewDimension === "ai-review") return <ReviewView />
+  if (selectedReviewDimension === "character-report") {
+    return <ReviewView title={t("reviewCenter.characterHitReport")} emptyMessage={t("reviewCenter.characterEmptyHint")} characterOnly />
+  }
+  if (!selectedReviewDimension || !novelMode || !isSixReviewDimensionKey(selectedReviewDimension)) {
+    if (!sixDimScores) {
+      return <DashboardView headerActions={<ReviewStartButton />} />
+    }
+    return (
+      <div className="flex h-full flex-col overflow-y-auto subtle-scroll">
+        <ReviewDashboardRadarCard scores={sixDimScores} />
+        <div className="min-h-0 flex-1">
+          <DashboardView headerActions={<ReviewStartButton />} />
+        </div>
+      </div>
+    )
+  }
+  return (
+    <ReviewView
+      title={t(`reviewCenter.dimension.${selectedReviewDimension}`)}
+      emptyMessage={t("reviewCenter.noResults")}
+      dimensionKey={selectedReviewDimension}
+    />
+  )
+}
+
 export function projectWishDriveProfile(edges: WishDriveEdgeProjection[]): WishDriveProfile | null {
   const motivations = edges.filter((e) => e.edge_kind === "motivation")
   const arcs = edges.filter((e) => e.edge_kind === "arc")
   if (motivations.length === 0 && arcs.length === 0) return null
-  const wish = motivations.map((e) => e.predicate.split("。")[0]?.trim()).filter((s): s is string => Boolean(s))
+  const wish = motivations.map((e) => e.predicate.split("\u3002")[0]?.trim()).filter((s): s is string => Boolean(s))
   const motive = [...new Set(motivations.map((e) => e.target_id.trim()).filter(Boolean))]
   const rawStage = arcs[0]?.predicate.trim() ?? ""
   return {
@@ -142,22 +202,28 @@ export function ReviewCenterView() {
   const { t } = useTranslation()
   const selectedReviewDimension = useWikiStore((s) => s.selectedReviewDimension)
   const novelMode = useWikiStore((s) => s.novelMode)
-  const [storyboardOpen, setStoryboardOpen] = useState(false)
-  const [storyboardTab, setStoryboardTab] = useState<StoryboardTab>("corkboard")
-  const [craftOpen, setCraftOpen] = useState(false)
-  const [craftTab, setCraftTab] = useState<CraftTab>("arc-workbench")
-  // F8 wish-drive 数据源：切到卡文引导 tab 时懒取 motivation/arc 边（只读 batch 单 invoke；
-  // 失败→空数组→WishDrive 空态，不拦面板与其余 tab；canon_* 首参一律用 project.path）。
   const projectPath = useWikiStore((s) => s.project?.path ?? "")
-  // TASK-008：把本次六维审稿的真实分数喂给爽点仪表盘的六维雷达（无分数 → undefined → 空态）。
+  const selectedReviewFilePath = useWikiStore((s) => s.selectedReviewFilePath)
+  const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setSelectedReviewDimension = useWikiStore((s) => s.setSelectedReviewDimension)
   const reviewRun = useWikiStore((s) => s.reviewRun)
+
+  const [activeDrawer, setActiveDrawer] = useState<ReviewCenterActiveDrawer>(null)
+  const [storyboardTab, setStoryboardTab] = useState<StoryboardTab>("corkboard")
+  const [craftTab, setCraftTab] = useState<CraftTab>("arc-workbench")
+  const [wishEdges, setWishEdges] = useState<WishDriveEdgeProjection[] | null>(null)
+  const storyboardTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const craftTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const lastDrawerRef = useRef<ReviewCenterActiveDrawer>(null)
+
   const sixDimScores = useMemo(
     () => deriveSixDimScores(reviewRun?.dimensionResults),
     [reviewRun?.dimensionResults],
   )
-  const [wishEdges, setWishEdges] = useState<WishDriveEdgeProjection[] | null>(null)
+
   useEffect(() => {
-    if (!craftOpen || craftTab !== "wish-drive" || wishEdges !== null || !projectPath) return
+    if (activeDrawer !== "craft" || craftTab !== "wish-drive" || wishEdges !== null || !projectPath) return
     let cancelled = false
     void queryCanonBatch(projectPath, [{ edge_kinds: ["motivation", "arc"] }]).then(
       (res) => {
@@ -177,185 +243,86 @@ export function ReviewCenterView() {
     return () => {
       cancelled = true
     }
-  }, [craftOpen, craftTab, wishEdges, projectPath])
+  }, [activeDrawer, craftTab, wishEdges, projectPath])
+
   const wishProfile = useMemo(
     () => (wishEdges === null ? null : projectWishDriveProfile(wishEdges)),
     [wishEdges],
   )
-  // 第 6 块：概览条当前分区分组（复用既有 i18n 键，零新文案面）。
-  const sectionLabel =
-    selectedReviewDimension === "ai-review"
-      ? t("reviewCenter.aiReview")
-      : selectedReviewDimension === "character-report"
-        ? t("reviewCenter.characterHitReport")
-        : selectedReviewDimension && isSixReviewDimensionKey(selectedReviewDimension)
-          ? t(`reviewCenter.dimension.${selectedReviewDimension}`)
-          : t("dashboard.title")
 
-  let content: ReactNode
-  if (selectedReviewDimension === "ai-review") {
-    content = <ReviewView />
-  } else if (selectedReviewDimension === "character-report") {
-    // F11-3：同文件硬编码收敛（editor/user-r11）：emptyMessage 走 i18n 键。
-    content = <ReviewView title={t("reviewCenter.characterHitReport")} emptyMessage={t("reviewCenter.characterEmptyHint")} characterOnly />
-  } else if (!selectedReviewDimension || !novelMode) {
-    content = <DashboardView headerActions={<ReviewStartButton />} />
-  } else if (!isSixReviewDimensionKey(selectedReviewDimension)) {
-    content = <DashboardView headerActions={<ReviewStartButton />} />
-  } else {
-    content = (
-      <ReviewView
-        title={t(`reviewCenter.dimension.${selectedReviewDimension}`)}
-        emptyMessage={t("reviewCenter.noResults")}
-        dimensionKey={selectedReviewDimension}
-      />
-    )
-  }
+  const handleToggleDrawer = useCallback((drawer: Exclude<ReviewCenterActiveDrawer, null>) => {
+    setActiveDrawer((prev) => {
+      const next = prev === drawer ? null : drawer
+      lastDrawerRef.current = drawer
+      return next
+    })
+  }, [])
+
+  const handleCloseDrawer = useCallback(() => {
+    const closing = activeDrawer ?? lastDrawerRef.current
+    setActiveDrawer(null)
+    if (closing === "storyboard") storyboardTriggerRef.current?.focus()
+    else if (closing === "craft") craftTriggerRef.current?.focus()
+  }, [activeDrawer])
+
+  const handleReturnToChapter = useCallback(() => {
+    if (selectedReviewFilePath) {
+      setSelectedFile?.(selectedReviewFilePath)
+    }
+    setActiveView?.("wiki")
+  }, [selectedReviewFilePath, setActiveView, setSelectedFile])
+
+  const handleExpandStoryboard = useCallback(() => {
+    setActiveDrawer(null)
+    setSelectedReviewDimension?.("storyboard-studio")
+  }, [setSelectedReviewDimension])
+
+  const isNarrowBookOptViewport = useIsNarrowBookOptimizationViewport()
+  const sectionLabel = resolveReviewSectionLabel(selectedReviewDimension, t)
+  const content = renderReviewCenterContent({
+    selectedReviewDimension,
+    novelMode,
+    storyboardTab,
+    sixDimScores,
+    onStoryboardTabChange: setStoryboardTab,
+    onChapterOpened: () => setActiveView?.("wiki"),
+    t,
+  })
+  const showExpandSidebarButton =
+    selectedReviewDimension === "book-optimization" && isNarrowBookOptViewport
+
+  const handleExpandSidebar = useCallback(() => {
+    window.dispatchEvent(new CustomEvent("niko-expand-sidebar"))
+  }, [])
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col overflow-hidden">
-      {/* 第 6 块：顶部审校概览条（当前分区 + 分镜/技法快捷入口，复用浮钮开关，零新路由）。 */}
-      <div
-        className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-xs"
-        data-testid="review-center-summary-strip"
-        aria-label={t("reviewCenter.summaryStrip")}
-      >
-        <h1 className="font-medium text-xs">{t("reviewCenter.title")}</h1>
-        <span aria-hidden="true" className="text-muted-foreground/60">/</span>
-        <span className="truncate text-muted-foreground">{sectionLabel}</span>
-        <span className="ml-auto flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            data-testid="review-center-summary-storyboard"
-            onClick={() => setStoryboardOpen(true)}
-            disabled={storyboardOpen}
-            className="inline-flex min-h-6 items-center rounded-md border px-2 py-0.5 text-muted-foreground transition-colors hover:bg-accent disabled:cursor-default disabled:opacity-50"
-          >
-            {t("reviewCenter.storyboard.toggle")}
-          </button>
-          <button
-            type="button"
-            data-testid="review-center-summary-craft"
-            onClick={() => setCraftOpen(true)}
-            disabled={craftOpen}
-            className="inline-flex min-h-6 items-center rounded-md border px-2 py-0.5 text-muted-foreground transition-colors hover:bg-accent disabled:cursor-default disabled:opacity-50"
-          >
-            {t("reviewCenter.craftToggle")}
-          </button>
-        </span>
-      </div>
+    <div className="editorial-studio-canvas relative flex h-full min-h-0 flex-col overflow-hidden">
+      <ReviewCenterHeader
+        sectionLabel={sectionLabel}
+        activeDrawer={activeDrawer}
+        isReviewing={Boolean(reviewRun?.running)}
+        dimensionProgress={reviewRun?.dimensionProgress}
+        canReturnToChapter={Boolean(selectedReviewFilePath)}
+        showExpandSidebarButton={showExpandSidebarButton}
+        storyboardTriggerRef={storyboardTriggerRef}
+        craftTriggerRef={craftTriggerRef}
+        onReturnToChapter={handleReturnToChapter}
+        onExpandSidebar={handleExpandSidebar}
+        onToggleDrawer={handleToggleDrawer}
+      />
       <div className="min-h-0 flex-1 overflow-hidden">{content}</div>
-      {(!craftOpen || !storyboardOpen) && (
-        <div className="absolute bottom-4 right-4 z-20 flex items-center gap-2">
-          {!craftOpen && (
-            <button type="button" onClick={() => setCraftOpen(true)} data-craft-toggle="true" title={t("reviewCenter.craftWorkbench")} className="flex items-center gap-1.5 rounded-full border bg-background px-3 py-2 text-xs font-medium elevation-2 transition-colors hover:bg-accent hover:text-accent-foreground">
-              <Wrench className="h-4 w-4" aria-hidden="true" />
-              {t("reviewCenter.craftToggle")}
-            </button>
-          )}
-          {!storyboardOpen && (
-            <button type="button" onClick={() => setStoryboardOpen(true)} data-storyboard-toggle="true" title={t("reviewCenter.storyboard.title")} className="flex items-center gap-1.5 rounded-full border bg-background px-3 py-2 text-xs font-medium elevation-2 transition-colors hover:bg-accent hover:text-accent-foreground">
-              <Clapperboard className="h-4 w-4" aria-hidden="true" />
-              {t("reviewCenter.storyboard.toggle")}
-            </button>
-          )}
-        </div>
-      )}
-      {storyboardOpen && (
-        <aside
-          data-storyboard-panel="true"
-          aria-label={t("reviewCenter.storyboard.title")}
-          className="absolute inset-y-0 right-0 z-30 flex w-[420px] max-w-[90%] flex-col border-l bg-background elevation-3"
-        >
-          <div className="flex items-center justify-between gap-2 border-b px-3 py-2">
-            <div className="flex items-center gap-1">
-              {STORYBOARD_TABS.map(({ key, labelKey }) => (
-                <button
-                  key={key}
-                  type="button"
-                  data-storyboard-tab={key}
-                  onClick={() => setStoryboardTab(key)}
-                  className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                    storyboardTab === key ? "qm-selected" : "text-muted-foreground qm-hover"
-                  }`}
-                >
-                  {t(labelKey)}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={() => setStoryboardOpen(false)}
-              data-storyboard-close="true"
-              aria-label={t("reviewCenter.storyboard.close")}
-              className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-          <div className="min-h-0 flex-1">
-            {storyboardTab === "corkboard" && <CorkboardView />}
-            {storyboardTab === "plotgrid" && <PlotgridView />}
-            {storyboardTab === "timeline" && <TimelineView />}
-          </div>
-        </aside>
-      )}
-      {craftOpen && (
-        <aside
-          data-craft-panel="true"
-          aria-label={t("reviewCenter.craftWorkbench")}
-          className="absolute inset-y-0 right-0 z-30 flex w-[420px] max-w-[90%] flex-col border-l bg-background elevation-3"
-        >
-          <div className="flex items-center justify-between gap-2 border-b px-3 py-2">
-            <div className="flex items-center gap-1">
-              {CRAFT_TABS.map(({ key, labelKey }) => (
-                <button
-                  key={key}
-                  type="button"
-                  data-craft-tab={key}
-                  onClick={() => setCraftTab(key)}
-                  className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                    craftTab === key ? "qm-selected" : "text-muted-foreground qm-hover"
-                  }`}
-                >
-                  {t(labelKey)}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={() => setCraftOpen(false)}
-              data-craft-close="true"
-              aria-label={t("reviewCenter.closeCraft")}
-              className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-          <div className="min-h-0 flex-1">
-            {craftTab === "arc-workbench" && <ArcWorkbench />}
-            {craftTab === "thrill-dashboard" && (
-              <div className="flex h-full min-h-0 flex-col overflow-y-auto">
-                {sixDimScores ? (
-                  <div className="shrink-0 p-4 pb-0">
-                    <SixDimRadarBlock scores={sixDimScores} />
-                  </div>
-                ) : null}
-                <div className="min-h-0 flex-1">
-                  <ThrillDashboard sixDimScores={sixDimScores} />
-                </div>
-              </div>
-            )}
-            {craftTab === "technique-panel" && <TechniquePanel />}
-            {craftTab === "wish-drive" && <WishDrive profile={wishProfile} />}
-            {craftTab === "style-radar" && (
-              <StyleRadarPanel
-                loader={() => (projectPath ? loadStyleRadarInput(projectPath) : Promise.resolve(null))}
-              />
-            )}
-          </div>
-        </aside>
-      )}
+      <ReviewCenterDrawers
+        activeDrawer={activeDrawer}
+        storyboardTab={storyboardTab}
+        craftTab={craftTab}
+        projectPath={projectPath}
+        sixDimScores={sixDimScores}
+        wishProfile={wishProfile}
+        onStoryboardTabChange={setStoryboardTab}
+        onCraftTabChange={setCraftTab}
+        onExpandStoryboard={handleExpandStoryboard}
+        onCloseDrawer={handleCloseDrawer}
+      />
     </div>
   )
 }
@@ -368,9 +335,7 @@ function ReviewStartButton() {
   const cancelReviewRun = useWikiStore((s) => s.cancelReviewRun)
   const isReviewing = reviewRun?.running ?? false
   const canReview = Boolean(project?.path && selectedReviewFilePath) && !isReviewing
-  /** 开始审查的前置读取失败（旧实现只 console.error，界面点下去没任何反应）。 */
   const [reviewError, setReviewError] = useState("")
-  // 批次二·9：点下到 reviewRun.running 之间的空窗也要有反馈（读章节 + 装配六维审查）。
   const [starting, setStarting] = useState(false)
 
   const handleStartReview = useCallback(() => {
@@ -387,15 +352,8 @@ function ReviewStartButton() {
         t,
       }))
       .catch((error) => {
-        // 只 console.error 时点「开始审查」毫无反应；失败必须让用户看到。
-        console.error("[ReviewCenterView] 读取审查章节失败:", error)
-        setReviewError(
-          // F11-3：去掉中文 fallback 兜底（key 中英在位：zh.json/en.json readFailed）。
-          // F13：全宽冒号 → 半宽（en 面零 CJK 标点口径；zh 面渲染等价）。
-          `${t("reviewCenter.readFailed")}: ${
-            toErrorMessage(error)
-          }`,
-        )
+        console.error("[ReviewCenterView] Failed to read chapter for review:", error)
+        setReviewError(`${t("reviewCenter.readFailed")}: ${toErrorMessage(error)}`)
       })
   }, [isReviewing, project?.path, selectedReviewFilePath, t])
 
@@ -430,14 +388,13 @@ function ReviewStartButton() {
         onClick={handleStartReview}
         disabled={!canReview || starting}
         aria-busy={starting || undefined}
-        // F11-3：同文件硬编码收敛（editor/user-r11）：title 走 i18n 键。
         title={selectedReviewFilePath ? undefined : t("reviewCenter.selectChapterFirst")}
       >
         {t("reviewCenter.startReview")}
       </Button>
       {starting ? (
         <p data-testid="review-run-status" role="status" aria-live="polite" className="text-xs text-muted-foreground">
-          {t("reviewCenter.preparingReview", { defaultValue: "正在读取章节并准备审稿…" })}
+          {t("reviewCenter.preparingReview")}
         </p>
       ) : null}
       {!selectedReviewFilePath && project?.path ? (
@@ -449,15 +406,15 @@ function ReviewStartButton() {
         <p data-testid="review-start-error" role="alert" className="text-xs text-destructive">
           {runError}
           {canReview ? (
-            <span className="block">{t("reviewCenter.retryHint", { defaultValue: "可再次点「开始审稿」重试" })}</span>
+            <span className="block">{t("reviewCenter.retryHint")}</span>
           ) : null}
         </p>
       ) : null}
       {done !== null ? (
         <p data-testid="review-run-done" role="status" className="text-xs text-success-foreground">
           {done.count > 0
-            ? t("reviewCenter.reviewDone", { defaultValue: "审稿完成，共 {{count}} 条结果，见下方列表", count: done.count })
-            : t("reviewCenter.reviewDoneEmpty", { defaultValue: "审稿完成，没有发现需要处理的问题" })}
+            ? t("reviewCenter.reviewDone", { count: done.count })
+            : t("reviewCenter.reviewDoneEmpty")}
         </p>
       ) : null}
     </div>

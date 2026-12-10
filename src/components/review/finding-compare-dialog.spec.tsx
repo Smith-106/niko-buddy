@@ -172,7 +172,11 @@ describe("FindingCompareDialog", () => {
     // 初始 loading
     expect(screen.getByText("生成改写中…")).toBeInTheDocument()
 
-    await waitFor(() => expect(screen.getByTestId("diff-original")).toHaveTextContent("原文片段甲"))
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
+    expect(screen.getByTestId("prose-diff-viewer")).toHaveTextContent("原文片段甲")
+    expect(screen.getByTestId("prose-diff-viewer")).toHaveTextContent("替换文本乙")
+    fireEvent.click(screen.getByTestId("finding-diff-mode-monaco"))
+    expect(screen.getByTestId("diff-original")).toHaveTextContent("原文片段甲")
     expect(screen.getByTestId("diff-modified")).toHaveTextContent("替换文本乙")
     expect(mocks.writeFindingRewriteDraft).toHaveBeenCalledWith("/proj", "s1", {
       chapterId: "chapters/ch1.md",
@@ -258,7 +262,7 @@ describe("FindingCompareDialog", () => {
       }),
     )
     const { rerender, unmount } = render(<FindingCompareDialog {...baseProps()} />)
-    await waitFor(() => expect(screen.getByTestId("diff-original")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
     rerender(<FindingCompareDialog {...baseProps()} open={false} />)
     await act(async () => {
       rejectDraft(new Error("late-draft-fail"))
@@ -276,7 +280,7 @@ describe("FindingCompareDialog", () => {
   it("取消按钮 → onClose；拒绝按钮 → rejectFindingRewriteDraft + onReject", async () => {
     const props = baseProps()
     render(<FindingCompareDialog {...props} />)
-    await waitFor(() => expect(screen.getByTestId("diff-original")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
 
     fireEvent.click(screen.getByText("取消"))
     expect(props.onClose).toHaveBeenCalledTimes(1)
@@ -289,9 +293,10 @@ describe("FindingCompareDialog", () => {
   it("接受：门控通过 → 写回章节文件 + acceptFindingRewriteDraft + onAccept（多 edit 时仅首条替换 modifiedText）", async () => {
     const props = baseProps()
     render(<FindingCompareDialog {...props} />)
-    await waitFor(() => expect(screen.getByTestId("diff-original")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
 
-    // 修改 Monaco 文本 → modifiedText 变化
+    // 切至 Monaco 精修编辑 → modifiedText 变化
+    fireEvent.click(screen.getByTestId("finding-diff-mode-monaco"))
     fireEvent.click(screen.getByTestId("diff-modify"))
 
     fireEvent.click(screen.getByText("接受改写"))
@@ -307,15 +312,85 @@ describe("FindingCompareDialog", () => {
     expect(chapterArg).toBe(CHAPTER)
     expect(finalEdits[0].replacementText).toBe("新改写文本")
     expect(finalEdits[1].replacementText).toBe("第二段替换")
-    expect(mocks.reviewChapter).toHaveBeenCalledWith("/proj", CHAPTER, undefined, {}, undefined)
+    expect(mocks.reviewChapter).toHaveBeenCalledWith(
+      "/proj",
+      CHAPTER,
+      1,
+      { llmConfig: props.llmConfig },
+      undefined,
+    )
+  })
+
+  it("接受：TOCTOU 校验检测到门控期间磁盘变更 → 阻断写回不覆写用户编辑", async () => {
+    mocks.readFile
+      .mockResolvedValueOnce(CHAPTER)
+      .mockResolvedValueOnce("## 第一章\n\n用户刚手动保存的新正文。\n")
+    const props = baseProps()
+    render(<FindingCompareDialog {...props} />)
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
+
+    fireEvent.click(screen.getByText("接受改写"))
+    await waitFor(() =>
+      expect(screen.getByText("无法将改写锚点应用到当前章节正文，请检查后重试。")).toBeInTheDocument(),
+    )
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(mocks.acceptFindingRewriteDraft).not.toHaveBeenCalled()
+    expect(props.onAccept).not.toHaveBeenCalled()
+  })
+
+  it("接受：越界 targetPath（CWE-22）→ 阻断读取与写回", async () => {
+    const props = baseProps()
+    props.finding = { ...FINDING, targetPath: "../.niko-buddy/mcp-config.json" }
+    render(<FindingCompareDialog {...props} />)
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
+
+    fireEvent.click(screen.getByText("接受改写"))
+    await waitFor(() =>
+      expect(screen.getByText("读取目标章节最新内容失败，为避免覆盖已取消写回。")).toBeInTheDocument(),
+    )
+    expect(mocks.readFile).not.toHaveBeenCalled()
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(props.onAccept).not.toHaveBeenCalled()
+  })
+
+  it("父组件重渲染传入新 llmConfig 对象引用时不重复调用 LLM 也不清空用户修改", async () => {
+    const props = baseProps()
+    const { rerender } = render(<FindingCompareDialog {...props} />)
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
+    expect(mocks.generateReviewRewriteEdits).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByTestId("finding-diff-mode-monaco"))
+    fireEvent.click(screen.getByTestId("diff-modify"))
+    expect(screen.getByTestId("diff-modified")).toHaveTextContent("新改写文本")
+
+    rerender(
+      <FindingCompareDialog
+        {...props}
+        llmConfig={{ ...props.llmConfig }}
+      />,
+    )
+    expect(mocks.generateReviewRewriteEdits).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId("diff-modified")).toHaveTextContent("新改写文本")
+  })
+
+  it("拒绝：rejectFindingRewriteDraft 抛错时展示错误且不误调 onReject", async () => {
+    mocks.rejectFindingRewriteDraft.mockRejectedValueOnce(new Error("reject-boom"))
+    const props = baseProps()
+    render(<FindingCompareDialog {...props} />)
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
+
+    fireEvent.click(screen.getByText("拒绝"))
+    await waitFor(() => expect(screen.getByText("reject-boom")).toBeInTheDocument())
+    expect(props.onReject).not.toHaveBeenCalled()
   })
 
   it("接受：写回章节文件失败 → errorMsg，不 accept", async () => {
     mocks.writeFileAtomic.mockRejectedValue(new Error("disk full"))
     const props = baseProps()
     render(<FindingCompareDialog {...props} />)
-    await waitFor(() => expect(screen.getByTestId("diff-original")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
 
+    fireEvent.click(screen.getByTestId("finding-diff-mode-monaco"))
     fireEvent.click(screen.getByTestId("diff-modify"))
     fireEvent.click(screen.getByText("接受改写"))
     await waitFor(() => expect(screen.getByText("disk full")).toBeInTheDocument())
@@ -332,11 +407,15 @@ describe("FindingCompareDialog", () => {
     } as never)
     const props = baseProps()
     render(<FindingCompareDialog {...props} />)
-    await waitFor(() => expect(screen.getByTestId("diff-original")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
 
+    fireEvent.click(screen.getByTestId("finding-diff-mode-monaco"))
     fireEvent.click(screen.getByTestId("diff-modify"))
     fireEvent.click(screen.getByText("接受改写"))
-    await waitFor(() => expect(mocks.reviewChapter).not.toHaveBeenCalled())
+    await waitFor(() =>
+      expect(screen.getByText("无法将改写锚点应用到当前章节正文，请检查后重试。")).toBeInTheDocument(),
+    )
+    expect(mocks.reviewChapter).not.toHaveBeenCalled()
     expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
     expect(mocks.acceptFindingRewriteDraft).not.toHaveBeenCalled()
   })
@@ -345,11 +424,14 @@ describe("FindingCompareDialog", () => {
     mocks.readFile.mockRejectedValue(new Error("no such file"))
     const props = baseProps()
     render(<FindingCompareDialog {...props} />)
-    await waitFor(() => expect(screen.getByTestId("diff-original")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
 
+    fireEvent.click(screen.getByTestId("finding-diff-mode-monaco"))
     fireEvent.click(screen.getByTestId("diff-modify"))
     fireEvent.click(screen.getByText("接受改写"))
-    await waitFor(() => expect(screen.getByText("rewrite.readTargetFailed")).toBeInTheDocument())
+    await waitFor(() =>
+      expect(screen.getByText("读取目标章节最新内容失败，为避免覆盖已取消写回。")).toBeInTheDocument(),
+    )
     expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
     expect(mocks.acceptFindingRewriteDraft).not.toHaveBeenCalled()
   })
@@ -361,7 +443,7 @@ describe("FindingCompareDialog", () => {
       { severity: "warning", message: "轻度警告" },
     ] as never)
     render(<FindingCompareDialog {...props} />)
-    await waitFor(() => expect(screen.getByTestId("diff-original")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
 
     fireEvent.click(screen.getByText("接受改写"))
     await waitFor(() => expect(screen.getByText("连续性错误")).toBeInTheDocument())
@@ -375,7 +457,7 @@ describe("FindingCompareDialog", () => {
     const props = baseProps()
     mocks.reviewChapter.mockRejectedValue(new Error("gate-fail"))
     render(<FindingCompareDialog {...props} />)
-    await waitFor(() => expect(screen.getByTestId("diff-original")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
 
     fireEvent.click(screen.getByText("接受改写"))
     await waitFor(() => expect(screen.getByText("gate-fail")).toBeInTheDocument())
@@ -387,7 +469,7 @@ describe("FindingCompareDialog", () => {
     const props = baseProps()
     mocks.reviewChapter.mockRejectedValue("gate-boom")
     render(<FindingCompareDialog {...props} />)
-    await waitFor(() => expect(screen.getByTestId("diff-original")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
 
     fireEvent.click(screen.getByText("接受改写"))
     await waitFor(() => expect(screen.getByText("gate-boom")).toBeInTheDocument())
@@ -403,7 +485,7 @@ describe("FindingCompareDialog", () => {
       }),
     )
     render(<FindingCompareDialog {...props} />)
-    await waitFor(() => expect(screen.getByTestId("diff-original")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
 
     fireEvent.click(screen.getByText("接受改写"))
     const acceptBtn = screen.getByText("门控回检中…") as HTMLButtonElement
@@ -427,7 +509,8 @@ describe("FindingCompareDialog", () => {
       { id: "e1", originalText: undefined as unknown as string, replacementText: "替换文本" },
     ])
     render(<FindingCompareDialog {...baseProps()} />)
-    await waitFor(() => expect(screen.getByTestId("diff-original")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId("finding-diff-mode-monaco"))
     expect(screen.getByTestId("diff-original")).toHaveTextContent("")
     expect(screen.getByTestId("diff-modified")).toHaveTextContent("替换文本")
     expect(mocks.writeFindingRewriteDraft).toHaveBeenCalledWith("/proj", "s1", {
@@ -436,5 +519,65 @@ describe("FindingCompareDialog", () => {
       replacementText: "替换文本",
       findingId: "f1",
     })
+  })
+
+  it("CONFIRM-002: 门控回检进行中关闭/卸载弹窗后，异步 reviewChapter 返回不得覆写磁盘或翻回 accepted", async () => {
+    const props = baseProps()
+    let resolveReview!: (v: unknown) => void
+    mocks.reviewChapter.mockReturnValue(
+      new Promise((resolve) => {
+        resolveReview = resolve
+      }),
+    )
+    const view = render(<FindingCompareDialog {...props} />)
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
+
+    fireEvent.click(screen.getByText("接受改写"))
+    await waitFor(() => expect((screen.getByText("门控回检中…") as HTMLButtonElement).disabled).toBe(true))
+    // 门控期间 Cancel/Reject 禁用且 onOpenChange(false) 被拦截
+    expect((screen.getByText("取消") as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByText("拒绝") as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByTestId("dialog-close"))
+    expect(props.onClose).not.toHaveBeenCalled()
+
+    // 卸载后 reviewChapter 返回：不得写盘、不得 acceptFindingRewriteDraft、不得调用 onAccept
+    view.unmount()
+    await act(async () => {
+      resolveReview([])
+    })
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(mocks.acceptFindingRewriteDraft).not.toHaveBeenCalled()
+    expect(props.onAccept).not.toHaveBeenCalled()
+  })
+
+  it("CONFIRM-002: chapterContent 为空时从磁盘目标路径读取正文生成改写，且草稿写失败时阻断接受", async () => {
+    mocks.readFile.mockResolvedValue("磁盘真实章节：原文片段甲")
+    mocks.writeFindingRewriteDraft.mockRejectedValueOnce(new Error("draft disk full"))
+    const props = { ...baseProps(), chapterContent: "" }
+    render(<FindingCompareDialog {...props} />)
+
+    await waitFor(() => expect(mocks.generateReviewRewriteEdits).toHaveBeenCalled())
+    expect(mocks.readFile).toHaveBeenCalledWith("chapters/ch1.md")
+    expect(mocks.generateReviewRewriteEdits.mock.calls[0]?.[1]).toBe("磁盘真实章节：原文片段甲")
+    await waitFor(() => expect(screen.getByText("draft disk full")).toBeInTheDocument())
+    expect((screen.getByText("接受改写") as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it("FINAL-002: 切换 finding 重新生成期间立即清空旧 edits 并禁用接受按钮", async () => {
+    const props = baseProps()
+    const view = render(<FindingCompareDialog {...props} />)
+    await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
+    expect((screen.getByText("接受改写") as HTMLButtonElement).disabled).toBe(false)
+
+    // 切换到新 finding，令新生成挂起
+    mocks.generateReviewRewriteEdits.mockReturnValueOnce(new Promise(() => {}))
+    view.rerender(
+      <FindingCompareDialog
+        {...props}
+        finding={{ ...props.finding, id: "f2", targetPath: "chapters/ch2.md" }}
+      />,
+    )
+    expect((screen.getByText("接受改写") as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByTestId("prose-diff-viewer")).not.toBeInTheDocument()
   })
 })

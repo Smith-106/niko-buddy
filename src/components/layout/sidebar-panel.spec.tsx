@@ -800,7 +800,8 @@ describe("SidebarPanel 知识模式（章节）", () => {
     mocks.countChapterBodyWords.mockReturnValue(1234)
     renderSidebar()
     await waitFor(() => expect(screen.getByText("total:1234")).toBeInTheDocument())
-    expect(screen.getByText("章节")).toBeInTheDocument()
+    expect(screen.getAllByText("章节").length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByTestId("sidebar-quick-bridges")).toBeInTheDocument()
     expect(screen.getByTestId("kt-filter")).toHaveTextContent("chapter")
     expect(screen.getByTestId("raw-sources")).toBeInTheDocument()
 
@@ -2031,13 +2032,16 @@ describe("SidebarPanel 创建流程", () => {
     expect(screen.getByTestId("kt-filter")).toHaveTextContent("chapter")
   })
 
-  it("模式推断：从大纲页切到无专属面板的视图时回到章节树，不残留大纲面板", () => {
+  it("模式推断：从大纲页切到收起侧栏的独立视图时自动收起，切回正文页时回到章节树且不残留大纲面板", () => {
     const { setState } = renderSidebar({ activeView: "sources", selectedFile: null })
     expect(screen.getByTestId("kt-filter")).toHaveTextContent("outline")
     setState({ activeView: "canonEditor", selectedFile: null })
-    expect(screen.getByTestId("kt-filter")).toHaveTextContent("chapter")
+    expect(screen.queryByTestId("kt-filter")).not.toBeInTheDocument()
     setState({ activeView: "sources", selectedFile: "/p/mybook/wiki/outlines/a.md" })
+    expect(screen.getByTestId("kt-filter")).toHaveTextContent("outline")
     setState({ activeView: "exportCenter", selectedFile: "/p/mybook/wiki/outlines/a.md" })
+    expect(screen.queryByTestId("kt-filter")).not.toBeInTheDocument()
+    setState({ activeView: "wiki", selectedFile: "/p/mybook/wiki/outlines/a.md" })
     expect(screen.getByTestId("kt-filter")).toHaveTextContent("chapter")
   })
 

@@ -25,7 +25,7 @@ import {
   waitFor,
 } from "@/test-helpers/component-test-utils"
 import type { DisplayMessage } from "@/stores/chat-store"
-import { ChatMessage, StreamingMessage, __resetCitedImageCacheForTests } from "./chat-message"
+import { ChatMessage, StreamingMessage, __resetCitedImageCacheForTests, splitStreamingMarkdown } from "./chat-message"
 import { readManagedDeepChapterDraftMessage } from "./chat-message-content"
 import { appendContextUsageMarker, appendManagedDeepChapterDraftMarker } from "./chat-message-markers"
 import { getDeepChapterToggleButtonClass } from "./chat-panel"
@@ -42,6 +42,7 @@ vi.mock("react-markdown", async () => {
     ...actual,
     default: (props: any) => {
       const text = String(props.children ?? "")
+      mocks.markdownRenderCalls.push(text)
       // P0 robustness: simulate a rehype-katex render throw for malformed LaTeX so the
       // ErrorBoundary fallback path is exercised deterministically. Real rehype-katex 7
       // usually renders a katex-error span instead of throwing, but KaTeX internals /
@@ -104,6 +105,9 @@ const mocks = vi.hoisted(() => {
     applyFileEdits: vi.fn<(_projectPath: string, edits: Array<{ filePath: string }>) => Promise<Array<{ filePath: string; success: boolean }>>>(async (_projectPath: string, edits: Array<{ filePath: string }>) =>
       edits.map((e) => ({ filePath: e.filePath, success: true })),
     ),
+    undoFileEdit: vi.fn<(_result: { filePath: string; success: boolean }, _projectPath: string) => Promise<boolean>>(async () => true),
+    markdownRenderCalls: [] as string[],
+    fileEditPreviewPropsLog: [] as Array<{ onApply: unknown; onUndo: unknown; onDismiss: unknown }>,
     getLastQueryPages: vi.fn<() => Array<{ title: string; path: string }>>(() => []),
     canContinueUnfinishedDeepChapter: vi.fn<(content: string) => boolean>((content: string) =>
       /深度生成章节失败|继续未完成失败|已停止生成|deep chapter generation failed|continue unfinished failed|stopped generating/i.test(content) &&
@@ -161,7 +165,7 @@ vi.mock("@/lib/project-refresh", async (importOriginal) => {
 vi.mock("@/lib/novel/agent-tools", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/agent-tools")>()
   return {
-    ...actual, applyFileEdits: mocks.applyFileEdits 
+    ...actual, applyFileEdits: mocks.applyFileEdits, undoFileEdit: mocks.undoFileEdit,
   }
 })
 vi.mock("@/components/chat/chat-shared", () => ({ getLastQueryPages: mocks.getLastQueryPages }))
@@ -176,19 +180,28 @@ vi.mock("@/components/mermaid-diagram", () => ({
   unwrapMermaidPre: mocks.unwrapMermaidPre,
 }))
 vi.mock("@/components/chat/file-edit-preview", () => ({
-  FileEditPreview: ({ edits, onApply, onDismiss, applied, results }: any) => (
-    <div data-testid="file-edit-preview">
-      <button data-testid="file-edit-apply" onClick={() => onApply(edits)}>
-        apply
-      </button>
-      <button data-testid="file-edit-dismiss" onClick={onDismiss}>
-        dismiss
-      </button>
-      <span data-testid="file-edit-count">{edits.length}</span>
-      <span data-testid="file-edit-applied">{String(!!applied)}</span>
-      <span data-testid="file-edit-result-count">{String(results?.length ?? 0)}</span>
-    </div>
-  ),
+  FileEditPreview: ({ edits, onApply, onUndo, onDismiss, applied, results }: any) => {
+    mocks.fileEditPreviewPropsLog.push({ onApply, onUndo, onDismiss })
+    return (
+      <div data-testid="file-edit-preview">
+        <button data-testid="file-edit-apply" onClick={() => onApply(edits)}>
+          apply
+        </button>
+        <button
+          data-testid="file-edit-undo"
+          onClick={() => onUndo?.(results?.[0] ?? { filePath: edits[0]?.filePath ?? "", success: true })}
+        >
+          undo
+        </button>
+        <button data-testid="file-edit-dismiss" onClick={onDismiss}>
+          dismiss
+        </button>
+        <span data-testid="file-edit-count">{edits.length}</span>
+        <span data-testid="file-edit-applied">{String(!!applied)}</span>
+        <span data-testid="file-edit-result-count">{String(results?.length ?? 0)}</span>
+      </div>
+    )
+  },
 }))
 
 // 注意：agent-parser 保持真实实现（AgentAwareContent 的 <file_edit> 解析依赖它）。
@@ -221,6 +234,9 @@ function resetMocks(): void {
   mocks.findRawSourceForImage.mockResolvedValue(null)
   mocks.getLastQueryPages.mockReturnValue([])
   mocks.unwrapMermaidPre.mockReturnValue(null)
+  mocks.undoFileEdit.mockResolvedValue(true)
+  mocks.markdownRenderCalls.length = 0
+  mocks.fileEditPreviewPropsLog.length = 0
   setupDomGlobals()
 }
 
@@ -341,7 +357,7 @@ describe("deep chapter unfinished continuation action", () => {
     expect(source).toContain("contextPackToPrompt")
     expect(source).toContain('addMessage("user", "继续未完成")')
     expect(source).toContain("resolveNovelModel")
-    expect(source).toContain("onContinueUnfinished={isLastAssistant ? () => handleContinueUnfinished(msg) : undefined}")
+    expect(source).toContain("onContinueUnfinished={isLastAssistant ? handleContinueLastUnfinished : undefined}")
   })
 
   it("binds continue-unfinished to the assistant message conversation instead of the active tab", () => {
@@ -2069,5 +2085,353 @@ describe("TASK-021 chat-message uncovered lines", () => {
     // 的效果无法从 DOM 观察，能验的只有「全程无 React 报错 / 无未处理拒绝」。
     expect(errorSpy).not.toHaveBeenCalled()
     errorSpy.mockRestore()
+  })
+})
+
+describe("TC-WIP-01 FileEditPreview 回调稳定与 StreamingMessage 段落前缀拆分", () => {
+  const EDIT_CONTENT_A =
+    "回答文本 A\n<file_edit path=\"wiki/chapters/c1.md\">\n<search>\nold text\n</search>\n<replace>\nnew text\n</replace>\n</file_edit>"
+  const EDIT_CONTENT_B =
+    "回答文本 B\n<file_edit path=\"wiki/chapters/c1.md\">\n<search>\nold text\n</search>\n<replace>\nnew text\n</replace>\n</file_edit>"
+
+  beforeEach(() => {
+    resetMocks()
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it("AgentAwareContent 在同 projectPath 重渲染时保持 onApply/onUndo/onDismiss 引用稳定，且支持 undo 成功与失败分支", async () => {
+    mocks.wikiState.project = { id: "p1", name: "P", path: "/p" }
+    const view = render(<ChatMessage message={createAssistantMessage(EDIT_CONTENT_A)} projectPath="/p" />)
+    expect(mocks.fileEditPreviewPropsLog).toHaveLength(1)
+    const first = mocks.fileEditPreviewPropsLog[0]
+
+    // 触发 AgentAwareContent 重渲染（同 projectPath，不同文本），三个回调引用应严格相等
+    view.rerender(<ChatMessage message={createAssistantMessage(EDIT_CONTENT_B)} projectPath="/p" />)
+    expect(mocks.fileEditPreviewPropsLog).toHaveLength(2)
+    const second = mocks.fileEditPreviewPropsLog[1]
+    expect(second.onApply).toBe(first.onApply)
+    expect(second.onUndo).toBe(first.onUndo)
+    expect(second.onDismiss).toBe(first.onDismiss)
+
+    // 点击应用触发状态更新，三个回调引用依然严格相等
+    fireEvent.click(screen.getByTestId("file-edit-apply"))
+    await waitFor(() => expect(screen.getByTestId("file-edit-applied").textContent).toBe("true"))
+    const afterApply = mocks.fileEditPreviewPropsLog[mocks.fileEditPreviewPropsLog.length - 1]
+    expect(afterApply.onApply).toBe(first.onApply)
+    expect(afterApply.onUndo).toBe(first.onUndo)
+    expect(afterApply.onDismiss).toBe(first.onDismiss)
+
+    // undo 成功：调用 undoFileEdit 并刷新项目状态
+    mocks.refreshProjectState.mockClear()
+    mocks.undoFileEdit.mockResolvedValueOnce(true)
+    fireEvent.click(screen.getByTestId("file-edit-undo"))
+    await waitFor(() => expect(mocks.undoFileEdit).toHaveBeenCalledTimes(1))
+    expect(mocks.undoFileEdit).toHaveBeenCalledWith({ filePath: "wiki/chapters/c1.md", success: true }, "/p")
+    await waitFor(() => expect(mocks.refreshProjectState).toHaveBeenCalledWith("/p"))
+
+    // undo 返回 false：不重复刷新项目状态
+    mocks.refreshProjectState.mockClear()
+    mocks.undoFileEdit.mockResolvedValueOnce(false)
+    fireEvent.click(screen.getByTestId("file-edit-undo"))
+    await waitFor(() => expect(mocks.undoFileEdit).toHaveBeenCalledTimes(2))
+    expect(mocks.refreshProjectState).not.toHaveBeenCalled()
+
+    // projectPath 变更时 onApply/onUndo 更新绑定，onDismiss 仍保持稳定引用
+    view.rerender(<ChatMessage message={createAssistantMessage(EDIT_CONTENT_B)} projectPath="/p2" />)
+    const afterProjectChange = mocks.fileEditPreviewPropsLog[mocks.fileEditPreviewPropsLog.length - 1]
+    expect(afterProjectChange.onApply).not.toBe(first.onApply)
+    expect(afterProjectChange.onUndo).not.toBe(first.onUndo)
+    expect(afterProjectChange.onDismiss).toBe(first.onDismiss)
+  })
+
+  it("splitStreamingMarkdown 基础段落、CRLF、多空行、单换行与缩进半行边界", () => {
+    expect(splitStreamingMarkdown("单段无换行")).toEqual({ stablePrefix: "", activeTail: "单段无换行" })
+    expect(splitStreamingMarkdown("第一段\n第二行")).toEqual({ stablePrefix: "", activeTail: "第一段\n第二行" })
+    expect(splitStreamingMarkdown("第一段\n")).toEqual({ stablePrefix: "", activeTail: "第一段\n" })
+    expect(splitStreamingMarkdown("第一段\n   ")).toEqual({ stablePrefix: "", activeTail: "第一段\n   " })
+    expect(splitStreamingMarkdown("\n\n前导空行")).toEqual({ stablePrefix: "", activeTail: "\n\n前导空行" })
+    expect(splitStreamingMarkdown("第一段\n\n第二段")).toEqual({ stablePrefix: "第一段", activeTail: "第二段" })
+    expect(splitStreamingMarkdown("第一段\r\n\r\n第二段\r\n\r\n第三段")).toEqual({
+      stablePrefix: "第一段\r\n\r\n第二段",
+      activeTail: "第三段",
+    })
+    expect(splitStreamingMarkdown("第一段\n\n\n第二段")).toEqual({ stablePrefix: "第一段", activeTail: "第二段" })
+  })
+
+  it("splitStreamingMarkdown 不在未闭合代码块（``` 与 ~~~ 与四反引号嵌套）内部拆分", () => {
+    const openBacktick = "前文\n\n```ts\nconst a = 1\n\nconst b = 2"
+    expect(splitStreamingMarkdown(openBacktick)).toEqual({
+      stablePrefix: "前文",
+      activeTail: "```ts\nconst a = 1\n\nconst b = 2",
+    })
+
+    const closedBacktick = "前文\n\n```ts\nconst a = 1\n\nconst b = 2\n```\n\n后文"
+    expect(splitStreamingMarkdown(closedBacktick)).toEqual({
+      stablePrefix: "前文\n\n```ts\nconst a = 1\n\nconst b = 2\n```",
+      activeTail: "后文",
+    })
+
+    const openTilde = "前文\n\n~~~py\nx = 1\n\ny = 2"
+    expect(splitStreamingMarkdown(openTilde)).toEqual({
+      stablePrefix: "前文",
+      activeTail: "~~~py\nx = 1\n\ny = 2",
+    })
+
+    const closedTilde = "~~~py\nx = 1\n\ny = 2\n~~~\n\n后续段落"
+    expect(splitStreamingMarkdown(closedTilde)).toEqual({
+      stablePrefix: "~~~py\nx = 1\n\ny = 2\n~~~",
+      activeTail: "后续段落",
+    })
+
+    const nestedFourTicks = "````md\n```\ncode\n\ninner\n```\n\nstill inside"
+    expect(splitStreamingMarkdown(nestedFourTicks)).toEqual({
+      stablePrefix: "",
+      activeTail: nestedFourTicks,
+    })
+
+    // 行内三反引号不是围栏代码块
+    expect(splitStreamingMarkdown("行内 ```code``` 示例\n\n下一段")).toEqual({
+      stablePrefix: "行内 ```code``` 示例",
+      activeTail: "下一段",
+    })
+  })
+
+  it("splitStreamingMarkdown 不在未闭合 KaTeX $$ 与 \\begin{...} 块内部拆分", () => {
+    const openDollar = "前文\n\n$$\na = 1\n\nb = 2"
+    expect(splitStreamingMarkdown(openDollar)).toEqual({
+      stablePrefix: "前文",
+      activeTail: "$$\na = 1\n\nb = 2",
+    })
+
+    const closedDollar = "$$\na = 1\n\nb = 2\n$$\n\n后文"
+    expect(splitStreamingMarkdown(closedDollar)).toEqual({
+      stablePrefix: "$$\na = 1\n\nb = 2\n$$",
+      activeTail: "后文",
+    })
+
+    // 单行 $$...$$、转义 \$$、行内代码 `$$` 不应锁死 math 状态
+    expect(splitStreamingMarkdown("公式 $$E=mc^2$$\n\n后文")).toEqual({
+      stablePrefix: "公式 $$E=mc^2$$",
+      activeTail: "后文",
+    })
+    expect(splitStreamingMarkdown("转义 \\$$ 符号\n\n后文")).toEqual({
+      stablePrefix: "转义 \\$$ 符号",
+      activeTail: "后文",
+    })
+    expect(splitStreamingMarkdown("使用 `$$` 写法\n\n后文")).toEqual({
+      stablePrefix: "使用 `$$` 写法",
+      activeTail: "后文",
+    })
+
+    const openLatexEnv = "\\begin{align}\nx &= 1\n\ny &= 2"
+    expect(splitStreamingMarkdown(openLatexEnv)).toEqual({
+      stablePrefix: "",
+      activeTail: openLatexEnv,
+    })
+
+    const closedLatexEnv = "\\begin{align}\nx &= 1\n\ny &= 2\n\\end{align}\n\n后文"
+    expect(splitStreamingMarkdown(closedLatexEnv)).toEqual({
+      stablePrefix: "\\begin{align}\nx &= 1\n\ny &= 2\n\\end{align}",
+      activeTail: "后文",
+    })
+  })
+
+  it("splitStreamingMarkdown 不在未闭合 <think>/<thinking> 标签内部拆分且隔离内部围栏/公式", () => {
+    const openThink = "<think>\n思考第一段\n\n思考第二段"
+    expect(splitStreamingMarkdown(openThink)).toEqual({
+      stablePrefix: "",
+      activeTail: openThink,
+    })
+
+    const openThinking = "<thinking>\n思考一\n\n思考二"
+    expect(splitStreamingMarkdown(openThinking)).toEqual({
+      stablePrefix: "",
+      activeTail: openThinking,
+    })
+
+    // think 内部即使有未闭合代码块或 $$，闭合 </think> 后不应污染正文拆分
+    const closedThinkWithUnclosedFence = "<think>\n```ts\n未闭合\n$$\n</think>\n\n正文一\n\n正文二"
+    expect(splitStreamingMarkdown(closedThinkWithUnclosedFence)).toEqual({
+      stablePrefix: "<think>\n```ts\n未闭合\n$$\n</think>\n\n正文一",
+      activeTail: "正文二",
+    })
+
+    const singleLineThinkWithMath = "<think>草稿 $$ 未配对</think>\n\n正文一\n\n正文二"
+    expect(splitStreamingMarkdown(singleLineThinkWithMath)).toEqual({
+      stablePrefix: "<think>草稿 $$ 未配对</think>\n\n正文一",
+      activeTail: "正文二",
+    })
+
+    // 代码块和行内代码中的 <think> 不应触发 think 状态
+    expect(splitStreamingMarkdown("```xml\n<think>\n```\n\n正文二")).toEqual({
+      stablePrefix: "```xml\n<think>\n```",
+      activeTail: "正文二",
+    })
+    expect(splitStreamingMarkdown("说明 `<think>` 标签\n\n正文二")).toEqual({
+      stablePrefix: "说明 `<think>` 标签",
+      activeTail: "正文二",
+    })
+  })
+
+  it("splitStreamingMarkdown 保持流式 Markdown 表格完整，闭合后整体并入 stablePrefix", () => {
+    const streamingTable = "说明段落\n\n| 列A | 列B |\n| --- | --- |\n| 1 | 2 |\n| 3 |"
+    expect(splitStreamingMarkdown(streamingTable)).toEqual({
+      stablePrefix: "说明段落",
+      activeTail: "| 列A | 列B |\n| --- | --- |\n| 1 | 2 |\n| 3 |",
+    })
+
+    const completedTable = "说明段落\n\n| 列A | 列B |\n| --- | --- |\n| 1 | 2 |\n\n后续总结"
+    expect(splitStreamingMarkdown(completedTable)).toEqual({
+      stablePrefix: "说明段落\n\n| 列A | 列B |\n| --- | --- |\n| 1 | 2 |",
+      activeTail: "后续总结",
+    })
+  })
+
+  it("StreamingMessage 在流式增量更新 activeTail 时跳过已闭合 stablePrefix 的 ReactMarkdown 重解析", () => {
+    const view = render(<StreamingMessage content={"第一段完整内容。\n\n第二段流"} />)
+    expect(screen.getByText("第一段完整内容。")).toBeInTheDocument()
+    expect(screen.getByText("第二段流")).toBeInTheDocument()
+    expect(mocks.markdownRenderCalls).toEqual(["第一段完整内容。", "第二段流"])
+
+    mocks.markdownRenderCalls.length = 0
+    view.rerender(<StreamingMessage content={"第一段完整内容。\n\n第二段流式输出中"} />)
+    expect(screen.getByText("第一段完整内容。")).toBeInTheDocument()
+    expect(screen.getByText("第二段流式输出中")).toBeInTheDocument()
+    // 仅 activeTail 重新解析，stablePrefix 完全命中 React.memo
+    expect(mocks.markdownRenderCalls).toEqual(["第二段流式输出中"])
+
+    mocks.markdownRenderCalls.length = 0
+    view.rerender(<StreamingMessage content={"第一段完整内容。\n\n第二段流式输出完成。"} />)
+    expect(mocks.markdownRenderCalls).toEqual(["第二段流式输出完成。"])
+  })
+
+  it("StreamingMessage 在代码块、表格与 KaTeX 流式输入中渲染正确且不破坏语法结构", () => {
+    const { container, rerender } = render(
+      <StreamingMessage content={"前文段落\n\n```ts\nconst x = 1\n\nconst y = 2"} />,
+    )
+    expect(screen.getByText("前文段落")).toBeInTheDocument()
+    expect(container.querySelector("code")?.textContent).toContain("const y = 2")
+
+    // 代码块闭合 + 表格 + KaTeX 块
+    rerender(
+      <StreamingMessage
+        content={"前文段落\n\n```ts\nconst x = 1\n\nconst y = 2\n```\n\n| H1 | H2 |\n|---|---|\n| A | B |\n\n$$\nx^2\n$$"}
+      />,
+    )
+    expect(container.querySelector("table")).not.toBeNull()
+    expect(container.querySelector(".katex")).not.toBeNull()
+  })
+
+  it("REV-042：splitStreamingMarkdown 不在多行 HTML 注释内部空行拆分，且支持同行多注释与代码围栏隔离", () => {
+    // 未闭合多行注释含空行：禁止在内部空行拆分，整体保留在 activeTail
+    const openComment = "前文段落\n\n<!--\n隐藏元数据第一段\n\n隐藏元数据第二段"
+    expect(splitStreamingMarkdown(openComment)).toEqual({
+      stablePrefix: "前文段落",
+      activeTail: "<!--\n隐藏元数据第一段\n\n隐藏元数据第二段",
+    })
+
+    // 闭合后无后续空行：仍整体保留在 activeTail，不将 <!-- 与 --> 拆裂到两段
+    const justClosedComment = "前文段落\n\n<!--\n隐藏元数据第一段\n\n隐藏元数据第二段\n-->"
+    expect(splitStreamingMarkdown(justClosedComment)).toEqual({
+      stablePrefix: "前文段落",
+      activeTail: "<!--\n隐藏元数据第一段\n\n隐藏元数据第二段\n-->",
+    })
+
+    // 闭合后出现空行与后文：完整注释整体并入 stablePrefix
+    const closedWithFollowing = "前文段落\n\n<!--\n隐藏元数据第一段\n\n隐藏元数据第二段\n-->\n\n后文段落"
+    expect(splitStreamingMarkdown(closedWithFollowing)).toEqual({
+      stablePrefix: "前文段落\n\n<!--\n隐藏元数据第一段\n\n隐藏元数据第二段\n-->",
+      activeTail: "后文段落",
+    })
+
+    // 同行多注释：<!-- a --> text <!-- b 结束后仍处于注释中，内部空行不可拆分
+    const multiSameLineOpen = "前文\n\n<!-- a --> text <!-- b\n\n隐藏行\n-->\n\n后文"
+    expect(splitStreamingMarkdown("前文\n\n<!-- a --> text <!-- b\n\n隐藏行")).toEqual({
+      stablePrefix: "前文",
+      activeTail: "<!-- a --> text <!-- b\n\n隐藏行",
+    })
+    expect(splitStreamingMarkdown(multiSameLineOpen)).toEqual({
+      stablePrefix: "前文\n\n<!-- a --> text <!-- b\n\n隐藏行\n-->",
+      activeTail: "后文",
+    })
+
+    // 同行多个已闭合注释：恢复非注释状态，后续空行可正常拆分
+    expect(splitStreamingMarkdown("<!-- a --> 可见 <!-- b -->\n\n下一段")).toEqual({
+      stablePrefix: "<!-- a --> 可见 <!-- b -->",
+      activeTail: "下一段",
+    })
+
+    // 代码围栏与行内代码内的 <!-- 不得触发注释态
+    expect(splitStreamingMarkdown("```html\n<!-- unclosed\n```\n\n下一段")).toEqual({
+      stablePrefix: "```html\n<!-- unclosed\n```",
+      activeTail: "下一段",
+    })
+    expect(splitStreamingMarkdown("说明 `<!--` 语法\n\n下一段")).toEqual({
+      stablePrefix: "说明 `<!--` 语法",
+      activeTail: "下一段",
+    })
+
+    // 注释内部的未闭合代码围栏与 $$ 不得污染注释外的拆分
+    expect(splitStreamingMarkdown("<!--\n```ts\n$$\n\n-->\n\n正文一\n\n正文二")).toEqual({
+      stablePrefix: "<!--\n```ts\n$$\n\n-->\n\n正文一",
+      activeTail: "正文二",
+    })
+  })
+
+  it("REV-042：StreamingMessage 流式渲染含空行的多行 HTML 注释时不泄漏 <!-- 或隐藏正文", () => {
+    // 未闭合阶段：内部空行不会把注释前半段冻结进 stablePrefix，整个注释留在 activeTail 等待闭合
+    const { container, rerender } = render(
+      <StreamingMessage content={"可见前文\n\n<!--\n绝不可见的秘密段落一\n\n绝不可见的秘密段落二"} />,
+    )
+    expect(container.textContent).toContain("可见前文")
+    expect(mocks.markdownRenderCalls[0]).toBe("可见前文")
+
+    // 注释闭合但尚未出现后文：完整多行注释留在单个 activeTail 内被一次性剥离，无任何泄漏
+    rerender(
+      <StreamingMessage content={"可见前文\n\n<!--\n绝不可见的秘密段落一\n\n绝不可见的秘密段落二\n-->"} />,
+    )
+    expect(container.textContent).toContain("可见前文")
+    expect(container.textContent).not.toContain("<!--")
+    expect(container.textContent).not.toContain("-->")
+    expect(container.textContent).not.toContain("绝不可见的秘密段落一")
+    expect(container.textContent).not.toContain("绝不可见的秘密段落二")
+
+    // 注释闭合后继续流式输出后文：完整注释整体归入 stablePrefix 并被完整剥离
+    rerender(
+      <StreamingMessage content={"可见前文\n\n<!--\n绝不可见的秘密段落一\n\n绝不可见的秘密段落二\n-->\n\n可见后文"} />,
+    )
+    expect(container.textContent).toContain("可见前文")
+    expect(container.textContent).toContain("可见后文")
+    expect(container.textContent).not.toContain("<!--")
+    expect(container.textContent).not.toContain("-->")
+    expect(container.textContent).not.toContain("绝不可见的秘密段落一")
+    expect(container.textContent).not.toContain("绝不可见的秘密段落二")
+  })
+
+  it("CONFIRM-003：splitStreamingMarkdown 正确处理 <think> 内 <!--、</think> 同行续接 <!--、$$ 内 <!-- 与自闭合 <!-->/<!--->", () => {
+    // 1. <think> 首行含未闭合 <!-- 不得污染注释态或吞掉 </think>
+    expect(splitStreamingMarkdown("<think>草稿 <!-- 未闭合</think>\n\n正文一\n\n正文二")).toEqual({
+      stablePrefix: "<think>草稿 <!-- 未闭合</think>\n\n正文一",
+      activeTail: "正文二",
+    })
+    // 2. </think> 闭合行同行续接 <!-- 不得在注释内部空行拆分
+    expect(splitStreamingMarkdown("<think>\n思考\n</think> <!--\n秘密一\n\n秘密二\n-->\n\n正文")).toEqual({
+      stablePrefix: "<think>\n思考\n</think> <!--\n秘密一\n\n秘密二\n-->",
+      activeTail: "正文",
+    })
+    // 3. $$ 数学块内出现 <!-- 不得锁死 inMath / inHtmlComment
+    expect(splitStreamingMarkdown("$$\nx <!-- y\n$$\n\n正文一\n\n正文二")).toEqual({
+      stablePrefix: "$$\nx <!-- y\n$$\n\n正文一",
+      activeTail: "正文二",
+    })
+    // 4. 自闭合空注释 <!--> / <!---> 不得进入未闭合注释态
+    expect(splitStreamingMarkdown("前文 <!--> <!--->\n\n后文")).toEqual({
+      stablePrefix: "前文 <!--> <!--->",
+      activeTail: "后文",
+    })
   })
 })

@@ -33,6 +33,10 @@ vi.mock("./character-aura-view", () => ({
   CharacterAuraView: (props: { hideSidebar?: boolean }) => <div data-testid="character-aura-view">{`hideSidebar:${String(props.hideSidebar)}`}</div>,
 }))
 
+vi.mock("./soul-character-workstation", () => ({
+  SoulCharacterWorkstation: () => <div data-testid="soul-character-workstation" />,
+}))
+
 import { SoulView } from "./soul-view"
 
 afterEach(() => cleanup())
@@ -64,5 +68,12 @@ describe("SoulView", () => {
     wiki.state.selectedSoulTab = "character"
     render(<SoulView />)
     expect(screen.getByTestId("character-aura-view")).toHaveTextContent("hideSidebar:true")
+  })
+
+  it("renders SoulCharacterWorkstation when selectedSoulTab is workstation", () => {
+    wiki.state.selectedSoulId = "aura-1"
+    wiki.state.selectedSoulTab = "workstation"
+    render(<SoulView />)
+    expect(screen.getByTestId("soul-character-workstation")).toBeInTheDocument()
   })
 })

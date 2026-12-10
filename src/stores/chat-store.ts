@@ -4,6 +4,7 @@
 
 import { create } from "zustand"
 import type { ChatMessage } from "@/lib/llm-client"
+import type { ContextPack } from "@/lib/novel/context"
 import i18n from "@/i18n"
 
 /** A persisted conversation record with metadata and UI state. */
@@ -36,6 +37,8 @@ export interface DisplayMessage {
 /** Internal state shape for the chat store. */
 interface ChatState {
   conversations: Conversation[]
+  /** Sidecar O(1) draft map keyed by conversation ID (synced with conversations[i].inputDraft). */
+  inputDraftsById: Record<string, string>
   activeConversationId: string | null
   messages: DisplayMessage[]
   /** Per-conversation streaming content buffer, keyed by conversation ID. */
@@ -43,6 +46,7 @@ interface ChatState {
   mode: "chat" | "ingest"
   ingestSource: string | null
   maxHistoryMessages: number
+  lastContextPack: ContextPack | null
 
   // Conversation management
   createConversation: () => string
@@ -68,6 +72,7 @@ interface ChatState {
   clearStreaming: (conversationId: string) => void
   setMode: (mode: ChatState["mode"]) => void
   setIngestSource: (path: string | null) => void
+  setLastContextPack: (pack: ContextPack | null) => void
   clearMessages: () => void
   setMaxHistoryMessages: (n: number) => void
   removeLastAssistantMessage: () => void  // for regenerate: remove last assistant reply
@@ -198,12 +203,14 @@ function scheduleStreamFlush(): void {
  */
 export const useChatStore = create<ChatState>((set, get) => ({
   conversations: [],
+  inputDraftsById: {},
   activeConversationId: null,
   messages: [],
   streamingContents: {},
   mode: "chat",
   ingestSource: null,
   maxHistoryMessages: 20,
+  lastContextPack: null,
 
   createConversation: () => {
     const convId = makeConversationId()
@@ -218,6 +225,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
     set((prev) => ({
       conversations: [newConv, ...prev.conversations],
+      inputDraftsById: { ...prev.inputDraftsById, [convId]: "" },
       activeConversationId: convId,
     }))
     return convId
@@ -233,6 +241,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           : prev.activeConversationId
       return {
         conversations: remaining,
+        inputDraftsById: withoutKey(prev.inputDraftsById, convId),
         messages: prev.messages.filter((m) => m.conversationId !== convId),
         activeConversationId: newActiveId,
         streamingContents: withoutKey(prev.streamingContents, convId),
@@ -257,11 +266,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
     })),
 
   setConversationInputDraft: (convId, draft) =>
-    set((prev) => ({
-      conversations: prev.conversations.map((c) =>
-        c.id === convId ? { ...c, inputDraft: draft } : c
-      ),
-    })),
+    set((prev) => {
+      const idx = prev.conversations.findIndex((c) => c.id === convId)
+      if (idx === -1) return prev
+      const target = prev.conversations[idx]!
+      const prevDraft = target.inputDraft ?? ""
+      if (prevDraft === draft && prev.inputDraftsById[convId] === draft) {
+        return prev
+      }
+      const nextConversations = prev.conversations.slice()
+      nextConversations[idx] = { ...target, inputDraft: draft }
+      return {
+        conversations: nextConversations,
+        inputDraftsById: prev.inputDraftsById[convId] === draft
+          ? prev.inputDraftsById
+          : { ...prev.inputDraftsById, [convId]: draft },
+      }
+    }),
 
   addMessage: (role, content) =>
     set((prev) => {
@@ -300,7 +321,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }),
 
   setMessages: (messages) => set({ messages }),
-  setConversations: (conversations) => set({ conversations }),
+  setConversations: (conversations) =>
+    set((prev) => {
+      const nextDrafts: Record<string, string> = {}
+      for (const conv of conversations) {
+        nextDrafts[conv.id] = conv.inputDraft ?? ""
+      }
+      return {
+        conversations,
+        inputDraftsById: nextDrafts,
+        lastContextPack: conversations.length === 0 ? null : prev.lastContextPack,
+      }
+    }),
 
   startStreaming: (conversationId) => {
     dropPendingStreamTokens(conversationId)
@@ -368,12 +400,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setMode: (mode) => set({ mode }),
   setIngestSource: (source) => set({ ingestSource: source }),
+  setLastContextPack: (pack) => set({ lastContextPack: pack }),
 
   clearMessages: () =>
     set((prev) => ({
       messages: prev.messages.filter(
         (m) => m.conversationId !== prev.activeConversationId
       ),
+      lastContextPack: null,
     })),
 
   setMaxHistoryMessages: (limit) => set({ maxHistoryMessages: limit }),

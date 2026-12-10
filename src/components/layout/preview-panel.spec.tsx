@@ -1437,6 +1437,7 @@ describe("PreviewPanel 一键排版与去AI味", () => {
   it("一键排版 → 格式化写入 + bumpDataVersion", async () => {
     chapterSetup()
     const { cleanup } = await renderPanel()
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("一键排版"))
     await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalled())
     expect(mocks.state.bumpDataVersion).toHaveBeenCalled()
@@ -1448,6 +1449,7 @@ describe("PreviewPanel 一键排版与去AI味", () => {
     chapterSetup()
     mocks.writeFileAtomic.mockRejectedValue(new Error("fmt-fail"))
     const { cleanup } = await renderPanel()
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("一键排版"))
     await waitFor(() => expect(errSpy).toHaveBeenCalled())
     expect(String(errSpy.mock.calls[0][0])).toContain("格式化写作内容失败")
@@ -2013,6 +2015,7 @@ describe("PreviewPanel 一键排版与去AI味", () => {
   it("批量去AI味：点击 → runDeAiBatch + 对话框打开 + 完成后刷新章节列表", async () => {
     chapterSetup()
     const { cleanup } = await renderPanel()
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("批量去AI味"))
     await waitFor(() => expect(mocks.runDeAiBatch).toHaveBeenCalled())
     expect(mocks.runDeAiBatch.mock.calls[0][0]).toBe("/proj")
@@ -2028,6 +2031,7 @@ describe("PreviewPanel 一键排版与去AI味", () => {
     chapterSetup()
     mocks.hasUsableLlm.mockReturnValue(false)
     const { cleanup } = await renderPanel()
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("批量去AI味"))
     await flushAsync(20)
     expect(mocks.runDeAiBatch).not.toHaveBeenCalled()
@@ -2057,6 +2061,7 @@ describe("PreviewPanel 一键排版与去AI味", () => {
       })
     })
     const { cleanup } = await renderPanel()
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("批量去AI味"))
     await waitFor(() => expect(screen.getByTestId("de-ai-batch-dialog").dataset.open).toBe("true"))
     fireEvent.click(screen.getByTestId("de-ai-batch-cancel"))
@@ -2068,6 +2073,7 @@ describe("PreviewPanel 一键排版与去AI味", () => {
     chapterSetup()
     mocks.runDeAiBatch.mockRejectedValue(new Error("batch-boom"))
     const { cleanup } = await renderPanel()
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("批量去AI味"))
     await waitFor(() => expect(screen.getByText(/操作失败：batch-boom/)).toBeTruthy())
     cleanup()
@@ -2076,6 +2082,7 @@ describe("PreviewPanel 一键排版与去AI味", () => {
   it("批量回填全部 → acceptAllDeAiBatchDrafts + bumpDataVersion", async () => {
     chapterSetup()
     const { cleanup } = await renderPanel()
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("批量去AI味"))
     await waitFor(() => {
       const dialog = screen.getByTestId("de-ai-batch-dialog")
@@ -2091,6 +2098,7 @@ describe("PreviewPanel 一键排版与去AI味", () => {
   it("单章回填 → acceptDeAiBatchDraft(1)", async () => {
     chapterSetup()
     const { cleanup } = await renderPanel()
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("批量去AI味"))
     await waitFor(() => {
       const dialog = screen.getByTestId("de-ai-batch-dialog")
@@ -2106,6 +2114,7 @@ describe("PreviewPanel 一键排版与去AI味", () => {
   it("单章拒绝 → rejectDeAiBatchDraft(1)", async () => {
     chapterSetup()
     const { cleanup } = await renderPanel()
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("批量去AI味"))
     await waitFor(() => {
       const dialog = screen.getByTestId("de-ai-batch-dialog")
@@ -2120,6 +2129,7 @@ describe("PreviewPanel 一键排版与去AI味", () => {
   it("批量对话框关闭（handleDeAiBatchClose）", async () => {
     chapterSetup()
     const { cleanup } = await renderPanel()
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("批量去AI味"))
     await waitFor(() => {
       const dialog = screen.getByTestId("de-ai-batch-dialog")
@@ -2499,12 +2509,13 @@ describe("PreviewPanel 工具栏（compact / expanded）", () => {
     expect(screen.getByText("AI会话")).toBeInTheDocument()
     expect(screen.getByText("去AI味")).toBeInTheDocument()
     expect(screen.getByText("保存为正式章节")).toBeInTheDocument()
+    fireEvent.click(screen.getByText("AI会话"))
+    expect(mocks.state.setChatExpanded).toHaveBeenCalledWith(true)
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     expect(screen.getByText("一键排版")).toBeInTheDocument()
     expect(screen.getByText("查看记忆")).toBeInTheDocument()
     expect(screen.getByText("角色认知状态")).toBeInTheDocument()
     expect(screen.getByText("多视角评审")).toBeInTheDocument()
-    fireEvent.click(screen.getByText("AI会话"))
-    expect(mocks.state.setChatExpanded).toHaveBeenCalledWith(true)
     fireEvent.click(screen.getByText("角色认知状态"))
     expect(screen.getByTestId("cognition-panel")).toBeInTheDocument()
     cleanup()
@@ -2947,6 +2958,7 @@ describe("PreviewPanel 全口径补盲（W4E4 迭代）", () => {
     mocks.fileExists.mockResolvedValue(true)
     const { cleanup } = await renderPanel()
     await waitFor(() => expect(screen.getByText("✓ 已提取记忆")).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("查看记忆"))
     await waitFor(() => expect(screen.getByTestId("snapshot-viewer")).toBeInTheDocument())
     cleanup()
@@ -2978,6 +2990,7 @@ describe("PreviewPanel 全口径补盲（W4E4 迭代）", () => {
     mocks.state.fileContent = CHAPTER_MD
     mocks.readFile.mockResolvedValue(CHAPTER_MD)
     const { cleanup } = await renderPanel()
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("查看记忆"))
     await waitFor(() => expect(screen.getByTestId("snapshot-viewer")).toBeInTheDocument())
     cleanup()
@@ -2989,6 +3002,7 @@ describe("PreviewPanel 全口径补盲（W4E4 迭代）", () => {
     mocks.state.fileContent = CHAPTER_MD
     mocks.readFile.mockResolvedValue(CHAPTER_MD)
     const { cleanup } = await renderPanel()
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("多视角评审"))
     expect(screen.getByTestId("persona-panel")).toBeInTheDocument()
     cleanup()
@@ -4088,6 +4102,7 @@ describe("G2 统一写入协议 — 编辑区真实写者交错", () => {
     const { gateRef, view } = renderWithGate()
     await flushAsync(10)
 
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("一键排版"))
     await flushAsync(20)
     expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1)
@@ -4131,6 +4146,7 @@ describe("G2 统一写入协议 — 编辑区真实写者交错", () => {
     view.rerender(<PreviewPanel adoptionRefreshToken={0} adoptionRefreshPath="" writeGateRef={gateRef} />)
     // 中止后受控地还回来，未存正文仍在。
     expect(screen.getByTestId("editor-content").textContent).toBe(CHAPTER_MD)
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     expect(screen.getByText("一键排版")).toBeInTheDocument()
     view.unmount()
   })
@@ -4592,6 +4608,7 @@ describe("R6-PC additional executor — real reverse interleavings", () => {
     mocks.compactToolbar.value = false
     const { gateRef, view } = panelWithGate()
     await flushAsync(20)
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("一键排版"))
     await flushAsync(20)
     expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1)
@@ -4640,6 +4657,7 @@ describe("R6-PC additional executor — real reverse interleavings", () => {
     })
     const view = render(<WritingWorkspace />)
     await flushAsync(20)
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("一键排版"))
     await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1))
     mocks.saveText.value = CHAPTER_MD + "\n旧 I/O 之后尚未保存的 B 输入"
@@ -4751,6 +4769,7 @@ describe("R6-PC additional executor — real reverse interleavings", () => {
     })
     const view = render(<WritingWorkspace />)
     await flushAsync(20)
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("一键排版"))
     await flushAsync(20)
     expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1)
@@ -4800,6 +4819,7 @@ describe("R6-PC additional executor — real reverse interleavings", () => {
     const view = render(<WritingWorkspace />)
     await flushAsync(20)
     await openConfirmation()
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("一键排版"))
     await flushAsync(20)
     expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1)
@@ -5181,6 +5201,7 @@ describe("PreviewPanel — U-6v2 去AI味动态导入异常恢复、错字修正
     mocks.writeFileAtomic.mockResolvedValue(undefined)
     const { cleanup } = await renderPanel()
 
+    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
     fireEvent.click(screen.getByText("一键排版"))
     await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalled())
     expect(mocks.state.clearFinalChapterSaveForPath).toHaveBeenCalledWith(CHAPTER_PATH)

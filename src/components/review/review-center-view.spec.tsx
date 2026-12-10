@@ -315,7 +315,7 @@ describe("ReviewStartButton — 启动审查", () => {
     renderDashboard()
     render(<ReviewCenterView />)
     fireEvent.click(screen.getByRole("button", { name: "开始审稿" }))
-    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith("[ReviewCenterView] 读取审查章节失败:", expect.any(Error)))
+    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith("[ReviewCenterView] Failed to read chapter for review:", expect.any(Error)))
     expect(mocks.startSixDimensionReviewRun).not.toHaveBeenCalled()
     // 旧实现只 console.error：点「开始审查」界面无任何反应（静默失败）
     const alert = await screen.findByTestId("review-start-error")
@@ -409,11 +409,13 @@ describe("ReviewCenterView — storyboard 子面板（F-010）", () => {
     expect(document.querySelector("[data-storyboard-panel]")).toBeNull()
   })
 
-  it("点击悬浮按钮 → 打开子面板并默认显示 corkboard tab，按钮隐藏", async () => {
+  it("点击顶栏分镜开关 → 打开子面板并默认显示 corkboard tab，顶栏按钮保持可见且 aria-expanded=true", async () => {
     render(<ReviewCenterView />)
-    fireEvent.click(document.querySelector("[data-storyboard-toggle]") as HTMLElement)
+    const toggle = document.querySelector("[data-storyboard-toggle]") as HTMLElement
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    fireEvent.click(toggle)
     expect(document.querySelector("[data-storyboard-panel]")).toBeTruthy()
-    expect(document.querySelector("[data-storyboard-toggle]")).toBeNull()
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
     await waitFor(() =>
       expect(document.querySelector('[data-storyboard-placeholder="corkboard"]')).toBeTruthy(),
     )
@@ -450,11 +452,13 @@ describe("ReviewCenterView — craft 子面板（F-06/F-07/F-08 + F8 wish-drive�
     expect(document.querySelector("[data-craft-panel]")).toBeNull()
   })
 
-  it("点击悬浮按钮 → 打开子面板并默认显示 arc-workbench tab，按钮隐藏", async () => {
+  it("点击顶栏技法开关 → 打开子面板并默认显示 arc-workbench tab，顶栏按钮 aria-expanded=true", async () => {
     render(<ReviewCenterView />)
-    fireEvent.click(document.querySelector("[data-craft-toggle]") as HTMLElement)
+    const toggle = document.querySelector("[data-craft-toggle]") as HTMLElement
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    fireEvent.click(toggle)
     expect(document.querySelector("[data-craft-panel]")).toBeTruthy()
-    expect(document.querySelector("[data-craft-toggle]")).toBeNull()
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
     await waitFor(() =>
       expect(document.querySelector('[data-craft-placeholder="arc-workbench"]')).toBeTruthy(),
     )
@@ -599,17 +603,25 @@ describe("ReviewCenterView — 顶部审校概览条（第 6 块）", () => {
     )
   })
 
-  it("快捷入口复用浮钮开关：点分镜/技法打开对应面板，打开后按钮禁用", async () => {
+  it("互斥抽屉与 Escape 关闭：点分镜后切技法自动关闭分镜，按 Escape 关闭抽屉并归还焦点", async () => {
     mocks.state.selectedReviewDimension = null
     render(<ReviewCenterView />)
-    fireEvent.click(screen.getByTestId("review-center-summary-storyboard"))
+    const storyboardBtn = screen.getByTestId("review-center-summary-storyboard")
+    const craftBtn = screen.getByTestId("review-center-summary-craft")
+    fireEvent.click(storyboardBtn)
     await waitFor(() => expect(document.querySelector("[data-storyboard-panel]")).toBeTruthy())
-    // 打开后快捷按钮禁用，浮钮隐藏（与直接点浮钮语义一致）。
-    expect(screen.getByTestId("review-center-summary-storyboard")).toBeDisabled()
-    expect(document.querySelector("[data-storyboard-toggle]" )).toBeNull()
-    fireEvent.click(screen.getByTestId("review-center-summary-craft"))
+    expect(storyboardBtn.getAttribute("aria-expanded")).toBe("true")
+    expect(craftBtn.getAttribute("aria-expanded")).toBe("false")
+    // 切到技法抽屉 → 分镜抽屉互斥关闭
+    fireEvent.click(craftBtn)
     await waitFor(() => expect(document.querySelector("[data-craft-panel]")).toBeTruthy())
-    expect(screen.getByTestId("review-center-summary-craft")).toBeDisabled()
+    expect(document.querySelector("[data-storyboard-panel]")).toBeNull()
+    expect(craftBtn.getAttribute("aria-expanded")).toBe("true")
+    expect(storyboardBtn.getAttribute("aria-expanded")).toBe("false")
+    // 按 Escape 关闭并归还焦点到 craft 触发按钮
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(document.querySelector("[data-craft-panel]")).toBeNull()
+    expect(document.activeElement).toBe(craftBtn)
   })
 })
 

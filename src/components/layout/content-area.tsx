@@ -456,8 +456,8 @@ export function ContentArea() {
         )
         break
       case "worldLibrary":
-        // 世界构建只读视图（Wave 2）：数据源 .novel 世界蓝图 + 既有校验器，
-        // 零新真源、不提供修改入口（写回仍延后）。
+        // 世界设定库工作室（Paper Ink 三栏渐进式书卷门户）：
+        // 统一读写 `.novel/world-blueprint.json`（Check #15 单写手入口 `saveWorldBlueprint` + `bumpDataVersion`）。
         content = (
           <Suspense fallback={<LoadingView />}>
             <WorldLibraryView />

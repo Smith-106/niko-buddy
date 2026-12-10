@@ -49,6 +49,8 @@ import {
   type SnapshotScannerModule,
 } from "./use-batch-extract-dialog"
 
+const EMPTY_PENDING_PAGES: NonNullable<KnowledgeTreeProps["pendingPages"]> = []
+
 export interface KnowledgeCreateRequest {
   kind: "chapter" | "outline" | "volume" | "folder"
   parentDir?: string
@@ -340,6 +342,8 @@ function useKnowledgeTreeDragEffects(
   filterType: "chapter" | "outline",
   containerRef: RefObject<HTMLDivElement | null>,
   dragTimerRef: MutableRefObject<ReturnType<typeof setTimeout> | null>,
+  moveRafRef: MutableRefObject<number | null>,
+  hasPendingMoveRef: MutableRefObject<boolean>,
   removeGlobalPointerListenersRef: MutableRefObject<(() => void) | null>,
   activePointerIdRef: MutableRefObject<number | null>,
   pendingPointerPositionRef: MutableRefObject<{ x: number; y: number }>,
@@ -367,12 +371,17 @@ function useKnowledgeTreeDragEffects(
         clearTimeout(dragTimerRef.current)
         dragTimerRef.current = null
       }
+      if (moveRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(moveRafRef.current)
+        moveRafRef.current = null
+      }
+      hasPendingMoveRef.current = false
       removeGlobalPointerListenersRef.current?.()
       removeGlobalPointerListenersRef.current = null
       activePointerIdRef.current = null
       pendingPointerPositionRef.current = { x: 0, y: 0 }
     }
-  }, [activePointerIdRef, dragTimerRef, pendingPointerPositionRef, removeGlobalPointerListenersRef])
+  }, [activePointerIdRef, dragTimerRef, hasPendingMoveRef, moveRafRef, pendingPointerPositionRef, removeGlobalPointerListenersRef])
 }
 
 interface UseKnowledgeTreeDragParams {
@@ -392,6 +401,8 @@ function useKnowledgeTreeDrag(params: UseKnowledgeTreeDragParams) {
   const dragSourceRef = useRef<string | null>(null)
   const dragInsertIndexRef = useRef<number | null>(null)
   const dragTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const moveRafRef = useRef<number | null>(null)
+  const hasPendingMoveRef = useRef(false)
   const activePointerIdRef = useRef<number | null>(null)
   const pendingPointerPositionRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 })
   const lastPointerTypeRef = useRef<string>("mouse")
@@ -400,38 +411,72 @@ function useKnowledgeTreeDrag(params: UseKnowledgeTreeDragParams) {
   useEffect(() => { dragSourceRef.current = dragSource }, [dragSource])
   useEffect(() => { dragInsertIndexRef.current = dragInsertIndex }, [dragInsertIndex])
   useKnowledgeTreeDragEffects(
-    filterType, containerRef, dragTimerRef, removeGlobalPointerListenersRef,
-    activePointerIdRef, pendingPointerPositionRef,
+    filterType, containerRef, dragTimerRef, moveRafRef, hasPendingMoveRef,
+    removeGlobalPointerListenersRef, activePointerIdRef, pendingPointerPositionRef,
   )
+
+  const cancelScheduledDragMove = useCallback(() => {
+    if (moveRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(moveRafRef.current)
+      moveRafRef.current = null
+    }
+    hasPendingMoveRef.current = false
+  }, [])
 
   const resetDragForRename = useCallback(() => {
     setIsDragging(false); setDragSource(null); setDragInsertIndex(null)
     dragSourceRef.current = null; dragInsertIndexRef.current = null
     if (dragTimerRef.current) { clearTimeout(dragTimerRef.current); dragTimerRef.current = null }
+    cancelScheduledDragMove()
     removeGlobalPointerListenersRef.current?.(); removeGlobalPointerListenersRef.current = null
     activePointerIdRef.current = null; pendingPointerPositionRef.current = { x: 0, y: 0 }
-  }, [])
-
-  const finishDragInteraction = useCallback(() => {
-    const sourcePath = dragSourceRef.current
-    const targetIndex = dragInsertIndexRef.current
-    resetDragForRename()
-    if (sourcePath && targetIndex !== null) void executeChapterReorder(sourcePath, targetIndex)
-  }, [executeChapterReorder, resetDragForRename])
+  }, [cancelScheduledDragMove])
 
   const updateDragInsertFromPoint = useCallback((clientX: number, clientY: number) => {
     const insertIndex = findDragInsertIndexFromPoint(clientX, clientY, sortedChapterPages)
-    if (insertIndex === null) return
+    if (insertIndex === null || dragInsertIndexRef.current === insertIndex) return
     dragInsertIndexRef.current = insertIndex
     setDragInsertIndex(insertIndex)
   }, [sortedChapterPages])
+
+  // 拖拽 pointermove 按帧 rAF 节流，避免高频移动重复触发 elementFromPoint 与布局重排。
+  const scheduleDragInsertUpdate = useCallback((clientX: number, clientY: number) => {
+    pendingPointerPositionRef.current = { x: clientX, y: clientY }
+    hasPendingMoveRef.current = true
+    if (typeof requestAnimationFrame !== "function") {
+      hasPendingMoveRef.current = false
+      updateDragInsertFromPoint(clientX, clientY)
+      return
+    }
+    if (moveRafRef.current !== null) return
+    moveRafRef.current = requestAnimationFrame(() => {
+      moveRafRef.current = null
+      if (!dragSourceRef.current || !hasPendingMoveRef.current) return
+      hasPendingMoveRef.current = false
+      const pos = pendingPointerPositionRef.current
+      updateDragInsertFromPoint(pos.x, pos.y)
+    })
+  }, [updateDragInsertFromPoint])
+
+  const finishDragInteraction = useCallback(() => {
+    const sourcePath = dragSourceRef.current
+    // 落点松手时若尚有未执行的 rAF 移动，立刻以最新指针坐标同步校准插入索引。
+    if (sourcePath && hasPendingMoveRef.current) {
+      cancelScheduledDragMove()
+      const pos = pendingPointerPositionRef.current
+      updateDragInsertFromPoint(pos.x, pos.y)
+    }
+    const targetIndex = dragInsertIndexRef.current
+    resetDragForRename()
+    if (sourcePath && targetIndex !== null) void executeChapterReorder(sourcePath, targetIndex)
+  }, [cancelScheduledDragMove, executeChapterReorder, resetDragForRename, updateDragInsertFromPoint])
 
   const handleContainerPointerMove = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (activePointerIdRef.current !== event.pointerId) return
     pendingPointerPositionRef.current = { x: event.clientX, y: event.clientY }
     if (!dragSourceRef.current) return
-    updateDragInsertFromPoint(event.clientX, event.clientY)
-  }, [updateDragInsertFromPoint])
+    scheduleDragInsertUpdate(event.clientX, event.clientY)
+  }, [scheduleDragInsertUpdate])
 
   const handleItemPointerDown = useCallback((event: React.PointerEvent, pagePath: string) => {
     if (filterType !== "chapter" || renamingPathRef.current) return
@@ -446,7 +491,7 @@ function useKnowledgeTreeDrag(params: UseKnowledgeTreeDragParams) {
 
     removeGlobalPointerListenersRef.current?.()
     removeGlobalPointerListenersRef.current = attachWindowDragListeners(
-      activePointerIdRef, pendingPointerPositionRef, dragSourceRef, finishDragInteraction, updateDragInsertFromPoint,
+      activePointerIdRef, pendingPointerPositionRef, dragSourceRef, finishDragInteraction, scheduleDragInsertUpdate,
     )
 
     dragTimerRef.current = setTimeout(() => {
@@ -455,7 +500,7 @@ function useKnowledgeTreeDrag(params: UseKnowledgeTreeDragParams) {
       const pointerPosition = pendingPointerPositionRef.current
       updateDragInsertFromPoint(pointerPosition.x, pointerPosition.y)
     }, 300)
-  }, [filterType, renamingPathRef, selectedFile, isDragging, finishDragInteraction, updateDragInsertFromPoint])
+  }, [filterType, renamingPathRef, selectedFile, isDragging, finishDragInteraction, scheduleDragInsertUpdate, updateDragInsertFromPoint])
 
   return { dragSource, dragInsertIndex, isDragging, lastPointerTypeRef, resetDragForRename, handleContainerPointerMove, handleItemPointerDown }
 }
@@ -643,7 +688,7 @@ function useKnowledgeTreeState(
 export function KnowledgeTree({
   filterType,
   refreshKey,
-  pendingPages = [],
+  pendingPages = EMPTY_PENDING_PAGES,
   onRemovePendingPage,
   onRequestCreate,
   batchExtractTrigger,
@@ -960,6 +1005,10 @@ export function BatchExtractScopeDialog({
       onAccept={() => void actions.handleAccept()} onDiscard={() => void actions.handleDiscard()}
       onResetCorrupt={() => void actions.handleResetCorruptArtifact()} onSetAside={() => void actions.handleSetAside()}
       onCopyReceipts={() => void actions.handleCopyReceipts()} onStart={() => void actions.handleStart()}
+      onOpenBookOptimization={() => {
+        onClose()
+        useWikiStore.getState().openBookOptimization("legacy_polish")
+      }}
     />
   )
 }

@@ -12,6 +12,95 @@ import type { CharacterAura, CharacterAuraBinding } from "@/lib/novel/character"
 import { useEffect, useMemo, useState } from "react"
 import { toErrorMessage } from "@/lib/utils"
 
+function SoulCharacterListBody({
+  selectedSoulSection,
+  setSelectedSoulSection,
+  selectedSoulId,
+  setSelectedSoulId,
+  visibleAuraPageItems,
+  visibleAurasCount,
+  auraPage,
+  auraPageCount,
+  setAuraPage,
+}: {
+  selectedSoulSection: "builtIn" | "custom"
+  setSelectedSoulSection: (section: "builtIn" | "custom") => void
+  selectedSoulId: string | null
+  setSelectedSoulId: (id: string | null) => void
+  visibleAuraPageItems: CharacterAura[]
+  visibleAurasCount: number
+  auraPage: number
+  auraPageCount: number
+  setAuraPage: (updater: (p: number) => number) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <div className="flex border-b text-xs mb-2">
+        <button
+          type="button"
+          onClick={() => setSelectedSoulSection("builtIn")}
+          className={`flex-1 px-3 py-1.5 ${selectedSoulSection === "builtIn" ? "border-b-2 border-primary font-medium" : "text-muted-foreground"}`}
+        >
+          {t("novel.soul.builtInSoul")}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSelectedSoulSection("custom")}
+          className={`flex-1 px-3 py-1.5 ${selectedSoulSection === "custom" ? "border-b-2 border-primary font-medium" : "text-muted-foreground"}`}
+        >
+          {t("novel.soul.customSoul")}
+        </button>
+      </div>
+
+      {selectedSoulSection === "custom" && (
+        <div className="mb-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="w-full justify-start"
+            onClick={() => setSelectedSoulId("new-custom-soul")}
+          >
+            <Plus className="mr-2 h-4 w-4" />
+            {t("novel.soul.newCustomSoul")}
+          </Button>
+        </div>
+      )}
+
+      {visibleAuraPageItems.map((aura) => (
+        <button
+          key={aura.id}
+          type="button"
+          onClick={() => setSelectedSoulId(aura.id)}
+          className={`mb-1 w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
+            selectedSoulId === aura.id ? "qm-selected" : "text-muted-foreground qm-hover"
+          }`}
+        >
+          <div className="font-medium">{aura.name}</div>
+          <div className={`mt-1 text-xs ${selectedSoulId === aura.id ? "qm-selected-muted" : ""}`}>
+            {aura.category ?? (aura.builtIn ? t("novel.soul.builtInSoul") : t("novel.soul.customSoul"))}
+          </div>
+        </button>
+      ))}
+
+      <Pagination
+        page={auraPage + 1}
+        pageCount={auraPageCount}
+        total={visibleAurasCount}
+        onPrev={() => setAuraPage((p) => Math.max(0, p - 1))}
+        onNext={() => setAuraPage((p) => Math.min(auraPageCount - 1, p + 1))}
+      />
+
+      {selectedSoulSection === "custom" && visibleAurasCount === 0 && (
+        <div className="rounded-md border border-dashed px-3 py-4 text-sm text-muted-foreground">
+          {t("novel.soul.noCustomSoul")}
+        </div>
+      )}
+    </>
+  )
+}
+
 export function SoulSidebarPanel() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -115,20 +204,28 @@ export function SoulSidebarPanel() {
         </div>
       </div>
 
-      <div className="flex border-b text-sm shrink-0">
+      <div className="flex border-b text-xs shrink-0">
         <button
           type="button"
-          className={`flex-1 px-3 py-2 ${selectedSoulTab === "project" ? "border-b-2 border-primary font-medium" : "text-muted-foreground"}`}
+          className={`flex-1 px-2 py-2 ${selectedSoulTab === "project" ? "border-b-2 border-primary font-medium" : "text-muted-foreground"}`}
           onClick={() => setSelectedSoulTab("project")}
         >
           {t("novel.soul.projectSoul")}
         </button>
         <button
           type="button"
-          className={`flex-1 px-3 py-2 ${selectedSoulTab === "character" ? "border-b-2 border-primary font-medium" : "text-muted-foreground"}`}
+          className={`flex-1 px-2 py-2 ${selectedSoulTab === "character" ? "border-b-2 border-primary font-medium" : "text-muted-foreground"}`}
           onClick={() => setSelectedSoulTab("character")}
         >
           {t("novel.soul.characterSoul")}
+        </button>
+        <button
+          type="button"
+          data-testid="soul-tab-workstation"
+          className={`flex-1 px-2 py-2 ${selectedSoulTab === "workstation" ? "border-b-2 border-primary font-medium" : "text-muted-foreground"}`}
+          onClick={() => setSelectedSoulTab("workstation")}
+        >
+          {t("novel.soul.characterWorkstationTab")}
         </button>
       </div>
 
@@ -197,68 +294,36 @@ export function SoulSidebarPanel() {
               {message && <div className="mt-2 text-xs text-muted-foreground">{message}</div>}
             </div>
           </>
+        ) : selectedSoulTab === "workstation" ? (
+          <div className="space-y-3 rounded-lg border border-border/75 bg-card/70 p-3 text-xs" data-testid="soul-workstation-sidebar-card">
+            <div className="font-medium text-foreground">{t("novel.soul.workstationSidebarTitle")}</div>
+            <p className="leading-relaxed text-muted-foreground">{t("novel.soul.workstationSidebarDesc")}</p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-full justify-center text-xs"
+              onClick={() =>
+                useWikiStore.getState().navigateWithReturn?.("worldLibrary", {
+                  worldLibraryTarget: { sectionId: "people-relations" },
+                })
+              }
+            >
+              {t("novel.soul.openWorldRelations")}
+            </Button>
+          </div>
         ) : (
-          <>
-            <div className="flex border-b text-xs mb-2">
-              <button
-                type="button"
-                onClick={() => setSelectedSoulSection("builtIn")}
-                className={`flex-1 px-3 py-1.5 ${selectedSoulSection === "builtIn" ? "border-b-2 border-primary font-medium" : "text-muted-foreground"}`}
-              >
-                {t("novel.soul.builtInSoul")}
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedSoulSection("custom")}
-                className={`flex-1 px-3 py-1.5 ${selectedSoulSection === "custom" ? "border-b-2 border-primary font-medium" : "text-muted-foreground"}`}
-              >
-                {t("novel.soul.customSoul")}
-              </button>
-            </div>
-
-            {selectedSoulSection === "custom" && (
-              <div className="mb-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="w-full justify-start"
-                  onClick={() => setSelectedSoulId("new-custom-soul")}
-                >
-                  <Plus className="mr-2 h-4 w-4" />
-                  {t("novel.soul.newCustomSoul")}
-                </Button>
-              </div>
-            )}
-
-            {visibleAuraPageItems.map((aura) => (
-              <button
-                key={aura.id}
-                type="button"
-                onClick={() => setSelectedSoulId(aura.id)}
-                className={`mb-1 w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
-                  selectedSoulId === aura.id ? "qm-selected" : "text-muted-foreground qm-hover"
-                }`}
-              >
-                <div className="font-medium">{aura.name}</div>
-                <div className={`mt-1 text-xs ${selectedSoulId === aura.id ? "qm-selected-muted" : ""}`}>{aura.category ?? (aura.builtIn ? t("novel.soul.builtInSoul") : t("novel.soul.customSoul"))}</div>
-              </button>
-            ))}
-
-            <Pagination
-              page={auraPage + 1}
-              pageCount={auraPageCount}
-              total={visibleAuras.length}
-              onPrev={() => setAuraPage((p) => Math.max(0, p - 1))}
-              onNext={() => setAuraPage((p) => Math.min(auraPageCount - 1, p + 1))}
-            />
-
-            {selectedSoulSection === "custom" && visibleAuras.length === 0 && (
-              <div className="rounded-md border border-dashed px-3 py-4 text-sm text-muted-foreground">
-                {t("novel.soul.noCustomSoul")}
-              </div>
-            )}
-          </>
+          <SoulCharacterListBody
+            selectedSoulSection={selectedSoulSection}
+            setSelectedSoulSection={setSelectedSoulSection}
+            selectedSoulId={selectedSoulId}
+            setSelectedSoulId={setSelectedSoulId}
+            visibleAuraPageItems={visibleAuraPageItems}
+            visibleAurasCount={visibleAuras.length}
+            auraPage={auraPage}
+            auraPageCount={auraPageCount}
+            setAuraPage={setAuraPage}
+          />
         )}
       </div>
     </div>

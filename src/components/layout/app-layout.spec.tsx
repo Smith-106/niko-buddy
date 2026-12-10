@@ -103,6 +103,11 @@ vi.mock("@/lib/novel/outline-generation", async (importOriginal) => {
   }
 })
 
+vi.mock("@/lib/novel/director", () => ({
+  openGeneratedOutline: mocks.openGeneratedOutline,
+  runOutlineIngestTask: mocks.runOutlineIngestTask,
+}))
+
 vi.mock("@/components/layout/icon-sidebar", () => ({
   IconSidebar: (props: {
     onToggleSidebar: () => void
@@ -250,11 +255,13 @@ describe("AppLayout", () => {
     expect(screen.getByText("novel.outlineGenerator.generatedTitle")).toBeInTheDocument()
     expect(screen.getByText("novel.outlineGenerator.generatedDescription")).toBeInTheDocument()
     fireEvent.click(screen.getByText("novel.outlineGenerator.openOutline"))
-    await flushAsync()
-    expect(mocks.openGeneratedOutline).toHaveBeenCalledWith("o1")
+    await vi.waitFor(() => {
+      expect(mocks.openGeneratedOutline).toHaveBeenCalledWith("o1")
+    })
     fireEvent.click(screen.getByText("novel.outlineGenerator.ingestNow"))
-    await flushAsync()
-    expect(mocks.runOutlineIngestTask).toHaveBeenCalledWith("o1")
+    await vi.waitFor(() => {
+      expect(mocks.runOutlineIngestTask).toHaveBeenCalledWith("o1")
+    })
     view.unmount()
   })
 

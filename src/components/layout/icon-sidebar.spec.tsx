@@ -160,8 +160,8 @@ describe("IconSidebar", () => {
       const els = [...screen.queryAllByText(label), ...screen.queryAllByTitle(label)]
       expect(els.length, label).toBeGreaterThan(0)
     }
-    // 主题 tooltip（system → 下一个 light）
-    expect(screen.getByText("theme.toLight")).toBeInTheDocument()
+    // 共享 6 主题选择器按钮
+    expect(screen.getByTestId("sidebar-theme-picker")).toBeInTheDocument()
   })
 
   it("wiki 视图点击：选中文件不在 wiki/chapters/ 时清空选中", async () => {
@@ -273,25 +273,13 @@ describe("IconSidebar", () => {
     expect(() => fireEvent.click(logo2)).not.toThrow()
   })
 
-  it("主题循环：system → light → dark → deep-blue → eye-care → system（含持久化与主题应用）", async () => {
-    const { rerender } = renderSidebar()
-    const steps: Array<[string, string, string]> = [
-      ["system", "light", "theme.toLight"],
-      ["light", "dark", "theme.toDark"],
-      ["dark", "deep-blue", "theme.toDeepBlue"],
-      ["deep-blue", "eye-care", "theme.toEyeCare"],
-      ["eye-care", "system", "theme.toSystem"],
-    ]
-    for (const [current, next, tip] of steps) {
-      mocks.wikiState.theme = current
-      rerender(
-        <IconSidebar
-          onToggleSidebar={mocks.onToggleSidebar}
-          onOpenSidebar={mocks.onOpenSidebar}
-          onSwitchProject={mocks.onSwitchProject}
-        />,
-      )
-      fireEvent.click(buttonForTooltip(tip))
+  it("共享 6 主题选色弹层：展开后可直选全部 6 主题并持久化与应用", async () => {
+    renderSidebar()
+    const targets = ["system", "paper-ink", "light", "dark", "deep-blue", "eye-care"] as const
+    for (const next of targets) {
+      fireEvent.click(screen.getByTestId("sidebar-theme-picker"))
+      const option = await screen.findByTestId(`theme-option-${next}`)
+      fireEvent.click(option)
       expect(mocks.wikiState.setTheme).toHaveBeenCalledWith(next)
       expect(mocks.saveTheme).toHaveBeenCalledWith(next)
       expect(mocks.applyTheme).toHaveBeenCalledWith(next)
@@ -299,29 +287,13 @@ describe("IconSidebar", () => {
     }
   })
 
-  it("未知主题（indexOf=-1）→ 循环回 system，default 图标分支", async () => {
+  it("未知主题回落默认图标且选色弹层仍可切换回 system", async () => {
     mocks.wikiState.theme = "solar"
     renderSidebar()
-    // 未知主题 → 默认 tooltip t("theme.switch")
-    fireEvent.click(buttonForTooltip("theme.switch"))
+    fireEvent.click(screen.getByTestId("sidebar-theme-picker"))
+    fireEvent.click(await screen.findByTestId("theme-option-system"))
     expect(mocks.wikiState.setTheme).toHaveBeenCalledWith("system")
     expect(mocks.saveTheme).toHaveBeenCalledWith("system")
-  })
-
-  it("各主题 tooltip 文案（getThemeTooltip 全分支）", () => {
-    const tooltips: Array<[string, string]> = [
-      ["system", "theme.toLight"],
-      ["light", "theme.toDark"],
-      ["dark", "theme.toDeepBlue"],
-      ["deep-blue", "theme.toEyeCare"],
-      ["eye-care", "theme.toSystem"],
-    ]
-    for (const [theme, tip] of tooltips) {
-      mocks.wikiState.theme = theme
-      const { unmount } = renderSidebar()
-      expect(screen.getByText(tip)).toBeInTheDocument()
-      unmount()
-    }
   })
 
   it("当前视图高亮（activeView 匹配 qm-selected）", () => {

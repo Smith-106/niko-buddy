@@ -78,6 +78,8 @@ describe("P2-1 硬编码 Tailwind 色阶 → oklch token", () => {
     const candidates = [
       "src/components/dashboard/debt-board-view.tsx",
       "src/components/layout/chapter-draft-dock.tsx",
+      "src/components/layout/chapter-draft-pending-approval.tsx",
+      "src/components/novel/de-ai-preview-dialog.tsx",
       "src/components/novel/diagnostics-center.tsx",
       "src/components/novel/report-page.tsx",
       "src/components/novel/style-radar-panel.tsx",

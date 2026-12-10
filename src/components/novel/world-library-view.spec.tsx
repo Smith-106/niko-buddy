@@ -8,11 +8,18 @@ import type {
   WorldBlueprintSnapshot,
 } from "./world-library-view"
 
-const storeState = vi.hoisted(() => ({
-  project: { id: "p1", name: "proj", path: "C:/proj" } as { id: string; name: string; path: string } | null,
-  dataVersion: 1,
-  bumpDataVersion: vi.fn(),
-}))
+const storeState = vi.hoisted(() => {
+  const state = {
+    project: { id: "p1", name: "proj", path: "C:/proj" } as { id: string; name: string; path: string } | null,
+    dataVersion: 1,
+    bumpDataVersion: vi.fn(),
+    worldLibraryTarget: null as { sectionId?: string; layerKey?: string } | null,
+    setWorldLibraryTarget: vi.fn((next: { sectionId?: string; layerKey?: string } | null) => {
+      state.worldLibraryTarget = next
+    }),
+  }
+  return state
+})
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
@@ -77,6 +84,11 @@ const blueprint = {
   crossRefs: [{ from: "magicSystem" as const, to: "geography" as const, term: "灵脉" }],
 }
 
+async function clickWorldSection(sectionId: string) {
+  await waitFor(() => expect(screen.getByTestId("world-library-summary")).toBeTruthy())
+  fireEvent.click(screen.getByTestId(`world-library-nav-${sectionId}`))
+}
+
 describe("WorldLibraryView", () => {
   afterEach(cleanup)
 
@@ -99,6 +111,7 @@ describe("WorldLibraryView", () => {
         settingLoader={async () => emptySetting}
       />,
     )
+    await clickWorldSection("all-layers")
     await waitFor(() => expect(screen.getByTestId("world-library-layers")).toBeTruthy())
     expect(screen.getByTestId("world-library-layer-count-geography").textContent).toBe("2")
     expect(screen.getByTestId("world-library-layer-count-axioms").textContent).toBe("novel.worldLibrary.na")
@@ -135,6 +148,7 @@ describe("WorldLibraryView", () => {
         settingLoader={async () => settingWithCast}
       />,
     )
+    await clickWorldSection("people-relations")
     await waitFor(() => expect(screen.getByTestId("setting-center-cast")).toBeTruthy())
     expect(screen.getByTestId("setting-center-cast-林砚")).toBeTruthy()
     expect(screen.getByTestId("setting-center-edge-0").textContent).toBe("林砚 → 苏晚：师徒")
@@ -157,6 +171,7 @@ describe("WorldLibraryView", () => {
         }}
       />,
     )
+    await clickWorldSection("all-layers")
     await waitFor(() => expect(screen.getByTestId("setting-center-error")).toBeTruthy())
     expect(screen.getByTestId("setting-center-error").textContent).toContain("state-broken")
     expect(screen.getByTestId("world-library-layers")).toBeTruthy()
@@ -192,6 +207,7 @@ describe("结构化关系库回显（Wave 3B）", () => {
         })}
       />,
     )
+    await clickWorldSection("people-relations")
     await waitFor(() => expect(screen.getByTestId("setting-center-structured")).toBeTruthy())
     expect(screen.getByTestId("setting-center-structured-0").textContent).toBe("林砚 → 苏晚 · mentor · 60")
     // kind=unknown 且无强度 → 不编数字
@@ -210,6 +226,7 @@ describe("结构化关系库回显（Wave 3B）", () => {
         relationshipLoader={async () => null}
       />,
     )
+    await clickWorldSection("people-relations")
     await waitFor(() => expect(screen.getByTestId("setting-center-cast")).toBeTruthy())
     expect(screen.queryByTestId("setting-center-structured")).toBeNull()
     expect(screen.getByTestId("setting-center-na-type")).toBeTruthy()
@@ -226,6 +243,7 @@ describe("结构化关系库回显（Wave 3B）", () => {
         }}
       />,
     )
+    await clickWorldSection("all-layers")
     await waitFor(() => expect(screen.getByTestId("world-library-layers")).toBeTruthy())
     expect(screen.queryByTestId("setting-center-structured")).toBeNull()
     expect(screen.getByTestId("setting-center-na-type")).toBeTruthy()
@@ -299,6 +317,7 @@ describe("WorldLibraryView 覆盖补齐：默认装载器 + 校验结论渲染",
         settingLoader={async () => emptySetting}
       />,
     )
+    await clickWorldSection("validation")
     await waitFor(() => expect(screen.getByTestId("world-library-finding-0")).toBeTruthy())
     expect(screen.getByTestId("world-library-finding-0").textContent).toContain("公理层是空的")
     expect(screen.getByTestId("world-library-finding-0").className).toContain("text-destructive")
@@ -406,6 +425,7 @@ describe("WorldLibraryView · 分支补齐：取消守卫与空态变体", () =>
         settingLoader={async () => emptySetting as SettingProjection}
       />,
     )
+    await clickWorldSection("people-relations")
     await waitFor(() => expect(screen.getByTestId("world-library-crossrefs-empty")).toBeTruthy())
     expect(screen.queryByTestId("world-library-crossref-0")).toBeNull()
   })
@@ -423,6 +443,7 @@ describe("WorldLibraryView · 分支补齐：取消守卫与空态变体", () =>
         settingLoader={async () => emptySetting as SettingProjection}
       />,
     )
+    await clickWorldSection("validation")
     await waitFor(() => expect(screen.getByTestId("world-library-finding-0")).toBeTruthy())
     expect(screen.getByTestId("world-library-finding-0").textContent).toContain("孤立问题")
     expect(screen.getByTestId("world-library-finding-0").textContent).toContain("lonely-finding")
@@ -438,6 +459,7 @@ describe("WorldLibraryView · 分支补齐：取消守卫与空态变体", () =>
         settingLoader={() => new Promise<SettingProjection>(() => {})}
       />,
     )
+    await clickWorldSection("all-layers")
     await waitFor(() => expect(screen.getByTestId("setting-center-loading")).toBeTruthy())
     expect(screen.getByTestId("world-library-layers")).toBeTruthy()
   })
@@ -452,6 +474,7 @@ describe("WorldLibraryView · 分支补齐：取消守卫与空态变体", () =>
         settingLoader={async () => ({ ...settingWithCast, edges: [] }) as SettingProjection}
       />,
     )
+    await clickWorldSection("people-relations")
     await waitFor(() => expect(screen.getByTestId("setting-center-cast")).toBeTruthy())
     expect(screen.getByTestId("setting-center-edges-empty")).toBeTruthy()
     expect(screen.queryByTestId("setting-center-edge-0")).toBeNull()
@@ -534,7 +557,7 @@ describe("TASK-W3-11: WorldLibraryView 原位编辑、空态 Seed 与损坏 JSON
     // 切换项目再切回，pending 状态必须已清零
     storeState.project = { id: "p2", name: "proj2", path: "C:/proj2" }
     rerender(<WorldLibraryView loader={loader} settingLoader={async () => emptySetting as SettingProjection} />)
-    await waitFor(() => expect(screen.getByTestId("world-library-layers")).toBeTruthy())
+    await waitFor(() => expect(screen.getByTestId("world-library-summary")).toBeTruthy())
 
     storeState.project = { id: "p1", name: "proj", path: "C:/proj" }
     rerender(<WorldLibraryView loader={loader} settingLoader={async () => emptySetting as SettingProjection} />)
@@ -564,6 +587,7 @@ describe("TASK-W3-11: WorldLibraryView 原位编辑、空态 Seed 与损坏 JSON
       }),
     )
     await waitFor(() => expect(storeState.bumpDataVersion).toHaveBeenCalledTimes(1))
+    await clickWorldSection("all-layers")
     await waitFor(() => expect(screen.getByTestId("world-library-layers")).toBeTruthy())
     unmount()
 
@@ -594,6 +618,7 @@ describe("TASK-W3-11: WorldLibraryView 原位编辑、空态 Seed 与损坏 JSON
       />,
     )
 
+    await clickWorldSection("all-layers")
     await waitFor(() => expect(screen.getByTestId("world-library-layers")).toBeTruthy())
 
     // 1) worldType 校验拦截空白提交，合法值持久化
@@ -747,7 +772,12 @@ describe("TASK-W3-11: WorldLibraryView 原位编辑、空态 Seed 与损坏 JSON
   })
 
   it("Check #15 单写手合规：UI 视图/辅助/子组件源码均严禁直接调用 writeFile 操作 world-blueprint.json", () => {
-    for (const file of ["world-library-view.tsx", "world-library-helpers.ts", "world-library-widgets.tsx"]) {
+    for (const file of [
+      "world-library-view.tsx",
+      "world-library-helpers.ts",
+      "world-library-widgets.tsx",
+      "world-library-editorial.tsx",
+    ]) {
       const source = readFileSync(resolve(__dirname, file), "utf8")
       expect(source).not.toMatch(/\b(writeFile|writeFileAtomic|writeFilesAtomic)\b/)
     }
@@ -764,6 +794,7 @@ describe("TASK-W3-11: WorldLibraryView 原位编辑、空态 Seed 与损坏 JSON
     await waitFor(() => expect(screen.getByTestId("world-library-retry-btn")).toBeTruthy())
     expect(screen.queryByTestId("world-library-corrupt-reset-btn")).toBeNull()
     fireEvent.click(screen.getByTestId("world-library-retry-btn"))
+    await clickWorldSection("all-layers")
     await waitFor(() => expect(screen.getByTestId("world-library-layers")).toBeTruthy())
     expect(saveWorldBlueprint).not.toHaveBeenCalled()
 
@@ -805,5 +836,69 @@ describe("TASK-W3-11: WorldLibraryView 原位编辑、空态 Seed 与损坏 JSON
       term: "云海",
     })
     expect(updatedRef.crossRefs).toEqual([{ from: "magicSystem", to: "geography", term: "云海" }])
+  })
+
+  it("Paper Ink 三栏书卷门户：总览渐进披露、瓷砖钻取分类、全部 13 层平铺与右侧行动栏联动", async () => {
+    render(
+      <WorldLibraryView
+        loader={async () => ({ blueprint, validation: { findings: [], verdict: "incomplete" } })}
+        settingLoader={async () => settingWithCast}
+      />,
+    )
+    await waitFor(() => expect(screen.getByTestId("world-library-tile-nature-geo")).toBeTruthy())
+    // 默认总览采用渐进披露：展示 6 枚门户瓷砖与摘要条，不倾泻全量 13 层表与设定中心
+    expect(screen.getByTestId("world-library-summary")).toBeTruthy()
+    expect(screen.queryByTestId("world-library-layers")).toBeNull()
+    expect(screen.queryByTestId("world-library-crossrefs")).toBeNull()
+    expect(screen.queryByTestId("setting-center")).toBeNull()
+    expect(screen.queryByTestId("world-library-findings")).toBeNull()
+
+    // 点击「自然与地理」瓷砖 → 仅聚焦 geography 层，隐藏 axioms 层
+    fireEvent.click(screen.getByTestId("world-library-tile-nature-geo"))
+    expect(screen.getByTestId("world-library-layer-geography")).toBeTruthy()
+    expect(screen.queryByTestId("world-library-layer-axioms")).toBeNull()
+
+    // 点击「返回设定总览」→ 回到平静总览态（不重新倾泻 13 层）
+    fireEvent.click(screen.getByTestId("world-library-back-overview-btn"))
+    expect(screen.getByTestId("world-library-tile-rules-origin")).toBeTruthy()
+    expect(screen.queryByTestId("world-library-layers")).toBeNull()
+
+    // 点击「全部 13 层」入口 → 平铺展开全部设定层
+    fireEvent.click(screen.getByTestId("world-library-nav-all-layers"))
+    expect(screen.getByTestId("world-library-layer-geography")).toBeTruthy()
+    expect(screen.getByTestId("world-library-layer-axioms")).toBeTruthy()
+
+    // 点击右侧行动栏「查看人物与关系」→ 聚焦交叉引用与设定中心
+    fireEvent.click(screen.getByTestId("world-library-rail-relations-cta"))
+    expect(screen.queryByTestId("world-library-layers")).toBeNull()
+    expect(screen.getByTestId("world-library-crossrefs")).toBeTruthy()
+    expect(screen.getByTestId("setting-center")).toBeTruthy()
+
+    // 未完备态点击右侧主行动胶囊 → 跳至校验与健康视图
+    fireEvent.click(screen.getByTestId("world-library-rail-primary-cta"))
+    expect(screen.getByTestId("world-library-findings")).toBeTruthy()
+  })
+
+  it("跨视图深链首次挂载：worldLibraryTarget 的 sectionId 与 layerKey 不被初始化逻辑覆写回总览", async () => {
+    storeState.worldLibraryTarget = { sectionId: "validation" }
+    const first = render(
+      <WorldLibraryView
+        loader={async () => ({ blueprint, validation: { findings: [], verdict: "incomplete" } })}
+        settingLoader={async () => settingWithCast}
+      />,
+    )
+    await waitFor(() => expect(screen.getByTestId("world-library-findings")).toBeTruthy())
+    expect(storeState.worldLibraryTarget).toBeNull()
+    first.unmount()
+
+    storeState.worldLibraryTarget = { layerKey: "geography" }
+    render(
+      <WorldLibraryView
+        loader={async () => ({ blueprint, validation: { findings: [], verdict: "incomplete" } })}
+        settingLoader={async () => settingWithCast}
+      />,
+    )
+    await waitFor(() => expect(screen.getByTestId("world-library-layer-geography")).toBeTruthy())
+    expect(storeState.worldLibraryTarget).toBeNull()
   })
 })

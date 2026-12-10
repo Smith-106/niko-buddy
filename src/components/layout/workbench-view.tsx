@@ -11,7 +11,7 @@
  * 模块接线 / 管线动态是开发用视图，收进底部默认折叠的「开发者视图」。
  */
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Activity,
@@ -24,6 +24,7 @@ import {
   Flame,
   Database,
   FolderOpen,
+  Globe2,
   LayoutDashboard,
   ListChecks,
   Network,
@@ -33,14 +34,46 @@ import {
   Stethoscope,
   Sparkles,
   TrendingUp,
+  Users,
   Workflow,
   type LucideIcon,
 } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
+import { EditorialRailCard, EditorialStudioShell } from "@/components/ui/editorial-studio-shell"
 import { isPlannedView } from "./planned-views"
 import { readRecentViews } from "./workbench-helpers"
-import { WorkbenchNextSteps, WorkbenchRecentViews } from "./workbench-widgets"
+import {
+  deriveWorkbenchStatusProjection,
+  loadWorkbenchStatusProjection,
+  type WorkbenchStatusProjection,
+} from "./workbench-status-projection"
+import { listDirectory, readFile } from "@/commands/fs"
+import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
+import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
+import {
+  createInitialWorkbenchCreationProgress,
+  loadWorkbenchCreationProgress,
+  type WorkbenchCreationProgress,
+  type WorkbenchMode,
+} from "./workbench-creation-stepper"
+import {
+  WorkbenchAgentModePanel,
+  WorkbenchCanvasModePanel,
+  WorkbenchCraftToolbox,
+  WorkbenchCreationStepper,
+  WorkbenchModeTabs,
+  WorkbenchNoProjectHero,
+} from "./workbench-mode-studio"
+import {
+  getCachedWorkbenchRhythmSnapshot,
+  loadWorkbenchRhythmData,
+  WorkbenchRhythmPanel,
+  type WorkbenchRhythmData,
+} from "./workbench-rhythm-panel"
+import { WorkbenchNextSteps, WorkbenchRecentViews, WorkbenchStagePortal } from "./workbench-widgets"
 import type { WikiState } from "@/stores/wiki-store"
+import type { FileNode } from "@/types/wiki"
 
 type NavView = WikiState["activeView"]
 
@@ -95,98 +128,423 @@ const MODULE_CARDS: ModuleCard[] = [
   { view: "pipelineMotion", icon: Activity, labelKey: "wb.card.pipelineMotion", descKey: "wb.card.pipelineMotionDesc", group: "dev" },
 ]
 
+function WorkbenchModuleCatalog({
+  groups,
+  onSelectView,
+}: {
+  groups: readonly { group: ModuleCard["group"]; cards: readonly ModuleCard[] }[]
+  onSelectView: (view: NavView) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <details className="editorial-paper-sheet p-5" data-testid="workbench-all-modules">
+      <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-foreground">
+        <span>{t("wb.stage.allModulesSummary")}</span>
+        <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs font-normal tabular-nums text-muted-foreground">
+          {t("wb.stage.allModulesCount", { count: MODULE_CARDS.length })}
+        </span>
+      </summary>
+      <div className="mt-5 space-y-6">
+        {groups.map(({ group, cards }) => {
+          const grid = (
+            <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2 @[680px]:grid-cols-3 @[960px]:grid-cols-4">
+              {cards.map((card) => {
+                const Icon = card.icon
+                const planned = isPlannedView(card.view)
+                return (
+                  <button
+                    key={card.labelKey}
+                    type="button"
+                    disabled={planned}
+                    onClick={() => onSelectView(card.view)}
+                    data-workbench-card={card.view}
+                    className={`soft-card group flex min-w-0 flex-col items-start gap-2 rounded-lg border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                      planned
+                        ? "cursor-not-allowed opacity-50"
+                        : "hover:border-primary/50 hover:bg-accent/50"
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between">
+                      <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors group-hover:bg-primary/10 group-hover:text-primary">
+                        <Icon className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      {planned && (
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                          {t("wb.planned")}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-sm font-medium">{t(card.labelKey)}</span>
+                    <span className="line-clamp-2 text-xs text-muted-foreground">
+                      {t(card.descKey)}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          )
+          if (group === "dev") {
+            return (
+              <details key={group} className="mb-2" data-testid="workbench-dev-views">
+                <summary className="mb-2 cursor-pointer text-sm font-semibold text-muted-foreground">
+                  {t("wb.group.dev")}
+                </summary>
+                {grid}
+              </details>
+            )
+          }
+          return (
+            <section key={group}>
+              <h2 className="mb-2 text-sm font-semibold text-muted-foreground">{t(`wb.group.${group}`)}</h2>
+              {grid}
+            </section>
+          )
+        })}
+      </div>
+    </details>
+  )
+}
+
+function openChapterInEditor(
+  filePath: string,
+  actions: {
+    setSelectedFile?: (path: string | null) => void
+    setFileContent?: (content: string) => void
+    setActiveView: (view: NavView) => void
+  },
+) {
+  actions.setSelectedFile?.(filePath)
+  void readFile(filePath)
+    .then((content) => {
+      actions.setFileContent?.(content)
+    })
+    .catch((error: unknown) => {
+      logger.warn("[workbench]", "open chapter from rhythm failed", { filePath, error: toErrorMessage(error) })
+    })
+  actions.setActiveView("wiki")
+}
+
+function createSharedWorkbenchInputs(normalizedProjectPath: string) {
+  const status = loadNovelSessionStatus(normalizedProjectPath).catch((error: unknown) => {
+    logger.warn("[workbench]", "loadNovelSessionStatus failed", {
+      projectPath: normalizedProjectPath,
+      error: toErrorMessage(error),
+    })
+    return null
+  })
+  const chapterEntries = listDirectory(`${normalizedProjectPath}/wiki/chapters`).catch((error: unknown) => {
+    logger.warn("[workbench]", "listDirectory chapters failed", {
+      projectPath: normalizedProjectPath,
+      error: toErrorMessage(error),
+    })
+    return [] as FileNode[]
+  })
+  return { status, chapterEntries }
+}
+
+function useWorkbenchProjectMetrics(
+  hasProject: boolean,
+  projectPath: string,
+  dataVersion: number,
+): {
+  projection: WorkbenchStatusProjection
+  creationProgress: WorkbenchCreationProgress
+  rhythmData: WorkbenchRhythmData | null
+} {
+  const lastProjectPathRef = useRef(projectPath)
+  const [projection, setProjection] = useState<WorkbenchStatusProjection>(() =>
+    deriveWorkbenchStatusProjection({
+      hasProject,
+      status: null,
+      chapterFileNames: [],
+      loaded: false,
+    }),
+  )
+  const [creationProgress, setCreationProgress] = useState<WorkbenchCreationProgress>(() =>
+    createInitialWorkbenchCreationProgress(hasProject, false),
+  )
+  const [rhythmData, setRhythmData] = useState<WorkbenchRhythmData | null>(() =>
+    hasProject && projectPath ? (getCachedWorkbenchRhythmSnapshot(projectPath, dataVersion) ?? null) : null,
+  )
+
+  useEffect(() => {
+    const projectSwitched = lastProjectPathRef.current !== projectPath
+    lastProjectPathRef.current = projectPath
+
+    if (!hasProject) {
+      setProjection(
+        deriveWorkbenchStatusProjection({ hasProject: false, status: null, chapterFileNames: [], loaded: true }),
+      )
+      setCreationProgress(createInitialWorkbenchCreationProgress(false, true))
+      setRhythmData(null)
+      return
+    }
+    if (!projectPath) {
+      setProjection(
+        deriveWorkbenchStatusProjection({ hasProject: true, status: null, chapterFileNames: [], loaded: false }),
+      )
+      setCreationProgress(createInitialWorkbenchCreationProgress(true, false))
+      setRhythmData(null)
+      return
+    }
+    const normalized = normalizePath(projectPath).trim()
+    const cachedRhythm = getCachedWorkbenchRhythmSnapshot(normalized, dataVersion)
+    if (projectSwitched) {
+      setProjection(
+        deriveWorkbenchStatusProjection({ hasProject: true, status: null, chapterFileNames: [], loaded: false }),
+      )
+      setCreationProgress(createInitialWorkbenchCreationProgress(true, false))
+      setRhythmData(cachedRhythm ?? null)
+    }
+
+    let cancelled = false
+    const sharedPreloaded = createSharedWorkbenchInputs(normalized)
+    void loadWorkbenchStatusProjection(normalized, sharedPreloaded)
+      .then((next) => {
+        if (!cancelled) setProjection(next)
+      })
+      .catch((error: unknown) => {
+        logger.warn("[workbench]", "loadWorkbenchStatusProjection failed", {
+          projectPath: normalized,
+          error: toErrorMessage(error),
+        })
+      })
+    void loadWorkbenchCreationProgress(normalized, sharedPreloaded)
+      .then((next) => {
+        if (!cancelled) setCreationProgress(next)
+      })
+      .catch((error: unknown) => {
+        logger.warn("[workbench]", "loadWorkbenchCreationProgress failed", {
+          projectPath: normalized,
+          error: toErrorMessage(error),
+        })
+      })
+    if (cachedRhythm !== undefined) {
+      setRhythmData(cachedRhythm)
+    } else {
+      void loadWorkbenchRhythmData(normalized, { ...sharedPreloaded, dataVersion })
+        .then((next) => {
+          if (!cancelled) setRhythmData(next)
+        })
+        .catch((error: unknown) => {
+          logger.warn("[workbench]", "loadWorkbenchRhythmData failed", {
+            projectPath: normalized,
+            error: toErrorMessage(error),
+          })
+          if (!cancelled) setRhythmData(null)
+        })
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [hasProject, projectPath, dataVersion])
+
+  return { projection, creationProgress, rhythmData }
+}
+
+function WorkbenchRightRail({
+  hasProject,
+  chapterCount,
+  creationProgress,
+  onOpenView,
+  onOpenWorkstation,
+}: {
+  hasProject: boolean
+  chapterCount: number
+  creationProgress: WorkbenchCreationProgress
+  onOpenView: (view: NavView) => void
+  onOpenWorkstation: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <EditorialRailCard
+        testId="workbench-rail-status"
+        title={t("wb.stage.railStatusTitle")}
+        icon={<BookOpen className="h-4 w-4" />}
+        description={
+          hasProject
+            ? t("wb.stage.railStatusChapters", { count: chapterCount })
+            : t("wb.stage.railStatusNoProject")
+        }
+      >
+        {hasProject && creationProgress.loaded ? (
+          <div className="flex flex-wrap gap-1.5" data-testid="workbench-rail-asset-chips">
+            <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground">
+              {t("wb.rail.entitiesChip", { count: creationProgress.entityCount })}
+            </span>
+            <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground">
+              {t("wb.rail.charactersChip", { count: creationProgress.characterCount })}
+            </span>
+            <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground">
+              {t("wb.rail.foreshadowChip", { count: creationProgress.openForeshadowingCount })}
+            </span>
+          </div>
+        ) : null}
+      </EditorialRailCard>
+      <EditorialRailCard
+        testId="workbench-rail-shortcuts"
+        title={t("wb.stage.railQuickLinksTitle")}
+        icon={<Sparkles className="h-4 w-4" />}
+        description={t("wb.stage.railQuickLinksDesc")}
+      >
+        <div className="flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenView("worldLibrary")}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Globe2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+            <span>{t("wb.stage.serialWorldCta")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenWorkstation}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Users className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+            <span>{t("wb.stage.serialWorkstationCta")}</span>
+          </button>
+        </div>
+      </EditorialRailCard>
+    </>
+  )
+}
+
 export function WorkbenchView() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const novelMode = useWikiStore((s) => s.novelMode)
+  const dataVersion = useWikiStore((s) => s.dataVersion) ?? 0
   const setActiveView = useWikiStore((s) => s.setActiveView)
-  // 首屏读一次即可：离开工作台再回来会重新挂载
+  const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
+  const setFileContent = useWikiStore((s) => s.setFileContent)
+  const openBookOptimization = useWikiStore((s) => s.openBookOptimization)
+  const navigateWithReturn = useWikiStore((s) => s.navigateWithReturn)
+  const setSelectedSoulTab = useWikiStore((s) => s.setSelectedSoulTab)
+  const [mode, setMode] = useState<WorkbenchMode>("step_by_step")
   const [recentViews] = useState(readRecentViews)
+  const projectPath = project && "path" in project && typeof project.path === "string" ? project.path : ""
+  const { projection, creationProgress, rhythmData } = useWorkbenchProjectMetrics(Boolean(project), projectPath, dataVersion)
 
   const groups = useMemo(
-    () =>
-      GROUP_ORDER.map((g) => ({
-        group: g,
-        cards: MODULE_CARDS.filter((c) => c.group === g),
-      })),
+    () => GROUP_ORDER.map((g) => ({ group: g, cards: MODULE_CARDS.filter((c) => c.group === g) })),
     [],
   )
 
+  const handleOpenWorkstation = () => {
+    if (navigateWithReturn) {
+      navigateWithReturn("soul", { soulTab: "workstation" })
+      return
+    }
+    setSelectedSoulTab?.("workstation")
+    setActiveView("soul")
+  }
+
+  const handleOpenOptimization = (optMode: "legacy_polish" | "serial_threshold_repair") => {
+    if (openBookOptimization) {
+      openBookOptimization(optMode)
+      return
+    }
+    setActiveView("reviewCenter")
+  }
+
+  const handleOpenChapterFromRhythm = (filePath: string) =>
+    openChapterInEditor(filePath, { setSelectedFile, setFileContent, setActiveView })
+
   return (
-    <div className="@container subtle-scroll flex h-full flex-col overflow-y-auto p-6" data-testid="workbench-view">
-      {/* 顶部状态条：项目/模式 */}
-      <div className="mb-5 flex items-center justify-between rounded-lg border bg-muted/30 px-4 py-3">
-        <div>
-          <h1 className="text-lg font-semibold">{t("wb.title")}</h1>
-          <p className="text-xs text-muted-foreground">
-            {project ? project.name : t("wb.noProject")}
-            {novelMode ? ` · ${t("wb.novelMode")}` : ""}
-          </p>
-        </div>
-        <LayoutDashboard className="h-6 w-6 text-muted-foreground" />
-      </div>
-
-      <WorkbenchNextSteps hasProject={Boolean(project)} onOpen={setActiveView} />
-      <WorkbenchRecentViews views={recentViews} onOpen={setActiveView} />
-
-      {/* 分组模块卡片 */}
-      {groups.map(({ group, cards }) => {
-        const grid = (
-          <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2 @[680px]:grid-cols-3 @[960px]:grid-cols-4">
-            {cards.map((card) => {
-              const Icon = card.icon
-              // 计划态唯一真源：planned-views 登记表（与 content-area 占位页共用），
-              // 卡片上的 planned 标记不再各自硬编码，两边不会漂移。
-              const planned = isPlannedView(card.view)
-              return (
-                <button
-                  key={card.labelKey}
-                  type="button"
-                  disabled={planned}
-                  onClick={() => setActiveView(card.view)}
-                  data-workbench-card={card.view}
-                  className={`soft-card group flex min-w-0 flex-col items-start gap-2 rounded-lg border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                    planned
-                      ? "cursor-not-allowed opacity-50"
-                      : "hover:border-primary/50 hover:bg-accent/50"
-                  }`}
-                >
-                  <div className="flex w-full items-center justify-between">
-                    <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors group-hover:bg-primary/10 group-hover:text-primary">
-                      <Icon className="h-5 w-5" aria-hidden="true" />
-                    </span>
-                    {planned && (
-                      <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                        {t("wb.planned")}
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-sm font-medium">{t(card.labelKey)}</span>
-                  <span className="line-clamp-2 text-xs text-muted-foreground">
-                    {t(card.descKey)}
-                  </span>
-                </button>
-              )
-            })}
+    <EditorialStudioShell
+      testId="workbench-view"
+      header={
+        <>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <div className="flex items-center gap-2.5">
+              <LayoutDashboard className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+              <h1 className="text-base font-semibold tracking-tight text-foreground">{t("wb.title")}</h1>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {project ? project.name : t("wb.noProject")}
+              {novelMode ? ` · ${t("wb.novelMode")}` : ""}
+            </p>
           </div>
-        )
-        if (group === "dev") {
-          return (
-            <details key={group} className="mb-6" data-testid="workbench-dev-views">
-              <summary className="mb-2 cursor-pointer text-sm font-semibold text-muted-foreground">
-                {t("wb.group.dev")}
-              </summary>
-              {grid}
-            </details>
-          )
-        }
-        return (
-          <section key={group} className="mb-6">
-            <h2 className="mb-2 text-sm font-semibold text-muted-foreground">{t(`wb.group.${group}`)}</h2>
-            {grid}
-          </section>
-        )
-      })}
-    </div>
+          <WorkbenchModeTabs mode={mode} onChange={setMode} />
+        </>
+      }
+      main={
+        <div className="@container flex flex-col">
+          {!project ? <WorkbenchNoProjectHero onOpenView={setActiveView} /> : null}
+          {mode === "step_by_step" ? (
+            <div
+              id="workbench-mode-panel-step_by_step"
+              role="tabpanel"
+              aria-labelledby="workbench-mode-tab-step_by_step"
+            >
+              {project ? (
+                <WorkbenchCreationStepper
+                  progress={creationProgress}
+                  onOpenView={setActiveView}
+                  onOpenWorkstation={handleOpenWorkstation}
+                />
+              ) : null}
+              <WorkbenchStagePortal
+                projection={projection}
+                onOpenView={setActiveView}
+                onOpenWorkstation={handleOpenWorkstation}
+                onOpenOptimization={handleOpenOptimization}
+              />
+              {projectPath ? (
+                <WorkbenchRhythmPanel
+                  projectPath={projectPath}
+                  dataVersion={dataVersion}
+                  initialData={rhythmData}
+                  onSelectChapter={handleOpenChapterFromRhythm}
+                />
+              ) : null}
+              <WorkbenchCraftToolbox
+                progress={creationProgress}
+                onOpenView={setActiveView}
+                onOpenWorkstation={handleOpenWorkstation}
+              />
+              <WorkbenchNextSteps hasProject={Boolean(project)} onOpen={setActiveView} />
+              <WorkbenchRecentViews views={recentViews} onOpen={setActiveView} />
+              <WorkbenchModuleCatalog groups={groups} onSelectView={setActiveView} />
+            </div>
+          ) : null}
+          {mode === "canvas_node" ? (
+            <div
+              id="workbench-mode-panel-canvas_node"
+              role="tabpanel"
+              aria-labelledby="workbench-mode-tab-canvas_node"
+            >
+              <WorkbenchCanvasModePanel progress={creationProgress} onOpenView={setActiveView} />
+              <WorkbenchRecentViews views={recentViews} onOpen={setActiveView} />
+            </div>
+          ) : null}
+          {mode === "agent_copilot" ? (
+            <div
+              id="workbench-mode-panel-agent_copilot"
+              role="tabpanel"
+              aria-labelledby="workbench-mode-tab-agent_copilot"
+            >
+              <WorkbenchAgentModePanel
+                progress={creationProgress}
+                onOpenView={setActiveView}
+                onOpenOptimization={handleOpenOptimization}
+              />
+              <WorkbenchRecentViews views={recentViews} onOpen={setActiveView} />
+            </div>
+          ) : null}
+        </div>
+      }
+      rightRail={
+        <WorkbenchRightRail
+          hasProject={Boolean(project)}
+          chapterCount={projection.chapterCount}
+          creationProgress={creationProgress}
+          onOpenView={setActiveView}
+          onOpenWorkstation={handleOpenWorkstation}
+        />
+      }
+    />
   )
 }

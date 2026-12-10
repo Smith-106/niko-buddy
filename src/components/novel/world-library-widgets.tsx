@@ -11,7 +11,7 @@
 
 import { useEffect, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Check, CircleAlert, Pencil, Plus, RotateCcw, Sparkles, Trash2, X } from "lucide-react"
+import { ArrowUpRight, Check, CircleAlert, Pencil, Plus, RotateCcw, Sparkles, Trash2, X } from "lucide-react"
 import { WORLD_LAYERS } from "@/lib/novel"
 import type { WorldBlueprint, WorldLayer } from "@/lib/novel/canon"
 import {
@@ -40,12 +40,17 @@ export function WorldLibraryEmptySeedCard({
 
   return (
     <div
-      className="flex flex-col gap-2 rounded-md border border-border bg-card/40 p-3 text-xs"
+      className="flex flex-col gap-3 text-xs"
       data-testid="world-library-empty"
     >
-      <p className="text-muted-foreground">{t("novel.worldLibrary.empty")}</p>
-      <p className="text-muted-foreground">{t("novel.worldLibrary.emptyHint")}</p>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="space-y-1">
+        <h2 className="text-lg font-semibold tracking-tight text-foreground">
+          {t("novel.worldLibrary.editorial.heroTitle")}
+        </h2>
+        <p className="text-sm leading-relaxed text-muted-foreground">{t("novel.worldLibrary.empty")}</p>
+        <p className="text-xs leading-relaxed text-muted-foreground">{t("novel.worldLibrary.emptyHint")}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2.5 pt-1">
         <label htmlFor={worldTypeInputId} className="text-xs font-medium text-foreground">
           {t("novel.worldLibrary.worldTypeLabel")}
         </label>
@@ -58,7 +63,7 @@ export function WorldLibraryEmptySeedCard({
           aria-label={t("novel.worldLibrary.worldTypeLabel")}
           disabled={saving}
           data-testid="world-library-seed-world-type-input"
-          className="min-w-44 rounded border border-border bg-background px-2 py-1 text-xs"
+          className="min-w-48 rounded-lg border border-border bg-background px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
         />
         <button
           type="button"
@@ -66,9 +71,9 @@ export function WorldLibraryEmptySeedCard({
           onClick={() => void onCreateSeed(seedWorldType, "seed")}
           aria-label={t("novel.worldLibrary.createWithSeed")}
           data-testid="world-library-seed-create-btn"
-          className="inline-flex items-center gap-1 rounded bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-xs font-medium text-primary-foreground transition-colors duration-150 hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <Sparkles className="h-3 w-3" aria-hidden="true" />
+          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{saving ? t("novel.worldLibrary.saving") : t("novel.worldLibrary.createWithSeed")}</span>
         </button>
         <button
@@ -77,9 +82,9 @@ export function WorldLibraryEmptySeedCard({
           onClick={() => void onCreateSeed(seedWorldType, "empty")}
           aria-label={t("novel.worldLibrary.createEmpty")}
           data-testid="world-library-empty-create-btn"
-          className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 text-xs hover:bg-accent/50 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-4 py-1.5 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <Plus className="h-3 w-3" aria-hidden="true" />
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{t("novel.worldLibrary.createEmpty")}</span>
         </button>
       </div>
@@ -128,7 +133,7 @@ export function WorldLibraryErrorPanel({
 
       {isCorrupt ? (
         <div
-          className="flex flex-col gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-3"
+          className="flex flex-col gap-2.5 rounded-lg bg-destructive/5 p-3.5"
           data-testid="world-library-corrupt-panel"
         >
           <p className="text-muted-foreground">{t("novel.worldLibrary.corruptHint")}</p>
@@ -324,20 +329,99 @@ export function WorldTypeSummaryEditor({
   )
 }
 
+interface WorldLayerAddCellProps {
+  layer: WorldLayer
+  layerLabel: string
+  isAdding: boolean
+  saving: boolean
+  addDraft: string
+  onStartAdd: () => void
+  onChangeDraft: (val: string) => void
+  onSubmitAdd: () => void
+  onCancelAdd: () => void
+}
+
+function WorldLayerAddCell({
+  layer,
+  layerLabel,
+  isAdding,
+  saving,
+  addDraft,
+  onStartAdd,
+  onChangeDraft,
+  onSubmitAdd,
+  onCancelAdd,
+}: WorldLayerAddCellProps) {
+  const { t } = useTranslation()
+  if (!isAdding) {
+    return (
+      <button
+        type="button"
+        disabled={saving}
+        onClick={onStartAdd}
+        aria-label={t("novel.worldLibrary.addEntryToLayer", { layer: layerLabel })}
+        data-testid={`world-library-add-entry-btn-${layer}`}
+        className="inline-flex shrink-0 whitespace-nowrap items-center gap-0.5 rounded-full border border-border bg-card px-2.5 py-0.5 text-xs hover:bg-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <Plus className="h-3 w-3" aria-hidden="true" />
+        <span>{t("novel.worldLibrary.add")}</span>
+      </button>
+    )
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-1" data-testid={`world-library-add-row-${layer}`}>
+      <input
+        type="text"
+        value={addDraft}
+        onChange={(e) => onChangeDraft(e.target.value)}
+        aria-label={t("novel.worldLibrary.addEntryToLayer", { layer: layerLabel })}
+        placeholder={t("novel.worldLibrary.entryPlaceholder")}
+        disabled={saving}
+        data-testid={`world-library-add-entry-input-${layer}`}
+        className="w-40 rounded border border-border bg-background px-1.5 py-0.5 text-xs"
+      />
+      <button
+        type="button"
+        disabled={saving}
+        onClick={onSubmitAdd}
+        aria-label={t("novel.worldLibrary.save")}
+        data-testid={`world-library-add-entry-submit-${layer}`}
+        className="inline-flex items-center gap-0.5 rounded bg-primary px-1.5 py-0.5 text-xs text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <Check className="h-3 w-3" aria-hidden="true" />
+        <span>{t("novel.worldLibrary.save")}</span>
+      </button>
+      <button
+        type="button"
+        disabled={saving}
+        onClick={onCancelAdd}
+        aria-label={t("novel.worldLibrary.cancel")}
+        data-testid={`world-library-add-entry-cancel-${layer}`}
+        className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-xs hover:bg-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <X className="h-3 w-3" aria-hidden="true" />
+        <span>{t("novel.worldLibrary.cancel")}</span>
+      </button>
+    </div>
+  )
+}
+
 export interface WorldLayersEditorTableProps {
   blueprint: WorldBlueprint
   saving: boolean
   resetKey: string | null
+  visibleLayers?: readonly WorldLayer[]
   onAddEntry: (layer: WorldLayer, entry: string) => Promise<boolean>
   onUpdateEntry: (layer: WorldLayer, index: number, nextEntry: string) => Promise<boolean>
   onDeleteEntry: (layer: WorldLayer, index: number) => Promise<boolean>
 }
 
-/** 世界观 13 层条目原位 CRUD 表格（保持既有 count/entries testid 文本纯净）。 */
+/** 世界观 13 层条目原位 CRUD 表格（支持按分类子集过滤，保持既有 count/entries testid 文本纯净）。 */
 export function WorldLayersEditorTable({
   blueprint,
   saving,
   resetKey,
+  visibleLayers,
   onAddEntry,
   onUpdateEntry,
   onDeleteEntry,
@@ -357,7 +441,7 @@ export function WorldLayersEditorTable({
     setFormError(null)
   }, [resetKey])
 
-  const layerList = WORLD_LAYERS.length > 0 ? WORLD_LAYERS : []
+  const layerList = visibleLayers ?? (WORLD_LAYERS.length > 0 ? WORLD_LAYERS : [])
 
   const submitAdd = async (layer: WorldLayer) => {
     const check = validateLayerEntryInput(blueprint, layer, addDraft)
@@ -397,10 +481,10 @@ export function WorldLayersEditorTable({
       <table className="w-full text-left text-xs" data-testid="world-library-layers">
         <thead className="text-muted-foreground">
           <tr>
-            <th className="py-1 pr-2 font-normal">{t("novel.worldLibrary.colLayer")}</th>
-            <th className="py-1 pr-2 font-normal">{t("novel.worldLibrary.colItems")}</th>
-            <th className="py-1 pr-2 font-normal">{t("novel.worldLibrary.colEntries")}</th>
-            <th className="py-1 pr-2 font-normal">{t("novel.worldLibrary.colActions")}</th>
+            <th className="whitespace-nowrap py-2 pr-3 font-medium">{t("novel.worldLibrary.colLayer")}</th>
+            <th className="whitespace-nowrap py-2 pr-3 font-medium">{t("novel.worldLibrary.colItems")}</th>
+            <th className="whitespace-nowrap py-2 pr-3 font-medium">{t("novel.worldLibrary.colEntries")}</th>
+            <th className="whitespace-nowrap py-2 pr-2 font-medium">{t("novel.worldLibrary.colActions")}</th>
           </tr>
         </thead>
         <tbody>
@@ -411,23 +495,23 @@ export function WorldLayersEditorTable({
             return (
               <tr
                 key={layer}
-                className={entries.length === 0 ? "border-t border-border/50 opacity-75" : "border-t border-border/50"}
+                className={entries.length === 0 ? "border-t border-border/60 opacity-80" : "border-t border-border/60"}
                 data-testid={`world-library-layer-${layer}`}
               >
-                <td className="py-1 pr-2 align-top">
-                  <span className="inline-flex items-center gap-1">
-                    <span>{layerLabel}</span>
+                <td className="whitespace-nowrap py-2.5 pr-3 align-top">
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <span className="font-medium text-foreground">{layerLabel}</span>
                     {isRequiredWorldLayer(layer) ? (
-                      <span className="rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
+                      <span className="shrink-0 whitespace-nowrap rounded-full bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground">
                         {t("novel.worldLibrary.requiredBadge")}
                       </span>
                     ) : null}
                   </span>
                 </td>
-                <td className="py-1 pr-2 align-top tabular-nums" data-testid={`world-library-layer-count-${layer}`}>
+                <td className="py-2.5 pr-3 align-top tabular-nums" data-testid={`world-library-layer-count-${layer}`}>
                   {entries.length === 0 ? t("novel.worldLibrary.na") : entries.length}
                 </td>
-                <td className="py-1 pr-2 align-top" data-testid={`world-library-layer-entries-${layer}`}>
+                <td className="py-2.5 pr-3 align-top" data-testid={`world-library-layer-entries-${layer}`}>
                   {entries.length === 0 ? (
                     t("novel.worldLibrary.layerEmpty")
                   ) : (
@@ -518,67 +602,30 @@ export function WorldLayersEditorTable({
                     </span>
                   )}
                 </td>
-                <td className="py-1 pr-2 align-top">
-                  {!isAddingHere ? (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => {
-                        setEditingTarget(null)
-                        setAddingLayer(layer)
-                        setAddDraft("")
-                        setFormError(null)
-                      }}
-                      aria-label={t("novel.worldLibrary.addEntryToLayer", { layer: layerLabel })}
-                      data-testid={`world-library-add-entry-btn-${layer}`}
-                      className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-xs hover:bg-accent/50 disabled:opacity-50"
-                    >
-                      <Plus className="h-3 w-3" aria-hidden="true" />
-                      <span>{t("novel.worldLibrary.add")}</span>
-                    </button>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-1" data-testid={`world-library-add-row-${layer}`}>
-                      <input
-                        type="text"
-                        value={addDraft}
-                        onChange={(e) => {
-                          setAddDraft(e.target.value)
-                          if (formError) setFormError(null)
-                        }}
-                        aria-label={t("novel.worldLibrary.addEntryToLayer", { layer: layerLabel })}
-                        placeholder={t("novel.worldLibrary.entryPlaceholder")}
-                        disabled={saving}
-                        data-testid={`world-library-add-entry-input-${layer}`}
-                        className="w-40 rounded border border-border bg-background px-1.5 py-0.5 text-xs"
-                      />
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() => void submitAdd(layer)}
-                        aria-label={t("novel.worldLibrary.save")}
-                        data-testid={`world-library-add-entry-submit-${layer}`}
-                        className="inline-flex items-center gap-0.5 rounded bg-primary px-1.5 py-0.5 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-                      >
-                        <Check className="h-3 w-3" aria-hidden="true" />
-                        <span>{t("novel.worldLibrary.save")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() => {
-                          setAddingLayer(null)
-                          setAddDraft("")
-                          setFormError(null)
-                        }}
-                        aria-label={t("novel.worldLibrary.cancel")}
-                        data-testid={`world-library-add-entry-cancel-${layer}`}
-                        className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-xs hover:bg-accent/50 disabled:opacity-50"
-                      >
-                        <X className="h-3 w-3" aria-hidden="true" />
-                        <span>{t("novel.worldLibrary.cancel")}</span>
-                      </button>
-                    </div>
-                  )}
+                <td className="py-2.5 pr-2 align-top">
+                  <WorldLayerAddCell
+                    layer={layer}
+                    layerLabel={layerLabel}
+                    isAdding={isAddingHere}
+                    saving={saving}
+                    addDraft={addDraft}
+                    onStartAdd={() => {
+                      setEditingTarget(null)
+                      setAddingLayer(layer)
+                      setAddDraft("")
+                      setFormError(null)
+                    }}
+                    onChangeDraft={(val) => {
+                      setAddDraft(val)
+                      if (formError) setFormError(null)
+                    }}
+                    onSubmitAdd={() => void submitAdd(layer)}
+                    onCancelAdd={() => {
+                      setAddingLayer(null)
+                      setAddDraft("")
+                      setFormError(null)
+                    }}
+                  />
                 </td>
               </tr>
             )
@@ -596,6 +643,81 @@ export interface WorldCrossRefsSectionProps {
   onAddCrossRef: (ref: WorldCrossRef) => Promise<boolean>
   onUpdateCrossRef: (index: number, ref: WorldCrossRef) => Promise<boolean>
   onDeleteCrossRef: (index: number) => Promise<boolean>
+  /** 点击跨层引用时跳转至对应设定层分组（双向跳转）。 */
+  onJumpToLayer?: (layer: WorldLayer) => void
+}
+
+function WorldCrossRefRow({
+  crossRef,
+  index,
+  saving,
+  onEdit,
+  onDelete,
+  onJumpToLayer,
+}: {
+  crossRef: WorldCrossRef
+  index: number
+  saving: boolean
+  onEdit: () => void
+  onDelete: () => void
+  onJumpToLayer?: (layer: WorldLayer) => void
+}) {
+  const { t } = useTranslation()
+  const fromLabel = t(`novel.worldLibrary.layer.${crossRef.from}`, { defaultValue: crossRef.from })
+  const toLabel = t(`novel.worldLibrary.layer.${crossRef.to}`, { defaultValue: crossRef.to })
+  return (
+    <li className="flex flex-wrap items-center gap-1.5 py-0.5">
+      <span data-testid={`world-library-crossref-${index}`}>
+        {`${crossRef.from} → ${crossRef.to}: ${crossRef.term}`}
+      </span>
+      {onJumpToLayer ? (
+        <span className="inline-flex items-center gap-1">
+          <button
+            type="button"
+            data-testid={`world-library-crossref-jump-from-${index}`}
+            onClick={() => onJumpToLayer(crossRef.from)}
+            title={t("novel.worldLibrary.jumpToLayer", { layer: fromLabel, defaultValue: `跳转至 ${fromLabel}` })}
+            className="inline-flex items-center gap-0.5 rounded-full border border-border/75 bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:border-primary/45 hover:text-primary"
+          >
+            <span>{fromLabel}</span>
+            <ArrowUpRight className="h-2.5 w-2.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            data-testid={`world-library-crossref-jump-to-${index}`}
+            onClick={() => onJumpToLayer(crossRef.to)}
+            title={t("novel.worldLibrary.jumpToLayer", { layer: toLabel, defaultValue: `跳转至 ${toLabel}` })}
+            className="inline-flex items-center gap-0.5 rounded-full border border-border/75 bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:border-primary/45 hover:text-primary"
+          >
+            <span>{toLabel}</span>
+            <ArrowUpRight className="h-2.5 w-2.5" aria-hidden="true" />
+          </button>
+        </span>
+      ) : null}
+      <button
+        type="button"
+        disabled={saving}
+        onClick={onEdit}
+        aria-label={t("novel.worldLibrary.editCrossRef", { term: crossRef.term })}
+        title={t("novel.worldLibrary.editCrossRef", { term: crossRef.term })}
+        data-testid={`world-library-edit-crossref-${index}`}
+        className="rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
+      >
+        <Pencil className="h-3 w-3" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        disabled={saving}
+        onClick={onDelete}
+        aria-label={t("novel.worldLibrary.deleteCrossRef", { term: crossRef.term })}
+        title={t("novel.worldLibrary.deleteCrossRef", { term: crossRef.term })}
+        data-testid={`world-library-delete-crossref-${index}`}
+        className="rounded p-0.5 text-muted-foreground hover:text-destructive disabled:opacity-50"
+      >
+        <Trash2 className="h-3 w-3" aria-hidden="true" />
+      </button>
+    </li>
+  )
 }
 
 /** 交叉引用原位 CRUD 区块（保持 world-library-crossref-${index} 文本纯净）。 */
@@ -606,6 +728,7 @@ export function WorldCrossRefsSection({
   onAddCrossRef,
   onUpdateCrossRef,
   onDeleteCrossRef,
+  onJumpToLayer,
 }: WorldCrossRefsSectionProps) {
   const { t } = useTranslation()
   const [adding, setAdding] = useState(false)
@@ -650,9 +773,9 @@ export function WorldCrossRefsSection({
   }
 
   return (
-    <div className="flex flex-col gap-1 text-xs" data-testid="world-library-crossrefs">
+    <div className="flex flex-col gap-2 text-xs" data-testid="world-library-crossrefs">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold">{t("novel.worldLibrary.crossRefsTitle")}</span>
+        <h3 className="text-sm font-semibold text-foreground">{t("novel.worldLibrary.crossRefsTitle")}</h3>
         <button
           type="button"
           disabled={saving}
@@ -666,7 +789,7 @@ export function WorldCrossRefsSection({
           }}
           aria-label={t("novel.worldLibrary.addCrossRef")}
           data-testid="world-library-add-crossref-btn"
-          className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-xs hover:bg-accent/50 disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Plus className="h-3 w-3" aria-hidden="true" />
           <span>{t("novel.worldLibrary.addCrossRef")}</span>
@@ -675,7 +798,7 @@ export function WorldCrossRefsSection({
 
       {adding || editingIndex !== null ? (
         <div
-          className="flex flex-wrap items-center gap-1.5 rounded border border-border bg-card/40 p-2"
+          className="flex flex-wrap items-center gap-1.5 rounded-lg bg-secondary/50 p-2.5"
           data-testid="world-library-crossref-form"
         >
           <select
@@ -758,43 +881,22 @@ export function WorldCrossRefsSection({
       {crossRefs.length > 0 ? (
         <ul className="flex flex-col gap-0.5">
           {crossRefs.map((ref, index) => (
-            <li
+            <WorldCrossRefRow
               key={`${ref.from}-${ref.to}-${ref.term}-${index}`}
-              className="flex items-center gap-1.5"
-            >
-              <span data-testid={`world-library-crossref-${index}`}>
-                {`${ref.from} → ${ref.to}: ${ref.term}`}
-              </span>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => {
-                  setAdding(false)
-                  setEditingIndex(index)
-                  setFromLayer(ref.from)
-                  setToLayer(ref.to)
-                  setTerm(ref.term)
-                  setFormError(null)
-                }}
-                aria-label={t("novel.worldLibrary.editCrossRef", { term: ref.term })}
-                title={t("novel.worldLibrary.editCrossRef", { term: ref.term })}
-                data-testid={`world-library-edit-crossref-${index}`}
-                className="rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
-              >
-                <Pencil className="h-3 w-3" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void onDeleteCrossRef(index)}
-                aria-label={t("novel.worldLibrary.deleteCrossRef", { term: ref.term })}
-                title={t("novel.worldLibrary.deleteCrossRef", { term: ref.term })}
-                data-testid={`world-library-delete-crossref-${index}`}
-                className="rounded p-0.5 text-muted-foreground hover:text-destructive disabled:opacity-50"
-              >
-                <Trash2 className="h-3 w-3" aria-hidden="true" />
-              </button>
-            </li>
+              crossRef={ref}
+              index={index}
+              saving={saving}
+              onJumpToLayer={onJumpToLayer}
+              onEdit={() => {
+                setAdding(false)
+                setEditingIndex(index)
+                setFromLayer(ref.from)
+                setToLayer(ref.to)
+                setTerm(ref.term)
+                setFormError(null)
+              }}
+              onDelete={() => void onDeleteCrossRef(index)}
+            />
           ))}
         </ul>
       ) : (

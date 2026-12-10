@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { CheckCircle2, CircleAlert, CircleX, type LucideIcon } from "lucide-react"
 import { fileExists, readFile } from "@/commands/fs"
@@ -34,7 +34,7 @@ function formatDraftCreatedAt(ts: number): string {
   if (!Number.isFinite(ts) || ts <= 0) return ""
   const date = new Date(ts)
   if (Number.isNaN(date.getTime())) return ""
-  return date.toLocaleString("zh-CN", { hour12: false })
+  return date.toLocaleString(undefined, { hour12: false })
 }
 
 /**
@@ -619,9 +619,42 @@ function DraftDockConfirmPanel({
   onCompareDiff: () => void
   onCancel: () => void
 }) {
+  const titleId = useId()
+  const descId = useId()
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null)
+  const onCancelRef = useRef(onCancel)
+  onCancelRef.current = onCancel
+
+  useEffect(() => {
+    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    cancelBtnRef.current?.focus()
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault()
+        event.stopPropagation()
+        onCancelRef.current()
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => {
+      window.removeEventListener("keydown", onKeyDown)
+      prevFocused?.focus?.()
+    }
+  }, [])
+
   return (
-    <div className="rounded border border-warning/40 bg-warning/10 p-2" data-testid="chapter-draft-confirm">
-      <p>
+    <div
+      role="alertdialog"
+      data-inline-alert="true"
+      aria-labelledby={titleId}
+      aria-describedby={descId}
+      className="rounded border border-warning/40 bg-warning/10 p-2"
+      data-testid="chapter-draft-confirm"
+    >
+      <p id={titleId} className="sr-only">
+        {t("workspace.draftDock.confirmDialogTitle", { defaultValue: "确认采纳章节草稿" })}
+      </p>
+      <p id={descId}>
         {t("workspace.draftDock.confirmTargetPrompt", {
           chapter: pending.draft.chapterName,
           target: pending.target,
@@ -645,7 +678,7 @@ function DraftDockConfirmPanel({
         <button type="button" className="rounded border border-border px-2 py-1 hover:bg-accent" data-testid="chapter-draft-confirm-diff" onClick={onCompareDiff}>
           {t("mainControl.draftCompareDiff")}
         </button>
-        <button type="button" className="rounded border px-2 py-1" data-testid="chapter-draft-confirm-cancel" onClick={onCancel}>
+        <button ref={cancelBtnRef} type="button" className="rounded border px-2 py-1" data-testid="chapter-draft-confirm-cancel" onClick={onCancel}>
           {t("common.cancel", { defaultValue: "取消" })}
         </button>
       </div>
@@ -654,11 +687,12 @@ function DraftDockConfirmPanel({
 }
 
 function DraftDockNoteBlock({
-  note, settled, noteTone, onOpenMemory,
+  note, settled, noteTone, t, onOpenMemory,
 }: {
   note: string
   settled: boolean
   noteTone: NoteTone
+  t: DraftDockTranslate
   onOpenMemory?: () => void
 }) {
   if (!settled) return <p data-testid="chapter-draft-note" role="status" aria-live="polite">{note}</p>
@@ -670,7 +704,7 @@ function DraftDockNoteBlock({
       <span>{note}</span>
       {noteTone === "success" && onOpenMemory ? (
         <button type="button" className="ml-auto shrink-0 underline underline-offset-2 hover:no-underline" data-testid="chapter-draft-open-memory" onClick={onOpenMemory}>
-          查看记忆更新
+          {t("workspace.draftDock.openMemoryUpdates", { defaultValue: "查看记忆更新" })}
         </button>
       ) : null}
     </p>
@@ -763,7 +797,7 @@ export function ChapterDraftDock({
         mode={state.dialogState.mode} draft={state.dialogState.draft} targetPath={state.dialogState.targetPath}
         existingContent={state.dialogState.existingContent} loading={state.dialogState.loading} error={state.dialogState.error}
       />
-      {state.note ? <DraftDockNoteBlock note={state.note} settled={state.settled} noteTone={state.noteTone} onOpenMemory={onOpenMemory} /> : null}
+      {state.note ? <DraftDockNoteBlock note={state.note} settled={state.settled} noteTone={state.noteTone} t={t} onOpenMemory={onOpenMemory} /> : null}
       <ChapterDraftIngestGuidance ingestStatus={state.lastIngestStatus} onOpenExtractSettings={onOpenExtractSettings} onOpenSnapshotIngest={onOpenSnapshotIngest} />
     </div>
   )

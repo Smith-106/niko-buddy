@@ -1,13 +1,11 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react"
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import { PreviewPanel, type PreviewPanelAdoptionStart, type PreviewPanelWriteGate } from "./preview-panel"
 import { ChapterAdoptionUnavailableError, getChapterWriteCoordinator } from "./preview-panel-helpers"
-import { PdfExportDialog } from "@/components/export/PdfExportDialog"
-import { BatchReplacePanel } from "@/components/tools/BatchReplacePanel"
 import { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
 import { splitChapterHeading } from "@/lib/chapter-selection"
 import { getFileName, getRelativePath, normalizePath } from "@/lib/path-utils"
@@ -21,14 +19,19 @@ import { resolveAiWorkflowMode, type AiWorkflowMode } from "@/lib/agent/workflow
 import { formatOperationError } from "@/lib/format-operation-error"
 import { useWikiStore, type LlmConfig, type NovelConfig } from "@/stores/wiki-store"
 import { shouldShowRightDockChat, shouldShowWritingChat } from "./chat-layout"
-import { Flame } from "lucide-react"
-import { CampaignDashboardDialog } from "@/components/novel/campaign-dashboard-dialog"
-import { AntigravitySnapshotIngestDialog } from "@/components/novel/antigravity-snapshot-ingest-dialog"
+import { Clapperboard, Flame, Link2 } from "lucide-react"
 import { buildChapterDraftGoal, setMainControlGoalHandoff, setMainControlTabHandoff } from "@/components/novel/main-control-handoff"
 import { DraftsToggleButton, GenerateDraftButton, WorkspaceMoreTools, usePendingDraftCount } from "./writing-workspace-widgets"
 import type { ChapterDraftDockAdoptAndIngest } from "./chapter-draft-dock"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { ResizeSplitter } from "@/components/ui/resize-splitter"
+import { FocusContextPeekDrawer } from "./focus-context-peek-drawer"
+import { BacklinksPanel } from "@/components/editor/backlinks-panel"
+
+const StoryboardStudioView = lazy(async () => {
+  const mod = await import("@/components/novel/storyboard-studio-view")
+  return { default: mod.StoryboardStudioView }
+})
 
 const ExportCenterView = lazy(async () => {
   const mod = await import("@/components/novel/export-center-view")
@@ -55,8 +58,12 @@ const ChatPanel = lazy(async () => {
   const mod = await import("@/components/chat/chat-panel")
   return { default: mod.ChatPanel }
 })
+const PdfExportDialog = lazy(async () => ({ default: (await import("@/components/export/PdfExportDialog")).PdfExportDialog }))
+const BatchReplacePanel = lazy(async () => ({ default: (await import("@/components/tools/BatchReplacePanel")).BatchReplacePanel }))
+const CampaignDashboardDialog = lazy(async () => ({ default: (await import("@/components/novel/campaign-dashboard-dialog")).CampaignDashboardDialog }))
+const AntigravitySnapshotIngestDialog = lazy(async () => ({ default: (await import("@/components/novel/antigravity-snapshot-ingest-dialog")).AntigravitySnapshotIngestDialog }))
 
-type WorkspaceDeskTab = "outline" | "search" | "foreshadow" | "drafts" | null
+type WorkspaceDeskTab = "outline" | "search" | "foreshadow" | "drafts" | "links" | null
 type WorkspaceToolsPanel = "pdf" | "batch" | "manuscript" | null
 interface PendingApprovalHandlers {
   projectPath: string
@@ -188,7 +195,7 @@ function useWorkspaceChatSizing(containerRef: RefObject<HTMLDivElement | null>) 
 async function runWorkspaceInlineGenerateDraft(params: {
   projectPath: string
   selectedFile: string | null
-  chapterTitle: string
+  getChapterTitle: () => string
   customGoal: string
   llmConfig: LlmConfig
   novelConfig: NovelConfig
@@ -208,7 +215,7 @@ async function runWorkspaceInlineGenerateDraft(params: {
   if (!projectPath) {
     return { ok: false, message: t("workspace.draftDock.openBookFirst", { defaultValue: "先打开一本书，才能采纳草稿。" }) }
   }
-  const goal = params.customGoal.trim() || buildChapterDraftGoal(params.selectedFile ? params.chapterTitle : "")
+  const goal = params.customGoal.trim() || buildChapterDraftGoal(params.selectedFile ? params.getChapterTitle() : "")
   params.inlineGenerateAbortRef.current?.abort()
   params.inlineApproveAbortRef.current?.abort()
   params.inlineApproveAbortRef.current = null
@@ -428,7 +435,7 @@ async function executeWorkspaceDraftAdoption(params: {
 function useWorkspaceInlineDraftOps(params: {
   projectPath: string
   selectedFile: string | null
-  chapterTitle: string
+  getChapterTitle: () => string
   llmConfig: LlmConfig
   novelConfig: NovelConfig
   novelMode: boolean
@@ -472,12 +479,12 @@ function useWorkspaceInlineDraftOps(params: {
 
   const runInlineGenerateDraft = useCallback((customGoal: string) =>
     runWorkspaceInlineGenerateDraft({
-      projectPath: params.projectPath, selectedFile: params.selectedFile, chapterTitle: params.chapterTitle,
+      projectPath: params.projectPath, selectedFile: params.selectedFile, getChapterTitle: params.getChapterTitle,
       customGoal, llmConfig: params.llmConfig, novelConfig: params.novelConfig, novelMode: params.novelMode,
       offlineMode: params.offlineMode, aiWorkflowMode: params.aiWorkflowMode, t: params.t,
       activeProjectPathRef: params.activeProjectPathRef, inlineGenerateAbortRef, inlineApproveAbortRef,
       pendingApprovalHandlersRef, setPendingApprovals, setBusyApprovalCallId, onReloadDrafts: params.onReloadDrafts,
-    }), [params.aiWorkflowMode, params.chapterTitle, params.llmConfig, params.novelConfig, params.novelMode, params.offlineMode, params.onReloadDrafts, params.projectPath, params.selectedFile, params.t, params.activeProjectPathRef])
+    }), [params.aiWorkflowMode, params.getChapterTitle, params.llmConfig, params.novelConfig, params.novelMode, params.offlineMode, params.onReloadDrafts, params.projectPath, params.selectedFile, params.t, params.activeProjectPathRef])
 
   const approveInlinePendingWrite = useCallback((step: MainControlStep) =>
     runWorkspaceInlineApproveWrite({
@@ -507,19 +514,65 @@ function useWorkspaceInlineDraftOps(params: {
   return { pendingApprovals, busyApprovalCallId, runInlineGenerateDraft, approveInlinePendingWrite, rejectInlinePendingWrite, runInlineGateReview, adoptDraftAndIngest }
 }
 
+function resolveWorkspaceChapterTitle(selectedFile: string | null, fileContent: string, untitledFallback: string): string {
+  const heading = splitChapterHeading(fileContent).heading.trim()
+  const fileName = selectedFile ? getFileName(selectedFile) : ""
+  return heading || fileName.replace(/\.md$/i, "") || untitledFallback
+}
+
+function useWorkspaceChapterMeta(projectPath: string, selectedFile: string | null) {
+  const { t } = useTranslation()
+  // 将高频变动的 fileContent / finalChapterSave 订阅下沉至叶节点，避免打字击键穿透重渲染工作区壳层与对话面板
+  const fileContent = useWikiStore((s) => s.fileContent)
+  const finalChapterSave = useWikiStore((s) => s.finalChapterSave)
+  const fileName = selectedFile ? getFileName(selectedFile) : ""
+  const chapterTitle = useMemo(() => resolveWorkspaceChapterTitle(selectedFile, fileContent, t("workspace.tools.untitled")), [selectedFile, fileContent, t])
+  const chapterHeader = useMemo(() => (selectedFile && fileContent ? buildChapterEditorHeader(fileContent) : null), [fileContent, selectedFile])
+  const matchedSave = finalChapterSave && selectedFile !== null && normalizePath(finalChapterSave.filePath) === normalizePath(selectedFile) && normalizePath(finalChapterSave.projectPath) === normalizePath(projectPath) ? finalChapterSave : null
+  const saveLabel = matchedSave?.saving ? t("novel.chapter.savingAsFinal") : (matchedSave?.phase === "saved" || matchedSave?.phase === "ingested") && chapterHeader?.status === "final" ? t("novel.chapter.savedAsFinal") : chapterHeader?.statusLabel
+  return { fileName, chapterTitle, wordCountLabel: chapterHeader?.wordCountLabel, saveLabel, isSaving: Boolean(matchedSave?.saving) }
+}
+
+function WorkspaceToolsTargetStatus({ projectPath, selectedFile, snapshotMtime }: { projectPath: string; selectedFile: string | null; snapshotMtime: number | null }) {
+  const { t } = useTranslation()
+  const { chapterTitle, fileName, wordCountLabel, saveLabel } = useWorkspaceChapterMeta(projectPath, selectedFile)
+  return (
+    <span className="hidden min-w-0 max-w-full truncate text-xs tabular-nums text-muted-foreground sm:inline" data-testid="workspace-tools-target">
+      {selectedFile ? `${chapterTitle} · ${fileName}${wordCountLabel ? ` · ${wordCountLabel}` : ""}${saveLabel ? ` · ${saveLabel}` : ""}${snapshotMtime ? ` · 本地快照 ${new Date(snapshotMtime).toLocaleString()}` : ""}` : t("workspace.tools.noFile")}
+    </span>
+  )
+}
+
+function WorkspacePdfExportSection({ projectPath, selectedFile }: { projectPath: string; selectedFile: string | null }) {
+  const { t } = useTranslation()
+  const fileContent = useWikiStore((s) => s.fileContent)
+  const { chapterTitle, paragraphs } = useMemo(() => {
+    const parsed = splitChapterHeading(fileContent)
+    const fileName = selectedFile ? getFileName(selectedFile) : ""
+    return {
+      chapterTitle: parsed.heading.trim() || fileName.replace(/\.md$/i, "") || t("workspace.tools.untitled"),
+      paragraphs: parsed.body.split(/\n\s*\n/).map((part) => part.trim()).filter((part) => part.length > 0),
+    }
+  }, [fileContent, selectedFile, t])
+  return (
+    <div className="max-h-[40dvh] overflow-auto border-t" data-testid="pdf-export-section">
+      <Suspense fallback={<div className="p-2 text-xs text-muted-foreground">{t("common.loading")}</div>}>
+        <PdfExportDialog projectPath={projectPath} title={chapterTitle} paragraphs={paragraphs} chapterPath={selectedFile ? getRelativePath(selectedFile, projectPath) : undefined} />
+      </Suspense>
+    </div>
+  )
+}
+
 function WorkspaceToolsBar(props: {
   t: TFunction
   projectPath: string
   selectedFile: string | null
-  chapterTitle: string
-  fileName: string
-  paragraphs: string[]
   batchTargets: string[]
-  wordCountLabel?: string
-  saveLabel?: string
   snapshotMtime: number | null
   focusMode: boolean
   setFocusMode?: (v: boolean) => void
+  storyboardOpen: boolean
+  setStoryboardOpen: (fn: (curr: boolean) => boolean) => void
   deskTab: WorkspaceDeskTab
   setDeskTab: (fn: WorkspaceDeskTab | ((curr: WorkspaceDeskTab) => WorkspaceDeskTab)) => void
   toolsPanel: WorkspaceToolsPanel
@@ -529,7 +582,7 @@ function WorkspaceToolsBar(props: {
   onGenerateDraft: () => void
   onOpenCampaign: () => void
 }) {
-  const { t, projectPath, selectedFile, chapterTitle, fileName, focusMode, deskTab, toolsPanel, foreshadowOverdue } = props
+  const { t, projectPath, selectedFile, focusMode, deskTab, toolsPanel, foreshadowOverdue } = props
   if (!projectPath) return null
   return (
     <div className="relative shrink-0 border-t bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80" data-testid="workspace-tools-bar">
@@ -553,6 +606,14 @@ function WorkspaceToolsBar(props: {
         <button type="button" data-testid="workspace-desk-foreshadow" aria-pressed={deskTab === "foreshadow"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => props.setDeskTab((current) => (current === "foreshadow" ? null : "foreshadow"))}>
           {t("workspace.tools.foreshadow", { defaultValue: "本章伏笔" })}
         </button>
+        <button type="button" data-testid="workspace-desk-links" aria-pressed={deskTab === "links"} className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => props.setDeskTab((current) => (current === "links" ? null : "links"))}>
+          <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>{t("workspace.tools.links", { defaultValue: "双链" })}</span>
+        </button>
+        <button type="button" data-testid="workspace-storyboard-toggle" aria-pressed={props.storyboardOpen} className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => props.setStoryboardOpen((open) => !open)}>
+          <Clapperboard className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>{t("workspace.tools.storyboard", { defaultValue: "故事板" })}</span>
+        </button>
         <WorkspaceMoreTools active={toolsPanel !== null}>
         <button type="button" data-testid="workspace-tools-toggle-pdf" aria-pressed={toolsPanel === "pdf"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground" onClick={() => props.setToolsPanel((current) => (current === "pdf" ? null : "pdf"))}>
           {t("workspace.tools.exportPdf")}
@@ -568,11 +629,7 @@ function WorkspaceToolsBar(props: {
           <span>{t("workspace.tools.campaign", { defaultValue: "长程战役调度" })}</span>
         </button>
         </WorkspaceMoreTools></>}
-        <span className="hidden min-w-0 max-w-full truncate text-xs tabular-nums text-muted-foreground sm:inline" data-testid="workspace-tools-target">
-          {selectedFile
-            ? `${chapterTitle} · ${fileName}${props.wordCountLabel ? ` · ${props.wordCountLabel}` : ""}${props.saveLabel ? ` · ${props.saveLabel}` : ""}${props.snapshotMtime ? ` · 本地快照 ${new Date(props.snapshotMtime).toLocaleString()}` : ""}`
-            : t("workspace.tools.noFile")}
-        </span>
+        <WorkspaceToolsTargetStatus projectPath={projectPath} selectedFile={selectedFile} snapshotMtime={props.snapshotMtime} />
         {foreshadowOverdue && foreshadowOverdue.critical + foreshadowOverdue.warning > 0 ? (
           <button
             type="button" data-testid="workspace-foreshadow-alert" title="打开伏笔面板查看逾期明细"
@@ -584,18 +641,18 @@ function WorkspaceToolsBar(props: {
         ) : null}
       </div>
       {!focusMode && toolsPanel === "pdf" ? (
-        <div className="max-h-[40dvh] overflow-auto border-t" data-testid="pdf-export-section">
-          <PdfExportDialog projectPath={projectPath} title={chapterTitle} paragraphs={props.paragraphs} chapterPath={selectedFile ? getRelativePath(selectedFile, projectPath) : undefined} />
-        </div>
+        <WorkspacePdfExportSection projectPath={projectPath} selectedFile={selectedFile} />
       ) : null}
       {!focusMode && toolsPanel === "batch" ? (
         <div className="max-h-[40dvh] overflow-auto border-t" data-testid="batch-replace-section">
-          <BatchReplacePanel projectPath={projectPath} targets={props.batchTargets} />
+          <Suspense fallback={<div className="p-2 text-xs text-muted-foreground">{t("common.loading", { defaultValue: "加载中..." })}</div>}>
+            <BatchReplacePanel projectPath={projectPath} targets={props.batchTargets} />
+          </Suspense>
         </div>
       ) : null}
       {!focusMode && toolsPanel === "manuscript" ? (
         <div className="max-h-[40dvh] overflow-auto border-t" data-testid="manuscript-export-section">
-          <Suspense fallback={<div className="p-2 text-xs text-muted-foreground">加载中...</div>}>
+          <Suspense fallback={<div className="p-2 text-xs text-muted-foreground">{t("common.loading", { defaultValue: "加载中..." })}</div>}>
             <ExportCenterView projectPath={projectPath} />
           </Suspense>
         </div>
@@ -665,6 +722,19 @@ function WorkspaceChapterDock(props: {
             <SearchView onClose={() => props.setDeskTab(null)} onOpenFile={(payload) => { props.setSelectedFile(payload.path); props.setActiveView("wiki") }} />
           ) : null}
           {deskTab === "foreshadow" ? <ForeshadowingPanel /> : null}
+          {deskTab === "links" ? (
+            <div className="p-3">
+              <BacklinksPanel
+                projectPath={props.projectPath}
+                filePath={props.selectedFile}
+                variant="drawer"
+                onNavigate={(path) => {
+                  props.setSelectedFile(path)
+                  props.setActiveView("wiki")
+                }}
+              />
+            </div>
+          ) : null}
           {deskTab === "drafts" ? (
             <ChapterDraftDock
               projectPath={props.projectPath} selectedFile={props.selectedFile} alerts={foreshadowOverdue}
@@ -681,7 +751,7 @@ function WorkspaceChapterDock(props: {
   )
 }
 
-function WorkspaceChatPane(props: {
+const WorkspaceChatPane = memo(function WorkspaceChatPane(props: {
   orientation: "vertical" | "horizontal"
   value: number
   min: number
@@ -708,31 +778,59 @@ function WorkspaceChatPane(props: {
       </div>
     </>
   )
+})
+
+function WorkspaceFocusChapterMeta({ projectPath, selectedFile, statusText }: { projectPath: string; selectedFile: string | null; statusText: string }) {
+  const { chapterTitle, wordCountLabel, saveLabel, isSaving } = useWorkspaceChapterMeta(projectPath, selectedFile)
+  return (
+    <>
+      <span className="min-w-0 truncate tabular-nums">{selectedFile ? chapterTitle : statusText}{selectedFile && wordCountLabel ? ` · ${wordCountLabel}` : ""}</span>
+      {selectedFile && saveLabel ? (
+        <span className="hidden shrink-0 items-center gap-1 text-muted-foreground sm:inline-flex">
+          <span aria-hidden="true" className={isSaving ? "h-1.5 w-1.5 animate-pulse rounded-full bg-warning" : "h-1.5 w-1.5 rounded-full bg-success"} />
+          <span>{saveLabel}</span>
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+function WorkspaceSnapshotIngestHost({ projectPath, selectedFile, onOpenChange, onPrefillPrompt, onCommitted }: { projectPath: string; selectedFile: string | null; onOpenChange: (open: boolean) => void; onPrefillPrompt: (prompt: string) => void; onCommitted: () => void }) {
+  const fileTree = useWikiStore((s) => s.fileTree ?? [])
+  return (
+    <Suspense fallback={null}>
+      <AntigravitySnapshotIngestDialog key={projectPath} open onOpenChange={onOpenChange} projectPath={projectPath} fileTree={fileTree} defaultChapterPath={selectedFile} onPrefillPrompt={onPrefillPrompt} onCommitted={onCommitted} />
+    </Suspense>
+  )
 }
 
 function WorkspaceFocusAiStrip({
   focusAiOpen,
+  focusPeekOpen,
+  focusPeekTriggerRef,
+  projectPath,
   selectedFile,
-  chapterTitle,
-  wordCountLabel,
-  saveLabel,
-  isSaving,
   statusText,
   toggleText,
+  peekText,
+  peekTitle,
   exitFocusText,
   onExitFocus,
+  onTogglePeek,
   onToggle,
 }: {
   focusAiOpen: boolean
+  focusPeekOpen: boolean
+  focusPeekTriggerRef: RefObject<HTMLButtonElement | null>
+  projectPath: string
   selectedFile: string | null
-  chapterTitle: string
-  wordCountLabel?: string
-  saveLabel?: string
-  isSaving?: boolean
   statusText: string
   toggleText: string
+  peekText: string
+  peekTitle: string
   exitFocusText: string
   onExitFocus: () => void
+  onTogglePeek: () => void
   onToggle: () => void
 }) {
   return (
@@ -747,29 +845,32 @@ function WorkspaceFocusAiStrip({
         >
           {exitFocusText}
         </button>
-        <span className="min-w-0 truncate tabular-nums">
-          {selectedFile ? chapterTitle : statusText}
-          {selectedFile && wordCountLabel ? ` · ${wordCountLabel}` : ""}
-        </span>
-        {selectedFile && saveLabel ? (
-          <span className="hidden shrink-0 items-center gap-1 text-muted-foreground sm:inline-flex">
-            <span
-              aria-hidden="true"
-              className={isSaving ? "h-1.5 w-1.5 animate-pulse rounded-full bg-warning" : "h-1.5 w-1.5 rounded-full bg-success"}
-            />
-            <span>{saveLabel}</span>
-          </span>
-        ) : null}
+        <WorkspaceFocusChapterMeta projectPath={projectPath} selectedFile={selectedFile} statusText={statusText} />
       </div>
-      <button
-        type="button"
-        data-testid="focus-ai-toggle"
-        className="shrink-0 rounded px-2 py-0.5 text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        aria-pressed={focusAiOpen}
-        onClick={onToggle}
-      >
-        {toggleText}
-      </button>
+      <div className="flex shrink-0 items-center gap-1">
+        <button
+          ref={focusPeekTriggerRef}
+          type="button"
+          data-testid="focus-context-peek-toggle"
+          title={peekTitle}
+          className={`shrink-0 rounded px-2 py-0.5 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+            focusPeekOpen ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+          }`}
+          aria-pressed={focusPeekOpen}
+          onClick={onTogglePeek}
+        >
+          {peekText}
+        </button>
+        <button
+          type="button"
+          data-testid="focus-ai-toggle"
+          className="shrink-0 rounded px-2 py-0.5 text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-pressed={focusAiOpen}
+          onClick={onToggle}
+        >
+          {toggleText}
+        </button>
+      </div>
     </div>
   )
 }
@@ -816,17 +917,39 @@ function useWorkspaceFocusAiState(focusMode: boolean) {
   return { focusAiOpen, setFocusAiOpen }
 }
 
+function useWorkspaceFocusPeekState(focusMode: boolean, projectPath: string, isTrashView: boolean) {
+  const [focusPeekOpen, setFocusPeekOpen] = useState(false)
+  const focusPeekTriggerRef = useRef<HTMLButtonElement | null>(null)
+  useEffect(() => {
+    if (!focusMode || isTrashView) setFocusPeekOpen(false)
+  }, [focusMode, isTrashView, projectPath])
+  useEffect(() => {
+    if (!focusMode || isTrashView) return
+    const handleShortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "b") {
+        event.preventDefault()
+        setFocusPeekOpen((open) => !open)
+      }
+    }
+    window.addEventListener("keydown", handleShortcut)
+    return () => window.removeEventListener("keydown", handleShortcut)
+  }, [focusMode, isTrashView])
+  const closeFocusPeek = useCallback(() => {
+    setFocusPeekOpen(false)
+    focusPeekTriggerRef.current?.focus()
+  }, [])
+  return { focusPeekOpen, setFocusPeekOpen, closeFocusPeek, focusPeekTriggerRef }
+}
+
 function useWorkspaceStoreState() {
   const activeView = useWikiStore((s) => s.activeView)
   const chatExpanded = useWikiStore((s) => s.chatExpanded)
   const chatDockPosition = useWikiStore((s) => s.chatDockPosition)
   const focusMode = useWikiStore((s) => s.focusMode)
   const setFocusMode = useWikiStore((s) => s.setFocusMode)
-  const projectPath = useWikiStore((s) => s.project)?.path ?? ""
+  const projectPath = useWikiStore((s) => s.project?.path ?? "")
   const dataVersion = useWikiStore((s) => s.dataVersion)
   const selectedFile = useWikiStore((s) => s.selectedFile)
-  const fileContent = useWikiStore((s) => s.fileContent)
-  const fileTree = useWikiStore((s) => s.fileTree ?? [])
   const setFileTree = useWikiStore((s) => s.setFileTree)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const setActiveView = useWikiStore((s) => s.setActiveView)
@@ -834,15 +957,59 @@ function useWorkspaceStoreState() {
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
   const novelMode = useWikiStore((s) => s.novelMode ?? true)
   const aiWorkflowMode = useWikiStore((s) => s.aiWorkflowMode ?? "standard")
-  const finalChapterSave = useWikiStore((s) => s.finalChapterSave)
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const novelConfig = useWikiStore((s) => s.novelConfig)
   const offlineMode = useWikiStore((s) => s.offlineMode ?? false)
   return {
     activeView, isTrashView: activeView === "trash", chatExpanded, chatDockPosition, focusMode, setFocusMode,
-    projectPath, dataVersion, selectedFile, fileContent, fileTree, setFileTree, setSelectedFile, setActiveView,
-    setActiveSettingsCategory, bumpDataVersion, novelMode, aiWorkflowMode, finalChapterSave, llmConfig, novelConfig, offlineMode,
+    projectPath, dataVersion, selectedFile, setFileTree, setSelectedFile, setActiveView,
+    setActiveSettingsCategory, bumpDataVersion, novelMode, aiWorkflowMode, llmConfig, novelConfig, offlineMode,
   }
+}
+
+function WorkspaceMainStage({
+  focusMode,
+  isTrashView,
+  focusPeekOpen,
+  storyboardOpen,
+  onCloseStoryboard,
+  chapterAdoptionRefresh,
+  previewWriteGateRef,
+}: {
+  focusMode: boolean
+  isTrashView: boolean
+  focusPeekOpen: boolean
+  storyboardOpen: boolean
+  onCloseStoryboard: () => void
+  chapterAdoptionRefresh: { token: number; path: string }
+  previewWriteGateRef: MutableRefObject<PreviewPanelWriteGate | null>
+}) {
+  if (storyboardOpen && !focusMode && !isTrashView) {
+    return (
+      <div className="min-w-0 flex-1 overflow-hidden">
+        <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-muted-foreground">加载中...</div>}>
+          <StoryboardStudioView
+            onClose={onCloseStoryboard}
+            onChapterOpened={onCloseStoryboard}
+          />
+        </Suspense>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className={
+        focusMode && !isTrashView
+          ? `flex min-w-0 flex-1 justify-center overflow-hidden editorial-studio-canvas transition-[padding] duration-200 ${focusPeekOpen ? "lg:pr-[24rem]" : ""}`
+          : "min-w-0 flex-1 overflow-hidden"
+      }
+    >
+      <div className={focusMode && !isTrashView ? "h-full w-full max-w-4xl 2xl:max-w-5xl" : "h-full w-full"}>
+        <PreviewPanel adoptionRefreshToken={chapterAdoptionRefresh.token} adoptionRefreshPath={chapterAdoptionRefresh.path} writeGateRef={previewWriteGateRef} />
+      </div>
+    </div>
+  )
 }
 
 export function WritingWorkspace() {
@@ -850,62 +1017,50 @@ export function WritingWorkspace() {
   const { t } = useTranslation()
   const {
     isTrashView, chatExpanded, chatDockPosition, focusMode, setFocusMode, projectPath, dataVersion, selectedFile,
-    fileContent, fileTree, setFileTree, setSelectedFile, setActiveView, setActiveSettingsCategory, bumpDataVersion,
-    novelMode, aiWorkflowMode, finalChapterSave, llmConfig, novelConfig, offlineMode,
+    setFileTree, setSelectedFile, setActiveView, setActiveSettingsCategory, bumpDataVersion,
+    novelMode, aiWorkflowMode, llmConfig, novelConfig, offlineMode,
   } = useWorkspaceStoreState()
   const { focusAiOpen, setFocusAiOpen } = useWorkspaceFocusAiState(focusMode)
+  const { focusPeekOpen, setFocusPeekOpen, closeFocusPeek, focusPeekTriggerRef } = useWorkspaceFocusPeekState(focusMode, projectPath, isTrashView)
   const [toolsPanel, setToolsPanel] = useState<WorkspaceToolsPanel>(null)
   const [deskTab, setDeskTab] = useState<WorkspaceDeskTab>(null)
+  const [storyboardOpen, setStoryboardOpen] = useState(false)
   const [campaignOpen, setCampaignOpen] = useState(false)
   const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
 
-  const chapter = useMemo(() => splitChapterHeading(fileContent), [fileContent])
-  const paragraphs = useMemo(() => chapter.body.split(/\n\s*\n/).map((part) => part.trim()).filter((part) => part.length > 0), [chapter.body])
-  const fileName = selectedFile ? getFileName(selectedFile) : ""
-  const chapterTitle = chapter.heading.trim() || fileName.replace(/\.md$/i, "") || t("workspace.tools.untitled")
-  const chapterHeader = useMemo(() => (selectedFile && fileContent ? buildChapterEditorHeader(fileContent) : null), [fileContent, selectedFile])
-  const matchedSave = finalChapterSave && selectedFile !== null && normalizePath(finalChapterSave.filePath) === normalizePath(selectedFile) && normalizePath(finalChapterSave.projectPath) === normalizePath(projectPath) ? finalChapterSave : null
   const { foreshadowOverdue, snapshotMtime } = useWorkspaceProjectTelemetry(projectPath, selectedFile, dataVersion)
-  const {
-    effectiveChatHeight,
-    effectiveChatMaxHeight,
-    containerWidth,
-    setChatHeight,
-    chatWidth,
-    setChatWidth,
-    resolveBottomChatHeight,
-    resolveRightChatWidth,
-  } = useWorkspaceChatSizing(containerRef)
+  const { effectiveChatHeight, effectiveChatMaxHeight, containerWidth, setChatHeight, chatWidth, setChatWidth, resolveBottomChatHeight, resolveRightChatWidth } = useWorkspaceChatSizing(containerRef)
 
   const [draftReloadKey, setDraftReloadKey] = useState(0)
   const [chapterAdoptionRefresh, setChapterAdoptionRefresh] = useState({ token: 0, path: "" })
   const { previewWriteGateRef, adoptionOwnerRef, adoptionCoordinator, mountedRef, activeProjectPathRef } = useWorkspaceAdoptionRefs(projectPath)
 
-  const handleReloadDrafts = useCallback(() => {
-    setDraftReloadKey((key) => key + 1)
-    bumpDataVersion?.()
-  }, [bumpDataVersion])
-  const handleChapterAdopted = useCallback((formalChapterPath: string) => {
-    setChapterAdoptionRefresh((current) => ({ token: current.token + 1, path: formalChapterPath }))
-  }, [])
+  const getCurrentChapterTitle = useCallback(() => resolveWorkspaceChapterTitle(selectedFile, useWikiStore.getState?.()?.fileContent ?? "", t("workspace.tools.untitled")), [selectedFile, t])
+  const handleReloadDrafts = useCallback(() => { setDraftReloadKey((key) => key + 1); bumpDataVersion?.() }, [bumpDataVersion])
+  const handleChapterAdopted = useCallback((formalChapterPath: string) => { setChapterAdoptionRefresh((current) => ({ token: current.token + 1, path: formalChapterPath })) }, [])
   const handleResetProjectUi = useCallback(() => { setSnapshotIngestOpen(false) }, [])
   const inlineOps = useWorkspaceInlineDraftOps({
-    projectPath, selectedFile, chapterTitle, llmConfig, novelConfig, novelMode, offlineMode, aiWorkflowMode, t,
+    projectPath, selectedFile, getChapterTitle: getCurrentChapterTitle, llmConfig, novelConfig, novelMode, offlineMode, aiWorkflowMode, t,
     mountedRef, activeProjectPathRef, previewWriteGateRef, adoptionOwnerRef, adoptionCoordinator,
     onReloadDrafts: handleReloadDrafts, onChapterAdopted: handleChapterAdopted, onResetProjectUi: handleResetProjectUi,
   })
   const pendingDraftCount = usePendingDraftCount(projectPath, `${dataVersion}:${draftReloadKey}`)
-  const openMainControlForDraft = useCallback(() => { setMainControlGoalHandoff(buildChapterDraftGoal(selectedFile ? chapterTitle : "")); setActiveView("mainControl") }, [chapterTitle, selectedFile, setActiveView])
+  const openMainControlForDraft = useCallback(() => { setMainControlGoalHandoff(buildChapterDraftGoal(selectedFile ? getCurrentChapterTitle() : "")); setActiveView("mainControl") }, [getCurrentChapterTitle, selectedFile, setActiveView])
   const openMainControlGateRerun = useCallback(() => { setMainControlTabHandoff("live"); setActiveView("mainControl") }, [setActiveView])
   const openNovelExtractSettings = useCallback(() => { setActiveSettingsCategory?.("novel"); setActiveView("settings") }, [setActiveSettingsCategory, setActiveView])
   const openManualSnapshotIngest = useCallback(() => { setSnapshotIngestOpen(true) }, [])
+  const handleCloseStoryboard = useCallback(() => { setStoryboardOpen(false) }, [])
+  const handleOpenCampaign = useCallback(() => { setCampaignOpen(true) }, [])
+  const handleExitFocus = useCallback(() => { setFocusMode?.(false) }, [setFocusMode])
+  const handleTogglePeek = useCallback(() => { setFocusPeekOpen((open) => !open) }, [setFocusPeekOpen])
+  const handleToggleFocusAi = useCallback(() => { setFocusAiOpen((open) => !open) }, [setFocusAiOpen])
+  const handlePrefillSnapshotPrompt = useCallback((prompt: string) => { useAntigravityAcpStore.getState().setComposerText?.(prompt); setActiveView("antigravityAcp") }, [setActiveView])
   const handleDockAdoptedPath = useCallback((path: string) => {
     if (!mountedRef.current) return
     setDraftReloadKey((key) => key + 1); setSelectedFile(path); setActiveView("wiki")
     if (projectPath) void refreshAdoptedProjectFileTree({ targetRoot: projectPath, getActiveProjectPath: () => activeProjectPathRef.current, isMounted: () => mountedRef.current, setFileTree, isDesktop: isTauri })
   }, [activeProjectPathRef, mountedRef, projectPath, setActiveView, setFileTree, setSelectedFile])
 
-  const saveLabel = matchedSave?.saving ? t("novel.chapter.savingAsFinal") : (matchedSave?.phase === "saved" || matchedSave?.phase === "ingested") && chapterHeader?.status === "final" ? t("novel.chapter.savedAsFinal") : chapterHeader?.statusLabel
   const batchTargets = useMemo(() => (selectedFile ? [getRelativePath(selectedFile, projectPath)] : []), [selectedFile, projectPath])
   const isNarrowWorkspace = containerWidth > 0 && containerWidth < 1280
   const isOverlayDock = containerWidth > 0 && containerWidth < 1024
@@ -916,11 +1071,11 @@ export function WritingWorkspace() {
   return (
     <div ref={containerRef} className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        <div className={focusMode && !isTrashView ? "flex min-w-0 flex-1 justify-center overflow-hidden bg-muted/20" : "min-w-0 flex-1 overflow-hidden"}>
-          <div className={focusMode && !isTrashView ? "h-full w-full max-w-4xl" : "h-full w-full"}>
-            <PreviewPanel adoptionRefreshToken={chapterAdoptionRefresh.token} adoptionRefreshPath={chapterAdoptionRefresh.path} writeGateRef={previewWriteGateRef} />
-          </div>
-        </div>
+        <WorkspaceMainStage
+          focusMode={focusMode} isTrashView={isTrashView} focusPeekOpen={focusPeekOpen} storyboardOpen={storyboardOpen}
+          onCloseStoryboard={handleCloseStoryboard} chapterAdoptionRefresh={chapterAdoptionRefresh} previewWriteGateRef={previewWriteGateRef}
+        />
+        {focusMode && !isTrashView && <FocusContextPeekDrawer open={focusPeekOpen} onClose={closeFocusPeek} projectPath={projectPath} />}
         {!focusMode && !isTrashView && (
           <WorkspaceChapterDock
             deskTab={deskTab} setDeskTab={setDeskTab} overlayMode={isOverlayDock} projectPath={projectPath} selectedFile={selectedFile}
@@ -943,26 +1098,21 @@ export function WritingWorkspace() {
       </div>
       {!isTrashView && !focusMode && (
         <WorkspaceToolsBar
-          t={t} projectPath={projectPath} selectedFile={selectedFile} chapterTitle={chapterTitle} fileName={fileName}
-          paragraphs={paragraphs} batchTargets={batchTargets} wordCountLabel={chapterHeader?.wordCountLabel} saveLabel={saveLabel}
-          snapshotMtime={snapshotMtime} focusMode={focusMode} setFocusMode={setFocusMode} deskTab={deskTab} setDeskTab={setDeskTab}
+          t={t} projectPath={projectPath} selectedFile={selectedFile} batchTargets={batchTargets}
+          snapshotMtime={snapshotMtime} focusMode={focusMode} setFocusMode={setFocusMode} storyboardOpen={storyboardOpen} setStoryboardOpen={setStoryboardOpen} deskTab={deskTab} setDeskTab={setDeskTab}
           toolsPanel={toolsPanel} setToolsPanel={setToolsPanel} pendingDraftCount={pendingDraftCount}
-          foreshadowOverdue={foreshadowOverdue} onGenerateDraft={openMainControlForDraft} onOpenCampaign={() => setCampaignOpen(true)}
+          foreshadowOverdue={foreshadowOverdue} onGenerateDraft={openMainControlForDraft} onOpenCampaign={handleOpenCampaign}
         />
       )}
       {focusMode && !isTrashView && (
         <WorkspaceFocusAiStrip
-          focusAiOpen={focusAiOpen}
-          selectedFile={selectedFile}
-          chapterTitle={chapterTitle}
-          wordCountLabel={chapterHeader?.wordCountLabel}
-          saveLabel={saveLabel}
-          isSaving={Boolean(matchedSave?.saving)}
+          focusAiOpen={focusAiOpen} focusPeekOpen={focusPeekOpen} focusPeekTriggerRef={focusPeekTriggerRef}
+          projectPath={projectPath} selectedFile={selectedFile}
           statusText={t("layout.focusMode.status", { defaultValue: "专注中，侧栏与工具已收起" })}
           toggleText={t(focusAiOpen ? "layout.focusMode.hideAi" : "layout.focusMode.showAi", { defaultValue: focusAiOpen ? "收起 AI" : "AI 上下文" })}
+          peekText={t("layout.focusMode.contextPeek")} peekTitle={t("layout.focusMode.contextPeekShortcutHint")}
           exitFocusText={t("layout.focusMode.exit", { defaultValue: "退出专注" })}
-          onExitFocus={() => setFocusMode?.(false)}
-          onToggle={() => setFocusAiOpen((open) => !open)}
+          onExitFocus={handleExitFocus} onTogglePeek={handleTogglePeek} onToggle={handleToggleFocusAi}
         />
       )}
       {showBottomChat && (
@@ -972,13 +1122,8 @@ export function WritingWorkspace() {
           resolveDragValue={resolveBottomChatHeight} onChange={setChatHeight} loadingText={chatLoadingText}
         />
       )}
-      <CampaignDashboardDialog open={campaignOpen} onOpenChange={setCampaignOpen} />
-      <AntigravitySnapshotIngestDialog
-        key={projectPath} open={snapshotIngestOpen} onOpenChange={setSnapshotIngestOpen} projectPath={projectPath}
-        fileTree={fileTree} defaultChapterPath={selectedFile}
-        onPrefillPrompt={(prompt) => { useAntigravityAcpStore.getState().setComposerText?.(prompt); setActiveView("antigravityAcp") }}
-        onCommitted={handleReloadDrafts}
-      />
+      {campaignOpen ? <Suspense fallback={null}><CampaignDashboardDialog open={campaignOpen} onOpenChange={setCampaignOpen} /></Suspense> : null}
+      {snapshotIngestOpen ? <WorkspaceSnapshotIngestHost projectPath={projectPath} selectedFile={selectedFile} onOpenChange={setSnapshotIngestOpen} onPrefillPrompt={handlePrefillSnapshotPrompt} onCommitted={handleReloadDrafts} /> : null}
     </div>
   )
 }

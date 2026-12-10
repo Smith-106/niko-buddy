@@ -2,29 +2,32 @@
 // SPDX-License-Identifier: MIT
 
 import { useTranslation } from "react-i18next"
-import { Sun, Moon, Monitor, Palette, Eye, Minus, Square, X, Type, Search, Expand, Shrink, Menu } from "lucide-react"
+import { ArrowLeft, Minus, Square, X, Type, Search, Expand, Shrink, Menu } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
-import { saveTheme } from "@/lib/project-store"
-import { applyTheme, type ThemeMode } from "@/lib/theme-utils"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { isTauri } from "@/lib/platform"
+import { ThemePickerPopover } from "./theme-picker-popover"
+import { NAV_ITEMS } from "./nav-items"
 
-const THEME_ORDER: ThemeMode[] = ["system", "light", "dark", "deep-blue", "eye-care"]
-
-function renderThemeIcon(theme: ThemeMode) {
-  switch (theme) {
-    case "light": return <Sun className="h-4 w-4" />
-    case "dark": return <Moon className="h-4 w-4" />
-    case "deep-blue": return <Palette className="h-4 w-4" />
-    case "eye-care": return <Eye className="h-4 w-4" />
-    default: return <Monitor className="h-4 w-4" />
+function resolveBreadcrumbTitle(
+  activeView: string,
+  selectedFile: string | null,
+  t: (key: string) => string,
+): string | null {
+  if (activeView === "wiki" || activeView === "sources") {
+    if (selectedFile) {
+      const base = selectedFile.replace(/\\/g, "/").split("/").pop() ?? ""
+      const stem = base.replace(/\.md$/i, "").trim()
+      if (stem) return stem
+    }
   }
+  const navItem = NAV_ITEMS.find((entry) => entry.view === activeView)
+  if (navItem) return t(navItem.labelKey)
+  return null
 }
 
 function TitleBarQuickActions() {
   const { t } = useTranslation()
-  const theme = useWikiStore((s) => s.theme)
-  const setTheme = useWikiStore((s) => s.setTheme)
   const uiFontSizeScale = useWikiStore((s) => s.uiFontSizeScale)
   const setUiFontSizeScale = useWikiStore((s) => s.setUiFontSizeScale)
   const setActiveView = useWikiStore((s) => s.setActiveView)
@@ -32,13 +35,6 @@ function TitleBarQuickActions() {
   // 写作专注模式：顶栏常驻开关，显眼但不打扰；AppLayout 据此隐藏两侧边栏。
   const focusMode = useWikiStore((s) => s.focusMode)
   const setFocusMode = useWikiStore((s) => s.setFocusMode)
-
-  const cycleTheme = () => {
-    const next = THEME_ORDER[(THEME_ORDER.indexOf(theme) + 1) % THEME_ORDER.length]
-    setTheme(next)
-    saveTheme(next)
-    applyTheme(next)
-  }
 
   const bumpFont = (delta: number) => {
     const next = Math.round((uiFontSizeScale + delta) * 100) / 100
@@ -61,15 +57,7 @@ function TitleBarQuickActions() {
         {focusMode ? <Shrink className="h-3.5 w-3.5" /> : <Expand className="h-3.5 w-3.5" />}
         <span className="hidden lg:inline">{t("layout.focusMode.label", { defaultValue: "专注" })}</span>
       </button>
-      <button
-        type="button"
-        onClick={cycleTheme}
-        className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-        title={t("theme.switch")}
-        aria-label={t("theme.switch")}
-      >
-        {renderThemeIcon(theme)}
-      </button>
+      <ThemePickerPopover variant="icon" />
       <div className="hidden items-center gap-1 md:flex">
         <button
           type="button"
@@ -172,8 +160,15 @@ export function TitleBar({
 } = {}) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
+  const activeView = useWikiStore((s) => s?.activeView ?? "wiki")
+  const selectedFile = useWikiStore((s) => s?.selectedFile ?? null)
+  const returnContext = useWikiStore((s) => s?.returnContext ?? null)
+  const setActiveView = useWikiStore((s) => s?.setActiveView)
+  const returnToOrigin = useWikiStore((s) => s?.returnToOrigin)
   const focusMode = useWikiStore((s) => Boolean(s?.focusMode))
   const isMac = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "")
+  const breadcrumbLabel = project ? resolveBreadcrumbTitle(activeView, selectedFile, t) : null
+  const showReturnPill = Boolean(returnContext && returnContext.view !== activeView && returnToOrigin)
 
   return (
     <header
@@ -204,12 +199,45 @@ export function TitleBar({
         )}
         <span className="shrink-0 whitespace-nowrap text-sm font-semibold">Niko Buddy</span>
         {project && (
-          <>
-            <span aria-hidden="true" className="hidden shrink-0 text-xs text-muted-foreground md:inline">·</span>
-            <span className="hidden truncate text-xs text-muted-foreground md:inline" title={project.name}>
+          <nav
+            aria-label={t("titleBar.breadcrumbAria")}
+            data-testid="titlebar-breadcrumb"
+            className="hidden min-w-0 items-center gap-1 overflow-hidden md:flex"
+          >
+            <span aria-hidden="true" className="shrink-0 text-xs text-muted-foreground">·</span>
+            <button
+              type="button"
+              data-testid="titlebar-workbench-btn"
+              onClick={() => setActiveView?.("workbench")}
+              title={t("titleBar.openWorkbench")}
+              className="soft-button max-w-[160px] truncate rounded-lg px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
               {project.name}
+            </button>
+            {breadcrumbLabel && (
+              <>
+                <span aria-hidden="true" className="shrink-0 text-xs text-muted-foreground/70">/</span>
+                <span className="max-w-[180px] truncate text-xs text-foreground/85" title={breadcrumbLabel}>
+                  {breadcrumbLabel}
+                </span>
+              </>
+            )}
+          </nav>
+        )}
+        {showReturnPill && (
+          <button
+            type="button"
+            data-testid="titlebar-return-pill"
+            onClick={() => returnToOrigin?.()}
+            className="soft-button hidden shrink-0 items-center gap-1 rounded-full border border-border/70 bg-card/85 px-2 py-0.5 text-xs text-foreground hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:inline-flex"
+          >
+            <ArrowLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="max-w-[120px] truncate">
+              {returnContext?.label
+                ? t("titleBar.returnToLabel", { label: returnContext.label })
+                : t("titleBar.returnToOrigin")}
             </span>
-          </>
+          </button>
         )}
       </div>
       <div className="hidden flex-1 sm:block" />

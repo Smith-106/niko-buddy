@@ -349,25 +349,25 @@ describe("App 组件树渲染与初始化流程", () => {
     cleanup()
   })
 
-  it("无项目时渲染欢迎页 + 关闭状态的创建对话框", async () => {
+  it("无项目时渲染欢迎页且冷启动不提前挂载创建对话框（REV-041）", async () => {
     const { container, cleanup } = renderApp()
     await flushAsync()
 
     expect(container.textContent).toContain("welcome-screen")
-    expect(container.textContent).toContain("dialog-open:false")
+    expect(container.textContent).not.toContain("dialog-open:")
     expect(mocks.initializeApp).toHaveBeenCalled()
     expect(mocks.setupAutoSave).toHaveBeenCalled()
     expect(mocks.state.setProject).not.toHaveBeenCalled()
     cleanup()
   })
 
-  it("有项目时渲染 AppLayout + 创建对话框，并设置文档标题", async () => {
+  it("有项目时渲染 AppLayout 且冷启动不提前挂载创建对话框，并设置文档标题（REV-041）", async () => {
     mocks.state.project = DEFAULT_PROJECT
     const { container, cleanup } = renderApp()
     await flushAsync()
 
     expect(container.textContent).toContain("app-layout")
-    expect(container.textContent).toContain("dialog-open:false")
+    expect(container.textContent).not.toContain("dialog-open:")
     expect(mocks.formatAppTitle).toHaveBeenCalledWith("MyBook")
     expect(document.title).toBe("Niko - MyBook")
     cleanup()
@@ -507,7 +507,7 @@ describe("App 组件树渲染与初始化流程", () => {
     cleanup()
   })
 
-  it("欢迎页第 2 步直达模型配置：关闭配置弹窗后停留在欢迎页（不误弹建项弹窗）", async () => {
+  it("欢迎页第 2 步直达模型配置：关闭配置弹窗后停留在欢迎页（不误弹或挂载建项弹窗）", async () => {
     const { container, cleanup } = renderApp()
     await flushAsync()
 
@@ -516,14 +516,17 @@ describe("App 组件树渲染与初始化流程", () => {
 
     await clickAndFlush(container.querySelector('[data-testid="llm-config-dialog-close"]'))
     expect(container.querySelector('[data-testid="llm-config-dialog"]')).toBeNull()
-    expect(container.textContent).toContain("dialog-open:false")
+    expect(container.textContent).not.toContain("dialog-open:")
     cleanup()
   })
 
-  it("有项目分支同样传入 onConfigureLlm 并可打开独立模型配置弹窗", async () => {
-    mocks.state.project = DEFAULT_PROJECT
+  it("有项目分支在已打开过建项弹窗后同样传入 onConfigureLlm 并可往返模型配置弹窗", async () => {
     const { container, cleanup } = renderApp()
     await flushAsync()
+
+    mocks.state.project = DEFAULT_PROJECT
+    await clickAndFlush(container.querySelector('[data-testid="welcome-create"]'))
+    expect(container.textContent).toContain("app-layout")
 
     const configBtn = container.querySelector('[data-testid="dialog-configure-llm"]')
     expect(configBtn).not.toBeNull()

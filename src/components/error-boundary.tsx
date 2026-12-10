@@ -5,6 +5,20 @@ import { logger } from "@/lib/utils"
 interface Props {
   children: ReactNode
   fallback?: ReactNode
+  /** 当处于错误态且 resetKeys 浅比较变化时自动复位错误边界，正常切换不卸载子树。 */
+  resetKeys?: readonly unknown[]
+}
+
+function areResetKeysEqual(
+  prev?: readonly unknown[],
+  next?: readonly unknown[],
+): boolean {
+  if (prev === next) return true
+  if (!prev || !next || prev.length !== next.length) return false
+  for (let i = 0; i < prev.length; i += 1) {
+    if (!Object.is(prev[i], next[i])) return false
+  }
+  return true
 }
 
 interface State {
@@ -29,6 +43,12 @@ export class ErrorBoundary extends Component<Props, State> {
       stack: error.stack,
       componentStack: info.componentStack,
     })
+  }
+
+  componentDidUpdate(prevProps: Props) {
+    if (this.state.hasError && !areResetKeysEqual(prevProps.resetKeys, this.props.resetKeys)) {
+      this.setState({ hasError: false, error: null, copied: false })
+    }
   }
 
   private copyDetails() {

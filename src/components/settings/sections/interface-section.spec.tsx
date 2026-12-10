@@ -15,6 +15,7 @@ import {
 } from "@/test-helpers/component-test-utils"
 import { InterfaceSection } from "./interface-section"
 import { ANALYTICS_ENABLED_KEY, stopAnalytics } from "@/lib/analytics"
+import { useWikiStore } from "@/stores/wiki-store"
 import type { SettingsDraft, DraftSetter } from "../settings-types"
 import zhLocale from "@/i18n/zh.json"
 
@@ -97,11 +98,15 @@ beforeEach(() => {
   mocks.store.save.mockClear()
   mocks.fetch.mockClear()
   vi.stubGlobal("fetch", mocks.fetch)
+  useWikiStore.getState().setTheme("system")
+  document.documentElement.className = ""
 })
 
 afterEach(() => {
   stopAnalytics()
   cleanup()
+  document.documentElement.className = ""
+  useWikiStore.getState().setTheme("system")
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -114,6 +119,31 @@ describe("InterfaceSection", () => {
     expect(screen.getByText("中文")).toBeInTheDocument()
     expect(screen.getByText("100%")).toBeInTheDocument()
     expect(screen.getByText("默认")).toBeInTheDocument()
+    expect(screen.getByRole("group", { name: "书房外观主题" })).toBeInTheDocument()
+    expect(screen.getByTestId("theme-swatch-paper-ink")).toBeInTheDocument()
+  })
+
+  it("selecting paper-ink theme swatch updates store, applies class, persists, and logs on error", async () => {
+    render(<ControlledSection />)
+    const paperInkBtn = screen.getByTestId("theme-swatch-paper-ink")
+    expect(paperInkBtn).toHaveAttribute("aria-pressed", "false")
+
+    fireEvent.click(paperInkBtn)
+    expect(paperInkBtn).toHaveAttribute("aria-pressed", "true")
+    expect(document.documentElement.classList.contains("paper-ink")).toBe(true)
+    await waitFor(() => {
+      expect(mocks.store.set).toHaveBeenCalledWith("theme", "paper-ink")
+    })
+
+    // 持久化失败时安全降级、不抛未捕获异常
+    mocks.store.set.mockRejectedValueOnce(new Error("theme persist failed"))
+    const darkBtn = screen.getByTestId("theme-swatch-dark")
+    fireEvent.click(darkBtn)
+    expect(darkBtn).toHaveAttribute("aria-pressed", "true")
+    expect(document.documentElement.classList.contains("dark")).toBe(true)
+    await waitFor(() => {
+      expect(mocks.store.set).toHaveBeenCalledWith("theme", "dark")
+    })
   })
 
   it("switching language updates uiLanguage", () => {

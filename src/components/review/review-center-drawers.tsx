@@ -1,0 +1,223 @@
+// Copyright © Niko Buddy
+// SPDX-License-Identifier: MIT
+
+import { Suspense, lazy, useEffect } from "react"
+import { useTranslation } from "react-i18next"
+import { Maximize2, X } from "lucide-react"
+import { CorkboardView } from "@/components/novel/corkboard-view"
+import { PlotgridView } from "@/components/novel/plotgrid-view"
+import { TimelineView } from "@/components/novel/timeline-view"
+import { ArcWorkbench } from "@/components/novel/craft/arc-workbench"
+import { ThrillDashboard } from "@/components/novel/craft/thrill-dashboard"
+import { StyleRadarPanel } from "@/components/novel/style-radar-panel"
+import { TechniquePanel } from "@/components/novel/craft/technique-panel"
+import { WishDrive, type WishDriveProfile } from "@/components/novel/wish-drive"
+import { loadStyleRadarInput } from "@/lib/novel/de-ai"
+import type { SixReviewDimensionKey } from "@/lib/novel/review"
+import type { ReviewCenterActiveDrawer } from "./review-center-header"
+
+export type StoryboardTab = "corkboard" | "plotgrid" | "timeline"
+export type CraftTab = "arc-workbench" | "thrill-dashboard" | "technique-panel" | "wish-drive" | "style-radar"
+
+const STORYBOARD_TABS: Array<{ key: StoryboardTab; labelKey: string }> = [
+  { key: "corkboard", labelKey: "reviewCenter.storyboard.corkboard" },
+  { key: "plotgrid", labelKey: "reviewCenter.storyboard.plotgrid" },
+  { key: "timeline", labelKey: "reviewCenter.storyboard.timeline" },
+]
+
+const CRAFT_TABS: Array<{ key: CraftTab; labelKey: string }> = [
+  { key: "arc-workbench", labelKey: "reviewCenter.craftTabs.arcWorkbench" },
+  { key: "thrill-dashboard", labelKey: "reviewCenter.craftTabs.thrillDashboard" },
+  { key: "technique-panel", labelKey: "reviewCenter.craftTabs.techniquePanel" },
+  { key: "wish-drive", labelKey: "reviewCenter.craftTabs.wishDrive" },
+  { key: "style-radar", labelKey: "reviewCenter.craftTabs.styleRadar" },
+]
+
+const SixDimRadar = lazy(() =>
+  import("@/components/novel/craft/thrill-echarts").then((m) => ({ default: m.SixDimRadarChart })),
+)
+
+function SixDimRadarBlock({ scores }: { scores: Partial<Record<SixReviewDimensionKey, number>> }) {
+  const { t } = useTranslation()
+  return (
+    <div
+      className="rounded-lg border bg-card p-2"
+      data-testid="review-center-six-dim-radar"
+      data-six-dim-scores={JSON.stringify(scores)}
+    >
+      <div className="mb-1 px-1 text-sm font-semibold text-foreground" title={t("reviewCenter.sixDimRadarTooltip")}>
+        {t("reviewCenter.sixDimRadarTitle")}
+      </div>
+      <div className="mx-auto max-w-sm">
+        <Suspense
+          fallback={
+            <div className="flex h-52 items-center justify-center text-xs text-muted-foreground">
+              {t("reviewCenter.chartLoading")}
+            </div>
+          }
+        >
+          <SixDimRadar scores={scores} />
+        </Suspense>
+      </div>
+    </div>
+  )
+}
+
+export interface ReviewCenterDrawersProps {
+  activeDrawer: ReviewCenterActiveDrawer
+  storyboardTab: StoryboardTab
+  craftTab: CraftTab
+  projectPath: string
+  sixDimScores?: Partial<Record<SixReviewDimensionKey, number>>
+  wishProfile: WishDriveProfile | null
+  onStoryboardTabChange: (tab: StoryboardTab) => void
+  onCraftTabChange: (tab: CraftTab) => void
+  onExpandStoryboard?: () => void
+  onCloseDrawer: () => void
+}
+
+export function ReviewCenterDrawers({
+  activeDrawer,
+  storyboardTab,
+  craftTab,
+  projectPath,
+  sixDimScores,
+  wishProfile,
+  onStoryboardTabChange,
+  onCraftTabChange,
+  onExpandStoryboard,
+  onCloseDrawer,
+}: ReviewCenterDrawersProps) {
+  const { t } = useTranslation()
+
+  useEffect(() => {
+    if (!activeDrawer) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault()
+        event.stopPropagation()
+        onCloseDrawer()
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [activeDrawer, onCloseDrawer])
+
+  if (activeDrawer === "storyboard") {
+    return (
+      <aside
+        data-storyboard-panel="true"
+        aria-label={t("reviewCenter.storyboard.title")}
+        className="absolute inset-y-0 right-0 z-30 flex w-[420px] max-w-[90%] flex-col border-l border-border bg-card elevation-3"
+      >
+        <div className="flex items-center justify-between gap-2 border-b px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1">
+            {STORYBOARD_TABS.map(({ key, labelKey }) => (
+              <button
+                key={key}
+                type="button"
+                data-storyboard-tab={key}
+                onClick={() => onStoryboardTabChange(key)}
+                className={`rounded-md px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  storyboardTab === key ? "qm-selected" : "text-muted-foreground qm-hover"
+                }`}
+              >
+                {t(labelKey)}
+              </button>
+            ))}
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {onExpandStoryboard ? (
+              <button
+                type="button"
+                onClick={onExpandStoryboard}
+                data-testid="storyboard-drawer-expand-fullscreen"
+                title={t("novel.storyboardStudio.expandFullscreen")}
+                aria-label={t("novel.storyboardStudio.expandFullscreen")}
+                className="inline-flex items-center gap-1 rounded-md border border-border/75 bg-background px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Maximize2 className="h-3 w-3" aria-hidden="true" />
+                <span>{t("novel.storyboardStudio.expandShort")}</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={onCloseDrawer}
+              data-storyboard-close="true"
+              aria-label={t("reviewCenter.storyboard.close")}
+              className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        <div className="min-h-0 flex-1">
+          {storyboardTab === "corkboard" && <CorkboardView />}
+          {storyboardTab === "plotgrid" && <PlotgridView />}
+          {storyboardTab === "timeline" && <TimelineView />}
+        </div>
+      </aside>
+    )
+  }
+
+  if (activeDrawer === "craft") {
+    return (
+      <aside
+        data-craft-panel="true"
+        aria-label={t("reviewCenter.craftWorkbench")}
+        className="absolute inset-y-0 right-0 z-30 flex w-[420px] max-w-[90%] flex-col border-l border-border bg-card elevation-3"
+      >
+        <div className="flex items-center justify-between gap-2 border-b px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1">
+            {CRAFT_TABS.map(({ key, labelKey }) => (
+              <button
+                key={key}
+                type="button"
+                data-craft-tab={key}
+                onClick={() => onCraftTabChange(key)}
+                className={`rounded-md px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  craftTab === key ? "qm-selected" : "text-muted-foreground qm-hover"
+                }`}
+              >
+                {t(labelKey)}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={onCloseDrawer}
+            data-craft-close="true"
+            aria-label={t("reviewCenter.closeCraft")}
+            className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1">
+          {craftTab === "arc-workbench" && <ArcWorkbench />}
+          {craftTab === "thrill-dashboard" && (
+            <div className="flex h-full min-h-0 flex-col overflow-y-auto">
+              {sixDimScores ? (
+                <div className="shrink-0 p-4 pb-0">
+                  <SixDimRadarBlock scores={sixDimScores} />
+                </div>
+              ) : null}
+              <div className="min-h-0 flex-1">
+                <ThrillDashboard sixDimScores={sixDimScores} />
+              </div>
+            </div>
+          )}
+          {craftTab === "technique-panel" && <TechniquePanel />}
+          {craftTab === "wish-drive" && <WishDrive profile={wishProfile} />}
+          {craftTab === "style-radar" && (
+            <StyleRadarPanel
+              loader={() => (projectPath ? loadStyleRadarInput(projectPath) : Promise.resolve(null))}
+            />
+          )}
+        </div>
+      </aside>
+    )
+  }
+
+  return null
+}

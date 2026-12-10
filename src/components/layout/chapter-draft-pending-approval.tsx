@@ -145,10 +145,10 @@ export function ChapterDraftPendingApproval({
       aria-label={t("workspace.draftDock.pendingApprovalTitle", {
         defaultValue: "待确认写入操作",
       })}
-      className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs"
+      className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-2.5 text-xs"
     >
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 font-medium text-amber-800 dark:text-amber-200">
+        <div className="flex items-center gap-1.5 font-semibold text-warning-foreground">
           <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
           <span>
             {t("workspace.draftDock.pendingApprovalTitle", {
@@ -156,7 +156,7 @@ export function ChapterDraftPendingApproval({
             })}
           </span>
         </div>
-        <span className="inline-flex items-center rounded border border-amber-500/40 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-200">
+        <span className="inline-flex items-center rounded border border-warning/40 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-warning-foreground">
           {t("workspace.draftDock.pendingApprovalCount", {
             count: steps.length,
             defaultValue: "{{count}} 项待确认",
@@ -164,7 +164,7 @@ export function ChapterDraftPendingApproval({
         </span>
       </div>
 
-      <p className="text-[11px] leading-relaxed text-amber-800/90 dark:text-amber-200/90">
+      <p className="text-xs leading-relaxed text-warning-foreground/90">
         {t("workspace.draftDock.pendingApprovalSafeHint", {
           defaultValue: "确认写入前不会静默修改任何设定或章节文件。",
         })}
@@ -182,7 +182,7 @@ export function ChapterDraftPendingApproval({
               key={step.callId}
               data-testid={`pending-approval-item-${step.callId}`}
               data-tool-name={step.name}
-              className="space-y-1.5 rounded border border-amber-500/30 bg-background/90 p-2"
+              className="space-y-1.5 rounded border border-warning/30 bg-card p-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span

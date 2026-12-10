@@ -131,6 +131,9 @@ interface SidebarHeaderBarProps {
   onImportOutlineFiles: () => void
   onImportOutlineFolder: () => void
   onClickCreate: () => void
+  onSwitchTreeMode?: (mode: "chapter" | "outline") => void
+  onQuickOpenWorld?: () => void
+  onQuickOpenWorkstation?: () => void
 }
 
 /** 渲染章节或大纲导入下拉菜单。 */
@@ -219,6 +222,57 @@ export function SidebarHeaderBar(props: SidebarHeaderBarProps) {
           <Plus className="h-4 w-4" />
         </button>
       </div>
+      {props.onSwitchTreeMode && (
+        <div
+          data-testid="sidebar-quick-bridges"
+          className="mt-1.5 flex items-center gap-1 border-b border-border/55 pb-1.5 text-xs"
+        >
+          <div className="inline-flex rounded-md border border-border/70 bg-muted/40 p-0.5">
+            <button
+              type="button"
+              data-testid="sidebar-switch-chapters"
+              aria-pressed={isChapter}
+              onClick={() => props.onSwitchTreeMode?.("chapter")}
+              className={`rounded px-1.5 py-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                isChapter ? "bg-card font-semibold text-foreground" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {t("sidebar.switchChapters")}
+            </button>
+            <button
+              type="button"
+              data-testid="sidebar-switch-outlines"
+              aria-pressed={!isChapter}
+              onClick={() => props.onSwitchTreeMode?.("outline")}
+              className={`rounded px-1.5 py-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                !isChapter ? "bg-card font-semibold text-foreground" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {t("sidebar.switchOutlines")}
+            </button>
+          </div>
+          {props.onQuickOpenWorld && (
+            <button
+              type="button"
+              data-testid="sidebar-bridge-world"
+              onClick={props.onQuickOpenWorld}
+              className="ml-auto rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t("sidebar.quickWorldLibrary")}
+            </button>
+          )}
+          {props.onQuickOpenWorkstation && (
+            <button
+              type="button"
+              data-testid="sidebar-bridge-workstation"
+              onClick={props.onQuickOpenWorkstation}
+              className="rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t("sidebar.quickWorkstation")}
+            </button>
+          )}
+        </div>
+      )}
       <div className="mt-1.5 flex flex-wrap items-center gap-1">
         {isChapter ? (
           <>

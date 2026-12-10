@@ -1,5 +1,5 @@
 @layer milkdown-theme, theme, base, components, utilities;
-@import "@milkdown/theme-nord/style.css" layer(milkdown-theme);
+/* @milkdown/theme-nord/style.css 由 milkdown-wysiwyg-editor.tsx 在进入 Milkdown 编辑态时按需注入至 layer(milkdown-theme) */
 @import "tailwindcss";
 @import "tw-animate-css";
 
@@ -203,7 +203,6 @@
     --chart-3: oklch(0.439 0 0);
     --chart-4: oklch(0.371 0 0);
     --chart-5: oklch(0.269 0 0);
-    --radius: 0.625rem;
     --sidebar: oklch(0.985 0 0);
     --sidebar-foreground: oklch(0.145 0 0);
     --sidebar-primary: oklch(0.205 0 0);
@@ -320,6 +319,56 @@
     --kind-slate: oklch(0.869 0.022 252.894);
 }
 
+/* 书卷宣纸主题（Paper Ink Studio）：温润宣纸底 + 象牙纸白容器 + 枯墨正文 + 克制印泥朱砂红主色，全项满足 WCAG 2.2 AA */
+.paper-ink {
+    color-scheme: light;
+    --background: oklch(0.942 0.015 84);
+    --foreground: oklch(0.245 0.016 68);
+    --card: oklch(0.980 0.008 86);
+    --card-foreground: oklch(0.245 0.016 68);
+    --popover: oklch(0.982 0.008 86);
+    --popover-foreground: oklch(0.245 0.016 68);
+    --primary: oklch(0.465 0.108 32);
+    --primary-foreground: oklch(0.985 0.006 85);
+    --secondary: oklch(0.902 0.016 83);
+    --secondary-foreground: oklch(0.265 0.016 68);
+    --muted: oklch(0.908 0.015 83);
+    --muted-foreground: oklch(0.450 0.016 70);
+    --accent: oklch(0.888 0.020 82);
+    --accent-foreground: oklch(0.245 0.016 68);
+    --destructive: oklch(0.495 0.175 26);
+    --destructive-foreground: oklch(0.985 0.006 85);
+    --success: oklch(0.540 0.115 152);
+    --warning: oklch(0.640 0.125 72);
+    --success-foreground: oklch(0.410 0.100 152);
+    --warning-foreground: oklch(0.430 0.100 64);
+    --info: oklch(0.520 0.100 232);
+    --info-foreground: oklch(0.420 0.095 232);
+    --border: oklch(0.858 0.015 82);
+    --input: oklch(0.848 0.016 82);
+    --ring: oklch(0.500 0.100 34);
+    --chart-1: oklch(0.52 0.11 32);
+    --chart-2: oklch(0.56 0.08 74);
+    --chart-3: oklch(0.48 0.09 152);
+    --chart-4: oklch(0.50 0.08 232);
+    --chart-5: oklch(0.42 0.03 68);
+    --sidebar: oklch(0.922 0.016 83);
+    --sidebar-foreground: oklch(0.265 0.016 68);
+    --sidebar-primary: oklch(0.465 0.108 32);
+    --sidebar-primary-foreground: oklch(0.985 0.006 85);
+    --sidebar-accent: oklch(0.884 0.020 82);
+    --sidebar-accent-foreground: oklch(0.245 0.016 68);
+    --sidebar-border: oklch(0.858 0.015 82);
+    --sidebar-ring: oklch(0.500 0.100 34);
+    --kind-purple: oklch(0.44 0.13 302);
+    --kind-cyan: oklch(0.46 0.09 220);
+    --kind-indigo: oklch(0.43 0.16 274);
+    --kind-violet: oklch(0.45 0.18 292);
+    --kind-teal: oklch(0.45 0.085 182);
+    --kind-orange: oklch(0.49 0.14 38);
+    --kind-slate: oklch(0.41 0.025 70);
+}
+
 /* 暖纸护眼主题（日间）：暖纸底 + 暖墨字，降蓝光，正文/次要文字对比仍达 AA */
 .eye-care {
     color-scheme: light;
@@ -398,7 +447,8 @@
   .deep-blue select {
     background-color: color-mix(in oklch, var(--input) 30%, var(--background));
   }
-  .eye-care select {
+  .eye-care select,
+  .paper-ink select {
     background-color: var(--card);
   }
   :root {
@@ -410,17 +460,17 @@
 
 @layer components {
   .qm-selected {
-    background: color-mix(in oklch, #9acaca 42%, transparent);
-    color: #0f3f42;
+    background: color-mix(in oklch, var(--accent) 85%, var(--primary) 15%);
+    color: var(--foreground);
     font-weight: 600;
   }
 
   .qm-selected:hover {
-    background: color-mix(in oklch, #9acaca 50%, transparent);
+    background: color-mix(in oklch, var(--accent) 78%, var(--primary) 22%);
   }
 
   .qm-selected-muted {
-    color: color-mix(in oklch, #0f3f42 72%, var(--foreground));
+    color: var(--muted-foreground);
   }
 
   .qm-hover {
@@ -434,14 +484,14 @@
 
   .dark .qm-selected,
   .deep-blue .qm-selected {
-    background: color-mix(in oklch, #9acaca 28%, transparent);
-    color: #e8ffff;
+    background: color-mix(in oklch, var(--accent) 76%, var(--primary) 24%);
+    color: var(--foreground);
     font-weight: 600;
   }
 
   .dark .qm-selected-muted,
   .deep-blue .qm-selected-muted {
-    color: color-mix(in oklch, #e8ffff 78%, var(--foreground));
+    color: var(--muted-foreground);
   }
 
   .dark .qm-hover:hover,
@@ -477,6 +527,225 @@
 
   .eye-care [data-slot="button"][data-variant="outline"]:hover {
     background-color: var(--accent);
+  }
+
+  /* 书卷宣纸主题专属选中/悬停态与纸感按钮表面 */
+  .paper-ink .qm-selected {
+    background: var(--accent);
+    color: var(--foreground);
+    font-weight: 600;
+  }
+
+  .paper-ink .qm-selected:hover {
+    background: color-mix(in oklch, var(--accent) 85%, var(--foreground) 6%);
+  }
+
+  .paper-ink .qm-selected-muted {
+    color: var(--muted-foreground);
+  }
+
+  .paper-ink .qm-hover:hover {
+    background: color-mix(in oklch, var(--accent) 65%, transparent);
+    color: var(--foreground);
+  }
+
+  .paper-ink [data-slot="button"][data-variant="outline"] {
+    background-color: var(--card);
+    border-color: var(--border);
+  }
+
+  .paper-ink [data-slot="button"][data-variant="outline"]:hover {
+    background-color: var(--accent);
+  }
+
+  /* 书卷宣纸工作台氛围层：仅在 .paper-ink 下于角落呈现极淡远山水墨剪影，绝不干扰中心正文阅读 */
+  .editorial-studio-canvas {
+    background-color: var(--background);
+  }
+
+  .paper-ink .editorial-studio-canvas {
+    background-color: var(--background);
+    background-image:
+      radial-gradient(ellipse 36% 24% at 96% 2%, oklch(0.76 0.015 80 / 18%), transparent 72%),
+      radial-gradient(ellipse 42% 32% at 3% 98%, oklch(0.74 0.018 78 / 22%), transparent 70%),
+      radial-gradient(ellipse 24% 18% at 14% 94%, oklch(0.68 0.020 75 / 14%), transparent 68%);
+  }
+
+  .editorial-paper-sheet {
+    border-radius: var(--radius-xl);
+    border: 1px solid color-mix(in oklch, var(--border) 78%, transparent);
+    background-color: var(--card);
+    box-shadow: var(--elevation-1);
+  }
+
+  .dark .editorial-paper-sheet,
+  .deep-blue .editorial-paper-sheet {
+    border-color: var(--border);
+  }
+
+  /* 语义化中文阅读排版层（替代未安装的 @tailwindcss/typography prose/prose-invert，全 6 主题自动对齐） */
+  .editorial-prose {
+    color: var(--foreground);
+    font-size: 0.9375rem;
+    line-height: 1.8;
+    word-break: break-word;
+  }
+
+  .editorial-prose-sm {
+    font-size: 0.875rem;
+    line-height: 1.7;
+  }
+
+  .editorial-prose h1 {
+    margin: 1.1em 0 0.5em;
+    font-size: 1.35em;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--foreground);
+  }
+
+  .editorial-prose h2 {
+    margin: 1em 0 0.45em;
+    font-size: 1.18em;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--foreground);
+  }
+
+  .editorial-prose h3,
+  .editorial-prose h4 {
+    margin: 0.9em 0 0.4em;
+    font-size: 1.04em;
+    font-weight: 600;
+    line-height: 1.45;
+    color: var(--foreground);
+  }
+
+  .editorial-prose > :first-child {
+    margin-top: 0;
+  }
+
+  .editorial-prose p {
+    margin: 0.65em 0;
+  }
+
+  .editorial-prose ul,
+  .editorial-prose ol {
+    margin: 0.6em 0;
+    padding-left: 1.4em;
+  }
+
+  .editorial-prose ul {
+    list-style-type: disc;
+  }
+
+  .editorial-prose ol {
+    list-style-type: decimal;
+  }
+
+  .editorial-prose li {
+    margin: 0.25em 0;
+  }
+
+  .editorial-prose blockquote {
+    margin: 0.8em 0;
+    padding: 0.35em 0.9em;
+    border-left: 2px solid color-mix(in oklch, var(--primary) 55%, var(--border));
+    background: color-mix(in oklch, var(--muted) 45%, transparent);
+    color: var(--muted-foreground);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  }
+
+  .editorial-prose code {
+    border-radius: var(--radius-sm);
+    background: color-mix(in oklch, var(--muted) 80%, transparent);
+    padding: 0.1em 0.35em;
+    font-size: 0.86em;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  .editorial-prose pre {
+    margin: 0.75em 0;
+    overflow-x: auto;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: color-mix(in oklch, var(--muted) 65%, transparent);
+    padding: 0.75rem 0.9rem;
+    font-size: 0.8125rem;
+    line-height: 1.6;
+  }
+
+  .editorial-prose pre code {
+    background: transparent;
+    padding: 0;
+    font-size: inherit;
+  }
+
+  .editorial-prose a {
+    color: var(--primary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .editorial-prose hr {
+    margin: 1.1em 0;
+    border: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .editorial-prose table {
+    width: 100%;
+    margin: 0.75em 0;
+    border-collapse: collapse;
+    font-size: 0.85em;
+  }
+
+  .editorial-prose th,
+  .editorial-prose td {
+    border: 1px solid var(--border);
+    padding: 0.35rem 0.6rem;
+    text-align: left;
+  }
+
+  .editorial-prose th {
+    background: color-mix(in oklch, var(--muted) 65%, transparent);
+    font-weight: 600;
+  }
+
+  /* Milkdown Nord 6 主题语义桥接：让编辑器表面与文字严格遵循 QMAI 语义令牌（含 .dark / .deep-blue / .paper-ink / .eye-care） */
+  .milkdown,
+  .milkdown .editor {
+    background-color: transparent !important;
+    color: var(--foreground) !important;
+  }
+
+  .milkdown .ProseMirror {
+    color: var(--foreground);
+    caret-color: var(--primary);
+  }
+
+  .milkdown .ProseMirror blockquote {
+    border-left-color: color-mix(in oklch, var(--primary) 55%, var(--border));
+    color: var(--muted-foreground);
+  }
+
+  .milkdown .ProseMirror pre,
+  .milkdown .ProseMirror code {
+    background-color: color-mix(in oklch, var(--muted) 75%, transparent);
+    color: var(--foreground);
+  }
+
+  .milkdown .ProseMirror hr {
+    border-color: var(--border);
+  }
+
+  /* 轻触无回弹按压曲线（受 prefers-reduced-motion 门控） */
+  .editorial-press {
+    transition: transform 220ms cubic-bezier(0.32, 0.72, 0, 1), background-color 150ms ease, color 150ms ease;
+  }
+
+  .editorial-press:enabled:active {
+    transform: scale(0.98);
   }
 }
 
@@ -668,6 +937,11 @@
   --soft-shadow-sm: 0 1px 2px oklch(0.28 0.03 75 / 7%), 0 1px 6px oklch(0.28 0.03 75 / 5%);
   --soft-shadow-md: 0 2px 6px oklch(0.28 0.03 75 / 8%), 0 4px 16px oklch(0.28 0.03 75 / 6%);
   --soft-shadow-lg: 0 4px 12px oklch(0.28 0.03 75 / 10%), 0 8px 28px oklch(0.28 0.03 75 / 8%);
+}
+.paper-ink {
+  --soft-shadow-sm: 0 1px 2px oklch(0.26 0.02 68 / 6%), 0 2px 8px oklch(0.26 0.02 68 / 4%);
+  --soft-shadow-md: 0 3px 10px oklch(0.26 0.02 68 / 8%), 0 6px 20px oklch(0.26 0.02 68 / 5%);
+  --soft-shadow-lg: 0 6px 18px oklch(0.26 0.02 68 / 10%), 0 12px 32px oklch(0.26 0.02 68 / 7%);
 }
 @utility elevation-1 {
   box-shadow: var(--elevation-1);

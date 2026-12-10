@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
 import ReactMarkdown from "react-markdown"
 import "katex/dist/katex.min.css"
 import {
@@ -9,11 +9,7 @@ import {
 import { useWikiStore } from "@/stores/wiki-store"
 import { useTranslation } from "react-i18next"
 import { readFile } from "@/commands/fs"
-import {
-  clearWikiLinkResolutionCache,
-  resolveWikiLinkPathCached,
-  resolveWikiLinkSyncFromTree,
-} from "./wiki-link-resolver"
+import { clearWikiLinkResolutionCache, resolveWikiLinkPathCached, resolveWikiLinkSyncFromTree } from "./wiki-link-resolver"
 import { normalizePath, getFileName } from "@/lib/path-utils"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { getLastQueryPages } from "@/components/chat/chat-shared"
@@ -53,7 +49,6 @@ interface ChatMessageProps {
   isDiscarding?: boolean
 }
 
-
 // A11Y-005 / IS-001 / IS-002 / POLISH-06 (odyssey-ui): shared focus + base
 // styling for native action buttons. The audit found chat-message.tsx uses raw
 // <button> elements with only hover/transition classes — no focus-visible ring,
@@ -64,7 +59,6 @@ interface ChatMessageProps {
 const ACTION_BUTTON_BASE =
   "rounded px-2 py-0.5 text-xs transition-colors duration-150 " +
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background active:scale-[0.98]"
-
 
 // ISS-20260709-010 (EC-004): ChatMessage 用 React.memo 避免 1000+ 消息列表
 // 在父级任何 state 变化(hover/scroll/streaming)时全量重渲染。memo 浅比较
@@ -93,7 +87,7 @@ interface ChatMessageActionsProps {
   onRegenerate?: () => void
 }
 
-function ChatMessageAvatar({ isSystem, isUser }: { isSystem: boolean; isUser: boolean }) {
+const ChatMessageAvatar = memo(function ChatMessageAvatar({ isSystem, isUser }: { isSystem: boolean; isUser: boolean }) {
   return (
     <div
       className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
@@ -107,7 +101,7 @@ function ChatMessageAvatar({ isSystem, isUser }: { isSystem: boolean; isUser: bo
       {isUser ? <User className="h-4 w-4 shrink-0" /> : <Bot className="h-4 w-4 shrink-0" />}
     </div>
   )
-}
+})
 
 function ChatMessageActions({
   message,
@@ -239,89 +233,108 @@ function ChatMessageActions({
   )
 }
 
+interface ChatMessageHoverRowProps {
+  className: string; avatar: ReactNode; body: ReactNode; footerBeforeActions: ReactNode
+  actionsProps: Omit<ChatMessageActionsProps, "hovered"> | null; saveStatus?: string
+}
+
+function ChatMessageHoverRow({ className, avatar, body, footerBeforeActions, actionsProps, saveStatus }: ChatMessageHoverRowProps) {
+  const [hovered, setHovered] = useState(false)
+  const handleMouseEnter = useCallback(() => setHovered(true), [])
+  const handleMouseLeave = useCallback(() => setHovered(false), [])
+  return (
+    <div className={className} onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>
+      {avatar}
+      <div className="max-w-[95%] @md:max-w-[80%] min-w-0 flex flex-col gap-1.5">
+        {body}
+        {footerBeforeActions}
+        {actionsProps ? <ChatMessageActions {...actionsProps} hovered={hovered} /> : null}
+        {saveStatus && <p role="status" aria-atomic="true" className="mt-1 text-xs text-muted-foreground">{saveStatus}</p>}
+      </div>
+    </div>
+  )
+}
+
 function ChatMessageImpl({ message, isLastAssistant, onRegenerate, novelMode, projectPath, onSaveAsChapter, onReviewDraft, onAcceptAndContinueNext, onContinueNextChapter, onContinueUnfinished, onDiscardDraft, saveStatus, isSaving, isReviewing, isDiscarding }: ChatMessageProps) {
   const { t } = useTranslation()
   const isUser = message.role === "user"
   const isSystem = message.role === "system"
   const isAssistant = message.role === "assistant"
-  const [hovered, setHovered] = useState(false)
-  const managedDraftStatus = getManagedDeepChapterDraftStatus(message.content)
-  const contextUsage = getContextUsageFromMessage(message.content)
-  const canOperateOnDraft = Boolean(novelMode && isLastAssistant && canOperateOnDeepChapterDraft(message))
-  const canAcceptDraft = canOperateOnDraft && managedDraftStatus === "ready"
-  const canRejectDraft = canOperateOnDraft && (managedDraftStatus === "ready" || managedDraftStatus === "pending")
-  const canResumeUnfinished = Boolean(
-    novelMode && isLastAssistant && onContinueUnfinished && canContinueUnfinishedDeepChapter(message.content),
-  )
+  const derivedMeta = useMemo(() => {
+    const managedDraftStatus = getManagedDeepChapterDraftStatus(message.content)
+    const contextUsage = getContextUsageFromMessage(message.content)
+    const canOperateOnDraft = Boolean(novelMode && isLastAssistant && canOperateOnDeepChapterDraft(message))
+    const canAcceptDraft = canOperateOnDraft && managedDraftStatus === "ready"
+    const canRejectDraft = canOperateOnDraft && (managedDraftStatus === "ready" || managedDraftStatus === "pending")
+    const canResumeUnfinished = Boolean(
+      novelMode && isLastAssistant && onContinueUnfinished && canContinueUnfinishedDeepChapter(message.content),
+    )
+    const terminalError = !isUser && !message.discarded && isTerminalAssistantError(message.content)
+    return {
+      contextUsage,
+      canOperateOnDraft,
+      canAcceptDraft,
+      canRejectDraft,
+      canResumeUnfinished,
+      terminalError,
+    }
+  }, [isLastAssistant, isUser, message, novelMode, onContinueUnfinished])
   const actionBusy = Boolean(isSaving || isReviewing || isDiscarding)
 
-  return (
+  const body = (
     <div
-      className={`flex gap-2 ${isUser ? "flex-row-reverse" : "flex-row"}`}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      className={`rounded-lg px-3 py-2 text-sm min-w-0 overflow-x-auto ${
+        isUser
+          ? "bg-primary text-primary-foreground"
+          : message.discarded
+            // A11Y-001 (odyssey-ui): dropped the /50 opacity stack —
+            // muted-foreground/50 on muted/50 computed ~1.85:1 (light) /
+            // 3.2:1 (dark), failing WCAG 1.4.3 (4.5:1). De-emphasize via the
+            // muted bg + italic style + smaller text, NOT opacity-on-muted.
+            ? "bg-muted text-muted-foreground"
+            : derivedMeta.terminalError
+              // EC-02 (odyssey-ui): stream/generation errors ('出错：',
+              // '已停止生成。') were indistinguishable from success replies.
+              // Render the bubble with a destructive variant so a glance
+              // distinguishes a failed generation.
+              ? "border border-destructive/40 bg-destructive/5 text-destructive"
+              : "bg-muted text-foreground"
+      }`}
     >
-      <ChatMessageAvatar isSystem={isSystem} isUser={isUser} />
-      <div className="max-w-[95%] @md:max-w-[80%] min-w-0 flex flex-col gap-1.5">
-        <div
-          className={`rounded-lg px-3 py-2 text-sm min-w-0 overflow-x-auto ${
-            isUser
-              ? "bg-primary text-primary-foreground"
-              : message.discarded
-                // A11Y-001 (odyssey-ui): dropped the /50 opacity stack —
-                // muted-foreground/50 on muted/50 computed ~1.85:1 (light) /
-                // 3.2:1 (dark), failing WCAG 1.4.3 (4.5:1). De-emphasize via the
-                // muted bg + italic style + smaller text, NOT opacity-on-muted.
-                ? "bg-muted text-muted-foreground"
-                : isTerminalAssistantError(message.content)
-                  // EC-02 (odyssey-ui): stream/generation errors ('出错：',
-                  // '已停止生成。') were indistinguishable from success replies.
-                  // Render the bubble with a destructive variant so a glance
-                  // distinguishes a failed generation.
-                  ? "border border-destructive/40 bg-destructive/5 text-destructive"
-                  : "bg-muted text-foreground"
-          }`}
-        >
-          {message.discarded ? (
-            <span className="italic text-xs">{t("chat.deprecated")}</span>
-          ) : isUser ? (
-            <p dir="auto" className="whitespace-pre-wrap break-words">{message.content}</p>
-          ) : (
-            <AgentAwareContent content={message.content} projectPath={projectPath} />
-          )}
-        </div>
-        {isAssistant && !message.discarded && <CitedReferencesPanel content={message.content} savedReferences={message.references} />}
-        {isAssistant && !message.discarded && contextUsage && (
-          <ContextRing usage={contextUsage} />
-        )}
-        {isAssistant && !message.discarded && (
-          <ChatMessageActions
-            message={message}
-            isLastAssistant={isLastAssistant}
-            novelMode={novelMode}
-            hovered={hovered}
-            canOperateOnDraft={canOperateOnDraft}
-            canAcceptDraft={canAcceptDraft}
-            canRejectDraft={canRejectDraft}
-            canResumeUnfinished={canResumeUnfinished}
-            actionBusy={actionBusy}
-            isSaving={isSaving}
-            isReviewing={isReviewing}
-            isDiscarding={isDiscarding}
-            onSaveAsChapter={onSaveAsChapter}
-            onAcceptAndContinueNext={onAcceptAndContinueNext}
-            onReviewDraft={onReviewDraft}
-            onDiscardDraft={onDiscardDraft}
-            onContinueNextChapter={onContinueNextChapter}
-            onContinueUnfinished={onContinueUnfinished}
-            onRegenerate={onRegenerate}
-          />
-        )}
-        {saveStatus && (
-          <p role="status" aria-atomic="true" className="mt-1 text-xs text-muted-foreground">{saveStatus}</p>
-        )}
-      </div>
+      {message.discarded ? (
+        <span className="italic text-xs">{t("chat.deprecated")}</span>
+      ) : isUser ? (
+        <p dir="auto" className="whitespace-pre-wrap break-words">{message.content}</p>
+      ) : (
+        <AgentAwareContent content={message.content} projectPath={projectPath} />
+      )}
     </div>
+  )
+
+  const footerBeforeActions = isAssistant && !message.discarded ? (
+    <>
+      <CitedReferencesPanel content={message.content} savedReferences={message.references} />
+      {derivedMeta.contextUsage ? <ContextRing usage={derivedMeta.contextUsage} /> : null}
+    </>
+  ) : null
+
+  const actionsProps: Omit<ChatMessageActionsProps, "hovered"> | null = isAssistant && !message.discarded ? {
+    message, isLastAssistant, novelMode, actionBusy, isSaving, isReviewing, isDiscarding,
+    canOperateOnDraft: derivedMeta.canOperateOnDraft, canAcceptDraft: derivedMeta.canAcceptDraft,
+    canRejectDraft: derivedMeta.canRejectDraft, canResumeUnfinished: derivedMeta.canResumeUnfinished,
+    onSaveAsChapter, onAcceptAndContinueNext, onReviewDraft, onDiscardDraft,
+    onContinueNextChapter, onContinueUnfinished, onRegenerate,
+  } : null
+
+  return (
+    <ChatMessageHoverRow
+      className={`flex gap-2 ${isUser ? "flex-row-reverse" : "flex-row"}`}
+      avatar={<ChatMessageAvatar isSystem={isSystem} isUser={isUser} />}
+      body={body}
+      footerBeforeActions={footerBeforeActions}
+      actionsProps={actionsProps}
+      saveStatus={saveStatus}
+    />
   )
 }
 
@@ -392,10 +405,7 @@ function CopyButton({ content }: { content: string }) {
   )
 }
 
-interface CitedPage {
-  title: string
-  path: string
-}
+interface CitedPage { title: string; path: string }
 
 const REF_TYPE_CONFIG = {
   entity: { icon: Users, color: "text-info" },
@@ -772,7 +782,6 @@ function CitedReferencesPanel({ content, savedReferences }: { content: string; s
   )
 }
 
-
 /**
  * Extract cited wiki pages from the hidden <!-- cited: 1, 3, 5 --> comment.
  * Maps page numbers back to the pages that were sent to the LLM.
@@ -833,13 +842,47 @@ function extractCitedPages(text: string): CitedPage[] {
 
 export const ChatMessage = memo(ChatMessageImpl)
 
-interface StreamingMessageProps {
-  content: string
+export function splitStreamingMarkdown(text: string): { stablePrefix: string; activeTail: string } {
+  if (!text.includes("\n")) return { stablePrefix: "", activeTail: text }
+  let fenceChar = "", fenceLen = 0, inHtmlComment = false, inMath = false, latexDepth = 0, thinkDepth = 0, contentEnd = -1, splitPrefixEnd = -1, splitTailStart = 0
+  const thinkRe = /<(\/?)think(?:ing)?>/gi
+  for (let pos = 0, len = text.length; pos < len; ) {
+    const nl = text.indexOf("\n", pos), lineEnd = nl === -1 ? len : nl, nextPos = nl === -1 ? len : nl + 1
+    const trimmedEnd = lineEnd > pos && text[lineEnd - 1] === "\r" ? lineEnd - 1 : lineEnd, line = text.slice(pos, trimmedEnd); pos = nextPos
+    if (!line.trim()) { if (nl !== -1 && contentEnd >= 0 && !fenceChar && !inHtmlComment && !inMath && latexDepth === 0 && thinkDepth === 0) { splitPrefixEnd = contentEnd; splitTailStart = nextPos } continue }
+    contentEnd = trimmedEnd
+    if (fenceChar) { const close = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line); if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) { fenceChar = ""; fenceLen = 0 } continue }
+    if (thinkDepth === 0 && !inHtmlComment && !inMath) { const open = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line); if (open && !(open[1][0] === "`" && open[2].includes("`"))) { fenceChar = open[1][0]; fenceLen = open[1].length; continue } }
+    for (let i = 0, l = line.length; i < l; ) {
+      if (thinkDepth > 0) {
+        thinkRe.lastIndex = i; const hit = thinkRe.exec(line); if (!hit) break
+        thinkDepth = hit[1] ? Math.max(0, thinkDepth - 1) : thinkDepth + 1; i = hit.index + hit[0].length; continue
+      }
+      if (inHtmlComment) { const c = line.indexOf("-->", i); if (c === -1) break; inHtmlComment = false; i = c + 3; continue }
+      const ch = line[i]
+      if (ch === "\\" && i + 1 < l) {
+        const env = /^\\(begin|end)\{[^}]+\}/.exec(line.slice(i))
+        if (env) { latexDepth = env[1] === "begin" ? latexDepth + 1 : Math.max(0, latexDepth - 1); i += env[0].length; continue }
+        i += 2; continue
+      }
+      if (!inMath && ch === "`") { let k = 1; while (line[i + k] === "`") k++; const e = line.indexOf("`".repeat(k), i + k); i = e === -1 ? i + k : e + k; continue }
+      if (ch === "<") {
+        if (!inMath && line.startsWith("<!--", i)) { if (line.startsWith("<!-->", i)) { i += 5; continue } if (line.startsWith("<!--->", i)) { i += 6; continue } inHtmlComment = true; i += 4; continue }
+        const th = /^<(\/?)think(?:ing)?>/i.exec(line.slice(i)); if (th) { thinkDepth = th[1] ? Math.max(0, thinkDepth - 1) : thinkDepth + 1; i += th[0].length; continue }
+      }
+      if (ch === "$" && line[i + 1] === "$") { inMath = !inMath; i += 2; continue }
+      i += 1
+    }
+  }
+  return splitPrefixEnd < 0 ? { stablePrefix: "", activeTail: text } : { stablePrefix: text.slice(0, splitPrefixEnd), activeTail: text.slice(splitTailStart) }
 }
 
-export function StreamingMessage({ content }: StreamingMessageProps) {
+const StableStreamingPrefix = memo(function StableStreamingPrefix({ content }: { content: string }) { return <MarkdownContent content={content} preSeparated /> })
+
+export function StreamingMessage({ content }: { content: string }) {
   const { t } = useTranslation()
   const { thinking, answer } = useMemo(() => separateThinking(content), [content])
+  const { stablePrefix, activeTail } = useMemo(() => splitStreamingMarkdown(answer), [answer])
   const isThinking = thinking !== null && answer.length === 0
   // POLISH-01 (odyssey-ui): skeleton for the empty window before the first
   // token lands. Previously this rendered an empty bubble with a lone blinking
@@ -865,7 +908,8 @@ export function StreamingMessage({ content }: StreamingMessageProps) {
         ) : (
           <>
             {thinking && <WorkflowBlock content={thinking} />}
-            <MarkdownContent content={answer} />
+            {stablePrefix ? <StableStreamingPrefix content={stablePrefix} /> : null}
+            {activeTail ? <MarkdownContent content={activeTail} preSeparated /> : null}
             <span className="animate-pulse">▊</span>
           </>
         )}
@@ -874,46 +918,37 @@ export function StreamingMessage({ content }: StreamingMessageProps) {
   )
 }
 
-function AgentAwareContent({ content, projectPath }: { content: string; projectPath?: string | null }) {
+const AgentAwareContent = memo(function AgentAwareContent({ content, projectPath }: { content: string; projectPath?: string | null }) {
   const [applied, setApplied] = useState(false)
   const [results, setResults] = useState<import("@/lib/novel/agent-tools").FileEditResult[]>([])
   const [dismissed, setDismissed] = useState(false)
-
   const parsed = useMemo(() => parseAgentResponse(content), [content])
+  const activeProjectPath = projectPath || ""
 
-  const handleApply = useCallback(async (targetProjectPath: string, edits: import("@/lib/novel/agent-parser").FileEditAction[]) => {
+  const handleApply = useCallback(async (edits: import("@/lib/novel/agent-parser").FileEditAction[]) => {
     const { applyFileEdits } = await import("@/lib/novel/agent-tools")
-    const editResults = await applyFileEdits(targetProjectPath, edits)
+    const editResults = await applyFileEdits(activeProjectPath, edits)
     setResults(editResults)
     setApplied(true)
-    // Refresh file tree
-    await refreshProjectState(targetProjectPath)
+    await refreshProjectState(activeProjectPath)
     return editResults
-  }, [])
-
-  const handleUndo = useCallback(async (targetProjectPath: string, result: import("@/lib/novel/agent-tools").FileEditResult) => {
+  }, [activeProjectPath])
+  const handleUndo = useCallback(async (result: import("@/lib/novel/agent-tools").FileEditResult) => {
     const { undoFileEdit } = await import("@/lib/novel/agent-tools")
-    const ok = await undoFileEdit(result, targetProjectPath)
-    if (ok) await refreshProjectState(targetProjectPath)
+    const ok = await undoFileEdit(result, activeProjectPath)
+    if (ok) await refreshProjectState(activeProjectPath)
     return ok
-  }, [])
-
+  }, [activeProjectPath])
+  const handleDismiss = useCallback(() => setDismissed(true), [])
   return (
     <>
       <MarkdownContent content={parsed.textContent || content} />
       {parsed.hasEdits && !dismissed && projectPath ? (
-        <FileEditPreview
-          edits={parsed.edits}
-          onApply={(edits) => handleApply(projectPath, edits)}
-          onUndo={(result) => handleUndo(projectPath, result)}
-          onDismiss={() => setDismissed(true)}
-          applied={applied}
-          results={results}
-        />
+        <FileEditPreview edits={parsed.edits} onApply={handleApply} onUndo={handleUndo} onDismiss={handleDismiss} applied={applied} results={results} />
       ) : null}
     </>
   )
-}
+})
 
 // ISS-20260709-010 (EC-004): MarkdownContent memo — content 不变时跳过
 // ReactMarkdown/remark/rehype 重新解析(KaTeX/Mermaid 重算昂贵)。content 是
@@ -981,10 +1016,16 @@ function buildChatMarkdownComponents(
   }
 }
 
-const MarkdownContent = memo(function MarkdownContent({ content }: { content: string }) {
+const MarkdownContent = memo(function MarkdownContent({
+  content,
+  preSeparated = false,
+}: {
+  content: string
+  preSeparated?: boolean
+}) {
   const { t } = useTranslation()
   // Strip hidden comments
-  const cleaned = content.replace(/<!--.*?-->/gs, "").trimEnd()
+  const cleaned = useMemo(() => content.replace(/<!--.*?-->/gs, "").trimEnd(), [content])
 
   // Project path for resolving wiki-relative image src in chat
   // replies (LLM may surface images that came in via retrieved
@@ -992,8 +1033,12 @@ const MarkdownContent = memo(function MarkdownContent({ content }: { content: st
   // page). Same convention the file-preview uses.
   const projectPath = useWikiStore((s) => s.project?.path ?? null)
 
-  // Separate thinking blocks from main content, filter LLM English thinking but keep workflow stages
-  const { thinking, answer } = useMemo(() => separateThinking(cleaned), [cleaned])
+  // Separate thinking blocks from main content, filter LLM English thinking but keep workflow stages.
+  // StreamingMessage already ran separateThinking once; skip the duplicate pass when preSeparated is set.
+  const { thinking, answer } = useMemo(
+    () => (preSeparated ? { thinking: null, answer: cleaned } : separateThinking(cleaned)),
+    [cleaned, preSeparated],
+  )
   const processed = useMemo(() => processContent(answer), [answer])
   const renderLanguage = useMemo(() => detectLanguage(answer), [answer])
   const markdownComponents = useMemo(() => buildChatMarkdownComponents(projectPath), [projectPath])
@@ -1004,7 +1049,7 @@ const MarkdownContent = memo(function MarkdownContent({ content }: { content: st
     <div>
       {thinking && <WorkflowBlock content={thinking} />}
       <div
-        className="chat-markdown prose prose-sm max-w-none dark:prose-invert prose-p:my-1 prose-headings:my-2 prose-ul:my-1 prose-ol:my-1 prose-li:my-0 prose-pre:my-2 prose-code:text-xs prose-code:before:content-none prose-code:after:content-none"
+        className="chat-markdown editorial-prose editorial-prose-sm max-w-none"
         dir={direction}
         lang={htmlLang}
         style={{ textAlign: "start" }}
@@ -1035,7 +1080,6 @@ const MarkdownContent = memo(function MarkdownContent({ content }: { content: st
   )
 })
 
-
 /** Streaming workflow: show stages as they come in so user can see progress. */
 function StreamingWorkflowBlock({ content }: { content: string }) {
   const { t } = useTranslation()
@@ -1063,7 +1107,7 @@ function StreamingWorkflowBlock({ content }: { content: string }) {
 }
 
 /** Completed workflow stages: keep visible so user can review what happened. */
-function WorkflowBlock({ content }: { content: string }) {
+const WorkflowBlock = memo(function WorkflowBlock({ content }: { content: string }) {
   const { t } = useTranslation()
   const paragraphs = content
     .split(/\n\s*\n/)
@@ -1086,8 +1130,7 @@ function WorkflowBlock({ content }: { content: string }) {
       </div>
     </div>
   )
-}
-
+})
 
 function WikiLink({ pageName, children }: { pageName: string; children: React.ReactNode }) {
   const { t } = useTranslation()

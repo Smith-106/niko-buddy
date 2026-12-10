@@ -700,7 +700,7 @@ describe("WritingWorkspace — 写作工具抽屉接线", () => {
     expect(screen.queryByTestId("batch-replace-section")).toBeNull()
 
     fireEvent.click(pdfToggle)
-    expect(screen.getByTestId("pdf-export-dialog")).toBeInTheDocument()
+    expect(await screen.findByTestId("pdf-export-dialog")).toBeInTheDocument()
     await waitFor(() => {
       // 段落 = 去掉标题后的非空段落数（2），标题 = 章节标题
       expect(screen.getByTestId("pdfexport-paragraphs").textContent).toContain("2")
@@ -712,7 +712,7 @@ describe("WritingWorkspace — 写作工具抽屉接线", () => {
     fireEvent.click(batchToggle)
     expect(screen.queryByTestId("pdf-export-section")).toBeNull()
     expect(screen.getByTestId("batch-replace-section")).toBeInTheDocument()
-    expect(screen.getByTestId("batchreplace-find")).toBeInTheDocument()
+    expect(await screen.findByTestId("batchreplace-find")).toBeInTheDocument()
     // 面板已挂载但尚未预览/提交：不产生任何写入（submit 前置预览按钮存在且未点）
     expect(screen.getByTestId("batchreplace-preview")).toBeInTheDocument()
     expect(title).toContain("8字")
@@ -1335,7 +1335,7 @@ describe("WritingWorkspace — W4 剩余分支收敛（77-branch 冲刺）", () 
     render(<WritingWorkspace />)
     fireEvent.click(screen.getByTestId("workspace-tools-toggle-pdf"))
     expect(screen.getByTestId("pdf-export-section")).toBeInTheDocument()
-    expect(screen.getByTestId("pdfexport-paragraphs").textContent).toContain("0")
+    expect((await screen.findByTestId("pdfexport-paragraphs")).textContent).toContain("0")
   })
 })
 

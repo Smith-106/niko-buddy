@@ -1,5 +1,5 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
-import { useEffect, useCallback, useRef, useState } from "react"
+import { useEffect, useCallback, useMemo, useRef, useState } from "react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { formatOperationError } from "@/lib/format-operation-error"
@@ -100,6 +100,31 @@ function useDeepChapterToggleState() {
     setDeepChapterEnabledState(resolvedValue)
   }, [])
   return { deepChapterEnabled, setDeepChapterEnabled }
+}
+
+function useChatReplayContextPack(projectPath: string | undefined) {
+  const [fallbackReplayPack, setFallbackReplayPack] = useState<ReplayPack>(null)
+  const storeReplayPack = useChatStore((s) => s?.lastContextPack)
+  const storeSetLastContextPack = useChatStore((s) => s?.setLastContextPack)
+  const replayContextPack = typeof storeSetLastContextPack === "function" ? (storeReplayPack ?? null) : fallbackReplayPack
+  const setReplayContextPack = useCallback(
+    (pack: ReplayPack) => {
+      if (typeof storeSetLastContextPack === "function") {
+        storeSetLastContextPack(pack)
+      } else {
+        setFallbackReplayPack(pack)
+      }
+    },
+    [storeSetLastContextPack],
+  )
+  const prevProjectPathRef = useRef(projectPath)
+  useEffect(() => {
+    if (prevProjectPathRef.current !== projectPath) {
+      prevProjectPathRef.current = projectPath
+      setReplayContextPack(null)
+    }
+  }, [projectPath, setReplayContextPack])
+  return { replayContextPack, setReplayContextPack }
 }
 
 // 架构-1（30 号审计）：status.json 真源跨进程监听（novel-status-changed）。
@@ -671,6 +696,62 @@ function ChatPanelInputAndDialogs(props: ChatPanelInputAndDialogsProps) {
   )
 }
 
+function useChatMessageRenderer(params: {
+  activeMessages: DisplayMessage[]
+  isStreaming: boolean
+  novelMode: boolean
+  projectPath: string | null
+  handleRegenerate: () => void
+  handleSaveAsChapter: (content: string) => void
+  handleReviewDraft: (content: string) => void
+  handleAcceptAndContinueNextChapter: (content: string) => Promise<void>
+  handleDiscardDraft: () => void
+  handleContinueNextChapter: () => void
+  handleContinueUnfinished: (assistantMessage: DisplayMessage) => Promise<void>
+}) {
+  const {
+    activeMessages, isStreaming, novelMode, projectPath, handleRegenerate,
+    handleSaveAsChapter, handleReviewDraft, handleAcceptAndContinueNextChapter,
+    handleDiscardDraft, handleContinueNextChapter, handleContinueUnfinished,
+  } = params
+  const lastAssistantMessage = useMemo(() => {
+    for (let i = activeMessages.length - 1; i >= 0; i -= 1) {
+      if (activeMessages[i]?.role === "assistant") return activeMessages[i]!
+    }
+    return null
+  }, [activeMessages])
+  const lastAssistantMessageRef = useRef<DisplayMessage | null>(null)
+  lastAssistantMessageRef.current = lastAssistantMessage
+
+  const handleContinueLastUnfinished = useCallback(() => {
+    const target = lastAssistantMessageRef.current
+    if (target) void handleContinueUnfinished(target)
+  }, [handleContinueUnfinished])
+
+  return useCallback(
+    (msg: DisplayMessage, isLastAssistant: boolean, messageSaveState: ChapterSaveState | null) => (
+      <ChatMessage
+        message={msg} isLastAssistant={isLastAssistant && !isStreaming}
+        onRegenerate={isLastAssistant ? handleRegenerate : undefined}
+        novelMode={novelMode} projectPath={projectPath}
+        onSaveAsChapter={handleSaveAsChapter}
+        onReviewDraft={isLastAssistant ? handleReviewDraft : undefined}
+        onAcceptAndContinueNext={isLastAssistant ? handleAcceptAndContinueNextChapter : undefined}
+        onDiscardDraft={isLastAssistant ? handleDiscardDraft : undefined}
+        onContinueNextChapter={isLastAssistant ? handleContinueNextChapter : undefined}
+        onContinueUnfinished={isLastAssistant ? handleContinueLastUnfinished : undefined}
+        saveStatus={messageSaveState?.status} isSaving={messageSaveState?.pendingAction === "save"}
+        isReviewing={messageSaveState?.pendingAction === "review"} isDiscarding={messageSaveState?.pendingAction === "discard"}
+      />
+    ),
+    [
+      isStreaming, handleRegenerate, novelMode, projectPath, handleSaveAsChapter,
+      handleReviewDraft, handleAcceptAndContinueNextChapter, handleDiscardDraft,
+      handleContinueNextChapter, handleContinueLastUnfinished,
+    ],
+  )
+}
+
 export function ChatPanel() {
   const { t } = useTranslation()
   useSourceFiles()
@@ -693,7 +774,7 @@ export function ChatPanel() {
   } = useChatConfirmDialogs()
   const exemplar = useExemplarState({ project, selectedFile, formatError: (err) => formatOperationError(t, err) })
   const { deepChapterEnabled, setDeepChapterEnabled } = useDeepChapterToggleState()
-  const [replayContextPack, setReplayContextPack] = useState<ReplayPack>(null)
+  const { replayContextPack, setReplayContextPack } = useChatReplayContextPack(project?.path)
   const planning = useChatPlanning({ project })
   const { planningPlan, setPlanningPlan, planningChapterRef } = planning
   useNovelStatusSync(project?.path)
@@ -712,7 +793,7 @@ export function ChatPanel() {
       addMessage, createConversation, startStreaming, setStreamingContent,
       appendStreamToken, finalizeStream, requestSoulDialog, setReplayContextPack,
     }),
-    [aiChatModel, llmConfig, providerConfigs, chatEditModeEnabled, addMessage, startStreaming, setStreamingContent, appendStreamToken, finalizeStream, createConversation, maxHistoryMessages, requestSoulDialog, project, novelMode, novelConfig, selectedFile, planningChapterRef, planningPlan, setPlanningPlan],
+    [aiChatModel, llmConfig, providerConfigs, chatEditModeEnabled, addMessage, startStreaming, setStreamingContent, appendStreamToken, finalizeStream, createConversation, maxHistoryMessages, requestSoulDialog, setReplayContextPack, project, novelMode, novelConfig, selectedFile, planningChapterRef, planningPlan, setPlanningPlan],
   )
   const handleSend = useCallback(async (text: string) => { await executeSend(text, false) }, [executeSend])
   const handleStop = useCallback(() => stopConversationStream(sharedRuntimeRefs, finalizeStream), [finalizeStream])
@@ -736,7 +817,7 @@ export function ChatPanel() {
       abortControllersRef: sharedAbortControllersRef,
       novelManagedStopRef: sharedNovelManagedStopRef,
     })
-  }, [isStreaming, createConversation, addMessage, startStreaming, setStreamingContent, llmConfig, aiChatModel, providerConfigs, finalizeStream, project])
+  }, [isStreaming, createConversation, addMessage, startStreaming, setStreamingContent, llmConfig, aiChatModel, providerConfigs, finalizeStream, project, setReplayContextPack])
 
   const handleAcceptAndContinueNextChapter = useCallback(async (content: string) => {
     const res = await executeSaveDraftAsChapter(content)
@@ -745,6 +826,15 @@ export function ChatPanel() {
     createConversation()
     handleSend(`请根据前情线索、人物认知、时间线与世界观设定，直接撰写第 ${res.chapterNumber + 1} 章正文。保持人物性格连贯与伏笔呼应，目标字数约 ${target} 字。`)
   }, [createConversation, executeSaveDraftAsChapter, handleSend])
+
+  const renderMessageItem = useChatMessageRenderer({
+    activeMessages, isStreaming, novelMode, projectPath: project?.path ?? null,
+    handleRegenerate, handleSaveAsChapter, handleReviewDraft, handleAcceptAndContinueNextChapter,
+    handleDiscardDraft, handleContinueNextChapter, handleContinueUnfinished,
+  })
+  const handleToggleDeepChapter = useCallback(() => setDeepChapterEnabled(!deepChapterEnabled), [deepChapterEnabled, setDeepChapterEnabled])
+  const handleToggleChatEditMode = useCallback(() => setChatEditModeEnabled(!chatEditModeEnabled), [chatEditModeEnabled, setChatEditModeEnabled])
+  const handleSelectModel = useCallback((model: string) => { setAiChatModel(model); void saveAiChatModel(model) }, [setAiChatModel])
 
   const showWriteButton = mode === "ingest" && !isStreaming && activeMessages.some((m) => m.role === "assistant")
   const abortConversationStream = useCallback((convId: string) => {
@@ -775,27 +865,13 @@ export function ChatPanel() {
               <div className="px-3 pb-3"><ContextPackReplayPanel pack={replayContextPack} /></div>
             </details>
           )}
-          renderMessageItem={(msg, isLastAssistant, messageSaveState) => (
-            <ChatMessage
-              message={msg} isLastAssistant={isLastAssistant && !isStreaming}
-              onRegenerate={isLastAssistant ? handleRegenerate : undefined}
-              novelMode={novelMode} projectPath={project?.path ?? null}
-              onSaveAsChapter={handleSaveAsChapter}
-              onReviewDraft={isLastAssistant ? handleReviewDraft : undefined}
-              onAcceptAndContinueNext={isLastAssistant ? handleAcceptAndContinueNextChapter : undefined}
-              onDiscardDraft={isLastAssistant ? handleDiscardDraft : undefined}
-              onContinueNextChapter={isLastAssistant ? handleContinueNextChapter : undefined}
-              onContinueUnfinished={isLastAssistant ? () => handleContinueUnfinished(msg) : undefined}
-              saveStatus={messageSaveState?.status} isSaving={messageSaveState?.pendingAction === "save"}
-              isReviewing={messageSaveState?.pendingAction === "review"} isDiscarding={messageSaveState?.pendingAction === "discard"}
-            />
-          )}
+          renderMessageItem={renderMessageItem}
         />
         <ChatPanelInputAndDialogs
           mode={mode} novelMode={novelMode} isStreaming={isStreaming}
-          deepChapterEnabled={deepChapterEnabled} onToggleDeepChapter={() => setDeepChapterEnabled(!deepChapterEnabled)}
-          chatEditModeEnabled={chatEditModeEnabled} onToggleChatEditMode={() => setChatEditModeEnabled(!chatEditModeEnabled)}
-          aiChatModel={aiChatModel} onSelectModel={(model) => { setAiChatModel(model); void saveAiChatModel(model) }}
+          deepChapterEnabled={deepChapterEnabled} onToggleDeepChapter={handleToggleDeepChapter}
+          chatEditModeEnabled={chatEditModeEnabled} onToggleChatEditMode={handleToggleChatEditMode}
+          aiChatModel={aiChatModel} onSelectModel={handleSelectModel}
           planning={planning} exemplar={exemplar}
           onSend={handleSend} onStop={handleStop} onForceStop={handleForceStop}
           pendingSoulDialog={pendingSoulDialog} closeSoulDialog={closeSoulDialog}
