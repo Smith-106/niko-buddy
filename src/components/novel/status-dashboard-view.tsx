@@ -44,13 +44,14 @@ import {
   getForeshadowingWatermark,
   loadCharacterStates,
   loadForeshadowingTracker,
-  NOVEL_RELATION_LABELS,
   queryCanonEdges,
 } from "@/lib/novel"
 import type { CanonFact } from "@/lib/novel/canon"
 import type { CharacterState } from "@/lib/novel/character"
 import type { ForeshadowingStore } from "@/lib/novel/memory"
 import { isTauri } from "@/lib/platform"
+import { StatusDashboardVisualCharts } from "./status-dashboard-charts"
+import { StatusDashboardDetailCards, StatusDashboardKpiStrip } from "./status-dashboard-visuals"
 import {
   DASHBOARD_DIM_TYPES,
   DASHBOARD_FILTER_KEY,
@@ -126,15 +127,7 @@ export function truncateRows<T>(rows: readonly T[], limit: number): { visible: T
   return { visible: rows.slice(0, limit), hiddenCount: rows.length - limit }
 }
 
-/**
- * 人物状态展示行（与 character-state.ts characterStatesToContextText 同行格式；
- * plan 所指 characterStateToText helper 在该文件不存在，此处内联等价格式并记入 concerns）。
- */
-export function formatCharacterStateLine(c: CharacterState): string {
-  const location = c.currentLocation && c.currentLocation.length > 0 ? c.currentLocation : "—"
-  const status = c.status && c.status.length > 0 ? c.status : "—"
-  return `${c.characterName}：位于${location}，状态：${status}`
-}
+export { formatCharacterStateLine } from "./status-dashboard-visuals"
 
 export interface StatusDashboardGraph {
   nodes: GraphNode[]
@@ -357,168 +350,68 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
   const emptyText = t("novel.statusDashboard.empty", { defaultValue: "暂无数据。" })
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
-      <h1 className="text-lg font-semibold">{t("novel.statusDashboard.title", { defaultValue: "状态总览" })}</h1>
-      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <span data-testid="caliber-full-graph" className="rounded bg-muted px-1.5 py-0.5">
-          {caliberFull}
-        </span>
-        <span data-testid="dashboard-time-anchor">
-          {anchor !== null
-            ? t("novel.statusDashboard.timeAnchor", { defaultValue: "时间锚：第 {{chapter}} 章", chapter: anchor })
-            : t("novel.statusDashboard.timeAnchorUnknown", { defaultValue: "时间锚：—" })}
-        </span>
-        {viewFiltered && (
-          <span data-testid="caliber-view-filtered" className="rounded bg-muted px-1.5 py-0.5">
-            {caliberSecondary}：{viewFiltered.nodes.length}/{data?.nodes.length ?? 0}·{viewFiltered.edges.length}/{data?.edges.length ?? 0}
+    <div className="subtle-scroll flex h-full flex-col gap-4 overflow-y-auto p-4 sm:p-6">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/65 pb-3">
+        <h1 className="text-lg font-semibold tracking-tight text-foreground">
+          {t("novel.statusDashboard.title", { defaultValue: "状态总览" })}
+        </h1>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span data-testid="caliber-full-graph" className="rounded-full border border-border/75 bg-card px-2.5 py-0.5">
+            {caliberFull}
           </span>
-        )}
-      </div>
+          <span data-testid="dashboard-time-anchor" className="rounded-full border border-border/75 bg-card px-2.5 py-0.5 tabular-nums">
+            {anchor !== null
+              ? t("novel.statusDashboard.timeAnchor", { defaultValue: "时间锚：第 {{chapter}} 章", chapter: anchor })
+              : t("novel.statusDashboard.timeAnchorUnknown", { defaultValue: "时间锚：—" })}
+          </span>
+          {viewFiltered && (
+            <span data-testid="caliber-view-filtered" className="rounded-full border border-border/75 bg-muted/50 px-2.5 py-0.5 tabular-nums">
+              {caliberSecondary}：{viewFiltered.nodes.length}/{data?.nodes.length ?? 0}·{viewFiltered.edges.length}/{data?.edges.length ?? 0}
+            </span>
+          )}
+        </div>
+      </header>
       {loadError && (
         <p role="alert" className="text-sm text-destructive">
           {loadError}
         </p>
       )}
 
-      <section aria-labelledby="dashboard-relations" className="rounded-md border bg-card p-3">
-        <h2 id="dashboard-relations" className="mb-2 text-sm font-semibold">
-          {t("novel.statusDashboard.dims.relations", { defaultValue: "关系" })}
-        </h2>
-        {data && data.edges.length > 0 ? (
-          <div data-testid="dashboard-card-relations" className="space-y-1 text-sm">
-            <p>边总数：{data.edges.length}</p>
-            <ul className="list-inside list-disc text-muted-foreground">
-              {Object.entries(edgeGroups).map(([relation, count]) => (
-                <li key={relation}>
-                  {NOVEL_RELATION_LABELS[relation] ?? relation}：{count}
-                </li>
-              ))}
-            </ul>
-            <p className="text-muted-foreground">
-              人物：{fullCounts["character"] ?? 0} · 组织：{fullCounts["organization"] ?? 0} · 事件：
-              {fullCounts["event"] ?? 0}
-            </p>
-          </div>
-        ) : (
-          <p data-testid="dashboard-card-relations" className="text-sm text-muted-foreground">
-            {emptyText}
-          </p>
-        )}
-      </section>
+      {data ? (
+        <>
+          <StatusDashboardKpiStrip
+            nodeCount={data.nodes.length}
+            edgeCount={data.edges.length}
+            modeledCharacters={characterRows.matched.length}
+            unmodeledCharacters={characterRows.unmodeledCount}
+            debtScore={foreshadowingView && foreshadowingView.total > 0 ? foreshadowingView.debt.debtScore : null}
+            unresolvedForeshadowing={foreshadowingView?.debt.totalUnresolved ?? 0}
+            canonFactCount={tauriHost ? data.canonFacts.length : null}
+            t={t}
+          />
+          <StatusDashboardVisualCharts
+            fullCounts={fullCounts}
+            edgeGroups={edgeGroups}
+            foreshadowingItems={data.foreshadowing.items}
+            anchor={anchor}
+          />
+        </>
+      ) : null}
 
-      <section aria-labelledby="dashboard-scenes" className="rounded-md border bg-card p-3">
-        <h2 id="dashboard-scenes" className="mb-2 text-sm font-semibold">
-          {t("novel.statusDashboard.dims.scenes", { defaultValue: "场景" })}
-        </h2>
-        <div data-testid="dashboard-card-scenes" className="text-sm">
-          <p>
-            地点：{fullCounts["location"] ?? 0} · 章节：{fullCounts["chapter"] ?? 0}
-          </p>
-          {(fullCounts["location"] ?? 0) === 0 && (fullCounts["chapter"] ?? 0) === 0 && (
-            <p className="text-muted-foreground">{emptyText}</p>
-          )}
-        </div>
-      </section>
-
-      <section aria-labelledby="dashboard-characters" className="rounded-md border bg-card p-3">
-        <h2 id="dashboard-characters" className="mb-2 text-sm font-semibold">
-          {t("novel.statusDashboard.dims.characters", { defaultValue: "人物状态" })}
-        </h2>
-        {characterRows.matched.length > 0 ? (
-          <div data-testid="dashboard-card-characters" className="space-y-1 text-sm">
-            <ul className="list-inside list-disc">
-              {characterRows.matched.map((c) => (
-                <li key={c.characterName} data-testid="dashboard-character-row">
-                  {formatCharacterStateLine(c)}
-                </li>
-              ))}
-            </ul>
-            {characterRows.unmodeledCount > 0 && (
-              <p className="text-muted-foreground">
-                {t("novel.statusDashboard.charactersUnmodeled", {
-                  defaultValue: "未建模 {{count}} 人",
-                  count: characterRows.unmodeledCount,
-                })}
-              </p>
-            )}
-          </div>
-        ) : (
-          <p data-testid="dashboard-card-characters" className="text-sm text-muted-foreground">
-            {emptyText}
-          </p>
-        )}
-      </section>
-
-      <section aria-labelledby="dashboard-foreshadowing" className="rounded-md border bg-card p-3">
-        <h2 id="dashboard-foreshadowing" className="mb-2 text-sm font-semibold">
-          {t("novel.statusDashboard.dims.foreshadowing", { defaultValue: "伏笔" })}
-        </h2>
-        {foreshadowingView && foreshadowingView.total > 0 ? (
-          <div data-testid="dashboard-card-foreshadowing" className="space-y-1 text-sm">
-            <p>
-              已埋设：{foreshadowingView.statusCounts["planted"] ?? 0} · 推进中：
-              {foreshadowingView.statusCounts["advanced"] ?? 0} · 已回收：
-              {foreshadowingView.statusCounts["resolved"] ?? 0}
-            </p>
-            <p className="text-muted-foreground">
-              债务分：{foreshadowingView.debt.debtScore}（严重 {foreshadowingView.debt.criticalCount} / 警告{" "}
-              {foreshadowingView.debt.warningCount} / 未解决 {foreshadowingView.debt.totalUnresolved}）
-            </p>
-            <ul className="list-inside list-disc">
-              {foreshadowingView.visible.map((item) => (
-                <li key={item.id}>
-                  {item.name}（第{item.plantedChapter}章）
-                </li>
-              ))}
-            </ul>
-            {foreshadowingView.hiddenCount > 0 && (
-              <p data-testid="foreshadowing-truncated" className="text-xs text-muted-foreground">
-                {t("novel.statusDashboard.foreshadowingMore", {
-                  defaultValue: "…还有{{count}}条",
-                  count: foreshadowingView.hiddenCount,
-                })}
-              </p>
-            )}
-          </div>
-        ) : (
-          <p data-testid="dashboard-card-foreshadowing" className="text-sm text-muted-foreground">
-            {emptyText}
-          </p>
-        )}
-      </section>
-
-      <section aria-labelledby="dashboard-canon" className="rounded-md border bg-card p-3">
-        <h2 id="dashboard-canon" className="mb-2 text-sm font-semibold">
-          {t("novel.statusDashboard.dims.canon", { defaultValue: "正史" })}
-        </h2>
-        {!tauriHost ? (
-          <p data-testid="canon-degraded" className="text-sm text-muted-foreground">
-            {t("novel.statusDashboard.degraded.canonNonTauri", {
-              defaultValue: "正史图谱仅桌面端可用；当前为降级空态。",
-            })}
-          </p>
-        ) : data && data.canonFacts.length > 0 ? (
-          <div data-testid="dashboard-card-canon" className="space-y-1 text-sm">
-            <p>正史事实：{data.canonFacts.length}</p>
-            <p className="text-muted-foreground">
-              canon-rule 节点：{canonJoin.ruleCount} · timeline-point 节点：{canonJoin.timelineCount}
-            </p>
-            {data.canonCapped && (
-              <p className="text-xs text-muted-foreground">
-                {t("novel.statusDashboard.canonTruncated", {
-                  defaultValue: "仅展示前 {{shown}} 条（已截断，上限 {{cap}} 条）",
-                  shown: data.canonFacts.length,
-                  cap: CANON_TOTAL_CAP,
-                })}
-              </p>
-            )}
-          </div>
-        ) : (
-          <p data-testid="dashboard-card-canon" className="text-sm text-muted-foreground">
-            暂无正史事实
-          </p>
-        )}
-      </section>
+      <StatusDashboardDetailCards
+        fullCounts={fullCounts}
+        edgeGroups={edgeGroups}
+        edgeCount={data?.edges.length ?? 0}
+        characterRows={characterRows}
+        foreshadowingView={foreshadowingView}
+        canonFacts={data?.canonFacts ?? []}
+        canonCapped={Boolean(data?.canonCapped)}
+        canonCap={CANON_TOTAL_CAP}
+        canonJoin={canonJoin}
+        tauriHost={tauriHost}
+        emptyText={emptyText}
+        t={t}
+      />
     </div>
   )
 }

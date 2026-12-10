@@ -7,9 +7,14 @@ export interface GraphFilterState {
   hideStructural: boolean
   hideIsolated: boolean
   maxLinks?: number
+  minLinks?: number
+  hiddenRelations?: ReadonlySet<string>
   minimumEdgeWeight?: number
   allowedNodeTypes?: ReadonlySet<string>
 }
+
+/** 无显式 relation 字段的普通链接边在关系筛选中的标准键。 */
+export const UNLABELED_GRAPH_RELATION_KEY = "__unlabeled__"
 
 export interface FilteredGraph {
   nodes: GraphNode[]
@@ -74,6 +79,10 @@ export function applyGraphFilters(
     }
     if (filters.maxLinks !== undefined && node.linkCount > filters.maxLinks) {
       hiddenNodeIds.add(node.id)
+      continue
+    }
+    if (filters.minLinks !== undefined && node.linkCount < filters.minLinks) {
+      hiddenNodeIds.add(node.id)
     }
   }
 
@@ -92,6 +101,10 @@ export function applyGraphFilters(
     (edge) => {
       if (!visibleNodeIds.has(edge.source) || !visibleNodeIds.has(edge.target)) return false
       if (filters.minimumEdgeWeight !== undefined && edge.weight < filters.minimumEdgeWeight) return false
+      if (filters.hiddenRelations && filters.hiddenRelations.size > 0) {
+        const relKey = edge.relation && edge.relation.trim() ? edge.relation : UNLABELED_GRAPH_RELATION_KEY
+        if (filters.hiddenRelations.has(relKey)) return false
+      }
       return true
     },
   )
@@ -106,6 +119,8 @@ export function hasActiveGraphFilters(filters: GraphFilterState): boolean {
     filters.hiddenTypes.size > 0 ||
     filters.hiddenNodeIds.size > 0 ||
     filters.maxLinks !== undefined ||
+    filters.minLinks !== undefined ||
+    (filters.hiddenRelations !== undefined && filters.hiddenRelations.size > 0) ||
     filters.minimumEdgeWeight !== undefined ||
     filters.allowedNodeTypes !== undefined
   )

@@ -8,6 +8,7 @@ import type { WikiProject, FileNode } from "@/types/wiki"
 import { DEFAULT_SOURCE_WATCH_CONFIG } from "@/lib/source-watch-config"
 import { DEFAULT_MAX_CONTEXT_TOKENS } from "@/lib/llm-context-limits"
 import { normalizePath } from "@/lib/path-utils"
+import { markProjectSessionActive } from "@/lib/project-reset-registry"
 import type { TrashItem } from "@/lib/trash"
 import { CHAT_DOCK_POSITION_KEY, FOCUS_MODE_KEY, OFFLINE_MODE_KEY, UI_FONT_SIZE_SCALE_KEY } from "./wiki-store-config"
 import { DEFAULT_AI_WORKFLOW_MODE, type AiWorkflowMode } from "@/lib/agent/workflow-mode"
@@ -46,6 +47,8 @@ export {
 export interface WikiState {
   project: WikiProject | null
   fileTree: FileNode[]
+  /** 记录最近一次成功写入 fileTree 时的规范化项目根路径，避免 AppLayout 挂载重复 listDirectory。 */
+  fileTreeProjectPath: string | null
   selectedFile: string | null
   selectedTrashItem: TrashItem | null
   fileContent: string
@@ -64,9 +67,12 @@ export interface WikiState {
   activeView: AppActiveView
   activeSettingsCategory: SettingsCategoryId | null
   selectedSoulId: string | null
-  selectedSoulTab: "project" | "character"
+  selectedSoulTab: "project" | "character" | "workstation"
   selectedSoulSection: "builtIn" | "custom"
+  returnContext: { view: AppActiveView; filePath: string | null; label?: string } | null
+  worldLibraryTarget: { sectionId?: string; layerKey?: string } | null
   selectedReviewDimension: string | null
+  pendingBookOptimizationPreset: "legacy_polish" | "serial_threshold_repair" | null
   mcpConfig: McpConfig | null
   selectedReviewFilePath: string
   /** Per-chapter thril soft-gate explicit acknowledge ("0" if unknown). Not a FIX-1 bypass. */
@@ -113,7 +119,7 @@ export interface WikiState {
   reviewRun: ReviewRunState | null
   /** G4 (39 号修复): 当前六维审查的 AbortController, 供 cancelReviewRun 级联 abort。 */
   reviewRunAbortController: AbortController | null
-  theme: "light" | "dark" | "deep-blue" | "eye-care" | "system"
+  theme: "light" | "dark" | "deep-blue" | "eye-care" | "paper-ink" | "system"
   uiFontSizeScale: number
   dataVersion: number
   /** 空态「新建章节」跨面板触发：preview 空态按钮 +1，sidebar 订阅后调已有 handleCreateNextChapter。 */
@@ -134,8 +140,19 @@ export interface WikiState {
   setActiveView: (view: WikiState["activeView"]) => void
   setActiveSettingsCategory: (category: SettingsCategoryId | null) => void
   setSelectedSoulId: (id: string | null) => void
-  setSelectedSoulTab: (tab: "project" | "character") => void
+  setSelectedSoulTab: (tab: "project" | "character" | "workstation") => void
   setSelectedSoulSection: (section: "builtIn" | "custom") => void
+  setReturnContext: (ctx: { view: AppActiveView; filePath: string | null; label?: string } | null) => void
+  setWorldLibraryTarget: (target: { sectionId?: string; layerKey?: string } | null) => void
+  navigateWithReturn: (
+    targetView: AppActiveView,
+    options?: {
+      label?: string
+      worldLibraryTarget?: { sectionId?: string; layerKey?: string } | null
+      soulTab?: "project" | "character" | "workstation"
+    },
+  ) => void
+  returnToOrigin: () => void
   selectedSkillLibrarySkillId: string | null
   skillLibraryDraftDirty: boolean
   selectedWritingSkillLibrarySkillId: string | null
@@ -150,6 +167,8 @@ export interface WikiState {
   bumpBindingVersion: () => void
   setMcpConfig: (mcpConfig: McpConfig) => void
   setSelectedReviewDimension: (dimension: string | null) => void
+  openBookOptimization: (preset?: "legacy_polish" | "serial_threshold_repair") => void
+  consumePendingBookOptimizationPreset: () => void
   setSelectedReviewFilePath: (path: string) => void
   setThrillSoftGateAcknowledged: (chapter: number | null | undefined, acknowledged: boolean) => void
   clearThrillSoftGateAcknowledged: (chapter?: number | null) => void
@@ -196,7 +215,7 @@ export interface WikiState {
   /** G4 (39 号修复): 取消当前六维审查 (abort 级联到 streamChat)。 */
   cancelReviewRun: () => void
   clearTransientTaskState: () => void
-  setTheme: (theme: "light" | "dark" | "deep-blue" | "eye-care" | "system") => void
+  setTheme: (theme: "light" | "dark" | "deep-blue" | "eye-care" | "paper-ink" | "system") => void
   setUiFontSizeScale: (scale: number) => void
   /** G10 (39 号修复): 统一离线模式 — 短路 embedding/rerank 等可选网络依赖。 */
   offlineMode: boolean
@@ -223,6 +242,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   // ── Project & file state ───────────────────────────────────────────────────────
   project: null,
   fileTree: [],
+  fileTreeProjectPath: null,
   selectedFile: null,
   selectedTrashItem: null,
   fileContent: "",
@@ -244,7 +264,10 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   selectedSoulId: null,
   selectedSoulTab: "project",
   selectedSoulSection: "builtIn",
+  returnContext: null,
+  worldLibraryTarget: null,
   selectedReviewDimension: null,
+  pendingBookOptimizationPreset: null,
   selectedReviewFilePath: "",
   thrilSoftGateAcknowledgedByChapter: {},
   selectedDismantlingProjectId: null,
@@ -342,14 +365,34 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   uiFontSizeScale: readStoredUiFontSizeScale(),
 
   // ── Simple setters ─────────────────────────────────────────────────────────────
-  setProject: (project) => set((state) => {
-    const prevPath = state.project?.path ? normalizePath(state.project.path) : null
-    const nextPath = project?.path ? normalizePath(project.path) : null
-    return prevPath === nextPath
-      ? { project }
-      : { project, finalChapterSave: null }
-  }),
-  setFileTree: (fileTree) => set({ fileTree }),
+  setProject: (project) => {
+    if (project !== null) {
+      markProjectSessionActive()
+    }
+    set((state) => {
+      const prevPath = state.project?.path ? normalizePath(state.project.path) : null
+      const nextPath = project?.path ? normalizePath(project.path) : null
+      return prevPath === nextPath
+        ? { project }
+        : {
+            project,
+            fileTreeProjectPath: null,
+            finalChapterSave: null,
+            returnContext: null,
+            worldLibraryTarget: null,
+            pendingBookOptimizationPreset: null,
+            selectedReviewDimension: null,
+          }
+    })
+  },
+  setFileTree: (fileTree) =>
+    set((state) => ({
+      fileTree,
+      fileTreeProjectPath:
+        fileTree.length > 0 && state.project?.path
+          ? normalizePath(state.project.path)
+          : null,
+    })),
   setSelectedFile: (selectedFile) => set({ selectedFile, selectedTrashItem: null }),
   setSelectedTrashItem: (selectedTrashItem) => set({ selectedTrashItem, selectedFile: null }),
   setFileContent: (fileContent) => set({ fileContent }),
@@ -420,6 +463,30 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   setSelectedSoulId: (selectedSoulId) => set({ selectedSoulId }),
   setSelectedSoulTab: (selectedSoulTab) => set({ selectedSoulTab }),
   setSelectedSoulSection: (selectedSoulSection) => set({ selectedSoulSection }),
+  setReturnContext: (returnContext) => set({ returnContext }),
+  setWorldLibraryTarget: (worldLibraryTarget) => set({ worldLibraryTarget }),
+  navigateWithReturn: (targetView, options) => {
+    const current = get()
+    set({
+      returnContext: {
+        view: current.activeView,
+        filePath: current.selectedFile,
+        label: options?.label,
+      },
+      ...(options?.worldLibraryTarget !== undefined ? { worldLibraryTarget: options.worldLibraryTarget } : {}),
+      ...(options?.soulTab ? { selectedSoulTab: options.soulTab } : {}),
+    })
+    current.setActiveView(targetView)
+  },
+  returnToOrigin: () => {
+    const ctx = get().returnContext
+    if (!ctx) return
+    if (ctx.filePath) {
+      get().setSelectedFile(ctx.filePath)
+    }
+    set({ returnContext: null })
+    get().setActiveView(ctx.view)
+  },
   setSelectedSkillLibrarySkillId: (selectedSkillLibrarySkillId) => {
     const current = get()
     if (current.selectedSkillLibrarySkillId === selectedSkillLibrarySkillId) return
@@ -469,6 +536,13 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   setSettingsDraftDirty: (settingsDraftDirty) => set({ settingsDraftDirty }),
   bumpBindingVersion: () => set((state) => ({ bindingVersion: state.bindingVersion + 1 })),
   setSelectedReviewDimension: (selectedReviewDimension) => set({ selectedReviewDimension }),
+  openBookOptimization: (preset) =>
+    set({
+      activeView: "reviewCenter",
+      selectedReviewDimension: "book-optimization",
+      pendingBookOptimizationPreset: preset ?? null,
+    }),
+  consumePendingBookOptimizationPreset: () => set({ pendingBookOptimizationPreset: null }),
   setMcpConfig: (mcpConfig) => set({ mcpConfig }),
   setSelectedReviewFilePath: (selectedReviewFilePath) => set({ selectedReviewFilePath }),
   setThrillSoftGateAcknowledged: (chapter, acknowledged) => set((prev) => {
@@ -541,7 +615,14 @@ export const useWikiStore = create<WikiState>((set, get) => ({
     prev.reviewRunAbortController?.abort()
     return { reviewRun: { ...prev.reviewRun, running: false, error: undefined } }
   }),
-  clearTransientTaskState: () => set({ finalChapterSave: null, lintRun: null, reviewRun: null }),
+  clearTransientTaskState: () =>
+    set({
+      finalChapterSave: null,
+      lintRun: null,
+      reviewRun: null,
+      pendingBookOptimizationPreset: null,
+      selectedReviewDimension: null,
+    }),
   setTheme: (theme) => set({ theme }),
   setUiFontSizeScale: (scale) => {
     const clamped = Math.max(0.85, Math.min(1.3, Number(scale.toFixed(2))))

@@ -69,6 +69,7 @@ export function useGraphStoreBindings() {
   const edgeLabelsAlwaysVisible = useWikiStore((s) => s.graphEdgeLabelsAlwaysVisible)
   const appTheme = useWikiStore((s) => s.theme)
   const showFilters = useWikiStore((s) => s.graphShowFilters)
+  const setShowFilters = useWikiStore((s) => s.setGraphShowFilters)
   const setGraphStats = useWikiStore((s) => s.setGraphStats)
   const setRefreshGraph = useWikiStore((s) => s.setRefreshGraph)
 
@@ -81,7 +82,7 @@ export function useGraphStoreBindings() {
     setPendingEditorHighlight, setActiveView, bumpDataVersion,
     colorMode, displayMode, graphMode, labelDisplayMode,
     edgeColorHex, edgeStrengthPercent, edgeStyle, edgeLabelsAlwaysVisible,
-    isDarkTheme, themeColorsRef, showFilters, setGraphStats, setRefreshGraph,
+    isDarkTheme, themeColorsRef, showFilters, setShowFilters, setGraphStats, setRefreshGraph,
   }
 }
 

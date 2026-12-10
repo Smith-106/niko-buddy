@@ -10,6 +10,7 @@
  * (5)canon 非 Tauri degraded (6)canon 真空 honest empty (7)开关 hiddenTypes-only。
  */
 
+import zhLocale from "@/i18n/zh.json"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, configure } from "@testing-library/react"
 import {
@@ -118,7 +119,17 @@ vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => undefined },
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) => {
-      let text = typeof opts?.["defaultValue"] === "string" ? (opts["defaultValue"] as string) : key
+      let fromLocale: string | undefined
+      let node: unknown = zhLocale
+      for (const part of key.split(".")) {
+        if (node == null || typeof node !== "object") {
+          node = undefined
+          break
+        }
+        node = (node as Record<string, unknown>)[part]
+      }
+      if (typeof node === "string") fromLocale = node
+      let text = typeof opts?.["defaultValue"] === "string" ? (opts["defaultValue"] as string) : (fromLocale ?? key)
       if (opts) {
         for (const [k, v] of Object.entries(opts)) {
           if (k === "defaultValue") continue

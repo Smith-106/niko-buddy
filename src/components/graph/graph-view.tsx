@@ -1,9 +1,8 @@
 import { useEffect, useCallback, useMemo, useState, useRef, type Dispatch, type RefObject, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import "@react-sigma/core/lib/style.css"
-import { Network, Filter, EyeOff, FileText, Crosshair, ArrowRight } from "lucide-react"
+import { Network, EyeOff, FileText, Crosshair, ArrowRight } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import { Button } from "@/components/ui/button"
 import { useWikiStore } from "@/stores/wiki-store"
 import { readFile, writeFileAtomic, createDirectory, fileExists } from "@/commands/fs"
 import type { GraphEdge, GraphNode } from "@/lib/wiki-graph"
@@ -11,12 +10,16 @@ import { buildEditableGraphNodePage } from "@/lib/graph-node-page"
 import type { KnowledgeGap, SurprisingConnection } from "@/lib/graph-insights"
 import { DEFAULT_GRAPH_FILTERS, type GraphFilterState } from "@/lib/graph-filters"
 import { NOVEL_NODE_TYPE_LABELS, loadForeshadowingTracker, type ForeshadowingStore } from "@/lib/novel/memory"
-import { DEFAULT_LAYOUT_PRESET, LAYOUT_PRESET_ORDER, type GraphLayoutPresetKey } from "@/lib/graph-layout"
-import { GRAPH_MODE_LABELS, GRAPH_MODE_PRESETS, type GraphMode } from "@/lib/graph-mode"
+import { DEFAULT_LAYOUT_PRESET, type GraphLayoutPresetKey } from "@/lib/graph-layout"
+import { GRAPH_MODE_PRESETS, type GraphMode } from "@/lib/graph-mode"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { NODE_TYPE_COLORS, hexToRgba } from "@/lib/graph-style"
 import { toErrorMessage } from "@/lib/utils"
 import { GraphInsightsPanel } from "./graph-insights-panel"
+import {
+  GraphFilterCanvasTogglePill,
+  GraphInteractiveFilterPanel,
+} from "./graph-interactive-filter-panel"
 import {
   BASE_NODE_TYPE_KEYS,
   NOVEL_NODE_TYPE_KEYS,
@@ -237,131 +240,6 @@ function useGraphSearchAndEditing(params: UseGraphSearchAndEditingParams) {
   }
 }
 
-interface GraphFilterPanelProps {
-  searchVisible: boolean
-  graphMode: GraphMode
-  modeControlsStructural: boolean
-  modeControlsIsolated: boolean
-  filters: GraphFilterState
-  effectiveFilters: GraphFilterState
-  layoutPreset: GraphLayoutPresetKey
-  nodeTypeLabels: Record<string, string>
-  typeCounts: Record<string, number>
-  nodes: GraphNode[]
-  displayNodeCount: number
-  displayEdgeCount: number
-  totalEdgeCount: number
-  omittedEdgeCount: number
-  onResetFilters: () => void
-  onChangeFilters: Dispatch<SetStateAction<GraphFilterState>>
-  onChangeLayoutPreset: (preset: GraphLayoutPresetKey) => void
-}
-
-function GraphFilterPanel(props: GraphFilterPanelProps) {
-  const { t } = useTranslation()
-  const {
-    searchVisible, graphMode, modeControlsStructural, modeControlsIsolated, filters,
-    effectiveFilters, layoutPreset, nodeTypeLabels, typeCounts, nodes,
-    displayNodeCount, displayEdgeCount, totalEdgeCount, omittedEdgeCount,
-    onResetFilters, onChangeFilters, onChangeLayoutPreset,
-  } = props
-  return (
-    <div className={`absolute ${searchVisible ? "top-14" : "top-3"} left-3 w-72 rounded-lg border bg-background/95 p-3 text-xs elevation-3 backdrop-blur-sm`}>
-      <div className="mb-3 flex items-center justify-between">
-        <div className="flex items-center gap-1.5 font-semibold text-foreground">
-          <Filter className="h-3.5 w-3.5 shrink-0" />{t("graph.graphFilters")}
-        </div>
-        <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={onResetFilters}>{t("graph.reset")}</Button>
-      </div>
-      <div className="space-y-3">
-        <div className="space-y-1.5">
-          <div className="font-medium text-muted-foreground">{t("graph.quickFilters")}</div>
-          <label className={`flex items-center gap-2 ${modeControlsStructural ? "opacity-50 cursor-not-allowed" : ""}`}>
-            <input type="checkbox" checked={effectiveFilters.hideStructural} disabled={modeControlsStructural} onChange={(e) => onChangeFilters((prev) => ({ ...prev, hideStructural: e.target.checked }))} />
-            <span>{t("graph.hideIndexOverview")}</span>
-            {modeControlsStructural && <span className="text-xs text-muted-foreground">({t("novel.graph.modeControlHint", { mode: t(`novel.graph.modeLabels.${graphMode}`, { defaultValue: GRAPH_MODE_LABELS[graphMode] }) })})</span>}
-          </label>
-          <label className={`flex items-center gap-2 ${modeControlsIsolated ? "opacity-50 cursor-not-allowed" : ""}`}>
-            <input type="checkbox" checked={effectiveFilters.hideIsolated} disabled={modeControlsIsolated} onChange={(e) => onChangeFilters((prev) => ({ ...prev, hideIsolated: e.target.checked }))} />
-            <span>{t("graph.hideIsolated")}</span>
-            {modeControlsIsolated && <span className="text-xs text-muted-foreground">({t("novel.graph.modeControlHint", { mode: t(`novel.graph.modeLabels.${graphMode}`, { defaultValue: GRAPH_MODE_LABELS[graphMode] }) })})</span>}
-          </label>
-        </div>
-        <div className="space-y-1.5">
-          <div className="font-medium text-muted-foreground">{t("graph.layoutPreset.label", { defaultValue: "布局预设" })}</div>
-          <div className="flex items-center gap-1 rounded-lg bg-muted p-0.5" role="group" aria-label={t("graph.layoutPreset.label", { defaultValue: "布局预设" })}>
-            {LAYOUT_PRESET_ORDER.map((preset) => (
-              <button key={preset} type="button" data-testid={`layout-preset-${preset}`} className={`flex-1 rounded-md px-2 py-1 ${layoutPreset === preset ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground hover:text-foreground"}`} aria-pressed={layoutPreset === preset} onClick={() => onChangeLayoutPreset(preset)}>
-                {t(`graph.layoutPreset.${preset}`, { defaultValue: preset })}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="space-y-1.5">
-          <div className="font-medium text-muted-foreground">{t("graph.maxLinks")}</div>
-          <div className="flex items-center gap-2">
-            <input
-              type="number" min={0} className="h-7 w-20 rounded border bg-background px-2 text-xs"
-              value={filters.maxLinks ?? ""}
-              onChange={(e) => {
-                const raw = e.target.value.trim()
-                const value = Number(raw)
-                onChangeFilters((prev) => ({ ...prev, maxLinks: raw === "" || !Number.isFinite(value) ? undefined : Math.max(0, value) }))
-              }}
-              placeholder={t("graph.allPlaceholder")}
-            />
-            <span className="text-muted-foreground">{t("graph.maxLinksHint")}</span>
-          </div>
-        </div>
-        <div className="space-y-1.5">
-          <div className="font-medium text-muted-foreground">{t("graph.nodeTypes")}</div>
-          <div className="grid grid-cols-2 gap-1">
-            {Object.entries(nodeTypeLabels).filter(([type]) => (typeCounts[type] ?? 0) > 0).map(([type, label]) => (
-              <label key={type} className="flex min-w-0 items-center gap-1.5">
-                <input
-                  type="checkbox" className="shrink-0" checked={!filters.hiddenTypes.has(type)}
-                  onChange={(e) => onChangeFilters((prev) => {
-                    const next = new Set(prev.hiddenTypes)
-                    if (e.target.checked) next.delete(type)
-                    else next.add(type)
-                    return { ...prev, hiddenTypes: next }
-                  })}
-                />
-                <span className="truncate min-w-0">{label}</span>
-                <span className="text-muted-foreground shrink-0 ml-auto">{typeCounts[type]}</span>
-              </label>
-            ))}
-          </div>
-        </div>
-        {filters.hiddenNodeIds.size > 0 && (
-          <div className="space-y-1.5">
-            <div className="font-medium text-muted-foreground">{t("graph.hiddenNodes")}</div>
-            <div className="max-h-24 space-y-1 overflow-y-auto">
-              {[...filters.hiddenNodeIds].map((nodeId) => {
-                const node = nodes.find((n) => n.id === nodeId)
-                return (
-                  <div key={nodeId} className="flex items-center justify-between gap-2 rounded bg-muted/50 px-2 py-1 min-w-0">
-                    <span className="truncate min-w-0">{node?.label ?? nodeId}</span>
-                    <button type="button" className="text-muted-foreground hover:text-foreground shrink-0" onClick={() => onChangeFilters((prev) => { const next = new Set(prev.hiddenNodeIds); next.delete(nodeId); return { ...prev, hiddenNodeIds: next } })}>
-                      {t("graph.show")}
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        )}
-        <div className="rounded bg-muted/50 px-2 py-1.5 text-muted-foreground">
-          {t("graph.showingStats", { pages: displayNodeCount, total: nodes.length, links: displayEdgeCount, totalLinks: totalEdgeCount })}
-          {omittedEdgeCount > 0 && (
-            <span className="mt-0.5 block">{t("graph.focusOmitted", { count: omittedEdgeCount, defaultValue: `已收起弱连接 ${omittedEdgeCount} 条` })}</span>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-}
-
 interface GraphNodeContextMenuProps {
   contextNode: GraphNode
   x: number
@@ -577,7 +455,7 @@ export function GraphView() {
   const {
     novelMode, project, setActiveView, colorMode, displayMode, graphMode,
     labelDisplayMode, edgeColorHex, edgeStrengthPercent, edgeStyle,
-    edgeLabelsAlwaysVisible, isDarkTheme, themeColorsRef, showFilters,
+    edgeLabelsAlwaysVisible, isDarkTheme, themeColorsRef, showFilters, setShowFilters,
   } = store
 
   if (!project || loader.loading || loader.error || loader.nodes.length === 0) {
@@ -656,16 +534,36 @@ export function GraphView() {
           {derived.chapterRange && displayMode === "graph" && (
             <GraphChapterTimelineBar chapterRange={derived.chapterRange} maxChapter={ui.maxChapter} onChangeMaxChapter={ui.setMaxChapter} />
           )}
+          {!showFilters && displayMode === "graph" && setShowFilters && (
+            <GraphFilterCanvasTogglePill
+              searchVisible={searchVisible}
+              filters={ui.filters}
+              modeControlsIsolated={modePreset.hideIsolated}
+              displayNodeCount={derived.displayNodes.length}
+              displayEdgeCount={derived.displayEdges.length}
+              onOpen={() => setShowFilters(true)}
+            />
+          )}
           {showFilters && (
-            <GraphFilterPanel
+            <GraphInteractiveFilterPanel
               searchVisible={searchVisible} graphMode={graphMode}
               modeControlsStructural={modePreset.hideStructural} modeControlsIsolated={modePreset.hideIsolated}
               filters={ui.filters} effectiveFilters={effectiveFilters} layoutPreset={ui.layoutPreset}
-              nodeTypeLabels={nodeTypeLabels} typeCounts={derived.typeCounts} nodes={loader.nodes}
+              nodeTypeLabels={nodeTypeLabels} typeCounts={derived.typeCounts} nodes={loader.nodes} edges={loader.edges}
               displayNodeCount={derived.displayNodes.length} displayEdgeCount={derived.displayEdges.length}
               totalEdgeCount={loader.edges.length} omittedEdgeCount={derived.neighborhood?.omittedEdgeCount ?? 0}
-              onResetFilters={() => { ui.setFilters({ ...DEFAULT_GRAPH_FILTERS, hiddenTypes: new Set(), hiddenNodeIds: new Set() }); ui.setNodeMenu(null) }}
+              onResetFilters={() => {
+                ui.setFilters({
+                  ...DEFAULT_GRAPH_FILTERS,
+                  hiddenTypes: new Set(),
+                  hiddenNodeIds: new Set(),
+                  hiddenRelations: undefined,
+                  minLinks: undefined,
+                })
+                ui.setNodeMenu(null)
+              }}
               onChangeFilters={ui.setFilters} onChangeLayoutPreset={ui.setLayoutPreset}
+              onClose={setShowFilters ? () => setShowFilters(false) : undefined}
             />
           )}
           {ui.nodeMenu && contextNode && (

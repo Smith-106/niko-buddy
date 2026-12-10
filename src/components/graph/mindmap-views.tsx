@@ -43,7 +43,7 @@ export function MindMapBranch({ node, level = 0, onNodeClick, collapsedIds, onTo
   const chipTint =
     appTheme === "dark" || appTheme === "deep-blue" || (appTheme === "system" && isSystemDark())
       ? "#0f172a"
-      : appTheme === "eye-care"
+      : appTheme === "eye-care" || appTheme === "paper-ink"
         ? "#f4ecdb"
         : "#ffffff"
 

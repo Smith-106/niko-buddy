@@ -17,6 +17,28 @@ import type { PendingEditorHighlight } from "@/stores/wiki-store"
 
 const mocks = vi.hoisted(() => {
   const markdownUpdated = vi.fn()
+  const editorAction = vi.fn()
+  const replaceAllAction = vi.fn((markdown: string, flush?: boolean) => ({
+    type: "replaceAll",
+    markdown,
+    flush,
+  }))
+  const loadBacklinksForPage = vi.fn(async () => ({
+    currentId: "page-1",
+    outLinks: [],
+    inLinks: [],
+  }))
+  const storeState: {
+    project: { id: string; name: string; path: string } | null
+    selectedFile: string | null
+    focusMode: boolean
+    dataVersion: number
+  } = {
+    project: null,
+    selectedFile: null,
+    focusMode: false,
+    dataVersion: 0,
+  }
   const mockCtx = {
     set: vi.fn(),
     get: vi.fn(() => ({ markdownUpdated })),
@@ -30,14 +52,26 @@ const mocks = vi.hoisted(() => {
       return editor
     }),
     use: vi.fn(() => editor),
+    action: editorAction,
   }
-  return { editor, mockCtx, markdownUpdated }
+  return {
+    editor,
+    editorAction,
+    replaceAllAction,
+    loadBacklinksForPage,
+    storeState,
+    mockCtx,
+    markdownUpdated,
+  }
 })
 
 vi.mock("@milkdown/kit/core", () => ({
   Editor: mocks.editor,
   rootCtx: { token: "rootCtx" },
   defaultValueCtx: { token: "defaultValueCtx" },
+}))
+vi.mock("@milkdown/kit/utils", () => ({
+  replaceAll: mocks.replaceAllAction,
 }))
 
 vi.mock("@milkdown/kit/preset/commonmark", () => ({ commonmark: vi.fn() }))
@@ -49,6 +83,9 @@ vi.mock("@milkdown/kit/plugin/listener", () => ({
 }))
 vi.mock("@milkdown/plugin-math", () => ({ math: vi.fn() }))
 vi.mock("@milkdown/theme-nord", () => ({ nord: vi.fn() }))
+vi.mock("@/lib/wikilink-index", () => ({
+  loadBacklinksForPage: mocks.loadBacklinksForPage,
+}))
 
 vi.mock("@milkdown/react", async () => {
   const React = await import("react")
@@ -62,7 +99,10 @@ vi.mock("@milkdown/react", async () => {
       React.useEffect(() => {
         factoryRef.current(document.createElement("div"))
       }, [])
-      return { status: "created" }
+      return {
+        loading: false,
+        get: () => mocks.editor,
+      }
     },
   }
 })
@@ -79,8 +119,7 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
   return {
     ...actual,
-      useWikiStore: (selector: (s: unknown) => unknown) => selector({ project: null }),
-    
+    useWikiStore: (selector: (s: unknown) => unknown) => selector(mocks.storeState),
   }
 })
 
@@ -142,6 +181,10 @@ function ControlledEditor({
 describe("WikiEditor", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.storeState.project = null
+    mocks.storeState.selectedFile = null
+    mocks.storeState.focusMode = false
+    mocks.storeState.dataVersion = 0
     clearAllEditorUnsaved()
     setupDomGlobals()
   })
@@ -158,7 +201,7 @@ describe("WikiEditor", () => {
     render(<WikiEditor content={"# 第1章\n\n正文"} onSave={() => {}} />)
     expect(screen.getByTestId("wiki-reader").textContent).toBe("# 第1章\n\n正文")
     expect(screen.queryByTestId("frontmatter-panel")).toBeNull()
-    expect(screen.getByTitle("Edit (raw markdown)")).toBeTruthy()
+    expect(screen.getByTitle("编辑（Markdown 原文）")).toBeTruthy()
   })
 
   it("read 模式含 frontmatter 时渲染 FrontmatterPanel", () => {
@@ -167,30 +210,30 @@ describe("WikiEditor", () => {
     expect(screen.getByTestId("wiki-reader").textContent).toContain("正文")
   })
 
-  it("read↔edit 切换按钮切换模式与图标", () => {
+  it("read↔edit 切换按钮切换模式与图标", async () => {
     const { container } = render(<WikiEditor content={"正文"} onSave={() => {}} />)
     expect(container.querySelector(".lucide-pencil")).toBeTruthy()
 
-    fireEvent.click(screen.getByTitle("Edit (raw markdown)"))
+    fireEvent.click(screen.getByTitle("编辑（Markdown 原文）"))
     expect(container.querySelector(".lucide-eye")).toBeTruthy()
-    expect(screen.getByText("Done")).toBeTruthy()
-    expect(screen.getByTestId("milkdown-root")).toBeTruthy()
+    expect(screen.getByText("完成")).toBeTruthy()
+    expect(await screen.findByTestId("milkdown-root")).toBeTruthy()
 
-    fireEvent.click(screen.getByTitle("Done editing"))
+    fireEvent.click(screen.getByTitle("完成编辑"))
     expect(container.querySelector(".lucide-pencil")).toBeTruthy()
     expect(screen.getByTestId("wiki-reader")).toBeTruthy()
   })
 
-  it("defaultMode=edit 直接进入编辑模式", () => {
+  it("defaultMode=edit 直接进入编辑模式", async () => {
     render(<WikiEditor content={"正文"} onSave={() => {}} defaultMode="edit" />)
-    expect(screen.getByTestId("milkdown-root")).toBeTruthy()
+    expect(await screen.findByTestId("milkdown-root")).toBeTruthy()
   })
 
-  it("defaultMode 变化时同步模式", () => {
+  it("defaultMode 变化时同步模式", async () => {
     const { rerender } = render(<WikiEditor content={"正文"} onSave={() => {}} defaultMode="read" />)
     expect(screen.getByTestId("wiki-reader")).toBeTruthy()
     rerender(<WikiEditor content={"正文"} onSave={() => {}} defaultMode="edit" />)
-    expect(screen.getByTestId("milkdown-root")).toBeTruthy()
+    expect(await screen.findByTestId("milkdown-root")).toBeTruthy()
     rerender(<WikiEditor content={"正文"} onSave={() => {}} defaultMode="read" />)
     expect(screen.getByTestId("wiki-reader")).toBeTruthy()
   })
@@ -467,6 +510,13 @@ describe("WikiEditor", () => {
     fireEvent.mouseUp(textarea)
     fireEvent.click(screen.getByText("去AI味"))
     expect(onSelectionAction).toHaveBeenCalledWith("de-ai", expect.objectContaining({ start: 1, end: 3 }))
+
+    // 按 Escape 关闭浮动选区条
+    textarea.setSelectionRange(0, 3)
+    fireEvent.mouseUp(textarea)
+    expect(container.querySelector("[data-selection-toolbar='true']")).toBeTruthy()
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(container.querySelector("[data-selection-toolbar='true']")).toBeNull()
   })
 
   it("highlightRequest 命中时 lineHeight 为空字符串走默认值", async () => {
@@ -846,5 +896,67 @@ describe("WikiEditor", () => {
       getComputedStyleSpy.mockRestore()
       vi.useRealTimers()
     }
+  })
+
+  it("REV-017: Milkdown 使用最新 onSave/rawBlock 回调、同步外部内容并按 selectedFile key 隔离", async () => {
+    mocks.storeState.project = { id: "p1", name: "Book", path: "/book" }
+    mocks.storeState.selectedFile = "/book/wiki/a.md"
+    const onSaveA = vi.fn()
+    const onSaveB = vi.fn()
+
+    const { rerender } = render(
+      <WikiEditor content={"---\ntitle: A\n---\n\n初始正文"} onSave={onSaveA} defaultMode="edit" />,
+    )
+    await flushAsync()
+    const initialMakeCalls = mocks.editor.make.mock.calls.length
+
+    // 同文件下外部更新 frontmatter/正文并替换 onSave 回调：必须走 replaceAll 同步且调用最新 onSave
+    rerender(
+      <WikiEditor content={"---\ntitle: A2\n---\n\n外部覆盖正文"} onSave={onSaveB} defaultMode="edit" />,
+    )
+    await flushAsync()
+    expect(mocks.replaceAllAction).toHaveBeenCalledWith("外部覆盖正文", true)
+    expect(mocks.editorAction).toHaveBeenCalledTimes(1)
+
+    const handler = mocks.markdownUpdated.mock.calls[mocks.markdownUpdated.mock.calls.length - 1]?.[0]
+    await act(async () => {
+      handler(null, "编辑后的正文")
+    })
+    expect(onSaveA).not.toHaveBeenCalled()
+    expect(onSaveB).toHaveBeenCalledWith("---\ntitle: A2\n---\n\n编辑后的正文")
+
+    // 父组件回传与刚发出的 markdown 一致的 content 时，不得再次触发 replaceAll
+    mocks.replaceAllAction.mockClear()
+    rerender(
+      <WikiEditor content={"---\ntitle: A2\n---\n\n编辑后的正文"} onSave={onSaveB} defaultMode="edit" />,
+    )
+    await flushAsync()
+    expect(mocks.replaceAllAction).not.toHaveBeenCalled()
+
+    // 切换 selectedFile：通过显式 key 重新挂载 Milkdown，避免跨文件串写
+    mocks.storeState.selectedFile = "/book/wiki/b.md"
+    rerender(
+      <WikiEditor content={"B 文件内容"} onSave={onSaveB} defaultMode="edit" />,
+    )
+    await flushAsync()
+    expect(mocks.editor.make.mock.calls.length).toBeGreaterThan(initialMakeCalls)
+  })
+
+  it("REV-019: inline BacklinksPanel 默认折叠零 IPC，手动展开后才加载双链", async () => {
+    mocks.storeState.project = { id: "p1", name: "Book", path: "/book" }
+    mocks.storeState.selectedFile = "/book/wiki/page-1.md"
+
+    render(<WikiEditor content={"# 页面一\n\n正文"} onSave={() => {}} />)
+    await flushAsync()
+
+    const toggle = screen.getByTestId("backlinks-panel-toggle")
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(mocks.loadBacklinksForPage).not.toHaveBeenCalled()
+
+    fireEvent.click(toggle)
+    await flushAsync()
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+    expect(mocks.loadBacklinksForPage).toHaveBeenCalledTimes(1)
+    expect(mocks.loadBacklinksForPage).toHaveBeenCalledWith("/book", "/book/wiki/page-1.md", 0)
   })
 })

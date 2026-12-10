@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react"
+import { useState, useEffect, useMemo, useRef, type ComponentProps } from "react"
 import { useTranslation } from "react-i18next"
 import ReactMarkdown from "react-markdown"
 import "katex/dist/katex.min.css"
@@ -167,6 +167,60 @@ function CodePreview({ filePath, content }: { filePath: string; content: string 
   )
 }
 
+type PreviewMarkdownComponents = ComponentProps<typeof ReactMarkdown>["components"]
+
+const TEXT_PREVIEW_BASE_COMPONENTS: PreviewMarkdownComponents = {
+  a: ({ href, children, ...props }) => {
+    const h = typeof href === "string" ? href.trim() : ""
+    const isFragment = h.startsWith("#")
+    const safeExternal = !isFragment && isSafeExternalUrl(h)
+    return (
+      <a
+        href={isFragment || safeExternal ? h : undefined}
+        target={safeExternal ? "_blank" : undefined}
+        rel={safeExternal ? "noopener noreferrer" : undefined}
+        onClick={(e) => {
+          if (isFragment) return
+          e.preventDefault()
+          if (safeExternal) {
+            void openExternalUrl(h).catch((err) => {
+              logger.warn("file-preview", "failed to open external URL", {
+                error: toErrorMessage(err),
+              })
+            })
+          }
+        }}
+        {...props}
+      >
+        {children}
+      </a>
+    )
+  },
+  table: ({ children, ...props }) => (
+    <div className="my-2 overflow-x-auto rounded border border-border">
+      <table className="w-full border-collapse text-xs" {...props}>{children}</table>
+    </div>
+  ),
+  thead: ({ children, ...props }) => (
+    <thead className="bg-muted" {...props}>{children}</thead>
+  ),
+  th: ({ children, ...props }) => (
+    <th className="border border-border/80 px-3 py-1.5 text-start font-semibold bg-muted" {...props}>{children}</th>
+  ),
+  td: ({ children, ...props }) => (
+    <td className="border border-border/60 px-3 py-1.5" {...props}>{children}</td>
+  ),
+  pre: ({ children, ...props }) => (
+    <pre dir="ltr" style={{ textAlign: "left" }} {...props}>{children}</pre>
+  ),
+  code: ({ className, children, ...props }) => {
+    const lang = className?.replace("language-", "")
+    const codeText = String(children).replace(/\n$/, "")
+    if (lang === "mermaid") return <MermaidDiagram code={codeText} />
+    return <code dir="ltr" className={className} {...props}>{children}</code>
+  },
+}
+
 function TextPreview({ filePath, content, label }: { filePath: string; content: string; label: string }) {
   const projectPath = useWikiStore((s) => s.project?.path ?? null)
   const pendingScrollImageSrc = useWikiStore((s) => s.pendingScrollImageSrc)
@@ -177,6 +231,30 @@ function TextPreview({ filePath, content, label }: { filePath: string; content: 
   const renderLanguage = useMemo(() => detectLanguage(body), [body])
   const direction = getTextDirection(renderLanguage)
   const htmlLang = getHtmlLang(renderLanguage)
+  const markdownComponents = useMemo<PreviewMarkdownComponents>(
+    () => ({
+      ...TEXT_PREVIEW_BASE_COMPONENTS,
+      img: ({ src, alt, ...props }) => {
+        /* v8 ignore next -- ReactMarkdown supplies image sources as strings. */
+        const resolvedSrc = typeof src === "string" ? resolveMarkdownImageSrc(src, projectPath) : undefined
+        /* v8 ignore next -- ReactMarkdown supplies image sources as strings. */
+        const rawSrc = typeof src === "string" ? src : undefined
+        /* v8 ignore next -- ReactMarkdown normalizes missing alt to an empty string. */
+        const altText = alt ?? ""
+        return (
+          <img
+            src={resolvedSrc}
+            data-mdsrc={rawSrc}
+            alt={altText}
+            className="max-w-full rounded border border-border/40 transition-opacity"
+            loading="lazy"
+            {...props}
+          />
+        )
+      },
+    }),
+    [projectPath],
+  )
 
   useEffect(() => {
     if (!pendingScrollImageSrc) return
@@ -217,7 +295,7 @@ function TextPreview({ filePath, content, label }: { filePath: string; content: 
       </div>
       {frontmatter && <FrontmatterPanel data={frontmatter} />}
       <div
-        className="prose prose-sm max-w-none dark:prose-invert"
+        className="editorial-prose editorial-prose-sm max-w-none"
         dir={direction}
         lang={htmlLang}
         style={{ textAlign: "start" }}
@@ -225,75 +303,7 @@ function TextPreview({ filePath, content, label }: { filePath: string; content: 
         <ReactMarkdown
           remarkPlugins={sharedRemarkPlugins}
           rehypePlugins={sharedRehypePlugins}
-          components={{
-            a: ({ href, children, ...props }) => {
-              const h = typeof href === "string" ? href.trim() : ""
-              const isFragment = h.startsWith("#")
-              const safeExternal = !isFragment && isSafeExternalUrl(h)
-              return (
-                <a
-                  href={isFragment || safeExternal ? h : undefined}
-                  target={safeExternal ? "_blank" : undefined}
-                  rel={safeExternal ? "noopener noreferrer" : undefined}
-                  onClick={(e) => {
-                    if (isFragment) return
-                    e.preventDefault()
-                    if (safeExternal) {
-                      void openExternalUrl(h).catch((err) => {
-                        logger.warn("file-preview", "failed to open external URL", {
-                          error: toErrorMessage(err),
-                        })
-                      })
-                    }
-                  }}
-                  {...props}
-                >
-                  {children}
-                </a>
-              )
-            },
-            img: ({ src, alt, ...props }) => {
-              /* v8 ignore next -- ReactMarkdown supplies image sources as strings. */
-              const resolvedSrc = typeof src === "string" ? resolveMarkdownImageSrc(src, projectPath) : undefined
-              /* v8 ignore next -- ReactMarkdown supplies image sources as strings. */
-              const rawSrc = typeof src === "string" ? src : undefined
-              /* v8 ignore next -- ReactMarkdown normalizes missing alt to an empty string. */
-              const altText = alt ?? ""
-              return (
-                <img
-                  src={resolvedSrc}
-                  data-mdsrc={rawSrc}
-                  alt={altText}
-                  className="max-w-full rounded border border-border/40 transition-opacity"
-                  loading="lazy"
-                  {...props}
-                />
-              )
-            },
-            table: ({ children, ...props }) => (
-              <div className="my-2 overflow-x-auto rounded border border-border">
-                <table className="w-full border-collapse text-xs" {...props}>{children}</table>
-              </div>
-            ),
-            thead: ({ children, ...props }) => (
-              <thead className="bg-muted" {...props}>{children}</thead>
-            ),
-            th: ({ children, ...props }) => (
-              <th className="border border-border/80 px-3 py-1.5 text-start font-semibold bg-muted" {...props}>{children}</th>
-            ),
-            td: ({ children, ...props }) => (
-              <td className="border border-border/60 px-3 py-1.5" {...props}>{children}</td>
-            ),
-            pre: ({ children, ...props }) => (
-              <pre dir="ltr" style={{ textAlign: "left" }} {...props}>{children}</pre>
-            ),
-            code: ({ className, children, ...props }) => {
-              const lang = className?.replace("language-", "")
-              const codeText = String(children).replace(/\n$/, "")
-              if (lang === "mermaid") return <MermaidDiagram code={codeText} />
-              return <code dir="ltr" className={className} {...props}>{children}</code>
-            },
-          }}
+          components={markdownComponents}
         >
           {body}
         </ReactMarkdown>

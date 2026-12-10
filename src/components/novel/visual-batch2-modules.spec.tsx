@@ -1,0 +1,369 @@
+// @vitest-environment jsdom
+// Copyright © Niko Buddy
+// SPDX-License-Identifier: MIT
+
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { renderToStaticMarkup } from "react-dom/server"
+import type { BookStyleProfile, DismantlingChapter, ExtractedCharacter } from "@/lib/novel/character"
+import type { DoctorReport } from "@/lib/novel/governance"
+import type { EvidenceSnapshot, Foreshadowing } from "@/lib/novel/memory"
+import type { NovelReviewEntry, ReviewItem } from "@/stores/review-store"
+import { canRenderCanvasCharts, escapeHtml } from "@/lib/visual-theme-palette"
+import {
+  deriveStatusDashboardVisualSeries,
+  StatusDashboardVisualCharts,
+} from "./status-dashboard-charts"
+import {
+  extractStyleTraitBadges,
+  pickLatestChapterFile,
+  StyleEngineRadarCard,
+} from "./style-engine-radar-card"
+import {
+  computeRadialRingSpec,
+  CreativeHubVisualCockpit,
+  deriveFollowupBreakdown,
+  FollowupVisualSummary,
+  GatePipelineTrack,
+} from "./governance-visual-widgets"
+import {
+  BookAnalysisVisualOverview,
+  deriveBookAnalysisVisualSeries,
+} from "./book-analysis-visual-charts"
+
+const sampleStyleProfile: BookStyleProfile = {
+  schemaVersion: 1,
+  generatedAt: 1,
+  sampledChapterIds: ["ch1"],
+  narrativeDensity: "紧促克制",
+  descriptionWeight: "白描少饰",
+  emotionRendering: "借景藏情",
+  sentenceStyle: "长短错落",
+  rhetoricDensity: "低比喻",
+  transitionStyle: "动作跳切",
+  narrativeVoice: "第三人称限知",
+  dialogueStyle: "留白机锋",
+  thematicHabits: "宿命与抉择",
+  constitution: "动作推进优先",
+  samples: ["窗外雨声骤紧。"],
+}
+
+const sampleProse = [
+  "“你真要今夜动身？”沈听寒扣紧腰间短刀，廊下灯影微微晃动。",
+  "苏晚晴没有回头，只把密信折进袖口，冷声道：“再迟一刻，城门便封了。”",
+  "马蹄声自长街尽头碾过青石板，夜雨砸在瓦檐上，碎成一片冷白。",
+].join("\n\n")
+
+const sampleSnapshot: EvidenceSnapshot = {
+  cards: [
+    {
+      gate: "consistency",
+      display: "fail",
+      label: "未通过",
+      score: null,
+      evidenceCount: 2,
+      replayId: "rp-1",
+      modelId: null,
+      promptArtifact: null,
+      ts: "2026-12-10T00:00:00Z",
+      hasEvent: true,
+    },
+    {
+      gate: "anti_ai",
+      display: "pass",
+      label: "通过",
+      score: 92,
+      evidenceCount: 0,
+      replayId: "rp-2",
+      modelId: null,
+      promptArtifact: null,
+      ts: "2026-12-10T00:00:00Z",
+      hasEvent: true,
+    },
+    {
+      gate: "quality",
+      display: "not_evaluated",
+      label: "未评估",
+      score: null,
+      evidenceCount: 0,
+      replayId: null,
+      modelId: null,
+      promptArtifact: null,
+      ts: null,
+      hasEvent: false,
+    },
+  ],
+  gateEventCoverage: 0.67,
+  promptLineageRate: null,
+  budgetCost: { tokens: 0, wallclockMs: 0, calls: 0, eventsCounted: 0 },
+  libraryHealth: [],
+  blocked: true,
+  blockingGate: "consistency",
+}
+
+const sampleCharacters: ExtractedCharacter[] = [
+  {
+    id: "c1",
+    name: "沈听寒",
+    aliases: [],
+    importance: 9.5,
+    category: "protagonist",
+    firstAppearance: 1,
+    lastAppearance: 20,
+    appearanceCount: 18,
+    description: "主角",
+    personality: "沉稳",
+    speechStyle: "简洁",
+    relationships: [],
+    keyEvents: [],
+  },
+  {
+    id: "c2",
+    name: "谢玄冥",
+    aliases: [],
+    importance: 8.2,
+    category: "antagonist",
+    firstAppearance: 2,
+    lastAppearance: 19,
+    appearanceCount: 11,
+    description: "反派",
+    personality: "阴鸷",
+    speechStyle: "冷峭",
+    relationships: [],
+    keyEvents: [],
+  },
+]
+
+const sampleChapters: DismantlingChapter[] = [
+  { id: "ch1", chapterNumber: 1, title: "雨夜赴约", content: "雨夜灯火长街青石板。".repeat(120), status: "done" },
+  { id: "ch2", chapterNumber: 2, title: "秘阁截杀", content: "刀光闪过屋脊瓦片。".repeat(160), status: "pending" },
+]
+
+describe("Visual Batch 2 Modules", () => {
+  afterEach(cleanup)
+
+  it("derives status dashboard entity/relation bars and foreshadowing swimlane with overdue priority", () => {
+    const foreshadowings: Foreshadowing[] = [
+      { id: "f1", name: "已回收旧约", description: "", status: "resolved", plantedChapter: 1, advancedChapters: [], resolvedChapter: 4, relatedCharacters: [], relatedEvents: [], notes: "" },
+      { id: "f2", name: "悬置玉佩", description: "", status: "planted", plantedChapter: 1, advancedChapters: [], relatedCharacters: [], relatedEvents: [], notes: "" },
+      { id: "f3", name: "近期暗线", description: "", status: "planted", plantedChapter: 9, advancedChapters: [], relatedCharacters: [], relatedEvents: [], notes: "" },
+    ]
+    const series = deriveStatusDashboardVisualSeries({
+      fullCounts: { character: 6, location: 3, chapter: 10 },
+      edgeGroups: { APPEARS_IN: 12, KNOWS: 5 },
+      foreshadowingItems: foreshadowings,
+      anchor: 10,
+    })
+
+    expect(series.entityBars[0]?.key).toBe("chapter")
+    expect(series.relationBars[0]?.count).toBe(12)
+    expect(series.swimlaneItems[0]?.id).toBe("f2")
+    expect(series.swimlaneItems[0]?.overdue).toBe(true)
+    expect(series.swimlaneItems[2]?.resolved).toBe(true)
+
+    render(
+      <StatusDashboardVisualCharts
+        fullCounts={{ character: 6, location: 3, chapter: 10 }}
+        edgeGroups={{ APPEARS_IN: 12, KNOWS: 5 }}
+        foreshadowingItems={foreshadowings}
+        anchor={10}
+      />,
+    )
+    expect(screen.getByTestId("status-dashboard-visual-charts")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("status-chart-tab-relations"))
+    expect(screen.getByTestId("status-chart-tab-relations").getAttribute("aria-pressed")).toBe("true")
+    fireEvent.click(screen.getByTestId("status-swimlane-filter-resolved"))
+    expect(screen.getByTestId("status-swimlane-filter-resolved").getAttribute("aria-pressed")).toBe("true")
+  })
+
+  it("extracts 9-dim style trait badges, picks latest chapter, and mounts StyleRadarPanel", () => {
+    const badges = extractStyleTraitBadges(sampleStyleProfile)
+    expect(badges).toHaveLength(9)
+    expect(badges[0]?.key).toBe("narrativeVoice")
+
+    const latest = pickLatestChapterFile([
+      { name: "02-第二章.md", path: "/p/wiki/chapters/02-第二章.md", is_dir: false },
+      { name: "12-第十二章.md", path: "/p/wiki/chapters/12-第十二章.md", is_dir: false },
+      { name: "index.md", path: "/p/wiki/chapters/index.md", is_dir: false },
+    ])
+    expect(latest?.name).toBe("12-第十二章.md")
+
+    render(
+      <StyleEngineRadarCard
+        projectPath="/p"
+        targetStyle={sampleStyleProfile}
+        sampleTextOverride={sampleProse}
+        sampleLabelOverride="第 12 章"
+      />,
+    )
+    expect(screen.getByTestId("style-trait-matrix").textContent).toContain("叙事视角")
+    expect(screen.getByTestId("style-radar-svg")).toBeTruthy()
+  })
+
+  it("renders governance gate pipeline, creative health cockpit with jumpable tiles, and followup progress ring", () => {
+    const ring = computeRadialRingSpec(3, 4)
+    expect(ring.pct).toBe(75)
+
+    const onSelectGate = vi.fn()
+    render(<GatePipelineTrack snapshot={sampleSnapshot} onSelectGate={onSelectGate} />)
+    fireEvent.click(screen.getByTestId("gate-pipeline-node-consistency"))
+    expect(onSelectGate).toHaveBeenCalledWith("consistency")
+    expect(screen.getByTestId("gate-pipeline-node-quality").textContent).toContain("未评估")
+
+    cleanup()
+    const report: DoctorReport = {
+      verdict: "degraded",
+      findings: [
+        { id: "status-json", name: "会话状态", severity: "ok", message: "ok" },
+        { id: "fts-index", name: "全文检索", severity: "warn", message: "missing" },
+      ],
+    }
+    const onOpenView = vi.fn()
+    render(
+      <CreativeHubVisualCockpit
+        report={report}
+        snapshot={sampleSnapshot}
+        findingPlainLabels={{ "fts-index": { title: "全文检索", body: "需重建" } }}
+        onOpenView={onOpenView}
+        resolveFindingView={() => ({ view: "diagnosticsCenter", label: "前往诊断" })}
+        resolveGateView={() => ({ view: "reviewCenter", label: "前往审稿" })}
+      />,
+    )
+    fireEvent.click(screen.getByTestId("creative-signal-tile-fts-index"))
+    expect(onOpenView).toHaveBeenCalledWith("diagnosticsCenter")
+
+    cleanup()
+    const items: ReviewItem[] = [
+      { id: "r1", type: "contradiction", title: "时间矛盾", description: "", options: [], resolved: false, createdAt: 1 },
+      { id: "r2", type: "suggestion", title: "节奏建议", description: "", options: [], resolved: true, createdAt: 2 },
+    ]
+    const entries: NovelReviewEntry[] = [
+      { id: "e1", chapterNumber: 2, results: [], createdAt: "2026-12-10", resolved: false },
+    ]
+    const breakdown = deriveFollowupBreakdown(items, entries, {
+      contradiction: "矛盾",
+      duplicate: "重复",
+      "missing-page": "缺页",
+      confirm: "待确认",
+      suggestion: "建议",
+    })
+    expect(breakdown).toHaveLength(3)
+
+    render(
+      <FollowupVisualSummary
+        snapshot={sampleSnapshot}
+        pendingCount={2}
+        resolvedCount={1}
+        items={items}
+        novelReviewEntries={entries}
+        loopClosureRate={0.5}
+        typeLabels={{ contradiction: "矛盾", duplicate: "重复", "missing-page": "缺页", confirm: "待确认", suggestion: "建议" }}
+      />,
+    )
+    expect(screen.getByTestId("followup-visual-summary")).toBeTruthy()
+  })
+
+  it("derives book analysis character weights & chapter rhythm and stays SSR-safe", () => {
+    const series = deriveBookAnalysisVisualSeries({
+      characters: sampleCharacters,
+      chapters: sampleChapters,
+    })
+    expect(series.topCharacters[0]?.name).toBe("沈听寒")
+    expect(series.categoryCounts.protagonist).toBe(1)
+    expect(series.categoryCounts.antagonist).toBe(1)
+    expect(series.chapterRhythm).toHaveLength(2)
+    expect(series.avgCharCount).toBeGreaterThan(1000)
+
+    const ssrHtml = renderToStaticMarkup(
+      <BookAnalysisVisualOverview
+        characters={sampleCharacters}
+        dismantlingChapters={sampleChapters}
+        selectedCharacterId="c1"
+      />,
+    )
+    expect(ssrHtml).toContain("核心角色戏份权重")
+    expect(ssrHtml).toContain("拆书章节字数节奏")
+
+    const onSelectCharacter = vi.fn()
+    render(
+      <BookAnalysisVisualOverview
+        characters={sampleCharacters}
+        dismantlingChapters={sampleChapters}
+        selectedCharacterId="c1"
+        onSelectCharacter={onSelectCharacter}
+      />,
+    )
+    fireEvent.click(screen.getByTestId("book-analysis-weight-bar-c2"))
+    expect(onSelectCharacter).toHaveBeenCalledWith("c2")
+  })
+
+  it("escapes untrusted HTML for tooltips, filters swimlane before truncating, and enforces defensive P0>P1>P2 ordering", () => {
+    expect(escapeHtml(`<img src=x onerror="alert('xss')">&`)).toBe(
+      "&lt;img src=x onerror=&quot;alert(&#39;xss&#39;)&quot;&gt;&amp;",
+    )
+    expect(canRenderCanvasCharts()).toBe(false)
+
+    // 13 open + 1 resolved: filtering resolved must NOT return empty due to prior 12-item slice
+    const manyForeshadowings: Foreshadowing[] = [
+      ...Array.from({ length: 13 }, (_, idx) => ({
+        id: `open-${idx + 1}`,
+        name: `未收伏笔 ${idx + 1}`,
+        description: "",
+        status: "planted" as const,
+        plantedChapter: 1,
+        advancedChapters: [],
+        relatedCharacters: [],
+        relatedEvents: [],
+        notes: "",
+      })),
+      {
+        id: "resolved-1",
+        name: "已回收主线",
+        description: "",
+        status: "resolved" as const,
+        plantedChapter: 2,
+        advancedChapters: [],
+        resolvedChapter: 6,
+        relatedCharacters: [],
+        relatedEvents: [],
+        notes: "",
+      },
+    ]
+    const resolvedOnly = deriveStatusDashboardVisualSeries({
+      fullCounts: {},
+      edgeGroups: {},
+      foreshadowingItems: manyForeshadowings,
+      anchor: 12,
+      swimlaneFilter: "resolved",
+    })
+    expect(resolvedOnly.swimlaneItems).toHaveLength(1)
+    expect(resolvedOnly.swimlaneItems[0]?.id).toBe("resolved-1")
+
+    // Volume-prefixed chapter filenames: vol1-ch05.md must outrank vol2-ch01.md
+    const latestVol = pickLatestChapterFile([
+      { name: "vol2-ch01.md", path: "/p/wiki/chapters/vol2-ch01.md", is_dir: false },
+      { name: "vol1-ch05.md", path: "/p/wiki/chapters/vol1-ch05.md", is_dir: false },
+    ])
+    expect(latestVol?.name).toBe("vol1-ch05.md")
+
+    // Defensive P0 > P1 > P2 ordering + R-04 guard even with reversed input
+    const shuffledSnapshot: EvidenceSnapshot = {
+      ...sampleSnapshot,
+      cards: [
+        { ...sampleSnapshot.cards[2], display: "pass", hasEvent: false },
+        sampleSnapshot.cards[1],
+        sampleSnapshot.cards[0],
+      ],
+    }
+    const { container } = render(<GatePipelineTrack snapshot={shuffledSnapshot} />)
+    const ids = Array.from(container.querySelectorAll("[data-testid^='gate-pipeline-node-']")).map((el) =>
+      el.getAttribute("data-testid"),
+    )
+    expect(ids).toEqual([
+      "gate-pipeline-node-consistency",
+      "gate-pipeline-node-anti_ai",
+      "gate-pipeline-node-quality",
+    ])
+    expect(screen.getByTestId("gate-pipeline-node-quality").className).not.toContain("border-success")
+  })
+})

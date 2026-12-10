@@ -1,15 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
 import { useTranslation } from "react-i18next"
 import { preferredScrollBehavior } from "@/hooks/use-prefers-reduced-motion"
-import { Editor, rootCtx, defaultValueCtx } from "@milkdown/kit/core"
-import { commonmark } from "@milkdown/kit/preset/commonmark"
-import { gfm } from "@milkdown/kit/preset/gfm"
-import { history } from "@milkdown/kit/plugin/history"
-import { listener, listenerCtx } from "@milkdown/kit/plugin/listener"
-import { math } from "@milkdown/plugin-math"
-import { nord } from "@milkdown/theme-nord"
-import { Milkdown, MilkdownProvider, useEditor } from "@milkdown/react"
-import "katex/dist/katex.min.css"
 import { Pencil, Eye } from "lucide-react"
 import { formatChapterWriting } from "@/lib/chapter-formatting"
 import { parseFrontmatter } from "@/lib/frontmatter"
@@ -17,6 +8,10 @@ import { isImeComposing } from "@/lib/keyboard-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { FrontmatterPanel } from "@/components/editor/frontmatter-panel"
 import { WikiReader } from "@/components/editor/wiki-reader"
+import { BacklinksPanel } from "@/components/editor/backlinks-panel"
+import { WikilinkAutocompletePopover } from "@/components/editor/wikilink-autocomplete"
+import { useWritingWikilinkAutocomplete } from "@/components/editor/use-writing-wikilink-autocomplete"
+import { normalizePath } from "@/lib/path-utils"
 import { ChapterGatingProgress } from "./wiki-gating-progress"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useEditorUnsavedSignal } from "@/components/layout/use-unsaved-close-guard"
@@ -29,11 +24,12 @@ import {
   type ChapterSelectionAction,
 } from "@/lib/chapter-selection"
 import type { PendingEditorHighlight } from "@/stores/wiki-store"
+import {
+  clampSelectionToolbarPosition,
+  type FloatingToolbarPosition,
+} from "./selection-toolbar-position"
 
-interface WikiEditorInnerProps {
-  content: string
-  onSave: (markdown: string) => void
-}
+const MilkdownWysiwygEditor = lazy(() => import("./milkdown-wysiwyg-editor"))
 
 interface WritingTextareaProps {
   content: string
@@ -44,11 +40,6 @@ interface WritingTextareaProps {
   highlightRequest?: PendingEditorHighlight | null
   onHighlightHandled?: () => void
   onAdoptHintNote?: (note: InlineSuggestionNote) => void
-}
-
-interface FloatingToolbarPosition {
-  top: number
-  left: number
 }
 
 interface TextareaResizeState {
@@ -349,6 +340,7 @@ function useAutoResizeTextarea(
     /* v8 ignore next */
     const resizeTarget = el.parentElement ?? el
     let frame: number | null = null
+    let lastObservedWidth = Math.round(resizeTarget.getBoundingClientRect().width)
 
     const scheduleResize = () => {
       if (frame !== null) cancelAnimationFrame(frame)
@@ -367,7 +359,18 @@ function useAutoResizeTextarea(
       }
     }
 
-    const observer = new ResizeObserver(scheduleResize)
+    const handleObservedResize: ResizeObserverCallback = (entries) => {
+      // 忽略正文增删行引起的高方向自反馈，仅在容器宽度变化（或测试无 entries 触发）时重算高度
+      const firstEntry = entries?.[0]
+      if (firstEntry?.contentRect) {
+        const nextWidth = Math.round(firstEntry.contentRect.width)
+        if (nextWidth === lastObservedWidth) return
+        lastObservedWidth = nextWidth
+      }
+      scheduleResize()
+    }
+
+    const observer = new ResizeObserver(handleObservedResize)
     observer.observe(resizeTarget)
     return () => {
       if (frame !== null) cancelAnimationFrame(frame)
@@ -376,6 +379,189 @@ function useAutoResizeTextarea(
   }, [textareaRef, resize])
 
   return resize
+}
+
+function SelectionFloatingToolbar({
+  selection,
+  toolbarPosition,
+  selectionActionDisabled,
+  onTriggerAction,
+}: {
+  selection: ChapterBodySelection
+  toolbarPosition: FloatingToolbarPosition
+  selectionActionDisabled: boolean
+  onTriggerAction: (action: ChapterSelectionAction, activeSelection: ChapterBodySelection) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div
+      data-selection-toolbar="true"
+      data-placement={toolbarPosition.placement}
+      className="fixed z-20 flex items-center gap-1 rounded-full border border-border/80 bg-popover/95 px-2 py-1 text-popover-foreground elevation-3 backdrop-blur"
+      style={{
+        top: toolbarPosition.top,
+        left: toolbarPosition.left,
+        transform: toolbarPosition.placement === "below" ? "translate(-50%, 0)" : "translate(-50%, -100%)",
+      }}
+    >
+      <button
+        type="button"
+        disabled={selectionActionDisabled}
+        className="rounded-full px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => onTriggerAction("polish", selection)}
+      >{t("editor.selectionToolbar.polish")}</button>
+      <button
+        type="button"
+        disabled={selectionActionDisabled}
+        className="rounded-full px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => onTriggerAction("de-ai", selection)}
+        aria-label={t("editor.selectionToolbar.deAi")}
+      >
+        {t("editor.selectionToolbar.deAi")}
+      </button>
+    </div>
+  )
+}
+
+function WritingTextareaOverlays({
+  selection,
+  toolbarPosition,
+  selectionActionDisabled,
+  onSelectionAction,
+  onTriggerSelectionAction,
+  wikilink,
+}: {
+  selection: ChapterBodySelection | null
+  toolbarPosition: FloatingToolbarPosition | null
+  selectionActionDisabled: boolean
+  onSelectionAction?: (action: ChapterSelectionAction, selection: ChapterBodySelection) => void
+  onTriggerSelectionAction: (
+    action: ChapterSelectionAction,
+    activeSelection: ChapterBodySelection,
+    handler: (action: ChapterSelectionAction, selection: ChapterBodySelection) => void,
+  ) => void
+  wikilink: ReturnType<typeof useWritingWikilinkAutocomplete>
+}) {
+  return (
+    <>
+      {selection && toolbarPosition && onSelectionAction ? (
+        <SelectionFloatingToolbar
+          selection={selection}
+          toolbarPosition={toolbarPosition}
+          selectionActionDisabled={selectionActionDisabled}
+          onTriggerAction={(action, activeSelection) =>
+            onTriggerSelectionAction(action, activeSelection, onSelectionAction)
+          }
+        />
+      ) : null}
+      {wikilink.isOpen && wikilink.position ? (
+        <WikilinkAutocompletePopover
+          candidates={wikilink.candidates}
+          activeIndex={wikilink.activeIndex}
+          query={wikilink.query}
+          position={wikilink.position}
+          onSelect={wikilink.insertCandidate}
+          onHoverIndex={wikilink.setActiveIndex}
+          onDismiss={wikilink.dismiss}
+        />
+      ) : null}
+    </>
+  )
+}
+
+function useSyncWritingDraft(params: {
+  content: string
+  parsedContent: { heading: string; body: string }
+  autoFocus: boolean
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>
+  headingRef: React.MutableRefObject<string>
+  valueRef: React.MutableRefObject<string>
+  previousBodyRef: React.MutableRefObject<string>
+  lastEmittedContentRef: React.MutableRefObject<string | null>
+  setHeading: (next: string) => void
+  setValue: (next: string) => void
+  setSelection: (next: ChapterBodySelection | null) => void
+  setToolbarPosition: (next: FloatingToolbarPosition | null) => void
+  scheduleRaf: (key: WritingRafKey, task: () => void) => () => void
+}) {
+  const {
+    content,
+    parsedContent,
+    autoFocus,
+    textareaRef,
+    headingRef,
+    valueRef,
+    previousBodyRef,
+    lastEmittedContentRef,
+    setHeading,
+    setValue,
+    setSelection,
+    setToolbarPosition,
+    scheduleRaf,
+  } = params
+  const didInitialSyncRef = useRef(false)
+  const cachedNormalizedRef = useRef<{ source: string; heading: string; body: string } | null>(null)
+
+  useEffect(() => {
+    const { heading: h, body: b } = parsedContent
+    const isInitialSync = !didInitialSyncRef.current
+    didInitialSyncRef.current = true
+
+    if (!isInitialSync) {
+      const currentHeading = headingRef.current
+      const currentValue = valueRef.current
+      // 自触发回环短路：本地输入经 onSave 传回同构 content 时跳过 setState、格式重算与 autoFocus 调度
+      if (
+        (lastEmittedContentRef.current === content && currentHeading === h && currentValue === b)
+        || (document.activeElement === textareaRef.current && currentHeading === h && currentValue === b)
+      ) {
+        previousBodyRef.current = currentValue
+        return
+      }
+      if (document.activeElement === textareaRef.current) {
+        const rawDraft = rebuildChapterBody(currentHeading, currentValue)
+        let normalizedDraft = cachedNormalizedRef.current
+        if (!normalizedDraft || normalizedDraft.source !== rawDraft) {
+          const parsed = splitChapterHeading(formatChapterWriting(rawDraft))
+          normalizedDraft = { source: rawDraft, heading: parsed.heading, body: parsed.body }
+          cachedNormalizedRef.current = normalizedDraft
+        }
+        if (normalizedDraft.heading === h && normalizedDraft.body === b) {
+          previousBodyRef.current = currentValue
+          return
+        }
+      }
+    }
+
+    lastEmittedContentRef.current = null
+    const previousBody = previousBodyRef.current
+    previousBodyRef.current = b
+    setHeading(h)
+    setValue(b)
+    setSelection(null)
+    setToolbarPosition(null)
+    /* v8 ignore next */
+    if (!autoFocus) return
+    return scheduleRaf("autoFocus", () => {
+      focusWritingTextareaAtEnd(textareaRef.current, previousBody.length, b.length)
+    })
+  }, [
+    parsedContent,
+    content,
+    autoFocus,
+    textareaRef,
+    headingRef,
+    valueRef,
+    previousBodyRef,
+    lastEmittedContentRef,
+    setHeading,
+    setValue,
+    setSelection,
+    setToolbarPosition,
+    scheduleRaf,
+  ])
 }
 
 function WritingTextarea({
@@ -391,11 +577,12 @@ function WritingTextarea({
   const { t } = useTranslation()
   const dataVersion = useWikiStore((s) => s?.dataVersion ?? 0)
   const { markDirty } = useEditorUnsavedSignal(dataVersion)
-  const initial = useMemo(() => splitChapterHeading(content), [content])
-  const [heading, setHeading] = useState(initial.heading)
-  const [value, setValue] = useState(initial.body)
+  const parsedContent = useMemo(() => splitChapterHeading(content), [content])
+  const [heading, setHeading] = useState(parsedContent.heading)
+  const [value, setValue] = useState(parsedContent.body)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
-  const previousBodyRef = useRef(initial.body)
+  const previousBodyRef = useRef(parsedContent.body)
+  const lastEmittedContentRef = useRef<string | null>(null)
   const headingRef = useRef(heading)
   headingRef.current = heading
   const valueRef = useRef(value)
@@ -404,32 +591,26 @@ function WritingTextarea({
   const [toolbarPosition, setToolbarPosition] = useState<FloatingToolbarPosition | null>(null)
   const { scheduleRaf, scheduleBlurClear } = useWritingTextareaDeferredTasks()
 
-  useEffect(() => {
-    const { heading: h, body: b } = splitChapterHeading(content)
-    if (document.activeElement === textareaRef.current) {
-      const currentHeading = headingRef.current
-      const currentValue = valueRef.current
-      const normalizedDraft = splitChapterHeading(formatChapterWriting(rebuildChapterBody(currentHeading, currentValue)))
-      if (normalizedDraft.heading === h && normalizedDraft.body === b && (currentHeading !== h || currentValue !== b)) {
-        previousBodyRef.current = currentValue
-        return
-      }
-    }
-    const previousBody = previousBodyRef.current
-    previousBodyRef.current = b
-    setHeading(h)
-    setValue(b)
-    setSelection(null)
-    setToolbarPosition(null)
-    /* v8 ignore next */
-    if (!autoFocus) return
-    return scheduleRaf("autoFocus", () => {
-      focusWritingTextareaAtEnd(textareaRef.current, previousBody.length, b.length)
-    })
-  }, [content, autoFocus, scheduleRaf])
+  useSyncWritingDraft({
+    content,
+    parsedContent,
+    autoFocus,
+    textareaRef,
+    headingRef,
+    valueRef,
+    previousBodyRef,
+    lastEmittedContentRef,
+    setHeading,
+    setValue,
+    setSelection,
+    setToolbarPosition,
+    scheduleRaf,
+  })
 
   const rebuild = useCallback((h: string, b: string) => {
-    onSave(h ? `# ${h}\n\n${b}` : b)
+    const nextMarkdown = h ? `# ${h}\n\n${b}` : b
+    lastEmittedContentRef.current = nextMarkdown
+    onSave(nextMarkdown)
   }, [onSave])
 
   const resize = useAutoResizeTextarea(textareaRef, value, scheduleRaf)
@@ -488,12 +669,27 @@ function WritingTextarea({
 
   useEffect(() => {
     if (!selection || !onSelectionAction) return
-    const handleWindowChange = () => refreshSelection()
-    document.addEventListener("scroll", handleWindowChange, true)
-    window.addEventListener("resize", handleWindowChange)
+    let rafId: number | null = null
+    const handleWindowChange = () => {
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        refreshSelection()
+      })
+    }
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return
+      setSelection(null)
+      setToolbarPosition(null)
+    }
+    document.addEventListener("scroll", handleWindowChange, { capture: true, passive: true })
+    window.addEventListener("resize", handleWindowChange, { passive: true })
+    window.addEventListener("keydown", handleEscape)
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId)
       document.removeEventListener("scroll", handleWindowChange, true)
       window.removeEventListener("resize", handleWindowChange)
+      window.removeEventListener("keydown", handleEscape)
     }
   }, [selection, onSelectionAction, refreshSelection])
 
@@ -514,6 +710,17 @@ function WritingTextarea({
     scrollWritingTextareaToLine(textarea, start, end, Math.max(0, hint.line - 1), refreshSelection)
   }, [refreshSelection])
 
+  const wikilink = useWritingWikilinkAutocomplete({
+    value,
+    heading,
+    textareaRef,
+    setValue,
+    markDirty,
+    rebuild,
+    scheduleRaf,
+    resize,
+  })
+
   return (
     <div className="relative flex w-full flex-col">
       <WikiEditorInlineHints
@@ -522,31 +729,14 @@ function WritingTextarea({
         onAdoptHintNote={onAdoptHintNote}
         showWavyGutter
       />
-      {selection && toolbarPosition && onSelectionAction ? (
-        <div
-          data-selection-toolbar="true"
-          className="fixed z-30 flex items-center gap-1 rounded-full border border-border/80 bg-background/95 px-2 py-1 elevation-3 backdrop-blur"
-          style={{ top: toolbarPosition.top, left: toolbarPosition.left, transform: "translate(-50%, -100%)" }}
-        >
-          <button
-            type="button"
-            disabled={selectionActionDisabled}
-            className="rounded-full px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => triggerSelectionAction("polish", selection, onSelectionAction)}
-          >{t("editor.selectionToolbar.polish")}</button>
-          <button
-            type="button"
-            disabled={selectionActionDisabled}
-            className="rounded-full px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => triggerSelectionAction("de-ai", selection, onSelectionAction)}
-            aria-label={t("editor.selectionToolbar.deAi")}
-          >
-            {t("editor.selectionToolbar.deAi")}
-          </button>
-        </div>
-      ) : null}
+      <WritingTextareaOverlays
+        selection={selection}
+        toolbarPosition={toolbarPosition}
+        selectionActionDisabled={selectionActionDisabled}
+        onSelectionAction={onSelectionAction}
+        onTriggerSelectionAction={triggerSelectionAction}
+        wikilink={wikilink}
+      />
       <textarea
         ref={textareaRef}
         aria-label={t("editor.writingBodyAria")}
@@ -558,21 +748,27 @@ function WritingTextarea({
           setToolbarPosition(null)
           markDirty()
           rebuild(heading, next)
+          wikilink.syncFromTextarea(next, e.currentTarget)
         }}
         onSelect={refreshSelection}
-        onMouseUp={refreshSelection}
+        onMouseUp={(e) => {
+          refreshSelection()
+          wikilink.handleCtrlClick(e)
+        }}
         onKeyUp={refreshSelection}
         onBlur={() => {
           scheduleBlurClear(() => {
             const active = document.activeElement
-            if (active instanceof HTMLElement && active.closest("[data-selection-toolbar='true']")) {
+            if (active instanceof HTMLElement && active.closest("[data-selection-toolbar='true'], [data-wikilink-autocomplete='true']")) {
               return
             }
             setSelection(null)
             setToolbarPosition(null)
+            wikilink.dismiss()
           })
         }}
         onKeyDown={(event) => {
+          if (wikilink.handleKeyDown(event)) return
           insertIndentedNewlineOnEnter({
             event,
             value,
@@ -595,33 +791,6 @@ function WritingTextarea({
       />
     </div>
   )
-}
-
-function WikiEditorInner({ content, onSave }: WikiEditorInnerProps) {
-  const dataVersion = useWikiStore((s) => s?.dataVersion ?? 0)
-  const { markDirty } = useEditorUnsavedSignal(dataVersion)
-
-  useEditor(
-    (root) =>
-      Editor.make()
-        .config(nord)
-        .config((ctx) => {
-          ctx.set(rootCtx, root)
-          ctx.set(defaultValueCtx, content)
-          ctx.get(listenerCtx).markdownUpdated((_ctx, markdown) => {
-            markDirty()
-            onSave(markdown)
-          })
-        })
-        .use(commonmark)
-        .use(gfm)
-        .use(math)
-        .use(history)
-        .use(listener),
-    [],
-  )
-
-  return <Milkdown />
 }
 
 interface WikiEditorProps {
@@ -668,8 +837,11 @@ export function WikiEditor({
   //   3. Users read wiki pages far more often than they edit
   //      them; the toggle makes editing a deliberate action
   //      rather than the default state.
+  const { t } = useTranslation()
   const [mode, setMode] = useState<"read" | "edit">(defaultMode)
   const focusMode = useWikiStore((s) => Boolean(s?.focusMode))
+  const projectPath = useWikiStore((s) => (s?.project?.path ? normalizePath(s.project.path) : ""))
+  const selectedFile = useWikiStore((s) => s?.selectedFile ?? null)
 
   // Split frontmatter from body. Both modes consume `body`;
   // Milkdown additionally rebuilds the full file via `rawBlock`
@@ -679,7 +851,12 @@ export function WikiEditor({
     [content],
   )
 
-  const processedBody = useMemo(() => wrapBareMathBlocks(body), [body])
+  const effectiveMode = immersiveWriting ? "edit" : mode
+
+  const processedBody = useMemo(
+    () => (effectiveMode === "edit" && !immersiveWriting ? wrapBareMathBlocks(body) : body),
+    [body, effectiveMode, immersiveWriting],
+  )
 
   const handleSave = useMemo(
     () => (markdown: string) => onSave(rawBlock + markdown),
@@ -690,8 +867,6 @@ export function WikiEditor({
     setMode(defaultMode)
   }, [defaultMode])
 
-  const effectiveMode = immersiveWriting ? "edit" : mode
-
   return (
     <div className={immersiveWriting ? "relative flex h-full min-h-0 flex-col overflow-hidden" : "relative flex h-full min-h-0 flex-col overflow-auto"}>
       {!focusMode && <ChapterGatingProgress />}
@@ -699,11 +874,11 @@ export function WikiEditor({
         <button
           type="button"
           onClick={() => setMode((m) => (m === "read" ? "edit" : "read"))}
-          title={mode === "read" ? "Edit (raw markdown)" : "Done editing"}
+          title={mode === "read" ? t("editor.mode.editRawTitle") : t("editor.mode.doneEditingTitle")}
           className="absolute right-3 top-3 z-10 inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/90 px-2 py-1 text-xs text-muted-foreground elevation-1 transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {mode === "read" ? <Pencil className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-          {mode === "read" ? "Edit" : "Done"}
+          {mode === "read" ? t("editor.mode.editLabel") : t("editor.mode.doneLabel")}
         </button>
       )}
 
@@ -711,12 +886,20 @@ export function WikiEditor({
         <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
           {!immersiveWriting && frontmatter && <FrontmatterPanel data={frontmatter} />}
           <WikiReader body={body} />
+          {!immersiveWriting && projectPath && selectedFile ? (
+            <BacklinksPanel
+              key={selectedFile}
+              projectPath={projectPath}
+              filePath={selectedFile}
+              variant="inline"
+            />
+          ) : null}
         </div>
       ) : (
         immersiveWriting ? (
-          <div className="immersive-scroll-container subtle-scroll flex min-h-0 w-full flex-1 flex-col overflow-auto bg-muted/20">
-            <div className={focusMode ? "mx-auto w-full min-w-0 max-w-[42rem] px-5 py-3 sm:px-8" : "mx-auto w-full min-w-0 max-w-[44rem] px-6 py-5 sm:px-8"}>
-              <div className="soft-card rounded-2xl border border-border/70 bg-background px-7 py-6 pb-[24vh] transition-colors focus-within:border-border">
+          <div className="immersive-scroll-container subtle-scroll editorial-studio-canvas flex min-h-0 w-full flex-1 flex-col overflow-auto">
+            <div className={focusMode ? "mx-auto w-full min-w-0 max-w-[52rem] px-5 py-4 sm:px-8 xl:max-w-[58rem] 2xl:max-w-[64rem]" : "mx-auto w-full min-w-0 max-w-[56rem] px-6 py-5 sm:px-8 xl:max-w-[64rem] 2xl:max-w-[72rem]"}>
+              <div className="editorial-paper-sheet rounded-2xl border border-border/70 bg-card px-7 py-6 pb-[24vh] transition-colors focus-within:border-border">
                 <WritingTextarea
                   content={body}
                   onSave={handleSave}
@@ -731,17 +914,96 @@ export function WikiEditor({
             </div>
           </div>
         ) : (
-          <MilkdownProvider>
-            <div className="prose prose-invert min-h-0 min-w-0 flex-1 max-w-none overflow-auto p-6">
-              {!immersiveWriting && frontmatter && <FrontmatterPanel data={frontmatter} />}
-              <WikiEditorInlineHints text={body} onAdoptHintNote={onAdoptHintNote} />
-              <WikiEditorInner content={processedBody} onSave={handleSave} />
-            </div>
-          </MilkdownProvider>
+          <div className="editorial-prose min-h-0 min-w-0 flex-1 max-w-none overflow-auto p-6">
+            {!immersiveWriting && frontmatter && <FrontmatterPanel data={frontmatter} />}
+            <WikiEditorInlineHints text={body} onAdoptHintNote={onAdoptHintNote} />
+            <Suspense fallback={<div className="py-4 text-xs text-muted-foreground">{t("common.loading")}</div>}>
+              <MilkdownWysiwygEditor
+                key={selectedFile ?? "milkdown"}
+                content={processedBody}
+                onSave={handleSave}
+              />
+            </Suspense>
+            {!immersiveWriting && projectPath && selectedFile ? (
+              <BacklinksPanel
+                key={selectedFile}
+                projectPath={projectPath}
+                filePath={selectedFile}
+                variant="inline"
+              />
+            ) : null}
+          </div>
         )
       )}
     </div>
   )
+}
+
+const MIRRORED_TEXTAREA_STYLES = [
+  "boxSizing",
+  "width",
+  "height",
+  "overflowX",
+  "overflowY",
+  "borderTopWidth",
+  "borderRightWidth",
+  "borderBottomWidth",
+  "borderLeftWidth",
+  "paddingTop",
+  "paddingRight",
+  "paddingBottom",
+  "paddingLeft",
+  "fontStyle",
+  "fontVariant",
+  "fontWeight",
+  "fontStretch",
+  "fontSize",
+  "fontFamily",
+  "lineHeight",
+  "letterSpacing",
+  "textTransform",
+  "textIndent",
+  "whiteSpace",
+  "wordSpacing",
+  "wordBreak",
+] as const
+
+interface TextareaMeasureMirror {
+  doc: Document
+  mirror: HTMLDivElement
+  prefixNode: Text
+  marker: HTMLSpanElement
+  styleCache: Record<string, string>
+}
+
+let cachedMeasureMirror: TextareaMeasureMirror | null = null
+
+function getTextareaMeasureMirror(doc: Document): TextareaMeasureMirror {
+  if (
+    cachedMeasureMirror
+    && cachedMeasureMirror.doc === doc
+    && cachedMeasureMirror.mirror.isConnected
+  ) {
+    return cachedMeasureMirror
+  }
+  const mirror = doc.createElement("div")
+  mirror.setAttribute("aria-hidden", "true")
+  mirror.setAttribute("data-qmai-measure-mirror", "true")
+  mirror.style.position = "absolute"
+  mirror.style.visibility = "hidden"
+  mirror.style.pointerEvents = "none"
+  mirror.style.top = "0"
+  mirror.style.left = "-9999px"
+  mirror.style.whiteSpace = "pre-wrap"
+  mirror.style.wordWrap = "break-word"
+  mirror.style.overflowWrap = "break-word"
+  const prefixNode = doc.createTextNode("")
+  const marker = doc.createElement("span")
+  mirror.appendChild(prefixNode)
+  mirror.appendChild(marker)
+  doc.body.appendChild(mirror)
+  cachedMeasureMirror = { doc, mirror, prefixNode, marker, styleCache: {} }
+  return cachedMeasureMirror
 }
 
 function getTextareaSelectionToolbarPosition(
@@ -752,62 +1014,35 @@ function getTextareaSelectionToolbarPosition(
   const text = textarea.value.slice(start, end) || "\u200b"
 
   const style = window.getComputedStyle(textarea)
-  const mirror = document.createElement("div")
-  const marker = document.createElement("span")
   const textareaRect = textarea.getBoundingClientRect()
+  const { mirror, prefixNode, marker, styleCache } = getTextareaMeasureMirror(textarea.ownerDocument)
 
-  const mirroredStyles = [
-    "boxSizing",
-    "width",
-    "height",
-    "overflowX",
-    "overflowY",
-    "borderTopWidth",
-    "borderRightWidth",
-    "borderBottomWidth",
-    "borderLeftWidth",
-    "paddingTop",
-    "paddingRight",
-    "paddingBottom",
-    "paddingLeft",
-    "fontStyle",
-    "fontVariant",
-    "fontWeight",
-    "fontStretch",
-    "fontSize",
-    "fontFamily",
-    "lineHeight",
-    "letterSpacing",
-    "textTransform",
-    "textIndent",
-    "whiteSpace",
-    "wordSpacing",
-    "wordBreak",
-  ] as const
-
-  mirror.style.position = "absolute"
-  mirror.style.visibility = "hidden"
-  mirror.style.top = "0"
-  mirror.style.left = "-9999px"
-  mirror.style.whiteSpace = "pre-wrap"
-  mirror.style.wordWrap = "break-word"
-  mirror.style.overflowWrap = "break-word"
-
-  for (const key of mirroredStyles) {
-    mirror.style[key] = style[key]
+  for (const key of MIRRORED_TEXTAREA_STYLES) {
+    const nextValue = style[key]
+    if (styleCache[key] !== nextValue) {
+      mirror.style[key] = nextValue
+      styleCache[key] = nextValue
+    }
   }
 
-  mirror.textContent = textarea.value.slice(0, start)
+  prefixNode.data = textarea.value.slice(0, start)
   marker.textContent = text
-  mirror.appendChild(marker)
-  document.body.appendChild(mirror)
 
   const mirrorRect = mirror.getBoundingClientRect()
   const markerRect = marker.getBoundingClientRect()
-  const left = textareaRect.left + (markerRect.left - mirrorRect.left) - textarea.scrollLeft + markerRect.width / 2
-  const top = textareaRect.top + (markerRect.top - mirrorRect.top) - textarea.scrollTop - 8
+  const anchorLeft = textareaRect.left + (markerRect.left - mirrorRect.left) - textarea.scrollLeft + markerRect.width / 2
+  const anchorTop = textareaRect.top + (markerRect.top - mirrorRect.top) - textarea.scrollTop
+  const lineHeightPx = Number.parseFloat(style.lineHeight) || 24
+  const anchorBottom = anchorTop + Math.max(markerRect.height, lineHeightPx)
 
-  document.body.removeChild(mirror)
+  // 测量完毕立即清空隐藏节点，避免大文本常驻内存或干扰无障碍/DOM 查询
+  prefixNode.data = ""
+  marker.textContent = ""
 
-  return { top, left }
+  return clampSelectionToolbarPosition({
+    anchorLeft,
+    anchorTop,
+    anchorBottom,
+    viewportWidth: window.innerWidth,
+  })
 }
