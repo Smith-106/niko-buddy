@@ -82,22 +82,12 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
     };
   }, [projectPath, leftId]);
 
-  useEffect(() => {
-    if (!pendingConfirm) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if (e.key === "Escape" && !busy) {
-        e.preventDefault();
-        e.stopPropagation();
-        setPendingConfirm(null);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [pendingConfirm, busy]);
-
   const confirmDialogRef = useRef<HTMLDivElement | null>(null);
-  useFocusTrap(confirmDialogRef, { active: Boolean(pendingConfirm), autoFocus: true });
+  useFocusTrap(confirmDialogRef, {
+    active: Boolean(pendingConfirm),
+    autoFocus: true,
+    onEscape: busy ? undefined : () => setPendingConfirm(null),
+  });
 
   const totals = useMemo(() => (diff ? diffTotals(diff) : null), [diff]);
   const changed = useMemo(() => (diff ? changedWorldStates(diff) : []), [diff]);

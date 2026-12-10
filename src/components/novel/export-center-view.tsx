@@ -519,10 +519,10 @@ export function ExportCenterView({
 
   return (
     <section data-testid="export-center-view" className="flex flex-col gap-3 p-4">
-      <h2 className="flex items-center gap-2 text-lg font-semibold text-foreground">
+      <h1 className="flex items-center gap-2 text-lg font-semibold text-foreground">
         <FileDown className="h-4 w-4" aria-hidden="true" />
         {t("novel.exportCenter.title", { defaultValue: "导出中心（书稿导出）" })}
-      </h2>
+      </h1>
       <p className="text-xs text-muted-foreground">
         {t("novel.exportCenter.subtitle", {
           defaultValue:

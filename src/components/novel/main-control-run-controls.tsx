@@ -26,7 +26,7 @@ export function MainControlHeaderAndTabs({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Sparkles className="h-5 w-5 text-primary" />
-          <h2 className="text-base font-semibold">{t("mainControl.title")}</h2>
+          <h1 className="text-base font-semibold">{t("mainControl.title")}</h1>
           <span className="text-xs text-muted-foreground">{t("mainControl.subtitle")}</span>
         </div>
         <MainControlAutonomyBar />

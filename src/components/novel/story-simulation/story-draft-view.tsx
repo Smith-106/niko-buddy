@@ -485,14 +485,14 @@ function StoryDraftEditDialog({
         </DialogHeader>
         <div className="space-y-3">
           <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+            <label htmlFor="story-draft-edit-title" className="mb-1 block text-xs font-medium text-muted-foreground">
               {t("storySimulation.chapterTitleLabel")}
             </label>
-            <Input value={editTitle} onChange={(e) => onTitleChange(e.target.value)} className="text-sm" />
+            <Input id="story-draft-edit-title" value={editTitle} onChange={(e) => onTitleChange(e.target.value)} className="text-sm" />
           </div>
           <div>
             <div className="mb-1 flex items-center justify-between">
-              <label className="text-xs font-medium text-muted-foreground">
+              <label htmlFor="story-draft-edit-content" className="text-xs font-medium text-muted-foreground">
                 {t("storySimulation.chapterContentLabel")}
               </label>
               <span className="text-xs text-muted-foreground">
@@ -500,6 +500,8 @@ function StoryDraftEditDialog({
               </span>
             </div>
             <Textarea
+              id="story-draft-edit-content"
+              aria-label={t("storySimulation.chapterContentLabel")}
               value={editContent}
               onChange={(e) => onContentChange(e.target.value)}
               className="min-h-[50vh] text-sm leading-relaxed"

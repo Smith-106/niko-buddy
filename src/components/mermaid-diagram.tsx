@@ -443,7 +443,12 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
   const [expanded, setExpanded] = useState(false)
   const lastFocusedRef = useRef<HTMLElement | null>(null)
   const overlayRef = useRef<HTMLDivElement | null>(null)
-  useFocusTrap(overlayRef, { active: Boolean(expanded && svg), autoFocus: true, restoreFocus: false })
+  useFocusTrap(overlayRef, {
+    active: Boolean(expanded && svg),
+    autoFocus: true,
+    restoreFocus: false,
+    onEscape: () => { setExpanded(false); setScale(1) },
+  })
   useEffect(() => {
     // 灯箱关闭后焦点回移到展开触发点（对话框焦点管理惯例）
     if (expanded) {
@@ -509,22 +514,6 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
 
   // Prevent layout shift: compute a stable min-height from code line count
   const estimatedHeight = Math.max(80, code.split("\n").length * 20)
-
-  // Close overlay on Escape
-  useEffect(() => {
-    if (!expanded) return
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return
-      if (e.key === "Escape") {
-        e.preventDefault()
-        e.stopPropagation()
-        setExpanded(false)
-        setScale(1)
-      }
-    }
-    window.addEventListener("keydown", handleKey)
-    return () => window.removeEventListener("keydown", handleKey)
-  }, [expanded])
 
   if (error) {
     return (

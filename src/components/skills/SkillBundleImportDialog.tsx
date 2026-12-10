@@ -76,22 +76,8 @@ export function SkillBundleImportDialog({
     }
   }, [open, bundlePath])
 
-  useEffect(() => {
-    if (!open) return
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return
-      if (e.key === "Escape" && !busy) {
-        e.preventDefault()
-        e.stopPropagation()
-        onClose()
-      }
-    }
-    window.addEventListener("keydown", handleKeyDown)
-    return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [open, busy, onClose])
-
   const dialogRef = useRef<HTMLDivElement | null>(null)
-  useFocusTrap(dialogRef, { active: open, autoFocus: true })
+  useFocusTrap(dialogRef, { active: open, autoFocus: true, onEscape: busy ? undefined : onClose })
 
   if (!open) return null
 

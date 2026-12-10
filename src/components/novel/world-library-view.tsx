@@ -329,7 +329,7 @@ export function WorldLibraryView({
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-4" data-testid="world-library-view">
       <div className="flex items-center gap-2">
         <Globe2 className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <h2 className="text-sm font-semibold">{t("novel.worldLibrary.title")}</h2>
+        <h1 className="text-sm font-semibold">{t("novel.worldLibrary.title")}</h1>
         <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
           {t("novel.worldLibrary.studioEditable")}
         </span>

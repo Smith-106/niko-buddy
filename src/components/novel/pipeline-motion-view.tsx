@@ -156,7 +156,12 @@ export function PipelineMotionView({
       data-testid="pipeline-motion-view"
       className={embedded ? "h-full w-full min-w-0 space-y-2 overflow-y-auto" : "h-full w-full min-w-0 space-y-2 overflow-y-auto p-4"}
     >
-      {!embedded ? <DevToolsHeader active="pipelineMotion" isLivePolling={livePolling} /> : null}
+      {!embedded ? (
+        <>
+          <h1 className="sr-only">{t("pipelineMotion.title", { defaultValue: "管线实时动效" })}</h1>
+          <DevToolsHeader active="pipelineMotion" isLivePolling={livePolling} />
+        </>
+      ) : null}
       {loadError ? (
         <p data-testid="motion-load-error" className="text-xs text-destructive">
           {t("pipelineMotion.loadError")}{loadError}

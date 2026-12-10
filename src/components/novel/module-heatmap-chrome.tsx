@@ -28,7 +28,7 @@ export function HeatmapHeaderAndStats({ totals, nowStep }: HeatmapHeaderAndStats
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <h2 className="text-base font-semibold">{t("heatmap.title")}</h2>
+          <h1 className="text-base font-semibold">{t("heatmap.title")}</h1>
           <span className="text-xs text-muted-foreground">{t("heatmap.subtitle")}</span>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">

@@ -5,6 +5,8 @@ export interface UseFocusTrapOptions {
   restoreFocus?: boolean
   autoFocus?: boolean
   initialFocusRef?: RefObject<HTMLElement | null>
+  /** 按下 Escape 且当前弹层位于焦陷阱栈顶时触发（自动拦截冒泡）。 */
+  onEscape?: () => void
 }
 
 const FOCUSABLE_SELECTOR =
@@ -59,9 +61,11 @@ export function useFocusTrap(
   containerRef: RefObject<HTMLElement | null>,
   options: UseFocusTrapOptions,
 ): void {
-  const { active, restoreFocus = true, autoFocus = false, initialFocusRef } = options
+  const { active, restoreFocus = true, autoFocus = false, initialFocusRef, onEscape } = options
   const initialFocusRefLatest = useRef(initialFocusRef)
   initialFocusRefLatest.current = initialFocusRef
+  const onEscapeRef = useRef(onEscape)
+  onEscapeRef.current = onEscape
 
   useEffect(() => {
     if (!active) return
@@ -89,6 +93,20 @@ export function useFocusTrap(
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        const currentContainer = containerRef.current
+        if (
+          !e.defaultPrevented &&
+          onEscapeRef.current &&
+          isTopTrap(token) &&
+          (!currentContainer || !isFocusInsideHigherDialog(currentContainer, document.activeElement))
+        ) {
+          e.preventDefault()
+          e.stopPropagation()
+          onEscapeRef.current()
+        }
+        return
+      }
       if (e.key !== "Tab" || !isTopTrap(token)) return
       const currentContainer = containerRef.current
       if (!currentContainer) return

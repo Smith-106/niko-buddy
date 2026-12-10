@@ -447,6 +447,7 @@ function DeAiFreeTextTab(props: {
   return (
     <>
       <Textarea
+        aria-label={t("novel.deai.rulePlaceholder")}
         className="min-h-[400px] font-mono text-sm"
         placeholder={t("novel.deai.rulePlaceholder")}
         value={content}

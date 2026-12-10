@@ -701,6 +701,7 @@ function EditableMarkdownMemory({
       </div>
       {editing ? (
         <textarea
+          aria-label={t("novel.memoryCenter.editHint")}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           className="min-h-[420px] w-full rounded-md border border-border bg-background px-3 py-2 text-sm leading-6 text-foreground outline-none focus:border-ring"

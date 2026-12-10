@@ -11,6 +11,7 @@ import { ClaudeCliFailoverCard, PresetRow } from "./llm-provider-widgets"
 import { CustomProviderCards } from "./custom-provider-cards"
 import { LlmCacheStatsCard } from "../llm-cache-stats-card"
 import { toErrorMessage } from "@/lib/utils"
+import { useDebouncedPersist } from "@/hooks/use-debounced-persist"
 
 function resolveNextActivePresetId(params: {
   preset: LlmPreset
@@ -107,6 +108,8 @@ export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolea
     setExpanded((prev) => ({ ...prev, [id]: !prev[id] }))
   }
 
+  const persistQueueRef = useRef<Promise<void>>(Promise.resolve())
+
   async function persist(newConfigs: typeof providerConfigs, newActive: string | null) {
     const { saveProviderConfigs, saveActivePresetId, saveLlmConfig } = await import(
       "@/lib/project-store"
@@ -123,6 +126,19 @@ export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolea
     }
   }
 
+  function enqueuePersist(newConfigs: typeof providerConfigs, newActive: string | null) {
+    persistQueueRef.current = persistQueueRef.current
+      .then(() => persist(newConfigs, newActive))
+      .catch((err) => {
+        toast.error(t("settings.sections.llm.saveFailed", { message: toErrorMessage(err) }))
+      })
+  }
+
+  const debouncedPersist = useDebouncedPersist<{
+    configs: typeof providerConfigs
+    active: string | null
+  }>(({ configs, active }) => enqueuePersist(configs, active), 150)
+
   function updateOverride(preset: LlmPreset, patch: ProviderOverride) {
     const id = preset.id
     const merged: ProviderOverride = { ...(providerConfigs[id] ?? {}), ...patch }
@@ -130,9 +146,7 @@ export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolea
     const nextActive = resolveNextActivePresetId({ preset, override: merged, activePresetId, providerConfigs: next, llmConfig })
     setProviderConfigs(next)
     if (nextActive !== activePresetId) setActivePresetId(nextActive)
-    persist(next, nextActive).catch((err) => {
-      toast.error(t("settings.sections.llm.saveFailed", { message: toErrorMessage(err) }))
-    })
+    debouncedPersist.schedule({ configs: next, active: nextActive })
     // If this preset is active, refresh the resolved LlmConfig live.
     if (id === nextActive) {
       setLlmConfig(resolveConfig(preset, merged, llmConfig))
@@ -156,9 +170,8 @@ export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolea
     if (preset && id === nextActive && !currentEnabled) {
       setLlmConfig(resolveConfig(preset, merged, llmConfig))
     }
-    persist(next, nextActive).catch((err) => {
-      toast.error(t("settings.sections.llm.saveFailed", { message: toErrorMessage(err) }))
-    })
+    debouncedPersist.cancel()
+    enqueuePersist(next, nextActive)
   }
 
   return (

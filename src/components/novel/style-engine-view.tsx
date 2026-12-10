@@ -266,7 +266,7 @@ function StyleEngineHeader({
   return (
     <div className="shrink-0 border-b p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-lg font-semibold">{t("novel.styleEngine.title")}</div>
+        <h1 className="text-lg font-semibold">{t("novel.styleEngine.title")}</h1>
         <div role="tablist" className="flex items-center gap-2">
           <Button type="button" role="tab" size="sm" variant={activeTab === "presets" ? "default" : "outline"} aria-selected={activeTab === "presets"} data-testid="tab-presets" onClick={() => onTabChange("presets")}>
             {t("novel.styleEngine.tabPresets")}

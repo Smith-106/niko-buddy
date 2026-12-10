@@ -169,22 +169,8 @@ export function InterviewHistoryView() {
     return lastMsg.content.slice(0, 50) + (lastMsg.content.length > 50 ? "..." : "")
   }
 
-  useEffect(() => {
-    if (!showInterviewHistory) return
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return
-      if (e.key === "Escape") {
-        e.preventDefault()
-        e.stopPropagation()
-        handleClose()
-      }
-    }
-    window.addEventListener("keydown", handleKeyDown)
-    return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [showInterviewHistory, handleClose])
-
   const dialogRef = useRef<HTMLDivElement | null>(null)
-  useFocusTrap(dialogRef, { active: showInterviewHistory, autoFocus: true })
+  useFocusTrap(dialogRef, { active: showInterviewHistory, autoFocus: true, onEscape: handleClose })
 
   if (!showInterviewHistory) return null
 

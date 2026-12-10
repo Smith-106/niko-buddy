@@ -17,6 +17,7 @@ import { SettingsSwitch } from "../settings-widgets"
 import { saveSearchApiConfig } from "@/lib/project-store"
 import { SEARXNG_CATEGORY_OPTIONS, SERPAPI_ENGINE_OPTIONS, resolveSearchConfig } from "@/lib/web-search"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { useDebouncedPersist } from "@/hooks/use-debounced-persist"
 
 /** Supported search provider definitions. */
 const SEARCH_PROVIDERS = [
@@ -43,16 +44,10 @@ const SEARCH_PROVIDERS = [
   },
 ] as const
 
-/**
- * Web search provider configuration section for Deep Research.
- * Supports Tavily, SerpApi, and self-hosted SearXNG instances.
- */
-export function WebSearchSection() {
-  const { t } = useTranslation()
-  const searchApiConfig = useWikiStore(selectSearchSlice)
-  const setSearchApiConfig = useWikiStore((s) => s.setSearchApiConfig)
-  const resolvedConfig = resolveSearchConfig(searchApiConfig)
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+function useWebSearchPersistence(
+  resolvedConfig: SearchApiConfig,
+  setSearchApiConfig: (next: SearchApiConfig) => void,
+) {
   const [savedId, setSavedId] = useState<string | null>(null)
   const mountedRef = useRef(true)
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -71,10 +66,7 @@ export function WebSearchSection() {
     }
   }, [])
 
-  /** Persist updated search config to store synchronously and serialize disk writes. */
-  function persist(next: SearchApiConfig) {
-    configRef.current = next
-    setSearchApiConfig(next)
+  function enqueueDiskSave(next: SearchApiConfig) {
     persistQueueRef.current = persistQueueRef.current
       .then(() => saveSearchApiConfig(next))
       .catch((err) => {
@@ -82,18 +74,26 @@ export function WebSearchSection() {
       })
   }
 
-  /** Update a single provider's override settings. */
+  const debouncedDiskSave = useDebouncedPersist<SearchApiConfig>(enqueueDiskSave, 150)
+
+  function persist(next: SearchApiConfig, debounced = false) {
+    configRef.current = next
+    setSearchApiConfig(next)
+    if (debounced) {
+      debouncedDiskSave.schedule(next)
+      return
+    }
+    debouncedDiskSave.cancel()
+    enqueueDiskSave(next)
+  }
+
   function updateProvider(id: Exclude<SearchProvider, "none">, patch: SearchProviderOverride) {
     const base = configRef.current
     /* v8 ignore next */
     const currentConfigs = base.providerConfigs ?? {}
     const merged = { ...(currentConfigs[id] ?? {}), ...patch }
-    const nextConfigs = { ...currentConfigs, [id]: merged }
-    const next = resolveSearchConfig({
-      ...base,
-      providerConfigs: nextConfigs,
-    })
-    persist(next)
+    const next = resolveSearchConfig({ ...base, providerConfigs: { ...currentConfigs, [id]: merged } })
+    persist(next, true)
     setSavedId(id)
     if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
     savedTimerRef.current = setTimeout(() => {
@@ -102,12 +102,26 @@ export function WebSearchSection() {
     }, 1500)
   }
 
-  /** Toggle a provider between active and inactive. */
   function toggleActive(id: Exclude<SearchProvider, "none">) {
     const base = configRef.current
     const nextProvider = base.provider === id ? "none" : id
     persist(resolveSearchConfig({ ...base, provider: nextProvider }))
   }
+
+  return { savedId, updateProvider, toggleActive }
+}
+
+/**
+ * Web search provider configuration section for Deep Research.
+ * Supports Tavily, SerpApi, and self-hosted SearXNG instances.
+ */
+export function WebSearchSection() {
+  const { t } = useTranslation()
+  const searchApiConfig = useWikiStore(selectSearchSlice)
+  const setSearchApiConfig = useWikiStore((s) => s.setSearchApiConfig)
+  const resolvedConfig = resolveSearchConfig(searchApiConfig)
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const { savedId, updateProvider, toggleActive } = useWebSearchPersistence(resolvedConfig, setSearchApiConfig)
 
   return (
     <div className="space-y-4">

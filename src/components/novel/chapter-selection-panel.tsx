@@ -19,6 +19,7 @@ import { CheckSquare, Square, Play, X, Loader2, Minimize2, Users, CheckCircle2, 
 import { useWikiStore } from "@/stores/wiki-store"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
+import { useKeyedDebouncedPersist } from "@/hooks/use-debounced-persist"
 import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
 import { loadCharacterWorkstationStore, migrateLegacyWorkstationDrafts, saveCharacterWorkstationDraft, syncWorkstationDraftToCanonicalEntity, toCharacterWorkstationDraftMap, type RecognizedCharacter } from "@/lib/novel/character"
 import { CharacterSelectionPanel } from "./character-selection-panel"
@@ -131,17 +132,33 @@ function useWorkstationPersistence(projectPath: string | null, t: TFunction) {
     }
   }, [projectPath])
 
-  /** 工作台草稿变更：受控态更新 + 有 projectPath 时原子落盘项目私有存储。 */
+  const draftPersistQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const debouncedWorkstationDraft = useKeyedDebouncedPersist<{
+    targetPath: string
+    startEpoch: number
+    draft: string
+  }>((id, payload) => {
+    draftPersistQueueRef.current = draftPersistQueueRef.current
+      .then(async () => {
+        await saveCharacterWorkstationDraft(payload.targetPath, id, payload.draft)
+      })
+      .catch((err: unknown) => {
+        console.warn("[chapter-selection-panel] saveCharacterWorkstationDraft failed:", err)
+        if (isCurrentEpoch(payload.startEpoch, payload.targetPath)) setCommitError(toErrorMessage(err))
+      })
+  }, 150)
+
+  /** 工作台草稿变更：受控态立即更新 + 防抖串行落盘项目私有存储（卸载时自动冲刷）。 */
   const handleWorkstationDraft = (id: string, draft: string) => {
     setWorkstationDrafts((prev) => ({ ...prev, [id]: draft }))
     setCommitNotice(null)
     setCommitError(null)
     const targetPath = activeProjectPathRef.current
     if (!targetPath) return
-    const startEpoch = projectEpochRef.current
-    void saveCharacterWorkstationDraft(targetPath, id, draft).catch((err: unknown) => {
-      console.warn("[chapter-selection-panel] saveCharacterWorkstationDraft failed:", err)
-      if (isCurrentEpoch(startEpoch, targetPath)) setCommitError(toErrorMessage(err))
+    debouncedWorkstationDraft.schedule(id, {
+      targetPath,
+      startEpoch: projectEpochRef.current,
+      draft,
     })
   }
 

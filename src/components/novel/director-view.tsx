@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -12,6 +12,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { assessLlmHealth } from "@/lib/llm-health"
 import { writeFileAtomic, createDirectory, fileExists, listDirectory } from "@/commands/fs"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { useDebouncedPersist } from "@/hooks/use-debounced-persist"
 import { Play, Rocket, PenLine, Settings as SettingsIcon } from "lucide-react"
 import { missingIdeaFields } from "./director-view-helpers"
 
@@ -93,12 +94,27 @@ function useDirectorPersistence(projectId: string, onIdeaUpdated: () => void) {
     }
   }, [projectId])
 
+  const persistedRef = useRef(persisted)
+  persistedRef.current = persisted
+  const ideaSaveQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const debouncedSaveIdea = useDebouncedPersist<{ pid: string; idea: DirectorIdeaInput }>(
+    ({ pid, idea }) => {
+      ideaSaveQueueRef.current = ideaSaveQueueRef.current
+        .then(() => saveDirectorIdeaInput(pid, idea))
+        .catch((err) => {
+          logger.warn("director-view", "saveDirectorIdeaInput failed", { projectId: pid, error: toErrorMessage(err) })
+        })
+    },
+    150,
+  )
+
   const refreshSnapshot = useCallback(async () => {
+    const current = persistedRef.current
     /* v8 ignore next -- 台账 director-view.tsx L102（refreshSnapshot）：渲染在 `if (!started || !persisted)` 提前返回之后，无 persisted 时本组件的按钮/输入框一律不渲染 */
-    if (!persisted) return
-    const snap = await collectProjectSnapshot(projectId, persisted.ideaInput)
+    if (!current) return
+    const snap = await collectProjectSnapshot(projectId, current.ideaInput)
     setSnapshot(snap)
-  }, [persisted, projectId])
+  }, [projectId])
 
   const refreshArtifacts = useCallback(async () => {
     const stages = await loadStageArtifacts(projectId).catch((err) => {
@@ -109,20 +125,22 @@ function useDirectorPersistence(projectId: string, onIdeaUpdated: () => void) {
     return stages
   }, [projectId])
 
+  const pipelineState = persisted?.state ?? null
   useEffect(() => {
-    if (!persisted) return
+    if (!pipelineState) return
     void refreshSnapshot()
     void refreshArtifacts()
-  }, [persisted, refreshSnapshot, refreshArtifacts])
+  }, [pipelineState, refreshSnapshot, refreshArtifacts])
 
   const updateIdea = (patch: Partial<DirectorIdeaInput>) => {
+    const current = persistedRef.current
     /* v8 ignore next -- 台账 director-view.tsx L76（updateIdea）：渲染在 `if (!started || !persisted)` 提前返回之后，无 persisted 时本组件的按钮/输入框一律不渲染 */
-    if (!persisted) return
-    const next = { ...persisted.ideaInput, ...patch }
-    setPersisted({ ...persisted, ideaInput: next })
-    void saveDirectorIdeaInput(projectId, next).catch((err) => {
-      logger.warn("director-view", "saveDirectorIdeaInput failed", { projectId, error: toErrorMessage(err) })
-    })
+    if (!current) return
+    const next = { ...current.ideaInput, ...patch }
+    const nextFile = { ...current, ideaInput: next }
+    persistedRef.current = nextFile
+    setPersisted(nextFile)
+    debouncedSaveIdea.schedule({ pid: projectId, idea: next })
     onIdeaUpdated()
   }
 

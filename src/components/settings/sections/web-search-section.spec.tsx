@@ -148,8 +148,9 @@ describe("WebSearchSection", () => {
     const apiInput = screen.getAllByPlaceholderText("Enter your Tavily API key (tavily.com)")[0] as HTMLInputElement
     fireEvent.change(apiInput, { target: { value: "tk1" } })
 
-    // persist 先 await 动态 import，再 setSearchApiConfig → 需要冲刷微任务
+    // 同步更新 store，防抖窗口（150ms）到达后落盘
     await act(async () => {
+      vi.advanceTimersByTime(150)
       await Promise.resolve()
       await Promise.resolve()
     })
@@ -170,7 +171,7 @@ describe("WebSearchSection", () => {
     )
 
     await act(async () => {
-      vi.advanceTimersByTime(1500)
+      vi.advanceTimersByTime(1350)
     })
     expect(screen.queryByText("settings.sections.webSearch.savedBadge")).not.toBeInTheDocument()
   })
@@ -346,14 +347,16 @@ describe("WebSearchSection", () => {
     fireEvent.click(expandFor("tavily"))
     const apiInput = screen.getAllByPlaceholderText("Enter your Tavily API key (tavily.com)")[0] as HTMLInputElement
     fireEvent.change(apiInput, { target: { value: "tk-1" } })
+    // 等待防抖写入进入在途态，再立即触发离散开关，验证串行队列与字段不丢失
+    await waitFor(() => {
+      expect(mocks.saveSearchApiConfig).toHaveBeenCalledTimes(1)
+    })
     fireEvent.click(toggleFor("tavily"))
 
     // 同步更新 store，且第二次写入排队等待第一次完成
     expect(mocks.state.searchApiConfig.provider).toBe("tavily")
     expect(mocks.state.searchApiConfig.providerConfigs?.tavily?.apiKey).toBe("tk-1")
-    await waitFor(() => {
-      expect(mocks.saveSearchApiConfig).toHaveBeenCalledTimes(1)
-    })
+    expect(mocks.saveSearchApiConfig).toHaveBeenCalledTimes(1)
 
     releaseFirst()
     await waitFor(() => {

@@ -459,6 +459,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
             />
           )}
           <div role="region" aria-label="人物气场" className="subtle-scroll flex-1 overflow-y-auto p-6">
+            {hideSidebar ? <h1 className="sr-only">{CHARACTER_AURA_LABELS.sidebarTitle}</h1> : null}
             <div className="w-full min-w-0 space-y-6">
               <CharacterAuraBindingCard
                 fieldIdPrefix={fieldIdPrefix} hasSelected={Boolean(selected)} characterName={characterName}

@@ -196,7 +196,9 @@ describe("InterviewHistoryView 关闭交互", () => {
     showWith([], { viewingInterview: makeInterview() })
     render(<InterviewHistoryView />)
     const dialog = await screen.findByRole("dialog")
-    expect(dialog.getAttribute("aria-label")).toContain("寨主")
+    const labelId = dialog.getAttribute("aria-labelledby")
+    expect(labelId).toBeTruthy()
+    expect(document.getElementById(labelId!)?.textContent).toContain("寨主")
     const closeBtn = dialog.querySelector("button") as HTMLButtonElement
     fireEvent.click(closeBtn)
     expect(useStorySimulationStore.getState().showInterviewHistory).toBe(false)

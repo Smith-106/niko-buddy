@@ -244,7 +244,14 @@ describe("McpSection complementary branch coverage", () => {
       ),
     )
     fireEvent.change(endpointInput, { target: { value: "   " } })
-    await waitFor(() => expect(mcpMocks.saveMcpConfig).toHaveBeenCalledTimes(2))
+    await waitFor(() => {
+      const calls = mcpMocks.setMcpConfig.mock.calls
+      const lastArg = calls[calls.length - 1]?.[0]
+      expect(lastArg?.servers?.[0]?.endpoint).toBeUndefined()
+    })
+    // 连续编辑输入经 150ms 防抖合并为单次落盘，避免每次击键写盘
+    await waitFor(() => expect(mcpMocks.saveMcpConfig).toHaveBeenCalledTimes(1))
+    expect(mcpMocks.saveMcpConfig.mock.calls[0]?.[0]?.servers?.[0]?.endpoint).toBeUndefined()
 
     // L40: mergeRemoteTools omitted on connector -> testConnection succeeds without calling mergeRemoteTools
     fireEvent.click(screen.getByRole("button", { name: "settings.sections.mcp.testConnection" }))

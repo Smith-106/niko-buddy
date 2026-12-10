@@ -16,6 +16,7 @@ import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { SettingsSwitch } from "../settings-widgets"
 import { requestConfirm } from "@/lib/confirm-dialog"
+import { useDebouncedPersist } from "@/hooks/use-debounced-persist"
 
 interface CustomProviderCard {
   id: string
@@ -152,10 +153,20 @@ export function CustomProviderCards() {
       },
     }
     setProviderConfigs(newConfigs)
+    debouncedCardPersist.cancel()
     enqueuePersist(() => saveProviderConfigs(newConfigs), "saveProviderConfigs")
   }
 
-  function updateCard(id: string, updates: Partial<CustomProviderCard>) {
+  const debouncedCardPersist = useDebouncedPersist<{
+    id: string
+    newConfigs: Record<string, ProviderOverride>
+    updatedConfig: ProviderOverride
+  }>(({ id, newConfigs, updatedConfig }) => {
+    enqueuePersist(() => saveProviderConfigs(newConfigs), "saveProviderConfigs")
+    syncCustomCardActivation(id, updatedConfig, enqueuePersist)
+  }, 150)
+
+  function updateCard(id: string, updates: Partial<CustomProviderCard>, immediate = false) {
     setCards((prev) => prev.map((c) => (c.id === id ? { ...c, ...updates } : c)))
 
     // Update store — 用 ?? 回退到 store 已有值，避免 updates 中未指定的字段被 undefined 覆盖
@@ -167,8 +178,13 @@ export function CustomProviderCards() {
       [id]: updatedConfig,
     }
     setProviderConfigs(newConfigs)
-    enqueuePersist(() => saveProviderConfigs(newConfigs), "saveProviderConfigs")
-    syncCustomCardActivation(id, updatedConfig, enqueuePersist)
+    if (immediate) {
+      debouncedCardPersist.cancel()
+      enqueuePersist(() => saveProviderConfigs(newConfigs), "saveProviderConfigs")
+      syncCustomCardActivation(id, updatedConfig, enqueuePersist)
+      return
+    }
+    debouncedCardPersist.schedule({ id, newConfigs, updatedConfig })
   }
 
   async function deleteCard(id: string) {
@@ -181,6 +197,7 @@ export function CustomProviderCards() {
     const newConfigs = { ...latestState.providerConfigs }
     delete newConfigs[id]
     setProviderConfigs(newConfigs)
+    debouncedCardPersist.cancel()
 
     // If this was active, deactivate
     if ((latestState.activePresetId ?? activePresetId) === id) {
@@ -197,7 +214,7 @@ export function CustomProviderCards() {
     const currentEnabled = latestConfig?.enabled ?? card?.enabled
     /* v8 ignore next */
     if (currentEnabled === undefined) return
-    updateCard(id, { enabled: !currentEnabled })
+    updateCard(id, { enabled: !currentEnabled }, true)
   }
 
   return (

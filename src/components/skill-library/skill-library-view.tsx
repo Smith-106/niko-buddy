@@ -204,6 +204,31 @@ export function SkillLibrarySidebarPanel() {
   )
 }
 
+function useSkillLibrarySaveShortcut(canSaveDraft: boolean, onSave: () => Promise<void>) {
+  const saveRef = useRef(onSave)
+  saveRef.current = onSave
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return
+      if (
+        document.querySelector(
+          '[data-testid="app-lock-overlay"], [role="alertdialog"]:not([data-inline-alert="true"]), [role="dialog"][aria-modal="true"], [data-slot="dialog-content"]',
+        )
+      ) {
+        return
+      }
+      event.preventDefault()
+      if (canSaveDraft) {
+        void saveRef.current()
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [canSaveDraft])
+}
+
 export function SkillLibraryView() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -399,28 +424,7 @@ export function SkillLibraryView() {
     }
   }
 
-  const handleSaveSkillRef = useRef(handleSaveSkill)
-  handleSaveSkillRef.current = handleSaveSkill
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return
-      if (
-        document.querySelector(
-          '[data-testid="app-lock-overlay"], [role="alertdialog"]:not([data-inline-alert="true"]), [role="dialog"][aria-modal="true"], [data-slot="dialog-content"]',
-        )
-      ) {
-        return
-      }
-      event.preventDefault()
-      if (canSaveDraft) {
-        void handleSaveSkillRef.current()
-      }
-    }
-    window.addEventListener("keydown", handleKeyDown)
-    return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [canSaveDraft])
+  useSkillLibrarySaveShortcut(canSaveDraft, handleSaveSkill)
 
   return (
     <div data-testid="skill-library-view" className="flex h-full flex-col overflow-hidden">

@@ -115,10 +115,10 @@ export function CharacterAuraSidebar({
   return (
     <aside className="flex w-72 shrink-0 flex-col border-r bg-muted/30">
       <div className="border-b p-4">
-        <div className="flex items-center gap-2 text-lg font-semibold">
+        <h1 className="flex items-center gap-2 text-lg font-semibold">
           <Sparkles className="h-5 w-5 shrink-0 text-primary" />
           {labels.sidebarTitle}
-        </div>
+        </h1>
         <p className="mt-2 text-xs leading-5 text-muted-foreground">{labels.sidebarHint}</p>
       </div>
 

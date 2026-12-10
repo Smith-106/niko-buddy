@@ -77,6 +77,7 @@ function EditableTextSection({ title, value, onChange }: { title: string; value:
     <div className="mb-3">
       <h4 className="mb-1 text-sm font-semibold text-foreground">{title}</h4>
       <textarea
+        aria-label={title}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         className="min-h-[90px] w-full rounded border border-border bg-background px-2 py-1.5 text-sm text-foreground outline-none focus:border-ring"
@@ -91,6 +92,7 @@ function EditableListSection({ title, value, onChange }: { title: string; value:
     <div className="mb-3">
       <h4 className="mb-1 text-sm font-semibold text-foreground">{title}</h4>
       <textarea
+        aria-label={title}
         value={listToText(value)}
         onChange={(event) => onChange(event.target.value)}
         placeholder={t("novel.snapshot.lineHint")}
@@ -109,6 +111,7 @@ function EditablePovSection({ value, onChange }: { value: string; onChange: (val
       <h4 className="mb-1 text-sm font-semibold text-foreground">{t("novel.snapshot.povOptional")}</h4>
       <input
         type="text"
+        aria-label={t("novel.snapshot.povOptional")}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         placeholder={t("novel.snapshot.povPlaceholder")}

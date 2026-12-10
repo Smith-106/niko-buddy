@@ -283,11 +283,9 @@ export function FrameworkConfirmPanel({
         {editingPremise ? (
           <div className="space-y-2">
             <Textarea
-              value={premiseDraft}
+              aria-label={t("storySimulation.editPremise")} value={premiseDraft}
               onChange={(e) => setPremiseDraft(e.target.value)}
-              rows={3}
-              className="text-sm"
-              autoFocus
+              rows={3} className="text-sm" autoFocus
             />
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="ghost" onClick={cancelEditPremise}>
@@ -497,53 +495,37 @@ function FrameworkNodeCard({
         <div className="space-y-3 text-sm">
           <FieldEdit label={t("storySimulation.coreConflict")}>
             <Textarea
-              value={draft.coreConflict}
-              onChange={(e) =>
-                setDraft({ ...draft, coreConflict: e.target.value })
-              }
-              rows={2}
-              className="text-sm"
+              aria-label={t("storySimulation.coreConflict")} value={draft.coreConflict}
+              onChange={(e) => setDraft({ ...draft, coreConflict: e.target.value })}
+              rows={2} className="text-sm"
             />
           </FieldEdit>
           <FieldEdit label={t("storySimulation.involvedCharacters")}>
             <Input
-              value={involvedCharsStr}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  involvedCharacters: e.target.value,
-                })
-              }
-              placeholder={t("storySimulation.charsSeparatorPlaceholder")}
-              className="h-8 text-sm"
+              aria-label={t("storySimulation.involvedCharacters")} value={involvedCharsStr}
+              onChange={(e) => setDraft({ ...draft, involvedCharacters: e.target.value })}
+              placeholder={t("storySimulation.charsSeparatorPlaceholder")} className="h-8 text-sm"
             />
           </FieldEdit>
           <FieldEdit label={t("storySimulation.goal")}>
             <Textarea
-              value={draft.goal}
+              aria-label={t("storySimulation.goal")} value={draft.goal}
               onChange={(e) => setDraft({ ...draft, goal: e.target.value })}
-              rows={2}
-              className="text-sm"
+              rows={2} className="text-sm"
             />
           </FieldEdit>
           <FieldEdit label={t("storySimulation.cause")}>
             <Textarea
-              value={draft.causeFromPrev}
-              onChange={(e) =>
-                setDraft({ ...draft, causeFromPrev: e.target.value })
-              }
-              rows={2}
-              className="text-sm"
+              aria-label={t("storySimulation.cause")} value={draft.causeFromPrev}
+              onChange={(e) => setDraft({ ...draft, causeFromPrev: e.target.value })}
+              rows={2} className="text-sm"
             />
           </FieldEdit>
           <FieldEdit label={t("storySimulation.expectedOutcome")}>
             <Textarea
-              value={draft.expectedOutcome}
-              onChange={(e) =>
-                setDraft({ ...draft, expectedOutcome: e.target.value })
-              }
-              rows={2}
-              className="text-sm"
+              aria-label={t("storySimulation.expectedOutcome")} value={draft.expectedOutcome}
+              onChange={(e) => setDraft({ ...draft, expectedOutcome: e.target.value })}
+              rows={2} className="text-sm"
             />
           </FieldEdit>
         </div>

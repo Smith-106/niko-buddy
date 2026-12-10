@@ -23,6 +23,7 @@ import { buildMcpRuntime } from "@/lib/mcp/runtime"
 import { RealMcpConnector } from "@/lib/mcp/real-connector"
 import type { McpStdioRegisteredEntry } from "@/lib/mcp/transport/stdio"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { useDebouncedPersist } from "@/hooks/use-debounced-persist"
 import { requestConfirm } from "@/lib/confirm-dialog"
 
 interface TestState {
@@ -417,50 +418,20 @@ function McpSectionOverviewHeader(props: {
   )
 }
 
-export function McpSection() {
+function useMcpServerDraftEditors(
+  updateServer: (serverId: string, patch: Partial<McpServerConfig>, immediate?: boolean) => void,
+) {
   const { t } = useTranslation()
-  const fieldIdBase = useId()
-  const mcpConfig = useWikiStore((s) => s.mcpConfig ?? DEFAULT_MCP_CONFIG)
-  const projectPath = useWikiStore((s) => s.project)?.path ?? ""
-  const setMcpConfig = useWikiStore((s) => s.setMcpConfig)
   const [jsonErrors, setJsonErrors] = useState<Record<string, string>>({})
   const [toolJsonDrafts, setToolJsonDrafts] = useState<Record<string, string>>({})
   const [argsDrafts, setArgsDrafts] = useState<Record<string, string>>({})
   const [envDrafts, setEnvDrafts] = useState<Record<string, string>>({})
   const [envErrors, setEnvErrors] = useState<Record<string, string>>({})
-  const mountedRef = useRef(true)
-  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const runtime = useMemo(() => buildMcpRuntime(mcpConfig), [mcpConfig])
 
-  const clearSavedTimer = useCallback(() => {
-    if (savedTimerRef.current !== null) {
-      clearTimeout(savedTimerRef.current)
-      savedTimerRef.current = null
-    }
-  }, [])
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-      clearSavedTimer()
-    }
-  }, [clearSavedTimer])
-
-  const { savedAt, saveError, persist } = useMcpConfigPersistence(setMcpConfig, mountedRef, clearSavedTimer, savedTimerRef)
-  const { registeredEntries, registeredListError, revokeError, refreshRegistered, revokeRegistered } =
-    useMcpRegisteredEntries(mountedRef)
-
-  function updateServer(serverId: string, patch: Partial<McpServerConfig>) {
-    void persist({ servers: applyServerPatch(mcpConfig.servers, serverId, patch) })
+  function updateArgs(serverId: string, nextVal: string) {
+    setArgsDrafts((prev) => ({ ...prev, [serverId]: nextVal }))
+    updateServer(serverId, { args: parseArgsInput(nextVal) })
   }
-
-  const { testStates, clearServerTestState, testConnection } = useMcpConnectionTester(
-    projectPath,
-    mountedRef,
-    updateServer,
-    refreshRegistered,
-  )
 
   function updateEnvFromJson(server: McpServerConfig, value: string) {
     setEnvDrafts((prev) => ({ ...prev, [server.id]: value }))
@@ -494,13 +465,80 @@ export function McpSection() {
     }
   }
 
+  function clearToolJsonDraft(serverId: string) {
+    setToolJsonDrafts((prev) => omitRecordKey(prev, serverId))
+  }
+
+  return { jsonErrors, toolJsonDrafts, argsDrafts, envDrafts, envErrors, updateArgs, updateEnvFromJson, updateToolsFromJson, clearToolJsonDraft }
+}
+
+export function McpSection() {
+  const { t } = useTranslation()
+  const fieldIdBase = useId()
+  const mcpConfig = useWikiStore((s) => s.mcpConfig ?? DEFAULT_MCP_CONFIG)
+  const projectPath = useWikiStore((s) => s.project)?.path ?? ""
+  const setMcpConfig = useWikiStore((s) => s.setMcpConfig)
+  const mountedRef = useRef(true)
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mcpConfigRef = useRef(mcpConfig)
+  mcpConfigRef.current = mcpConfig
+  const runtime = useMemo(() => buildMcpRuntime(mcpConfig), [mcpConfig])
+
+  const clearSavedTimer = useCallback(() => {
+    if (savedTimerRef.current !== null) {
+      clearTimeout(savedTimerRef.current)
+      savedTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearSavedTimer()
+    }
+  }, [clearSavedTimer])
+
+  const { savedAt, saveError, persist } = useMcpConfigPersistence(setMcpConfig, mountedRef, clearSavedTimer, savedTimerRef)
+  const { registeredEntries, registeredListError, revokeError, refreshRegistered, revokeRegistered } =
+    useMcpRegisteredEntries(mountedRef)
+
+  const debouncedPersistServer = useDebouncedPersist<McpConfig>((next) => {
+    void persist(next)
+  }, 150)
+
+  function updateServer(serverId: string, patch: Partial<McpServerConfig>, immediate = false) {
+    const next = { servers: applyServerPatch(mcpConfigRef.current.servers, serverId, patch) }
+    const normalized = normalizeMcpConfig(next)
+    mcpConfigRef.current = normalized
+    if (immediate) {
+      debouncedPersistServer.cancel()
+      void persist(normalized)
+      return
+    }
+    setMcpConfig(normalized)
+    debouncedPersistServer.schedule(normalized)
+  }
+
+  const { testStates, clearServerTestState, testConnection } = useMcpConnectionTester(
+    projectPath,
+    mountedRef,
+    (id, patch) => updateServer(id, patch, true),
+    refreshRegistered,
+  )
+  const {
+    jsonErrors, toolJsonDrafts, argsDrafts, envDrafts, envErrors,
+    updateArgs, updateEnvFromJson, updateToolsFromJson, clearToolJsonDraft,
+  } = useMcpServerDraftEditors(updateServer)
+
   async function removeServer(serverId: string) {
     if (!(await requestConfirm(t("settings.sections.mcp.deleteConfirm")))) return
     const target = mcpConfig.servers.find((server: McpServerConfig) => server.id === serverId)
+    debouncedPersistServer.cancel()
     void persist({ servers: mcpConfig.servers.filter((server: McpServerConfig) => server.id !== serverId) })
     unregisterStdioBestEffort(serverId, target, mountedRef, refreshRegistered)
     clearServerTestState(serverId)
-    setToolJsonDrafts((prev) => omitRecordKey(prev, serverId))
+    clearToolJsonDraft(serverId)
   }
 
   return (
@@ -512,7 +550,10 @@ export function McpSection() {
         savedAt={savedAt}
         saveError={saveError}
         warnings={runtime.warnings}
-        onAddSample={() => void persist({ servers: [...mcpConfig.servers, buildNextSampleServer(mcpConfig.servers)] })}
+        onAddSample={() => {
+          debouncedPersistServer.cancel()
+          void persist({ servers: [...mcpConfig.servers, buildNextSampleServer(mcpConfig.servers)] })
+        }}
       />
 
       {mcpConfig.servers.length === 0 ? (
@@ -534,12 +575,9 @@ export function McpSection() {
               toolJsonValue={toolJsonDrafts[server.id] ?? JSON.stringify(server.tools, null, 2)}
               jsonError={jsonErrors[server.id]}
               testState={testStates[server.id]}
-              onUpdate={(patch) => updateServer(server.id, patch)}
+              onUpdate={(patch, immediate) => updateServer(server.id, patch, immediate)}
               onRemove={() => removeServer(server.id)}
-              onArgsChange={(nextVal) => {
-                setArgsDrafts((prev) => ({ ...prev, [server.id]: nextVal }))
-                updateServer(server.id, { args: parseArgsInput(nextVal) })
-              }}
+              onArgsChange={(nextVal) => updateArgs(server.id, nextVal)}
               onEnvChange={(val) => updateEnvFromJson(server, val)}
               onTestConnection={() => testConnection(server)}
               onToolsJsonChange={(val) => updateToolsFromJson(server, val)}
@@ -574,7 +612,7 @@ interface McpServerCardProps {
   toolJsonValue: string
   jsonError?: string
   testState?: TestState
-  onUpdate: (patch: Partial<McpServerConfig>) => void
+  onUpdate: (patch: Partial<McpServerConfig>, immediate?: boolean) => void
   onRemove: () => void
   onArgsChange: (value: string) => void
   onEnvChange: (value: string) => void
@@ -591,7 +629,7 @@ function McpServerCard(props: McpServerCardProps) {
       <div className="mb-3 flex items-center gap-2">
         <SettingsSwitch
           checked={server.enabled}
-          onCheckedChange={(next) => onUpdate({ enabled: next })}
+          onCheckedChange={(next) => onUpdate({ enabled: next }, true)}
           label={t("settings.sections.mcp.enableServer", { name: server.name || server.id })}
           data-testid={`mcp-server-enabled-${index}`}
         />
@@ -629,7 +667,7 @@ function McpServerCard(props: McpServerCardProps) {
           aria-describedby={`${fid}-transport-hint`}
           className="w-full rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           value={server.transport}
-          onChange={(event) => onUpdate({ transport: event.target.value as McpTransport })}
+          onChange={(event) => onUpdate({ transport: event.target.value as McpTransport }, true)}
         >
           <option value="stdio">{t("settings.sections.mcp.transportStdio")}</option>
           <option value="http">{t("settings.sections.mcp.transportHttp")}</option>
