@@ -1,13 +1,18 @@
 import { describe, expect, it, vi } from "vitest"
 import {
+  consumeSseStreamLine,
   createResponsesToolDeltaParser,
+  createSseStreamTracker,
   extractOpenAiUsage,
   extractResponsesUsage,
+  extractSseErrorEvent,
+  getSseStreamEndError,
   parseAnthropicThinkingDelta,
   parseOpenAiLine,
   parseOpenAiToolDelta,
   parseSseDataPayload,
 } from "./llm-stream-parsers"
+import { extractGoogleSseError } from "./llm-providers-google"
 
 /**
  * Anthropic 扩展思考块解析。
@@ -200,5 +205,85 @@ describe("TASK-002: extractOpenAiUsage / extractResponsesUsage 缓存字段回�
     } finally {
       parseSpy.mockRestore()
     }
+  })
+})
+
+describe("DEF-W2-043: SSE 流内错误帧识别与坏 JSON 计数", () => {
+  it("识别 Anthropic / OpenAI / Responses / Gemini 与 event: error 错误帧", () => {
+    expect(
+      extractSseErrorEvent({
+        type: "error",
+        error: { type: "overloaded_error", message: "Overloaded" },
+      }),
+    ).toBe("SSE stream error (overloaded_error): Overloaded")
+
+    expect(
+      extractSseErrorEvent({
+        error: { message: "Rate limit reached", type: "rate_limit_error", code: "rate_limit_exceeded" },
+      }),
+    ).toBe("SSE stream error (rate_limit_exceeded, rate_limit_error): Rate limit reached")
+
+    expect(
+      extractSseErrorEvent({
+        type: "response.failed",
+        response: { status: "failed", error: { code: "server_error", message: "Upstream failed" } },
+      }),
+    ).toBe("SSE stream error (response.failed, server_error): Upstream failed")
+
+    expect(
+      extractSseErrorEvent({
+        error: { code: 503, message: "Model overloaded", status: "UNAVAILABLE" },
+      }),
+    ).toBe("SSE stream error (HTTP 503, UNAVAILABLE): Model overloaded")
+
+    expect(
+      extractGoogleSseError(
+        `data: ${JSON.stringify([{ error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "Quota exceeded" } }])}`,
+      ),
+    ).toBe("SSE stream error (HTTP 429, RESOURCE_EXHAUSTED): Quota exceeded")
+
+    expect(extractSseErrorEvent({ detail: "upstream gateway busy" }, "error")).toBe(
+      "SSE stream error (error): upstream gateway busy",
+    )
+  })
+
+  it("正常数据帧与 error: null 不误判为流内错误", () => {
+    expect(extractSseErrorEvent({ choices: [{ delta: { content: "ok" } }], error: null })).toBeNull()
+    expect(extractSseErrorEvent({ type: "response.completed", response: { status: "completed", error: null } })).toBeNull()
+    expect(extractSseErrorEvent({ type: "ping" })).toBeNull()
+    expect(extractSseErrorEvent({ candidates: [{ content: { parts: [{ text: "hi" }] } }] })).toBeNull()
+  })
+
+  it("追踪 event: 边界、heartbeat 注释、非 JSON error 帧与全坏 JSON 终止判定", () => {
+    const tracker = createSseStreamTracker()
+    expect(consumeSseStreamLine(tracker, ": heartbeat")).toEqual({ kind: "ignore" })
+    expect(consumeSseStreamLine(tracker, "event: error")).toEqual({ kind: "ignore" })
+    // 空行重置 event:，确保后续正常帧不被误伤
+    expect(consumeSseStreamLine(tracker, "")).toEqual({ kind: "ignore" })
+    expect(consumeSseStreamLine(tracker, `data: ${JSON.stringify({ choices: [{ delta: { content: "hi" } }] })}`)).toEqual({
+      kind: "data",
+      value: { choices: [{ delta: { content: "hi" } }] },
+    })
+    // 已有有效输出时，单个坏 JSON 帧不会触发流终止报错
+    expect(consumeSseStreamLine(tracker, "data: {corrupt").kind).toBe("bad_json")
+    expect(getSseStreamEndError(tracker, true)).toBeNull()
+
+    // 显式 event: error 下的非 JSON data 行必须立刻报错
+    const errTracker = createSseStreamTracker()
+    consumeSseStreamLine(errTracker, "event: error")
+    expect(consumeSseStreamLine(errTracker, "data: gateway overloaded")).toEqual({
+      kind: "stream_error",
+      message: "SSE stream error (error): gateway overloaded",
+    })
+
+    // 全部非空 data: 行解析失败且零有效输出 -> 触发解析错误
+    const corruptTracker = createSseStreamTracker()
+    consumeSseStreamLine(corruptTracker, ": keep-alive")
+    consumeSseStreamLine(corruptTracker, "data: {broken1")
+    consumeSseStreamLine(corruptTracker, "data: {broken2")
+    consumeSseStreamLine(corruptTracker, "data: [DONE]")
+    const endErr = getSseStreamEndError(corruptTracker, false)
+    expect(endErr).toBeInstanceOf(Error)
+    expect(endErr?.message).toContain("all 2 data frame(s) failed JSON parsing")
   })
 })

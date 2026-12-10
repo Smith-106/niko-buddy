@@ -3140,3 +3140,117 @@ describe("AUD-M06-core error-branch coverage without bare v8 ignore", () => {
     }
   })
 })
+
+describe("DEF-W2-043: HTTP 200 SSE 流内错误帧与全坏 JSON 帧 fail-closed", () => {
+  it("OpenAI Chat 流内 {\"error\":{...}} 帧立即触发 onError 且不调用 onDone", async () => {
+    const body = sseLines(
+      openAiToken("partial"),
+      `data: ${JSON.stringify({ error: { message: "Rate limit reached", type: "rate_limit_error", code: "rate_limit_exceeded" } })}`,
+      openAiToken("must-not-emit"),
+      "data: [DONE]",
+    )
+    setupHttpFetch(abortAwareFetch(async () => streamResponse(body)))
+    const cb = makeCallbacks()
+    await streamChat(llmConfig({ provider: "openai" }), [{ role: "user", content: "hi" }], cb)
+
+    expect(cb.onToken.mock.calls.map((c) => c[0])).toEqual(["partial"])
+    expect(cb.onDone).not.toHaveBeenCalled()
+    expect(cb.onError).toHaveBeenCalledTimes(1)
+    expect((cb.onError.mock.calls[0]?.[0] as Error)?.message).toContain("Rate limit reached")
+  })
+
+  it("Anthropic 流内 type=error 帧触发 onError 且不调用 onDone", async () => {
+    const body = [
+      "event: error",
+      `data: ${JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } })}`,
+      "",
+    ].join("\n")
+    setupHttpFetch(abortAwareFetch(async () => streamResponse(body)))
+    const cb = makeCallbacks()
+    await streamChat(llmConfig({ provider: "anthropic", model: "claude-sonnet-4-5" }), [{ role: "user", content: "hi" }], cb)
+
+    expect(cb.onDone).not.toHaveBeenCalled()
+    expect(cb.onError).toHaveBeenCalledTimes(1)
+    expect((cb.onError.mock.calls[0]?.[0] as Error)?.message).toContain("overloaded_error")
+  })
+
+  it("OpenAI Responses API response.failed 帧触发 onError 且不调用 onDone", async () => {
+    const body = [
+      "event: response.failed",
+      `data: ${JSON.stringify({ type: "response.failed", response: { status: "failed", error: { code: "server_error", message: "Upstream failed" } } })}`,
+      "",
+    ].join("\n")
+    setupHttpFetch(abortAwareFetch(async () => streamResponse(body)))
+    const cb = makeCallbacks()
+    await streamChat(
+      llmConfig({ provider: "openai", model: "gpt-5", apiStyle: "responses" }),
+      [{ role: "user", content: "hi" }],
+      cb,
+    )
+
+    expect(cb.onDone).not.toHaveBeenCalled()
+    expect(cb.onError).toHaveBeenCalledTimes(1)
+    expect((cb.onError.mock.calls[0]?.[0] as Error)?.message).toContain("Upstream failed")
+  })
+
+  it("Gemini 流内 error 帧触发 onError 且不调用 onDone", async () => {
+    const body = sseLines(
+      `data: ${JSON.stringify({ error: { code: 503, message: "Model overloaded", status: "UNAVAILABLE" } })}`,
+    )
+    setupHttpFetch(abortAwareFetch(async () => streamResponse(body)))
+    const cb = makeCallbacks()
+    await streamChat(llmConfig({ provider: "google", model: "gemini-2.5-pro" }), [{ role: "user", content: "hi" }], cb)
+
+    expect(cb.onDone).not.toHaveBeenCalled()
+    expect(cb.onError).toHaveBeenCalledTimes(1)
+    const msg = (cb.onError.mock.calls[0]?.[0] as Error)?.message ?? ""
+    expect(msg).toContain("HTTP 503")
+    expect(msg).toContain("Model overloaded")
+  })
+
+  it("SSE event: error + 非 JSON 文本载荷触发 onError 且不调用 onDone", async () => {
+    const body = "event: error\ndata: upstream gateway timeout\n\n"
+    setupHttpFetch(abortAwareFetch(async () => streamResponse(body)))
+    const cb = makeCallbacks()
+    await streamChat(llmConfig(), [{ role: "user", content: "hi" }], cb)
+
+    expect(cb.onDone).not.toHaveBeenCalled()
+    expect(cb.onError).toHaveBeenCalledTimes(1)
+    expect((cb.onError.mock.calls[0]?.[0] as Error)?.message).toContain("upstream gateway timeout")
+  })
+
+  it("所有非空 data: 行均 JSON 解析失败且零输出时触发 onError 而非清洁 onDone", async () => {
+    const body = [
+      ": heartbeat comment",
+      "data: {broken-1",
+      "data: {broken-2",
+      "data: [DONE]",
+      "",
+    ].join("\n")
+    setupHttpFetch(abortAwareFetch(async () => streamResponse(body)))
+    const cb = makeCallbacks()
+    await streamChat(llmConfig(), [{ role: "user", content: "hi" }], cb)
+
+    expect(cb.onDone).not.toHaveBeenCalled()
+    expect(cb.onError).toHaveBeenCalledTimes(1)
+    expect((cb.onError.mock.calls[0]?.[0] as Error)?.message).toContain("failed JSON parsing")
+  })
+
+  it("正常流夹杂 SSE 注释心跳或单条坏帧时不误报错误", async () => {
+    const body = [
+      ": keep-alive",
+      openAiToken("Hello"),
+      "data: {transient-glitch",
+      openAiToken(" world"),
+      "data: [DONE]",
+      "",
+    ].join("\n")
+    setupHttpFetch(abortAwareFetch(async () => streamResponse(body)))
+    const cb = makeCallbacks()
+    await streamChat(llmConfig(), [{ role: "user", content: "hi" }], cb)
+
+    expect(cb.onToken.mock.calls.map((c) => c[0])).toEqual(["Hello", " world"])
+    expect(cb.onError).not.toHaveBeenCalled()
+    expect(cb.onDone).toHaveBeenCalledTimes(1)
+  })
+})

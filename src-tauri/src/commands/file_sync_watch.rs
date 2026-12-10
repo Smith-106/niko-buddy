@@ -175,8 +175,15 @@ pub(crate) fn normalize_rel_path(path: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// DEF-W2-073: 路径段级隐藏判定，与 `fs.rs` 文件树及前端 `source-watch-config.ts` 对齐。
+/// 任意路径段以 `.` 开头（如 `raw/sources/.staging/doc.md`、`.hidden.md`、`.git/...`、`.DS_Store`）
+/// 均视为隐藏路径并过滤，防止文件树不可见的临时/隐藏目录穿透监听触发自动 ingest。
+pub(crate) fn has_hidden_path_segment(rel: &str) -> bool {
+    rel.split(['/', '\\']).any(|seg| seg.starts_with('.'))
+}
+
 pub(crate) fn should_watch_rel(rel: &str, rules: &SourceWatchRules) -> bool {
-    if rel.is_empty() {
+    if rel.is_empty() || has_hidden_path_segment(rel) {
         return false;
     }
     let lower = rel.to_lowercase();
@@ -499,5 +506,37 @@ mod tests {
         // Unreadable (directory passed as file) -> Err, not default
         assert!(read_json::<serde_json::Value>(dir.clone()).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn def_w2_073_should_watch_rel_rejects_hidden_segments_everywhere() {
+        let mut cfg = SourceWatchConfig::fallback_defaults();
+        // 即使 exclude_dirs 清空，任意 `.` 开头路径段仍必须被拦截，与 fs.rs / TS 侧保持一致
+        cfg.exclude_dirs.clear();
+        let rules = SourceWatchRules::new(&cfg);
+
+        assert!(has_hidden_path_segment("raw/sources/.staging/doc.md"));
+        assert!(has_hidden_path_segment(r"raw\sources\.staging\doc.md"));
+        assert!(has_hidden_path_segment("raw/sources/.hidden.md"));
+        assert!(!has_hidden_path_segment("raw/sources/doc.md"));
+
+        assert!(!should_watch_rel("raw/sources/.staging/doc.md", &rules));
+        assert!(!should_watch_rel("raw/sources/sub/.tmp/doc.md", &rules));
+        assert!(!should_watch_rel("raw/sources/.hidden.md", &rules));
+        assert!(!should_watch_rel("QM/.hidden/ch01.md", &rules));
+        assert!(!should_watch_rel("wiki/.cache/ch01.md", &rules));
+        assert!(!should_watch_rel(".DS_Store", &rules));
+        assert!(!should_watch_rel(".git/config", &rules));
+        assert!(!should_watch_rel(".novel/status.json", &rules));
+        assert!(!should_watch_rel(".niko-buddy/sync.json", &rules));
+        assert!(!should_watch_rel(".llm-wiki/state.json", &rules));
+
+        // 合法路径（含 Wave A QM/ <-> wiki/ 双向路径）正常放行
+        assert!(should_watch_rel("raw/sources/doc.md", &rules));
+        assert!(should_watch_rel("raw/sources/nested/report.pdf", &rules));
+        assert!(should_watch_rel("QM/chapters/ch01.md", &rules));
+        assert!(should_watch_rel("wiki/chapters/ch01.md", &rules));
+        assert!(should_watch_rel("purpose.md", &rules));
+        assert!(should_watch_rel("schema.md", &rules));
     }
 }

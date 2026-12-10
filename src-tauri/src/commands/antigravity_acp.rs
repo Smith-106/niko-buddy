@@ -771,7 +771,7 @@ mod tests {
         assert_eq!(resolve_spawn_cwd(None).unwrap(), workspace);
         assert_eq!(resolve_spawn_cwd(Some("")).unwrap(), workspace);
         assert_eq!(resolve_spawn_cwd(Some("   ")).unwrap(), workspace);
-        assert_eq!(resolve_spawn_cwd(Some("relative/path")).unwrap(), workspace);
+        assert!(resolve_spawn_cwd(Some("relative/path")).is_err());
 
         let temp_dir =
             std::env::temp_dir().join(format!("niko-acp-cwd-test-{}", uuid::Uuid::new_v4()));
@@ -783,14 +783,8 @@ mod tests {
             resolve_spawn_cwd(Some(&temp_dir.to_string_lossy())).unwrap(),
             temp_dir
         );
-        assert_eq!(
-            resolve_spawn_cwd(Some(&file_path.to_string_lossy())).unwrap(),
-            workspace
-        );
-        assert_eq!(
-            resolve_spawn_cwd(Some(&temp_dir.join("missing").to_string_lossy())).unwrap(),
-            workspace
-        );
+        assert!(resolve_spawn_cwd(Some(&file_path.to_string_lossy())).is_err());
+        assert!(resolve_spawn_cwd(Some(&temp_dir.join("missing").to_string_lossy())).is_err());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -1432,9 +1426,10 @@ mod tests {
             })
         }
 
-        fn write_client_reply<'a>(&'a self, payload: Value) -> BoxFuture<'a, ()> {
+        fn write_client_reply<'a>(&'a self, payload: Value) -> BoxFuture<'a, Result<(), String>> {
             Box::pin(async move {
                 self.client_replies.lock().await.push(payload);
+                Ok(())
             })
         }
 
@@ -2768,9 +2763,13 @@ mod tests {
                 Box::pin(async {})
             }
 
-            fn write_client_reply<'a>(&'a self, payload: Value) -> BoxFuture<'a, ()> {
+            fn write_client_reply<'a>(
+                &'a self,
+                payload: Value,
+            ) -> BoxFuture<'a, Result<(), String>> {
                 Box::pin(async move {
                     self.client_replies.lock().await.push(payload);
+                    Ok(())
                 })
             }
 

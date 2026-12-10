@@ -4,7 +4,11 @@ import type { LlmConfig } from "@/stores/wiki-store"
 import { isAzureOpenAiEndpoint } from "@/lib/azure-openai"
 import { type RequestOverrides } from "./llm-providers"
 import type { StreamCallbacks } from "./llm-providers-shared"
-import { parseSseDataPayload, type StreamUsage } from "./llm-stream-parsers"
+import {
+  getSseStreamEndError,
+  readSseByteStream,
+  type StreamUsage,
+} from "./llm-stream-parsers"
 import { defaultRegistry } from "./llm/provider-registry"
 import { isFetchNetworkError } from "./tauri-fetch"
 import {
@@ -340,14 +344,6 @@ export function isTransportInactivityError(error: Error): boolean {
 
 export async function defaultLlmCall(_prompt: string): Promise<string> {
   throw new Error("defaultLlmCall not implemented in this context")
-}
-
-function parseLines(chunk: Uint8Array, buffer: string, decoder: TextDecoder): [string[], string] {
-  const text = buffer + decoder.decode(chunk, { stream: true })
-  const lines = text.split("\n")
-  /* v8 ignore next */
-  const remaining = lines.pop() ?? ""
-  return [lines, remaining]
 }
 
 function waitForRetry(ms: number, signal?: AbortSignal): Promise<boolean> {
@@ -749,6 +745,82 @@ function wrapCliTelemetryCallbacks(
   }
 }
 
+interface HttpSseReadContext {
+  reader: ReadableStreamDefaultReader<Uint8Array>
+  decoder: TextDecoder
+  providerConfig: ReturnType<typeof defaultRegistry.getProviderConfig>
+  callbacks: StreamCallbacks
+  resetStreamIdleTimer: () => void
+  onTokenEmit: (text: string) => void
+  recordUsage: (usage: StreamUsage | null | undefined) => void
+  onError: (error: Error) => void
+  onDone: () => void
+  signal?: AbortSignal
+  combinedSignal?: AbortSignal
+  isTimeoutFired: () => boolean
+}
+
+async function readHttpSseStream(ctx: HttpSseReadContext): Promise<void> {
+  let contentCharsEmitted = 0
+  let reasoningCharsObserved = 0
+  const result = await readSseByteStream({
+    reader: ctx.reader,
+    decoder: ctx.decoder,
+    onChunk: ctx.resetStreamIdleTimer,
+    onBadJson: (error) => {
+      logger.warn("LlmClient", "failed to parse SSE data payload", {
+        error: error instanceof Error ? error.message : String(error),
+      })
+    },
+    onCancelError: (error) => {
+      logger.warn("LlmClient", "failed to cancel SSE reader after stream error", {
+        error: error instanceof Error ? error.message : String(error),
+      })
+    },
+    onData: (trimmed, preParsed) => {
+      let emitted = false
+      const reasoningParts = extractReasoningTextFromParsed(preParsed)
+      reasoningCharsObserved += countReasoningCharsFromExtracted(trimmed, reasoningParts)
+      if (reasoningParts.length > 0) emitted = true
+      for (const part of reasoningParts) ctx.callbacks.onReasoningToken?.(part)
+      const token = ctx.providerConfig.parseStream(trimmed, preParsed)
+      if (token !== null) {
+        if (token.length > 0) emitted = true
+        contentCharsEmitted += token.length
+        ctx.onTokenEmit(token)
+      }
+      ctx.recordUsage(ctx.providerConfig.extractUsage?.(trimmed, preParsed))
+      const toolDeltas = ctx.providerConfig.parseToolDelta?.(trimmed, preParsed)
+      if (toolDeltas && toolDeltas.length > 0) {
+        emitted = true
+        for (const delta of toolDeltas) ctx.callbacks.onToolCallDelta?.(delta)
+      }
+      const thinkingDeltas = ctx.providerConfig.parseThinkingDelta?.(trimmed, preParsed)
+      if (thinkingDeltas && thinkingDeltas.length > 0) {
+        emitted = true
+        for (const delta of thinkingDeltas) ctx.callbacks.onThinkingDelta?.(delta)
+      }
+      return emitted
+    },
+  })
+  if (result.kind === "stream_error") { ctx.onError(result.error); return }
+  // LL-2: 流收尾与取消竞争——signal 已中止（且非超时）时仍属取消，不报成功。
+  if (ctx.signal?.aborted || (ctx.combinedSignal?.aborted && !ctx.isTimeoutFired())) {
+    ctx.onError(makeRequestCancelledError()); return
+  }
+  const endParseErr = getSseStreamEndError(result.tracker, result.hasMeaningfulOutput)
+  if (endParseErr) { ctx.onError(endParseErr); return }
+  if (contentCharsEmitted === 0 && reasoningCharsObserved >= 200) {
+    ctx.onError(new Error(
+      `模型只输出了 ${reasoningCharsObserved.toLocaleString()} 字符的思考内容，但没有输出正文。` +
+      `这通常表示接口触发了思考 token 上限、模型没有从思考阶段切换到正式回答，或当前兼容接口的流式输出不完整。` +
+      `请缩短输入、提高 max_tokens，或在设置里切换其他模型后重试。`,
+    ))
+    return
+  }
+  ctx.onDone()
+}
+
 async function streamChatHeld(
   config: LlmConfig,
   messages: import("./llm-providers").ChatMessage[],
@@ -993,7 +1065,6 @@ async function streamChatHeld(
     }
 
     const reader = response.body.getReader()
-    let lineBuffer = ""
 
     // Arm the stream-idle watchdog: any gap > streamIdleMs
     // between chunks aborts the read (stall detection). Reset per chunk.
@@ -1003,12 +1074,9 @@ async function streamChatHeld(
       streamIdleTimer = armStreamIdleTimer()
     }
 
-    let contentCharsEmitted = 0
-    let reasoningCharsObserved = 0
-    const recordToken = (text: string) => {
+    const onTokenEmit = (text: string) => {
       // 首 token 耗时：缓存命中时明显低于未命中，是命中判据之一
       if (metricsFirstResponseAt === undefined) metricsFirstResponseAt = Date.now()
-      contentCharsEmitted += text.length
       onToken(text)
     }
     const recordUsage = (usage: StreamUsage | null | undefined) => {
@@ -1025,74 +1093,21 @@ async function streamChatHeld(
       callbacks.onUsage?.(usage)
     }
 
-    const processSseLine = (trimmed: string) => {
-      const sse = parseSseDataPayload(trimmed)
-      const preParsed = sse.ok ? sse.value : undefined
-      const reasoningParts = sse.ok ? extractReasoningTextFromParsed(sse.value) : []
-      reasoningCharsObserved += countReasoningCharsFromExtracted(trimmed, reasoningParts)
-      for (const part of reasoningParts) callbacks.onReasoningToken?.(part)
-      const token = providerConfig.parseStream(trimmed, preParsed)
-      if (token !== null) recordToken(token)
-      if (sse.ok) {
-        recordUsage(providerConfig.extractUsage?.(trimmed, preParsed))
-        const toolDeltas = providerConfig.parseToolDelta?.(trimmed, preParsed)
-        if (toolDeltas && toolDeltas.length > 0) {
-          for (const delta of toolDeltas) callbacks.onToolCallDelta?.(delta)
-        }
-        const thinkingDeltas = providerConfig.parseThinkingDelta?.(trimmed, preParsed)
-        if (thinkingDeltas && thinkingDeltas.length > 0) {
-          for (const delta of thinkingDeltas) callbacks.onThinkingDelta?.(delta)
-        }
-      } else if (!sse.skipped) {
-        logger.warn("LlmClient", "failed to parse SSE data payload", {
-          error: sse.error instanceof Error ? sse.error.message : String(sse.error),
-        })
-      }
-    }
-
     try {
-      while (true) {
-        const { done, value } = await reader.read()
-        resetStreamIdleTimer()
-
-        if (done) {
-          const trimmed = lineBuffer.trim()
-          if (trimmed) processSseLine(trimmed)
-          break
-        }
-
-        const [lines, remaining] = parseLines(value, lineBuffer, decoder)
-        lineBuffer = remaining
-
-        for (const line of lines) {
-          const trimmed = line.trim()
-          if (!trimmed) continue
-          processSseLine(trimmed)
-        }
-      }
-
-      const REASONING_DIAGNOSTIC_THRESHOLD = 200
-      if (
-        contentCharsEmitted === 0 &&
-        reasoningCharsObserved >= REASONING_DIAGNOSTIC_THRESHOLD
-      ) {
-        onError(
-          new Error(
-            `模型只输出了 ${reasoningCharsObserved.toLocaleString()} 字符的思考内容，但没有输出正文。` +
-            `这通常表示接口触发了思考 token 上限、模型没有从思考阶段切换到正式回答，或当前兼容接口的流式输出不完整。` +
-            `请缩短输入、提高 max_tokens，或在设置里切换其他模型后重试。`,
-          ),
-        )
-        return
-      }
-
-      // LL-2: 流收尾与取消竞争——signal 已中止（且非超时）时仍属取消，不报成功。
-      if (signal?.aborted || (combinedSignal?.aborted && !timeoutFired)) {
-        onError(makeRequestCancelledError())
-        return
-      }
-
-      onDone()
+      await readHttpSseStream({
+        reader,
+        decoder,
+        providerConfig,
+        callbacks,
+        resetStreamIdleTimer,
+        onTokenEmit,
+        recordUsage,
+        onError,
+        onDone,
+        signal,
+        combinedSignal,
+        isTimeoutFired: () => timeoutFired,
+      })
     } catch (err) {
       if (streamIdleFired) {
         onError(

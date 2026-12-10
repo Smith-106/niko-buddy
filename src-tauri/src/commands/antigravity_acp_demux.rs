@@ -48,7 +48,7 @@ pub(crate) trait DemuxSessionSink: Send + Sync {
         key: String,
         result: Result<Value, AcpRpcError>,
     ) -> BoxFuture<'a, ()>;
-    fn write_client_reply<'a>(&'a self, payload: Value) -> BoxFuture<'a, ()>;
+    fn write_client_reply<'a>(&'a self, payload: Value) -> BoxFuture<'a, Result<(), String>>;
     fn insert_pending_permission<'a>(
         &'a self,
         req_key: String,
@@ -73,9 +73,21 @@ async fn handle_demux_rpc_response<S: DemuxSessionSink>(msg: &Value, id_val: Val
     let key = rpc_id_key(&id_val);
     if let Some(rpc_err) = extract_rpc_error(msg) {
         sink.resolve_rpc_response(key, Err(rpc_err)).await;
+    } else if let Some(res) = msg.get("result") {
+        sink.resolve_rpc_response(key, Ok(res.clone())).await;
     } else {
-        let res = msg.get("result").cloned().unwrap_or(Value::Null);
-        sink.resolve_rpc_response(key, Ok(res)).await;
+        log::warn!(
+            "[antigravity-acp] malformed JSON-RPC response for id `{key}`: missing both `result` and `error`"
+        );
+        sink.resolve_rpc_response(
+            key,
+            Err(AcpRpcError {
+                code: -32600,
+                message: "Malformed JSON-RPC response: missing both `result` and `error` fields"
+                    .to_string(),
+            }),
+        )
+        .await;
     }
 }
 
@@ -95,7 +107,12 @@ async fn handle_demux_agent_request<S: DemuxSessionSink>(
                 "message": format!("Client does not implement `{method}`"),
             }
         });
-        sink.write_client_reply(err_reply).await;
+        if let Err(err) = sink.write_client_reply(err_reply).await {
+            log::error!(
+                "[antigravity-acp] aborting demux loop after stdin reply write failure for `{method}`: {err}"
+            );
+            return true;
+        }
         return false;
     }
 
@@ -105,7 +122,9 @@ async fn handle_demux_agent_request<S: DemuxSessionSink>(
             "id": id_val,
             "result": build_permission_response_result(None),
         });
-        sink.write_client_reply(reply).await;
+        if let Err(err) = sink.write_client_reply(reply).await {
+            log::warn!("[antigravity-acp] failed to write stale-epoch cancellation reply: {err}");
+        }
         return true;
     }
 
@@ -121,7 +140,9 @@ async fn handle_demux_agent_request<S: DemuxSessionSink>(
             "id": id_val,
             "result": build_permission_response_result(None),
         });
-        sink.write_client_reply(reply).await;
+        if let Err(err) = sink.write_client_reply(reply).await {
+            log::warn!("[antigravity-acp] failed to write stale-epoch cancellation reply: {err}");
+        }
         return true;
     }
 
@@ -299,9 +320,23 @@ impl DemuxSessionSink for ProductionDemuxSink {
         })
     }
 
-    fn write_client_reply<'a>(&'a self, payload: Value) -> BoxFuture<'a, ()> {
+    fn write_client_reply<'a>(&'a self, payload: Value) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let _ = write_jsonrpc_line(&self.stdin, &payload).await;
+            if let Err(err) = write_jsonrpc_line(&self.stdin, &payload).await {
+                let redacted = redact_sensitive_text(&err);
+                log::error!(
+                    "[antigravity-acp:{slot}] failed to write client reply to stdin: {redacted}",
+                    slot = self.my_slot.as_str()
+                );
+                self.event_target.emit(json!({
+                    "kind": "protocol_warning",
+                    "slot": self.my_slot.as_str(),
+                    "code": "stdin_write_failed",
+                    "message": format!("Failed to write ACP client reply to stdin: {redacted}"),
+                }));
+                return Err(redacted);
+            }
+            Ok(())
         })
     }
 
@@ -819,5 +854,159 @@ impl McpAttachmentSource for McpServerHandle {
 
     fn running_connection_info_with_binding<'a>(&'a self) -> RunningConnectionFuture<'a> {
         Box::pin(McpServerHandle::running_connection_info_with_binding(self))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    use tokio::io::BufReader;
+
+    struct DefW2064TestSink {
+        resolved: Arc<Mutex<HashMap<String, Result<Value, AcpRpcError>>>>,
+        reply_error: Option<String>,
+        exit_called: Arc<AtomicBool>,
+    }
+
+    impl DemuxSessionSink for DefW2064TestSink {
+        fn is_epoch_active(&self) -> bool {
+            true
+        }
+
+        fn resolve_rpc_response<'a>(
+            &'a self,
+            key: String,
+            result: Result<Value, AcpRpcError>,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.resolved.lock().await.insert(key, result);
+            })
+        }
+
+        fn write_client_reply<'a>(&'a self, _payload: Value) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async move {
+                if let Some(err) = &self.reply_error {
+                    Err(err.clone())
+                } else {
+                    Ok(())
+                }
+            })
+        }
+
+        fn insert_pending_permission<'a>(
+            &'a self,
+            _req_key: String,
+            _entry: PendingPermissionEntry,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+
+        fn update_config_options<'a>(
+            &'a self,
+            _evt_sid: Option<String>,
+            _opts: Vec<Value>,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+
+        fn emit_event(&self, _payload: Value) {}
+
+        fn on_loop_exit<'a>(&'a self) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.exit_called.store(true, Ordering::Release);
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn def_w2_064_rpc_response_missing_result_and_error_returns_protocol_error() {
+        let resolved = Arc::new(Mutex::new(HashMap::new()));
+        let exit_called = Arc::new(AtomicBool::new(false));
+        let sink = DefW2064TestSink {
+            resolved: Arc::clone(&resolved),
+            reply_error: None,
+            exit_called: Arc::clone(&exit_called),
+        };
+        let payload = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null}\n"
+        );
+        run_stdout_demux_loop(BufReader::new(payload.as_bytes()), sink, 64 * 1024).await;
+
+        let map = resolved.lock().await;
+        let err = map
+            .get("1")
+            .expect("id 1 resolved")
+            .as_ref()
+            .expect_err("missing result and error must fail");
+        assert_eq!(err.code, -32600);
+        assert!(err.message.contains("missing both `result` and `error`"));
+
+        let ok_null = map
+            .get("2")
+            .expect("id 2 resolved")
+            .as_ref()
+            .expect("explicit result:null stays Ok");
+        assert_eq!(ok_null, &Value::Null);
+        assert!(exit_called.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn def_w2_064_broken_stdin_client_reply_aborts_demux_loop() {
+        let resolved = Arc::new(Mutex::new(HashMap::new()));
+        let exit_called = Arc::new(AtomicBool::new(false));
+        let sink = DefW2064TestSink {
+            resolved: Arc::clone(&resolved),
+            reply_error: Some("broken pipe".to_string()),
+            exit_called: Arc::clone(&exit_called),
+        };
+        let payload = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"client/unsupported\",\"params\":{}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"ok\":true}}\n"
+        );
+        run_stdout_demux_loop(BufReader::new(payload.as_bytes()), sink, 64 * 1024).await;
+
+        assert!(
+            exit_called.load(Ordering::Acquire),
+            "on_loop_exit must run on broken stdin write"
+        );
+        assert!(
+            !resolved.lock().await.contains_key("8"),
+            "subsequent lines must not be processed after broken stdin abort"
+        );
+    }
+
+    #[tokio::test]
+    async fn def_w2_064_production_demux_sink_write_client_reply_propagates_broken_pipe() {
+        let (client_tx, server_rx) = tokio::io::duplex(64);
+        drop(server_rx);
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = ProductionDemuxSink {
+            my_slot: AcpRoleSlot::Writer,
+            my_epoch: 1,
+            conn_epoch: Arc::new(AtomicU64::new(1)),
+            pending_rpc: Arc::new(Mutex::new(HashMap::new())),
+            pending_permissions: Arc::new(Mutex::new(HashMap::new())),
+            stdin: Arc::new(Mutex::new(
+                Box::new(client_tx) as Box<dyn tokio::io::AsyncWrite + Send + Unpin>
+            )),
+            conn: Arc::new(Mutex::new(None)),
+            exit_guard: Arc::new(std::sync::Mutex::new(None)),
+            runtime: Arc::new(SlotRuntime::default()),
+            event_target: AcpEventTarget::TestSink(Arc::clone(&events)),
+        };
+
+        let err = sink
+            .write_client_reply(json!({ "jsonrpc": "2.0", "id": 1, "result": {} }))
+            .await
+            .expect_err("broken stdin pipe must return Err");
+        assert!(!err.is_empty());
+
+        let emitted = events.lock().unwrap();
+        assert!(emitted.iter().any(|e| {
+            e.get("kind").and_then(Value::as_str) == Some("protocol_warning")
+                && e.get("code").and_then(Value::as_str) == Some("stdin_write_failed")
+        }));
     }
 }

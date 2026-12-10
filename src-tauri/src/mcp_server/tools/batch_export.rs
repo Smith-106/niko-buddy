@@ -17,6 +17,62 @@ pub struct ChapterBatchTool;
 /// 一次批量请求的上限。定上限是为了让一个写错循环的调用方不能一口气起上百章。
 pub(super) const MAX_BATCH_CHAPTERS: usize = 10;
 
+pub(super) fn parse_chapter_batch_requests(args: &Value) -> Result<Vec<Value>, ToolError> {
+    let requests = args
+        .get("requests")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| {
+            ToolError::invalid_params("chapter.batch: `requests` 必须是非空数组".to_string())
+        })?;
+    if requests.is_empty() {
+        return Err(ToolError::invalid_params(
+            "chapter.batch: `requests` 不能为空".to_string(),
+        ));
+    }
+    if requests.len() > MAX_BATCH_CHAPTERS {
+        return Err(ToolError::invalid_params(format!(
+            "chapter.batch: 一次最多 {MAX_BATCH_CHAPTERS} 章，收到 {}",
+            requests.len()
+        )));
+    }
+    let default_mode = optional_enum_str(
+        args,
+        "chapter.batch",
+        "workflowMode",
+        &["fast", "standard", "strict"],
+    )?;
+    // 先全量校验再起任务：半个批次启动、半个批次报错是最难收拾的状态。
+    let mut normalized: Vec<Value> = Vec::with_capacity(requests.len());
+    for (index, entry) in requests.iter().enumerate() {
+        let user_request = entry
+            .get("userRequest")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ToolError::invalid_params(format!(
+                    "chapter.batch: requests[{index}].userRequest 必须是非空字符串"
+                ))
+            })?;
+        let mut item = json!({ "userRequest": user_request });
+        if let Some(n) = optional_positive_int(entry, "chapter.batch", "chapterNumber")? {
+            item["chapterNumber"] = json!(n);
+        }
+        let entry_label = format!("chapter.batch: requests[{index}]");
+        let entry_mode = optional_enum_str(
+            entry,
+            &entry_label,
+            "workflowMode",
+            &["fast", "standard", "strict"],
+        )?;
+        if let Some(mode) = entry_mode.or(default_mode) {
+            item["workflowMode"] = json!(mode);
+        }
+        normalized.push(item);
+    }
+    Ok(normalized)
+}
+
 impl crate::mcp_server::registry::McpTool for ChapterBatchTool {
     fn name(&self) -> &'static str {
         "chapter.batch"
@@ -63,65 +119,7 @@ impl crate::mcp_server::registry::McpTool for ChapterBatchTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let requests = args
-                .get("requests")
-                .and_then(|v| v.as_array())
-                .ok_or_else(|| {
-                    ToolError::invalid_params(
-                        "chapter.batch: `requests` 必须是非空数组".to_string(),
-                    )
-                })?;
-            if requests.is_empty() {
-                return Err(ToolError::invalid_params(
-                    "chapter.batch: `requests` 不能为空".to_string(),
-                ));
-            }
-            if requests.len() > MAX_BATCH_CHAPTERS {
-                return Err(ToolError::invalid_params(format!(
-                    "chapter.batch: 一次最多 {MAX_BATCH_CHAPTERS} 章，收到 {}",
-                    requests.len()
-                )));
-            }
-            let default_mode = args.get("workflowMode").and_then(|v| v.as_str());
-            if let Some(mode) = default_mode {
-                if !matches!(mode, "fast" | "standard" | "strict") {
-                    return Err(ToolError::invalid_params(format!(
-                        "chapter.batch: `workflowMode` 只接受 fast / standard / strict，收到 {mode}"
-                    )));
-                }
-            }
-            // 先全量校验再起任务：半个批次启动、半个批次报错是最难收拾的状态。
-            let mut normalized: Vec<Value> = Vec::with_capacity(requests.len());
-            for (index, entry) in requests.iter().enumerate() {
-                let user_request = entry
-                    .get("userRequest")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        ToolError::invalid_params(format!(
-                            "chapter.batch: requests[{index}].userRequest 必须是非空字符串"
-                        ))
-                    })?;
-                let mut item = json!({ "userRequest": user_request });
-                if let Some(n) = optional_positive_int(entry, "chapter.batch", "chapterNumber")? {
-                    item["chapterNumber"] = json!(n);
-                }
-                let mode = entry
-                    .get("workflowMode")
-                    .and_then(|v| v.as_str())
-                    .or(default_mode);
-                if let Some(mode) = mode {
-                    if !matches!(mode, "fast" | "standard" | "strict") {
-                        return Err(ToolError::invalid_params(format!(
-                            "chapter.batch: requests[{index}].workflowMode 只接受 fast / standard / strict，收到 {mode}"
-                        )));
-                    }
-                    item["workflowMode"] = json!(mode);
-                }
-                normalized.push(item);
-            }
-
+            let normalized = parse_chapter_batch_requests(args)?;
             let started = ctx
                 .bridge_query(
                     StateQuery::new("pipeline-start-batch")
@@ -489,6 +487,36 @@ pub(super) fn resolve_controlled_export_path(
     Ok(candidate)
 }
 
+/// 将 `canon_export_project` 结果映射为 MCP 输出：
+/// 当 `result.success == false`（如导出被取消或底层写盘失败）时，必须返回 `ToolError`
+/// （对应 MCP `isError: true`），严禁伪报成功或返回不存在的 `zipPath`。
+pub(super) fn format_export_run_result(
+    output: &str,
+    result: crate::canon::export::CanonExportResult,
+) -> Result<Value, ToolError> {
+    if !result.success {
+        let reason = result
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("导出已取消或未成功完成");
+        return Err(ToolError::internal(format!(
+            "export.run 导出失败: {reason}"
+        )));
+    }
+    Ok(json!({
+        "success": true,
+        "zipPath": output,
+        "fileCount": result.file_count,
+        "totalSize": result.total_size,
+        "checksumSha256": result.checksum_sha256,
+        "sidecarPath": result.sidecar_path,
+        "warnings": result.warnings,
+        "error": result.error,
+    }))
+}
+
 /// `export.run` —— 导出项目备份包（zip + SHA-256 旁挂）。
 ///
 /// 在 Rust 侧直接调既有 `canon_export_project` 命令：它自己会过 `agent_gate` 并在失败
@@ -567,16 +595,100 @@ impl crate::mcp_server::registry::McpTool for ExportRunTool {
             let result = crate::canon::export::canon_export_project(app, request)
                 .await
                 .map_err(ToolError::internal)?;
-            Ok(json!({
-                "success": result.success,
-                "zipPath": output,
-                "fileCount": result.file_count,
-                "totalSize": result.total_size,
-                "checksumSha256": result.checksum_sha256,
-                "sidecarPath": result.sidecar_path,
-                "warnings": result.warnings,
-                "error": result.error,
-            }))
+            format_export_run_result(&output, result)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canon::export::CanonExportResult;
+    use crate::mcp_server::protocol::{INTERNAL_ERROR, INVALID_PARAMS};
+
+    #[test]
+    fn def_w2_061_chapter_batch_rejects_non_string_workflow_mode() {
+        for bad in [
+            json!(123),
+            json!(true),
+            json!(["strict"]),
+            json!({"m": "fast"}),
+        ] {
+            let top_err = parse_chapter_batch_requests(&json!({
+                "requests": [{ "userRequest": "write ch1" }],
+                "workflowMode": bad,
+            }))
+            .expect_err("non-string top-level workflowMode must fail");
+            assert_eq!(top_err.code, INVALID_PARAMS);
+
+            let item_err = parse_chapter_batch_requests(&json!({
+                "requests": [{ "userRequest": "write ch1", "workflowMode": bad }],
+            }))
+            .expect_err("non-string item workflowMode must fail");
+            assert_eq!(item_err.code, INVALID_PARAMS);
+        }
+
+        // Absent or explicit null falls back cleanly to default.
+        let ok_null = parse_chapter_batch_requests(&json!({
+            "requests": [{ "userRequest": "write ch1", "workflowMode": null }],
+            "workflowMode": null,
+        }))
+        .expect("null workflowMode falls back to default");
+        assert_eq!(ok_null.len(), 1);
+        assert!(ok_null[0].get("workflowMode").is_none());
+
+        let inherited = parse_chapter_batch_requests(&json!({
+            "requests": [{ "userRequest": "write ch1", "workflowMode": null }],
+            "workflowMode": "strict",
+        }))
+        .expect("null item workflowMode inherits top-level default");
+        assert_eq!(inherited[0]["workflowMode"], json!("strict"));
+    }
+
+    #[test]
+    fn def_w2_062_export_run_returns_error_when_export_not_successful() {
+        let cancelled = CanonExportResult {
+            success: false,
+            warnings: vec![],
+            file_count: 0,
+            total_size: 0,
+            checksum_sha256: None,
+            sidecar_path: None,
+            error: Some("用户取消导出".to_string()),
+        };
+        let err = format_export_run_result("/proj/backups/exports/missing.zip", cancelled)
+            .expect_err("cancelled export must return ToolError (isError=true)");
+        assert_eq!(err.code, INTERNAL_ERROR);
+        assert!(err.message.contains("用户取消导出"), "{}", err.message);
+
+        let unknown_fail = CanonExportResult {
+            success: false,
+            warnings: vec![],
+            file_count: 0,
+            total_size: 0,
+            checksum_sha256: None,
+            sidecar_path: None,
+            error: None,
+        };
+        let fallback_err =
+            format_export_run_result("/proj/backups/exports/missing.zip", unknown_fail)
+                .expect_err("failed export without message must still return ToolError");
+        assert_eq!(fallback_err.code, INTERNAL_ERROR);
+        assert!(fallback_err.message.contains("导出已取消或未成功完成"));
+
+        let ok_res = CanonExportResult {
+            success: true,
+            warnings: vec!["w1".to_string()],
+            file_count: 4,
+            total_size: 1024,
+            checksum_sha256: Some("abc".to_string()),
+            sidecar_path: Some("/proj/backups/exports/ok.zip.sha256".to_string()),
+            error: None,
+        };
+        let payload = format_export_run_result("/proj/backups/exports/ok.zip", ok_res)
+            .expect("successful export returns payload");
+        assert_eq!(payload["success"], json!(true));
+        assert_eq!(payload["zipPath"], json!("/proj/backups/exports/ok.zip"));
+        assert_eq!(payload["fileCount"], json!(4));
     }
 }

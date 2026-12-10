@@ -84,14 +84,26 @@ function pathMatchesExcludedDir(path: string, excludedDir: string): boolean {
   return normalized.split("/").some((part) => part === dir)
 }
 
+/**
+ * DEF-W2-073: 路径段级隐藏判定，与 Rust `file_sync_watch.rs` 及 `fs.rs` 保持一致。
+ * 拆分 `/` 与 `\` 后，任意目录或文件名段以 `.` 开头即判定为隐藏路径。
+ */
+export function hasHiddenPathSegment(path: string): boolean {
+  const normalized = normalizePath(path)
+  if (!normalized) return false
+  return normalized
+    .split("/")
+    .filter(Boolean)
+    .some((segment) => segment.startsWith("."))
+}
+
 export function isPathAllowedBySourceWatch(path: string, config: SourceWatchConfig): boolean {
   const cfg = normalizeSourceWatchConfig(config)
   const normalized = normalizePath(path)
   const parts = normalized.split("/").filter(Boolean)
+  if (parts.length === 0 || hasHiddenPathSegment(normalized)) return false
   if (cfg.excludeDirs.some((dir) => pathMatchesExcludedDir(normalized, dir))) return false
   if (cfg.excludeGlobs.some((pattern) => matchesGlob(normalized, pattern))) return false
-  const name = parts[parts.length - 1] ?? ""
-  if (!name || name.startsWith(".")) return false
   const ext = getSourceWatchExtension(normalized)
   if (ext && cfg.excludeExtensions.includes(ext)) return false
   if (cfg.includeExtensions.length > 0 && (!ext || !cfg.includeExtensions.includes(ext))) {

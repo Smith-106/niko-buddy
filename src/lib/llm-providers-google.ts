@@ -1,7 +1,32 @@
 import { applyJsonSchemaOverride } from "./llm-schema-adapter"
 import type { ChatMessage, ContentBlock, RequestOverrides, StreamUsage } from "./llm-providers-shared"
 import { sanitizeToolSchema } from "./llm-providers-shared"
+import { extractSseErrorEvent, parseSseDataPayload } from "./llm-stream-parsers"
 import { logger, toErrorMessage } from "@/lib/utils"
+
+/**
+ * DEF-W2-043: 解析 Gemini SSE 行内错误帧（如 `{"error":{"code":503,"status":"UNAVAILABLE","message":"..."}}`
+ * 或数组包裹 `[{"error":...}]`），供独立调用方与流式消费层复用。
+ */
+export function extractGoogleSseError(
+  line: string,
+  preParsed?: unknown,
+  sseEventType?: string,
+): string | null {
+  if (preParsed !== undefined) {
+    return extractSseErrorEvent(preParsed, sseEventType)
+  }
+  const sse = parseSseDataPayload(line)
+  if (!sse.ok) {
+    if (!sse.skipped) {
+      logger.warn("llm-providers-google", "failed to parse Google SSE error line JSON", {
+        error: toErrorMessage(sse.error),
+      })
+    }
+    return null
+  }
+  return extractSseErrorEvent(sse.value, sseEventType)
+}
 
 export function parseGoogleLine(line: string, preParsed?: unknown): string | null {
   let parsed: {
@@ -12,16 +37,16 @@ export function parseGoogleLine(line: string, preParsed?: unknown): string | nul
   if (preParsed !== undefined) {
     parsed = preParsed as typeof parsed
   } else {
-    if (!line.startsWith("data: ")) return null
-    const data = line.slice(6).trim()
-    try {
-      parsed = JSON.parse(data) as typeof parsed
-    } catch (err) {
-      logger.warn("llm-providers-google", "failed to parse Google SSE line JSON", {
-        error: toErrorMessage(err),
-      })
+    const sse = parseSseDataPayload(line)
+    if (!sse.ok) {
+      if (!sse.skipped) {
+        logger.warn("llm-providers-google", "failed to parse Google SSE line JSON", {
+          error: toErrorMessage(sse.error),
+        })
+      }
       return null
     }
+    parsed = sse.value as typeof parsed
   }
   const parts = parsed?.candidates?.[0]?.content?.parts
   if (!parts || parts.length === 0) return null
@@ -46,16 +71,16 @@ export function extractGoogleUsage(line: string, preParsed?: unknown): StreamUsa
   if (preParsed !== undefined) {
     parsed = preParsed as typeof parsed
   } else {
-    if (!line.startsWith("data: ")) return null
-    const data = line.slice(6).trim()
-    try {
-      parsed = JSON.parse(data) as typeof parsed
-    } catch (err) {
-      logger.warn("llm-providers-google", "failed to parse Google SSE usage JSON", {
-        error: toErrorMessage(err),
-      })
+    const sse = parseSseDataPayload(line)
+    if (!sse.ok) {
+      if (!sse.skipped) {
+        logger.warn("llm-providers-google", "failed to parse Google SSE usage JSON", {
+          error: toErrorMessage(sse.error),
+        })
+      }
       return null
     }
+    parsed = sse.value as typeof parsed
   }
   if (parsed?.usageMetadata) {
     const cached = parsed.usageMetadata.cachedContentTokenCount

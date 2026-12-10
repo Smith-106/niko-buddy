@@ -384,35 +384,6 @@ fn has_unsafe_encoded_path_tokens(raw: &str) -> bool {
     false
 }
 
-fn is_windows_reserved_segment(seg: &str) -> bool {
-    let stem = seg.split('.').next().unwrap_or(seg).to_ascii_lowercase();
-    matches!(
-        stem.as_str(),
-        "con"
-            | "prn"
-            | "aux"
-            | "nul"
-            | "com1"
-            | "com2"
-            | "com3"
-            | "com4"
-            | "com5"
-            | "com6"
-            | "com7"
-            | "com8"
-            | "com9"
-            | "lpt1"
-            | "lpt2"
-            | "lpt3"
-            | "lpt4"
-            | "lpt5"
-            | "lpt6"
-            | "lpt7"
-            | "lpt8"
-            | "lpt9"
-    )
-}
-
 fn validate_safe_simulation_relative_path<'a>(
     raw: &'a str,
     tool: &str,
@@ -451,11 +422,19 @@ fn validate_safe_simulation_relative_path<'a>(
 
     let mut last_seg = "";
     for seg in raw.split('/') {
+        // 统一复用 `agent_gate_policy::is_windows_reserved_device_name` 单一真源，
+        // 同时裁剪首段尾随空白与点号，阻断 `"CON .md"` / `"NUL .json"` 等绕过。
+        let first_dot_stem = seg
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
         if seg.is_empty()
             || seg == "."
             || seg == ".."
             || seg.starts_with('.')
-            || is_windows_reserved_segment(seg)
+            || crate::agent_gate_policy::is_windows_reserved_device_name(seg)
+            || crate::agent_gate_policy::is_windows_reserved_device_name(first_dot_stem)
         {
             return Err(ToolError::invalid_params(format!(
                 "{tool}: `{field}` 包含非法路径段 `{seg}`"
@@ -647,5 +626,49 @@ impl crate::mcp_server::registry::McpTool for DeductionReadTool {
             let query = build_deduction_read_query(args)?;
             ctx.bridge_query(query).await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp_server::protocol::INVALID_PARAMS;
+
+    #[test]
+    fn def_w2_077_simulation_path_rejects_windows_reserved_names_with_trailing_spaces() {
+        for bad in [
+            "CON .md",
+            "nul .json",
+            "frameworks/PRN .md",
+            "results/AUX   .json",
+            "exports/COM1 .md",
+            "interviews/LPT9.md",
+            "CON.md",
+        ] {
+            let err = validate_safe_simulation_relative_path(bad, "deduction.read", "relativePath")
+                .expect_err(&format!(
+                    "expected Windows reserved segment `{bad}` to be rejected"
+                ));
+            assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
+        }
+
+        assert_eq!(
+            validate_safe_simulation_relative_path(
+                "frameworks/console-plan.md",
+                "deduction.read",
+                "relativePath"
+            )
+            .expect("normal md ok"),
+            "frameworks/console-plan.md"
+        );
+        assert_eq!(
+            validate_safe_simulation_relative_path(
+                "results/outcome.json",
+                "deduction.read",
+                "relativePath"
+            )
+            .expect("normal json ok"),
+            "results/outcome.json"
+        );
     }
 }

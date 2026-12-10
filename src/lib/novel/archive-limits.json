@@ -1,0 +1,7 @@
+{
+  "maxBase64FileBytes": 134217728,
+  "maxArchiveInputBytes": 134217728,
+  "maxArchiveUncompressedBytes": 268435456,
+  "maxArchiveTextEntryBytes": 33554432,
+  "maxArchiveEntryCount": 4096
+}

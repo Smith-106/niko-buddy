@@ -184,7 +184,84 @@ pub(crate) fn parse_acp_help_supported(success: bool, stdout: &str, stderr: &str
         || combined.contains("process-per-session")
 }
 
-async fn probe_agy_acp_supported(path: &Path) -> bool {
+fn first_diagnostic_line(stdout: &str, stderr: &str) -> Option<String> {
+    let raw = stderr
+        .lines()
+        .chain(stdout.lines())
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let mut summary: String = raw.chars().take(160).collect();
+    if raw.chars().count() > 160 {
+        summary.push_str("...");
+    }
+    Some(summary)
+}
+
+/// Evaluate `agy acp --help` execution output and return `(acp_supported, diagnostic_error)`.
+pub(crate) fn evaluate_acp_probe_output(
+    success: bool,
+    status_desc: &str,
+    stdout: &str,
+    stderr: &str,
+) -> (bool, Option<String>) {
+    if parse_acp_help_supported(success, stdout, stderr) {
+        return (true, None);
+    }
+    if !success {
+        let msg = match first_diagnostic_line(stdout, stderr) {
+            Some(detail) => format!("`agy acp --help` exited with {status_desc}: {detail}"),
+            None => format!("`agy acp --help` exited with {status_desc}"),
+        };
+        return (false, Some(msg));
+    }
+    if stdout.trim().is_empty() && stderr.trim().is_empty() {
+        return (
+            false,
+            Some("`agy acp --help` produced empty output".to_string()),
+        );
+    }
+    let msg = match first_diagnostic_line(stdout, stderr) {
+        Some(detail) => {
+            format!("`agy acp --help` did not advertise official ACP support ({detail})")
+        }
+        None => "`agy acp --help` did not advertise official ACP support".to_string(),
+    };
+    (false, Some(msg))
+}
+
+fn classify_acp_probe_result(
+    result: Result<std::io::Result<std::process::Output>, tokio::time::error::Elapsed>,
+    timeout: Duration,
+) -> (bool, Option<String>) {
+    match result {
+        Ok(Ok(out)) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            evaluate_acp_probe_output(
+                out.status.success(),
+                &out.status.to_string(),
+                &stdout,
+                &stderr,
+            )
+        }
+        Ok(Err(e)) => (
+            false,
+            Some(format!("Failed to spawn `agy acp --help`: {e}")),
+        ),
+        Err(_) => (
+            false,
+            Some(format!(
+                "`agy acp --help` timed out after {}s",
+                timeout.as_secs()
+            )),
+        ),
+    }
+}
+
+async fn probe_agy_acp_supported_with_timeout(
+    path: &Path,
+    timeout: Duration,
+) -> (bool, Option<String>) {
     let mut cmd = Command::new(path);
     suppress_windows_console(&mut cmd);
     apply_local_cli_environment(&mut cmd);
@@ -192,19 +269,12 @@ async fn probe_agy_acp_supported(path: &Path) -> bool {
         cmd.env("PATH", path_env);
     }
     cmd.kill_on_drop(true);
-    let output = tokio::time::timeout(
-        Duration::from_secs(ACP_HELP_TIMEOUT_SECS),
-        cmd.args(["acp", "--help"]).output(),
-    )
-    .await;
-    match output {
-        Ok(Ok(out)) => {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            parse_acp_help_supported(out.status.success(), &stdout, &stderr)
-        }
-        Ok(Err(_)) | Err(_) => false,
-    }
+    let output = tokio::time::timeout(timeout, cmd.args(["acp", "--help"]).output()).await;
+    classify_acp_probe_result(output, timeout)
+}
+
+async fn probe_agy_acp_supported(path: &Path) -> (bool, Option<String>) {
+    probe_agy_acp_supported_with_timeout(path, Duration::from_secs(ACP_HELP_TIMEOUT_SECS)).await
 }
 
 pub async fn do_antigravity_cli_detect() -> Result<DetectResult, String> {
@@ -226,14 +296,14 @@ pub async fn do_antigravity_cli_detect() -> Result<DetectResult, String> {
     let path_str = path.to_string_lossy().to_string();
     match probe_agy_version(&path).await {
         Ok(version) => {
-            let acp_supported = probe_agy_acp_supported(&path).await;
+            let (acp_supported, acp_error) = probe_agy_acp_supported(&path).await;
             Ok(DetectResult {
                 installed: true,
                 version,
                 path: Some(path_str),
                 fallback_path: None,
                 model: None,
-                error: None,
+                error: acp_error,
                 acp_supported,
             })
         }
@@ -323,5 +393,62 @@ mod tests {
             "Usage: agy [command]\nCommands:\n  login\n  status\n  pacp-helper",
             ""
         ));
+    }
+
+    #[test]
+    fn def_w2_078_evaluate_acp_probe_output_preserves_diagnostics() {
+        let (ok, err) = evaluate_acp_probe_output(
+            true,
+            "exit code: 0",
+            "Usage: agy acp [options]\n  --process-per-session",
+            "",
+        );
+        assert!(ok);
+        assert!(err.is_none());
+
+        let (ok, err) = evaluate_acp_probe_output(false, "exit code: 2", "", "unknown flag --help");
+        assert!(!ok);
+        let msg = err.expect("non-zero exit should report diagnostic error");
+        assert!(msg.contains("exit code: 2"), "{msg}");
+        assert!(msg.contains("unknown flag --help"), "{msg}");
+
+        let (ok, err) = evaluate_acp_probe_output(true, "exit code: 0", "   \n", "");
+        assert!(!ok);
+        let msg = err.expect("empty output should report diagnostic error");
+        assert!(msg.contains("empty output"), "{msg}");
+
+        let (ok, err) =
+            evaluate_acp_probe_output(true, "exit code: 0", "Error: unknown command 'acp'", "");
+        assert!(!ok);
+        let msg = err.expect("unsupported output should report diagnostic error");
+        assert!(
+            msg.contains("did not advertise official ACP support"),
+            "{msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn def_w2_078_probe_acp_reports_spawn_error_and_timeout() {
+        let missing_bin =
+            std::env::temp_dir().join(format!("niko-missing-agy-{}", uuid::Uuid::new_v4()));
+        let (supported, err) =
+            probe_agy_acp_supported_with_timeout(&missing_bin, Duration::from_secs(2)).await;
+        assert!(!supported);
+        let spawn_msg = err.expect("spawn failure must carry diagnostic error");
+        assert!(
+            spawn_msg.contains("Failed to spawn `agy acp --help`"),
+            "{spawn_msg}"
+        );
+
+        let elapsed = tokio::time::timeout(
+            Duration::from_millis(1),
+            std::future::pending::<std::io::Result<std::process::Output>>(),
+        )
+        .await;
+        let (supported_to, timeout_err) =
+            classify_acp_probe_result(elapsed, Duration::from_secs(10));
+        assert!(!supported_to);
+        let timeout_msg = timeout_err.expect("timeout must carry diagnostic error");
+        assert!(timeout_msg.contains("timed out after 10s"), "{timeout_msg}");
     }
 }

@@ -18,28 +18,28 @@ use std::io::Read as IoRead;
 use calamine::{open_workbook_auto, Data, Reader};
 
 use super::fs_archive::{
-    decode_html_entities, epub_find_opf_path, epub_sorted_content_paths, epub_spine_order,
-    extract_docx_markdown, extract_odf_text, extract_pptx_markdown, extract_xhtml_text,
-    read_zip_file_with_budget, resolve_opf_relative, MAX_ZIP_TEXT_ENTRY_BYTES,
+    archive_limits, decode_html_entities, epub_find_opf_path, epub_sorted_content_paths,
+    epub_spine_order, extract_docx_markdown, extract_odf_text, extract_pptx_markdown,
+    extract_xhtml_text, read_zip_file_with_budget, resolve_opf_relative,
 };
 
-/// Office / EPUB / legacy-doc 源文件体积硬上限（128 MiB），防止读取超大文件导致 OOM。
+/// Office / EPUB / legacy-doc 源文件体积硬上限（128 MiB），与 `archive-limits.json` 对齐。
 pub(crate) const MAX_OFFICE_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
-/// EPUB / Office ZIP extraction safety limits (zip-bomb defense).
-///  - `EXTRACT_MAX_ENTRIES`: hard cap on the number of archive entries.
+/// EPUB / Office ZIP extraction safety limits (zip-bomb defense, unified with `archive-limits.json`).
+///  - `EXTRACT_MAX_ENTRIES`: hard cap on the number of archive entries (4096).
 ///  - `EXTRACT_MAX_TOTAL_SIZE`: hard cap on the *sum of uncompressed* entry
-///    sizes (a real ebook rarely exceeds a few MB; 512 MiB is very generous
-///    for a legit title while still bounding decompression work).
+///    sizes (256 MiB, aligned across `fs_office.rs`, `fs_archive.rs`, and `chapter-import.ts`).
 pub(crate) const EXTRACT_MAX_ENTRIES: usize = 4096;
-pub(crate) const EXTRACT_MAX_TOTAL_SIZE: u64 = 512 * 1024 * 1024;
+pub(crate) const EXTRACT_MAX_TOTAL_SIZE: u64 = 256 * 1024 * 1024;
 
 fn check_office_file_size_limit(path: &str, label: &str) -> Result<u64, String> {
+    let max_input = archive_limits().max_archive_input_bytes;
     let meta =
         fs::metadata(path).map_err(|e| format!("Failed to inspect {label} '{path}': {e}"))?;
-    if meta.len() > MAX_OFFICE_FILE_BYTES {
+    if meta.len() > max_input {
         return Err(format!(
-            "{label} '{path}' rejected: file size {} bytes exceeds limit {MAX_OFFICE_FILE_BYTES}",
+            "{label} '{path}' rejected: file size {} bytes exceeds limit {max_input}",
             meta.len()
         ));
     }
@@ -51,7 +51,12 @@ fn validate_zip_archive_limits(
     path: &str,
     label: &str,
 ) -> Result<(), String> {
-    validate_zip_archive_limits_with_cap(archive, path, label, EXTRACT_MAX_TOTAL_SIZE)
+    validate_zip_archive_limits_with_cap(
+        archive,
+        path,
+        label,
+        archive_limits().max_archive_uncompressed_bytes,
+    )
 }
 
 fn validate_zip_archive_limits_with_cap<R: std::io::Read + std::io::Seek>(
@@ -60,10 +65,11 @@ fn validate_zip_archive_limits_with_cap<R: std::io::Read + std::io::Seek>(
     label: &str,
     max_total_size: u64,
 ) -> Result<(), String> {
+    let max_entries = archive_limits().max_archive_entry_count;
     let entry_count = archive.len();
-    if entry_count > EXTRACT_MAX_ENTRIES {
+    if entry_count > max_entries {
         return Err(format!(
-            "{label} '{path}' rejected: {entry_count} entries exceeds limit {EXTRACT_MAX_ENTRIES}"
+            "{label} '{path}' rejected: {entry_count} entries exceeds limit {max_entries}"
         ));
     }
     // 1) 快速预检：校验 header 声明的未压缩字节总和
@@ -149,12 +155,13 @@ pub(crate) fn extract_legacy_doc_text(path: &str) -> Result<String, String> {
 
 pub(crate) fn read_legacy_doc_payload(path: &str) -> Result<Vec<u8>, String> {
     check_office_file_size_limit(path, "Legacy .doc")?;
+    let max_input = archive_limits().max_archive_input_bytes;
     let mut payload = Vec::new();
 
     if let Ok(mut compound) = cfb::open(path) {
         for stream_name in ["WordDocument", "0Table", "1Table"] {
             if let Ok(stream) = compound.open_stream(stream_name) {
-                let remaining = MAX_OFFICE_FILE_BYTES.saturating_sub(payload.len() as u64);
+                let remaining = max_input.saturating_sub(payload.len() as u64);
                 let mut bytes = Vec::new();
                 stream
                     .take(remaining.saturating_add(1))
@@ -162,7 +169,7 @@ pub(crate) fn read_legacy_doc_payload(path: &str) -> Result<Vec<u8>, String> {
                     .map_err(|e| format!("Failed to read .doc stream '{}': {}", stream_name, e))?;
                 if (bytes.len() as u64) > remaining {
                     return Err(format!(
-                        "Legacy .doc '{}' rejected: stream payload exceeds limit {MAX_OFFICE_FILE_BYTES}",
+                        "Legacy .doc '{}' rejected: stream payload exceeds limit {max_input}",
                         path
                     ));
                 }
@@ -407,85 +414,128 @@ pub(crate) fn extract_docx_with_library(path: &str) -> Result<String, String> {
     }
 }
 
+fn worksheet_range_to_rows(range: &calamine::Range<Data>) -> Vec<Vec<String>> {
+    if range.is_empty() {
+        return Vec::new();
+    }
+    range
+        .rows()
+        .map(|row| {
+            row.iter()
+                .map(|cell| match cell {
+                    Data::Empty => String::new(),
+                    Data::String(s) => s.clone(),
+                    Data::Float(f) => {
+                        if *f == (*f as i64) as f64 {
+                            format!("{}", *f as i64)
+                        } else {
+                            format!("{:.2}", f)
+                        }
+                    }
+                    Data::Int(i) => i.to_string(),
+                    Data::Bool(b) => b.to_string(),
+                    Data::DateTime(dt) => format!("{}", dt),
+                    Data::DateTimeIso(s) => s.clone(),
+                    Data::DurationIso(s) => s.clone(),
+                    Data::Error(e) => format!("ERR:{:?}", e),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Pure spreadsheet renderer that surfaces worksheet parse errors instead of silently skipping them:
+/// - Logs `log::warn!` and records every failing sheet;
+/// - Returns `Err(...)` if all sheets fail (or zero data was extracted while at least one sheet failed);
+/// - Appends an explicit warning footer when some sheets succeeded and others failed.
+fn render_spreadsheet_sheets<F>(
+    path: &str,
+    sheet_names: &[String],
+    mut read_sheet: F,
+) -> Result<String, String>
+where
+    F: FnMut(&str) -> Result<Vec<Vec<String>>, String>,
+{
+    let mut result = String::new();
+    let mut failed_sheets: Vec<String> = Vec::new();
+
+    for sheet_name in sheet_names {
+        let rows = match read_sheet(sheet_name) {
+            Ok(rows) => rows,
+            Err(err) => {
+                log::warn!(
+                    "[fs_office] failed to parse worksheet '{}' in '{}': {}",
+                    sheet_name,
+                    path,
+                    err
+                );
+                failed_sheets.push(format!("{sheet_name}: {err}"));
+                continue;
+            }
+        };
+
+        let max_cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+        if rows.is_empty() || max_cols == 0 {
+            continue;
+        }
+
+        if sheet_names.len() > 1 {
+            result.push_str(&format!("## {}\n\n", sheet_name));
+        }
+
+        for (i, row) in rows.iter().enumerate() {
+            let mut padded = row.clone();
+            padded.resize(max_cols, String::new());
+            // Escape pipe characters in cell values
+            let escaped: Vec<String> = padded.iter().map(|c| c.replace('|', "\\|")).collect();
+            result.push_str("| ");
+            result.push_str(&escaped.join(" | "));
+            result.push_str(" |\n");
+
+            if i == 0 {
+                result.push('|');
+                for _ in 0..max_cols {
+                    result.push_str(" --- |");
+                }
+                result.push('\n');
+            }
+        }
+        result.push('\n');
+    }
+
+    if result.trim().is_empty() {
+        if !failed_sheets.is_empty() {
+            return Err(format!(
+                "Failed to extract data from spreadsheet '{}': {} worksheet(s) failed to parse ({})",
+                path,
+                failed_sheets.len(),
+                failed_sheets.join("; ")
+            ));
+        }
+        return Ok("[Could not extract data from spreadsheet]".to_string());
+    }
+
+    if !failed_sheets.is_empty() {
+        result.push_str(&format!(
+            "[Warning: skipped {} corrupted/unreadable worksheet(s): {}]\n",
+            failed_sheets.len(),
+            failed_sheets.join("; ")
+        ));
+    }
+    Ok(result)
+}
+
 /// Extract spreadsheet to Markdown using calamine (supports xlsx, xls, ods).
 pub(crate) fn extract_spreadsheet(path: &str) -> Result<String, String> {
     let mut workbook = open_workbook_auto(path)
         .map_err(|e| format!("Failed to open spreadsheet '{}': {}", path, e))?;
-
-    let mut result = String::new();
     let sheet_names = workbook.sheet_names().to_vec();
-
-    for sheet_name in &sheet_names {
-        if let Ok(range) = workbook.worksheet_range(sheet_name) {
-            if range.is_empty() {
-                continue;
-            }
-
-            if sheet_names.len() > 1 {
-                result.push_str(&format!("## {}\n\n", sheet_name));
-            }
-
-            let mut rows: Vec<Vec<String>> = Vec::new();
-            let mut max_cols = 0;
-
-            for row in range.rows() {
-                let cells: Vec<String> = row
-                    .iter()
-                    .map(|cell| match cell {
-                        Data::Empty => String::new(),
-                        Data::String(s) => s.clone(),
-                        Data::Float(f) => {
-                            if *f == (*f as i64) as f64 {
-                                format!("{}", *f as i64)
-                            } else {
-                                format!("{:.2}", f)
-                            }
-                        }
-                        Data::Int(i) => i.to_string(),
-                        Data::Bool(b) => b.to_string(),
-                        Data::DateTime(dt) => format!("{}", dt),
-                        Data::DateTimeIso(s) => s.clone(),
-                        Data::DurationIso(s) => s.clone(),
-                        Data::Error(e) => format!("ERR:{:?}", e),
-                    })
-                    .collect();
-                if cells.len() > max_cols {
-                    max_cols = cells.len();
-                }
-                rows.push(cells);
-            }
-
-            // Skip empty sheets
-            if rows.is_empty() || max_cols == 0 {
-                continue;
-            }
-
-            for (i, row) in rows.iter().enumerate() {
-                let mut padded = row.clone();
-                padded.resize(max_cols, String::new());
-                // Escape pipe characters in cell values
-                let escaped: Vec<String> = padded.iter().map(|c| c.replace('|', "\\|")).collect();
-                result.push_str("| ");
-                result.push_str(&escaped.join(" | "));
-                result.push_str(" |\n");
-
-                if i == 0 {
-                    result.push('|');
-                    for _ in 0..max_cols {
-                        result.push_str(" --- |");
-                    }
-                    result.push('\n');
-                }
-            }
-            result.push('\n');
-        }
-    }
-
-    if result.trim().is_empty() {
-        Ok("[Could not extract data from spreadsheet]".to_string())
-    } else {
-        Ok(result)
-    }
+    render_spreadsheet_sheets(path, &sheet_names, |sheet_name| {
+        workbook
+            .worksheet_range(sheet_name)
+            .map(|range| worksheet_range_to_rows(&range))
+            .map_err(|e| e.to_string())
+    })
 }
 
 // HTML extraction helpers (`extract_html_file` / `strip_html_script_style`)
@@ -513,15 +563,16 @@ pub(crate) fn extract_epub_text(path: &str) -> Result<String, String> {
     validate_zip_archive_limits(&mut archive, path, "EPUB")?;
 
     // 共享实际流式解压总字节预算，防止恶意 ZIP 伪造 header uncompressed size 绕过。
+    let limits = archive_limits();
     let mut total_unpacked: u64 = 0;
 
     // Locate the OPF via META-INF/container.xml.
     let container_xml = read_zip_file_with_budget(
         &mut archive,
         "META-INF/container.xml",
-        MAX_ZIP_TEXT_ENTRY_BYTES,
+        limits.max_archive_text_entry_bytes,
         &mut total_unpacked,
-        EXTRACT_MAX_TOTAL_SIZE,
+        limits.max_archive_uncompressed_bytes,
     )?
     .ok_or_else(|| format!("EPUB '{path}': missing META-INF/container.xml"))?;
     let opf_path = epub_find_opf_path(&container_xml)
@@ -529,9 +580,9 @@ pub(crate) fn extract_epub_text(path: &str) -> Result<String, String> {
     let opf_xml = read_zip_file_with_budget(
         &mut archive,
         &opf_path,
-        MAX_ZIP_TEXT_ENTRY_BYTES,
+        limits.max_archive_text_entry_bytes,
         &mut total_unpacked,
-        EXTRACT_MAX_TOTAL_SIZE,
+        limits.max_archive_uncompressed_bytes,
     )?
     .ok_or_else(|| format!("EPUB '{path}': OPF '{opf_path}' not found"))?;
 
@@ -551,9 +602,9 @@ pub(crate) fn extract_epub_text(path: &str) -> Result<String, String> {
         if let Some(content) = read_zip_file_with_budget(
             &mut archive,
             doc,
-            MAX_ZIP_TEXT_ENTRY_BYTES,
+            limits.max_archive_text_entry_bytes,
             &mut total_unpacked,
-            EXTRACT_MAX_TOTAL_SIZE,
+            limits.max_archive_uncompressed_bytes,
         )? {
             let text = decode_html_entities(&extract_xhtml_text(&content));
             let trimmed = text.trim();
@@ -655,5 +706,51 @@ mod tests {
                 || err.contains("larger than its declared uncompressed size"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn def_w2_067_extract_spreadsheet_errors_when_all_sheets_fail() {
+        let sheets = vec!["Sheet1".to_string(), "Sheet2".to_string()];
+        let err = render_spreadsheet_sheets("corrupt.xlsx", &sheets, |name| {
+            Err(format!("xml parse error in {name}"))
+        })
+        .expect_err("all corrupted sheets must return Err instead of Ok placeholder");
+        assert!(err.contains("2 worksheet(s) failed to parse"), "{err}");
+        assert!(err.contains("Sheet1"), "{err}");
+        assert!(err.contains("Sheet2"), "{err}");
+    }
+
+    #[test]
+    fn def_w2_067_extract_spreadsheet_warns_on_partial_sheet_failure() {
+        let sheets = vec!["Good".to_string(), "Broken".to_string()];
+        let out = render_spreadsheet_sheets("partial.xlsx", &sheets, |name| {
+            if name == "Good" {
+                Ok(vec![
+                    vec!["Name".to_string(), "Role".to_string()],
+                    vec!["Lin".to_string(), "Lead".to_string()],
+                ])
+            } else {
+                Err("malformed cell stream".to_string())
+            }
+        })
+        .expect("partial failure preserves healthy sheet output with warning");
+        assert!(out.contains("## Good"), "{out}");
+        assert!(out.contains("| Lin | Lead |"), "{out}");
+        assert!(
+            out.contains("[Warning: skipped 1 corrupted/unreadable worksheet(s): Broken: malformed cell stream]"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn def_w2_074_fs_office_limits_align_with_shared_archive_limits_json() {
+        let limits = archive_limits();
+        assert_eq!(limits.max_archive_input_bytes, MAX_OFFICE_FILE_BYTES);
+        assert_eq!(limits.max_archive_entry_count, EXTRACT_MAX_ENTRIES);
+        assert_eq!(
+            limits.max_archive_uncompressed_bytes,
+            EXTRACT_MAX_TOTAL_SIZE
+        );
+        assert_eq!(EXTRACT_MAX_TOTAL_SIZE, 256 * 1024 * 1024);
     }
 }

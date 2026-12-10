@@ -13,14 +13,18 @@ import { parseChapterNumber } from "./chapter-meta"
 import { isBareChapterLabel, resolveChapterTitle } from "./chapter-typography"
 import { flattenMdFilesBase, invalidateChapterCache } from "./chapter-utils"
 import { runDocumentQualityGate, type DocumentQualityGateResult } from "./document-quality-gate"
+import archiveLimits from "./archive-limits.json"
 import type { FileNode } from "@/types/wiki"
 
 export const CHAPTER_IMPORT_EXTENSIONS = ["txt", "md", "mdx", "doc", "docx", "html", "htm", "epub"] as const
 
 const CHAPTER_IMPORT_EXTENSION_SET = new Set<string>(CHAPTER_IMPORT_EXTENSIONS)
 
-const EPUB_MAX_ENTRIES = 4096
-const EPUB_MAX_TOTAL_BYTES = 64 * 1024 * 1024
+export const ARCHIVE_LIMITS = archiveLimits
+const EPUB_MAX_INPUT_BYTES = archiveLimits.maxArchiveInputBytes
+const EPUB_MAX_ENTRIES = archiveLimits.maxArchiveEntryCount
+const EPUB_MAX_TOTAL_BYTES = archiveLimits.maxArchiveUncompressedBytes
+const EPUB_MAX_ENTRY_BYTES = archiveLimits.maxArchiveTextEntryBytes
 
 export interface ChapterImportCandidate {
   path: string
@@ -457,6 +461,9 @@ interface ZipEntryMeta {
 }
 
 function readZipCentralDirectory(bytes: Uint8Array): ZipEntryMeta[] {
+  if (bytes.byteLength > EPUB_MAX_INPUT_BYTES) {
+    throw new Error(`EPUB 源文件体积 ${bytes.byteLength} 超出安全上限 ${EPUB_MAX_INPUT_BYTES}`)
+  }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let eocdOffset = -1
   const minOffset = Math.max(0, bytes.length - 65557)
@@ -499,7 +506,11 @@ function readZipCentralDirectory(bytes: Uint8Array): ZipEntryMeta[] {
   return entries
 }
 
-async function readZipEntryText(bytes: Uint8Array, entry: ZipEntryMeta): Promise<string> {
+async function readZipEntryText(
+  bytes: Uint8Array,
+  entry: ZipEntryMeta,
+  budget?: { totalBytes: number },
+): Promise<string> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const off = entry.localHeaderOffset
   if (off + 30 > bytes.length || view.getUint32(off, true) !== 0x04034b50) {
@@ -510,10 +521,13 @@ async function readZipEntryText(bytes: Uint8Array, entry: ZipEntryMeta): Promise
   const dataStart = off + 30 + nameLen + extraLen
   const slice = bytes.subarray(dataStart, dataStart + entry.compressedSize)
 
+  let decodedBytes: Uint8Array
   if (entry.compression === 0) {
-    return new TextDecoder("utf-8").decode(slice)
-  }
-  if (entry.compression === 8) {
+    if (slice.byteLength > EPUB_MAX_ENTRY_BYTES) {
+      throw new Error(`EPUB 条目 '${entry.name}' 实际解压体积超限`)
+    }
+    decodedBytes = slice
+  } else if (entry.compression === 8) {
     if (typeof DecompressionStream === "undefined") {
       throw new Error("当前运行时不支持 deflate-raw 解压")
     }
@@ -521,12 +535,21 @@ async function readZipEntryText(bytes: Uint8Array, entry: ZipEntryMeta): Promise
     copy.set(slice)
     const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream("deflate-raw"))
     const outBuf = await new Response(stream).arrayBuffer()
-    if (outBuf.byteLength > EPUB_MAX_TOTAL_BYTES) {
+    if (outBuf.byteLength > EPUB_MAX_ENTRY_BYTES || outBuf.byteLength > EPUB_MAX_TOTAL_BYTES) {
       throw new Error(`EPUB 条目 '${entry.name}' 实际解压体积超限`)
     }
-    return new TextDecoder("utf-8").decode(new Uint8Array(outBuf))
+    decodedBytes = new Uint8Array(outBuf)
+  } else {
+    throw new Error(`不支持的 EPUB 压缩方式 (${entry.compression})`)
   }
-  throw new Error(`不支持的 EPUB 压缩方式 (${entry.compression})`)
+
+  if (budget) {
+    budget.totalBytes += decodedBytes.byteLength
+    if (budget.totalBytes > EPUB_MAX_TOTAL_BYTES) {
+      throw new Error(`EPUB 实际解压总体积超出安全上限 ${EPUB_MAX_TOTAL_BYTES}`)
+    }
+  }
+  return new TextDecoder("utf-8").decode(decodedBytes)
 }
 
 function resolveOpfRelativePath(opfPath: string, href: string): string {
@@ -571,15 +594,16 @@ function parseOpfSpinePaths(opfPath: string, opfXml: string): string[] {
 export async function extractEpubTextFromBytes(bytes: Uint8Array): Promise<string> {
   const entries = readZipCentralDirectory(bytes)
   const byName = new Map(entries.map((e) => [e.name, e]))
+  const budget = { totalBytes: 0 }
 
   const containerEntry = byName.get("META-INF/container.xml")
   let contentPaths: string[] = []
   if (containerEntry) {
-    const containerXml = await readZipEntryText(bytes, containerEntry)
+    const containerXml = await readZipEntryText(bytes, containerEntry, budget)
     const rootTag = containerXml.match(/<rootfile\b([^>]*?)>/i)?.[1] ?? ""
     const opfPath = extractXmlAttr(rootTag, "full-path")
     if (opfPath && byName.has(opfPath)) {
-      const opfXml = await readZipEntryText(bytes, byName.get(opfPath)!)
+      const opfXml = await readZipEntryText(bytes, byName.get(opfPath)!, budget)
       contentPaths = parseOpfSpinePaths(opfPath, opfXml)
     }
   }
@@ -594,7 +618,7 @@ export async function extractEpubTextFromBytes(bytes: Uint8Array): Promise<strin
   for (const docPath of contentPaths) {
     const entry = byName.get(docPath)
     if (!entry) continue
-    const xhtml = await readZipEntryText(bytes, entry)
+    const xhtml = await readZipEntryText(bytes, entry, budget)
     const plain = extractPlainTextFromHtml(xhtml)
     if (plain) pages.push(plain)
   }

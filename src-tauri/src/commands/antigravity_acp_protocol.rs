@@ -104,16 +104,32 @@ pub(crate) fn merge_loopback_no_proxy(existing: Option<&str>) -> String {
     entries.join(",")
 }
 
-/// Fail-closed spawn CWD resolver: only accepts an existing absolute directory,
-/// otherwise falls back to the dedicated app-owned CLI workspace directory.
+/// Fail-closed spawn CWD resolver:
+/// - When `cwd` is `None` or whitespace-only, uses the dedicated app-owned CLI workspace dir.
+/// - When `cwd` is explicitly provided (non-empty), strictly requires an existing absolute
+///   directory verified via `fs::symlink_metadata` and `fs::metadata`, returning `Err` on
+///   relative paths, missing paths, non-directories, or any I/O error (e.g. `EACCES`),
+///   never silently falling back to the global CLI workspace directory.
 pub(crate) fn resolve_spawn_cwd(cwd: Option<&str>) -> Result<PathBuf, String> {
-    if let Some(trimmed) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        let path = Path::new(trimmed);
-        if path.is_absolute() && path.is_dir() {
-            return Ok(path.to_path_buf());
-        }
+    let Some(trimmed) = cwd.map(str::trim).filter(|s| !s.is_empty()) else {
+        return ensure_cli_workspace_dir();
+    };
+    let path = Path::new(trimmed);
+    if !path.is_absolute() {
+        return Err(format!(
+            "Invalid ACP spawn working directory (must be an absolute path): {trimmed}"
+        ));
     }
-    ensure_cli_workspace_dir()
+    std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed to inspect ACP spawn working directory `{trimmed}`: {e}"))?;
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("Failed to access ACP spawn working directory `{trimmed}`: {e}"))?;
+    if !meta.is_dir() {
+        return Err(format!(
+            "Invalid ACP spawn working directory (path is not a directory): {trimmed}"
+        ));
+    }
+    Ok(path.to_path_buf())
 }
 
 /// Check whether an incoming `config_option_update` session id matches the active session.
@@ -823,4 +839,50 @@ pub(crate) fn build_permission_resolved_event(
         }
     }
     event
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn def_w2_032_resolve_spawn_cwd_rejects_explicit_invalid_paths() {
+        let workspace = ensure_cli_workspace_dir().expect("cli workspace dir");
+        assert_eq!(
+            resolve_spawn_cwd(None).expect("none uses default"),
+            workspace
+        );
+        assert_eq!(
+            resolve_spawn_cwd(Some("")).expect("empty uses default"),
+            workspace
+        );
+        assert_eq!(
+            resolve_spawn_cwd(Some("   \t  ")).expect("blank uses default"),
+            workspace
+        );
+
+        let rel_err = resolve_spawn_cwd(Some("relative/path")).expect_err("relative must fail");
+        assert!(rel_err.contains("absolute"), "{rel_err}");
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("niko-def-w2-032-proto-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let file_path = temp_dir.join("not-a-dir.txt");
+        std::fs::write(&file_path, b"hi").unwrap();
+        let missing_dir = temp_dir.join("missing");
+
+        assert_eq!(
+            resolve_spawn_cwd(Some(&temp_dir.to_string_lossy())).expect("valid dir ok"),
+            temp_dir
+        );
+        let file_err =
+            resolve_spawn_cwd(Some(&file_path.to_string_lossy())).expect_err("file path must fail");
+        assert!(file_err.contains("not a directory"), "{file_err}");
+
+        let missing_err = resolve_spawn_cwd(Some(&missing_dir.to_string_lossy()))
+            .expect_err("missing dir must fail");
+        assert!(missing_err.contains("Failed to inspect"), "{missing_err}");
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }

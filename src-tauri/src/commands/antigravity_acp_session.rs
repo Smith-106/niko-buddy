@@ -6,7 +6,7 @@
 //! (extracted from `antigravity_acp.rs` in Wave 4 Phase B).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -119,6 +119,19 @@ fn spawn_slot_stderr_task(
     });
 }
 
+/// Strictly parse optional `authMethods` from ACP `initialize` response.
+/// Absent or explicit `null` means no auth methods; any malformed non-null payload
+/// logs a warning and returns an explicit protocol error instead of silently dropping it.
+pub(crate) fn parse_init_auth_methods(init_res: &Value) -> Result<Vec<AcpAuthMethod>, String> {
+    match init_res.get("authMethods") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(raw) => serde_json::from_value::<Vec<AcpAuthMethod>>(raw.clone()).map_err(|e| {
+            log::warn!("[antigravity-acp] malformed `authMethods` in initialize response: {e}");
+            format!("Invalid ACP `initialize` response: malformed `authMethods`: {e}")
+        }),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn initialize_and_register_slot_connection(
     state: &AntigravityAcpState,
@@ -168,10 +181,15 @@ async fn initialize_and_register_slot_connection(
         .and_then(|v| v.get("version"))
         .and_then(Value::as_str)
         .map(String::from);
-    let auth_methods: Vec<AcpAuthMethod> = init_res
-        .get("authMethods")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
+    let auth_methods = match parse_init_auth_methods(&init_res) {
+        Ok(methods) => methods,
+        Err(err) => {
+            clear_exit_guard_if_epoch(&container.exit_guard, my_epoch);
+            let _ = child.start_kill();
+            tokio::task::yield_now().await;
+            return Err(redact_sensitive_text(&err));
+        }
+    };
     let parsed_caps = parse_agent_capabilities(&init_res);
 
     let mut guard = container.conn.lock().await;
@@ -309,6 +327,19 @@ pub(crate) async fn spawn_and_initialize_slot_connection(
     .await
 }
 
+/// Strictly resolve the spawn working directory for lazy secondary-slot connects.
+/// If `connect_cwd` is explicitly configured (non-empty), it MUST validate cleanly via
+/// `resolve_spawn_cwd` — never silently falling back to `fallback_cwd` or the global workspace.
+pub(crate) fn resolve_slot_spawn_cwd(
+    connect_cwd: Option<&str>,
+    fallback_cwd: &str,
+) -> Result<PathBuf, String> {
+    if let Some(configured) = connect_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        return resolve_spawn_cwd(Some(configured));
+    }
+    resolve_spawn_cwd(Some(fallback_cwd))
+}
+
 pub(crate) async fn ensure_slot_connected_for_session(
     app: &AppHandle,
     state: &AntigravityAcpState,
@@ -346,12 +377,7 @@ pub(crate) async fn ensure_slot_connected_for_session(
         return Err("Antigravity ACP is not connected".to_string());
     };
 
-    let preferred_cwd = cfg
-        .connect_cwd
-        .as_deref()
-        .filter(|p| Path::new(p).is_dir())
-        .unwrap_or(fallback_cwd);
-    let effective_cwd = resolve_spawn_cwd(Some(preferred_cwd))?;
+    let effective_cwd = resolve_slot_spawn_cwd(cfg.connect_cwd.as_deref(), fallback_cwd)?;
     spawn_and_initialize_slot_connection(
         app,
         state,
@@ -423,15 +449,21 @@ pub(crate) fn resolve_explicit_writer_slot(
 pub(crate) fn validate_session_workspace_cwd(cwd: &str) -> Result<String, String> {
     let trimmed_cwd = cwd.trim().to_string();
     let cwd_path = Path::new(&trimmed_cwd);
-    if !trimmed_cwd.is_empty() && cwd_path.is_absolute() {
-        crate::fs_scope::assert_path(cwd_path, crate::fs_scope::Access::Read)?;
-        if cwd_path.is_dir() {
-            return Ok(trimmed_cwd);
-        }
+    if trimmed_cwd.is_empty() || !cwd_path.is_absolute() {
+        return Err(format!(
+            "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd}"
+        ));
     }
-    Err(format!(
-        "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd}"
-    ))
+    crate::fs_scope::assert_path(cwd_path, crate::fs_scope::Access::Read)?;
+    let meta = std::fs::metadata(cwd_path).map_err(|e| {
+        format!("Invalid session workspace directory (cannot access `{trimmed_cwd}`): {e}")
+    })?;
+    if !meta.is_dir() {
+        return Err(format!(
+            "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd}"
+        ));
+    }
+    Ok(trimmed_cwd)
 }
 
 struct PreparedSlotReset {
@@ -779,7 +811,15 @@ pub(crate) async fn load_session_on_container<M: McpAttachmentSource>(
     }
     let trimmed_cwd = cwd.trim().to_string();
     let cwd_path = Path::new(&trimmed_cwd);
-    if trimmed_cwd.is_empty() || !cwd_path.is_absolute() || !cwd_path.is_dir() {
+    if trimmed_cwd.is_empty() || !cwd_path.is_absolute() {
+        return Err(format!(
+            "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd}"
+        ));
+    }
+    let meta = std::fs::metadata(cwd_path).map_err(|e| {
+        format!("Invalid session workspace directory (cannot access `{trimmed_cwd}`): {e}")
+    })?;
+    if !meta.is_dir() {
         return Err(format!(
             "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd}"
         ));
@@ -1922,5 +1962,62 @@ mod w28_coverage_tests {
         assert!(no_load_err.contains("loadSession"), "{no_load_err}");
 
         let _ = responder.await;
+    }
+
+    #[test]
+    fn def_w2_032_resolve_slot_spawn_cwd_rejects_broken_configured_cwd() {
+        let valid_dir =
+            std::env::temp_dir().join(format!("niko-def-w2-032-slot-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&valid_dir).unwrap();
+        let valid_str = valid_dir.to_string_lossy().to_string();
+        let missing_str = valid_dir.join("deleted-dir").to_string_lossy().to_string();
+
+        // Explicit configured connect_cwd that no longer exists must fail closed instead of
+        // silently falling back to fallback_cwd or the global CLI workspace.
+        let err = resolve_slot_spawn_cwd(Some(&missing_str), &valid_str)
+            .expect_err("broken connect_cwd must not fall back");
+        assert!(err.contains("Failed to inspect"), "{err}");
+
+        // Explicit non-empty fallback_cwd that is missing must also fail closed when connect_cwd is None.
+        let fb_err = resolve_slot_spawn_cwd(None, &missing_str)
+            .expect_err("broken fallback_cwd must not fall back");
+        assert!(fb_err.contains("Failed to inspect"), "{fb_err}");
+
+        // Valid configured or fallback directories succeed.
+        assert_eq!(
+            resolve_slot_spawn_cwd(Some(&valid_str), &missing_str).expect("valid connect_cwd"),
+            valid_dir
+        );
+        assert_eq!(
+            resolve_slot_spawn_cwd(None, &valid_str).expect("valid fallback_cwd"),
+            valid_dir
+        );
+
+        let _ = std::fs::remove_dir_all(&valid_dir);
+    }
+
+    #[test]
+    fn def_w2_064_parse_init_auth_methods_rejects_malformed_payload() {
+        assert!(parse_init_auth_methods(&json!({}))
+            .expect("absent ok")
+            .is_empty());
+        assert!(parse_init_auth_methods(&json!({ "authMethods": null }))
+            .expect("null ok")
+            .is_empty());
+
+        let valid = parse_init_auth_methods(&json!({
+            "authMethods": [{ "id": "oauth", "name": "Google OAuth", "description": "Sign in" }]
+        }))
+        .expect("valid authMethods");
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0].id, "oauth");
+
+        let wrong_type = parse_init_auth_methods(&json!({ "authMethods": "oauth" }))
+            .expect_err("string authMethods must fail");
+        assert!(wrong_type.contains("authMethods"), "{wrong_type}");
+
+        let missing_field = parse_init_auth_methods(&json!({ "authMethods": [{ "id": "oauth" }] }))
+            .expect_err("incomplete authMethod object must fail");
+        assert!(missing_field.contains("authMethods"), "{missing_field}");
     }
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
   DEFAULT_SOURCE_WATCH_CONFIG,
   getSourceWatchExtension,
+  hasHiddenPathSegment,
   isPathAllowedBySourceWatch,
   normalizeSourceWatchConfig,
   SOURCE_WATCH_FILE_TYPE_GROUPS,
@@ -152,5 +153,21 @@ describe("isPathAllowedBySourceWatch", () => {
   it("handles a glob pattern that targets only the full path", () => {
     const cfg = { ...fullConfig, excludeGlobs: ["/proj/sources/*.md"] }
     expect(isPathAllowedBySourceWatch("/proj/sources/note.md", cfg)).toBe(false)
+  })
+
+  it("DEF-W2-073: rejects any dot-prefixed directory or file segment across separators", () => {
+    expect(hasHiddenPathSegment("raw/sources/.staging/doc.md")).toBe(true)
+    expect(hasHiddenPathSegment("raw\\sources\\.staging\\doc.md")).toBe(true)
+    expect(hasHiddenPathSegment("raw/sources/.hidden.md")).toBe(true)
+    expect(hasHiddenPathSegment("raw/sources/doc.md")).toBe(false)
+
+    // 即使 excludeDirs 为空，任意包含 `.` 开头段的路径也必须被拦截
+    expect(isPathAllowedBySourceWatch("raw/sources/.staging/doc.md", fullConfig)).toBe(false)
+    expect(isPathAllowedBySourceWatch("raw\\sources\\.staging\\doc.md", fullConfig)).toBe(false)
+    expect(isPathAllowedBySourceWatch("raw/sources/nested/.tmp/doc.md", fullConfig)).toBe(false)
+    expect(isPathAllowedBySourceWatch("raw/sources/.hidden.md", fullConfig)).toBe(false)
+    expect(isPathAllowedBySourceWatch("/proj/.staging/doc.md", fullConfig)).toBe(false)
+    expect(isPathAllowedBySourceWatch("raw/sources/doc.md", fullConfig)).toBe(true)
+    expect(isPathAllowedBySourceWatch("raw/sources/sub/doc.v2.md", fullConfig)).toBe(true)
   })
 })

@@ -20,6 +20,38 @@ use super::shared::*;
 /// 不给它另造一套「一口气跑完」的状态机。
 pub struct DirectorAdvanceTool;
 
+pub(super) fn build_director_advance_params(args: &Value) -> Result<Value, ToolError> {
+    let mut params = json!({});
+    if let Some(n) = optional_positive_int(args, "director.advance", "maxPhases")? {
+        if n > 4 {
+            return Err(ToolError::invalid_params(format!(
+                "director.advance: `maxPhases` 最多 4（管线只有 4 个阶段），收到 {n}"
+            )));
+        }
+        params["maxPhases"] = json!(n);
+    }
+    match args.get("brief") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(brief)) => {
+            params["brief"] = json!(brief);
+        }
+        Some(other) => {
+            return Err(ToolError::invalid_params(format!(
+                "director.advance: `brief` 必须是字符串，收到 {other}"
+            )));
+        }
+    }
+    if let Some(n) = optional_positive_int(args, "director.advance", "targetVolumes")? {
+        if n > 30 {
+            return Err(ToolError::invalid_params(format!(
+                "director.advance: `targetVolumes` 最多 30，收到 {n}"
+            )));
+        }
+        params["targetVolumes"] = json!(n);
+    }
+    Ok(params)
+}
+
 impl crate::mcp_server::registry::McpTool for DirectorAdvanceTool {
     fn name(&self) -> &'static str {
         "director.advance"
@@ -51,27 +83,7 @@ impl crate::mcp_server::registry::McpTool for DirectorAdvanceTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let mut params = json!({});
-            if let Some(n) = optional_positive_int(args, "director.advance", "maxPhases")? {
-                if n > 4 {
-                    return Err(ToolError::invalid_params(format!(
-                        "director.advance: `maxPhases` 最多 4（管线只有 4 个阶段），收到 {n}"
-                    )));
-                }
-                params["maxPhases"] = json!(n);
-            }
-            if let Some(brief) = args.get("brief").and_then(|v| v.as_str()) {
-                params["brief"] = json!(brief);
-            }
-            if let Some(n) = optional_positive_int(args, "director.advance", "targetVolumes")? {
-                if n > 30 {
-                    return Err(ToolError::invalid_params(format!(
-                        "director.advance: `targetVolumes` 最多 30，收到 {n}"
-                    )));
-                }
-                params["targetVolumes"] = json!(n);
-            }
-
+            let params = build_director_advance_params(args)?;
             let started = ctx
                 .bridge_query(StateQuery::new("director-advance").with_params(params))
                 .await?;
@@ -626,5 +638,32 @@ impl crate::mcp_server::registry::McpTool for DirectorCommitPhaseTool {
             let query = build_director_commit_phase_query(args)?;
             ctx.bridge_query(query).await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp_server::protocol::INVALID_PARAMS;
+
+    #[test]
+    fn def_w2_061_director_advance_rejects_non_string_brief() {
+        for bad in [json!(42), json!(false), json!(["a"]), json!({"k": "v"})] {
+            let err = build_director_advance_params(&json!({ "brief": bad }))
+                .expect_err("non-string brief must fail");
+            assert_eq!(err.code, INVALID_PARAMS);
+            assert!(err.message.contains("`brief`"), "{}", err.message);
+        }
+
+        let absent = build_director_advance_params(&json!({})).expect("absent brief ok");
+        assert!(absent.get("brief").is_none());
+
+        let null_val =
+            build_director_advance_params(&json!({ "brief": null })).expect("null brief ok");
+        assert!(null_val.get("brief").is_none());
+
+        let valid = build_director_advance_params(&json!({ "brief": "暗黑权谋" }))
+            .expect("string brief ok");
+        assert_eq!(valid["brief"], json!("暗黑权谋"));
     }
 }

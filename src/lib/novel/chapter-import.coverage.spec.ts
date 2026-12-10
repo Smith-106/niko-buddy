@@ -215,7 +215,9 @@ describe("chapter-import coverage", () => {
     ).rejects.toThrow("Central Directory 条目损坏")
     await expect(
       extractEpubTextFromBytes(
-        buildSyntheticZip([{ name: "big.txt", data: enc.encode("x"), declaredUncompressedSize: 70 * 1024 * 1024 }]),
+        buildSyntheticZip([
+          { name: "big.txt", data: enc.encode("x"), declaredUncompressedSize: 256 * 1024 * 1024 + 1 },
+        ]),
       ),
     ).rejects.toThrow("超出安全上限")
     await expect(
@@ -651,5 +653,40 @@ describe("chapter-import (Wave 30 branch coverage)", () => {
     })
     expect(noChImp.detectedCount).toBe(0)
     expect(noChImp.warnings.some((w) => w.includes("未识别到可导入的章节标题"))).toBe(true)
+  })
+
+  it("DEF-W2-074: archive-limits.json 与 Rust/Base64 共享统一解压上限并校验累计与单条目预算", async () => {
+    const { ARCHIVE_LIMITS } = await import("./chapter-import")
+    expect(ARCHIVE_LIMITS).toEqual({
+      maxBase64FileBytes: 128 * 1024 * 1024,
+      maxArchiveInputBytes: 128 * 1024 * 1024,
+      maxArchiveUncompressedBytes: 256 * 1024 * 1024,
+      maxArchiveTextEntryBytes: 32 * 1024 * 1024,
+      maxArchiveEntryCount: 4096,
+    })
+
+    // 70 MiB declared size is now permitted by the unified 256 MiB limit (previously rejected at 64 MiB).
+    const enc = new TextEncoder()
+    const allowedMidZip = buildSyntheticZip([
+      { name: "ch1.xhtml", data: enc.encode("<p>章节正文</p>"), declaredUncompressedSize: 70 * 1024 * 1024 },
+    ])
+    expect(await extractEpubTextFromBytes(allowedMidZip)).toBe("章节正文")
+
+    // Single entry > 32 MiB actual decompressed bytes is rejected.
+    const deflatedZip = buildSyntheticZip([
+      { name: "c1.xhtml", compression: 8, data: enc.encode("<p>hello</p>") },
+    ])
+    const origResponse = globalThis.Response
+    class OverEntryLimitMock {
+      async arrayBuffer(): Promise<ArrayBuffer> {
+        return { byteLength: ARCHIVE_LIMITS.maxArchiveTextEntryBytes + 1 } as unknown as ArrayBuffer
+      }
+    }
+    globalThis.Response = OverEntryLimitMock as unknown as typeof Response
+    try {
+      await expect(extractEpubTextFromBytes(deflatedZip)).rejects.toThrow("实际解压体积超限")
+    } finally {
+      globalThis.Response = origResponse
+    }
   })
 })

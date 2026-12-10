@@ -12,6 +12,25 @@ use super::shared::*;
 /// 而调用方以为失败——最糟的一种不一致。结果靠 `pipeline.status` 轮询。
 pub struct PipelineRunChapterTool;
 
+pub(super) fn build_pipeline_run_chapter_params(args: &Value) -> Result<Value, ToolError> {
+    let user_request = require_str(args, "pipeline.run_chapter", "userRequest")?;
+    let chapter_number = optional_positive_int(args, "pipeline.run_chapter", "chapterNumber")?;
+    let workflow_mode = optional_enum_str(
+        args,
+        "pipeline.run_chapter",
+        "workflowMode",
+        &["fast", "standard", "strict"],
+    )?;
+    let mut params = json!({ "userRequest": user_request });
+    if let Some(n) = chapter_number {
+        params["chapterNumber"] = json!(n);
+    }
+    if let Some(mode) = workflow_mode {
+        params["workflowMode"] = json!(mode);
+    }
+    Ok(params)
+}
+
 impl crate::mcp_server::registry::McpTool for PipelineRunChapterTool {
     fn name(&self) -> &'static str {
         "pipeline.run_chapter"
@@ -44,24 +63,7 @@ impl crate::mcp_server::registry::McpTool for PipelineRunChapterTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let user_request = require_str(args, "pipeline.run_chapter", "userRequest")?;
-            let chapter_number =
-                optional_positive_int(args, "pipeline.run_chapter", "chapterNumber")?;
-            if let Some(mode) = args.get("workflowMode").and_then(|v| v.as_str()) {
-                if !matches!(mode, "fast" | "standard" | "strict") {
-                    return Err(ToolError::invalid_params(format!(
-                        "pipeline.run_chapter: `workflowMode` 只接受 fast / standard / strict，收到 {mode}"
-                    )));
-                }
-            }
-            let mut params = json!({ "userRequest": user_request });
-            if let Some(n) = chapter_number {
-                params["chapterNumber"] = json!(n);
-            }
-            if let Some(mode) = args.get("workflowMode") {
-                params["workflowMode"] = mode.clone();
-            }
-
+            let params = build_pipeline_run_chapter_params(args)?;
             let started = ctx
                 .bridge_query(StateQuery::new("pipeline-start").with_params(params))
                 .await?;
@@ -960,5 +962,44 @@ impl crate::mcp_server::registry::McpTool for DraftRecordReviewTool {
             let query = build_draft_record_review_bridge_query(ctx, args)?;
             ctx.bridge_query(query).await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp_server::protocol::INVALID_PARAMS;
+
+    #[test]
+    fn def_w2_061_pipeline_run_chapter_rejects_non_string_workflow_mode() {
+        for bad in [
+            json!(123),
+            json!(true),
+            json!(["fast"]),
+            json!({"mode": "strict"}),
+            json!("turbo"),
+        ] {
+            let err = build_pipeline_run_chapter_params(&json!({
+                "userRequest": "推进主线冲突",
+                "workflowMode": bad,
+            }))
+            .expect_err("invalid or non-string workflowMode must fail");
+            assert_eq!(err.code, INVALID_PARAMS);
+            assert!(err.message.contains("workflowMode"), "{}", err.message);
+        }
+
+        let with_null = build_pipeline_run_chapter_params(&json!({
+            "userRequest": "推进主线冲突",
+            "workflowMode": null,
+        }))
+        .expect("null workflowMode falls back to default");
+        assert!(with_null.get("workflowMode").is_none());
+
+        let with_valid = build_pipeline_run_chapter_params(&json!({
+            "userRequest": "推进主线冲突",
+            "workflowMode": "strict",
+        }))
+        .expect("valid workflowMode ok");
+        assert_eq!(with_valid["workflowMode"], json!("strict"));
     }
 }

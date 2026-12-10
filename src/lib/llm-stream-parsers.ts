@@ -44,13 +44,330 @@ export type ParsedSsePayload =
  * tool-call, thinking, and reasoning extractors reuse the same parsed object.
  */
 export function parseSseDataPayload(line: string): ParsedSsePayload {
-  if (!line.startsWith("data: ")) return { ok: false, skipped: true }
-  const data = line.slice(6).trim()
+  if (!line.startsWith("data:")) return { ok: false, skipped: true }
+  const raw = line.slice(5)
+  const data = (raw.startsWith(" ") ? raw.slice(1) : raw).trim()
   if (!data || data === "[DONE]") return { ok: false, skipped: true }
   try {
     return { ok: true, value: JSON.parse(data) }
   } catch (error) {
     return { ok: false, skipped: false, error }
+  }
+}
+
+export interface SseStreamTracker {
+  currentEvent?: string
+  validDataFrames: number
+  badJsonFrames: number
+  lastBadJsonError?: string
+}
+
+export type SseLineOutcome =
+  | { kind: "ignore" }
+  | { kind: "data"; value: unknown }
+  | { kind: "bad_json"; error: unknown }
+  | { kind: "stream_error"; message: string }
+
+function extractNonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function formatErrorCode(code: unknown): string | null {
+  if (typeof code === "number" && Number.isFinite(code)) {
+    return code >= 100 && code <= 599 ? `HTTP ${code}` : String(code)
+  }
+  return extractNonEmptyString(code)
+}
+
+function formatStructuredErrorObject(
+  errObj: Record<string, unknown>,
+  extraTag?: string,
+): string | null {
+  const code = formatErrorCode(errObj.code)
+  const status = formatErrorCode(errObj.status)
+  const type = extractNonEmptyString(errObj.type)
+  const message =
+    extractNonEmptyString(errObj.message) ??
+    extractNonEmptyString(errObj.detail) ??
+    extractNonEmptyString(errObj.reason) ??
+    extractNonEmptyString(errObj.error)
+
+  const tags: string[] = []
+  for (const tag of [extraTag, code, status, type]) {
+    if (tag && !tags.includes(tag)) tags.push(tag)
+  }
+  if (!message && tags.length === 0) return null
+  const prefix = tags.length > 0 ? `SSE stream error (${tags.join(", ")})` : "SSE stream error"
+  return message ? `${prefix}: ${message}` : prefix
+}
+
+function isErrorSseEventType(sseEventType?: string): boolean {
+  if (!sseEventType) return false
+  const normalized = sseEventType.trim().toLowerCase()
+  return normalized === "error" || normalized === "response.failed" || normalized === "response.error"
+}
+
+/**
+ * DEF-W2-043: 统一识别 HTTP 200 SSE 流内错误帧，覆盖 Anthropic (`type: "error"`),
+ * OpenAI Chat / Compatible / Gemini (`error` 对象及数组包裹), OpenAI Responses API
+ * (`response.failed` / `response.error` / `response.status === "failed"`), 以及 SSE `event: error` 行。
+ */
+export function extractSseErrorEvent(parsed: unknown, sseEventType?: string): string | null {
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      const found = extractSseErrorEvent(item, sseEventType)
+      if (found) return found
+    }
+    return isErrorSseEventType(sseEventType)
+      ? `SSE stream error (${sseEventType!.trim().toLowerCase()})`
+      : null
+  }
+
+  const errorEvent = isErrorSseEventType(sseEventType)
+  const normalizedEvent = sseEventType?.trim().toLowerCase()
+
+  if (!parsed || typeof parsed !== "object") {
+    if (!errorEvent) return null
+    const text = extractNonEmptyString(parsed)
+    return text
+      ? `SSE stream error (${normalizedEvent}): ${text}`
+      : `SSE stream error (${normalizedEvent})`
+  }
+
+  const obj = parsed as Record<string, unknown>
+
+  if (obj.error !== undefined && obj.error !== null && obj.error !== false) {
+    if (typeof obj.error === "string") {
+      const msg = extractNonEmptyString(obj.error)
+      if (msg) {
+        const extra = formatErrorCode(obj.code) ?? extractNonEmptyString(obj.type) ?? undefined
+        return extra && extra !== "error" ? `SSE stream error (${extra}): ${msg}` : `SSE stream error: ${msg}`
+      }
+    } else if (typeof obj.error === "object" && !Array.isArray(obj.error)) {
+      return formatStructuredErrorObject(obj.error as Record<string, unknown>)
+        ?? "SSE stream error: upstream error payload"
+    }
+  }
+
+  const objType = extractNonEmptyString(obj.type)?.toLowerCase()
+  if (objType === "error") {
+    return formatStructuredErrorObject(obj, "error") ?? "SSE stream error (error)"
+  }
+
+  const responseObj =
+    obj.response && typeof obj.response === "object" && !Array.isArray(obj.response)
+      ? (obj.response as Record<string, unknown>)
+      : null
+  const isResponseFailed =
+    objType === "response.failed" ||
+    objType === "response.error" ||
+    extractNonEmptyString(responseObj?.status)?.toLowerCase() === "failed"
+
+  if (isResponseFailed) {
+    const tag = objType ?? "response.failed"
+    const respErr = responseObj?.error
+    if (respErr && typeof respErr === "object" && !Array.isArray(respErr)) {
+      return formatStructuredErrorObject(respErr as Record<string, unknown>, tag)
+        ?? `SSE stream error (${tag})`
+    }
+    if (typeof respErr === "string" && respErr.trim()) {
+      return `SSE stream error (${tag}): ${respErr.trim()}`
+    }
+    const incompleteReason =
+      responseObj?.incomplete_details && typeof responseObj.incomplete_details === "object"
+        ? extractNonEmptyString((responseObj.incomplete_details as Record<string, unknown>).reason)
+        : null
+    if (incompleteReason) {
+      return `SSE stream error (${tag}): ${incompleteReason}`
+    }
+    return formatStructuredErrorObject(obj, tag) ?? `SSE stream error (${tag})`
+  }
+
+  if (errorEvent) {
+    const formatted = formatStructuredErrorObject(obj, normalizedEvent)
+    if (formatted) return formatted
+    try {
+      return `SSE stream error (${normalizedEvent}): ${JSON.stringify(obj).slice(0, 300)}`
+    } catch (err) {
+      console.warn(
+        "[llm-stream-parsers] failed to serialize SSE error payload:",
+        err instanceof Error ? err.message : String(err),
+      )
+      return `SSE stream error (${normalizedEvent})`
+    }
+  }
+
+  return null
+}
+
+export function createSseStreamTracker(): SseStreamTracker {
+  return {
+    currentEvent: undefined,
+    validDataFrames: 0,
+    badJsonFrames: 0,
+  }
+}
+
+/**
+ * 消费单行原始 SSE 文本，维护当前 `event:` 类型、有效帧计数与坏 JSON 计数，
+ * 并在命中流内错误帧时立即返回 `stream_error` 以中止流并交给上游弹性重试。
+ */
+export function consumeSseStreamLine(tracker: SseStreamTracker, rawLine: string): SseLineOutcome {
+  const trimmed = rawLine.trim()
+  if (!trimmed) {
+    // SSE 协议以空行作为事件边界，重置当前 event 类型
+    tracker.currentEvent = undefined
+    return { kind: "ignore" }
+  }
+  if (trimmed.startsWith(":")) {
+    return { kind: "ignore" }
+  }
+  if (trimmed.startsWith("event:")) {
+    const eventName = trimmed.slice(6).trim().toLowerCase()
+    tracker.currentEvent = eventName || undefined
+    return { kind: "ignore" }
+  }
+  if (trimmed.startsWith("id:") || trimmed.startsWith("retry:")) {
+    return { kind: "ignore" }
+  }
+  if (trimmed.startsWith("data:")) {
+    const raw = trimmed.slice(5)
+    const data = (raw.startsWith(" ") ? raw.slice(1) : raw).trim()
+    if (!data) return { kind: "ignore" }
+    if (data === "[DONE]") {
+      tracker.currentEvent = undefined
+      return { kind: "ignore" }
+    }
+    try {
+      const parsed: unknown = JSON.parse(data)
+      const streamError = extractSseErrorEvent(parsed, tracker.currentEvent)
+      if (streamError !== null) {
+        return { kind: "stream_error", message: streamError }
+      }
+      tracker.validDataFrames += 1
+      return { kind: "data", value: parsed }
+    } catch (error) {
+      if (isErrorSseEventType(tracker.currentEvent)) {
+        return {
+          kind: "stream_error",
+          message: `SSE stream error (${tracker.currentEvent}): ${data.slice(0, 300)}`,
+        }
+      }
+      tracker.badJsonFrames += 1
+      tracker.lastBadJsonError = error instanceof Error ? error.message : String(error)
+      return { kind: "bad_json", error }
+    }
+  }
+  // 兜底：部分代理/网关在 HTTP 200 下直接返回裸 JSON 错误对象（无 data: 前缀）
+  if (
+    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+    (trimmed.startsWith("[") && trimmed.endsWith("]"))
+  ) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      const streamError = extractSseErrorEvent(parsed, tracker.currentEvent)
+      if (streamError !== null) {
+        return { kind: "stream_error", message: streamError }
+      }
+    } catch (error) {
+      console.warn(
+        "[llm-stream-parsers] failed to parse non-SSE JSON body candidate:",
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+  }
+  return { kind: "ignore" }
+}
+
+/**
+ * 若流中收到的所有非空 `data:` 行（排除 `[DONE]`）均解析失败且全程零有效输出，
+ * 返回明确解析错误，避免损坏/截断流以清洁 `onDone()` 静默结束。
+ */
+export function getSseStreamEndError(
+  tracker: SseStreamTracker,
+  hasMeaningfulOutput: boolean,
+): Error | null {
+  if (tracker.badJsonFrames > 0 && tracker.validDataFrames === 0 && !hasMeaningfulOutput) {
+    const detail = tracker.lastBadJsonError ? ` (${tracker.lastBadJsonError})` : ""
+    return new Error(
+      `SSE stream parse error: all ${tracker.badJsonFrames} data frame(s) failed JSON parsing with no valid output${detail}`,
+    )
+  }
+  return null
+}
+
+export interface SseByteStreamOptions {
+  reader: ReadableStreamDefaultReader<Uint8Array>
+  decoder: TextDecoder
+  onChunk?: () => void
+  onData: (trimmedLine: string, parsed: unknown) => boolean
+  onBadJson?: (error: unknown) => void
+  onCancelError?: (error: unknown) => void
+}
+
+export type SseByteStreamResult =
+  | { kind: "stream_error"; error: Error }
+  | { kind: "eof"; tracker: SseStreamTracker; hasMeaningfulOutput: boolean }
+
+/**
+ * 统一驱动 HTTP SSE 字节流读取：按行解码、识别流内错误帧并立即取消 reader、
+ * 累计坏 JSON 帧与有效输出标记，供 `llm-client.ts` 保持精简与单源一致性。
+ */
+export async function readSseByteStream(opts: SseByteStreamOptions): Promise<SseByteStreamResult> {
+  const tracker = createSseStreamTracker()
+  let lineBuffer = ""
+  let hasMeaningfulOutput = false
+
+  const abortStream = async (message: string): Promise<SseByteStreamResult> => {
+    if (typeof opts.reader.cancel === "function") {
+      await opts.reader.cancel().catch((cancelErr) => {
+        if (opts.onCancelError) {
+          opts.onCancelError(cancelErr)
+        } else {
+          console.warn(
+            "[llm-stream-parsers] failed to cancel SSE reader after stream error:",
+            cancelErr instanceof Error ? cancelErr.message : String(cancelErr),
+          )
+        }
+      })
+    }
+    return { kind: "stream_error", error: new Error(message) }
+  }
+
+  const processLine = (rawLine: string): string | null => {
+    const outcome = consumeSseStreamLine(tracker, rawLine)
+    if (outcome.kind === "stream_error") return outcome.message
+    if (outcome.kind === "bad_json") {
+      opts.onBadJson?.(outcome.error)
+      return null
+    }
+    if (outcome.kind === "data") {
+      if (opts.onData(rawLine.trim(), outcome.value)) {
+        hasMeaningfulOutput = true
+      }
+    }
+    return null
+  }
+
+  while (true) {
+    const { done, value } = await opts.reader.read()
+    opts.onChunk?.()
+    if (done) {
+      if (lineBuffer.length > 0) {
+        const errMsg = processLine(lineBuffer)
+        if (errMsg !== null) return await abortStream(errMsg)
+      }
+      return { kind: "eof", tracker, hasMeaningfulOutput }
+    }
+    const text = lineBuffer + opts.decoder.decode(value, { stream: true })
+    const lines = text.split("\n")
+    lineBuffer = lines.pop() ?? ""
+    for (const line of lines) {
+      const errMsg = processLine(line)
+      if (errMsg !== null) return await abortStream(errMsg)
+    }
   }
 }
 

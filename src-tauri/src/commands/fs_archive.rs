@@ -12,11 +12,45 @@
 
 use std::fs;
 use std::io::Read as IoRead;
+use std::sync::OnceLock;
+
+use serde::Deserialize;
+
+const ARCHIVE_LIMITS_JSON: &str = include_str!("../../../src/lib/novel/archive-limits.json");
+
+/// Cross-end archive / EPUB / Office extraction safety limits loaded from
+/// `src/lib/novel/archive-limits.json` (single source of truth shared with TypeScript).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ArchiveLimits {
+    pub(crate) max_base64_file_bytes: u64,
+    pub(crate) max_archive_input_bytes: u64,
+    pub(crate) max_archive_uncompressed_bytes: u64,
+    pub(crate) max_archive_text_entry_bytes: u64,
+    pub(crate) max_archive_entry_count: usize,
+}
+
+const FALLBACK_ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
+    max_base64_file_bytes: 128 * 1024 * 1024,
+    max_archive_input_bytes: 128 * 1024 * 1024,
+    max_archive_uncompressed_bytes: 256 * 1024 * 1024,
+    max_archive_text_entry_bytes: 32 * 1024 * 1024,
+    max_archive_entry_count: 4096,
+};
+
+pub(crate) fn archive_limits() -> &'static ArchiveLimits {
+    static LIMITS: OnceLock<ArchiveLimits> = OnceLock::new();
+    LIMITS.get_or_init(|| {
+        serde_json::from_str(ARCHIVE_LIMITS_JSON).unwrap_or(FALLBACK_ARCHIVE_LIMITS)
+    })
+}
 
 /// 单个文本/XML ZIP 条目解压上限（32 MiB）与单次文档提取总字节预算（256 MiB）。
-pub(crate) const MAX_ZIP_TEXT_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
-pub(crate) const MAX_ZIP_TOTAL_TEXT_BYTES: u64 = 256 * 1024 * 1024;
-pub(crate) const MAX_ARCHIVE_TEXT_ENTRIES: usize = 4096;
+pub(crate) const MAX_ZIP_TEXT_ENTRY_BYTES: u64 =
+    FALLBACK_ARCHIVE_LIMITS.max_archive_text_entry_bytes;
+pub(crate) const MAX_ZIP_TOTAL_TEXT_BYTES: u64 =
+    FALLBACK_ARCHIVE_LIMITS.max_archive_uncompressed_bytes;
+pub(crate) const MAX_ARCHIVE_TEXT_ENTRIES: usize = FALLBACK_ARCHIVE_LIMITS.max_archive_entry_count;
 
 /// 流式有界读取 ZIP 文本条目，同时执行单条目上限与共享总解压字节预算。
 pub(crate) fn read_zip_file_with_budget(
@@ -50,13 +84,14 @@ pub(crate) fn read_zip_file_with_budget(
 
 #[allow(dead_code)]
 pub(crate) fn read_zip_file(archive: &mut zip::ZipArchive<fs::File>, name: &str) -> Option<String> {
+    let limits = archive_limits();
     let mut total = 0u64;
     read_zip_file_with_budget(
         archive,
         name,
-        MAX_ZIP_TEXT_ENTRY_BYTES,
+        limits.max_archive_text_entry_bytes,
         &mut total,
-        MAX_ZIP_TEXT_ENTRY_BYTES,
+        limits.max_archive_text_entry_bytes,
     )
     .ok()
     .flatten()
@@ -236,19 +271,21 @@ fn handle_docx_tag(
 pub(crate) fn extract_docx_markdown(
     archive: &mut zip::ZipArchive<fs::File>,
 ) -> Result<String, String> {
-    if archive.len() > MAX_ARCHIVE_TEXT_ENTRIES {
+    let limits = archive_limits();
+    if archive.len() > limits.max_archive_entry_count {
         return Err(format!(
-            "DOCX archive has {} entries, exceeding limit {MAX_ARCHIVE_TEXT_ENTRIES}",
-            archive.len()
+            "DOCX archive has {} entries, exceeding limit {}",
+            archive.len(),
+            limits.max_archive_entry_count
         ));
     }
     let mut total_read = 0u64;
     let xml = read_zip_file_with_budget(
         archive,
         "word/document.xml",
-        MAX_ZIP_TEXT_ENTRY_BYTES,
+        limits.max_archive_text_entry_bytes,
         &mut total_read,
-        MAX_ZIP_TOTAL_TEXT_BYTES,
+        limits.max_archive_uncompressed_bytes,
     )?
     .ok_or_else(|| "No document.xml found".to_string())?;
 
@@ -301,10 +338,12 @@ pub(crate) fn extract_docx_markdown(
 pub(crate) fn extract_pptx_markdown(
     archive: &mut zip::ZipArchive<fs::File>,
 ) -> Result<String, String> {
-    if archive.len() > MAX_ARCHIVE_TEXT_ENTRIES {
+    let limits = archive_limits();
+    if archive.len() > limits.max_archive_entry_count {
         return Err(format!(
-            "PPTX archive has {} entries, exceeding limit {MAX_ARCHIVE_TEXT_ENTRIES}",
-            archive.len()
+            "PPTX archive has {} entries, exceeding limit {}",
+            archive.len(),
+            limits.max_archive_entry_count
         ));
     }
     let mut slide_names: Vec<String> = (0..archive.len())
@@ -339,9 +378,9 @@ pub(crate) fn extract_pptx_markdown(
         let xml = match read_zip_file_with_budget(
             archive,
             slide_name,
-            MAX_ZIP_TEXT_ENTRY_BYTES,
+            limits.max_archive_text_entry_bytes,
             &mut total_read,
-            MAX_ZIP_TOTAL_TEXT_BYTES,
+            limits.max_archive_uncompressed_bytes,
         )? {
             Some(x) => x,
             None => continue,
@@ -390,19 +429,21 @@ pub(crate) fn extract_pptx_markdown(
 
 /// Extract OpenDocument format text (basic).
 pub(crate) fn extract_odf_text(archive: &mut zip::ZipArchive<fs::File>) -> Result<String, String> {
-    if archive.len() > MAX_ARCHIVE_TEXT_ENTRIES {
+    let limits = archive_limits();
+    if archive.len() > limits.max_archive_entry_count {
         return Err(format!(
-            "ODF archive has {} entries, exceeding limit {MAX_ARCHIVE_TEXT_ENTRIES}",
-            archive.len()
+            "ODF archive has {} entries, exceeding limit {}",
+            archive.len(),
+            limits.max_archive_entry_count
         ));
     }
     let mut total_read = 0u64;
     let xml = read_zip_file_with_budget(
         archive,
         "content.xml",
-        MAX_ZIP_TEXT_ENTRY_BYTES,
+        limits.max_archive_text_entry_bytes,
         &mut total_read,
-        MAX_ZIP_TOTAL_TEXT_BYTES,
+        limits.max_archive_uncompressed_bytes,
     )?
     .ok_or_else(|| "No content.xml found".to_string())?;
 
@@ -871,5 +912,24 @@ mod tests {
         assert_eq!(ok.len(), 64);
         assert_eq!(total_ok, 64);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn def_w2_074_archive_limits_json_matches_rust_constants() {
+        let parsed: ArchiveLimits =
+            serde_json::from_str(ARCHIVE_LIMITS_JSON).expect("archive-limits.json must parse");
+        assert_eq!(parsed, FALLBACK_ARCHIVE_LIMITS);
+        assert_eq!(*archive_limits(), parsed);
+        assert_eq!(parsed.max_base64_file_bytes, 128 * 1024 * 1024);
+        assert_eq!(parsed.max_archive_input_bytes, 128 * 1024 * 1024);
+        assert_eq!(
+            parsed.max_archive_uncompressed_bytes,
+            MAX_ZIP_TOTAL_TEXT_BYTES
+        );
+        assert_eq!(
+            parsed.max_archive_text_entry_bytes,
+            MAX_ZIP_TEXT_ENTRY_BYTES
+        );
+        assert_eq!(parsed.max_archive_entry_count, MAX_ARCHIVE_TEXT_ENTRIES);
     }
 }

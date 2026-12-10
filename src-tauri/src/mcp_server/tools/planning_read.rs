@@ -227,7 +227,7 @@ impl crate::mcp_server::registry::McpTool for ContextPrepareWriteTool {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": CONTEXT_PREPARE_MAX_TASK_CHARS,
-                    "description": "Optional writing goal or scene brief (max 4000 chars)"
+                    "description": format!("Optional writing goal or scene brief (max {CONTEXT_PREPARE_MAX_TASK_CHARS} chars)")
                 },
                 "includePack": {
                     "type": "boolean",
@@ -266,13 +266,13 @@ impl crate::mcp_server::registry::McpTool for ContextPrepareWriteTool {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": CONTEXT_PREPARE_PAGE_MAX,
-                    "description": "Optional 1-based page number (1..=10000; mutually exclusive with `offset`)"
+                    "description": format!("Optional 1-based page number (1..={CONTEXT_PREPARE_PAGE_MAX}; mutually exclusive with `offset`)")
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": CONTEXT_PREPARE_LIMIT_MAX,
-                    "description": "Character limit per page (1..=50000, default 16000)"
+                    "description": format!("Character limit per page (1..={CONTEXT_PREPARE_LIMIT_MAX}, default {CONTEXT_PREPARE_DEFAULT_LIMIT})")
                 }
             },
             "additionalProperties": false
@@ -491,7 +491,7 @@ impl crate::mcp_server::registry::McpTool for ForeshadowingListTool {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": ATOMIC_READ_MAX_CHAPTER,
-                    "description": "Optional reference chapter number for overdue and debt calculations (1..=100000)"
+                    "description": format!("Optional reference chapter number for overdue and debt calculations (1..={ATOMIC_READ_MAX_CHAPTER})")
                 },
                 "includeDebt": {
                     "type": "boolean",
@@ -506,13 +506,13 @@ impl crate::mcp_server::registry::McpTool for ForeshadowingListTool {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": ATOMIC_READ_MAX_OFFSET,
-                    "description": "0-based item offset (0..=100000)"
+                    "description": format!("0-based item offset (0..={ATOMIC_READ_MAX_OFFSET})")
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": FORESHADOWING_LIST_MAX_LIMIT,
-                    "description": "Maximum items to return (1..=100)"
+                    "description": format!("Maximum items to return (1..={FORESHADOWING_LIST_MAX_LIMIT})")
                 }
             },
             "additionalProperties": false
@@ -639,13 +639,13 @@ impl crate::mcp_server::registry::McpTool for CharacterReadTool {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": ATOMIC_READ_MAX_OFFSET,
-                    "description": "0-based item offset (0..=100000)"
+                    "description": format!("0-based item offset (0..={ATOMIC_READ_MAX_OFFSET})")
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": CHARACTER_READ_MAX_LIMIT,
-                    "description": "Maximum characters to return (1..=100)"
+                    "description": format!("Maximum characters to return (1..={CHARACTER_READ_MAX_LIMIT})")
                 }
             },
             "additionalProperties": false
@@ -762,19 +762,19 @@ impl crate::mcp_server::registry::McpTool for OutlineReadTool {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": ATOMIC_READ_MAX_CHAPTER,
-                    "description": "Optional 1-based chapter number (1..=100000) to slice outline around (mutually exclusive with filename)"
+                    "description": format!("Optional 1-based chapter number (1..={ATOMIC_READ_MAX_CHAPTER}) to slice outline around (mutually exclusive with filename)")
                 },
                 "window": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": OUTLINE_READ_MAX_WINDOW,
-                    "description": "Optional +/- chapter window around chapterNumber (0..=10; requires chapterNumber and conflicts with filename)"
+                    "description": format!("Optional +/- chapter window around chapterNumber (0..={OUTLINE_READ_MAX_WINDOW}; requires chapterNumber and conflicts with filename)")
                 },
                 "volume": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": OUTLINE_READ_MAX_VOLUME,
-                    "description": "Optional 1-based volume number (1..=1000; mutually exclusive with filename)"
+                    "description": format!("Optional 1-based volume number (1..={OUTLINE_READ_MAX_VOLUME}; mutually exclusive with filename)")
                 },
                 "filename": {
                     "type": "string",
@@ -790,13 +790,13 @@ impl crate::mcp_server::registry::McpTool for OutlineReadTool {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": OUTLINE_READ_MAX_OFFSET,
-                    "description": "0-based offset (0..=10000000; character offset in filename mode, chapter entry offset in chapterNumber/volume/overview modes)"
+                    "description": format!("0-based offset (0..={OUTLINE_READ_MAX_OFFSET}; character offset in filename mode, chapter entry offset in chapterNumber/volume/overview modes)")
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": OUTLINE_READ_FILE_MAX_LIMIT,
-                    "description": "Maximum payload size: 1..=50000 characters in filename mode; 1..=200 chapter entries in chapterNumber/volume/overview modes"
+                    "description": format!("Maximum payload size: 1..={OUTLINE_READ_FILE_MAX_LIMIT} characters in filename mode; 1..={OUTLINE_READ_CHAPTER_MAX_LIMIT} chapter entries in chapterNumber/volume/overview modes")
                 }
             },
             "additionalProperties": false
@@ -956,25 +956,25 @@ impl crate::mcp_server::registry::McpTool for StyleExemplarsTool {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": STYLE_EXEMPLARS_MAX_TOP_K,
-                    "description": "Optional top-K exemplar count (1..=50)"
+                    "description": format!("Optional top-K exemplar count (1..={STYLE_EXEMPLARS_MAX_TOP_K})")
                 },
                 "maxCharsPerItem": {
                     "type": "integer",
                     "minimum": STYLE_EXEMPLARS_MIN_CHARS_PER_ITEM,
                     "maximum": STYLE_EXEMPLARS_MAX_CHARS_PER_ITEM,
-                    "description": "Optional max excerpt length per exemplar (100..=4000)"
+                    "description": format!("Optional max excerpt length per exemplar ({STYLE_EXEMPLARS_MIN_CHARS_PER_ITEM}..={STYLE_EXEMPLARS_MAX_CHARS_PER_ITEM})")
                 },
                 "offset": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": ATOMIC_READ_MAX_OFFSET,
-                    "description": "0-based item offset (0..=100000)"
+                    "description": format!("0-based item offset (0..={ATOMIC_READ_MAX_OFFSET})")
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": STYLE_EXEMPLARS_MAX_LIMIT,
-                    "description": "Maximum items to return (1..=50)"
+                    "description": format!("Maximum items to return (1..={STYLE_EXEMPLARS_MAX_LIMIT})")
                 }
             },
             "additionalProperties": false
@@ -990,5 +990,48 @@ impl crate::mcp_server::registry::McpTool for StyleExemplarsTool {
             let query = build_style_exemplars_query(args)?;
             ctx.bridge_query(query).await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp_server::registry::McpTool;
+
+    #[test]
+    fn def_w2_077_planning_read_schema_descriptions_match_contract_limits() {
+        let foreshadow = ForeshadowingListTool.input_schema();
+        assert!(foreshadow["properties"]["limit"]["description"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("1..={FORESHADOWING_LIST_MAX_LIMIT}")));
+
+        let character = CharacterReadTool.input_schema();
+        assert!(character["properties"]["limit"]["description"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("1..={CHARACTER_READ_MAX_LIMIT}")));
+
+        let outline = OutlineReadTool.input_schema();
+        assert!(outline["properties"]["volume"]["description"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("1..={OUTLINE_READ_MAX_VOLUME}")));
+
+        let style = StyleExemplarsTool.input_schema();
+        assert!(style["properties"]["topK"]["description"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("1..={STYLE_EXEMPLARS_MAX_TOP_K}")));
+        assert!(style["properties"]["maxCharsPerItem"]["description"]
+            .as_str()
+            .unwrap()
+            .contains(&format!(
+                "{STYLE_EXEMPLARS_MIN_CHARS_PER_ITEM}..={STYLE_EXEMPLARS_MAX_CHARS_PER_ITEM}"
+            )));
+        assert!(style["properties"]["limit"]["description"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("1..={STYLE_EXEMPLARS_MAX_LIMIT}")));
     }
 }
