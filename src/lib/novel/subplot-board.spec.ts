@@ -120,11 +120,13 @@ describe("R4 SubplotBoard projection (S4 / ANL-013)", () => {
     )
   })
 
-  it("loadSubplotBoard falls back to empty store when missing or corrupt", async () => {
+  it("loadSubplotBoard returns empty when missing and throws fail-closed when corrupt (DEF-017)", async () => {
     fsMocks.readFile.mockRejectedValueOnce(new Error("ENOENT"))
     expect((await loadSubplotBoard("E:/Novel")).items).toEqual([])
     fsMocks.readFile.mockResolvedValueOnce("{corrupt")
-    expect((await loadSubplotBoard("E:/Novel")).items).toEqual([])
+    await expect(loadSubplotBoard("E:/Novel")).rejects.toThrow(
+      "Failed to parse subplot-board.json",
+    )
   })
 
   it("loadSubplotBoard parses persisted store", async () => {

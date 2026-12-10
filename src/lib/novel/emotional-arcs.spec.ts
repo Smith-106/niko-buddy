@@ -126,7 +126,9 @@ describe("R4 EmotionalArcs projection (S4 / ANL-013)", () => {
     const store = await loadEmotionalArcs("E:/Novel")
     expect(store.beats).toHaveLength(1)
     fsMocks.readFile.mockResolvedValueOnce("{corrupt")
-    expect((await loadEmotionalArcs("E:/Novel")).beats).toEqual([])
+    await expect(loadEmotionalArcs("E:/Novel")).rejects.toThrow(
+      "Failed to parse emotional-arcs.json",
+    )
   })
 
   beforeEach(() => {

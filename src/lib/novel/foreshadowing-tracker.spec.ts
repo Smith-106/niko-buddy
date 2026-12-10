@@ -76,14 +76,15 @@ describe("foreshadowing-tracker", () => {
     expect(store.items[0].name).toBe("玉佩")
   })
 
-  it("loadForeshadowingTracker falls back to empty store on read/parse error", async () => {
+  it("loadForeshadowingTracker returns empty on ENOENT and throws fail-closed on corrupt JSON (DEF-017)", async () => {
     fsMocks.readFile.mockRejectedValue(new Error("ENOENT"))
     const store = await loadForeshadowingTracker("C:/novel")
     expect(store.items).toEqual([])
 
     fsMocks.readFile.mockResolvedValue("not json")
-    const store2 = await loadForeshadowingTracker("C:/novel")
-    expect(store2.items).toEqual([])
+    await expect(loadForeshadowingTracker("C:/novel")).rejects.toThrow(
+      "Failed to parse foreshadowing-tracker.json",
+    )
   })
 
   it("foreshadowingToContextText returns empty for no unresolved items", () => {

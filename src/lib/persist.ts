@@ -10,22 +10,51 @@ import { withProjectLock } from "@/lib/project-mutex"
 import type { ReviewItem } from "@/stores/review-store"
 import type { DisplayMessage, Conversation } from "@/stores/chat-store"
 import { normalizePath } from "@/lib/path-utils"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 
-/** Safely parse a JSON string into an array, returning [] on failure. */
-function safeParseArray<T>(content: string, fieldName: string = "items"): T[] {
+/** DEF-022: 追踪最近加载失败（非 ENOENT / JSON 损坏）的项目，阻断后续自动保存以空数组覆写磁盘原件。 */
+const corruptReviewProjects = new Set<string>()
+const corruptChatProjects = new Set<string>()
+
+export function __resetPersistCorruptionGuardsForTest(): void {
+  corruptReviewProjects.clear()
+  corruptChatProjects.clear()
+}
+
+function tryParseArrayStrict<T>(content: string, fieldName: string = "items"): { ok: true; data: T[] } | { ok: false } {
   try {
     const parsed = JSON.parse(content)
     if (!Array.isArray(parsed)) {
       console.warn(`persist: 解析数据不是数组，字段: ${fieldName}`)
-      return []
+      return { ok: false }
     }
-    return parsed as T[]
+    return { ok: true, data: parsed as T[] }
   } catch (err) {
     // ISS-20260709-050: 脱敏 — 只记名与 message。
     console.error(`persist: JSON 解析失败，字段: ${fieldName}`, err instanceof Error ? `${err.name}: ${err.message}` : toErrorMessage(err))
-    return []
+    return { ok: false }
   }
+}
+
+/** Safely parse a JSON string into an array, returning [] on failure. */
+function safeParseArray<T>(content: string, fieldName: string = "items"): T[] {
+  const parsed = tryParseArrayStrict<T>(content, fieldName)
+  return parsed.ok ? parsed.data : []
+}
+
+async function quarantineCorruptFileOrAbort(filePath: string, label: string): Promise<void> {
+  let raw: string
+  try {
+    raw = await readFile(filePath)
+  } catch (err) {
+    if (isFileNotFoundError(err)) {
+      return
+    }
+    throw err
+  }
+  const backupPath = `${filePath}.corrupt-${Date.now()}`
+  await writeFileAtomic(backupPath, raw)
+  logger.warn("persist", `Quarantined corrupt ${label} before overwrite`, { filePath, backupPath })
 }
 
 /** Ensure the `.niko-buddy/` and `.niko-buddy/chats/` directories exist. */
@@ -37,17 +66,36 @@ async function ensureStorageDirs(projectPath: string): Promise<void> {
 /** Save review items as a JSON array to `.niko-buddy/review.json`. */
 export async function saveReviewItems(projectPath: string, items: ReviewItem[]): Promise<void> {
   const pp = normalizePath(projectPath)
+  const target = `${pp}/.niko-buddy/review.json`
+  if (corruptReviewProjects.has(pp)) {
+    if (items.length === 0) {
+      throw new Error(`Refusing to overwrite unreadable/corrupt ${target} with empty review list`)
+    }
+    await quarantineCorruptFileOrAbort(target, "review.json")
+    corruptReviewProjects.delete(pp)
+  }
   await ensureStorageDirs(pp)
-  await writeFileAtomic(`${pp}/.niko-buddy/review.json`, JSON.stringify(items, null, 2))
+  await writeFileAtomic(target, JSON.stringify(items, null, 2))
 }
 
-/** Load review items from `.niko-buddy/review.json`, returning [] on any error. */
+/** Load review items from `.niko-buddy/review.json`, returning [] on error while guarding against empty overwrite. */
 export async function loadReviewItems(projectPath: string): Promise<ReviewItem[]> {
   const pp = normalizePath(projectPath)
   try {
     const content = await readFile(`${pp}/.niko-buddy/review.json`)
-    return safeParseArray<ReviewItem>(content, "reviewItems")
+    const parsed = tryParseArrayStrict<ReviewItem>(content, "reviewItems")
+    if (!parsed.ok) {
+      corruptReviewProjects.add(pp)
+      return []
+    }
+    corruptReviewProjects.delete(pp)
+    return parsed.data
   } catch (err) {
+    if (isFileNotFoundError(err)) {
+      corruptReviewProjects.delete(pp)
+    } else {
+      corruptReviewProjects.add(pp)
+    }
     logger.warn("persist", "loadReviewItems failed, fallback empty", { projectPath, error: toErrorMessage(err) })
     return []
   }
@@ -131,10 +179,18 @@ export async function saveChatHistory(
 ): Promise<void> {
   const pp = normalizePath(projectPath)
   await withProjectLock(`${pp}::chat-persist`, async () => {
+    const convTarget = `${pp}/.niko-buddy/conversations.json`
+    if (corruptChatProjects.has(pp)) {
+      if (conversations.length === 0 && messages.length === 0) {
+        throw new Error(`Refusing to overwrite unreadable/corrupt ${convTarget} with empty chat history`)
+      }
+      await quarantineCorruptFileOrAbort(convTarget, "conversations.json")
+      corruptChatProjects.delete(pp)
+    }
     await ensureStorageDirs(pp)
 
     await writeAndVerifyJsonArray(
-      `${pp}/.niko-buddy/conversations.json`,
+      convTarget,
       conversations,
       "聊天会话索引",
       (parsed) => verifyConversationSnapshot(parsed, conversations),
@@ -166,38 +222,25 @@ export async function saveChatHistory(
  */
 export async function loadChatHistory(projectPath: string): Promise<PersistedChatData> {
   const pp = normalizePath(projectPath)
+  let convContent: string
   try {
-    const convContent = await readFile(`${pp}/.niko-buddy/conversations.json`)
-    const conversations = safeParseArray<Conversation>(convContent, "conversations")
-
-    const allMessages: DisplayMessage[] = []
-    // PAT-IM: 独立项并行 —— 并发 readFile（Promise.all 保序回填），再按 conversations 原序串行解析/展开，消息顺序不变。
-    const chatContents = await Promise.all(
-      conversations.map((conv) => readFile(`${pp}/.niko-buddy/chats/${conv.id}.json`).then(
-        (msgContent) => ({ ok: true as const, msgContent }),
-        (err) => { logger.warn("persist", "read conversation messages failed, skipping", { convId: conv.id, error: toErrorMessage(err) }); return { ok: false as const, msgContent: "" } },
-      )),
-    )
-    for (let chatIndex = 0; chatIndex < conversations.length; chatIndex += 1) {
-      const read = chatContents[chatIndex]
-      if (!read.ok) continue
-      try {
-        const msgs = safeParseArray<DisplayMessage>(read.msgContent, "messages")
-        allMessages.push(...msgs)
-      } catch (err) {
-        // 解析会话消息失败，跳过该会话
-        logger.warn("persist", "parse conversation messages failed, skipping", { convIndex: chatIndex, error: toErrorMessage(err) })
-      }
+    convContent = await readFile(`${pp}/.niko-buddy/conversations.json`)
+  } catch (err) {
+    if (!isFileNotFoundError(err)) {
+      corruptChatProjects.add(pp)
+      logger.warn("persist", "conversations.json unreadable; guarding against empty overwrite", {
+        projectPath,
+        error: toErrorMessage(err),
+      })
+      return { conversations: [], messages: [] }
     }
-
-    return { conversations, messages: allMessages }
-  } catch {
-    // Legacy format fallback.
+    // Legacy format fallback (仅确认 conversations.json 缺失时触发).
     try {
       const content = await readFile(`${pp}/.niko-buddy/chat-history.json`)
       const parsed = JSON.parse(content)
 
       if (Array.isArray(parsed)) {
+        corruptChatProjects.delete(pp)
         const legacy = parsed as DisplayMessage[]
         const defaultConv: Conversation = {
           id: "default",
@@ -211,14 +254,48 @@ export async function loadChatHistory(projectPath: string): Promise<PersistedCha
       }
 
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        corruptChatProjects.delete(pp)
         return parsed as PersistedChatData
       }
 
       console.warn("persist: 聊天历史数据格式无效")
       return { conversations: [], messages: [] }
-    } catch (err) {
-      logger.warn("persist", "legacy chat-history.json load failed, fallback empty", { projectPath, error: toErrorMessage(err) })
+    } catch (legacyErr) {
+      if (isFileNotFoundError(legacyErr)) {
+        corruptChatProjects.delete(pp)
+      }
+      logger.warn("persist", "legacy chat-history.json load failed, fallback empty", { projectPath, error: toErrorMessage(legacyErr) })
       return { conversations: [], messages: [] }
     }
   }
+
+  const parsedConversations = tryParseArrayStrict<Conversation>(convContent, "conversations")
+  if (!parsedConversations.ok) {
+    corruptChatProjects.add(pp)
+    return { conversations: [], messages: [] }
+  }
+  corruptChatProjects.delete(pp)
+  const conversations = parsedConversations.data
+
+  const allMessages: DisplayMessage[] = []
+  // PAT-IM: 独立项并行 —— 并发 readFile（Promise.all 保序回填），再按 conversations 原序串行解析/展开，消息顺序不变。
+  const chatContents = await Promise.all(
+    conversations.map((conv) => readFile(`${pp}/.niko-buddy/chats/${conv.id}.json`).then(
+      (msgContent) => ({ ok: true as const, msgContent }),
+      (err) => { logger.warn("persist", "read conversation messages failed, skipping", { convId: conv.id, error: toErrorMessage(err) }); return { ok: false as const, msgContent: "" } },
+    )),
+  )
+  for (let chatIndex = 0; chatIndex < conversations.length; chatIndex += 1) {
+    const read = chatContents[chatIndex]
+    if (!read.ok) continue
+    try {
+      const msgs = safeParseArray<DisplayMessage>(read.msgContent, "messages")
+      allMessages.push(...msgs)
+    } catch (err) {
+      // 解析会话消息失败，跳过该会话
+      logger.warn("persist", "parse conversation messages failed, skipping", { convIndex: chatIndex, error: toErrorMessage(err) })
+    }
+  }
+
+  return { conversations, messages: allMessages }
 }

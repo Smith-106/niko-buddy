@@ -217,7 +217,9 @@ export function createAtomicJsonStore<T>(
   const currentVersion = options.currentVersion ?? 1
   const migrations = [...(options.migrations ?? [])].sort((a, b) => a.to - b.to)
   const onMissing = options.onMissing ?? "empty"
-  const onCorrupt = options.onCorrupt ?? "empty"
+  // DEF-017 / DEF-043: 默认 fail-closed，损坏 JSON 抛错以阻止后续 RMW 原子覆写擦除用户数据；
+  // 仅当调用方确认为可重建投影并显式传入 onCorrupt: "empty" 时才降级为空。
+  const onCorrupt = options.onCorrupt ?? "throw"
   if (!emptyCtor && (onMissing === "empty" || onCorrupt === "empty")) {
     throw new Error(`createAtomicJsonStore(.novel/${relativePath}) requires emptyCtor when onMissing/onCorrupt is "empty"`)
   }

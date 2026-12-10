@@ -611,7 +611,10 @@ export async function savePromptOverride(
   }
   // STD-W4-04: 外层项目写锁包住 RMW，createAtomicJsonStore 内无锁，不会产生嵌套锁死锁。
   return withProjectLock(`prompt-overrides:${trimmedProjectPath}`, async () => {
-    const current = await loadPromptOverridesStore(trimmedProjectPath)
+    // DEF-043: RMW 写路径严格读盘，禁止损坏/不可读时静默回退空覆写并抹掉其余提示词覆盖。
+    const current = normalizePromptOverridesStore(
+      await promptOverridesAtomicStore.load(trimmedProjectPath),
+    )
     const now = (options?.now ?? defaultNowIso)()
     const next: PromptOverridesStore = {
       version: PROMPT_OVERRIDES_VERSION,
@@ -643,7 +646,10 @@ export async function resetPromptOverride(
     throw new Error(`不支持的提示词覆盖标识：${String(promptId)}`)
   }
   return withProjectLock(`prompt-overrides:${trimmedProjectPath}`, async () => {
-    const current = await loadPromptOverridesStore(trimmedProjectPath)
+    // DEF-043: RMW 写路径严格读盘，禁止损坏/不可读时静默回退空覆写并抹掉其余提示词覆盖。
+    const current = normalizePromptOverridesStore(
+      await promptOverridesAtomicStore.load(trimmedProjectPath),
+    )
     const now = (options?.now ?? defaultNowIso)()
     const nextOverrides = { ...current.overrides }
     delete nextOverrides[promptId]

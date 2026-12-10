@@ -43,6 +43,8 @@ let processedSinceDrain = false
 // Abort controller for the review-sweep LLM call so switching projects
 // cancels a long-running judgment instead of burning tokens.
 let sweepAbortController: AbortController | null = null
+/** DEF-021: 记录加载失败（非 ENOENT / 损坏 JSON）的项目，禁止后续 saveQueue 用空数组覆写原文件。 */
+let corruptQueueOnDiskForProject: string | null = null
 
 // ── Persistence ───────────────────────────────────────────────────────────
 
@@ -52,8 +54,30 @@ function queueFilePath(projectPath: string): string {
 
 async function saveQueue(projectPath: string): Promise<void> {
   try {
+    const normalizedProject = normalizePath(projectPath)
     // Only save pending and failed tasks (done tasks are removed)
     const toSave = queue.filter((t) => t.status !== "done")
+    if (corruptQueueOnDiskForProject === normalizedProject) {
+      if (toSave.length === 0) {
+        logger.warn("ingest-queue", "Skipping empty saveQueue to preserve unreadable/corrupt ingest-queue.json", {
+          projectPath: normalizedProject,
+        })
+        return
+      }
+      // 写新任务前尝试隔离备份原文件，备份失败则拒绝覆写原队列文件
+      try {
+        const raw = await readFile(queueFilePath(projectPath))
+        const backupPath = `${normalizedProject}/.niko-buddy/ingest-queue.corrupt-${Date.now()}.json`
+        await writeFileAtomic(backupPath, raw)
+        corruptQueueOnDiskForProject = null
+      } catch (backupErr) {
+        logger.warn("ingest-queue", "Refusing to overwrite unreadable/corrupt ingest-queue.json (backup failed)", {
+          projectPath: normalizedProject,
+          error: toErrorMessage(backupErr),
+        })
+        return
+      }
+    }
     await writeFileAtomic(queueFilePath(projectPath), JSON.stringify(toSave, null, 2))
   } catch (err) {
     logger.warn("ingest-queue", "Failed to persist ingest queue", {
@@ -62,10 +86,20 @@ async function saveQueue(projectPath: string): Promise<void> {
   }
 }
 
+function isQueueMissingError(err: unknown): boolean {
+  return isFileNotFoundError(err) || /\bno queue file\b/i.test(toErrorMessage(err))
+}
+
 async function loadQueue(projectPath: string, projectId: string): Promise<IngestTask[]> {
+  const normalizedProject = normalizePath(projectPath)
   try {
     const raw = await readFile(queueFilePath(projectPath))
-    const tasks = JSON.parse(raw) as IngestTask[]
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) {
+      throw new Error("ingest-queue.json root is not an array")
+    }
+    corruptQueueOnDiskForProject = null
+    const tasks = parsed as IngestTask[]
     // Backfill projectId for tasks persisted before the field existed.
     // Files live inside a specific project, so every task in this file
     // belongs to `projectId` regardless of what's on disk.
@@ -74,11 +108,14 @@ async function loadQueue(projectPath: string, projectId: string): Promise<Ingest
       projectId: t.projectId ?? projectId,
     }))
   } catch (err) {
-    if (!isFileNotFoundError(err)) {
-      logger.warn("ingest-queue", "Failed to load ingest queue; falling back to empty queue", {
-        error: toErrorMessage(err),
-      })
+    if (isQueueMissingError(err)) {
+      corruptQueueOnDiskForProject = null
+      return []
     }
+    corruptQueueOnDiskForProject = normalizedProject
+    logger.warn("ingest-queue", "Failed to load ingest queue; protecting disk file against empty overwrite", {
+      error: toErrorMessage(err),
+    })
     return []
   }
 }
@@ -336,6 +373,7 @@ export function clearQueueState(): void {
   sweepAbortController = null
   lastWrittenFiles = []
   processedSinceDrain = false
+  corruptQueueOnDiskForProject = null
 }
 
 /**
@@ -381,6 +419,7 @@ export async function pauseQueue(): Promise<void> {
   currentProjectPath = ""
   lastWrittenFiles = []
   processedSinceDrain = false
+  corruptQueueOnDiskForProject = null
 }
 
 // ── Restore on startup ───────────────────────────────────────────────────

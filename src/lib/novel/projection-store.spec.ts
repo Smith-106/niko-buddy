@@ -75,8 +75,16 @@ describe("MAINT-002 createAtomicJsonStore", () => {
     expect(loaded.lastUpdated).toBe("epoch")
   })
 
-  it("load on corrupt (unparseable) file returns emptyCtor() (not throw)", async () => {
+  it("load on corrupt (unparseable) file throws by default (DEF-017 fail-closed)", async () => {
     const store = createAtomicJsonStore<TestStore>("test-projection.json", emptyStore)
+    fsMocks.readFile.mockResolvedValue("{ truncated json")
+    await expect(store.load("/Corrupt")).rejects.toThrow("Failed to parse test-projection.json")
+  })
+
+  it("load on corrupt file returns emptyCtor() only when explicitly opting into onCorrupt: 'empty'", async () => {
+    const store = createAtomicJsonStore<TestStore>("test-projection.json", emptyStore, {
+      onCorrupt: "empty",
+    })
     fsMocks.readFile.mockResolvedValue("{ truncated json")
     const loaded = await store.load("/Corrupt")
     expect(loaded).toEqual(emptyStore())

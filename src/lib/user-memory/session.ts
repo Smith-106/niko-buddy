@@ -23,6 +23,7 @@ import {
 interface CacheEntry {
   projectPath: string
   store: UserMemoryStore
+  verified: boolean
 }
 
 let cache: CacheEntry | null = null
@@ -35,14 +36,26 @@ export function getUserMemoryStore(projectPath: string): UserMemoryStore | null 
   return null
 }
 
-/** 加载 + 缓存（single-flight：并发调用只读一次盘） */
-export async function loadUserMemoryForProject(projectPath: string): Promise<UserMemoryStore> {
-  if (cache && cache.projectPath === projectPath) return cache.store
+/** 加载 + 缓存（single-flight：并发调用只读一次盘；strict=true 供 RMW 写路径防止损坏覆写） */
+export async function loadUserMemoryForProject(
+  projectPath: string,
+  options: { strict?: boolean } = {},
+): Promise<UserMemoryStore> {
+  const strict = Boolean(options.strict)
+  if (cache && cache.projectPath === projectPath && (!strict || cache.verified)) {
+    return cache.store
+  }
+  if (strict) {
+    const filePath = getDefaultUserMemoryPath(projectPath)
+    const store = await loadUserMemory(filePath, { strict: true })
+    cache = { projectPath, store, verified: true }
+    return store
+  }
   if (loadChain) return loadChain
   loadChain = (async () => {
     const filePath = getDefaultUserMemoryPath(projectPath)
     const store = await loadUserMemory(filePath)
-    cache = { projectPath, store }
+    cache = { projectPath, store, verified: false }
     return store
   })().finally(() => {
     loadChain = null
@@ -56,7 +69,7 @@ export async function saveUserMemoryForProject(projectPath: string, store: UserM
   const task = writeChain.then(() => saveUserMemory(filePath, store))
   writeChain = task.catch(() => {})
   await task
-  cache = { projectPath, store }
+  cache = { projectPath, store, verified: true }
 }
 
 /** 测试/切项目用：清空缓存 */
@@ -82,7 +95,7 @@ export async function addPreferenceForProject(
   projectPath: string,
   fields: Pick<UserPreference, "key" | "value" | "category"> & Partial<Pick<UserPreference, "label">>,
 ): Promise<UserPreference> {
-  const store = await loadUserMemoryForProject(projectPath)
+  const store = await loadUserMemoryForProject(projectPath, { strict: true })
   const pref = addPreference(store, fields)
   await saveUserMemoryForProject(projectPath, store)
   return pref
@@ -94,7 +107,7 @@ export async function updatePreferenceForProject(
   id: string,
   updates: Partial<Pick<UserPreference, "key" | "value" | "category" | "label">>,
 ): Promise<UserPreference | null> {
-  const store = await loadUserMemoryForProject(projectPath)
+  const store = await loadUserMemoryForProject(projectPath, { strict: true })
   const updated = updatePreference(store, id, updates)
   if (updated) await saveUserMemoryForProject(projectPath, store)
   return updated
@@ -102,7 +115,7 @@ export async function updatePreferenceForProject(
 
 /** 删除偏好并落盘；成功返回 true */
 export async function deletePreferenceForProject(projectPath: string, id: string): Promise<boolean> {
-  const store = await loadUserMemoryForProject(projectPath)
+  const store = await loadUserMemoryForProject(projectPath, { strict: true })
   const removed = deletePreference(store, id)
   if (removed) await saveUserMemoryForProject(projectPath, store)
   return removed
@@ -110,7 +123,7 @@ export async function deletePreferenceForProject(projectPath: string, id: string
 
 /** 确保项目存在 user-memory 文件（首次进入时初始化） */
 export async function ensureUserMemoryFile(projectPath: string): Promise<UserMemoryStore> {
-  const store = await loadUserMemoryForProject(projectPath)
+  const store = await loadUserMemoryForProject(projectPath, { strict: true })
   if (store.preferences.length === 0 && Object.keys(store.deAiWeights.categoryBoosts).length === 0) {
     // 空 store 也落盘一次，建立文件
     await saveUserMemoryForProject(projectPath, store)

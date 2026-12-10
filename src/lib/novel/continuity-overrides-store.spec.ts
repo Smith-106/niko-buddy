@@ -135,12 +135,12 @@ describe("continuity-overrides-store (ADR-29 Route B-1 sibling 薄包装)", () =
       expect(fsMocks.readFile).toHaveBeenCalledTimes(1)
     })
 
-    it("load 文件损坏 (JSON.parse 失败) 降级空 store 不抛错", async () => {
+    it("load 文件损坏 (JSON.parse 失败) fail-closed 抛错，阻断后续 dismissFinding 覆写历史记录 (DEF-021)", async () => {
       const pp = PROJECT_PATH.replace(/\\/g, "/")
       fsMocks.files.set(`${pp}/.novel/continuity-overrides.json`, "{invalid json")
-      const loaded = await loadContinuityOverrides(PROJECT_PATH)
-      expect(loaded.overrides).toEqual([])
-      expect(loaded.lastUpdated).toBe("")
+      await expect(loadContinuityOverrides(PROJECT_PATH)).rejects.toThrow(
+        "Failed to parse continuity-overrides.json",
+      )
     })
 
     it("save 覆盖旧内容 (多次 save 取最新)", async () => {

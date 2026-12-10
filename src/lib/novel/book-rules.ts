@@ -328,7 +328,7 @@ export function bookRulesToPromptFragment(rules: BookRules): string {
 import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { loadCharacterStates } from "./character-state"
-import { createAtomicJsonStore } from "./projection-store"
+import { createAtomicJsonStore, isDefaultMissingFileError } from "./projection-store"
 import type { NovelReviewResult } from "./review-adapter"
 
 export const BOOK_RULES_FILE = ".novel/book-rules.json"
@@ -456,23 +456,40 @@ export interface BookRulesReadOnlyResult {
   loaded: boolean
   rules: BookRules
   schemaErrors?: BookRulesFieldIssue[]
+  /** DEF-006: 仅在 failOnCorrupt 模式下区分“文件缺失”与“读取失败/JSON 损坏”。 */
+  loadError?: string
 }
 
-/** 只读加载并校验 `.novel/book-rules.json` 结构（缺失/损坏优雅降级；开启 strictSchema 时校验失败抛 BookRulesSchemaError）。 */
+/** 只读加载并校验 `.novel/book-rules.json` 结构（缺失/损坏优雅降级；开启 strictSchema/failOnCorrupt 时保留故障信号）。 */
 export async function loadBookRulesReadOnly(
   projectPath: string,
   readFileText: (path: string) => Promise<string> = readFile,
-  options: { strictSchema?: boolean } = {},
+  options: { strictSchema?: boolean; failOnCorrupt?: boolean } = {},
 ): Promise<BookRulesReadOnlyResult> {
   const root = normalizePath(projectPath).replace(/\/+$/, "")
   if (!root) return { loaded: false, rules: EMPTY_BOOK_RULES }
   const rulesPath = `${root}/${BOOK_RULES_FILE}`
+  let raw: string
+  try {
+    raw = await readFileText(rulesPath)
+  } catch (err) {
+    if (options.failOnCorrupt && !isDefaultMissingFileError(err)) {
+      const detail = err instanceof Error ? err.message : String(err)
+      return { loaded: false, rules: EMPTY_BOOK_RULES, loadError: `读取书籍规则失败：${detail}` }
+    }
+    return { loaded: false, rules: EMPTY_BOOK_RULES }
+  }
+  if (typeof raw !== "string" || !raw.trim()) {
+    return { loaded: false, rules: EMPTY_BOOK_RULES }
+  }
   let jsonValue: unknown
   try {
-    const raw = await readFileText(rulesPath)
-    if (typeof raw !== "string" || !raw.trim()) return { loaded: false, rules: EMPTY_BOOK_RULES }
     jsonValue = JSON.parse(raw)
-  } catch {
+  } catch (err) {
+    if (options.failOnCorrupt) {
+      const detail = err instanceof Error ? err.message : String(err)
+      return { loaded: false, rules: EMPTY_BOOK_RULES, loadError: `书籍规则 JSON 损坏：${detail}` }
+    }
     return { loaded: false, rules: EMPTY_BOOK_RULES }
   }
   const schema = validateBookRulesSchema(jsonValue)
@@ -484,6 +501,9 @@ export async function loadBookRulesReadOnly(
     return schema.valid
       ? { loaded: true, rules: parsed }
       : { loaded: true, rules: parsed, schemaErrors: schema.errors }
+  }
+  if (options.failOnCorrupt) {
+    return { loaded: false, rules: EMPTY_BOOK_RULES, loadError: "书籍规则 JSON 根节点必须为对象" }
   }
   return { loaded: false, rules: EMPTY_BOOK_RULES }
 }
@@ -538,30 +558,64 @@ export async function runBookRulesMechanicalPreflight(
   projectPath: string,
   options: RunBookRulesMechanicalPreflightOptions = {},
 ): Promise<BookRulesMechanicalPreflightResult> {
-  const bookRulesLoad = await loadBookRulesReadOnly(projectPath, options.readFileText)
+  const bookRulesLoad = await loadBookRulesReadOnly(projectPath, options.readFileText, {
+    failOnCorrupt: true,
+  })
+  if (bookRulesLoad.loadError) {
+    const failClosed = evaluateBookRulesMechanicalPreflight(
+      EMPTY_BOOK_RULES,
+      "",
+      options.characterNames,
+      false,
+    )
+    failClosed.reviewResults.push({
+      severity: "error",
+      type: "consistency_mechanical",
+      message: `${bookRulesLoad.loadError}（已按 Fail-Closed 阻断，请先修复 ${BOOK_RULES_FILE}）`,
+      evidence: `book_rules_load_error: ${bookRulesLoad.loadError}`,
+      relatedMemory: BOOK_RULES_FILE,
+      suggestion: `请检查并修复 ${BOOK_RULES_FILE} 的读取权限或 JSON 格式后再重试`,
+    })
+    return failClosed
+  }
   if (!bookRulesLoad.loaded) {
     return evaluateBookRulesMechanicalPreflight(EMPTY_BOOK_RULES, "", options.characterNames, false)
   }
 
   let resolvedCharacterNames = options.characterNames
+  let fanficCharacterLoadError: string | null = null
   if (bookRulesLoad.rules.fanficMode && resolvedCharacterNames === undefined) {
     try {
       const charStore = await loadCharacterStates(projectPath)
       resolvedCharacterNames = (charStore.characters ?? [])
         .map((c) => c.characterName)
         .filter((name) => name.trim().length > 0)
-    } catch {
+    } catch (err) {
       resolvedCharacterNames = []
+      if (!isDefaultMissingFileError(err)) {
+        fanficCharacterLoadError = err instanceof Error ? err.message : String(err)
+      }
     }
   }
 
-  return evaluateBookRulesMechanicalPreflight(
+  const preflight = evaluateBookRulesMechanicalPreflight(
     bookRulesLoad.rules,
     options.chapterText ?? "",
     resolvedCharacterNames,
     true,
     bookRulesLoad.schemaErrors,
   )
+  if (fanficCharacterLoadError) {
+    preflight.reviewResults.push({
+      severity: "error",
+      type: "consistency_mechanical",
+      message: `同人模式加载角色状态库失败：${fanficCharacterLoadError}（已按 Fail-Closed 阻断）`,
+      evidence: `fanfic_character_states_load_error: ${fanficCharacterLoadError}`,
+      relatedMemory: ".novel/character-states.json",
+      suggestion: "请先修复 .novel/character-states.json 后再执行同人角色一致性预检",
+    })
+  }
+  return preflight
 }
 
 /** 持久化书籍治理规则（.novel/book-rules.json 原子写）。 */

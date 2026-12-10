@@ -6,33 +6,72 @@
  */
 
 import { readFile, writeFileAtomic } from "@/commands/fs"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import type { UserPreference, UserMemoryStore, PreferenceCategory } from "./types"
 import { createDefaultStore } from "./types"
 
 // ── 文件 IO ──
 
-/** 从文件加载 UserMemoryStore；文件不存在或损坏时返回默认空 store */
-export async function loadUserMemory(filePath: string): Promise<UserMemoryStore> {
+/**
+ * 从文件加载 UserMemoryStore。
+ * - 默认模式（只读消费）：文件不存在或损坏时返回默认空 store 并记 warn。
+ * - 严格模式（`strict: true`，用于所有 RMW 写路径）：仅 ENOENT 返回默认空 store，
+ *   非缺失读错 / JSON 损坏 / 结构非法一律抛错，避免后续写回清空用户记忆（DEF-021）。
+ */
+export async function loadUserMemory(
+  filePath: string,
+  options: { strict?: boolean } = {},
+): Promise<UserMemoryStore> {
+  let raw: string
   try {
-    const raw = await readFile(filePath)
-    const parsed = JSON.parse(raw) as UserMemoryStore
-    // 基本结构校验：至少要有 version 和 preferences 数组
-    if (!parsed || typeof parsed !== "object") {
+    raw = await readFile(filePath)
+  } catch (err) {
+    if (isFileNotFoundError(err)) {
       return createDefaultStore()
     }
-    if (!Array.isArray(parsed.preferences)) {
-      return createDefaultStore()
+    logger.warn("user-memory", "Failed to read user-memory file", {
+      filePath,
+      strict: Boolean(options.strict),
+      error: toErrorMessage(err),
+    })
+    if (options.strict) {
+      throw err instanceof Error ? err : new Error(toErrorMessage(err))
     }
-    // 补齐缺失字段（向后兼容旧版本）
-    return {
-      version: parsed.version || "user-memory/1.0",
-      preferences: parsed.preferences,
-      deAiWeights: parsed.deAiWeights ?? { categoryBoosts: {}, severityThreshold: "medium", genreOverrides: {} },
-      reviewCalibration: parsed.reviewCalibration ?? { dimensionWeights: {}, severityDeductions: {} },
-      updatedAt: parsed.updatedAt ?? new Date().toISOString(),
-    }
-  } catch {
     return createDefaultStore()
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    logger.warn("user-memory", "Corrupt user-memory JSON", {
+      filePath,
+      strict: Boolean(options.strict),
+      error: toErrorMessage(err),
+    })
+    if (options.strict) {
+      throw new Error(`Corrupt user-memory JSON (${filePath}): ${toErrorMessage(err)}`)
+    }
+    return createDefaultStore()
+  }
+  const obj = parsed as Partial<UserMemoryStore> | null
+  // 基本结构校验：至少要有合法对象与 preferences 数组
+  if (!obj || typeof obj !== "object" || Array.isArray(obj) || !Array.isArray(obj.preferences)) {
+    logger.warn("user-memory", "Invalid user-memory structure", {
+      filePath,
+      strict: Boolean(options.strict),
+    })
+    if (options.strict) {
+      throw new Error(`Invalid user-memory structure (${filePath})`)
+    }
+    return createDefaultStore()
+  }
+  // 补齐缺失字段（向后兼容旧版本）
+  return {
+    version: obj.version || "user-memory/1.0",
+    preferences: obj.preferences,
+    deAiWeights: obj.deAiWeights ?? { categoryBoosts: {}, severityThreshold: "medium", genreOverrides: {} },
+    reviewCalibration: obj.reviewCalibration ?? { dimensionWeights: {}, severityDeductions: {} },
+    updatedAt: obj.updatedAt ?? new Date().toISOString(),
   }
 }
 

@@ -179,7 +179,10 @@ export async function saveCharacterWorkstationDraft(
     throw new Error("缺少角色标识，无法保存角色工位草稿")
   }
   return enqueueProjectWrite(pp, async () => {
-    const current = await loadCharacterWorkstationStore(pp)
+    // DEF-043: RMW 写路径严格读盘，禁止损坏/不可读时把所有其余角色工位草稿覆写清零。
+    const current = normalizeCharacterWorkstationStore(
+      await characterWorkstationAtomicStore.load(pp),
+    )
     const existing = current.entries[id]
     const now = (options?.now ?? defaultNowIso)()
     const next: CharacterWorkstationStore = {
@@ -237,7 +240,10 @@ export async function migrateLegacyWorkstationDrafts(
     return createEmptyCharacterWorkstationStore()
   }
   return enqueueProjectWrite(pp, async () => {
-    const current = await loadCharacterWorkstationStore(pp)
+    // DEF-043: 迁移前必须严格确认当前项目 store 状态，避免损坏时误判为空并覆写。
+    const current = normalizeCharacterWorkstationStore(
+      await characterWorkstationAtomicStore.load(pp),
+    )
     if (Object.keys(current.entries).length > 0) {
       return current
     }
@@ -369,7 +375,10 @@ export async function syncWorkstationDraftToCanonicalEntity(
       desire: fields.desire,
       flaw: fields.flaw,
     })
-    const current = await loadCharacterWorkstationStore(pp)
+    // DEF-043: 提交后写回工位状态前严格读盘，避免抹除其余角色草稿。
+    const current = normalizeCharacterWorkstationStore(
+      await characterWorkstationAtomicStore.load(pp),
+    )
     const existing = current.entries[id]
     const now = (options?.now ?? defaultNowIso)()
     const nextStore: CharacterWorkstationStore = {
