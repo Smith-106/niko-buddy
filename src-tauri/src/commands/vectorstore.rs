@@ -335,7 +335,7 @@ pub async fn adaptive_idle_compaction(
 // `scan_actual_chunks` 等 LanceDB IO 执行层（避碰私有 TABLE_V2 / db_path）。
 #[cfg(test)]
 use super::vectorstore_reconcile::{
-    append_reconcile_pending, read_reconcile_pending, sql_page_in_filter, update_reconcile_pending,
+    append_reconcile_pending, read_reconcile_pending, update_reconcile_pending,
     write_reconcile_pending,
 };
 pub(crate) use super::vectorstore_reconcile::{
@@ -344,6 +344,7 @@ pub(crate) use super::vectorstore_reconcile::{
 use super::vectorstore_reconcile::{
     build_startup_reconcile_workset, consume_checked_pending_entries_async,
     measure_post_reconcile_drift, scan_existing_page_ids_for_pages, snapshot_pending_entries_async,
+    sql_page_in_filter,
 };
 pub use super::vectorstore_reconcile::{
     reconcile_chunks, reconcile_page_ids, scan_actual_chunks, scan_actual_chunks_for_pages,
