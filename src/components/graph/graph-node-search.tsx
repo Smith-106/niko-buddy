@@ -5,6 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Search, X, Crosshair } from "lucide-react"
 import type { GraphNode } from "@/lib/wiki-graph"
+import { isImeComposing } from "@/lib/keyboard-utils"
 
 export interface GraphNodeSearchProps {
   nodes: GraphNode[]
@@ -85,6 +86,7 @@ export function GraphNodeSearch({ nodes, onSelectNode, maxResults = 8 }: GraphNo
       return
     }
     if (event.key === "Enter") {
+      if (isImeComposing(event)) return
       const target = results[activeIndex]
       if (target) {
         event.preventDefault()

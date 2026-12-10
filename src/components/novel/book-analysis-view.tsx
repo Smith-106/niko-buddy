@@ -382,7 +382,7 @@ export function BookAnalysisView() {
 
   if (tasks.length === 0) {
     return (
-      <>
+      <div className="flex h-full min-h-0 flex-col">
         {libraryLayout}
         <BookAnalysisVersionHistory projectPath={currentProject?.path ?? ""} />
 
@@ -403,13 +403,13 @@ export function BookAnalysisView() {
             }}
           />
         )}
-      </>
+      </div>
     )
   }
 
   // 如果有任务，显示任务列表和进度
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       {libraryLayout}
       <BookAnalysisVersionHistory projectPath={currentProject?.path ?? ""} />
 

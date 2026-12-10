@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
+import { safeUnlisten } from "@/lib/safe-unlisten"
 import { listDirectory } from "@/commands/fs"
 import { inventoryProjectBackupScope } from "@/lib/backup/export"
 import type { BackupProgressPayload, ProjectBackupScopeInventory } from "@/lib/backup/types"
@@ -183,7 +184,7 @@ function useBackupProgressSubscription(
       if (!disposed) setProgress(event.payload)
     }).then((un) => {
       if (disposed) {
-        un()
+        safeUnlisten(un)
         return
       }
       unlistenBackup = un
@@ -192,7 +193,7 @@ function useBackupProgressSubscription(
     })
     return () => {
       disposed = true
-      unlistenBackup?.()
+      safeUnlisten(unlistenBackup)
     }
   }, [setProgress])
 

@@ -79,7 +79,12 @@ export function SkillBundleImportDialog({
   useEffect(() => {
     if (!open) return
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) onClose()
+      if (e.defaultPrevented) return
+      if (e.key === "Escape" && !busy) {
+        e.preventDefault()
+        e.stopPropagation()
+        onClose()
+      }
     }
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
@@ -112,25 +117,28 @@ export function SkillBundleImportDialog({
   return (
     <div
       ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="skillbundle-import-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
       onClick={(e) => { if (!busy && e.target === e.currentTarget) onClose() }}
     >
-      <div className="w-[640px] max-h-[80vh] overflow-y-auto rounded-lg bg-background p-6 elevation-3">
-        <h2 id="skillbundle-import-title" className="mb-3 text-lg font-semibold">
-          {t("skillbundle.import.title")}
-        </h2>
+      <div className="flex max-h-[85vh] w-full max-w-[640px] flex-col overflow-hidden rounded-lg bg-background elevation-3">
+        <div className="shrink-0 px-6 pt-5 pb-3">
+          <h2 id="skillbundle-import-title" className="text-lg font-semibold">
+            {t("skillbundle.import.title")}
+          </h2>
+        </div>
 
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-3">
         {/* 信任级别恒定展示：untrusted 不由包内自述决定。 */}
         <p className="mb-3 rounded border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
           <span className="font-mono">{SKILL_BUNDLE_TRUST_UNTRUSTED}</span> —{" "}
           {t("skillbundle.import.trustUntrusted")}
         </p>
 
-        {busy && <p className="text-sm opacity-70">…</p>}
+        {busy && <p className="text-sm text-muted-foreground">…</p>}
         {error && (
           <div data-testid="skillbundle-import-error" role="alert" className="mb-3 text-sm text-destructive">
             <div>{error.message}</div>
-            <details className="mt-1 opacity-70">
+            <details className="mt-1 text-destructive">
               <summary className="cursor-pointer">{t("skillbundle.import.diagnostics")}</summary>
               <span className="font-mono text-xs break-all">{error.detail}</span>
             </details>
@@ -139,19 +147,19 @@ export function SkillBundleImportDialog({
 
         {manifest && (
           <dl className="mb-3 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-            <dt className="opacity-70">id</dt>
+            <dt className="text-muted-foreground">id</dt>
             <dd className="font-mono">{manifest.id}</dd>
-            <dt className="opacity-70">name</dt>
+            <dt className="text-muted-foreground">name</dt>
             <dd>{manifest.name}</dd>
-            <dt className="opacity-70">version</dt>
+            <dt className="text-muted-foreground">version</dt>
             <dd className="font-mono">{manifest.version}</dd>
-            <dt className="opacity-70">schema</dt>
+            <dt className="text-muted-foreground">schema</dt>
             <dd className="font-mono">
               {manifest.schema} (v{manifest.schema_version})
             </dd>
-            <dt className="opacity-70">min_nb_version</dt>
+            <dt className="text-muted-foreground">min_nb_version</dt>
             <dd className="font-mono">{manifest.min_nb_version}</dd>
-            <dt className="opacity-70">source</dt>
+            <dt className="text-muted-foreground">source</dt>
             <dd>{manifest.source}</dd>
           </dl>
         )}
@@ -186,7 +194,7 @@ export function SkillBundleImportDialog({
             <h3 className="mb-1 font-medium text-destructive">{t("skillbundle.import.rejected")}</h3>
             {/* 校验器拒绝原因是英文诊断串（Rust 侧 Vec<String>）：不进主文案，只进诊断详情。 */}
             <details className="ml-4">
-              <summary className="cursor-pointer opacity-70">
+              <summary className="cursor-pointer text-muted-foreground">
                 {t("skillbundle.import.diagnostics")}
               </summary>
               <ul className="ml-4 list-disc font-mono text-xs">
@@ -228,7 +236,7 @@ export function SkillBundleImportDialog({
             <p className="font-mono">{imported.installed_dir}</p>
             {imported.warnings.length > 0 ? (
               <details className="mt-1">
-                <summary className="cursor-pointer opacity-70">
+                <summary className="cursor-pointer text-muted-foreground">
                   {t("skillbundle.import.diagnostics")}
                 </summary>
                 <ul className="ml-4 list-disc font-mono text-xs">
@@ -240,8 +248,9 @@ export function SkillBundleImportDialog({
             ) : null}
           </section>
         )}
+        </div>
 
-        <div className="flex justify-end gap-2">
+        <div className="flex shrink-0 justify-end gap-2 border-t border-border px-6 py-4">
           <button type="button" onClick={onClose} disabled={busy}>
             {t("common.close")}
           </button>

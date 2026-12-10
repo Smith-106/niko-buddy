@@ -503,7 +503,7 @@ export function BookAnalysisLibraryLayout({
   const selectedBook = state.books.find((book) => book.id === selectedBookId) ?? state.books[0] ?? null
 
   return (
-    <div className="flex h-full min-h-0 bg-muted/20">
+    <div className="flex min-h-0 flex-1 flex-col bg-muted/20 lg:flex-row">
       <div role="region" aria-label="拆文库" className="flex min-w-0 flex-1 flex-col">
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-background px-5 py-3">
           <div>

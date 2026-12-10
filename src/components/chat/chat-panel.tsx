@@ -117,7 +117,7 @@ function useNovelStatusSync(projectPath: string | undefined) {
       if (disposed) return
       await refreshProjectState(pp)
     }).then((un) => {
-      if (disposed) un?.()
+      if (disposed) safeUnlisten(un)
       else unlisten = un
     }).catch((err) => {
       logger.warn("ChatPanel", "subscribeStatusJson failed", { error: toErrorMessage(err) })

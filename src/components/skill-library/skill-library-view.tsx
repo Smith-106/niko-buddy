@@ -404,7 +404,15 @@ export function SkillLibraryView() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return
+      if (event.isComposing || event.keyCode === 229) return
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return
+      if (
+        document.querySelector(
+          '[data-testid="app-lock-overlay"], [role="alertdialog"]:not([data-inline-alert="true"]), [role="dialog"][aria-modal="true"], [data-slot="dialog-content"]',
+        )
+      ) {
+        return
+      }
       event.preventDefault()
       if (canSaveDraft) {
         void handleSaveSkillRef.current()

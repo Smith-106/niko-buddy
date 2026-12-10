@@ -195,8 +195,8 @@ export function StyleRadarPanel({ projection, input, loader }: StyleRadarPanelPr
           风格 / 节奏雷达（只读）
         </h3>
         <p className="text-xs text-muted-foreground" data-testid="style-radar-scope">
-          半径 = 6 项**机械代理指标**（正文抽样统计，0–100），不是文学评分。目标风格（自由文本）与目标节奏
-          （压力级 1–5 / 情绪 1–10）**不同量纲**，都不叠进这张图。
+          半径 = 6 项<strong className="font-medium text-foreground">机械代理指标</strong>（正文抽样统计，0–100），不是文学评分。目标风格（自由文本）与目标节奏
+          （压力级 1–5 / 情绪 1–10）<strong className="font-medium text-foreground">不同量纲</strong>，都不叠进这张图。
         </p>
       </header>
 

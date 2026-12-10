@@ -57,7 +57,7 @@ const WorkflowStageNodeCard = memo(function WorkflowStageNodeCard({
             ? "border-primary bg-card ring-2 ring-primary/30"
             : data.enabled
               ? "border-border bg-card"
-              : "border-dashed border-border/60 bg-muted/40 opacity-70"
+              : "border-dashed border-border/70 bg-muted/35 text-muted-foreground"
       }`}
     >
       <Handle type="target" position={Position.Left} className="!h-2 !w-2 !bg-primary" />

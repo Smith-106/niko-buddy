@@ -35,7 +35,7 @@ export const STYLE_RADAR_NOT_APPLICABLE = [
   {
     id: "text-style-axes",
     label: "文风九维当半径",
-    reason: "`BookStyleProfile` 的九个维度是自由文本（无有限数值范围），画成半径等于把字符串编成数字；只以文本列表呈现。",
+    reason: "作品库风格画像（BookStyleProfile）的九个维度是自由文本（无有限数值范围），画成半径等于把字符串编成数字；只以文本列表呈现。",
   },
   {
     id: "literary-score",
@@ -192,7 +192,7 @@ export function projectStyleRadar(input: StyleRadarInput = {}): StyleRadarProjec
     emotionIntensity: clampRange(input.target?.emotionIntensity, 1, 10),
   }
   if (target.pressureLevel === null && target.emotionIntensity === null) {
-    missingSources.push("章纲定位子弹（`- 压力级：…` / `- 情绪强度：…`）—— 未读到目标节奏，本面 N/A")
+    missingSources.push("章纲定位子弹（压力级 / 情绪强度）—— 未读到目标节奏，本面 N/A")
   }
 
   const targetStyleText: { label: string; value: string }[] = []
@@ -206,7 +206,7 @@ export function projectStyleRadar(input: StyleRadarInput = {}): StyleRadarProjec
     }
   }
   if (targetStyleText.length === 0) {
-    missingSources.push("目标风格文本（`BookStyleProfile` 未选定作品库风格画像）")
+    missingSources.push("目标风格文本（作品库风格画像未选定）")
   }
 
   return {

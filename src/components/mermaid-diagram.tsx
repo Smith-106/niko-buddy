@@ -443,7 +443,7 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
   const [expanded, setExpanded] = useState(false)
   const lastFocusedRef = useRef<HTMLElement | null>(null)
   const overlayRef = useRef<HTMLDivElement | null>(null)
-  useFocusTrap(overlayRef, { active: Boolean(expanded && svg), autoFocus: false, restoreFocus: false })
+  useFocusTrap(overlayRef, { active: Boolean(expanded && svg), autoFocus: true, restoreFocus: false })
   useEffect(() => {
     // 灯箱关闭后焦点回移到展开触发点（对话框焦点管理惯例）
     if (expanded) {
@@ -514,7 +514,10 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
   useEffect(() => {
     if (!expanded) return
     const handleKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
       if (e.key === "Escape") {
+        e.preventDefault()
+        e.stopPropagation()
         setExpanded(false)
         setScale(1)
       }
@@ -527,10 +530,10 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
     return (
       <div
         role="alert"
-        className="my-2 rounded border border-destructive/60 bg-destructive/50 dark:bg-destructive/20 p-2 text-xs text-destructive"
+        className="my-2 rounded border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive"
       >
         <p className="font-medium mb-1">{t("mermaid.syntaxError")}</p>
-        <pre className="whitespace-pre-wrap text-xs opacity-70">{error}</pre>
+        <pre className="whitespace-pre-wrap text-xs text-destructive">{error}</pre>
       </div>
     )
   }
@@ -578,10 +581,9 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
       {/* Fullscreen overlay */}
       {expanded && svg && (
         <div
-          ref={overlayRef} role="dialog" aria-modal="true" aria-label={t("mermaid.zoomIn")} tabIndex={-1} autoFocus
+          ref={overlayRef} role="dialog" aria-modal="true" aria-label={t("mermaid.zoomIn")} tabIndex={-1}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
           onClick={() => { setExpanded(false); setScale(1) }}
-          onKeyDown={(e) => { if (e.key === "Escape") { setExpanded(false); setScale(1) } }}
         >
           <div
             className="relative h-[90vh] w-[90vw] overflow-auto rounded-lg bg-background border border-border elevation-3 p-6"

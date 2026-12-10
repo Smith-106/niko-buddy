@@ -283,7 +283,7 @@ describe("InspectorPanel — 数据状态（加载/错误/空）", () => {
     await expandAndFetch(fullSnapshot({ isStale: true }))
     const panel = document.querySelector(".inspector-panel") as HTMLElement
     expect(panel.getAttribute("data-stale")).toBe("true")
-    expect(panel.className).toContain("opacity-50")
+    expect(panel.className).toContain("bg-muted/40")
     expect(panel.className).toContain("saturate-0")
     expect(screen.getByText("草稿已变更，审查缓存可能过期")).toBeTruthy()
   })

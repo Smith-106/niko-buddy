@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6532,
-  "loc": 382738
+  "edges": 6539,
+  "loc": 382825
  },
  "modules": [
   {
@@ -1090,7 +1090,7 @@
   {
    "p": "src/components/dashboard/dashboard-view.tsx",
    "s": 16,
-   "l": 1098,
+   "l": 1100,
    "r": true,
    "o": false,
    "x": false,
@@ -1490,12 +1490,13 @@
   {
    "p": "src/components/graph/graph-node-search.tsx",
    "s": 16,
-   "l": 202,
+   "l": 204,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    529,
     1223
    ],
    "e": [
@@ -1802,7 +1803,7 @@
   {
    "p": "src/components/layout/batch-extract-scope-dialog.tsx",
    "s": 16,
-   "l": 541,
+   "l": 549,
    "r": true,
    "o": false,
    "x": false,
@@ -2144,13 +2145,14 @@
   {
    "p": "src/components/layout/knowledge-tree-nodes.tsx",
    "s": 16,
-   "l": 384,
+   "l": 386,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     94,
+    529,
     1153,
     1251
    ],
@@ -2505,7 +2507,7 @@
   {
    "p": "src/components/layout/sidebar-panel-sections.tsx",
    "s": 16,
-   "l": 422,
+   "l": 424,
    "r": true,
    "o": false,
    "x": false,
@@ -2515,7 +2517,8 @@
     115,
     390,
     392,
-    461
+    461,
+    529
    ],
    "e": [
     "i18next",
@@ -3011,7 +3014,7 @@
   {
    "p": "src/components/mermaid-diagram.tsx",
    "s": 16,
-   "l": 637,
+   "l": 639,
    "r": true,
    "o": false,
    "x": false,
@@ -3249,7 +3252,7 @@
   {
    "p": "src/components/novel/antigravity-acp-transcript-sections.tsx",
    "s": 16,
-   "l": 834,
+   "l": 835,
    "r": true,
    "o": false,
    "x": false,
@@ -3463,7 +3466,7 @@
   {
    "p": "src/components/novel/backup-export-contracts.tsx",
    "s": 16,
-   "l": 319,
+   "l": 320,
    "r": true,
    "o": false,
    "x": false,
@@ -3475,6 +3478,7 @@
     489,
     1153,
     1155,
+    1183,
     1214
    ],
    "e": [
@@ -3615,7 +3619,7 @@
   {
    "p": "src/components/novel/book-analysis-result-viewer.tsx",
    "s": 16,
-   "l": 895,
+   "l": 915,
    "r": true,
    "o": false,
    "x": false,
@@ -5719,7 +5723,7 @@
   {
    "p": "src/components/novel/story-simulation/history-results-modal.tsx",
    "s": 16,
-   "l": 231,
+   "l": 237,
    "r": true,
    "o": false,
    "x": false,
@@ -5742,7 +5746,7 @@
   {
    "p": "src/components/novel/story-simulation/interview-history-view.tsx",
    "s": 16,
-   "l": 380,
+   "l": 383,
    "r": true,
    "o": false,
    "x": false,
@@ -6515,7 +6519,7 @@
   {
    "p": "src/components/novel/world-library-widgets.tsx",
    "s": 16,
-   "l": 800,
+   "l": 808,
    "r": true,
    "o": false,
    "x": false,
@@ -7143,7 +7147,7 @@
   {
    "p": "src/components/settings/sections/data-management-section.tsx",
    "s": 16,
-   "l": 992,
+   "l": 993,
    "r": true,
    "o": false,
    "x": false,
@@ -7158,6 +7162,7 @@
     683,
     856,
     1180,
+    1183,
     1248
    ],
    "e": [
@@ -7978,7 +7983,7 @@
   {
    "p": "src/components/skill-library/skill-library-view.tsx",
    "s": 16,
-   "l": 613,
+   "l": 621,
    "r": true,
    "o": false,
    "x": false,
@@ -8184,7 +8189,7 @@
   {
    "p": "src/components/skills/SkillBundleImportDialog.tsx",
    "s": 16,
-   "l": 258,
+   "l": 267,
    "r": true,
    "o": false,
    "x": false,
@@ -8335,7 +8340,7 @@
   {
    "p": "src/components/timemachine/SnapshotTimeline.tsx",
    "s": 16,
-   "l": 287,
+   "l": 292,
    "r": true,
    "o": false,
    "x": false,
@@ -9569,7 +9574,7 @@
   {
    "p": "src/lib/claude-cli-transport.ts",
    "s": 18,
-   "l": 840,
+   "l": 841,
    "r": true,
    "o": false,
    "x": false,
@@ -9578,6 +9583,7 @@
     536,
     544,
     545,
+    1183,
     1204,
     1214,
     1219,
@@ -9590,7 +9596,7 @@
   {
    "p": "src/lib/codex-cli-transport.ts",
    "s": 18,
-   "l": 326,
+   "l": 327,
    "r": true,
    "o": false,
    "x": false,
@@ -9598,6 +9604,7 @@
    "i": [
     544,
     545,
+    1183,
     1214,
     1248
    ],
@@ -21150,7 +21157,7 @@
   {
    "p": "src/lib/safe-unlisten.ts",
    "s": 18,
-   "l": 20,
+   "l": 25,
    "r": true,
    "o": false,
    "x": false,

@@ -36,7 +36,7 @@ export function AgentChatPanel({
 }: AgentChatPanelProps) {
   const { t } = useTranslation()
   return (
-    <div className="flex w-80 shrink-0 flex-col border-l">
+    <div className="flex max-h-[45%] w-full shrink-0 flex-col border-t lg:max-h-none lg:w-80 lg:border-t-0 lg:border-l">
       <div className="flex shrink-0 items-center justify-between border-b px-3 py-2">
         <div className="text-sm font-semibold">{t("storySimulation.chatWith", { name: agentName })}</div>
         <div className="flex items-center gap-1">

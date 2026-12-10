@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { PanelHeaderWithHelp } from "@/components/layout/panel-header-with-help"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { buildChapterTotalWordCountLabel } from "@/lib/chapter-display"
+import { isImeComposing } from "@/lib/keyboard-utils"
 import { MemoryCenterListButton } from "./sidebar-panels"
 
 export interface SidebarResolvedLabels {
@@ -307,6 +308,7 @@ export function SidebarInlineCreateBar({
         value={inputTitle}
         onChange={(event) => onChangeTitle(event.target.value)}
         onKeyDown={(event) => {
+          if (isImeComposing(event)) return
           if (event.key === "Enter" && inputTitle.trim()) {
             onSubmit()
           } else if (event.key === "Escape") {

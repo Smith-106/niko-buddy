@@ -366,8 +366,10 @@ function useDashboardDataEffects(params: {
       setChaseDebts(status?.chase_debt?.debts ?? [])
       setChaseDebtEvents(status?.chase_debt?.debt_events ?? [])
     }).then((un) => {
-      if (disposed) un?.()
+      if (disposed) safeUnlisten(un)
       else unlisten = un
+    }).catch((err) => {
+      logger.warn("DashboardView", "subscribeStatusJson failed", { error: toErrorMessage(err) })
     })
     return () => {
       disposed = true

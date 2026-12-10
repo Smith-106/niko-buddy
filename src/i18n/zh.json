@@ -1329,12 +1329,12 @@
         "activeBadge": "活跃",
         "savedBadge": "已保存",
         "instanceUrl": "实例 URL",
-        "searxngJsonHint": "实例必须允许 JSON 搜索响应（`format=json`）。",
+        "searxngJsonHint": "实例必须允许 JSON 搜索响应（format=json）。",
         "searchCategories": "搜索分类",
-        "searxngCategoriesHint": "分类会作为 SearXNG 的 `categories` 参数发送。",
+        "searxngCategoriesHint": "分类会作为 SearXNG 的 categories 参数发送。",
         "searchEngine": "搜索引擎 / 分类",
         "customSerpApiPlaceholder": "自定义 SerpApi engine，例如 google_finance",
-        "customSerpApiHint": "自定义 engine 会作为 SerpApi 的 `engine` 参数发送。"
+        "customSerpApiHint": "自定义 engine 会作为 SerpApi 的 engine 参数发送。"
       },
       "network": {
         "title": "网络",

@@ -95,8 +95,8 @@ export function RumorPropagationPanel({ rumors, agents, events }: RumorPropagati
   }
 
   return (
-    <div className="flex h-full min-h-0 gap-3">
-      <div className="flex w-72 shrink-0 flex-col gap-2">
+    <div className="flex h-full min-h-0 flex-col gap-3 md:flex-row">
+      <div className="flex max-h-56 w-full shrink-0 flex-col gap-2 md:max-h-none md:w-72">
         <div className="flex items-center gap-2">
           <Filter className="h-3.5 w-3.5 text-muted-foreground" />
           <select

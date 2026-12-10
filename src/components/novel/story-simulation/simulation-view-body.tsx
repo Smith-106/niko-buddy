@@ -207,7 +207,7 @@ function ReportViewingPhaseStage(props: {
   const clearCompareSelection = useStorySimulationStore((s) => s.clearCompareSelection);
 
   return (
-    <div className="flex min-h-0 flex-1">
+    <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
       {isCompareMode ? (
         <div className="min-w-0 min-h-0 flex-1 overflow-hidden">
           <BranchCompareView
@@ -250,7 +250,7 @@ function ReportViewingPhaseStage(props: {
           chatLogRef={props.chatLogRef}
         />
       ) : (
-        <div className="flex w-80 shrink-0 flex-col border-l p-3">
+        <div className="flex max-h-[45%] w-full shrink-0 flex-col border-t p-3 lg:max-h-none lg:w-80 lg:border-t-0 lg:border-l">
           <div className="min-h-0 flex-1 overflow-hidden">
             <BranchManagerPanel
               branches={branches}

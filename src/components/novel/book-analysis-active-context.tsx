@@ -11,7 +11,7 @@ interface BookAnalysisActiveContextProps {
 export function BookAnalysisActiveContext({ enabledStyle, bindings }: BookAnalysisActiveContextProps) {
   const { t } = useTranslation()
   return (
-    <aside className="flex min-h-0 w-80 shrink-0 flex-col border-l bg-background">
+    <aside className="flex max-h-64 min-h-0 w-full shrink-0 flex-col border-t bg-background lg:max-h-none lg:w-80 lg:border-t-0 lg:border-l">
       <div className="border-b px-4 py-3">
         <div className="text-sm font-semibold">{t("bookAnalysis.activeContextTitle")}</div>
         <div className="mt-1 text-xs text-muted-foreground">{t("bookAnalysis.activeContextHint")}</div>

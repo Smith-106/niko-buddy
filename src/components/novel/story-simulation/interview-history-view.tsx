@@ -172,7 +172,12 @@ export function InterviewHistoryView() {
   useEffect(() => {
     if (!showInterviewHistory) return
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") handleClose()
+      if (e.defaultPrevented) return
+      if (e.key === "Escape") {
+        e.preventDefault()
+        e.stopPropagation()
+        handleClose()
+      }
     }
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
@@ -186,9 +191,7 @@ export function InterviewHistoryView() {
   return (
     <div
       ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true"
-      aria-label={viewingInterview
-        ? t("storySimulation.chatViewTitle", { name: viewingInterview.agentName })
-        : t("storySimulation.interviewHistory")}
+      aria-labelledby="interview-history-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
       onClick={(e) => { if (e.target === e.currentTarget) handleClose() }}
     >
@@ -197,13 +200,13 @@ export function InterviewHistoryView() {
         <div className="flex items-center justify-between border-b px-4 py-3">
           <div className="flex items-center gap-2">
             <MessageCircle className="h-5 w-5 text-primary" />
-            <h2 className="text-base font-semibold">
+            <h2 id="interview-history-modal-title" className="text-base font-semibold">
               {viewingInterview
                 ? t("storySimulation.chatViewTitle", { name: viewingInterview.agentName })
                 : t("storySimulation.interviewHistory")}
             </h2>
           </div>
-          <Button variant="ghost" size="sm" onClick={handleClose}>
+          <Button variant="ghost" size="sm" aria-label={t("common.close")} onClick={handleClose}>
             <X className="h-4 w-4" />
           </Button>
         </div>

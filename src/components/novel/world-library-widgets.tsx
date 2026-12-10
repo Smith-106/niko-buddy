@@ -149,23 +149,21 @@ export function WorldLibraryErrorPanel({
           ) : (
             <div
               role="alertdialog"
+              data-inline-alert="true"
               aria-label={t("novel.worldLibrary.corruptResetConfirmTitle")}
               data-testid="world-library-corrupt-reset-confirm-box"
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !saving) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  onCancelCorruptReset()
+                }
+              }}
               className="flex flex-col gap-2 rounded border border-destructive bg-background p-2.5"
             >
               <p className="font-semibold text-destructive">{t("novel.worldLibrary.corruptResetConfirmTitle")}</p>
               <p className="text-muted-foreground">{t("novel.worldLibrary.corruptResetConfirmDesc")}</p>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void onConfirmCorruptReset()}
-                  aria-label={t("novel.worldLibrary.corruptResetConfirmAction")}
-                  data-testid="world-library-corrupt-reset-confirm-btn"
-                  className="inline-flex items-center gap-1 rounded bg-destructive px-2.5 py-1 text-xs font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50"
-                >
-                  <span>{saving ? t("novel.worldLibrary.saving") : t("novel.worldLibrary.corruptResetConfirmAction")}</span>
-                </button>
                 <button
                   type="button"
                   disabled={saving}
@@ -175,6 +173,16 @@ export function WorldLibraryErrorPanel({
                   className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 text-xs hover:bg-accent/50 disabled:opacity-50"
                 >
                   <span>{t("novel.worldLibrary.cancel")}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void onConfirmCorruptReset()}
+                  aria-label={t("novel.worldLibrary.corruptResetConfirmAction")}
+                  data-testid="world-library-corrupt-reset-confirm-btn"
+                  className="inline-flex items-center gap-1 rounded bg-destructive px-2.5 py-1 text-xs font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50"
+                >
+                  <span>{saving ? t("novel.worldLibrary.saving") : t("novel.worldLibrary.corruptResetConfirmAction")}</span>
                 </button>
               </div>
             </div>

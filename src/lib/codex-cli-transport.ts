@@ -12,6 +12,7 @@
 
 import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
+import { safeUnlisten } from "./safe-unlisten"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { ChatMessage, ContentBlock, RequestOverrides } from "./llm-providers"
 import type { StreamCallbacks } from "./llm-providers-shared"
@@ -236,8 +237,8 @@ export async function streamCodexCli(
 
   // Cleanup helper
   const cleanup = () => {
-    unlistenData?.()
-    unlistenDone?.()
+    safeUnlisten(unlistenData)
+    safeUnlisten(unlistenDone)
   }
 
   // Finish handler with idempotency guard

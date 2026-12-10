@@ -245,7 +245,7 @@ export const AGENT_STUDIO_SETTING_CATALOG: readonly AgentStudioCatalogEntry[] = 
     label: "函数调用（工具）总开关",
     sourceFile: "src/lib/agent/config.ts:67",
     hasDefault: true,
-    defaultValue: "true（`!== false`）",
+    defaultValue: "true（未显式关闭时默认启用）",
     duplicatedIn: [],
   },
   {

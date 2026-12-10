@@ -8,6 +8,7 @@ import { ChevronDown, ChevronRight, FileText, Folder, Globe } from "lucide-react
 import { useTranslation } from "react-i18next"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
+import { isImeComposing } from "@/lib/keyboard-utils"
 import {
   chapterStatusDotClass,
   countMarkdownDescendants,
@@ -180,6 +181,7 @@ function PageRow({
               }}
               onKeyDown={(event) => {
                 event.stopPropagation()
+                if (isImeComposing(event)) return
                 if (event.key === "Enter") {
                   event.preventDefault()
                   onSubmitRename()

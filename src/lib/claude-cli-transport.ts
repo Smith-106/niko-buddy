@@ -2,6 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
+import { safeUnlisten } from "./safe-unlisten"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { ChatMessage, RequestOverrides } from "./llm-providers"
 import type { StreamCallbacks } from "./llm-providers-shared"
@@ -580,8 +581,8 @@ function runClaudeCliAttempt(input: ClaudeCliAttemptInput): Promise<ClaudeCliAtt
       settled = true
       watchdog.clearAll()
       input.onClearAbort()
-      unlistenData?.()
-      unlistenDone?.()
+      safeUnlisten(unlistenData)
+      safeUnlisten(unlistenDone)
       resolve(result)
     }
 
@@ -599,7 +600,7 @@ function runClaudeCliAttempt(input: ClaudeCliAttemptInput): Promise<ClaudeCliAtt
           }
         })
         if (settled) {
-          unlistenDataFn()
+          safeUnlisten(unlistenDataFn)
           return
         }
         unlistenData = unlistenDataFn
@@ -609,7 +610,7 @@ function runClaudeCliAttempt(input: ClaudeCliAttemptInput): Promise<ClaudeCliAtt
           (event) => settle(buildDoneAttemptResult(event.payload, emittedToken, buffers)),
         )
         if (settled) {
-          unlistenDoneFn()
+          safeUnlisten(unlistenDoneFn)
           return
         }
         unlistenDone = unlistenDoneFn

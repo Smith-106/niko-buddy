@@ -551,7 +551,7 @@ function DuplicateGroupCard({
   return (
     <div
       className={`space-y-3 rounded-lg border px-4 py-3 ${
-        finished ? "border-border/40 bg-muted/10 opacity-60" : "border-border bg-background"
+        finished ? "border-dashed border-border/60 bg-muted/30" : "border-border bg-background"
       }`}
     >
       <div className="flex items-center gap-2">

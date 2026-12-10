@@ -273,7 +273,15 @@ function BatchScopeDraftBanners(props: BatchScopeDraftBannersProps) {
         <div
           data-testid="batch-extract-inline-confirm"
           role="alertdialog"
+          data-inline-alert="true"
           aria-label={activeConfirmText}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !busy) {
+              event.preventDefault()
+              event.stopPropagation()
+              setPendingConfirm(null)
+            }
+          }}
           className="space-y-2 rounded border border-destructive/40 bg-destructive/5 px-2.5 py-2 text-xs"
         >
           <p className="text-foreground">{activeConfirmText}</p>

@@ -96,7 +96,12 @@ export function HistoryResultsModal({
   useEffect(() => {
     if (!open) return
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose()
+      if (e.defaultPrevented) return
+      if (e.key === "Escape") {
+        e.preventDefault()
+        e.stopPropagation()
+        onClose()
+      }
     }
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
@@ -109,7 +114,7 @@ export function HistoryResultsModal({
 
   return (
     <div
-      ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("storySimulation.historyTitle")}
+      ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="sim-history-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/30"
       onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
     >
@@ -118,7 +123,7 @@ export function HistoryResultsModal({
         <div className="flex items-center justify-between border-b px-4 py-3">
           <div className="flex items-center gap-2">
             <History className="h-4 w-4 text-muted-foreground" />
-            <span className="font-semibold">{t("storySimulation.historyTitle")}</span>
+            <h2 id="sim-history-modal-title" className="font-semibold">{t("storySimulation.historyTitle")}</h2>
             {results.length > 0 && (
               <span className="text-xs text-muted-foreground">
                 ({results.length})
@@ -129,6 +134,7 @@ export function HistoryResultsModal({
             size="sm"
             variant="ghost"
             className="h-7 w-7 p-0"
+            aria-label={t("common.close")}
             onClick={onClose}
           >
             <X className="h-4 w-4" />

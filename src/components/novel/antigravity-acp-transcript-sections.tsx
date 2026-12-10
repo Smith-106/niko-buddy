@@ -297,6 +297,7 @@ function AcpPermissionCard({
   return (
     <div
       role="alertdialog"
+      data-inline-alert="true"
       aria-label={perm.title}
       data-testid={`acp-permission-${perm.requestId}`}
       className="space-y-2 rounded-lg border border-warning bg-warning/10 p-3 text-xs"

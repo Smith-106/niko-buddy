@@ -156,7 +156,7 @@ export function InspectorPanel({ projectPath, chapterId, refreshKey }: Inspector
 
   return (
     <div
-      className={`inspector-panel border-b border-border/40 px-2 py-2 ${isStale ? "opacity-50 saturate-0" : ""} ${isRefreshing ? "stale-refreshing" : ""}`}
+      className={`inspector-panel border-b border-border/40 px-2 py-2 ${isStale ? "bg-muted/40 saturate-0 border-dashed" : ""} ${isRefreshing ? "stale-refreshing" : ""}`}
       data-stale={isStale ? "true" : "false"}
       data-refreshing={isRefreshing ? "true" : "false"}
     >

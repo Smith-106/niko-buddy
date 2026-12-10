@@ -85,7 +85,12 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
   useEffect(() => {
     if (!pendingConfirm) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) setPendingConfirm(null);
+      if (e.defaultPrevented) return;
+      if (e.key === "Escape" && !busy) {
+        e.preventDefault();
+        e.stopPropagation();
+        setPendingConfirm(null);
+      }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
@@ -136,7 +141,7 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
       <header className="flex items-center justify-between">
         <h2 className="text-lg font-semibold">{t("timemachine.title")}</h2>
         <div className="flex flex-wrap items-center justify-end gap-2" data-testid="snapshot-status-rail">
-          <span className="text-xs opacity-70">
+          <span className="text-xs text-muted-foreground">
             {t("timemachine.count", { count: chain?.total ?? 0 })}
           </span>
           <MeterBar
@@ -173,11 +178,11 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
               <button type="button" className="inline-flex min-h-6 items-center text-left" onClick={() => setLeftId(point.id)}>
                 <span className="font-mono">{point.id}</span>
                 {point.chapter_span ? (
-                  <span className="ml-2 opacity-60">
+                  <span className="ml-2 text-muted-foreground">
                     {t("timemachine.chapterSpan", { span: point.chapter_span })}
                   </span>
                 ) : null}
-                <span className="ml-2 opacity-50">{formatBytes(point.size_bytes)}</span>
+                <span className="ml-2 text-muted-foreground">{formatBytes(point.size_bytes)}</span>
               </button>
               <span className="flex items-center gap-2">
                 <button type="button" className="inline-flex min-h-6 items-center rounded px-1.5 hover:bg-accent" onClick={() => setRightId(point.id)}>
@@ -209,10 +214,10 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
             {rightId ? ` / ${rightId}` : ` ${t("timemachine.diff.after")}`}
           </p>
           {isEmptyDiff(diff) ? (
-            <p className="text-sm opacity-70">{t("timemachine.diff.empty")}</p>
+            <p className="text-sm text-muted-foreground">{t("timemachine.diff.empty")}</p>
           ) : (
             <>
-              <p className="text-xs opacity-70" data-testid="snapshot-diff-totals">
+              <p className="text-xs text-muted-foreground" data-testid="snapshot-diff-totals">
                 {t("timemachine.diff.totals", {
                   status: totals?.statusChanges ?? 0,
                   projection: totals?.projectionChanges ?? 0,
@@ -243,11 +248,11 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
       {pendingConfirm ? (
         <div
           ref={confirmDialogRef} tabIndex={-1} role="dialog" aria-modal="true"
-          aria-label={t("timemachine.restore.confirm", { id: pendingConfirm.id })}
+          aria-labelledby="snapshot-restore-confirm-title"
           data-testid="snapshot-restore-confirm"
           className="rounded border p-3"
         >
-          <p>{t("timemachine.restore.confirm", { id: pendingConfirm.id })}</p>
+          <p id="snapshot-restore-confirm-title">{t("timemachine.restore.confirm", { id: pendingConfirm.id })}</p>
           {diff && touchesTruthSurface(diff) ? (
             <p className="text-xs text-warning-foreground" data-testid="snapshot-truth-surface-warning">
               {t("timemachine.restore.truthSurface")}

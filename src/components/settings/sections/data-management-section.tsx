@@ -17,6 +17,7 @@ import {
   RefreshCw,
 } from "lucide-react"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
+import { safeUnlisten } from "@/lib/safe-unlisten"
 import { Button } from "@/components/ui/button"
 import { exportBackup, cancelBackup } from "@/lib/backup/export"
 import { importBackup } from "@/lib/backup/import"
@@ -139,7 +140,7 @@ function useBookExportListeners(
           if (!cancelled) setDocxProgress(event.payload)
         })
         if (cancelled) {
-          offDocx()
+          safeUnlisten(offDocx)
           return
         }
         unlistenDocx = offDocx
@@ -147,7 +148,7 @@ function useBookExportListeners(
           if (!cancelled) setEpubProgress(event.payload)
         })
         if (cancelled) {
-          offEpub()
+          safeUnlisten(offEpub)
           return
         }
         unlistenEpub = offEpub
@@ -157,8 +158,8 @@ function useBookExportListeners(
     })()
     return () => {
       cancelled = true
-      unlistenDocx?.()
-      unlistenEpub?.()
+      safeUnlisten(unlistenDocx)
+      safeUnlisten(unlistenEpub)
     }
   }, [setDocxProgress, setEpubProgress])
 }

@@ -392,17 +392,17 @@ describe("BookAnalysisResultViewer", () => {
     return Array.from(container.querySelectorAll<HTMLElement>("button.flex-1"))
   }
 
-  it("shows the error dialog when no result and no completed task; Escape does not close", () => {
+  it("shows the error dialog when no result and no completed task; Escape and Close button both close", () => {
     const { onClose } = renderViewer()
     expect(screen.getByText("未找到分析结果")).toBeInTheDocument()
     expect(screen.getByRole("alertdialog")).toBeInTheDocument()
 
-    // error 态不挂 Escape 监听
+    // error 态接入 Radix Dialog 焦点陷阱与 Escape 关闭
     fireEvent.keyDown(document, { key: "Escape" })
-    expect(onClose).not.toHaveBeenCalled()
+    expect(onClose).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole("button", { name: "关闭" }))
-    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(2)
   })
 
   it("error 态：点击遮罩自身关闭，点击遮罩内部不关闭", () => {

@@ -798,12 +798,32 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
 
   if (error) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-        <div role="alertdialog" aria-modal="true" aria-label={t("bookAnalysis.resultLoadFailed")} className="bg-background rounded-lg p-6 outline-none">
-          <div className="text-center text-destructive">{error}</div>
-          <Button onClick={onClose} className="mt-4 w-full">{t("common.close")}</Button>
+      <DialogRoot open onOpenChange={(open) => { if (!open) onClose() }}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+          <DialogContent
+            asChild
+            aria-modal={true}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault()
+              ;(event.currentTarget as HTMLElement | null)?.focus()
+            }}
+          >
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="book-analysis-error-title"
+              tabIndex={-1}
+              className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-lg bg-background p-6 outline-none elevation-3"
+            >
+              <h2 id="book-analysis-error-title" className="mb-2 text-center text-sm font-semibold text-foreground">
+                {t("bookAnalysis.resultLoadFailed")}
+              </h2>
+              <div className="min-h-0 flex-1 overflow-y-auto text-center text-sm text-destructive">{error}</div>
+              <Button onClick={onClose} className="mt-4 w-full shrink-0">{t("common.close")}</Button>
+            </div>
+          </DialogContent>
         </div>
-      </div>
+      </DialogRoot>
     )
   }
 

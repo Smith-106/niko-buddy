@@ -38,7 +38,7 @@ const USAGE_GUIDE_PROMPT_DISMISSED_KEY = "niko-buddy-usage-guide-prompt-dismisse
  */
 function hasBlockingModalOverlay(): boolean {
   const nodes = document.querySelectorAll(
-    '[data-testid="app-lock-overlay"], [role="alertdialog"], [role="dialog"][aria-modal="true"], [data-slot="dialog-content"]',
+    '[data-testid="app-lock-overlay"], [role="alertdialog"]:not([data-inline-alert="true"]), [role="dialog"][aria-modal="true"], [data-slot="dialog-content"]',
   )
   for (const node of nodes) {
     if (node.getAttribute("data-testid") === "command-palette") continue
