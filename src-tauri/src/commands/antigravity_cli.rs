@@ -294,19 +294,18 @@ pub async fn do_antigravity_cli_detect() -> Result<DetectResult, String> {
     };
 
     let path_str = path.to_string_lossy().to_string();
-    match probe_agy_version(&path).await {
-        Ok(version) => {
-            let (acp_supported, acp_error) = probe_agy_acp_supported(&path).await;
-            Ok(DetectResult {
-                installed: true,
-                version,
-                path: Some(path_str),
-                fallback_path: None,
-                model: None,
-                error: acp_error,
-                acp_supported,
-            })
-        }
+    let (version_res, (acp_supported, acp_error)) =
+        tokio::join!(probe_agy_version(&path), probe_agy_acp_supported(&path));
+    match version_res {
+        Ok(version) => Ok(DetectResult {
+            installed: true,
+            version,
+            path: Some(path_str),
+            fallback_path: None,
+            model: None,
+            error: acp_error,
+            acp_supported,
+        }),
         Err(err) => Ok(DetectResult {
             installed: false,
             version: None,

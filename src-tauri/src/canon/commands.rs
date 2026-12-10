@@ -41,7 +41,7 @@
 //!     `canon_save_divergence_trace`（清单见 lib.rs invoke_handler）。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::State;
@@ -276,6 +276,8 @@ pub struct CanonCommandState {
     /// S2-PR3：每项目混合检索缓存及最近访问序号（包装 `CanonQueryCache`，按 `(project, revision)` 自动失效）。
     /// 独立叶锁，绝不与 `loaded`/`revisions`/`project_locks`/`write_counts` 嵌套或跨 `.await` 持有（守 A8）。
     query_caches: Mutex<HashMap<String, (ProjectSearchCache, u64)>>,
+    /// 每项目后台压实在途标志及最近访问序号（独立 T5 叶锁，防止同项目重复并发 `compact_tables`）。
+    compacting: Mutex<HashMap<String, (Arc<AtomicBool>, u64)>>,
     /// 单测用压实阈值覆写（0 表示使用默认 `COMPACTION_WRITE_THRESHOLD`）。
     #[cfg(test)]
     compaction_threshold_override: std::sync::atomic::AtomicU64,
@@ -321,6 +323,50 @@ impl CanonCommandState {
             log::error!("[canon] query_caches lock poisoned; recovering");
             poisoned.into_inner()
         })
+    }
+
+    fn lock_compacting(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<String, (Arc<AtomicBool>, u64)>> {
+        self.compacting.lock().unwrap_or_else(|poisoned| {
+            log::error!("[canon] compacting lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
+    /// 尝试抢占指定项目的后台压实在途标志；若已有后台压实进行中则返回 `None`。
+    /// 严守 T5 叶锁语义：短持有，不跨 `.await`。
+    pub(crate) fn try_acquire_compaction_flag(
+        &self,
+        project_path: &str,
+    ) -> Option<Arc<AtomicBool>> {
+        let key = normalize_project_key(project_path);
+        let seq = self.next_seq();
+        let flag = {
+            let mut map = self.lock_compacting();
+            while evict_lru_map_entry(
+                &mut map,
+                MAX_CANON_STATE_PROJECTS,
+                &key,
+                |(_, s)| *s,
+                |(f, _)| !f.load(Ordering::Acquire),
+            )
+            .is_some()
+            {}
+            let entry = map
+                .entry(key)
+                .or_insert_with(|| (Arc::new(AtomicBool::new(false)), seq));
+            entry.1 = seq;
+            entry.0.clone()
+        };
+        if flag
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            Some(flag)
+        } else {
+            None
+        }
     }
 
     /// 按 A8 `loaded -> revisions` 锁序同步淘汰超出 `MAX_CANON_STATE_PROJECTS` 的最久未用项目。
@@ -531,6 +577,15 @@ impl CanonCommandState {
         }
         self.lock_write_counts().remove(&key);
         self.lock_query_caches().remove(&key);
+        {
+            let mut compacting = self.lock_compacting();
+            if compacting
+                .get(&key)
+                .is_some_and(|(flag, _)| !flag.load(Ordering::Acquire))
+            {
+                compacting.remove(&key);
+            }
+        }
         crate::canon::store::invalidate_canon_store_cache(project_id);
     }
 
@@ -601,11 +656,24 @@ impl CanonCommandState {
 // `#[tauri::command]` 包装（首参 project_id 进签名；JS 侧 camelCase = projectId）
 // ──────────────────────────────────────────────────────────────────────────
 
-fn assert_canon_project_scope(
+async fn assert_canon_project_scope(
     project_id: &str,
     access: crate::fs_scope::Access,
 ) -> Result<(), String> {
-    crate::fs_scope::assert_path(std::path::Path::new(project_id), access)
+    #[cfg(not(test))]
+    {
+        let owned = project_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            crate::fs_scope::assert_path(std::path::Path::new(&owned), access)
+        })
+        .await
+        .map_err(|e| format!("assert_canon_project_scope task join error: {e}"))?
+    }
+    #[cfg(test)]
+    {
+        // 单测中 `fs_scope::with_test_scope_override` 基于 thread_local!，须在当前线程执行。
+        crate::fs_scope::assert_path(std::path::Path::new(project_id), access)
+    }
 }
 
 #[tauri::command]
@@ -616,7 +684,7 @@ pub async fn canon_upsert_entities(
 ) -> Result<CanonUpsertEntitiesResponse, String> {
     crate::panic_guard::run_guarded_async("canon_upsert_entities", async move {
         crate::app_lock::require_unlocked_async().await?;
-        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write).await?;
         canon_upsert_entities_impl(state.inner(), project_id, entities).await
     })
     .await
@@ -630,7 +698,7 @@ pub async fn canon_query(
 ) -> Result<CanonQueryResponse, String> {
     crate::panic_guard::run_guarded_async("canon_query", async move {
         crate::app_lock::require_unlocked_async().await?;
-        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read).await?;
         canon_query_impl(state.inner(), project_id, filter).await
     })
     .await
@@ -644,7 +712,7 @@ pub async fn canon_query_batch(
 ) -> Result<CanonQueryBatchResponse, String> {
     crate::panic_guard::run_guarded_async("canon_query_batch", async move {
         crate::app_lock::require_unlocked_async().await?;
-        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read).await?;
         canon_query_batch_impl(state.inner(), project_id, filters).await
     })
     .await
@@ -664,7 +732,7 @@ pub async fn canon_facts_known_by(
 ) -> Result<CanonFactsKnownByResponse, String> {
     crate::panic_guard::run_guarded_async("canon_facts_known_by", async move {
         crate::app_lock::require_unlocked_async().await?;
-        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read).await?;
         canon_facts_known_by_impl(
             state.inner(),
             project_id,
@@ -687,7 +755,7 @@ pub async fn canon_ingest_episode(
 ) -> Result<CanonWriteResponse, String> {
     crate::panic_guard::run_guarded_async("canon_ingest_episode", async move {
         crate::app_lock::require_unlocked_async().await?;
-        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write).await?;
         canon_ingest_episode_impl(state.inner(), project_id, episode).await
     })
     .await
@@ -701,7 +769,7 @@ pub async fn canon_supersede_edges(
 ) -> Result<CanonSupersedeResponse, String> {
     crate::panic_guard::run_guarded_async("canon_supersede_edges", async move {
         crate::app_lock::require_unlocked_async().await?;
-        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write).await?;
         canon_supersede_edges_impl(state.inner(), project_id, request).await
     })
     .await
@@ -717,7 +785,7 @@ pub async fn canon_query_episodes(
 ) -> Result<CanonQueryEpisodesResponse, String> {
     crate::panic_guard::run_guarded_async("canon_query_episodes", async move {
         crate::app_lock::require_unlocked_async().await?;
-        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read).await?;
         canon_query_episodes_impl(state.inner(), project_id, chapter_number, offset, limit).await
     })
     .await
@@ -731,7 +799,7 @@ pub async fn canon_get_revision(
 ) -> Result<CanonQueryResponse, String> {
     crate::panic_guard::run_guarded_async("canon_get_revision", async move {
         crate::app_lock::require_unlocked_async().await?;
-        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read).await?;
         canon_get_revision_impl(state.inner(), project_id).await
     })
     .await
@@ -747,7 +815,7 @@ pub async fn canon_save_divergence_trace(
 ) -> Result<(), String> {
     crate::panic_guard::run_guarded_async("canon_save_divergence_trace", async move {
         crate::app_lock::require_unlocked_async().await?;
-        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write).await?;
         canon_save_divergence_trace_impl(state.inner(), project_id, trace_json).await
     })
     .await
@@ -757,7 +825,7 @@ pub async fn canon_save_divergence_trace(
 pub async fn canon_load_divergence_trace(project_id: String) -> Result<String, String> {
     crate::panic_guard::run_guarded_async("canon_load_divergence_trace", async move {
         crate::app_lock::require_unlocked_async().await?;
-        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read).await?;
         canon_load_divergence_trace_impl(project_id).await
     })
     .await
@@ -780,7 +848,7 @@ pub async fn canon_search(
 ) -> Result<CanonSearchResponse, String> {
     crate::panic_guard::run_guarded_async("canon_search", async move {
         crate::app_lock::require_unlocked_async().await?;
-        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read).await?;
         canon_search_with_pov_impl(
             state.inner(),
             project_id,
@@ -812,10 +880,7 @@ pub async fn canon_rerank_local(
         if let Some(ref raw_path) = model_path {
             let trimmed = raw_path.trim();
             if !trimmed.is_empty() {
-                crate::fs_scope::assert_path(
-                    std::path::Path::new(trimmed),
-                    crate::fs_scope::Access::Read,
-                )?;
+                assert_canon_project_scope(trimmed, crate::fs_scope::Access::Read).await?;
             }
         }
         let offline_only = local_files_only.unwrap_or(true);
@@ -2310,7 +2375,10 @@ mod tests {
         assert!(err_cmd.contains("FS_SCOPE_DENIED"), "got: {err_cmd}");
 
         let err_write = crate::fs_scope::with_test_scope_override(true, None, || {
-            assert_canon_project_scope(&pid, crate::fs_scope::Access::Write)
+            tauri::async_runtime::block_on(assert_canon_project_scope(
+                &pid,
+                crate::fs_scope::Access::Write,
+            ))
         })
         .expect_err("unregistered write canon scope must fail fs_scope");
         assert!(err_write.contains("FS_SCOPE_DENIED"), "got: {err_write}");

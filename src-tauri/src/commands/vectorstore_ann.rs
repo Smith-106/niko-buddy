@@ -38,9 +38,17 @@ pub const MAX_DB_CONN_CACHE_ENTRIES: usize = 32;
 
 static DB_CONN_CACHE_SEQ: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone)]
+pub(crate) struct CachedTableV2 {
+    pub(crate) table: Table,
+    pub(crate) vector_spec: Option<(DataType, i32)>,
+}
+
 struct CachedConnection {
     conn: Connection,
     last_used: AtomicU64,
+    /// 旁路缓存 `wiki_chunks_v2` 表句柄及向量列 `(DataType, dim)`，在 `invalidate_db_conn` 或建表/删表时清理更新。
+    table_v2: Option<CachedTableV2>,
 }
 
 static DB_CONN_CACHE: LazyLock<RwLock<HashMap<String, CachedConnection>>> =
@@ -178,6 +186,25 @@ pub(crate) fn validate_absolute_project_path(
     Ok(())
 }
 
+/// 在阻塞线程池中执行 `fs_scope::assert_path`，避免同步规范化阻塞 Tokio worker。
+pub(crate) async fn assert_vectorstore_scope(
+    project_path: &str,
+    access: crate::fs_scope::Access,
+) -> Result<(), String> {
+    #[cfg(not(test))]
+    {
+        let owned = project_path.to_string();
+        tokio::task::spawn_blocking(move || crate::fs_scope::assert_path(Path::new(&owned), access))
+            .await
+            .map_err(|e| format!("assert_vectorstore_scope task join error: {e}"))?
+    }
+    #[cfg(test)]
+    {
+        // 单测中 `fs_scope::with_test_scope_override` 基于 thread_local!，须在当前线程执行。
+        crate::fs_scope::assert_path(Path::new(project_path), access)
+    }
+}
+
 /// Return a cached `lancedb::Connection` for `project_path`, connecting on miss.
 pub async fn get_or_connect_db(project_path: &str) -> Result<Connection, String> {
     validate_absolute_project_path("VectorStore", project_path)?;
@@ -191,7 +218,9 @@ pub async fn get_or_connect_db(project_path: &str) -> Result<Connection, String>
         }
     }
     let uri = normalized_db_path(project_path);
+    // 开启强一致读（Duration::ZERO）：缓存的 Table 句柄在外部写入后自动感知最新 manifest，同时避免重复 open_table 与 schema 读取。
     let conn = connect(&uri)
+        .read_consistency_interval(std::time::Duration::ZERO)
         .execute()
         .await
         .map_err(|e| format!("DB connect error: {e}"))?;
@@ -212,9 +241,75 @@ pub async fn get_or_connect_db(project_path: &str) -> Result<Connection, String>
             entry.insert(CachedConnection {
                 conn: conn.clone(),
                 last_used: AtomicU64::new(next_seq),
+                table_v2: None,
             });
             Ok(conn)
         }
+    }
+}
+
+/// 返回连接与旁路缓存的 `wiki_chunks_v2` 表句柄及 `(DataType, dim)`（未命中时仅探测一次并回填缓存）。
+pub(crate) async fn get_cached_table_v2_with_db(
+    project_path: &str,
+) -> Result<(Connection, Option<CachedTableV2>), String> {
+    validate_absolute_project_path("VectorStore", project_path)?;
+    let cache_key = canonical_cache_key_async(project_path).await;
+    {
+        let guard = DB_CONN_CACHE.read().await;
+        if let Some(entry) = guard.get(&cache_key) {
+            if let Some(ref cached_table) = entry.table_v2 {
+                let next_seq = DB_CONN_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
+                entry.last_used.store(next_seq, Ordering::Relaxed);
+                return Ok((entry.conn.clone(), Some(cached_table.clone())));
+            }
+        }
+    }
+    let db = get_or_connect_db(project_path).await?;
+    let tables = db
+        .table_names()
+        .execute()
+        .await
+        .map_err(|e| format!("List tables error: {e}"))?;
+    if !tables.contains(&super::vectorstore::TABLE_V2.to_string()) {
+        return Ok((db, None));
+    }
+    let table = db
+        .open_table(super::vectorstore::TABLE_V2)
+        .execute()
+        .await
+        .map_err(|e| format!("Open table error: {e}"))?;
+    let vector_spec = detect_vector_column_spec(&table).await?;
+    let cached = CachedTableV2 { table, vector_spec };
+    {
+        let mut guard = DB_CONN_CACHE.write().await;
+        if let Some(entry) = guard.get_mut(&cache_key) {
+            let next_seq = DB_CONN_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
+            entry.last_used.store(next_seq, Ordering::Relaxed);
+            entry.table_v2 = Some(cached.clone());
+        }
+    }
+    Ok((db, Some(cached)))
+}
+
+/// 仅获取旁路缓存的 `wiki_chunks_v2` 表句柄及 `(DataType, dim)`。
+pub(crate) async fn get_cached_table_v2(
+    project_path: &str,
+) -> Result<Option<CachedTableV2>, String> {
+    let (_, table_v2) = get_cached_table_v2_with_db(project_path).await?;
+    Ok(table_v2)
+}
+
+/// 首次建表成功后将新创建的 Float16 `wiki_chunks_v2` 表句柄与维度写入旁路缓存。
+pub(crate) async fn put_cached_table_v2_f16(project_path: &str, table: Table, dim: i32) {
+    let cache_key = canonical_cache_key_async(project_path).await;
+    let mut guard = DB_CONN_CACHE.write().await;
+    if let Some(entry) = guard.get_mut(&cache_key) {
+        let next_seq = DB_CONN_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
+        entry.last_used.store(next_seq, Ordering::Relaxed);
+        entry.table_v2 = Some(CachedTableV2 {
+            table,
+            vector_spec: Some((DataType::Float16, dim)),
+        });
     }
 }
 
@@ -388,29 +483,29 @@ pub async fn detect_vector_column_spec(table: &Table) -> Result<Option<(DataType
     Ok(None)
 }
 
-/// Build a v2 batch matching an existing table's vector element type and dim.
-pub(crate) async fn build_matching_batch_v2(
-    table: &Table,
+/// Build a v2 batch from a pre-detected `(DataType, dim)` spec without extra `table.schema()` IO.
+pub(crate) fn build_batch_v2_for_spec(
+    vector_spec: Option<&(DataType, i32)>,
     page_id: &str,
     chunks: &[ChunkUpsertInput],
     fallback_dim: i32,
 ) -> Result<RecordBatch, String> {
-    match detect_vector_column_spec(table).await? {
+    match vector_spec {
         Some((DataType::Float16, table_dim)) => {
-            if fallback_dim != table_dim {
+            if fallback_dim != *table_dim {
                 return Err(format!(
                     "Embedding dim {fallback_dim} does not match existing Float16 table dim {table_dim}"
                 ));
             }
-            make_batch_v2_f16(make_schema_v2_f16(table_dim), page_id, chunks, table_dim)
+            make_batch_v2_f16(make_schema_v2_f16(*table_dim), page_id, chunks, *table_dim)
         }
         Some((DataType::Float32, table_dim)) => {
-            if fallback_dim != table_dim {
+            if fallback_dim != *table_dim {
                 return Err(format!(
                     "Embedding dim {fallback_dim} does not match existing Float32 table dim {table_dim}"
                 ));
             }
-            make_batch_v2_f32(make_schema_v2_f32(table_dim), page_id, chunks, table_dim)
+            make_batch_v2_f32(make_schema_v2_f32(*table_dim), page_id, chunks, *table_dim)
         }
         Some((other, table_dim)) => Err(format!(
             "Unsupported vector column type {other:?} (dim={table_dim})"
@@ -424,17 +519,30 @@ pub(crate) async fn build_matching_batch_v2(
     }
 }
 
-/// Execute an L2-normalized Cosine vector search over `table`.
-pub(crate) async fn execute_cosine_vector_search(
+/// Build a v2 batch matching an existing table's vector element type and dim.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) async fn build_matching_batch_v2(
     table: &Table,
+    page_id: &str,
+    chunks: &[ChunkUpsertInput],
+    fallback_dim: i32,
+) -> Result<RecordBatch, String> {
+    let spec = detect_vector_column_spec(table).await?;
+    build_batch_v2_for_spec(spec.as_ref(), page_id, chunks, fallback_dim)
+}
+
+/// Execute an L2-normalized Cosine vector search using a cached `(DataType, dim)` spec.
+pub(crate) async fn execute_cosine_vector_search_with_spec(
+    table: &Table,
+    vector_spec: Option<&(DataType, i32)>,
     query_embedding: Vec<f32>,
     top_k: usize,
 ) -> Result<Vec<RecordBatch>, String> {
     if query_embedding.is_empty() || top_k == 0 {
         return Ok(Vec::new());
     }
-    if let Some((_, table_dim)) = detect_vector_column_spec(table).await? {
-        if query_embedding.len() as i32 != table_dim {
+    if let Some((_, table_dim)) = vector_spec {
+        if query_embedding.len() as i32 != *table_dim {
             return Err(format!(
                 "Query embedding dim {} does not match table dim {}",
                 query_embedding.len(),
@@ -455,6 +563,20 @@ pub(crate) async fn execute_cosine_vector_search(
         .try_collect()
         .await
         .map_err(|e| format!("Collect error: {e}"))
+}
+
+/// Execute an L2-normalized Cosine vector search over `table`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) async fn execute_cosine_vector_search(
+    table: &Table,
+    query_embedding: Vec<f32>,
+    top_k: usize,
+) -> Result<Vec<RecordBatch>, String> {
+    if query_embedding.is_empty() || top_k == 0 {
+        return Ok(Vec::new());
+    }
+    let spec = detect_vector_column_spec(table).await?;
+    execute_cosine_vector_search_with_spec(table, spec.as_ref(), query_embedding, top_k).await
 }
 
 /// Deterministic IVF-PQ parameter calculation `(num_partitions, num_sub_vectors)`.
@@ -512,10 +634,7 @@ pub async fn rebuild_chunks_table_f16(
     project_path: &str,
     pages: &[(String, Vec<ChunkUpsertInput>)],
 ) -> Result<usize, String> {
-    crate::fs_scope::assert_path(
-        std::path::Path::new(project_path),
-        crate::fs_scope::Access::Write,
-    )?;
+    assert_vectorstore_scope(project_path, crate::fs_scope::Access::Write).await?;
     let mut flat_rows: Vec<(&str, &ChunkUpsertInput)> = Vec::new();
     for (page_id, chunks) in pages {
         for c in chunks {

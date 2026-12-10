@@ -3,52 +3,10 @@
 
 //! T34c 项目级一键备份/恢复/导出（蓝图 T34c / TASK-P6-34c）。
 //!
-//! 与既有「全局导出备份」（`commands/backup.rs`，打包所有项目配置 + app-state）
-//! 严格区分：本模块是**单项目**备份，包内容 = `.novel/status.json`（会话状态
-//! 唯一真源）+ `.novel/drafts/`（草稿工件）+ `.niko-buddy/lancedb/`（Canon 三表
-//! LanceDB 库目录快照），zip 容器 + SHA-256 校验和（`.sha256` sidecar +
-//! 包内 manifest 双层校验）。
-//!
-//! ## 能力面（4 个 IPC 命令）
-//!   - [`canon_export_project`]：导出项目包 → zip + `<zip>.sha256` sidecar。
-//!   - [`canon_restore_project`]：校验后原子替换；替换前自动备份当前状态到
-//!     `{project}/backups/auto/pre-restore-<ts>.zip`（supersede 保护）。
-//!   - [`canon_verify_export`]：只校验不落盘（容器 SHA-256 + manifest 内容摘要）。
-//!   - [`canon_auto_backup`]：supersede / schema 迁移前由 TS 编排层显式调用的
-//!     自动备份入口（`{project}/backups/auto/<ts>-<reason>.zip`）。
-//!
-//! ## 校验设计（两层）
-//!   1. **容器层**：整包文件字节流 SHA-256，写入旁挂 `.sha256` 文件（标准
-//!      `sha256sum` 行格式）；恢复时优先用入参期望值、其次读 sidecar 比对。
-//!   2. **内容层**：manifest 内记录 `content_sha256` —— 对全部数据条目按
-//!      「zip 路径 \0 长度(le64) \0 单文件 sha256hex \n」序贯哈希。恢复解压到
-//!      staging 后从磁盘重算比对，可捕获容器校验和通过但条目损坏/被换的极端
-//!      情况（以及 AES 口令错误时 CRC 碰巧通过的理论边角）。
-//!
-//! ## 原子替换策略
-//!   - status.json：staging → 直接 `fs::rename` 覆盖（Windows MoveFileEx 语义，
-//!     同卷原子替换）。
-//!   - drafts / lancedb 目录：旧目录先 rename 移开 → staging 目录 rename 就位 →
-//!     成功后删移开目录；失败则把移开目录滚回原位。同项目内 rename 保证同卷。
-//!   - 全程先解压到 `{project}/backups/.t34c-staging-<ts>/` 校验通过后才动真身；
-//!     失败路径 staging 一律清理。
-//!
-//! ## 口令（可选，纯本地）
-//!   传入非空口令时所有条目走 zip AES-256 加密（zip-rs 2 `aes-crypto` 特性，
-//!   默认开启）。口令只在本次调用内存中存在，不落盘、不入库、不上云；丢失
-//!   口令 = 包不可恢复（文档化预期）。空字符串视同无口令。
-//!
-//! ## 快照语义注记
-//!   LanceDB「checkout 快照」按**目录级文件快照**实现：写路径已由
-//!   `canon/commands.rs` 的每项目写锁串行化，桌面单用户场景下目录拷贝即为一致
-//!   性快照；目录内含全部 lance 版本历史，恢复即回滚到快照时点。运行期若 canon
-//!   store 句柄未关闭，Windows 上目录 swap 可能因占用失败——错误会如实上抛，
-//!   由 UI 提示重试（残余风险已文档化）。
-//!
-//! ## 依赖边界
-//!   仅复用已装依赖：`zip` 2（含 aes-crypto）、`sha2`、`walkdir`、`chrono`、
-//!   `serde_json`。零新依赖。核心逻辑与 `#[tauri::command]` 分离，`cargo test`
-//!   直测。
+//! 单项目 zip 备份（`.novel/status.json`、`.novel/drafts/`、`.niko-buddy/lancedb/` 等 7 组件），
+//! 提供 `canon_export_project` / `canon_restore_project` / `canon_verify_export` / `canon_auto_backup`。
+//! 校验采用容器 `.sha256` sidecar + 包内 `manifest.content_sha256` 双层哈希；恢复先解压校验到
+//! staging 目录再同卷 rename 原子替换，支持可选本地 AES-256 口令加密。
 
 use std::fs;
 use std::io::Write;
@@ -125,12 +83,12 @@ pub fn reset_cancel() {
 #[cfg(test)]
 static CANCEL_TEST_RWLOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
-/// ③-3 审计补齐：canon 导出/恢复进度事件。
-///
-/// 复用既有 `backup-progress` 事件名与 `BackupProgressPayload` 形态
-/// （backup.rs 已确认：`{operation, stage, current, total, message}`，
-/// camelCase），以 `operation` 区分 canon_export / canon_restore，前端进度条
-/// 无需新监听器。`app` 为 `None`（纯逻辑/测试）时不发事件。
+/// 进度事件 65ms 节流状态（按 `(operation, stage)` 记录最近发射时间；首条、末条与阶段切换必发）。
+static LAST_CANON_PROGRESS_EMIT: OnceLock<
+    std::sync::Mutex<Option<(String, String, std::time::Instant)>>,
+> = OnceLock::new();
+
+/// canon 导出/恢复进度事件（复用 `backup-progress` 与 `BackupProgressPayload`；`app` 为 `None` 时跳过）。
 pub(super) fn emit_canon_progress(
     app: Option<&AppHandle>,
     operation: &str,
@@ -139,18 +97,37 @@ pub(super) fn emit_canon_progress(
     total: usize,
     message: &str,
 ) {
-    if let Some(app) = app {
-        let _ = app.emit(
-            "backup-progress",
-            BackupProgressPayload {
-                operation: operation.into(),
-                stage: stage.into(),
-                current,
-                total,
-                message: message.into(),
-            },
-        );
+    let Some(app) = app else {
+        return;
+    };
+    let now = std::time::Instant::now();
+    let mut guard = LAST_CANON_PROGRESS_EMIT
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let should_emit = current <= 1
+        || total == 0
+        || current >= total
+        || guard.as_ref().map_or(true, |(op, st, ts)| {
+            op != operation
+                || st != stage
+                || now.duration_since(*ts) >= std::time::Duration::from_millis(65)
+        });
+    if !should_emit {
+        return;
     }
+    *guard = Some((operation.to_string(), stage.to_string(), now));
+    drop(guard);
+    let _ = app.emit(
+        "backup-progress",
+        BackupProgressPayload {
+            operation: operation.into(),
+            stage: stage.into(),
+            current,
+            total,
+            message: message.into(),
+        },
+    );
 }
 
 // IPC 类型、manifest 结构体与 `export_types.rs` 拆分；解包/回滚与沙箱守卫见 `export_restore.rs` / `export_sandbox.rs`。
@@ -173,6 +150,31 @@ fn cleanup_partial_backup(output_zip: &Path) {
     let _ = fs::remove_file(sidecar_path(output_zip));
 }
 
+/// PERF-B3：泛型流式拷贝 + SHA-256（支持 `ZipWriter<BufWriter<File>>`，每 64 KiB 轮询取消标志）。
+fn copy_and_hash_buffered<W: Write>(
+    file: &mut fs::File,
+    sink: &mut W,
+    cancel: Option<&AtomicBool>,
+) -> Result<(u64, String), String> {
+    let mut hasher = Sha256::new();
+    let mut len: u64 = 0;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+            return Err(BACKUP_CANCELLED_ERR.to_string());
+        }
+        let n = std::io::Read::read(file, &mut buf).map_err(|e| err_ctx("读取源文件失败", e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        sink.write_all(&buf[..n])
+            .map_err(|e| err_ctx("写入 zip 失败", e))?;
+        len += n as u64;
+    }
+    Ok((len, hex(&hasher.finalize())))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn pack_entries_and_manifest(
     app: Option<&AppHandle>,
@@ -191,7 +193,7 @@ fn pack_entries_and_manifest(
             e,
         )
     })?;
-    let mut zip = ZipWriter::new(file);
+    let mut zip = ZipWriter::new(std::io::BufWriter::with_capacity(256 * 1024, file));
 
     // 有口令 → 所有条目 AES-256；无口令 → Deflated 明文。
     let pass_owned: Option<String> = passphrase.map(str::to_string);
@@ -211,7 +213,7 @@ fn pack_entries_and_manifest(
             .map_err(|e| err_ctx(format!("打开 {} 失败", path.display()).as_str(), e))?;
         zip.start_file(name, opts)
             .map_err(|e| err_ctx(format!("创建 zip 条目 {name} 失败").as_str(), e))?;
-        let (len, file_hex) = copy_and_hash(&mut src, &mut zip, cancel)?;
+        let (len, file_hex) = copy_and_hash_buffered(&mut src, &mut zip, cancel)?;
         // 内容摘要记录（pack/verify 两端共享此格式）
         digest.update(name.as_bytes());
         digest.update(b"\0");
@@ -252,7 +254,10 @@ fn pack_entries_and_manifest(
         .map_err(|e| err_ctx("写入 manifest 失败", e))?;
     zip.write_all(manifest_json.as_bytes())
         .map_err(|e| err_ctx("写入 manifest 失败", e))?;
-    zip.finish().map_err(|e| err_ctx("完成 zip 写入失败", e))?;
+    let mut writer = zip.finish().map_err(|e| err_ctx("完成 zip 写入失败", e))?;
+    writer
+        .flush()
+        .map_err(|e| err_ctx("刷新 zip 写入缓冲失败", e))?;
     Ok(packed)
 }
 

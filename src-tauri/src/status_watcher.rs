@@ -155,12 +155,26 @@ pub fn start_status_watcher(app: &AppHandle, project_path: &str) -> Result<(), S
     let holder: Arc<Mutex<Option<RecommendedWatcher>>> = Arc::new(Mutex::new(None));
     let holder_weak = Arc::downgrade(&holder);
 
-    // ── 工作线程：500ms 去抖 + 失败保留 dirty 退避重试 + 内容 diff 防自写循环 ──
+    // ── 工作线程：空载阻塞 rx.recv() 零唤醒；dirty 时 500ms 去抖 + 失败保留 dirty 退避重试 + 内容 diff 防自写循环 ──
     std::thread::spawn(move || {
         let mut dirty = false;
         let mut retry_streak: u32 = 0;
         let mut last_content: Option<Vec<u8>> = None;
         loop {
+            if !dirty {
+                match rx.recv() {
+                    Ok(path) => {
+                        // `.novel` 目录创建事件：动态补挂 NonRecursive watch（惰性生成场景）。
+                        if path == novel_for_worker {
+                            attach_novel_dir_watch_in_worker(&holder_weak, &novel_for_worker);
+                        }
+                        dirty = true;
+                        retry_streak = 0;
+                    }
+                    Err(_) => break,
+                }
+                continue;
+            }
             let wait = next_wait_duration(dirty, retry_streak);
             match rx.recv_timeout(wait) {
                 Ok(path) => {
@@ -172,20 +186,18 @@ pub fn start_status_watcher(app: &AppHandle, project_path: &str) -> Result<(), S
                     retry_streak = 0;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if dirty {
-                        match emit_if_changed(
-                            &app_for_worker,
-                            &novel_for_worker,
-                            &status_for_worker,
-                            &mut last_content,
-                        ) {
-                            StatusSyncOutcome::Emitted | StatusSyncOutcome::Clean => {
-                                dirty = false;
-                                retry_streak = 0;
-                            }
-                            StatusSyncOutcome::RetryNeeded => {
-                                retry_streak = retry_streak.saturating_add(1);
-                            }
+                    match emit_if_changed(
+                        &app_for_worker,
+                        &novel_for_worker,
+                        &status_for_worker,
+                        &mut last_content,
+                    ) {
+                        StatusSyncOutcome::Emitted | StatusSyncOutcome::Clean => {
+                            dirty = false;
+                            retry_streak = 0;
+                        }
+                        StatusSyncOutcome::RetryNeeded => {
+                            retry_streak = retry_streak.saturating_add(1);
                         }
                     }
                 }
@@ -260,12 +272,35 @@ pub fn stop_status_watcher(app: &AppHandle) {
     *inner = None;
 }
 
-/// 纯状态机核心：读取 status.json 并按变更决定是否推送：
+/// 单次打开文件句柄，同步读取 `file.metadata()`（mtime + 预分配容量）与完整内容，
+/// 消除额外的 `std::fs::metadata` 路径解析 syscall。
+fn read_status_bytes_and_mtime(path: &Path) -> std::io::Result<(Vec<u8>, i64)> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let (mtime, capacity) = match file.metadata() {
+        Ok(meta) => {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let cap = usize::try_from(meta.len()).unwrap_or(0).min(1024 * 1024);
+            (mtime, cap)
+        }
+        Err(_) => (0, 0),
+    };
+    let mut buf = Vec::with_capacity(capacity);
+    file.read_to_end(&mut buf)?;
+    Ok((buf, mtime))
+}
+
+/// 纯状态机核心：读取 status.json（含 mtime）并按变更决定是否推送：
 /// - `ErrorKind::NotFound`：清空 `last_content = None`（确保重建后能重新触发推送），返回 `Clean`；
 /// - 其他 I/O 错误（如 Windows 共享锁/权限拒访）：保留 `last_content` 并记告警，返回 `RetryNeeded`；
 /// - `emit_fn` 失败：不推进 `last_content` 并记告警，返回 `RetryNeeded`；
 /// - `emit_fn` 返回 `Ok(())` 后才推进 `last_content = Some(current)`。
-fn sync_status_with<R, E>(
+fn sync_status_with_meta<R, E>(
     novel_dir: &Path,
     status_path: &Path,
     last_content: &mut Option<Vec<u8>>,
@@ -273,11 +308,11 @@ fn sync_status_with<R, E>(
     emit_fn: E,
 ) -> StatusSyncOutcome
 where
-    R: FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+    R: FnOnce(&Path) -> std::io::Result<(Vec<u8>, i64)>,
     E: FnOnce(NovelStatusChangedPayload) -> Result<(), String>,
 {
-    let current = match read_fn(status_path) {
-        Ok(bytes) => bytes,
+    let (current, mtime) = match read_fn(status_path) {
+        Ok(pair) => pair,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             *last_content = None;
             return StatusSyncOutcome::Clean;
@@ -293,12 +328,6 @@ where
     if last_content.as_deref() == Some(current.as_slice()) {
         return StatusSyncOutcome::Clean;
     }
-    let mtime = std::fs::metadata(status_path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
     let project_id = novel_dir
         .parent()
         .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -313,7 +342,28 @@ where
     StatusSyncOutcome::Emitted
 }
 
-/// 去抖后处理：读 status.json，内容与上次已发出的一致则不 emit（防自写循环），
+#[cfg(test)]
+fn sync_status_with<R, E>(
+    novel_dir: &Path,
+    status_path: &Path,
+    last_content: &mut Option<Vec<u8>>,
+    read_fn: R,
+    emit_fn: E,
+) -> StatusSyncOutcome
+where
+    R: FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+    E: FnOnce(NovelStatusChangedPayload) -> Result<(), String>,
+{
+    sync_status_with_meta(
+        novel_dir,
+        status_path,
+        last_content,
+        |p| read_fn(p).map(|bytes| (bytes, 0)),
+        emit_fn,
+    )
+}
+
+/// 去抖后处理：单次打开读取 status.json 与 mtime，内容与上次已发出的一致则不 emit（防自写循环），
 /// 否则 emit `novel-status-changed` {projectId, mtime}。
 fn emit_if_changed(
     app: &AppHandle,
@@ -321,11 +371,11 @@ fn emit_if_changed(
     status_path: &Path,
     last_content: &mut Option<Vec<u8>>,
 ) -> StatusSyncOutcome {
-    sync_status_with(
+    sync_status_with_meta(
         novel_dir,
         status_path,
         last_content,
-        |path| std::fs::read(path),
+        read_status_bytes_and_mtime,
         |payload| {
             app.emit(EVENT_STATUS_CHANGED, payload)
                 .map_err(|e| e.to_string())
@@ -467,6 +517,24 @@ mod tests {
             watch_novel_dir_with(&missing, |_| Ok(())).expect("watch ok"),
             true
         );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_status_bytes_and_mtime_reads_content_and_timestamp_in_single_open() {
+        let base = std::env::temp_dir().join(format!("niko-status-meta-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let status_path = base.join("status.json");
+        std::fs::write(&status_path, br#"{"chapter":42}"#).unwrap();
+
+        let (bytes, mtime) = read_status_bytes_and_mtime(&status_path).expect("read ok");
+        assert_eq!(bytes, br#"{"chapter":42}"#);
+        assert!(mtime > 0, "expected positive epoch ms mtime, got {mtime}");
+
+        let missing_err = read_status_bytes_and_mtime(&base.join("missing.json"))
+            .expect_err("missing file must error");
+        assert_eq!(missing_err.kind(), io::ErrorKind::NotFound);
 
         let _ = std::fs::remove_dir_all(&base);
     }

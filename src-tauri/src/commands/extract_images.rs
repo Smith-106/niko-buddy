@@ -26,6 +26,28 @@ use tauri::{AppHandle, Emitter};
 /// ③-11 审计补齐：图片提取进度事件名（前端订阅 `extract-images-progress`）。
 pub const EVENT_EXTRACT_IMAGES_PROGRESS: &str = "extract-images-progress";
 
+/// PERF-B3：图片提取进度事件节流最小间隔（首条、末条必发，事件名与负载不变）。
+const PROGRESS_EMIT_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(65);
+
+fn should_emit_progress(
+    last_emit: &mut Option<std::time::Instant>,
+    current: usize,
+    total: usize,
+) -> bool {
+    let now = std::time::Instant::now();
+    let is_edge = current <= 1 || total == 0 || current >= total;
+    let due = match *last_emit {
+        None => true,
+        Some(prev) => now.duration_since(prev) >= PROGRESS_EMIT_MIN_INTERVAL,
+    };
+    if is_edge || due {
+        *last_emit = Some(now);
+        true
+    } else {
+        false
+    }
+}
+
 /// 图片提取进度负载：`{current, total, file}`。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -487,6 +509,170 @@ fn ext_for_mime(mime: &str) -> &'static str {
     }
 }
 
+struct RawPdfPageImages {
+    page_idx: usize,
+    images: Vec<image::DynamicImage>,
+}
+
+#[derive(Default)]
+struct PdfExtractStats {
+    total_objects: u32,
+    total_image_objects: u32,
+    filtered_too_small: u32,
+    filtered_decode_err: u32,
+    filtered_encode_err: u32,
+}
+
+/// 仅在 `PDFIUM_LOCK` 保护下提取单批页面的原始位图（块结束时先 drop `doc` 再释放锁）。
+#[allow(clippy::too_many_arguments)]
+fn extract_pdf_batch_raw_images(
+    path: &str,
+    batch_start: pdfium_render::prelude::PdfPageIndex,
+    batch_pages_limit: pdfium_render::prelude::PdfPageIndex,
+    batch_cap: usize,
+    options: &ExtractOptions,
+    total_pages: &mut Option<pdfium_render::prelude::PdfPageIndex>,
+    stats: &mut PdfExtractStats,
+) -> Result<(Vec<RawPdfPageImages>, pdfium_render::prelude::PdfPageIndex), String> {
+    use pdfium_render::prelude::*;
+
+    let _guard = crate::commands::fs::lock_pdfium();
+    let pdfium = crate::commands::fs::pdfium()?;
+    let doc = pdfium
+        .load_pdf_from_file(path, None)
+        .map_err(|e| format!("Failed to open PDF '{path}': {e}"))?;
+
+    let doc_pages = doc.pages().len();
+    let page_count = match *total_pages {
+        Some(prev) => prev.min(doc_pages),
+        None => {
+            log::info!(
+                "[extract_and_save_pdf_images] '{path}': {} page(s), filter=({}x{}) min, max={}",
+                doc_pages,
+                options.min_width,
+                options.min_height,
+                options.max_images
+            );
+            *total_pages = Some(doc_pages);
+            doc_pages
+        }
+    };
+
+    let batch_end = batch_start
+        .saturating_add(batch_pages_limit)
+        .min(page_count);
+    let mut extracted = Vec::with_capacity((batch_end.saturating_sub(batch_start)) as usize);
+    let mut batch_collected: usize = 0;
+    let mut next_start = batch_end;
+
+    'lock_pages: for p_idx in batch_start..batch_end {
+        let page_idx = p_idx as usize;
+        let page = match doc.pages().get(p_idx) {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!(
+                    "[extract_and_save_pdf_images] page {} load failed: {e}",
+                    page_idx + 1
+                );
+                extracted.push(RawPdfPageImages {
+                    page_idx,
+                    images: Vec::new(),
+                });
+                continue;
+            }
+        };
+        let mut page_images = Vec::new();
+        for object in page.objects().iter() {
+            stats.total_objects += 1;
+            let Some(image) = object.as_image_object() else {
+                continue;
+            };
+            stats.total_image_objects += 1;
+            let dyn_img = match image.get_raw_image() {
+                Ok(b) => b,
+                Err(e) => {
+                    stats.filtered_decode_err += 1;
+                    log::warn!(
+                        "[extract_and_save_pdf_images] page {} image read failed: {e}",
+                        page_idx + 1
+                    );
+                    continue;
+                }
+            };
+            let (width, height) = (dyn_img.width(), dyn_img.height());
+            if width < options.min_width || height < options.min_height {
+                stats.filtered_too_small += 1;
+                log::debug!(
+                    "[extract_and_save_pdf_images] page {} image {}x{} < min ({}x{}) — skipped",
+                    page_idx + 1,
+                    width,
+                    height,
+                    options.min_width,
+                    options.min_height
+                );
+                continue;
+            }
+            page_images.push(dyn_img);
+            batch_collected += 1;
+            if batch_collected >= batch_cap {
+                extracted.push(RawPdfPageImages {
+                    page_idx,
+                    images: page_images,
+                });
+                next_start = p_idx.saturating_add(1);
+                break 'lock_pages;
+            }
+        }
+        extracted.push(RawPdfPageImages {
+            page_idx,
+            images: page_images,
+        });
+    }
+    Ok((extracted, next_start))
+}
+
+/// 在 `PDFIUM_LOCK` 之外编码 PNG、计算 SHA-256 并落盘单张 PDF 图像。
+fn persist_pdf_image(
+    dyn_img: &image::DynamicImage,
+    page_idx: usize,
+    dest_dir: &Path,
+    rel_to: &Path,
+    idx: &mut u32,
+    stats: &mut PdfExtractStats,
+) -> Result<Option<(SavedImage, String)>, String> {
+    let (width, height) = (dyn_img.width(), dyn_img.height());
+    let mut png_bytes: Vec<u8> = Vec::new();
+    if let Err(e) = dyn_img.write_to(
+        &mut std::io::Cursor::new(&mut png_bytes),
+        image::ImageFormat::Png,
+    ) {
+        stats.filtered_encode_err += 1;
+        log::warn!(
+            "[extract_and_save_pdf_images] page {} PNG encode failed: {e}",
+            page_idx + 1
+        );
+        return Ok(None);
+    }
+
+    *idx += 1;
+    let file_name = format!("img-{}.png", *idx);
+    let (rel_path, abs_path) = save_one_image(&png_bytes, dest_dir, rel_to, &file_name)?;
+    let sha256 = sha256_hex(&png_bytes);
+    Ok(Some((
+        SavedImage {
+            index: *idx,
+            mime_type: "image/png".to_string(),
+            page: Some((page_idx + 1) as u32),
+            width,
+            height,
+            rel_path,
+            abs_path,
+            sha256,
+        },
+        file_name,
+    )))
+}
+
 /// PDF: extract every embedded image AND write each to
 /// `dest_dir / img-<index>.<ext>`. `rel_to` is the directory the
 /// returned `rel_path` is anchored at (typically the wiki root).
@@ -499,7 +685,7 @@ pub fn extract_and_save_pdf_images(
     rel_to: &Path,
     options: &ExtractOptions,
 ) -> Result<Vec<SavedImage>, String> {
-    use pdfium_render::prelude::*;
+    use pdfium_render::prelude::PdfPageIndex;
 
     crate::fs_scope::assert_path(Path::new(path), crate::fs_scope::Access::Read)?;
     crate::fs_scope::assert_path(dest_dir, crate::fs_scope::Access::Write)?;
@@ -507,124 +693,92 @@ pub fn extract_and_save_pdf_images(
         crate::fs_scope::assert_path(rel_to, crate::fs_scope::Access::Read)?;
     }
 
-    // See `extract_pdf_images` for why this lock is mandatory.
-    let _guard = crate::commands::fs::lock_pdfium();
-    let pdfium = crate::commands::fs::pdfium()?;
-    let doc = pdfium
-        .load_pdf_from_file(path, None)
-        .map_err(|e| format!("Failed to open PDF '{path}': {e}"))?;
+    // See `extract_pdf_images` for why `PDFIUM_LOCK` is mandatory around every PDFium FFI call.
+    // PERF-B3：按 4 页一批持有 `PDFIUM_LOCK` 仅提取原始位图，释放锁后再执行 PNG 编码、
+    // SHA-256、落盘与进度 emit，避免长时间阻塞并发 PDF 预览/提取。
+    const PDF_LOCK_BATCH_PAGES: PdfPageIndex = 4;
 
     let mut out: Vec<SavedImage> = Vec::new();
     let mut idx: u32 = 0;
-    // ③-11：记录最近一次落盘文件名（PDF 进度事件 file 字段用）。
-    let mut last_saved_file: String = String::new();
-    // Diagnostic counters — when extraction returns empty, the user's
-    // first question is "did the PDF actually have raster images?"
-    // These let us answer it from logs without having to crack open
-    // the PDF in a debugger.
-    let mut total_objects: u32 = 0;
-    let mut total_image_objects: u32 = 0;
-    let mut filtered_too_small: u32 = 0;
-    let mut filtered_decode_err: u32 = 0;
-    let mut filtered_encode_err: u32 = 0;
+    let mut last_saved_file = String::new();
+    let mut stats = PdfExtractStats::default();
+    let mut batch_start: PdfPageIndex = 0;
+    let mut total_pages: Option<PdfPageIndex> = None;
+    let mut last_emit: Option<std::time::Instant> = None;
 
-    let page_count = doc.pages().len();
-    log::info!(
-        "[extract_and_save_pdf_images] '{path}': {} page(s), filter=({}x{}) min, max={}",
-        page_count,
-        options.min_width,
-        options.min_height,
-        options.max_images
-    );
+    'pages: loop {
+        if total_pages.is_some_and(|count| batch_start >= count) {
+            break;
+        }
+        let batch_cap = options.max_images.saturating_sub(out.len()).max(1);
+        let (batch_pages, next_batch_start) = extract_pdf_batch_raw_images(
+            path,
+            batch_start,
+            PDF_LOCK_BATCH_PAGES,
+            batch_cap,
+            options,
+            &mut total_pages,
+            &mut stats,
+        )?;
+        let page_count_usize = total_pages.unwrap_or(0) as usize;
+        if batch_pages.is_empty() {
+            break;
+        }
 
-    'pages: for (page_idx, page) in doc.pages().iter().enumerate() {
-        for object in page.objects().iter() {
-            total_objects += 1;
-            let image = match object.as_image_object() {
-                Some(img) => img,
-                None => continue,
-            };
-            total_image_objects += 1;
-            let dyn_img = match image.get_raw_image() {
-                Ok(b) => b,
-                Err(e) => {
-                    filtered_decode_err += 1;
-                    log::warn!(
-                        "[extract_and_save_pdf_images] page {} image read failed: {e}",
-                        page_idx + 1
-                    );
+        for page_entry in batch_pages {
+            let page_idx = page_entry.page_idx;
+            for dyn_img in page_entry.images {
+                let Some((saved, file_name)) =
+                    persist_pdf_image(&dyn_img, page_idx, dest_dir, rel_to, &mut idx, &mut stats)?
+                else {
                     continue;
+                };
+                last_saved_file = file_name;
+                out.push(saved);
+
+                if out.len() >= options.max_images {
+                    log::info!(
+                        "[extract_and_save_pdf_images] reached max_images={} cap; skipped rest",
+                        options.max_images
+                    );
+                    if let Some(app) = app {
+                        let _ = app.emit(
+                            EVENT_EXTRACT_IMAGES_PROGRESS,
+                            ExtractImagesProgressPayload {
+                                current: page_idx + 1,
+                                total: page_count_usize,
+                                file: last_saved_file.clone(),
+                            },
+                        );
+                    }
+                    break 'pages;
                 }
-            };
-            let width = dyn_img.width();
-            let height = dyn_img.height();
-            if width < options.min_width || height < options.min_height {
-                filtered_too_small += 1;
-                log::debug!(
-                    "[extract_and_save_pdf_images] page {} image {}x{} < min ({}x{}) — skipped",
-                    page_idx + 1,
-                    width,
-                    height,
-                    options.min_width,
-                    options.min_height
-                );
-                continue;
             }
-
-            let mut png_bytes: Vec<u8> = Vec::new();
-            if let Err(e) = dyn_img.write_to(
-                &mut std::io::Cursor::new(&mut png_bytes),
-                image::ImageFormat::Png,
-            ) {
-                filtered_encode_err += 1;
-                log::warn!(
-                    "[extract_and_save_pdf_images] page {} PNG encode failed: {e}",
-                    page_idx + 1
-                );
-                continue;
-            }
-
-            idx += 1;
-            let file_name = format!("img-{idx}.png");
-            let (rel_path, abs_path) = save_one_image(&png_bytes, dest_dir, rel_to, &file_name)?;
-            let sha256 = sha256_hex(&png_bytes);
-            last_saved_file = file_name.clone();
-
-            out.push(SavedImage {
-                index: idx,
-                mime_type: "image/png".to_string(),
-                page: Some((page_idx + 1) as u32),
-                width,
-                height,
-                rel_path,
-                abs_path,
-                sha256,
-            });
-
-            if out.len() >= options.max_images {
-                log::info!(
-                    "[extract_and_save_pdf_images] reached max_images={} cap; skipped rest",
-                    options.max_images
-                );
-                break 'pages;
+            let current_page = page_idx + 1;
+            if let Some(app) = app {
+                if should_emit_progress(&mut last_emit, current_page, page_count_usize) {
+                    let _ = app.emit(
+                        EVENT_EXTRACT_IMAGES_PROGRESS,
+                        ExtractImagesProgressPayload {
+                            current: current_page,
+                            total: page_count_usize,
+                            file: last_saved_file.clone(),
+                        },
+                    );
+                }
             }
         }
-        // ③-11：每页处理完发一次进度（current=页号, total=总页数, file=本页最后落盘图）。
-        if let Some(app) = app {
-            let _ = app.emit(
-                EVENT_EXTRACT_IMAGES_PROGRESS,
-                ExtractImagesProgressPayload {
-                    current: page_idx + 1,
-                    total: page_count as usize,
-                    file: last_saved_file.clone(),
-                },
-            );
-        }
+        batch_start = next_batch_start;
     }
 
     log::info!(
         "[extract_and_save_pdf_images] '{path}' DONE — saved={}, total_objects={}, image_objects={}, too_small={}, decode_err={}, encode_err={}",
-        out.len(), total_objects, total_image_objects, filtered_too_small, filtered_decode_err, filtered_encode_err,
+        out.len(),
+        stats.total_objects,
+        stats.total_image_objects,
+        stats.filtered_too_small,
+        stats.filtered_decode_err,
+        stats.filtered_encode_err,
     );
 
     Ok(out)
@@ -684,6 +838,7 @@ pub fn extract_and_save_office_images(
     let mut out: Vec<SavedImage> = Vec::new();
     let mut idx: u32 = 0;
     let mut processed: usize = 0;
+    let mut last_emit: Option<std::time::Instant> = None;
 
     for archive_idx in media_indices {
         let mut entry = match archive.by_index(archive_idx) {
@@ -697,16 +852,20 @@ pub fn extract_and_save_office_images(
             continue;
         };
         processed += 1;
-        // ③-11：每个媒体条目发一次进度（current=已处理条目数, total=媒体条目总数）。
+        // ③-11：按 65ms 时间窗节流进度事件（首条、末条与提前达上限必发）。
+        let mut emitted_current = false;
         if let Some(app) = app {
-            let _ = app.emit(
-                EVENT_EXTRACT_IMAGES_PROGRESS,
-                ExtractImagesProgressPayload {
-                    current: processed,
-                    total: total_media,
-                    file: entry_name.clone(),
-                },
-            );
+            if should_emit_progress(&mut last_emit, processed, total_media) {
+                let _ = app.emit(
+                    EVENT_EXTRACT_IMAGES_PROGRESS,
+                    ExtractImagesProgressPayload {
+                        current: processed,
+                        total: total_media,
+                        file: entry_name.clone(),
+                    },
+                );
+                emitted_current = true;
+            }
         }
         let mime_type = match guess_mime_from_name(&entry_name) {
             Some(m) => m,
@@ -755,6 +914,18 @@ pub fn extract_and_save_office_images(
                 "[extract_and_save_office_images] reached max_images={} cap; skipped rest",
                 options.max_images
             );
+            if let Some(app) = app {
+                if !emitted_current {
+                    let _ = app.emit(
+                        EVENT_EXTRACT_IMAGES_PROGRESS,
+                        ExtractImagesProgressPayload {
+                            current: processed,
+                            total: total_media,
+                            file: entry_name.clone(),
+                        },
+                    );
+                }
+            }
             break;
         }
     }

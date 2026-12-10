@@ -305,7 +305,13 @@ pub(crate) fn get_device_fingerprint() -> String {
 pub async fn get_device_fingerprint_cmd() -> Result<String, String> {
     crate::panic_guard::run_guarded_async("get_device_fingerprint_cmd", async move {
         crate::app_lock::require_unlocked_async().await?;
-        Ok(get_device_fingerprint())
+        tokio::task::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("get_device_fingerprint_cmd", || {
+                Ok(get_device_fingerprint())
+            })
+        })
+        .await
+        .map_err(|e| format!("获取设备指纹任务失败: {e}"))?
     })
     .await
 }

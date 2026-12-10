@@ -82,13 +82,14 @@ fn reinforce_window_focus(_window: &tauri::WebviewWindow) {}
 /// Returns the same human-readable summary `apply_proxy_env` produces
 /// for logging.
 #[tauri::command]
-fn set_proxy_env(config: proxy::ProxyConfig) -> Result<String, String> {
-    panic_guard::run_guarded("set_proxy_env", || {
-        app_lock::require_unlocked()?;
+async fn set_proxy_env(config: proxy::ProxyConfig) -> Result<String, String> {
+    panic_guard::run_guarded_async("set_proxy_env", async move {
+        app_lock::require_unlocked_async().await?;
         let summary = proxy::apply_proxy_env(&config);
         log::info!("[proxy] live update: {summary}");
         Ok(summary)
     })
+    .await
 }
 
 fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {

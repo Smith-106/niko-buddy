@@ -19,7 +19,7 @@ use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use lancedb::Table;
 use serde::{Deserialize, Serialize};
 
-use super::vectorstore::{ChunkUpsertInput, TABLE_V2};
+use super::vectorstore::ChunkUpsertInput;
 
 /// 启动对账豁免的非普通 Wiki 页面命名空间前缀（社区摘要及其历史前缀）。
 ///
@@ -558,22 +558,10 @@ async fn open_table_v2_if_exists(
     project_path: &str,
     access: crate::fs_scope::Access,
 ) -> Result<Option<Table>, String> {
-    crate::fs_scope::assert_path(Path::new(project_path), access)?;
-    let db = super::vectorstore_ann::get_or_connect_db(project_path).await?;
-    let tables = db
-        .table_names()
-        .execute()
-        .await
-        .map_err(|e| format!("List tables error: {e}"))?;
-    if !tables.contains(&TABLE_V2.to_string()) {
-        return Ok(None);
-    }
-    let table = db
-        .open_table(TABLE_V2)
-        .execute()
-        .await
-        .map_err(|e| format!("Open table error: {e}"))?;
-    Ok(Some(table))
+    super::vectorstore_ann::assert_vectorstore_scope(project_path, access).await?;
+    Ok(super::vectorstore_ann::get_cached_table_v2(project_path)
+        .await?
+        .map(|cached| cached.table))
 }
 
 async fn scan_table_page_counts(table: &Table) -> Result<HashMap<String, usize>, String> {

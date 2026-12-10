@@ -19,23 +19,26 @@
 
 use std::collections::{HashMap, HashSet};
 
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use lancedb::query::{ExecutableQuery, QueryBase};
 
 use crate::canon::backfill::{
     delete_canon_vectors, partition_canon_vector_updates, upsert_canon_vectors,
 };
-use crate::canon::bitemporal::{is_txn_retracted, BitemporalFilter};
-use crate::canon::search::{
-    CanonFtsTable, CanonGraph, CanonSearch, CanonSearchEngine, DEFAULT_GRAPH_BUDGET_MS,
-    DEFAULT_GRAPH_MAX_NODES,
-};
+use crate::canon::bitemporal::is_txn_retracted;
+use crate::canon::search::{CanonSearch, CanonSearchEngine};
 use crate::canon::search_scoring::{FusedResult, RecallItem};
 use crate::canon::store::CanonStore;
 use crate::canon::store_state::{read_data_column, sql_str};
 use crate::canon::types::{
     CanonEdge, CanonEdgeFilter, CanonEntity, CanonEpisode, CanonEvent, SupersedeRequest,
     CANON_TABLE_EDGES, CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES,
+};
+
+#[path = "commands_core_helpers.rs"]
+mod core_helpers;
+use core_helpers::{
+    expand_graph_neighborhood_within_budget, recall_fts_all_tables, spawn_background_compaction,
 };
 
 use super::commands::CanonCommandState;
@@ -81,7 +84,21 @@ pub async fn canon_query_impl(
     })
 }
 
-/// 多查询单次 invoke：批量 filter → 批量结果。
+async fn query_single_edge_filter(
+    store: &CanonStore,
+    filter: &CanonEdgeFilter,
+) -> Result<(Vec<CanonEdge>, usize), String> {
+    // v2.8 P1-2 路由（与 canon_query_impl 同一规则）：offset = Some → paged。
+    if filter.offset.is_some() {
+        store.query_edges_paged(filter).await
+    } else {
+        let edges = store.query_edges(filter).await?;
+        let total = edges.len();
+        Ok((edges, total))
+    }
+}
+
+/// 多查询单次 invoke：批量 filter → 批量结果（复用已打开的 CanonStore 并有界并发执行，严格保序）。
 ///
 /// DEBT-20260820-13 偿还：首次访问时从持久化存储延迟加载 revision。
 pub async fn canon_query_batch_impl(
@@ -93,17 +110,25 @@ pub async fn canon_query_batch_impl(
     if !state.is_loaded(&project_id) {
         state.lazy_load_revision(&project_id, &store).await?;
     }
-    let mut results = Vec::with_capacity(filters.len());
-    let mut totals = Vec::with_capacity(filters.len());
-    for f in &filters {
-        // v2.8 P1-2 路由（与 canon_query_impl 同一规则）：offset = Some → paged。
-        let (edges, total) = if f.offset.is_some() {
-            store.query_edges_paged(f).await?
-        } else {
-            let edges = store.query_edges(f).await?;
-            let total = edges.len();
-            (edges, total)
-        };
+    let pairs: Vec<(Vec<CanonEdge>, usize)> = if filters.len() <= 1 {
+        let mut out = Vec::with_capacity(filters.len());
+        for f in &filters {
+            out.push(query_single_edge_filter(&store, f).await?);
+        }
+        out
+    } else {
+        let store_ref = &store;
+        let futs = filters
+            .into_iter()
+            .map(|f| async move { query_single_edge_filter(store_ref, &f).await });
+        futures::stream::iter(futs)
+            .buffered(8)
+            .try_collect()
+            .await?
+    };
+    let mut results = Vec::with_capacity(pairs.len());
+    let mut totals = Vec::with_capacity(pairs.len());
+    for (edges, total) in pairs {
         results.push(edges);
         totals.push(total);
     }
@@ -175,10 +200,10 @@ pub async fn canon_ingest_episode_impl(
         return Err(err);
     }
     state.set_revision(&project_id, next_revision);
-    if inserted && state.record_writes_and_should_compact(&project_id, 1) {
-        if let Err(err) = store.compact_tables().await {
-            log::warn!("[canon] auto-compaction failed after ingest_episode: {err}");
-        }
+    let should_compact = inserted && state.record_writes_and_should_compact(&project_id, 1);
+    drop(_guard);
+    if should_compact {
+        spawn_background_compaction(state, &project_id, store, "ingest_episode");
     }
     Ok(CanonWriteResponse {
         inserted,
@@ -278,10 +303,11 @@ pub async fn canon_supersede_edges_impl(
     }
     state.set_revision(&project_id, next_revision);
     let write_delta = (result.capped + result.inserted) as u64;
-    if write_delta > 0 && state.record_writes_and_should_compact(&project_id, write_delta) {
-        if let Err(err) = store.compact_tables().await {
-            log::warn!("[canon] auto-compaction failed after supersede_edges: {err}");
-        }
+    let should_compact =
+        write_delta > 0 && state.record_writes_and_should_compact(&project_id, write_delta);
+    drop(_guard);
+    if should_compact {
+        spawn_background_compaction(state, &project_id, store, "supersede_edges");
     }
     Ok(CanonSupersedeResponse {
         result,
@@ -414,10 +440,11 @@ pub async fn canon_upsert_entities_impl(
         }
     }
     state.set_revision(&project_id, next_revision);
-    if upserted > 0 && state.record_writes_and_should_compact(&project_id, upserted as u64) {
-        if let Err(err) = store.compact_tables().await {
-            log::warn!("[canon] auto-compaction failed after upsert_entities: {err}");
-        }
+    let should_compact =
+        upserted > 0 && state.record_writes_and_should_compact(&project_id, upserted as u64);
+    drop(_guard);
+    if should_compact {
+        spawn_background_compaction(state, &project_id, store, "upsert_entities");
     }
     Ok(CanonUpsertEntitiesResponse {
         upserted,
@@ -558,66 +585,6 @@ async fn load_raw_rows_by_ids(
     Ok((out, false))
 }
 
-fn is_missing_fts_index_error(err: &str) -> bool {
-    let lower = err.to_lowercase();
-    lower.contains("fts") || lower.contains("index") || lower.contains("not found")
-}
-
-async fn recall_table_fts_or_like(
-    search: &CanonSearch,
-    table: CanonFtsTable,
-    kind: &str,
-    query: &str,
-    recall_limit: usize,
-) -> (Vec<RecallItem>, bool) {
-    let (items, degraded) = match search
-        .fts_query_with_status(table, query, recall_limit)
-        .await
-    {
-        Ok((v, fts_deg)) if !v.is_empty() => (v, fts_deg),
-        Ok((_, fts_deg)) => match search
-            .fts_query_like_with_status(table, query, recall_limit)
-            .await
-        {
-            Ok((v, like_deg)) => (v, fts_deg || like_deg),
-            Err(err) => {
-                log::warn!("[canon] fts_query_like failed on {kind} (degraded): {err}");
-                (Vec::new(), true)
-            }
-        },
-        Err(fts_err) => {
-            let fts_unexpected = !is_missing_fts_index_error(&fts_err);
-            match search
-                .fts_query_like_with_status(table, query, recall_limit)
-                .await
-            {
-                Ok((v, like_deg)) => {
-                    if fts_unexpected {
-                        log::warn!(
-                            "[canon] fts_query failed on {kind}, fell back to LIKE (degraded): {fts_err}"
-                        );
-                    }
-                    (v, fts_unexpected || like_deg)
-                }
-                Err(like_err) => {
-                    log::warn!(
-                        "[canon] both fts_query ({fts_err}) and fts_query_like ({like_err}) failed on {kind} (degraded)"
-                    );
-                    (Vec::new(), true)
-                }
-            }
-        }
-    };
-    let namespaced = items
-        .into_iter()
-        .map(|mut item| {
-            item.id = namespaced_recall_id(kind, &item.id);
-            item
-        })
-        .collect();
-    (namespaced, degraded)
-}
-
 struct LoadedSearchMaps {
     entities: HashMap<String, CanonEntity>,
     episodes: HashMap<String, CanonEpisode>,
@@ -699,119 +666,6 @@ async fn load_search_maps(
         edges,
         degraded,
     })
-}
-
-async fn expand_graph_neighborhood_within_budget(
-    store: &CanonStore,
-    seed_entity_ids: &[String],
-    chapter_max: Option<i32>,
-    budget_ms: Option<u64>,
-    pov_norm: Option<&str>,
-) -> GraphExpansionOutcome {
-    let effective_budget_ms = budget_ms.unwrap_or(DEFAULT_GRAPH_BUDGET_MS);
-    if effective_budget_ms == 0 {
-        return GraphExpansionOutcome {
-            neighbor_ids: Vec::new(),
-            truncated: true,
-            reason: Some("graph neighborhood search exceeded 0ms budget".to_string()),
-        };
-    }
-    if seed_entity_ids.is_empty() {
-        return GraphExpansionOutcome {
-            neighbor_ids: Vec::new(),
-            truncated: false,
-            reason: None,
-        };
-    }
-
-    let started = std::time::Instant::now();
-    let budget = std::time::Duration::from_millis(effective_budget_ms);
-    let mut edges = match store
-        .query_edges_bitemporal(
-            &CanonEdgeFilter {
-                valid_at_chapter: chapter_max,
-                ..Default::default()
-            },
-            &BitemporalFilter {
-                at_chapter: chapter_max,
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        Ok(list) => list,
-        Err(err) => {
-            return GraphExpansionOutcome {
-                neighbor_ids: Vec::new(),
-                truncated: true,
-                reason: Some(format!("graph neighborhood store fallback: {err}")),
-            };
-        }
-    };
-    // POV 过滤：禁止经由当前视角不可见的受限边扩展图邻域实体。
-    if pov_norm.is_some() {
-        edges.retain(|e| edge_visible_to_pov(e, pov_norm));
-    }
-
-    if started.elapsed() >= budget {
-        return GraphExpansionOutcome {
-            neighbor_ids: Vec::new(),
-            truncated: true,
-            reason: Some(format!(
-                "graph neighborhood load exceeded {}ms budget",
-                effective_budget_ms
-            )),
-        };
-    }
-    if edges.is_empty() {
-        return GraphExpansionOutcome {
-            neighbor_ids: Vec::new(),
-            truncated: false,
-            reason: None,
-        };
-    }
-
-    let graph = CanonGraph::from_edges(&edges);
-    let seed_set: HashSet<&str> = seed_entity_ids.iter().map(|s| s.as_str()).collect();
-    let mut neighbor_set: HashSet<String> = HashSet::new();
-    let mut neighbor_ids = Vec::new();
-    let mut truncated = false;
-    let mut reason = None;
-
-    for seed in seed_entity_ids {
-        let elapsed = started.elapsed();
-        if elapsed >= budget {
-            truncated = true;
-            reason = Some(format!(
-                "graph neighborhood search exceeded {}ms budget",
-                effective_budget_ms
-            ));
-            break;
-        }
-        let remaining_ms = budget
-            .saturating_sub(elapsed)
-            .as_millis()
-            .max(1)
-            .min(u64::MAX as u128) as u64;
-        let res =
-            graph.bfs_depth_with_budget(seed, 2, Some(remaining_ms), Some(DEFAULT_GRAPH_MAX_NODES));
-        for node in res.nodes {
-            if !seed_set.contains(node.as_str()) && neighbor_set.insert(node.clone()) {
-                neighbor_ids.push(node);
-            }
-        }
-        if res.truncated {
-            truncated = true;
-            reason = res.truncation_reason;
-            break;
-        }
-    }
-
-    GraphExpansionOutcome {
-        neighbor_ids,
-        truncated,
-        reason,
-    }
 }
 
 /// 混合全文召回 + 实体向量召回 + 时间衰减 + per-(project, revision) 内存缓存查询入口（默认 500ms 图检索预算）。
@@ -936,32 +790,6 @@ async fn append_graph_neighbor_hits(
         }
     }
     Ok(degraded)
-}
-
-async fn recall_fts_all_tables(
-    search: &CanonSearch,
-    trimmed: &str,
-    entity_type_norm: Option<&str>,
-    recall_limit: usize,
-) -> (Vec<RecallItem>, bool) {
-    if trimmed.is_empty() {
-        return (Vec::new(), false);
-    }
-    let recall = |tbl, kind| recall_table_fts_or_like(search, tbl, kind, trimmed, recall_limit);
-    match entity_type_norm {
-        Some("episode") => recall(CanonFtsTable::Episodes, "episode").await,
-        Some("edge") => recall(CanonFtsTable::Edges, "edge").await,
-        _ => {
-            let ((mut entities, d1), (episodes, d2), (edges, d3)) = tokio::join!(
-                recall(CanonFtsTable::Entities, "entity"),
-                recall(CanonFtsTable::Episodes, "episode"),
-                recall(CanonFtsTable::Edges, "edge"),
-            );
-            entities.extend(episodes);
-            entities.extend(edges);
-            (entities, d1 || d2 || d3)
-        }
-    }
 }
 
 /// 带显式 `budget_ms` 图邻域硬预算的混合检索入口（MOD-06-rust；不含外部向量，向后兼容）。
@@ -1143,7 +971,12 @@ pub async fn canon_search_with_pov_impl(
     );
 
     let allow_entity_graph = !matches!(entity_type_norm.as_deref(), Some("episode") | Some("edge"));
-    let graph_outcome = if allow_entity_graph {
+    // 当基础检索已填满 top_k（或无种子实体且未指定 0ms 截断探针）时跳过全图加载与 BFS 构建；
+    // 显式 budget_ms == Some(0) 仍保留截断语义（内部在访问 DB 前立即返回）。
+    let need_graph_expansion = allow_entity_graph
+        && (budget_ms == Some(0)
+            || (bundle.hits.len() < top_k && !bundle.seed_entity_ids.is_empty()));
+    let graph_outcome = if need_graph_expansion {
         expand_graph_neighborhood_within_budget(
             &store,
             &bundle.seed_entity_ids,

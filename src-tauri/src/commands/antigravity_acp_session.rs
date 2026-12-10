@@ -19,8 +19,8 @@ use tokio::process::{Child, ChildStderr, Command};
 use tokio::sync::Mutex;
 
 use super::antigravity_acp_demux::{
-    disconnect_slot_container, run_stdout_demux_loop, send_rpc_request, McpAttachmentSource,
-    ProductionDemuxSink,
+    disconnect_slot_container, run_stdout_demux_loop, send_rpc_request,
+    sync_slot_session_route_cache, McpAttachmentSource, ProductionDemuxSink,
 };
 use super::antigravity_acp_protocol::{
     build_acp_args, build_initialize_params, build_permission_resolved_event,
@@ -222,6 +222,7 @@ async fn initialize_and_register_slot_connection(
         stderr_ring,
     };
 
+    sync_slot_session_route_cache(&container.conn, target_slot, my_epoch, &active.slots);
     *guard = Some(active);
     container.runtime.clear_resumable();
     container.runtime.set_last_exit_reason(None);
@@ -631,6 +632,12 @@ async fn commit_slot_session_and_drain(
                     },
                 );
                 active.active_slot = target_slot;
+                sync_slot_session_route_cache(
+                    &container.conn,
+                    target_slot,
+                    my_epoch,
+                    &active.slots,
+                );
                 active.live_session_ids()
             }
             _ => {
@@ -816,19 +823,23 @@ pub(crate) async fn load_session_on_container<M: McpAttachmentSource>(
             "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd}"
         ));
     }
-    let meta = std::fs::metadata(cwd_path).map_err(|e| {
-        format!("Invalid session workspace directory (cannot access `{trimmed_cwd}`): {e}")
-    })?;
-    if !meta.is_dir() {
-        return Err(format!(
-            "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd}"
-        ));
-    }
-    let warning_cwd = cwd_path.to_path_buf();
-    let parent_code_repo_warning =
-        tokio::task::spawn_blocking(move || detect_parent_code_repo_warning(&warning_cwd))
-            .await
-            .unwrap_or(None);
+    let check_cwd = cwd_path.to_path_buf();
+    let trimmed_cwd_for_err = trimmed_cwd.clone();
+    let parent_code_repo_warning = tokio::task::spawn_blocking(move || {
+        let meta = std::fs::metadata(&check_cwd).map_err(|e| {
+            format!(
+                "Invalid session workspace directory (cannot access `{trimmed_cwd_for_err}`): {e}"
+            )
+        })?;
+        if !meta.is_dir() {
+            return Err(format!(
+                "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd_for_err}"
+            ));
+        }
+        Ok::<Option<String>, String>(detect_parent_code_repo_warning(&check_cwd))
+    })
+    .await
+    .map_err(|e| format!("Invalid session workspace directory (validation task error): {e}"))??;
 
     let prepared = prepare_slot_session_reset(
         container,

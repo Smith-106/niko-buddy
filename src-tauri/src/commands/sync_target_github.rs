@@ -385,6 +385,8 @@ pub struct GitHubTarget {
     path_prefix: String,
     credential_ref: String,
     client: reqwest::Client,
+    /// 单次同步周期内的瞬态内存令牌缓存（随 GitHubTarget 实例生命周期销毁，避免重复 Keyring RPC）。
+    cached_token: tokio::sync::OnceCell<String>,
     /// 传输 journal 落点（项目根）；`None` = 不记 journal（单测/无项目上下文）。
     journal_root: Option<PathBuf>,
     #[cfg(test)]
@@ -407,6 +409,7 @@ impl GitHubTarget {
             path_prefix: config.path_prefix.trim().trim_matches('/').to_string(),
             credential_ref: secret_store::github_credential_ref(&account)?,
             client,
+            cached_token: tokio::sync::OnceCell::new(),
             journal_root: None,
             #[cfg(test)]
             api_base_override: None,
@@ -468,28 +471,33 @@ impl GitHubTarget {
         format!("{GITHUB_API_BASE}/{}/{}{suffix}", self.owner, self.repo)
     }
 
-    /// 惰性取 token：**凭据库探针先行**——不可用时返回降级文案（经 `spawn_blocking` 避免阻塞异步 worker）。
+    /// 惰性取 token 并在当前同步周期内复用：**凭据库探针先行**——不可用时返回降级文案（经 `spawn_blocking` 避免阻塞异步 worker）。
     async fn token(&self) -> Result<String, String> {
         #[cfg(test)]
         if let Some(tok) = &self.token_override {
             return Ok(tok.clone());
         }
-        let credential_ref = self.credential_ref.clone();
-        tokio::task::spawn_blocking(move || {
-            if !store_status_sync() {
-                return Err(secret_store::github_store_degraded_message());
-            }
-            let token = read_secret_sync("", &credential_ref)?;
-            let token = token.trim().to_string();
-            if token.is_empty() {
-                return Err(format!(
-                    "[sync_target] the stored credential for {credential_ref} is empty; store a GitHub token first"
-                ));
-            }
-            Ok(token)
-        })
-        .await
-        .map_err(|e| format!("[sync_target] github credential read task join error: {e}"))?
+        self.cached_token
+            .get_or_try_init(|| async {
+                let credential_ref = self.credential_ref.clone();
+                tokio::task::spawn_blocking(move || {
+                    if !store_status_sync() {
+                        return Err(secret_store::github_store_degraded_message());
+                    }
+                    let token = read_secret_sync("", &credential_ref)?;
+                    let token = token.trim().to_string();
+                    if token.is_empty() {
+                        return Err(format!(
+                            "[sync_target] the stored credential for {credential_ref} is empty; store a GitHub token first"
+                        ));
+                    }
+                    Ok(token)
+                })
+                .await
+                .map_err(|e| format!("[sync_target] github credential read task join error: {e}"))?
+            })
+            .await
+            .cloned()
     }
 
     /// 发一次 API 调用（不做状态映射；调用方决定 404 等语义；响应体严格受 `max_response_bytes` 限制）。

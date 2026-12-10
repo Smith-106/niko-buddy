@@ -50,13 +50,92 @@ fn default_true() -> bool {
     true
 }
 
+/// 仅提取顶层 JSON Object 中的 `proxyConfig` 字段，流式跳过其余无关键值，
+/// 避免冷启动时为多 MB 的 `app-state.json` 构建完整 `serde_json::Value` DOM 树；
+/// 仅实现 `visit_map`，对非 Object 根（数组/标量/null）或损坏 JSON 严格 fail-closed。
+struct ProxyStoreEnvelope {
+    proxy_config: Option<ProxyConfig>,
+}
+
+impl<'de> Deserialize<'de> for ProxyStoreEnvelope {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        enum StoreField {
+            ProxyConfig,
+            Ignore,
+        }
+
+        struct StoreFieldVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for StoreFieldVisitor {
+            type Value = StoreField;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON object key")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                if value == "proxyConfig" {
+                    Ok(StoreField::ProxyConfig)
+                } else {
+                    Ok(StoreField::Ignore)
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for StoreField {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_str(StoreFieldVisitor)
+            }
+        }
+
+        struct EnvelopeVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for EnvelopeVisitor {
+            type Value = ProxyStoreEnvelope;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut proxy_config: Option<ProxyConfig> = None;
+                while let Some(field) = map.next_key::<StoreField>()? {
+                    match field {
+                        StoreField::ProxyConfig => {
+                            proxy_config = map.next_value::<Option<ProxyConfig>>()?;
+                        }
+                        StoreField::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(ProxyStoreEnvelope { proxy_config })
+            }
+        }
+
+        deserializer.deserialize_map(EnvelopeVisitor)
+    }
+}
+
 /// Deserialises the `proxyConfig` key from the given JSON store file.
 /// Returns `Ok(None)` ONLY when the file does not exist (`NotFound`) or lacks
 /// a non-null `proxyConfig` section. Non-`NotFound` IO errors, corrupt JSON,
 /// or malformed `proxyConfig` payloads return `Err` (fail-closed, DEF-W2-027).
 pub fn read_proxy_config_from_store(store_path: &Path) -> Result<Option<ProxyConfig>, String> {
-    let raw = match std::fs::read_to_string(store_path) {
-        Ok(raw) => raw,
+    let file = match std::fs::File::open(store_path) {
+        Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
             return Err(format!(
@@ -65,32 +144,21 @@ pub fn read_proxy_config_from_store(store_path: &Path) -> Result<Option<ProxyCon
             ));
         }
     };
-    let root: serde_json::Value = serde_json::from_str(&raw).map_err(|err| {
-        format!(
-            "failed to parse proxy store '{}': {err}",
-            store_path.display()
-        )
-    })?;
-    let Some(obj) = root.as_object() else {
-        return Err(format!(
-            "proxy store '{}' root JSON must be an object",
-            store_path.display()
-        ));
-    };
-    let Some(proxy_node) = obj.get("proxyConfig") else {
-        return Ok(None);
-    };
-    if proxy_node.is_null() {
-        return Ok(None);
-    }
-    serde_json::from_value(proxy_node.clone())
-        .map(Some)
-        .map_err(|err| {
+    let reader = std::io::BufReader::with_capacity(64 * 1024, file);
+    let envelope: ProxyStoreEnvelope = serde_json::from_reader(reader).map_err(|err| {
+        if err.is_io() {
             format!(
-                "failed to deserialize proxyConfig in '{}': {err}",
+                "failed to read proxy store '{}': {err}",
                 store_path.display()
             )
-        })
+        } else {
+            format!(
+                "failed to parse proxy store '{}': {err}",
+                store_path.display()
+            )
+        }
+    })?;
+    Ok(envelope.proxy_config)
 }
 
 /// Entry point called at app launch: reads the on-disk store and applies
@@ -662,6 +730,35 @@ mod tests {
             redact_url("http://proxy.corp:8080?email=test@example.com"),
             "http://proxy.corp:8080?email=test@example.com",
         );
+    }
+
+    #[test]
+    fn rejects_non_object_root_and_malformed_proxy_config_while_allowing_null() {
+        let dir = tempdir_for_test();
+
+        for (name, payload) in [
+            ("array.json", r#"[{"enabled": true}]"#),
+            ("empty-array.json", "[]"),
+            ("null-root.json", "null"),
+            ("scalar-root.json", "123"),
+            ("bad-proxy.json", r#"{"proxyConfig": "not-an-object"}"#),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, payload).unwrap();
+            let err =
+                read_proxy_config_from_store(&path).expect_err(&format!("{name} must fail closed"));
+            assert!(err.contains("parse"), "unexpected error for {name}: {err}");
+        }
+
+        let null_field_path = dir.join("null-proxy.json");
+        std::fs::write(
+            &null_field_path,
+            r#"{"bigIgnored":[1,2,3],"proxyConfig":null}"#,
+        )
+        .unwrap();
+        assert!(read_proxy_config_from_store(&null_field_path)
+            .expect("null proxyConfig is Ok(None)")
+            .is_none());
     }
 
     /// Creates a unique temporary directory for test file I/O.

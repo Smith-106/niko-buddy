@@ -63,11 +63,18 @@ pub async fn open_project(app: AppHandle, path: String) -> Result<WikiProject, S
 }
 
 #[tauri::command]
-pub fn open_project_folder(app: AppHandle, path: String) -> Result<(), String> {
-    run_guarded("open_project_folder", || {
-        crate::app_lock::require_unlocked()?;
-        open_project_folder_impl(&app, &path)
+pub async fn open_project_folder(app: AppHandle, path: String) -> Result<(), String> {
+    run_guarded_async("open_project_folder", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            run_guarded("open_project_folder", || {
+                open_project_folder_impl(&app, &path)
+            })
+        })
+        .await
+        .map_err(|e| format!("open_project_folder blocking task join error: {e}"))?
     })
+    .await
 }
 
 #[tauri::command]

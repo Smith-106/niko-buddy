@@ -73,6 +73,9 @@ use crate::canon::types::{
 #[cfg(test)]
 use crate::canon::types::{plan_migration, EdgeKind};
 
+#[path = "store_supersede.rs"]
+mod store_supersede;
+
 // ──────────────────────────────────────────────────────────────────────────
 // LanceDB IO 层：CanonStore
 // ──────────────────────────────────────────────────────────────────────────
@@ -221,6 +224,30 @@ fn clear_pending_backfill_marker(marker_path: &std::path::Path) {
     }
 }
 
+async fn pending_backfill_marker_exists_async(
+    marker_path: &std::path::Path,
+) -> Result<bool, String> {
+    let owned = marker_path.to_path_buf();
+    tokio::task::spawn_blocking(move || pending_backfill_marker_exists(&owned))
+        .await
+        .map_err(|e| format!("inspect pending backfill marker task join error: {e}"))?
+}
+
+async fn write_pending_backfill_marker_async(marker_path: &std::path::Path) -> Result<(), String> {
+    let owned = marker_path.to_path_buf();
+    tokio::task::spawn_blocking(move || write_pending_backfill_marker(&owned))
+        .await
+        .map_err(|e| format!("write pending backfill marker task join error: {e}"))?
+}
+
+async fn clear_pending_backfill_marker_async(marker_path: &std::path::Path) {
+    let owned = marker_path.to_path_buf();
+    if let Err(e) = tokio::task::spawn_blocking(move || clear_pending_backfill_marker(&owned)).await
+    {
+        log::warn!("[canon_store] clear pending backfill marker task join error: {e}");
+    }
+}
+
 impl CanonStore {
     /// 打开/初始化 canon 库但不自动执行 schema 迁移（供显式迁移/回滚路径与测试使用）。
     ///
@@ -314,9 +341,8 @@ impl CanonStore {
             "CanonStore",
             project_path,
         )?;
-        let cache_key = crate::commands::vectorstore_ann::canonical_cache_key(project_path);
-        let pending_marker = pending_backfill_marker_path(project_path);
-        let has_pending_backfill = pending_backfill_marker_exists(&pending_marker)?;
+        let cache_key =
+            crate::commands::vectorstore_ann::canonical_cache_key_async(project_path).await;
         let cached = {
             let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
                 log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
@@ -325,7 +351,9 @@ impl CanonStore {
             guard.get(&cache_key)
         };
         if let Some(entry) = cached {
-            if entry.manifest.version == CURRENT_SCHEMA_VERSION && !has_pending_backfill {
+            // 仅在 `manifest.version == CURRENT_SCHEMA_VERSION && !backfill_still_pending` 时写入缓存，
+            // 命中缓存可直接返回，避免热路径同步触发磁盘 `try_exists` 系统调用。
+            if entry.manifest.version == CURRENT_SCHEMA_VERSION {
                 return Ok(Self {
                     db: entry.db,
                     manifest: entry.manifest,
@@ -337,6 +365,9 @@ impl CanonStore {
             }
             invalidate_canon_store_cache(project_path);
         }
+
+        let pending_marker = pending_backfill_marker_path(project_path);
+        let has_pending_backfill = pending_backfill_marker_exists_async(&pending_marker).await?;
 
         let mut store = Self::open_without_auto_migrate(project_path).await?;
         let mut backfill_still_pending = has_pending_backfill;
@@ -358,9 +389,9 @@ impl CanonStore {
             if store.manifest.version < CURRENT_SCHEMA_VERSION {
                 // DEF-034 / DEF-W2-023: 先落盘 pending-backfill 标记再升级 manifest，
                 // 落盘失败立即 fail-closed 返回 Err，绝不缓存 CURRENT_SCHEMA_VERSION。
-                write_pending_backfill_marker(&pending_marker)?;
+                write_pending_backfill_marker_async(&pending_marker).await?;
                 if let Err(err) = store.migrate_up(CURRENT_SCHEMA_VERSION).await {
-                    clear_pending_backfill_marker(&pending_marker);
+                    clear_pending_backfill_marker_async(&pending_marker).await;
                     invalidate_canon_store_cache(project_path);
                     return Err(err);
                 }
@@ -369,7 +400,7 @@ impl CanonStore {
                     .await
                 {
                     Ok(_) => {
-                        clear_pending_backfill_marker(&pending_marker);
+                        clear_pending_backfill_marker_async(&pending_marker).await;
                         backfill_still_pending = false;
                     }
                     Err(err) => {
@@ -381,12 +412,12 @@ impl CanonStore {
             }
         } else if backfill_still_pending {
             let _guard = migrate_lock().lock().await;
-            if pending_backfill_marker_exists(&pending_marker)? {
+            if pending_backfill_marker_exists_async(&pending_marker).await? {
                 match crate::canon::backfill::backfill_and_index_post_migrate(&store.project_path)
                     .await
                 {
                     Ok(_) => {
-                        clear_pending_backfill_marker(&pending_marker);
+                        clear_pending_backfill_marker_async(&pending_marker).await;
                         backfill_still_pending = false;
                     }
                     Err(err) => {
@@ -666,77 +697,70 @@ impl CanonStore {
         Ok(true)
     }
 
-    /// 批量 supersede：先早拒校验全部新边时态 + 全部待封顶旧边 `cap_chapter >= valid_at` →
-    /// 封顶旧边 → 拉最新快照分类 → 插入新边并同步并入本地快照使同批后续边可见。
+    /// 批量 supersede：先早拒校验全部新边时态 + 一次性批量预取并校验待封顶旧边 `cap_chapter >= valid_at` →
+    /// 单次批删批写封顶旧边 → 定向查询冲突候选集分类（零全表扫描） → 一次性批写全部非重复新边。
     pub async fn supersede_edges(&self, req: SupersedeRequest) -> Result<SupersedeResult, String> {
         // 1) 早拒：动任何旧边之前先校验全部新边时态不变量
         for ne in &req.new_edges {
             canon_types::validate_edge_temporal(ne)
                 .map_err(|err| format!("invalid new edge temporal bounds: {err}"))?;
         }
-        // 1.5) 原子预检：在封顶任何旧边前批量校验全部命中的旧边满足 cap_chapter >= valid_at，
-        // 任一违例立即返回 Err，确保 0 条旧边被半程部分封顶。
-        if !req.old_edge_ids.is_empty() {
-            let table = self
-                .db
-                .open_table(CANON_TABLE_EDGES)
-                .execute()
-                .await
-                .map_err(|x| format!("open edges: {x}"))?;
-            for chunk in req.old_edge_ids.chunks(256) {
-                let in_list: Vec<String> = chunk.iter().map(|id| sql_str(id)).collect();
-                let batches = table
-                    .query()
-                    .only_if(format!("id IN ({})", in_list.join(", ")))
-                    .execute()
-                    .await
-                    .map_err(|x| format!("precheck old edges: {x}"))?
-                    .try_collect::<Vec<_>>()
-                    .await
-                    .map_err(|x| format!("collect precheck old edges: {x}"))?;
-                for old in read_edges(&batches)? {
-                    if let Some(valid_at) = old.valid_at.filter(|&v| req.cap_chapter < v) {
-                        return Err(format!(
-                            "invalid supersede_edges cap_chapter: edge {} has valid_at {} > cap_chapter {}",
-                            old.id, valid_at, req.cap_chapter
-                        ));
-                    }
-                }
-            }
-        }
+        let table = self
+            .db
+            .open_table(CANON_TABLE_EDGES)
+            .execute()
+            .await
+            .map_err(|x| format!("open edges: {x}"))?;
+
+        // 1.5) 原子预检并保留预取结果：在封顶任何旧边前批量校验全部命中的旧边满足 cap_chapter >= valid_at。
+        let mut old_edges_by_id = self
+            .precheck_supersede_old_edges(&table, &req.old_edge_ids, req.cap_chapter)
+            .await?;
+
         // 2) 记录写前 edges 表版本：封顶或新边插入任一步失败则整表回滚至 pre_edges_version。
-        let pre_edges_version = self.table_version(CANON_TABLE_EDGES).await?;
+        let pre_edges_version = table
+            .version()
+            .await
+            .map_err(|x| format!("version {CANON_TABLE_EDGES}: {x}"))?;
         let outcome: Result<SupersedeResult, String> = async {
-            let mut capped = 0usize;
-            let mut missing = Vec::new();
-            for old_id in &req.old_edge_ids {
-                if self.invalidate_edge(old_id, req.cap_chapter).await? {
-                    capped += 1;
-                } else {
-                    missing.push(old_id.clone());
-                }
-            }
-            // 3) 封顶后拉取最新边快照（失败 fail-closed 上抛，不再吞错）
-            let mut edges_snapshot = self.query_edges(&CanonEdgeFilter::default()).await?;
+            let (capped, missing) = self
+                .write_capped_old_edges(
+                    &table,
+                    &req.old_edge_ids,
+                    req.cap_chapter,
+                    &mut old_edges_by_id,
+                )
+                .await?;
+
+            // 3) 封顶后定向拉取冲突检测候选边（消除全表扫描），按确定性冲突分类去重后一次性批写新边。
+            let mut edges_snapshot = if req.new_edges.is_empty() {
+                Vec::new()
+            } else {
+                self.query_supersede_conflict_candidates(&table, &req.new_edges)
+                    .await?
+            };
+
             let mut inserted = 0usize;
             let mut duplicate_skipped = 0usize;
-            let mut conflict_notes = Vec::new();
+            let mut conflict_notes = Vec::with_capacity(req.new_edges.len());
+            let mut new_edges_to_insert: Vec<CanonEdge> = Vec::with_capacity(req.new_edges.len());
             for ne in req.new_edges {
-                // 53 号报告 P0-2: 写时确定性冲突分类 (graphiti dedupe 语义, 零 LLM)
                 let class = classify_conflict(&ne, &edges_snapshot);
                 conflict_notes.push(format!("new_edge_id={}:{}", ne.id, class.as_str()));
                 if class == ConflictClass::Duplicate {
                     duplicate_skipped += 1;
                     continue;
                 }
-                self.upsert_edge(ne.clone()).await?;
-                // 同步更新本地快照，使同批后续边能看见已插入新边
                 if let Some(slot) = edges_snapshot.iter_mut().find(|e| e.id == ne.id) {
-                    *slot = ne;
+                    *slot = ne.clone();
                 } else {
-                    edges_snapshot.push(ne);
+                    edges_snapshot.push(ne.clone());
                 }
+                new_edges_to_insert.push(ne);
                 inserted += 1;
+            }
+            if !new_edges_to_insert.is_empty() {
+                self.upsert_edges(new_edges_to_insert).await?;
             }
             Ok(SupersedeResult {
                 capped,

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -38,6 +38,90 @@ use super::antigravity_acp_types::{
 use crate::mcp_server::{LocalMcpBinding, McpServerHandle};
 
 pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+#[path = "antigravity_acp_coalescer.rs"]
+mod coalescer;
+use coalescer::TextDeltaCoalescer;
+
+#[derive(Debug, Clone)]
+struct ConnSlotRouteEntry {
+    epoch: u64,
+    /// 轻量 `sessionId -> slot index` 映射，避免流式 token 热路径每次抢占 `self.conn.lock().await`。
+    session_to_slot: HashMap<String, usize>,
+    has_my_slot: bool,
+}
+
+static SESSION_SLOT_ROUTE_CACHE: OnceLock<RwLock<HashMap<usize, ConnSlotRouteEntry>>> =
+    OnceLock::new();
+
+fn session_slot_route_cache() -> &'static RwLock<HashMap<usize, ConnSlotRouteEntry>> {
+    SESSION_SLOT_ROUTE_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn slot_to_index(slot: AcpRoleSlot) -> usize {
+    match slot {
+        AcpRoleSlot::Writer => 0,
+        AcpRoleSlot::Reviewer => 1,
+        AcpRoleSlot::Architect => 2,
+    }
+}
+
+fn slot_from_index(idx: usize) -> Option<AcpRoleSlot> {
+    match idx {
+        0 => Some(AcpRoleSlot::Writer),
+        1 => Some(AcpRoleSlot::Reviewer),
+        2 => Some(AcpRoleSlot::Architect),
+        _ => None,
+    }
+}
+
+/// 同步指定连接容器的轻量 `sessionId -> slot` 路由缓存（在创建/替换会话时由 `antigravity_acp_session` 调用）。
+pub(crate) fn sync_slot_session_route_cache(
+    conn: &Arc<Mutex<Option<ActiveAcpConnection>>>,
+    my_slot: AcpRoleSlot,
+    epoch: u64,
+    slots: &HashMap<AcpRoleSlot, AcpSlotSession>,
+) {
+    let conn_id = Arc::as_ptr(conn) as usize;
+    let mut session_to_slot = HashMap::with_capacity(slots.len());
+    for (slot, sess) in slots {
+        session_to_slot.insert(sess.session_id.clone(), slot_to_index(*slot));
+    }
+    let entry = ConnSlotRouteEntry {
+        epoch,
+        session_to_slot,
+        has_my_slot: slots.contains_key(&my_slot),
+    };
+    let mut guard = session_slot_route_cache()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.insert(conn_id, entry);
+}
+
+/// 清理指定连接容器的路由缓存（断连时调用）。
+pub(crate) fn clear_slot_session_route_cache(conn: &Arc<Mutex<Option<ActiveAcpConnection>>>) {
+    let conn_id = Arc::as_ptr(conn) as usize;
+    let mut guard = session_slot_route_cache()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.remove(&conn_id);
+}
+
+fn clear_slot_session_route_cache_if_epoch(
+    conn: &Arc<Mutex<Option<ActiveAcpConnection>>>,
+    expected_epoch: u64,
+) {
+    let conn_id = Arc::as_ptr(conn) as usize;
+    let mut guard = session_slot_route_cache()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    if guard
+        .get(&conn_id)
+        .is_some_and(|entry| entry.epoch == expected_epoch)
+    {
+        guard.remove(&conn_id);
+    }
+}
 
 /// Sink abstraction for the stdout JSON-RPC demultiplexer, enabling deterministic
 /// `tokio::io::duplex` async E2E testing without a live Tauri `AppHandle`.
@@ -171,7 +255,11 @@ async fn handle_demux_agent_request<S: DemuxSessionSink>(
     false
 }
 
-async fn handle_demux_session_update<S: DemuxSessionSink>(params: Value, sink: &S) -> bool {
+async fn handle_demux_session_update<S: DemuxSessionSink>(
+    params: Value,
+    sink: &S,
+    coalescer: &mut TextDeltaCoalescer,
+) -> bool {
     if !sink.is_epoch_active() {
         return true;
     }
@@ -189,6 +277,7 @@ async fn handle_demux_session_update<S: DemuxSessionSink>(params: Value, sink: &
         .and_then(|u| u.get("configOptions"))
         .and_then(Value::as_array)
     {
+        coalescer.flush_and_reset_window(sink);
         sink.update_config_options(evt_sid.clone(), opts.clone())
             .await;
     }
@@ -203,7 +292,7 @@ async fn handle_demux_session_update<S: DemuxSessionSink>(params: Value, sink: &
                 obj.insert("slot".to_string(), Value::String(slot_name));
             }
         }
-        sink.emit_event(event);
+        coalescer.push_session_update(event, sink);
     }
     false
 }
@@ -215,18 +304,45 @@ async fn handle_demux_session_update<S: DemuxSessionSink>(params: Value, sink: &
 /// - Reads lines with a bounded `fill_buf()`/`consume()` reader capped at `max_line_bytes` (16 MiB in prod).
 /// - Emits a redacted `protocol_warning` on oversized lines and stays cleanly framed for subsequent lines.
 /// - Applies targeted redaction to `tool_call`/`tool_call_update` payloads while leaving prose untouched.
+/// - Coalesces rapid consecutive text delta chunks within an 18ms window while preserving strict ordering
+///   by flushing buffered text before any control frame, tool call, permission request, RPC response, or EOF.
 pub(crate) async fn run_stdout_demux_loop<R, S>(mut reader: R, sink: S, max_line_bytes: usize)
 where
     R: AsyncBufRead + Unpin,
     S: DemuxSessionSink,
 {
+    let mut coalescer = TextDeltaCoalescer::new();
+
     loop {
         if !sink.is_epoch_active() {
             break;
         }
-        let outcome = match read_bounded_stdout_line(&mut reader, max_line_bytes).await {
+        let read_res = if coalescer.has_pending() {
+            // 通过 `tokio::pin!` 持续轮询同一 `read_bounded_stdout_line` future，
+            // 定时器触发 flush 时绝不取消读取，确保分片行缓冲 100% cancel-safe。
+            let read_fut = read_bounded_stdout_line(&mut reader, max_line_bytes);
+            tokio::pin!(read_fut);
+            loop {
+                if let Some(deadline) = coalescer.flush_deadline() {
+                    tokio::select! {
+                        biased;
+                        res = &mut read_fut => break res,
+                        _ = tokio::time::sleep_until(deadline) => {
+                            coalescer.flush(&sink);
+                        }
+                    }
+                } else {
+                    break read_fut.await;
+                }
+            }
+        } else {
+            read_bounded_stdout_line(&mut reader, max_line_bytes).await
+        };
+
+        let outcome = match read_res {
             Ok(o) => o,
             Err(e) => {
+                coalescer.flush(&sink);
                 log::debug!("[antigravity-acp stdout read error] {e}");
                 break;
             }
@@ -236,8 +352,12 @@ where
         }
 
         let line = match outcome {
-            BoundedLineOutcome::Eof => break,
+            BoundedLineOutcome::Eof => {
+                coalescer.flush(&sink);
+                break;
+            }
             BoundedLineOutcome::Oversized { bytes, preview } => {
+                coalescer.flush_and_reset_window(&sink);
                 let redacted_preview = redact_sensitive_text(&preview);
                 log::warn!(
                     "[antigravity-acp] dropped oversized stdout line ({bytes} bytes > {max_line_bytes} bytes)"
@@ -272,6 +392,7 @@ where
 
         let Some(method) = method_opt else {
             if let Some(id_val) = id_opt {
+                coalescer.flush_and_reset_window(&sink);
                 handle_demux_rpc_response(&msg, id_val, &sink).await;
             }
             continue;
@@ -279,11 +400,16 @@ where
 
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         if let Some(id_val) = id_opt {
+            coalescer.flush_and_reset_window(&sink);
             if handle_demux_agent_request(id_val, method, params, &sink).await {
                 break;
             }
-        } else if method == "session/update" && handle_demux_session_update(params, &sink).await {
-            break;
+        } else if method == "session/update" {
+            if handle_demux_session_update(params, &sink, &mut coalescer).await {
+                break;
+            }
+        } else {
+            coalescer.flush_and_reset_window(&sink);
         }
     }
 
@@ -374,12 +500,40 @@ impl DemuxSessionSink for ProductionDemuxSink {
         session_id: Option<&'a str>,
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
+            if !self.is_epoch_active() {
+                return None;
+            }
+            let normalized_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
+            let conn_id = Arc::as_ptr(&self.conn) as usize;
+
+            // PERF-B3 快路径：先查轻量 `RwLock<HashMap<String, usize>>`，避免每个流式 token 抢占 `self.conn.lock().await`。
+            let cached_slot = {
+                let guard = session_slot_route_cache()
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard
+                    .get(&conn_id)
+                    .filter(|entry| entry.epoch == self.my_epoch)
+                    .and_then(|entry| match normalized_sid {
+                        Some(sid) => entry
+                            .session_to_slot
+                            .get(sid)
+                            .copied()
+                            .and_then(slot_from_index),
+                        None => entry.has_my_slot.then_some(self.my_slot),
+                    })
+            };
+            if let Some(slot) = cached_slot {
+                return Some(slot.as_str().to_string());
+            }
+
             let guard = self.conn.lock().await;
             let active = guard.as_ref()?;
             if active.epoch != self.my_epoch {
                 return None;
             }
-            resolve_slot_for_session_in_pool(&active.slots, self.my_slot, session_id)
+            sync_slot_session_route_cache(&self.conn, self.my_slot, self.my_epoch, &active.slots);
+            resolve_slot_for_session_in_pool(&active.slots, self.my_slot, normalized_sid)
                 .map(|slot| slot.as_str().to_string())
         })
     }
@@ -406,6 +560,7 @@ impl DemuxSessionSink for ProductionDemuxSink {
                     .as_ref()
                     .is_some_and(|c| c.epoch == self.my_epoch)
             {
+                clear_slot_session_route_cache_if_epoch(&self.conn, self.my_epoch);
                 let taken = conn_guard.take();
                 drop(conn_guard);
                 let resumable_meta = taken.and_then(|active| {
@@ -760,6 +915,7 @@ pub(crate) async fn disconnect_slot_container(
     clear_resumable: bool,
 ) -> bool {
     container.bump_epoch();
+    clear_slot_session_route_cache(&container.conn);
     if clear_resumable {
         container.runtime.clear_resumable();
         container
@@ -1008,5 +1164,169 @@ mod tests {
             e.get("kind").and_then(Value::as_str) == Some("protocol_warning")
                 && e.get("code").and_then(Value::as_str) == Some("stdin_write_failed")
         }));
+    }
+
+    #[tokio::test]
+    async fn perf_b3_text_delta_coalescer_merges_window_and_flushes_before_control() {
+        struct RecordingSink {
+            events: Arc<std::sync::Mutex<Vec<Value>>>,
+        }
+        impl DemuxSessionSink for RecordingSink {
+            fn is_epoch_active(&self) -> bool {
+                true
+            }
+            fn resolve_rpc_response<'a>(
+                &'a self,
+                _key: String,
+                _result: Result<Value, AcpRpcError>,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async {})
+            }
+            fn write_client_reply<'a>(
+                &'a self,
+                _payload: Value,
+            ) -> BoxFuture<'a, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn insert_pending_permission<'a>(
+                &'a self,
+                _req_key: String,
+                _entry: PendingPermissionEntry,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async {})
+            }
+            fn update_config_options<'a>(
+                &'a self,
+                _evt_sid: Option<String>,
+                _opts: Vec<Value>,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async {})
+            }
+            fn emit_event(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn on_loop_exit<'a>(&'a self) -> BoxFuture<'a, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = RecordingSink {
+            events: Arc::clone(&events),
+        };
+        let mut coalescer = TextDeltaCoalescer::new();
+        let t0 = tokio::time::Instant::now();
+
+        let mk_chunk = |kind: &str, text: &str| {
+            json!({
+                "kind": "session_update",
+                "slot": "writer",
+                "params": {
+                    "sessionId": "s1",
+                    "update": {
+                        "sessionUpdate": kind,
+                        "content": { "type": "text", "text": text }
+                    }
+                }
+            })
+        };
+
+        // 首分片零延迟立即发射；窗口内后续 3 个分片合并为 1 条事件
+        coalescer.push_session_update_at(mk_chunk("agent_message_chunk", "A"), &sink, t0);
+        coalescer.push_session_update_at(
+            mk_chunk("agent_message_chunk", "B"),
+            &sink,
+            t0 + Duration::from_millis(2),
+        );
+        coalescer.push_session_update_at(
+            mk_chunk("agent_message_chunk", "C"),
+            &sink,
+            t0 + Duration::from_millis(5),
+        );
+        coalescer.push_session_update_at(
+            mk_chunk("agent_message_chunk", "D"),
+            &sink,
+            t0 + Duration::from_millis(9),
+        );
+        // 工具调用帧必须先 flush 已聚合文本 "BCD" 再发射工具事件
+        coalescer.push_session_update_at(
+            json!({
+                "kind": "session_update",
+                "slot": "writer",
+                "params": {
+                    "sessionId": "s1",
+                    "update": { "sessionUpdate": "tool_call", "toolCallId": "tc-1" }
+                }
+            }),
+            &sink,
+            t0 + Duration::from_millis(10),
+        );
+
+        let recorded = events.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(
+            recorded[0]["params"]["update"]["content"]["text"],
+            json!("A")
+        );
+        assert_eq!(
+            recorded[1]["params"]["update"]["content"]["text"],
+            json!("BCD")
+        );
+        assert_eq!(
+            recorded[2]["params"]["update"]["sessionUpdate"],
+            json!("tool_call")
+        );
+    }
+
+    #[tokio::test]
+    async fn perf_b3_session_route_cache_resolves_slot_without_locking_conn() {
+        let (client_tx, _server_rx) = tokio::io::duplex(64);
+        let conn: Arc<Mutex<Option<ActiveAcpConnection>>> = Arc::new(Mutex::new(None));
+        let mut slots = HashMap::new();
+        slots.insert(
+            AcpRoleSlot::Writer,
+            AcpSlotSession {
+                slot: AcpRoleSlot::Writer,
+                session_id: "sess-fast-route".to_string(),
+                cwd: "/novel".to_string(),
+                config_options: Vec::new(),
+                attached_local_mcp: false,
+                local_mcp_scope: None,
+                effective_mcp_scope: None,
+                local_mcp_profile: None,
+                attached_mcp_binding: None,
+                parent_code_repo_warning: None,
+                in_flight_prompt: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        sync_slot_session_route_cache(&conn, AcpRoleSlot::Writer, 7, &slots);
+
+        let sink = ProductionDemuxSink {
+            my_slot: AcpRoleSlot::Writer,
+            my_epoch: 7,
+            conn_epoch: Arc::new(AtomicU64::new(7)),
+            pending_rpc: Arc::new(Mutex::new(HashMap::new())),
+            pending_permissions: Arc::new(Mutex::new(HashMap::new())),
+            stdin: Arc::new(Mutex::new(
+                Box::new(client_tx) as Box<dyn tokio::io::AsyncWrite + Send + Unpin>
+            )),
+            conn: Arc::clone(&conn),
+            exit_guard: Arc::new(std::sync::Mutex::new(None)),
+            runtime: Arc::new(SlotRuntime::default()),
+            event_target: AcpEventTarget::TestSink(Arc::new(std::sync::Mutex::new(Vec::new()))),
+        };
+
+        // 持有重型异步 conn 锁时，快路径仍可无阻塞解析出 slot
+        let _hold_conn = conn.lock().await;
+        assert_eq!(
+            sink.resolve_slot_for_session(Some("sess-fast-route")).await,
+            Some("writer".to_string())
+        );
+        assert_eq!(
+            sink.resolve_slot_for_session(None).await,
+            Some("writer".to_string())
+        );
+        drop(_hold_conn);
+        clear_slot_session_route_cache(&conn);
     }
 }

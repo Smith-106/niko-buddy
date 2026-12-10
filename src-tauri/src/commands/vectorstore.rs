@@ -4,8 +4,8 @@ use lancedb::Table;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::path::Path;
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
@@ -46,33 +46,28 @@ pub async fn maybe_compact_chunks(
     project_path: &str,
     total_changes: u64,
 ) -> Result<Option<ChunkCompactionReport>, String> {
-    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
+    super::vectorstore_ann::assert_vectorstore_scope(project_path, crate::fs_scope::Access::Write)
+        .await?;
     if total_changes < CHUNK_COMPACTION_THRESHOLD {
         return Ok(None);
     }
-    compact_chunks(project_path).await.map(Some)
+    compact_chunks_unchecked(project_path).await.map(Some)
 }
 
 /// Force file compaction + old-version prune on wiki_chunks_v2.
 /// Missing table returns an empty report (Ok), matching lenient semantics.
 pub async fn compact_chunks(project_path: &str) -> Result<ChunkCompactionReport, String> {
-    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
-    let db = super::vectorstore_ann::get_or_connect_db(project_path).await?;
+    super::vectorstore_ann::assert_vectorstore_scope(project_path, crate::fs_scope::Access::Write)
+        .await?;
+    compact_chunks_unchecked(project_path).await
+}
 
-    let tables = db
-        .table_names()
-        .execute()
-        .await
-        .map_err(|e| format!("List tables error: {e}"))?;
-    if !tables.contains(&TABLE_V2.to_string()) {
+/// 内部压实实现（调用方已确认写作用域），复用旁路缓存的 `wiki_chunks_v2` 句柄。
+async fn compact_chunks_unchecked(project_path: &str) -> Result<ChunkCompactionReport, String> {
+    let Some(cached) = super::vectorstore_ann::get_cached_table_v2(project_path).await? else {
         return Ok(ChunkCompactionReport::default());
-    }
-
-    let table = db
-        .open_table(TABLE_V2)
-        .execute()
-        .await
-        .map_err(|e| format!("Open table error: {e}"))?;
+    };
+    let table = cached.table;
 
     let mut report = ChunkCompactionReport::default();
 
@@ -164,6 +159,46 @@ static CHUNK_WRITE_MUTATIONS: LazyLock<Mutex<HashMap<String, u64>>> =
 static CHUNK_LAST_MUTATION_TS: LazyLock<Mutex<HashMap<String, u64>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Per-project 后台压实在途标志映射（防止同一项目并发重入 `compact_chunks` + IVF-PQ 重训）。
+static CHUNK_COMPACTING_PROJECTS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+const MAX_CHUNK_COMPACTING_ENTRIES: usize = 64;
+
+struct ChunkCompactionFlagGuard(Arc<AtomicBool>);
+
+impl Drop for ChunkCompactionFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn try_acquire_chunk_compaction_flag(project_path: &str) -> Option<Arc<AtomicBool>> {
+    let key = super::vectorstore_ann::normalized_db_path(project_path);
+    #[cfg(windows)]
+    let key = key.to_lowercase();
+    let flag = {
+        let mut map = CHUNK_COMPACTING_PROJECTS.lock().unwrap_or_else(|poisoned| {
+            log::error!("[vectorstore] CHUNK_COMPACTING_PROJECTS poisoned; recovering");
+            poisoned.into_inner()
+        });
+        if !map.contains_key(&key) && map.len() >= MAX_CHUNK_COMPACTING_ENTRIES {
+            map.retain(|_, f| f.load(Ordering::Acquire));
+        }
+        map.entry(key)
+            .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .clone()
+    };
+    if flag
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        Some(flag)
+    } else {
+        None
+    }
+}
+
 fn lock_chunk_write_mutations() -> std::sync::MutexGuard<'static, HashMap<String, u64>> {
     CHUNK_WRITE_MUTATIONS.lock().unwrap_or_else(|poisoned| {
         log::error!("[vectorstore] CHUNK_WRITE_MUTATIONS poisoned; recovering");
@@ -204,7 +239,7 @@ fn now_epoch_ms() -> u64 {
 ///   - Errors are swallowed (logged on debug builds) and never propagated.
 async fn maybe_trigger_after_write(project_path: &str, delta: u64) {
     let now = now_epoch_ms();
-    let (total, reached) = {
+    let reached = {
         let mut counters = lock_chunk_write_mutations();
         let mut ts_map = lock_chunk_last_mutation_ts();
         ts_map.insert(project_path.to_string(), now);
@@ -212,23 +247,29 @@ async fn maybe_trigger_after_write(project_path: &str, delta: u64) {
         let entry = counters.entry(project_path.to_string()).or_insert(0);
         *entry = entry.saturating_add(delta);
         let reached = *entry >= CHUNK_COMPACTION_THRESHOLD;
-        let total = *entry;
         if reached {
             // Threshold reached → reset so we don't compact on every write.
             *entry = 0;
         }
-        (total, reached)
+        reached
     };
     if !reached {
         return;
     }
 
-    // Threshold-trigger compact (routes through maybe_compact_chunks, which
-    // re-checks the threshold and compacts above it).
-    if let Err(e) = maybe_compact_chunks(project_path, total).await {
-        // Best-effort background maintenance: log and continue.
-        log::warn!("[vectorstore] chunk compaction failed (non-fatal): {e}");
-    }
+    // 阈值触发的 compact_chunks + IVF-PQ 重训改为带 per-project AtomicBool 防重入的后台任务，
+    // 不阻塞同步写 IPC 路径。调用方已在写入口完成 fs_scope(Write) 校验。
+    let Some(flag) = try_acquire_chunk_compaction_flag(project_path) else {
+        return;
+    };
+    let owned_path = project_path.to_string();
+    tokio::spawn(async move {
+        let _flag_guard = ChunkCompactionFlagGuard(flag);
+        if let Err(e) = compact_chunks_unchecked(&owned_path).await {
+            // Best-effort background maintenance: log and continue.
+            log::warn!("[vectorstore] background chunk compaction failed (non-fatal): {e}");
+        }
+    });
 }
 
 /// Low-priority adaptive idle compaction.
@@ -238,7 +279,8 @@ async fn maybe_trigger_after_write(project_path: &str, delta: u64) {
 pub async fn adaptive_idle_compaction(
     project_path: &str,
 ) -> Result<Option<ChunkCompactionReport>, String> {
-    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
+    super::vectorstore_ann::assert_vectorstore_scope(project_path, crate::fs_scope::Access::Write)
+        .await?;
     let now = now_epoch_ms();
     let should_run = {
         let mut counters = lock_chunk_write_mutations();
@@ -375,7 +417,8 @@ where
         });
     }
 
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+    super::vectorstore_ann::assert_vectorstore_scope(&project_path, crate::fs_scope::Access::Write)
+        .await?;
 
     // 异步 upsert/delete 前先快照待检查的 (page_id, digest)，防止异步期间并发新追加条目被误消费。
     let checked_entries = snapshot_pending_entries_async(&project_path).await;
@@ -411,15 +454,10 @@ where
     affected_pages.extend(workset.deletes.iter().cloned());
     affected_pages.sort_unstable();
     affected_pages.dedup();
-    for page_id in workset.deletes {
-        match do_vector_delete_page(project_path.clone(), page_id.clone()).await {
-            Ok(()) => report.deleted_pages.push(page_id.clone()),
-            Err(e) => {
-                report.failed_pages.push(page_id.clone());
-                log::warn!("[vectorstore] startup reconcile delete failed for '{page_id}': {e}");
-            }
-        }
-    }
+    let (deleted_pages, failed_pages) =
+        do_vector_delete_pages_batch(&project_path, &workset.deletes).await;
+    report.deleted_pages.extend(deleted_pages);
+    report.failed_pages.extend(failed_pages);
 
     let drifted_pages =
         measure_post_reconcile_drift(&project_path, workset.expected_ids, &affected_pages).await?;
@@ -470,7 +508,7 @@ pub async fn run_page_reconcile(
     } else {
         crate::fs_scope::Access::Read
     };
-    crate::fs_scope::assert_path(Path::new(&project_path), access)?;
+    super::vectorstore_ann::assert_vectorstore_scope(&project_path, access).await?;
     let checked_entries = if should_prune {
         snapshot_pending_entries_async(&project_path).await
     } else {
@@ -486,12 +524,10 @@ pub async fn run_page_reconcile(
     };
 
     if should_prune {
-        for page_id in &plan.to_delete_pages {
-            match do_vector_delete_page(project_path.clone(), page_id.clone()).await {
-                Ok(()) => report.deleted_pages.push(page_id.clone()),
-                Err(_) => report.failed_pages.push(page_id.clone()),
-            }
-        }
+        let (deleted_pages, failed_pages) =
+            do_vector_delete_pages_batch(&project_path, &plan.to_delete_pages).await;
+        report.deleted_pages.extend(deleted_pages);
+        report.failed_pages.extend(failed_pages);
 
         // prune_stale = false 为只读盘点，不得消费或改写 reconcile-pending.jsonl。
         let mut still_pending: HashSet<String> = report.missing_pages.iter().cloned().collect();
@@ -642,7 +678,8 @@ pub async fn do_vector_upsert_chunks(
     page_id: String,
     chunks: Vec<ChunkUpsertInput>,
 ) -> Result<(), String> {
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+    super::vectorstore_ann::assert_vectorstore_scope(&project_path, crate::fs_scope::Access::Write)
+        .await?;
     validate_page_id_for_v2(&page_id)?;
 
     if chunks.is_empty() {
@@ -654,36 +691,28 @@ pub async fn do_vector_upsert_chunks(
         return Err("Chunk #0 has empty embedding".to_string());
     }
 
-    let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
+    let (db, cached_table) =
+        super::vectorstore_ann::get_cached_table_v2_with_db(&project_path).await?;
 
-    let tables = db
-        .table_names()
-        .execute()
-        .await
-        .map_err(|e| format!("List tables error: {e}"))?;
-
-    if tables.contains(&TABLE_V2.to_string()) {
-        let table = db
-            .open_table(TABLE_V2)
-            .execute()
-            .await
-            .map_err(|e| format!("Open table error: {e}"))?;
-
-        let batch =
-            match super::vectorstore_ann::build_matching_batch_v2(&table, &page_id, &chunks, dim)
-                .await
-            {
-                Ok(b) => b,
-                Err(e) => {
-                    append_reconcile_pending_async(
-                        project_path.clone(),
-                        page_id.clone(),
-                        chunk_set_digest(&page_id, &chunks),
-                    )
-                    .await;
-                    return Err(e);
-                }
-            };
+    if let Some(cached) = cached_table {
+        let table = cached.table;
+        let batch = match super::vectorstore_ann::build_batch_v2_for_spec(
+            cached.vector_spec.as_ref(),
+            &page_id,
+            &chunks,
+            dim,
+        ) {
+            Ok(b) => b,
+            Err(e) => {
+                append_reconcile_pending_async(
+                    project_path.clone(),
+                    page_id.clone(),
+                    chunk_set_digest(&page_id, &chunks),
+                )
+                .await;
+                return Err(e);
+            }
+        };
 
         // 语义变更：delete 失败必须中止 upsert 并向上传播错误，而不是静默继续。
         // 若在此处宽容失败，旧 chunk（按 page_id 归组）会残留进索引，后续检索
@@ -711,10 +740,12 @@ pub async fn do_vector_upsert_chunks(
     } else {
         let schema = super::vectorstore_ann::make_schema_v2_f16(dim);
         let batch = super::vectorstore_ann::make_batch_v2_f16(schema, &page_id, &chunks, dim)?;
-        db.create_table(TABLE_V2, vec![batch])
+        let created_table = db
+            .create_table(TABLE_V2, vec![batch])
             .execute()
             .await
             .map_err(|e| format!("Create table error: {e}"))?;
+        super::vectorstore_ann::put_cached_table_v2_f16(&project_path, created_table, dim).await;
     }
 
     // Compaction trigger (best-effort): a successful upsert changes chunk rows,
@@ -774,30 +805,21 @@ pub async fn do_vector_search_chunks(
     query_embedding: Vec<f32>,
     top_k: usize,
 ) -> Result<Vec<ChunkSearchResult>, String> {
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+    super::vectorstore_ann::assert_vectorstore_scope(&project_path, crate::fs_scope::Access::Read)
+        .await?;
     // Guard first: fail fast before touching disk when saturated.
     let _permit = acquire_search_permit(&SEARCH_GUARD, SEARCH_QUEUE_TIMEOUT).await?;
-    let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
-
-    let tables = db
-        .table_names()
-        .execute()
-        .await
-        .map_err(|e| format!("List tables error: {e}"))?;
-
-    if !tables.contains(&TABLE_V2.to_string()) {
+    let Some(cached) = super::vectorstore_ann::get_cached_table_v2(&project_path).await? else {
         return Ok(vec![]);
-    }
+    };
 
-    let table = db
-        .open_table(TABLE_V2)
-        .execute()
-        .await
-        .map_err(|e| format!("Open table error: {e}"))?;
-
-    let batches =
-        super::vectorstore_ann::execute_cosine_vector_search(&table, query_embedding, top_k)
-            .await?;
+    let batches = super::vectorstore_ann::execute_cosine_vector_search_with_spec(
+        &cached.table,
+        cached.vector_spec.as_ref(),
+        query_embedding,
+        top_k,
+    )
+    .await?;
 
     let mut out: Vec<ChunkSearchResult> = Vec::new();
     for batch in &batches {
@@ -878,29 +900,91 @@ pub async fn vector_search_chunks(
     .await
 }
 
+/// 使用单条 `page_id IN (...)` 谓词按批删除多页向量块，消除 reconcile 逐页循环删除与版本放大。
+/// 调用方已通过 `assert_vectorstore_scope(Write)` 校验；单批失败时回落逐页删除以保持单页容错语义。
+async fn do_vector_delete_pages_batch(
+    project_path: &str,
+    page_ids: &[String],
+) -> (Vec<String>, Vec<String>) {
+    if page_ids.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut valid_pages: Vec<String> = Vec::with_capacity(page_ids.len());
+    let mut deleted_pages: Vec<String> = Vec::new();
+    let mut failed_pages: Vec<String> = Vec::new();
+    for page_id in page_ids {
+        if let Err(e) = validate_page_id_for_v2(page_id) {
+            log::warn!("[vectorstore] batch delete skipped invalid page_id '{page_id}': {e}");
+            failed_pages.push(page_id.clone());
+        } else {
+            valid_pages.push(page_id.clone());
+        }
+    }
+    if valid_pages.is_empty() {
+        return (deleted_pages, failed_pages);
+    }
+
+    let cached = match super::vectorstore_ann::get_cached_table_v2(project_path).await {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            deleted_pages.extend(valid_pages);
+            return (deleted_pages, failed_pages);
+        }
+        Err(e) => {
+            log::warn!("[vectorstore] batch delete open table failed: {e}");
+            failed_pages.extend(valid_pages);
+            return (deleted_pages, failed_pages);
+        }
+    };
+
+    let mut total_rows_removed: u64 = 0;
+    for chunk in valid_pages.chunks(256) {
+        let filter = sql_page_in_filter(chunk);
+        let rows_removed = cached
+            .table
+            .count_rows(Some(filter.clone()))
+            .await
+            .unwrap_or(0);
+        match cached.table.delete(&filter).await {
+            Ok(_) => {
+                deleted_pages.extend(chunk.iter().cloned());
+                total_rows_removed = total_rows_removed.saturating_add(rows_removed as u64);
+            }
+            Err(batch_err) => {
+                log::warn!(
+                    "[vectorstore] batch page_id IN delete failed ({batch_err}); falling back to per-page delete"
+                );
+                for page_id in chunk {
+                    match do_vector_delete_page(project_path.to_string(), page_id.clone()).await {
+                        Ok(()) => deleted_pages.push(page_id.clone()),
+                        Err(e) => {
+                            log::warn!(
+                                "[vectorstore] reconcile fallback delete failed for '{page_id}': {e}"
+                            );
+                            failed_pages.push(page_id.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if total_rows_removed > 0 {
+        maybe_trigger_after_write(project_path, total_rows_removed).await;
+    }
+    (deleted_pages, failed_pages)
+}
+
 /// Delete every chunk belonging to a page. Used when a source document
 /// is removed, or before a full re-embed of a page whose content shrank.
 pub async fn do_vector_delete_page(project_path: String, page_id: String) -> Result<(), String> {
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+    super::vectorstore_ann::assert_vectorstore_scope(&project_path, crate::fs_scope::Access::Write)
+        .await?;
     validate_page_id_for_v2(&page_id)?;
 
-    let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
-
-    let tables = db
-        .table_names()
-        .execute()
-        .await
-        .map_err(|e| format!("List tables error: {e}"))?;
-
-    if !tables.contains(&TABLE_V2.to_string()) {
+    let Some(cached) = super::vectorstore_ann::get_cached_table_v2(&project_path).await? else {
         return Ok(());
-    }
-
-    let table = db
-        .open_table(TABLE_V2)
-        .execute()
-        .await
-        .map_err(|e| format!("Open table error: {e}"))?;
+    };
+    let table = cached.table;
 
     // Count only the chunk rows belonging to the target page (filtered count)
     // before deleting so compaction delta accurately reflects removed chunks.
@@ -931,26 +1015,14 @@ pub async fn vector_delete_page(project_path: String, page_id: String) -> Result
 /// Total chunk count in the v2 table (not pages — chunks). Useful for
 /// "vector index has N chunks" status text.
 pub async fn do_vector_count_chunks(project_path: String) -> Result<usize, String> {
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-    let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
-
-    let tables = db
-        .table_names()
-        .execute()
-        .await
-        .map_err(|e| format!("List tables error: {e}"))?;
-
-    if !tables.contains(&TABLE_V2.to_string()) {
+    super::vectorstore_ann::assert_vectorstore_scope(&project_path, crate::fs_scope::Access::Read)
+        .await?;
+    let Some(cached) = super::vectorstore_ann::get_cached_table_v2(&project_path).await? else {
         return Ok(0);
-    }
+    };
 
-    let table = db
-        .open_table(TABLE_V2)
-        .execute()
-        .await
-        .map_err(|e| format!("Open table error: {e}"))?;
-
-    let count = table
+    let count = cached
+        .table
         .count_rows(None)
         .await
         .map_err(|e| format!("Count error: {e}"))?;
@@ -968,7 +1040,8 @@ pub async fn vector_count_chunks(project_path: String) -> Result<usize, String> 
 /// Settings → Embedding after upgrading. Returns 0 when v1 is absent or
 /// empty; otherwise returns the row count.
 pub async fn do_vector_legacy_row_count(project_path: String) -> Result<usize, String> {
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+    super::vectorstore_ann::assert_vectorstore_scope(&project_path, crate::fs_scope::Access::Read)
+        .await?;
     let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
 
     let tables = db
@@ -1008,7 +1081,8 @@ pub async fn vector_legacy_row_count(project_path: String) -> Result<usize, Stri
 /// after the user has re-indexed into v2 so the orphaned v1 table stops
 /// taking disk space. No-op if v1 isn't present.
 pub async fn do_vector_drop_legacy(project_path: String) -> Result<(), String> {
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+    super::vectorstore_ann::assert_vectorstore_scope(&project_path, crate::fs_scope::Access::Write)
+        .await?;
     let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
 
     let tables = db
@@ -1039,7 +1113,8 @@ pub async fn vector_drop_legacy(project_path: String) -> Result<(), String> {
 pub async fn do_vector_trigger_idle_compaction(
     project_path: String,
 ) -> Result<Option<ChunkCompactionReport>, String> {
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+    super::vectorstore_ann::assert_vectorstore_scope(&project_path, crate::fs_scope::Access::Write)
+        .await?;
     adaptive_idle_compaction(&project_path).await
 }
 

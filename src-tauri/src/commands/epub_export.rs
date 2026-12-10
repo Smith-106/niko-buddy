@@ -334,14 +334,27 @@ pub async fn export_novel_epub(
         });
         // P1-11：同步大构建搬入 spawn_blocking，不再阻塞 async worker；
         // 进度由构建侧按章上报，转为真实分片进度（命令签名/事件名不变）。
+        // PERF-B3：65ms 时间窗节流进度事件，首章/末章必发，避免大书数百章高频 emit 洪峰。
         let app_task = app.clone();
         tokio::task::spawn_blocking(move || {
             run_guarded("export_novel_epub", || {
+                let last_emit = std::cell::Cell::new(None::<std::time::Instant>);
                 let report = |current: usize, total: usize| {
-                    let _ = app_task.emit(
-                        "epub-export-progress",
-                        serde_json::json!({ "current": current, "total": total }),
-                    );
+                    let now = std::time::Instant::now();
+                    let is_edge = current <= 1 || total == 0 || current >= total;
+                    let due = match last_emit.get() {
+                        None => true,
+                        Some(prev) => {
+                            now.duration_since(prev) >= std::time::Duration::from_millis(65)
+                        }
+                    };
+                    if is_edge || due {
+                        last_emit.set(Some(now));
+                        let _ = app_task.emit(
+                            "epub-export-progress",
+                            serde_json::json!({ "current": current, "total": total }),
+                        );
+                    }
                 };
                 build_and_write_epub_with_meta(&chapters, &export_path, &m, Some(&report))
             })

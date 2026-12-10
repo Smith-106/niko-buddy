@@ -118,30 +118,40 @@ mod imp {
             Some(Self { pgid: Some(pid) })
         }
 
-        pub fn terminate(&mut self) {
-            let Some(pgid) = self.pgid.take() else {
-                return;
-            };
+        /// 校验独立进程组并发送 SIGTERM；返回 `Some((neg_pgid, term_sent))`，若不安全或已终止则返回 `None`。
+        pub(super) fn prepare_and_send_sigterm(&mut self) -> Option<(i32, bool)> {
+            let pgid = self.pgid.take()?;
             if pgid <= 1 || pgid > i32::MAX as u32 {
-                return;
+                return None;
             }
             let target_pgid = pgid as i32;
             // 安全护栏：绝不向当前进程所在进程组发信号，防止误杀宿主或测试 runner。
             let own_pgid = unsafe { getpgid(0) };
             if own_pgid > 0 && own_pgid == target_pgid {
-                return;
+                return None;
             }
             // 若主进程仍存活且未处于独立进程组（调用方漏调 configure_isolated_process_group），跳过整组信号。
             let child_pgid = unsafe { getpgid(target_pgid) };
             if child_pgid > 0 && child_pgid != target_pgid {
-                return;
+                return None;
             }
             let neg_pgid = -target_pgid;
             let term_sent = unsafe { kill(neg_pgid, SIGTERM) } == 0;
+            Some((neg_pgid, term_sent))
+        }
+
+        pub(super) fn send_sigkill(neg_pgid: i32) {
+            let _ = unsafe { kill(neg_pgid, SIGKILL) };
+        }
+
+        pub fn terminate(&mut self) {
+            let Some((neg_pgid, term_sent)) = self.prepare_and_send_sigterm() else {
+                return;
+            };
             if term_sent {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            let _ = unsafe { kill(neg_pgid, SIGKILL) };
+            Self::send_sigkill(neg_pgid);
         }
     }
 
@@ -173,6 +183,35 @@ mod imp {
 }
 
 pub use imp::ProcessTree;
+
+impl ProcessTree {
+    /// 异步安全地销毁进程树：不阻塞 Tokio worker 线程。
+    /// - Unix：在 SIGTERM 与 SIGKILL 之间使用 `tokio::time::sleep` 替代阻塞 `std::thread::sleep`，
+    ///   且 `prepare_and_send_sigterm` 消耗 `pgid` 后，`Drop` 为空操作。
+    /// - Windows：通过 `spawn_blocking` 在阻塞池中关闭 JobObject 句柄。
+    pub async fn terminate_async(mut self) {
+        #[cfg(unix)]
+        {
+            if let Some((neg_pgid, term_sent)) = self.prepare_and_send_sigterm() {
+                if term_sent {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                Self::send_sigkill(neg_pgid);
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = tokio::task::spawn_blocking(move || {
+                self.terminate();
+            })
+            .await;
+        }
+        #[cfg(all(not(windows), not(unix)))]
+        {
+            self.terminate();
+        }
+    }
+}
 
 /// 在 Unix 上把即将 spawn 的子进程放进独立进程组 (`setpgid(0, 0)`)，使其孙进程可通过 `-pgid` 整体回收；其余平台为空操作。
 pub fn configure_isolated_process_group(_cmd: &mut std::process::Command) {

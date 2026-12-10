@@ -483,6 +483,16 @@ fn normalize_protected_dirs(protected_dirs: &[PathBuf]) -> Result<Vec<Vec<NormCo
         if !keys.iter().any(|existing| existing == &k) {
             keys.push(k);
         }
+        // 同时登记原始去前缀的语法组件（如 macOS `/var/folders/...` 或 Windows 8.3 短名路径），
+        // 使启动期零磁盘 canonicalize 的语法预检也能准确剥离与受保护目录别名重叠的条目。
+        let stripped = strip_verbatim_prefix(dir);
+        if stripped.is_absolute() {
+            if let Ok(raw_k) = normalize_components(&stripped) {
+                if has_normal_component(&raw_k) && !keys.iter().any(|existing| existing == &raw_k) {
+                    keys.push(raw_k);
+                }
+            }
+        }
     }
     Ok(keys)
 }
@@ -496,45 +506,39 @@ fn has_protected_dir_conflict(
     })
 }
 
+/// 内存中缓存的受信任根目录条目：缓存归一化组件键，避免 `add_root`/`remove_root` 在持锁期间重查未改动根，
+/// 并将冷加载条目的磁盘 `canonicalize` 延迟至首次鉴权匹配（鉴权放行前始终实时做 symlink/reparse point fail-closed 校验）。
+#[derive(Debug, Clone)]
+struct CachedRootEntry {
+    display: String,
+    components: Vec<NormComponent>,
+    canonicalized: bool,
+}
+
 fn deduplicate_loaded_roots(
     raw_roots: Vec<String>,
     protected_dirs: &[Vec<NormComponent>],
-) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut seen_keys: Vec<Vec<NormComponent>> = Vec::new();
+) -> Vec<CachedRootEntry> {
+    let mut out: Vec<CachedRootEntry> = Vec::new();
 
     for entry in raw_roots {
         let Ok(stripped) = validate_basic_absolute_dir_syntax(&entry) else {
             continue;
         };
-        match canonicalize_existing_safe_dir(&entry) {
-            Ok((canon_path, key)) => {
-                if !has_protected_dir_conflict(protected_dirs, &key)
-                    && !seen_keys.iter().any(|existing| existing == &key)
-                {
-                    seen_keys.push(key);
-                    out.push(clean_display_path(&canon_path));
-                }
-            }
-            Err(_) => {
-                // 若条目因目录暂未挂载或缺失而未能 canonicalize，仍需剔除符号链接/非目录等明确危险项，
-                // 仅保留语法合法但暂未找到的离线路径并按归一化组件去重。
-                match fs::symlink_metadata(&stripped) {
-                    Err(e) if e.kind() == ErrorKind::NotFound => {
-                        if let Ok(key) = normalize_components(&stripped) {
-                            if has_normal_component(&key)
-                                && !has_protected_dir_conflict(protected_dirs, &key)
-                                && !seen_keys.iter().any(|existing| existing == &key)
-                            {
-                                seen_keys.push(key);
-                                out.push(clean_display_path(&stripped));
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
+        let Ok(key) = normalize_components(&stripped) else {
+            continue;
+        };
+        if !has_normal_component(&key)
+            || has_protected_dir_conflict(protected_dirs, &key)
+            || out.iter().any(|existing| existing.components == key)
+        {
+            continue;
         }
+        out.push(CachedRootEntry {
+            display: clean_display_path(&stripped),
+            components: key,
+            canonicalized: false,
+        });
     }
 
     out
@@ -544,7 +548,7 @@ fn deduplicate_loaded_roots(
 #[derive(Debug, Default)]
 pub struct TrustedWorkspacesStore {
     config_path: Option<PathBuf>,
-    roots: Mutex<Vec<String>>,
+    roots: Mutex<Vec<CachedRootEntry>>,
     protected_dirs: Vec<Vec<NormComponent>>,
     /// DEF-W2-056：当 `app_data_dir` 或受保护应用目录无法解析/规范化时按 fail-closed 禁用全部写与授权路径变更。
     write_disabled_reason: Option<String>,
@@ -683,7 +687,10 @@ impl TrustedWorkspacesStore {
 
     /// 返回当前受信任根目录列表快照。
     pub fn get_roots(&self) -> Vec<String> {
-        self.lock_roots().clone()
+        self.lock_roots()
+            .iter()
+            .map(|entry| entry.display.clone())
+            .collect()
     }
 
     /// 校验、规范化并新增一个受信任工作区根目录（原位去重并落盘）。
@@ -692,77 +699,85 @@ impl TrustedWorkspacesStore {
         let (canon_display, target_key) = canonicalize_existing_safe_dir(raw_path)?;
         let display_str = clean_display_path(&canon_display);
         self.assert_not_protected_dir(&target_key, &display_str)?;
+        let raw_stripped_key = validate_basic_absolute_dir_syntax(raw_path)
+            .ok()
+            .and_then(|s| normalize_components(&s).ok());
 
         let mut guard = self.lock_roots();
-        let mut next = Vec::with_capacity(guard.len() + 1);
-        let mut seen_keys: Vec<Vec<NormComponent>> = Vec::with_capacity(guard.len() + 1);
+        let mut next: Vec<CachedRootEntry> = Vec::with_capacity(guard.len() + 1);
         let mut inserted = false;
 
         for existing in guard.iter() {
-            let existing_key = match canonicalize_existing_safe_dir(existing) {
-                Ok((_, key)) => key,
-                Err(_) => match normalize_components(&strip_verbatim_prefix(Path::new(existing))) {
-                    Ok(key) => key,
-                    Err(_) => continue,
-                },
-            };
-            if existing_key == target_key {
+            let matches_target = existing.components == target_key
+                || raw_stripped_key
+                    .as_ref()
+                    .is_some_and(|rk| !existing.canonicalized && existing.components == *rk);
+            if matches_target {
                 if !inserted {
-                    seen_keys.push(target_key.clone());
-                    next.push(display_str.clone());
+                    next.push(CachedRootEntry {
+                        display: display_str.clone(),
+                        components: target_key.clone(),
+                        canonicalized: true,
+                    });
                     inserted = true;
                 }
                 continue;
             }
-            if !seen_keys.iter().any(|k| k == &existing_key) {
-                seen_keys.push(existing_key);
+            if !next.iter().any(|k| k.components == existing.components) {
                 next.push(existing.clone());
             }
         }
 
         if !inserted {
-            next.push(display_str);
+            next.push(CachedRootEntry {
+                display: display_str,
+                components: target_key,
+                canonicalized: true,
+            });
         }
 
-        if *guard != next {
-            self.persist_roots(&next)?;
-            *guard = next.clone();
+        let current_displays: Vec<String> = guard.iter().map(|e| e.display.clone()).collect();
+        let next_displays: Vec<String> = next.iter().map(|e| e.display.clone()).collect();
+        if current_displays != next_displays {
+            self.persist_roots(&next_displays)?;
         }
-        Ok(next)
+        *guard = next;
+        Ok(next_displays)
     }
 
     /// 移除指定工作区根目录（按规范化路径匹配）并落盘。
     pub fn remove_root(&self, raw_path: &str) -> Result<Vec<String>, String> {
         self.assert_writable()?;
         let stripped = validate_basic_absolute_dir_syntax(raw_path)?;
-        let target_key = match canonicalize_existing_safe_dir(raw_path) {
-            Ok((_, key)) => key,
-            Err(_) => normalize_components(&stripped)?,
-        };
+        let raw_key = normalize_components(&stripped)?;
+        let canon_key = canonicalize_existing_safe_dir(raw_path)
+            .ok()
+            .map(|(_, key)| key);
 
         let mut guard = self.lock_roots();
-        let next: Vec<String> = guard
+        let next: Vec<CachedRootEntry> = guard
             .iter()
             .filter(|existing| {
-                let existing_key = match canonicalize_existing_safe_dir(existing) {
-                    Ok((_, key)) => key,
-                    Err(_) => {
-                        match normalize_components(&strip_verbatim_prefix(Path::new(existing))) {
-                            Ok(key) => key,
-                            Err(_) => return true,
-                        }
+                if existing.components == raw_key {
+                    return false;
+                }
+                if let Some(ref ck) = canon_key {
+                    if existing.components == *ck {
+                        return false;
                     }
-                };
-                existing_key != target_key
+                }
+                true
             })
             .cloned()
             .collect();
 
-        if *guard != next {
-            self.persist_roots(&next)?;
-            *guard = next.clone();
+        let current_displays: Vec<String> = guard.iter().map(|e| e.display.clone()).collect();
+        let next_displays: Vec<String> = next.iter().map(|e| e.display.clone()).collect();
+        if current_displays != next_displays {
+            self.persist_roots(&next_displays)?;
+            *guard = next;
         }
-        Ok(next)
+        Ok(next_displays)
     }
 
     /// 校验目标路径本身及其祖先无越权符号链接/重解析点，且为受信任根目录自身或其安全子目录。
@@ -773,7 +788,7 @@ impl TrustedWorkspacesStore {
             .to_str()
             .ok_or_else(|| "Trusted workspace candidate path must be valid UTF-8".to_string())?;
         let (_cand_display, cand_key) = canonicalize_existing_safe_dir(raw)?;
-        let roots_snapshot = self.get_roots();
+        let roots_snapshot = self.lock_roots().clone();
         Ok(self.matches_verified_roots(&roots_snapshot, &cand_key))
     }
 
@@ -851,31 +866,53 @@ impl TrustedWorkspacesStore {
         assert_not_sensitive_system_or_credential_dir(&cand_key, &resolved.to_string_lossy())?;
         self.assert_not_protected_dir(&cand_key, &resolved.to_string_lossy())?;
 
-        let roots_snapshot = self.get_roots();
+        let roots_snapshot = self.lock_roots().clone();
         Ok(self.matches_verified_roots(&roots_snapshot, &cand_key))
     }
 
     fn matches_verified_roots(
         &self,
-        roots_snapshot: &[String],
+        roots_snapshot: &[CachedRootEntry],
         cand_key: &[NormComponent],
     ) -> bool {
         if has_protected_dir_conflict(&self.protected_dirs, cand_key) {
             return false;
         }
+        let mut resolved_updates: Vec<(String, Vec<NormComponent>)> = Vec::new();
+        let mut matched = false;
         for root_entry in roots_snapshot {
-            // 每次判定都对持久化的受信任根目录重新做安全校验（防落盘后被外部替换成 Junction/Symlink）。
-            let Ok((_, root_key)) = canonicalize_existing_safe_dir(root_entry) else {
+            // 已规范化的条目若缓存前缀与目标组件不重叠，跳过磁盘探针避免唤醒无关外部卷；
+            // 任何放行前都必须对命中的根重新执行实时 canonicalize + symlink/reparse point fail-closed 校验。
+            if root_entry.canonicalized && !is_components_prefix(&root_entry.components, cand_key) {
+                continue;
+            }
+            let Ok((_, root_key)) = canonicalize_existing_safe_dir(&root_entry.display) else {
                 continue;
             };
+            if !root_entry.canonicalized {
+                resolved_updates.push((root_entry.display.clone(), root_key.clone()));
+            }
             if has_protected_dir_conflict(&self.protected_dirs, &root_key) {
                 continue;
             }
             if is_components_prefix(&root_key, cand_key) {
-                return true;
+                matched = true;
+                break;
             }
         }
-        false
+        if !resolved_updates.is_empty() {
+            let mut guard = self.lock_roots();
+            for (display, canon_key) in resolved_updates {
+                if let Some(slot) = guard
+                    .iter_mut()
+                    .find(|item| !item.canonicalized && item.display == display)
+                {
+                    slot.components = canon_key;
+                    slot.canonicalized = true;
+                }
+            }
+        }
+        matched
     }
 
     fn persist_roots(&self, roots: &[String]) -> Result<(), String> {
@@ -912,7 +949,7 @@ impl TrustedWorkspacesStore {
         write_atomic_physical_bytes(config_path, serialized.as_bytes())
     }
 
-    fn lock_roots(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+    fn lock_roots(&self) -> std::sync::MutexGuard<'_, Vec<CachedRootEntry>> {
         match self.roots.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),

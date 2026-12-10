@@ -183,7 +183,9 @@ async fn find_claude_command() -> Result<PathBuf, String> {
 ///
 /// Shared implementation used by both the Tauri command and the server handler.
 pub async fn do_claude_cli_detect() -> Result<DetectResult, String> {
-    let local_config = read_current_claude_local_config();
+    let local_config = tokio::task::spawn_blocking(read_current_claude_local_config)
+        .await
+        .unwrap_or_default();
     let path = match find_claude_command().await {
         Ok(p) => p,
         Err(error) => {
@@ -217,6 +219,7 @@ pub async fn do_claude_cli_detect() -> Result<DetectResult, String> {
     };
     suppress_windows_console(&mut cmd);
     apply_local_cli_environment(&mut cmd);
+    cmd.kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(3), cmd.output()).await;
 
     match output {
@@ -385,7 +388,9 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
         json_schema.as_ref(),
         &input_mode,
     )?;
-    let local_config = read_current_claude_local_config();
+    let local_config = tokio::task::spawn_blocking(read_current_claude_local_config)
+        .await
+        .unwrap_or_default();
     let launch_debug = format_launch_debug_context(
         &claude,
         &launch_config.args,
@@ -574,8 +579,11 @@ fn spawn_claude_startup_timeout_task(
         }
         if let Some(mut running) = timeout_children.lock().await.remove(&timeout_stream_id) {
             timeout_flag.store(true, Ordering::SeqCst);
-            // R5：先销毁整棵进程树（drop 触发 KILL_ON_JOB_CLOSE），再杀直接子进程。
-            drop(timeout_jobs.lock().await.remove(&timeout_stream_id));
+            // R5：先释放异步锁再异步销毁整棵进程树（避免持锁/阻塞 worker），再杀直接子进程。
+            let tree = { timeout_jobs.lock().await.remove(&timeout_stream_id) };
+            if let Some(tree) = tree {
+                tree.terminate_async().await;
+            }
             let _ = running.child.start_kill();
         }
     });
@@ -720,8 +728,11 @@ fn spawn_claude_output_task<E, R1, R2>(
 
         // Wait for the child to fully exit so we can report its code.
         // Don't hold the map lock across .wait() — kill could race.
-        // R5: release job handle after normal exit (job is empty, drop is a no-op).
-        drop(jobs.lock().await.remove(&stream_id_task));
+        // R5: 先释放异步锁再异步回收 job 句柄，避免在持锁期间阻塞 Tokio worker。
+        let tree = { jobs.lock().await.remove(&stream_id_task) };
+        if let Some(tree) = tree {
+            tree.terminate_async().await;
+        }
         let child_opt = children.lock().await.remove(&stream_id_task);
         let mut wait_error: Option<String> = None;
         let exit_code = if let Some(mut running) = child_opt {
@@ -813,8 +824,11 @@ impl ClaudeCliState {
 }
 
 pub async fn do_claude_cli_kill(state: &ClaudeCliState, stream_id: &str) -> Result<(), String> {
-    // R5：先销毁整棵进程树，再杀直接子进程（覆盖 node/.cmd 启动器派生的孙进程）。
-    drop(state.jobs.lock().await.remove(stream_id));
+    // R5：先释放 jobs 异步锁再异步销毁整棵进程树，再杀直接子进程（覆盖 node/.cmd 启动器派生的孙进程）。
+    let tree = { state.jobs.lock().await.remove(stream_id) };
+    if let Some(tree) = tree {
+        tree.terminate_async().await;
+    }
     if let Some(mut running) = state.children.lock().await.remove(stream_id) {
         let _ = running.child.start_kill();
         // Don't wait() here — the stdout-drain task already holds a

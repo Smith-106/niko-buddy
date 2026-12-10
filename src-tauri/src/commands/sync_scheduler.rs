@@ -320,17 +320,27 @@ pub async fn run_cycle(
     device_id: &str,
     timestamp: &str,
 ) -> Result<SyncTickResult, String> {
-    let Some(file) = load_config_file(project_path)? else {
-        append_skip_journal(project_path, SkipReason::NotConfigured)?;
-        return Ok(SyncTickResult::skipped(SkipReason::NotConfigured));
-    };
-    if !file.enabled {
-        append_skip_journal(project_path, SkipReason::Disabled)?;
-        return Ok(SyncTickResult::skipped(SkipReason::Disabled));
-    }
-    let Some(artifact) = latest_auto_artifact(project_path) else {
-        append_skip_journal(project_path, SkipReason::NoArtifact)?;
-        return Ok(SyncTickResult::skipped(SkipReason::NoArtifact));
+    let project_owned = project_path.to_path_buf();
+    let prep = tokio::task::spawn_blocking(move || {
+        let Some(file) = load_config_file(&project_owned)? else {
+            append_skip_journal(&project_owned, SkipReason::NotConfigured)?;
+            return Ok::<_, String>(Err(SyncTickResult::skipped(SkipReason::NotConfigured)));
+        };
+        if !file.enabled {
+            append_skip_journal(&project_owned, SkipReason::Disabled)?;
+            return Ok(Err(SyncTickResult::skipped(SkipReason::Disabled)));
+        }
+        let Some(artifact) = latest_auto_artifact(&project_owned) else {
+            append_skip_journal(&project_owned, SkipReason::NoArtifact)?;
+            return Ok(Err(SyncTickResult::skipped(SkipReason::NoArtifact)));
+        };
+        Ok(Ok(artifact))
+    })
+    .await
+    .map_err(|e| format!("[sync_scheduler] run_cycle precheck task join error: {e}"))??;
+    let artifact = match prep {
+        Ok(artifact) => artifact,
+        Err(skipped) => return Ok(skipped),
     };
     let pushed = push_configured(project_path, &artifact, device_id, timestamp).await?;
     let pulled = pull_configured(project_path, &pushed.manifest_id, device_id, timestamp).await?;
@@ -340,7 +350,12 @@ pub async fn run_cycle(
     // 且该版本已入库」。任一不成立（例如另一台设备推了新版本）就必须按正常结果返回，
     // 否则会把「远端有新内容」误报成「什么都没发生」。
     if pushed.unchanged && pulled.decision == "unchanged" {
-        append_skip_journal(project_path, SkipReason::Unchanged)?;
+        let project_for_journal = project_path.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            append_skip_journal(&project_for_journal, SkipReason::Unchanged)
+        })
+        .await
+        .map_err(|e| format!("[sync_scheduler] append skip journal task join error: {e}"))??;
         return Ok(SyncTickResult::unchanged(
             pushed.manifest_id,
             pushed.revision,
@@ -580,31 +595,39 @@ pub async fn sync_scheduler_start(
         if project.as_os_str().is_empty() {
             return Err("[sync_scheduler] project_path must not be empty".to_string());
         }
-        crate::fs_scope::assert_path(&project, crate::fs_scope::Access::Write)?;
-        let file = load_config_file(&project)?;
-        if let Some(ref cfg) = file {
-            super::sync_target_config::validate_config_file(cfg)?;
-            if cfg.is_local() {
-                if let Some(ref local) = cfg.local {
-                    let local_root =
-                        super::sync_target_local::validate_local_config(local, &cfg.credential_ref)?;
-                    super::sync_target_local::assert_local_target_scope(
-                        &local_root,
-                        crate::fs_scope::Access::Write,
-                    )?;
+        let project_for_check = project.clone();
+        let (enabled, interval) = tokio::task::spawn_blocking(move || {
+            crate::fs_scope::assert_path(&project_for_check, crate::fs_scope::Access::Write)?;
+            let file = load_config_file(&project_for_check)?;
+            if let Some(ref cfg) = file {
+                super::sync_target_config::validate_config_file(cfg)?;
+                if cfg.is_local() {
+                    if let Some(ref local) = cfg.local {
+                        let local_root = super::sync_target_local::validate_local_config(
+                            local,
+                            &cfg.credential_ref,
+                        )?;
+                        super::sync_target_local::assert_local_target_scope(
+                            &local_root,
+                            crate::fs_scope::Access::Write,
+                        )?;
+                    }
                 }
             }
-        }
-        let enabled = file.as_ref().map(|file| file.enabled).unwrap_or(false);
-        if !enabled {
-            return Err(
-                "[sync_scheduler] the global sync switch is off; enable it before starting the scheduler"
-                    .to_string(),
-            );
-        }
-        let interval = interval_minutes
-            .map(normalize_interval)
-            .unwrap_or_else(|| configured_interval(file.as_ref()));
+            let enabled = file.as_ref().map(|file| file.enabled).unwrap_or(false);
+            if !enabled {
+                return Err(
+                    "[sync_scheduler] the global sync switch is off; enable it before starting the scheduler"
+                        .to_string(),
+                );
+            }
+            let interval = interval_minutes
+                .map(normalize_interval)
+                .unwrap_or_else(|| configured_interval(file.as_ref()));
+            Ok::<_, String>((enabled, interval))
+        })
+        .await
+        .map_err(|e| format!("[sync_scheduler] start precheck task join error: {e}"))??;
 
         let generation = {
             let mut inner = state.lock();
@@ -681,7 +704,12 @@ pub async fn sync_now(
         if project.as_os_str().is_empty() {
             return Err("[sync_scheduler] project_path must not be empty".to_string());
         }
-        crate::fs_scope::assert_path(&project, crate::fs_scope::Access::Write)?;
+        let project_for_scope = project.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::fs_scope::assert_path(&project_for_scope, crate::fs_scope::Access::Write)
+        })
+        .await
+        .map_err(|e| format!("[sync_scheduler] sync_now scope check task join error: {e}"))??;
         let timestamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
         let result = run_cycle(&project, &device_id, &timestamp).await?;
         {

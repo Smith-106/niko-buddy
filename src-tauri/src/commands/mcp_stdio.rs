@@ -140,13 +140,17 @@ async fn reap_exited_children(state: &McpStdioState) -> usize {
 async fn terminate_child_process(handle: &Arc<McpChildHandle>) -> Result<(), String> {
     handle.killed.store(true, Ordering::SeqCst);
     handle.cancel_read.notify_waiters();
-    let mut proc_guard = handle.process.lock().await;
-    let terminated_tree = if let Some(mut tree) = proc_guard.tree.take() {
-        tree.terminate();
+    let tree = {
+        let mut proc_guard = handle.process.lock().await;
+        proc_guard.tree.take()
+    };
+    let terminated_tree = if let Some(tree) = tree {
+        tree.terminate_async().await;
         true
     } else {
         false
     };
+    let mut proc_guard = handle.process.lock().await;
     match proc_guard.child.try_wait() {
         Ok(Some(_)) => Ok(()),
         Ok(None) | Err(_) => match proc_guard.child.kill().await {
@@ -201,55 +205,62 @@ async fn spawn_mcp_stdio_process_with_registry(
     registry_path: &Path,
     options: McpStdioSpawnOptions,
 ) -> Result<u32, String> {
-    let args = options.args.unwrap_or_default();
-    let (command, raw_cwd) =
-        validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
-    if let Some(env) = options.env.as_ref() {
-        validate_spawn_env(env)?;
-    }
-
-    let normalized_cwd = normalize_optional_cwd(raw_cwd);
-    let cwd = normalized_cwd.as_deref();
-
-    check_resolved_program_gate(Path::new(command))?;
-    if let Some(dir) = raw_cwd {
-        check_resolved_program_gate(Path::new(dir))?;
-    }
-    if let Some(canon_dir) = cwd.and_then(|dir| std::fs::canonicalize(dir).ok()) {
-        check_resolved_program_gate(&canon_dir)?;
-    }
-
-    let resolved_launch = resolve_launch_spec(command, &args, cwd);
-    let sorted_env = canonical_sorted_env(options.env.as_ref());
-    let tuple_sha256 = match &resolved_launch {
-        Ok(spec) => {
-            check_resolved_program_gate(&spec.program)?;
-            if let Some(shim_path) = spec.shim.as_deref() {
-                check_resolved_program_gate(shim_path)?;
-            }
-            compute_resolved_launch_tuple_sha256(command, spec, cwd, &sorted_env).1
+    let registry_path_owned = registry_path.to_path_buf();
+    let (launch_spec, normalized_cwd, options_env) = tokio::task::spawn_blocking(move || {
+        let args = options.args.unwrap_or_default();
+        let (command, raw_cwd) =
+            validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
+        if let Some(env) = options.env.as_ref() {
+            validate_spawn_env(env)?;
         }
-        Err(_) => compute_mcp_tuple_sha256(command, command, None, &args, cwd, &sorted_env),
-    };
 
-    if !is_tuple_registered(registry_path, &tuple_sha256)? {
-        return Err(format!(
-            "MCP_STDIO_NOT_REGISTERED: command `{command}` (tuple {tuple_sha256}) has not been registered by the user"
-        ));
-    }
+        let normalized_cwd = normalize_optional_cwd(raw_cwd);
+        let cwd = normalized_cwd.as_deref();
 
-    // 仅在白名单校验通过后执行 agent_gate 速率/熔断守卫，避免首次未登记报错耗尽 LOOP_THRESHOLD 预算。
-    let gate_target = build_mcp_gate_target(command, &args, cwd);
-    let gate = crate::agent_gate::gate_authorize(
-        "runCommand",
-        &gate_target,
-        crate::agent_gate::GateActor::Cli,
-    );
-    if !gate.may_proceed() {
-        return Err(crate::agent_gate::gate_error(&gate));
-    }
+        check_resolved_program_gate(Path::new(command))?;
+        if let Some(dir) = raw_cwd {
+            check_resolved_program_gate(Path::new(dir))?;
+        }
+        if let Some(canon_dir) = cwd.and_then(|dir| std::fs::canonicalize(dir).ok()) {
+            check_resolved_program_gate(&canon_dir)?;
+        }
 
-    let launch_spec = resolved_launch?;
+        let resolved_launch = resolve_launch_spec(command, &args, cwd);
+        let sorted_env = canonical_sorted_env(options.env.as_ref());
+        let tuple_sha256 = match &resolved_launch {
+            Ok(spec) => {
+                check_resolved_program_gate(&spec.program)?;
+                if let Some(shim_path) = spec.shim.as_deref() {
+                    check_resolved_program_gate(shim_path)?;
+                }
+                compute_resolved_launch_tuple_sha256(command, spec, cwd, &sorted_env).1
+            }
+            Err(_) => compute_mcp_tuple_sha256(command, command, None, &args, cwd, &sorted_env),
+        };
+
+        if !is_tuple_registered(&registry_path_owned, &tuple_sha256)? {
+            return Err(format!(
+                "MCP_STDIO_NOT_REGISTERED: command `{command}` (tuple {tuple_sha256}) has not been registered by the user"
+            ));
+        }
+
+        // 仅在白名单校验通过后执行 agent_gate 速率/熔断守卫，避免首次未登记报错耗尽 LOOP_THRESHOLD 预算。
+        let gate_target = build_mcp_gate_target(command, &args, cwd);
+        let gate = crate::agent_gate::gate_authorize(
+            "runCommand",
+            &gate_target,
+            crate::agent_gate::GateActor::Cli,
+        );
+        if !gate.may_proceed() {
+            return Err(crate::agent_gate::gate_error(&gate));
+        }
+
+        let launch_spec = resolved_launch?;
+        Ok::<_, String>((launch_spec, normalized_cwd, options.env))
+    })
+    .await
+    .map_err(|e| format!("MCP 启动前置校验任务失败：{e}"))??;
+    let cwd = normalized_cwd.as_deref();
 
     let active_children = reap_exited_children(state).await;
     ensure_child_capacity(active_children)?;
@@ -271,7 +282,7 @@ async fn spawn_mcp_stdio_process_with_registry(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    if let Some(env) = options.env {
+    if let Some(env) = options_env {
         for (key, value) in env {
             let trimmed = key.trim();
             if !trimmed.is_empty() {
@@ -394,7 +405,13 @@ pub async fn mcp_stdio_unregister(
     crate::panic_guard::run_guarded_async("mcp_stdio_unregister", async move {
         crate::app_lock::require_unlocked_async().await?;
         let registry_path = mcp_stdio_registry_path(&app)?;
-        unregister_mcp_stdio_in_registry(&registry_path, tuple_sha256, options)
+        tokio::task::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("mcp_stdio_unregister", || {
+                unregister_mcp_stdio_in_registry(&registry_path, tuple_sha256, options)
+            })
+        })
+        .await
+        .map_err(|e| format!("mcp_stdio_unregister blocking task join error: {e}"))?
     })
     .await
 }
@@ -406,7 +423,13 @@ pub async fn mcp_stdio_list_registered(
     crate::panic_guard::run_guarded_async("mcp_stdio_list_registered", async move {
         crate::app_lock::require_unlocked_async().await?;
         let registry_path = mcp_stdio_registry_path(&app)?;
-        list_registered_mcp_stdio(&registry_path)
+        tokio::task::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("mcp_stdio_list_registered", || {
+                list_registered_mcp_stdio(&registry_path)
+            })
+        })
+        .await
+        .map_err(|e| format!("mcp_stdio_list_registered blocking task join error: {e}"))?
     })
     .await
 }

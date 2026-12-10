@@ -143,7 +143,9 @@ fn isolate_llm_api_key_env(cmd: &mut Command) {
 ///
 /// Shared implementation used by both the Tauri command and the server handler.
 pub async fn do_codex_cli_detect() -> Result<DetectResult, String> {
-    let local_config = read_current_codex_local_config();
+    let local_config = tokio::task::spawn_blocking(read_current_codex_local_config)
+        .await
+        .unwrap_or_default();
     let path = match find_codex_command().await {
         Ok(p) => p,
         Err(error) => {
@@ -179,6 +181,7 @@ pub async fn do_codex_cli_detect() -> Result<DetectResult, String> {
     if let Some(path_env) = child_path_env().await {
         cmd.env("PATH", path_env);
     }
+    cmd.kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(3), cmd.output()).await;
 
     match output {
@@ -359,8 +362,11 @@ fn spawn_codex_timeout_task(
         tokio::time::sleep(timeout_duration).await;
         if let Some(mut child) = timeout_children.lock().await.remove(&timeout_stream_id) {
             timeout_flag.store(true, Ordering::SeqCst);
-            // R5：先销毁整棵进程树（drop 触发 KILL_ON_JOB_CLOSE），再杀直接子进程。
-            drop(timeout_jobs.lock().await.remove(&timeout_stream_id));
+            // R5：先释放异步锁再异步销毁整棵进程树，再杀直接子进程。
+            let tree = { timeout_jobs.lock().await.remove(&timeout_stream_id) };
+            if let Some(tree) = tree {
+                tree.terminate_async().await;
+            }
             let _ = child.start_kill();
         }
     });
@@ -421,8 +427,11 @@ fn spawn_codex_output_task<E, R1, R2>(
             emitter_task.emit_data(&stream_id_task, tail);
         }
 
-        // R5：子进程正常退出后释放 job 句柄（job 已空，drop 无副作用）。
-        drop(jobs.lock().await.remove(&stream_id_task));
+        // R5：子进程正常退出后先释放异步锁再异步回收 job 句柄。
+        let tree = { jobs.lock().await.remove(&stream_id_task) };
+        if let Some(tree) = tree {
+            tree.terminate_async().await;
+        }
         let child_opt = children.lock().await.remove(&stream_id_task);
         let mut wait_error: Option<String> = None;
         let exit_code = if let Some(mut child) = child_opt {
@@ -573,8 +582,11 @@ impl CodexCliState {
 }
 
 pub async fn do_codex_cli_kill(state: &CodexCliState, stream_id: &str) -> Result<(), String> {
-    // R5：先销毁整棵进程树，再杀直接子进程（覆盖 node/.cmd 启动器派生的孙进程）。
-    drop(state.jobs.lock().await.remove(stream_id));
+    // R5：先释放 jobs 异步锁再异步销毁整棵进程树，再杀直接子进程（覆盖 node/.cmd 启动器派生的孙进程）。
+    let tree = { state.jobs.lock().await.remove(stream_id) };
+    if let Some(tree) = tree {
+        tree.terminate_async().await;
+    }
     if let Some(mut child) = state.children.lock().await.remove(stream_id) {
         let _ = child.start_kill();
     }

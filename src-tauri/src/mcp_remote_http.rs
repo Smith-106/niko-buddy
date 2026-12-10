@@ -1,11 +1,83 @@
 //! 远程 MCP HTTP 请求执行与 SSE/HTTP 响应读取（从 `mcp_remote` 拆分以维持单文件行数预算）。
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::mcp_remote::{
     credential_key, parse_remote_host, redact_endpoint, validate_remote_endpoint_with_policy,
     McpError, RemoteHost, RemoteRequestPlan, RemoteSession, MCP_PROTOCOL_VERSION,
 };
+
+const PINNED_CLIENT_CACHE_TTL: Duration = Duration::from_secs(45);
+const PINNED_CLIENT_CACHE_MAX_ENTRIES: usize = 32;
+const PINNED_CLIENT_PROXY_SIGNATURE: &str = "no_proxy";
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PinnedClientCacheKey {
+    host: String,
+    raw_host: String,
+    port: u16,
+    proxy_signature: &'static str,
+    resolved_addrs: Vec<SocketAddr>,
+    timeout_ms: Option<u64>,
+}
+
+struct CachedPinnedClient {
+    client: reqwest::Client,
+    created_at: Instant,
+}
+
+static PINNED_CLIENT_CACHE: OnceLock<Mutex<HashMap<PinnedClientCacheKey, CachedPinnedClient>>> =
+    OnceLock::new();
+
+fn pinned_client_cache() -> &'static Mutex<HashMap<PinnedClientCacheKey, CachedPinnedClient>> {
+    PINNED_CLIENT_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_cached_pinned_client(key: &PinnedClientCacheKey) -> Option<reqwest::Client> {
+    let mut guard = pinned_client_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = guard.get(key) {
+        if entry.created_at.elapsed() < PINNED_CLIENT_CACHE_TTL {
+            return Some(entry.client.clone());
+        }
+    }
+    guard.remove(key);
+    None
+}
+
+fn store_cached_pinned_client(key: PinnedClientCacheKey, client: reqwest::Client) {
+    let mut guard = pinned_client_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard.retain(|_, v| v.created_at.elapsed() < PINNED_CLIENT_CACHE_TTL);
+    if guard.len() >= PINNED_CLIENT_CACHE_MAX_ENTRIES && !guard.contains_key(&key) {
+        if let Some(oldest_key) = guard
+            .iter()
+            .min_by_key(|(_, v)| v.created_at)
+            .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest_key);
+        }
+    }
+    guard.insert(
+        key,
+        CachedPinnedClient {
+            client,
+            created_at: Instant::now(),
+        },
+    );
+}
+
+fn evict_cached_pinned_client(key: &PinnedClientCacheKey) {
+    let mut guard = pinned_client_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard.remove(key);
+}
 
 pub(crate) struct RemoteSendOutcome {
     pub(crate) body: String,
@@ -19,7 +91,7 @@ async fn build_pinned_client_with_timeout(
     allow_loopback: bool,
     allow_plaintext_http: bool,
     timeout_ms: Option<u64>,
-) -> Result<reqwest::Client, McpError> {
+) -> Result<(reqwest::Client, PinnedClientCacheKey), McpError> {
     validate_remote_endpoint_with_policy(endpoint, allow_loopback, allow_plaintext_http)?;
     let validated_url = reqwest::Url::parse(endpoint.trim()).map_err(|_| {
         McpError::Transport(format!(
@@ -30,63 +102,90 @@ async fn build_pinned_client_with_timeout(
     let port = validated_url.port_or_known_default().ok_or_else(|| {
         McpError::Transport("remote endpoint missing default or explicit port".to_string())
     })?;
-    let mut builder = reqwest::Client::builder()
-        .no_proxy()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none());
-    if let Some(ms) = timeout_ms {
-        builder = builder.timeout(std::time::Duration::from_millis(ms));
-    }
+    let raw_host_default = validated_url
+        .host_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
 
-    if let RemoteHost::Domain(domain) = parse_remote_host(&validated_url)? {
-        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((domain.as_str(), port))
-            .await
-            .map_err(|e| {
-                McpError::Transport(format!(
-                    "DNS lookup failed for {}: {e}",
-                    redact_endpoint(endpoint)
-                ))
-            })?
-            .collect();
-        if resolved.is_empty() {
-            return Err(McpError::Transport(format!(
-                "DNS lookup returned empty addresses for {}",
-                redact_endpoint(endpoint)
-            )));
-        }
-        for addr in &resolved {
-            if crate::commands::web_fetch::is_blocked_ip(addr.ip())
-                && !(allow_loopback && addr.ip().is_loopback())
-            {
+    let (cache_host, raw_host, pinned_addrs) = match parse_remote_host(&validated_url)? {
+        RemoteHost::Domain(domain) => {
+            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((domain.as_str(), port))
+                .await
+                .map_err(|e| {
+                    McpError::Transport(format!(
+                        "DNS lookup failed for {}: {e}",
+                        redact_endpoint(endpoint)
+                    ))
+                })?
+                .collect();
+            if resolved.is_empty() {
                 return Err(McpError::Transport(format!(
-                    "DNS resolved {} to blocked IP {} (SSRF prevention)",
-                    redact_endpoint(endpoint),
-                    addr.ip()
+                    "DNS lookup returned empty addresses for {}",
+                    redact_endpoint(endpoint)
                 )));
             }
-        }
-        let pinned: Vec<SocketAddr> = resolved
-            .into_iter()
-            .map(|addr| {
-                if addr.port() == 0 {
-                    SocketAddr::new(addr.ip(), port)
-                } else {
-                    addr
+            for addr in &resolved {
+                if crate::commands::web_fetch::is_blocked_ip(addr.ip())
+                    && !(allow_loopback && addr.ip().is_loopback())
+                {
+                    return Err(McpError::Transport(format!(
+                        "DNS resolved {} to blocked IP {} (SSRF prevention)",
+                        redact_endpoint(endpoint),
+                        addr.ip()
+                    )));
                 }
-            })
-            .collect();
-        let raw_host = validated_url
-            .host_str()
-            .unwrap_or(&domain)
-            .to_ascii_lowercase();
-        builder = builder.resolve_to_addrs(&domain, &pinned);
-        if raw_host != domain {
-            builder = builder.resolve_to_addrs(&raw_host, &pinned);
+            }
+            let mut pinned: Vec<SocketAddr> = resolved
+                .into_iter()
+                .map(|addr| {
+                    if addr.port() == 0 {
+                        SocketAddr::new(addr.ip(), port)
+                    } else {
+                        addr
+                    }
+                })
+                .collect();
+            pinned.sort_unstable();
+            pinned.dedup();
+            let raw_host = validated_url
+                .host_str()
+                .unwrap_or(&domain)
+                .to_ascii_lowercase();
+            (domain, raw_host, Some(pinned))
+        }
+        RemoteHost::Ip(_) => (raw_host_default.clone(), raw_host_default, None),
+    };
+
+    let cache_key = PinnedClientCacheKey {
+        host: cache_host.clone(),
+        raw_host: raw_host.clone(),
+        port,
+        proxy_signature: PINNED_CLIENT_PROXY_SIGNATURE,
+        resolved_addrs: pinned_addrs.clone().unwrap_or_default(),
+        timeout_ms,
+    };
+    if let Some(cached) = get_cached_pinned_client(&cache_key) {
+        return Ok((cached, cache_key));
+    }
+
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(ms) = timeout_ms {
+        builder = builder.timeout(Duration::from_millis(ms));
+    }
+    if let Some(ref pinned) = pinned_addrs {
+        builder = builder.resolve_to_addrs(&cache_host, pinned);
+        if raw_host != cache_host {
+            builder = builder.resolve_to_addrs(&raw_host, pinned);
         }
     }
-    builder
+    let client = builder
         .build()
-        .map_err(|e| McpError::Transport(format!("client build failed: {e}")))
+        .map_err(|e| McpError::Transport(format!("client build failed: {e}")))?;
+    store_cached_pinned_client(cache_key.clone(), client.clone());
+    Ok((client, cache_key))
 }
 
 async fn build_pinned_client(
@@ -94,7 +193,7 @@ async fn build_pinned_client(
     allow_loopback: bool,
     allow_plaintext_http: bool,
     timeout_ms: u64,
-) -> Result<reqwest::Client, McpError> {
+) -> Result<(reqwest::Client, PinnedClientCacheKey), McpError> {
     build_pinned_client_with_timeout(
         endpoint,
         allow_loopback,
@@ -108,7 +207,7 @@ async fn build_pinned_sse_client(
     endpoint: &str,
     allow_loopback: bool,
     allow_plaintext_http: bool,
-) -> Result<reqwest::Client, McpError> {
+) -> Result<(reqwest::Client, PinnedClientCacheKey), McpError> {
     build_pinned_client_with_timeout(endpoint, allow_loopback, allow_plaintext_http, None).await
 }
 
@@ -150,7 +249,7 @@ pub(crate) async fn send_session_delete(session: &RemoteSession, session_id: &st
         .message_endpoint
         .as_deref()
         .unwrap_or(&session.endpoint);
-    let Ok(client) = build_pinned_client(
+    let Ok((client, cache_key)) = build_pinned_client(
         target,
         session.allow_loopback,
         session.allow_plaintext_http,
@@ -174,11 +273,14 @@ pub(crate) async fn send_session_delete(session: &RemoteSession, session_id: &st
     if let Some(token) = token_opt {
         req = req.header("authorization", format!("Bearer {token}"));
     }
-    let _ = req.send().await;
+    if req.send().await.is_err() {
+        evict_cached_pinned_client(&cache_key);
+    }
 }
 
 async fn send_post_request(
     client: &reqwest::Client,
+    cache_key: &PinnedClientCacheKey,
     target_url: &str,
     plan: &RemoteRequestPlan,
     req_version: &str,
@@ -196,6 +298,7 @@ async fn send_post_request(
         request = request.header("authorization", format!("Bearer {token}"));
     }
     request.body(plan.body.clone()).send().await.map_err(|e| {
+        evict_cached_pinned_client(cache_key);
         McpError::Transport(format!(
             "request to {} failed: {}",
             redact_endpoint(target_url),
@@ -219,9 +322,9 @@ async fn ensure_legacy_sse_before_post(
     {
         return Ok(None);
     }
-    let sse_client =
+    let (sse_client, sse_cache_key) =
         build_pinned_sse_client(&plan.endpoint, allow_loopback, allow_plaintext_http).await?;
-    let discovered = crate::mcp_remote_sse::open_legacy_sse_session(
+    let discovered = match crate::mcp_remote_sse::open_legacy_sse_session(
         stream_key,
         &sse_client,
         &plan.endpoint,
@@ -231,7 +334,14 @@ async fn ensure_legacy_sse_before_post(
         allow_plaintext_http,
         plan.max_response_bytes,
     )
-    .await?;
+    .await
+    {
+        Ok(ep) => ep,
+        Err(err) => {
+            evict_cached_pinned_client(&sse_cache_key);
+            return Err(err);
+        }
+    };
     Ok(Some(discovered))
 }
 
@@ -244,9 +354,9 @@ async fn discover_and_retry_legacy_sse(
     allow_loopback: bool,
     allow_plaintext_http: bool,
 ) -> Result<(reqwest::Response, String), McpError> {
-    let sse_client =
+    let (sse_client, sse_cache_key) =
         build_pinned_sse_client(&plan.endpoint, allow_loopback, allow_plaintext_http).await?;
-    let discovered = crate::mcp_remote_sse::open_legacy_sse_session(
+    let discovered = match crate::mcp_remote_sse::open_legacy_sse_session(
         stream_key,
         &sse_client,
         &plan.endpoint,
@@ -256,16 +366,30 @@ async fn discover_and_retry_legacy_sse(
         allow_plaintext_http,
         plan.max_response_bytes,
     )
-    .await?;
-    let retry_client = build_pinned_client(
+    .await
+    {
+        Ok(ep) => ep,
+        Err(err) => {
+            evict_cached_pinned_client(&sse_cache_key);
+            return Err(err);
+        }
+    };
+    let (retry_client, retry_cache_key) = build_pinned_client(
         &discovered,
         allow_loopback,
         allow_plaintext_http,
         plan.timeout_ms,
     )
     .await?;
-    let retry_resp =
-        send_post_request(&retry_client, &discovered, plan, req_version, token_opt).await?;
+    let retry_resp = send_post_request(
+        &retry_client,
+        &retry_cache_key,
+        &discovered,
+        plan,
+        req_version,
+        token_opt,
+    )
+    .await?;
     Ok((retry_resp, discovered))
 }
 
@@ -345,7 +469,7 @@ pub(crate) async fn send_plan_outcome(
         .as_deref()
         .or(plan.message_endpoint.as_deref())
         .unwrap_or(&plan.endpoint);
-    let client = build_pinned_client(
+    let (client, client_cache_key) = build_pinned_client(
         primary_target,
         allow_loopback,
         allow_plaintext_http,
@@ -355,6 +479,7 @@ pub(crate) async fn send_plan_outcome(
 
     let mut response = send_post_request(
         &client,
+        &client_cache_key,
         primary_target,
         plan,
         &req_version,

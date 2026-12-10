@@ -99,7 +99,9 @@ async fn find_proxy_launcher() -> Result<(std::path::PathBuf, Vec<String>), Stri
     .await
     .ok();
     let npx = find_cli_command("npx", &["npx.cmd", "npx.exe"]).await.ok();
-    choose_proxy_launcher(path_bin, npx)
+    tokio::task::spawn_blocking(move || choose_proxy_launcher(path_bin, npx))
+        .await
+        .map_err(|e| format!("Failed to resolve cursor-api-proxy launcher: {e}"))?
 }
 
 /// The pinned version, i.e. the part of [`CURSOR_PROXY_NPX_SPEC`] after `@`.
@@ -348,6 +350,7 @@ pub async fn do_cursor_cli_detect() -> Result<DetectResult, String> {
     if let Some(path_env) = child_path_env().await {
         cmd.env("PATH", path_env);
     }
+    cmd.kill_on_drop(true);
 
     let output = tokio::time::timeout(Duration::from_secs(5), cmd.arg("--version").output()).await;
 
@@ -561,21 +564,32 @@ fn read_cached_user_auth(
     value
 }
 
-/// GUI apps do not load ~/.zshrc. Inject the same Cursor CLI auth the user
-/// exports in shell: CURSOR_API_KEY + AGENT_CLI_CREDENTIAL_STORE.
-fn apply_cursor_auth_env(cmd: &mut Command) {
+struct CursorAuthEnvValues {
+    api_key: Option<String>,
+    store: String,
+    auth_token: Option<String>,
+}
+
+fn resolve_cursor_auth_env_blocking() -> CursorAuthEnvValues {
     let api_key =
         read_nonempty_env(&["CURSOR_API_KEY"]).or_else(read_cursor_api_key_from_user_files);
-    if let Some(api_key) = api_key {
-        cmd.env("CURSOR_API_KEY", api_key);
-    }
-
     let store = read_nonempty_env(&["AGENT_CLI_CREDENTIAL_STORE"])
         .or_else(read_agent_credential_store_from_user_files)
         .unwrap_or_else(|| "file".to_string());
-    cmd.env("AGENT_CLI_CREDENTIAL_STORE", store);
+    let auth_token = read_nonempty_env(&["CURSOR_AUTH_TOKEN"]);
+    CursorAuthEnvValues {
+        api_key,
+        store,
+        auth_token,
+    }
+}
 
-    if let Some(token) = read_nonempty_env(&["CURSOR_AUTH_TOKEN"]) {
+fn apply_cursor_auth_env_values(cmd: &mut Command, values: &CursorAuthEnvValues) {
+    if let Some(api_key) = values.api_key.as_deref() {
+        cmd.env("CURSOR_API_KEY", api_key);
+    }
+    cmd.env("AGENT_CLI_CREDENTIAL_STORE", &values.store);
+    if let Some(token) = values.auth_token.as_deref() {
         cmd.env("CURSOR_AUTH_TOKEN", token);
     }
 
@@ -591,6 +605,14 @@ fn apply_cursor_auth_env(cmd: &mut Command) {
     }
 }
 
+/// GUI apps do not load ~/.zshrc. Inject the same Cursor CLI auth the user
+/// exports in shell: CURSOR_API_KEY + AGENT_CLI_CREDENTIAL_STORE.
+#[cfg(test)]
+fn apply_cursor_auth_env(cmd: &mut Command) {
+    let values = resolve_cursor_auth_env_blocking();
+    apply_cursor_auth_env_values(cmd, &values);
+}
+
 #[allow(dead_code)] // 68 号 E1：预留 shell 引用（调用链经 cursor_proxy_ensure 仅在部分平台编译）
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
@@ -599,9 +621,14 @@ fn shell_quote(value: &str) -> String {
 async fn spawn_proxy_process(port: u16) -> Result<Child, String> {
     let (launcher, extra_args) = find_proxy_launcher().await?;
     let path_env = child_path_env().await;
-    // The proxy's cwd is its default `CURSOR_BRIDGE_WORKSPACE`: use the dedicated
-    // app-owned directory, fail-closed instead of inheriting the app's cwd.
-    let workspace = ensure_cli_workspace_dir()?;
+    // 将同步工作区目录创建与本地 shell rc / auth.json 读取移入 blocking 线程池。
+    let (workspace, auth_env) = tokio::task::spawn_blocking(|| {
+        let workspace = ensure_cli_workspace_dir()?;
+        let auth_env = resolve_cursor_auth_env_blocking();
+        Ok::<_, String>((workspace, auth_env))
+    })
+    .await
+    .map_err(|e| format!("Failed to prepare cursor-api-proxy environment: {e}"))??;
 
     #[cfg(unix)]
     {
@@ -619,7 +646,7 @@ async fn spawn_proxy_process(port: u16) -> Result<Child, String> {
         if let Some(path_env) = path_env {
             cmd.env("PATH", path_env);
         }
-        apply_cursor_auth_env(&mut cmd);
+        apply_cursor_auth_env_values(&mut cmd, &auth_env);
         cmd.env("CURSOR_BRIDGE_HOST", "127.0.0.1");
         cmd.env("CURSOR_BRIDGE_PORT", port.to_string());
         apply_cursor_proxy_chat_only_env(&mut cmd);
@@ -643,7 +670,7 @@ async fn spawn_proxy_process(port: u16) -> Result<Child, String> {
         if let Some(path_env) = path_env {
             cmd.env("PATH", path_env);
         }
-        apply_cursor_auth_env(&mut cmd);
+        apply_cursor_auth_env_values(&mut cmd, &auth_env);
         cmd.env("CURSOR_BRIDGE_HOST", "127.0.0.1");
         cmd.env("CURSOR_BRIDGE_PORT", port.to_string());
         apply_cursor_proxy_chat_only_env(&mut cmd);
@@ -661,16 +688,19 @@ async fn spawn_proxy_process(port: u16) -> Result<Child, String> {
 }
 
 async fn stop_managed_child(state: &CursorProxyState) {
-    let mut guard = state.managed.lock().await;
-    // R5: destroy the whole tree first, then the direct child.
-    if let Some(mut tree) = guard.tree.take() {
-        tree.terminate();
+    let (tree, child) = {
+        let mut guard = state.managed.lock().await;
+        guard.base_url = None;
+        (guard.tree.take(), guard.child.take())
+    };
+    // R5: 先释放异步锁，再异步销毁整棵进程树与直接子进程。
+    if let Some(tree) = tree {
+        tree.terminate_async().await;
     }
-    if let Some(mut child) = guard.child.take() {
+    if let Some(mut child) = child {
         let _ = child.start_kill();
         let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
     }
-    guard.base_url = None;
 }
 
 async fn wait_until_healthy(base: &str) -> bool {

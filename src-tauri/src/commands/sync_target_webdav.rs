@@ -3,8 +3,10 @@
 
 //! WebDAV 传输目标与共享 Sync HTTP / Base64 基础设施（自 `sync_target.rs` 剥离）。
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use super::sync_target::{assert_remote_key_allowed, SyncTarget, REMOTE_MANIFEST_FILE};
 use super::sync_target_decision::redact_sync_url;
@@ -14,9 +16,78 @@ use crate::commands::web_fetch::is_blocked_ip;
 
 const SYNC_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SYNC_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const WEBDAV_PINNED_CLIENT_TTL: Duration = Duration::from_secs(45);
+const WEBDAV_PINNED_CLIENT_MAX_ENTRIES: usize = 32;
+const WEBDAV_PROXY_SIGNATURE: &str = "no_proxy";
 pub(crate) const SYNC_MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const SYNC_MAX_BLOB_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const SYNC_MAX_GITHUB_B64_JSON_BYTES: usize = 90 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct WebDavPinnedClientKey {
+    host: String,
+    port: u16,
+    proxy_signature: &'static str,
+    resolved_addrs: Vec<SocketAddr>,
+}
+
+struct CachedWebDavClient {
+    client: reqwest::Client,
+    created_at: Instant,
+}
+
+static WEBDAV_PINNED_CLIENT_CACHE: OnceLock<
+    Mutex<HashMap<WebDavPinnedClientKey, CachedWebDavClient>>,
+> = OnceLock::new();
+
+fn webdav_client_cache() -> &'static Mutex<HashMap<WebDavPinnedClientKey, CachedWebDavClient>> {
+    WEBDAV_PINNED_CLIENT_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_cached_webdav_client(key: &WebDavPinnedClientKey) -> Option<reqwest::Client> {
+    let mut guard = webdav_client_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = guard.get(key) {
+        if entry.created_at.elapsed() < WEBDAV_PINNED_CLIENT_TTL {
+            return Some(entry.client.clone());
+        }
+    }
+    guard.remove(key);
+    None
+}
+
+fn store_cached_webdav_client(key: WebDavPinnedClientKey, client: reqwest::Client) {
+    let mut guard = webdav_client_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard.retain(|_, v| v.created_at.elapsed() < WEBDAV_PINNED_CLIENT_TTL);
+    if guard.len() >= WEBDAV_PINNED_CLIENT_MAX_ENTRIES && !guard.contains_key(&key) {
+        if let Some(oldest_key) = guard
+            .iter()
+            .min_by_key(|(_, v)| v.created_at)
+            .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest_key);
+        }
+    }
+    guard.insert(
+        key,
+        CachedWebDavClient {
+            client,
+            created_at: Instant::now(),
+        },
+    );
+}
+
+fn evict_cached_webdav_client(key: &Option<WebDavPinnedClientKey>) {
+    if let Some(k) = key {
+        let mut guard = webdav_client_cache()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.remove(k);
+    }
+}
 
 /// 共享同步 HTTP 客户端：统一连接超时（10s）、请求超时（60s）、禁用环境代理与一切 HTTP 重定向，
 /// 防止跨源 3xx 重定向或代理劫持导致 Authorization 凭据泄露或 SSRF。
@@ -73,6 +144,8 @@ pub struct WebDavTarget {
     endpoint: String,
     root: String,
     credential_ref: String,
+    /// 单次同步周期内的瞬态内存凭据缓存（随 WebDavTarget 实例生命周期销毁，避免周期内百次重复 Keyring RPC）。
+    cached_auth: tokio::sync::OnceCell<String>,
     #[cfg(test)]
     allow_loopback_for_test: bool,
     #[cfg(test)]
@@ -80,12 +153,13 @@ pub struct WebDavTarget {
 }
 
 impl WebDavTarget {
-    /// 由配置构造（不做 I/O；凭据惰性读取，每次请求动态校验并 DNS 钉扎客户端）。
+    /// 由配置构造（不做 I/O；凭据惰性读取并在单次同步周期内复用，每次请求动态校验并 DNS 钉扎客户端）。
     pub fn new(endpoint: &str, root: &str, credential_ref: &str) -> Self {
         WebDavTarget {
             endpoint: endpoint.trim_end_matches('/').to_string(),
             root: root.trim_matches('/').to_string(),
             credential_ref: credential_ref.to_string(),
+            cached_auth: tokio::sync::OnceCell::new(),
             #[cfg(test)]
             allow_loopback_for_test: false,
             #[cfg(test)]
@@ -115,33 +189,44 @@ impl WebDavTarget {
         }
     }
 
-    /// 惰性取凭据（不可用即失败，**不降级为匿名**；强制 `nb:webdav:` 域隔离；经 `spawn_blocking` 避免阻塞异步 worker）。
+    /// 惰性取凭据并在当前同步周期内复用（不可用即失败，**不降级为匿名**；强制 `nb:webdav:` 域隔离；经 `spawn_blocking` 避免阻塞异步 worker）。
     async fn authorization(&self) -> Result<String, String> {
         #[cfg(test)]
         if let Some(auth) = &self.auth_override_for_test {
             return Ok(auth.clone());
         }
-        require_webdav_credential_ref(&self.credential_ref)
-            .map_err(|e| format!("[sync_target] invalid credential_ref: {e}"))?;
-        let credential_ref = self.credential_ref.clone();
-        let raw = tokio::task::spawn_blocking(move || read_secret_sync("", &credential_ref))
+        self.cached_auth
+            .get_or_try_init(|| async {
+                require_webdav_credential_ref(&self.credential_ref)
+                    .map_err(|e| format!("[sync_target] invalid credential_ref: {e}"))?;
+                let credential_ref = self.credential_ref.clone();
+                let raw =
+                    tokio::task::spawn_blocking(move || read_secret_sync("", &credential_ref))
+                        .await
+                        .map_err(|e| {
+                            format!("[sync_target] credential read task join error: {e}")
+                        })??;
+                encode_authorization(&raw)
+            })
             .await
-            .map_err(|e| format!("[sync_target] credential read task join error: {e}"))??;
-        encode_authorization(&raw)
+            .cloned()
     }
 
-    /// 每次请求前做公网 URL 复核 + DNS 预解析 + 非法内网/回环 IP 拦截 + `resolve_to_addrs` 固定（防 DNS rebinding）。
-    async fn pinned_http_client(&self) -> Result<reqwest::Client, String> {
+    /// 每次请求前做公网 URL 复核 + DNS 预解析 + 非法内网/回环 IP 拦截 + `resolve_to_addrs` 固定（防 DNS rebinding），
+    /// 并按 `(host, port, proxy_signature, resolved_addrs)` 复用 45s 短 TTL 已钉扎客户端连接池。
+    async fn pinned_http_client(
+        &self,
+    ) -> Result<(reqwest::Client, Option<WebDavPinnedClientKey>), String> {
         #[cfg(test)]
         if self.allow_loopback_for_test {
-            return build_sync_http_client(None);
+            return Ok((build_sync_http_client(None)?, None));
         }
         let parsed = validate_webdav_endpoint_url(&self.endpoint)?;
         let host = parsed
             .host_str()
             .ok_or_else(|| "[sync_target] endpoint missing host".to_string())?;
         let port = parsed.port_or_known_default().unwrap_or(443);
-        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        let mut resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
             .await
             .map_err(|e| {
                 format!(
@@ -165,14 +250,27 @@ impl WebDavTarget {
                 ));
             }
         }
-        reqwest::Client::builder()
+        resolved.sort_unstable();
+        resolved.dedup();
+        let cache_key = WebDavPinnedClientKey {
+            host: host.to_ascii_lowercase(),
+            port,
+            proxy_signature: WEBDAV_PROXY_SIGNATURE,
+            resolved_addrs: resolved.clone(),
+        };
+        if let Some(cached) = get_cached_webdav_client(&cache_key) {
+            return Ok((cached, Some(cache_key)));
+        }
+        let client = reqwest::Client::builder()
             .connect_timeout(SYNC_HTTP_CONNECT_TIMEOUT)
             .timeout(SYNC_HTTP_REQUEST_TIMEOUT)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .resolve_to_addrs(host, &resolved)
             .build()
-            .map_err(|e| format!("[sync_target] build pinned http client failed: {e}"))
+            .map_err(|e| format!("[sync_target] build pinned http client failed: {e}"))?;
+        store_cached_webdav_client(cache_key.clone(), client.clone());
+        Ok((client, Some(cache_key)))
     }
 }
 
@@ -469,7 +567,7 @@ impl SyncTarget for WebDavTarget {
             .map_err(|e| format!("[sync_target] PROPFIND method failed: {e}"))?;
         let url = self.url_for(path);
         let redacted = redact_sync_url(&url);
-        let client = self.pinned_http_client().await?;
+        let (client, cache_key) = self.pinned_http_client().await?;
         let auth = self.authorization().await?;
         let response = client
             .request(method, &url)
@@ -478,6 +576,7 @@ impl SyncTarget for WebDavTarget {
             .send()
             .await
             .map_err(|e| {
+                evict_cached_webdav_client(&cache_key);
                 format!(
                     "[sync_target] PROPFIND {redacted} failed: {}",
                     e.without_url()
@@ -499,14 +598,17 @@ impl SyncTarget for WebDavTarget {
     async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
         let url = self.url_for(path);
         let redacted = redact_sync_url(&url);
-        let client = self.pinned_http_client().await?;
+        let (client, cache_key) = self.pinned_http_client().await?;
         let auth = self.authorization().await?;
         let response = client
             .get(&url)
             .header("Authorization", auth)
             .send()
             .await
-            .map_err(|e| format!("[sync_target] GET {redacted} failed: {}", e.without_url()))?;
+            .map_err(|e| {
+                evict_cached_webdav_client(&cache_key);
+                format!("[sync_target] GET {redacted} failed: {}", e.without_url())
+            })?;
         if !response.status().is_success() {
             return Err(format!(
                 "[sync_target] GET {redacted} returned {}",
@@ -525,7 +627,7 @@ impl SyncTarget for WebDavTarget {
         assert_remote_key_allowed(path)?;
         let url = self.url_for(path);
         let redacted = redact_sync_url(&url);
-        let client = self.pinned_http_client().await?;
+        let (client, cache_key) = self.pinned_http_client().await?;
         let auth = self.authorization().await?;
         let response = client
             .put(&url)
@@ -534,7 +636,10 @@ impl SyncTarget for WebDavTarget {
             .body(bytes.to_vec())
             .send()
             .await
-            .map_err(|e| format!("[sync_target] PUT {redacted} failed: {}", e.without_url()))?;
+            .map_err(|e| {
+                evict_cached_webdav_client(&cache_key);
+                format!("[sync_target] PUT {redacted} failed: {}", e.without_url())
+            })?;
         if !response.status().is_success() {
             return Err(format!(
                 "[sync_target] PUT {redacted} returned {}",

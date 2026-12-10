@@ -789,7 +789,9 @@ pub async fn mcp_server_start(
             log::info!("[mcp_server] scope changed to {granted:?}, restarting");
         }
 
-        let token = auth::ensure_token()?;
+        let token = tokio::task::spawn_blocking(auth::ensure_token)
+            .await
+            .map_err(|e| format!("mcp_server_start ensure_token task join error: {e}"))??;
         // `StateBridgeState` 与 `TrustedWorkspacesStore` 均持共享引用，克隆即共享同一实例。
         let server = start(
             app,
@@ -1037,7 +1039,9 @@ pub async fn mcp_server_rotate_token(
         let port = handle.port().unwrap_or(DEFAULT_PORT);
         let previous_scope = handle.scope();
         handle.replace(None);
-        let token = auth::rotate_token()?;
+        let token = tokio::task::spawn_blocking(auth::rotate_token)
+            .await
+            .map_err(|e| format!("mcp_server_rotate_token task join error: {e}"))??;
         let status = build_token_status(Some(&token));
         let token_for_sync = token.clone();
         if let Some(granted) = previous_scope {
@@ -1087,12 +1091,14 @@ pub async fn trusted_workspace_roots_add(
 ) -> Result<Vec<String>, String> {
     crate::panic_guard::run_guarded_async("trusted_workspace_roots_add", async move {
         crate::app_lock::require_unlocked_async().await?;
-        // 故意跳过 fs_scope::assert_path（该命令在打开项目前注册新根）；
-        // 改为校验排除系统目录、凭据目录、受保护应用目录与 `.git`。
-        crate::fs_scope::assert_safe_workspace_root_candidate(std::path::Path::new(&path))?;
         let store = Arc::clone(store.inner());
         tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("trusted_workspace_roots_add", || store.add_root(&path))
+            crate::panic_guard::run_guarded("trusted_workspace_roots_add", || {
+                // 故意跳过 fs_scope::assert_path（该命令在打开项目前注册新根）；
+                // 改为校验排除系统目录、凭据目录、受保护应用目录与 `.git`。
+                crate::fs_scope::assert_safe_workspace_root_candidate(std::path::Path::new(&path))?;
+                store.add_root(&path)
+            })
         })
         .await
         .map_err(|e| format!("trusted_workspace_roots_add blocking task join error: {e}"))?
