@@ -811,6 +811,7 @@ fn enqueue_rescan_changes_for_prefixes(
     let rules = SourceWatchRules::new(source_watch_config);
     let mut rels = BTreeSet::<String>::new();
     let snapshot = with_queue_lock(root, || read_snapshot(root))?;
+    let now = now_ms();
     for prefix in prefixes {
         let path = root.join(prefix);
         if path.is_file() {
@@ -823,8 +824,10 @@ fn enqueue_rescan_changes_for_prefixes(
                     Some(fast) => Some(fast),
                     None => read_meta_fast(root, &rel)?,
                 };
-                if old.map(|m| (m.size, m.mtime_ms)) != fast.as_ref().map(|m| (m.size, m.mtime_ms))
-                {
+                let unchanged = fast.as_ref().is_some_and(|fast_meta| {
+                    fast_meta_matches_snapshot_safely(old, fast_meta, now, snapshot.updated_at)
+                });
+                if !unchanged && (old.is_some() || fast.is_some()) {
                     rels.insert(rel);
                 }
             }
@@ -849,9 +852,15 @@ fn enqueue_rescan_changes_for_prefixes(
                             Some(fast) => Some(fast),
                             None => read_meta_fast(root, &rel)?,
                         };
-                        if old.map(|m| (m.size, m.mtime_ms))
-                            != fast.as_ref().map(|m| (m.size, m.mtime_ms))
-                        {
+                        let unchanged = fast.as_ref().is_some_and(|fast_meta| {
+                            fast_meta_matches_snapshot_safely(
+                                old,
+                                fast_meta,
+                                now,
+                                snapshot.updated_at,
+                            )
+                        });
+                        if !unchanged && (old.is_some() || fast.is_some()) {
                             rels.insert(rel);
                         }
                     }
@@ -1653,9 +1662,43 @@ mod tests {
         ));
         assert!(!should_descend_dir(&root, &root.join("unrelated"), &rules));
 
-        // 复用入队阶段已算好的 (size, mtime_ms, hash_after)，不二次 MD5
+        // 2s racy-mtime 窗口内不得复用旧 hash_after（必须重算真实 MD5）；超出窗口且稳定时复用入队哈希。
         let reuse_rel = "raw/sources/reuse.md";
-        fs::write(root.join(reuse_rel), "reuse-body").unwrap();
+        let reuse_full = root.join(reuse_rel);
+        fs::write(&reuse_full, "reuse-body").unwrap();
+        let fast_fresh = read_meta_fast(&root, reuse_rel).unwrap().unwrap();
+        let racy_task = FileChangeTask {
+            id: "reuse-racy".into(),
+            project_id: "p1".into(),
+            path: reuse_rel.into(),
+            kind: FileChangeKind::Created,
+            status: FileChangeStatus::Processing,
+            hash_before: None,
+            hash_after: Some("sentinel-cached-md5".into()),
+            size: Some(fast_fresh.size),
+            mtime_ms: Some(fast_fresh.mtime_ms),
+            created_at: now_ms(),
+            updated_at: now_ms(),
+            retry_count: 0,
+            error: None,
+            needs_rerun: false,
+        };
+        let rehashed = resolve_task_meta_reuse_or_hash(&root, &racy_task)
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            rehashed.hash.as_deref(),
+            Some("sentinel-cached-md5"),
+            "2s racy 窗口内必须重算真实 MD5 而非复用缓存哈希"
+        );
+
+        let old_time = std::time::SystemTime::now() - Duration::from_secs(5);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&reuse_full)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
         let fast = read_meta_fast(&root, reuse_rel).unwrap().unwrap();
         let sentinel_task = FileChangeTask {
             id: "reuse-1".into(),
@@ -1667,8 +1710,8 @@ mod tests {
             hash_after: Some("sentinel-cached-md5".into()),
             size: Some(fast.size),
             mtime_ms: Some(fast.mtime_ms),
-            created_at: 1,
-            updated_at: 1,
+            created_at: now_ms(),
+            updated_at: now_ms(),
             retry_count: 0,
             error: None,
             needs_rerun: false,
@@ -2332,5 +2375,79 @@ mod w30_coverage_tests {
             .await
             .unwrap_err();
         assert_eq!(err, "boom");
+    }
+
+    #[test]
+    fn rescan_prefixes_detects_same_size_same_mtime_overwrite_within_racy_window() {
+        let root = std::env::temp_dir().join(format!(
+            "nb-rev007-prefix-racy-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(root.join("wiki/chapters")).unwrap();
+        ensure_sync_dir(&root).unwrap();
+
+        let single_rel = "wiki/single.md";
+        let dir_rel = "wiki/chapters/ch-01.md";
+        let single_full = root.join(single_rel);
+        let dir_full = root.join(dir_rel);
+        fs::write(&single_full, b"orig-single-1").unwrap();
+        fs::write(&dir_full, b"orig-nested-1").unwrap();
+        let mtime_single = fs::metadata(&single_full).unwrap().modified().unwrap();
+        let mtime_dir = fs::metadata(&dir_full).unwrap().modified().unwrap();
+
+        let mut files = BTreeMap::new();
+        let single_old = read_meta(&root, single_rel).unwrap().unwrap();
+        let dir_old = read_meta(&root, dir_rel).unwrap().unwrap();
+        files.insert(single_rel.to_string(), single_old.clone());
+        files.insert(dir_rel.to_string(), dir_old.clone());
+        write_snapshot(
+            &root,
+            &FileSnapshot {
+                version: 1,
+                updated_at: now_ms(),
+                files,
+            },
+        )
+        .unwrap();
+
+        // 在 2s racy 窗口内以完全相同长度和相同 mtime 覆写文件，分别覆盖单文件与目录前缀两条分支。
+        fs::write(&single_full, b"next-single-2").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&single_full)
+            .unwrap()
+            .set_modified(mtime_single)
+            .unwrap();
+        fs::write(&dir_full, b"next-nested-2").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&dir_full)
+            .unwrap()
+            .set_modified(mtime_dir)
+            .unwrap();
+
+        let cfg = SourceWatchConfig::default();
+        enqueue_rescan_changes_for_prefixes(&root, "p1", &[single_rel, "wiki/chapters"], &cfg)
+            .unwrap();
+
+        let queue = read_queue(&root).unwrap();
+        let single_task = queue
+            .tasks
+            .iter()
+            .find(|t| t.path == single_rel)
+            .expect("single-file prefix overwrite within racy window must be enqueued");
+        assert_eq!(single_task.kind, FileChangeKind::Modified);
+        assert_ne!(single_task.hash_after, single_old.hash);
+
+        let dir_task = queue
+            .tasks
+            .iter()
+            .find(|t| t.path == dir_rel)
+            .expect("directory prefix overwrite within racy window must be enqueued");
+        assert_eq!(dir_task.kind, FileChangeKind::Modified);
+        assert_ne!(dir_task.hash_after, dir_old.hash);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

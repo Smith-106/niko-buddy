@@ -11,6 +11,8 @@ import {
   SAFETY_INVARIANTS,
   assertInvariantsNotDisabled,
   pickInvariantOverrides,
+} from "./config-invariants"
+import {
   GOV_INVARIANT_OVERRIDE_SCHEMA,
   coordIndex,
   coordFromIndex,
@@ -21,7 +23,7 @@ import {
   CAPABILITY_KB_COORD,
   PROCESS_KB_COORD,
   type DimensionCoord,
-} from "./kb-governance"
+} from "@/test-helpers/eval/kb-governance-coords"
 
 describe("E-06 三安全不变量（GOV-OBS-05 / GOV-EVAL-08：MUST NOT 运行时关闭）", () => {
   it("常量冻结（Object.isFrozen）且三键齐备", () => {

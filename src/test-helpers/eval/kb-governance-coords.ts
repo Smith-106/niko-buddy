@@ -1,34 +1,13 @@
 /**
- * kb-governance.ts — 三安全不变量 + DimensionCoord 27 格坐标（E-06 / F-006，双库架构蓝图）。
+ * kb-governance-coords.ts — E-06 治理坐标与不变量 override schema（测试/评测专用）。
  *
- * ## 职责（GOV-OBS-05 / GOV-EVAL-08 / GOV-REV-02/06）
- *   - 三安全不变量（fold_atomic_fsync / tech_visible_to_agent /
- *     promotion_require_accept）MUST NOT 可被运行时关闭：冻结常量 + 任何
- *     override 键 → throw + 无 setter 导出面（不设 flag，与可逆 flag 族刻意区分）。
- *   - DimensionCoord 27 格机器可读 schema（G-8）：Space ∈ {Coupled,Buffered,
- *     Decoupled} × Time ∈ {Sync,Async,Replay} × Trust ∈ {Fixed,Tunable,Sovereign}；
- *     coordIndex 双射（0..26）；E06_FEATURE_IDS 注册表完备性（验收 7 机器化：
- *     新增特性忘声明坐标即 spec 红灯）。
- *   - 晋升桥仅沿 Time 轴移动（assertBridgeTimeOnlyMove，E-05 记法分歧收口：
- *     归一为 (Decoupled, Sync, Sovereign)，hy3 F-1 建议采纳）。
- *
- * ## 边界与纪律
- *   - 纯数据 + 纯函数：零 IO、零写句柄；注册表可重建。
- *   - 不变量刻意不可逆（这是不变量定义本身）；可逆性只覆盖非安全特性。
- *
- * ## DimensionCoord（SA-05 / GOV-REV-02，E-06 共识 C-10）
- *   (Coupled, Sync, Fixed)：与运行时启动耦合（启动自检）；同步强制。
- *
- * 遵循 Niko Buddy CLAUDE.md：E-06 新增锚点（2026-09-04 三模型共识），落 `src/lib/novel/`。
+ * 从原 `src/lib/novel/kb-governance.ts` 迁出：运行时三安全不变量原语已收口至
+ * `src/lib/novel/config-invariants.ts`，本文件承载 DimensionCoord 27 格 zod schema、
+ * coordIndex 双射、E06_FEATURE_IDS 注册表与 assertBridgeTimeOnlyMove 契约，供
+ * `kb-governance.spec.ts` 持续验收 E-06 坐标与可逆性约束。
  */
 
 import { z } from "zod"
-export {
-  SAFETY_INVARIANTS,
-  assertInvariantsNotDisabled,
-  pickInvariantOverrides,
-} from "./config-invariants"
-export type { SafetyInvariantName } from "./config-invariants"
 
 // ──────────────────────────────────────────────────────────────────────────
 // 三安全不变量 Schema（GOV-OBS-05 / GOV-EVAL-08）

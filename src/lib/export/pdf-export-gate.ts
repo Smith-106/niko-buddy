@@ -25,8 +25,12 @@
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { exportPdf, validateExportTarget, LINE_HEIGHT_RATIO, type PdfExportReport } from "./pdf-client"
 import { parseFrontmatter } from "@/lib/frontmatter"
-import { computeCheckpointDigest, isFinalChapter, withProjectLock } from "@/lib/novel/kernel"
-import { isDefaultMissingFileError } from "@/lib/novel/projection-store"
+import {
+  computeCheckpointDigest,
+  isDefaultMissingFileError,
+  isFinalChapter,
+  withProjectLock,
+} from "@/lib/novel/kernel"
 import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"

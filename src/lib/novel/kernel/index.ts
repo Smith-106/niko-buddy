@@ -82,4 +82,5 @@ export type {
   WebNovelGenre,
 } from "../de-ai-rules"
 export { flattenMdFiles } from "../chapter-utils"
+export { isDefaultMissingFileError } from "../projection-store"
 export { routeTask } from "../task-router"

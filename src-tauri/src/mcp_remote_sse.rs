@@ -24,6 +24,9 @@ static NEXT_LEGACY_WAITER_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 enum MinimalIdKey {
     Id,
+    Method,
+    Result,
+    Error,
     Other,
 }
 
@@ -36,10 +39,12 @@ impl<'de> Deserialize<'de> for MinimalIdKey {
                 f.write_str("JSON-RPC field key")
             }
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(if v == "id" {
-                    MinimalIdKey::Id
-                } else {
-                    MinimalIdKey::Other
+                Ok(match v {
+                    "id" => MinimalIdKey::Id,
+                    "method" => MinimalIdKey::Method,
+                    "result" => MinimalIdKey::Result,
+                    "error" => MinimalIdKey::Error,
+                    _ => MinimalIdKey::Other,
                 })
             }
         }
@@ -47,7 +52,22 @@ impl<'de> Deserialize<'de> for MinimalIdKey {
     }
 }
 
-struct MinimalJsonRpcId(Option<serde_json::Value>);
+struct MinimalJsonRpcId {
+    id: Option<serde_json::Value>,
+    has_method: bool,
+    has_result: bool,
+    has_error: bool,
+}
+
+impl MinimalJsonRpcId {
+    fn response_id(self) -> Option<serde_json::Value> {
+        if !self.has_method && (self.has_result || self.has_error) {
+            self.id
+        } else {
+            None
+        }
+    }
+}
 
 impl<'de> Deserialize<'de> for MinimalJsonRpcId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -59,6 +79,9 @@ impl<'de> Deserialize<'de> for MinimalJsonRpcId {
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut id = None;
+                let mut has_method = false;
+                let mut has_result = false;
+                let mut has_error = false;
                 while let Some(key) = map.next_key::<MinimalIdKey>()? {
                     match key {
                         MinimalIdKey::Id => {
@@ -67,12 +90,29 @@ impl<'de> Deserialize<'de> for MinimalJsonRpcId {
                                 id = Some(val);
                             }
                         }
+                        MinimalIdKey::Method => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                            has_method = true;
+                        }
+                        MinimalIdKey::Result => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                            has_result = true;
+                        }
+                        MinimalIdKey::Error => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                            has_error = true;
+                        }
                         MinimalIdKey::Other => {
                             let _ = map.next_value::<IgnoredAny>()?;
                         }
                     }
                 }
-                Ok(MinimalJsonRpcId(id))
+                Ok(MinimalJsonRpcId {
+                    id,
+                    has_method,
+                    has_result,
+                    has_error,
+                })
             }
         }
         deserializer.deserialize_map(V)
@@ -82,7 +122,7 @@ impl<'de> Deserialize<'de> for MinimalJsonRpcId {
 pub(crate) fn extract_jsonrpc_id(body: &str) -> Option<serde_json::Value> {
     serde_json::from_str::<MinimalJsonRpcId>(body)
         .ok()
-        .and_then(|parsed| parsed.0)
+        .and_then(MinimalJsonRpcId::response_id)
 }
 
 fn jsonrpc_id_key(id: &serde_json::Value) -> Option<String> {
@@ -1101,6 +1141,11 @@ pub(crate) async fn wait_legacy_sse_response(
                 "legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}"
             )));
         }
+        if guard.pending.contains_key(&id_key) {
+            return Err(McpError::Transport(format!(
+                "duplicate in-flight legacy SSE waiter for json-rpc id {expected_id}"
+            )));
+        }
         let (tx, rx) = tokio::sync::oneshot::channel();
         let token = NEXT_LEGACY_WAITER_TOKEN.fetch_add(1, Ordering::Relaxed);
         guard.pending.insert(id_key.clone(), (token, tx));
@@ -1261,5 +1306,76 @@ mod tests {
             .unwrap()
             .expect_err("closed stream fails waiter");
         assert!(err3.to_string().contains("session closed"), "{err3}");
+    }
+
+    #[tokio::test]
+    async fn sse_and_legacy_routing_ignore_server_requests_with_colliding_id_and_separate_types() {
+        // 1) Streamable HTTP SSE：同 id=1 的服务端请求（含 method）必须跳过，直到真正的响应到达。
+        let mut parser = SseStreamParser::new(Some(serde_json::json!(1)), 8192);
+        let chunk = concat!(
+            "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sampling/createMessage\"}\n\n",
+            "data: {\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"kind\":\"str\"}}\n\n",
+            "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"real-err\"}}\n\n"
+        );
+        let (_, matched) = parser
+            .feed_chunk(chunk.as_bytes())
+            .expect("valid utf-8")
+            .expect("real error response for id=1 matched");
+        assert!(
+            matched.contains("real-err"),
+            "必须跳过服务端请求与字符串 id=\"1\"，仅匹配真实数值 id=1 响应: {matched}"
+        );
+
+        // 2) Legacy SSE：服务端请求不得唤醒等待者也不得进入 unmatched。
+        let stream_key = format!("test-sse-rev005-{}", uuid::Uuid::new_v4().simple());
+        let state = Arc::new(Mutex::new(LegacySseState {
+            pending: HashMap::new(),
+            unmatched: VecDeque::new(),
+            closed: None,
+        }));
+        {
+            let mut guard = legacy_streams();
+            guard.get_or_insert_with(HashMap::new).insert(
+                stream_key.clone(),
+                LegacySseEntry {
+                    state: Arc::clone(&state),
+                    alive: Arc::new(AtomicBool::new(true)),
+                    long_lived: Arc::new(AtomicBool::new(true)),
+                    abort_handle: None,
+                },
+            );
+        }
+
+        let k1 = stream_key.clone();
+        let wait_num = tokio::spawn(async move {
+            wait_legacy_sse_response(&k1, &serde_json::json!(1), 2_000).await
+        });
+        let k2 = stream_key.clone();
+        let wait_str = tokio::spawn(async move {
+            wait_legacy_sse_response(&k2, &serde_json::json!("1"), 2_000).await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        assert!(
+            !push_legacy_message(
+                &state,
+                r#"{"jsonrpc":"2.0","id":1,"method":"roots/list"}"#.to_string()
+            ),
+            "服务端主动请求不得被路由为响应"
+        );
+        assert!(push_legacy_message(
+            &state,
+            r#"{"jsonrpc":"2.0","id":"1","result":{"kind":"str"}}"#.to_string()
+        ));
+        assert!(push_legacy_message(
+            &state,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"kind":"num"}}"#.to_string()
+        ));
+
+        let num_res = wait_num.await.unwrap().expect("numeric id 1 matched");
+        let str_res = wait_str.await.unwrap().expect("string id 1 matched");
+        assert!(num_res.contains(r#""kind":"num""#), "{num_res}");
+        assert!(str_res.contains(r#""kind":"str""#), "{str_res}");
+        close_legacy_sse_stream(&stream_key);
     }
 }

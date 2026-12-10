@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -251,6 +251,7 @@ struct RollbackTicket {
 
 struct GateState {
     root: Option<PathBuf>,
+    root_canon: Option<PathBuf>,
     pending: BTreeMap<String, PendingGate>,
     grants: BTreeMap<String, u64>,
     events: Vec<(String, u64)>,
@@ -264,6 +265,7 @@ impl GateState {
     fn empty() -> GateState {
         GateState {
             root: None,
+            root_canon: None,
             pending: BTreeMap::new(),
             grants: BTreeMap::new(),
             events: Vec::new(),
@@ -275,13 +277,9 @@ impl GateState {
     }
 }
 
-/// 活动项目根路径缓存（原始路径 + 去 `\\?\` 规范化路径），与 `GATE` 锁分离，消除高频读路径争抢。
-#[derive(Debug, Clone)]
-pub(crate) struct ActiveRootCache {
-    pub(crate) raw: Arc<PathBuf>,
-    pub(crate) stripped_canon: Arc<PathBuf>,
-    pub(crate) canon_resolved: bool,
-}
+pub(crate) use crate::agent_gate_policy::{
+    build_active_root_cache, same_canonical_root, ActiveRootCache,
+};
 
 static GATE: OnceLock<Mutex<GateState>> = OnceLock::new();
 static ACTIVE_ROOT: RwLock<Option<ActiveRootCache>> = RwLock::new(None);
@@ -341,32 +339,19 @@ fn state() -> &'static Mutex<GateState> {
     GATE.get_or_init(|| Mutex::new(GateState::empty()))
 }
 
-fn build_active_root_cache(dir: &Path) -> ActiveRootCache {
-    let raw = Arc::new(dir.to_path_buf());
-    let normalized = crate::agent_gate_policy::strip_trailing_entry_traversal(dir);
-    let (canon, canon_resolved) = match std::fs::canonicalize(&normalized) {
-        Ok(path) => (path, true),
-        Err(_) => (normalized, false),
-    };
-    let stripped = crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&canon);
-    let stripped_canon = Arc::new(crate::agent_gate_policy::strip_trailing_entry_traversal(
-        &stripped,
-    ));
-    ActiveRootCache {
-        raw,
-        stripped_canon,
-        canon_resolved,
-    }
-}
-
 /// 项目根；审计与熔断标记都相对于它落盘（由项目创建/打开入口绑定）。
 pub fn set_gate_project_root(dir: PathBuf) {
     let cache = build_active_root_cache(&dir);
     let disk_halt = read_halt_from_disk(&dir);
-    let (epoch, is_clean) = {
+    let (switched_root, epoch, is_clean, probe_root) = {
         let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-        if g.root.as_deref() != Some(dir.as_path()) {
+        let same_root = g
+            .root_canon
+            .as_deref()
+            .is_some_and(|prev| same_canonical_root(prev, cache.stripped_canon.as_ref()));
+        if !same_root {
             g.root = Some(dir.clone());
+            g.root_canon = Some(cache.stripped_canon.as_ref().clone());
             g.halt = None;
             g.grants.clear();
             g.pending.clear();
@@ -380,12 +365,23 @@ pub fn set_gate_project_root(dir: PathBuf) {
         }
         let is_clean = g.halt.is_none();
         HALTED_HINT.store(!is_clean, Ordering::Release);
+        let active_raw = g.root.clone().unwrap_or_else(|| dir.clone());
         let mut active = ACTIVE_ROOT.write().unwrap_or_else(|e| e.into_inner());
-        *active = Some(cache);
-        (HALT_EPOCH.load(Ordering::Acquire), is_clean)
+        if !same_root || active.is_none() {
+            *active = Some(cache);
+        }
+        (
+            !same_root,
+            HALT_EPOCH.load(Ordering::Acquire),
+            is_clean,
+            active_raw,
+        )
     };
+    if switched_root {
+        crate::mcp_remote_http::clear_remote_credential_cache();
+    }
     if is_clean {
-        record_clean_halt_probe(dir, epoch);
+        record_clean_halt_probe(probe_root, epoch);
     } else {
         invalidate_clean_halt_probe_cache();
     }
@@ -445,18 +441,45 @@ fn read_halt_from_disk(root: &Path) -> Option<HaltRecord> {
     }
 }
 
-fn probe_disk_halt_outside_lock() -> Option<(PathBuf, u64, Option<HaltRecord>)> {
+fn should_bypass_clean_halt_ttl(op: &str, target: &str) -> bool {
+    if is_destructive_op(op) {
+        return true;
+    }
+    let root = active_gate_project_root();
+    let effective = relative_to_root(root.as_deref(), target);
+    protected_prefix(&effective) || is_audit_surface(&effective)
+}
+
+fn probe_disk_halt_outside_lock(
+    bypass_clean_ttl: bool,
+) -> Option<(PathBuf, u64, Option<HaltRecord>)> {
     if HALTED_HINT.load(Ordering::Acquire) {
         return None;
     }
     let epoch = HALT_EPOCH.load(Ordering::Acquire);
     let root = active_gate_project_root()?;
-    if has_fresh_clean_halt_probe(&root, epoch) {
+    if !bypass_clean_ttl && has_fresh_clean_halt_probe(&root, epoch) {
         return None;
+    }
+    if bypass_clean_ttl {
+        let path = halt_path(&root);
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if HALT_EPOCH.load(Ordering::Acquire) == epoch {
+                    record_clean_halt_probe(root, epoch);
+                }
+                return None;
+            }
+            Ok(_) | Err(_) => {
+                // 熔断文件存在或遇到任意 I/O 异常时立刻走完整 fail-closed 读盘解析。
+            }
+        }
     }
     let rec = read_halt_from_disk(&root);
     if rec.is_none() && HALT_EPOCH.load(Ordering::Acquire) == epoch {
         record_clean_halt_probe(root.clone(), epoch);
+    } else if rec.is_some() {
+        invalidate_clean_halt_probe_cache();
     }
     Some((root, epoch, rec))
 }
@@ -716,7 +739,7 @@ fn evaluate_gate_locked(
 /// 唯一强制拦截入口；调用方必须在真实副作用之前检查 [`GateOutcome::may_proceed`]。
 pub fn gate_authorize(op: &str, target: &str, actor: GateActor) -> GateOutcome {
     let now = now_ms();
-    let disk_probe = probe_disk_halt_outside_lock();
+    let disk_probe = probe_disk_halt_outside_lock(should_bypass_clean_halt_ttl(op, target));
     let (root, audits, halt_persist, result) = {
         let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
         apply_disk_halt_probe(&mut g, disk_probe);
@@ -786,7 +809,7 @@ pub(crate) fn gate_authorize_rollback_delete(
     expected_sha256: &[u8; 32],
 ) -> GateOutcome {
     let now = now_ms();
-    let disk_probe = probe_disk_halt_outside_lock();
+    let disk_probe = probe_disk_halt_outside_lock(true);
     let (root, audits, early_outcome) = {
         let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
         apply_disk_halt_probe(&mut g, disk_probe);
@@ -860,7 +883,7 @@ pub(crate) fn gate_authorize_rollback_delete(
 
 pub fn classify_impl(op: &str, target: &str, actor: GateActor) -> GateOutcome {
     let now = now_ms();
-    let disk_probe = probe_disk_halt_outside_lock();
+    let disk_probe = probe_disk_halt_outside_lock(should_bypass_clean_halt_ttl(op, target));
     let (root, audits, result) = {
         let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
         apply_disk_halt_probe(&mut g, disk_probe);
@@ -905,7 +928,7 @@ pub fn pending_impl() -> Vec<PendingGate> {
 }
 
 pub fn loop_state_impl() -> LoopState {
-    let disk_probe = probe_disk_halt_outside_lock();
+    let disk_probe = probe_disk_halt_outside_lock(true);
     let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
     apply_disk_halt_probe(&mut g, disk_probe);
     match g.halt.clone() {
@@ -923,6 +946,91 @@ pub fn loop_state_impl() -> LoopState {
     }
 }
 
+fn resume_after_halt_impl(
+    request_id: &str,
+    now: u64,
+    disk_probe: Option<(PathBuf, u64, Option<HaltRecord>)>,
+) -> Result<GateOutcome, String> {
+    // 先在锁内验证熔断态与 request_id 并推进 HALT_EPOCH 阻断在途旧 epoch 的 persist_halt_to_disk 回写，
+    // 同时保持内存熔断态（fail-closed）直至磁盘标记确认清除。
+    let (root, pre_audits, halt_to_clear) = {
+        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        apply_disk_halt_probe(&mut g, disk_probe);
+        let mut audits = Vec::new();
+        let _ = sweep_timeouts(&mut g, now, &mut audits);
+        let root = g.root.clone();
+        let Some(halt) = g.halt.clone() else {
+            drop(g);
+            append_audit_batch(root.as_deref(), &audits);
+            return Err("no halted loop to resume".to_string());
+        };
+        if halt.request_id != request_id {
+            drop(g);
+            append_audit_batch(root.as_deref(), &audits);
+            return Err(format!(
+                "halt request id mismatch: expected {}",
+                halt.request_id
+            ));
+        }
+        HALT_EPOCH.fetch_add(1, Ordering::AcqRel);
+        (root, audits, halt)
+    };
+    append_audit_batch(root.as_deref(), &pre_audits);
+
+    if let Some(root_dir) = root.as_deref() {
+        let _io_guard = HALT_FILE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let path = halt_path(root_dir);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                invalidate_clean_halt_probe_cache();
+                return Err(format!(
+                    "failed to remove gate-halt.json at {} (halt preserved fail-closed): {e}",
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    let cleared_root = {
+        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(current_halt) = g.halt.as_ref() else {
+            return Err("no halted loop to resume".to_string());
+        };
+        if current_halt.request_id != request_id {
+            return Err(format!(
+                "halt request id mismatch: expected {}",
+                current_halt.request_id
+            ));
+        }
+        g.halt = None;
+        g.events.clear();
+        HALTED_HINT.store(false, Ordering::Release);
+        HALT_EPOCH.fetch_add(1, Ordering::AcqRel);
+        g.root.clone()
+    };
+    invalidate_clean_halt_probe_cache();
+
+    let rec = GateAuditRecord {
+        ts: now,
+        op: "resumeAfterHalt".to_string(),
+        target: halt_to_clear.fingerprint,
+        class: RebuildClass::Irreversible,
+        hit_criteria: vec!["loop_halted".to_string()],
+        decision: Decision::ResumeAfterHalt,
+        actor: GateActor::User,
+    };
+    append_audit(cleared_root.as_deref(), &rec);
+    Ok(outcome(
+        Decision::ResumeAfterHalt,
+        RebuildClass::Irreversible,
+        vec!["loop_halted".to_string()],
+        Some(halt_to_clear.request_id),
+        "halt cleared by human",
+    ))
+}
+
 /// 人工裁决：确认放行、拒绝、或解除熔断。
 pub fn resolve_impl(
     request_id: &str,
@@ -930,75 +1038,11 @@ pub fn resolve_impl(
     note: &str,
 ) -> Result<GateOutcome, String> {
     let now = now_ms();
-    let disk_probe = probe_disk_halt_outside_lock();
+    let disk_probe = probe_disk_halt_outside_lock(true);
 
     if decision == Decision::ResumeAfterHalt {
         let _ = note;
-        // 先在锁内验证熔断态与 request_id，但保持内存熔断态（fail-closed）直至磁盘标记清除完成。
-        let (root, pre_audits, halt_to_clear) = {
-            let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-            apply_disk_halt_probe(&mut g, disk_probe);
-            let mut audits = Vec::new();
-            let _ = sweep_timeouts(&mut g, now, &mut audits);
-            let root = g.root.clone();
-            let Some(halt) = g.halt.clone() else {
-                drop(g);
-                append_audit_batch(root.as_deref(), &audits);
-                return Err("no halted loop to resume".to_string());
-            };
-            if halt.request_id != request_id {
-                drop(g);
-                append_audit_batch(root.as_deref(), &audits);
-                return Err(format!(
-                    "halt request id mismatch: expected {}",
-                    halt.request_id
-                ));
-            }
-            (root, audits, halt)
-        };
-        append_audit_batch(root.as_deref(), &pre_audits);
-
-        if let Some(root_dir) = root.as_deref() {
-            let _io_guard = HALT_FILE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = std::fs::remove_file(halt_path(root_dir));
-        }
-
-        let cleared_root = {
-            let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-            let Some(current_halt) = g.halt.as_ref() else {
-                return Err("no halted loop to resume".to_string());
-            };
-            if current_halt.request_id != request_id {
-                return Err(format!(
-                    "halt request id mismatch: expected {}",
-                    current_halt.request_id
-                ));
-            }
-            g.halt = None;
-            g.events.clear();
-            HALTED_HINT.store(false, Ordering::Release);
-            HALT_EPOCH.fetch_add(1, Ordering::AcqRel);
-            g.root.clone()
-        };
-        invalidate_clean_halt_probe_cache();
-
-        let rec = GateAuditRecord {
-            ts: now,
-            op: "resumeAfterHalt".to_string(),
-            target: halt_to_clear.fingerprint,
-            class: RebuildClass::Irreversible,
-            hit_criteria: vec!["loop_halted".to_string()],
-            decision: Decision::ResumeAfterHalt,
-            actor: GateActor::User,
-        };
-        append_audit(cleared_root.as_deref(), &rec);
-        return Ok(outcome(
-            Decision::ResumeAfterHalt,
-            RebuildClass::Irreversible,
-            vec!["loop_halted".to_string()],
-            Some(halt_to_clear.request_id),
-            "halt cleared by human",
-        ));
+        return resume_after_halt_impl(request_id, now, disk_probe);
     }
 
     let (root, audits, result) = {
@@ -1075,22 +1119,6 @@ pub fn resolve_impl(
     result
 }
 
-#[cfg(test)]
-pub fn __reset_state_for_test() {
-    let root = active_gate_project_root();
-    let disk_halt = root.as_deref().and_then(read_halt_from_disk);
-    {
-        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-        let preserved_root = g.root.clone();
-        *g = GateState::empty();
-        g.root = preserved_root;
-        g.halt = disk_halt;
-        HALTED_HINT.store(g.halt.is_some(), Ordering::Release);
-        HALT_EPOCH.fetch_add(1, Ordering::AcqRel);
-    }
-    invalidate_clean_halt_probe_cache();
-}
-
 // ---------------------------------------------------------------------------
 // Tauri 命令
 // ---------------------------------------------------------------------------
@@ -1150,6 +1178,24 @@ pub async fn confirm_gate_loop_state() -> Result<LoopState, String> {
             .map_err(|e| format!("confirm_gate_loop_state blocking task failed: {e}"))
     })
     .await
+}
+
+#[cfg(test)]
+pub fn __reset_state_for_test() {
+    let root = active_gate_project_root();
+    let disk_halt = root.as_deref().and_then(read_halt_from_disk);
+    {
+        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let preserved_root = g.root.clone();
+        let preserved_root_canon = g.root_canon.clone();
+        *g = GateState::empty();
+        g.root = preserved_root;
+        g.root_canon = preserved_root_canon;
+        g.halt = disk_halt;
+        HALTED_HINT.store(g.halt.is_some(), Ordering::Release);
+        HALT_EPOCH.fetch_add(1, Ordering::AcqRel);
+    }
+    invalidate_clean_halt_probe_cache();
 }
 
 #[cfg(test)]
@@ -2172,5 +2218,191 @@ mod tests {
         let epoch_b = HALT_EPOCH.load(Ordering::Acquire);
         assert!(!has_fresh_clean_halt_probe(&tree_b.root, epoch_b));
         assert!(loop_state_impl().halted);
+        resolve_impl("halt-cache-b", Decision::ResumeAfterHalt, "test cleanup").unwrap();
+    }
+
+    #[test]
+    fn strict_halt_probe_detects_external_halt_within_clean_ttl_for_high_risk_calls() {
+        let _serial = serial();
+        let tree = use_tree("rev003-strict-probe");
+        let epoch = HALT_EPOCH.load(Ordering::Acquire);
+        record_clean_halt_probe(tree.root.clone(), epoch);
+        assert!(has_fresh_clean_halt_probe(&tree.root, epoch));
+
+        let write_external_halt = |req_id: &str| {
+            let rec = HaltRecord {
+                fingerprint: "deletefile|external.md".to_string(),
+                request_id: req_id.to_string(),
+                count: LOOP_THRESHOLD,
+                ts: now_ms(),
+                reason: "externally written halt".to_string(),
+            };
+            std::fs::write(halt_path(&tree.root), serde_json::to_string(&rec).unwrap()).unwrap();
+        };
+
+        // 1) loop_state_impl 在 <2s 干净缓存窗口内必须立即发现外部写入的 gate-halt.json。
+        write_external_halt("halt-ext-loop");
+        let st = loop_state_impl();
+        assert!(
+            st.halted,
+            "loop_state_impl 必须绕过 2s TTL 立即发现外部熔断"
+        );
+        assert_eq!(st.halt_request_id.as_deref(), Some("halt-ext-loop"));
+        resolve_impl("halt-ext-loop", Decision::ResumeAfterHalt, "cleanup").unwrap();
+
+        // 2) 破坏性操作在 <2s 干净缓存窗口内必须立即阻断。
+        let epoch = HALT_EPOCH.load(Ordering::Acquire);
+        record_clean_halt_probe(tree.root.clone(), epoch);
+        write_external_halt("halt-ext-destructive");
+        let destructive = gate_authorize("deleteFile", "notes/a.md", GateActor::Agent);
+        assert_eq!(destructive.decision, Decision::Denied);
+        assert_eq!(
+            destructive.request_id.as_deref(),
+            Some("halt-ext-destructive")
+        );
+        resolve_impl("halt-ext-destructive", Decision::ResumeAfterHalt, "cleanup").unwrap();
+
+        // 3) 受保护区写入在 <2s 干净缓存窗口内也必须绕过 TTL 立即发现损坏/外部熔断文件。
+        let epoch = HALT_EPOCH.load(Ordering::Acquire);
+        record_clean_halt_probe(tree.root.clone(), epoch);
+        std::fs::write(halt_path(&tree.root), "{corrupt-json").unwrap();
+        let protected_write = gate_authorize("writeFile", "QM/chapters/ch-1.md", GateActor::User);
+        assert_eq!(protected_write.decision, Decision::Denied);
+        assert_eq!(
+            protected_write.request_id.as_deref(),
+            Some("halt-disk-corrupt")
+        );
+        resolve_impl("halt-disk-corrupt", Decision::ResumeAfterHalt, "cleanup").unwrap();
+
+        // 4) gate_authorize_rollback_delete 即使持有有效回滚凭据也必须在 <2s 内立即拦截外部熔断。
+        let digest = [0x5Au8; 32];
+        register_creation_rollback_ticket("rev003-rb-key", digest);
+        let epoch = HALT_EPOCH.load(Ordering::Acquire);
+        record_clean_halt_probe(tree.root.clone(), epoch);
+        write_external_halt("halt-ext-rollback");
+        let rb = gate_authorize_rollback_delete("QM/chapters/new.md", "rev003-rb-key", &digest);
+        assert_eq!(rb.decision, Decision::Denied);
+        assert_eq!(rb.request_id.as_deref(), Some("halt-ext-rollback"));
+        resolve_impl("halt-ext-rollback", Decision::ResumeAfterHalt, "cleanup").unwrap();
+    }
+
+    #[test]
+    fn resume_after_halt_blocks_stale_persist_resurrection_and_fails_closed_on_remove_error() {
+        let _serial = serial();
+        let tree = use_tree("rev004-resume");
+
+        // 1) 触发熔断并捕获旧 epoch；ResumeAfterHalt 推进 epoch 后，旧 epoch 的 persist_halt_to_disk 不得复活文件。
+        assert!(!detect_tool_loop("deletefile|x.md", now_ms()));
+        assert!(!detect_tool_loop("deletefile|x.md", now_ms()));
+        assert!(detect_tool_loop("deletefile|x.md", now_ms()));
+        let stale_epoch = HALT_EPOCH.load(Ordering::Acquire);
+        let halt_req_id = loop_state_impl()
+            .halt_request_id
+            .expect("halt request id must exist");
+        let stale_rec = HaltRecord {
+            fingerprint: "deletefile|x.md".to_string(),
+            request_id: halt_req_id.clone(),
+            count: LOOP_THRESHOLD,
+            ts: now_ms(),
+            reason: "stale persist attempt".to_string(),
+        };
+
+        resolve_impl(&halt_req_id, Decision::ResumeAfterHalt, "human resume").unwrap();
+        assert!(!loop_state_impl().halted);
+        assert!(!halt_path(&tree.root).exists());
+
+        // 模拟并发迟到的旧 epoch persist_halt_to_disk：必须被已推进的 HALT_EPOCH 拦截。
+        persist_halt_to_disk(&tree.root, &stale_rec, stale_epoch);
+        assert!(
+            !halt_path(&tree.root).exists(),
+            "旧 epoch 的 persist_halt_to_disk 不得复活已解除的 gate-halt.json"
+        );
+        assert!(!loop_state_impl().halted);
+
+        // 2) 磁盘删除失败（以同名目录模拟不可 remove_file）时必须返回 Err 且保持 fail-closed 熔断态。
+        let hp = halt_path(&tree.root);
+        std::fs::create_dir_all(&hp).unwrap();
+        let st = loop_state_impl();
+        assert!(st.halted);
+        assert_eq!(st.halt_request_id.as_deref(), Some("halt-disk-corrupt"));
+
+        let err = resolve_impl("halt-disk-corrupt", Decision::ResumeAfterHalt, "try resume")
+            .expect_err("remove_file 失败时不得静默解除熔断");
+        assert!(err.contains("failed to remove gate-halt.json"), "{err}");
+        assert!(
+            loop_state_impl().halted,
+            "磁盘删除失败后内存熔断态必须 fail-closed 保留"
+        );
+        assert_eq!(
+            gate_authorize("deleteFile", "notes/fail-closed.md", GateActor::Agent).decision,
+            Decision::Denied
+        );
+
+        // 清理目录并解除熔断，确保测试收尾干净。
+        std::fs::remove_dir_all(&hp).unwrap();
+        resolve_impl("halt-disk-corrupt", Decision::ResumeAfterHalt, "cleanup").unwrap();
+        assert!(!loop_state_impl().halted);
+    }
+
+    #[test]
+    fn set_gate_project_root_preserves_halt_on_equivalent_spelling_and_clears_remote_creds_on_switch(
+    ) {
+        let _serial = serial();
+        let _vault_serial = crate::credential_vault::vault_test_serial();
+        let tree_a = use_tree("rev004-canon-a");
+        let tree_b = TempTree::new("rev004-canon-b");
+
+        let srv_id = format!("gate-switch-srv-{}", now_ms());
+        crate::mcp_remote_http::update_cached_remote_credential(
+            &srv_id,
+            Some(crate::mcp_remote_http::ZeroizingString::new(
+                "tok-project-a".to_string(),
+            )),
+        );
+
+        assert!(!detect_tool_loop("deletefile|keep.md", now_ms()));
+        assert!(!detect_tool_loop("deletefile|keep.md", now_ms()));
+        assert!(detect_tool_loop("deletefile|keep.md", now_ms()));
+        let epoch_before = HALT_EPOCH.load(Ordering::Acquire);
+        let req_before = loop_state_impl().halt_request_id.expect("halted");
+
+        // 构造指向同一物理目录的等价路径写法（Windows 大小写/正斜杠/末尾 `.`）。
+        #[cfg(windows)]
+        let equivalent = PathBuf::from(
+            tree_a
+                .root
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_uppercase(),
+        )
+        .join(".");
+        #[cfg(not(windows))]
+        let equivalent = tree_a.root.join(".");
+
+        set_gate_project_root(equivalent);
+        assert_eq!(
+            HALT_EPOCH.load(Ordering::Acquire),
+            epoch_before,
+            "同一规范目录的等价写法不得推进 HALT_EPOCH"
+        );
+        let st_same = loop_state_impl();
+        assert!(st_same.halted, "同一规范目录的等价写法不得清空熔断态");
+        assert_eq!(
+            st_same.halt_request_id.as_deref(),
+            Some(req_before.as_str())
+        );
+        assert!(
+            crate::mcp_remote_http::get_cached_remote_credential(&srv_id).is_some(),
+            "未切换项目根时不得清空远程凭据缓存"
+        );
+
+        // 真正切换到不同项目根 B：必须推进 HALT_EPOCH、重置熔断态并清空远程凭据缓存。
+        set_gate_project_root(tree_b.root.clone());
+        assert_ne!(HALT_EPOCH.load(Ordering::Acquire), epoch_before);
+        assert!(!loop_state_impl().halted);
+        assert!(
+            crate::mcp_remote_http::get_cached_remote_credential(&srv_id).is_none(),
+            "切换不同项目根时必须清空远程凭据缓存"
+        );
     }
 }

@@ -435,7 +435,8 @@ pub(super) fn direct_write_with_audit(
         )));
     }
 
-    // 目标写入与回读校验完成后立即释放全局 FILE_MUTATION_LOCK；后续快照裁剪由独立锁串行化。
+    // 目标写入与回读校验完成后立即释放全局 FILE_MUTATION_LOCK；
+    // 快照生命周期遵循严格锁序 FILE_MUTATION_LOCK -> SNAPSHOT_PRUNE_LOCK（读锁用于 create/restore/list，写锁用于 prune）。
     drop(_mutation);
 
     // 先留下回滚所需的审计身份，再尝试维护；清理失败不能丢掉已提交写入的记录。

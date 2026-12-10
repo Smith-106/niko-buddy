@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::agent_gate::{
@@ -853,6 +853,42 @@ pub(crate) fn append_audit_batch(root: Option<&Path>, recs: &[GateAuditRecord]) 
     }
 
     write_audit_payload_sync(root, &payload);
+}
+
+/// 活动项目根路径缓存（原始路径 + 去 `\\?\` 规范化路径），与 `GATE` 锁分离，消除高频读路径争抢。
+#[derive(Debug, Clone)]
+pub(crate) struct ActiveRootCache {
+    pub(crate) raw: Arc<PathBuf>,
+    pub(crate) stripped_canon: Arc<PathBuf>,
+    pub(crate) canon_resolved: bool,
+}
+
+pub(crate) fn build_active_root_cache(dir: &Path) -> ActiveRootCache {
+    let raw = Arc::new(dir.to_path_buf());
+    let normalized = strip_trailing_entry_traversal(dir);
+    let (canon, canon_resolved) = match std::fs::canonicalize(&normalized) {
+        Ok(path) => (path, true),
+        Err(_) => (normalized, false),
+    };
+    let stripped = crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&canon);
+    let stripped_canon = Arc::new(strip_trailing_entry_traversal(&stripped));
+    ActiveRootCache {
+        raw,
+        stripped_canon,
+        canon_resolved,
+    }
+}
+
+pub(crate) fn same_canonical_root(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
 }
 
 pub(crate) fn outcome(

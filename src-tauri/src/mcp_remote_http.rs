@@ -17,16 +17,17 @@ const PINNED_CLIENT_CACHE_TTL: Duration = Duration::from_secs(45);
 const PINNED_CLIENT_CACHE_MAX_ENTRIES: usize = 32;
 const PINNED_CLIENT_PROXY_SIGNATURE: &str = "no_proxy";
 const REMOTE_CREDENTIAL_CACHE_MAX_ENTRIES: usize = 64;
+const REMOTE_CREDENTIAL_CACHE_TTL: Duration = Duration::from_secs(300);
 
 /// 内存凭据安全包装：释放时以 `write_volatile` 清零明文字节并插入内存屏障。
-struct ZeroizingString(String);
+pub(crate) struct ZeroizingString(String);
 
 impl ZeroizingString {
-    fn new(value: String) -> Self {
+    pub(crate) fn new(value: String) -> Self {
         Self(value)
     }
 
-    fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -57,22 +58,49 @@ impl Drop for ZeroizingString {
     }
 }
 
-static REMOTE_CREDENTIAL_CACHE: OnceLock<Mutex<HashMap<String, Option<ZeroizingString>>>> =
+struct CachedRemoteCredential {
+    token: Option<ZeroizingString>,
+    cached_at: Instant,
+}
+
+static REMOTE_CREDENTIAL_CACHE: OnceLock<Mutex<HashMap<String, CachedRemoteCredential>>> =
     OnceLock::new();
 
-fn remote_credential_cache() -> &'static Mutex<HashMap<String, Option<ZeroizingString>>> {
+fn remote_credential_cache() -> &'static Mutex<HashMap<String, CachedRemoteCredential>> {
     REMOTE_CREDENTIAL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn get_cached_remote_credential(server_id: &str) -> Option<Option<ZeroizingString>> {
-    let key = server_id.trim();
-    let guard = remote_credential_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    guard.get(key).cloned()
+fn is_credential_entry_fresh(cached_at: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(cached_at) < REMOTE_CREDENTIAL_CACHE_TTL
 }
 
-pub(crate) fn update_cached_remote_credential(server_id: &str, token: Option<String>) {
+fn get_cached_remote_credential_at(
+    server_id: &str,
+    now: Instant,
+) -> Option<Option<ZeroizingString>> {
+    let key = server_id.trim();
+    let mut guard = remote_credential_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let expired = guard
+        .get(key)
+        .is_some_and(|entry| !is_credential_entry_fresh(entry.cached_at, now));
+    if expired {
+        guard.remove(key);
+        return None;
+    }
+    guard.get(key).map(|entry| entry.token.clone())
+}
+
+pub(crate) fn get_cached_remote_credential(server_id: &str) -> Option<Option<ZeroizingString>> {
+    get_cached_remote_credential_at(server_id, Instant::now())
+}
+
+fn update_cached_remote_credential_at(
+    server_id: &str,
+    token: Option<ZeroizingString>,
+    now: Instant,
+) {
     let key = server_id.trim().to_string();
     if key.is_empty() {
         return;
@@ -80,12 +108,27 @@ pub(crate) fn update_cached_remote_credential(server_id: &str, token: Option<Str
     let mut guard = remote_credential_cache()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    guard.retain(|_, entry| is_credential_entry_fresh(entry.cached_at, now));
     if guard.len() >= REMOTE_CREDENTIAL_CACHE_MAX_ENTRIES && !guard.contains_key(&key) {
-        if let Some(victim) = guard.keys().next().cloned() {
+        if let Some(victim) = guard
+            .iter()
+            .min_by_key(|(_, entry)| entry.cached_at)
+            .map(|(k, _)| k.clone())
+        {
             guard.remove(&victim);
         }
     }
-    guard.insert(key, token.map(ZeroizingString::new));
+    guard.insert(
+        key,
+        CachedRemoteCredential {
+            token,
+            cached_at: now,
+        },
+    );
+}
+
+pub(crate) fn update_cached_remote_credential(server_id: &str, token: Option<ZeroizingString>) {
+    update_cached_remote_credential_at(server_id, token, Instant::now());
 }
 
 pub(crate) fn evict_cached_remote_credential(server_id: &str) {
@@ -321,9 +364,10 @@ async fn read_vault_token(server_id: &str) -> Result<Option<ZeroizingString>, Mc
         tokio::task::spawn_blocking(move || crate::credential_vault::vault_get_secret(cred_key))
             .await
             .map_err(|e| McpError::Vault(format!("vault read task join error: {e}")))?
-            .map_err(McpError::Vault)?;
+            .map_err(McpError::Vault)?
+            .map(ZeroizingString::new);
     update_cached_remote_credential(server_id, fetched.clone());
-    Ok(fetched.map(ZeroizingString::new))
+    Ok(fetched)
 }
 
 async fn read_vault_token_no_populate(
@@ -987,7 +1031,10 @@ mod tests {
         assert!(!format!("{z:?}").contains("super-secret-token"));
         drop(z);
 
-        update_cached_remote_credential(&server_id, Some("tok-1".to_string()));
+        update_cached_remote_credential(
+            &server_id,
+            Some(ZeroizingString::new("tok-1".to_string())),
+        );
         assert_eq!(
             get_cached_remote_credential(&server_id)
                 .flatten()
@@ -1006,8 +1053,49 @@ mod tests {
         evict_cached_remote_credential(&server_id);
         assert!(get_cached_remote_credential(&server_id).is_none());
 
-        update_cached_remote_credential(&server_id, Some("tok-2".to_string()));
+        update_cached_remote_credential(
+            &server_id,
+            Some(ZeroizingString::new("tok-2".to_string())),
+        );
         clear_remote_credential_cache();
         assert!(get_cached_remote_credential(&server_id).is_none());
+
+        // TTL（5 分钟）过期淘汰：读路径与插入路径均自动清除过期凭据。
+        let t0 = Instant::now();
+        let expired_srv = format!("test-cred-exp-{}", uuid::Uuid::new_v4().simple());
+        let expired_srv2 = format!("test-cred-exp2-{}", uuid::Uuid::new_v4().simple());
+        let fresh_srv = format!("test-cred-fresh-{}", uuid::Uuid::new_v4().simple());
+        update_cached_remote_credential_at(
+            &expired_srv,
+            Some(ZeroizingString::new("tok-exp-1".to_string())),
+            t0,
+        );
+        update_cached_remote_credential_at(
+            &expired_srv2,
+            Some(ZeroizingString::new("tok-exp-2".to_string())),
+            t0,
+        );
+        let t_before = t0 + REMOTE_CREDENTIAL_CACHE_TTL - Duration::from_secs(1);
+        assert!(get_cached_remote_credential_at(&expired_srv, t_before).is_some());
+        let t_after = t0 + REMOTE_CREDENTIAL_CACHE_TTL;
+        assert!(
+            get_cached_remote_credential_at(&expired_srv, t_after).is_none(),
+            "超过 5 分钟 TTL 后读取必须视作未命中并淘汰"
+        );
+        // 另一过期项在后续插入时也被同步淘汰。
+        update_cached_remote_credential_at(
+            &fresh_srv,
+            Some(ZeroizingString::new("tok-fresh".to_string())),
+            t_after,
+        );
+        {
+            let guard = remote_credential_cache()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            assert!(!guard.contains_key(&expired_srv));
+            assert!(!guard.contains_key(&expired_srv2));
+            assert!(guard.contains_key(&fresh_srv));
+        }
+        clear_remote_credential_cache();
     }
 }

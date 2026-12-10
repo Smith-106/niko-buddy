@@ -1,5 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { runLifecycleFlushes } from "@/lib/lifecycle-flush"
 import {
+  MAX_POOLED_CONNECTORS,
   RealMcpConnector,
   acquirePooledMcpConnector,
   closeAllPooledMcpConnectors,
@@ -1099,5 +1101,284 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
     onNotify?.({ method: "notifications/tools/list_changed" })
     await vi.waitFor(() => expect(listRound).toBe(2))
     expect((await connector.listRemoteTools("graph")).map((t) => t.name)).toEqual(["tool_v2"])
+  })
+
+  it("REV-010: normalizePoolProjectPath 剥离 Windows verbatim 前缀并忽略盘符/UNC 大小写，精确按项目驱逐", async () => {
+    try {
+      const leaseVerbatim = acquirePooledMcpConnector(config, {
+        projectPath: "\\\\?\\D:\\ProjA\\",
+        idleTtlMs: 60_000,
+      })
+      const leaseLower = acquirePooledMcpConnector(config, {
+        projectPath: "d:/proja",
+        idleTtlMs: 60_000,
+      })
+      const leaseUncVerbatim = acquirePooledMcpConnector(config, {
+        projectPath: "//?/UNC/Server/Share/ProjC/",
+        idleTtlMs: 60_000,
+      })
+      const leaseUncLower = acquirePooledMcpConnector(config, {
+        projectPath: "\\\\server\\share\\projc",
+        idleTtlMs: 60_000,
+      })
+      const leasePosixUpper = acquirePooledMcpConnector(config, {
+        projectPath: "/Proj/Alpha",
+        idleTtlMs: 60_000,
+      })
+      const leasePosixLower = acquirePooledMcpConnector(config, {
+        projectPath: "/Proj/alpha",
+        idleTtlMs: 60_000,
+      })
+
+      expect(leaseVerbatim.connector).toBe(leaseLower.connector)
+      expect(leaseUncVerbatim.connector).toBe(leaseUncLower.connector)
+      // POSIX 路径保留大小写敏感语义
+      expect(leasePosixUpper.connector).not.toBe(leasePosixLower.connector)
+
+      await leaseVerbatim.connector.ensureConnected("graph")
+      await leaseUncVerbatim.connector.ensureConnected("graph")
+      await leasePosixUpper.connector.ensureConnected("graph")
+
+      // 大小写不同的 D:/ProjA 应可靠驱逐 \\?\D:\ProjA\ / d:/proja
+      await closeAllPooledMcpConnectors("D:/ProjA")
+      expect(clientMocks.close).toHaveBeenCalledTimes(1)
+      const leaseAfterEvictA = acquirePooledMcpConnector(config, {
+        projectPath: "d:/proja",
+        idleTtlMs: 60_000,
+      })
+      expect(leaseAfterEvictA.connector).not.toBe(leaseVerbatim.connector)
+
+      // UNC 路径跨大小写驱逐
+      await closeAllPooledMcpConnectors("//Server/Share/ProjC")
+      expect(clientMocks.close).toHaveBeenCalledTimes(2)
+      const leaseAfterEvictUnc = acquirePooledMcpConnector(config, {
+        projectPath: "//?/unc/server/share/projc",
+        idleTtlMs: 60_000,
+      })
+      expect(leaseAfterEvictUnc.connector).not.toBe(leaseUncVerbatim.connector)
+
+      leaseVerbatim.release()
+      leaseLower.release()
+      leaseUncVerbatim.release()
+      leaseUncLower.release()
+      leasePosixUpper.release()
+      leasePosixLower.release()
+      leaseAfterEvictA.release()
+      leaseAfterEvictUnc.release()
+    } finally {
+      await closeAllPooledMcpConnectors()
+    }
+  })
+
+  it("REV-010: 连接池容量上限 MAX_POOLED_CONNECTORS=8 触发 LRU 空闲驱逐，且绝不驱逐活跃租约", async () => {
+    try {
+      expect(MAX_POOLED_CONNECTORS).toBe(8)
+      const leases = []
+      for (let i = 0; i < MAX_POOLED_CONNECTORS; i += 1) {
+        const lease = acquirePooledMcpConnector(config, {
+          projectPath: `D:/PoolProj-${i}`,
+          idleTtlMs: 60_000,
+        })
+        await lease.connector.ensureConnected("graph")
+        leases.push(lease)
+      }
+
+      // 全部释放（0 最早空闲，1 次早空闲 ... 7 最晚空闲）
+      for (const lease of leases) {
+        lease.release()
+      }
+
+      // 重新触碰并释放 0，使其成为最近空闲；此时 1 为最旧空闲（LRU）
+      const touch0 = acquirePooledMcpConnector(config, {
+        projectPath: "D:/PoolProj-0",
+        idleTtlMs: 60_000,
+      })
+      expect(touch0.connector).toBe(leases[0]?.connector)
+      touch0.release()
+
+      // 插入第 9 个项目：仅驱逐最旧空闲项 PoolProj-1 并关闭其连接
+      const lease8 = acquirePooledMcpConnector(config, {
+        projectPath: "D:/PoolProj-8",
+        idleTtlMs: 60_000,
+      })
+      await Promise.resolve()
+      expect(clientMocks.close).toHaveBeenCalledTimes(1)
+
+      // PoolProj-0 仍保留在池中，PoolProj-1 已被驱逐并需新建连接器
+      const check0 = acquirePooledMcpConnector(config, {
+        projectPath: "D:/PoolProj-0",
+        idleTtlMs: 60_000,
+      })
+      expect(check0.connector).toBe(leases[0]?.connector)
+      check0.release()
+
+      // 保持 PoolProj-2 活跃（refCount > 0），验证超限时跳过活跃项驱逐下一个空闲项 PoolProj-3
+      const hold2 = acquirePooledMcpConnector(config, {
+        projectPath: "D:/PoolProj-2",
+        idleTtlMs: 60_000,
+      })
+      expect(hold2.connector).toBe(leases[2]?.connector)
+
+      const lease1Reborn = acquirePooledMcpConnector(config, {
+        projectPath: "D:/PoolProj-1",
+        idleTtlMs: 60_000,
+      })
+      expect(lease1Reborn.connector).not.toBe(leases[1]?.connector)
+      await Promise.resolve()
+      expect(clientMocks.close).toHaveBeenCalledTimes(2)
+
+      // PoolProj-2 因活跃保留，PoolProj-3 已被驱逐
+      const check2 = acquirePooledMcpConnector(config, {
+        projectPath: "D:/PoolProj-2",
+        idleTtlMs: 60_000,
+      })
+      expect(check2.connector).toBe(leases[2]?.connector)
+      check2.release()
+      hold2.release()
+      lease8.release()
+      lease1Reborn.release()
+    } finally {
+      await closeAllPooledMcpConnectors()
+    }
+  })
+
+  it("REV-010: buildConnectorPoolKey 忽略 skipToolsListOnConnect，同项目同服务共享连接器并按需懒加载工具", async () => {
+    try {
+      clientMocks.call.mockImplementation(async (method: string) => {
+        if (method === "initialize") return {}
+        if (method === "tools/call") return { content: [{ type: "text", text: "shared-ok" }] }
+        if (method === "tools/list") return { tools: [{ name: "lazy_tool" }] }
+        return {}
+      })
+
+      const leaseSkip = acquirePooledMcpConnector(config, {
+        projectPath: "D:/ProjSharedKey",
+        idleTtlMs: 60_000,
+        skipToolsListOnConnect: true,
+      })
+      const leaseFetch = acquirePooledMcpConnector(config, {
+        projectPath: "D:/ProjSharedKey",
+        idleTtlMs: 60_000,
+        skipToolsListOnConnect: false,
+      })
+
+      expect(leaseFetch.connector).toBe(leaseSkip.connector)
+
+      // 首次 call 跳过 tools/list
+      const callRes = await leaseSkip.connector.call(
+        { serverId: "graph", serverName: "图谱 MCP", toolName: "query_graph", nikoBuddyToolName: "mcp_graph_query_graph" },
+        {},
+      )
+      expect(callRes.status).toBe("ok")
+      expect(clientMocks.call.mock.calls.map(([m]) => m)).toEqual(["initialize", "tools/call"])
+
+      // 通过共享连接器按需 listRemoteTools 懒加载工具
+      const tools = await leaseFetch.connector.listRemoteTools("graph")
+      expect(tools.map((t) => t.name)).toEqual(["lazy_tool"])
+      expect(clientMocks.call.mock.calls.filter(([m]) => m === "tools/list")).toHaveLength(1)
+
+      leaseSkip.release()
+      leaseFetch.release()
+    } finally {
+      await closeAllPooledMcpConnectors()
+    }
+  })
+
+  it("REV-010: ensureEntryToolsLoaded 单飞去重（并发 listRemoteTools/ensureConnected 仅发一次 tools/list）且隔离单方中止", async () => {
+    let resolveList!: (v: unknown) => void
+    let listCalls = 0
+    clientMocks.call.mockImplementation((method: string, _params?: unknown, _timeout?: number, signal?: AbortSignal) => {
+      if (method === "initialize") return Promise.resolve({})
+      if (method === "tools/list") {
+        listCalls += 1
+        return new Promise((resolve, reject) => {
+          resolveList = resolve
+          if (signal) {
+            signal.addEventListener("abort", () => {
+              const err = new Error("aborted")
+              err.name = "AbortError"
+              reject(err)
+            }, { once: true })
+          }
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    const connector = new RealMcpConnector(config, { skipToolsListOnConnect: true })
+    await connector.ensureConnected("graph")
+    expect(listCalls).toBe(0)
+
+    const p1 = connector.listRemoteTools("graph")
+    const p2 = connector.listRemoteTools("graph")
+    const p3 = connector.ensureConnected("graph", undefined, { fetchTools: true })
+    expect(listCalls).toBe(1)
+
+    resolveList({ tools: [{ name: "dedup_tool" }] })
+    const [t1, t2] = await Promise.all([p1, p2, p3])
+    expect(t1.map((t) => t.name)).toEqual(["dedup_tool"])
+    expect(t2.map((t) => t.name)).toEqual(["dedup_tool"])
+    expect(listCalls).toBe(1)
+
+    // 单方 AbortSignal 中止隔离：调用方 A 中止不阻断未中止的调用方 B
+    let abortableCalls = 0
+    let resolveRetry!: (v: unknown) => void
+    clientMocks.call.mockImplementation((method: string, _params?: unknown, _timeout?: number, signal?: AbortSignal) => {
+      if (method === "initialize") return Promise.resolve({})
+      if (method === "tools/list") {
+        abortableCalls += 1
+        if (abortableCalls === 1) {
+          return new Promise((_resolve, reject) => {
+            signal?.addEventListener("abort", () => {
+              const err = new Error("aborted")
+              err.name = "AbortError"
+              reject(err)
+            }, { once: true })
+          })
+        }
+        return new Promise((resolve) => {
+          resolveRetry = resolve
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    const connector2 = new RealMcpConnector(config, { skipToolsListOnConnect: true })
+    await connector2.ensureConnected("graph")
+    const ac = new AbortController()
+    const callerA = connector2.ensureConnected("graph", ac.signal, { fetchTools: true })
+    const callerB = connector2.listRemoteTools("graph")
+    expect(abortableCalls).toBe(1)
+
+    ac.abort()
+    await expect(callerA).rejects.toMatchObject({ name: "AbortError" })
+    await vi.waitFor(() => expect(abortableCalls).toBe(2))
+    resolveRetry({ tools: [{ name: "recovered_tool" }] })
+    expect((await callerB).map((t) => t.name)).toEqual(["recovered_tool"])
+  })
+
+  it("REV-010: 应用退出触发 runLifecycleFlushes 时关闭所有池化 MCP 连接器", async () => {
+    try {
+      const lease = acquirePooledMcpConnector(config, {
+        projectPath: "D:/ProjFlushExit",
+        idleTtlMs: 60_000,
+      })
+      await lease.connector.ensureConnected("graph")
+
+      const flushRes = await runLifecycleFlushes()
+      expect(flushRes.failed).toBe(0)
+      expect(flushRes.timedOut).toBe(false)
+      expect(clientMocks.close).toHaveBeenCalledTimes(1)
+
+      const leaseAfterFlush = acquirePooledMcpConnector(config, {
+        projectPath: "D:/ProjFlushExit",
+        idleTtlMs: 60_000,
+      })
+      expect(leaseAfterFlush.connector).not.toBe(lease.connector)
+      lease.release()
+      leaseAfterFlush.release()
+    } finally {
+      await closeAllPooledMcpConnectors()
+    }
   })
 })

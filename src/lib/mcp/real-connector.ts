@@ -14,6 +14,7 @@ import {
 } from "./transport/json-rpc"
 import { TauriRemoteMcpTransport } from "./transport/remote"
 import { TauriStdioTransport } from "./transport/stdio"
+import { registerLifecycleFlush } from "@/lib/lifecycle-flush"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -22,6 +23,8 @@ export const DEFAULT_MCP_CALL_TIMEOUT_MS =
 
 const DEFAULT_TOOLS_LIST_TTL_MS = 5 * 60_000
 const DEFAULT_POOL_IDLE_TTL_MS = 5 * 60_000
+export const MAX_POOLED_CONNECTORS = 8
+const POOL_LIFECYCLE_FLUSH_ID = "mcp:pooled-connectors"
 
 export interface RealMcpConnectorOptions {
   projectPath?: string
@@ -129,18 +132,58 @@ export class RealMcpConnector {
     entry: ConnectedMcpServer,
     signal?: AbortSignal,
   ): Promise<void> {
+    if (signal?.aborted) {
+      const err = new Error(`MCP 服务“${serverId}”连接已取消`)
+      err.name = "AbortError"
+      throw err
+    }
+    let inflight = this.refreshingTools.get(serverId)
+    while (inflight) {
+      try {
+        await awaitPromiseWithAbort(inflight, serverId, signal)
+        return
+      } catch (err) {
+        // 若同飞 tools/list 因其他调用方 AbortSignal 中止，而当前调用方未中止且工具仍未加载，则接力重试。
+        if (
+          !signal?.aborted
+          && err instanceof Error
+          && err.name === "AbortError"
+          && this.clients.get(serverId) === entry
+          && !entry.toolsLoaded
+        ) {
+          inflight = this.refreshingTools.get(serverId)
+          continue
+        }
+        throw err
+      }
+    }
+    const currentBefore = this.clients.get(serverId)
+    if (currentBefore !== entry || currentBefore.toolsLoaded) {
+      return
+    }
     const server = this.findServer(serverId)
     const callTimeoutMs = server ? resolveServerTimeoutMs(server) : undefined
     const expectedGeneration = this.generation
-    const fetched = await (signal !== undefined
-      ? this.fetchTools(entry.client, callTimeoutMs, signal)
-      : this.fetchTools(entry.client, callTimeoutMs))
-    const current = this.clients.get(serverId)
-    if (this.generation === expectedGeneration && current && current.client === entry.client) {
-      current.remoteTools = fetched.tools
-      current.remoteToolsError = fetched.error
-      current.toolsLoaded = true
-      current.toolsFetchedAt = Date.now()
+    const runLoad = async () => {
+      const fetched = await (signal !== undefined
+        ? this.fetchTools(entry.client, callTimeoutMs, signal)
+        : this.fetchTools(entry.client, callTimeoutMs))
+      const current = this.clients.get(serverId)
+      if (this.generation === expectedGeneration && current && current.client === entry.client) {
+        current.remoteTools = fetched.tools
+        current.remoteToolsError = fetched.error
+        current.toolsLoaded = true
+        current.toolsFetchedAt = Date.now()
+      }
+    }
+    const task = runLoad()
+    this.refreshingTools.set(serverId, task)
+    try {
+      await task
+    } finally {
+      if (this.refreshingTools.get(serverId) === task) {
+        this.refreshingTools.delete(serverId)
+      }
     }
   }
 
@@ -595,6 +638,37 @@ function normalizeRemoteSchema(schema: unknown): McpJsonSchema | null {
   return normalizeMcpJsonSchema(schema)
 }
 
+function awaitPromiseWithAbort(
+  promise: Promise<void>,
+  serverId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!signal) return promise
+  if (signal.aborted) {
+    const err = new Error(`MCP 服务“${serverId}”连接已取消`)
+    err.name = "AbortError"
+    return Promise.reject(err)
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      const err = new Error(`MCP 服务“${serverId}”连接已取消`)
+      err.name = "AbortError"
+      reject(err)
+    }
+    signal.addEventListener("abort", onAbort, { once: true })
+    promise.then(
+      () => {
+        signal.removeEventListener("abort", onAbort)
+        resolve()
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(err)
+      },
+    )
+  })
+}
+
 export interface PooledMcpConnectorLease {
   connector: RealMcpConnector
   release(): void
@@ -605,22 +679,83 @@ interface PooledConnectorEntry {
   projectPath: string
   connector: RealMcpConnector
   refCount: number
+  idleSeq: number
   idleTtlMs: number
   idleTimer: ReturnType<typeof setTimeout> | null
   disposed: boolean
 }
 
 const pooledConnectors = new Map<string, PooledConnectorEntry>()
+let poolIdleSeq = 0
+let unregisterPoolLifecycleFlush: (() => void) | null = null
+
+function syncPoolLifecycleFlushRegistration(): void {
+  if (pooledConnectors.size > 0) {
+    unregisterPoolLifecycleFlush = registerLifecycleFlush(POOL_LIFECYCLE_FLUSH_ID, () =>
+      closeAllPooledMcpConnectors(),
+    )
+  } else if (unregisterPoolLifecycleFlush) {
+    const unregister = unregisterPoolLifecycleFlush
+    unregisterPoolLifecycleFlush = null
+    unregister()
+  }
+}
+
+function evictPooledEntry(entry: PooledConnectorEntry, logMessage: string): void {
+  if (entry.disposed) return
+  if (entry.idleTimer !== null) {
+    clearTimeout(entry.idleTimer)
+    entry.idleTimer = null
+  }
+  entry.disposed = true
+  if (pooledConnectors.get(entry.key) === entry) {
+    pooledConnectors.delete(entry.key)
+  }
+  syncPoolLifecycleFlushRegistration()
+  void entry.connector.closeAll().catch((err) => {
+    logger.warn("MCP", logMessage, {
+      projectPath: entry.projectPath,
+      error: toErrorMessage(err),
+    })
+  })
+}
+
+function evictOldestIdlePooledEntries(maxRemaining: number): void {
+  while (pooledConnectors.size > maxRemaining) {
+    let oldestIdle: PooledConnectorEntry | null = null
+    for (const candidate of pooledConnectors.values()) {
+      if (candidate.disposed || candidate.refCount > 0) continue
+      if (!oldestIdle || candidate.idleSeq < oldestIdle.idleSeq) {
+        oldestIdle = candidate
+      }
+    }
+    if (!oldestIdle) break
+    evictPooledEntry(oldestIdle, "pooled connector capacity eviction closeAll failed")
+  }
+}
 
 function normalizePoolProjectPath(projectPath?: string): string {
   const trimmed = projectPath?.trim() ?? ""
-  return trimmed ? normalizePath(trimmed).replace(/\/+$/, "") : ""
+  if (!trimmed) return ""
+  let normalized = normalizePath(trimmed)
+  // 剥离 Windows 逐字长路径前缀（\\?\ / //?/ 及 \\?\UNC\ / //?/UNC/），对齐 Rust canonical_project_key。
+  if (/^\/\/\?\/UNC\//i.test(normalized)) {
+    normalized = `//${normalized.slice(8)}`
+  } else if (normalized.startsWith("//?/")) {
+    normalized = normalized.slice(4)
+  }
+  const isWindowsPath =
+    /^[A-Za-z]:(?:\/|$)/.test(normalized)
+    || (normalized.startsWith("//") && !normalized.startsWith("///"))
+  if (isWindowsPath) {
+    normalized = normalized.toLowerCase()
+  }
+  return normalized.replace(/\/+$/, "")
 }
 
 function buildConnectorPoolKey(
   config: McpConfig,
   projectPath: string,
-  skipToolsListOnConnect: boolean,
 ): string {
   const servers = (config.servers ?? [])
     .filter((server) => server.enabled)
@@ -641,7 +776,7 @@ function buildConnectorPoolKey(
       timeoutMs: server.timeoutMs ?? null,
     }))
     .sort((a, b) => a.id.localeCompare(b.id))
-  return JSON.stringify({ projectPath, skipToolsListOnConnect, servers })
+  return JSON.stringify({ projectPath, servers })
 }
 
 export function acquirePooledMcpConnector(
@@ -654,10 +789,13 @@ export function acquirePooledMcpConnector(
     typeof options?.idleTtlMs === "number" && Number.isFinite(options.idleTtlMs) && options.idleTtlMs >= 0
       ? options.idleTtlMs
       : DEFAULT_POOL_IDLE_TTL_MS
-  const key = buildConnectorPoolKey(config, projectPath, skipToolsListOnConnect)
+  const key = buildConnectorPoolKey(config, projectPath)
 
   let entry = pooledConnectors.get(key)
   if (!entry || entry.disposed) {
+    if (pooledConnectors.size >= MAX_POOLED_CONNECTORS) {
+      evictOldestIdlePooledEntries(MAX_POOLED_CONNECTORS - 1)
+    }
     const connector = new RealMcpConnector(config, {
       ...(projectPath ? { projectPath } : {}),
       skipToolsListOnConnect,
@@ -667,6 +805,7 @@ export function acquirePooledMcpConnector(
       projectPath,
       connector,
       refCount: 0,
+      idleSeq: 0,
       idleTtlMs,
       idleTimer: null,
       disposed: false,
@@ -677,11 +816,13 @@ export function acquirePooledMcpConnector(
       clearTimeout(entry.idleTimer)
       entry.idleTimer = null
     }
+    entry.idleSeq = 0
     if (options?.idleTtlMs !== undefined) {
       entry.idleTtlMs = idleTtlMs
     }
   }
 
+  syncPoolLifecycleFlushRegistration()
   entry.refCount += 1
   const leasedEntry = entry
   let released = false
@@ -694,32 +835,28 @@ export function acquirePooledMcpConnector(
       leasedEntry.refCount = Math.max(0, leasedEntry.refCount - 1)
       if (leasedEntry.refCount > 0 || leasedEntry.disposed) return
 
-      const evict = () => {
-        if (leasedEntry.disposed || leasedEntry.refCount > 0) return
-        leasedEntry.disposed = true
-        leasedEntry.idleTimer = null
-        if (pooledConnectors.get(leasedEntry.key) === leasedEntry) {
-          pooledConnectors.delete(leasedEntry.key)
-        }
-        void leasedEntry.connector.closeAll().catch((err) => {
-          logger.warn("MCP", "pooled connector idle closeAll failed", {
-            projectPath: leasedEntry.projectPath,
-            error: toErrorMessage(err),
-          })
-        })
-      }
+      leasedEntry.idleSeq = ++poolIdleSeq
 
       if (leasedEntry.idleTtlMs <= 0) {
-        evict()
-      } else {
-        leasedEntry.idleTimer = setTimeout(evict, leasedEntry.idleTtlMs)
-        if (
-          typeof leasedEntry.idleTimer === "object"
-          && "unref" in leasedEntry.idleTimer
-          && typeof leasedEntry.idleTimer.unref === "function"
-        ) {
-          leasedEntry.idleTimer.unref()
-        }
+        evictPooledEntry(leasedEntry, "pooled connector idle closeAll failed")
+        return
+      }
+
+      if (pooledConnectors.size > MAX_POOLED_CONNECTORS) {
+        evictOldestIdlePooledEntries(MAX_POOLED_CONNECTORS)
+        if (leasedEntry.disposed) return
+      }
+
+      leasedEntry.idleTimer = setTimeout(() => {
+        if (leasedEntry.disposed || leasedEntry.refCount > 0) return
+        evictPooledEntry(leasedEntry, "pooled connector idle closeAll failed")
+      }, leasedEntry.idleTtlMs)
+      if (
+        typeof leasedEntry.idleTimer === "object"
+        && "unref" in leasedEntry.idleTimer
+        && typeof leasedEntry.idleTimer.unref === "function"
+      ) {
+        leasedEntry.idleTimer.unref()
       }
     },
   }
@@ -738,6 +875,7 @@ export async function closeAllPooledMcpConnectors(projectPath?: string): Promise
     pooledConnectors.delete(key)
     targets.push(entry)
   }
+  syncPoolLifecycleFlushRegistration()
   await Promise.all(
     targets.map((entry) =>
       entry.connector.closeAll().catch((err) => {

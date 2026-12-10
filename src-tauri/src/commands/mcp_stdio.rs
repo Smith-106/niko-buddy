@@ -75,6 +75,9 @@ struct McpChildProcess {
 
 enum StdioIdKey {
     Id,
+    Method,
+    Result,
+    Error,
     Other,
 }
 
@@ -87,10 +90,12 @@ impl<'de> Deserialize<'de> for StdioIdKey {
                 f.write_str("JSON-RPC field key")
             }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(if v == "id" {
-                    StdioIdKey::Id
-                } else {
-                    StdioIdKey::Other
+                Ok(match v {
+                    "id" => StdioIdKey::Id,
+                    "method" => StdioIdKey::Method,
+                    "result" => StdioIdKey::Result,
+                    "error" => StdioIdKey::Error,
+                    _ => StdioIdKey::Other,
                 })
             }
         }
@@ -98,7 +103,43 @@ impl<'de> Deserialize<'de> for StdioIdKey {
     }
 }
 
-struct StdioIdValue(Option<String>);
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StdioJsonRpcId {
+    String(String),
+    Number(String),
+}
+
+impl StdioJsonRpcId {
+    fn typed_key(&self) -> String {
+        match self {
+            Self::String(s) => format!("s:{s}"),
+            Self::Number(n) => format!("n:{n}"),
+        }
+    }
+
+    fn raw_str(&self) -> &str {
+        match self {
+            Self::String(s) => s.as_str(),
+            Self::Number(n) => n.as_str(),
+        }
+    }
+
+    fn matches_request_id(&self, request_id: &str) -> bool {
+        if request_id.is_empty() {
+            return false;
+        }
+        if let Some(rest) = request_id.strip_prefix("s:") {
+            matches!(self, Self::String(s) if s == rest || s == request_id)
+        } else if let Some(rest) = request_id.strip_prefix("n:") {
+            matches!(self, Self::Number(n) if n == rest)
+                || matches!(self, Self::String(s) if s == request_id)
+        } else {
+            self.raw_str() == request_id
+        }
+    }
+}
+
+struct StdioIdValue(Option<StdioJsonRpcId>);
 
 impl<'de> Deserialize<'de> for StdioIdValue {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -109,21 +150,33 @@ impl<'de> Deserialize<'de> for StdioIdValue {
                 f.write_str("JSON-RPC id")
             }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                let trimmed = v.trim();
-                Ok(StdioIdValue(if trimmed.is_empty() {
+                // 严禁 trim，保留字符串 id 原样字节以避免 `" 1 "` 与 `"1"` 碰撞。
+                Ok(StdioIdValue(if v.is_empty() {
                     None
                 } else {
-                    Some(trimmed.to_string())
+                    Some(StdioJsonRpcId::String(v.to_string()))
                 }))
             }
             fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
-                Ok(StdioIdValue(Some(v.to_string())))
+                Ok(StdioIdValue(Some(StdioJsonRpcId::Number(v.to_string()))))
             }
             fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
-                Ok(StdioIdValue(Some(v.to_string())))
+                Ok(StdioIdValue(Some(StdioJsonRpcId::Number(v.to_string()))))
             }
             fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                Ok(StdioIdValue(Some(v.to_string())))
+                if !v.is_finite() {
+                    return Ok(StdioIdValue(None));
+                }
+                let canonical = if v == 0.0 {
+                    "0".to_string()
+                } else if v.fract() == 0.0
+                    && (-9_007_199_254_740_991.0..=9_007_199_254_740_991.0).contains(&v)
+                {
+                    (v as i64).to_string()
+                } else {
+                    v.to_string()
+                };
+                Ok(StdioIdValue(Some(StdioJsonRpcId::Number(canonical))))
             }
             fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
                 Ok(StdioIdValue(None))
@@ -156,7 +209,22 @@ impl<'de> Deserialize<'de> for StdioIdValue {
     }
 }
 
-struct MinimalStdioId(Option<String>);
+struct MinimalStdioId {
+    id: Option<StdioJsonRpcId>,
+    has_method: bool,
+    has_result: bool,
+    has_error: bool,
+}
+
+impl MinimalStdioId {
+    fn response_key(self) -> Option<String> {
+        if !self.has_method && (self.has_result || self.has_error) {
+            self.id.map(|id| id.typed_key())
+        } else {
+            None
+        }
+    }
+}
 
 impl<'de> Deserialize<'de> for MinimalStdioId {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -171,17 +239,37 @@ impl<'de> Deserialize<'de> for MinimalStdioId {
                 mut map: A,
             ) -> Result<Self::Value, A::Error> {
                 let mut id = None;
+                let mut has_method = false;
+                let mut has_result = false;
+                let mut has_error = false;
                 while let Some(key) = map.next_key::<StdioIdKey>()? {
                     match key {
                         StdioIdKey::Id => {
                             id = map.next_value::<StdioIdValue>()?.0;
+                        }
+                        StdioIdKey::Method => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            has_method = true;
+                        }
+                        StdioIdKey::Result => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            has_result = true;
+                        }
+                        StdioIdKey::Error => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            has_error = true;
                         }
                         StdioIdKey::Other => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
                     }
                 }
-                Ok(MinimalStdioId(id))
+                Ok(MinimalStdioId {
+                    id,
+                    has_method,
+                    has_result,
+                    has_error,
+                })
             }
         }
         deserializer.deserialize_map(V)
@@ -195,7 +283,17 @@ fn extract_stdio_jsonrpc_id(line: &str) -> Option<String> {
     }
     serde_json::from_str::<MinimalStdioId>(trimmed)
         .ok()
-        .and_then(|parsed| parsed.0)
+        .and_then(MinimalStdioId::response_key)
+}
+
+fn extract_stdio_outgoing_jsonrpc_id(data: &str) -> Option<StdioJsonRpcId> {
+    let trimmed = data.trim();
+    if !trimmed.starts_with('{') || !trimmed.contains("\"id\"") {
+        return None;
+    }
+    serde_json::from_str::<MinimalStdioId>(trimmed)
+        .ok()
+        .and_then(|parsed| parsed.id)
 }
 
 fn fail_all_pending(pending: &Arc<std::sync::Mutex<PendingStdioState>>, err_msg: String) {
@@ -629,8 +727,7 @@ async fn request_mcp_stdio_payload(
     data: &str,
     timeout_ms: Option<u64>,
 ) -> Result<String, String> {
-    let req_key = request_id.trim();
-    if req_key.is_empty() {
+    if request_id.is_empty() {
         return Err("MCP 请求失败：request_id 不能为空".to_string());
     }
     if data.len() > MAX_MCP_STDIO_WRITE_BYTES {
@@ -638,6 +735,15 @@ async fn request_mcp_stdio_payload(
             "MCP 写入失败：载荷体积超过上限（{MAX_MCP_STDIO_WRITE_BYTES} 字节）"
         ));
     }
+    let payload_id = extract_stdio_outgoing_jsonrpc_id(data)
+        .ok_or_else(|| "MCP 请求失败：请求载荷缺少有效的 JSON-RPC id".to_string())?;
+    if !payload_id.matches_request_id(request_id) {
+        return Err(format!(
+            "MCP 请求失败：request_id（{request_id}）与载荷 JSON-RPC id（{}）不一致",
+            payload_id.typed_key()
+        ));
+    }
+    let waiter_key = payload_id.typed_key();
     let effective_timeout_ms = clamp_mcp_read_timeout_ms(timeout_ms);
     let timeout = Duration::from_millis(effective_timeout_ms);
     let handle = {
@@ -651,20 +757,25 @@ async fn request_mcp_stdio_payload(
         return Err("MCP 请求失败：进程已终止".to_string());
     }
 
-    // 先在 pending 表中注册 oneshot 再写 stdin，杜绝极快响应导致的唤醒丢失竞态。
+    // 先在 pending 表中注册 oneshot 再写 stdin，杜绝极快响应导致的唤醒丢失竞态；同 key 重复在途一律 fail-closed。
     let (rx, token) = {
         let mut guard = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref closed_err) = guard.closed_error {
             return Err(closed_err.clone());
         }
+        if guard.waiters.contains_key(&waiter_key) {
+            return Err(format!(
+                "MCP 请求失败：存在重复的在途 request_id（{waiter_key}）"
+            ));
+        }
         let (tx, rx) = oneshot::channel();
         let token = NEXT_STDIO_REQUEST_TOKEN.fetch_add(1, Ordering::Relaxed);
-        guard.waiters.insert(req_key.to_string(), (token, tx));
+        guard.waiters.insert(waiter_key.clone(), (token, tx));
         (rx, token)
     };
     let mut waiter_guard = PendingStdioWaiterGuard {
         pending: Arc::clone(&handle.pending),
-        request_id: Some(req_key.to_string()),
+        request_id: Some(waiter_key.clone()),
         token,
     };
 
@@ -688,10 +799,10 @@ async fn request_mcp_stdio_payload(
                 let guard = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
                 guard.closed_error.clone()
             };
-            Err(closed_err.unwrap_or_else(|| format!("MCP 请求已取消（id={req_key}）")))
+            Err(closed_err.unwrap_or_else(|| format!("MCP 请求已取消（id={waiter_key}）")))
         }
         Err(_) => Err(format!(
-            "MCP 请求超时（id={req_key}，{effective_timeout_ms}ms）"
+            "MCP 请求超时（id={waiter_key}，{effective_timeout_ms}ms）"
         )),
     }
 }
@@ -701,8 +812,7 @@ async fn cancel_mcp_stdio_request(
     pid: u32,
     request_id: &str,
 ) -> Result<bool, String> {
-    let req_key = request_id.trim();
-    if req_key.is_empty() {
+    if request_id.is_empty() {
         return Ok(false);
     }
     let handle = {
@@ -714,7 +824,25 @@ async fn cancel_mcp_stdio_request(
     };
     let removed = {
         let mut guard = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
-        guard.waiters.remove(req_key)
+        if let Some(waiter) = guard.waiters.remove(request_id) {
+            Some(waiter)
+        } else if request_id.starts_with("n:") || request_id.starts_with("s:") {
+            guard.waiters.remove(&format!("s:{request_id}"))
+        } else {
+            let num_key = format!("n:{request_id}");
+            let str_key = format!("s:{request_id}");
+            let has_num = guard.waiters.contains_key(&num_key);
+            let has_str = guard.waiters.contains_key(&str_key);
+            if has_num && has_str {
+                return Err(format!(
+                    "MCP 取消请求歧义：存在同面值的数值与字符串在途请求（id={request_id}），请使用 n:/s: 前缀"
+                ));
+            } else if has_num {
+                guard.waiters.remove(&num_key)
+            } else {
+                guard.waiters.remove(&str_key)
+            }
+        }
     };
     Ok(removed.is_some())
 }
@@ -2435,11 +2563,39 @@ mod w30_coverage_tests {
         assert_eq!(
             extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","id":42,"result":{"ok":true}}"#)
                 .as_deref(),
-            Some("42")
+            Some("n:42")
         );
         assert_eq!(
             extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","id":"req-9","result":{}}"#).as_deref(),
-            Some("req-9")
+            Some("s:req-9")
+        );
+        assert_eq!(
+            extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","id":"1","error":{"code":-32601}}"#)
+                .as_deref(),
+            Some("s:1")
+        );
+        assert_eq!(
+            extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","id":1,"result":{"v":1}}"#).as_deref(),
+            Some("n:1")
+        );
+        assert_eq!(
+            extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","id":" 1 ","result":{}}"#).as_deref(),
+            Some("s: 1 ")
+        );
+        // 服务端发起的 JSON-RPC 请求（同时带 id 与 method）绝不得命中客户端 waiter。
+        assert_eq!(
+            extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+            None
+        );
+        assert_eq!(
+            extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","id":1,"method":"roots/list"}"#),
+            None
+        );
+        assert_eq!(
+            extract_stdio_jsonrpc_id(
+                r#"{"jsonrpc":"2.0","id":1,"method":"sampling/createMessage","result":{}}"#
+            ),
+            None
         );
         assert_eq!(
             extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","id":null,"method":"notify"}"#),
@@ -2449,10 +2605,37 @@ mod w30_coverage_tests {
             extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","method":"notifications/progress"}"#),
             None
         );
+        assert_eq!(
+            extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","id":1}"#),
+            None
+        );
 
         let state = Arc::new(McpStdioState::default());
         let (pid, handle) = spawn_handle("ping -n 6 127.0.0.1 >NUL", "sleep 5", false);
         state.children.lock().await.insert(pid, Arc::clone(&handle));
+
+        // 载荷 id 与 request_id 不一致、跨类型或缺失时必须 fail-closed 拒绝。
+        let mismatch = request_mcp_stdio_payload(
+            &state,
+            pid,
+            "99",
+            r#"{"jsonrpc":"2.0","id":42,"method":"tools/list"}"#,
+            Some(1_000),
+        )
+        .await
+        .expect_err("mismatched id must fail");
+        assert!(mismatch.contains("不一致"), "{mismatch}");
+
+        let cross_type = request_mcp_stdio_payload(
+            &state,
+            pid,
+            "s:42",
+            r#"{"jsonrpc":"2.0","id":42,"method":"tools/list"}"#,
+            Some(1_000),
+        )
+        .await
+        .expect_err("typed string id must not match numeric payload id");
+        assert!(cross_type.contains("不一致"), "{cross_type}");
 
         let state_req = Arc::clone(&state);
         let req_task = tokio::spawn(async move {
@@ -2472,12 +2655,54 @@ mod w30_coverage_tests {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .waiters
-                .contains_key("42")
+                .contains_key("n:42")
             {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+
+        // 同 key 重复在途请求必须 fail-closed 拒绝，绝不覆盖既有 waiter。
+        let dup_err = request_mcp_stdio_payload(
+            &state,
+            pid,
+            "42",
+            r#"{"jsonrpc":"2.0","id":42,"method":"tools/list"}"#,
+            Some(1_000),
+        )
+        .await
+        .expect_err("duplicate in-flight request_id must fail");
+        assert!(dup_err.contains("重复的在途 request_id"), "{dup_err}");
+
+        // 字符串 "42" 与数值 42 共存时分属 s:42 与 n:42，互不碰撞。
+        let state_str = Arc::clone(&state);
+        let str_task = tokio::spawn(async move {
+            request_mcp_stdio_payload(
+                &state_str,
+                pid,
+                "s:42",
+                r#"{"jsonrpc":"2.0","id":"42","method":"tools/list"}"#,
+                Some(5_000),
+            )
+            .await
+        });
+        for _ in 0..200 {
+            if handle
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .waiters
+                .contains_key("s:42")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // 两者同时在途时，显式带前缀取消互不干扰。
+        assert!(cancel_mcp_stdio_request(&state, pid, "s:42").await.unwrap());
+        let str_err = str_task.await.unwrap().expect_err("cancelled s:42 fails");
+        assert!(str_err.contains("已取消"), "{str_err}");
+
         assert!(cancel_mcp_stdio_request(&state, pid, "42").await.unwrap());
         assert!(!cancel_mcp_stdio_request(&state, pid, "42").await.unwrap());
 
@@ -2489,5 +2714,86 @@ mod w30_coverage_tests {
 
         state.children.lock().await.remove(&pid);
         terminate_child_process(&handle).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stdio_server_initiated_request_with_colliding_id_routes_to_legacy_not_waiter() {
+        // 将 3 条 JSON-RPC 行写入临时文件（免除 shell 引号转义差异），预注册 waiter 后再启动读泵，杜绝竞态。
+        let payload_path = std::env::temp_dir().join(format!(
+            "nb-stdio-rev005-{}-{}.jsonl",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let fixture = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"kind\":\"string\"}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"kind\":\"number\"}}\n"
+        );
+        std::fs::write(&payload_path, fixture).unwrap();
+
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.arg("/C").arg("type").arg(&payload_path);
+            suppress_windows_console(&mut c);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("cat");
+            c.arg(&payload_path);
+            c
+        };
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().expect("spawn fixture reader");
+        let stdout = child.stdout.take().expect("stdout");
+        let stderr = Arc::new(spawn_stderr_capture(child.stderr.take().expect("stderr")));
+
+        let pending = Arc::new(std::sync::Mutex::new(PendingStdioState::default()));
+        let (tx_num, rx_num) = oneshot::channel();
+        let (tx_str, rx_str) = oneshot::channel();
+        {
+            let mut guard = pending.lock().unwrap_or_else(|e| e.into_inner());
+            guard.waiters.insert("n:1".to_string(), (1, tx_num));
+            guard.waiters.insert("s:1".to_string(), (2, tx_str));
+        }
+        let (legacy_tx, mut legacy_rx) = mpsc::channel(MCP_STDIO_LEGACY_CHANNEL_CAPACITY);
+        let pump_abort =
+            spawn_stdout_reader_pump(stdout, Arc::clone(&pending), legacy_tx, Arc::clone(&stderr));
+
+        let num_resp = tokio::time::timeout(Duration::from_secs(3), rx_num)
+            .await
+            .expect("n:1 response arrived")
+            .expect("n:1 channel open")
+            .expect("n:1 response ok");
+        let str_resp = tokio::time::timeout(Duration::from_secs(3), rx_str)
+            .await
+            .expect("s:1 response arrived")
+            .expect("s:1 channel open")
+            .expect("s:1 response ok");
+        assert!(
+            num_resp.contains(r#""kind":"number""#),
+            "数值 waiter n:1 必须收到数值响应而非服务端 ping: {num_resp}"
+        );
+        assert!(
+            str_resp.contains(r#""kind":"string""#),
+            "字符串 waiter s:1 必须收到字符串响应: {str_resp}"
+        );
+
+        let legacy_msg = tokio::time::timeout(Duration::from_secs(3), legacy_rx.recv())
+            .await
+            .expect("legacy message arrived")
+            .expect("legacy stream open")
+            .expect("legacy message ok");
+        assert!(
+            legacy_msg.contains(r#""method":"ping""#),
+            "服务端主动发起的同 id 请求必须落入 legacy 通道: {legacy_msg}"
+        );
+
+        pump_abort.abort();
+        let _ = child.wait().await;
+        let _ = std::fs::remove_file(&payload_path);
     }
 }

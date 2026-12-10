@@ -295,9 +295,17 @@ pub(super) fn resolve_task_meta_reuse_or_hash(
     let Some(fast) = read_meta_fast(root, &task.path)? else {
         return Ok(None);
     };
-    // 入队阶段已算好同 (size, mtime_ms) 的元数据与哈希时直接复用，消除二次 MD5。
+    // 入队阶段已算好同 (size, mtime_ms) 的元数据与哈希时，仅在避开 2s racy-mtime 窗口后才复用，
+    // 窗口内始终重算 MD5 以防同长同秒覆盖漏检。
+    let now = now_ms();
     let hash_ready = task.hash_after.is_some() || fast.size > MAX_HASH_BYTES;
-    if hash_ready && task.size == Some(fast.size) && task.mtime_ms == Some(fast.mtime_ms) {
+    let outside_racy_window = now.saturating_sub(fast.mtime_ms) > RACY_MTIME_WINDOW_MS
+        && task.updated_at.saturating_sub(fast.mtime_ms) > RACY_MTIME_WINDOW_MS;
+    if hash_ready
+        && outside_racy_window
+        && task.size == Some(fast.size)
+        && task.mtime_ms == Some(fast.mtime_ms)
+    {
         return Ok(Some(FileMeta {
             hash: task.hash_after.clone(),
             size: fast.size,
@@ -561,5 +569,45 @@ mod w30_coverage_tests {
         })
         .join();
         assert_eq!(with_queue_lock(&other.path, || Ok(99usize)).unwrap(), 99);
+    }
+
+    #[test]
+    fn resolve_task_meta_rehashes_same_size_same_mtime_overwrite_within_racy_window() {
+        let tmp = TempDirGuard::new("rev007-racy-task-meta");
+        let rel = "wiki/ch-racy.md";
+        let full = tmp.path.join(rel);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(&full, b"aaaa1111").unwrap();
+        let initial_modified = fs::metadata(&full).unwrap().modified().unwrap();
+        let initial_meta = read_meta(&tmp.path, rel).unwrap().unwrap();
+
+        // 在 2s racy-mtime 窗口内以等长新内容覆写并固定回完全相同的 mtime。
+        fs::write(&full, b"bbbb2222").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&full)
+            .unwrap()
+            .set_modified(initial_modified)
+            .unwrap();
+        let fast_after = read_meta_fast(&tmp.path, rel).unwrap().unwrap();
+        assert_eq!(fast_after.size, initial_meta.size);
+        assert_eq!(fast_after.mtime_ms, initial_meta.mtime_ms);
+
+        let mut task = make_task("t-racy", "p1", rel, "processing", false, None);
+        task.hash_after = initial_meta.hash.clone();
+        task.size = Some(initial_meta.size);
+        task.mtime_ms = Some(initial_meta.mtime_ms);
+        task.updated_at = now_ms();
+
+        let resolved = resolve_task_meta_reuse_or_hash(&tmp.path, &task)
+            .unwrap()
+            .unwrap();
+        let expected_new_hash = format!("{:x}", Md5::digest(b"bbbb2222"));
+        assert_eq!(
+            resolved.hash.as_deref(),
+            Some(expected_new_hash.as_str()),
+            "2s racy-mtime 窗口内同长同 mtime 覆写必须重算 MD5 并检出新内容"
+        );
+        assert_ne!(resolved.hash, initial_meta.hash);
     }
 }

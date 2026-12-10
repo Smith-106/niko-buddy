@@ -7,6 +7,58 @@ import { emptyDecisionGates } from "@/lib/novel/chapter"
 import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { runDraftRecordReview } from "./draft-record-review-tool"
+import type { MechanicalGateCompactReport } from "./mechanical-gate"
+
+function makeCleanMechanicalReport(): MechanicalGateCompactReport {
+  return {
+    detailLevel: "compact",
+    mechanicalOnly: true,
+    semanticReviewCompleted: false,
+    verdict: "mechanical_pass_pending_semantic",
+    blockingGate: null,
+    chapterNumber: 1,
+    genre: null,
+    bodyStats: {
+      rawChars: 100,
+      bodyChars: 100,
+      nonWhitespaceChars: 100,
+      lineCount: 2,
+      lengthSpec: { targetChars: 3000, minChars: 2000, draftMaxChars: 4200, maxOutputTokens: 6000 },
+      lengthStatus: "ok",
+    },
+    summary: {
+      verdict: "mechanical_pass_pending_semantic",
+      blockingGate: null,
+      p0ErrorCount: 0,
+      p0WarningCount: 0,
+      p1ErrorCount: 0,
+      p1WarningCount: 0,
+      p2Status: "pending",
+      nextAction: "proceed_semantic_review",
+    },
+    issues: [],
+    pinpointHits: [],
+    pinpointTotalCount: 0,
+    pinpointTruncated: false,
+    metricsSummary: {
+      slopPenalty: 0,
+      slopClassification: "clean",
+      cavityPatternPenalty: 0,
+      humanizerCavityScore: 0,
+      overCorrectionFlagCount: 0,
+      repeatedActionCount: 0,
+      chorusHitCount: 0,
+      silentStretchCount: 0,
+      statisticalWarningCount: 0,
+      avoidWordHitCount: 0,
+      bookRulesLoaded: false,
+      bookRulesVerdict: "comply",
+      bookRulesFindingCount: 0,
+    },
+    workflowHint: "ok",
+    meta: { llmCalls: 0, diskWrites: 0, note: "mock" },
+  }
+}
 
 function makeStatus(overrides: Partial<NovelSessionStatus> = {}): NovelSessionStatus {
   return {
@@ -60,6 +112,7 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
       },
       {
         listDrafts: async () => [baseDraft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
         recordAdoptionGate,
         skipAdoptionGatePersistence: true,
         updateSessionStatus: async (_pp, mutator) => {
@@ -81,6 +134,7 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
       },
       {
         listDrafts: async () => [baseDraft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
         recordAdoptionGate,
         skipAdoptionGatePersistence: false,
         updateSessionStatus: async (_pp, mutator) => {
@@ -123,6 +177,7 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
           },
           {
             listDrafts: async () => [currentDraft],
+            runMechanicalGate: async () => makeCleanMechanicalReport(),
             recordAdoptionGate: async () => {
               // 模拟 acceptChapterDraft / discardChapterDraft 在释放草稿锁后、状态写回前完成流转
               currentDraft = { ...currentDraft, status: concurrentStatus }
@@ -151,6 +206,7 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
         { draftId: baseDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
         {
           readDraft: readDraftMissing,
+          runMechanicalGate: async () => makeCleanMechanicalReport(),
           skipAdoptionGatePersistence: true,
           updateSessionStatus,
         },
@@ -168,6 +224,7 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
         { draftId: baseDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
         {
           readDraft: readDraftEdited,
+          runMechanicalGate: async () => makeCleanMechanicalReport(),
           skipAdoptionGatePersistence: true,
           updateSessionStatus,
         },
@@ -229,6 +286,7 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
           { draftId: baseDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
           {
             listDrafts: async () => [baseDraft],
+            runMechanicalGate: async () => makeCleanMechanicalReport(),
             skipAdoptionGatePersistence: true,
             updateSessionStatus: async (_pp, mutator) => {
               const next = await mutator(persisted)

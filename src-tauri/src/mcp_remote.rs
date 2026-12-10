@@ -558,9 +558,11 @@ pub fn mcp_remote_connect_with_overrides(
         policy.allow_loopback,
         policy.allow_plaintext_http,
     )?;
-    let token_opt = vault_get_secret(credential_key(server)).map_err(McpError::Vault)?;
-    crate::mcp_remote_http::update_cached_remote_credential(server, token_opt.clone());
+    let token_opt = vault_get_secret(credential_key(server))
+        .map_err(McpError::Vault)?
+        .map(crate::mcp_remote_http::ZeroizingString::new);
     let credential_present = token_opt.is_some();
+    crate::mcp_remote_http::update_cached_remote_credential(server, token_opt);
 
     let map_key = session_key(&proj_key, server);
     crate::mcp_remote_sse::close_legacy_sse_stream(&map_key);
@@ -1115,7 +1117,8 @@ pub mod api {
             if trimmed_server.is_empty() || trimmed_server.chars().any(|c| c.is_control()) {
                 return Err("MCP_VAULT: server_id is invalid or empty".to_string());
             }
-            let trimmed_token = token.trim().to_string();
+            let token = crate::mcp_remote_http::ZeroizingString::new(token);
+            let trimmed_token = token.as_str().trim().to_string();
             if trimmed_token.is_empty()
                 || trimmed_token
                     .chars()
@@ -1152,7 +1155,10 @@ pub mod api {
             tauri::async_runtime::spawn_blocking(move || {
                 crate::panic_guard::run_guarded("mcp_remote_has_credential", || {
                     let key = super::credential_key(&trimmed_server);
-                    let present = crate::credential_vault::vault_get_secret(key)?.is_some();
+                    let secret = crate::credential_vault::vault_get_secret(key)?
+                        .map(crate::mcp_remote_http::ZeroizingString::new);
+                    let present = secret.is_some();
+                    drop(secret);
                     update_session_credential_presence(&trimmed_server, present);
                     Ok(present)
                 })
@@ -1382,6 +1388,7 @@ mod mcp {
 
     #[test]
     fn remote_payload_blocked_before_ingest() {
+        let _gate_serial = crate::agent_gate::gate_test_serial();
         let _guard = lock();
         let root = temp_root("audit");
         let payload = RemotePayload {
@@ -1429,6 +1436,7 @@ mod mcp {
     /// writeFile 不在 DESTRUCTIVE_OPS，gate 不会介入 —— 包容性必须由本模块自证。
     #[test]
     fn ingest_rejects_paths_escaping_project_root() {
+        let _gate_serial = crate::agent_gate::gate_test_serial();
         let root = temp_root("escape");
         // 共享 Temp 下的逃逸目标可能被上次 panic 的红跑残留：先清场再断言。
         let outside = root.parent().unwrap().join("escape.md");
@@ -1493,6 +1501,7 @@ mod mcp {
 
     #[test]
     fn ingest_rejects_symlink_target_and_reserved_names() {
+        let _gate_serial = crate::agent_gate::gate_test_serial();
         let _guard = lock();
         let root = temp_root("symlink");
         let outside = temp_root("symlink-outside");
