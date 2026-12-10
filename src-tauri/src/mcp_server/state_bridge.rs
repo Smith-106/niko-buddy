@@ -139,6 +139,26 @@ impl BridgeOutcome {
     }
 }
 
+/// 校验桥接响应为 JSON 对象且指定字段为非空字符串（DEF-W2-025 fail-closed 守卫，
+/// 防止 `ok: true, value: None` 折算出的 `Value::Null` 或缺失/非字符串字段静默绕过校验）。
+pub(crate) fn require_non_empty_string_field<'a>(
+    value: &'a Value,
+    field: &str,
+) -> Result<&'a str, String> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| format!("状态桥响应不是 JSON 对象（缺少字段 `{field}`）"))?;
+    let raw = obj
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("状态桥响应缺少字符串字段 `{field}`"))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("状态桥响应字段 `{field}` 不能为空字符串"));
+    }
+    Ok(trimmed)
+}
+
 /// 待决请求表：`id → oneshot 发送端`。
 ///
 /// 内部用 `Arc` 包裹：`ToolContext` 需要把桥句柄带进每个工具，克隆必须是
@@ -410,5 +430,33 @@ mod tests {
             let out = h.await.expect("join").expect("ok");
             assert_eq!(out["i"], i, "第 {i} 个请求拿到了别人的响应");
         }
+    }
+
+    #[test]
+    fn def_w2_025_require_non_empty_string_field_rejects_null_missing_and_non_string() {
+        let null_outcome = BridgeOutcome {
+            ok: true,
+            value: None,
+            error: None,
+        }
+        .into_result()
+        .expect("ok with None yields Value::Null");
+        assert!(require_non_empty_string_field(&null_outcome, "projectPath").is_err());
+        assert!(require_non_empty_string_field(&json!({}), "projectPath").is_err());
+        assert!(
+            require_non_empty_string_field(&json!({ "projectPath": null }), "projectPath").is_err()
+        );
+        assert!(
+            require_non_empty_string_field(&json!({ "projectPath": 42 }), "projectPath").is_err()
+        );
+        assert!(
+            require_non_empty_string_field(&json!({ "projectPath": "   " }), "projectPath")
+                .is_err()
+        );
+        assert_eq!(
+            require_non_empty_string_field(&json!({ "projectPath": " /proj/a " }), "projectPath")
+                .expect("valid string field"),
+            "/proj/a"
+        );
     }
 }

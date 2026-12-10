@@ -90,8 +90,25 @@ function findBalancedJsonEnd(text: string, start: number): number {
 }
 
 /** 扫描并解析 stdio 响应内所有完整 JSON 块（兼容单块、多 `[标签]\\n{...}` 拼接与提示文本前缀）。 */
-export function extractStructuredJsonSegments(text: string): StructuredJsonSegment[] {
+interface StructuredJsonScanResult {
+  segments: StructuredJsonSegment[]
+  malformedSensitiveJsonReason: string | null
+}
+
+const K11_BLOCKED_PARTITIONS = new Set(["tech", "blocked"])
+
+const SENSITIVE_K11_JSON_KEY_RE =
+  /["']?\b(?:collection|kb|default_kb|source_kb|partition|trust|knowledge_bases)\b["']?\s*:/i
+
+const RAW_K11_PARTITION_LEAK_RE =
+  /["']?\b(?:collection|kb|default_kb|source_kb|partition)\b["']?\s*[:=]\s*["']?\s*(?:tech|blocked)\b(?![-_a-z0-9])/i
+
+const RAW_K11_TRUST_LEAK_RE =
+  /["']?\btrust\b["']?\s*[:=]\s*["']?\s*blocked\b(?![-_a-z0-9])/i
+
+function scanStructuredJsonSegments(text: string): StructuredJsonScanResult {
   const segments: StructuredJsonSegment[] = []
+  let malformedSensitiveJsonReason: string | null = null
   let i = 0
   while (i < text.length) {
     const ch = text[i]
@@ -101,25 +118,56 @@ export function extractStructuredJsonSegments(text: string): StructuredJsonSegme
     }
     const end = findBalancedJsonEnd(text, i)
     if (end <= i) {
+      if (!malformedSensitiveJsonReason && SENSITIVE_K11_JSON_KEY_RE.test(text.slice(i))) {
+        malformedSensitiveJsonReason = "检测到未闭合的截断 JSON 块且含 K-11 敏感字段"
+      }
       i += 1
       continue
     }
+    const candidate = text.slice(i, end)
     try {
-      const value = JSON.parse(text.slice(i, end))
+      const value = JSON.parse(candidate)
       segments.push({ start: i, end, value })
       i = end
     } catch (err) {
+      const detail = toErrorMessage(err)
       logger.warn("mcp:stdio-audit-guard", "skip non-JSON candidate segment", {
-        error: toErrorMessage(err),
+        error: detail,
       })
+      if (!malformedSensitiveJsonReason && SENSITIVE_K11_JSON_KEY_RE.test(candidate)) {
+        malformedSensitiveJsonReason = `检测到畸形 JSON 块且含 K-11 敏感字段 (${detail})`
+      }
       i += 1
     }
   }
-  return segments
+  return { segments, malformedSensitiveJsonReason }
 }
 
-function isTechIdentifier(value: unknown): boolean {
-  return typeof value === "string" && value.trim().toLowerCase() === "tech"
+export function extractStructuredJsonSegments(text: string): StructuredJsonSegment[] {
+  return scanStructuredJsonSegments(text).segments
+}
+
+function isK11BlockedPartition(value: unknown): boolean {
+  return typeof value === "string" && K11_BLOCKED_PARTITIONS.has(value.trim().toLowerCase())
+}
+
+function isK11BlockedTrustValue(value: unknown): boolean {
+  return typeof value === "string" && value.trim().toLowerCase() === "blocked"
+}
+
+function assertRawTextNoK11Leak(text: string): void {
+  const partitionHit = RAW_K11_PARTITION_LEAK_RE.exec(text)
+  if (partitionHit) {
+    throw new Error(
+      `tech 隔离断言失败: 原始载荷词法扫描命中受阻分区 (${partitionHit[0].trim()}) — 写作 Agent 检索面 tech/blocked 零出现是安全不变量 (K-11)`,
+    )
+  }
+  const trustHit = RAW_K11_TRUST_LEAK_RE.exec(text)
+  if (trustHit) {
+    throw new Error(
+      `tech 隔离断言失败: 原始载荷词法扫描命中受阻信任档位 (${trustHit[0].trim()}) — 写作 Agent 检索面 tech/blocked 零出现是安全不变量 (K-11)`,
+    )
+  }
 }
 
 function collectObjectsForK11(node: unknown, out: Record<string, unknown>[]): void {
@@ -132,21 +180,31 @@ function collectObjectsForK11(node: unknown, out: Record<string, unknown>[]): vo
   }
   const record = node as Record<string, unknown>
   out.push(record)
-  const hasAliasedTechCollection =
-    isTechIdentifier(record["collection"]) && record["collection"] !== "tech"
-  if (
-    hasAliasedTechCollection ||
-    isTechIdentifier(record["kb"]) ||
-    isTechIdentifier(record["default_kb"]) ||
-    (Array.isArray(record["knowledge_bases"]) &&
-      record["knowledge_bases"].some(
-        (kb) =>
-          typeof kb === "object" &&
-          kb !== null &&
-          isTechIdentifier((kb as Record<string, unknown>)["key"]),
-      ))
-  ) {
-    out.push({ collection: "tech", trust: record["trust"] ?? "blocked" })
+  const blockedAliasValue =
+    (isK11BlockedPartition(record["collection"]) ? record["collection"] : undefined) ??
+    (isK11BlockedPartition(record["kb"]) ? record["kb"] : undefined) ??
+    (isK11BlockedPartition(record["default_kb"]) ? record["default_kb"] : undefined) ??
+    (isK11BlockedPartition(record["source_kb"]) ? record["source_kb"] : undefined) ??
+    (isK11BlockedPartition(record["partition"]) ? record["partition"] : undefined)
+  const hasBlockedKbEntry =
+    Array.isArray(record["knowledge_bases"]) &&
+    record["knowledge_bases"].some((kb) => {
+      if (typeof kb !== "object" || kb === null) return false
+      const entry = kb as Record<string, unknown>
+      return (
+        isK11BlockedPartition(entry["key"]) ||
+        isK11BlockedPartition(entry["collection"]) ||
+        isK11BlockedTrustValue(entry["trust"])
+      )
+    })
+  if (blockedAliasValue !== undefined || isK11BlockedTrustValue(record["trust"]) || hasBlockedKbEntry) {
+    out.push({
+      collection:
+        typeof blockedAliasValue === "string"
+          ? blockedAliasValue.trim().toLowerCase()
+          : "tech",
+      trust: isK11BlockedTrustValue(record["trust"]) ? "blocked" : (record["trust"] ?? "blocked"),
+    })
   }
   for (const value of Object.values(record)) {
     if (value && typeof value === "object") {
@@ -155,15 +213,22 @@ function collectObjectsForK11(node: unknown, out: Record<string, unknown>[]): vo
   }
 }
 
-/** 检查 stdio MCP 返回的 JSON 载荷是否违反 K-11（`collection="tech"` / `kb="tech"` / `trust="blocked"`）。 */
+/** 检查 stdio MCP 返回载荷是否违反 K-11（含词法兜底、大小写/blocked 归一及畸形敏感 JSON fail-closed）。 */
 export function assertStdioJsonNoTechLeak(text: string): void {
-  const segments = extractStructuredJsonSegments(text)
-  if (segments.length === 0) return
-  const objects: Record<string, unknown>[] = []
-  for (const segment of segments) {
-    collectObjectsForK11(segment.value, objects)
+  assertRawTextNoK11Leak(text)
+  const { segments, malformedSensitiveJsonReason } = scanStructuredJsonSegments(text)
+  if (segments.length > 0) {
+    const objects: Record<string, unknown>[] = []
+    for (const segment of segments) {
+      collectObjectsForK11(segment.value, objects)
+    }
+    if (objects.length > 0) {
+      assertNoTechLeak(objects)
+    }
   }
-  if (objects.length > 0) {
-    assertNoTechLeak(objects)
+  if (malformedSensitiveJsonReason) {
+    throw new Error(
+      `tech 隔离断言失败: ${malformedSensitiveJsonReason}，按 fail-closed 拦截以防绕过 K-11`,
+    )
   }
 }

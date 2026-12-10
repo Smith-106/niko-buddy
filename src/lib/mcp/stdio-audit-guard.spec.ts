@@ -83,4 +83,52 @@ describe("stdio-audit-guard (C6 + K-11)", () => {
       ),
     ).toThrow("tech 隔离断言失败")
   })
+
+  it("DEF-W2-018: 大小写与空白归一化拦截 blocked 分区、source_kb/partition 别名与大写 BLOCKED trust", () => {
+    const blockedPayloads = [
+      JSON.stringify({ hits: [{ collection: "BLOCKED", trust: "reference_only" }] }),
+      JSON.stringify({ hits: [{ collection: " Tech ", trust: "reference_only" }] }),
+      JSON.stringify({ kb: "blocked", results: [] }),
+      JSON.stringify({ source_kb: "TECH", results: [] }),
+      JSON.stringify({ partition: " Blocked ", results: [] }),
+      JSON.stringify({ hits: [{ collection: "stem_ref", trust: "BLOCKED" }] }),
+      JSON.stringify({ hits: [{ collection: "stem_ref", trust: " Blocked " }] }),
+      JSON.stringify({ knowledge_bases: [{ key: "BLOCKED" }] }),
+      JSON.stringify({ knowledge_bases: [{ collection: "TECH" }] }),
+    ]
+    for (const payload of blockedPayloads) {
+      expect(() => assertStdioJsonNoTechLeak(payload)).toThrow("tech 隔离断言失败")
+    }
+  })
+
+  it("DEF-W2-013: 截断/畸形敏感 JSON 与纯文本词法泄露均 fail-closed 拦截，且不误伤合法文本", () => {
+    // 截断未闭合 JSON（含 tech 与含敏感字段 stem_ref）均 fail-closed
+    expect(() => assertStdioJsonNoTechLeak('{"collection": "tech", "hits": [')).toThrow("tech 隔离断言失败")
+    expect(() => assertStdioJsonNoTechLeak('{"collection": "stem_ref", "hits": [')).toThrow("tech 隔离断言失败")
+
+    // JSON.parse 失败的畸形敏感 JSON 段 fail-closed
+    expect(() => assertStdioJsonNoTechLeak('{"kb": "stem_ref", bad_json}')).toThrow("tech 隔离断言失败")
+    expect(() => assertStdioJsonNoTechLeak('{"trust": "reference_only", trailing: }')).toThrow("tech 隔离断言失败")
+
+    // 纯文本词法级 K-11 泄露兜底
+    for (const rawLeak of [
+      "collection: tech",
+      "collection = 'TECH'",
+      "kb: BLOCKED",
+      "source_kb: blocked",
+      "partition: Tech",
+      "trust: BLOCKED",
+      'trust="blocked"',
+    ]) {
+      expect(() => assertStdioJsonNoTechLeak(rawLeak)).toThrow("tech 隔离断言失败")
+    }
+
+    // 合法文本与非敏感花括号注释不误伤
+    expect(() => assertStdioJsonNoTechLeak("普通纯文本包含 tech 字样不受 JSON 断言误伤")).not.toThrow()
+    expect(() => assertStdioJsonNoTechLeak("collection: stem_ref")).not.toThrow()
+    expect(() => assertStdioJsonNoTechLeak("collection: technology")).not.toThrow()
+    expect(() =>
+      assertStdioJsonNoTechLeak('{普通注释} {"collection":"stem_ref","trust":"reference_only"}'),
+    ).not.toThrow()
+  })
 })

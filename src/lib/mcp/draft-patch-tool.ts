@@ -13,7 +13,7 @@
 import { externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, writeDraft } from "@/lib/novel/chapter"
 import { DRAFTS_DIR, HARD_FUSE_LIMIT, getExternalDraftRevisionCount, loadNovelSessionStatus, syncExternalDraftToSessionStatus, withProjectLock, type ChapterDraft, type NovelSessionStatus } from "@/lib/novel/control-plane"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import {
   DRAFT_ID_PATTERN,
   SHA256_HEX_PATTERN,
@@ -270,6 +270,53 @@ function applyDeterministicDraftPatch(original: string, edits: readonly DraftPat
   return nextContent
 }
 
+const NON_MISSING_STATUS_ERROR_RE =
+  /\b(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS|INVALID_UTF8)\b|permission denied|access is denied|corrupt|invalid json|malformed json|json parse|failed to parse|unexpected token|unexpected end of json|syntaxerror/i
+
+function isStrictMissingStatusError(err: unknown): boolean {
+  if (err instanceof SyntaxError) return false
+  const code =
+    typeof err === "object" && err !== null && "code" in err
+      ? String((err as { code?: unknown }).code ?? "")
+      : ""
+  if (code && /^(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS)$/i.test(code)) {
+    return false
+  }
+  if (NON_MISSING_STATUS_ERROR_RE.test(toErrorMessage(err))) return false
+  return isFileNotFoundError(err)
+}
+
+async function loadStatusStrictForPatchFuse(
+  projectPath: string,
+  loader: (projectPath: string) => Promise<NovelSessionStatus | null>,
+): Promise<NovelSessionStatus | null> {
+  try {
+    const status = await loader(projectPath)
+    if (
+      status !== null
+      && typeof status === "object"
+      && "corrupt" in (status as unknown as Record<string, unknown>)
+      && Boolean((status as unknown as Record<string, unknown>).corrupt)
+    ) {
+      throw new Error(
+        `HARD_FUSE_STATUS_UNREADABLE: draft.patch 检测到损坏的 .novel/status.json，拒绝归零修订计数绕过 HARD_FUSE_LIMIT (${HARD_FUSE_LIMIT})`,
+      )
+    }
+    return status
+  } catch (err) {
+    if (isStrictMissingStatusError(err)) {
+      return null
+    }
+    const detail = toErrorMessage(err)
+    logger.error("mcp:draft.patch", "loadStatus failed before HARD_FUSE_LIMIT check (fail-closed)", {
+      error: detail,
+    })
+    throw new Error(
+      `HARD_FUSE_STATUS_UNREADABLE: draft.patch 读取 .novel/status.json 失败，拒绝归零修订计数绕过 HARD_FUSE_LIMIT (${HARD_FUSE_LIMIT}): ${detail}`,
+    )
+  }
+}
+
 export async function runDraftPatch(
   projectPath: string,
   params: Record<string, unknown> = {},
@@ -329,12 +376,7 @@ export async function runDraftPatch(
     // 章节级持久硬熔断保护（HARD_FUSE_LIMIT = 5）：取草稿自身轮次与 status.json 持久计数最大值，
     // 防止回退旧 draftId 或重调 chapter.write 绕过硬熔断。
     const targetKey = externalDraftTargetKey(projectPath, parent.chapterName)
-    const existingStatus = await deps.loadStatus(projectPath).catch((err) => {
-      logger.warn("mcp:draft.patch", "loadStatus fallback to null", {
-        error: toErrorMessage(err),
-      })
-      return null
-    })
+    const existingStatus = await loadStatusStrictForPatchFuse(projectPath, deps.loadStatus)
     const persistedRound = getExternalDraftRevisionCount(existingStatus, targetKey)
     const prevRound = Math.max(parent.revisionRound ?? 0, persistedRound)
     if (prevRound >= HARD_FUSE_LIMIT) {
@@ -377,9 +419,13 @@ export async function runDraftPatch(
         sourceConversationId: nextSourceConversationId,
       })
     } catch (syncError) {
-      logger.warn(
+      const detail = toErrorMessage(syncError)
+      logger.error(
         "workflow-draft-tools",
-        `draft.patch status.json sync failed (non-fatal, draft ${created.id}): ${toErrorMessage(syncError)}`,
+        `draft.patch status.json sync failed (fail-closed, draft ${created.id}): ${detail}`,
+      )
+      throw new Error(
+        `HARD_FUSE_STATUS_SYNC_FAILED: 修订稿 ${created.id} 已写入但同步修订计数至 .novel/status.json 失败，拒绝返回成功 draftId 以防绕过 HARD_FUSE_LIMIT (${HARD_FUSE_LIMIT}): ${detail}`,
       )
     }
 

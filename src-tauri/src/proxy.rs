@@ -51,24 +51,61 @@ fn default_true() -> bool {
 }
 
 /// Deserialises the `proxyConfig` key from the given JSON store file.
-/// Returns `None` when the file is missing, unreadable, malformed, or
-/// simply lacks a `proxyConfig` section — the caller treats all of
-/// those identically to "no proxy configured".
-pub fn read_proxy_config_from_store(store_path: &Path) -> Option<ProxyConfig> {
-    let raw = std::fs::read_to_string(store_path).ok()?;
-    let root: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let proxy_node = root.get("proxyConfig")?;
-    serde_json::from_value(proxy_node.clone()).ok()
+/// Returns `Ok(None)` ONLY when the file does not exist (`NotFound`) or lacks
+/// a non-null `proxyConfig` section. Non-`NotFound` IO errors, corrupt JSON,
+/// or malformed `proxyConfig` payloads return `Err` (fail-closed, DEF-W2-027).
+pub fn read_proxy_config_from_store(store_path: &Path) -> Result<Option<ProxyConfig>, String> {
+    let raw = match std::fs::read_to_string(store_path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(format!(
+                "failed to read proxy store '{}': {err}",
+                store_path.display()
+            ));
+        }
+    };
+    let root: serde_json::Value = serde_json::from_str(&raw).map_err(|err| {
+        format!(
+            "failed to parse proxy store '{}': {err}",
+            store_path.display()
+        )
+    })?;
+    let Some(obj) = root.as_object() else {
+        return Err(format!(
+            "proxy store '{}' root JSON must be an object",
+            store_path.display()
+        ));
+    };
+    let Some(proxy_node) = obj.get("proxyConfig") else {
+        return Ok(None);
+    };
+    if proxy_node.is_null() {
+        return Ok(None);
+    }
+    serde_json::from_value(proxy_node.clone())
+        .map(Some)
+        .map_err(|err| {
+            format!(
+                "failed to deserialize proxyConfig in '{}': {err}",
+                store_path.display()
+            )
+        })
 }
 
-/// Entry point called at app launch: reads the on-disk store and
-/// applies whatever proxy configuration it contains. An unreadable
-/// or absent store is treated as a disabled proxy, preventing
-/// inherited HTTP_PROXY values from the parent shell from leaking
-/// into a user who never enabled the feature.
-pub fn apply_proxy_env_from_store(store_path: &Path) -> String {
-    let config = read_proxy_config_from_store(store_path).unwrap_or_default();
-    apply_proxy_env(&config)
+/// Entry point called at app launch: reads the on-disk store and applies
+/// whatever proxy configuration it contains.
+///
+/// - When the store file is absent or lacks `proxyConfig`, applies the default
+///   disabled configuration (clearing inherited shell proxy vars).
+/// - When reading or parsing the store fails, returns `Err` WITHOUT clearing
+///   existing `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` env vars.
+pub fn apply_proxy_env_from_store(store_path: &Path) -> Result<String, String> {
+    let config = match read_proxy_config_from_store(store_path)? {
+        Some(cfg) => cfg,
+        None => ProxyConfig::default(),
+    };
+    Ok(apply_proxy_env(&config))
 }
 
 /// Validates a proxy URL strictly: requires `http://` or `https://`,
@@ -177,11 +214,13 @@ pub(crate) fn redact_url(url: &str) -> String {
     };
     let after_scheme = &url[scheme_end..];
 
-    // The userinfo segment, if present, ends at the first `@` that
-    // appears BEFORE the first `/`. A `@` inside the path is not
-    // part of credentials and must not be matched.
-    let path_start = after_scheme.find('/').unwrap_or(after_scheme.len());
-    let userinfo_end = match after_scheme[..path_start].find('@') {
+    // The userinfo segment, if present, ends at the LAST `@` inside the
+    // authority component (before `/`, `?`, or `#`). Using `rfind('@')`
+    // ensures passwords containing `@` do not leak trailing credential chars.
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let userinfo_end = match after_scheme[..authority_end].rfind('@') {
         Some(pos) => pos,
         None => return url.to_string(), // no credentials present
     };
@@ -518,7 +557,9 @@ mod tests {
     fn missing_proxy_config_returns_none() {
         let dir = tempdir_for_test();
         let path = dir.join("missing.json");
-        assert!(read_proxy_config_from_store(&path).is_none());
+        assert!(read_proxy_config_from_store(&path)
+            .expect("missing store is Ok(None)")
+            .is_none());
     }
 
     #[test]
@@ -531,7 +572,7 @@ mod tests {
                 std::env::set_var(name, "http://inherited:8080");
             }
 
-            let summary = apply_proxy_env_from_store(&path);
+            let summary = apply_proxy_env_from_store(&path).expect("missing store applies default");
 
             assert!(summary.contains("disabled"));
             for name in PROXY_ENV_NAMES {
@@ -549,7 +590,9 @@ mod tests {
             r#"{"proxyConfig": {"enabled": true, "url": "http://x:1", "bypassLocal": true}}"#,
         )
         .unwrap();
-        let cfg = read_proxy_config_from_store(&path).unwrap();
+        let cfg = read_proxy_config_from_store(&path)
+            .expect("valid json must succeed")
+            .expect("proxyConfig must be present");
         assert!(cfg.enabled);
         assert_eq!(cfg.url, "http://x:1");
     }
@@ -559,7 +602,66 @@ mod tests {
         let dir = tempdir_for_test();
         let path = dir.join("app-state.json");
         std::fs::write(&path, r#"{"otherKey": "value"}"#).unwrap();
-        assert!(read_proxy_config_from_store(&path).is_none());
+        assert!(read_proxy_config_from_store(&path)
+            .expect("missing proxyConfig key is Ok(None)")
+            .is_none());
+    }
+
+    #[test]
+    fn def_w2_027_corrupt_or_unreadable_store_returns_err_and_preserves_proxy_env() {
+        with_isolated_env(|| {
+            let dir = tempdir_for_test();
+            let corrupt_path = dir.join("corrupt-app-state.json");
+            std::fs::write(&corrupt_path, "{ not valid json").unwrap();
+
+            for name in PROXY_ENV_NAMES {
+                std::env::set_var(name, "http://existing-proxy:8080");
+            }
+
+            let corrupt_err = apply_proxy_env_from_store(&corrupt_path)
+                .expect_err("corrupt JSON store must return Err");
+            assert!(corrupt_err.contains("parse"), "got: {corrupt_err}");
+
+            for name in PROXY_ENV_NAMES {
+                assert_eq!(
+                    std::env::var(name).as_deref(),
+                    Ok("http://existing-proxy:8080"),
+                    "{name} must not be wiped on store read/parse error"
+                );
+            }
+
+            // Directory path triggers a non-NotFound IO read error.
+            let io_err = apply_proxy_env_from_store(&dir)
+                .expect_err("unreadable store directory must return Err");
+            assert!(io_err.contains("read proxy store"), "got: {io_err}");
+            for name in PROXY_ENV_NAMES {
+                assert_eq!(
+                    std::env::var(name).as_deref(),
+                    Ok("http://existing-proxy:8080"),
+                    "{name} must remain preserved on IO error"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn def_w2_027_redact_url_fully_masks_passwords_containing_at_signs() {
+        assert_eq!(
+            redact_url("http://user:p@ss@word@proxy.corp:8080"),
+            "http://***@proxy.corp:8080",
+        );
+        assert_eq!(
+            redact_url("https://u@corp:p@ss@word@proxy.corp:8080/a@b?q=x@y#f@z"),
+            "https://***@proxy.corp:8080/a@b?q=x@y#f@z",
+        );
+        assert_eq!(
+            redact_url("http://user:p@ss@proxy.corp:8080?email=test@example.com"),
+            "http://***@proxy.corp:8080?email=test@example.com",
+        );
+        assert_eq!(
+            redact_url("http://proxy.corp:8080?email=test@example.com"),
+            "http://proxy.corp:8080?email=test@example.com",
+        );
     }
 
     /// Creates a unique temporary directory for test file I/O.

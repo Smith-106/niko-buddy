@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest"
+import c007Contract from "./c007-executable-extensions.json"
 import {
   USER_ASSET_EXECUTABLE_EXTENSIONS,
   USER_ASSET_REF_FILE,
@@ -104,6 +105,16 @@ describe("C-007 可执行扩展名整体否决", () => {
   it("findExecutableAssets 一次给出全部命中项（用于一次性报错清单）", () => {
     expect(findExecutableAssets(["a.md", "b.exe", "c.json", "d.sh"])).toEqual(["b.exe", "d.sh"])
     expect(findExecutableAssets(["a.md", "b.json"])).toEqual([])
+  })
+
+  it("DEF-W2-035: USER_ASSET_EXECUTABLE_EXTENSIONS 与共享 C-007 契约 JSON 完全一致并覆盖 wasm/ts/tsx 及脚本扩展名", () => {
+    expect(USER_ASSET_EXECUTABLE_EXTENSIONS).toEqual(c007Contract.executableExtensions)
+    expect(USER_ASSET_EXECUTABLE_EXTENSIONS).toHaveLength(50)
+    for (const ext of ["wasm", "ts", "tsx", "msi", "vbe", "jse", "wsf", "wsh", "command", "psm1", "scpt", "bin"]) {
+      expect(USER_ASSET_EXECUTABLE_EXTENSIONS).toContain(ext)
+      expect(hasExecutableExtension(`assets/tool.${ext}`)).toBe(true)
+      expect(hasExecutableExtension(`assets/tool.${ext.toUpperCase()}`)).toBe(true)
+    }
   })
 })
 

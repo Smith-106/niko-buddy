@@ -17,7 +17,8 @@
 //! `SkillBundleVerifyResult::schema_version` 由私有改为 `pub(crate)`供 `verify_impl`
 //! 跨模块构造；均无新增 `allow(dead_code)`。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -70,19 +71,30 @@ pub const MAX_REVIEWER_NOTE_CHARS: usize = 500;
 /// 允许的扩展名 allowlist（G-6）。不在表内即拒绝。
 const ALLOWED_EXTENSIONS: [&str; 7] = ["md", "txt", "json", "yaml", "csv", "png", "svg"];
 
-/// 可执行扩展名 denylist（C-007：脚本通道整体否决）。
-///
-/// 与 TS 侧 `src/lib/novel/user-asset-domain.ts` 的 `USER_ASSET_EXECUTABLE_EXTENSIONS`
-/// 同源；跨语言各持一份实现是刻意的——任一侧被删改都不应静默削弱另一侧的拒绝能力。
-const EXECUTABLE_EXTENSIONS: [&str; 21] = [
-    "exe", "dll", "so", "dylib", "ps1", "bat", "cmd", "com", "scr", "sh", "bash", "zsh", "fish",
-    "py", "pyc", "js", "mjs", "cjs", "rb", "pl", "wasm",
-];
+/// C-007 跨端单一真源可执行/脚本扩展名拒绝表（Rust/TS 共享同一 JSON 契约）。
+const C007_EXECUTABLE_EXTENSIONS_JSON: &str =
+    include_str!("../../../src/lib/novel/c007-executable-extensions.json");
 
-/// 单向声明式导出额外禁止的脚本/二进制扩展名（叠加 `EXECUTABLE_EXTENSIONS` 与 `hooks.json`）。
-const DECLARATIVE_FORBIDDEN_EXTRA_EXTENSIONS: [&str; 10] = [
-    "psm1", "vbs", "hta", "jar", "lua", "scpt", "lnk", "bin", "ts", "tsx",
-];
+#[derive(Deserialize)]
+struct C007ExecutableExtensionsContract {
+    #[serde(rename = "executableExtensions")]
+    executable_extensions: Vec<String>,
+}
+
+fn executable_extensions() -> &'static HashSet<String> {
+    static CACHE: OnceLock<HashSet<String>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let parsed: C007ExecutableExtensionsContract =
+            serde_json::from_str(C007_EXECUTABLE_EXTENSIONS_JSON)
+                .expect("c007-executable-extensions.json must be valid JSON");
+        parsed
+            .executable_extensions
+            .into_iter()
+            .map(|ext| ext.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|ext| !ext.is_empty())
+            .collect()
+    })
+}
 
 // ── 清单类型 ───────────────────────────────────────────────────────────────
 
@@ -253,15 +265,15 @@ pub struct SkillBundleDeclarativeExportResult {
 // ── 名称与扩展名守卫 ───────────────────────────────────────────────────────
 
 fn extension_of(name: &str) -> Option<String> {
-    let file = name.rsplit('/').next().unwrap_or(name);
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
     file.rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase())
 }
 
-/// 可执行扩展名 → true（C-007：一律拒绝导入）。
+/// 可执行扩展名 → true（C-007：一律拒绝导入，来源于跨端共享 JSON 契约）。
 pub fn is_executable_name(name: &str) -> bool {
     extension_of(name)
-        .map(|ext| EXECUTABLE_EXTENSIONS.contains(&ext.as_str()))
+        .map(|ext| executable_extensions().contains(ext.as_str()))
         .unwrap_or(false)
 }
 
@@ -272,15 +284,10 @@ pub fn is_allowed_name(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// 单向声明式导出禁用条目判定：命中可执行扩展名、扩展脚本/二进制扩展名或 `hooks.json`（大小写不敏感）均返回 `true`。
+/// 单向声明式导出禁用条目判定：命中统一 C-007 可执行/脚本扩展名表或 `hooks.json`（大小写不敏感）均返回 `true`。
 pub fn is_forbidden_declarative_entry(path: &str) -> bool {
     let normalized = path.replace('\\', "/");
     if is_executable_name(&normalized) {
-        return true;
-    }
-    if extension_of(&normalized)
-        .is_some_and(|ext| DECLARATIVE_FORBIDDEN_EXTRA_EXTENSIONS.contains(&ext.as_str()))
-    {
         return true;
     }
     let basename = normalized.rsplit('/').next().unwrap_or(&normalized);
@@ -723,26 +730,73 @@ pub(crate) fn looks_like_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// 点分数字版本比较：`current >= required` → true。
+fn is_valid_semver_identifier_list(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.split('.').all(|seg| {
+            !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+/// 严格 SemVer 解析：`major.minor.patch`（patch 后允许可选 `-prerelease` / `+build`）。
 ///
-/// 只比较数字段（`1.2.10` vs `1.2.9` 必须判为「够新」）；非数字后缀忽略，
-/// 因为 NB 版本号本身是点分数字形态。
-pub(crate) fn version_at_least(current: &str, required: &str) -> bool {
-    fn segments(value: &str) -> Vec<u64> {
-        value
-            .split('.')
-            .map(|part| {
-                let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
-                digits.parse::<u64>().unwrap_or(0)
-            })
-            .collect()
+/// 拒绝前导/尾随空白、`v` / `>=` 前缀、非 ASCII 数字段、段数不等于 3 及 `u64` 溢出，
+/// 杜绝畸形版本号被静默折算为 `0` 从而绕过最低应用版本门禁（DEF-W2-024）。
+pub(crate) fn parse_strict_semver(value: &str) -> Result<(u64, u64, u64), String> {
+    if value.is_empty()
+        || value != value.trim()
+        || value.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!(
+            "[skill_bundle] invalid semver '{value}': must not be empty or contain whitespace/control chars"
+        ));
     }
-    let mut lhs = segments(current);
-    let mut rhs = segments(required);
-    let width = lhs.len().max(rhs.len());
-    lhs.resize(width, 0);
-    rhs.resize(width, 0);
-    lhs >= rhs
+    let (without_build, build_opt) = match value.split_once('+') {
+        Some((left, right)) => (left, Some(right)),
+        None => (value, None),
+    };
+    if let Some(build) = build_opt {
+        if !is_valid_semver_identifier_list(build) {
+            return Err(format!(
+                "[skill_bundle] invalid semver build metadata in '{value}'"
+            ));
+        }
+    }
+    let (core, pre_opt) = match without_build.split_once('-') {
+        Some((left, right)) => (left, Some(right)),
+        None => (without_build, None),
+    };
+    if let Some(pre) = pre_opt {
+        if !is_valid_semver_identifier_list(pre) {
+            return Err(format!(
+                "[skill_bundle] invalid semver prerelease in '{value}'"
+            ));
+        }
+    }
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 {
+        return Err(format!(
+            "[skill_bundle] invalid semver '{value}': expected major.minor.patch"
+        ));
+    }
+    let mut nums = [0u64; 3];
+    for (idx, part) in parts.iter().enumerate() {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!(
+                "[skill_bundle] invalid semver numeric segment in '{value}'"
+            ));
+        }
+        nums[idx] = part
+            .parse::<u64>()
+            .map_err(|_| format!("[skill_bundle] semver numeric overflow in '{value}'"))?;
+    }
+    Ok((nums[0], nums[1], nums[2]))
+}
+
+/// 严格 SemVer 版本比较：`current >= required` → `Ok(true)`；任一侧非合法 SemVer → `Err`。
+pub(crate) fn version_at_least(current: &str, required: &str) -> Result<bool, String> {
+    let lhs = parse_strict_semver(current)?;
+    let rhs = parse_strict_semver(required)?;
+    Ok(lhs >= rhs)
 }
 
 /// 清单结构校验（纯函数；拒绝原因拼成 `Err`）。
@@ -773,6 +827,7 @@ pub fn validate_manifest(manifest: &SkillBundleManifest) -> Result<(), String> {
             ));
         }
     }
+    parse_strict_semver(&manifest.min_nb_version)?;
     if !looks_like_sha256_hex(&manifest.content_hash) {
         return Err(
             "[skill_bundle] manifest content_hash must be a 64-char sha256 hex".to_string(),
@@ -843,4 +898,99 @@ pub fn validate_manifest(manifest: &SkillBundleManifest) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod def_w2_manifest_tests {
+    use super::*;
+
+    fn sample_manifest(min_nb_version: &str) -> SkillBundleManifest {
+        SkillBundleManifest {
+            schema: SKILL_BUNDLE_SCHEMA.to_string(),
+            schema_version: SKILL_BUNDLE_SCHEMA_VERSION,
+            id: "demo-skill".to_string(),
+            name: "Demo Skill".to_string(),
+            version: "1.0.0".to_string(),
+            content_hash: "a".repeat(64),
+            source: "local".to_string(),
+            trust_level: SKILL_BUNDLE_TRUST_UNTRUSTED.to_string(),
+            min_nb_version: min_nb_version.to_string(),
+            deps: vec![],
+            allowlist: SkillBundleAllowlist {
+                readable_state: vec![],
+                writable_artifacts: vec![],
+            },
+            files: vec![BundleFileRef {
+                path: "skills/demo-skill/SKILL.md".to_string(),
+                hash: "b".repeat(64),
+                size: 16,
+            }],
+        }
+    }
+
+    #[test]
+    fn def_w2_024_strict_semver_rejects_malformed_and_overflow_versions() {
+        assert_eq!(parse_strict_semver("2.8.2").unwrap(), (2, 8, 2));
+        assert_eq!(
+            parse_strict_semver("2.10.0-rc.1+build.42").unwrap(),
+            (2, 10, 0)
+        );
+        assert!(version_at_least("2.10.0", "2.9.9").unwrap());
+        assert!(!version_at_least("2.8.2", "3.0.0").unwrap());
+
+        for bad in [
+            "v9.0.0",
+            ">=9.0.0",
+            " 9.0.0",
+            "9.0.0 ",
+            "99999999999999999999999999.0.0",
+            "1.2",
+            "1.2.3.4",
+            "1.2.3-",
+            "1.2.3+",
+            "1.2.3-rc..1",
+            "1.two.3",
+            "",
+        ] {
+            assert!(
+                parse_strict_semver(bad).is_err(),
+                "malformed semver must be rejected: {bad:?}"
+            );
+            assert!(
+                version_at_least("2.43.0", bad).is_err(),
+                "version_at_least must fail closed on malformed required version: {bad:?}"
+            );
+            assert!(
+                validate_manifest(&sample_manifest(bad)).is_err(),
+                "validate_manifest must fail closed on malformed min_nb_version: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn def_w2_035_shared_c007_contract_blocks_full_cross_platform_union() {
+        let exts = executable_extensions();
+        assert_eq!(exts.len(), 50, "expected full 50-extension C-007 union");
+        for ext in [
+            "wasm", "ts", "tsx", "msi", "vbe", "jse", "wsf", "wsh", "command", "psm1", "vbs",
+            "hta", "jar", "lua", "scpt", "lnk", "bin", "ps1", "exe", "sh", "py", "dmg", "pkg",
+            "appimage", "workflow", "reg", "inf", "sys", "drv",
+        ] {
+            let candidate = format!("skills/demo/payload.{ext}");
+            assert!(
+                is_executable_name(&candidate),
+                "C-007 contract must block .{ext}"
+            );
+            assert!(
+                is_forbidden_declarative_entry(&candidate),
+                "declarative export must also block .{ext}"
+            );
+        }
+        for allowed in ALLOWED_EXTENSIONS {
+            assert!(
+                !is_executable_name(&format!("skills/demo/doc.{allowed}")),
+                "allowlist extension .{allowed} must not collide with denylist"
+            );
+        }
+    }
 }

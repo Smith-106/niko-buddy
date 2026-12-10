@@ -686,7 +686,12 @@ describe("workflow-draft-tools: draft.patch", () => {
         ],
         note: "修复第二处重复词并润色结尾",
       },
-      { listDrafts: async () => [parent], writeDraft: writeDraftSpy },
+      {
+        listDrafts: async () => [parent],
+        loadStatus: async () => null,
+        syncExternalDraft: async () => null,
+        writeDraft: writeDraftSpy,
+      },
     )
 
     expect(res.draftId).toBe("draft_child_2")
@@ -854,7 +859,12 @@ describe("workflow-draft-tools: draft.patch", () => {
         edits: [{ find: "原始", replace: "修订" }],
         note: note600,
       },
-      { listDrafts: async () => [parent], writeDraft: writeDraftSpy },
+      {
+        listDrafts: async () => [parent],
+        loadStatus: async () => null,
+        syncExternalDraft: async () => null,
+        writeDraft: writeDraftSpy,
+      },
     )
     expect(ok600.note).toBe(note600)
 
@@ -867,7 +877,12 @@ describe("workflow-draft-tools: draft.patch", () => {
         edits: [{ find: "原始", replace: "修订" }],
         note: note1000,
       },
-      { listDrafts: async () => [parent], writeDraft: writeDraftSpy },
+      {
+        listDrafts: async () => [parent],
+        loadStatus: async () => null,
+        syncExternalDraft: async () => null,
+        writeDraft: writeDraftSpy,
+      },
     )
     expect(ok1000.note).toBe(note1000)
 
@@ -880,7 +895,12 @@ describe("workflow-draft-tools: draft.patch", () => {
           edits: [{ find: "原始", replace: "修订" }],
           note: "超".repeat(1001),
         },
-        { listDrafts: async () => [parent], writeDraft: writeDraftSpy },
+        {
+          listDrafts: async () => [parent],
+          loadStatus: async () => null,
+          syncExternalDraft: async () => null,
+          writeDraft: writeDraftSpy,
+        },
       ),
     ).rejects.toThrow(/1000/)
   })
@@ -925,6 +945,8 @@ describe("workflow-draft-tools: draft.patch", () => {
           events.push("patch:list")
           return [parent]
         },
+        loadStatus: async () => null,
+        syncExternalDraft: async () => null,
         writeDraft: async (_pp, chapterName, nextContent, meta) => {
           events.push("patch:write")
           return {
@@ -1039,6 +1061,7 @@ describe("workflow-draft-tools: draft.record_review (Watchlist #6 P0>P1>P2 & sta
       },
       {
         listDrafts: async () => [draft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
         updateSessionStatus: async (_pp, mutator) => {
           persisted = await mutator(persisted)
           return persisted
@@ -1082,6 +1105,7 @@ describe("workflow-draft-tools: draft.record_review (Watchlist #6 P0>P1>P2 & sta
       },
       {
         listDrafts: async () => [draft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
         updateSessionStatus: async (_pp, mutator) => {
           persisted = await mutator(persisted)
           return persisted

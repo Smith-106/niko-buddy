@@ -21,7 +21,7 @@
  */
 
 import { normalizePath } from "@/lib/path-utils"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import {
   DRAFTS_DIR,
   HARD_FUSE_LIMIT,
@@ -60,6 +60,50 @@ function sanitizeName(name: string): string {
   return cleaned
 }
 
+const NON_MISSING_STATUS_ERROR_RE =
+  /\b(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS|INVALID_UTF8)\b|permission denied|access is denied|corrupt|invalid json|malformed json|json parse|failed to parse|unexpected token|unexpected end of json|syntaxerror/i
+
+function isStrictMissingStatusError(err: unknown): boolean {
+  if (err instanceof SyntaxError) return false
+  const code =
+    typeof err === "object" && err !== null && "code" in err
+      ? String((err as { code?: unknown }).code ?? "")
+      : ""
+  if (code && /^(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS)$/i.test(code)) {
+    return false
+  }
+  if (NON_MISSING_STATUS_ERROR_RE.test(toErrorMessage(err))) return false
+  return isFileNotFoundError(err)
+}
+
+async function loadStatusStrictForFuseCheck(projectPath: string) {
+  try {
+    const status = await loadNovelSessionStatus(projectPath)
+    if (
+      status !== null
+      && typeof status === "object"
+      && "corrupt" in (status as unknown as Record<string, unknown>)
+      && Boolean((status as unknown as Record<string, unknown>).corrupt)
+    ) {
+      throw new Error(
+        `HARD_FUSE_STATUS_UNREADABLE: chapter.write 检测到损坏的 .novel/status.json，拒绝归零修订计数绕过 HARD_FUSE_LIMIT (${HARD_FUSE_LIMIT})`,
+      )
+    }
+    return status
+  } catch (err) {
+    if (isStrictMissingStatusError(err)) {
+      return null
+    }
+    const detail = toErrorMessage(err)
+    logger.error("mcp:draft-actions", "loadNovelSessionStatus failed before HARD_FUSE_LIMIT check (fail-closed)", {
+      error: detail,
+    })
+    throw new Error(
+      `HARD_FUSE_STATUS_UNREADABLE: chapter.write 读取 .novel/status.json 失败，拒绝归零修订计数绕过 HARD_FUSE_LIMIT (${HARD_FUSE_LIMIT}): ${detail}`,
+    )
+  }
+}
+
 /**
  * 写一章草稿。复用 `writeDraft`，不自己拼 frontmatter。
  */
@@ -71,14 +115,9 @@ export async function writeChapterDraft(
   const chapterName = sanitizeName(requireText(params.chapterName, "chapterName"))
   const content = requireText(params.content, "content")
 
-  // 章节级持久硬熔断检查（HARD_FUSE_LIMIT = 5）：阻止通过重调 chapter.write 重置修订计数绕过熔断。
+  // 章节级持久硬熔断检查（HARD_FUSE_LIMIT = 5）：仅 ENOENT 视作 0 轮，读异常/损坏 fail-closed 拒写（DEF-W2-014）。
   const targetKey = externalDraftTargetKey(projectPath, chapterName)
-  const existingStatus = await loadNovelSessionStatus(projectPath).catch((err) => {
-    logger.warn("mcp:draft-actions", "loadNovelSessionStatus fallback to null", {
-      error: toErrorMessage(err),
-    })
-    return null
-  })
+  const existingStatus = await loadStatusStrictForFuseCheck(projectPath)
   const persistedCount = getExternalDraftRevisionCount(existingStatus, targetKey)
   const hasPriorRevisionRecord = Boolean(
     existingStatus?.external_draft_revisions
@@ -104,7 +143,8 @@ export async function writeChapterDraft(
   // `.novel/drafts`），调用方拿到一个不存在的路径却以为写成功了。
   const draftPath = `${normalizePath(projectPath)}/${DRAFTS_DIR}/${draft.id}.md`
 
-  // 桥接至 `.novel/status.json` 唯一真源（绝不覆盖运行中 Chat `.novel/drafts/` 会话）。
+  // 桥接至 `.novel/status.json` 唯一真源（绝不覆盖运行中 Chat `.novel/drafts/` 会话）；
+  // 同步失败时 fail-closed 报错，严禁返回未计数的孤儿 draftId 绕过 5 轮熔断（DEF-W2-014）。
   try {
     await syncExternalDraftToSessionStatus({
       projectPath,
@@ -117,9 +157,13 @@ export async function writeChapterDraft(
       sourceConversationId,
     })
   } catch (syncError) {
-    logger.warn(
+    const detail = toErrorMessage(syncError)
+    logger.error(
       "mcp:draft-actions",
-      `chapter.write status.json sync failed (non-fatal, draft ${draft.id}): ${toErrorMessage(syncError)}`,
+      `chapter.write status.json sync failed (fail-closed, draft ${draft.id}): ${detail}`,
+    )
+    throw new Error(
+      `HARD_FUSE_STATUS_SYNC_FAILED: 草稿 ${draft.id} 已写入但同步修订计数至 .novel/status.json 失败，拒绝返回成功 draftId 以防绕过 HARD_FUSE_LIMIT (${HARD_FUSE_LIMIT}): ${detail}`,
     )
   }
 

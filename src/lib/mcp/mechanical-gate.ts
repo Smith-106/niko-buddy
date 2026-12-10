@@ -18,7 +18,7 @@
 
 import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { evaluateBookRulesMechanicalPreflight, loadBookRulesReadOnly, type RuleFinding } from "@/lib/novel/canon"
 import { buildDecisionGates, resolveChapterLengthSpec, type ChapterLengthSpec, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import { loadCharacterStates } from "@/lib/novel/character"
@@ -254,22 +254,53 @@ export interface MechanicalGateDeps {
   readDefaultGenre: () => string | undefined
 }
 
+const NON_MISSING_FILE_ERROR_RE =
+  /\b(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS|INVALID_UTF8)\b|permission denied|access is denied|corrupt|invalid json|malformed json|json parse|failed to parse|unexpected token|unexpected end of json|syntaxerror/i
+
+function isStrictMissingFileError(err: unknown): boolean {
+  if (err instanceof SyntaxError) return false
+  const code =
+    typeof err === "object" && err !== null && "code" in err
+      ? String((err as { code?: unknown }).code ?? "")
+      : ""
+  if (code && /^(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS)$/i.test(code)) return false
+  if (NON_MISSING_FILE_ERROR_RE.test(toErrorMessage(err))) return false
+  return isFileNotFoundError(err)
+}
+
+function makeMechanicalLoadError(source: string, relatedMemory: string, detail: string): NovelReviewResult {
+  return {
+    severity: "error",
+    type: "consistency_mechanical",
+    message: `${source}加载失败（已按 Fail-Closed 阻断）：${detail}`,
+    evidence: `mechanical_gate_load_error (${relatedMemory}): ${detail}`,
+    relatedMemory,
+    suggestion: `请检查并修复 ${relatedMemory} 的读取权限或 JSON 格式后重跑 gate.check_mechanical`,
+  }
+}
+
 let cachedCandidatePoolPromise: Promise<AntiAiCandidatePool | null> | null = null
 
 async function getLazyCandidatePool(): Promise<AntiAiCandidatePool | null> {
   if (!cachedCandidatePoolPromise) {
-    cachedCandidatePoolPromise = (async () => {
+    const pending = (async () => {
       try {
         const pool = new AntiAiCandidatePool()
         await pool.loadCorpus()
-        return pool.loaded ? pool : null
+        if (!pool.loaded) {
+          if (cachedCandidatePoolPromise === pending) cachedCandidatePoolPromise = null
+          return null
+        }
+        return pool
       } catch (err) {
-        logger.warn("mcp:mechanical-gate", "AntiAiCandidatePool loadCorpus fallback to null", {
+        if (cachedCandidatePoolPromise === pending) cachedCandidatePoolPromise = null
+        logger.warn("mcp:mechanical-gate", "AntiAiCandidatePool loadCorpus failed (retryable)", {
           error: toErrorMessage(err),
         })
         return null
       }
     })()
+    cachedCandidatePoolPromise = pending
   }
   return cachedCandidatePoolPromise
 }
@@ -279,28 +310,13 @@ const defaultDeps: MechanicalGateDeps = {
   runContinuityPreflight: (projectPath, chapterNumber, options) =>
     runContinuityMechanicalPreflight(projectPath, chapterNumber, options),
   loadCharacterNames: async (projectPath) => {
-    try {
-      const store = await loadCharacterStates(projectPath)
-      return (store.characters ?? [])
-        .map((c) => c.characterName.trim())
-        .filter((name) => name.length > 0)
-    } catch (err) {
-      logger.warn("mcp:mechanical-gate", "loadCharacterNames fallback to empty", {
-        error: toErrorMessage(err),
-      })
-      return []
-    }
+    const store = await loadCharacterStates(projectPath)
+    return (store.characters ?? [])
+      .map((c) => c.characterName.trim())
+      .filter((name) => name.length > 0)
   },
-  loadUserMemory: async (projectPath) => {
-    try {
-      return await loadUserMemory(getDefaultUserMemoryPath(projectPath))
-    } catch (err) {
-      logger.warn("mcp:mechanical-gate", "loadUserMemory fallback to default store", {
-        error: toErrorMessage(err),
-      })
-      return createDefaultStore()
-    }
-  },
+  loadUserMemory: async (projectPath) =>
+    loadUserMemory(getDefaultUserMemoryPath(projectPath), { strict: true }),
   analyzeStatisticalFactors: async (body) => {
     try {
       const pool = await getLazyCandidatePool()
@@ -370,27 +386,48 @@ export function buildPinpointSnippet(text: string, startIndex: number, endIndex:
   return `${prefix}${raw}${suffix}`
 }
 
+interface TieredDeAiLoadResult {
+  table: readonly TieredDeAiEntry[] | undefined
+  loadError?: string
+}
+
 async function loadTieredDeAiTableReadOnly(
   projectPath: string,
   readFileText: (path: string) => Promise<string>,
-): Promise<readonly TieredDeAiEntry[] | undefined> {
+): Promise<TieredDeAiLoadResult> {
   const root = normalizePath(projectPath).replace(/\/+$/, "")
   const overridesPath = `${root}/.niko-buddy/de-ai-tiered-overrides.json`
+  let raw: string
   try {
-    const raw = await readFileText(overridesPath)
-    if (!raw.trim()) return undefined
-    const overrides = normalizeDeAiTieredOverrides(JSON.parse(raw))
+    raw = await readFileText(overridesPath)
+  } catch (err) {
+    if (isStrictMissingFileError(err)) return { table: undefined }
+    const detail = toErrorMessage(err)
+    logger.warn("mcp:mechanical-gate", "loadTieredDeAiTableReadOnly read error (fail-closed)", {
+      path: overridesPath,
+      error: detail,
+    })
+    return { table: undefined, loadError: detail }
+  }
+  if (!raw.trim()) return { table: undefined }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { table: undefined, loadError: "de-ai-tiered-overrides.json 根节点必须为 JSON 对象" }
+    }
+    const overrides = normalizeDeAiTieredOverrides(parsed)
     const hasOverride =
       overrides.customEntries.length > 0
       || overrides.disabledTerms.length > 0
       || Object.keys(overrides.tierOverrides).length > 0
-    return hasOverride ? mergeTieredDeAiTable(TIERED_DEAI_TABLE, overrides) : undefined
+    return { table: hasOverride ? mergeTieredDeAiTable(TIERED_DEAI_TABLE, overrides) : undefined }
   } catch (err) {
-    logger.warn("mcp:mechanical-gate", "loadTieredDeAiTableReadOnly fallback to undefined", {
+    const detail = toErrorMessage(err)
+    logger.warn("mcp:mechanical-gate", "loadTieredDeAiTableReadOnly parse error (fail-closed)", {
       path: overridesPath,
-      error: toErrorMessage(err),
+      error: detail,
     })
-    return undefined
+    return { table: undefined, loadError: detail }
   }
 }
 
@@ -520,9 +557,10 @@ function resolveBookRulesGateMetric(
   bookRulesValidation: ReturnType<typeof evaluateBookRulesMechanicalPreflight>["validation"],
 ): MechanicalGateReport["metrics"]["bookRules"] {
   const hasSchemaErrors = (bookRulesLoad.schemaErrors?.length ?? 0) > 0
+  const hasLoadError = Boolean(bookRulesLoad.loadError)
   return {
     loaded: bookRulesLoad.loaded,
-    verdict: bookRulesValidation.verdict === "violate" || hasSchemaErrors ? "violate" : "comply",
+    verdict: bookRulesValidation.verdict === "violate" || hasSchemaErrors || hasLoadError ? "violate" : "comply",
     findings: bookRulesValidation.findings,
     ...(hasSchemaErrors ? { schemaErrors: bookRulesLoad.schemaErrors } : {}),
   }
@@ -593,7 +631,7 @@ function buildDeAiSignalsMetric(
 }
 
 type BookRulesLoadResult = Awaited<ReturnType<typeof loadBookRulesReadOnly>>
-type TieredDeAiTableResult = Awaited<ReturnType<typeof loadTieredDeAiTableReadOnly>>
+type TieredDeAiTableResult = readonly TieredDeAiEntry[] | undefined
 type BookRulesMetricResult = ReturnType<typeof resolveBookRulesGateMetric>
 
 function resolveMechanicalGateOptions(input: MechanicalGateInput, deps: MechanicalGateDeps) {
@@ -623,23 +661,54 @@ async function loadMechanicalGateInputs(
   chapterNumber: number | undefined,
   deps: MechanicalGateDeps,
 ) {
-  // 并发执行所有只读 I/O（零磁盘写）
-  const [continuityResults, bookRulesLoad, characterNames, userMemoryStore, statReport, tieredDeAiTable] =
+  const loadFailures: NovelReviewResult[] = []
+  // 并发执行所有只读 I/O（零磁盘写）；非 ENOENT/损坏错误一律记为 P0 阻断项（DEF-W2-012）。
+  const [continuityResults, bookRulesLoad, characterNames, userMemoryStore, statReport, tieredDeAiLoad] =
     await Promise.all([
       deps.runContinuityPreflight(input.projectPath, chapterNumber, {
         chapterText: body,
         readOnly: true,
         includeNonBlockingAudit: true,
       }),
-      loadBookRulesReadOnly(input.projectPath, deps.readFileText),
+      loadBookRulesReadOnly(input.projectPath, deps.readFileText, { failOnCorrupt: true }),
       input.characterNames !== undefined
         ? Promise.resolve([...input.characterNames].map((n) => n.trim()).filter((n) => n.length > 0))
-        : deps.loadCharacterNames(input.projectPath),
-      deps.loadUserMemory(input.projectPath),
+        : deps.loadCharacterNames(input.projectPath).catch((err) => {
+            if (!isStrictMissingFileError(err)) {
+              const detail = toErrorMessage(err)
+              logger.warn("mcp:mechanical-gate", "loadCharacterNames failed (fail-closed)", { error: detail })
+              loadFailures.push(makeMechanicalLoadError("角色状态文件", ".novel/character-states.json", detail))
+            }
+            return []
+          }),
+      deps.loadUserMemory(input.projectPath).catch((err) => {
+        if (!isStrictMissingFileError(err)) {
+          const detail = toErrorMessage(err)
+          logger.warn("mcp:mechanical-gate", "loadUserMemory failed (fail-closed)", { error: detail })
+          loadFailures.push(makeMechanicalLoadError("用户记忆/避用词文件", ".novel/user-memory.json", detail))
+        }
+        return createDefaultStore()
+      }),
       deps.analyzeStatisticalFactors(body),
       loadTieredDeAiTableReadOnly(input.projectPath, deps.readFileText),
     ])
-  return { continuityResults, bookRulesLoad, characterNames, userMemoryStore, statReport, tieredDeAiTable }
+  if (bookRulesLoad.loadError) {
+    loadFailures.push(makeMechanicalLoadError("书籍治理规则文件", ".novel/book-rules.json", bookRulesLoad.loadError))
+  }
+  if (tieredDeAiLoad.loadError) {
+    loadFailures.push(
+      makeMechanicalLoadError("De-AI 分级词表覆写文件", ".niko-buddy/de-ai-tiered-overrides.json", tieredDeAiLoad.loadError),
+    )
+  }
+  return {
+    continuityResults,
+    bookRulesLoad,
+    characterNames,
+    userMemoryStore,
+    statReport,
+    tieredDeAiTable: tieredDeAiLoad.table,
+    loadFailures,
+  }
 }
 
 function collectMechanicalP0Issues(
@@ -647,13 +716,14 @@ function collectMechanicalP0Issues(
   bookRulesLoad: BookRulesLoadResult,
   body: string,
   characterNames: readonly string[],
+  loadFailures: readonly NovelReviewResult[],
 ): {
   p0ReviewResults: NovelReviewResult[]
   p0Issues: MechanicalGateIssue[]
   bookRulesMetric: BookRulesMetricResult
 } {
-  // ── P0：确定性连续性 + 书籍治理规则（BookRules）────────────────────────────
-  const p0ReviewResults: NovelReviewResult[] = [...continuityResults]
+  // ── P0：确定性连续性 + 书籍治理规则（BookRules）+ Fail-Closed 规则加载阻断 ──
+  const p0ReviewResults: NovelReviewResult[] = [...continuityResults, ...loadFailures]
   const { validation: bookRulesValidation, reviewResults: bookRulesReviewResults } =
     evaluateBookRulesMechanicalPreflight(
       bookRulesLoad.rules, body, characterNames, bookRulesLoad.loaded, bookRulesLoad.schemaErrors,
@@ -1085,7 +1155,7 @@ export async function runMechanicalGateForMcp(
   const options = resolveMechanicalGateOptions(input, deps)
   const inputs = await loadMechanicalGateInputs(input, options.body, options.chapterNumber, deps)
   const { p0ReviewResults, p0Issues, bookRulesMetric } = collectMechanicalP0Issues(
-    inputs.continuityResults, inputs.bookRulesLoad, options.body, inputs.characterNames,
+    inputs.continuityResults, inputs.bookRulesLoad, options.body, inputs.characterNames, inputs.loadFailures,
   )
   // ── P1：零 LLM 反 AI / 机械腔 / 行为重复 / 结构信号 / 避用词 / 字数边界 ─────
   const p1ReviewResults: NovelReviewResult[] = []

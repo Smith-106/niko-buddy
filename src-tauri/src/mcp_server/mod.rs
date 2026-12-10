@@ -991,6 +991,38 @@ pub async fn mcp_server_write_antigravity_config(
     .await
 }
 
+/// Token 轮换结果：通过 `#[serde(flatten)]` 完整保留 `McpTokenStatus` 全部既有字段（向后兼容前端），
+/// 并向上透传 Antigravity `mcp_config.json` 同步状态与告警，避免静默吞错（DEF-W2-076）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpTokenRotateResult {
+    #[serde(flatten)]
+    pub token_status: McpTokenStatus,
+    pub ide_config_synced: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ide_sync_warning: Option<String>,
+}
+
+fn build_rotate_token_result(
+    token_status: McpTokenStatus,
+    sync_result: Result<bool, String>,
+) -> McpTokenRotateResult {
+    match sync_result {
+        Ok(synced) => McpTokenRotateResult {
+            token_status,
+            ide_config_synced: synced,
+            ide_sync_warning: None,
+        },
+        Err(err) => McpTokenRotateResult {
+            token_status,
+            ide_config_synced: false,
+            ide_sync_warning: Some(format!(
+                "Token rotated, but syncing Antigravity mcp_config.json failed (IDE may still hold the previous token; please re-write config manually): {err}"
+            )),
+        },
+    }
+}
+
 /// 轮换 bearer token；若服务端在运行，则用新 token 重启，旧 token 立即失效（仅返回脱敏状态，不返回明文）。
 #[tauri::command]
 pub async fn mcp_server_rotate_token(
@@ -998,7 +1030,7 @@ pub async fn mcp_server_rotate_token(
     handle: tauri::State<'_, McpServerHandle>,
     bridge: tauri::State<'_, state_bridge::StateBridgeState>,
     trusted_workspaces: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
-) -> Result<McpTokenStatus, String> {
+) -> Result<McpTokenRotateResult, String> {
     crate::panic_guard::run_guarded_async("mcp_server_rotate_token", async move {
         crate::app_lock::require_unlocked_async().await?;
         let _lifecycle = handle.lifecycle.lock().await;
@@ -1020,12 +1052,12 @@ pub async fn mcp_server_rotate_token(
             .await?;
             handle.replace(Some(server));
         }
-        antigravity_config::sync_default_antigravity_mcp_config_after_rotation(
+        let sync_result = antigravity_config::sync_default_antigravity_mcp_config_after_rotation(
             port,
             token_for_sync,
         )
         .await;
-        Ok(status)
+        Ok(build_rotate_token_result(status, sync_result))
     })
     .await
 }
@@ -4356,5 +4388,28 @@ mod tests {
         .unwrap());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn def_w2_076_rotate_token_result_surfaces_ide_sync_warning_and_preserves_token_status() {
+        let status = build_token_status(Some("nb_rotated_token_secret_1234"));
+        let ok_res = build_rotate_token_result(status.clone(), Ok(true));
+        let ok_json = serde_json::to_value(&ok_res).expect("serialize ok rotate result");
+        assert_eq!(ok_json["configured"], true);
+        assert_eq!(ok_json["prefix"], "nb_r");
+        assert_eq!(ok_json["ideConfigSynced"], true);
+        assert!(ok_json.get("ideSyncWarning").is_none());
+
+        let warn_res =
+            build_rotate_token_result(status, Err("permission denied on mcp_config.json".into()));
+        let warn_json = serde_json::to_value(&warn_res).expect("serialize warning rotate result");
+        assert_eq!(warn_json["configured"], true);
+        assert_eq!(warn_json["length"], 28);
+        assert_eq!(warn_json["ideConfigSynced"], false);
+        let warning = warn_json["ideSyncWarning"]
+            .as_str()
+            .expect("ideSyncWarning must be present on sync failure");
+        assert!(warning.contains("permission denied on mcp_config.json"));
+        assert!(!warning.contains("nb_rotated_token_secret_1234"));
     }
 }

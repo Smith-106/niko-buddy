@@ -733,15 +733,21 @@ describe("assertNoTechLeak", () => {
   it("非 tech / 非 blocked 条目静默通过", () => {
     expect(() => assertNoTechLeak([])).not.toThrow()
     expect(() => assertNoTechLeak([null, "x", 42, {}, { collection: "entities" }])).not.toThrow()
-    expect(() => assertNoTechLeak([{ collection: "TECH" }])).not.toThrow()
+    expect(() => assertNoTechLeak([{ collection: "craft" }])).not.toThrow()
     expect(() => assertNoTechLeak([{ trust: "reference_only" }])).not.toThrow()
   })
 
-  it("collection=tech 或 trust=blocked 即 fail-loud", () => {
+  it("collection=tech/blocked 或 trust=blocked（大小写不敏感）即 fail-loud", () => {
     expect(() => assertNoTechLeak([{ collection: "tech", trust: "reference_only" }])).toThrow(
       /tech 隔离断言失败/,
     )
+    expect(() => assertNoTechLeak([{ collection: "TECH" }])).toThrow(/tech 隔离断言失败/)
+    expect(() => assertNoTechLeak([{ collection: "blocked" }])).toThrow(/tech 隔离断言失败/)
+    expect(() => assertNoTechLeak([{ collection: "BLOCKED" }])).toThrow(/tech 隔离断言失败/)
     expect(() => assertNoTechLeak([{ collection: "corpus", trust: "blocked" }])).toThrow(
+      /tech 隔离断言失败/,
+    )
+    expect(() => assertNoTechLeak([{ collection: "corpus", trust: "BLOCKED" }])).toThrow(
       /tech 隔离断言失败/,
     )
   })

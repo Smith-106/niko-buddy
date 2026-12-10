@@ -25,7 +25,7 @@
 //! 本文件**不含任何输出语句**（标准输出宏与日志宏均为零命中）——凭据模块的输出面
 //! 越窄越安全；错误只经 `Result::Err` 返回，并经 [`opaque`] 压缩为不透明描述。
 
-use crate::commands::crypto::get_device_fingerprint;
+use crate::commands::crypto::{get_device_fingerprint, legacy_env_device_fingerprint};
 
 /// service 命名前缀（项目无关命名空间，避免与他应用条目碰撞）。
 pub const SECRET_SERVICE_PREFIX: &str = "nb:";
@@ -153,6 +153,22 @@ pub fn device_binding_prefix() -> String {
         .collect()
 }
 
+/// 兼容旧版仅读取环境变量的绑定前缀（用于 DEF-W2-055 升级后无缝读删历史 GUI 漂移条目）。
+fn legacy_env_device_binding_prefix() -> String {
+    legacy_env_device_fingerprint()
+        .chars()
+        .take(DEVICE_BINDING_HEX_LEN)
+        .collect()
+}
+
+fn bind_account_with_prefix(prefix: &str, account: &str) -> Result<String, String> {
+    let account = account.trim();
+    if account.is_empty() {
+        return Err("[secret_store] account must not be empty".to_string());
+    }
+    Ok(format!("{prefix}:{account}"))
+}
+
 /// 把逻辑域名规范为 service 名（`nb:<domain>`）。
 ///
 /// 只接受 `[a-z0-9_-]`（大小写归一为小写），其余一律拒绝——service 名是**命名空间**，
@@ -175,12 +191,9 @@ pub fn normalize_service(domain: &str) -> Result<String, String> {
 }
 
 /// 把逻辑账户绑定到本机：`<设备指纹前 16 位>:<账户>`。
+#[allow(dead_code)]
 pub fn bind_account(account: &str) -> Result<String, String> {
-    let account = account.trim();
-    if account.is_empty() {
-        return Err("[secret_store] account must not be empty".to_string());
-    }
-    Ok(format!("{}:{}", device_binding_prefix(), account))
+    bind_account_with_prefix(&device_binding_prefix(), account)
 }
 
 /// 构造 `credential_ref`（调用方唯一持有的凭据句柄形态）：`nb:<domain>:<account>`。
@@ -221,15 +234,18 @@ struct SecretTarget {
     service: String,
     /// 调用方看到的逻辑账户（如 project_id）。
     logical_account: String,
-    /// OS 凭据库里的实际账户名（已绑定本机设备指纹）。
+    /// OS 凭据库里的实际账户名（已绑定本机稳定设备指纹）。
     bound_account: String,
+    /// 若本机曾因环境变量缺失而漂移至 legacy 指纹，保存兼容回退账户供只读/删除兜底。
+    legacy_bound_account: Option<String>,
 }
 
-/// 把 `(service, account)` 入参解析为 [`SecretTarget`]。
-///
-/// 允许 `account` 直接传 `credential_ref`（`nb:<domain>:<account>`）——同步引擎持有的
-/// 正是该形态，避免调用方自行拆解。
-fn resolve_target(service: &str, account: &str) -> Result<SecretTarget, String> {
+fn resolve_target_with_prefixes(
+    service: &str,
+    account: &str,
+    primary_prefix: &str,
+    legacy_prefix: Option<&str>,
+) -> Result<SecretTarget, String> {
     reject_reserved_secret_target(service, account)?;
     let account = account.trim();
     let (service, logical_account) = if account.starts_with(SECRET_SERVICE_PREFIX) {
@@ -244,12 +260,29 @@ fn resolve_target(service: &str, account: &str) -> Result<SecretTarget, String> 
                 .to_string(),
         );
     }
-    let bound_account = bind_account(&logical_account)?;
+    let bound_account = bind_account_with_prefix(primary_prefix, &logical_account)?;
+    let legacy_bound_account = match legacy_prefix {
+        Some(legacy) if legacy != primary_prefix => {
+            Some(bind_account_with_prefix(legacy, &logical_account)?)
+        }
+        _ => None,
+    };
     Ok(SecretTarget {
         service,
         logical_account,
         bound_account,
+        legacy_bound_account,
     })
+}
+
+/// 把 `(service, account)` 入参解析为 [`SecretTarget`]。
+///
+/// 允许 `account` 直接传 `credential_ref`（`nb:<domain>:<account>`）——同步引擎持有的
+/// 正是该形态，避免调用方自行拆解。
+fn resolve_target(service: &str, account: &str) -> Result<SecretTarget, String> {
+    let primary_prefix = device_binding_prefix();
+    let legacy_prefix = legacy_env_device_binding_prefix();
+    resolve_target_with_prefixes(service, account, &primary_prefix, Some(&legacy_prefix))
 }
 
 /// 后端不可用时的统一降级错误（调用方据此**关闭传输目标**，而非明文回退）。
@@ -277,19 +310,36 @@ fn put_with(
     )
 }
 
+fn get_with_target(backend: &dyn SecretBackend, target: &SecretTarget) -> Result<String, String> {
+    if let Some(secret) = backend.get(&target.service, &target.bound_account)? {
+        return Ok(secret);
+    }
+    if let Some(ref legacy_account) = target.legacy_bound_account {
+        if let Some(secret) = backend.get(&target.service, legacy_account)? {
+            return Ok(secret);
+        }
+    }
+    Err(format!(
+        "[secret_store] no credential stored for {} (account bound to this device)",
+        target.service
+    ))
+}
+
+fn delete_with_target(backend: &dyn SecretBackend, target: &SecretTarget) -> Result<bool, String> {
+    let removed_primary = backend.delete(&target.service, &target.bound_account)?;
+    let removed_legacy = match &target.legacy_bound_account {
+        Some(legacy_account) => backend.delete(&target.service, legacy_account)?,
+        None => false,
+    };
+    Ok(removed_primary || removed_legacy)
+}
+
 fn get_with(backend: &dyn SecretBackend, service: &str, account: &str) -> Result<String, String> {
     if !backend.available() {
         return Err(unavailable_error());
     }
     let target = resolve_target(service, account)?;
-    backend
-        .get(&target.service, &target.bound_account)?
-        .ok_or_else(|| {
-            format!(
-                "[secret_store] no credential stored for {} (account bound to this device)",
-                target.service
-            )
-        })
+    get_with_target(backend, &target)
 }
 
 fn delete_with(backend: &dyn SecretBackend, service: &str, account: &str) -> Result<bool, String> {
@@ -297,7 +347,7 @@ fn delete_with(backend: &dyn SecretBackend, service: &str, account: &str) -> Res
         return Err(unavailable_error());
     }
     let target = resolve_target(service, account)?;
-    backend.delete(&target.service, &target.bound_account)
+    delete_with_target(backend, &target)
 }
 
 fn available_with(backend: &dyn SecretBackend) -> bool {
@@ -854,6 +904,42 @@ mod tests {
         assert_eq!(ref_webdav, "nb:webdav:proj-1");
         assert_eq!(get_with(&backend, "", &ref_webdav).unwrap(), "pass-123");
         assert!(delete_with(&backend, "webdav", "proj-1").unwrap());
+    }
+
+    #[test]
+    fn def_w2_055_legacy_drifted_binding_stays_readable_and_deletable() {
+        let backend = MemoryBackend::new();
+        let stable_prefix = "1111222233334444";
+        let legacy_prefix = "aaaabbbbccccdddd";
+
+        // 模拟历史 GUI 启动漂移后落在 legacy 前缀下的条目。
+        backend
+            .set(
+                "nb:webdav",
+                &format!("{legacy_prefix}:proj-legacy"),
+                "old-secret",
+            )
+            .expect("seed legacy entry");
+
+        let target = resolve_target_with_prefixes(
+            "webdav",
+            "proj-legacy",
+            stable_prefix,
+            Some(legacy_prefix),
+        )
+        .expect("resolve target");
+        assert_eq!(target.bound_account, format!("{stable_prefix}:proj-legacy"));
+        assert_eq!(
+            target.legacy_bound_account.as_deref(),
+            Some("aaaabbbbccccdddd:proj-legacy")
+        );
+
+        assert_eq!(
+            get_with_target(&backend, &target).expect("legacy fallback read must succeed"),
+            "old-secret"
+        );
+        assert!(delete_with_target(&backend, &target).expect("legacy fallback delete must succeed"));
+        assert!(get_with_target(&backend, &target).is_err());
     }
 }
 

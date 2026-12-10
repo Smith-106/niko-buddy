@@ -5,6 +5,9 @@ import type { DeAiDetectResult, SlopReport } from "@/lib/novel/de-ai"
 const mocks = vi.hoisted(() => ({
   loadCharacterStates: vi.fn(),
   loadCorpusLoaded: false,
+  loadCorpusThrowOnce: false,
+  loadCorpusCallCount: 0,
+  analyzeReportOverride: null as null | Record<string, unknown>,
   runDeAiDetectionOverride: null as null | (() => DeAiDetectResult),
   slopScoreOverride: null as null | (() => SlopReport),
   classifySlopOverride: null as null | (() => "clean" | "warn" | "block"),
@@ -34,10 +37,15 @@ vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
   class MockAntiAiCandidatePool {
     loaded = false
     async loadCorpus() {
+      mocks.loadCorpusCallCount += 1
+      if (mocks.loadCorpusThrowOnce) {
+        mocks.loadCorpusThrowOnce = false
+        throw new Error("transient corpus fetch failed")
+      }
       this.loaded = mocks.loadCorpusLoaded
     }
     analyze() {
-      return null
+      return mocks.analyzeReportOverride
     }
   }
   return {
@@ -91,6 +99,9 @@ describe("mechanical-gate branch coverage", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.loadCorpusLoaded = false
+    mocks.loadCorpusThrowOnce = false
+    mocks.loadCorpusCallCount = 0
+    mocks.analyzeReportOverride = null
     mocks.runDeAiDetectionOverride = null
     mocks.slopScoreOverride = null
     mocks.classifySlopOverride = null
@@ -190,5 +201,44 @@ describe("mechanical-gate branch coverage", () => {
       }),
     )
     expect(warnFallback.issues.some((i) => i.message.includes("penalty 5.4/10"))).toBe(true)
+  })
+
+  it("DEF-W2-012: 统计候选池首次加载抛错或未就绪时不永久负缓存 null，后续调用可重试恢复", async () => {
+    mocks.loadCharacterStates.mockResolvedValue({ characters: [], lastUpdated: "" })
+
+    // 第 1 次：loadCorpus 抛瞬态错误 → 优雅降级但清空缓存以允许重试
+    mocks.loadCorpusThrowOnce = true
+    const first = (await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: "测试正文内容用于验证统计池重试。".repeat(12), detailLevel: "full" },
+      makeMinimalDeps(),
+    )) as MechanicalGateReport
+    expect(first.metrics.statisticalFactors.available).toBe(false)
+    expect(mocks.loadCorpusCallCount).toBe(1)
+
+    // 第 2 次：loadCorpus 未加载成功（loaded = false）→ 同样不永久锁死缓存
+    mocks.loadCorpusLoaded = false
+    const second = (await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: "测试正文内容用于验证统计池重试。".repeat(12), detailLevel: "full" },
+      makeMinimalDeps(),
+    )) as MechanicalGateReport
+    expect(second.metrics.statisticalFactors.available).toBe(false)
+    expect(mocks.loadCorpusCallCount).toBe(2)
+
+    // 第 3 次：语料恢复就绪 → 成功返回统计报告并命中缓存
+    mocks.loadCorpusLoaded = true
+    mocks.analyzeReportOverride = {
+      hasWarnings: false,
+      warningCount: 0,
+      summary: "统计校准正常",
+      calibrationSource: "corpus",
+      factors: [],
+    }
+    const third = (await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: "测试正文内容用于验证统计池重试。".repeat(12), detailLevel: "full" },
+      makeMinimalDeps(),
+    )) as MechanicalGateReport
+    expect(third.metrics.statisticalFactors.available).toBe(true)
+    expect(third.metrics.statisticalFactors.calibrationSource).toBe("corpus")
+    expect(mocks.loadCorpusCallCount).toBe(3)
   })
 })

@@ -6,6 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }))
 
 import { invoke } from "@tauri-apps/api/core"
+import c007Contract from "./c007-executable-extensions.json"
 import {
   SKILL_BUNDLE_ALLOWED_EXTENSIONS,
   SKILL_BUNDLE_EXECUTABLE_EXTENSIONS,
@@ -54,6 +55,19 @@ describe("skill-bundle-client.ts exports & smoke", () => {
     expect(typeof exportSkillBundle).toBe("function")
     expect(typeof verifySkillBundle).toBe("function")
     expect(typeof importSkillBundle).toBe("function")
+  })
+
+  it("DEF-W2-035: SKILL_BUNDLE_EXECUTABLE_EXTENSIONS 与共享 C-007 契约 JSON 完全一致并阻断全部跨端并集扩展名", () => {
+    expect(SKILL_BUNDLE_EXECUTABLE_EXTENSIONS).toEqual(c007Contract.executableExtensions)
+    expect(SKILL_BUNDLE_EXECUTABLE_EXTENSIONS).toHaveLength(50)
+    const sortedUnique = [...new Set(SKILL_BUNDLE_EXECUTABLE_EXTENSIONS.map((ext) => ext.toLowerCase()))].sort()
+    expect(SKILL_BUNDLE_EXECUTABLE_EXTENSIONS).toEqual(sortedUnique)
+    for (const ext of ["msi", "vbe", "jse", "wsf", "wsh", "command", "ts", "tsx", "wasm", "psm1", "vbs", "hta", "jar", "lua", "scpt", "lnk", "bin"]) {
+      expect(SKILL_BUNDLE_EXECUTABLE_EXTENSIONS).toContain(ext)
+      expect(hasExecutableExtension(`skills/demo/payload.${ext}`)).toBe(true)
+      expect(hasExecutableExtension(`skills/demo/payload.${ext.toUpperCase()}`)).toBe(true)
+      expect(validateBundleEntryName(`skills/demo/payload.${ext}`)).not.toBeNull()
+    }
   })
 
   describe("canExportDeclarativeSkillMd fail-closed gate", () => {

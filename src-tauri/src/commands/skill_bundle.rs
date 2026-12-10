@@ -346,9 +346,9 @@ mod tests {
         let broken_result = verify_impl(&broken).expect("verify broken");
         assert!(!broken_result.ok);
         // 版本门（min_nb_version 高到不可能满足）→ rejected。
-        assert!(version_at_least("2.8.2", "2.8.2"));
-        assert!(version_at_least("2.10.0", "2.9.9"));
-        assert!(!version_at_least("2.8.2", "3.0.0"));
+        assert!(version_at_least("2.8.2", "2.8.2").expect("semver"));
+        assert!(version_at_least("2.10.0", "2.9.9").expect("semver"));
+        assert!(!version_at_least("2.8.2", "3.0.0").expect("semver"));
     }
 
     #[test]

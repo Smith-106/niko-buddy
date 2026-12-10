@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { existsSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
+import {
+  K11_BLOCKED_COLLECTIONS,
+  assertNoTechLeak,
+  isK11BlockedCollection,
+  isK11BlockedTrust,
+} from "./kb-routing-pure"
 
 // #99b 传递闭包隔离：被测面是 routing/view 消费，chapter-ingest（巨型模块）
 // 非被测——顶层桩掉，使每次 resetModules 重建不再付巨型图冷 transform 成本
@@ -261,5 +267,29 @@ describe("P1-IMP-08 scripts/sync-kb-view-to-niko-buddy.mjs 抽取逻辑", () => 
       expect(Object.keys(fromGenerated).length).toBeGreaterThan(0)
       expect(fromGenerated).toEqual(fromSource)
     })
+  })
+})
+
+describe("DEF-W2-018 kb-routing-pure K-11 大小写与 blocked 分区归一化", () => {
+  it("导出 K11_BLOCKED_COLLECTIONS 与归一化 helper，同步拦截 tech 与 blocked", () => {
+    expect(K11_BLOCKED_COLLECTIONS).toEqual(["tech", "blocked"])
+    for (const blockedCol of ["tech", "TECH", " Tech ", "blocked", "BLOCKED", " Blocked "]) {
+      expect(isK11BlockedCollection(blockedCol)).toBe(true)
+      expect(() => assertNoTechLeak([{ collection: blockedCol, trust: "reference_only" }])).toThrow(
+        /tech 隔离断言失败/,
+      )
+    }
+    for (const blockedTrust of ["blocked", "BLOCKED", " Blocked "]) {
+      expect(isK11BlockedTrust(blockedTrust)).toBe(true)
+      expect(() => assertNoTechLeak([{ collection: "craft", trust: blockedTrust }])).toThrow(
+        /tech 隔离断言失败/,
+      )
+    }
+    expect(isK11BlockedCollection("craft")).toBe(false)
+    expect(isK11BlockedCollection("stem_ref")).toBe(false)
+    expect(isK11BlockedCollection(null)).toBe(false)
+    expect(isK11BlockedTrust("reference_only")).toBe(false)
+    expect(isK11BlockedTrust(undefined)).toBe(false)
+    expect(() => assertNoTechLeak([{ collection: "craft", trust: "reference_only" }])).not.toThrow()
   })
 })

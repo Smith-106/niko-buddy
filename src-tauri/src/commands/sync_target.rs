@@ -57,6 +57,10 @@ use std::time::Duration;
 use crate::canon::archive;
 use crate::commands::secret_store::{is_available_sync, store_status_sync};
 
+use super::sync_target_config::{
+    assert_artifact_outside_protected_data_zone, check_snapshot_dir_present, now_ts,
+    open_target_file, record_pull_items, unique_run_token,
+};
 #[cfg(test)]
 use super::sync_target_config::{
     assert_config_no_secret_plaintext, load_config, save_config, validate_schedule,
@@ -66,7 +70,6 @@ pub(crate) use super::sync_target_config::{
     conflicts_impl, load_config_file, save_config_file, status_impl, try_acquire_sync_run,
     SyncConfigFile, SCHEDULE_DEFAULT_INTERVAL_MINUTES, SCHEDULE_INTERVAL_MINUTES,
 };
-use super::sync_target_config::{now_ts, open_target_file, record_pull_items, unique_run_token};
 
 use super::sync_target_github::github_test;
 pub(crate) use super::sync_target_github::{append_transport_journal, GitHubTarget};
@@ -77,10 +80,7 @@ use super::sync_target_github::{
     CONTENTS_API_MAX_BYTES, GITHUB_ENDPOINT,
 };
 
-use super::sync_target_local::{
-    assert_local_target_scope, is_inside_project_protected_data_zone, local_test,
-    LOCAL_WALK_MAX_DEPTH,
-};
+use super::sync_target_local::{assert_local_target_scope, local_test, LOCAL_WALK_MAX_DEPTH};
 pub(crate) use super::sync_target_local::{
     is_local_endpoint, validate_local_config, LocalFolderTarget,
 };
@@ -520,16 +520,7 @@ pub async fn push_impl<T: SyncTarget>(
                 ));
             }
         }
-        if is_inside_project_protected_data_zone(&artifact_for_check)
-            || fs::canonicalize(&artifact_for_check)
-                .ok()
-                .is_some_and(|canon| is_inside_project_protected_data_zone(&canon))
-        {
-            return Err(format!(
-                "[sync_target] export artifact must not reside in a protected data directory: {}",
-                artifact_for_check.display()
-            ));
-        }
+        assert_artifact_outside_protected_data_zone(&artifact_for_check)?;
         Ok(())
     })
     .await
@@ -772,12 +763,10 @@ pub async fn pull_impl<T: SyncTarget>(
     let manifest_id_for_check = manifest_id.to_string();
     let (local, snapshot_present) = tokio::task::spawn_blocking(move || {
         let local = try_local_state(&project_for_check, &manifest_id_for_check)?;
-        let snapshot_present = project_for_check
-            .join(".novel/snapshots")
-            .join(format!(
-                "remote-{manifest_id_for_check}-rev-{remote_revision}"
-            ))
-            .is_dir();
+        let snapshot_path = project_for_check.join(".novel/snapshots").join(format!(
+            "remote-{manifest_id_for_check}-rev-{remote_revision}"
+        ));
+        let snapshot_present = check_snapshot_dir_present(&snapshot_path)?;
         Ok::<(RevisionState, bool), String>((local, snapshot_present))
     })
     .await
@@ -3744,5 +3733,40 @@ mod w30_coverage_tests {
                 .join(REMOTE_MANIFEST_FILE)
                 .is_file());
         });
+    }
+
+    #[test]
+    fn def_w2_058_protected_zone_canonicalize_and_snapshot_probe_fail_closed() {
+        let tmp = TempDirGuard::new("def-w2-058");
+        let missing_artifact = tmp.root.join("missing-export.zip");
+        let canon_err = assert_artifact_outside_protected_data_zone(&missing_artifact)
+            .expect_err("un-canonicalizable artifact must fail closed");
+        assert!(canon_err.contains("canonicalize"), "{canon_err}");
+
+        let protected_artifact = tmp.root.join(".novel/export.zip");
+        fs::create_dir_all(protected_artifact.parent().unwrap()).expect("dir");
+        fs::write(&protected_artifact, b"zip").expect("write");
+        let zone_err = assert_artifact_outside_protected_data_zone(&protected_artifact)
+            .expect_err("protected data zone artifact must be blocked");
+        assert!(zone_err.contains("protected data directory"), "{zone_err}");
+
+        let safe_artifact = tmp.root.join("exports/book.zip");
+        fs::create_dir_all(safe_artifact.parent().unwrap()).expect("dir");
+        fs::write(&safe_artifact, b"zip").expect("write");
+        assert_artifact_outside_protected_data_zone(&safe_artifact)
+            .expect("safe existing artifact should pass");
+
+        let snap_missing = tmp.root.join(".novel/snapshots/remote-demo-rev-9");
+        assert!(!check_snapshot_dir_present(&snap_missing).expect("missing is false"));
+
+        let snap_dir = tmp.root.join(".novel/snapshots/remote-demo-rev-1");
+        fs::create_dir_all(&snap_dir).expect("snap dir");
+        assert!(check_snapshot_dir_present(&snap_dir).expect("dir is true"));
+
+        let snap_file = tmp.root.join(".novel/snapshots/remote-demo-rev-2");
+        fs::write(&snap_file, b"not-a-dir").expect("snap file");
+        let snap_err = check_snapshot_dir_present(&snap_file)
+            .expect_err("non-directory snapshot path must fail closed");
+        assert!(snap_err.contains("non-directory"), "{snap_err}");
     }
 }

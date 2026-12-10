@@ -4,7 +4,7 @@
 //! sync-target 逐项裁决落地执行与相对路径守卫——自 `sync_target_decision.rs` 剥离（M9 收敛拆分）。
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,6 @@ use super::sync_target::conflict_file_name;
 use super::sync_target_decision::{
     append_item_journal, base_available_for, batch_id_of, snapshot_dir, try_read_journal,
     PickChoice, SyncItemRecord, ITEM_STATUS_APPLIED, ITEM_STATUS_ERROR, ITEM_STATUS_KEEP_BOTH,
-    PICK_KEEP_BOTH,
 };
 use super::sync_target_decision_config::assert_local_target_allowed;
 
@@ -73,6 +72,32 @@ pub(super) fn sanitize_batch_token(value: &str) -> String {
     }
 }
 
+fn probe_optional_conflict_dir(path: &Path) -> Result<Option<PathBuf>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "[sync_target] conflict directory must not be a symlink or reparse point: {}",
+                    path.display()
+                ));
+            }
+            if meta.is_dir() {
+                Ok(Some(path.to_path_buf()))
+            } else {
+                Err(format!(
+                    "[sync_target] expected conflict directory but found non-directory: {}",
+                    path.display()
+                ))
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!(
+            "[sync_target] inspect conflict directory '{}' failed: {e}",
+            path.display()
+        )),
+    }
+}
+
 /// 逐项裁决落盘（**每项独立**）+ 回写逐项 journal（decision / actor / 时间 / 状态）。
 ///
 /// 规则（不可放松）：
@@ -109,6 +134,18 @@ pub fn apply_item_decisions_impl(
     if requests.is_empty() {
         return Err("[sync_target] no per-item decisions supplied".to_string());
     }
+    // DEF-W2-057：落盘与写 journal 前严格校验所有 decision 合法枚举值，拒绝非法值且绝不改写为 keep_both。
+    let parsed_decisions: Vec<PickChoice> = requests
+        .iter()
+        .map(|req| {
+            PickChoice::parse_strict(&req.decision).map_err(|e| {
+                format!(
+                    "[sync_target] invalid per-item decision '{}' for '{}': {e}",
+                    req.decision, req.path
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let batch_id = batch_id_of(manifest_id, ts, direction);
     // 批次查找也必须带方向：同一 ts 下 push / pull 是两条不同批次，不能靠 `.rev()`
     // 取“最后一条”了事（旧实现会把 push 批次的 base 语义静默换成 pull 的）。
@@ -124,19 +161,15 @@ pub fn apply_item_decisions_impl(
         .map(|entry| base_available_for(project_path, entry))
         .unwrap_or(false);
     let mine_root = snapshot_dir(project_path, manifest_id, revision);
-    let theirs_root = conflict_file_name(device_id, ts)
-        .ok()
-        .map(|name| project_path.join(".novel").join(name))
-        .filter(|path| path.is_dir());
+    let theirs_root = match conflict_file_name(device_id, ts) {
+        Ok(name) => probe_optional_conflict_dir(&project_path.join(".novel").join(name))?,
+        Err(_) => None,
+    };
 
     let mut results: Vec<SyncItemDecisionResult> = Vec::with_capacity(requests.len());
-    for request in requests {
+    for (request, choice) in requests.iter().zip(parsed_decisions) {
         let started = std::time::Instant::now();
-        let decision = PickChoice::parse_strict(&request.decision);
-        let recorded_decision = match &decision {
-            Ok(choice) => choice.as_str().to_string(),
-            Err(_) => PICK_KEEP_BOTH.to_string(),
-        };
+        let recorded_decision = choice.as_str().to_string();
         let outcome = apply_single_item(
             project_path,
             &batch_id,
@@ -144,7 +177,7 @@ pub fn apply_item_decisions_impl(
             mine_root.as_deref(),
             theirs_root.as_deref(),
             request,
-            decision,
+            Ok(choice),
         );
         let (status, output_path, error) = match outcome {
             Ok(landed) => landed,
@@ -239,4 +272,75 @@ pub(super) fn apply_single_item(
         .to_string_lossy()
         .replace('\\', "/");
     Ok((ITEM_STATUS_APPLIED.to_string(), Some(relative), None))
+}
+
+#[cfg(test)]
+mod def_w2_057_tests {
+    use super::*;
+    use crate::commands::sync_target_decision::{try_read_item_journal, PICK_KEEP_BOTH};
+
+    fn new_temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "nb-def-w2-057-{tag}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn def_w2_057_rejects_invalid_decision_without_writing_keep_both_to_journal() {
+        let root = new_temp_dir("invalid-decision");
+        let err = apply_item_decisions_impl(
+            &root,
+            "demo",
+            2,
+            "conflict",
+            "20261210120000",
+            "device-b",
+            "niko",
+            &[SyncItemDecisionRequest {
+                path: "a.md".to_string(),
+                decision: "overwrite_all".to_string(),
+            }],
+            "2026-12-10T12:00:01Z",
+        )
+        .expect_err("invalid decision enum must fail closed");
+        assert!(err.contains("invalid per-item decision"), "{err}");
+        assert!(
+            try_read_item_journal(&root)
+                .expect("read item journal")
+                .is_empty(),
+            "rejected invalid decision must never persist keep_both into sync-item-journal.jsonl"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn def_w2_057_conflict_dir_probe_propagates_non_not_found_error() {
+        let root = new_temp_dir("conflict-dir-err");
+        fs::create_dir_all(root.join(".novel")).expect("create .novel");
+        let conflict_name = conflict_file_name("device-b", "20261210120000").expect("name");
+        // 将冲突目录路径占为普通文件，模拟非 NotFound 的异常冲突目录状态
+        fs::write(root.join(".novel").join(&conflict_name), b"not-a-dir").expect("write");
+
+        let err = apply_item_decisions_impl(
+            &root,
+            "demo",
+            2,
+            "conflict",
+            "20261210120000",
+            "device-b",
+            "niko",
+            &[SyncItemDecisionRequest {
+                path: "a.md".to_string(),
+                decision: PICK_KEEP_BOTH.to_string(),
+            }],
+            "2026-12-10T12:00:01Z",
+        )
+        .expect_err("non-directory conflict path must fail closed instead of mapping to None");
+        assert!(err.contains("conflict directory"), "{err}");
+        let _ = fs::remove_dir_all(&root);
+    }
 }

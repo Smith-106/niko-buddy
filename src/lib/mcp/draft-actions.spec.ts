@@ -173,6 +173,40 @@ describe("writeChapterDraft", () => {
     expect(writeDraft).not.toHaveBeenCalled()
     expect(syncExternalDraftToSessionStatus).not.toHaveBeenCalled()
   })
+
+  it("DEF-W2-014: status.json 非 ENOENT 读错或损坏时 fail-closed 拒写，仅真实缺失允许按 0 轮起步", async () => {
+    loadNovelSessionStatus.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    await expect(
+      writeChapterDraft("/proj", { chapterName: "第一章", content: "尝试绕过" }),
+    ).rejects.toThrow(/HARD_FUSE_STATUS_UNREADABLE/)
+    expect(writeDraft).not.toHaveBeenCalled()
+
+    loadNovelSessionStatus.mockRejectedValueOnce(new SyntaxError("Unexpected token } in JSON"))
+    await expect(
+      writeChapterDraft("/proj", { chapterName: "第一章", content: "尝试绕过" }),
+    ).rejects.toThrow(/HARD_FUSE_STATUS_UNREADABLE/)
+    expect(writeDraft).not.toHaveBeenCalled()
+
+    loadNovelSessionStatus.mockResolvedValueOnce({ corrupt: true })
+    await expect(
+      writeChapterDraft("/proj", { chapterName: "第一章", content: "尝试绕过" }),
+    ).rejects.toThrow(/HARD_FUSE_STATUS_UNREADABLE/)
+    expect(writeDraft).not.toHaveBeenCalled()
+
+    // 真实文件缺失（ENOENT）仍可作为首轮（revisionRound=0）写入
+    loadNovelSessionStatus.mockRejectedValueOnce(new Error("ENOENT: no such file or directory"))
+    writeDraft.mockResolvedValueOnce({ id: "draft_enoent", chapterName: "第一章", content: "正文" })
+    const okRes = await writeChapterDraft("/proj", { chapterName: "第一章", content: "正文" })
+    expect(okRes.draftId).toBe("draft_enoent")
+  })
+
+  it("DEF-W2-014: syncExternalDraftToSessionStatus 失败时 fail-closed 抛错，绝不返回未计数的成功 draftId", async () => {
+    writeDraft.mockResolvedValueOnce({ id: "draft_orphan", chapterName: "第一章", content: "正文" })
+    syncExternalDraftToSessionStatus.mockRejectedValueOnce(new Error("ENOSPC: disk full"))
+    await expect(
+      writeChapterDraft("/proj", { chapterName: "第一章", content: "正文" }),
+    ).rejects.toThrow(/HARD_FUSE_STATUS_SYNC_FAILED/)
+  })
 })
 
 describe("resolveFormalPath", () => {

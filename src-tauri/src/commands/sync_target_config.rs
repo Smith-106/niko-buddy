@@ -18,7 +18,8 @@ use super::sync_target::{
 };
 use super::sync_target_github::{is_github_endpoint, validate_github_config, GitHubConfig};
 use super::sync_target_local::{
-    is_local_endpoint, validate_local_config, LocalFolderConfig, LOCAL_WALK_MAX_DEPTH,
+    is_inside_project_protected_data_zone, is_local_endpoint, validate_local_config,
+    LocalFolderConfig, LOCAL_WALK_MAX_DEPTH,
 };
 use crate::canon::archive;
 use crate::commands::secret_store::is_available_sync;
@@ -266,13 +267,14 @@ pub fn load_config(project_path: &Path) -> Result<Option<SyncConfig>, String> {
 }
 
 /// 读取落盘配置（保留 `github` 块；传输执行层需要它来构造目标）。
+/// 仅 `ErrorKind::NotFound` 视作未配置（DEF-W2-031），其余 IO 错误（如 EACCES/EBUSY/目录冲突）一律透传。
 pub fn load_config_file(project_path: &Path) -> Result<Option<SyncConfigFile>, String> {
     let path = project_path.join(SYNC_CONFIG_FILE);
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let raw =
-        fs::read_to_string(&path).map_err(|e| format!("[sync_target] read config failed: {e}"))?;
+    let raw = match fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("[sync_target] read config failed: {e}")),
+    };
     assert_config_no_secret_plaintext(&raw)?;
     let file: SyncConfigFile = serde_json::from_str(&raw)
         .map_err(|e| format!("[sync_target] parse config failed: {e}"))?;
@@ -377,29 +379,55 @@ pub(crate) fn record_pull_items(
     Ok(())
 }
 
-/// [`sync_conflicts`] 的同步实现。
+/// [`sync_conflicts`] 的同步实现（DEF-W2-031：仅 `.novel` 目录 `NotFound` 返回空，其余遍历/读错直接上抛）。
 pub fn conflicts_impl(project_path: &Path) -> Result<Vec<SyncConflict>, String> {
     let mut found: Vec<SyncConflict> = Vec::new();
-    let Ok(entries) = fs::read_dir(project_path.join(".novel")) else {
-        return Ok(found);
+    let novel_dir = project_path.join(".novel");
+    let entries = match fs::read_dir(&novel_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(found),
+        Err(e) => {
+            return Err(format!(
+                "[sync_target] read conflict directory '{}' failed: {e}",
+                novel_dir.display()
+            ));
+        }
     };
     let mut names: BTreeMap<String, PathBuf> = BTreeMap::new();
-    for entry in entries.filter_map(|entry| entry.ok()) {
+    for entry_res in entries {
+        let entry = entry_res.map_err(|e| {
+            format!(
+                "[sync_target] iterate conflict directory '{}' failed: {e}",
+                novel_dir.display()
+            )
+        })?;
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with(CONFLICT_PREFIX) {
             names.insert(name, entry.path());
         }
     }
     for (name, path) in names {
-        let size = walkdir::WalkDir::new(&path)
+        let mut size: u64 = 0;
+        for walk_res in walkdir::WalkDir::new(&path)
             .follow_links(false)
             .max_depth(LOCAL_WALK_MAX_DEPTH)
-            .into_iter()
-            .filter_map(|entry| entry.ok())
-            .filter(|entry| !entry.path_is_symlink() && entry.file_type().is_file())
-            .filter_map(|entry| fs::metadata(entry.path()).ok())
-            .map(|meta| meta.len())
-            .sum();
+        {
+            let entry = walk_res.map_err(|e| {
+                format!(
+                    "[sync_target] walk conflict directory '{}' failed: {e}",
+                    path.display()
+                )
+            })?;
+            if !entry.path_is_symlink() && entry.file_type().is_file() {
+                let meta = fs::symlink_metadata(entry.path()).map_err(|e| {
+                    format!(
+                        "[sync_target] stat conflict entry '{}' failed: {e}",
+                        entry.path().display()
+                    )
+                })?;
+                size = size.saturating_add(meta.len());
+            }
+        }
         found.push(SyncConflict {
             name,
             path: path.to_string_lossy().replace('\\', "/"),
@@ -502,4 +530,97 @@ pub(crate) fn unique_run_token(timestamp: &str) -> String {
 
 pub(crate) fn now_ts() -> String {
     chrono::Utc::now().format("%Y%m%d%H%M%S").to_string()
+}
+
+/// DEF-W2-058：受保护数据区校验遇到 `canonicalize` 失败时按 fail-closed 阻断。
+pub(crate) fn assert_artifact_outside_protected_data_zone(artifact: &Path) -> Result<(), String> {
+    if is_inside_project_protected_data_zone(artifact) {
+        return Err(format!(
+            "[sync_target] export artifact must not reside in a protected data directory: {}",
+            artifact.display()
+        ));
+    }
+    let canon = fs::canonicalize(artifact).map_err(|e| {
+        format!(
+            "[sync_target] failed to canonicalize export artifact '{}' for protected-zone check: {e}",
+            artifact.display()
+        )
+    })?;
+    if is_inside_project_protected_data_zone(&canon) {
+        return Err(format!(
+            "[sync_target] export artifact must not reside in a protected data directory: {}",
+            artifact.display()
+        ));
+    }
+    Ok(())
+}
+
+/// DEF-W2-058：仅 `NotFound` 视作快照缺失；符号链接/非目录/IO 错误一律 fail-closed。
+pub(crate) fn check_snapshot_dir_present(snapshot_path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(snapshot_path) {
+        Ok(meta) if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) => {
+            Err(format!(
+                "[sync_target] snapshot path must not be a symlink/reparse point: {}",
+                snapshot_path.display()
+            ))
+        }
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => Err(format!(
+            "[sync_target] expected snapshot directory but found non-directory: {}",
+            snapshot_path.display()
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!(
+            "[sync_target] inspect snapshot directory '{}' failed: {e}",
+            snapshot_path.display()
+        )),
+    }
+}
+
+#[cfg(test)]
+mod def_w2_031_tests {
+    use super::*;
+
+    fn new_temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "nb-def-w2-031-{tag}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn def_w2_031_load_config_file_distinguishes_missing_from_io_errors() {
+        let root = new_temp_dir("config");
+        assert!(load_config_file(&root)
+            .expect("missing config returns None")
+            .is_none());
+
+        // 把 sync-config.json 路径建成目录触发非 NotFound 读错，绝不可伪装成未配置
+        let cfg_as_dir = root.join(SYNC_CONFIG_FILE);
+        fs::create_dir_all(&cfg_as_dir).expect("create dir at config path");
+        let err = load_config_file(&root)
+            .expect_err("non-NotFound read error on config path must fail closed");
+        assert!(err.contains("read config failed"), "{err}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn def_w2_031_conflicts_impl_propagates_non_not_found_errors() {
+        let root = new_temp_dir("conflicts");
+        assert!(conflicts_impl(&root)
+            .expect("missing .novel returns empty")
+            .is_empty());
+
+        // 把 .novel 路径建成普通文件触发非 NotFound read_dir 错误，绝不可隐藏为 0 冲突
+        fs::write(root.join(".novel"), b"not-a-dir").expect("write .novel file");
+        let err = conflicts_impl(&root)
+            .expect_err("unreadable/non-directory .novel must return Err instead of 0 conflicts");
+        assert!(err.contains("read conflict directory"), "{err}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

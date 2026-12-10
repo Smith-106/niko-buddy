@@ -111,8 +111,14 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(dir) = app.path().app_data_dir() {
         let store_path = dir.join("app-state.json");
         log::debug!("[proxy] reading from {}", store_path.display());
-        let summary = proxy::apply_proxy_env_from_store(&store_path);
-        log::info!("[proxy] {summary}");
+        match proxy::apply_proxy_env_from_store(&store_path) {
+            Ok(summary) => log::info!("[proxy] {summary}"),
+            Err(err) => {
+                log::error!(
+                    "[proxy] failed to load proxy config (preserving existing proxy env): {err}"
+                );
+            }
+        }
     } else {
         log::warn!("[proxy] could not resolve app_data_dir");
     }
@@ -192,8 +198,14 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Err(e) => {
-            log::warn!("[trusted-workspaces] could not resolve app_data_dir: {e}");
-            std::sync::Arc::new(mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory())
+            log::error!(
+                "[trusted-workspaces] could not resolve app_data_dir (locking store fail-closed): {e}"
+            );
+            std::sync::Arc::new(
+                mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory_fail_closed(
+                    format!("failed to resolve app_data_dir: {e}"),
+                ),
+            )
         }
     };
     app.manage(trusted_workspaces);

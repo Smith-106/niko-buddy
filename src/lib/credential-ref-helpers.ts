@@ -18,7 +18,7 @@ import {
   isVaultRef,
   VAULT_REF_PREFIX,
 } from "@/lib/crypto"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 const VAULT_LLM_KEY_PREFIX = "llm-key:"
 
@@ -70,11 +70,18 @@ async function storeSecretWithFallback(
   return encryptString(plaintext)
 }
 
+interface VaultRevocationFailure {
+  fieldPath: string
+  vaultKey: string
+  error: string
+}
+
 async function sealWalk<T>(
   value: T,
   storeKey: string,
   pathPrefix: string,
   vaultAvailable: boolean,
+  revocationFailures: VaultRevocationFailure[],
 ): Promise<T> {
   if (value === null || value === undefined || typeof value !== "object") {
     return value
@@ -82,7 +89,13 @@ async function sealWalk<T>(
   if (Array.isArray(value)) {
     const out = await Promise.all(
       value.map((item, idx) =>
-        sealWalk(item, storeKey, pathPrefix ? `${pathPrefix}.${idx}` : `${idx}`, vaultAvailable),
+        sealWalk(
+          item,
+          storeKey,
+          pathPrefix ? `${pathPrefix}.${idx}` : `${idx}`,
+          vaultAvailable,
+          revocationFailures,
+        ),
       ),
     )
     return out as unknown as T
@@ -94,12 +107,24 @@ async function sealWalk<T>(
     if (isApiKeyField(key) && typeof fieldVal === "string") {
       if (!fieldVal) {
         if (vaultAvailable) {
+          const vaultKey = buildVaultSecretKey(storeKey, nextPath)
           try {
             await invoke<boolean>("vault_delete_secret", {
-              key: buildVaultSecretKey(storeKey, nextPath),
+              key: vaultKey,
             })
-          } catch {
-            // best-effort deletion when secret field is explicitly cleared
+          } catch (err) {
+            const detail = toErrorMessage(err)
+            logger.error("credential-ref", "vault_delete_secret failed while revoking cleared API key", {
+              storeKey,
+              fieldPath: nextPath,
+              vaultKey,
+              error: detail,
+            })
+            revocationFailures.push({
+              fieldPath: nextPath,
+              vaultKey,
+              error: detail,
+            })
           }
         }
         continue
@@ -111,7 +136,7 @@ async function sealWalk<T>(
       const vaultKey = buildVaultSecretKey(storeKey, nextPath)
       result[key] = await storeSecretWithFallback(vaultKey, fieldVal, vaultAvailable)
     } else if (typeof fieldVal === "object" && fieldVal !== null) {
-      result[key] = await sealWalk(fieldVal, storeKey, nextPath, vaultAvailable)
+      result[key] = await sealWalk(fieldVal, storeKey, nextPath, vaultAvailable, revocationFailures)
     }
   }
   return result as T
@@ -124,7 +149,15 @@ async function sealWalk<T>(
 export async function sealApiKeysInObject<T = unknown>(obj: T, storeKey: string): Promise<T> {
   if (obj === null || obj === undefined || typeof obj !== "object") return obj
   const vaultAvailable = await isOsVaultAvailable()
-  return sealWalk(obj, storeKey, "", vaultAvailable)
+  const revocationFailures: VaultRevocationFailure[] = []
+  const sealed = await sealWalk(obj, storeKey, "", vaultAvailable, revocationFailures)
+  if (revocationFailures.length > 0) {
+    const summary = revocationFailures
+      .map((item) => `${item.fieldPath} (${item.vaultKey}): ${item.error}`)
+      .join("; ")
+    throw new Error(`[credential-ref] failed to revoke cleared API key(s) from OS vault: ${summary}`)
+  }
+  return sealed
 }
 
 async function resolveApiKeyString(rawVal: string): Promise<string> {

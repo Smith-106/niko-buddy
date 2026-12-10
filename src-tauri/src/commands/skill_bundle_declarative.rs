@@ -264,6 +264,40 @@ fn collect_declarative_export_files(
     })
 }
 
+fn promote_overwriting_target_with<F>(
+    staging_dir: &Path,
+    final_skill_dir: &Path,
+    backup_dir: &Path,
+    mut rename_fn: F,
+) -> Result<(), String>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    rename_fn(final_skill_dir, backup_dir).map_err(|e| {
+        format!(
+            "[skill_bundle] backup existing export target '{}' failed: {e}",
+            final_skill_dir.display()
+        )
+    })?;
+    if let Err(promote_err) = rename_fn(staging_dir, final_skill_dir) {
+        return match rename_fn(backup_dir, final_skill_dir) {
+            Ok(()) => Err(format!(
+                "[skill_bundle] atomic promote '{}' -> '{}' failed (rolled back): {promote_err}",
+                staging_dir.display(),
+                final_skill_dir.display()
+            )),
+            Err(rollback_err) => Err(format!(
+                "[skill_bundle] atomic promote '{}' -> '{}' failed: {promote_err}; rollback from backup '{}' also failed: {rollback_err}; manual recovery required from backup path '{}'",
+                staging_dir.display(),
+                final_skill_dir.display(),
+                backup_dir.display(),
+                backup_dir.display()
+            )),
+        };
+    }
+    Ok(())
+}
+
 fn stage_and_promote_declarative_export(
     dst_root: &Path,
     final_skill_dir: &Path,
@@ -323,20 +357,12 @@ fn stage_and_promote_declarative_export(
                 ));
             }
             let backup_dir = dst_root.join(format!(".nbskill-export-backup-{}", unique_suffix()));
-            fs::rename(final_skill_dir, &backup_dir).map_err(|e| {
-                format!(
-                    "[skill_bundle] backup existing export target '{}' failed: {e}",
-                    final_skill_dir.display()
-                )
-            })?;
-            if let Err(promote_err) = fs::rename(&staging_dir, final_skill_dir) {
-                let _ = fs::rename(&backup_dir, final_skill_dir);
-                return Err(format!(
-                    "[skill_bundle] atomic promote '{}' -> '{}' failed (rolled back): {promote_err}",
-                    staging_dir.display(),
-                    final_skill_dir.display()
-                ));
-            }
+            promote_overwriting_target_with(
+                &staging_dir,
+                final_skill_dir,
+                &backup_dir,
+                |from, to| fs::rename(from, to),
+            )?;
             remove_quietly(&backup_dir);
         } else {
             fs::rename(&staging_dir, final_skill_dir).map_err(|e| {
@@ -437,4 +463,87 @@ pub(crate) fn export_declarative_skill_md_impl(
         skipped_non_md_files: plan.skipped_non_md_files,
         declarative_only: true,
     })
+}
+
+#[cfg(test)]
+mod def_w2_026_tests {
+    use super::*;
+    use std::io;
+    use std::path::PathBuf;
+
+    #[test]
+    fn def_w2_026_promote_rollback_success_reports_rolled_back() {
+        let staging = PathBuf::from("/tmp/export/.nbskill-export-stage-1");
+        let target = PathBuf::from("/tmp/export/demo");
+        let backup = PathBuf::from("/tmp/export/.nbskill-export-backup-1");
+        let mut step = 0usize;
+
+        let err = promote_overwriting_target_with(&staging, &target, &backup, |from, to| {
+            step += 1;
+            match step {
+                1 => {
+                    assert_eq!(from, target);
+                    assert_eq!(to, backup);
+                    Ok(())
+                }
+                2 => {
+                    assert_eq!(from, staging);
+                    assert_eq!(to, target);
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "promote denied",
+                    ))
+                }
+                3 => {
+                    assert_eq!(from, backup);
+                    assert_eq!(to, target);
+                    Ok(())
+                }
+                _ => panic!("unexpected rename call #{step}"),
+            }
+        })
+        .expect_err("promote failure must return Err");
+
+        assert!(err.contains("(rolled back)"), "got: {err}");
+        assert!(err.contains("promote denied"), "got: {err}");
+    }
+
+    #[test]
+    fn def_w2_026_promote_rollback_failure_exposes_both_errors_and_backup_dir() {
+        let staging = PathBuf::from("/tmp/export/.nbskill-export-stage-2");
+        let target = PathBuf::from("/tmp/export/demo");
+        let backup = PathBuf::from("/tmp/export/.nbskill-export-backup-2");
+        let mut step = 0usize;
+
+        let err = promote_overwriting_target_with(&staging, &target, &backup, |_, _| {
+            step += 1;
+            match step {
+                1 => Ok(()),
+                2 => Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "promote locked",
+                )),
+                3 => Err(io::Error::new(io::ErrorKind::Other, "rollback disk full")),
+                _ => panic!("unexpected rename call #{step}"),
+            }
+        })
+        .expect_err("double failure must return Err");
+
+        assert!(
+            !err.contains("(rolled back)"),
+            "failed rollback must never claim rolled back: {err}"
+        );
+        assert!(
+            err.contains("promote locked"),
+            "missing promote error: {err}"
+        );
+        assert!(
+            err.contains("rollback disk full"),
+            "missing rollback error: {err}"
+        );
+        assert!(
+            err.contains(&backup.display().to_string()),
+            "missing backup_dir path for manual recovery: {err}"
+        );
+    }
 }

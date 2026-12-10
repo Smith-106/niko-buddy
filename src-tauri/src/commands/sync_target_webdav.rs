@@ -75,6 +75,8 @@ pub struct WebDavTarget {
     credential_ref: String,
     #[cfg(test)]
     allow_loopback_for_test: bool,
+    #[cfg(test)]
+    auth_override_for_test: Option<String>,
 }
 
 impl WebDavTarget {
@@ -86,12 +88,20 @@ impl WebDavTarget {
             credential_ref: credential_ref.to_string(),
             #[cfg(test)]
             allow_loopback_for_test: false,
+            #[cfg(test)]
+            auth_override_for_test: None,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn allow_loopback_for_test(mut self) -> Self {
         self.allow_loopback_for_test = true;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_auth(mut self, auth: impl Into<String>) -> Self {
+        self.auth_override_for_test = Some(auth.into());
         self
     }
 
@@ -107,6 +117,10 @@ impl WebDavTarget {
 
     /// 惰性取凭据（不可用即失败，**不降级为匿名**；强制 `nb:webdav:` 域隔离；经 `spawn_blocking` 避免阻塞异步 worker）。
     async fn authorization(&self) -> Result<String, String> {
+        #[cfg(test)]
+        if let Some(auth) = &self.auth_override_for_test {
+            return Ok(auth.clone());
+        }
         require_webdav_credential_ref(&self.credential_ref)
             .map_err(|e| format!("[sync_target] invalid credential_ref: {e}"))?;
         let credential_ref = self.credential_ref.clone();
@@ -214,36 +228,239 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// 从 WebDAV multistatus 响应中抽取 `<href>` 值。
+/// 校验 PROPFIND 响应状态与 `Content-Type`（DEF-W2-030）：
+/// 严格要求 `207 Multi-Status` 且为 XML 媒体类型，拒绝把 HTTP 200 HTML 登录/代理拦截页误当合法远端列表。
+pub(crate) fn validate_propfind_response(
+    status: reqwest::StatusCode,
+    content_type: Option<&str>,
+    redacted_url: &str,
+) -> Result<(), String> {
+    if status.as_u16() != 207 {
+        return Err(format!(
+            "[sync_target] PROPFIND {redacted_url} returned {status} (expected 207 Multi-Status)"
+        ));
+    }
+    let raw_ct = content_type.unwrap_or("").trim();
+    let media_type = raw_ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let is_xml = (media_type == "application/xml"
+        || media_type == "text/xml"
+        || media_type.ends_with("+xml"))
+        && !media_type.contains("html");
+    if !is_xml {
+        return Err(format!(
+            "[sync_target] PROPFIND {redacted_url} returned non-XML Content-Type '{raw_ct}' (expected application/xml or text/xml)"
+        ));
+    }
+    Ok(())
+}
+
+/// 解析 XML 标签头得到 `(is_closing, is_self_closing, local_name_lowercase)`，兼容任意合法命名空间前缀。
+fn parse_xml_tag_local_name(tag_inner: &str) -> Option<(bool, bool, String)> {
+    let trimmed = tag_inner.trim();
+    if trimmed.is_empty() || trimmed.starts_with('?') || trimmed.starts_with('!') {
+        return None;
+    }
+    let (is_closing, rest) = if let Some(stripped) = trimmed.strip_prefix('/') {
+        (true, stripped.trim_start())
+    } else {
+        (false, trimmed)
+    };
+    let is_self_closing = !is_closing && trimmed.ends_with('/');
+    let raw_name = rest
+        .split(|c: char| c.is_ascii_whitespace() || c == '/')
+        .next()
+        .unwrap_or("");
+    if raw_name.is_empty() {
+        return None;
+    }
+    let local = match raw_name.rsplit_once(':') {
+        Some((prefix, local))
+            if !prefix.is_empty()
+                && !local.is_empty()
+                && prefix
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) =>
+        {
+            local
+        }
+        Some(_) => return None,
+        None => raw_name,
+    };
+    if !local
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        return None;
+    }
+    Some((is_closing, is_self_closing, local.to_ascii_lowercase()))
+}
+
+fn is_safe_webdav_href(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.chars().any(|c| c == '\0' || c.is_control())
+    {
+        return false;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    if lowered.starts_with("//") {
+        return false;
+    }
+    if let Some((scheme, _)) = lowered.split_once(':') {
+        // 仅允许 http/https 绝对 URL 或不含 scheme 的路径（拒绝 javascript:/file:/data: 等）。
+        if !scheme.contains('/') && scheme != "http" && scheme != "https" {
+            return false;
+        }
+    }
+    let path_part = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    for seg in path_part.split('/') {
+        let seg_lower = seg.to_ascii_lowercase();
+        if seg_lower == ".." || seg_lower == "%2e%2e" || seg_lower == ".%2e" || seg_lower == "%2e."
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn verify_href_origin_matches_endpoint(href: &str, endpoint: &str) -> Result<(), String> {
+    let lowered = href.to_ascii_lowercase();
+    if !(lowered.starts_with("http://") || lowered.starts_with("https://")) {
+        return Ok(());
+    }
+    let href_url = reqwest::Url::parse(href)
+        .map_err(|_| "[sync_target] PROPFIND returned malformed absolute href URL".to_string())?;
+    let endpoint_url = reqwest::Url::parse(endpoint)
+        .map_err(|_| "[sync_target] invalid WebDAV endpoint URL".to_string())?;
+    let same_scheme = href_url
+        .scheme()
+        .eq_ignore_ascii_case(endpoint_url.scheme());
+    let same_host = href_url
+        .host_str()
+        .zip(endpoint_url.host_str())
+        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+    let same_port = href_url.port_or_known_default() == endpoint_url.port_or_known_default();
+    if !(same_scheme && same_host && same_port) {
+        return Err(
+            "[sync_target] PROPFIND returned cross-origin href outside configured endpoint"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// 从 WebDAV multistatus 响应中按本地标签名抽取 `<*:response>` 内的 `<*:href>` 值（DEF-W2-030）。
 ///
-/// 刻意不引入 XML 解析依赖：只需对象键清单，而标签名大小写与命名空间前缀均不可靠，
-/// 故按标签名做大小写无关扫描。
+/// 兼容任意 XML 命名空间前缀（如 `d:` / `D:` / `ns0:` / `dav:` / `lp1:` / 默认命名空间）且大小写无关，
+/// 同时过滤路径穿越（`..` / `%2e%2e`）、控制字符与非法 scheme。
 pub fn extract_hrefs(xml: &str) -> Vec<String> {
-    let lowered = xml.to_ascii_lowercase();
+    let (_, hrefs) = scan_webdav_multistatus(xml);
+    hrefs
+        .into_iter()
+        .filter(|href| is_safe_webdav_href(href))
+        .collect()
+}
+
+fn scan_webdav_multistatus(xml: &str) -> (bool, Vec<String>) {
+    let mut has_multistatus = false;
+    let mut response_depth: usize = 0;
     let mut found: Vec<String> = Vec::new();
     let mut cursor = 0usize;
-    while let Some(open_rel) = lowered[cursor..].find('<') {
+
+    while let Some(open_rel) = xml[cursor..].find('<') {
         let open = cursor + open_rel;
-        let Some(close_rel) = lowered[open..].find('>') else {
+        if xml[open..].starts_with("<!--") {
+            let Some(comment_end) = xml[open + 4..].find("-->") else {
+                break;
+            };
+            cursor = open + 4 + comment_end + 3;
+            continue;
+        }
+        let Some(close_rel) = xml[open..].find('>') else {
             break;
         };
         let close = open + close_rel;
-        let tag = &lowered[open + 1..close];
-        if !tag.starts_with("d:href") && !tag.starts_with("href") {
+        let tag_inner = &xml[open + 1..close];
+        let Some((is_closing, is_self_closing, local)) = parse_xml_tag_local_name(tag_inner) else {
+            cursor = close + 1;
+            continue;
+        };
+        if local == "multistatus" && !is_closing {
+            has_multistatus = true;
             cursor = close + 1;
             continue;
         }
-        let Some(end_rel) = lowered[close + 1..].find("</") else {
-            break;
-        };
-        let end = close + 1 + end_rel;
-        let value = xml[close + 1..end].trim().to_string();
-        if !value.is_empty() {
-            found.push(value);
+        if local == "response" {
+            if is_closing {
+                response_depth = response_depth.saturating_sub(1);
+            } else if !is_self_closing {
+                response_depth += 1;
+            }
+            cursor = close + 1;
+            continue;
         }
-        cursor = end;
+        if local == "href" && !is_closing && !is_self_closing && response_depth > 0 {
+            let content_start = close + 1;
+            let mut search = content_start;
+            let mut matched_end: Option<(usize, usize)> = None;
+            while let Some(end_rel) = xml[search..].find("</") {
+                let end_open = search + end_rel;
+                let Some(end_close_rel) = xml[end_open..].find('>') else {
+                    break;
+                };
+                let end_close = end_open + end_close_rel;
+                if let Some((true, _, close_local)) =
+                    parse_xml_tag_local_name(&xml[end_open + 1..end_close])
+                {
+                    if close_local == "href" {
+                        matched_end = Some((end_open, end_close + 1));
+                        break;
+                    }
+                }
+                search = end_close + 1;
+            }
+            let Some((end_open, next_cursor)) = matched_end else {
+                break;
+            };
+            let value = xml[content_start..end_open].trim().to_string();
+            if !value.is_empty() {
+                found.push(value);
+            }
+            cursor = next_cursor;
+            continue;
+        }
+        cursor = close + 1;
     }
-    found
+
+    (has_multistatus, found)
+}
+
+pub(crate) fn parse_propfind_hrefs(xml: &str, endpoint: &str) -> Result<Vec<String>, String> {
+    let (has_multistatus, raw_hrefs) = scan_webdav_multistatus(xml);
+    if !has_multistatus {
+        return Err(
+            "[sync_target] PROPFIND XML body is missing WebDAV <multistatus> root element"
+                .to_string(),
+        );
+    }
+    let mut validated = Vec::with_capacity(raw_hrefs.len());
+    for href in raw_hrefs {
+        if !is_safe_webdav_href(&href) {
+            return Err(format!(
+                "[sync_target] PROPFIND returned unsafe href path: {}",
+                redact_sync_url(&href)
+            ));
+        }
+        verify_href_origin_matches_endpoint(&href, endpoint)?;
+        validated.push(href);
+    }
+    Ok(validated)
 }
 
 impl SyncTarget for WebDavTarget {
@@ -267,15 +484,16 @@ impl SyncTarget for WebDavTarget {
                 )
             })?;
         let status = response.status();
-        if !status.is_success() && status.as_u16() != 207 {
-            return Err(format!(
-                "[sync_target] PROPFIND {redacted} returned {status}"
-            ));
-        }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        validate_propfind_response(status, content_type.as_deref(), &redacted)?;
         let bytes = read_response_bounded(response, SYNC_MAX_METADATA_BYTES, "PROPFIND").await?;
         let body = String::from_utf8(bytes)
             .map_err(|e| format!("[sync_target] PROPFIND body is not UTF-8: {e}"))?;
-        Ok(extract_hrefs(&body))
+        parse_propfind_hrefs(&body, &self.endpoint)
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
@@ -344,5 +562,118 @@ mod s02_security_tests {
         let cross = WebDavTarget::new("https://dav.example.com", "root", "nb:github:acct1");
         let err = cross.authorization().await.unwrap_err();
         assert!(err.contains("nb:webdav:"), "{err}");
+    }
+
+    #[test]
+    fn def_w2_030_extract_hrefs_handles_arbitrary_namespaces_and_rejects_traversal_and_cross_origin(
+    ) {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<ns0:multistatus xmlns:ns0="DAV:" xmlns:lp1="DAV:">
+  <!-- <ns0:response><ns0:href>/dav/commented/ignored</ns0:href></ns0:response> -->
+  <ns0:response><ns0:href>/dav/demo/rev-1/manifest.json</ns0:href></ns0:response>
+  <dav:response><lp1:href>/dav/demo/rev-1/blocks/aaa</lp1:href></dav:response>
+  <response><HREF xmlns="DAV:">/dav/demo/rev-1/blocks/bbb</HREF><hreflang>en</hreflang></response>
+</ns0:multistatus>"#;
+        let hrefs = extract_hrefs(xml);
+        assert_eq!(
+            hrefs,
+            vec![
+                "/dav/demo/rev-1/manifest.json",
+                "/dav/demo/rev-1/blocks/aaa",
+                "/dav/demo/rev-1/blocks/bbb",
+            ]
+        );
+
+        let parsed = parse_propfind_hrefs(xml, "https://dav.example.com").expect("valid DAV XML");
+        assert_eq!(parsed.len(), 3);
+
+        // 路径穿越与跨站 href 必须被 fail-closed 拦截
+        let traversal_xml = r#"<d:multistatus><d:response><d:href>/dav/../etc/passwd</d:href></d:response></d:multistatus>"#;
+        assert!(extract_hrefs(traversal_xml).is_empty());
+        assert!(parse_propfind_hrefs(traversal_xml, "https://dav.example.com").is_err());
+
+        let cross_origin_xml = r#"<d:multistatus><d:response><d:href>https://evil.example.net/dav/manifest.json</d:href></d:response></d:multistatus>"#;
+        assert!(parse_propfind_hrefs(cross_origin_xml, "https://dav.example.com").is_err());
+
+        // 非 multistatus XML 拒绝
+        assert!(
+            parse_propfind_hrefs("<html><body>Login</body></html>", "https://dav.example.com")
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn def_w2_030_propfind_requires_207_and_xml_content_type() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        assert!(validate_propfind_response(
+            reqwest::StatusCode::OK,
+            Some("text/html; charset=utf-8"),
+            "https://dav.example.com"
+        )
+        .is_err());
+        assert!(validate_propfind_response(
+            reqwest::StatusCode::MULTI_STATUS,
+            Some("text/html"),
+            "https://dav.example.com"
+        )
+        .is_err());
+        assert!(validate_propfind_response(
+            reqwest::StatusCode::MULTI_STATUS,
+            None,
+            "https://dav.example.com"
+        )
+        .is_err());
+        assert!(validate_propfind_response(
+            reqwest::StatusCode::MULTI_STATUS,
+            Some("application/xml; charset=utf-8"),
+            "https://dav.example.com"
+        )
+        .is_ok());
+
+        async fn spawn_one_shot(raw_http: &'static str) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            tokio::spawn(async move {
+                if let Ok((mut s, _)) = listener.accept().await {
+                    let mut buf = [0u8; 2048];
+                    let _ = s.read(&mut buf).await;
+                    let _ = s.write_all(raw_http.as_bytes()).await;
+                }
+            });
+            format!("http://{addr}")
+        }
+
+        // HTTP 200 HTML 拦截页必须被拒，不得当作空目录
+        let html_ep = spawn_one_shot(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 23\r\nConnection: close\r\n\r\n<html>Login Page</html>",
+        )
+        .await;
+        let t_html = WebDavTarget::new(&html_ep, "root", "nb:webdav:test")
+            .allow_loopback_for_test()
+            .with_test_auth("Basic dGVzdDp0ZXN0");
+        let err = t_html
+            .list("")
+            .await
+            .expect_err("HTTP 200 HTML page must fail closed");
+        assert!(err.contains("207 Multi-Status"), "{err}");
+
+        // HTTP 207 + application/xml + ns0: 前缀必须成功提取
+        let body = r#"<?xml version="1.0"?><ns0:multistatus xmlns:ns0="DAV:"><ns0:response><ns0:href>/root/demo/rev-1/manifest.json</ns0:href></ns0:response></ns0:multistatus>"#;
+        let ok_resp = Box::leak(
+            format!(
+                "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        );
+        let ok_ep = spawn_one_shot(ok_resp).await;
+        let t_ok = WebDavTarget::new(&ok_ep, "root", "nb:webdav:test")
+            .allow_loopback_for_test()
+            .with_test_auth("Basic dGVzdDp0ZXN0");
+        let listed = t_ok.list("").await.expect("valid 207 XML should succeed");
+        assert_eq!(listed, vec!["/root/demo/rev-1/manifest.json"]);
     }
 }

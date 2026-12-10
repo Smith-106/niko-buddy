@@ -1,6 +1,7 @@
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, toErrorMessage } from "@/lib/utils"
+import c007ExecutableExtensionsContract from "./c007-executable-extensions.json"
 
 /**
  * 用户资产域 — USER ASSET DOMAIN（C-007 / C-010）
@@ -70,57 +71,10 @@ export interface UserAssetRefFile {
 
 /**
  * 一律拒绝的可执行扩展名（C-007 整体否决可执行脚本通道）。
- * 大小写不敏感匹配；清单取「在 Windows / macOS / Linux 三平台可直接执行或有执行语义」的并集。
+ * 大小写不敏感匹配；直接引用跨端单一真源 JSON 契约（Rust/TS 零分叉）。
  */
-export const USER_ASSET_EXECUTABLE_EXTENSIONS: readonly string[] = [
-  "exe",
-  "dll",
-  "msi",
-  "bat",
-  "cmd",
-  "com",
-  "scr",
-  "ps1",
-  "psm1",
-  "vbs",
-  "vbe",
-  "js",
-  "jse",
-  "mjs",
-  "cjs",
-  "wsf",
-  "wsh",
-  "hta",
-  "jar",
-  "sh",
-  "bash",
-  "zsh",
-  "fish",
-  "run",
-  "bin",
-  "app",
-  "dmg",
-  "pkg",
-  "deb",
-  "rpm",
-  "appimage",
-  "apk",
-  "so",
-  "dylib",
-  "py",
-  "pyc",
-  "rb",
-  "pl",
-  "lua",
-  "scpt",
-  "workflow",
-  "command",
-  "lnk",
-  "reg",
-  "inf",
-  "sys",
-  "drv",
-]
+export const USER_ASSET_EXECUTABLE_EXTENSIONS: readonly string[] =
+  c007ExecutableExtensionsContract.executableExtensions
 
 /** 判定：文件名是否带可执行扩展名（C-007 拒绝条件）。 */
 export function hasExecutableExtension(fileName: string): boolean {

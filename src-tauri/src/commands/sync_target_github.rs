@@ -387,6 +387,10 @@ pub struct GitHubTarget {
     client: reqwest::Client,
     /// 传输 journal 落点（项目根）；`None` = 不记 journal（单测/无项目上下文）。
     journal_root: Option<PathBuf>,
+    #[cfg(test)]
+    api_base_override: Option<String>,
+    #[cfg(test)]
+    token_override: Option<String>,
 }
 
 impl GitHubTarget {
@@ -404,7 +408,22 @@ impl GitHubTarget {
             credential_ref: secret_store::github_credential_ref(&account)?,
             client,
             journal_root: None,
+            #[cfg(test)]
+            api_base_override: None,
+            #[cfg(test)]
+            token_override: None,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_endpoint(
+        mut self,
+        api_base: impl Into<String>,
+        token: impl Into<String>,
+    ) -> Self {
+        self.api_base_override = Some(api_base.into());
+        self.token_override = Some(token.into());
+        self
     }
 
     /// 绑定传输 journal 落点（项目根）。
@@ -437,11 +456,24 @@ impl GitHubTarget {
     }
 
     pub(crate) fn api_url(&self, suffix: &str) -> String {
+        #[cfg(test)]
+        if let Some(base) = &self.api_base_override {
+            return format!(
+                "{}/{}/{}{suffix}",
+                base.trim_end_matches('/'),
+                self.owner,
+                self.repo
+            );
+        }
         format!("{GITHUB_API_BASE}/{}/{}{suffix}", self.owner, self.repo)
     }
 
     /// 惰性取 token：**凭据库探针先行**——不可用时返回降级文案（经 `spawn_blocking` 避免阻塞异步 worker）。
     async fn token(&self) -> Result<String, String> {
+        #[cfg(test)]
+        if let Some(tok) = &self.token_override {
+            return Ok(tok.clone());
+        }
         let credential_ref = self.credential_ref.clone();
         tokio::task::spawn_blocking(move || {
             if !store_status_sync() {
@@ -739,6 +771,70 @@ impl GitHubTarget {
         let read_back = self.get(key).await?;
         verify_manifest_digest(written, &read_back)
     }
+
+    /// DEF-W2-011：`/contents` 返回 404 时先核验仓库与目标分支均明确 200 可达，
+    /// 区分「仓库不存在 / 分支错误 / 私有仓 PAT 缺权限」与「合法空子目录」。
+    async fn verify_repo_and_branch_reachable(&self, dir: &str) -> Result<(), String> {
+        let repo_resp = self.call("GET", "", None, SYNC_MAX_METADATA_BYTES).await?;
+        if repo_resp.status != 200 {
+            self.ensure_success(&repo_resp, &format!("verify repository for list '{dir}'"))
+                .await?;
+            return Err(format!(
+                "[sync_target] github repository verification returned unexpected status {} (expected 200)",
+                repo_resp.status
+            ));
+        }
+        let branch_suffix = format!("/branches/{}", encode_path(&self.branch));
+        let branch_resp = self
+            .call("GET", &branch_suffix, None, SYNC_MAX_METADATA_BYTES)
+            .await?;
+        if branch_resp.status != 200 {
+            self.ensure_success(
+                &branch_resp,
+                &format!("verify branch '{}' for list '{dir}'", self.branch),
+            )
+            .await?;
+            return Err(format!(
+                "[sync_target] github branch '{}' verification returned unexpected status {} (expected 200)",
+                self.branch, branch_resp.status
+            ));
+        }
+        classify_contents_404_probe(
+            repo_resp.status,
+            branch_resp.status,
+            &repo_resp.body,
+            &branch_resp.body,
+            &self.branch,
+        )
+    }
+}
+
+/// 纯判定函数（DEF-W2-011）：仅当仓库与分支元数据接口均返回 HTTP 200 时，才允许将 `/contents` 404 视作空子目录。
+pub(crate) fn classify_contents_404_probe(
+    repo_status: u16,
+    branch_status: u16,
+    repo_body: &str,
+    branch_body: &str,
+    branch: &str,
+) -> Result<(), String> {
+    if repo_status != 200 {
+        return match classify_status(repo_status, None, None, repo_body, "verify repository") {
+            Err(err) => Err(err.message),
+            Ok(()) => Err(format!(
+                "[sync_target] github repository verification returned unexpected status {repo_status} (expected 200)"
+            )),
+        };
+    }
+    if branch_status != 200 {
+        let ctx = format!("verify branch '{branch}'");
+        return match classify_status(branch_status, None, None, branch_body, &ctx) {
+            Err(err) => Err(err.message),
+            Ok(()) => Err(format!(
+                "[sync_target] github branch '{branch}' verification returned unexpected status {branch_status} (expected 200)"
+            )),
+        };
+    }
+    Ok(())
 }
 
 fn json_str(value: &serde_json::Value, field: &str, context: &str) -> Result<String, String> {
@@ -753,6 +849,7 @@ impl SyncTarget for GitHubTarget {
     async fn list(&self, path: &str) -> Result<Vec<String>, String> {
         let mut objects: Vec<String> = Vec::new();
         let mut queue: Vec<(String, usize)> = vec![(path.trim_matches('/').to_string(), 0)];
+        let mut repo_branch_verified = false;
         while let Some((dir, depth)) = queue.pop() {
             if depth > GITHUB_LIST_MAX_DEPTH {
                 return Err(format!(
@@ -769,7 +866,11 @@ impl SyncTarget for GitHubTarget {
                 .call("GET", &suffix, None, SYNC_MAX_METADATA_BYTES)
                 .await?;
             if response.status == 404 {
-                // 目录不存在 = 空（推送首个版本时远端还没有任何对象）。
+                if !repo_branch_verified {
+                    self.verify_repo_and_branch_reachable(&dir).await?;
+                    repo_branch_verified = true;
+                }
+                // 仓库与分支均已明确 200 可达，目标子目录尚未创建 = 空。
                 continue;
             }
             self.ensure_success(&response, &format!("list {dir}"))
@@ -1467,5 +1568,128 @@ mod w28_coverage_tests {
         assert!(!missing_tok.reachable);
         assert!(missing_tok.credential_available);
         assert!(!missing_tok.message.is_empty());
+    }
+
+    #[test]
+    fn def_w2_011_classify_contents_404_probe_distinguishes_missing_subdir_from_repo_branch_errors()
+    {
+        assert!(classify_contents_404_probe(200, 200, "{}", "{}", "main").is_ok());
+
+        let repo_404 =
+            classify_contents_404_probe(404, 200, r#"{"message":"Not Found"}"#, "{}", "main")
+                .expect_err("missing or unauthorized private repo must fail");
+        assert!(repo_404.contains("status=404"), "{repo_404}");
+
+        let auth_401 =
+            classify_contents_404_probe(401, 200, r#"{"message":"Bad credentials"}"#, "{}", "main")
+                .expect_err("unauthorized repo must fail");
+        assert!(auth_401.contains("status=401"), "{auth_401}");
+
+        let branch_404 = classify_contents_404_probe(
+            200,
+            404,
+            "{}",
+            r#"{"message":"Branch not found"}"#,
+            "nonexistent-branch",
+        )
+        .expect_err("missing branch must fail");
+        assert!(branch_404.contains("nonexistent-branch"), "{branch_404}");
+        assert!(branch_404.contains("status=404"), "{branch_404}");
+    }
+
+    #[tokio::test]
+    async fn def_w2_011_github_list_verifies_repo_and_branch_before_treating_404_as_empty() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn spawn_mock_github(
+            repo_status: u16,
+            branch_status: u16,
+        ) -> (String, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind loopback");
+            let addr = listener.local_addr().expect("local addr");
+            let handle = tokio::spawn(async move {
+                for _ in 0..4 {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("");
+                    let (code, body) = if path.contains("/contents") {
+                        (404, r#"{"message":"Not Found"}"#)
+                    } else if path.contains("/branches/") {
+                        (
+                            branch_status,
+                            if branch_status == 200 {
+                                r#"{"name":"main"}"#
+                            } else {
+                                r#"{"message":"Branch not found"}"#
+                            },
+                        )
+                    } else {
+                        (
+                            repo_status,
+                            if repo_status == 200 {
+                                r#"{"full_name":"niko-owner/novel_repo.v1"}"#
+                            } else {
+                                r#"{"message":"Not Found"}"#
+                            },
+                        )
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+            });
+            (format!("http://{addr}/repos"), handle)
+        }
+
+        let cfg = sample_config();
+        let cred = absent_credential_ref();
+
+        // 1) 仓库 404（不存在或私有仓 PAT 缺权限）→ 明确 Err
+        let (base_repo_404, h1) = spawn_mock_github(404, 200).await;
+        let t1 = GitHubTarget::new(&cfg, &cred)
+            .unwrap()
+            .with_test_endpoint(base_repo_404, "ghp_test_token");
+        let err_repo = t1
+            .list("")
+            .await
+            .expect_err("repo 404 must not return Ok([])");
+        assert!(err_repo.contains("status=404"), "{err_repo}");
+        h1.abort();
+
+        // 2) 仓库 200 但分支 404 → 明确 Err
+        let (base_branch_404, h2) = spawn_mock_github(200, 404).await;
+        let t2 = GitHubTarget::new(&cfg, &cred)
+            .unwrap()
+            .with_test_endpoint(base_branch_404, "ghp_test_token");
+        let err_branch = t2
+            .list("")
+            .await
+            .expect_err("branch 404 must not return Ok([])");
+        assert!(err_branch.contains("status=404"), "{err_branch}");
+        h2.abort();
+
+        // 3) 仓库 200 + 分支 200 + 目标子目录 404 → Ok(vec![])
+        let (base_ok, h3) = spawn_mock_github(200, 200).await;
+        let t3 = GitHubTarget::new(&cfg, &cred)
+            .unwrap()
+            .with_test_endpoint(base_ok, "ghp_test_token");
+        let listed = t3
+            .list("")
+            .await
+            .expect("reachable repo+branch with missing subdir should return empty");
+        assert!(listed.is_empty());
+        h3.abort();
     }
 }

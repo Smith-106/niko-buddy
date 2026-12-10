@@ -371,12 +371,20 @@ pub(crate) fn verify_impl(bundle_path: &Path) -> Result<SkillBundleVerifyResult,
     if let Err(reason) = validate_manifest(&manifest) {
         rejected.push(reason);
     }
-    if !version_at_least(env!("CARGO_PKG_VERSION"), &manifest.min_nb_version) {
-        rejected.push(format!(
-            "[skill_bundle] requires Niko Buddy >= {}, current {}",
-            manifest.min_nb_version,
-            env!("CARGO_PKG_VERSION")
-        ));
+    match version_at_least(env!("CARGO_PKG_VERSION"), &manifest.min_nb_version) {
+        Ok(true) => {}
+        Ok(false) => {
+            rejected.push(format!(
+                "[skill_bundle] requires Niko Buddy >= {}, current {}",
+                manifest.min_nb_version,
+                env!("CARGO_PKG_VERSION")
+            ));
+        }
+        Err(reason) => {
+            if !rejected.iter().any(|existing| existing == &reason) {
+                rejected.push(reason);
+            }
+        }
     }
 
     let declared_paths: HashSet<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
@@ -550,7 +558,7 @@ pub(crate) fn import_impl(
         .map_err(|e| format!("[skill_bundle] manifest parse failed: {e}"))?;
     validate_manifest(&manifest)?;
 
-    if !version_at_least(env!("CARGO_PKG_VERSION"), &manifest.min_nb_version) {
+    if !version_at_least(env!("CARGO_PKG_VERSION"), &manifest.min_nb_version)? {
         return Err(format!(
             "[skill_bundle] requires Niko Buddy >= {}, current {}",
             manifest.min_nb_version,
@@ -831,11 +839,11 @@ mod w30_coverage_tests {
         let exec_err = read_bundle_entries(&exec).unwrap_err();
         assert!(exec_err.contains("executable entry rejected"));
 
-        // 白名单外扩展名
+        // 白名单外非可执行扩展名
         let disallow = tmp.path.join("disallow.zip");
         write_zip_entries(
             &disallow,
-            &[("skills/demo/blob.bin", b"123")],
+            &[("skills/demo/blob.dat", b"123")],
             &[],
             zip::CompressionMethod::Stored,
         );
@@ -987,10 +995,10 @@ mod w30_coverage_tests {
             stage_skill_directory("has-exec", &src, &staging, &mut files, &mut total).unwrap_err();
         assert!(exec_err.contains("executable entry cannot be exported"));
 
-        // 白名单外扩展名拒绝
+        // 白名单外非可执行扩展名拒绝
         let bad_ext_dir = src.join("bad-ext");
         fs::create_dir_all(&bad_ext_dir).unwrap();
-        fs::write(bad_ext_dir.join("data.bin"), b"00").unwrap();
+        fs::write(bad_ext_dir.join("data.dat"), b"00").unwrap();
         let ext_err =
             stage_skill_directory("bad-ext", &src, &staging, &mut files, &mut total).unwrap_err();
         assert!(ext_err.contains("extension allowlist"));
@@ -1355,6 +1363,72 @@ mod w30_coverage_tests {
             // 重复导入被拒
             let dup_install = import_impl(&valid_zip, &dest_root, true).unwrap_err();
             assert!(dup_install.contains("already installed"));
+        });
+    }
+
+    #[test]
+    fn def_w2_024_verify_and_import_reject_malformed_min_nb_version() {
+        let tmp = TempDirGuard::new("def-w2-024");
+        let dest_root = tmp.path.join("assets");
+        fs::create_dir_all(&dest_root).unwrap();
+
+        let src_dir = tmp.path.join("src");
+        fs::create_dir_all(src_dir.join("skills/demo")).unwrap();
+        let content_bytes = b"# demo\n";
+        fs::write(src_dir.join("skills/demo/SKILL.md"), content_bytes).unwrap();
+        let actual = archive::build_manifest(&src_dir.join("skills")).unwrap();
+
+        crate::fs_scope::with_test_scope_override(false, None, || {
+            for malformed in [
+                "v9.0.0",
+                ">=9.0.0",
+                " 9.0.0",
+                "99999999999999999999999999.0.0",
+            ] {
+                let manifest = sample_manifest(
+                    "demo-bad-ver",
+                    "1.0.0",
+                    actual.content_digest.clone(),
+                    vec![BundleFileRef {
+                        path: "skills/demo/SKILL.md".into(),
+                        hash: manifest_sha256_of(content_bytes),
+                        size: content_bytes.len() as u64,
+                    }],
+                    SKILL_BUNDLE_TRUST_UNTRUSTED,
+                    malformed,
+                );
+                let manifest_raw = serde_json::to_vec(&manifest).unwrap();
+                let bundle = tmp
+                    .path
+                    .join(format!("bad-{}.nbskill.zip", unique_suffix()));
+                write_zip_entries(
+                    &bundle,
+                    &[
+                        (SKILL_BUNDLE_MANIFEST_FILE, &manifest_raw),
+                        ("skills/demo/SKILL.md", content_bytes),
+                    ],
+                    &[],
+                    zip::CompressionMethod::Stored,
+                );
+                write_checksum_sidecar(&bundle, &manifest_sha256_of(&manifest_raw)).unwrap();
+
+                let verify = verify_impl(&bundle).expect("verify returns structured result");
+                assert!(
+                    !verify.ok,
+                    "malformed min_nb_version '{malformed}' must not verify as ok"
+                );
+                assert!(
+                    verify.rejected.iter().any(|r| r.contains("semver")),
+                    "expected semver rejection for '{malformed}', got: {:?}",
+                    verify.rejected
+                );
+                let import_err = import_impl(&bundle, &dest_root, true)
+                    .expect_err("malformed min_nb_version must be rejected on import");
+                assert!(
+                    import_err.contains("semver"),
+                    "expected semver error for '{malformed}', got: {import_err}"
+                );
+            }
         });
     }
 }

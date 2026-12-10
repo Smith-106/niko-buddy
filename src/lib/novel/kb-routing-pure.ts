@@ -86,11 +86,26 @@ export function loadKbCollectionCounts(kbRoutingView: unknown): Record<string, n
   return KB_COLLECTION_COUNTS_SCHEMA.parse(raw)
 }
 
-/** 断言检索结果或路由项中绝不含 `tech` 仓或 `trust="blocked"` 条目（K-11 安全不变量）。 */
+/** K-11 写作 Agent 检索面严禁出现的保留/阻断分区（与 Rust `reference_pack.rs` 同口径）。 */
+export const K11_BLOCKED_COLLECTIONS = ["tech", "blocked"] as const
+
+/** 归一化判定 collection 分区名是否命中 K-11 禁区（trim + 小写：`tech` / `blocked`）。 */
+export function isK11BlockedCollection(value: unknown): boolean {
+  if (typeof value !== "string") return false
+  const normalized = value.trim().toLowerCase()
+  return (K11_BLOCKED_COLLECTIONS as readonly string[]).includes(normalized)
+}
+
+/** 归一化判定 trust 档位是否命中 K-11 阻断档位（trim + 小写：`blocked`）。 */
+export function isK11BlockedTrust(value: unknown): boolean {
+  return typeof value === "string" && value.trim().toLowerCase() === "blocked"
+}
+
+/** 断言检索结果或路由项中绝不含 `tech` / `blocked` 仓或 `trust="blocked"` 条目（K-11 安全不变量）。 */
 export function assertNoTechLeak(items: readonly unknown[]): void {
   for (const item of items) {
     const obj = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>
-    if (obj["collection"] === "tech" || obj["trust"] === "blocked") {
+    if (isK11BlockedCollection(obj["collection"]) || isK11BlockedTrust(obj["trust"])) {
       throw new Error(
         `tech 隔离断言失败: 检索结果含 ${obj["collection"] ?? "?"} (trust=${obj["trust"] ?? "?"}) — ` +
         `写作 Agent 检索面 tech 零出现是安全不变量 (K-11)`,

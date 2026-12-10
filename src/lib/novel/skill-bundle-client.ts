@@ -10,6 +10,7 @@
  */
 
 import { invoke } from "@tauri-apps/api/core"
+import c007ExecutableExtensionsContract from "./c007-executable-extensions.json"
 
 /** 包格式标识（与 Rust 侧 `SKILL_BUNDLE_SCHEMA` 同值）。 */
 export const SKILL_BUNDLE_SCHEMA = "nbskill/1"
@@ -38,11 +39,9 @@ export const SKILL_BUNDLE_MAX_BYTES = 32 * 1024 * 1024
 /** 扩展名 allowlist（G-6；与 Rust `ALLOWED_EXTENSIONS` 同值）。 */
 export const SKILL_BUNDLE_ALLOWED_EXTENSIONS = ["md", "txt", "json", "yaml", "csv", "png", "svg"] as const
 
-/** 可执行扩展名 denylist（C-007：脚本通道整体否决）。 */
-export const SKILL_BUNDLE_EXECUTABLE_EXTENSIONS = [
-  "exe", "dll", "so", "dylib", "ps1", "bat", "cmd", "com", "scr", "sh", "bash", "zsh", "fish",
-  "py", "pyc", "js", "mjs", "cjs", "rb", "pl", "wasm",
-] as const
+/** 可执行扩展名 denylist（C-007：脚本通道整体否决，源自跨端单一真源 JSON 契约）。 */
+export const SKILL_BUNDLE_EXECUTABLE_EXTENSIONS: readonly string[] =
+  c007ExecutableExtensionsContract.executableExtensions
 
 /** 技能可写产物白名单（G-6）：未声明即拒绝。 */
 export interface SkillBundleAllowlist {

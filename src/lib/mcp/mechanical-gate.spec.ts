@@ -425,7 +425,7 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
     expect(report.metrics.pinpointTruncated).toBe(true)
   })
 
-  it("book-rules.json 损坏或结构非法时优雅降级（loaded=false，不抛错）", async () => {
+  it("DEF-W2-012: book-rules.json 损坏或结构非法时 fail-closed 阻断（loaded=false，P0 consistency 报错，不抛未捕获异常）", async () => {
     for (const badJson of ["{not-valid-json", "[]", "null", "123"]) {
       const report = await runMechanicalGateForMcp(
         { projectPath: "/proj", text: buildCleanChapterProse(46), chapterNumber: 2 },
@@ -437,9 +437,10 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
         }),
       )
       expect(report.metrics.bookRules.loaded).toBe(false)
-      expect(report.metrics.bookRules.verdict).toBe("comply")
-      expect(report.metrics.bookRules.findings).toEqual([])
-      expect(report.verdict).toBe("mechanical_pass_pending_semantic")
+      expect(report.metrics.bookRules.verdict).toBe("violate")
+      expect(report.verdict).toBe("fail")
+      expect(report.blockingGate).toBe("consistency")
+      expect(report.gates.consistency.issues.some((i) => i.severity === "error")).toBe(true)
     }
   })
 
@@ -784,7 +785,9 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
       projectPath: "/nonexistent-w17-gate",
       text: cleanText,
     })
-    expect(["mechanical_pass_pending_semantic", "warning"]).toContain(defaultReport.verdict)
+    // DEF-W2-012: 非 Tauri 环境下默认读盘抛非 ENOENT 错误，必须 fail-closed 阻断而非静默放行
+    expect(defaultReport.verdict).toBe("fail")
+    expect(defaultReport.blockingGate).toBe("consistency")
 
     registerNovelHostPorts({
       wikiStore: {
@@ -793,10 +796,14 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
       } as never,
     })
     try {
-      const hostPortReport = await runMechanicalGateForMcp({
-        projectPath: "/nonexistent-w17-gate",
-        text: cleanText,
-      })
+      const { readDefaultTargetChars: _omitTarget, readDefaultGenre: _omitGenre, ...hostPortDeps } = makeDeps()
+      const hostPortReport = await runMechanicalGateForMcp(
+        {
+          projectPath: "/nonexistent-w17-gate",
+          text: cleanText,
+        },
+        hostPortDeps,
+      )
       expect(["mechanical_pass_pending_semantic", "warning"]).toContain(hostPortReport.verdict)
       expect(hostPortReport.bodyStats.lengthSpec.targetChars).toBe(2400)
     } finally {
@@ -805,7 +812,10 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
 
     const emptyOverrides = await runMechanicalGateForMcp(
       { projectPath: "/proj", text: cleanText },
-      makeDeps({ readFileText: async () => "   " }),
+      makeDeps({
+        readFileText: async (p) =>
+          p.endsWith("de-ai-tiered-overrides.json") ? "   " : Promise.reject(new Error("ENOENT")),
+      }),
     )
     expect(emptyOverrides.verdict).toBe("mechanical_pass_pending_semantic")
 
@@ -863,5 +873,83 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
       makeDeps(),
     )
     expect(overMaxReport.bodyStats.lengthStatus).toBe("over_draft_max")
+  })
+
+  it("DEF-W2-012: 书规损坏/Schema 非法及角色/避用词/De-AI 覆写非 ENOENT 读取异常均转为 P0 阻断 error", async () => {
+    const cleanText = buildCleanChapterProse(46)
+
+    // 1. 损坏的 .novel/book-rules.json（SyntaxError）→ P0 error 阻断且 metrics.bookRules.verdict = violate
+    const corruptBookRules = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanText },
+      makeDeps({
+        readFileText: async (p) =>
+          p.endsWith("book-rules.json") ? "{broken json" : Promise.reject(new Error("ENOENT")),
+      }),
+    )
+    expect(corruptBookRules.verdict).toBe("fail")
+    expect(corruptBookRules.blockingGate).toBe("consistency")
+    expect(corruptBookRules.metrics.bookRules.verdict).toBe("violate")
+    expect(corruptBookRules.gates.consistency.issues.some((i) => i.severity === "error")).toBe(true)
+
+    // 2. .novel/book-rules.json EACCES 权限错误 → P0 error 阻断
+    const eaccesBookRules = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanText },
+      makeDeps({
+        readFileText: async (p) =>
+          p.endsWith("book-rules.json")
+            ? Promise.reject(new Error("EACCES: permission denied"))
+            : Promise.reject(new Error("ENOENT")),
+      }),
+    )
+    expect(eaccesBookRules.verdict).toBe("fail")
+    expect(eaccesBookRules.blockingGate).toBe("consistency")
+    expect(eaccesBookRules.metrics.bookRules.verdict).toBe("violate")
+
+    // 3. 角色状态 / 避用词 / De-AI 覆写非 ENOENT 读错或损坏 → P0 error 阻断
+    const charFail = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanText },
+      makeDeps({
+        loadCharacterNames: async () => {
+          throw new Error("EACCES: cannot read character-states.json")
+        },
+      }),
+    )
+    expect(charFail.verdict).toBe("fail")
+    expect(charFail.blockingGate).toBe("consistency")
+
+    const memoryFail = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanText },
+      makeDeps({
+        loadUserMemory: async () => {
+          throw new Error("corrupt user-memory.json")
+        },
+      }),
+    )
+    expect(memoryFail.verdict).toBe("fail")
+    expect(memoryFail.blockingGate).toBe("consistency")
+
+    const corruptOverride = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanText },
+      makeDeps({
+        readFileText: async (p) =>
+          p.endsWith("de-ai-tiered-overrides.json")
+            ? "{not valid json"
+            : Promise.reject(new Error("ENOENT")),
+      }),
+    )
+    expect(corruptOverride.verdict).toBe("fail")
+    expect(corruptOverride.blockingGate).toBe("consistency")
+
+    const eaccesOverride = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanText },
+      makeDeps({
+        readFileText: async (p) =>
+          p.endsWith("de-ai-tiered-overrides.json")
+            ? Promise.reject(new Error("EACCES: permission denied"))
+            : Promise.reject(new Error("ENOENT")),
+      }),
+    )
+    expect(eaccesOverride.verdict).toBe("fail")
+    expect(eaccesOverride.blockingGate).toBe("consistency")
   })
 })

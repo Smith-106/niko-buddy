@@ -133,13 +133,18 @@ fn validate_activation_response_path(
     bridge_data: &Value,
     canonical_project_path: &str,
 ) -> Result<(), ToolError> {
-    if let Some(reported) = bridge_data.get("projectPath").and_then(|v| v.as_str()) {
-        if !paths_refer_to_same_project(reported, canonical_project_path) {
-            return Err(ToolError::internal(format!(
-                "UI 侧激活返回的项目路径 '{}' 与请求路径 '{}' 不一致，已中止会话绑定",
-                reported, canonical_project_path
-            )));
-        }
+    let reported = super::state_bridge::require_non_empty_string_field(bridge_data, "projectPath")
+        .map_err(|reason| {
+            ToolError::internal(format!(
+                "UI 侧激活响应校验失败（{reason}，请求路径 '{}'），已中止会话绑定",
+                canonical_project_path
+            ))
+        })?;
+    if !paths_refer_to_same_project(reported, canonical_project_path) {
+        return Err(ToolError::internal(format!(
+            "UI 侧激活返回的项目路径 '{}' 与请求路径 '{}' 不一致，已中止会话绑定",
+            reported, canonical_project_path
+        )));
     }
     Ok(())
 }
@@ -785,5 +790,58 @@ mod tests {
         assert_eq!(queries.len(), 1);
         assert_eq!(queries[0].op, "project-activate");
         assert_eq!(queries[0].params.as_ref().unwrap()["mode"], "create");
+    }
+
+    #[tokio::test]
+    async fn def_w2_025_rejects_missing_null_or_non_string_activation_project_path_without_binding()
+    {
+        let tmp = TempDir::new("def-w2-025");
+        let trusted_root = tmp.path.join("workspace");
+        let proj_dir = trusted_root.join("BookGuard");
+        std::fs::create_dir_all(proj_dir.join("QM")).unwrap();
+        std::fs::write(proj_dir.join("schema.md"), "# schema").unwrap();
+
+        let store = Arc::new(TrustedWorkspacesStore::in_memory());
+        store.add_root(&trusted_root.to_string_lossy()).unwrap();
+        let sessions = Arc::new(SessionRegistry::new());
+        let sid = sessions.create(SessionScope::Project);
+        let ctx = ToolContext::for_test().for_caller_with_request_context(
+            SessionScope::Project,
+            ToolProfile::WriterSub,
+            Some(sid.clone()),
+            Some(Arc::clone(&sessions)),
+            Some(Arc::clone(&store)),
+        );
+
+        let invalid_payloads = [
+            Value::Null,
+            json!({}),
+            json!({ "projectPath": null }),
+            json!({ "projectPath": 12345 }),
+            json!({ "projectPath": "   " }),
+            json!({ "projectPath": trusted_root.join("OtherBook").to_string_lossy() }),
+        ];
+
+        for payload in invalid_payloads {
+            let payload_clone = payload.clone();
+            let err = execute_open_or_switch_with(
+                &ctx,
+                &json!({ "path": proj_dir.to_string_lossy() }),
+                "open",
+                None,
+                || Ok(()),
+                move |_| async move { Ok(payload_clone) },
+            )
+            .await
+            .expect_err(&format!(
+                "invalid activation bridge payload `{payload}` must fail closed"
+            ));
+            assert_eq!(err.code, crate::mcp_server::protocol::INTERNAL_ERROR);
+            assert!(
+                sessions.bound_project_of(&sid).is_none(),
+                "session must not bind on invalid payload `{payload}`"
+            );
+            assert_eq!(sessions.project_generation_of(&sid), Some(0));
+        }
     }
 }

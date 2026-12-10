@@ -173,7 +173,7 @@ describe("draft-patch-tool — 确定性补丁边界、状态守卫与降级覆�
     ).rejects.toThrow("正文长度超过上限")
   })
 
-  it("覆盖 LF 换行归一、loadStatus 异常降级、acp: 会话保留、空白 note 归一与无章号 chapterNumber=null", async () => {
+  it("覆盖 LF 换行归一、loadStatus 缺失(ENOENT)降级、acp: 会话保留、空白 note 归一与无章号 chapterNumber=null", async () => {
     const draft = makeDraft({
       chapterName: "楔子无编号",
       content: "line1\nline2\nline3",
@@ -202,7 +202,7 @@ describe("draft-patch-tool — 确定性补丁边界、状态守卫与降级覆�
       {
         listDrafts: async () => [draft],
         loadStatus: async () => {
-          throw new Error("status unreadable")
+          throw new Error("ENOENT: no such file or directory")
         },
         syncExternalDraft: async () => null,
         writeDraft: writeSpy,
@@ -217,5 +217,53 @@ describe("draft-patch-tool — 确定性补丁边界、状态守卫与降级覆�
       "line1\nrowA\nrowB\nline3",
       expect.objectContaining({ sourceConversationId: "acp:conv-42" }),
     )
+  })
+
+  it("DEF-W2-014: loadStatus 非 ENOENT/损坏或 syncExternalDraft 失败时 fail-closed 拒放行", async () => {
+    const draft = makeDraft({ content: "alpha\nbeta\ngamma" })
+    const sha = await computeCheckpointDigest(draft.content)
+    const writeSpy = vi.fn()
+
+    await expect(
+      runDraftPatch(
+        "/proj",
+        { draftId: draft.id, expectedSha256: sha, edits: [{ find: "beta", replace: "BETA" }] },
+        {
+          listDrafts: async () => [draft],
+          loadStatus: async () => {
+            throw new Error("EACCES: permission denied")
+          },
+          syncExternalDraft: async () => null,
+          writeDraft: writeSpy,
+        },
+      ),
+    ).rejects.toThrow(/HARD_FUSE_STATUS_UNREADABLE/)
+    expect(writeSpy).not.toHaveBeenCalled()
+
+    await expect(
+      runDraftPatch(
+        "/proj",
+        { draftId: draft.id, expectedSha256: sha, edits: [{ find: "beta", replace: "BETA" }] },
+        {
+          listDrafts: async () => [draft],
+          loadStatus: async () => ({ corrupt: true }) as never,
+          syncExternalDraft: async () => null,
+          writeDraft: writeSpy,
+        },
+      ),
+    ).rejects.toThrow(/HARD_FUSE_STATUS_UNREADABLE/)
+    expect(writeSpy).not.toHaveBeenCalled()
+
+    await expect(
+      runDraftPatch(
+        "/proj",
+        { draftId: draft.id, expectedSha256: sha, edits: [{ find: "beta", replace: "BETA" }] },
+        makeDeps([draft], {
+          syncExternalDraft: async () => {
+            throw new Error("EIO: sync failed")
+          },
+        }),
+      ),
+    ).rejects.toThrow(/HARD_FUSE_STATUS_SYNC_FAILED/)
   })
 })

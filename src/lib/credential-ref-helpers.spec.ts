@@ -65,6 +65,7 @@ vi.mock("@/lib/platform", async (importOriginal) => {
 })
 
 import { encryptString } from "./crypto"
+import { logger } from "./utils"
 import {
   buildVaultSecretKey,
   hasUnmigratedSecrets,
@@ -206,12 +207,14 @@ describe("credential-ref-helpers", () => {
     ])
     expect((resolvedArray[2] as { apiKey: string }).apiKey).toBe("sk-top-arr")
 
-    // vault_delete_secret errors during empty-secret cleanup are swallowed
+    // DEF-W2-059: vault_delete_secret errors during empty-secret cleanup must surface loudly
     mocks.invoke.mockImplementation(async (cmd, args) => {
       if (cmd === "vault_delete_secret") throw new Error("delete failed")
       return mocks.defaultInvoke(cmd, args)
     })
-    await expect(sealApiKeysInObject({ apiKey: "" }, "arrStore")).resolves.toEqual({ apiKey: "" })
+    await expect(sealApiKeysInObject({ apiKey: "" }, "arrStore")).rejects.toThrow(
+      /failed to revoke cleared API key.*delete failed/,
+    )
 
     // Invalid/missing vault refs, vault_get_secret failure, corrupt legacy cipher, and plaintext pass-through
     mocks.invoke.mockImplementation(async (cmd, args) => {
@@ -296,5 +299,42 @@ describe("credential-ref-helpers", () => {
     })
     const statusErrSealed = await sealApiKeysInObject({ apiKey: "sk-status-err" }, "statusErr")
     expect(statusErrSealed.apiKey).toMatch(/^enc::v2::/)
+  })
+
+  it("DEF-W2-059: 清空多个 API Key 时汇总 vault_delete_secret 撤销失败并脱敏记录日志（不泄露同对象其它密钥原文）", async () => {
+    const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => {})
+    try {
+      mocks.invoke.mockImplementation(async (cmd, args) => {
+        if (cmd === "vault_delete_secret") {
+          throw new Error(`keyring locked for ${String(args?.key ?? "")}`)
+        }
+        return mocks.defaultInvoke(cmd, args)
+      })
+
+      let caughtError: Error | null = null
+      try {
+        await sealApiKeysInObject(
+          {
+            clearedPrimary: { apiKey: "" },
+            activeSibling: { apiKey: "sk-sibling-top-secret-xyz" },
+            nested: [{ api_key: "" }],
+          },
+          "providerStore",
+        )
+      } catch (err) {
+        caughtError = err as Error
+      }
+
+      expect(caughtError).not.toBeNull()
+      expect(caughtError!.message).toContain("clearedPrimary.apiKey")
+      expect(caughtError!.message).toContain("nested.0.api_key")
+      expect(caughtError!.message).toContain("llm-key:providerStore:clearedPrimary.apiKey")
+      expect(caughtError!.message).not.toContain("sk-sibling-top-secret-xyz")
+      expect(errorSpy).toHaveBeenCalledTimes(2)
+      const serializedLogs = JSON.stringify(errorSpy.mock.calls)
+      expect(serializedLogs).not.toContain("sk-sibling-top-secret-xyz")
+    } finally {
+      errorSpy.mockRestore()
+    }
   })
 })

@@ -398,50 +398,93 @@ fn canonicalize_existing_safe_dir(raw: &str) -> Result<(PathBuf, Vec<NormCompone
 }
 
 fn resolve_protected_dir_components(dir: &Path) -> Result<Vec<NormComponent>, String> {
+    if dir.as_os_str().is_empty() {
+        return Err("Protected directory path must not be empty".to_string());
+    }
     let stripped = strip_verbatim_prefix(dir);
-    if let Ok(canon) = fs::canonicalize(&stripped) {
-        return normalize_components(&strip_verbatim_prefix(&canon));
+    if !stripped.is_absolute() {
+        return Err(format!(
+            "Protected directory path must be absolute: '{}'",
+            dir.display()
+        ));
+    }
+    match fs::canonicalize(&stripped) {
+        Ok(canon) => {
+            let comps = normalize_components(&strip_verbatim_prefix(&canon))?;
+            if !has_normal_component(&comps) {
+                return Err(format!(
+                    "Protected directory resolved to filesystem or drive root: '{}'",
+                    canon.display()
+                ));
+            }
+            return Ok(comps);
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "Failed to canonicalize protected directory '{}': {e}",
+                stripped.display()
+            ));
+        }
     }
 
     let mut cursor = stripped.as_path();
     let mut missing_tail: Vec<std::ffi::OsString> = Vec::new();
-    while let Err(e) = fs::symlink_metadata(cursor) {
-        if e.kind() != ErrorKind::NotFound {
-            break;
-        }
-        let Some(name) = cursor.file_name() else {
-            break;
-        };
-        let Some(parent) = cursor.parent() else {
-            break;
-        };
-        missing_tail.push(name.to_os_string());
-        cursor = parent;
-    }
-
-    if !missing_tail.is_empty() {
-        if let Ok(canon_ancestor) = fs::canonicalize(cursor) {
-            let mut resolved = strip_verbatim_prefix(&canon_ancestor);
-            for seg in missing_tail.iter().rev() {
-                resolved.push(seg);
+    loop {
+        match fs::symlink_metadata(cursor) {
+            Ok(_) => break,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let Some(name) = cursor.file_name() else {
+                    break;
+                };
+                let Some(parent) = cursor.parent() else {
+                    break;
+                };
+                missing_tail.push(name.to_os_string());
+                cursor = parent;
             }
-            return normalize_components(&resolved);
+            Err(e) => {
+                return Err(format!(
+                    "Failed to inspect protected directory ancestor '{}': {e}",
+                    cursor.display()
+                ));
+            }
         }
     }
 
-    normalize_components(&stripped)
+    let comps = if !missing_tail.is_empty() {
+        let canon_ancestor = fs::canonicalize(cursor).map_err(|e| {
+            format!(
+                "Failed to canonicalize protected directory ancestor '{}': {e}",
+                cursor.display()
+            )
+        })?;
+        let mut resolved = strip_verbatim_prefix(&canon_ancestor);
+        for seg in missing_tail.iter().rev() {
+            resolved.push(seg);
+        }
+        normalize_components(&resolved)?
+    } else {
+        normalize_components(&stripped)?
+    };
+    if !has_normal_component(&comps) {
+        return Err(format!(
+            "Protected directory has no normal path component: '{}'",
+            stripped.display()
+        ));
+    }
+    Ok(comps)
 }
 
-fn normalize_protected_dirs(protected_dirs: &[PathBuf]) -> Vec<Vec<NormComponent>> {
+fn normalize_protected_dirs(protected_dirs: &[PathBuf]) -> Result<Vec<Vec<NormComponent>>, String> {
     let mut keys = Vec::new();
     for dir in protected_dirs {
-        if let Ok(k) = resolve_protected_dir_components(dir) {
-            if has_normal_component(&k) && !keys.iter().any(|existing| existing == &k) {
-                keys.push(k);
-            }
+        let k = resolve_protected_dir_components(dir)?;
+        if !keys.iter().any(|existing| existing == &k) {
+            keys.push(k);
         }
     }
-    keys
+    Ok(keys)
 }
 
 fn has_protected_dir_conflict(
@@ -503,21 +546,47 @@ pub struct TrustedWorkspacesStore {
     config_path: Option<PathBuf>,
     roots: Mutex<Vec<String>>,
     protected_dirs: Vec<Vec<NormComponent>>,
+    /// DEF-W2-056：当 `app_data_dir` 或受保护应用目录无法解析/规范化时按 fail-closed 禁用全部写与授权路径变更。
+    write_disabled_reason: Option<String>,
 }
 
 impl TrustedWorkspacesStore {
-    /// 创建纯内存存储（供无盘测试与未解析出保护目录的极端降级路径使用）。
+    /// 创建纯内存存储（供无盘测试使用）。
     pub fn in_memory() -> Self {
         Self::in_memory_with_protected_dirs(Vec::new())
     }
 
-    /// 创建附带受保护应用内部目录列表的纯内存降级存储。
-    pub fn in_memory_with_protected_dirs(protected_dirs: Vec<PathBuf>) -> Self {
+    /// 创建 fail-closed 写禁用纯内存存储（当 `app_data_dir` 无法解析或受保护目录规范化失败时使用）。
+    pub fn in_memory_fail_closed(reason: impl Into<String>) -> Self {
         Self {
             config_path: None,
             roots: Mutex::new(Vec::new()),
-            protected_dirs: normalize_protected_dirs(&protected_dirs),
+            protected_dirs: Vec::new(),
+            write_disabled_reason: Some(reason.into()),
         }
+    }
+
+    /// 创建附带受保护应用内部目录列表的纯内存降级存储；若受保护目录规范化失败则自动锁定 fail-closed。
+    pub fn in_memory_with_protected_dirs(protected_dirs: Vec<PathBuf>) -> Self {
+        match normalize_protected_dirs(&protected_dirs) {
+            Ok(keys) => Self {
+                config_path: None,
+                roots: Mutex::new(Vec::new()),
+                protected_dirs: keys,
+                write_disabled_reason: None,
+            },
+            Err(err) => {
+                log::error!(
+                    "[trusted-workspaces] failed to normalize protected dirs (locking store fail-closed): {err}"
+                );
+                Self::in_memory_fail_closed(err)
+            }
+        }
+    }
+
+    /// 返回当前存储是否因受保护目录边界无法确认而处于 fail-closed 写禁用状态。
+    pub fn is_write_disabled(&self) -> bool {
+        self.write_disabled_reason.is_some()
     }
 
     /// 从指定 JSON 配置文件加载或初始化存储。
@@ -534,7 +603,7 @@ impl TrustedWorkspacesStore {
             return Err("Trusted workspaces config path must not be empty".to_string());
         }
         assert_no_symlink_or_reparse_in_scope(&config_path, None)?;
-        let protected_keys = normalize_protected_dirs(&protected_dirs);
+        let protected_keys = normalize_protected_dirs(&protected_dirs)?;
 
         let roots = match fs::symlink_metadata(&config_path) {
             Ok(meta) => {
@@ -586,7 +655,17 @@ impl TrustedWorkspacesStore {
             config_path: Some(config_path),
             roots: Mutex::new(roots),
             protected_dirs: protected_keys,
+            write_disabled_reason: None,
         })
+    }
+
+    fn assert_writable(&self) -> Result<(), String> {
+        if let Some(reason) = &self.write_disabled_reason {
+            return Err(format!(
+                "Trusted workspaces store is locked fail-closed because protected application directories could not be resolved: {reason}"
+            ));
+        }
+        Ok(())
     }
 
     fn assert_not_protected_dir(
@@ -609,6 +688,7 @@ impl TrustedWorkspacesStore {
 
     /// 校验、规范化并新增一个受信任工作区根目录（原位去重并落盘）。
     pub fn add_root(&self, raw_path: &str) -> Result<Vec<String>, String> {
+        self.assert_writable()?;
         let (canon_display, target_key) = canonicalize_existing_safe_dir(raw_path)?;
         let display_str = clean_display_path(&canon_display);
         self.assert_not_protected_dir(&target_key, &display_str)?;
@@ -653,6 +733,7 @@ impl TrustedWorkspacesStore {
 
     /// 移除指定工作区根目录（按规范化路径匹配）并落盘。
     pub fn remove_root(&self, raw_path: &str) -> Result<Vec<String>, String> {
+        self.assert_writable()?;
         let stripped = validate_basic_absolute_dir_syntax(raw_path)?;
         let target_key = match canonicalize_existing_safe_dir(raw_path) {
             Ok((_, key)) => key,
@@ -686,6 +767,7 @@ impl TrustedWorkspacesStore {
 
     /// 校验目标路径本身及其祖先无越权符号链接/重解析点，且为受信任根目录自身或其安全子目录。
     pub fn is_path_trusted_or_child(&self, candidate: impl AsRef<Path>) -> Result<bool, String> {
+        self.assert_writable()?;
         let raw = candidate
             .as_ref()
             .to_str()
@@ -701,6 +783,7 @@ impl TrustedWorkspacesStore {
         &self,
         candidate: impl AsRef<Path>,
     ) -> Result<bool, String> {
+        self.assert_writable()?;
         let raw = candidate
             .as_ref()
             .to_str()
@@ -1439,5 +1522,55 @@ mod tests {
             strip_verbatim_prefix(Path::new("//?/unc/Server/Share")),
             PathBuf::from("//Server/Share")
         );
+    }
+
+    #[test]
+    fn def_w2_056_unresolvable_protected_dir_fails_closed_and_disables_writes() {
+        let tmp = TempDir::new("def-w2-056");
+        let safe_dir = tmp.path.join("books");
+        fs::create_dir_all(&safe_dir).unwrap();
+        let config_file = tmp.path.join("trusted-workspaces.json");
+
+        // 相对路径、空路径或根目录受保护条目绝不得被静默丢弃
+        for invalid_protected in [
+            PathBuf::new(),
+            PathBuf::from("relative/app_data"),
+            #[cfg(windows)]
+            PathBuf::from(r"C:\"),
+            #[cfg(not(windows))]
+            PathBuf::from("/"),
+        ] {
+            assert!(
+                TrustedWorkspacesStore::load_or_new_with_protected_dirs(
+                    config_file.clone(),
+                    vec![invalid_protected.clone()],
+                )
+                .is_err(),
+                "load_or_new_with_protected_dirs must reject unresolvable protected dir {:?}",
+                invalid_protected
+            );
+
+            let mem_store =
+                TrustedWorkspacesStore::in_memory_with_protected_dirs(vec![invalid_protected]);
+            assert!(mem_store.is_write_disabled());
+            assert!(mem_store.get_roots().is_empty());
+            let add_err = mem_store
+                .add_root(&safe_dir.to_string_lossy())
+                .expect_err("fail-closed store must refuse add_root");
+            assert!(add_err.contains("locked fail-closed"));
+            assert!(mem_store.remove_root(&safe_dir.to_string_lossy()).is_err());
+            assert!(mem_store.is_path_trusted_or_child(&safe_dir).is_err());
+            assert!(mem_store
+                .is_path_or_existing_ancestor_trusted(&safe_dir)
+                .is_err());
+        }
+
+        // app_data_dir 解析失败构造的显式 fail-closed 存储必须拒绝一切写/授权
+        let locked = TrustedWorkspacesStore::in_memory_fail_closed("app_data_dir unavailable");
+        assert!(locked.is_write_disabled());
+        let err = locked
+            .add_root(&safe_dir.to_string_lossy())
+            .expect_err("in_memory_fail_closed must deny add_root");
+        assert!(err.contains("app_data_dir unavailable"));
     }
 }
