@@ -95,7 +95,12 @@ fn validate_proxy_url(raw: &str) -> Result<(), &'static str> {
         return Err("missing host");
     }
     let parsed = reqwest::Url::parse(raw).map_err(|_| "malformed url")?;
-    if parsed.host_str().map(str::trim).filter(|h| !h.is_empty()).is_none() {
+    if parsed
+        .host_str()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .is_none()
+    {
         return Err("missing host");
     }
     Ok(())
@@ -349,8 +354,14 @@ mod tests {
                     url: bad.into(),
                     bypass_local: true,
                 });
-                assert!(summary.starts_with("disabled"), "bad proxy URL must be rejected: {bad} -> {summary}");
-                assert!(std::env::var("HTTP_PROXY").is_err(), "HTTP_PROXY must stay unset for {bad}");
+                assert!(
+                    summary.starts_with("disabled"),
+                    "bad proxy URL must be rejected: {bad} -> {summary}"
+                );
+                assert!(
+                    std::env::var("HTTP_PROXY").is_err(),
+                    "HTTP_PROXY must stay unset for {bad}"
+                );
             }
         });
     }

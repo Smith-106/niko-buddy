@@ -5723,6 +5723,7 @@
     "externalDepsTitle": "External packages:"
   },
   "pipelineMotion": {
+    "title": "Pipeline Live Motion",
     "routeLegend": "Writing routes",
     "routeA": "A · Direct outline (default trunk)",
     "routeB": "B · Reference emulation (exemplar/report ID required)",

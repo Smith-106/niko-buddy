@@ -202,7 +202,9 @@ fn redact_embedded_url_userinfo(input: &str) -> String {
     while let Some(pos) = rest.find("://") {
         let after_scheme = &rest[pos + 3..];
         let end = after_scheme
-            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')' | ']'))
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')' | ']')
+            })
             .unwrap_or(after_scheme.len());
         let authority = &after_scheme[..end];
         if let Some(at_pos) = authority.rfind('@') {

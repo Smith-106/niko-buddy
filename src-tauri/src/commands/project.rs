@@ -20,15 +20,13 @@ use crate::types::wiki::WikiProject;
 // ── Directory name constants ────────────────────────────────────────────────
 
 pub use super::project_migrate::migrate_project_dirs;
-use super::project_migrate::{
-    reject_if_symlink_or_reparse, KNOWLEDGE_DIR, LEGACY_KNOWLEDGE_DIR,
-};
 #[cfg(test)]
 use super::project_migrate::{
     merge_legacy_into_target, migrate_project_dirs_conflicts, migrate_project_dirs_dry_run,
     rollback_merges, rollback_renames, MergeRecord, MigrationAction, LEGACY_CONFLICTS_DIR,
     LEGACY_META_DIR, LEGACY_QMAI_DIR, META_DIR,
 };
+use super::project_migrate::{reject_if_symlink_or_reparse, KNOWLEDGE_DIR, LEGACY_KNOWLEDGE_DIR};
 
 // ── Tauri commands ──────────────────────────────────────────────────────────
 

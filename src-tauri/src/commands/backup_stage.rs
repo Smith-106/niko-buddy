@@ -99,7 +99,10 @@ pub(crate) fn commit_staged_entries_with_rollback(
     staged: &[(PathBuf, PathBuf, bool)],
 ) -> Result<usize, (String, Vec<PathBuf>)> {
     if let Err(e) = fs::create_dir_all(backup_root) {
-        return Err((format!("创建回滚备份目录失败 {}: {e}", backup_root.display()), vec![]));
+        return Err((
+            format!("创建回滚备份目录失败 {}: {e}", backup_root.display()),
+            vec![],
+        ));
     }
 
     let mut backups: Vec<(PathBuf, PathBuf)> = Vec::new();

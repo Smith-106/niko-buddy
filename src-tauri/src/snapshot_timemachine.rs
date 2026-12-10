@@ -1289,7 +1289,10 @@ pub mod snapshot {
                 std::fs::read_to_string(&backup).expect("read preserved bak"),
                 "original-bytes"
             );
-            assert!(!tmp.exists(), "temporary staging file should still be cleaned up");
+            assert!(
+                !tmp.exists(),
+                "temporary staging file should still be cleaned up"
+            );
         }
     }
 

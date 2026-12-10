@@ -627,11 +627,13 @@ fn build_tree(
         .collect();
 
     // Sort: directories first, then alphabetical within each group (without following symlinks)
-    entries.sort_by(|(a, a_is_dir, _), (b, b_is_dir, _)| match (a_is_dir, b_is_dir) {
-        (true, false) => std::cmp::Ordering::Less,
-        (false, true) => std::cmp::Ordering::Greater,
-        _ => a.file_name().cmp(&b.file_name()),
-    });
+    entries.sort_by(
+        |(a, a_is_dir, _), (b, b_is_dir, _)| match (a_is_dir, b_is_dir) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => a.file_name().cmp(&b.file_name()),
+        },
+    );
 
     let mut nodes = Vec::new();
     for (entry, is_dir, mtime_ms) in entries {

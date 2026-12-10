@@ -158,7 +158,7 @@ export function PipelineMotionView({
     >
       {!embedded ? (
         <>
-          <h1 className="sr-only">{t("pipelineMotion.title", { defaultValue: "管线实时动效" })}</h1>
+          <h1 className="sr-only">{t("pipelineMotion.title")}</h1>
           <DevToolsHeader active="pipelineMotion" isLivePolling={livePolling} />
         </>
       ) : null}

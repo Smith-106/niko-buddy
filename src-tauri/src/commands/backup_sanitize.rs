@@ -98,7 +98,10 @@ pub fn strip_url_userinfo(raw: &str) -> Option<String> {
         let auth_start = cursor + rel + 3;
         let mut auth_end = auth_start;
         while auth_end < bytes.len()
-            && !matches!(bytes[auth_end], b'/' | b'?' | b'#' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'')
+            && !matches!(
+                bytes[auth_end],
+                b'/' | b'?' | b'#' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\''
+            )
         {
             auth_end += 1;
         }
@@ -273,8 +276,17 @@ mod tests {
             Some("https://dav.example.com/wiki")
         );
         let endpoints = obj.get("endpoints").and_then(|v| v.as_array()).unwrap();
-        assert_eq!(endpoints[0].as_str(), Some("socks5://proxy.internal:1080/path"));
-        assert_eq!(endpoints[1].as_str(), Some("https://api.example.com/v1?email=a@b.com"));
-        assert_eq!(obj.get("contact").and_then(|v| v.as_str()), Some("author@example.com"));
+        assert_eq!(
+            endpoints[0].as_str(),
+            Some("socks5://proxy.internal:1080/path")
+        );
+        assert_eq!(
+            endpoints[1].as_str(),
+            Some("https://api.example.com/v1?email=a@b.com")
+        );
+        assert_eq!(
+            obj.get("contact").and_then(|v| v.as_str()),
+            Some("author@example.com")
+        );
     }
 }

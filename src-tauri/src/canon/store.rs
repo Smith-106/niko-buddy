@@ -1010,17 +1010,30 @@ mod tests {
     async fn aud_r03_rollback_table_version_restores_pre_mutation_edges() {
         let dir = tmp_project();
         let store = CanonStore::open(&dir.to_string_lossy()).await.unwrap();
-        store.upsert_edge(edge("e-keep", Some(1), None)).await.unwrap();
+        store
+            .upsert_edge(edge("e-keep", Some(1), None))
+            .await
+            .unwrap();
         let pre_ver = store.table_version(CANON_TABLE_EDGES).await.unwrap();
 
         assert!(store.invalidate_edge("e-keep", 5).await.unwrap());
-        store.upsert_edge(edge("e-orphan", Some(5), None)).await.unwrap();
+        store
+            .upsert_edge(edge("e-orphan", Some(5), None))
+            .await
+            .unwrap();
         store
             .rollback_table_version(CANON_TABLE_EDGES, pre_ver, "test-rollback")
             .await;
 
-        let edges = store.query_edges(&CanonEdgeFilter::default()).await.unwrap();
-        assert_eq!(edges.len(), 1, "rollback must drop post-mutation orphan edge");
+        let edges = store
+            .query_edges(&CanonEdgeFilter::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            edges.len(),
+            1,
+            "rollback must drop post-mutation orphan edge"
+        );
         assert_eq!(edges[0].id, "e-keep");
         assert_eq!(
             edges[0].invalid_at, None,

@@ -172,13 +172,20 @@ mod tests {
     #[test]
     fn report_redacts_secrets_and_records_ring_buffer() {
         let result: Result<(), String> = run_guarded("secret_cmd", || {
-            panic!("failed with Authorization: Bearer super-secret-jwt and sk-ant-1234567890abcdef");
+            panic!(
+                "failed with Authorization: Bearer super-secret-jwt and sk-ant-1234567890abcdef"
+            );
         });
         let err = result.expect_err("panic should produce Err");
         assert!(!err.contains("super-secret-jwt"), "token leaked: {err}");
-        assert!(!err.contains("sk-ant-1234567890abcdef"), "api key leaked: {err}");
+        assert!(
+            !err.contains("sk-ant-1234567890abcdef"),
+            "api key leaked: {err}"
+        );
         let summaries = recent_panic_summaries();
-        assert!(summaries.iter().any(|s| s.contains("secret_cmd") && !s.contains("super-secret-jwt")));
+        assert!(summaries
+            .iter()
+            .any(|s| s.contains("secret_cmd") && !s.contains("super-secret-jwt")));
     }
 
     #[test]
@@ -188,7 +195,9 @@ mod tests {
         }
         let summaries = recent_panic_summaries();
         assert!(summaries.len() <= MAX_RECENT_PANICS);
-        assert!(summaries.last().is_some_and(|s| s.contains("synthetic panic")));
+        assert!(summaries
+            .last()
+            .is_some_and(|s| s.contains("synthetic panic")));
     }
 
     #[test]
@@ -207,8 +216,8 @@ mod tests {
             panic!("hook-captured sk-proj-9876543210abcdef");
         }));
         let summaries = recent_panic_summaries();
-        assert!(summaries
-            .iter()
-            .any(|s| s.contains("[panic_hook]") && s.contains("hook-captured") && !s.contains("sk-proj-9876543210abcdef")));
+        assert!(summaries.iter().any(|s| s.contains("[panic_hook]")
+            && s.contains("hook-captured")
+            && !s.contains("sk-proj-9876543210abcdef")));
     }
 }

@@ -336,7 +336,9 @@ pub(crate) async fn local_test(
     let root_for_probe = root.clone();
     let (exists, creatable) = tokio::task::spawn_blocking(move || {
         let exists = root_for_probe.is_dir();
-        let creatable = root_for_probe.parent().is_some_and(|parent| parent.is_dir());
+        let creatable = root_for_probe
+            .parent()
+            .is_some_and(|parent| parent.is_dir());
         Ok::<(bool, bool), String>((exists, creatable))
     })
     .await

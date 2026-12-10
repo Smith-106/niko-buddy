@@ -925,18 +925,15 @@ async fn recall_fts_all_tables(
     if trimmed.is_empty() {
         return Vec::new();
     }
+    let recall = |tbl, kind| recall_table_fts_or_like(search, tbl, kind, trimmed, recall_limit);
     match entity_type_norm {
-        Some("episode") => {
-            recall_table_fts_or_like(search, CanonFtsTable::Episodes, "episode", trimmed, recall_limit).await
-        }
-        Some("edge") => {
-            recall_table_fts_or_like(search, CanonFtsTable::Edges, "edge", trimmed, recall_limit).await
-        }
+        Some("episode") => recall(CanonFtsTable::Episodes, "episode").await,
+        Some("edge") => recall(CanonFtsTable::Edges, "edge").await,
         _ => {
             let (mut entities, episodes, edges) = tokio::join!(
-                recall_table_fts_or_like(search, CanonFtsTable::Entities, "entity", trimmed, recall_limit),
-                recall_table_fts_or_like(search, CanonFtsTable::Episodes, "episode", trimmed, recall_limit),
-                recall_table_fts_or_like(search, CanonFtsTable::Edges, "edge", trimmed, recall_limit),
+                recall(CanonFtsTable::Entities, "entity"),
+                recall(CanonFtsTable::Episodes, "episode"),
+                recall(CanonFtsTable::Edges, "edge"),
             );
             entities.extend(episodes);
             entities.extend(edges);

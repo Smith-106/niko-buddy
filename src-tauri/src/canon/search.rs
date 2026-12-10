@@ -990,7 +990,10 @@ impl CanonFtsTable {
 }
 
 /// 从 `data` JSON 列抽取 id、参考章节与 archived 软删标记（按表类型）。
-pub(crate) fn extract_id_chapter_archived(table: CanonFtsTable, json: &str) -> (String, Option<i32>, bool) {
+pub(crate) fn extract_id_chapter_archived(
+    table: CanonFtsTable,
+    json: &str,
+) -> (String, Option<i32>, bool) {
     // 轻量解析：优先 serde_json；失败则退化（id 占位，archived=false）。
     let v: serde_json::Value = match serde_json::from_str(json) {
         Ok(v) => v,

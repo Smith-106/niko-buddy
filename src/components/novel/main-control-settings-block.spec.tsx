@@ -223,7 +223,7 @@ describe("G1 设置块逐项渲染与写入（前端验收）", () => {
       expect((screen.getByTestId("main-control-settings-review-follow") as HTMLInputElement).checked).toBe(false)
       const trigger = screen.getByRole("button", { name: /GPT Test/ })
       fireEvent.click(trigger)
-      const option = await screen.findByRole("button", { name: /gpt-test/ })
+      const option = await screen.findByRole("option", { name: /gpt-test/ })
       fireEvent.click(option)
       await waitFor(() => expect(mocks.persistNovelConfigPatch).toHaveBeenCalledTimes(1))
       const arg = mocks.persistNovelConfigPatch.mock.calls[0][0]

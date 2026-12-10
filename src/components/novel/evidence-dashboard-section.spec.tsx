@@ -179,15 +179,15 @@ describe("EvidenceDashboardSection — 预览态与陈旧装载隔离", () => {
 })
 
 describe("EvidenceDashboardSection — 生产 deps 路径", () => {
-  it("未注入 deps：走生产 deps（读不到账本 → 空账本诚实面）", async () => {
+  it("未注入 deps：走生产 deps（jsdom 无 Tauri fs → 非 ENOENT 读错 fail-loud 并展示未评估诚实面）", async () => {
     render(<EvidenceDashboardSection projectId="p-prod" />)
-    // jsdom 无 Tauri fs：生产 deps 的 readText 把读取异常吞成 null → 空账本
-    // → 三门「未评估」而非「通过」，也不落失败面（失败面只给 store 契约上抛）
+    // AUD-O06：生产 deps 仅 ENOENT 返回 null；jsdom 无 Tauri fs 运行时产生非 ENOENT 读取异常，
+    // 必须 fail-loud 上抛并回落到失败态 + 三门「未评估」诚实面（INV-7），绝不伪造「通过」。
     const cards = await screen.findByTestId("evidence-gate-cards", undefined, { timeout: 5000 })
     expect(cards).toBeTruthy()
     expect(screen.getByTestId("evidence-card-consistency").textContent).toContain("未评估")
     expect(screen.getByTestId("evidence-card-anti_ai").textContent).toContain("未评估")
-    expect(screen.queryByTestId("evidence-dashboard-failed")).toBeNull()
+    expect(screen.getByTestId("evidence-dashboard-failed")).toBeTruthy()
     expect(screen.queryByTestId("evidence-blocked-banner")).toBeNull()
   }, 15000)
 })

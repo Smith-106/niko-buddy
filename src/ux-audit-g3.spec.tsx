@@ -125,13 +125,14 @@ describe("G3-F2 回收站永久删除确认", () => {
 })
 
 describe("G3-F3 确认门焦点管理", () => {
-  it("打开时聚焦确认按钮、按钮有可见焦点环、容器可编程聚焦", async () => {
+  it("打开时安全聚焦拒绝按钮、按钮有可见焦点环、容器可编程聚焦", async () => {
     render(<ConfirmGateDialog pending={pendingGate()} />)
+    const reject = screen.getByTestId("confirm-gate-reject")
     const accept = screen.getByTestId("confirm-gate-accept")
-    // 聚焦已改为同步执行（不再 setTimeout(0)），这里只需一个常规等待窗口。
-    await waitFor(() => expect(document.activeElement).toBe(accept), { timeout: 5_000 })
+    // WAI-ARIA AlertDialog / WCAG 2.4.3：高危确认门默认安全聚焦拒绝按钮，防误敲 Enter 放行。
+    await waitFor(() => expect(document.activeElement).toBe(reject), { timeout: 5_000 })
     expect(accept.className).toContain("focus-visible:ring-2")
-    expect(screen.getByTestId("confirm-gate-reject").className).toContain("focus-visible:ring-2")
+    expect(reject.className).toContain("focus-visible:ring-2")
     const dialog = screen.getByTestId("confirm-gate-dialog")
     expect(dialog.getAttribute("tabindex")).toBe("-1")
   }, 30_000)

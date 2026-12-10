@@ -48,9 +48,8 @@ pub(crate) fn build_safe_cli_command(
 ) -> Result<tokio::process::Command, String> {
     #[cfg(windows)]
     {
-        let clean = super::mcp_stdio_windows::normalized_windows_leaf_name(
-            &program.to_string_lossy(),
-        );
+        let clean =
+            super::mcp_stdio_windows::normalized_windows_leaf_name(&program.to_string_lossy());
         if clean.ends_with(".ps1") {
             return Err(format!(
                 "Refusing to execute PowerShell script CLI directly: '{}'",

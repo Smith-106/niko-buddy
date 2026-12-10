@@ -158,19 +158,22 @@ pub async fn do_codex_cli_detect() -> Result<DetectResult, String> {
     };
 
     let path_str = path.to_string_lossy().to_string();
-    let mut cmd =
-        match super::cli_resolver::build_safe_cli_command(&path, &["--version".to_string()], None) {
-            Ok(cmd) => cmd,
-            Err(error) => {
-                return Ok(DetectResult {
-                    installed: false,
-                    version: None,
-                    path: Some(path_str),
-                    model: local_config.model,
-                    error: Some(error),
-                });
-            }
-        };
+    let mut cmd = match super::cli_resolver::build_safe_cli_command(
+        &path,
+        &["--version".to_string()],
+        None,
+    ) {
+        Ok(cmd) => cmd,
+        Err(error) => {
+            return Ok(DetectResult {
+                installed: false,
+                version: None,
+                path: Some(path_str),
+                model: local_config.model,
+                error: Some(error),
+            });
+        }
+    };
     suppress_windows_console(&mut cmd);
     apply_local_cli_environment(&mut cmd);
     if let Some(path_env) = child_path_env().await {

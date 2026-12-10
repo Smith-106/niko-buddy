@@ -458,7 +458,7 @@ async fn handle_mcp(
                     &format!("invalid JSON: {e}"),
                 )),
             )
-                .into_response()
+                .into_response();
         }
     };
 

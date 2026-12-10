@@ -376,8 +376,7 @@ fn assert_startup_hard_rules() {
 }
 
 #[cfg(not(target_os = "macos"))]
-static EXIT_CONFIRM_OPEN: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static EXIT_CONFIRM_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(not(target_os = "macos"))]
 fn try_acquire_exit_confirm() -> bool {
@@ -689,7 +688,10 @@ mod exit_confirm_tests {
 
     #[test]
     fn aud_o03_parse_log_level_filter_handles_bare_and_directive_strings() {
-        assert_eq!(parse_log_level_filter("debug"), Some(log::LevelFilter::Debug));
+        assert_eq!(
+            parse_log_level_filter("debug"),
+            Some(log::LevelFilter::Debug)
+        );
         assert_eq!(parse_log_level_filter("WARN"), Some(log::LevelFilter::Warn));
         assert_eq!(
             parse_log_level_filter("hyper=warn,error"),

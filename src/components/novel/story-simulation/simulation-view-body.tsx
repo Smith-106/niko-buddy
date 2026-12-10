@@ -331,7 +331,7 @@ export function SimulationViewBody(props: SimulationViewBodyProps) {
 
   return (
     <div className="flex h-full">
-      <h1 className="sr-only">{t("novel.nav.storySimulation", { defaultValue: "剧情推演" })}</h1>
+      <h1 className="sr-only">{t("novel.nav.storySimulation")}</h1>
       <div className="flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden">
         <SimulationStatusBanners
           error={error}

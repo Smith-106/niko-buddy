@@ -1384,7 +1384,12 @@ mod g2b_tests {
         }
 
         // AUD-S02: 仅接受 nb:webdav:<account> 凭据域，拒绝跨凭据域复用。
-        for cross_domain in ["nb:github:acct1", "nb:mcp-server:primary", "nb:other:acct1", ""] {
+        for cross_domain in [
+            "nb:github:acct1",
+            "nb:mcp-server:primary",
+            "nb:other:acct1",
+            "",
+        ] {
             assert!(
                 validate_config(&SyncConfig {
                     credential_ref: cross_domain.to_string(),

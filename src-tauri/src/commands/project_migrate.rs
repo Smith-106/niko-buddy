@@ -195,7 +195,11 @@ fn apply_migration_step(
             return Ok(MigrationAction::SkippedSourceMissing);
         }
         Err(err) => {
-            return Err(format!("读取迁移源 '{}' 元数据失败：{}", source.display(), err));
+            return Err(format!(
+                "读取迁移源 '{}' 元数据失败：{}",
+                source.display(),
+                err
+            ));
         }
     };
     let target_meta = match fs::symlink_metadata(&target) {
@@ -304,12 +308,9 @@ pub(super) fn merge_legacy_into_target(
 fn ensure_parent_dir_safe(root: &Path, path: &Path) -> Result<(), String> {
     ensure_no_symlink_under_root(root, path, "迁移目标路径")?;
     if let Some(parent) = path.parent() {
-        let rel = parent.strip_prefix(root).map_err(|_| {
-            format!(
-                "安全拒绝：目标父目录超出项目根目录：'{}'",
-                parent.display()
-            )
-        })?;
+        let rel = parent
+            .strip_prefix(root)
+            .map_err(|_| format!("安全拒绝：目标父目录超出项目根目录：'{}'", parent.display()))?;
         let mut cur = root.to_path_buf();
         for comp in rel.components() {
             cur.push(comp.as_os_str());
@@ -561,7 +562,11 @@ fn rename_dir_if_safe(root: &Path, from: &str, to: &str) -> Result<MigrationActi
             return Ok(MigrationAction::SkippedSourceMissing);
         }
         Err(err) => {
-            return Err(format!("读取迁移源 '{}' 元数据失败：{}", source.display(), err));
+            return Err(format!(
+                "读取迁移源 '{}' 元数据失败：{}",
+                source.display(),
+                err
+            ));
         }
     }
     match fs::symlink_metadata(&target) {

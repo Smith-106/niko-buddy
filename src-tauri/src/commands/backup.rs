@@ -3162,8 +3162,15 @@ mod w30_coverage_tests {
         let leftover_staging = fs::read_dir(&live_proj)
             .unwrap()
             .filter_map(|e| e.ok())
-            .any(|e| e.file_name().to_string_lossy().starts_with(".nb-import-staging-"));
-        assert!(!leftover_staging, "staging directory must be cleaned up on error");
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".nb-import-staging-")
+            });
+        assert!(
+            !leftover_staging,
+            "staging directory must be cleaned up on error"
+        );
         let _ = fs::remove_dir_all(&tmp_root);
     }
 
@@ -3209,11 +3216,23 @@ mod w30_coverage_tests {
             restore_global_backup_data(&mut archive, &state_dir, &|_| {}).unwrap();
 
         let state_val = app_state.expect("restored app_state");
-        assert_eq!(state_val.get("theme").and_then(|v| v.as_str()), Some("dark"));
-        assert!(state_val.get("proxyConfig").is_none(), "proxyConfig must be stripped on import");
-        assert!(state_val.get("apiKey").is_none(), "apiKey must be stripped on import");
+        assert_eq!(
+            state_val.get("theme").and_then(|v| v.as_str()),
+            Some("dark")
+        );
         assert!(
-            state_val.get("nested").and_then(|n| n.get("token")).is_none(),
+            state_val.get("proxyConfig").is_none(),
+            "proxyConfig must be stripped on import"
+        );
+        assert!(
+            state_val.get("apiKey").is_none(),
+            "apiKey must be stripped on import"
+        );
+        assert!(
+            state_val
+                .get("nested")
+                .and_then(|n| n.get("token"))
+                .is_none(),
             "vault token must be stripped on import"
         );
 

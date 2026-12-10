@@ -241,7 +241,7 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
         <DialogHeader className="shrink-0">
           <DialogTitle>{t("project.createTitle")}</DialogTitle>
           {/* J01-T06：步骤进度指示（逻辑分区，非分页） */}
-          <div className="flex flex-wrap items-center gap-1 pt-2 text-xs text-muted-foreground" aria-label={t("project.stepProgress", { defaultValue: "创建步骤" })}>
+          <div className="flex flex-wrap items-center gap-1 pt-2 text-xs text-muted-foreground" aria-label={t("project.stepProgress")}>
             {STEPS.map((label, i) => (
               <span
                 key={`step-${label.slice(0, 24)}-${i}`}

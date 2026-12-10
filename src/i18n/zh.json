@@ -5723,6 +5723,7 @@
     "externalDepsTitle": "外部依赖："
   },
   "pipelineMotion": {
+    "title": "管线实时动效",
     "routeLegend": "写作路线",
     "routeA": "A · 大纲直写（默认主路）",
     "routeB": "B · 参考仿写（需范文ID/拆书报告ID）",
