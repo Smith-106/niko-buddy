@@ -22,7 +22,7 @@ import {
   type CurationBatch,
 } from "@/test-helpers/eval/curation-gate"
 import kbRoutingView from "./kb/kb-routing-view.generated.json"
-import kbContentView from "./__fixtures__/reference-kb-view.content-a99de1f6cbb29183.json"
+import kbContentView from "./__fixtures__/reference-kb-view.content-bf9fa519c5711b42.json"
 
 const LONG_SUMMARY = "这是一段足够长的策展摘要，用于验证摘要长度阈值：".repeat(2) + "完。"
 
@@ -209,7 +209,7 @@ describe("R1-d 真实产物面（生成器管线门禁）", () => {
   }
   const score = scoreCurationBatch({
     schemaVersion: 1,
-    source: `reference-kb-view.content-a99de1f6cbb29183.json@${content.builtFrom ?? "unknown"}`,
+    source: `reference-kb-view.content-bf9fa519c5711b42.json@${content.builtFrom ?? "unknown"}`,
     expectThemes: [
       { theme: "克苏鲁", collections: ["world_ref"] },
       { theme: "修仙", collections: ["world_ref", "lexicon"] },
@@ -226,7 +226,7 @@ describe("R1-d 真实产物面（生成器管线门禁）", () => {
     expect(score.totalDebt).toBe(0)
     expect(score.withinCap).toBe(true)
     expect(score.findings).toEqual([])
-    expect(content.builtFrom).toBe("sha256:a99de1f6cbb29183")
+    expect(content.builtFrom).toBe("sha256:bf9fa519c5711b42")
     // 2026-12-03 MOD-19 合规阻断 + 参考池许可校准 + MOD-17 5 题材扩容后：四写作面 5+12+53+32=102
     expect(content.entryCount).toBe(102)
     expect(score.entryCount).toBeGreaterThan(70)
@@ -309,9 +309,9 @@ async function loadCheckCurationDebt(): Promise<CheckCurationDebtModule> {
 }
 
 describe("K-3 check-curation-debt.mjs 快照精准匹配与 CLI 门禁", () => {
-  const EXPECTED_BUILT_FROM = "sha256:a99de1f6cbb29183"
-  const EXPECTED_FILE = "reference-kb-view.content-a99de1f6cbb29183.json"
-  const STALE_FILE = "reference-kb-view.content-49deed8fefa40953.json"
+  const EXPECTED_BUILT_FROM = "sha256:bf9fa519c5711b42"
+  const EXPECTED_FILE = "reference-kb-view.content-bf9fa519c5711b42.json"
+  const STALE_FILE = "reference-kb-view.content-a99de1f6cbb29183.json"
 
   it("resolveFixtureSnapshot：唯一精确匹配时返回目标快照路径", async () => {
     const { resolveFixtureSnapshot } = await loadCheckCurationDebt()
