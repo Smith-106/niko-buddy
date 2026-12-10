@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 
 use super::sync_target::{
-    append_item_journal, assert_no_secret_plaintext, batch_id_of, read_journal, validate_config,
-    SyncConfig, SyncConflict, SyncItemRecord, SyncStatus, CONFLICT_PREFIX, REMOTE_BLOCKS_DIR,
-    REMOTE_MANIFEST_FILE, SYNC_CONFIG_FILE,
+    append_item_journal, assert_no_secret_plaintext, batch_id_of, try_read_journal,
+    validate_config, SyncConfig, SyncConflict, SyncItemRecord, SyncStatus, CONFLICT_PREFIX,
+    REMOTE_BLOCKS_DIR, REMOTE_MANIFEST_FILE, SYNC_CONFIG_FILE,
 };
 use super::sync_target_github::{is_github_endpoint, validate_github_config, GitHubConfig};
 use super::sync_target_local::{
@@ -310,7 +310,7 @@ pub fn save_config_file(project_path: &Path, file: &SyncConfigFile) -> Result<()
 /// [`sync_status`] 的同步实现（供命令与测试共用）。
 pub fn status_impl(project_path: &Path) -> Result<SyncStatus, String> {
     let config = load_config(project_path)?;
-    let journal = read_journal(project_path);
+    let journal = try_read_journal(project_path)?;
     let last = journal.last();
     Ok(SyncStatus {
         configured: config.is_some(),

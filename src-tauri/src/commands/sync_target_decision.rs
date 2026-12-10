@@ -158,7 +158,32 @@ pub fn append_journal(project_path: &Path, entry: &SyncJournalEntry) -> Result<(
         .map_err(|e| format!("[sync_target] append journal failed: {e}"))
 }
 
-/// 读取 journal（跳过无法解析的行）。
+/// 严格读取 journal（仅在文件不存在时返回空；I/O 失败或坏行直接报错，防止水位归 0）。
+pub fn try_read_journal(project_path: &Path) -> Result<Vec<SyncJournalEntry>, String> {
+    let path = journal_path(project_path);
+    let raw = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("[sync_target] read journal failed: {e}")),
+    };
+    let mut entries = Vec::new();
+    for (idx, line) in raw.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parsed = serde_json::from_str::<SyncJournalEntry>(line).map_err(|e| {
+            format!(
+                "[sync_target] corrupt journal line {} in '{}': {e}",
+                idx + 1,
+                path.display()
+            )
+        })?;
+        entries.push(parsed);
+    }
+    Ok(entries)
+}
+
+/// 读取 journal（兼容既有只读/测试调用；生产同步裁决请使用 [`try_read_journal`]）。
 pub fn read_journal(project_path: &Path) -> Vec<SyncJournalEntry> {
     let Ok(raw) = fs::read_to_string(journal_path(project_path)) else {
         return Vec::new();
@@ -178,9 +203,8 @@ fn direction_carries_state(direction: &str) -> bool {
     direction != "conflict" && direction != "refused"
 }
 
-/// 本地已知状态：该 `manifest_id` 在 journal 中 revision 最大的那条记录。
-pub fn local_state(project_path: &Path, manifest_id: &str) -> RevisionState {
-    read_journal(project_path)
+fn local_state_from_entries(entries: Vec<SyncJournalEntry>, manifest_id: &str) -> RevisionState {
+    entries
         .into_iter()
         .filter(|entry| {
             entry.manifest_id == manifest_id && direction_carries_state(&entry.direction)
@@ -196,9 +220,44 @@ pub fn local_state(project_path: &Path, manifest_id: &str) -> RevisionState {
         })
 }
 
+/// 严格读取本地已知状态（journal 读取或解析失败直接报错，禁止静默归零）。
+pub fn try_local_state(project_path: &Path, manifest_id: &str) -> Result<RevisionState, String> {
+    Ok(local_state_from_entries(
+        try_read_journal(project_path)?,
+        manifest_id,
+    ))
+}
+
+/// 本地已知状态：该 `manifest_id` 在 journal 中 revision 最大的那条记录。
+pub fn local_state(project_path: &Path, manifest_id: &str) -> RevisionState {
+    local_state_from_entries(read_journal(project_path), manifest_id)
+}
+
 /// 本地单调版本（无记录为 0）。
+#[cfg(test)]
 pub fn local_revision(project_path: &Path, manifest_id: &str) -> u64 {
     local_state(project_path, manifest_id).revision
+}
+
+/// 严格读取指定版本**之前**的最近一次同步态（journal 异常时直接报错）。
+pub fn try_base_state_before(
+    project_path: &Path,
+    manifest_id: &str,
+    revision: u64,
+) -> Result<Option<RevisionState>, String> {
+    Ok(try_read_journal(project_path)?
+        .into_iter()
+        .filter(|entry| {
+            entry.manifest_id == manifest_id
+                && direction_carries_state(&entry.direction)
+                && entry.revision < revision
+                && !entry.content_hash.is_empty()
+        })
+        .max_by_key(|entry| entry.revision)
+        .map(|entry| RevisionState {
+            revision: entry.revision,
+            content_hash: entry.content_hash,
+        }))
 }
 
 /// 指定版本**之前**的最近一次同步态（= 该版本所基于的 base）。
@@ -208,6 +267,7 @@ pub fn local_revision(project_path: &Path, manifest_id: &str) -> u64 {
 /// mine / theirs / base 三路展开，而不是只能整体保留两者。
 ///
 /// 无更早记录（首次传输）或指纹为空（传输健康行）→ `None`（= 无 base）。
+#[cfg(test)]
 pub fn base_state_before(
     project_path: &Path,
     manifest_id: &str,
@@ -416,9 +476,17 @@ fn collect_relative_files(root: &Path, out: &mut BTreeSet<String>) -> Result<(),
     Ok(())
 }
 
-fn read_optional(root: Option<&Path>, relative: &str) -> Option<Vec<u8>> {
-    let root = root?;
-    fs::read(root.join(relative)).ok()
+fn read_optional(root: Option<&Path>, relative: &str) -> Result<Option<Vec<u8>>, String> {
+    let Some(root) = root else {
+        return Ok(None);
+    };
+    match fs::read(root.join(relative)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!(
+            "[sync_target] read diff file '{relative}' failed: {e}"
+        )),
+    }
 }
 
 /// 三路目录 diff（纯读；不写任何东西）。
@@ -449,9 +517,9 @@ pub fn diff_trees(
     let sides_known = mine_root.is_some() && theirs_root.is_some();
     let mut items: Vec<SyncDiffItem> = Vec::with_capacity(paths.len());
     for path in paths {
-        let base = read_optional(base_root, &path);
-        let mine = read_optional(mine_root, &path);
-        let theirs = read_optional(theirs_root, &path);
+        let base = read_optional(base_root, &path)?;
+        let mine = read_optional(mine_root, &path)?;
+        let theirs = read_optional(theirs_root, &path)?;
         let mut item = diff_item(
             &path,
             base_root.is_some(),
@@ -567,7 +635,32 @@ pub fn append_item_journal(project_path: &Path, record: &SyncItemRecord) -> Resu
     writeln!(sink, "{line}").map_err(|e| format!("[sync_target] append item journal failed: {e}"))
 }
 
-/// 读取逐项记录（跳过无法解析的行）。
+/// 严格读取逐项记录（仅在文件不存在时返回空；I/O 失败或坏行直接报错）。
+pub fn try_read_item_journal(project_path: &Path) -> Result<Vec<SyncItemRecord>, String> {
+    let path = item_journal_path(project_path);
+    let raw = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("[sync_target] read item journal failed: {e}")),
+    };
+    let mut records = Vec::new();
+    for (idx, line) in raw.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parsed = serde_json::from_str::<SyncItemRecord>(line).map_err(|e| {
+            format!(
+                "[sync_target] corrupt item journal line {} in '{}': {e}",
+                idx + 1,
+                path.display()
+            )
+        })?;
+        records.push(parsed);
+    }
+    Ok(records)
+}
+
+/// 读取逐项记录（兼容既有只读/测试调用；生产查询请使用 [`try_read_item_journal`]）。
 pub fn read_item_journal(project_path: &Path) -> Vec<SyncItemRecord> {
     let Ok(raw) = fs::read_to_string(item_journal_path(project_path)) else {
         return Vec::new();
@@ -790,8 +883,8 @@ fn merge_diff_items(items: &mut Vec<SyncBatchItem>, diff: Vec<SyncDiffItem>) {
 
 /// 批次明细（最近 `limit` 批，时间升序返回）。
 pub fn batches_impl(project_path: &Path, limit: usize) -> Result<Vec<SyncBatch>, String> {
-    let entries = read_journal(project_path);
-    let records = read_item_journal(project_path);
+    let entries = try_read_journal(project_path)?;
+    let records = try_read_item_journal(project_path)?;
     let mut batches: Vec<SyncBatch> = Vec::new();
     for entry in entries.iter().rev() {
         if batches.len() >= limit {
@@ -1569,6 +1662,37 @@ mod g2b_tests {
         }
 
         fs::remove_dir_all(&outside).ok();
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn try_read_journal_and_diff_read_optional_fail_closed_on_corruption() {
+        let root = temp_dir("fail-closed-journal-and-diff");
+        // Missing journal -> Ok(empty)
+        assert!(try_read_journal(&root).unwrap().is_empty());
+        assert!(try_read_item_journal(&root).unwrap().is_empty());
+        assert_eq!(try_local_state(&root, "demo").unwrap().revision, 0);
+
+        // Corrupt journal line must fail closed rather than resetting revision to 0
+        let jpath = journal_path(&root);
+        fs::create_dir_all(jpath.parent().unwrap()).unwrap();
+        fs::write(&jpath, "{corrupt jsonl line\n").unwrap();
+        assert!(try_read_journal(&root).is_err());
+        assert!(try_local_state(&root, "demo").is_err());
+
+        // Corrupt item journal line must fail closed
+        let ijpath = item_journal_path(&root);
+        fs::write(&ijpath, "{bad item line\n").unwrap();
+        assert!(try_read_item_journal(&root).is_err());
+
+        // read_optional must fail closed when a regular path is unreadable (e.g., directory)
+        let dir_as_file = root.join("mine").join("a.md");
+        fs::create_dir_all(&dir_as_file).unwrap();
+        assert!(read_optional(Some(&root.join("mine")), "a.md").is_err());
+        assert!(read_optional(Some(&root.join("mine")), "missing.md")
+            .unwrap()
+            .is_none());
+
         fs::remove_dir_all(&root).ok();
     }
 }

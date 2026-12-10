@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use super::sync_target::conflict_file_name;
 use super::sync_target_decision::{
-    append_item_journal, base_available_for, batch_id_of, read_journal, snapshot_dir, PickChoice,
-    SyncItemRecord, ITEM_STATUS_APPLIED, ITEM_STATUS_ERROR, ITEM_STATUS_KEEP_BOTH, PICK_KEEP_BOTH,
+    append_item_journal, base_available_for, batch_id_of, snapshot_dir, try_read_journal,
+    PickChoice, SyncItemRecord, ITEM_STATUS_APPLIED, ITEM_STATUS_ERROR, ITEM_STATUS_KEEP_BOTH,
+    PICK_KEEP_BOTH,
 };
 use super::sync_target_decision_config::assert_local_target_allowed;
 
@@ -111,9 +112,12 @@ pub fn apply_item_decisions_impl(
     let batch_id = batch_id_of(manifest_id, ts, direction);
     // 批次查找也必须带方向：同一 ts 下 push / pull 是两条不同批次，不能靠 `.rev()`
     // 取“最后一条”了事（旧实现会把 push 批次的 base 语义静默换成 pull 的）。
-    let stored = read_journal(project_path).into_iter().rev().find(|entry| {
-        entry.manifest_id == manifest_id && entry.ts == ts && entry.direction == direction
-    });
+    let stored = try_read_journal(project_path)?
+        .into_iter()
+        .rev()
+        .find(|entry| {
+            entry.manifest_id == manifest_id && entry.ts == ts && entry.direction == direction
+        });
     // 写入门禁与展示判据同源（指针成对 + base 快照目录存在）。
     let base_available = stored
         .as_ref()

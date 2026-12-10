@@ -520,7 +520,7 @@ fn handle_changed_paths(
             }
         } else if let Some(rel) = relative_watch_path(root, &path, &rules, None) {
             rels.insert(rel);
-        } else if !path.exists() {
+        } else if path_is_confirmed_absent(&path) {
             collect_known_paths(root, &path, &snapshot, &mut rels, &rules);
         }
     }
@@ -606,6 +606,12 @@ fn is_active_watcher_generation(generation: u64) -> bool {
     WATCHER_GENERATION.load(Ordering::SeqCst) == generation
 }
 
+/// 仅当操作系统明确返回 `ErrorKind::NotFound` 时才判定路径已删除。
+/// 权限拒绝、文件锁或其它瞬态 I/O 错误返回 `false`，避免误触发级联删除。
+fn path_is_confirmed_absent(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn collect_known_paths(
     root: &Path,
     path: &Path,
@@ -635,7 +641,7 @@ fn collect_known_paths(
     let Some(rel) = normalize_rel_path(rel_path) else {
         return;
     };
-    if !path.exists() {
+    if path_is_confirmed_absent(path) {
         for known in snapshot.files.keys() {
             if known == &rel || known.starts_with(&format!("{rel}/")) {
                 rels.insert(known.clone());
@@ -695,7 +701,7 @@ fn enqueue_rescan_changes(
 
     let snapshot = with_queue_lock(root, || read_snapshot(root))?;
     for rel in snapshot.files.keys() {
-        if !root.join(rel).exists() {
+        if path_is_confirmed_absent(&root.join(rel)) {
             rels.insert(rel.clone());
         }
     }
@@ -727,7 +733,7 @@ fn enqueue_rescan_changes_for_prefixes(
                     rels.insert(rel);
                 }
             }
-        } else if path.exists() {
+        } else if path.is_dir() {
             for entry in WalkDir::new(&path).into_iter().filter_map(Result::ok) {
                 if entry.file_type().is_file() {
                     if let Some(rel) = relative_watch_path(
@@ -753,7 +759,7 @@ fn enqueue_rescan_changes_for_prefixes(
         if prefixes
             .iter()
             .any(|prefix| rel == *prefix || rel.starts_with(&format!("{prefix}/")))
-            && !root.join(rel).exists()
+            && path_is_confirmed_absent(&root.join(rel))
         {
             rels.insert(rel.clone());
         }

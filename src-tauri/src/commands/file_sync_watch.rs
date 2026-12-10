@@ -373,11 +373,11 @@ pub(crate) fn read_json<T>(path: PathBuf) -> Result<T, String>
 where
     T: Default + for<'de> Deserialize<'de>,
 {
-    if !path.exists() {
-        return Ok(T::default());
-    }
-    let text = fs::read_to_string(&path)
-        .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
+    let text = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) => return Err(format!("Failed to read '{}': {e}", path.display())),
+    };
     serde_json::from_str(&text).map_err(|e| format!("Failed to parse '{}': {e}", path.display()))
 }
 
@@ -478,6 +478,26 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_json_fails_closed_on_corrupt_or_unreadable_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "nb-fsw-read-json-failclosed-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        // Missing file -> Ok(default)
+        let missing: serde_json::Value = read_json(dir.join("absent.json")).unwrap();
+        assert_eq!(missing, serde_json::Value::Null);
+        // Corrupt JSON -> Err
+        let corrupt = dir.join("corrupt.json");
+        fs::write(&corrupt, "{broken").unwrap();
+        assert!(read_json::<serde_json::Value>(corrupt).is_err());
+        // Unreadable (directory passed as file) -> Err, not default
+        assert!(read_json::<serde_json::Value>(dir.clone()).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

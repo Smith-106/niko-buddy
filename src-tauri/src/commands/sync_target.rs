@@ -251,10 +251,10 @@ pub async fn pull_configured(
 // `status_impl` / `push_impl` / `pull_impl` / `conflicts_impl` 等 IO 执行层与 `WebDavTarget` 传输实现。
 pub use super::sync_target_decision::{
     append_item_journal, append_journal, apply_item_decisions_impl, assert_local_target_allowed,
-    assert_no_secret_plaintext, assert_remote_key_allowed, base_state_before, batch_id_of,
-    batches_impl, decide_pull, local_revision, local_state, parse_remote_revision, read_journal,
-    remote_revision_dir, validate_config, PullDecision, RevisionState, SyncBatch, SyncConfig,
-    SyncConflict, SyncItemDecisionRequest, SyncItemDecisionResult, SyncItemRecord,
+    assert_no_secret_plaintext, assert_remote_key_allowed, batch_id_of, batches_impl, decide_pull,
+    local_state, parse_remote_revision, read_journal, remote_revision_dir, try_base_state_before,
+    try_local_state, try_read_journal, validate_config, PullDecision, RevisionState, SyncBatch,
+    SyncConfig, SyncConflict, SyncItemDecisionRequest, SyncItemDecisionResult, SyncItemRecord,
     SyncJournalEntry, SyncPullResult, SyncPushResult, SyncStatus, SyncTestResult,
     ITEM_STATUS_APPLIED, ITEM_STATUS_KEEP_BOTH, ITEM_STATUS_REFUSED,
 };
@@ -594,8 +594,8 @@ async fn push_staged<T: SyncTarget>(
         .map_err(|e| format!("[sync_target] stage artifact failed: {e}"))?;
         let manifest = archive::build_manifest(&staging_for_pack)?;
         archive::pack_blocks(&staging_for_pack, &manifest, &staging_for_pack)?;
-        let base = local_state(&project_for_state, &manifest_id_for_state);
-        let next_revision = local_revision(&project_for_state, &manifest_id_for_state) + 1;
+        let base = try_local_state(&project_for_state, &manifest_id_for_state)?;
+        let next_revision = base.revision + 1;
         Ok::<(archive::ArchiveManifest, RevisionState, u64), String>((
             manifest,
             base,
@@ -771,17 +771,17 @@ pub async fn pull_impl<T: SyncTarget>(
     let project_for_check = project_path.to_path_buf();
     let manifest_id_for_check = manifest_id.to_string();
     let (local, snapshot_present) = tokio::task::spawn_blocking(move || {
-        let local = local_state(&project_for_check, &manifest_id_for_check);
+        let local = try_local_state(&project_for_check, &manifest_id_for_check)?;
         let snapshot_present = project_for_check
             .join(".novel/snapshots")
             .join(format!(
                 "remote-{manifest_id_for_check}-rev-{remote_revision}"
             ))
             .is_dir();
-        (local, snapshot_present)
+        Ok::<(RevisionState, bool), String>((local, snapshot_present))
     })
     .await
-    .map_err(|e| format!("[sync_target] pull precheck task join error: {e}"))?;
+    .map_err(|e| format!("[sync_target] pull precheck task join error: {e}"))??;
     if snapshot_present
         && local.revision == remote_revision
         && local.content_hash == manifest.content_digest
@@ -1017,13 +1017,13 @@ async fn pull_verified<T: SyncTarget>(
     tokio::task::spawn_blocking(move || -> Result<SyncPullResult, String> {
         let project_path = project_owned.as_path();
         let manifest_id = manifest_id_owned.as_str();
-        let local = local_state(project_path, manifest_id);
+        let local = try_local_state(project_path, manifest_id)?;
         let remote = RevisionState {
             revision: remote_revision,
             content_hash: manifest_owned.content_digest.clone(),
         };
         // G2b 基线指针：本批次所基于的上一版本（无更早记录 → 无 base，不编造）。
-        let base = base_state_before(project_path, manifest_id, remote_revision);
+        let base = try_base_state_before(project_path, manifest_id, remote_revision)?;
         let started = std::time::Instant::now();
         let decision = decide_pull(&local, &remote, &device_id_owned, &timestamp_owned)?;
         let ctx = PullCommitCtx {

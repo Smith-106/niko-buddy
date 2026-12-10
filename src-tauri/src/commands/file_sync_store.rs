@@ -76,10 +76,11 @@ pub(super) fn reset_processing_tasks(root: &Path, project_id: &str) -> Result<()
 
 pub(super) fn read_meta(root: &Path, rel: &str) -> Result<Option<FileMeta>, String> {
     let path = root.join(rel);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let meta = fs::metadata(&path).map_err(|e| format!("metadata failed for {rel}: {e}"))?;
+    let meta = match fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("metadata failed for {rel}: {e}")),
+    };
     if !meta.is_file() {
         return Ok(None);
     }
@@ -91,7 +92,10 @@ pub(super) fn read_meta(root: &Path, rel: &str) -> Result<Option<FileMeta>, Stri
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     let hash = if size <= MAX_HASH_BYTES {
-        Some(md5_file(&path)?)
+        match md5_file_optional(&path)? {
+            Some(digest) => Some(digest),
+            None => return Ok(None),
+        }
     } else {
         None
     };
@@ -104,10 +108,11 @@ pub(super) fn read_meta(root: &Path, rel: &str) -> Result<Option<FileMeta>, Stri
 
 pub(super) fn read_meta_fast(root: &Path, rel: &str) -> Result<Option<FileMeta>, String> {
     let path = root.join(rel);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let meta = fs::metadata(&path).map_err(|e| format!("metadata failed for {rel}: {e}"))?;
+    let meta = match fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("metadata failed for {rel}: {e}")),
+    };
     if !meta.is_file() {
         return Ok(None);
     }
@@ -140,6 +145,27 @@ fn md5_file(path: &Path) -> Result<String, String> {
         hasher.update(&buf[..n]);
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn md5_file_optional(path: &Path) -> Result<Option<String>, String> {
+    match fs::File::open(path) {
+        Ok(mut file) => {
+            let mut hasher = Md5::new();
+            let mut buf = [0_u8; 64 * 1024];
+            loop {
+                let n = file
+                    .read(&mut buf)
+                    .map_err(|e| format!("read failed for '{}': {e}", path.display()))?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            Ok(Some(format!("{:x}", hasher.finalize())))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("open failed for '{}': {e}", path.display())),
+    }
 }
 
 pub(super) fn relative_watch_path(
