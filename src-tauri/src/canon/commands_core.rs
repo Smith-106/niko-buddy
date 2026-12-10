@@ -27,7 +27,7 @@ use crate::canon::backfill::{
 };
 use crate::canon::bitemporal::{is_txn_retracted, BitemporalFilter};
 use crate::canon::search::{
-    CacheKey, CanonFtsTable, CanonGraph, CanonSearch, CanonSearchEngine, DEFAULT_GRAPH_BUDGET_MS,
+    CanonFtsTable, CanonGraph, CanonSearch, CanonSearchEngine, DEFAULT_GRAPH_BUDGET_MS,
     DEFAULT_GRAPH_MAX_NODES,
 };
 use crate::canon::search_scoring::{FusedResult, RecallItem};
@@ -39,6 +39,10 @@ use crate::canon::types::{
 };
 
 use super::commands::CanonCommandState;
+pub(crate) use super::commands_types::edge_visible_to_pov;
+use super::commands_types::{
+    build_search_cache_key, embedding_cache_hash, hit_matches_filters, GraphExpansionOutcome,
+};
 pub use super::commands_types::{
     CanonFactsKnownByResponse, CanonQueryBatchResponse, CanonQueryEpisodesResponse,
     CanonQueryResponse, CanonSearchHit, CanonSearchResponse, CanonSupersedeResponse,
@@ -605,29 +609,11 @@ async fn recall_table_fts_or_like(
     (namespaced, degraded)
 }
 
-fn embedding_cache_hash(embedding: Option<&[f32]>) -> Option<String> {
-    let vec = embedding.filter(|v| !v.is_empty())?;
-    let mut hash: u64 = 0xcbf29ce484222325;
-    hash ^= vec.len() as u64;
-    hash = hash.wrapping_mul(0x100000001b3);
-    for &x in vec {
-        hash ^= x.to_bits() as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    Some(format!("{:016x}", hash))
-}
-
 struct LoadedSearchMaps {
     entities: HashMap<String, CanonEntity>,
     episodes: HashMap<String, CanonEpisode>,
     edges: HashMap<String, CanonEdge>,
     degraded: bool,
-}
-
-struct GraphExpansionOutcome {
-    neighbor_ids: Vec<String>,
-    truncated: bool,
-    reason: Option<String>,
 }
 
 async fn load_search_maps(
@@ -704,43 +690,6 @@ async fn load_search_maps(
         edges,
         degraded,
     })
-}
-
-fn hit_matches_filters(
-    hit: &CanonSearchHit,
-    chapter_min: Option<i32>,
-    chapter_max: Option<i32>,
-    entity_type_norm: Option<&str>,
-) -> bool {
-    if let Some(min) = chapter_min {
-        if hit.reference_chapter.is_some_and(|ch| ch < min) {
-            return false;
-        }
-    }
-    if let Some(max) = chapter_max {
-        if hit.reference_chapter.is_some_and(|ch| ch > max) {
-            return false;
-        }
-    }
-    if let Some(et) = entity_type_norm {
-        if !hit.kind.eq_ignore_ascii_case(et) && !hit.entity_type.eq_ignore_ascii_case(et) {
-            return false;
-        }
-    }
-    true
-}
-
-/// POV 认知过滤（与 `canon_facts_known_by` 及 `canon-scope-policy.ts` 对齐）：
-/// 无 POV、边 `known_by` 为空或含通配符 `"*"` 时可见；否则仅当精确包含 `pov` 时可见。
-/// 严守 F-13：`known_by` 仅在服务端内存过滤，绝不进入 `fts_text` 或序列化命中结果。
-pub(crate) fn edge_visible_to_pov(edge: &CanonEdge, pov: Option<&str>) -> bool {
-    let Some(pov) = pov else {
-        return true;
-    };
-    if edge.known_by.is_empty() || edge.known_by.iter().any(|k| k == "*") {
-        return true;
-    }
-    edge.is_known_by(pov)
 }
 
 async fn expand_graph_neighborhood_within_budget(
@@ -1032,30 +981,32 @@ pub async fn canon_search_with_budget_impl(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_search_cache_key(
-    trimmed: &str,
+async fn recall_canon_vectors_degraded(
+    project_id: &str,
+    query_embedding: Option<&[f32]>,
     entity_type_norm: Option<&str>,
-    chapter_min: Option<i32>,
     chapter_max: Option<i32>,
-    top_k: usize,
-    vec_hash: Option<String>,
-    pov_norm: Option<&str>,
-    rev: u64,
-) -> CacheKey {
-    CacheKey {
-        filter_canonical: serde_json::json!({
-            "q": trimmed.to_lowercase(),
-            "entity_type": entity_type_norm,
-            "chapter_min": chapter_min,
-            "chapter_max": chapter_max,
-            "limit": top_k,
-            "vec_hash": vec_hash,
-            "pov": pov_norm,
-        })
-        .to_string(),
-        at_chapter: chapter_max,
-        canon_revision: rev,
+    recall_limit: usize,
+) -> (Vec<RecallItem>, bool) {
+    let Some(emb) = query_embedding.filter(|v| !v.is_empty()) else {
+        return (Vec::new(), false);
+    };
+    match crate::canon::backfill::recall_canon_vectors(
+        project_id,
+        emb,
+        entity_type_norm,
+        chapter_max,
+        recall_limit,
+    )
+    .await
+    {
+        Ok(hits) => (hits, false),
+        Err(e) => {
+            log::warn!(
+                "[canon] recall_canon_vectors failed for '{project_id}' (degraded, skipping cache): {e}"
+            );
+            (Vec::new(), true)
+        }
     }
 }
 
@@ -1160,29 +1111,13 @@ pub async fn canon_search_with_pov_impl(
     let recall_limit = (top_k * 4).clamp(20, 200);
     let ((all_fts, fts_degraded), (vec_hits, vec_degraded)) = tokio::join!(
         recall_fts_all_tables(&search, trimmed, entity_type_norm.as_deref(), recall_limit),
-        async {
-            if let Some(emb) = query_embedding.as_deref().filter(|v| !v.is_empty()) {
-                match crate::canon::backfill::recall_canon_vectors(
-                    &project_id,
-                    emb,
-                    entity_type_norm.as_deref(),
-                    chapter_max,
-                    recall_limit,
-                )
-                .await
-                {
-                    Ok(hits) => (hits, false),
-                    Err(e) => {
-                        log::warn!(
-                            "[canon] recall_canon_vectors failed for '{project_id}' (degraded, skipping cache): {e}"
-                        );
-                        (Vec::new(), true)
-                    }
-                }
-            } else {
-                (Vec::new(), false)
-            }
-        }
+        recall_canon_vectors_degraded(
+            &project_id,
+            query_embedding.as_deref(),
+            entity_type_norm.as_deref(),
+            chapter_max,
+            recall_limit,
+        )
     );
 
     let fused = CanonSearchEngine::default().search(&all_fts, &vec_hits, chapter_max, recall_limit);

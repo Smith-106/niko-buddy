@@ -188,8 +188,9 @@ describe("validateSeverity", () => {
     expect(validateSeverity("info")).toBe("info")
   })
 
-  it("falls back to warning for invalid values", () => {
-    expect(validateSeverity("critical")).toBe("warning")
+  it("maps critical-class severities fail-closed to error and falls back to warning for unknown values", () => {
+    expect(validateSeverity("critical")).toBe("error")
+    expect(validateSeverity("bogus")).toBe("warning")
     expect(validateSeverity(null)).toBe("warning")
     expect(validateSeverity(undefined)).toBe("warning")
   })

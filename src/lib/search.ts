@@ -375,6 +375,51 @@ function buildSnippet(content: string, query: string): string {
   return snippet
 }
 
+async function applySearchRerank(
+  query: string,
+  limited: SearchResult[],
+  options: SearchWikiOptions,
+): Promise<SearchResult[]> {
+  try {
+    const { rerankCandidates } = await import("@/lib/rerank")
+    return await rerankCandidates(
+      query,
+      limited.map((result) => ({
+        ...result,
+        id: normalizePath(result.path),
+        source: result.titleMatch ? "title_match" : "wiki_search",
+      })),
+      {
+        topK: options.topK ?? MAX_RESULTS,
+        purpose: options.rerankPurpose ?? "用于搜索结果展示和知识检索。",
+        ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+        ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
+        ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
+        onResultMeta: (meta) => {
+          if (meta.degraded || meta.partial) {
+            const reason = meta.partial ? "partial_rerank" : "rerank_fallback"
+            logger.warn("search", "rerank returned degraded/partial result", {
+              provider: meta.provider,
+              partial: meta.partial,
+              degraded: meta.degraded ?? false,
+              scoredCount: meta.scoredCount,
+            })
+            options.onDegraded?.({ stage: "rerank", reason })
+          }
+        },
+      },
+    )
+  } catch (error) {
+    // F-16 (CWE-532): rerank may hit an embedding/rerank provider whose error
+    // object carries request URL/auth — message-only, mirroring :356 vector
+    // search catch (PAT-G2 file-internal twin).
+    const reason = toErrorMessage(error)
+    console.warn("[search] rerank failed, using fused order:", reason)
+    options.onDegraded?.({ stage: "rerank", reason })
+    return limited
+  }
+}
+
 export async function searchWiki(
   projectPath: string,
   query: string,
@@ -567,46 +612,7 @@ export async function searchWiki(
   if (!options.rerank || limited.length <= 1) {
     return limited
   }
-
-  try {
-    const { rerankCandidates } = await import("@/lib/rerank")
-    const reranked = await rerankCandidates(
-      query,
-      limited.map((result) => ({
-        ...result,
-        id: normalizePath(result.path),
-        source: result.titleMatch ? "title_match" : "wiki_search",
-      })),
-      {
-        topK: options.topK ?? MAX_RESULTS,
-        purpose: options.rerankPurpose ?? "用于搜索结果展示和知识检索。",
-        ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
-        ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
-        ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
-        onResultMeta: (meta) => {
-          if (meta.degraded || meta.partial) {
-            const reason = meta.partial ? "partial_rerank" : "rerank_fallback"
-            logger.warn("search", "rerank returned degraded/partial result", {
-              provider: meta.provider,
-              partial: meta.partial,
-              degraded: meta.degraded ?? false,
-              scoredCount: meta.scoredCount,
-            })
-            options.onDegraded?.({ stage: "rerank", reason })
-          }
-        },
-      },
-    )
-    return reranked
-  } catch (error) {
-    // F-16 (CWE-532): rerank may hit an embedding/rerank provider whose error
-    // object carries request URL/auth — message-only, mirroring :356 vector
-    // search catch (PAT-G2 file-internal twin).
-    const reason = toErrorMessage(error)
-    console.warn("[search] rerank failed, using fused order:", reason)
-    options.onDegraded?.({ stage: "rerank", reason })
-    return limited
-  }
+  return applySearchRerank(query, limited, options)
 }
 
 /**

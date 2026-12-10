@@ -178,13 +178,9 @@ async function readNovelDraftBody(projectPath: string, chapterNumber: number): P
   /* v8 ignore next -- 防御性守卫：唯一调用点已前置 chapterNumber > 1 并由 selectRecentChapterNumbersForContent 产出正整数章号 */
   if (!chapterNumber || chapterNumber < 1) return ""
   try {
-    const raw = await readFile(novelDraftPath(projectPath, chapterNumber))
-    return stripFrontmatterBody(raw)
+    return stripFrontmatterBody(await readFile(novelDraftPath(projectPath, chapterNumber)))
   } catch (err) {
-    logger.warn("ContextDataSources", "readNovelDraftBody fallback to empty", {
-      chapterNumber,
-      error: toErrorMessage(err),
-    })
+    logger.warn("ContextDataSources", "readNovelDraftBody fallback to empty", { chapterNumber, error: toErrorMessage(err) })
     return ""
   }
 }
@@ -199,18 +195,11 @@ function draftSummaryLine(chapterNumber: number, body: string): string {
   return head ? `第${chapterNumber}章（draft 节选）：${head}`: ""
 }
 
-async function readWikiResultContents(
-  results: ReadonlyArray<{ path: string }>,
-  limit: number,
-  sourceName: string,
-): Promise<string[]> {
+async function readWikiResultContents(results: ReadonlyArray<{ path: string }>, limit: number, sourceName: string): Promise<string[]> {
   return Promise.all(
     results.slice(0, limit).map((r) =>
       readFile(r.path).catch((err) => {
-        logger.warn("ContextDataSources", `${sourceName} wiki read failed`, {
-          path: r.path,
-          error: toErrorMessage(err),
-        })
+        logger.warn("ContextDataSources", `${sourceName} wiki read failed`, { path: r.path, error: toErrorMessage(err) })
         return ""
       }),
     ),
@@ -1119,9 +1108,7 @@ export const segmentSummariesDataSource: DataSource<string> = {
       let beforeVolume: number | undefined
 
       const { model } = await loadOutlineModel(context.projectPath).catch((err) => {
-        logger.warn("ContextDataSources", "loadOutlineModel fallback to null in segmentSummaries", {
-          error: toErrorMessage(err),
-        })
+        logger.warn("ContextDataSources", "loadOutlineModel fallback to null in segmentSummaries", { error: toErrorMessage(err) })
         return { model: null }
       })
       if (model) {
@@ -1149,29 +1136,18 @@ export const segmentSummariesDataSource: DataSource<string> = {
 
       if (beforeVolume === undefined) {
         const volumes = await getChapterVolumes(context.projectPath, beforeChapter).catch((err) => {
-          logger.warn("ContextDataSources", "getChapterVolumes fallback to empty in segmentSummaries", {
-            chapterNumber: beforeChapter,
-            error: toErrorMessage(err),
-          })
+          logger.warn("ContextDataSources", "getChapterVolumes fallback to empty in segmentSummaries", { chapterNumber: beforeChapter, error: toErrorMessage(err) })
           return []
         })
         for (const vol of volumes) {
           beforeVolume = beforeVolume === undefined ? vol.volumeNumber : Math.min(beforeVolume, vol.volumeNumber)
           if (typeof vol.chapterRangeEnd === "number" && Number.isFinite(vol.chapterRangeEnd)) {
-            volumeEndChapters[vol.volumeNumber] = Math.max(
-              volumeEndChapters[vol.volumeNumber] ?? 0,
-              vol.chapterRangeEnd,
-            )
+            volumeEndChapters[vol.volumeNumber] = Math.max(volumeEndChapters[vol.volumeNumber] ?? 0, vol.chapterRangeEnd)
           }
         }
       }
 
-      return formatSegmentSummariesForContext(store, {
-        beforeChapter,
-        beforeVolume,
-        volumeEndChapters,
-        arcEndChapters,
-      })
+      return formatSegmentSummariesForContext(store, { beforeChapter, beforeVolume, volumeEndChapters, arcEndChapters })
     } catch {
       context.recordGap?.("segmentSummaries", "datasource_error")
       return ""

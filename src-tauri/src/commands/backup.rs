@@ -142,24 +142,8 @@ const MAX_BACKUP_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 // ── Internal helpers ────────────────────────────────────────────────────────
 
-fn emit_progress(
-    app: &tauri::AppHandle,
-    operation: &str,
-    stage: &str,
-    current: usize,
-    total: usize,
-    message: &str,
-) {
-    let _ = app.emit(
-        "backup-progress",
-        BackupProgressPayload {
-            operation: operation.into(),
-            stage: stage.into(),
-            current,
-            total,
-            message: message.into(),
-        },
-    );
+fn emit_progress_payload(app: &tauri::AppHandle, payload: &BackupProgressPayload) {
+    let _ = app.emit("backup-progress", payload.clone());
 }
 
 /// Replace the entire app-state store with the contents of `app_state_json`.
@@ -677,27 +661,45 @@ fn pack_backup_project<F: Fn(&BackupProgressPayload)>(
         message: format!("正在打包项目: {}", project.name),
     });
 
+    fn pack_project_dir_to_zip(
+        zip: &mut ZipWriter<fs::File>,
+        dir_path: &Path,
+        sub_prefix: &str,
+        file_count: &mut usize,
+        warnings: &mut Vec<String>,
+        err_label: &str,
+    ) -> Result<(), String> {
+        add_dir_to_zip(
+            zip,
+            dir_path,
+            sub_prefix,
+            file_count,
+            warnings,
+            &BACKUP_CANCEL,
+        )
+        .map_err(|e| {
+            if BACKUP_CANCEL.load(Ordering::SeqCst) {
+                "备份已取消".to_string()
+            } else {
+                format!("{err_label}: {e}")
+            }
+        })
+    }
+
     let zip_prefix = format!("projects/{}", project.id);
 
     for candidate in KNOWLEDGE_DIR_CANDIDATES {
         let candidate_path = project_path.join(candidate);
         if candidate_path.is_dir() {
             let sub_prefix = format!("{}/{}", zip_prefix, KNOWLEDGE_ZIP_NAME);
-            add_dir_to_zip(
+            pack_project_dir_to_zip(
                 zip,
                 &candidate_path,
                 &sub_prefix,
                 file_count,
                 warnings,
-                &BACKUP_CANCEL,
-            )
-            .map_err(|e| {
-                if BACKUP_CANCEL.load(Ordering::SeqCst) {
-                    "备份已取消".to_string()
-                } else {
-                    format!("复制项目 {} 的知识目录({})失败: {}", project.name, candidate, e)
-                }
-            })?;
+                &format!("复制项目 {} 的知识目录({})失败", project.name, candidate),
+            )?;
             break;
         }
     }
@@ -709,21 +711,14 @@ fn pack_backup_project<F: Fn(&BackupProgressPayload)>(
         let subdir_path = project_path.join(subdir);
         if subdir_path.is_dir() {
             let sub_prefix = format!("{}/{}", zip_prefix, subdir);
-            add_dir_to_zip(
+            pack_project_dir_to_zip(
                 zip,
                 &subdir_path,
                 &sub_prefix,
                 file_count,
                 warnings,
-                &BACKUP_CANCEL,
-            )
-            .map_err(|e| {
-                if BACKUP_CANCEL.load(Ordering::SeqCst) {
-                    "备份已取消".to_string()
-                } else {
-                    format!("复制项目 {} 的 {} 目录失败: {}", project.name, subdir, e)
-                }
-            })?;
+                &format!("复制项目 {} 的 {} 目录失败", project.name, subdir),
+            )?;
         }
     }
 
@@ -810,15 +805,19 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
     let zip_path = Path::new(&params.zip_path);
     assert_path_chain_has_no_symlink(zip_path, "备份归档文件")?;
     assert_path_chain_has_no_symlink(app_state_dir, "应用状态目录")?;
-    if !zip_path.exists() {
-        return Ok(ImportResult {
-            success: false,
-            app_state: None,
-            local_storage_data: None,
-            projects: vec![],
-            warnings: vec![],
-            error: Some("备份文件不存在".into()),
-        });
+    match fs::symlink_metadata(zip_path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ImportResult {
+                success: false,
+                app_state: None,
+                local_storage_data: None,
+                projects: vec![],
+                warnings: vec![],
+                error: Some("备份文件不存在".into()),
+            });
+        }
+        Err(e) => return Err(format!("无法访问备份文件: {e}")),
     }
 
     on_progress(&BackupProgressPayload {
@@ -1107,14 +1106,7 @@ pub async fn export_backup(
         tokio::task::spawn_blocking(move || {
             run_guarded("export_backup", || {
                 do_export_backup(params, &app_state_path, move |payload| {
-                    emit_progress(
-                        &app_clone,
-                        &payload.operation,
-                        &payload.stage,
-                        payload.current,
-                        payload.total,
-                        &payload.message,
-                    );
+                    emit_progress_payload(&app_clone, payload);
                 })
             })
         })
@@ -1163,14 +1155,7 @@ pub async fn import_backup(
         let result = tokio::task::spawn_blocking(move || {
             run_guarded("import_backup", || {
                 do_import_backup(params, &app_data_dir, move |payload| {
-                    emit_progress(
-                        &app_clone,
-                        &payload.operation,
-                        &payload.stage,
-                        payload.current,
-                        payload.total,
-                        &payload.message,
-                    );
+                    emit_progress_payload(&app_clone, payload);
                 })
             })
         })

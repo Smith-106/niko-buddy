@@ -176,8 +176,12 @@ pub fn load_config_strict(project_root: &Path) -> Result<TransportConfig, String
             ))
         }
     };
-    serde_json::from_str::<TransportConfig>(&raw)
-        .map_err(|e| format!("[mcp_transport] parse config '{}' failed: {e}", path.display()))
+    serde_json::from_str::<TransportConfig>(&raw).map_err(|e| {
+        format!(
+            "[mcp_transport] parse config '{}' failed: {e}",
+            path.display()
+        )
+    })
 }
 
 /// 读取配置（只读容错视图）；不存在或损坏时回落到默认（stdio + 未 opt-in），并在出错时记录警告。

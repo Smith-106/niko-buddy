@@ -646,8 +646,12 @@ describe("buildCanonDualWriteOps（从 newCanonFacts 派生 episode + world_fact
     const wfReq = (ops[1]!.canonPayload as { kind: "supersede"; request: { old_edge_ids: string[] } }).request
     expect(wfReq.old_edge_ids).toEqual(["e-ch1-sword"])
 
-    // IPC 拒绝（如离线/非 Tauri 环境）→ 非致命回退 old_edge_ids: []
+    // DEF-008: 真实 DB/查询失败必须 fail-closed 抛错，禁止把旧边封顶静默降级为 []
     invokeMock.mockRejectedValueOnce(new Error("canon.db missing"))
+    await expect(buildCanonDualWriteOps(snap, { projectPath: PROJECT })).rejects.toThrow("canon.db missing")
+
+    // 非 Tauri 无头/单测宿主下 IPC 运行时缺失 → 允许非致命回退 old_edge_ids: []
+    invokeMock.mockRejectedValueOnce(new Error("tauri unavailable"))
     const fallbackOps = await buildCanonDualWriteOps(snap, { projectPath: PROJECT })
     const fallbackReq = (fallbackOps[1]!.canonPayload as { kind: "supersede"; request: { old_edge_ids: string[] } }).request
     expect(fallbackReq.old_edge_ids).toEqual([])

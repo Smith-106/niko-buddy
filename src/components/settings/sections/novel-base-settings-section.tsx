@@ -156,6 +156,16 @@ interface NovelBaseSettingsSectionProps {
   updateNovelConfig: (patch: Partial<NovelConfig>) => Promise<void>
 }
 
+const CONTENT_ASSEMBLY_SWITCH_KEYS = [
+  ["exemplarEnabled", "exemplarEnabled"],
+  ["relatedChaptersEnabled", "relatedChaptersEnabled"],
+  ["referenceEnabled", "referenceEnabled"],
+  ["sceneBreakdownEnabled", "sceneBreakdownEnabled"],
+  ["conditionalRoutingEnabled", "conditionalRoutingEnabled"],
+  ["inspectorEnabled", "inspectorEnabled"],
+  ["stateDeltaBlocksTrackA", "stateDeltaBlocksTrackA"],
+] as const
+
 /** 按钮组选中态样式（chat 历史长度 / 审查推理强度共用）。 */
 function choiceClass(active: boolean, size: "md" | "sm"): string {
   const base = size === "md" ? "rounded-md border px-3 py-1.5 text-sm" : "min-h-6 rounded-md border px-2.5 py-1 text-xs"
@@ -516,15 +526,7 @@ export function NovelBaseSettingsSection({ draft, setDraft, updateNovelConfig }:
 
             <div className="space-y-2 rounded-md border p-3">
               <h4 className="text-sm font-medium">{t("novel.settings.contentAssemblySection")}</h4>
-              {([
-                ["exemplarEnabled", "exemplarEnabled"],
-                ["relatedChaptersEnabled", "relatedChaptersEnabled"],
-                ["referenceEnabled", "referenceEnabled"],
-                ["sceneBreakdownEnabled", "sceneBreakdownEnabled"],
-                ["conditionalRoutingEnabled", "conditionalRoutingEnabled"],
-                ["inspectorEnabled", "inspectorEnabled"],
-                ["stateDeltaBlocksTrackA", "stateDeltaBlocksTrackA"],
-              ] as const).map(([configKey, i18nKey]) => {
+              {CONTENT_ASSEMBLY_SWITCH_KEYS.map(([configKey, i18nKey]) => {
                 // DEF-058: 从 DEFAULT_NOVEL_CONFIG 派生缺省态，避免 sceneBreakdownEnabled / stateDeltaBlocksTrackA 被误渲染为默认开启。
                 const isEnabled = (draft.novelConfig[configKey] ?? DEFAULT_NOVEL_CONFIG[configKey]) === true
                 return (

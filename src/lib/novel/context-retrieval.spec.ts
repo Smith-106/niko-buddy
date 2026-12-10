@@ -1195,7 +1195,7 @@ describe("R7-A04: context-retrieval 统一路径 POV 认知遮蔽守卫", () => 
   })
 
   it("DEF-014 & DEF-015: 畸形 adrScore(NaN) 被 fail-closed 拦截；POV 解析异常时仅放行公开事实并屏蔽角色秘密", async () => {
-    const gaps: Array<{ ref: string; reason: string }> = []
+    const gaps: Array<{ ref: string; reason?: string }> = []
     mocks.resolveChapterPovCharacter.mockRejectedValueOnce(new Error("EACCES snapshot unreadable"))
     mocks.novelMixedSearch.mockResolvedValueOnce([
       {

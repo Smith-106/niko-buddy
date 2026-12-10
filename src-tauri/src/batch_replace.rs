@@ -462,12 +462,8 @@ fn mark_projection_status(
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let mut value: serde_json::Value = match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str(&raw).map_err(|e| {
-            format!(
-                "corrupt projection status json '{}': {e}",
-                path.display()
-            )
-        })?,
+        Ok(raw) => serde_json::from_str(&raw)
+            .map_err(|e| format!("corrupt projection status json '{}': {e}", path.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
         Err(e) => {
             return Err(format!(

@@ -192,13 +192,22 @@ export function retrieveKbReferences(
       const summary = entry["purpose"] ? String(entry["purpose"]).slice(0, 200) : undefined
       const entryText = `${title} ${summary ?? ""}`
       if (refChars + entryText.length > referenceBudget) break
+      const rawTrust = entry["trust"]
+      // 缺省字段回落 Channel-B 非正史参考级 reference_only（绝不视为 trusted）；
+      // 显式空串/非法类型或 blocked 则按 fail-closed 标记 blocked 由 assertNoTechLeak 拦截。
+      const trust =
+        rawTrust === undefined || rawTrust === null
+          ? "reference_only"
+          : typeof rawTrust === "string" && rawTrust.trim().length > 0
+            ? rawTrust.trim()
+            : "blocked"
       kbReferences.push({
         collection,
         name,
         title,
         summary,
         path: `reference/${collection}/${name}`,
-        trust: (typeof entry["trust"] === "string" ? entry["trust"].trim() : "") || "blocked",
+        trust,
         query_intent: Array.isArray(entry["query_intent"]) ? (entry["query_intent"] as string[]) : [],
       })
       refChars += entryText.length

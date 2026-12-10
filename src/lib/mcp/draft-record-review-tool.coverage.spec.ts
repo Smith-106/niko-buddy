@@ -290,7 +290,7 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
   })
 
   it("覆盖无章号草稿 manual_review、dimensionScores 三档阈值与 prev 合并，及 init/external/rebind 三路径", async () => {
-    const [d0, d1, d2] = SIX_REVIEW_DIMENSION_ORDER
+    const [d0, d1, d2, d3] = SIX_REVIEW_DIMENSION_ORDER
     const noNumDraft: ChapterDraft = {
       id: "draft_nonum",
       chapterName: "番外无编号",
@@ -301,7 +301,7 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
     const sha = await computeCheckpointDigest(noNumDraft.content)
     const gateSpy = vi.fn(async () => {})
 
-    // 1. initReviewStatusForDraft (existing=null) + 三档分值 (9->pass, 7->medium, 4->high) + summary=null
+    // 1. initReviewStatusForDraft (existing=null) + 四档分值（对齐 dimension-result-scoring: 9->pass, 7->low, 6->medium, 4->error）+ summary=null
     let stInit: NovelSessionStatus | null = null
     const initRes = await runDraftRecordReview(
       "/proj",
@@ -309,7 +309,7 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
         draftId: noNumDraft.id,
         expectedSha256: sha,
         gates: { consistency: "pass", anti_ai: "pass" },
-        dimensionScores: { [d0!]: 9, [d1!]: 7, [d2!]: 4 },
+        dimensionScores: { [d0!]: 9, [d1!]: 7, [d2!]: 6, [d3!]: 4 },
       },
       {
         listDrafts: async () => [noNumDraft],
@@ -323,8 +323,9 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
     expect(initRes.chapterNumber).toBeNull()
     expect(gateSpy).toHaveBeenCalledWith("/proj", noNumDraft, "manual_review")
     expect(stInit!.dimension_results?.[d0!]?.status).toBe("pass")
-    expect(stInit!.dimension_results?.[d1!]?.status).toBe("medium")
-    expect(stInit!.dimension_results?.[d2!]?.status).toBe("high")
+    expect(stInit!.dimension_results?.[d1!]?.status).toBe("low")
+    expect(stInit!.dimension_results?.[d2!]?.status).toBe("medium")
+    expect(stInit!.dimension_results?.[d3!]?.status).toBe("error")
 
     // 2. updateMatchingPrimaryDraftStatus: prev 存在时分别覆盖有/无 summary，且保留 prevEntry.accepted_at / formal_chapter_path
     const prevExtEntry = {

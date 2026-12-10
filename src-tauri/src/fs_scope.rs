@@ -955,9 +955,7 @@ pub(crate) fn assert_safe_workspace_root_candidate(path: &Path) -> Result<(), St
                 deny.display()
             ));
         };
-        if is_components_prefix(&deny_comps, &comps)
-            || is_components_prefix(&comps, &deny_comps)
-        {
+        if is_components_prefix(&deny_comps, &comps) || is_components_prefix(&comps, &deny_comps) {
             return Err(format!(
                 "FS_SCOPE_DENIED: workspace root '{}' conflicts with protected directory '{}'",
                 path.display(),

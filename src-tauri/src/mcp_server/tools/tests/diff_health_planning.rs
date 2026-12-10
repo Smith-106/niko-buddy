@@ -249,30 +249,99 @@ async fn rust_ts_mcp_contracts_json_parity_and_def057_boundaries() {
     ))
     .expect("mcp-contracts.json must be valid JSON");
 
-    assert_eq!(contracts["atomicReadMaxChapter"], json!(ATOMIC_READ_MAX_CHAPTER));
-    assert_eq!(contracts["atomicReadMaxOffset"], json!(ATOMIC_READ_MAX_OFFSET));
-    assert_eq!(contracts["outlineReadMaxOffset"], json!(OUTLINE_READ_MAX_OFFSET));
-    assert_eq!(contracts["foreshadowingListMaxLimit"], json!(FORESHADOWING_LIST_MAX_LIMIT));
-    assert_eq!(contracts["characterReadMaxLimit"], json!(CHARACTER_READ_MAX_LIMIT));
-    assert_eq!(contracts["characterReadMaxQueryChars"], json!(CHARACTER_READ_MAX_QUERY_CHARS));
-    assert_eq!(contracts["outlineReadMaxWindow"], json!(OUTLINE_READ_MAX_WINDOW));
-    assert_eq!(contracts["outlineReadMaxVolume"], json!(OUTLINE_READ_MAX_VOLUME));
-    assert_eq!(contracts["outlineReadFileMaxLimit"], json!(OUTLINE_READ_FILE_MAX_LIMIT));
-    assert_eq!(contracts["outlineReadChapterMaxLimit"], json!(OUTLINE_READ_CHAPTER_MAX_LIMIT));
-    assert_eq!(contracts["styleExemplarsMaxTopK"], json!(STYLE_EXEMPLARS_MAX_TOP_K));
-    assert_eq!(contracts["styleExemplarsMinCharsPerItem"], json!(STYLE_EXEMPLARS_MIN_CHARS_PER_ITEM));
-    assert_eq!(contracts["styleExemplarsMaxCharsPerItem"], json!(STYLE_EXEMPLARS_MAX_CHARS_PER_ITEM));
-    assert_eq!(contracts["styleExemplarsMaxLimit"], json!(STYLE_EXEMPLARS_MAX_LIMIT));
-    assert_eq!(contracts["chapterSearchMaxQueryChars"], json!(CHAPTER_SEARCH_MAX_QUERY_CHARS));
-    assert_eq!(contracts["chapterSearchMaxLimit"], json!(CHAPTER_SEARCH_MAX_LIMIT));
-    assert_eq!(contracts["chapterSearchMinContextChars"], json!(CHAPTER_SEARCH_MIN_CONTEXT_CHARS));
-    assert_eq!(contracts["chapterSearchMaxContextChars"], json!(CHAPTER_SEARCH_MAX_CONTEXT_CHARS));
+    assert_eq!(
+        contracts["atomicReadMaxChapter"],
+        json!(ATOMIC_READ_MAX_CHAPTER)
+    );
+    assert_eq!(
+        contracts["atomicReadMaxOffset"],
+        json!(ATOMIC_READ_MAX_OFFSET)
+    );
+    assert_eq!(
+        contracts["outlineReadMaxOffset"],
+        json!(OUTLINE_READ_MAX_OFFSET)
+    );
+    assert_eq!(
+        contracts["foreshadowingListMaxLimit"],
+        json!(FORESHADOWING_LIST_MAX_LIMIT)
+    );
+    assert_eq!(
+        contracts["characterReadMaxLimit"],
+        json!(CHARACTER_READ_MAX_LIMIT)
+    );
+    assert_eq!(
+        contracts["characterReadMaxQueryChars"],
+        json!(CHARACTER_READ_MAX_QUERY_CHARS)
+    );
+    assert_eq!(
+        contracts["outlineReadMaxWindow"],
+        json!(OUTLINE_READ_MAX_WINDOW)
+    );
+    assert_eq!(
+        contracts["outlineReadMaxVolume"],
+        json!(OUTLINE_READ_MAX_VOLUME)
+    );
+    assert_eq!(
+        contracts["outlineReadFileMaxLimit"],
+        json!(OUTLINE_READ_FILE_MAX_LIMIT)
+    );
+    assert_eq!(
+        contracts["outlineReadChapterMaxLimit"],
+        json!(OUTLINE_READ_CHAPTER_MAX_LIMIT)
+    );
+    assert_eq!(
+        contracts["styleExemplarsMaxTopK"],
+        json!(STYLE_EXEMPLARS_MAX_TOP_K)
+    );
+    assert_eq!(
+        contracts["styleExemplarsMinCharsPerItem"],
+        json!(STYLE_EXEMPLARS_MIN_CHARS_PER_ITEM)
+    );
+    assert_eq!(
+        contracts["styleExemplarsMaxCharsPerItem"],
+        json!(STYLE_EXEMPLARS_MAX_CHARS_PER_ITEM)
+    );
+    assert_eq!(
+        contracts["styleExemplarsMaxLimit"],
+        json!(STYLE_EXEMPLARS_MAX_LIMIT)
+    );
+    assert_eq!(
+        contracts["chapterSearchMaxQueryChars"],
+        json!(CHAPTER_SEARCH_MAX_QUERY_CHARS)
+    );
+    assert_eq!(
+        contracts["chapterSearchMaxLimit"],
+        json!(CHAPTER_SEARCH_MAX_LIMIT)
+    );
+    assert_eq!(
+        contracts["chapterSearchMinContextChars"],
+        json!(CHAPTER_SEARCH_MIN_CONTEXT_CHARS)
+    );
+    assert_eq!(
+        contracts["chapterSearchMaxContextChars"],
+        json!(CHAPTER_SEARCH_MAX_CONTEXT_CHARS)
+    );
     assert_eq!(contracts["draftReadMaxLimit"], json!(DRAFT_READ_MAX_LIMIT));
-    assert_eq!(contracts["mcpRpcDefaultTimeoutMs"], json!(DEFAULT_MCP_STDIO_TIMEOUT_MS));
-    assert_eq!(contracts["mcpRpcDefaultTimeoutMs"], json!(REMOTE_TIMEOUT_MS));
-    assert_eq!(contracts["mcpRpcMaxTimeoutMs"], json!(MAX_MCP_STDIO_TIMEOUT_MS));
-    assert_eq!(contracts["mcpRpcMaxTimeoutMs"], json!(MAX_REMOTE_TIMEOUT_MS));
-    assert_eq!(contracts["draftReviewDimensionKeys"], json!(DRAFT_REVIEW_DIMENSION_KEYS));
+    assert_eq!(
+        contracts["mcpRpcDefaultTimeoutMs"],
+        json!(DEFAULT_MCP_STDIO_TIMEOUT_MS)
+    );
+    assert_eq!(
+        contracts["mcpRpcDefaultTimeoutMs"],
+        json!(REMOTE_TIMEOUT_MS)
+    );
+    assert_eq!(
+        contracts["mcpRpcMaxTimeoutMs"],
+        json!(MAX_MCP_STDIO_TIMEOUT_MS)
+    );
+    assert_eq!(
+        contracts["mcpRpcMaxTimeoutMs"],
+        json!(MAX_REMOTE_TIMEOUT_MS)
+    );
+    assert_eq!(
+        contracts["draftReviewDimensionKeys"],
+        json!(DRAFT_REVIEW_DIMENSION_KEYS)
+    );
 
     // DEF-057: chapter.read strictly validates offset & limit instead of silently dropping bad args
     let ctx = ToolContext::for_test();
@@ -285,7 +354,11 @@ async fn rust_ts_mcp_contracts_json_parity_and_def057_boundaries() {
         json!({ "chapter": "1", "offset": over_safe }),
     ] {
         let err = ChapterReadTool.call(&ctx, &bad).await.unwrap_err();
-        assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "{bad}");
+        assert_eq!(
+            err.code,
+            crate::mcp_server::protocol::INVALID_PARAMS,
+            "{bad}"
+        );
     }
 
     // DEF-057: u64::MAX replaced by JS_MAX_SAFE_INTEGER across draft.read, gate.check_mechanical, context.inspect

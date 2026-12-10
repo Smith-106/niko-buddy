@@ -165,19 +165,7 @@ function invokeCanonDualWriteHook(params: CommitIngestSnapshotParams, committedS
   return params.runCanonDualWriteHook(params.canonDualWriteDeps, params.pp, params.fm, committedSnapshot, Date.now(), ...tailArgs)
 }
 
-/**
- * 提交一章的摄取结果。归档/快照/产物写入失败向上抛出；校验、rehearsal、
- * facts-store 仍非致命（降级为 warn + factsStoreFailed 标志）。
- *
- * 源守卫（仅 sourceRead 存在时）：实体校验结束后、saveSnapshot 之前对**同一**
- * readPath 读一次完整内容，与本次提取实际使用的 originalContent 严格相等才提交。
- * 该检查在 validation 的非致命 catch 之外——changed/unavailable/cancelled 都是
- * 本次提交的明确拒绝，不会降级成警告后继续落盘。
- */
-export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): Promise<CommitIngestSnapshotResult> {
-  const { pp, snapshot, fm, sourceRead, signal, verifySourceIdentity, onPersistenceStart, onPersistenceFailure } = params
-  const sourceReadRef = sourceRead ? toSourceBinding(sourceRead) : null
-
+async function runCommitSnapshotValidation(pp: string, snapshot: ChapterSnapshot): Promise<void> {
   try {
     const linkWarnings = await linkSnapshotEntities(pp, snapshot)
     const entityWarnings = await validateEntityReferences(pp, snapshot)
@@ -201,6 +189,21 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
     ]
     snapshot.entityIsNew = {}
   }
+}
+
+/**
+ * 提交一章的摄取结果。归档/快照/产物写入失败向上抛出；校验、rehearsal、
+ * facts-store 仍非致命（降级为 warn + factsStoreFailed 标志）。
+ *
+ * 源守卫（仅 sourceRead 存在时）：实体校验结束后、saveSnapshot 之前对**同一**
+ * readPath 读一次完整内容，与本次提取实际使用的 originalContent 严格相等才提交。
+ * 该检查在 validation 的非致命 catch 之外——changed/unavailable/cancelled 都是
+ * 本次提交的明确拒绝，不会降级成警告后继续落盘。
+ */
+export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): Promise<CommitIngestSnapshotResult> {
+  const { pp, snapshot, fm, sourceRead, signal, verifySourceIdentity, onPersistenceStart, onPersistenceFailure } = params
+  const sourceReadRef = sourceRead ? toSourceBinding(sourceRead) : null
+  await runCommitSnapshotValidation(pp, snapshot)
 
   // 提交前源守卫：锁内同路径完整内容严格比对 + 同一 AbortSignal 检查。
   // 仅覆盖本次章节提取提交；不含之后 syncSnapshotToMemory、跨进程 CAS 或 ABA。

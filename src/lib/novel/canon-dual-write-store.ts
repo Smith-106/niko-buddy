@@ -9,6 +9,7 @@ import {
   canonUpsertEntities,
 } from "@/commands/canon"
 import { normalizePath } from "@/lib/path-utils"
+import { isTauri } from "@/lib/platform"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { EmbeddingConfig } from "@/types/app-config"
 import { enrichCanonEntitiesWithEmbeddings } from "./canon-entity-embedding"
@@ -383,12 +384,26 @@ export async function resolvePriorEdgesForSupersede(
     const res = await canonQuery(projectPath, filter)
     return Array.isArray(res?.edges) ? res.edges : []
   } catch (err) {
-    // DEF-008: 查询先序活跃边失败时 fail-closed 向上抛错，严禁静默返回 [] 导致旧边未封顶而新旧矛盾边并存
+    const msg = toErrorMessage(err)
+    // 非 Tauri 无头/单测宿主下 IPC 运行时本身不存在时允许回退 []；
+    // 真实 Tauri 宿主或任意真实 DB/查询失败仍 fail-closed 抛错，避免旧边未封顶而新旧矛盾边并存（DEF-008）。
+    if (
+      !isTauri() &&
+      (msg.includes("window is not defined") ||
+        msg.includes("__TAURI_INTERNALS__") ||
+        msg.includes("tauri unavailable"))
+    ) {
+      logger.warn("canon-dual-write-store", "resolvePriorEdgesForSupersede skipped outside Tauri runtime", {
+        projectPath,
+        error: msg,
+      })
+      return []
+    }
     logger.warn("canon-dual-write-store", "resolvePriorEdgesForSupersede failed, rethrowing to abort unsealed supersede", {
       projectPath,
       entityCount: entityIds.length,
       predicateCount: predicates.length,
-      error: toErrorMessage(err),
+      error: msg,
     })
     throw err
   }

@@ -360,6 +360,41 @@ function isSnapshotSemanticallyEmpty(snapshot: ChapterSnapshot): boolean {
   return arrays.every((arr) => !arr || arr.length === 0)
 }
 
+async function runInteractiveSnapshotPreviewValidation(
+  pp: string,
+  canonicalized: ChapterSnapshot,
+): Promise<{ validationClone: ChapterSnapshot; warnings: string[]; validationWarnings: ValidationWarning[] }> {
+  // 在独立克隆体上执行只读实体/正史冲突预览校验（绝不触发磁盘写或污染提交对象）。
+  const validationClone = JSON.parse(JSON.stringify(canonicalized)) as ChapterSnapshot
+  const warnings: string[] = []
+  let validationWarnings: ValidationWarning[] = []
+  try {
+    const linkWarnings = await linkSnapshotEntities(pp, validationClone)
+    const entityWarnings = await validateEntityReferences(pp, validationClone)
+    const canonWarnings = await validateCanonConflicts(pp, validationClone)
+    const truthAuthorityWarnings = runTruthAuthorityCheck(validationClone)
+    validationWarnings = [
+      ...linkWarnings,
+      ...entityWarnings,
+      ...canonWarnings,
+      ...truthAuthorityWarnings,
+    ]
+    validationClone.validationWarnings = validationWarnings
+  } catch (err) {
+    const detail = toErrorMessage(err)
+    warnings.push(`实体与正史只读预检部分降级：${detail}`)
+    // DEF-034: 同步保留显式 validation_failed 告警，避免预检失败被呈现为零冲突。
+    validationWarnings = [
+      {
+        type: "validation_failed",
+        message: `实体与正史只读预检异常（未完成冲突核验）：${detail}`,
+      },
+    ]
+    validationClone.validationWarnings = validationWarnings
+  }
+  return { validationClone, warnings, validationWarnings }
+}
+
 /**
  * 阶段 1（严格只读，零磁盘写入）：
  * 解析并校验正式章源与用户粘贴的 Antigravity JSON 输出，生成可直接提交的 `PreparedChapterIngest` 与人类可读同步预览。
@@ -523,34 +558,10 @@ export async function prepareInteractiveChapterSnapshot(
     }
   }
 
-  // 在独立克隆体上执行只读实体/正史冲突预览校验（绝不触发磁盘写或污染提交对象）。
-  const validationClone = JSON.parse(JSON.stringify(canonicalized)) as ChapterSnapshot
-  const warnings: string[] = []
-  let validationWarnings: ValidationWarning[] = []
-  try {
-    const linkWarnings = await linkSnapshotEntities(target.pp, validationClone)
-    const entityWarnings = await validateEntityReferences(target.pp, validationClone)
-    const canonWarnings = await validateCanonConflicts(target.pp, validationClone)
-    const truthAuthorityWarnings = runTruthAuthorityCheck(validationClone)
-    validationWarnings = [
-      ...linkWarnings,
-      ...entityWarnings,
-      ...canonWarnings,
-      ...truthAuthorityWarnings,
-    ]
-    validationClone.validationWarnings = validationWarnings
-  } catch (err) {
-    const detail = toErrorMessage(err)
-    warnings.push(`实体与正史只读预检部分降级：${detail}`)
-    // DEF-034: 同步保留显式 validation_failed 告警，避免预检失败被呈现为零冲突。
-    validationWarnings = [
-      {
-        type: "validation_failed",
-        message: `实体与正史只读预检异常（未完成冲突核验）：${detail}`,
-      },
-    ]
-    validationClone.validationWarnings = validationWarnings
-  }
+  const { validationClone, warnings, validationWarnings } = await runInteractiveSnapshotPreviewValidation(
+    target.pp,
+    canonicalized,
+  )
 
   const preview = buildSnapshotMemorySyncPreview(validationClone)
   const prepared: PreparedChapterIngest = {

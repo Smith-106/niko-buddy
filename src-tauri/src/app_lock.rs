@@ -301,7 +301,9 @@ fn load_rate_limit_into(guard: &mut VerifyRateLimit) -> Result<(), String> {
             }
         },
         Err(err) => {
-            log::error!("[app_lock] failed to read rate-limit state from vault (fail-closed): {err}");
+            log::error!(
+                "[app_lock] failed to read rate-limit state from vault (fail-closed): {err}"
+            );
             Err(format!(
                 "[app_lock] unable to read persisted rate-limit state (fail-closed): {err}"
             ))

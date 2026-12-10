@@ -2247,8 +2247,13 @@ describe("prompt-overrides.json reviewChapterSystem override", () => {
       expect(customSystemPrompt).toContain("【审稿系统覆写】严查视角越界。")
       expect(customSystemPrompt).toContain("REMINDER:")
 
-      mocks.fsReadFileMock.mockImplementation(async () => {
-        throw new Error("corrupt read")
+      mocks.fsReadFileMock.mockImplementation(async (filePath: string) => {
+        if (filePath.endsWith("prompt-overrides.json")) {
+          throw new Error("corrupt read")
+        }
+        const err: NodeJS.ErrnoException = new Error("ENOENT")
+        err.code = "ENOENT"
+        throw err
       })
       streamChatMock.mockClear()
       await reviewChapter("E:/Novel", "主角推开祠堂木门。", 8, {

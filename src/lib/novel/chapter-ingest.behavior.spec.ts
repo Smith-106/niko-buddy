@@ -719,14 +719,19 @@ describe("ingestChapter — full success path with projections", () => {
     expect(result.snapshot).not.toBeNull()
   })
 
-  it("resets warnings when entity validation throws", async () => {
+  it("records explicit validation_failed warning when entity validation throws", async () => {
     mockChapterSource(chapterContent())
     mockLlmJsonResponse(llmSnapshotJson())
     moduleMocks.resolveEntityLink.mockImplementation(() => {
       throw new Error("link boom")
     })
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
-    expect(result.snapshot?.validationWarnings).toEqual([])
+    expect(result.snapshot?.validationWarnings).toEqual([
+      {
+        type: "validation_failed",
+        message: expect.stringContaining("link boom"),
+      },
+    ])
     expect(result.snapshot?.entityIsNew).toEqual({})
   })
 })
@@ -1170,14 +1175,19 @@ describe("chapter-ingest residual branches (L2A)", () => {
     expect(result).toEqual({ snapshot: null, failReason: "invalid_chapter_number" })
   })
 
-  it("resets warnings when entity validation throws a non-Error value", async () => {
+  it("records explicit validation_failed warning when entity validation throws a non-Error value", async () => {
     mockChapterSource(chapterContent())
     mockLlmJsonResponse(llmSnapshotJson())
     moduleMocks.resolveEntityLink.mockImplementation(() => {
       throw "link boom string"
     })
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
-    expect(result.snapshot?.validationWarnings).toEqual([])
+    expect(result.snapshot?.validationWarnings).toEqual([
+      {
+        type: "validation_failed",
+        message: expect.stringContaining("link boom string"),
+      },
+    ])
     expect(result.snapshot?.entityIsNew).toEqual({})
   })
 

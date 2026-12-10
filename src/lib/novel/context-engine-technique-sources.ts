@@ -78,7 +78,18 @@ export async function loadCanonSourceFacts(
       })
       const current = fromCanonGraph(edges)
       // 第二查询：include_invalidated=true 召回已失效窗口边（"曾以为"）。
-      const povId = await resolveChapterPovCharacter(pp, targetChapter)
+      // DEF-015: POV 解析失败时局部降级为仅放行公开事实（sentinel known_by），既防秘密越权又避免误弃已载入的 current 正史。
+      let povId: string | null = null
+      try {
+        povId = await resolveChapterPovCharacter(pp, targetChapter)
+      } catch (povErr) {
+        logger.warn("context-engine-technique", "resolveChapterPovCharacter failed, restricting former canon query to public-only", {
+          projectPath: pp,
+          chapter: targetChapter,
+          error: toErrorMessage(povErr),
+        })
+        povId = "__pov_unresolved_public_only__"
+      }
       const formerEdges = await queryCanonEdges(pp, {
         valid_at_chapter: targetChapter,
         archived: false,

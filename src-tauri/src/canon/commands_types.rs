@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::canon::search::CacheKey;
 use crate::canon::types::{CanonEdge, CanonEpisode, SupersedeResult};
 
 /// `canon_query` 响应。
@@ -108,4 +109,86 @@ pub struct CanonSearchResponse {
     /// DEF-044: FTS / 向量召回 / 行水合任一阶段发生降级错误时为 true（且禁止写入 revision 缓存）。
     #[serde(default)]
     pub degraded: bool,
+}
+
+pub(crate) struct GraphExpansionOutcome {
+    pub(crate) neighbor_ids: Vec<String>,
+    pub(crate) truncated: bool,
+    pub(crate) reason: Option<String>,
+}
+
+pub(crate) fn embedding_cache_hash(embedding: Option<&[f32]>) -> Option<String> {
+    let vec = embedding.filter(|v| !v.is_empty())?;
+    let mut hash: u64 = 0xcbf29ce484222325;
+    hash ^= vec.len() as u64;
+    hash = hash.wrapping_mul(0x100000001b3);
+    for &x in vec {
+        hash ^= x.to_bits() as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    Some(format!("{:016x}", hash))
+}
+
+pub(crate) fn hit_matches_filters(
+    hit: &CanonSearchHit,
+    chapter_min: Option<i32>,
+    chapter_max: Option<i32>,
+    entity_type_norm: Option<&str>,
+) -> bool {
+    if let Some(min) = chapter_min {
+        if hit.reference_chapter.is_some_and(|ch| ch < min) {
+            return false;
+        }
+    }
+    if let Some(max) = chapter_max {
+        if hit.reference_chapter.is_some_and(|ch| ch > max) {
+            return false;
+        }
+    }
+    if let Some(et) = entity_type_norm {
+        if !hit.kind.eq_ignore_ascii_case(et) && !hit.entity_type.eq_ignore_ascii_case(et) {
+            return false;
+        }
+    }
+    true
+}
+
+/// POV 认知过滤（与 `canon_facts_known_by` 及 `canon-scope-policy.ts` 对齐）：
+/// 无 POV、边 `known_by` 为空或含通配符 `"*"` 时可见；否则仅当精确包含 `pov` 时可见。
+/// 严守 F-13：`known_by` 仅在服务端内存过滤，绝不进入 `fts_text` 或序列化命中结果。
+pub(crate) fn edge_visible_to_pov(edge: &CanonEdge, pov: Option<&str>) -> bool {
+    let Some(pov) = pov else {
+        return true;
+    };
+    if edge.known_by.is_empty() || edge.known_by.iter().any(|k| k == "*") {
+        return true;
+    }
+    edge.is_known_by(pov)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_search_cache_key(
+    trimmed: &str,
+    entity_type_norm: Option<&str>,
+    chapter_min: Option<i32>,
+    chapter_max: Option<i32>,
+    top_k: usize,
+    vec_hash: Option<String>,
+    pov_norm: Option<&str>,
+    rev: u64,
+) -> CacheKey {
+    CacheKey {
+        filter_canonical: serde_json::json!({
+            "q": trimmed.to_lowercase(),
+            "entity_type": entity_type_norm,
+            "chapter_min": chapter_min,
+            "chapter_max": chapter_max,
+            "limit": top_k,
+            "vec_hash": vec_hash,
+            "pov": pov_norm,
+        })
+        .to_string(),
+        at_chapter: chapter_max,
+        canon_revision: rev,
+    }
 }

@@ -102,6 +102,82 @@ async function runWorldConstraintMechanicalPreflight(
   }
 }
 
+function mergeSixDimReviewOutcome(
+  sixDimOutcome: SixDimOutcome,
+  content: string,
+  chapterNumber: number | undefined,
+  baseReviewResults: NovelReviewResult[],
+): {
+  reviewResults: NovelReviewResult[]
+  dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
+  sixDimStatus: SixDimStatus
+  sixDimCoreFailed: boolean
+} {
+  let reviewResults = baseReviewResults
+  let dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {}
+  let sixDimStatus: SixDimStatus = "skipped"
+  let sixDimCoreFailed = false
+  // ISS-20260709-049: 穷尽处理三分支（success/failure/skipped），default 编译期兜底。
+  // DEF-032: 显式追踪 sixDimStatus 与 sixDimCoreFailed，避免 6-dim 全挂或核心维失败被下游自动采纳。
+  switch (sixDimOutcome.kind) {
+    case "failure": {
+      sixDimStatus = "failed"
+      const errMsg = toErrorMessage(sixDimOutcome.error)
+      logger.error("Deep Chapter", "6-dimension review failed (non-blocking)", { error: errMsg })
+      reviewResults = [
+        ...reviewResults,
+        {
+          severity: "info",
+          type: "quality",
+          message: `[6-dim review unavailable: ${errMsg}]`,
+          evidence: "",
+          relatedMemory: "",
+          suggestion: "",
+        },
+      ]
+      break
+    }
+    case "success": {
+      dimensionResults = sixDimOutcome.results
+      const entries = Object.entries(dimensionResults).filter(
+        (entry): entry is [SixReviewDimensionKey, DimensionReviewResult] => Boolean(entry[1]),
+      )
+      if (entries.length > 0) {
+        const failedEntries = entries.filter(([, result]) => result.executionFailed === true)
+        sixDimCoreFailed = failedEntries.some(([key]) => key === "consistency" || key === "continuity")
+        if (failedEntries.length === entries.length) {
+          sixDimStatus = "failed"
+        } else if (failedEntries.length > 0) {
+          sixDimStatus = "partial_failed"
+        } else {
+          sixDimStatus = "complete"
+        }
+        reviewResults = [
+          ...reviewResults,
+          ...dimensionResultsToReviewResults(dimensionResults, content),
+        ]
+      } else {
+        sixDimStatus = "skipped"
+        logger.warn("Deep Chapter", "6-dimension review returned empty results (skipped or config drift)", {
+          chapterNumber,
+        })
+      }
+      break
+    }
+    case "skipped": {
+      sixDimStatus = "skipped"
+      break
+    }
+    default: {
+      /* v8 ignore start -- 台账 deep-chapter-review.ts L198-199：switch(sixDimOutcome) 已穷举 SixDimOutcome 联合的全部成员，default 是编译期 exhaustiveness 断言（assertNever 的参数类型是 never），运行期不可达 */
+      assertNeverSixDimOutcome(sixDimOutcome)
+      break
+      /* v8 ignore stop */
+    }
+  }
+  return { reviewResults, dimensionResults, sixDimStatus, sixDimCoreFailed }
+}
+
 export async function runFullReviewWithSixDim(
   content: string,
   chapterNumber: number | undefined,
@@ -262,80 +338,9 @@ export async function runFullReviewWithSixDim(
   reviewResults = [...(reviewResults || [])]
   // (c)+(d) F-003 6-dim block: non-blocking. A 6-dim failure must not break
   // the main review flow.
-  let dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {}
-  let sixDimStatus: SixDimStatus = "skipped"
-  let sixDimCoreFailed = false
-  const sixDimOutcome = await sixDimP
-  // ISS-20260709-049: 穷尽处理三分支（success/failure/skipped），default 编译期兜底。
-  // DEF-032: 显式追踪 sixDimStatus 与 sixDimCoreFailed，避免 6-dim 全挂或核心维失败被下游自动采纳。
-  switch (sixDimOutcome.kind) {
-    case "failure": {
-      // CORR-109 (IC-02 contract): record the gap. The prior catch only logged
-      // and left dimensionResults={}, so a chapter whose 6-dim review threw was
-      // indistinguishable downstream from one where 6-dim passed clean (the
-      // F-003/ARCH-001 "6-dim orphan" silently recurred). Push an info-severity
-      // NovelReviewResult so status.json / ContextGap consumers can see the 6-dim
-      // review was skipped, not clean. Non-blocking preserved (info, not error).
-      sixDimStatus = "failed"
-      const sixDimErr = sixDimOutcome.error
-      const errMsg = toErrorMessage(sixDimErr)
-      // F-16 (CWE-532): message-only to avoid leaking provider request details.
-      logger.error("Deep Chapter", "6-dimension review failed (non-blocking)", { error: errMsg })
-      reviewResults = [
-        ...reviewResults,
-        {
-          severity: "info",
-          type: "quality",
-          message: `[6-dim review unavailable: ${errMsg}]`,
-          evidence: "",
-          relatedMemory: "",
-          suggestion: "",
-        },
-      ]
-      break
-    }
-    case "success": {
-      dimensionResults = sixDimOutcome.results
-      const entries = Object.entries(dimensionResults).filter(
-        (entry): entry is [SixReviewDimensionKey, DimensionReviewResult] => Boolean(entry[1]),
-      )
-      if (entries.length > 0) {
-        const failedEntries = entries.filter(([, result]) => result.executionFailed === true)
-        sixDimCoreFailed = failedEntries.some(([key]) => key === "consistency" || key === "continuity")
-        if (failedEntries.length === entries.length) {
-          sixDimStatus = "failed"
-        } else if (failedEntries.length > 0) {
-          sixDimStatus = "partial_failed"
-        } else {
-          sixDimStatus = "complete"
-        }
-        // §GAP-88-03 (ainovel 强制举证硬门激活): 传入 content 作 chapterBody，
-        // 使 dimensionResultsToReviewResults 内的举证机械校验真正生效——无
-        // chapterBody 时 verifyEvidenceCitations 全跳过，硬门形同虚设。
-        reviewResults = [
-          ...reviewResults,
-          ...dimensionResultsToReviewResults(dimensionResults, content),
-        ]
-      } else {
-        sixDimStatus = "skipped"
-        logger.warn("Deep Chapter", "6-dimension review returned empty results (skipped or config drift)", {
-          chapterNumber,
-        })
-      }
-      break
-    }
-    case "skipped": {
-      // runSixDimensionReview 缺失（测试注入/降级路径）：空合并，保持既有语义。
-      sixDimStatus = "skipped"
-      break
-    }
-    default: {
-    /* v8 ignore start -- 台账 deep-chapter-review.ts L198-199：switch(sixDimOutcome) 已穷举 SixDimOutcome 联合的全部成员，default 是编译期 exhaustiveness 断言（assertNever 的参数类型是 never），运行期不可达 */
-      assertNeverSixDimOutcome(sixDimOutcome)
-      break
-    /* v8 ignore stop */
-    }
-  }
+  const mergedSixDim = mergeSixDimReviewOutcome(await sixDimP, content, chapterNumber, reviewResults)
+  reviewResults = mergedSixDim.reviewResults
+  const { dimensionResults, sixDimStatus, sixDimCoreFailed } = mergedSixDim
   // ISS-20260719-002 (option C1 真接线已激活): 机械预检在 sixDimP 启动前先跑
   // (见上方 preflightContinuity), 结果注入 6-dim 的 priorReviewResults 激活
   // continuity 维度短路 (dimension-review-adapter.ts:404-422), 命中 consistency_mechanical

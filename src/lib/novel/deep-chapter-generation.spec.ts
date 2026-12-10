@@ -2239,9 +2239,9 @@ describe("coverage-100: runDeepChapterGeneration stage guards", () => {
       }
       const deps = createDeps([[blockingIssue], [blockingIssue]])
       const result = await runDeepChapterGeneration(residualBaseInput(), {}, deps)
-      // loadCharacterStates 解析失败 rethrow → StateDelta 轻检降级为空数组。
+      // loadCharacterStates 解析失败 rethrow → StateDelta 轻检记录失败日志。
       const logged = warnSpy.mock.calls.map((c) => String(c[0])).join("\n")
-      expect(logged).toContain("StateDelta light-check failed (non-fatal)")
+      expect(logged).toContain("StateDelta light-check failed")
       // 修复循环 retryCount>0 时 checkContinuityCritical 的 loader .catch 同样降级。
       expect(result.manualReviewRequired).toBe(true)
     } finally {
@@ -2965,10 +2965,11 @@ describe("coverage-100: continuity engine degraded paths", () => {
       }
       const deps = createDeps([[blockingIssue], [blockingIssue], []])
       const result = await runDeepChapterGeneration(residualBaseInput(), {}, deps)
-      expect(result.finalContent).toContain("最终去AI味正文")
+      // DEF-007: fix-loop 关键连续性检查引擎异常按 fail-closed 触发熔断转人工，禁止跳过检查进入润色。
+      expect(result.manualReviewRequired).toBe(true)
       const logged = warnSpy.mock.calls.map((c) => String(c[0])).join("\n")
       expect(logged).toContain("override store load degraded")
-      expect(logged).toContain("critical check degraded")
+      expect(logged).toContain("critical check failed (fail-closed)")
     } finally {
       warnSpy.mockRestore()
     }

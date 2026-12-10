@@ -863,7 +863,10 @@ mod tests {
         assert!(ensure_child_capacity(MAX_MCP_STDIO_CHILDREN - 1).is_ok());
         assert!(ensure_child_capacity(MAX_MCP_STDIO_CHILDREN).is_err());
 
-        assert_eq!(clamp_mcp_read_timeout_ms(None), DEFAULT_MCP_STDIO_TIMEOUT_MS);
+        assert_eq!(
+            clamp_mcp_read_timeout_ms(None),
+            DEFAULT_MCP_STDIO_TIMEOUT_MS
+        );
         assert_eq!(clamp_mcp_read_timeout_ms(Some(0)), 1);
         assert_eq!(
             clamp_mcp_read_timeout_ms(Some(999_999)),
