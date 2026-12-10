@@ -48,9 +48,9 @@ export function shouldShowOverlay(state: LockState): boolean {
   return state === "locked";
 }
 
-/** 口令规则与 Rust 侧一致：去空白后长度达标。 */
+/** 口令规则与 Rust 侧 `chars().count()` 一致：按 Unicode 码点计数。 */
 export function isPassphraseAcceptable(passphrase: string): boolean {
-  return passphrase.trim().length >= MIN_PASSPHRASE_LEN;
+  return Array.from(passphrase.trim()).length >= MIN_PASSPHRASE_LEN;
 }
 
 export function passphraseRejectionReason(passphrase: string): string | null {

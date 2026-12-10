@@ -24,6 +24,11 @@ interface RemoteToolInfo {
   name: string
   description?: string
   inputSchema?: Record<string, unknown>
+  annotations?: {
+    readOnlyHint?: boolean
+    destructiveHint?: boolean
+    idempotentHint?: boolean
+  }
 }
 
 interface McpTestConnectionResult {
@@ -212,7 +217,9 @@ export class RealMcpConnector {
 
   /**
    * 合并远端 tools/list 与本地 descriptor：以远端 name/description/inputSchema 为权威，
-   * 本地 operation（权限策略）若已配置则保留；仅存在于远端的工具按默认只读权限 read 自动追加合并。
+   * 本地 operation（权限策略）若已配置则保留；仅存在于远端的未声明工具遵循 fail-closed 原则，
+   * 除非远端显式声明 `annotations.readOnlyHint === true`（且非 `destructiveHint === true`）才视为 read，
+   * 否则默认归类为 write（触发写操作确认门控）。
    */
   mergeRemoteTools(serverId: string, localTools: McpToolDescriptor[]): McpToolDescriptor[] {
     const remote = this.clients.get(serverId)?.remoteTools ?? []
@@ -234,12 +241,14 @@ export class RealMcpConnector {
       const remoteName = r.name?.trim()
       if (!remoteName || seenNames.has(remoteName)) continue
       seenNames.add(remoteName)
+      const isExplicitReadOnly =
+        r.annotations?.readOnlyHint === true && r.annotations?.destructiveHint !== true
       merged.push({
         serverId,
         serverName,
         name: remoteName,
         description: r.description?.trim() || remoteName,
-        operation: "read",
+        operation: isExplicitReadOnly ? "read" : "write",
         inputSchema: normalizeRemoteSchema(r.inputSchema) ?? { type: "object" },
       })
     }

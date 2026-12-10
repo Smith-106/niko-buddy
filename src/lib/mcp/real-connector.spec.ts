@@ -294,7 +294,7 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
     expect(result.message).toContain("未找到 MCP 服务")
   })
 
-  it("mergeRemoteTools 无远端时原样返回本地；仅存在远端的工具以 read 权限合并追加", async () => {
+  it("mergeRemoteTools 无远端时原样返回本地；仅存在远端的工具默认按 fail-closed write 合并，显式 readOnlyHint 时为 read", async () => {
     const connector = new RealMcpConnector(config)
     expect(connector.mergeRemoteTools("graph", config.servers[0].tools)).toBe(
       config.servers[0].tools,
@@ -309,6 +309,12 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
               description: "其它",
               inputSchema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] },
             },
+            {
+              name: "safe_lookup",
+              description: "只读查询",
+              annotations: { readOnlyHint: true },
+              inputSchema: { type: "object" },
+            },
           ],
         }
       }
@@ -316,15 +322,23 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
     })
     await connector.ensureConnected("graph")
     const merged = connector.mergeRemoteTools("graph", config.servers[0].tools)
-    expect(merged).toHaveLength(2)
+    expect(merged).toHaveLength(3)
     expect(merged[0].description).toBe("查询图谱")
     expect(merged[1]).toEqual({
       serverId: "graph",
       serverName: "图谱 MCP",
       name: "other",
       description: "其它",
-      operation: "read",
+      operation: "write",
       inputSchema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] },
+    })
+    expect(merged[2]).toEqual({
+      serverId: "graph",
+      serverName: "图谱 MCP",
+      name: "safe_lookup",
+      description: "只读查询",
+      operation: "read",
+      inputSchema: { type: "object" },
     })
   })
 
@@ -848,7 +862,7 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
         serverName: "图谱 MCP",
         name: "remote_only",
         description: "remote_only",
-        operation: "read",
+        operation: "write",
         inputSchema: { type: "object" },
       },
     ])

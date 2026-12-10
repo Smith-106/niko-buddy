@@ -59,11 +59,16 @@ describe("lock-client / 状态归一", () => {
 });
 
 describe("lock-client / 口令规则与 IPC", () => {
-  it("口令长度规则与 Rust 对齐", () => {
+  it("口令长度规则与 Rust chars().count() 对齐（含中文与非 BMP 字符）", () => {
     expect(MIN_PASSPHRASE_LEN).toBe(6);
     expect(isPassphraseAcceptable("correct-horse")).toBe(true);
     expect(isPassphraseAcceptable("abc")).toBe(false);
     expect(isPassphraseAcceptable("      ")).toBe(false);
+    expect(isPassphraseAcceptable("中文口令")).toBe(false);
+    expect(isPassphraseAcceptable("中文口令六字")).toBe(true);
+    // 3 个 emoji 在 UTF-16 length 为 6，但 Unicode 码点数为 3，必须与 Rust 一致拒绝
+    expect(isPassphraseAcceptable("😀😀😀")).toBe(false);
+    expect(isPassphraseAcceptable("😀😀😀😀😀😀")).toBe(true);
     expect(passphraseRejectionReason("abc")).toBe("passphrase_too_short:6");
     expect(passphraseRejectionReason("correct-horse")).toBeNull();
   });
