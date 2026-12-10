@@ -125,30 +125,33 @@ pub(crate) fn is_symlink_or_reparse_point(path: &Path) -> bool {
     metadata_is_symlink_or_reparse_point(&meta)
 }
 
-/// 判断 `target` 是否位于 `root`（或其规范化路径）之下；命中时返回相对 `root` 的子路径。
-pub(crate) fn strip_path_under_root(root: &Path, target: &Path) -> Option<PathBuf> {
+/// 零 syscall 前缀剥离：依次尝试原始 `strip_prefix`、剥离 `\\?\` 后的 `strip_prefix` 与 Windows 大小写不敏感前缀匹配。
+fn strip_path_under_root_no_canon(root: &Path, target: &Path) -> Option<PathBuf> {
     if let Ok(rel) = target.strip_prefix(root) {
         return Some(rel.to_path_buf());
     }
-    let canon_root = std::fs::canonicalize(root).ok();
-    if let Some(canon) = canon_root.as_deref() {
-        if let Ok(rel) = target.strip_prefix(canon) {
-            return Some(rel.to_path_buf());
-        }
+    let root_clean = crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(root);
+    let target_clean = crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(target);
+    if let Ok(rel) = target_clean.strip_prefix(&root_clean) {
+        return Some(rel.to_path_buf());
     }
     #[cfg(windows)]
     {
-        let target_lossy = target.to_string_lossy();
-        if let Some(rel) = strip_windows_root_prefix(root, &target_lossy) {
+        let target_lossy = target_clean.to_string_lossy();
+        if let Some(rel) = strip_windows_root_prefix(&root_clean, &target_lossy) {
             return Some(PathBuf::from(rel));
-        }
-        if let Some(canon) = canon_root.as_deref() {
-            if let Some(rel) = strip_windows_root_prefix(canon, &target_lossy) {
-                return Some(PathBuf::from(rel));
-            }
         }
     }
     None
+}
+
+/// 判断 `target` 是否位于 `root`（或其规范化路径）之下；命中时返回相对 `root` 的子路径。
+pub(crate) fn strip_path_under_root(root: &Path, target: &Path) -> Option<PathBuf> {
+    if let Some(rel) = strip_path_under_root_no_canon(root, target) {
+        return Some(rel);
+    }
+    let canon_root = std::fs::canonicalize(root).ok()?;
+    strip_path_under_root_no_canon(&canon_root, target)
 }
 
 /// 判断（非项目/非临时目录）独立路径上某段目录在当前平台上是否属于可安全跨越的 OS 系统根符号链接。
@@ -290,6 +293,74 @@ pub(crate) fn assert_no_symlink_in_ancestors(root: &Path, target: &Path) -> Resu
     Ok(())
 }
 
+/// 使用已缓存的 `ActiveRootCache` 执行作用域内符号链接检查，避免热路径对活动项目根重复 `canonicalize`。
+pub(crate) fn assert_no_symlink_or_reparse_in_scope_cached(
+    target: &Path,
+    active_project_root: Option<&crate::agent_gate::ActiveRootCache>,
+) -> Result<(), String> {
+    if target.as_os_str().is_empty() {
+        return Err("path must not be empty".to_string());
+    }
+    if target
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(format!(
+            "forbidden path traversal component in '{}'",
+            target.display()
+        ));
+    }
+
+    if let Some(cache) = active_project_root {
+        let normalized_raw_root = strip_trailing_entry_traversal(&cache.raw);
+        let matched = strip_path_under_root_no_canon(&normalized_raw_root, target)
+            .or_else(|| strip_path_under_root_no_canon(&cache.stripped_canon, target));
+        if let Some(rel) = matched {
+            if check_symlink_or_reparse_point(&normalized_raw_root)? {
+                return Err(format!(
+                    "symlink or reparse point rejected at project root: {}",
+                    normalized_raw_root.display()
+                ));
+            }
+            let boundary = if cache.canon_resolved {
+                cache.stripped_canon.as_path()
+            } else {
+                normalized_raw_root.as_path()
+            };
+            return assert_no_symlink_in_ancestors(boundary, &boundary.join(&rel));
+        }
+        if !cache.canon_resolved {
+            if let Ok(canon) = std::fs::canonicalize(&normalized_raw_root) {
+                if let Some(rel) = strip_path_under_root_no_canon(&canon, target) {
+                    if check_symlink_or_reparse_point(&normalized_raw_root)? {
+                        return Err(format!(
+                            "symlink or reparse point rejected at project root: {}",
+                            normalized_raw_root.display()
+                        ));
+                    }
+                    return assert_no_symlink_in_ancestors(&canon, &canon.join(&rel));
+                }
+            }
+        }
+    }
+
+    assert_no_symlink_in_temp_or_chain(target)
+}
+
+fn assert_no_symlink_in_temp_or_chain(target: &Path) -> Result<(), String> {
+    let raw_temp = std::env::temp_dir();
+    if let Some(rel) = strip_path_under_root_no_canon(&raw_temp, target) {
+        return assert_no_symlink_in_ancestors(&raw_temp, &raw_temp.join(&rel));
+    }
+    if let Ok(canon_temp) = std::fs::canonicalize(&raw_temp) {
+        if let Some(rel) = strip_path_under_root_no_canon(&canon_temp, target) {
+            return assert_no_symlink_in_ancestors(&canon_temp, &canon_temp.join(&rel));
+        }
+    }
+
+    assert_no_symlink_chain(target)
+}
+
 /// 基于作用域根边界（活动项目根 / 系统临时目录 / 独立路径逐段祖先）检查路径是否包含符号链接或重解析点。
 ///
 /// 1. 若目标位于活动 `active_project_root` 内：拒绝符号链接/重解析点项目根，并以规范化项目根作为检查起点。
@@ -314,37 +385,32 @@ pub(crate) fn assert_no_symlink_or_reparse_in_scope(
 
     if let Some(raw_root) = active_project_root {
         let normalized_raw_root = strip_trailing_entry_traversal(raw_root);
-        let canon_root = std::fs::canonicalize(&normalized_raw_root).ok();
-        if let Some(rel) = strip_path_under_root(&normalized_raw_root, target).or_else(|| {
-            canon_root
-                .as_deref()
-                .and_then(|canon| strip_path_under_root(canon, target))
-        }) {
+        if let Some(rel) = strip_path_under_root_no_canon(&normalized_raw_root, target) {
             if check_symlink_or_reparse_point(&normalized_raw_root)? {
                 return Err(format!(
                     "symlink or reparse point rejected at project root: {}",
                     normalized_raw_root.display()
                 ));
             }
-            if let Some(canon) = canon_root {
+            return assert_no_symlink_in_ancestors(
+                &normalized_raw_root,
+                &normalized_raw_root.join(&rel),
+            );
+        }
+        if let Ok(canon) = std::fs::canonicalize(&normalized_raw_root) {
+            if let Some(rel) = strip_path_under_root_no_canon(&canon, target) {
+                if check_symlink_or_reparse_point(&normalized_raw_root)? {
+                    return Err(format!(
+                        "symlink or reparse point rejected at project root: {}",
+                        normalized_raw_root.display()
+                    ));
+                }
                 return assert_no_symlink_in_ancestors(&canon, &canon.join(&rel));
             }
-            return assert_no_symlink_in_ancestors(&normalized_raw_root, target);
         }
     }
 
-    let raw_temp = std::env::temp_dir();
-    let canon_temp = std::fs::canonicalize(&raw_temp).ok();
-    if let Some(rel) = strip_path_under_root(&raw_temp, target).or_else(|| {
-        canon_temp
-            .as_deref()
-            .and_then(|canon| strip_path_under_root(canon, target))
-    }) {
-        let boundary = canon_temp.as_deref().unwrap_or(raw_temp.as_path());
-        return assert_no_symlink_in_ancestors(boundary, &boundary.join(&rel));
-    }
-
-    assert_no_symlink_chain(target)
+    assert_no_symlink_in_temp_or_chain(target)
 }
 
 pub fn now_ms() -> u64 {
@@ -625,22 +691,35 @@ pub(crate) fn halt_path(root: &Path) -> PathBuf {
 }
 
 pub(crate) fn append_audit(root: Option<&Path>, rec: &GateAuditRecord) {
+    append_audit_batch(root, std::slice::from_ref(rec));
+}
+
+pub(crate) fn append_audit_batch(root: Option<&Path>, recs: &[GateAuditRecord]) {
+    if recs.is_empty() {
+        return;
+    }
     let Some(root) = root else { return };
     let dir = audit_dir_path(root);
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let Ok(mut line) = serde_json::to_string(rec) else {
+    let mut payload = String::new();
+    for rec in recs {
+        if let Ok(line) = serde_json::to_string(rec) {
+            payload.push_str(&line);
+            payload.push('\n');
+        }
+    }
+    if payload.is_empty() {
         return;
-    };
-    line.push('\n');
+    }
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(join_rel(root, GATE_AUDIT_FILE))
     {
-        let _ = f.write_all(line.as_bytes());
+        let _ = f.write_all(payload.as_bytes());
     }
 }
 

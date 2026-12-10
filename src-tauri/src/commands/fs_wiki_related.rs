@@ -112,14 +112,14 @@ pub(super) fn collect_related_pages(
     Ok(())
 }
 
-fn frontmatter_mentions_source(content: &str, file_name_lower: &str) -> bool {
-    let Some(rest) = content.strip_prefix("---\n") else {
+fn frontmatter_mentions_source_lower(content_lower: &str, file_name_lower: &str) -> bool {
+    let Some(rest) = content_lower.strip_prefix("---\n") else {
         return false;
     };
     let Some(fm_end_rel) = rest.find("\n---") else {
         return false;
     };
-    let frontmatter = &rest[..fm_end_rel].to_lowercase();
+    let frontmatter = &rest[..fm_end_rel];
     let mut in_sources_block = false;
     for line in frontmatter.split('\n') {
         if line.starts_with("sources:") {
@@ -145,7 +145,14 @@ fn frontmatter_mentions_source(content: &str, file_name_lower: &str) -> bool {
     false
 }
 
-fn parse_source_match_keys(source_name: &str) -> (String, String) {
+struct SourceMatchKeys {
+    file_name_lower: String,
+    file_stem_lower: String,
+    quoted_double: String,
+    quoted_single: String,
+}
+
+fn parse_source_match_keys(source_name: &str) -> SourceMatchKeys {
     let source_path = Path::new(source_name);
     let file_name = source_path
         .file_name()
@@ -165,27 +172,37 @@ fn parse_source_match_keys(source_name: &str) -> (String, String) {
     } else {
         file_stem.to_lowercase()
     };
-    (file_name_lower, file_stem_lower)
+    let quoted_double = format!("\"{}\"", file_name_lower);
+    let quoted_single = format!("'{}'", file_name_lower);
+    SourceMatchKeys {
+        file_name_lower,
+        file_stem_lower,
+        quoted_double,
+        quoted_single,
+    }
 }
 
 fn evaluate_related_markdown_file(
     path: &Path,
     fname: &str,
-    file_name_lower: &str,
-    file_stem_lower: &str,
+    keys: &SourceMatchKeys,
     report: &mut RelatedWikiPagesReport,
 ) {
     match fs::read_to_string(path) {
         Ok(content) => {
-            let content_lower = content.to_lowercase();
-            let sources_match = content_lower.contains(&format!("\"{}\"", file_name_lower))
-                || content_lower.contains(&format!("'{}'", file_name_lower));
             let is_in_sources_dir = path.components().any(|c| c.as_os_str() == "sources");
             let is_source_summary =
-                is_in_sources_dir && fname.to_lowercase().starts_with(file_stem_lower);
-            let frontmatter_match = frontmatter_mentions_source(&content, file_name_lower);
+                is_in_sources_dir && fname.to_lowercase().starts_with(&keys.file_stem_lower);
+            let matched = if is_source_summary {
+                true
+            } else {
+                let content_lower = content.to_lowercase();
+                content_lower.contains(&keys.quoted_double)
+                    || content_lower.contains(&keys.quoted_single)
+                    || frontmatter_mentions_source_lower(&content_lower, &keys.file_name_lower)
+            };
 
-            if sources_match || is_source_summary || frontmatter_match {
+            if matched {
                 // Normalize to forward slashes — matches build_tree /
                 // copy_directory so TS-side comparisons work on Windows.
                 report.pages.push(virtualize_project_storage_path(path));
@@ -204,6 +221,18 @@ fn evaluate_related_markdown_file(
 fn collect_related_pages_with_limits(
     dir: &Path,
     source_name: &str,
+    depth: usize,
+    max_depth: usize,
+    remaining: &mut usize,
+    report: &mut RelatedWikiPagesReport,
+) -> Result<(), String> {
+    let keys = parse_source_match_keys(source_name);
+    collect_related_pages_inner(dir, &keys, depth, max_depth, remaining, report)
+}
+
+fn collect_related_pages_inner(
+    dir: &Path,
+    keys: &SourceMatchKeys,
     depth: usize,
     max_depth: usize,
     remaining: &mut usize,
@@ -248,8 +277,6 @@ fn collect_related_pages_with_limits(
         }
     };
 
-    let (file_name_lower, file_stem_lower) = parse_source_match_keys(source_name);
-
     for entry_res in entries {
         let entry = match entry_res {
             Ok(e) => e,
@@ -284,18 +311,13 @@ fn collect_related_pages_with_limits(
                 continue;
             }
         };
-        if ft.is_symlink() || crate::agent_gate_policy::is_symlink_or_reparse_point(&path) {
+        // Rust 标准库在 Windows 上按 IsReparseTagNameSurrogate 实现 FileType::is_symlink()，
+        // 涵盖符号链接与目录联接 Junction，无需对每个条目再补一次 symlink_metadata 系统调用。
+        if ft.is_symlink() {
             continue;
         }
         if ft.is_dir() {
-            collect_related_pages_with_limits(
-                &path,
-                source_name,
-                depth + 1,
-                max_depth,
-                remaining,
-                report,
-            )?;
+            collect_related_pages_inner(&path, keys, depth + 1, max_depth, remaining, report)?;
         } else if ft.is_file() && path.extension().map(|e| e == "md").unwrap_or(false) {
             *remaining -= 1;
             let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -303,13 +325,7 @@ fn collect_related_pages_with_limits(
             if fname == "index.md" || fname == "log.md" || fname == "overview.md" {
                 continue;
             }
-            evaluate_related_markdown_file(
-                &path,
-                fname,
-                &file_name_lower,
-                &file_stem_lower,
-                report,
-            );
+            evaluate_related_markdown_file(&path, fname, keys, report);
         }
     }
     Ok(())

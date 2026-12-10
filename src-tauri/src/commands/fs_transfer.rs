@@ -27,8 +27,9 @@ use crate::commands::file_sync;
 use crate::panic_guard::run_guarded;
 
 use super::fs::{
-    assert_safe_fs_path, guard_write, lock_file_mutations, resolve_project_storage_path,
-    virtualize_project_storage_path, WriteMode,
+    assert_safe_fs_path, guard_write, lock_file_mutation_path, lock_file_mutations,
+    resolve_project_storage_path, virtualize_project_storage_path, FileMutationGuard,
+    PathMutationGuard, WriteMode,
 };
 #[cfg(not(windows))]
 use super::fs_atomic_batch::read_raw_optional;
@@ -69,15 +70,14 @@ fn is_hard_link_unsupported_error(err: &std::io::Error) -> bool {
 /// Core logic for `copy_file`, callable from both Tauri commands and Axum handlers.
 pub fn do_copy_file(source: &str, destination: &str, exclusive: bool) -> Result<(), String> {
     run_guarded("copy_file", || {
-        let _mutation = lock_file_mutations()?;
         let source = resolve_project_storage_path(source)?;
         let destination = resolve_project_storage_path(destination)?;
         let src = Path::new(&source);
         let dest = Path::new(&destination);
+        let _mutation = lock_file_mutation_path(dest)?;
         crate::fs_scope::assert_path(src, crate::fs_scope::Access::Read)?;
-        crate::fs_scope::assert_path(dest, crate::fs_scope::Access::Write)?;
         assert_safe_fs_path(src)?;
-        assert_safe_fs_path(dest)?;
+        // guard_write 内部已涵盖 fs_scope::assert_path(Write) + assert_safe_fs_path + write_authority。
         guard_write(dest, &destination, WriteMode::Atomic)?;
         if dest.file_name().is_none() {
             return Err(format!(
@@ -217,15 +217,14 @@ fn resolve_copy_dest_path(dest: &Path) -> Result<PathBuf, String> {
 /// Returns list of copied file paths (destination paths).
 pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>, String> {
     run_guarded("copy_directory", || {
-        let _mutation = lock_file_mutations()?;
         let source = resolve_project_storage_path(source)?;
         let destination = resolve_project_storage_path(destination)?;
         let src = Path::new(&source);
         let dest = Path::new(&destination);
         crate::fs_scope::assert_path(src, crate::fs_scope::Access::Read)?;
-        crate::fs_scope::assert_path(dest, crate::fs_scope::Access::Write)?;
         assert_safe_fs_path(src)?;
-        assert_safe_fs_path(dest)?;
+        // 顶层目标目录统一经 guard_write 校验（含 fs_scope Write + assert_safe_fs_path + write_authority）。
+        guard_write(dest, &destination, WriteMode::Atomic)?;
 
         let src_meta = fs::symlink_metadata(src)
             .map_err(|e| format!("Failed to inspect source '{}': {}", source, e))?;
@@ -263,16 +262,21 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
                     "Copy directory exceeded maximum depth ({MAX_COPY_DIR_DEPTH})"
                 ));
             }
-            let _ = check_target_not_symlink_or_reparse(src, "copy from")?;
-            let _ = check_target_not_symlink_or_reparse(dest, "copy into")?;
-            // 安全不变量（STD-003）：创建子目录前校验写作用域、符号链接与写权威。
-            guard_write(
-                dest,
-                &virtualize_project_storage_path(dest),
-                WriteMode::Atomic,
-            )?;
-            fs::create_dir_all(dest)
-                .map_err(|e| format!("Failed to create dir '{}': {}", dest.display(), e))?;
+            {
+                let _dir_mutation = lock_file_mutation_path(dest)?;
+                let _ = check_target_not_symlink_or_reparse(src, "copy from")?;
+                let _ = check_target_not_symlink_or_reparse(dest, "copy into")?;
+                // 安全不变量（STD-003）：创建子目录前校验写作用域、符号链接与写权威（depth==0 已在外层校验）。
+                if depth > 0 {
+                    guard_write(
+                        dest,
+                        &virtualize_project_storage_path(dest),
+                        WriteMode::Atomic,
+                    )?;
+                }
+                fs::create_dir_all(dest)
+                    .map_err(|e| format!("Failed to create dir '{}': {}", dest.display(), e))?;
+            }
 
             let entries = fs::read_dir(src)
                 .map_err(|e| format!("Failed to read dir '{}': {}", src.display(), e))?;
@@ -290,7 +294,8 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
                 let ft = entry
                     .file_type()
                     .map_err(|e| format!("Failed to inspect entry '{}': {}", path.display(), e))?;
-                if ft.is_symlink() || crate::agent_gate_policy::is_symlink_or_reparse_point(&path) {
+                // Rust 标准库在 Windows 上按 IsReparseTagNameSurrogate 实现 is_symlink()，涵盖 symlink 与 Junction。
+                if ft.is_symlink() {
                     continue;
                 }
 
@@ -307,15 +312,20 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
                     // 安全不变量（STD-003）：每个目标文件落盘前必须通过 guard_write，并经 StagedBytes + rename 原子替换。
                     let virtual_dest = virtualize_project_storage_path(&dest_path);
                     guard_write(&dest_path, &virtual_dest, WriteMode::Atomic)?;
+                    // 在写锁外读取源文件并写入暂存文件，仅在目标提交临界区持有单路径分片锁。
                     let mut input = fs::File::open(&path)
                         .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
                     let mut staged =
                         StagedBytes::prepare_from_reader(&dest_path, &mut input, None)?;
                     drop(input);
-                    staged.commit(&dest_path, |from, to| fs::rename(from, to))?;
-                    crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(
-                        &dest_path,
-                    ));
+                    {
+                        let _file_mutation = lock_file_mutation_path(&dest_path)?;
+                        let _ = check_target_not_symlink_or_reparse(&dest_path, "overwrite")?;
+                        staged.commit(&dest_path, |from, to| fs::rename(from, to))?;
+                        crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(
+                            &dest_path,
+                        ));
+                    }
                     files.push(virtual_dest);
                 }
             }
@@ -348,15 +358,26 @@ pub(super) fn check_target_not_symlink_or_reparse(
     }
 }
 
+#[allow(dead_code)]
+enum DeleteLockGuard {
+    Path(PathMutationGuard),
+    Global(FileMutationGuard),
+}
+
 pub(super) fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Result<(), String> {
     let mut last_err: Option<std::io::Error> = None;
     let mut was_dir = false;
     for attempt in 0..4 {
-        let mutation_guard = lock_file_mutations()?;
+        let peek_is_dir = fs::symlink_metadata(p).map(|m| m.is_dir()).unwrap_or(false);
+        let mut mutation_guard = if peek_is_dir {
+            DeleteLockGuard::Global(lock_file_mutations()?)
+        } else {
+            DeleteLockGuard::Path(lock_file_mutation_path(p)?)
+        };
         crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
         assert_safe_fs_path(p)?;
         file_sync::mark_app_write_path(p);
-        let is_dir = match check_target_not_symlink_or_reparse(p, "delete")? {
+        let mut is_dir = match check_target_not_symlink_or_reparse(p, "delete")? {
             Some(meta) => meta.is_dir(),
             None => {
                 if attempt > 0 {
@@ -371,6 +392,22 @@ pub(super) fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Res
                 ));
             }
         };
+        // 若探测到目标实际为目录但当前持有单路径锁，先释放路径锁再升级为全局屏障锁（避免死锁且保护子树删除）。
+        if is_dir && matches!(mutation_guard, DeleteLockGuard::Path(_)) {
+            drop(mutation_guard);
+            mutation_guard = DeleteLockGuard::Global(lock_file_mutations()?);
+            crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
+            assert_safe_fs_path(p)?;
+            file_sync::mark_app_write_path(p);
+            is_dir = match check_target_not_symlink_or_reparse(p, "delete")? {
+                Some(meta) => meta.is_dir(),
+                None => {
+                    file_sync::mark_app_write_path(p);
+                    crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(p));
+                    return Ok(());
+                }
+            };
+        }
         was_dir = is_dir;
         let result = if is_dir {
             fs::remove_dir_all(p)
@@ -426,9 +463,9 @@ pub fn do_delete_file(path: &str) -> Result<(), String> {
 /// Core logic for guarded rollback deletion (`delete_file` with `expected_content`).
 pub fn do_delete_file_if_unchanged(path: &str, expected: &str) -> Result<(), String> {
     run_guarded("delete_file_if_unchanged", || {
-        let _mutation = lock_file_mutations()?;
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        let _mutation = lock_file_mutation_path(p)?;
         crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
         assert_safe_fs_path(p)?;
         let key = physical_rollback_key(p);

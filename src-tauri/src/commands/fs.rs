@@ -1,10 +1,10 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
 // SPDX-License-Identifier: MIT
 
+use std::borrow::Cow;
 use std::fs;
 use std::io::{ErrorKind, Read};
-use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::path::{Path, PathBuf};
 
 use crate::commands::file_sync;
 use crate::panic_guard::run_guarded;
@@ -181,19 +181,28 @@ pub(crate) fn resolve_project_storage_path(path: &str) -> Result<String, String>
     resolve_project_storage_path_with_exists(path, |p| p.try_exists())
 }
 
+const KNOWLEDGE_SEGMENT_MID: &str = "/QM/";
+const LEGACY_KNOWLEDGE_SEGMENT_MID: &str = "/wiki/";
+const KNOWLEDGE_SEGMENT_TAIL: &str = "/QM";
+const LEGACY_KNOWLEDGE_SEGMENT_TAIL: &str = "/wiki";
+
 pub(super) fn virtualize_project_storage_path(path: &Path) -> String {
-    let normalized = path.to_string_lossy().replace('\\', "/");
-    if normalized.contains(&format!("/{KNOWLEDGE_DIR}/")) {
-        return normalized.replace(
-            &format!("/{KNOWLEDGE_DIR}/"),
-            &format!("/{LEGACY_KNOWLEDGE_DIR}/"),
-        );
+    let raw = path.to_string_lossy();
+    let normalized: Cow<'_, str> = if raw.contains('\\') {
+        Cow::Owned(raw.replace('\\', "/"))
+    } else {
+        raw
+    };
+    if normalized.contains(KNOWLEDGE_SEGMENT_MID) {
+        return normalized.replace(KNOWLEDGE_SEGMENT_MID, LEGACY_KNOWLEDGE_SEGMENT_MID);
     }
-    if normalized.ends_with(&format!("/{KNOWLEDGE_DIR}")) {
-        let prefix = normalized.trim_end_matches(&format!("/{KNOWLEDGE_DIR}"));
-        return format!("{prefix}/{LEGACY_KNOWLEDGE_DIR}");
+    if let Some(prefix) = normalized.strip_suffix(KNOWLEDGE_SEGMENT_TAIL) {
+        let mut out = String::with_capacity(prefix.len() + LEGACY_KNOWLEDGE_SEGMENT_TAIL.len());
+        out.push_str(prefix);
+        out.push_str(LEGACY_KNOWLEDGE_SEGMENT_TAIL);
+        return out;
     }
-    normalized
+    normalized.into_owned()
 }
 
 type TextExtractorFn = fn(&str) -> Result<String, String>;
@@ -218,8 +227,11 @@ fn lookup_text_extractor(ext: &str) -> Option<TextExtractorFn> {
 
 /// SEC-PATH-SSRF：校验目标路径及作用域内祖先链不包含符号链接或 Windows 名称代理重解析点。
 pub(crate) fn assert_safe_fs_path(path: &Path) -> Result<(), String> {
-    let active_root = crate::agent_gate::active_gate_project_root();
-    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(path, active_root.as_deref())
+    let active_root = crate::agent_gate::active_gate_project_root_cached();
+    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope_cached(
+        path,
+        active_root.as_ref(),
+    )
 }
 
 /// 仅供集成测试在无 `#[cfg(test)]` 编译条件下显式注册测试项目根，严禁暴露为 Tauri IPC 命令。
@@ -308,11 +320,10 @@ pub fn do_read_file(path: &str) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn read_file(path: String, exact_utf8: Option<bool>) -> Result<String, String> {
-    let p = path.clone();
     tauri::async_runtime::spawn_blocking(move || {
         if exact_utf8.unwrap_or(false) {
             run_guarded("read_file_exact_utf8", || {
-                let path = resolve_project_storage_path(&p)?;
+                let path = resolve_project_storage_path(&path)?;
                 let path_ref = Path::new(&path);
                 crate::fs_scope::assert_path(path_ref, crate::fs_scope::Access::Read)?;
                 assert_safe_fs_path(path_ref)?;
@@ -323,7 +334,7 @@ pub async fn read_file(path: String, exact_utf8: Option<bool>) -> Result<String,
                 })
             })
         } else {
-            do_read_file(&p)
+            do_read_file(&path)
         }
     })
     .await
@@ -361,8 +372,7 @@ pub fn do_preprocess_file(path: &str) -> Result<String, String> {
 /// Pre-process a file and cache the extracted text.
 #[tauri::command]
 pub async fn preprocess_file(path: String) -> Result<String, String> {
-    let p = path.clone();
-    tauri::async_runtime::spawn_blocking(move || do_preprocess_file(&p))
+    tauri::async_runtime::spawn_blocking(move || do_preprocess_file(&path))
         .await
         .map_err(|e| format!("preprocess_file blocking task join error: {e}"))?
 }
@@ -374,22 +384,25 @@ fn is_plain_text_ext(ext: &str) -> bool {
 fn read_plain_text_file(path: &str) -> Result<String, String> {
     let bytes =
         fs::read(path).map_err(|e| format!("Failed to read text file '{}': {}", path, e))?;
-    Ok(decode_plain_text_bytes(&bytes))
+    Ok(decode_plain_text_bytes(bytes))
 }
 
-fn decode_plain_text_bytes(bytes: &[u8]) -> String {
-    if let Some(stripped) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        if let Ok(text) = String::from_utf8(stripped.to_vec()) {
-            return text;
+fn decode_plain_text_bytes(bytes: Vec<u8>) -> String {
+    let has_utf8_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+    match String::from_utf8(bytes) {
+        Ok(mut text) => {
+            if has_utf8_bom {
+                // UTF-8 BOM 为合法 3 字节编码，原地去除避免二次堆分配。
+                text.drain(..3);
+            }
+            text
+        }
+        Err(err) => {
+            let bytes = err.into_bytes();
+            let (gbk_text, _, _) = encoding_rs::GBK.decode(&bytes);
+            gbk_text.into_owned()
         }
     }
-
-    if let Ok(text) = String::from_utf8(bytes.to_vec()) {
-        return text;
-    }
-
-    let (gbk_text, _, _) = encoding_rs::GBK.decode(bytes);
-    gbk_text.into_owned()
 }
 
 /// Compute the cache file path for an original file. The key embeds
@@ -449,16 +462,14 @@ fn write_cache(original: &Path, text: &str) -> Result<(), String> {
     fs::write(&cache_path, text).map_err(|e| format!("Failed to write cache: {}", e))
 }
 
-static FILE_MUTATION_LOCK: Mutex<()> = Mutex::new(());
-
-/// Serialize desktop and MCP file commits within this process.
-pub(crate) fn lock_file_mutations() -> Result<MutexGuard<'static, ()>, String> {
-    let guard = FILE_MUTATION_LOCK.lock().unwrap_or_else(|poisoned| {
-        log::error!("[fs] FILE_MUTATION_LOCK poisoned; recovering");
-        poisoned.into_inner()
-    });
-    Ok(guard)
-}
+#[path = "fs_mutation_lock.rs"]
+mod fs_mutation_lock;
+#[cfg(test)]
+use fs_mutation_lock::FILE_MUTATION_LOCK;
+pub(crate) use fs_mutation_lock::{
+    lock_file_mutation_path, lock_file_mutation_paths, lock_file_mutations, FileMutationGuard,
+    PathMutationGuard,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WriteMode {
@@ -492,9 +503,9 @@ pub(super) fn guard_write(p: &Path, raw_path: &str, mode: WriteMode) -> Result<(
 
 pub fn do_write_file(path: &str, contents: &str) -> Result<(), String> {
     run_guarded("write_file", || {
-        let _mutation = lock_file_mutations()?;
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        let _mutation = lock_file_mutation_path(p)?;
         guard_write(p, &path, WriteMode::Plain)?;
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent)
@@ -511,9 +522,7 @@ pub fn do_write_file(path: &str, contents: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn write_file(path: String, contents: String) -> Result<(), String> {
-    let p = path.clone();
-    let c = contents.clone();
-    tauri::async_runtime::spawn_blocking(move || do_write_file(&p, &c))
+    tauri::async_runtime::spawn_blocking(move || do_write_file(&path, &contents))
         .await
         .map_err(|e| format!("write_file blocking task join error: {e}"))?
 }
@@ -521,9 +530,9 @@ pub async fn write_file(path: String, contents: String) -> Result<(), String> {
 /// Core logic for `write_file_atomic`, callable from both Tauri commands and Axum handlers.
 pub fn do_write_file_atomic(path: &str, contents: &str) -> Result<(), String> {
     run_guarded("write_file_atomic", || {
-        let _mutation = lock_file_mutations()?;
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        let _mutation = lock_file_mutation_path(p)?;
         guard_write(p, &path, WriteMode::Atomic)?;
         if p.file_name().is_none() {
             return Err(format!("Atomic write target has no file name: '{path}'"));
@@ -541,9 +550,7 @@ pub fn do_write_file_atomic(path: &str, contents: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn write_file_atomic(path: String, contents: String) -> Result<(), String> {
-    let p = path.clone();
-    let c = contents.clone();
-    tauri::async_runtime::spawn_blocking(move || do_write_file_atomic(&p, &c))
+    tauri::async_runtime::spawn_blocking(move || do_write_file_atomic(&path, &contents))
         .await
         .map_err(|e| format!("write_file_atomic blocking task join error: {e}"))?
 }
@@ -615,10 +622,9 @@ pub async fn list_directory(
     path: String,
     max_depth: Option<usize>,
 ) -> Result<Vec<FileNode>, String> {
-    let p = path.clone();
     tauri::async_runtime::spawn_blocking(move || match max_depth {
-        None => do_list_directory(&p),
-        Some(depth) => do_list_directory_with_depth(&p, Some(depth)),
+        None => do_list_directory(&path),
+        Some(depth) => do_list_directory_with_depth(&path, Some(depth)),
     })
     .await
     .map_err(|e| format!("list_directory blocking task join error: {e}"))?
@@ -655,15 +661,14 @@ fn inspect_tree_entry(
     if entry.file_name().to_string_lossy().starts_with('.') {
         return Ok(None);
     }
-    let entry_path = entry.path();
-    // Single non-following symlink_metadata yields symlink/reparse check, is_dir, and mtime_ms
-    // in one syscall instead of file_type + is_symlink_or_reparse_point + metadata.
-    let meta = match fs::symlink_metadata(&entry_path) {
-        Ok(meta) => meta,
+    // 优先使用 entry.file_type()（Windows 复用 WIN32_FIND_DATAW，Unix 复用 d_type，零额外 syscall）：
+    // Rust 标准库在 Windows 上按 IsReparseTagNameSurrogate 实现 is_symlink()，同时拦截符号链接与目录联接 Junction。
+    let ft = match entry.file_type() {
+        Ok(ft) => ft,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             log::warn!(
                 "[fs::list_directory] skipped vanished path '{}': {}",
-                entry_path.display(),
+                entry.path().display(),
                 e
             );
             return Ok(None);
@@ -671,12 +676,47 @@ fn inspect_tree_entry(
         Err(e) => {
             log::warn!(
                 "[fs::list_directory] failed to stat entry '{}': {}",
-                entry_path.display(),
+                entry.path().display(),
                 e
             );
             return Err(format!(
                 "Failed to stat directory entry '{}': {}",
-                entry_path.display(),
+                entry.path().display(),
+                e
+            ));
+        }
+    };
+    if ft.is_symlink() {
+        log::warn!(
+            "[fs::list_directory] skipped symlink/reparse point entry '{}'",
+            entry.path().display()
+        );
+        return Ok(None);
+    }
+    // 目录不需要 mtime_ms，直接返回避免对目录再发一次 symlink_metadata 系统调用。
+    if ft.is_dir() {
+        return Ok(Some((entry, true, None)));
+    }
+    // 普通文件调用 entry.metadata()（不跟随链接；Windows 上直接读取 WIN32_FIND_DATAW，零额外 syscall）。
+    let meta = match entry.metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            log::warn!(
+                "[fs::list_directory] skipped vanished path '{}': {}",
+                entry.path().display(),
+                e
+            );
+            return Ok(None);
+        }
+        Err(e) => {
+            log::warn!(
+                "[fs::list_directory] failed to stat entry '{}': {}",
+                entry.path().display(),
+                e
+            );
+            return Err(format!(
+                "Failed to stat directory entry '{}': {}",
+                entry.path().display(),
                 e
             ));
         }
@@ -684,7 +724,7 @@ fn inspect_tree_entry(
     if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
         log::warn!(
             "[fs::list_directory] skipped symlink/reparse point entry '{}'",
-            entry_path.display()
+            entry.path().display()
         );
         return Ok(None);
     }
@@ -779,29 +819,24 @@ pub async fn copy_file(
     destination: String,
     exclusive: Option<bool>,
 ) -> Result<(), String> {
-    let s = source.clone();
-    let d = destination.clone();
     let ex = exclusive.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || do_copy_file(&s, &d, ex))
+    tauri::async_runtime::spawn_blocking(move || do_copy_file(&source, &destination, ex))
         .await
         .map_err(|e| format!("copy_file blocking task join error: {e}"))?
 }
 
 #[tauri::command]
 pub async fn copy_directory(source: String, destination: String) -> Result<Vec<String>, String> {
-    let s = source.clone();
-    let d = destination.clone();
-    tauri::async_runtime::spawn_blocking(move || do_copy_directory(&s, &d))
+    tauri::async_runtime::spawn_blocking(move || do_copy_directory(&source, &destination))
         .await
         .map_err(|e| format!("copy_directory blocking task join error: {e}"))?
 }
 
 #[tauri::command]
 pub async fn delete_file(path: String, expected_content: Option<String>) -> Result<(), String> {
-    let p = path.clone();
     tauri::async_runtime::spawn_blocking(move || match expected_content {
-        None => do_delete_file(&p),
-        Some(expected) => do_delete_file_if_unchanged(&p, &expected),
+        None => do_delete_file(&path),
+        Some(expected) => do_delete_file_if_unchanged(&path, &expected),
     })
     .await
     .map_err(|e| format!("delete_file blocking task join error: {e}"))?
@@ -814,11 +849,11 @@ pub async fn find_related_wiki_pages(
     project_path: String,
     source_name: String,
 ) -> Result<Vec<String>, String> {
-    let pp = project_path.clone();
-    let sn = source_name.clone();
-    tauri::async_runtime::spawn_blocking(move || do_find_related_wiki_pages(&pp, &sn))
-        .await
-        .map_err(|e| format!("find_related_wiki_pages blocking task join error: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        do_find_related_wiki_pages(&project_path, &source_name)
+    })
+    .await
+    .map_err(|e| format!("find_related_wiki_pages blocking task join error: {e}"))?
 }
 
 /// Core logic for `create_directory`, callable from both Tauri commands and Axum handlers.
@@ -836,8 +871,7 @@ pub fn do_create_directory(path: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn create_directory(path: String) -> Result<(), String> {
-    let p = path.clone();
-    tauri::async_runtime::spawn_blocking(move || do_create_directory(&p))
+    tauri::async_runtime::spawn_blocking(move || do_create_directory(&path))
         .await
         .map_err(|e| format!("create_directory blocking task join error: {e}"))?
 }
@@ -926,8 +960,7 @@ pub fn do_read_file_as_base64(path: &str) -> Result<FileBase64, String> {
 
 #[tauri::command]
 pub async fn read_file_as_base64(path: String) -> Result<FileBase64, String> {
-    let p = path.clone();
-    tauri::async_runtime::spawn_blocking(move || do_read_file_as_base64(&p))
+    tauri::async_runtime::spawn_blocking(move || do_read_file_as_base64(&path))
         .await
         .map_err(|e| format!("read_file_as_base64 blocking task join error: {e}"))?
 }
@@ -948,8 +981,7 @@ pub fn do_file_exists(path: &str) -> Result<bool, String> {
 
 #[tauri::command]
 pub async fn file_exists(path: String) -> Result<bool, String> {
-    let p = path.clone();
-    tauri::async_runtime::spawn_blocking(move || do_file_exists(&p))
+    tauri::async_runtime::spawn_blocking(move || do_file_exists(&path))
         .await
         .map_err(|e| format!("file_exists blocking task join error: {e}"))?
 }
@@ -978,8 +1010,7 @@ pub fn do_path_is_directory(path: &str) -> Result<bool, String> {
 
 #[tauri::command]
 pub async fn path_is_directory(path: String) -> Result<bool, String> {
-    let p = path.clone();
-    tauri::async_runtime::spawn_blocking(move || do_path_is_directory(&p))
+    tauri::async_runtime::spawn_blocking(move || do_path_is_directory(&path))
         .await
         .map_err(|e| format!("path_is_directory blocking task join error: {e}"))?
 }
@@ -1006,8 +1037,7 @@ pub fn do_get_file_modified_time(path: &str) -> Result<u64, String> {
 
 #[tauri::command]
 pub async fn get_file_modified_time(path: String) -> Result<u64, String> {
-    let p = path.clone();
-    tauri::async_runtime::spawn_blocking(move || do_get_file_modified_time(&p))
+    tauri::async_runtime::spawn_blocking(move || do_get_file_modified_time(&path))
         .await
         .map_err(|e| format!("get_file_modified_time blocking task join error: {e}"))?
 }
@@ -1027,8 +1057,7 @@ pub fn do_get_file_size(path: &str) -> Result<u64, String> {
 
 #[tauri::command]
 pub async fn get_file_size(path: String) -> Result<u64, String> {
-    let p = path.clone();
-    tauri::async_runtime::spawn_blocking(move || do_get_file_size(&p))
+    tauri::async_runtime::spawn_blocking(move || do_get_file_size(&path))
         .await
         .map_err(|e| format!("get_file_size blocking task join error: {e}"))?
 }
@@ -1062,8 +1091,7 @@ pub fn do_get_file_md5(path: &str) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn get_file_md5(path: String) -> Result<String, String> {
-    let p = path.clone();
-    tauri::async_runtime::spawn_blocking(move || do_get_file_md5(&p))
+    tauri::async_runtime::spawn_blocking(move || do_get_file_md5(&path))
         .await
         .map_err(|e| format!("get_file_md5 blocking task join error: {e}"))?
 }
@@ -1104,7 +1132,6 @@ mod tests {
     use super::super::fs_wiki_related::*;
     use super::*;
     use std::io::Write;
-    use std::path::PathBuf;
 
     /// SEC-005 纵深防御：段级卫生守卫拒绝 NUL/控制字节/`..`/Windows 非法字符/保留名
     #[test]
@@ -1228,7 +1255,7 @@ mod tests {
     #[test]
     fn decode_plain_text_bytes_supports_gbk_chinese_novel_text() {
         let (bytes, _, _) = encoding_rs::GBK.encode("第1章 税银案\n许七安醒来。");
-        let decoded = decode_plain_text_bytes(bytes.as_ref());
+        let decoded = decode_plain_text_bytes(bytes.into_owned());
 
         assert!(decoded.contains("第1章 税银案"));
         assert!(decoded.contains("许七安醒来"));
@@ -3700,16 +3727,16 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[test]
-    fn get_executable_dir_and_resource_dir_reject_when_app_locked() {
-        let _locked = crate::app_lock::TestLockedAppGuard::locked_sync();
-        let exe_err = get_executable_dir().unwrap_err();
+    #[tokio::test]
+    async fn get_executable_dir_and_resource_dir_reject_when_app_locked() {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let exe_err = get_executable_dir().await.unwrap_err();
         assert!(exe_err.contains("[app_lock]"), "{exe_err}");
-        let res_err = get_resource_dir().unwrap_err();
+        let res_err = get_resource_dir().await.unwrap_err();
         assert!(res_err.contains("[app_lock]"), "{res_err}");
 
         crate::app_lock::__set_unlocked_for_test(true);
-        assert!(get_executable_dir().is_ok());
+        assert!(get_executable_dir().await.is_ok());
     }
 
     #[test]
@@ -3882,11 +3909,12 @@ pub fn do_get_executable_dir() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn get_executable_dir() -> Result<String, String> {
-    run_guarded("get_executable_dir", || {
-        crate::app_lock::require_unlocked()?;
+pub async fn get_executable_dir() -> Result<String, String> {
+    crate::panic_guard::run_guarded_async("get_executable_dir", async move {
+        crate::app_lock::require_unlocked_async().await?;
         do_get_executable_dir()
     })
+    .await
 }
 
 /// Core logic for `get_resource_dir`, callable from both Tauri commands and Axum handlers.
@@ -3901,9 +3929,10 @@ pub fn do_get_resource_dir() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn get_resource_dir() -> Result<String, String> {
-    run_guarded("get_resource_dir", || {
-        crate::app_lock::require_unlocked()?;
+pub async fn get_resource_dir() -> Result<String, String> {
+    crate::panic_guard::run_guarded_async("get_resource_dir", async move {
+        crate::app_lock::require_unlocked_async().await?;
         do_get_resource_dir()
     })
+    .await
 }

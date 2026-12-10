@@ -6,15 +6,16 @@
 //! 同一目标指纹在窗口内重复触发即熔断停机，只有人工 `ResumeAfterHalt` 能解除。
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
 // M9-2：目标策略纯层已剥离至 `agent_gate_policy.rs`——file_sync_watch 模式：新文件 + 原文件回引，外部 import 面零变化。
 pub(crate) use crate::agent_gate_policy::{
-    append_audit, audit_dir_path, effective_decision, fingerprint, halt_path, is_audit_surface,
-    normalize_target, outcome, protected_prefix, relative_to_root,
+    append_audit, append_audit_batch, audit_dir_path, effective_decision, fingerprint, halt_path,
+    is_audit_surface, normalize_target, outcome, protected_prefix, relative_to_root,
 };
 pub use crate::agent_gate_policy::{
     classify_rebuild_class, hit_criteria, is_destructive_op, is_protected_target, now_ms,
@@ -273,14 +274,49 @@ impl GateState {
     }
 }
 
+/// 活动项目根路径缓存（原始路径 + 去 `\\?\` 规范化路径），与 `GATE` 锁分离，消除高频读路径争抢。
+#[derive(Debug, Clone)]
+pub(crate) struct ActiveRootCache {
+    pub(crate) raw: Arc<PathBuf>,
+    pub(crate) stripped_canon: Arc<PathBuf>,
+    pub(crate) canon_resolved: bool,
+}
+
 static GATE: OnceLock<Mutex<GateState>> = OnceLock::new();
+static ACTIVE_ROOT: RwLock<Option<ActiveRootCache>> = RwLock::new(None);
+/// 内存熔断态快速只读提示；仅在 `GATE` 锁内更新，用于避免已熔断时重复读盘。
+static HALTED_HINT: AtomicBool = AtomicBool::new(false);
+/// 熔断态/切根单调代次；用于锁外 `gate-halt.json` 读/写与内存态一致性校验。
+static HALT_EPOCH: AtomicU64 = AtomicU64::new(0);
+/// 仅串行化 `gate-halt.json` 磁盘写/删，绝不与 `GATE` 锁嵌套持有。
+static HALT_FILE_IO_LOCK: Mutex<()> = Mutex::new(());
 
 fn state() -> &'static Mutex<GateState> {
     GATE.get_or_init(|| Mutex::new(GateState::empty()))
 }
 
+fn build_active_root_cache(dir: &Path) -> ActiveRootCache {
+    let raw = Arc::new(dir.to_path_buf());
+    let normalized = crate::agent_gate_policy::strip_trailing_entry_traversal(dir);
+    let (canon, canon_resolved) = match std::fs::canonicalize(&normalized) {
+        Ok(path) => (path, true),
+        Err(_) => (normalized, false),
+    };
+    let stripped = crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&canon);
+    let stripped_canon = Arc::new(crate::agent_gate_policy::strip_trailing_entry_traversal(
+        &stripped,
+    ));
+    ActiveRootCache {
+        raw,
+        stripped_canon,
+        canon_resolved,
+    }
+}
+
 /// 项目根；审计与熔断标记都相对于它落盘（由项目创建/打开入口绑定）。
 pub fn set_gate_project_root(dir: PathBuf) {
+    let cache = build_active_root_cache(&dir);
+    let disk_halt = read_halt_from_disk(&dir);
     let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
     if g.root.as_deref() != Some(dir.as_path()) {
         g.root = Some(dir);
@@ -290,62 +326,119 @@ pub fn set_gate_project_root(dir: PathBuf) {
         g.events.clear();
         g.timed_out.clear();
         g.rollback_tickets.clear();
+        HALT_EPOCH.fetch_add(1, Ordering::AcqRel);
     }
-    hydrate_halt_from_disk(&mut g);
+    if g.halt.is_none() {
+        g.halt = disk_halt;
+    }
+    HALTED_HINT.store(g.halt.is_some(), Ordering::Release);
+    let mut active = ACTIVE_ROOT.write().unwrap_or_else(|e| e.into_inner());
+    *active = Some(cache);
 }
 
-/// 返回当前绑定到 `agent_gate` 的活动项目根路径（只读快照）。
+/// 返回当前绑定到 `agent_gate` 的活动项目根路径缓存（`RwLock` 读路径，不争抢 `GATE` Mutex）。
+pub(crate) fn active_gate_project_root_cached() -> Option<ActiveRootCache> {
+    ACTIVE_ROOT
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// 返回当前绑定到 `agent_gate` 的活动项目根路径（只读快照，不争抢 `GATE` Mutex）。
 pub(crate) fn active_gate_project_root() -> Option<PathBuf> {
-    let g = state().lock().unwrap_or_else(|e| e.into_inner());
-    g.root.clone()
+    ACTIVE_ROOT
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|cache| cache.raw.as_ref().clone())
 }
 
-fn hydrate_halt_from_disk(g: &mut GateState) {
-    if g.halt.is_some() {
-        return;
-    }
-    let Some(root) = g.root.clone() else { return };
-    let path = halt_path(&root);
+fn read_halt_from_disk(root: &Path) -> Option<HaltRecord> {
+    let path = halt_path(root);
     let raw = match std::fs::read_to_string(&path) {
         Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => {
             log::error!(
                 "[agent_gate] failed to read gate-halt.json at {} (fail-closed halt): {e}",
                 path.display()
             );
-            g.halt = Some(HaltRecord {
+            return Some(HaltRecord {
                 fingerprint: "halt-file-unreadable".to_string(),
                 request_id: "halt-disk-corrupt".to_string(),
                 count: LOOP_THRESHOLD,
                 ts: 0,
                 reason: format!("gate-halt.json unreadable (fail-closed): {e}"),
             });
-            return;
         }
     };
     match serde_json::from_str::<HaltRecord>(raw.trim()) {
-        Ok(rec) => {
-            g.halt = Some(rec);
-        }
+        Ok(rec) => Some(rec),
         Err(e) => {
             log::error!(
                 "[agent_gate] corrupt gate-halt.json at {} (fail-closed halt): {e}",
                 path.display()
             );
-            g.halt = Some(HaltRecord {
+            Some(HaltRecord {
                 fingerprint: "halt-file-corrupt".to_string(),
                 request_id: "halt-disk-corrupt".to_string(),
                 count: LOOP_THRESHOLD,
                 ts: 0,
                 reason: format!("gate-halt.json corrupt JSON (fail-closed): {e}"),
-            });
+            })
         }
     }
 }
 
-/// 记录一次同指纹调用；窗口内达到阈值即熔断并落盘标记。
-fn record_event(g: &mut GateState, key: &str, now: u64) -> bool {
+fn probe_disk_halt_outside_lock() -> Option<(PathBuf, u64, Option<HaltRecord>)> {
+    if HALTED_HINT.load(Ordering::Acquire) {
+        return None;
+    }
+    let epoch = HALT_EPOCH.load(Ordering::Acquire);
+    let root = active_gate_project_root()?;
+    let rec = read_halt_from_disk(&root);
+    Some((root, epoch, rec))
+}
+
+fn apply_disk_halt_probe(g: &mut GateState, probe: Option<(PathBuf, u64, Option<HaltRecord>)>) {
+    if g.halt.is_some() {
+        return;
+    }
+    let Some((probed_root, probed_epoch, Some(rec))) = probe else {
+        return;
+    };
+    if g.root.as_deref() == Some(probed_root.as_path())
+        && HALT_EPOCH.load(Ordering::Acquire) == probed_epoch
+    {
+        g.halt = Some(rec);
+        HALTED_HINT.store(true, Ordering::Release);
+    }
+}
+
+fn persist_halt_to_disk(root: &Path, rec: &HaltRecord, expected_epoch: u64) {
+    let _io_guard = HALT_FILE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if HALT_EPOCH.load(Ordering::Acquire) != expected_epoch {
+        return;
+    }
+    if let Err(e) = std::fs::create_dir_all(audit_dir_path(root)) {
+        log::error!("[agent_gate] failed to create audit dir for halt file: {e}");
+    } else if let Ok(body) = serde_json::to_string(rec) {
+        let target = halt_path(root);
+        if let Err(e) = crate::commands::fs::write_atomic_physical_bytes(&target, body.as_bytes()) {
+            log::error!(
+                "[agent_gate] failed to atomically persist gate-halt.json at {}: {e}",
+                target.display()
+            );
+        }
+    }
+}
+
+/// 记录一次同指纹调用；窗口内达到阈值即更新内存熔断态，并返回待锁外落盘的熔断载荷。
+fn record_event(
+    g: &mut GateState,
+    key: &str,
+    now: u64,
+) -> Option<(Option<PathBuf>, HaltRecord, u64)> {
     g.events
         .retain(|(_, ts)| now.saturating_sub(*ts) <= LOOP_WINDOW_MS);
     g.events.push((key.to_string(), now));
@@ -363,62 +456,64 @@ fn record_event(g: &mut GateState, key: &str, now: u64) -> bool {
                 count, LOOP_WINDOW_MS
             ),
         };
-        if let Some(root) = g.root.clone() {
-            if let Err(e) = std::fs::create_dir_all(audit_dir_path(&root)) {
-                log::error!("[agent_gate] failed to create audit dir for halt file: {e}");
-            } else if let Ok(body) = serde_json::to_string(&rec) {
-                let target = halt_path(&root);
-                if let Err(e) =
-                    crate::commands::fs::write_atomic_physical_bytes(&target, body.as_bytes())
-                {
-                    log::error!(
-                        "[agent_gate] failed to atomically persist gate-halt.json at {}: {e}",
-                        target.display()
-                    );
-                }
-            }
+        let epoch = HALT_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+        g.halt = Some(rec.clone());
+        HALTED_HINT.store(true, Ordering::Release);
+        return Some((g.root.clone(), rec, epoch));
+    }
+    None
+}
+
+/// C13 循环检测入口；返回是否已处于熔断态。
+pub fn detect_tool_loop(key: &str, now_ms: u64) -> bool {
+    let persist = {
+        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        if g.halt.is_some() {
+            return true;
         }
-        g.halt = Some(rec);
+        record_event(&mut g, key, now_ms)
+    };
+    if let Some((root, rec, epoch)) = persist {
+        if let Some(root) = root {
+            persist_halt_to_disk(&root, &rec, epoch);
+        }
         return true;
     }
     false
 }
 
-/// C13 循环检测入口；返回是否已处于熔断态。
-pub fn detect_tool_loop(key: &str, now_ms: u64) -> bool {
-    let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-    if g.halt.is_some() {
-        return true;
-    }
-    record_event(&mut g, key, now_ms)
-}
-
-fn audit(
-    g: &GateState,
+fn build_audit_record(
     op: &str,
     target: &str,
     class: RebuildClass,
     hits: &[String],
     decision: Decision,
     actor: GateActor,
-) {
-    append_audit(
-        g.root.as_deref(),
-        &GateAuditRecord {
-            ts: now_ms(),
-            op: op.to_string(),
-            target: target.to_string(),
-            class,
-            hit_criteria: hits.to_vec(),
-            decision,
-            actor,
-        },
-    );
+) -> GateAuditRecord {
+    GateAuditRecord {
+        ts: now_ms(),
+        op: op.to_string(),
+        target: target.to_string(),
+        class,
+        hit_criteria: hits.to_vec(),
+        decision,
+        actor,
+    }
 }
 
 /// 到期未响应的请求一律判为拒绝；返回本次被拒的请求 id。
 pub fn sweep_timeouts_impl(now: u64) -> Vec<String> {
-    let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+    let (root, expired, audits) = {
+        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut audits = Vec::new();
+        let expired = sweep_timeouts(&mut g, now, &mut audits);
+        (g.root.clone(), expired, audits)
+    };
+    append_audit_batch(root.as_deref(), &audits);
+    expired
+}
+
+fn sweep_timeouts(g: &mut GateState, now: u64, audits: &mut Vec<GateAuditRecord>) -> Vec<String> {
     let expired: Vec<String> = g
         .pending
         .iter()
@@ -427,171 +522,154 @@ pub fn sweep_timeouts_impl(now: u64) -> Vec<String> {
         .collect();
     for id in &expired {
         if let Some(p) = g.pending.remove(id) {
-            audit(
-                &g,
+            audits.push(build_audit_record(
                 &p.op,
                 &p.target,
                 p.class,
                 &p.hit_criteria,
                 Decision::Denied,
                 p.actor,
-            );
+            ));
             g.timed_out.push(p.request_id);
         }
     }
     expired
 }
 
-fn sweep_timeouts(g: &mut GateState, now: u64) {
-    let expired: Vec<String> = g
-        .pending
-        .iter()
-        .filter(|(_, p)| p.deadline_ms <= now)
-        .map(|(id, _)| id.clone())
-        .collect();
-    for id in &expired {
-        if let Some(p) = g.pending.remove(id) {
-            audit(
-                g,
-                &p.op,
-                &p.target,
-                p.class,
-                &p.hit_criteria,
-                Decision::Denied,
-                p.actor,
-            );
-            g.timed_out.push(p.request_id);
-        }
-    }
-}
+type HaltPersistTask = (PathBuf, HaltRecord, u64);
 
-/// 唯一强制拦截入口；调用方必须在真实副作用之前检查 [`GateOutcome::may_proceed`]。
-pub fn gate_authorize(op: &str, target: &str, actor: GateActor) -> GateOutcome {
-    let now = now_ms();
-    let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-    hydrate_halt_from_disk(&mut g);
-    sweep_timeouts(&mut g, now);
-
-    let root = g.root.clone();
-    let effective = relative_to_root(root.as_deref(), target);
+fn evaluate_gate_locked(
+    g: &mut GateState,
+    op: &str,
+    target: &str,
+    actor: GateActor,
+    now: u64,
+) -> (GateAuditRecord, Option<HaltPersistTask>, GateOutcome) {
+    let effective = relative_to_root(g.root.as_deref(), target);
     let hits = hit_criteria(op, &effective, actor);
     let class = classify_rebuild_class(&effective);
     let key = fingerprint(op, &effective);
 
     // 熔断态优先级最高：必须人工解除，不因重复调用或进程重启而恢复。
-    if let Some(halt) = g.halt.clone() {
-        audit(&g, op, target, class, &hits, Decision::Denied, actor);
-        return outcome(
+    let (decision, request_id, reason, halt_persist) = if let Some(halt) = g.halt.clone() {
+        (
             Decision::Denied,
-            class,
-            hits,
             Some(halt.request_id),
             "loop halted; waiting for human ResumeAfterHalt",
-        );
-    }
-
-    if protected_prefix(&effective) && is_destructive_op(op) {
-        audit(&g, op, target, class, &hits, Decision::Denied, actor);
-        return outcome(
+            None,
+        )
+    } else if protected_prefix(&effective) && is_destructive_op(op) {
+        (
             Decision::Denied,
-            class,
-            hits,
             None,
             "target is a protected truth surface; not bypassable",
-        );
-    }
-
-    if is_audit_surface(&effective) && actor != GateActor::User {
-        audit(&g, op, target, class, &hits, Decision::Denied, actor);
-        return outcome(
+            None,
+        )
+    } else if is_audit_surface(&effective) && actor != GateActor::User {
+        (
             Decision::Denied,
-            class,
-            hits,
             None,
             "audit surface cannot be modified by non-human actors",
-        );
-    }
-
-    // 非破坏性操作不进门裁决面，也不参与循环计数（否则正常写入会被误判为循环）。
-    // **例外**：非人类主体写受保护区——真源面绝不允许被 Agent/CLI/External 静默写入，
-    // 这类请求必须落到人工确认（见 `effective_decision`），并参与循环计数。
-    let protected_needs_human = protected_prefix(&effective) && actor != GateActor::User;
-    if !is_destructive_op(op) && !protected_needs_human {
-        audit(&g, op, target, class, &hits, Decision::Allowed, actor);
-        return outcome(
-            Decision::Allowed,
-            class,
-            hits,
             None,
-            "op is not destructive; gate not engaged",
-        );
-    }
-
-    // 人工已授权的重试**不**计入循环信号（必须在计数之前判定）。
-    //
-    // 否则「多文件批量逐个确认」会被熔断误伤：每次重试都会从第一个文件重新探测，
-    // 于是第一个文件的指纹在第 3 次重试时达阈 → 整个批永久拒绝（而人刚刚逐个确认过）。
-    // 循环计数的语义是「**未获授权**的反复尝试」，不是「已授权后的重试」。
-    if let Some(exp) = g.grants.get(&key).copied() {
-        if exp > now {
-            audit(&g, op, target, class, &hits, Decision::Allowed, actor);
-            return outcome(
+        )
+    } else {
+        // 非破坏性操作不进门裁决面，也不参与循环计数（否则正常写入会被误判为循环）。
+        // **例外**：非人类主体写受保护区——真源面绝不允许被 Agent/CLI/External 静默写入，
+        // 这类请求必须落到人工确认（见 `effective_decision`），并参与循环计数。
+        let protected_needs_human = protected_prefix(&effective) && actor != GateActor::User;
+        if !is_destructive_op(op) && !protected_needs_human {
+            (
                 Decision::Allowed,
-                class,
-                hits,
                 None,
-                "allowed by an unexpired human grant",
-            );
+                "op is not destructive; gate not engaged",
+                None,
+            )
+        } else {
+            // 人工已授权的重试**不**计入循环信号（必须在计数之前判定）。
+            let granted = match g.grants.get(&key).copied() {
+                Some(exp) if exp > now => true,
+                Some(_) => {
+                    g.grants.remove(&key);
+                    false
+                }
+                None => false,
+            };
+            if granted {
+                (
+                    Decision::Allowed,
+                    None,
+                    "allowed by an unexpired human grant",
+                    None,
+                )
+            } else if let Some((halt_root, halt_rec, halt_epoch)) = record_event(g, &key, now) {
+                let request_id = halt_rec.request_id.clone();
+                (
+                    Decision::Denied,
+                    Some(request_id),
+                    "loop threshold reached; halted",
+                    halt_root.map(|r| (r, halt_rec, halt_epoch)),
+                )
+            } else {
+                let (decision, reason) = effective_decision(op, &effective, class, actor);
+                let request_id = if decision == Decision::RequireConfirm {
+                    let id = format!("gate-{}-{}", now, g.counter);
+                    g.counter += 1;
+                    g.pending.insert(
+                        id.clone(),
+                        PendingGate {
+                            request_id: id.clone(),
+                            op: op.to_string(),
+                            target: effective.clone(),
+                            class,
+                            hit_criteria: hits.clone(),
+                            actor,
+                            created_at_ms: now,
+                            deadline_ms: now + GATE_TIMEOUT_MS,
+                            diff_summary: format!(
+                                "{} -> {} ({}, criteria: {})",
+                                op,
+                                normalize_target(target),
+                                class.as_str(),
+                                hits.join(",")
+                            ),
+                        },
+                    );
+                    Some(id)
+                } else {
+                    None
+                };
+                (decision, request_id, reason, None)
+            }
         }
-        g.grants.remove(&key);
-    }
+    };
 
-    if record_event(&mut g, &key, now) {
-        let request_id = g
-            .halt
-            .as_ref()
-            .map(|h| h.request_id.clone())
-            .unwrap_or_default();
-        audit(&g, op, target, class, &hits, Decision::Denied, actor);
-        return outcome(
-            Decision::Denied,
-            class,
-            hits,
-            Some(request_id),
-            "loop threshold reached; halted",
-        );
-    }
+    let audit = build_audit_record(op, target, class, &hits, decision, actor);
+    (
+        audit,
+        halt_persist,
+        outcome(decision, class, hits, request_id, reason),
+    )
+}
 
-    let (decision, reason) = effective_decision(op, &effective, class, actor);
-    if decision == Decision::RequireConfirm {
-        let request_id = format!("gate-{}-{}", now, g.counter);
-        g.counter += 1;
-        g.pending.insert(
-            request_id.clone(),
-            PendingGate {
-                request_id: request_id.clone(),
-                op: op.to_string(),
-                target: effective.clone(),
-                class,
-                hit_criteria: hits.clone(),
-                actor,
-                created_at_ms: now,
-                deadline_ms: now + GATE_TIMEOUT_MS,
-                diff_summary: format!(
-                    "{} -> {} ({}, criteria: {})",
-                    op,
-                    normalize_target(target),
-                    class.as_str(),
-                    hits.join(",")
-                ),
-            },
-        );
-        audit(&g, op, target, class, &hits, decision, actor);
-        return outcome(decision, class, hits, Some(request_id), reason);
+/// 唯一强制拦截入口；调用方必须在真实副作用之前检查 [`GateOutcome::may_proceed`]。
+pub fn gate_authorize(op: &str, target: &str, actor: GateActor) -> GateOutcome {
+    let now = now_ms();
+    let disk_probe = probe_disk_halt_outside_lock();
+    let (root, audits, halt_persist, result) = {
+        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        apply_disk_halt_probe(&mut g, disk_probe);
+        let mut audits = Vec::new();
+        let _ = sweep_timeouts(&mut g, now, &mut audits);
+        let root = g.root.clone();
+        let (audit, halt_persist, result) = evaluate_gate_locked(&mut g, op, target, actor, now);
+        audits.push(audit);
+        (root, audits, halt_persist, result)
+    };
+    if let Some((halt_root, halt_rec, halt_epoch)) = halt_persist {
+        persist_halt_to_disk(&halt_root, &halt_rec, halt_epoch);
     }
-
-    audit(&g, op, target, class, &hits, decision, actor);
-    outcome(decision, class, hits, None, reason)
+    append_audit_batch(root.as_deref(), &audits);
+    result
 }
 
 fn ct_eq_sha256(a: &[u8; 32], b: &[u8; 32]) -> bool {
@@ -645,10 +723,12 @@ pub(crate) fn gate_authorize_rollback_delete(
     expected_sha256: &[u8; 32],
 ) -> GateOutcome {
     let now = now_ms();
-    {
+    let disk_probe = probe_disk_halt_outside_lock();
+    let (root, audits, early_outcome) = {
         let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-        hydrate_halt_from_disk(&mut g);
-        sweep_timeouts(&mut g, now);
+        apply_disk_halt_probe(&mut g, disk_probe);
+        let mut audits = Vec::new();
+        let _ = sweep_timeouts(&mut g, now, &mut audits);
         g.rollback_tickets.retain(|_, t| t.expires_at_ms > now);
 
         let root = g.root.clone();
@@ -658,83 +738,113 @@ pub(crate) fn gate_authorize_rollback_delete(
         // 熔断态优先级最高：即使持有效回滚凭据也必须硬拒。
         if let Some(halt) = g.halt.clone() {
             let hits = hit_criteria("deleteFile", &effective, GateActor::Agent);
-            audit(
-                &g,
+            audits.push(build_audit_record(
                 "deleteFile",
                 target,
                 class,
                 &hits,
                 Decision::Denied,
                 GateActor::Agent,
-            );
-            return outcome(
-                Decision::Denied,
-                class,
-                hits,
-                Some(halt.request_id),
-                "loop halted; waiting for human ResumeAfterHalt",
-            );
-        }
-
-        if let Some(ticket) = g.rollback_tickets.get(canonical_key) {
+            ));
+            (
+                root,
+                audits,
+                Some(outcome(
+                    Decision::Denied,
+                    class,
+                    hits,
+                    Some(halt.request_id),
+                    "loop halted; waiting for human ResumeAfterHalt",
+                )),
+            )
+        } else if let Some(ticket) = g.rollback_tickets.get(canonical_key) {
             if ct_eq_sha256(&ticket.content_sha256, expected_sha256) {
                 g.rollback_tickets.remove(canonical_key);
                 let mut hits = hit_criteria("deleteFile", &effective, GateActor::Agent);
                 hits.push("rollback_ticket_verified".to_string());
-                audit(
-                    &g,
+                audits.push(build_audit_record(
                     "rollbackDeleteFile",
                     target,
                     class,
                     &hits,
                     Decision::Allowed,
                     GateActor::Agent,
-                );
-                return outcome(
-                    Decision::Allowed,
-                    class,
-                    hits,
-                    None,
-                    "allowed by single-use creation rollback ticket",
-                );
+                ));
+                (
+                    root,
+                    audits,
+                    Some(outcome(
+                        Decision::Allowed,
+                        class,
+                        hits,
+                        None,
+                        "allowed by single-use creation rollback ticket",
+                    )),
+                )
+            } else {
+                (root, audits, None)
             }
+        } else {
+            (root, audits, None)
         }
+    };
+    append_audit_batch(root.as_deref(), &audits);
+    if let Some(out) = early_outcome {
+        return out;
     }
     gate_authorize("deleteFile", target, GateActor::Agent)
 }
 
 pub fn classify_impl(op: &str, target: &str, actor: GateActor) -> GateOutcome {
     let now = now_ms();
-    let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-    hydrate_halt_from_disk(&mut g);
-    sweep_timeouts(&mut g, now);
-    let root = g.root.clone();
-    let effective = relative_to_root(root.as_deref(), target);
-    let hits = hit_criteria(op, &effective, actor);
-    let class = classify_rebuild_class(&effective);
-    if let Some(halt) = g.halt.clone() {
-        return outcome(
-            Decision::Denied,
-            class,
-            hits,
-            Some(halt.request_id),
-            "loop halted; waiting for human ResumeAfterHalt",
-        );
-    }
-    let (decision, reason) = effective_decision(op, &effective, class, actor);
-    outcome(decision, class, hits, None, reason)
+    let disk_probe = probe_disk_halt_outside_lock();
+    let (root, audits, result) = {
+        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        apply_disk_halt_probe(&mut g, disk_probe);
+        let mut audits = Vec::new();
+        let _ = sweep_timeouts(&mut g, now, &mut audits);
+        let root = g.root.clone();
+        let effective = relative_to_root(root.as_deref(), target);
+        let hits = hit_criteria(op, &effective, actor);
+        let class = classify_rebuild_class(&effective);
+        let out = if let Some(halt) = g.halt.clone() {
+            outcome(
+                Decision::Denied,
+                class,
+                hits,
+                Some(halt.request_id),
+                "loop halted; waiting for human ResumeAfterHalt",
+            )
+        } else {
+            let (decision, reason) = effective_decision(op, &effective, class, actor);
+            outcome(decision, class, hits, None, reason)
+        };
+        (root, audits, out)
+    };
+    append_audit_batch(root.as_deref(), &audits);
+    result
 }
 
 pub fn pending_impl() -> Vec<PendingGate> {
     let now = now_ms();
-    let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-    sweep_timeouts(&mut g, now);
-    g.pending.values().cloned().collect()
+    let (root, audits, pending) = {
+        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut audits = Vec::new();
+        let _ = sweep_timeouts(&mut g, now, &mut audits);
+        (
+            g.root.clone(),
+            audits,
+            g.pending.values().cloned().collect(),
+        )
+    };
+    append_audit_batch(root.as_deref(), &audits);
+    pending
 }
 
 pub fn loop_state_impl() -> LoopState {
+    let disk_probe = probe_disk_halt_outside_lock();
     let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-    hydrate_halt_from_disk(&mut g);
+    apply_disk_halt_probe(&mut g, disk_probe);
     match g.halt.clone() {
         Some(h) => LoopState {
             halted: true,
@@ -757,110 +867,161 @@ pub fn resolve_impl(
     note: &str,
 ) -> Result<GateOutcome, String> {
     let now = now_ms();
-    let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-    hydrate_halt_from_disk(&mut g);
-    sweep_timeouts(&mut g, now);
+    let disk_probe = probe_disk_halt_outside_lock();
 
     if decision == Decision::ResumeAfterHalt {
-        let Some(halt) = g.halt.clone() else {
-            return Err("no halted loop to resume".to_string());
+        let _ = note;
+        // 先在锁内验证熔断态与 request_id，但保持内存熔断态（fail-closed）直至磁盘标记清除完成。
+        let (root, pre_audits, halt_to_clear) = {
+            let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+            apply_disk_halt_probe(&mut g, disk_probe);
+            let mut audits = Vec::new();
+            let _ = sweep_timeouts(&mut g, now, &mut audits);
+            let root = g.root.clone();
+            let Some(halt) = g.halt.clone() else {
+                drop(g);
+                append_audit_batch(root.as_deref(), &audits);
+                return Err("no halted loop to resume".to_string());
+            };
+            if halt.request_id != request_id {
+                drop(g);
+                append_audit_batch(root.as_deref(), &audits);
+                return Err(format!(
+                    "halt request id mismatch: expected {}",
+                    halt.request_id
+                ));
+            }
+            (root, audits, halt)
         };
-        if halt.request_id != request_id {
-            return Err(format!(
-                "halt request id mismatch: expected {}",
-                halt.request_id
-            ));
+        append_audit_batch(root.as_deref(), &pre_audits);
+
+        if let Some(root_dir) = root.as_deref() {
+            let _io_guard = HALT_FILE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = std::fs::remove_file(halt_path(root_dir));
         }
-        if let Some(root) = g.root.clone() {
-            let _ = std::fs::remove_file(halt_path(&root));
-        }
-        g.halt = None;
-        g.events.clear();
+
+        let cleared_root = {
+            let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+            let Some(current_halt) = g.halt.as_ref() else {
+                return Err("no halted loop to resume".to_string());
+            };
+            if current_halt.request_id != request_id {
+                return Err(format!(
+                    "halt request id mismatch: expected {}",
+                    current_halt.request_id
+                ));
+            }
+            g.halt = None;
+            g.events.clear();
+            HALTED_HINT.store(false, Ordering::Release);
+            HALT_EPOCH.fetch_add(1, Ordering::AcqRel);
+            g.root.clone()
+        };
+
         let rec = GateAuditRecord {
             ts: now,
             op: "resumeAfterHalt".to_string(),
-            target: halt.fingerprint.clone(),
+            target: halt_to_clear.fingerprint,
             class: RebuildClass::Irreversible,
             hit_criteria: vec!["loop_halted".to_string()],
             decision: Decision::ResumeAfterHalt,
             actor: GateActor::User,
         };
-        append_audit(g.root.as_deref(), &rec);
-        let _ = note;
+        append_audit(cleared_root.as_deref(), &rec);
         return Ok(outcome(
             Decision::ResumeAfterHalt,
             RebuildClass::Irreversible,
             vec!["loop_halted".to_string()],
-            Some(halt.request_id),
+            Some(halt_to_clear.request_id),
             "halt cleared by human",
         ));
     }
 
-    if g.timed_out.iter().any(|id| id == request_id) {
-        return Ok(outcome(
-            Decision::Denied,
-            RebuildClass::Irreversible,
-            vec!["timeout".to_string()],
-            Some(request_id.to_string()),
-            "request timed out; denied and not retried",
-        ));
-    }
+    let (root, audits, result) = {
+        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        apply_disk_halt_probe(&mut g, disk_probe);
+        let mut audits = Vec::new();
+        let _ = sweep_timeouts(&mut g, now, &mut audits);
+        let root = g.root.clone();
 
-    let Some(p) = g.pending.remove(request_id) else {
-        return Err(format!("unknown gate request: {}", request_id));
+        if g.timed_out.iter().any(|id| id == request_id) {
+            (
+                root,
+                audits,
+                Ok(outcome(
+                    Decision::Denied,
+                    RebuildClass::Irreversible,
+                    vec!["timeout".to_string()],
+                    Some(request_id.to_string()),
+                    "request timed out; denied and not retried",
+                )),
+            )
+        } else if let Some(p) = g.pending.remove(request_id) {
+            let res = match decision {
+                Decision::Allowed => {
+                    let key = fingerprint(&p.op, &p.target);
+                    g.grants.insert(key, now + GATE_TIMEOUT_MS);
+                    audits.push(build_audit_record(
+                        &p.op,
+                        &p.target,
+                        p.class,
+                        &p.hit_criteria,
+                        Decision::Allowed,
+                        GateActor::User,
+                    ));
+                    Ok(outcome(
+                        Decision::Allowed,
+                        p.class,
+                        p.hit_criteria,
+                        Some(p.request_id),
+                        "confirmed by human",
+                    ))
+                }
+                Decision::Denied => {
+                    audits.push(build_audit_record(
+                        &p.op,
+                        &p.target,
+                        p.class,
+                        &p.hit_criteria,
+                        Decision::Denied,
+                        GateActor::User,
+                    ));
+                    Ok(outcome(
+                        Decision::Denied,
+                        p.class,
+                        p.hit_criteria,
+                        Some(p.request_id),
+                        "rejected by human",
+                    ))
+                }
+                Decision::RequireConfirm | Decision::ResumeAfterHalt => {
+                    Err("resolve accepts only human confirm or reject".to_string())
+                }
+            };
+            (root, audits, res)
+        } else {
+            (
+                root,
+                audits,
+                Err(format!("unknown gate request: {}", request_id)),
+            )
+        }
     };
-    match decision {
-        Decision::Allowed => {
-            let key = fingerprint(&p.op, &p.target);
-            g.grants.insert(key, now + GATE_TIMEOUT_MS);
-            audit(
-                &g,
-                &p.op,
-                &p.target,
-                p.class,
-                &p.hit_criteria,
-                Decision::Allowed,
-                GateActor::User,
-            );
-            Ok(outcome(
-                Decision::Allowed,
-                p.class,
-                p.hit_criteria,
-                Some(p.request_id),
-                "confirmed by human",
-            ))
-        }
-        Decision::Denied => {
-            audit(
-                &g,
-                &p.op,
-                &p.target,
-                p.class,
-                &p.hit_criteria,
-                Decision::Denied,
-                GateActor::User,
-            );
-            Ok(outcome(
-                Decision::Denied,
-                p.class,
-                p.hit_criteria,
-                Some(p.request_id),
-                "rejected by human",
-            ))
-        }
-        Decision::RequireConfirm | Decision::ResumeAfterHalt => {
-            Err("resolve accepts only human confirm or reject".to_string())
-        }
-    }
+    append_audit_batch(root.as_deref(), &audits);
+    result
 }
 
 #[cfg(test)]
 pub fn __reset_state_for_test() {
+    let root = active_gate_project_root();
+    let disk_halt = root.as_deref().and_then(read_halt_from_disk);
     let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-    let root = g.root.clone();
+    let preserved_root = g.root.clone();
     *g = GateState::empty();
-    g.root = root;
-    hydrate_halt_from_disk(&mut g);
+    g.root = preserved_root;
+    g.halt = disk_halt;
+    HALTED_HINT.store(g.halt.is_some(), Ordering::Release);
+    HALT_EPOCH.fetch_add(1, Ordering::AcqRel);
 }
 
 // ---------------------------------------------------------------------------

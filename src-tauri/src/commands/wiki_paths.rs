@@ -151,8 +151,9 @@ pub(crate) fn resolve_wiki_root(project_path: &str) -> Result<ResolvedWikiRoot, 
         }
     };
 
+    // project_root 已通过 assert_safe_fs_path，且单一直接子目录 wiki_root 已由上方 symlink_metadata 验证非符号链接/重解析点；
+    // 仅保留 fs_scope::assert_path 以执行 deny/readonly 规则。
     assert_path(&wiki_root, Access::Read)?;
-    assert_safe_fs_path(&wiki_root)?;
 
     Ok(ResolvedWikiRoot {
         project_root,
@@ -162,14 +163,23 @@ pub(crate) fn resolve_wiki_root(project_path: &str) -> Result<ResolvedWikiRoot, 
     })
 }
 
-/// Return `<project>/.niko-buddy/wiki-fts.sqlite` validated under fs_scope & symlink guards.
-pub(crate) fn wiki_fts_db_path(project_path: &str, access: Access) -> Result<PathBuf, String> {
-    let project_root = validate_project_root(project_path, access)?;
+/// 根据已校验的 `project_root` 构造并校验 `<project>/.niko-buddy/wiki-fts.sqlite` 路径，
+/// 避免与 `resolve_wiki_root` 重复校验项目根目录及重复遍历祖先链。
+pub(crate) fn wiki_fts_db_path_from_root(
+    project_root: &Path,
+    access: Access,
+) -> Result<PathBuf, String> {
     let db_path = project_root.join(META_DIR).join(WIKI_FTS_DB_FILE);
     assert_path(&db_path, access)?;
-    assert_safe_fs_path(&db_path)?;
-    ensure_no_symlink_components(&project_root, &db_path)?;
+    ensure_no_symlink_components(project_root, &db_path)?;
     Ok(db_path)
+}
+
+/// Return `<project>/.niko-buddy/wiki-fts.sqlite` validated under fs_scope & symlink guards.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn wiki_fts_db_path(project_path: &str, access: Access) -> Result<PathBuf, String> {
+    let project_root = validate_project_root(project_path, access)?;
+    wiki_fts_db_path_from_root(&project_root, access)
 }
 
 fn strip_prefix_platform<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
@@ -214,12 +224,11 @@ fn strip_wiki_prefix(normalized_proj: &str, raw_file_path: &str) -> Result<Strin
     Ok(rel_trimmed.to_string())
 }
 
-/// Map an incoming `/wiki/...`, `/QM/...`, or relative path into a validated physical + virtual path.
-pub(crate) fn resolve_wiki_file_path(
+fn resolve_wiki_file_path_inner(
     project_path: &str,
     file_path: &str,
     access: Access,
-) -> Result<ResolvedWikiFile, String> {
+) -> Result<(ResolvedWikiFile, PathBuf), String> {
     validate_no_traversal_or_trailing_dot(file_path)?;
     let resolved_root = resolve_wiki_root(project_path)?;
     let rel_path = strip_wiki_prefix(&resolved_root.normalized_project, file_path)?;
@@ -230,8 +239,8 @@ pub(crate) fn resolve_wiki_file_path(
         physical_path.push(seg);
     }
 
+    // project_root 已通过 assert_safe_fs_path，ensure_no_symlink_components 会逐段检查 project_root 到 physical_path 的符号链接/重解析点。
     assert_path(&physical_path, access)?;
-    assert_safe_fs_path(&physical_path)?;
     ensure_no_symlink_components(&resolved_root.project_root, &physical_path)?;
 
     let virtual_path = normalize_to_virtual_wiki_path(
@@ -239,11 +248,38 @@ pub(crate) fn resolve_wiki_file_path(
         resolved_root.wiki_dir_name,
         &rel_path,
     );
-    Ok(ResolvedWikiFile {
-        physical_path,
-        rel_path,
-        virtual_path,
-    })
+    Ok((
+        ResolvedWikiFile {
+            physical_path,
+            rel_path,
+            virtual_path,
+        },
+        resolved_root.project_root,
+    ))
+}
+
+/// Map an incoming `/wiki/...`, `/QM/...`, or relative path into a validated physical + virtual path.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn resolve_wiki_file_path(
+    project_path: &str,
+    file_path: &str,
+    access: Access,
+) -> Result<ResolvedWikiFile, String> {
+    let (resolved, _) = resolve_wiki_file_path_inner(project_path, file_path, access)?;
+    Ok(resolved)
+}
+
+/// 一次校验项目根同时解析 Wiki 文件路径与 wiki-fts 数据库路径，消除 upsert/delete 中的重复校验。
+pub(crate) fn resolve_wiki_file_and_db_path(
+    project_path: &str,
+    file_path: &str,
+    file_access: Access,
+    db_access: Access,
+) -> Result<(ResolvedWikiFile, PathBuf), String> {
+    let (resolved, project_root) =
+        resolve_wiki_file_path_inner(project_path, file_path, file_access)?;
+    let db_path = wiki_fts_db_path_from_root(&project_root, db_access)?;
+    Ok((resolved, db_path))
 }
 
 #[cfg(test)]

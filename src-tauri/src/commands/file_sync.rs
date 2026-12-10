@@ -21,24 +21,26 @@ const EVENT_QUEUE_UPDATED: &str = "file-sync://queue-updated";
 const EVENT_CHANGED: &str = "file-sync://changed";
 const MAX_RETRY_COUNT: u32 = 3;
 const QUEUE_EMIT_EVERY: usize = 25;
+const PROCESS_BATCH_SIZE: usize = QUEUE_EMIT_EVERY;
 const LINUX_RESCAN_INTERVAL_MS: i64 = 10_000;
 
 pub use super::file_sync_store::mark_app_write_path;
 use super::file_sync_store::{
+    fast_meta_matches_snapshot_safely, file_meta_fast_from_metadata, hydrate_meta_hash,
     is_app_write_ignored, read_meta, read_meta_fast, read_queue, read_snapshot,
-    relative_watch_path, reset_processing_tasks, with_queue_lock, write_queue, write_snapshot,
-    write_task_meta_to_snapshot,
+    relative_watch_path, reset_processing_tasks, resolve_task_meta_reuse_or_hash, with_queue_lock,
+    write_queue, write_snapshot,
 };
 #[cfg(test)]
-use super::file_sync_store::{queue_lock_for, SNAPSHOT_FILE};
+use super::file_sync_store::{queue_lock_for, write_task_meta_to_snapshot, SNAPSHOT_FILE};
 
 // M2-1：watch-filter 纯函数层已剥离至 `file_sync_watch.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 #[cfg(all(test, windows))]
 pub(crate) use super::file_sync_watch::normalize_path_key;
 pub(crate) use super::file_sync_watch::{
     dedup_event_paths, drain_watcher_overflow, ensure_sync_dir, merge_kind, normalize_key,
-    normalize_rel_path, normalize_source_watch_config, now_ms, should_watch_rel, stable_path_hash,
-    supplemental_watch_dirs, SourceWatchRules,
+    normalize_rel_path, normalize_source_watch_config, now_ms, should_descend_dir,
+    should_watch_rel, stable_path_hash, supplemental_watch_dirs, SourceWatchRules,
 };
 #[cfg(test)]
 pub(crate) use super::file_sync_watch::{path_key, write_json};
@@ -65,11 +67,17 @@ impl FileSyncState {
         Ok(())
     }
 
-    pub(crate) fn clear_watcher(&self) -> Result<(), String> {
+    pub(crate) fn take_watcher(&self) -> Result<Option<RecommendedWatcher>, String> {
         let mut inner = self.inner.lock().map_err(|_| "file sync state poisoned")?;
-        inner.watcher = None;
+        let watcher = inner.watcher.take();
         inner.project_id = None;
         inner.project_path = None;
+        Ok(watcher)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn clear_watcher(&self) -> Result<(), String> {
+        let _ = self.take_watcher()?;
         Ok(())
     }
 
@@ -125,9 +133,9 @@ pub struct FileChangeTask {
     kind: FileChangeKind,
     pub(super) status: FileChangeStatus,
     hash_before: Option<String>,
-    hash_after: Option<String>,
-    size: Option<u64>,
-    mtime_ms: Option<i64>,
+    pub(super) hash_after: Option<String>,
+    pub(super) size: Option<u64>,
+    pub(super) mtime_ms: Option<i64>,
     created_at: i64,
     pub(super) updated_at: i64,
     retry_count: u32,
@@ -187,6 +195,76 @@ fn spawn_file_watcher_worker(
         let mut pending = BTreeSet::<PathBuf>::new();
         let mut last_periodic_rescan = now_ms();
         loop {
+            if pending.is_empty() {
+                drain_watcher_overflow(&overflow_flag, &mut pending, &root);
+                if !pending.is_empty() {
+                    continue;
+                }
+                if cfg!(target_os = "linux") {
+                    // Linux 仅按剩余 10s 周期精确计算 recv_timeout，消除 700ms 空载唤醒。
+                    let elapsed = now_ms().saturating_sub(last_periodic_rescan).max(0);
+                    let remaining_ms = LINUX_RESCAN_INTERVAL_MS.saturating_sub(elapsed).max(0);
+                    if remaining_ms == 0 {
+                        maybe_periodic_rescan(
+                            &app,
+                            &root,
+                            &project_id,
+                            &source_watch_config,
+                            watcher_generation,
+                            &mut last_periodic_rescan,
+                        );
+                        continue;
+                    }
+                    match rx.recv_timeout(Duration::from_millis(remaining_ms as u64)) {
+                        Ok(path) => {
+                            pending.insert(path);
+                            let mut drained: usize = 0;
+                            while let Ok(path) = rx.try_recv() {
+                                pending.insert(path);
+                                drained += 1;
+                                if drained.is_multiple_of(256) {
+                                    drain_watcher_overflow(&overflow_flag, &mut pending, &root);
+                                }
+                            }
+                            drain_watcher_overflow(&overflow_flag, &mut pending, &root);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            drain_watcher_overflow(&overflow_flag, &mut pending, &root);
+                            if pending.is_empty() {
+                                maybe_periodic_rescan(
+                                    &app,
+                                    &root,
+                                    &project_id,
+                                    &source_watch_config,
+                                    watcher_generation,
+                                    &mut last_periodic_rescan,
+                                );
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                } else {
+                    // 非 Linux 平台空载时阻塞等待事件或通道关闭，彻底消除 700ms 周期唤醒。
+                    match rx.recv() {
+                        Ok(path) => {
+                            pending.insert(path);
+                            let mut drained: usize = 0;
+                            while let Ok(path) = rx.try_recv() {
+                                pending.insert(path);
+                                drained += 1;
+                                if drained.is_multiple_of(256) {
+                                    drain_watcher_overflow(&overflow_flag, &mut pending, &root);
+                                }
+                            }
+                            drain_watcher_overflow(&overflow_flag, &mut pending, &root);
+                        }
+                        Err(_) => break,
+                    }
+                }
+                continue;
+            }
+
+            // 存在待防抖路径时使用 700ms 静默窗口合并突发事件。
             match rx.recv_timeout(Duration::from_millis(700)) {
                 Ok(path) => {
                     pending.insert(path);
@@ -202,17 +280,6 @@ fn spawn_file_watcher_worker(
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     drain_watcher_overflow(&overflow_flag, &mut pending, &root);
-                    if pending.is_empty() {
-                        maybe_periodic_rescan(
-                            &app,
-                            &root,
-                            &project_id,
-                            &source_watch_config,
-                            watcher_generation,
-                            &mut last_periodic_rescan,
-                        );
-                        continue;
-                    }
                     let paths = pending.iter().cloned().collect::<Vec<_>>();
                     pending.clear();
                     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -353,13 +420,18 @@ pub async fn start_project_file_watcher(
 }
 
 #[tauri::command]
-pub fn stop_project_file_watcher(state: State<FileSyncState>) -> Result<(), String> {
-    run_guarded("stop_project_file_watcher", || {
-        crate::app_lock::require_unlocked()?;
+pub async fn stop_project_file_watcher(state: State<'_, FileSyncState>) -> Result<(), String> {
+    run_guarded_async("stop_project_file_watcher", async move {
+        crate::app_lock::require_unlocked_async().await?;
         WATCHER_GENERATION.fetch_add(1, Ordering::SeqCst);
-        // ISS-20260731-002 去孪生收敛：复用 clear_watcher（曾仅被已删 server-facing 孪生簇调用）。
-        state.clear_watcher()
+        // 取出旧 watcher 并立即释放状态锁，移交 blocking 线程池销毁以避免阻塞 async 执行器。
+        let old_watcher = state.take_watcher()?;
+        if let Some(watcher) = old_watcher {
+            let _ = tauri::async_runtime::spawn_blocking(move || drop(watcher)).await;
+        }
+        Ok(())
     })
+    .await
 }
 
 fn rescan_project_files_inner(
@@ -374,8 +446,8 @@ fn rescan_project_files_inner(
     let source_watch_config = normalize_source_watch_config(source_watch_config);
     ensure_sync_dir(&root)?;
     enqueue_rescan_changes(&root, project_id, &source_watch_config)?;
-    let changed_tasks = process_queue_inner(&root, project_id, &mut on_queue, on_changed)?;
-    let queue = with_queue_lock(&root, || read_queue(&root))?;
+    let (changed_tasks, queue) =
+        process_queue_with_final_queue(&root, project_id, &mut on_queue, on_changed)?;
     on_queue(&queue);
     Ok(FileChangeRescanResult {
         queue,
@@ -425,8 +497,7 @@ fn retry_file_change_task_inner(
         }
         write_queue(&root, &queue)
     })?;
-    process_queue_inner(&root, project_id, &mut on_queue, on_changed)?;
-    let queue = with_queue_lock(&root, || read_queue(&root))?;
+    let (_, queue) = process_queue_with_final_queue(&root, project_id, &mut on_queue, on_changed)?;
     on_queue(&queue);
     Ok(queue)
 }
@@ -464,7 +535,7 @@ fn ignore_file_change_task_inner(
             .tasks
             .retain(|task| !(task.id == task_id && task.project_id == project_id));
         write_queue(&root, &queue)?;
-        read_queue(&root)
+        Ok(queue)
     })?;
     on_queue(&queue);
     Ok(queue)
@@ -506,7 +577,13 @@ fn handle_changed_paths(
             continue;
         }
         if path.is_dir() {
-            for entry in WalkDir::new(&path).into_iter().filter_map(Result::ok) {
+            for entry in WalkDir::new(&path)
+                .into_iter()
+                .filter_entry(|e| {
+                    !e.file_type().is_dir() || should_descend_dir(root, e.path(), &rules)
+                })
+                .filter_map(Result::ok)
+            {
                 if entry.file_type().is_file() && !is_app_write_ignored(entry.path()) {
                     if let Some(rel) = relative_watch_path(
                         root,
@@ -537,8 +614,7 @@ fn handle_changed_paths(
     if !is_active_watcher_generation(watcher_generation) {
         return Ok(());
     }
-    process_queue(app, root, project_id)?;
-    let queue = with_queue_lock(root, || read_queue(root))?;
+    let (_, queue) = process_queue(app, root, project_id)?;
     if !is_active_watcher_generation(watcher_generation) {
         return Ok(());
     }
@@ -593,8 +669,7 @@ fn rescan_watch_roots(
     if !is_active_watcher_generation(watcher_generation) {
         return Ok(());
     }
-    process_queue(app, root, project_id)?;
-    let queue = with_queue_lock(root, || read_queue(root))?;
+    let (_, queue) = process_queue(app, root, project_id)?;
     if !is_active_watcher_generation(watcher_generation) {
         return Ok(());
     }
@@ -620,7 +695,11 @@ fn collect_known_paths(
     rules: &SourceWatchRules,
 ) {
     if path.is_dir() {
-        for entry in WalkDir::new(path).into_iter().filter_map(Result::ok) {
+        for entry in WalkDir::new(path)
+            .into_iter()
+            .filter_entry(|e| !e.file_type().is_dir() || should_descend_dir(root, e.path(), rules))
+            .filter_map(Result::ok)
+        {
             if entry.file_type().is_file() {
                 if let Some(rel) = relative_watch_path(
                     root,
@@ -685,27 +764,42 @@ fn enqueue_rescan_changes(
     source_watch_config: &SourceWatchConfig,
 ) -> Result<(), String> {
     let rules = SourceWatchRules::new(source_watch_config);
+    let snapshot = with_queue_lock(root, || read_snapshot(root))?;
+    let now = now_ms();
     let mut rels = BTreeSet::<String>::new();
-    for entry in WalkDir::new(root).into_iter().filter_map(Result::ok) {
+    for entry in WalkDir::new(root)
+        .into_iter()
+        .filter_entry(|e| !e.file_type().is_dir() || should_descend_dir(root, e.path(), &rules))
+        .filter_map(Result::ok)
+    {
         if entry.file_type().is_file() {
-            if let Some(rel) = relative_watch_path(
-                root,
-                entry.path(),
-                &rules,
-                entry.metadata().ok().map(|m| m.len()),
-            ) {
+            let meta = entry.metadata().ok();
+            let size = meta.as_ref().map(|m| m.len());
+            if let Some(rel) = relative_watch_path(root, entry.path(), &rules, size) {
+                if let Some(fast) = meta.as_ref().and_then(file_meta_fast_from_metadata) {
+                    if fast_meta_matches_snapshot_safely(
+                        snapshot.files.get(&rel),
+                        &fast,
+                        now,
+                        snapshot.updated_at,
+                    ) {
+                        continue;
+                    }
+                }
                 rels.insert(rel);
             }
         }
     }
 
-    let snapshot = with_queue_lock(root, || read_snapshot(root))?;
     for rel in snapshot.files.keys() {
         if path_is_confirmed_absent(&root.join(rel)) {
             rels.insert(rel.clone());
         }
     }
-    enqueue_paths(root, project_id, rels)
+    if rels.is_empty() {
+        return Ok(());
+    }
+    enqueue_paths_with_snapshot(root, project_id, rels, snapshot)
 }
 
 fn enqueue_rescan_changes_for_prefixes(
@@ -720,30 +814,41 @@ fn enqueue_rescan_changes_for_prefixes(
     for prefix in prefixes {
         let path = root.join(prefix);
         if path.is_file() {
-            if let Some(rel) = relative_watch_path(
-                root,
-                &path,
-                &rules,
-                fs::metadata(&path).ok().map(|m| m.len()),
-            ) {
+            let meta = fs::metadata(&path).ok();
+            if let Some(rel) =
+                relative_watch_path(root, &path, &rules, meta.as_ref().map(|m| m.len()))
+            {
                 let old = snapshot.files.get(&rel);
-                let fast = read_meta_fast(root, &rel)?;
+                let fast = match meta.as_ref().and_then(file_meta_fast_from_metadata) {
+                    Some(fast) => Some(fast),
+                    None => read_meta_fast(root, &rel)?,
+                };
                 if old.map(|m| (m.size, m.mtime_ms)) != fast.as_ref().map(|m| (m.size, m.mtime_ms))
                 {
                     rels.insert(rel);
                 }
             }
         } else if path.is_dir() {
-            for entry in WalkDir::new(&path).into_iter().filter_map(Result::ok) {
+            for entry in WalkDir::new(&path)
+                .into_iter()
+                .filter_entry(|e| {
+                    !e.file_type().is_dir() || should_descend_dir(root, e.path(), &rules)
+                })
+                .filter_map(Result::ok)
+            {
                 if entry.file_type().is_file() {
+                    let meta = entry.metadata().ok();
                     if let Some(rel) = relative_watch_path(
                         root,
                         entry.path(),
                         &rules,
-                        entry.metadata().ok().map(|m| m.len()),
+                        meta.as_ref().map(|m| m.len()),
                     ) {
                         let old = snapshot.files.get(&rel);
-                        let fast = read_meta_fast(root, &rel)?;
+                        let fast = match meta.as_ref().and_then(file_meta_fast_from_metadata) {
+                            Some(fast) => Some(fast),
+                            None => read_meta_fast(root, &rel)?,
+                        };
                         if old.map(|m| (m.size, m.mtime_ms))
                             != fast.as_ref().map(|m| (m.size, m.mtime_ms))
                         {
@@ -765,22 +870,49 @@ fn enqueue_rescan_changes_for_prefixes(
         }
     }
 
-    enqueue_paths(root, project_id, rels)
+    if rels.is_empty() {
+        return Ok(());
+    }
+    enqueue_paths_with_snapshot(root, project_id, rels, snapshot)
 }
 
 fn enqueue_paths(root: &Path, project_id: &str, rels: BTreeSet<String>) -> Result<(), String> {
+    if rels.is_empty() {
+        return Ok(());
+    }
     let snapshot = with_queue_lock(root, || read_snapshot(root))?;
+    enqueue_paths_with_snapshot(root, project_id, rels, snapshot)
+}
+
+fn enqueue_paths_with_snapshot(
+    root: &Path,
+    project_id: &str,
+    rels: BTreeSet<String>,
+    snapshot: FileSnapshot,
+) -> Result<(), String> {
     let now = now_ms();
     let mut changes = Vec::new();
 
     for rel in rels {
         let old = snapshot.files.get(&rel).cloned();
-        // Intentional TOCTOU trade-off: `read_meta` can be expensive
-        // because it may hash file contents, so it runs outside the queue
-        // lock. If another worker updates the snapshot before this task is
-        // enqueued, the task may be redundant; processing it is harmless and
-        // self-corrects by writing the current on-disk meta back to snapshot.
-        let new = read_meta(root, &rel)?;
+        // 先执行廉价 (size, mtime_ms) 比对：对已稳定且与快照一致的文件直接跳过全文件 MD5。
+        let fast = read_meta_fast(root, &rel)?;
+        let new = match fast {
+            None => None,
+            Some(fast_meta) => {
+                if fast_meta_matches_snapshot_safely(
+                    old.as_ref(),
+                    &fast_meta,
+                    now,
+                    snapshot.updated_at,
+                ) {
+                    continue;
+                }
+                // Intentional TOCTOU trade-off: hashing runs outside the queue lock;
+                // redundant tasks self-correct when committed back to snapshot.
+                hydrate_meta_hash(root, &rel, fast_meta)?
+            }
+        };
         if old.as_ref().map(|m| (&m.hash, m.size)) == new.as_ref().map(|m| (&m.hash, m.size)) {
             continue;
         }
@@ -867,8 +999,8 @@ fn process_queue(
     app: &AppHandle,
     root: &Path,
     project_id: &str,
-) -> Result<Vec<FileChangeTask>, String> {
-    process_queue_inner(
+) -> Result<(Vec<FileChangeTask>, FileChangeQueue), String> {
+    process_queue_with_final_queue(
         root,
         project_id,
         |queue| emit_queue(app, project_id, queue),
@@ -879,9 +1011,18 @@ fn process_queue(
 fn process_queue_inner(
     root: &Path,
     project_id: &str,
+    on_queue: impl FnMut(&FileChangeQueue),
+    on_changed: impl FnMut(Vec<FileChangeTask>),
+) -> Result<Vec<FileChangeTask>, String> {
+    process_queue_with_final_queue(root, project_id, on_queue, on_changed).map(|(tasks, _)| tasks)
+}
+
+fn process_queue_with_final_queue(
+    root: &Path,
+    project_id: &str,
     mut on_queue: impl FnMut(&FileChangeQueue),
     mut on_changed: impl FnMut(Vec<FileChangeTask>),
-) -> Result<Vec<FileChangeTask>, String> {
+) -> Result<(Vec<FileChangeTask>, FileChangeQueue), String> {
     let mut changed_tasks = Vec::<FileChangeTask>::new();
     let mut all_changed_tasks = Vec::<FileChangeTask>::new();
     let mut processed_since_emit = 0_usize;
@@ -889,97 +1030,126 @@ fn process_queue_inner(
     loop {
         let pick_result = with_queue_lock(root, || {
             let mut queue = read_queue(root)?;
-            let Some(idx) = queue.tasks.iter().position(|task| {
-                task.project_id == project_id && task.status == FileChangeStatus::Pending
-            }) else {
-                return Ok(None);
-            };
-
-            queue.tasks[idx].status = FileChangeStatus::Processing;
-            queue.tasks[idx].updated_at = now_ms();
-            let task = queue.tasks[idx].clone();
+            let now = now_ms();
+            let mut picked = Vec::new();
+            for task in &mut queue.tasks {
+                if task.project_id == project_id && task.status == FileChangeStatus::Pending {
+                    task.status = FileChangeStatus::Processing;
+                    task.updated_at = now;
+                    picked.push(task.clone());
+                    if picked.len() >= PROCESS_BATCH_SIZE {
+                        break;
+                    }
+                }
+            }
+            if picked.is_empty() {
+                return Ok((Vec::new(), queue));
+            }
             write_queue(root, &queue)?;
-            Ok(Some((task, queue)))
+            Ok((picked, queue))
         });
-        let picked = match pick_result {
+        let (picked, queue) = match pick_result {
             Ok(result) => result,
             Err(err) => {
                 on_changed(changed_tasks);
                 return Err(err);
             }
         };
-        let Some((task, queue)) = picked else {
-            let queue = match with_queue_lock(root, || read_queue(root)) {
-                Ok(queue) => queue,
-                Err(err) => {
-                    on_changed(changed_tasks);
-                    return Err(err);
-                }
-            };
+        if picked.is_empty() {
             on_changed(changed_tasks);
             on_queue(&queue);
-            return Ok(all_changed_tasks);
-        };
+            return Ok((all_changed_tasks, queue));
+        }
         if !emitted_processing {
             emitted_processing = true;
             on_queue(&queue);
         }
 
-        let meta_result = read_meta(root, &task.path);
-        let mut emit_after_update = false;
+        // 在队列锁外为整批任务复用或补算元数据（零锁竞争、消除二次 MD5）。
+        let batch_metas: Vec<(FileChangeTask, Result<Option<FileMeta>, String>)> = picked
+            .into_iter()
+            .map(|task| {
+                let meta_result = resolve_task_meta_reuse_or_hash(root, &task);
+                (task, meta_result)
+            })
+            .collect();
+
+        // 单次持队列锁合并整批 snapshot 与 queue 变更，每批仅原子落盘一次（保留 sync_all），
+        // 并直接返回内存中的 queue，消除尾部冗余 read_queue。
         let update_result = with_queue_lock(root, || {
             let mut queue = read_queue(root)?;
-            if let Some(current) = queue.tasks.iter_mut().find(|t| t.id == task.id) {
-                if current.status != FileChangeStatus::Processing
-                    || current.updated_at != task.updated_at
-                {
-                    if current.status == FileChangeStatus::Processing && current.needs_rerun {
-                        current.status = FileChangeStatus::Pending;
-                        current.needs_rerun = false;
-                        current.updated_at = now_ms();
-                    }
-                } else {
-                    match meta_result {
-                        Ok(meta) => {
-                            write_task_meta_to_snapshot(root, &task, meta)?;
-                            if current.needs_rerun {
-                                current.status = FileChangeStatus::Pending;
-                                current.needs_rerun = false;
-                            } else {
-                                current.status = FileChangeStatus::Done;
+            let mut snapshot = read_snapshot(root)?;
+            let mut snapshot_dirty = false;
+            let mut batch_done = Vec::with_capacity(batch_metas.len());
+            let now = now_ms();
+
+            for (task, meta_result) in batch_metas {
+                if let Some(current) = queue.tasks.iter_mut().find(|t| t.id == task.id) {
+                    if current.status != FileChangeStatus::Processing
+                        || current.updated_at != task.updated_at
+                    {
+                        if current.status == FileChangeStatus::Processing && current.needs_rerun {
+                            current.status = FileChangeStatus::Pending;
+                            current.needs_rerun = false;
+                            current.updated_at = now;
+                        }
+                    } else {
+                        match meta_result {
+                            Ok(meta) => {
+                                match meta {
+                                    Some(meta) => {
+                                        snapshot.files.insert(task.path.clone(), meta);
+                                    }
+                                    None => {
+                                        snapshot.files.remove(&task.path);
+                                    }
+                                }
+                                snapshot_dirty = true;
+                                if current.needs_rerun {
+                                    current.status = FileChangeStatus::Pending;
+                                    current.needs_rerun = false;
+                                } else {
+                                    current.status = FileChangeStatus::Done;
+                                }
+                                current.error = None;
                             }
-                            current.error = None;
+                            Err(err) => {
+                                current.status = FileChangeStatus::Failed;
+                                current.error = Some(err);
+                                current.retry_count += 1;
+                            }
                         }
-                        Err(err) => {
-                            current.status = FileChangeStatus::Failed;
-                            current.error = Some(err);
-                            current.retry_count += 1;
-                        }
-                    }
-                    current.updated_at = now_ms();
-                    all_changed_tasks.push(task.clone());
-                    changed_tasks.push(task.clone());
-                    processed_since_emit += 1;
-                    if processed_since_emit >= QUEUE_EMIT_EVERY {
-                        processed_since_emit = 0;
-                        emit_after_update = true;
+                        current.updated_at = now;
+                        batch_done.push(task);
                     }
                 }
+            }
+
+            if snapshot_dirty {
+                snapshot.version = 1;
+                snapshot.updated_at = now;
+                write_snapshot(root, &snapshot)?;
             }
             queue
                 .tasks
                 .retain(|task| task.status != FileChangeStatus::Done);
             write_queue(root, &queue)?;
-            read_queue(root)
+            Ok((queue, batch_done))
         });
-        let queue = match update_result {
-            Ok(queue) => queue,
+
+        let (queue, batch_done) = match update_result {
+            Ok(res) => res,
             Err(err) => {
                 on_changed(changed_tasks);
                 return Err(err);
             }
         };
-        if emit_after_update {
+        let batch_count = batch_done.len();
+        all_changed_tasks.extend(batch_done.iter().cloned());
+        changed_tasks.extend(batch_done);
+        processed_since_emit += batch_count;
+        if processed_since_emit >= QUEUE_EMIT_EVERY {
+            processed_since_emit = 0;
             on_queue(&queue);
         }
     }
@@ -1441,6 +1611,93 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn should_descend_dir_prunes_ignored_trees_and_batched_queue_reuses_hash() {
+        let root = temp_root("prune-and-batch");
+        let config = normalize_source_watch_config(Some(SourceWatchConfig {
+            exclude_dirs: vec!["drafts".into(), "node_modules".into()],
+            ..SourceWatchConfig::default()
+        }));
+        let rules = SourceWatchRules::new(&config);
+
+        assert!(should_descend_dir(&root, &root, &rules));
+        assert!(should_descend_dir(&root, &root.join("QM"), &rules));
+        assert!(should_descend_dir(&root, &root.join("QM/chapters"), &rules));
+        assert!(should_descend_dir(&root, &root.join("wiki"), &rules));
+        assert!(should_descend_dir(&root, &root.join("raw"), &rules));
+        assert!(should_descend_dir(&root, &root.join("raw/sources"), &rules));
+        assert!(should_descend_dir(
+            &root,
+            &root.join("raw/sources/valid"),
+            &rules
+        ));
+
+        assert!(!should_descend_dir(&root, &root.join(".git"), &rules));
+        assert!(!should_descend_dir(&root, &root.join(".hidden"), &rules));
+        assert!(!should_descend_dir(
+            &root,
+            &root.join(".niko-buddy"),
+            &rules
+        ));
+        assert!(!should_descend_dir(&root, &root.join("QM/media"), &rules));
+        assert!(!should_descend_dir(&root, &root.join("wiki/media"), &rules));
+        assert!(!should_descend_dir(
+            &root,
+            &root.join("raw/sources/node_modules"),
+            &rules
+        ));
+        assert!(!should_descend_dir(
+            &root,
+            &root.join("raw/sources/drafts"),
+            &rules
+        ));
+        assert!(!should_descend_dir(&root, &root.join("unrelated"), &rules));
+
+        // 复用入队阶段已算好的 (size, mtime_ms, hash_after)，不二次 MD5
+        let reuse_rel = "raw/sources/reuse.md";
+        fs::write(root.join(reuse_rel), "reuse-body").unwrap();
+        let fast = read_meta_fast(&root, reuse_rel).unwrap().unwrap();
+        let sentinel_task = FileChangeTask {
+            id: "reuse-1".into(),
+            project_id: "p1".into(),
+            path: reuse_rel.into(),
+            kind: FileChangeKind::Created,
+            status: FileChangeStatus::Processing,
+            hash_before: None,
+            hash_after: Some("sentinel-cached-md5".into()),
+            size: Some(fast.size),
+            mtime_ms: Some(fast.mtime_ms),
+            created_at: 1,
+            updated_at: 1,
+            retry_count: 0,
+            error: None,
+            needs_rerun: false,
+        };
+        let reused = resolve_task_meta_reuse_or_hash(&root, &sentinel_task)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reused.hash.as_deref(), Some("sentinel-cached-md5"));
+
+        // 30 个任务跨批次（PROCESS_BATCH_SIZE = 25）一次性提交并清空队列
+        ensure_sync_dir(&root).unwrap();
+        let rels = (0..30)
+            .map(|i| {
+                let rel = format!("raw/sources/batch-{i}.md");
+                fs::write(root.join(&rel), format!("batch content {i}")).unwrap();
+                rel
+            })
+            .collect::<BTreeSet<_>>();
+        enqueue_paths(&root, "p1", rels).unwrap();
+        let done = process_queue_inner(&root, "p1", |_| {}, |_| {}).unwrap();
+        assert_eq!(done.len(), 30);
+        let queue = with_queue_lock(&root, || read_queue(&root)).unwrap();
+        let snapshot = with_queue_lock(&root, || read_snapshot(&root)).unwrap();
+        assert!(queue.tasks.is_empty());
+        assert_eq!(snapshot.files.len(), 30);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
     static WATCHER_GEN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
@@ -1586,10 +1843,10 @@ mod tests {
         let start_block = prod_section
             .split("pub async fn start_project_file_watcher(")
             .nth(1)
-            .and_then(|rest| rest.split("pub fn stop_project_file_watcher(").next())
+            .and_then(|rest| rest.split("pub async fn stop_project_file_watcher(").next())
             .expect("start_project_file_watcher block");
         let stop_block = prod_section
-            .split("pub fn stop_project_file_watcher(")
+            .split("pub async fn stop_project_file_watcher(")
             .nth(1)
             .and_then(|rest| rest.split("fn rescan_project_files_inner(").next())
             .expect("stop_project_file_watcher block");
@@ -1598,8 +1855,8 @@ mod tests {
             "missing require_unlocked_async in start_project_file_watcher"
         );
         assert!(
-            stop_block.contains("crate::app_lock::require_unlocked()?"),
-            "missing require_unlocked in stop_project_file_watcher"
+            stop_block.contains("crate::app_lock::require_unlocked_async().await?"),
+            "missing require_unlocked_async in stop_project_file_watcher"
         );
     }
 

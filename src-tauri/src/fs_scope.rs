@@ -11,7 +11,7 @@
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::agent_gate_policy::{
     is_os_canonical_system_symlink, metadata_is_symlink_or_reparse_point,
@@ -25,6 +25,7 @@ pub(crate) enum Access {
     Write,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Grant {
     OpenFile(PathBuf),
@@ -42,6 +43,7 @@ pub(crate) struct AppDirs {
     pub user_assets_root: Option<PathBuf>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ScopeConfig {
     pub project_roots: Vec<PathBuf>,
@@ -51,10 +53,44 @@ pub(crate) struct ScopeConfig {
     pub deny_roots: Vec<PathBuf>,
 }
 
+#[derive(Debug, Clone)]
+enum ResolvedGrant {
+    OpenFile(Vec<NormComponent>),
+    SaveFile(Vec<NormComponent>),
+    DirSubtree(Vec<NormComponent>),
+}
+
+#[derive(Debug, Clone)]
+enum ResolvedDenyRoot {
+    Resolved {
+        raw: PathBuf,
+        comps: Vec<NormComponent>,
+    },
+    Unresolvable(PathBuf),
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedUserAssets {
+    raw: PathBuf,
+    comps: Option<Vec<NormComponent>>,
+    /// `true` 表示构建快照时目录已存在且已完成 `canonicalize` 解析；
+    /// `false` 表示初始化时尚不存在或未能解析，后续在目录出现时安全刷新快照。
+    resolved_existing: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ResolvedScopeSnapshot {
+    project_roots: Vec<Vec<NormComponent>>,
+    user_assets: Option<ResolvedUserAssets>,
+    readonly_roots: Vec<Vec<NormComponent>>,
+    grants: Vec<ResolvedGrant>,
+    deny_roots: Vec<ResolvedDenyRoot>,
+}
+
 #[derive(Debug, Default, Clone)]
 struct ScopeState {
-    project_roots: Vec<PathBuf>,
-    grants: Vec<Grant>,
+    project_roots: Vec<Vec<NormComponent>>,
+    grants: Vec<ResolvedGrant>,
 }
 
 static APP_DIRS: OnceLock<AppDirs> = OnceLock::new();
@@ -62,6 +98,7 @@ static SCOPE_STATE: Mutex<ScopeState> = Mutex::new(ScopeState {
     project_roots: Vec::new(),
     grants: Vec::new(),
 });
+static SCOPE_SNAPSHOT: RwLock<Option<Arc<ResolvedScopeSnapshot>>> = RwLock::new(None);
 
 /// 即使位于 `user_assets_root` 内也绝对禁止读写的安全真源文件名或内部目录名。
 const USER_ASSETS_BLOCKED_NAMES: [&str; 7] = [
@@ -301,6 +338,7 @@ fn rel_hits_blocked_security_truth(rel: &[NormComponent]) -> bool {
 }
 
 /// 纯策略裁决函数：按 7 步优先级验证 `path` 的 `access` 请求是否处于授权作用域内。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn check(path: &Path, access: Access, cfg: &ScopeConfig) -> Result<(), String> {
     let denied = || Err(format!("FS_SCOPE_DENIED: '{}'", path.display()));
 
@@ -435,67 +473,244 @@ pub(crate) fn with_test_scope_override<R>(
     f()
 }
 
-fn effective_scope_config() -> ScopeConfig {
-    let app_dirs = {
-        #[cfg(test)]
-        {
-            TEST_APP_DIRS_OVERRIDE
-                .with(|c| c.borrow().clone())
-                .unwrap_or_else(|| APP_DIRS.get().cloned().unwrap_or_default())
-        }
-        #[cfg(not(test))]
-        {
-            APP_DIRS.get().cloned().unwrap_or_default()
-        }
-    };
-    let state = lock_scope_state().clone();
-
-    let project_roots = {
-        #[allow(unused_mut)]
-        let mut roots = state.project_roots;
-        // 仅在 #[cfg(test)] 单元测试编译下临时放行 std::env::temp_dir()；非测试构建绝不全局放行。
-        #[cfg(test)]
-        {
-            let skip_temp = TEST_STRICT_NO_TEMP_DIR.with(|c| c.get());
-            if !skip_temp {
-                roots.push(std::env::temp_dir());
+fn resolve_user_assets(raw: &Path) -> Option<ResolvedUserAssets> {
+    if raw.as_os_str().is_empty() {
+        return None;
+    }
+    if let Ok(stripped) = validate_raw_path(raw) {
+        if let Ok(canon) = std::fs::canonicalize(&stripped) {
+            let display = strip_trailing_entry_traversal(&strip_verbatim_prefix(&canon));
+            if let Ok(comps) = normalize_components(&display) {
+                if has_normal_component(&comps) {
+                    return Some(ResolvedUserAssets {
+                        raw: raw.to_path_buf(),
+                        comps: Some(comps),
+                        resolved_existing: true,
+                    });
+                }
             }
         }
-        roots
-    };
+    }
+    Some(ResolvedUserAssets {
+        raw: raw.to_path_buf(),
+        comps: normalize_scope_entry(raw),
+        resolved_existing: false,
+    })
+}
+
+fn build_scope_snapshot(
+    app_dirs: &AppDirs,
+    state: &ScopeState,
+    #[allow(unused_variables)] include_temp_dir: bool,
+) -> ResolvedScopeSnapshot {
+    #[allow(unused_mut)]
+    let mut project_roots = state.project_roots.clone();
+    // 仅在 #[cfg(test)] 单元测试编译下临时放行 std::env::temp_dir()；非测试构建绝不全局放行。
+    #[cfg(test)]
+    if include_temp_dir {
+        if let Some(temp_comps) = normalize_scope_entry(&std::env::temp_dir()) {
+            project_roots.push(temp_comps);
+        }
+    }
 
     let mut deny_roots = Vec::new();
     for dir in [
-        app_dirs.app_data_dir,
-        app_dirs.app_config_dir,
-        app_dirs.app_local_data_dir,
+        app_dirs.app_data_dir.as_deref(),
+        app_dirs.app_config_dir.as_deref(),
+        app_dirs.app_local_data_dir.as_deref(),
     ]
     .into_iter()
     .flatten()
     {
-        deny_roots.push(dir);
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        match normalize_scope_entry(dir) {
+            Some(comps) => deny_roots.push(ResolvedDenyRoot::Resolved {
+                raw: dir.to_path_buf(),
+                comps,
+            }),
+            None => deny_roots.push(ResolvedDenyRoot::Unresolvable(dir.to_path_buf())),
+        }
     }
 
     let mut readonly_roots = Vec::new();
-    for dir in [app_dirs.executable_dir, app_dirs.resource_dir]
-        .into_iter()
-        .flatten()
+    for dir in [
+        app_dirs.executable_dir.as_deref(),
+        app_dirs.resource_dir.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
     {
-        readonly_roots.push(dir);
+        if let Some(comps) = normalize_scope_entry(dir) {
+            readonly_roots.push(comps);
+        }
     }
 
-    ScopeConfig {
+    let user_assets = app_dirs
+        .user_assets_root
+        .as_deref()
+        .and_then(resolve_user_assets);
+
+    ResolvedScopeSnapshot {
         project_roots,
-        user_assets_root: app_dirs.user_assets_root,
+        user_assets,
         readonly_roots,
-        grants: state.grants,
+        grants: state.grants.clone(),
         deny_roots,
     }
+}
+
+fn publish_global_snapshot_locked(state: &ScopeState) -> Arc<ResolvedScopeSnapshot> {
+    let app_dirs = APP_DIRS.get().cloned().unwrap_or_default();
+    let snap = Arc::new(build_scope_snapshot(&app_dirs, state, cfg!(test)));
+    let mut slot = SCOPE_SNAPSHOT.write().unwrap_or_else(|e| e.into_inner());
+    *slot = Some(Arc::clone(&snap));
+    snap
+}
+
+fn current_global_snapshot() -> Arc<ResolvedScopeSnapshot> {
+    {
+        let slot = SCOPE_SNAPSHOT.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(snap) = slot.as_ref() {
+            return Arc::clone(snap);
+        }
+    }
+    let state = lock_scope_state();
+    publish_global_snapshot_locked(&state)
+}
+
+fn current_effective_snapshot() -> Arc<ResolvedScopeSnapshot> {
+    #[cfg(test)]
+    {
+        let strict_no_temp = TEST_STRICT_NO_TEMP_DIR.with(|c| c.get());
+        let override_dirs = TEST_APP_DIRS_OVERRIDE.with(|c| c.borrow().clone());
+        if strict_no_temp || override_dirs.is_some() {
+            let app_dirs =
+                override_dirs.unwrap_or_else(|| APP_DIRS.get().cloned().unwrap_or_default());
+            let state = lock_scope_state();
+            return Arc::new(build_scope_snapshot(&app_dirs, &state, !strict_no_temp));
+        }
+    }
+
+    let snap = current_global_snapshot();
+    if let Some(ua) = snap.user_assets.as_ref() {
+        if !ua.resolved_existing {
+            // 若初始化时尚不存在的 user_assets_root 后续已存在并可规范化，安全刷新全局快照。
+            if let Ok(stripped) = validate_raw_path(&ua.raw) {
+                if std::fs::canonicalize(&stripped).is_ok() {
+                    let state = lock_scope_state();
+                    return publish_global_snapshot_locked(&state);
+                }
+            }
+        }
+    }
+    snap
+}
+
+fn check_with_snapshot(
+    path: &Path,
+    access: Access,
+    snap: &ResolvedScopeSnapshot,
+) -> Result<(), String> {
+    let denied = || Err(format!("FS_SCOPE_DENIED: '{}'", path.display()));
+
+    // Step 1 & Step 2: 拒绝空/控制字节/相对路径/`..` 并实时规范化目标路径组件（绝不缓存 target 符号链接解析）。
+    let Ok((_, target_comps)) = resolve_path_and_components(path) else {
+        return denied();
+    };
+    if target_comps.is_empty() {
+        return denied();
+    }
+
+    // 纵深防御：禁止通过写入接口改写 `.git` 目录（防止篡改 hooks / config）。
+    if matches!(access, Access::Write) && path_hits_git_dir(&target_comps) {
+        return denied();
+    }
+
+    // Step 3: user_assets_root 放行普通用户资产，同时绝对屏蔽安全真源文件名与内部目录。
+    if let Some(ua) = snap.user_assets.as_ref() {
+        let live_comps;
+        let assets_comps = if ua.resolved_existing {
+            ua.comps.as_deref()
+        } else {
+            live_comps = normalize_scope_entry(&ua.raw);
+            live_comps.as_deref()
+        };
+        if let Some(assets_comps) = assets_comps {
+            if is_components_prefix(assets_comps, &target_comps) {
+                let rel = &target_comps[assets_comps.len()..];
+                if rel_hits_blocked_security_truth(rel) {
+                    return denied();
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    // Step 4: deny_roots（高于一切项目根与对话框授权；非空项若无法规范化必须 fail-closed）。
+    for deny_root in &snap.deny_roots {
+        match deny_root {
+            ResolvedDenyRoot::Resolved { comps, .. } => {
+                if is_components_prefix(comps, &target_comps) {
+                    return denied();
+                }
+            }
+            ResolvedDenyRoot::Unresolvable(raw) => {
+                log::error!(
+                    "[fs_scope] failed to normalize deny_root '{}' (fail-closed)",
+                    raw.display()
+                );
+                return denied();
+            }
+        }
+    }
+
+    // Step 5: 已注册项目根目录或显式文件/目录授权。
+    for proj_comps in &snap.project_roots {
+        if is_components_prefix(proj_comps, &target_comps) {
+            return Ok(());
+        }
+    }
+
+    for grant in &snap.grants {
+        match grant {
+            ResolvedGrant::OpenFile(file_comps) => {
+                if access == Access::Read && target_comps == *file_comps {
+                    return Ok(());
+                }
+            }
+            ResolvedGrant::SaveFile(file_comps) => {
+                if target_comps == *file_comps {
+                    return Ok(());
+                }
+            }
+            ResolvedGrant::DirSubtree(dir_comps) => {
+                if is_components_prefix(dir_comps, &target_comps) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    // Step 6: 只读应用资源/可执行目录（仅允许 Read）。
+    if access == Access::Read {
+        for ro_comps in &snap.readonly_roots {
+            if is_components_prefix(ro_comps, &target_comps) {
+                return Ok(());
+            }
+        }
+    }
+
+    // Step 7: 默认拒绝。
+    denied()
 }
 
 /// 初始化应用受保护目录与只读目录配置（仅在 Tauri `setup` 写入一次）。
 pub(crate) fn init_app_dirs(dirs: AppDirs) {
     let _ = APP_DIRS.set(dirs);
+    let state = lock_scope_state();
+    let _ = publish_global_snapshot_locked(&state);
 }
 
 /// 按当前运行时作用域状态校验路径访问权限。
@@ -508,8 +723,8 @@ pub(crate) fn assert_path(path: &Path, access: Access) -> Result<(), String> {
             path.display()
         ));
     }
-    let cfg = effective_scope_config();
-    check(path, access, &cfg)
+    let snap = current_effective_snapshot();
+    check_with_snapshot(path, access, &snap)
 }
 
 #[derive(Clone, Copy)]
@@ -546,24 +761,25 @@ fn normalize_grant_target(
     Ok((normalized, comps))
 }
 
-fn push_unique_grant(grants: &mut Vec<Grant>, new_grant: Grant, comps: &[NormComponent]) {
+fn push_unique_grant(grants: &mut Vec<ResolvedGrant>, new_grant: ResolvedGrant) -> bool {
     let already_present = grants.iter().any(|existing| match (existing, &new_grant) {
-        (Grant::OpenFile(a), Grant::OpenFile(_))
-        | (Grant::SaveFile(a), Grant::SaveFile(_))
-        | (Grant::DirSubtree(a), Grant::DirSubtree(_)) => {
-            normalize_scope_entry(a).as_deref() == Some(comps)
-        }
+        (ResolvedGrant::OpenFile(a), ResolvedGrant::OpenFile(b))
+        | (ResolvedGrant::SaveFile(a), ResolvedGrant::SaveFile(b))
+        | (ResolvedGrant::DirSubtree(a), ResolvedGrant::DirSubtree(b)) => a == b,
         _ => false,
     });
     if !already_present {
         grants.push(new_grant);
+        true
+    } else {
+        false
     }
 }
 
 /// 校验并注册项目根目录至内存作用域白名单（按归一化组件去重）。
 pub(crate) fn register_project_root(root: &Path) -> Result<(), String> {
     validate_project_root(root)?;
-    let (normalized, comps) = resolve_path_and_components(root)
+    let (_, comps) = resolve_path_and_components(root)
         .map_err(|()| format!("FS_SCOPE_DENIED: invalid project root '{}'", root.display()))?;
     if !has_normal_component(&comps) {
         return Err(format!(
@@ -575,34 +791,41 @@ pub(crate) fn register_project_root(root: &Path) -> Result<(), String> {
     let already_present = state
         .project_roots
         .iter()
-        .any(|existing| normalize_scope_entry(existing).as_ref() == Some(&comps));
+        .any(|existing| existing == &comps);
     if !already_present {
-        state.project_roots.push(normalized);
+        state.project_roots.push(comps);
+        let _ = publish_global_snapshot_locked(&state);
     }
     Ok(())
 }
 
 /// 授予单个打开文件的精确只读权限。
 pub(crate) fn grant_open_file(path: &Path) -> Result<(), String> {
-    let (normalized, comps) = normalize_grant_target(path, GrantTargetKind::File)?;
+    let (_, comps) = normalize_grant_target(path, GrantTargetKind::File)?;
     let mut state = lock_scope_state();
-    push_unique_grant(&mut state.grants, Grant::OpenFile(normalized), &comps);
+    if push_unique_grant(&mut state.grants, ResolvedGrant::OpenFile(comps)) {
+        let _ = publish_global_snapshot_locked(&state);
+    }
     Ok(())
 }
 
 /// 授予单个保存文件的精确读写权限（绝不放行父目录或同级文件）。
 pub(crate) fn grant_save_file(path: &Path) -> Result<(), String> {
-    let (normalized, comps) = normalize_grant_target(path, GrantTargetKind::File)?;
+    let (_, comps) = normalize_grant_target(path, GrantTargetKind::File)?;
     let mut state = lock_scope_state();
-    push_unique_grant(&mut state.grants, Grant::SaveFile(normalized), &comps);
+    if push_unique_grant(&mut state.grants, ResolvedGrant::SaveFile(comps)) {
+        let _ = publish_global_snapshot_locked(&state);
+    }
     Ok(())
 }
 
 /// 授予选定目录子树的读写权限。
 pub(crate) fn grant_dir_subtree(dir: &Path) -> Result<(), String> {
-    let (normalized, comps) = normalize_grant_target(dir, GrantTargetKind::Dir)?;
+    let (_, comps) = normalize_grant_target(dir, GrantTargetKind::Dir)?;
     let mut state = lock_scope_state();
-    push_unique_grant(&mut state.grants, Grant::DirSubtree(normalized), &comps);
+    if push_unique_grant(&mut state.grants, ResolvedGrant::DirSubtree(comps)) {
+        let _ = publish_global_snapshot_locked(&state);
+    }
     Ok(())
 }
 
@@ -944,23 +1167,29 @@ pub(crate) fn assert_safe_workspace_root_candidate(path: &Path) -> Result<(), St
             path.display()
         ));
     }
-    let cfg = effective_scope_config();
-    for deny in &cfg.deny_roots {
-        if deny.as_os_str().is_empty() {
-            continue;
-        }
-        let Some(deny_comps) = normalize_scope_entry(deny) else {
-            return Err(format!(
-                "FS_SCOPE_DENIED: failed to normalize protected directory '{}'",
-                deny.display()
-            ));
-        };
-        if is_components_prefix(&deny_comps, &comps) || is_components_prefix(&comps, &deny_comps) {
-            return Err(format!(
-                "FS_SCOPE_DENIED: workspace root '{}' conflicts with protected directory '{}'",
-                path.display(),
-                deny.display()
-            ));
+    let snap = current_effective_snapshot();
+    for deny in &snap.deny_roots {
+        match deny {
+            ResolvedDenyRoot::Resolved {
+                raw,
+                comps: deny_comps,
+            } => {
+                if is_components_prefix(deny_comps, &comps)
+                    || is_components_prefix(&comps, deny_comps)
+                {
+                    return Err(format!(
+                        "FS_SCOPE_DENIED: workspace root '{}' conflicts with protected directory '{}'",
+                        path.display(),
+                        raw.display()
+                    ));
+                }
+            }
+            ResolvedDenyRoot::Unresolvable(raw) => {
+                return Err(format!(
+                    "FS_SCOPE_DENIED: failed to normalize protected directory '{}'",
+                    raw.display()
+                ));
+            }
         }
     }
     Ok(())
@@ -1658,5 +1887,57 @@ mod tests {
             crate::app_lock::__set_unlocked_for_test(true);
             assert!(assert_path(&chapter, Access::Read).is_ok());
         });
+    }
+
+    #[test]
+    fn snapshot_handles_lazy_user_assets_and_unresolvable_deny_root_fail_closed() {
+        let tmp = TempDir::new("snap-cache");
+        let proj = tmp.path().join("NovelProj");
+        fs::create_dir_all(&proj).unwrap();
+        let proj_file = proj.join("chapter.md");
+        fs::write(&proj_file, "hello").unwrap();
+
+        let late_assets = tmp.path().join("late-user-assets");
+        let app_dirs = AppDirs {
+            user_assets_root: Some(late_assets.clone()),
+            ..Default::default()
+        };
+        let mut state = ScopeState::default();
+        state
+            .project_roots
+            .push(normalize_scope_entry(&proj).expect("project root"));
+
+        // user_assets_root 尚未创建时，快照记录 resolved_existing = false，但后续创建后仍可正确放行
+        let snap_before = build_scope_snapshot(&app_dirs, &state, false);
+        assert!(snap_before
+            .user_assets
+            .as_ref()
+            .is_some_and(|ua| !ua.resolved_existing));
+
+        fs::create_dir_all(&late_assets).unwrap();
+        let asset_file = late_assets.join("avatar.png");
+        fs::write(&asset_file, b"png").unwrap();
+        let blocked_truth = late_assets.join("trusted-workspaces.json");
+        assert!(check_with_snapshot(&asset_file, Access::Write, &snap_before).is_ok());
+        assert!(check_with_snapshot(&blocked_truth, Access::Read, &snap_before).is_err());
+
+        let snap_after = build_scope_snapshot(&app_dirs, &state, false);
+        assert!(snap_after
+            .user_assets
+            .as_ref()
+            .is_some_and(|ua| ua.resolved_existing));
+        assert!(check_with_snapshot(&asset_file, Access::Read, &snap_after).is_ok());
+
+        // deny_root 含无法规范化的相对路径时必须 fail-closed 拒绝所有访问
+        let bad_dirs = AppDirs {
+            app_data_dir: Some(PathBuf::from("relative/unresolvable/deny")),
+            ..Default::default()
+        };
+        let bad_snap = build_scope_snapshot(&bad_dirs, &state, false);
+        assert!(bad_snap
+            .deny_roots
+            .iter()
+            .any(|d| matches!(d, ResolvedDenyRoot::Unresolvable(_))));
+        assert!(check_with_snapshot(&proj_file, Access::Read, &bad_snap).is_err());
     }
 }

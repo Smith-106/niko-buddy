@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
@@ -95,15 +96,41 @@ impl SourceWatchConfig {
     }
 }
 
-impl Default for SourceWatchConfig {
-    fn default() -> Self {
-        serde_json::from_str(DEFAULT_SOURCE_WATCH_CONFIG_JSON)
-            .unwrap_or_else(|_| Self::fallback_defaults())
-    }
+/// 反序列化内置默认 JSON 用的无 default 回调视图，防止 `OnceLock::get_or_init` 重入死锁。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DefaultSourceWatchConfigRaw {
+    enabled: bool,
+    auto_ingest: bool,
+    include_extensions: Vec<String>,
+    exclude_extensions: Vec<String>,
+    exclude_dirs: Vec<String>,
+    exclude_globs: Vec<String>,
+    max_file_size_mb: u64,
 }
 
-fn default_source_watch_config() -> SourceWatchConfig {
-    SourceWatchConfig::default()
+static DEFAULT_SOURCE_WATCH_CONFIG: OnceLock<SourceWatchConfig> = OnceLock::new();
+
+fn default_source_watch_config() -> &'static SourceWatchConfig {
+    DEFAULT_SOURCE_WATCH_CONFIG.get_or_init(|| {
+        serde_json::from_str::<DefaultSourceWatchConfigRaw>(DEFAULT_SOURCE_WATCH_CONFIG_JSON)
+            .map(|raw| SourceWatchConfig {
+                enabled: raw.enabled,
+                auto_ingest: raw.auto_ingest,
+                include_extensions: raw.include_extensions,
+                exclude_extensions: raw.exclude_extensions,
+                exclude_dirs: raw.exclude_dirs,
+                exclude_globs: raw.exclude_globs,
+                max_file_size_mb: raw.max_file_size_mb,
+            })
+            .unwrap_or_else(|_| SourceWatchConfig::fallback_defaults())
+    })
+}
+
+impl Default for SourceWatchConfig {
+    fn default() -> Self {
+        default_source_watch_config().clone()
+    }
 }
 
 fn default_source_watch_enabled() -> bool {
@@ -115,19 +142,19 @@ fn default_source_watch_auto_ingest() -> bool {
 }
 
 fn default_source_watch_include_extensions() -> Vec<String> {
-    default_source_watch_config().include_extensions
+    default_source_watch_config().include_extensions.clone()
 }
 
 fn default_source_watch_exclude_extensions() -> Vec<String> {
-    default_source_watch_config().exclude_extensions
+    default_source_watch_config().exclude_extensions.clone()
 }
 
 fn default_source_watch_exclude_dirs() -> Vec<String> {
-    default_source_watch_config().exclude_dirs
+    default_source_watch_config().exclude_dirs.clone()
 }
 
 fn default_source_watch_exclude_globs() -> Vec<String> {
-    default_source_watch_config().exclude_globs
+    default_source_watch_config().exclude_globs.clone()
 }
 
 fn default_source_watch_max_file_size_mb() -> u64 {
@@ -207,12 +234,19 @@ pub(crate) fn should_watch_rel(rel: &str, rules: &SourceWatchRules) -> bool {
     if rules.matches_excluded_dir(&lower) {
         return false;
     }
-    if rules
-        .exclude_globs
-        .iter()
-        .any(|pattern| wildcard_match(pattern, rel) || wildcard_match(pattern, name))
-    {
-        return false;
+    if !rules.exclude_globs_compiled.is_empty() {
+        let rel_chars: Vec<char> = lower.chars().collect();
+        let name_start = rel_chars
+            .iter()
+            .rposition(|&c| c == '/')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let name_chars = &rel_chars[name_start..];
+        if rules.exclude_globs_compiled.iter().any(|pattern| {
+            wildcard_match_inner(pattern, &rel_chars) || wildcard_match_inner(pattern, name_chars)
+        }) {
+            return false;
+        }
     }
     if rel.starts_with("raw/sources/") {
         let ext = extension_of(name);
@@ -232,40 +266,118 @@ pub(crate) fn should_watch_rel(rel: &str, rules: &SourceWatchRules) -> bool {
         || (rel.starts_with("wiki/") && rel.ends_with(".md"))
 }
 
+/// 目录层剪枝判定（供 `WalkDir::filter_entry` 使用）：
+/// 严格保持与 [`should_watch_rel`] 语义等价，跳过隐藏目录（含 `.git`/`.niko-buddy`/`.llm-wiki`）、
+/// `QM/media`、`wiki/media`、`exclude_dirs`（含 `node_modules` 及嵌套路径规则）与非监视顶层目录。
+pub(crate) fn should_descend_dir(root: &Path, dir_path: &Path, rules: &SourceWatchRules) -> bool {
+    let Ok(rel_path) = dir_path.strip_prefix(root) else {
+        return false;
+    };
+    let Some(rel) = normalize_rel_path(rel_path) else {
+        return false;
+    };
+    if rel.is_empty() {
+        return true;
+    }
+    if has_hidden_path_segment(&rel) {
+        return false;
+    }
+    let lower = rel.to_lowercase();
+    if lower == "qm/media"
+        || lower.starts_with("qm/media/")
+        || lower == "wiki/media"
+        || lower.starts_with("wiki/media/")
+    {
+        return false;
+    }
+    if rules.matches_excluded_dir_entry(&lower) {
+        return false;
+    }
+    rel == "raw"
+        || rel == "raw/sources"
+        || rel.starts_with("raw/sources/")
+        || rel == "QM"
+        || rel.starts_with("QM/")
+        || rel == "wiki"
+        || rel.starts_with("wiki/")
+}
+
+struct CompiledExcludeDirPath {
+    exact: String,
+    prefix: String,
+    middle: String,
+    suffix: String,
+}
+
 pub(crate) struct SourceWatchRules<'a> {
     pub(crate) config: &'a SourceWatchConfig,
     include_extensions: BTreeSet<String>,
     exclude_extensions: BTreeSet<String>,
-    exclude_dirs: BTreeSet<String>,
-    exclude_globs: Vec<String>,
+    exclude_dir_segments: BTreeSet<String>,
+    exclude_dir_paths: Vec<CompiledExcludeDirPath>,
+    exclude_globs_compiled: Vec<Vec<char>>,
 }
 
 impl<'a> SourceWatchRules<'a> {
     pub(crate) fn new(config: &'a SourceWatchConfig) -> Self {
+        let mut exclude_dir_segments = BTreeSet::new();
+        let mut exclude_dir_paths = Vec::new();
+        for dir in &config.exclude_dirs {
+            let norm = normalize_rel_string(dir).to_lowercase();
+            if norm.is_empty() {
+                continue;
+            }
+            if norm.contains('/') {
+                let prefix = format!("{norm}/");
+                let middle = format!("/{norm}/");
+                let suffix = format!("/{norm}");
+                exclude_dir_paths.push(CompiledExcludeDirPath {
+                    exact: norm,
+                    prefix,
+                    middle,
+                    suffix,
+                });
+            } else {
+                exclude_dir_segments.insert(norm);
+            }
+        }
+        let exclude_globs_compiled = config
+            .exclude_globs
+            .iter()
+            .map(|glob| glob.to_lowercase().chars().collect::<Vec<char>>())
+            .collect();
         Self {
             config,
             include_extensions: config.include_extensions.iter().cloned().collect(),
             exclude_extensions: config.exclude_extensions.iter().cloned().collect(),
-            exclude_dirs: config
-                .exclude_dirs
-                .iter()
-                .map(|dir| normalize_rel_string(dir).to_lowercase())
-                .filter(|dir| !dir.is_empty())
-                .collect(),
-            exclude_globs: config.exclude_globs.clone(),
+            exclude_dir_segments,
+            exclude_dir_paths,
+            exclude_globs_compiled,
         }
     }
 
     fn matches_excluded_dir(&self, rel_lower: &str) -> bool {
-        self.exclude_dirs.iter().any(|dir| {
-            if dir.contains('/') {
-                rel_lower == dir
-                    || rel_lower.starts_with(&format!("{dir}/"))
-                    || rel_lower.contains(&format!("/{dir}/"))
-            } else {
-                rel_lower.split('/').any(|part| part == dir)
-            }
+        if !self.exclude_dir_segments.is_empty()
+            && rel_lower
+                .split('/')
+                .any(|part| self.exclude_dir_segments.contains(part))
+        {
+            return true;
+        }
+        self.exclude_dir_paths.iter().any(|dir| {
+            rel_lower == dir.exact
+                || rel_lower.starts_with(&dir.prefix)
+                || rel_lower.contains(&dir.middle)
         })
+    }
+
+    fn matches_excluded_dir_entry(&self, dir_rel_lower: &str) -> bool {
+        if self.matches_excluded_dir(dir_rel_lower) {
+            return true;
+        }
+        self.exclude_dir_paths
+            .iter()
+            .any(|dir| dir_rel_lower.ends_with(&dir.suffix))
     }
 }
 
@@ -297,6 +409,7 @@ fn normalize_string_list(values: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn wildcard_match(pattern: &str, value: &str) -> bool {
     let pattern = pattern.to_lowercase().chars().collect::<Vec<_>>();
     let value = value.to_lowercase().chars().collect::<Vec<_>>();

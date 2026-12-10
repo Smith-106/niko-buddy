@@ -108,6 +108,61 @@ fn validate_zip_archive_limits_with_cap<R: std::io::Read + std::io::Seek>(
     Ok(())
 }
 
+fn is_safe_zip_entry_name(name: &str) -> bool {
+    if name.is_empty() || name.contains('\0') {
+        return false;
+    }
+    let normalized = name.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return false;
+    }
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    !normalized.split('/').any(|seg| seg == "..")
+}
+
+/// 轻量 ZIP 头部预检：仅校验条目数、条目路径合法性与 header 声明总解压字节上限，
+/// 不预先把内嵌多媒体全包解压到 `sink()`；用于自研 `ZipArchive` 提取路径（`.pptx`/`.odt`/`.odp`/`.epub`），
+/// 实际解压体积由单遍 `read_zip_file_with_budget` 的共享 `total_unpacked` 硬上限兜底防护。
+fn validate_zip_archive_headers_only<R: std::io::Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    path: &str,
+    label: &str,
+) -> Result<(), String> {
+    let limits = archive_limits();
+    let max_entries = limits.max_archive_entry_count;
+    let max_total_size = limits.max_archive_uncompressed_bytes;
+    let entry_count = archive.len();
+    if entry_count > max_entries {
+        return Err(format!(
+            "{label} '{path}' rejected: {entry_count} entries exceeds limit {max_entries}"
+        ));
+    }
+    let mut total_uncompressed: u64 = 0;
+    for i in 0..entry_count {
+        let entry = archive
+            .by_index_raw(i)
+            .map_err(|e| format!("Failed to inspect {label} entry #{i}: {e}"))?;
+        let name = entry
+            .name()
+            .map_err(|e| format!("{label} '{path}' rejected: invalid entry #{i} name: {e}"))?;
+        if !is_safe_zip_entry_name(name.as_ref()) {
+            return Err(format!(
+                "{label} '{path}' rejected: unsafe entry path '{name}'"
+            ));
+        }
+        total_uncompressed = total_uncompressed.saturating_add(entry.size());
+    }
+    if total_uncompressed > max_total_size {
+        return Err(format!(
+            "{label} '{path}' rejected: uncompressed size {total_uncompressed} bytes exceeds {max_total_size}"
+        ));
+    }
+    Ok(())
+}
+
 fn validate_zip_file_at_path(path: &str, label: &str) -> Result<(), String> {
     let file = fs::File::open(path).map_err(|e| format!("Failed to open {label} '{path}': {e}"))?;
     let mut archive = zip::ZipArchive::new(file)
@@ -137,7 +192,7 @@ pub(crate) fn extract_office_text(path: &str, ext: &str) -> Result<String, Strin
     let file = fs::File::open(path).map_err(|e| format!("Failed to open '{}': {}", path, e))?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|e| format!("Failed to read ZIP archive '{}': {}", path, e))?;
-    validate_zip_archive_limits(&mut archive, path, "Office archive")?;
+    validate_zip_archive_headers_only(&mut archive, path, "Office archive")?;
 
     match ext {
         "pptx" => extract_pptx_markdown(&mut archive),
@@ -559,8 +614,9 @@ pub(crate) fn extract_epub_text(path: &str) -> Result<String, String> {
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|e| format!("Failed to read EPUB (ZIP) '{path}': {e}"))?;
 
-    // Zip-bomb defense BEFORE touching any entry body.
-    validate_zip_archive_limits(&mut archive, path, "EPUB")?;
+    // Zip-bomb header & path defense BEFORE touching any entry body;
+    // actual decompressed byte limit is enforced in a single pass by `read_zip_file_with_budget`.
+    validate_zip_archive_headers_only(&mut archive, path, "EPUB")?;
 
     // 共享实际流式解压总字节预算，防止恶意 ZIP 伪造 header uncompressed size 绕过。
     let limits = archive_limits();

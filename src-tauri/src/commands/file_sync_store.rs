@@ -21,6 +21,8 @@ pub(super) const SNAPSHOT_FILE: &str = ".niko-buddy/file-snapshot.json";
 const QUEUE_FILE: &str = ".niko-buddy/file-change-queue.json";
 const MAX_HASH_BYTES: u64 = 32 * 1024 * 1024;
 const APP_WRITE_IGNORE_MS: i64 = 4_000;
+/// 避开文件系统时间粒度（racy-mtime）窗口：仅当文件 mtime 明确早于当前及上次快照时间 2s 以上时跳过全文件 MD5。
+const RACY_MTIME_WINDOW_MS: i64 = 2_000;
 
 static QUEUE_LOCKS: OnceLock<Mutex<BTreeMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
 static APP_WRITE_IGNORES: OnceLock<Mutex<BTreeMap<String, i64>>> = OnceLock::new();
@@ -36,6 +38,7 @@ pub fn mark_app_write_path(path: &Path) {
     ignores.insert(key, now + APP_WRITE_IGNORE_MS);
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn write_task_meta_to_snapshot(
     root: &Path,
     task: &FileChangeTask,
@@ -106,15 +109,9 @@ pub(super) fn read_meta(root: &Path, rel: &str) -> Result<Option<FileMeta>, Stri
     }))
 }
 
-pub(super) fn read_meta_fast(root: &Path, rel: &str) -> Result<Option<FileMeta>, String> {
-    let path = root.join(rel);
-    let meta = match fs::metadata(&path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("metadata failed for {rel}: {e}")),
-    };
+pub(super) fn file_meta_fast_from_metadata(meta: &fs::Metadata) -> Option<FileMeta> {
     if !meta.is_file() {
-        return Ok(None);
+        return None;
     }
     let size = meta.len();
     let mtime_ms = meta
@@ -123,11 +120,37 @@ pub(super) fn read_meta_fast(root: &Path, rel: &str) -> Result<Option<FileMeta>,
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    Ok(Some(FileMeta {
+    Some(FileMeta {
         hash: None,
         size,
         mtime_ms,
-    }))
+    })
+}
+
+pub(super) fn read_meta_fast(root: &Path, rel: &str) -> Result<Option<FileMeta>, String> {
+    let path = root.join(rel);
+    let meta = match fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("metadata failed for {rel}: {e}")),
+    };
+    Ok(file_meta_fast_from_metadata(&meta))
+}
+
+/// 在已持有快速元数据 `(size, mtime_ms)` 的前提下按需补算 MD5，避免重复 `fs::metadata`。
+pub(super) fn hydrate_meta_hash(
+    root: &Path,
+    rel: &str,
+    mut fast: FileMeta,
+) -> Result<Option<FileMeta>, String> {
+    if fast.size <= MAX_HASH_BYTES {
+        let path = root.join(rel);
+        match md5_file_optional(&path)? {
+            Some(digest) => fast.hash = Some(digest),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(fast))
 }
 
 fn md5_file(path: &Path) -> Result<String, String> {
@@ -247,6 +270,41 @@ pub(super) fn is_app_write_ignored(path: &Path) -> bool {
     ignores
         .keys()
         .any(|ignored| key == *ignored || key.starts_with(&format!("{ignored}/")))
+}
+
+pub(super) fn fast_meta_matches_snapshot_safely(
+    old: Option<&FileMeta>,
+    fast: &FileMeta,
+    now: i64,
+    snapshot_updated_at: i64,
+) -> bool {
+    let Some(old) = old else {
+        return false;
+    };
+    if old.size != fast.size || old.mtime_ms != fast.mtime_ms {
+        return false;
+    }
+    now.saturating_sub(fast.mtime_ms) > RACY_MTIME_WINDOW_MS
+        && snapshot_updated_at.saturating_sub(fast.mtime_ms) > RACY_MTIME_WINDOW_MS
+}
+
+pub(super) fn resolve_task_meta_reuse_or_hash(
+    root: &Path,
+    task: &FileChangeTask,
+) -> Result<Option<FileMeta>, String> {
+    let Some(fast) = read_meta_fast(root, &task.path)? else {
+        return Ok(None);
+    };
+    // 入队阶段已算好同 (size, mtime_ms) 的元数据与哈希时直接复用，消除二次 MD5。
+    let hash_ready = task.hash_after.is_some() || fast.size > MAX_HASH_BYTES;
+    if hash_ready && task.size == Some(fast.size) && task.mtime_ms == Some(fast.mtime_ms) {
+        return Ok(Some(FileMeta {
+            hash: task.hash_after.clone(),
+            size: fast.size,
+            mtime_ms: fast.mtime_ms,
+        }));
+    }
+    hydrate_meta_hash(root, &task.path, fast)
 }
 
 #[cfg(test)]

@@ -1,17 +1,17 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
-use crate::agent_gate_policy::metadata_is_symlink_or_reparse_point;
 use crate::canon::store_state::{tokenize_fts_cjk, tokenize_fts_query};
 use crate::commands::wiki_paths::{
-    is_draft_markdown_name, normalize_to_virtual_wiki_path, resolve_wiki_file_path,
-    resolve_wiki_root, wiki_fts_db_path,
+    is_draft_markdown_name, normalize_to_virtual_wiki_path, resolve_wiki_file_and_db_path,
+    resolve_wiki_root, wiki_fts_db_path_from_root,
 };
 use crate::fs_scope::Access;
 
@@ -19,8 +19,17 @@ const SCHEMA_VERSION: &str = "1";
 const MAX_SNIPPET_CHARS: usize = 300;
 const MAX_QUERY_TOKENS: usize = 24;
 const MAX_SEARCH_LIMIT: usize = 100;
+const MAX_RO_POOL_CONNS: usize = 4;
+
+struct CachedRoConn {
+    key: String,
+    generation: u64,
+    conn: Connection,
+}
 
 static WIKI_FTS_WRITE_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+static WIKI_FTS_WRITE_GENS: OnceLock<Mutex<HashMap<String, Arc<AtomicU64>>>> = OnceLock::new();
+static WIKI_FTS_RO_POOL: OnceLock<Mutex<VecDeque<CachedRoConn>>> = OnceLock::new();
 
 fn wiki_fts_lock_key(db_path: &Path) -> String {
     let normalized = db_path.to_string_lossy().replace('\\', "/");
@@ -42,6 +51,82 @@ fn wiki_fts_write_lock(db_path: &Path) -> Arc<Mutex<()>> {
         .entry(key)
         .or_insert_with(|| Arc::new(Mutex::new(())))
         .clone()
+}
+
+fn wiki_fts_write_gen(key: &str) -> Arc<AtomicU64> {
+    let map = WIKI_FTS_WRITE_GENS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .entry(key.to_string())
+        .or_insert_with(|| Arc::new(AtomicU64::new(0)))
+        .clone()
+}
+
+fn evict_ro_pool_for_key(key: &str) {
+    let pool = WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()));
+    let mut guard = pool.lock().unwrap_or_else(|p| p.into_inner());
+    guard.retain(|entry| entry.key != key);
+}
+
+fn bump_write_gen_and_evict(key: &str) {
+    let gen_counter = wiki_fts_write_gen(key);
+    gen_counter.fetch_add(1, Ordering::AcqRel);
+    evict_ro_pool_for_key(key);
+}
+
+/// 从只读连接池借出匹配当前写代次且已完成 schema 检查的连接；
+/// 若底层库尚无期望表则返回 `Ok(None)` 且不入池。
+fn with_read_only_conn<T, F>(db_path: &Path, f: F) -> Result<Option<T>, String>
+where
+    F: FnOnce(&Connection) -> Result<T, String>,
+{
+    let key = wiki_fts_lock_key(db_path);
+    let gen_counter = wiki_fts_write_gen(&key);
+    let current_gen = gen_counter.load(Ordering::Acquire);
+
+    let cached_conn = {
+        let pool = WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()));
+        let mut guard = pool.lock().unwrap_or_else(|p| p.into_inner());
+        let mut found = None;
+        let mut idx = guard.len();
+        while idx > 0 {
+            idx -= 1;
+            if guard[idx].key == key {
+                let entry = guard.remove(idx).expect("index checked");
+                if entry.generation == current_gen {
+                    found = Some(entry.conn);
+                    break;
+                }
+            }
+        }
+        found
+    };
+
+    let conn = match cached_conn {
+        Some(conn) => conn,
+        None => {
+            let conn = open_read_only(db_path)?;
+            if !has_expected_tables(&conn) {
+                return Ok(None);
+            }
+            conn
+        }
+    };
+
+    let result = f(&conn);
+    if result.is_ok() && gen_counter.load(Ordering::Acquire) == current_gen {
+        let pool = WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()));
+        let mut guard = pool.lock().unwrap_or_else(|p| p.into_inner());
+        while guard.len() >= MAX_RO_POOL_CONNS {
+            guard.pop_front();
+        }
+        guard.push_back(CachedRoConn {
+            key,
+            generation: current_gen,
+            conn,
+        });
+    }
+    result.map(Some)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -162,7 +247,8 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
 }
 
 fn open_read_only(db_path: &Path) -> Result<Connection, String> {
-    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(db_path, flags)
         .map_err(|e| format!("只读打开 wiki-fts 失败 {}: {e}", db_path.display()))?;
     conn.execute_batch(
         "PRAGMA busy_timeout = 5000;
@@ -175,55 +261,105 @@ fn open_read_only(db_path: &Path) -> Result<Connection, String> {
 }
 
 fn has_expected_tables(conn: &Connection) -> bool {
-    let docs_ok: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='wiki_docs'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    let fts_ok: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='wiki_docs_fts'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    docs_ok > 0 && fts_ok > 0
+    conn.prepare_cached(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('wiki_docs', 'wiki_docs_fts')",
+    )
+    .and_then(|mut stmt| stmt.query_row([], |r| r.get::<_, i64>(0)))
+    .map(|cnt| cnt == 2)
+    .unwrap_or(false)
 }
 
 fn delete_doc_in_tx(conn: &Connection, rel_path: &str) -> Result<bool, String> {
-    let existing: Option<(i64, Option<String>, Option<String>)> = conn
-        .query_row(
-            "SELECT d.id, t.title_tokens, t.content_tokens
-             FROM wiki_docs d
-             LEFT JOIN wiki_docs_tokens t ON t.rowid_id = d.id
-             WHERE d.rel_path = ?1",
-            params![rel_path],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
+    let existing: Option<(i64, Option<String>, Option<String>)> = {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT d.id, t.title_tokens, t.content_tokens
+                 FROM wiki_docs d
+                 LEFT JOIN wiki_docs_tokens t ON t.rowid_id = d.id
+                 WHERE d.rel_path = ?1",
+            )
+            .map_err(|e| format!("查询待删除文档失败: {e}"))?;
+        stmt.query_row(params![rel_path], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
         .optional()
-        .map_err(|e| format!("查询待删除文档失败: {e}"))?;
+        .map_err(|e| format!("查询待删除文档失败: {e}"))?
+    };
 
     let Some((doc_id, title_tok, content_tok)) = existing else {
         return Ok(false);
     };
     if let (Some(tt), Some(ct)) = (title_tok, content_tok) {
-        conn.execute(
-            "INSERT INTO wiki_docs_fts(wiki_docs_fts, rowid, title_tokens, content_tokens)
-             VALUES('delete', ?1, ?2, ?3)",
-            params![doc_id, tt, ct],
-        )
-        .map_err(|e| format!("FTS5 删除旧索引项失败: {e}"))?;
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO wiki_docs_fts(wiki_docs_fts, rowid, title_tokens, content_tokens)
+                 VALUES('delete', ?1, ?2, ?3)",
+            )
+            .map_err(|e| format!("FTS5 删除旧索引项失败: {e}"))?;
+        stmt.execute(params![doc_id, tt, ct])
+            .map_err(|e| format!("FTS5 删除旧索引项失败: {e}"))?;
     }
-    conn.execute(
-        "DELETE FROM wiki_docs_tokens WHERE rowid_id = ?1",
-        params![doc_id],
-    )
-    .map_err(|e| format!("删除分词表记录失败: {e}"))?;
-    conn.execute("DELETE FROM wiki_docs WHERE id = ?1", params![doc_id])
-        .map_err(|e| format!("删除文档记录失败: {e}"))?;
+    {
+        let mut stmt = conn
+            .prepare_cached("DELETE FROM wiki_docs_tokens WHERE rowid_id = ?1")
+            .map_err(|e| format!("删除分词表记录失败: {e}"))?;
+        stmt.execute(params![doc_id])
+            .map_err(|e| format!("删除分词表记录失败: {e}"))?;
+    }
+    {
+        let mut stmt = conn
+            .prepare_cached("DELETE FROM wiki_docs WHERE id = ?1")
+            .map_err(|e| format!("删除文档记录失败: {e}"))?;
+        stmt.execute(params![doc_id])
+            .map_err(|e| format!("删除文档记录失败: {e}"))?;
+    }
     Ok(true)
+}
+
+fn insert_doc_fresh_in_tx(
+    conn: &Connection,
+    rel_path: &str,
+    virtual_path: &str,
+    title: &str,
+    content: &str,
+    updated_at: i64,
+) -> Result<(), String> {
+    let title_tok = tokenize_fts_cjk(title);
+    let content_tok = tokenize_fts_cjk(content);
+
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO wiki_docs(rel_path, virtual_path, title, content, updated_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+            )
+            .map_err(|e| format!("写入 wiki_docs 失败: {e}"))?;
+        stmt.execute(params![rel_path, virtual_path, title, content, updated_at])
+            .map_err(|e| format!("写入 wiki_docs 失败: {e}"))?;
+    }
+    let doc_id = conn.last_insert_rowid();
+
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO wiki_docs_tokens(rowid_id, title_tokens, content_tokens)
+                 VALUES(?1, ?2, ?3)",
+            )
+            .map_err(|e| format!("写入 wiki_docs_tokens 失败: {e}"))?;
+        stmt.execute(params![doc_id, title_tok, content_tok])
+            .map_err(|e| format!("写入 wiki_docs_tokens 失败: {e}"))?;
+    }
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO wiki_docs_fts(rowid, title_tokens, content_tokens)
+                 VALUES(?1, ?2, ?3)",
+            )
+            .map_err(|e| format!("写入 wiki_docs_fts 失败: {e}"))?;
+        stmt.execute(params![doc_id, title_tok, content_tok])
+            .map_err(|e| format!("写入 wiki_docs_fts 失败: {e}"))?;
+    }
+    Ok(())
 }
 
 fn upsert_doc_in_tx(
@@ -234,31 +370,8 @@ fn upsert_doc_in_tx(
     content: &str,
     updated_at: i64,
 ) -> Result<(), String> {
-    let title_tok = tokenize_fts_cjk(title);
-    let content_tok = tokenize_fts_cjk(content);
     let _ = delete_doc_in_tx(conn, rel_path)?;
-
-    conn.execute(
-        "INSERT INTO wiki_docs(rel_path, virtual_path, title, content, updated_at)
-         VALUES(?1, ?2, ?3, ?4, ?5)",
-        params![rel_path, virtual_path, title, content, updated_at],
-    )
-    .map_err(|e| format!("写入 wiki_docs 失败: {e}"))?;
-    let doc_id = conn.last_insert_rowid();
-
-    conn.execute(
-        "INSERT INTO wiki_docs_tokens(rowid_id, title_tokens, content_tokens)
-         VALUES(?1, ?2, ?3)",
-        params![doc_id, title_tok, content_tok],
-    )
-    .map_err(|e| format!("写入 wiki_docs_tokens 失败: {e}"))?;
-    conn.execute(
-        "INSERT INTO wiki_docs_fts(rowid, title_tokens, content_tokens)
-         VALUES(?1, ?2, ?3)",
-        params![doc_id, title_tok, content_tok],
-    )
-    .map_err(|e| format!("写入 wiki_docs_fts 失败: {e}"))?;
-    Ok(())
+    insert_doc_fresh_in_tx(conn, rel_path, virtual_path, title, content, updated_at)
 }
 
 struct CollectedWikiFiles {
@@ -312,14 +425,14 @@ fn collect_wiki_markdown_files(wiki_root: &Path) -> CollectedWikiFiles {
             if name.starts_with('.') {
                 continue;
             }
-            let meta = match fs::symlink_metadata(&path) {
-                Ok(m) => m,
+            let file_type = match entry.file_type() {
+                Ok(ft) => ft,
                 Err(e) => {
                     errors.push(format!("读取元数据失败 {}: {e}", path.display()));
                     continue;
                 }
             };
-            if metadata_is_symlink_or_reparse_point(&meta) {
+            if file_type.is_symlink() {
                 continue;
             }
             let rel = if rel_prefix.is_empty() {
@@ -327,9 +440,9 @@ fn collect_wiki_markdown_files(wiki_root: &Path) -> CollectedWikiFiles {
             } else {
                 format!("{rel_prefix}/{name}")
             };
-            if meta.is_dir() {
+            if file_type.is_dir() {
                 stack.push((path, rel));
-            } else if meta.is_file() {
+            } else if file_type.is_file() {
                 if is_draft_markdown_name(&rel) {
                     skipped_drafts += 1;
                     continue;
@@ -376,43 +489,103 @@ fn build_quoted_fts_queries(raw_query: &str) -> (String, Option<String>) {
     (and_expr, or_expr)
 }
 
+fn extract_snippet_needle(raw_query: &str) -> String {
+    raw_query
+        .split_whitespace()
+        .find(|w| w.chars().count() >= 2)
+        .unwrap_or(raw_query)
+        .trim()
+        .to_lowercase()
+}
+
+fn format_windowed_snippet(excerpt: &str, start_pos: usize, total_chars: usize) -> String {
+    let cleaned = excerpt.replace('\r', "");
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let has_leading = start_pos > 1;
+    let window_chars = excerpt.chars().count();
+    let end_pos = start_pos.saturating_sub(1).saturating_add(window_chars);
+    let has_trailing = end_pos < total_chars;
+
+    let mut out = String::with_capacity(trimmed.len() + 6);
+    if has_leading {
+        out.push('…');
+    }
+    out.push_str(trimmed);
+    if has_trailing {
+        out.push('…');
+    }
+    out
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn make_snippet(content: &str, raw_query: &str) -> String {
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= MAX_SNIPPET_CHARS {
+    if trimmed.len() <= MAX_SNIPPET_CHARS || trimmed.chars().nth(MAX_SNIPPET_CHARS).is_none() {
         return trimmed.replace('\r', "");
     }
-    let lowered_content = trimmed.to_lowercase();
-    let needle = raw_query
-        .split_whitespace()
-        .find(|w| w.chars().count() >= 2)
-        .unwrap_or(raw_query)
-        .trim()
-        .to_lowercase();
+    let needle = extract_snippet_needle(raw_query);
 
-    let char_offset = if !needle.is_empty() {
-        lowered_content
-            .find(&needle)
-            .map(|byte_idx| lowered_content[..byte_idx].chars().count().min(chars.len()))
+    let start_byte = if needle.is_empty() {
+        0
+    } else if needle.is_ascii() {
+        let nb = needle.as_bytes();
+        trimmed
+            .as_bytes()
+            .windows(nb.len())
+            .position(|w| w.eq_ignore_ascii_case(nb))
+            .map(|match_byte| {
+                trimmed[..match_byte]
+                    .char_indices()
+                    .rev()
+                    .nth(59)
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0)
+    } else if let Some(match_byte) = trimmed.find(&needle) {
+        trimmed[..match_byte]
+            .char_indices()
+            .rev()
+            .nth(59)
+            .map(|(idx, _)| idx)
             .unwrap_or(0)
     } else {
-        0
+        let lowered = trimmed.to_lowercase();
+        lowered
+            .find(&needle)
+            .map(|lower_byte| {
+                let char_offset = lowered[..lower_byte].chars().count();
+                let start_char = char_offset.saturating_sub(60);
+                trimmed
+                    .char_indices()
+                    .nth(start_char)
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0)
     };
 
-    let start = char_offset.saturating_sub(60);
-    let end = (start + MAX_SNIPPET_CHARS).min(chars.len());
-    let mut snippet: String = chars[start..end].iter().collect();
-    snippet = snippet.replace('\r', "").trim().to_string();
-    if start > 0 {
-        snippet = format!("…{snippet}");
+    let (slice, has_trailing) = match trimmed[start_byte..].char_indices().nth(MAX_SNIPPET_CHARS) {
+        Some((rel_end, _)) => (&trimmed[start_byte..start_byte + rel_end], true),
+        None => (&trimmed[start_byte..], false),
+    };
+    let cleaned = slice.replace('\r', "");
+    let body = cleaned.trim();
+    let mut out = String::with_capacity(body.len() + 6);
+    if start_byte > 0 {
+        out.push('…');
     }
-    if end < chars.len() {
-        snippet.push('…');
+    out.push_str(body);
+    if has_trailing {
+        out.push('…');
     }
-    snippet
+    out
 }
 
 fn run_fts_query(
@@ -423,28 +596,55 @@ fn run_fts_query(
     normalized_project: &str,
     wiki_dir_name: &str,
 ) -> Result<Vec<WikiFtsHit>, String> {
-    let sql = "SELECT d.rel_path, d.title, d.content, bm25(wiki_docs_fts, 3.0, 1.0) AS rank_score
-               FROM wiki_docs_fts
-               JOIN wiki_docs d ON d.id = wiki_docs_fts.rowid
-               WHERE wiki_docs_fts MATCH ?1
-               ORDER BY rank_score ASC
-               LIMIT ?2";
+    let needle = extract_snippet_needle(raw_query);
+    // 先物化 FTS5 Top-K rowid，再仅对命中行在 SQLite 侧做有界 UTF-8 安全窗口切片，
+    // 避免整章 Markdown 正文跨 FFI 拷入 Rust 再做全文 lowercase + Vec<char>。
+    let sql = "WITH top_fts AS MATERIALIZED (
+                   SELECT rowid, bm25(wiki_docs_fts, 3.0, 1.0) AS rank_score
+                   FROM wiki_docs_fts
+                   WHERE wiki_docs_fts MATCH ?1
+                   ORDER BY rank_score ASC
+                   LIMIT ?2
+               )
+               SELECT d.rel_path,
+                      d.title,
+                      CASE
+                        WHEN length(d.content) > ?4 AND ?3 != '' AND instr(lower(d.content), ?3) > 0 THEN
+                          substr(d.content, max(1, instr(lower(d.content), ?3) - 60), ?4)
+                        ELSE
+                          substr(d.content, 1, ?4)
+                      END AS excerpt,
+                      length(d.content) AS total_chars,
+                      CASE
+                        WHEN length(d.content) > ?4 AND ?3 != '' AND instr(lower(d.content), ?3) > 0 THEN
+                          max(1, instr(lower(d.content), ?3) - 60)
+                        ELSE 1
+                      END AS start_pos,
+                      top_fts.rank_score
+               FROM top_fts
+               JOIN wiki_docs d ON d.id = top_fts.rowid
+               ORDER BY top_fts.rank_score ASC";
     let mut stmt = conn
-        .prepare(sql)
+        .prepare_cached(sql)
         .map_err(|e| format!("准备 wiki-fts 检索 SQL 失败: {e}"))?;
     let rows = stmt
-        .query_map(params![fts_expr, limit as i64], |row| {
-            let rel_path: String = row.get(0)?;
-            let title: String = row.get(1)?;
-            let content: String = row.get(2)?;
-            let bm25_val: f64 = row.get(3)?;
-            Ok((rel_path, title, content, bm25_val))
-        })
+        .query_map(
+            params![fts_expr, limit as i64, needle, MAX_SNIPPET_CHARS as i64],
+            |row| {
+                let rel_path: String = row.get(0)?;
+                let title: String = row.get(1)?;
+                let excerpt: String = row.get(2)?;
+                let total_chars: i64 = row.get(3)?;
+                let start_pos: i64 = row.get(4)?;
+                let bm25_val: f64 = row.get(5)?;
+                Ok((rel_path, title, excerpt, total_chars, start_pos, bm25_val))
+            },
+        )
         .map_err(|e| format!("执行 wiki-fts 检索失败: {e}"))?;
 
     let mut hits = Vec::new();
     for item in rows {
-        let (rel_path, title, content, bm25_val) =
+        let (rel_path, title, excerpt, total_chars, start_pos, bm25_val) =
             item.map_err(|e| format!("读取 wiki-fts 命中行失败: {e}"))?;
         let virtual_path =
             normalize_to_virtual_wiki_path(normalized_project, wiki_dir_name, &rel_path);
@@ -452,7 +652,11 @@ fn run_fts_query(
             path: virtual_path,
             rel_path,
             title,
-            snippet: make_snippet(&content, raw_query),
+            snippet: format_windowed_snippet(
+                &excerpt,
+                start_pos.max(1) as usize,
+                total_chars.max(0) as usize,
+            ),
             score: (-bm25_val).max(0.01),
         });
     }
@@ -462,15 +666,17 @@ fn run_fts_query(
 fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, String> {
     let started = Instant::now();
     let root = resolve_wiki_root(project_path)?;
-    let db_path = wiki_fts_db_path(project_path, Access::Write)?;
+    let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Write)?;
     let CollectedWikiFiles {
         files,
         skipped_drafts,
         mut errors,
     } = collect_wiki_markdown_files(&root.wiki_root);
 
-    let mut loaded_docs: Vec<(String, String, String, String)> = Vec::with_capacity(files.len());
-    for (rel_path, phys_path) in files {
+    // 流式读取首篇可用文档以在 DROP 旧索引前验证至少存在可读文档，同时避免全量章节正文驻留内存。
+    let mut files_iter = files.into_iter();
+    let mut first_doc: Option<(String, String, String, String)> = None;
+    for (rel_path, phys_path) in files_iter.by_ref() {
         match fs::read_to_string(&phys_path) {
             Ok(content) => {
                 let title = extract_markdown_title(&rel_path, &content);
@@ -479,13 +685,14 @@ fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, Str
                     root.wiki_dir_name,
                     &rel_path,
                 );
-                loaded_docs.push((rel_path, vpath, title, content));
+                first_doc = Some((rel_path, vpath, title, content));
+                break;
             }
             Err(e) => errors.push(format!("读取失败 {}: {e}", phys_path.display())),
         }
     }
 
-    if loaded_docs.is_empty() && !errors.is_empty() {
+    if first_doc.is_none() && !errors.is_empty() {
         return Err(format!(
             "wiki-fts 重建中止（未清理既有索引）：未能读取任何有效文档，共 {} 项错误（首条：{}）",
             errors.len(),
@@ -493,8 +700,10 @@ fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, Str
         ));
     }
 
+    let lock_key = wiki_fts_lock_key(&db_path);
     let write_lock = wiki_fts_write_lock(&db_path);
     let _write_guard = write_lock.lock().unwrap_or_else(|p| p.into_inner());
+    evict_ro_pool_for_key(&lock_key);
     let mut conn = init_write_connection(&db_path)?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -510,9 +719,24 @@ fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, Str
 
     let now = unix_timestamp_secs();
     let mut indexed = 0usize;
-    for (rel_path, vpath, title, content) in loaded_docs {
-        upsert_doc_in_tx(&tx, &rel_path, &vpath, &title, &content, now)?;
+    if let Some((rel_path, vpath, title, content)) = first_doc {
+        insert_doc_fresh_in_tx(&tx, &rel_path, &vpath, &title, &content, now)?;
         indexed += 1;
+    }
+    for (rel_path, phys_path) in files_iter {
+        match fs::read_to_string(&phys_path) {
+            Ok(content) => {
+                let title = extract_markdown_title(&rel_path, &content);
+                let vpath = normalize_to_virtual_wiki_path(
+                    &root.normalized_project,
+                    root.wiki_dir_name,
+                    &rel_path,
+                );
+                insert_doc_fresh_in_tx(&tx, &rel_path, &vpath, &title, &content, now)?;
+                indexed += 1;
+            }
+            Err(e) => errors.push(format!("读取失败 {}: {e}", phys_path.display())),
+        }
     }
 
     tx.execute(
@@ -522,6 +746,7 @@ fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, Str
     .map_err(|e| format!("写入 wiki-fts 元数据失败: {e}"))?;
     tx.commit()
         .map_err(|e| format!("提交 wiki-fts 重建事务失败: {e}"))?;
+    bump_write_gen_and_evict(&lock_key);
 
     Ok(WikiFtsRebuildResult {
         indexed,
@@ -536,8 +761,8 @@ fn wiki_fts_upsert_sync(
     project_path: &str,
     file_path: &str,
 ) -> Result<WikiFtsUpsertResult, String> {
-    let resolved = resolve_wiki_file_path(project_path, file_path, Access::Read)?;
-    let db_path = wiki_fts_db_path(project_path, Access::Write)?;
+    let (resolved, db_path) =
+        resolve_wiki_file_and_db_path(project_path, file_path, Access::Read, Access::Write)?;
     if is_draft_markdown_name(&resolved.rel_path)
         || !resolved.rel_path.to_ascii_lowercase().ends_with(".md")
     {
@@ -558,6 +783,7 @@ fn wiki_fts_upsert_sync(
     let title = extract_markdown_title(&resolved.rel_path, &content);
     let now = unix_timestamp_secs();
 
+    let lock_key = wiki_fts_lock_key(&db_path);
     let write_lock = wiki_fts_write_lock(&db_path);
     let _write_guard = write_lock.lock().unwrap_or_else(|p| p.into_inner());
     let mut conn = init_write_connection(&db_path)?;
@@ -580,6 +806,7 @@ fn wiki_fts_upsert_sync(
     .map_err(|e| format!("更新 wiki-fts 时间戳失败: {e}"))?;
     tx.commit()
         .map_err(|e| format!("提交 wiki-fts 增量更新失败: {e}"))?;
+    bump_write_gen_and_evict(&lock_key);
 
     Ok(WikiFtsUpsertResult {
         updated: true,
@@ -593,8 +820,9 @@ fn wiki_fts_delete_sync(
     project_path: &str,
     file_path: &str,
 ) -> Result<WikiFtsDeleteResult, String> {
-    let resolved = resolve_wiki_file_path(project_path, file_path, Access::Read)?;
-    let db_path = wiki_fts_db_path(project_path, Access::Write)?;
+    let (resolved, db_path) =
+        resolve_wiki_file_and_db_path(project_path, file_path, Access::Read, Access::Write)?;
+    let lock_key = wiki_fts_lock_key(&db_path);
     let write_lock = wiki_fts_write_lock(&db_path);
     let _write_guard = write_lock.lock().unwrap_or_else(|p| p.into_inner());
     if !db_path.is_file() {
@@ -617,6 +845,9 @@ fn wiki_fts_delete_sync(
     let deleted = delete_doc_in_tx(&tx, &resolved.rel_path)?;
     tx.commit()
         .map_err(|e| format!("提交 wiki-fts 删除事务失败: {e}"))?;
+    if deleted {
+        bump_write_gen_and_evict(&lock_key);
+    }
 
     Ok(WikiFtsDeleteResult {
         deleted,
@@ -634,47 +865,46 @@ fn wiki_fts_search_sync(
         return Ok(Vec::new());
     }
     let root = resolve_wiki_root(project_path)?;
-    let db_path = wiki_fts_db_path(project_path, Access::Read)?;
+    let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Read)?;
     if !db_path.is_file() {
         return Ok(Vec::new());
     }
 
-    let conn = open_read_only(&db_path)?;
-    if !has_expected_tables(&conn) {
-        return Ok(Vec::new());
-    }
     let capped_limit = limit.unwrap_or(20).clamp(1, MAX_SEARCH_LIMIT);
     let (and_expr, or_expr) = build_quoted_fts_queries(trimmed_query);
     if and_expr.is_empty() {
         return Ok(Vec::new());
     }
 
-    let mut hits = run_fts_query(
-        &conn,
-        &and_expr,
-        capped_limit,
-        trimmed_query,
-        &root.normalized_project,
-        root.wiki_dir_name,
-    )?;
-    if hits.is_empty() {
-        if let Some(fallback_or) = or_expr {
-            hits = run_fts_query(
-                &conn,
-                &fallback_or,
-                capped_limit,
-                trimmed_query,
-                &root.normalized_project,
-                root.wiki_dir_name,
-            )?;
+    let maybe_hits = with_read_only_conn(&db_path, |conn| {
+        let mut hits = run_fts_query(
+            conn,
+            &and_expr,
+            capped_limit,
+            trimmed_query,
+            &root.normalized_project,
+            root.wiki_dir_name,
+        )?;
+        if hits.is_empty() {
+            if let Some(fallback_or) = or_expr.as_deref() {
+                hits = run_fts_query(
+                    conn,
+                    fallback_or,
+                    capped_limit,
+                    trimmed_query,
+                    &root.normalized_project,
+                    root.wiki_dir_name,
+                )?;
+            }
         }
-    }
-    Ok(hits)
+        Ok(hits)
+    })?;
+    Ok(maybe_hits.unwrap_or_default())
 }
 
 fn wiki_fts_stats_sync(project_path: &str) -> Result<WikiFtsStats, String> {
     let root = resolve_wiki_root(project_path)?;
-    let db_path = wiki_fts_db_path(project_path, Access::Read)?;
+    let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Read)?;
     let db_path_str = db_path.to_string_lossy().to_string();
     if !db_path.is_file() {
         return Ok(WikiFtsStats {
@@ -686,8 +916,21 @@ fn wiki_fts_stats_sync(project_path: &str) -> Result<WikiFtsStats, String> {
         });
     }
 
-    let conn = open_read_only(&db_path)?;
-    if !has_expected_tables(&conn) {
+    let stats_opt = with_read_only_conn(&db_path, |conn| {
+        let doc_count: i64 = conn
+            .prepare_cached("SELECT COUNT(*) FROM wiki_docs")
+            .and_then(|mut stmt| stmt.query_row([], |r| r.get(0)))
+            .map_err(|e| format!("统计 wiki_docs 失败: {e}"))?;
+        let updated_at: i64 = conn
+            .prepare_cached("SELECT value FROM meta WHERE key = 'updated_at'")
+            .and_then(|mut stmt| stmt.query_row([], |r| r.get::<_, String>(0)))
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        Ok((doc_count, updated_at))
+    })?;
+
+    let Some((doc_count, updated_at)) = stats_opt else {
         return Ok(WikiFtsStats {
             ready: false,
             doc_count: 0,
@@ -695,18 +938,7 @@ fn wiki_fts_stats_sync(project_path: &str) -> Result<WikiFtsStats, String> {
             db_path: db_path_str,
             updated_at: 0,
         });
-    }
-
-    let doc_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM wiki_docs", [], |r| r.get(0))
-        .map_err(|e| format!("统计 wiki_docs 失败: {e}"))?;
-    let updated_at: i64 = conn
-        .query_row("SELECT value FROM meta WHERE key = 'updated_at'", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .ok()
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(0);
+    };
 
     Ok(WikiFtsStats {
         ready: true,
@@ -940,11 +1172,76 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn ro_pool_caches_connection_and_invalidates_on_upsert_delete_and_rebuild() {
+        let dir = make_temp_wiki_project("ro_pool_inv");
+        let long_body = format!(
+            "# 长章\n\n{}青云秘境核心线索{}",
+            "甲".repeat(400),
+            "乙".repeat(400)
+        );
+        fs::write(dir.join("QM/chapters/ch-long.md"), &long_body).expect("write long chapter");
+        let proj = dir.to_string_lossy().to_string();
+
+        with_test_scope_override(false, None, || {
+            let rebuilt = wiki_fts_rebuild_sync(&proj).expect("rebuild ok");
+            let db_path = PathBuf::from(&rebuilt.db_path);
+            let key = wiki_fts_lock_key(&db_path);
+            let gen0 = wiki_fts_write_gen(&key).load(Ordering::Acquire);
+
+            // 首次检索后连接入池，且长章摘要被裁剪在有界窗口内
+            let hits1 = wiki_fts_search_sync(&proj, "青云秘境", Some(5)).expect("search1");
+            assert_eq!(hits1.len(), 1);
+            assert!(hits1[0].snippet.contains("青云秘境"));
+            assert!(hits1[0].snippet.chars().count() <= MAX_SNIPPET_CHARS + 2);
+            {
+                let pool = WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()));
+                let guard = pool.lock().unwrap_or_else(|p| p.into_inner());
+                assert!(guard.iter().any(|e| e.key == key && e.generation == gen0));
+            }
+
+            // 二次检索命中连接池且代次不变
+            let hits2 = wiki_fts_search_sync(&proj, "青云秘境", Some(5)).expect("search2");
+            assert_eq!(hits2.len(), 1);
+            assert_eq!(wiki_fts_write_gen(&key).load(Ordering::Acquire), gen0);
+
+            // upsert 递增代次并驱逐旧连接，后续检索立刻可见新文档
+            fs::write(
+                dir.join("QM/entities/新角色.md"),
+                "# 新角色\n\n掌握星陨剑法。",
+            )
+            .expect("write new doc");
+            wiki_fts_upsert_sync(&proj, "QM/entities/新角色.md").expect("upsert");
+            let gen1 = wiki_fts_write_gen(&key).load(Ordering::Acquire);
+            assert!(gen1 > gen0);
+            let hits3 = wiki_fts_search_sync(&proj, "星陨剑法", Some(5)).expect("search3");
+            assert_eq!(hits3.len(), 1);
+
+            // delete 递增代次并驱逐旧连接
+            wiki_fts_delete_sync(&proj, "QM/entities/新角色.md").expect("delete");
+            let gen2 = wiki_fts_write_gen(&key).load(Ordering::Acquire);
+            assert!(gen2 > gen1);
+            assert!(wiki_fts_search_sync(&proj, "星陨剑法", Some(5))
+                .expect("search after delete")
+                .is_empty());
+
+            // rebuild 递增代次并驱逐旧连接
+            wiki_fts_rebuild_sync(&proj).expect("rebuild2");
+            let gen3 = wiki_fts_write_gen(&key).load(Ordering::Acquire);
+            assert!(gen3 > gen2);
+            let hits4 = wiki_fts_search_sync(&proj, "青云秘境", Some(5)).expect("search4");
+            assert_eq!(hits4.len(), 1);
+        });
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
 mod w30_coverage_tests {
     use super::*;
+    use crate::commands::wiki_paths::wiki_fts_db_path;
     use crate::fs_scope::with_test_scope_override;
 
     struct TempDirGuard {

@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Niko Buddy Contributors
 
-//! Backup / restore subsystem.
-//!
-//! Provides zip-based project export and import with progress reporting,
-//! Zip Slip protection, and tauri-plugin-store integration for app state.
+//! Backup / restore subsystem (zip export/import, Zip Slip protection, plugin-store sync).
 
 use std::fs;
 use std::io::{Read, Write};
@@ -12,15 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
-use tauri::Emitter;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri_plugin_store::StoreExt;
 use walkdir::WalkDir;
-use zip::write::ZipWriter;
-use zip::CompressionMethod;
+use zip::{write::ZipWriter, CompressionMethod};
 
-/// Cancellation flag for the in-progress export backup.
-/// Set by the `cancel_backup` IPC command; checked per file/project during export.
+/// Cancellation flag set by `cancel_backup` and checked per file/project during export.
 static BACKUP_CANCEL: AtomicBool = AtomicBool::new(false);
 
 use crate::panic_guard::run_guarded;
@@ -175,8 +169,8 @@ fn restore_app_state_via_store(
 /// Recursively add every file under `base_dir` to the zip archive under
 /// `zip_prefix`. Large files are streamed via `std::io::copy` to keep
 /// memory usage bounded. Never follows symlinks or Windows reparse points.
-fn add_dir_to_zip(
-    zip: &mut ZipWriter<fs::File>,
+fn add_dir_to_zip<W: Write + std::io::Seek>(
+    zip: &mut ZipWriter<W>,
     base_dir: &Path,
     zip_prefix: &str,
     file_count: &mut usize,
@@ -220,9 +214,6 @@ fn add_dir_to_zip(
 
         let path = entry.path();
         if path == base_dir {
-            continue;
-        }
-        if entry.path_is_symlink() || crate::agent_gate_policy::is_symlink_or_reparse_point(path) {
             continue;
         }
 
@@ -507,7 +498,7 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
     let (file, mut staged) =
         crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(save_path, None)
             .map_err(|e| format!("无法创建备份文件: {e}"))?;
-    let mut zip = ZipWriter::new(file);
+    let mut zip = ZipWriter::new(std::io::BufWriter::with_capacity(256 * 1024, file));
     let mut file_count: usize = 0;
     let mut warnings: Vec<String> = Vec::new();
     let opts =
@@ -584,7 +575,9 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
 
     let file = zip
         .finish()
-        .map_err(|e| format!("完成 zip 写入失败: {e}"))?;
+        .map_err(|e| format!("完成 zip 写入失败: {e}"))?
+        .into_inner()
+        .map_err(|e| format!("刷新备份缓冲区失败: {}", e.error()))?;
     file.sync_all()
         .map_err(|e| format!("同步备份文件失败: {e}"))?;
     let total_size = file.metadata().map(|m| m.len()).unwrap_or(0);
@@ -616,8 +609,8 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pack_backup_project<F: Fn(&BackupProgressPayload)>(
-    zip: &mut ZipWriter<fs::File>,
+fn pack_backup_project<W: Write + std::io::Seek, F: Fn(&BackupProgressPayload)>(
+    zip: &mut ZipWriter<W>,
     opts: zip::write::SimpleFileOptions,
     idx: usize,
     total_steps: usize,
@@ -661,8 +654,8 @@ fn pack_backup_project<F: Fn(&BackupProgressPayload)>(
         message: format!("正在打包项目: {}", project.name),
     });
 
-    fn pack_project_dir_to_zip(
-        zip: &mut ZipWriter<fs::File>,
+    fn pack_project_dir_to_zip<W: Write + std::io::Seek>(
+        zip: &mut ZipWriter<W>,
         dir_path: &Path,
         sub_prefix: &str,
         file_count: &mut usize,
@@ -1044,15 +1037,16 @@ fn restore_projects_from_zip<F: Fn(&BackupProgressPayload)>(
 // ── Tauri commands ──────────────────────────────────────────────────────────
 
 #[tauri::command]
-pub fn cancel_backup() {
-    let _ = crate::panic_guard::run_guarded("cancel_backup", || {
-        if crate::app_lock::require_unlocked().is_err() {
+pub async fn cancel_backup() {
+    let _: Result<(), String> = crate::panic_guard::run_guarded_async("cancel_backup", async {
+        if crate::app_lock::require_unlocked_async().await.is_err() {
             return Ok(());
         }
         BACKUP_CANCEL.store(true, Ordering::SeqCst);
         crate::canon::export::request_cancel();
         Ok(())
-    });
+    })
+    .await;
 }
 
 #[tauri::command]
@@ -1195,7 +1189,7 @@ mod tests {
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
 
-    static CANCEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static CANCEL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
     fn import_strategy_accepts_camel_and_legacy_kebab() {
@@ -1281,7 +1275,7 @@ mod tests {
 
     #[test]
     fn do_export_backup_aborts_and_deletes_partial_zip_when_cancelled_mid_pack() {
-        let _guard = CANCEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = CANCEL_TEST_LOCK.blocking_lock();
         BACKUP_CANCEL.store(false, Ordering::SeqCst);
 
         let tmp = std::env::temp_dir().join(format!(
@@ -1922,16 +1916,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    #[test]
-    fn cancel_backup_noops_when_app_locked() {
-        let _cancel_guard = CANCEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _locked = crate::app_lock::TestLockedAppGuard::locked_sync();
+    #[tokio::test]
+    async fn cancel_backup_noops_when_app_locked() {
+        let _cancel_guard = CANCEL_TEST_LOCK.lock().await;
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
         BACKUP_CANCEL.store(false, Ordering::SeqCst);
-        cancel_backup();
+        cancel_backup().await;
         assert!(!BACKUP_CANCEL.load(Ordering::SeqCst));
 
         crate::app_lock::__set_unlocked_for_test(true);
-        cancel_backup();
+        cancel_backup().await;
         assert!(BACKUP_CANCEL.load(Ordering::SeqCst));
         BACKUP_CANCEL.store(false, Ordering::SeqCst);
     }

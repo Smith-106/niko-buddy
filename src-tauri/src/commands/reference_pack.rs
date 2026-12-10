@@ -146,10 +146,8 @@ fn validate_pack_file(raw_path: &str) -> Result<PackCacheKey, String> {
             canonical_path.display()
         ));
     }
-    crate::fs_scope::assert_path(&canonical_path, crate::fs_scope::Access::Read)?;
-    let canonical_meta = std::fs::metadata(&canonical_path)
-        .map_err(|e| format!("REFERENCE_PACK_STAT_FAILED: {e}"))?;
-    let modified_ns = canonical_meta
+    // 复用上方 symlink_metadata 已验证的非符号链接普通文件元数据，避免重复 assert_path 与二次 stat。
+    let modified_ns = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -157,7 +155,7 @@ fn validate_pack_file(raw_path: &str) -> Result<PackCacheKey, String> {
 
     Ok(PackCacheKey {
         canonical_path,
-        size_bytes: canonical_meta.len(),
+        size_bytes: meta.len(),
         modified_ns,
     })
 }
@@ -312,43 +310,45 @@ fn append_page_filters(
     }
 }
 
+fn decode_fts_hit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReferencePackHit> {
+    let summary: String = row.get(7)?;
+    let excerpt: String = row.get(8)?;
+    let raw_rank: f64 = row.get(9)?;
+    let snippet_source = if summary.trim().is_empty() {
+        excerpt.as_str()
+    } else {
+        summary.as_str()
+    };
+    let score = if raw_rank < 0.0 {
+        -raw_rank
+    } else {
+        1.0 / (1.0 + raw_rank.abs())
+    };
+    Ok(ReferencePackHit {
+        id: row.get(0)?,
+        collection: row.get(1)?,
+        title: row.get(2)?,
+        slug: row.get(3)?,
+        wiki_path: row.get(4)?,
+        page_type: row.get(5)?,
+        status: row.get(6)?,
+        summary: truncate_chars(&summary, SNIPPET_MAX_CHARS),
+        snippet: truncate_chars(snippet_source, SNIPPET_MAX_CHARS),
+        score,
+        trust: "reference_only".to_string(),
+    })
+}
+
 fn execute_fts_hit_query(
     conn: &Connection,
     sql: &str,
     bind_values: &[Value],
 ) -> Result<Vec<ReferencePackHit>, String> {
     let mut stmt = conn
-        .prepare(sql)
+        .prepare_cached(sql)
         .map_err(|e| format!("REFERENCE_PACK_PREPARE_FAILED: {e}"))?;
     let rows = stmt
-        .query_map(params_from_iter(bind_values.iter()), |row| {
-            let summary: String = row.get(7)?;
-            let excerpt: String = row.get(8)?;
-            let raw_rank: f64 = row.get(9)?;
-            let snippet_source = if summary.trim().is_empty() {
-                excerpt.as_str()
-            } else {
-                summary.as_str()
-            };
-            let score = if raw_rank < 0.0 {
-                -raw_rank
-            } else {
-                1.0 / (1.0 + raw_rank.abs())
-            };
-            Ok(ReferencePackHit {
-                id: row.get(0)?,
-                collection: row.get(1)?,
-                title: row.get(2)?,
-                slug: row.get(3)?,
-                wiki_path: row.get(4)?,
-                page_type: row.get(5)?,
-                status: row.get(6)?,
-                summary: truncate_chars(&summary, SNIPPET_MAX_CHARS),
-                snippet: truncate_chars(snippet_source, SNIPPET_MAX_CHARS),
-                score,
-                trust: "reference_only".to_string(),
-            })
-        })
+        .query_map(params_from_iter(bind_values.iter()), decode_fts_hit_row)
         .map_err(|e| format!("REFERENCE_PACK_QUERY_FAILED: {e}"))?;
 
     let mut hits = Vec::new();
@@ -356,6 +356,32 @@ fn execute_fts_hit_query(
         hits.push(item.map_err(|e| format!("REFERENCE_PACK_ROW_DECODE_FAILED: {e}"))?);
     }
     Ok(hits)
+}
+
+fn execute_fast_fts_hit_query(
+    conn: &Connection,
+    sql: &str,
+    bind_values: &[Value],
+) -> Result<(Vec<ReferencePackHit>, usize), String> {
+    let mut stmt = conn
+        .prepare_cached(sql)
+        .map_err(|e| format!("REFERENCE_PACK_PREPARE_FAILED: {e}"))?;
+    let rows = stmt
+        .query_map(params_from_iter(bind_values.iter()), |row| {
+            let hit = decode_fts_hit_row(row)?;
+            let raw_candidate_count: i64 = row.get(10)?;
+            Ok((hit, raw_candidate_count.max(0) as usize))
+        })
+        .map_err(|e| format!("REFERENCE_PACK_QUERY_FAILED: {e}"))?;
+
+    let mut hits = Vec::new();
+    let mut raw_candidate_count = 0usize;
+    for item in rows {
+        let (hit, cnt) = item.map_err(|e| format!("REFERENCE_PACK_ROW_DECODE_FAILED: {e}"))?;
+        raw_candidate_count = cnt;
+        hits.push(hit);
+    }
+    Ok((hits, raw_candidate_count))
 }
 
 fn query_fts_rows(
@@ -366,7 +392,8 @@ fn query_fts_rows(
     limit: usize,
 ) -> Result<Vec<ReferencePackHit>, String> {
     // 先物化 FTS5 Top-K 候选行再回表过滤，避免大命中集合触发全量 B-tree 随机 IO 与 temp B-tree 排序；
-    // 若稀疏 collection / draft 过滤后不足 limit 条，回退精确全量 JOIN 保证无损召回。
+    // 若稀疏命中且 top_fts 未触及 candidate_limit 上限（说明全库匹配已穷尽），则直接返回避免冗余 exact_sql 全表 JOIN；
+    // 仅当过滤后 0 命中，或 top_fts 被截断且不足 limit 条时回退 exact_sql 保证无损召回。
     let candidate_limit = limit
         .saturating_mul(FAST_FTS_CANDIDATE_MULTIPLIER)
         .clamp(FAST_FTS_CANDIDATE_MIN, FAST_FTS_CANDIDATE_MAX);
@@ -380,7 +407,8 @@ fn query_fts_rows(
          )
          SELECT wp.id, wp.collection, wp.title, wp.slug, wp.wiki_path, wp.page_type, wp.status,
                 wp.summary, SUBSTR(wp.content, 1, 600) AS excerpt,
-                top_fts.rank AS rank
+                top_fts.rank AS rank,
+                (SELECT COUNT(*) FROM top_fts) AS raw_candidate_count
          FROM top_fts
          JOIN wiki_pages wp ON wp.rowid_id = top_fts.rowid
          WHERE LOWER(wp.collection) NOT IN ('tech', 'blocked')",
@@ -393,8 +421,10 @@ fn query_fts_rows(
     fast_sql.push_str(" ORDER BY top_fts.rank ASC LIMIT ?");
     fast_binds.push(Value::Integer(limit as i64));
 
-    let fast_hits = execute_fts_hit_query(conn, &fast_sql, &fast_binds)?;
-    if fast_hits.len() >= limit {
+    let (fast_hits, raw_candidate_count) =
+        execute_fast_fts_hit_query(conn, &fast_sql, &fast_binds)?;
+    if fast_hits.len() >= limit || (!fast_hits.is_empty() && raw_candidate_count < candidate_limit)
+    {
         return Ok(fast_hits);
     }
 
@@ -423,7 +453,7 @@ fn query_fts_rows(
 pub(crate) fn inspect_pack_sync(pack_path: &str) -> Result<ReferencePackInspectResult, String> {
     with_cached_pack(pack_path, |conn, key| {
         let mut meta = BTreeMap::<String, String>::new();
-        if let Ok(mut stmt) = conn.prepare("SELECT key, value FROM pack_meta") {
+        if let Ok(mut stmt) = conn.prepare_cached("SELECT key, value FROM pack_meta") {
             if let Ok(rows) =
                 stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
             {
@@ -436,7 +466,7 @@ pub(crate) fn inspect_pack_sync(pack_path: &str) -> Result<ReferencePackInspectR
         let mut collection_counts = BTreeMap::new();
         let mut total_pages: u64 = 0;
         let mut stmt = conn
-            .prepare("SELECT collection, COUNT(*) FROM wiki_pages GROUP BY collection ORDER BY collection ASC")
+            .prepare_cached("SELECT collection, COUNT(*) FROM wiki_pages GROUP BY collection ORDER BY collection ASC")
             .map_err(|e| format!("REFERENCE_PACK_COUNT_FAILED: {e}"))?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))

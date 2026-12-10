@@ -223,6 +223,7 @@ impl TestLockedAppGuard {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn locked_sync() -> Self {
         Self::init(crate::credential_vault::vault_test_serial())
     }

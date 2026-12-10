@@ -16,7 +16,7 @@ use std::time::Duration;
 use crate::commands::file_sync;
 use crate::panic_guard::run_guarded;
 
-use super::fs::{guard_write, lock_file_mutations, resolve_project_storage_path, WriteMode};
+use super::fs::{guard_write, lock_file_mutation_paths, resolve_project_storage_path, WriteMode};
 use super::fs_transfer::remove_regular_file_if_unchanged;
 
 pub(super) struct StagedBytes {
@@ -279,7 +279,7 @@ fn canonicalize_existing_ancestor_readonly(path: &Path) -> Result<PathBuf, Strin
     Ok(resolved)
 }
 
-pub(super) fn resolve_batch_target_readonly(raw_path: &str) -> Result<PathBuf, String> {
+pub(super) fn resolve_batch_target_readonly(raw_path: &str) -> Result<(PathBuf, bool), String> {
     let resolved = resolve_project_storage_path(raw_path)?;
     let path = Path::new(&resolved);
     // 批量写入唯一的目标解析入口：在任何祖先规范化与磁盘元数据探测之前执行一次 guard_write(Atomic)。
@@ -294,10 +294,11 @@ pub(super) fn resolve_batch_target_readonly(raw_path: &str) -> Result<PathBuf, S
     let parent = canonicalize_existing_ancestor_readonly(parent)?;
     let target = parent.join(file_name);
     if batch_file_exists(&target)? {
-        fs::canonicalize(&target)
-            .map_err(|e| format!("Failed to resolve batch target '{}': {e}", target.display()))
+        let canon = fs::canonicalize(&target)
+            .map_err(|e| format!("Failed to resolve batch target '{}': {e}", target.display()))?;
+        Ok((canon, true))
     } else {
-        Ok(target)
+        Ok((target, false))
     }
 }
 
@@ -336,7 +337,14 @@ pub fn do_write_files_atomic(
     expected_contents: Option<&[Option<String>]>,
 ) -> Result<(), String> {
     run_guarded("write_files_atomic", || {
-        let _mutation = lock_file_mutations()?;
+        if expected_contents.is_some_and(|values| values.len() != files.len()) {
+            return Err("Expected batch contents must match the number of targets".into());
+        }
+        let mut lock_paths = Vec::with_capacity(files.len());
+        for (raw_path, _) in files {
+            lock_paths.push(PathBuf::from(resolve_project_storage_path(raw_path)?));
+        }
+        let _mutation = lock_file_mutation_paths(&lock_paths)?;
         do_write_files_atomic_inner(files, expected_contents, |from, to| fs::rename(from, to))
     })
 }
@@ -369,14 +377,27 @@ pub(super) fn do_write_files_atomic_inner(
     let mut targets = HashSet::with_capacity(files.len());
     let mut batch = Vec::with_capacity(files.len());
     for (index, (raw_path, contents)) in files.iter().enumerate() {
-        let target = resolve_batch_target_readonly(raw_path)?;
+        let (target, existed) = resolve_batch_target_readonly(raw_path)?;
         if !targets.insert(physical_batch_key(&target)) {
             return Err(format!(
                 "Duplicate physical batch target '{}'",
                 target.display()
             ));
         }
-        let before = read_raw_optional(&target)?;
+        let before = if existed {
+            match fs::read(&target) {
+                Ok(bytes) => Some(bytes),
+                Err(e) if e.kind() == ErrorKind::NotFound => None,
+                Err(e) => {
+                    return Err(format!(
+                        "Failed to read batch target '{}': {e}",
+                        target.display()
+                    ))
+                }
+            }
+        } else {
+            None
+        };
         if let Some(expected) = expected_contents {
             if before.as_deref() != expected[index].as_deref().map(str::as_bytes) {
                 return Err(format!(
@@ -413,12 +434,17 @@ pub(super) fn do_write_files_atomic_inner(
         .collect::<Result<Vec<_>, _>>()?;
     let mut committed = 0;
     for (index, (step, tmp)) in batch.iter().zip(staged.iter_mut()).enumerate() {
-        let commit = read_raw_optional(&step.target).and_then(|current| {
-            if current != step.before {
-                return Err(format!(
-                    "Batch target '{}' changed before commit; left untouched",
-                    step.target.display()
-                ));
+        let commit = (|| -> Result<(), String> {
+            // 首条目刚在当前持锁窗口内完成初始读取且尚未触发任何 rename 回调，跳过重复预读；
+            // 后续条目仍执行提交前复核，捕获前序提交期间并发/外部篡改。
+            if index > 0 {
+                let current = read_raw_optional(&step.target)?;
+                if current != step.before {
+                    return Err(format!(
+                        "Batch target '{}' changed before commit; left untouched",
+                        step.target.display()
+                    ));
+                }
             }
             tmp.commit(&step.target, &commit_rename)?;
             committed = index + 1;
@@ -429,26 +455,28 @@ pub(super) fn do_write_files_atomic_inner(
                 ));
             }
             Ok(())
-        });
+        })();
         if let Err(original) = commit {
             return Err(compensate_batch(&batch[..committed], original));
         }
     }
     // 成功前终验：前面的目标可能在其后的 rename 回调中被外部改动——
-    // 整体逐目标回读，任一不符即按全量已提交批次补偿（含冲突上报）。
-    for step in &batch {
-        let readback = read_raw_optional(&step.target).and_then(|current| {
-            if current.as_deref() == Some(step.after) {
-                Ok(())
-            } else {
-                Err(format!(
-                    "Batch target '{}' failed final readback",
-                    step.target.display()
-                ))
+    // 最后一个目标刚完成提交后回读，无需重复回读；仅复核前面的条目，任一不符即全量补偿。
+    if batch.len() > 1 {
+        for step in &batch[..batch.len() - 1] {
+            let readback = read_raw_optional(&step.target).and_then(|current| {
+                if current.as_deref() == Some(step.after) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "Batch target '{}' failed final readback",
+                        step.target.display()
+                    ))
+                }
+            });
+            if let Err(original) = readback {
+                return Err(compensate_batch(&batch, original));
             }
-        });
-        if let Err(original) = readback {
-            return Err(compensate_batch(&batch, original));
         }
     }
     // 全量终验通过后为本次新建条目登记单次内容锁定回滚凭据，并吊销覆盖条目的旧凭据（R-2）。
