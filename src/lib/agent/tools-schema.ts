@@ -1,6 +1,6 @@
 import type { Tool, ToolParameter } from "./types"
 
-interface OpenAIFunctionDef {
+export interface OpenAIFunctionDef {
   type: "function"
   function: {
     name: string

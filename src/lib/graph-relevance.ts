@@ -236,8 +236,7 @@ function computeMdTreeFingerprint(mdFiles: readonly FileNode[]): { fingerprint: 
       ? f.mtime_ms
       : 0
     if (mtime > 0) hasMtime = true
-    const size = typeof f.size === "number" && Number.isFinite(f.size) ? f.size : -1
-    return `${f.path}\0${mtime}\0${size}`
+    return `${f.path}\0${mtime}`
   })
   parts.sort()
   return { fingerprint: `${mdFiles.length}|${parts.join("\n")}`, hasMtime }

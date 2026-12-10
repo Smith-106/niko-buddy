@@ -27,7 +27,6 @@ function buildTreeForDir(dir: string, maxDepth?: number): FileNode[] {
         path: fullPath,
         is_dir: false,
         mtime_ms: meta.mtimeMs,
-        size: meta.content.length,
       })
     } else {
       const subName = rel.slice(0, slashIdx)
@@ -232,8 +231,7 @@ describe("PERF-B4: buildContextPack 请求级共享读缓存与漂移采样缓�
 
   it("25 章项目连续二次 buildContextPack 命中时序/图谱/漂移缓存，显著削减 readFile IPC 且消除重复全书重读", async () => {
     const firstPack = await buildContextPack(PROJECT, "续写第26章：林澈持青霜剑破局", 26, {
-      includeVector: false,
-      includeGraph: false,
+      offlineMode: true,
     })
     expect(firstPack.task).toBe("续写第26章：林澈持青霜剑破局")
 
@@ -249,8 +247,7 @@ describe("PERF-B4: buildContextPack 请求级共享读缓存与漂移采样缓�
     // 连续第二次构建（状态文件与快照 mtime 未变）：命中时序缓存、图谱缓存与漂移采样缓存
     resetCounters()
     const secondPack = await buildContextPack(PROJECT, "续写第26章：林澈持青霜剑破局", 26, {
-      includeVector: false,
-      includeGraph: false,
+      offlineMode: true,
     })
     expect(secondPack.task).toBe("续写第26章：林澈持青霜剑破局")
     expect(fsState.totalReads).toBeLessThan(Math.floor(firstTotalReads * 0.75))
@@ -261,7 +258,9 @@ describe("PERF-B4: buildContextPack 请求级共享读缓存与漂移采样缓�
   })
 
   it("sampleTruthFoldDriftCached 在 mtime 未变时复用结果，mtime 变化后立即失效重采", async () => {
-    const sampleFn = vi.fn(async () => ({ driftCount: 0, driftedFiles: [] }))
+    const sampleFn = vi.fn(
+      async (): Promise<{ driftCount: number; driftedFiles: string[] }> => ({ driftCount: 0, driftedFiles: [] }),
+    )
     const cache1 = createBuildReadCache()
 
     const r1 = await sampleTruthFoldDriftCached(PROJECT, sampleFn, { readCache: cache1 })

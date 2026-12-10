@@ -2528,7 +2528,7 @@ describe("Wave 1.2: 静态 system 稳定、滚动尾断点 BP4 与只读工具�
           kind: "block_start",
           block: { type: "thinking", thinking: "stale-thinking", signature: "sig-old" },
         })
-        callbacks.onReasoning?.("思考但未输出正文")
+        callbacks.onReasoningToken?.("思考但未输出正文")
         callbacks.onError(new Error("模型只输出了思考内容，没有输出正文"))
         return
       } else if (callNum === 2) {

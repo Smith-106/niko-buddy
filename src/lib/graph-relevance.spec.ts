@@ -378,7 +378,7 @@ test("AUD-P09: evicts stale versions for the same project and bounds cross-proje
 
 test("PERF-B4: auto-version mode caches on unchanged mtime_ms and invalidates when mtime_ms changes", async () => {
   mockedListDirectory.mockResolvedValue([
-    { name: "Hero.md", path: "/AutoProj/wiki/Hero.md", is_dir: false, mtime_ms: 1000, size: 32 },
+    { name: "Hero.md", path: "/AutoProj/wiki/Hero.md", is_dir: false, mtime_ms: 1000 },
   ])
   mockedReadFile.mockResolvedValue("---\ntitle: Hero v1\ntype: entity\n---\n")
 
@@ -393,7 +393,7 @@ test("PERF-B4: auto-version mode caches on unchanged mtime_ms and invalidates wh
 
   // 文件修改后 mtime_ms 推进 → 自动失效重建（修复硬编码 dataVersion=0 永久陈旧问题）
   mockedListDirectory.mockResolvedValue([
-    { name: "Hero.md", path: "/AutoProj/wiki/Hero.md", is_dir: false, mtime_ms: 2000, size: 36 },
+    { name: "Hero.md", path: "/AutoProj/wiki/Hero.md", is_dir: false, mtime_ms: 2000 },
   ])
   mockedReadFile.mockResolvedValue("---\ntitle: Hero v2\ntype: entity\n---\n")
 

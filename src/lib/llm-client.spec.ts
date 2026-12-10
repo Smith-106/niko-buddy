@@ -3188,7 +3188,7 @@ describe("DEF-W2-043: HTTP 200 SSE 流内错误帧与全坏 JSON 帧 fail-closed
     setupHttpFetch(abortAwareFetch(async () => streamResponse(body)))
     const cb = makeCallbacks()
     await streamChat(
-      llmConfig({ provider: "openai", model: "gpt-5", apiStyle: "responses" }),
+      llmConfig({ provider: "openai", model: "gpt-5", apiMode: "responses" }),
       [{ role: "user", content: "hi" }],
       cb,
     )

@@ -3232,7 +3232,7 @@ describe("PERF-B4: 原生 SQLite FTS5 0 命中不盲退与 retrieval-traces 有�
       Array.from({ length: 5 }, (_, i) =>
         appendRetrievalTraceQuietly(tracePp, {
           traceId: `new-${i}`,
-          timestamp: "2026-12-10T00:00:00.000Z",
+          recordedAt: "2026-12-10T00:00:00.000Z",
           chapter: 1,
           query: "剑",
           channel: "hybrid",

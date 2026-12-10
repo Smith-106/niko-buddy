@@ -283,7 +283,8 @@ let cachedCandidatePoolPromise: Promise<AntiAiCandidatePool | null> | null = nul
 
 async function getLazyCandidatePool(): Promise<AntiAiCandidatePool | null> {
   if (!cachedCandidatePoolPromise) {
-    const pending = (async () => {
+    let pending: Promise<AntiAiCandidatePool | null> | null = null
+    pending = (async () => {
       try {
         const pool = new AntiAiCandidatePool()
         await pool.loadCorpus()

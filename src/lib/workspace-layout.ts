@@ -59,6 +59,8 @@ export function getConversationTabTitle(title: string, maxLength = 12): string {
 }
 
 /** Return conversations sorted by most recently updated first. */
-export function sortConversationsByUpdatedAt(conversations: Conversation[]): Conversation[] {
+export function sortConversationsByUpdatedAt<T extends Pick<Conversation, "updatedAt">>(
+  conversations: readonly T[],
+): T[] {
   return [...conversations].sort((a, b) => b.updatedAt - a.updatedAt)
 }
