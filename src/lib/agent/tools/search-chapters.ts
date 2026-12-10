@@ -1,6 +1,15 @@
 import type { Tool } from "../types"
 import { listDirectory, readFile } from "@/commands/fs"
-import type { ReadTextFile } from "./read-markdown-resource"
+import { searchWikiFtsNative } from "@/lib/novel/kernel"
+import { normalizePath } from "@/lib/path-utils"
+import { isTauri } from "@/lib/platform"
+import { logger, toErrorMessage } from "@/lib/utils"
+import type { FileNode } from "@/types/wiki"
+import {
+  isDefaultReadTextFile,
+  resolveRunDirectoryCache,
+  type ReadTextFile,
+} from "./read-markdown-resource"
 
 interface ChapterSearchMatch {
   chapterName: string
@@ -11,6 +20,69 @@ interface ChapterSearchMatch {
 
 const MAX_RESULTS = 10
 const SNIPPET_RADIUS = 80
+const SEARCH_READ_BATCH_SIZE = 12
+
+function deriveProjectPathFromChaptersDir(chaptersDir: string): string | null {
+  const normalized = normalizePath(chaptersDir).replace(/\/+$/, "")
+  const match = normalized.match(/^(.*)\/(?:wiki|QM)\/chapters$/i)
+  return match?.[1] ?? null
+}
+
+function matchChapterContent(
+  file: FileNode,
+  content: string,
+  keyword: string,
+  keywordLower: string,
+): ChapterSearchMatch | null {
+  const chapterName = file.name.replace(/\.md$/i, "")
+  const nameMatches = chapterName.toLowerCase().includes(keywordLower)
+  const contentIndex = content.toLowerCase().indexOf(keywordLower)
+  if (!nameMatches && contentIndex === -1) return null
+  return {
+    chapterName,
+    path: file.path,
+    location: contentIndex >= 0 ? "正文" : "文件名",
+    snippet: contentIndex >= 0
+      ? createContentSnippet(content, contentIndex, keyword.length)
+      : createLeadingSnippet(content),
+  }
+}
+
+async function scanChapterBatch(
+  files: readonly FileNode[],
+  keyword: string,
+  keywordLower: string,
+  readTextFile: ReadTextFile,
+  matches: ChapterSearchMatch[],
+  failedFiles: string[],
+): Promise<void> {
+  for (let start = 0; start < files.length && matches.length < MAX_RESULTS; start += SEARCH_READ_BATCH_SIZE) {
+    const batch = files.slice(start, start + SEARCH_READ_BATCH_SIZE)
+    const batchResults = await Promise.all(
+      batch.map(async (file) => {
+        try {
+          return { ok: true as const, file, content: await readTextFile(file.path) }
+        } catch (err) {
+          logger.warn("search-chapters", "failed to read chapter during search", {
+            path: file.path,
+            error: toErrorMessage(err),
+          })
+          return { ok: false as const, file }
+        }
+      }),
+    )
+
+    for (const item of batchResults) {
+      if (matches.length >= MAX_RESULTS) break
+      if (!item.ok) {
+        failedFiles.push(item.file.name)
+        continue
+      }
+      const match = matchChapterContent(item.file, item.content, keyword, keywordLower)
+      if (match) matches.push(match)
+    }
+  }
+}
 
 function normalizeSnippet(text: string): string {
   return text.replace(/\s+/g, " ").trim()
@@ -47,10 +119,15 @@ export function createSearchChaptersTool(
         return "错误：缺少搜索关键词，无法搜索章节。"
       }
 
-      let files
+      const listDir = resolveRunDirectoryCache(readTextFile)?.listDirectory ?? listDirectory
+      let files: FileNode[]
       try {
-        files = await listDirectory(chaptersDir)
-      } catch {
+        files = await listDir(chaptersDir, { maxDepth: 1 })
+      } catch (err) {
+        logger.warn("search-chapters", "failed to list chapters directory", {
+          chaptersDir,
+          error: toErrorMessage(err),
+        })
         return "错误：无法搜索章节目录，请确认章节库存在。"
       }
 
@@ -62,30 +139,41 @@ export function createSearchChaptersTool(
       const matches: ChapterSearchMatch[] = []
       const failedFiles: string[] = []
 
-      for (const file of chapterFiles) {
-        if (matches.length >= MAX_RESULTS) break
-
-        let content: string
-        try {
-          content = await readTextFile(file.path)
-        } catch {
-          failedFiles.push(file.name)
-          continue
+      let scannedViaFts = false
+      if (isDefaultReadTextFile(readTextFile) && isTauri() && chapterFiles.length > SEARCH_READ_BATCH_SIZE) {
+        const projectPath = deriveProjectPathFromChaptersDir(chaptersDir)
+        if (projectPath) {
+          const ftsHits = await searchWikiFtsNative(projectPath, keyword, MAX_RESULTS * 4)
+          if (ftsHits && ftsHits.length > 0) {
+            const hitPaths = new Set(ftsHits.map((hit) => normalizePath(hit.path).toLowerCase()))
+            const candidateFiles: FileNode[] = []
+            const remainingFiles: FileNode[] = []
+            for (const file of chapterFiles) {
+              const normPath = normalizePath(file.path).toLowerCase()
+              const nameMatches = file.name.replace(/\.md$/i, "").toLowerCase().includes(keywordLower)
+              if (hitPaths.has(normPath) || nameMatches) {
+                candidateFiles.push(file)
+              } else {
+                remainingFiles.push(file)
+              }
+            }
+            if (candidateFiles.length > 0) {
+              scannedViaFts = true
+              await scanChapterBatch(candidateFiles, keyword, keywordLower, readTextFile, matches, failedFiles)
+              if (matches.length < MAX_RESULTS && remainingFiles.length > 0) {
+                await scanChapterBatch(remainingFiles, keyword, keywordLower, readTextFile, matches, failedFiles)
+                const orderByPath = new Map(chapterFiles.map((file, index) => [file.path, index]))
+                matches.sort(
+                  (a, b) => (orderByPath.get(a.path) ?? Number.MAX_SAFE_INTEGER) - (orderByPath.get(b.path) ?? Number.MAX_SAFE_INTEGER),
+                )
+              }
+            }
+          }
         }
+      }
 
-        const chapterName = file.name.replace(/\.md$/i, "")
-        const nameMatches = chapterName.toLowerCase().includes(keywordLower)
-        const contentIndex = content.toLowerCase().indexOf(keywordLower)
-        if (!nameMatches && contentIndex === -1) continue
-
-        matches.push({
-          chapterName,
-          path: file.path,
-          location: contentIndex >= 0 ? "正文" : "文件名",
-          snippet: contentIndex >= 0
-            ? createContentSnippet(content, contentIndex, keyword.length)
-            : createLeadingSnippet(content),
-        })
+      if (!scannedViaFts) {
+        await scanChapterBatch(chapterFiles, keyword, keywordLower, readTextFile, matches, failedFiles)
       }
 
       if (matches.length === 0) {

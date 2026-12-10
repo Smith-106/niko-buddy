@@ -1,6 +1,11 @@
 import type { Tool } from "../types"
-import { readMarkdownResource, type ReadTextFile } from "./read-markdown-resource"
+import {
+  readMarkdownResource,
+  resolveRunDirectoryCache,
+  type ReadTextFile,
+} from "./read-markdown-resource"
 import { listDirectory, readFile } from "@/commands/fs"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 function deriveProjectPathFromOutlinesDir(outlinesDir: string): string | null {
   const normalized = outlinesDir.replace(/\\/g, "/").replace(/\/$/, "")
@@ -21,15 +26,20 @@ async function readOutlineSnapshots(
   if (!projectPath) return null
 
   const snapshotDir = `${projectPath}/.novel/snapshots`
+  const listDir = resolveRunDirectoryCache(readTextFile)?.listDirectory ?? listDirectory
   let files: Array<{ name: string; path: string }> = []
   try {
-    const nodes = await listDirectory(snapshotDir)
+    const nodes = await listDir(snapshotDir, { maxDepth: 1 })
     files = nodes
       .filter((node) => !node.is_dir && /^outline-\d+\.snapshot\.md$/i.test(node.name))
       .map((node) => ({ name: node.name, path: node.path }))
       .sort((a, b) => outlineSnapshotOrder(a.name) - outlineSnapshotOrder(b.name))
       .slice(0, 8)
-  } catch {
+  } catch (err) {
+    logger.warn("read-outline", "failed to list outline snapshots directory", {
+      snapshotDir,
+      error: toErrorMessage(err),
+    })
     return null
   }
 

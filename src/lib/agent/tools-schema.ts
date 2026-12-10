@@ -8,7 +8,7 @@ interface OpenAIFunctionDef {
     parameters: {
       type: "object"
       properties: Record<string, unknown>
-      required: string[]
+      required?: string[]
     }
   }
 }
@@ -42,7 +42,7 @@ export function toOpenAITools(tools: Tool[]): OpenAIFunctionDef[] {
         parameters: {
           type: "object",
           properties,
-          required,
+          ...(required.length > 0 ? { required } : {}),
         },
       },
     }

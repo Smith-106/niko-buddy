@@ -563,4 +563,67 @@ describe("main-control-reference-tools 边界与默认路径覆盖", () => {
       vi.resetModules()
     }
   })
+
+  it("TC-008: 存在 acquirePooledMcpConnector 时优先复用池化连接并在 finally 释放租约", async () => {
+    const pooledCallMock = vi.fn().mockResolvedValue({
+      status: "ok",
+      content: JSON.stringify({ hits: [{ title: "池化连接命中" }] }),
+    })
+    const releaseMock = vi.fn()
+    const acquireMock = vi.fn().mockReturnValue({
+      connector: { call: pooledCallMock },
+      release: releaseMock,
+    })
+    vi.resetModules()
+    vi.doMock("@/lib/mcp/real-connector", () => ({
+      acquirePooledMcpConnector: acquireMock,
+      RealMcpConnector: class {
+        call = vi.fn()
+        closeAll = vi.fn()
+      },
+    }))
+    try {
+      const freshMod = await import("./main-control-reference-tools")
+      const controller = new AbortController()
+      const tools = freshMod.createMainControlReferenceTools("E:/Book", {
+        loadMcpConfig: vi.fn().mockResolvedValue({
+          servers: [
+            {
+              id: "weknora-writing-ref",
+              name: "WeKnora",
+              enabled: true,
+              transport: "stdio",
+              command: "node",
+              tools: [
+                {
+                  serverId: "weknora-writing-ref",
+                  serverName: "WeKnora",
+                  name: "search_writing_reference",
+                  description: "search ref",
+                  operation: "read",
+                  inputSchema: { type: "object" },
+                },
+              ],
+            },
+          ],
+        }),
+      })
+      const tool = tools.find((t) => t.name === "search_weknora_reference")!
+      const out = JSON.parse((await tool.execute!({ query: "宋词" }, controller.signal)) as string)
+      expect(out.status).toBe("ok")
+      expect(acquireMock).toHaveBeenCalledWith(
+        { servers: [expect.objectContaining({ id: "weknora-writing-ref" })] },
+        { projectPath: "E:/Book", skipToolsListOnConnect: true },
+      )
+      expect(pooledCallMock).toHaveBeenCalledWith(
+        expect.objectContaining({ serverId: "weknora-writing-ref", toolName: "search_writing_wiki" }),
+        expect.objectContaining({ query: "宋词" }),
+        controller.signal,
+      )
+      expect(releaseMock).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.doUnmock("@/lib/mcp/real-connector")
+      vi.resetModules()
+    }
+  })
 })

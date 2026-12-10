@@ -81,3 +81,5 @@ export type {
   GenreBaseline,
   WebNovelGenre,
 } from "../de-ai-rules"
+export { flattenMdFiles } from "../chapter-utils"
+export { routeTask } from "../task-router"

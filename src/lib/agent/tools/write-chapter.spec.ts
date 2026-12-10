@@ -22,7 +22,7 @@ vi.mock("@/commands/fs", () => ({
   createDirectory: fsMocks.createDirectory,
 }))
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/chapter", () => ({
   writeDraft: novelMocks.writeDraft,
 }))
 

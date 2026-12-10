@@ -220,7 +220,7 @@ describe("workflow_settle_arc", () => {
       characterFatesClear: false,
       userExpectationMet: true,
     })
-    expect(out).toContain('"settlementKey": "chapter:3"')
+    expect(JSON.parse(out)).toMatchObject({ settlementKey: "chapter:3" })
   })
 })
 

@@ -107,7 +107,7 @@ describe("main-control-antigravity-tool coverage", () => {
       sandbox: null,
       timeoutSecs: null,
     })
-    expect(out).toContain('"ok": true')
+    expect(JSON.parse(out)).toMatchObject({ ok: true })
     expect(runSubagent).toHaveBeenCalledWith(
       expect.objectContaining({
         role: "reviewer",

@@ -6,7 +6,13 @@ import { listDirectory, readFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { DEFAULT_OUTLINE_FOLDERS } from "@/lib/novel/kernel"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
+import {
+  isDefaultReadTextFile,
+  resolveRunDirectoryCache,
+  type ListDirectoryFn,
+} from "./read-markdown-resource"
 
 const STANDARD_OUTLINE_FOLDERS = new Set(DEFAULT_OUTLINE_FOLDERS.map((folder) => folder.name))
 
@@ -46,30 +52,142 @@ export function extractOutlineFolder(relativePath: string): string | undefined {
   return STANDARD_OUTLINE_FOLDERS.has(first) ? first : undefined
 }
 
-async function collectOutlineMarkdownFiles(
-  rootDir: string,
-  depth = 0,
-  maxDepth = 4,
-): Promise<Array<{ name: string; path: string }>> {
-  let entries: FileNode[] = []
-  try {
-    entries = await listDirectory(rootDir)
-  } catch {
-    return []
+interface CollectedOutlineFile {
+  name: string
+  path: string
+  mtime_ms?: number
+}
+
+interface OutlineFrontmatterCacheEntry {
+  mtimeMs: number
+  type?: string
+  outlineType?: string
+}
+
+const OUTLINE_READ_CONCURRENCY = 12
+const MAX_FRONTMATTER_CACHE_ENTRIES = 512
+const outlineFrontmatterCache = new Map<string, OutlineFrontmatterCacheEntry>()
+
+/** 清空大纲 frontmatter 元数据缓存（测试或强制刷新用）。 */
+export function clearOutlineFrontmatterCache(): void {
+  outlineFrontmatterCache.clear()
+}
+
+function readOutlineFrontmatterCache(
+  filePath: string,
+  mtimeMs: number,
+): OutlineFrontmatterCacheEntry | undefined {
+  const key = normalizePath(filePath)
+  const cached = outlineFrontmatterCache.get(key)
+  if (!cached || cached.mtimeMs !== mtimeMs) return undefined
+  outlineFrontmatterCache.delete(key)
+  outlineFrontmatterCache.set(key, cached)
+  return cached
+}
+
+function writeOutlineFrontmatterCache(
+  filePath: string,
+  entry: OutlineFrontmatterCacheEntry,
+): void {
+  const key = normalizePath(filePath)
+  outlineFrontmatterCache.delete(key)
+  if (outlineFrontmatterCache.size >= MAX_FRONTMATTER_CACHE_ENTRIES) {
+    const oldestKey = outlineFrontmatterCache.keys().next().value
+    if (oldestKey !== undefined) outlineFrontmatterCache.delete(oldestKey)
+  }
+  outlineFrontmatterCache.set(key, entry)
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const limit = Math.max(1, Math.min(concurrency, items.length))
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+
+  async function runWorker(): Promise<void> {
+    while (nextIndex < items.length) {
+      const current = nextIndex
+      nextIndex += 1
+      results[current] = await worker(items[current], current)
+    }
   }
 
-  const files: Array<{ name: string; path: string }> = []
+  await Promise.all(Array.from({ length: limit }, () => runWorker()))
+  return results
+}
+
+async function safeListOutlineDir(
+  dirPath: string,
+  maxDepth: number,
+  listDir: ListDirectoryFn,
+): Promise<FileNode[]> {
+  try {
+    return await listDir(dirPath, { maxDepth })
+  } catch (err) {
+    logger.warn("outline-list-helpers", "failed to list outline directory, fallback empty", {
+      path: dirPath,
+      error: toErrorMessage(err),
+    })
+    return []
+  }
+}
+
+async function walkOutlineEntries(
+  entries: FileNode[],
+  depth: number,
+  maxDepth: number,
+  listDir: ListDirectoryFn,
+): Promise<CollectedOutlineFile[]> {
+  const files: CollectedOutlineFile[] = []
+  const unexpandedDirs = entries.filter(
+    (entry) => entry.is_dir && depth < maxDepth && entry.children === undefined,
+  )
+  const fetchedByPath = new Map<string, FileNode[]>()
+  if (unexpandedDirs.length > 0) {
+    const remainingDepth = Math.max(1, maxDepth - depth)
+    const fetched = await Promise.all(
+      unexpandedDirs.map(async (dir) => ({
+        path: dir.path,
+        children: await safeListOutlineDir(dir.path, remainingDepth, listDir),
+      })),
+    )
+    for (const item of fetched) {
+      fetchedByPath.set(item.path, item.children)
+    }
+  }
+
   for (const entry of entries) {
     if (!entry.is_dir) {
       if (entry.name.toLowerCase().endsWith(".md")) {
-        files.push({ name: entry.name, path: entry.path })
+        files.push({
+          name: entry.name,
+          path: entry.path,
+          ...(typeof entry.mtime_ms === "number" ? { mtime_ms: entry.mtime_ms } : {}),
+        })
       }
       continue
     }
     if (depth >= maxDepth) continue
-    files.push(...(await collectOutlineMarkdownFiles(entry.path, depth + 1, maxDepth)))
+    const childNodes = Array.isArray(entry.children)
+      ? entry.children
+      : (fetchedByPath.get(entry.path) ?? [])
+    files.push(...(await walkOutlineEntries(childNodes, depth + 1, maxDepth, listDir)))
   }
   return files
+}
+
+async function collectOutlineMarkdownFiles(
+  rootDir: string,
+  depth = 0,
+  maxDepth = 4,
+  listDir: ListDirectoryFn = listDirectory,
+): Promise<CollectedOutlineFile[]> {
+  const entries = await safeListOutlineDir(rootDir, maxDepth + 1, listDir)
+  return walkOutlineEntries(entries, depth, maxDepth, listDir)
 }
 
 function toRelativePath(outlinesDir: string, absolutePath: string): string {
@@ -94,32 +212,56 @@ export async function listOutlineEntries(
   outlinesDir: string,
   readTextFile: (path: string) => Promise<string> = readFile,
 ): Promise<OutlineListEntry[]> {
-  const files = await collectOutlineMarkdownFiles(outlinesDir)
-  // PAT-IM1（ISS-20260709-024）：独立文件读取并行化，结果按原顺序回填。
-  const entries = await Promise.all(
-    files.map(async (file) => {
-      const relativePath = toRelativePath(outlinesDir, file.path) || file.name
-      const folder = extractOutlineFolder(relativePath)
-      let type: string | undefined
-      let outlineType: string | undefined
+  const listDir = resolveRunDirectoryCache(readTextFile)?.listDirectory ?? listDirectory
+  const useFrontmatterCache = isDefaultReadTextFile(readTextFile)
+  const files = await collectOutlineMarkdownFiles(outlinesDir, 0, 4, listDir)
+  // 有界并发读取 + mtime 校验的 LRU frontmatter 缓存，避免一次性打满 IPC 与重复解析。
+  const entries = await mapWithConcurrency(files, OUTLINE_READ_CONCURRENCY, async (file) => {
+    const relativePath = toRelativePath(outlinesDir, file.path) || file.name
+    const folder = extractOutlineFolder(relativePath)
+    let type: string | undefined
+    let outlineType: string | undefined
+    const validMtime =
+      typeof file.mtime_ms === "number" && Number.isFinite(file.mtime_ms) && file.mtime_ms > 0
+        ? file.mtime_ms
+        : undefined
+    const cached =
+      useFrontmatterCache && validMtime !== undefined
+        ? readOutlineFrontmatterCache(file.path, validMtime)
+        : undefined
+    if (cached) {
+      type = cached.type
+      outlineType = cached.outlineType
+    } else {
       try {
         const content = await readTextFile(file.path)
         // 只需 frontmatter；大卷纲全文可达数百 KB，避免 list 时整文件读入。
         const fields = extractOutlineTypeFields(content.slice(0, FRONTMATTER_READ_CHARS))
         type = fields.type
         outlineType = fields.outlineType
-      } catch {
+        if (useFrontmatterCache && validMtime !== undefined) {
+          writeOutlineFrontmatterCache(file.path, {
+            mtimeMs: validMtime,
+            type,
+            outlineType,
+          })
+        }
+      } catch (err) {
         // 单个文件读失败仍列入清单
+        logger.warn("outline-list-helpers", "failed to read outline frontmatter, keeping entry", {
+          path: file.path,
+          error: toErrorMessage(err),
+        })
       }
-      return {
-        relativePath,
-        absolutePath: file.path,
-        folder,
-        type,
-        outlineType,
-      }
-    }),
-  )
+    }
+    return {
+      relativePath,
+      absolutePath: file.path,
+      folder,
+      type,
+      outlineType,
+    }
+  })
 
   entries.sort((a, b) =>
     a.relativePath.localeCompare(b.relativePath, "zh-Hans-CN", { numeric: true }),

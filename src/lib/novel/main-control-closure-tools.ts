@@ -54,6 +54,9 @@ import {
   assertStage2ProjectPath,
   formatMainControlMcpOutput,
 } from "./main-control-mcp-tools"
+import { emitClosureToolTelemetry } from "./pipeline-event-recorder"
+import { createRunEventLedger } from "./run-event-ledger"
+import { appendRunEventsToStore } from "./run-event-ledger-store"
 
 export const MAIN_CONTROL_CLOSURE_TOOL_NAMES = [
   "workflow_settle_arc",
@@ -707,6 +710,32 @@ function parseExportBookRequest(
   }
 }
 
+let closureTelemetryTail: Promise<void> = Promise.resolve()
+
+const enqueueClosureRunEventPersist: typeof appendRunEventsToStore = (
+  storeDeps,
+  targetProjectPath,
+  events,
+) => {
+  const task = closureTelemetryTail.then(async () => {
+    try {
+      await appendRunEventsToStore(storeDeps, targetProjectPath, events)
+    } catch (err) {
+      logger.warn("main-control-closure-tools", "background run-events persist failed (non-fatal)", {
+        projectPath: targetProjectPath,
+        error: toErrorMessage(err),
+      })
+    }
+  })
+  closureTelemetryTail = task
+  return Promise.resolve(createRunEventLedger())
+}
+
+/** 等待所有后台排队的闭环工具遥测事件落盘（供测试与关停阶段冲刷）。 */
+export function flushClosureTelemetry(): Promise<void> {
+  return closureTelemetryTail
+}
+
 async function emitClosureTelemetry(
   projectPath: string,
   modulePath: string,
@@ -718,8 +747,11 @@ async function emitClosureTelemetry(
   extra?: { chapterId?: string | number; evidenceRefs?: readonly string[]; payload?: Record<string, unknown> },
 ): Promise<void> {
   try {
-    const { emitClosureToolTelemetry } = await import("./pipeline-event-recorder")
-    await emitClosureToolTelemetry({ projectPath, modulePath, startedAtMs, ok, detail, kind, actor, ...extra })
+    // 内存热度同步写入，.novel/run-events.jsonl 落盘走后台串行队列，不阻塞闭环工具返回。
+    await emitClosureToolTelemetry(
+      { projectPath, modulePath, startedAtMs, ok, detail, kind, actor, ...extra },
+      { appendEvents: enqueueClosureRunEventPersist },
+    )
   } catch (err) {
     // 闭环遥测非致命
     logger.warn("main-control-closure-tools", "emitClosureToolTelemetry failed (non-fatal)", { modulePath, error: toErrorMessage(err) })
@@ -846,11 +878,18 @@ async function executeDraftRecordReview(
   const root = assertStage2ProjectPath(projectPath, "draft_record_review", deps?.expectedProjectPath)
   const parsed = parseDraftRecordReviewRequest(params)
   const draftManager = await import("./draft-manager")
+  const readById = (
+    draftManager as {
+      readChapterDraftById?: (pp: string, draftId: string) => Promise<ChapterDraft | null>
+    }
+  ).readChapterDraftById
   const draft = deps?.readDraft
     ? await deps.readDraft(root, parsed.draftId)
     : deps?.listDrafts
       ? (await deps.listDrafts(root)).find((d) => d.id === parsed.draftId) ?? null
-      : (await draftManager.listChapterDrafts(root)).find((d) => d.id === parsed.draftId) ?? null
+      : typeof readById === "function"
+        ? await readById(root, parsed.draftId)
+        : (await draftManager.listChapterDrafts(root)).find((d) => d.id === parsed.draftId) ?? null
 
   if (!draft) {
     throw new Error(`找不到草稿：${parsed.draftId}`)
@@ -882,17 +921,18 @@ async function executeDraftRecordReview(
     ...(signal ? { signal } : {}),
   }
 
-  const verdict = deps?.runIsolatedReview
-    ? await deps.runIsolatedReview(isolatedInput)
-    : await runDefaultIsolatedReview(isolatedInput)
+  const reviewPromise = deps?.runIsolatedReview
+    ? deps.runIsolatedReview(isolatedInput)
+    : runDefaultIsolatedReview(isolatedInput)
+  const recordRunnerPromise = deps?.runDraftRecordReview
+    ? Promise.resolve(deps.runDraftRecordReview)
+    : import("@/lib/mcp/draft-record-review-tool").then((m) => m.runDraftRecordReview)
+  const [verdict, recordRunner] = await Promise.all([reviewPromise, recordRunnerPromise])
 
   if (!verdict || verdict.isolatedContext !== true || verdict.writerHistoryIncluded !== false) {
     throw new Error("draft_record_review: 独立评审未返回有效上下文隔离声明")
   }
   const validatedVerdict = parseIsolatedReviewLlmResponse(JSON.stringify(verdict))
-  const recordRunner =
-    deps?.runDraftRecordReview ??
-    (await import("@/lib/mcp/draft-record-review-tool")).runDraftRecordReview
   const t0 = Date.now()
   const reviewResult = await recordRunner(
     root,

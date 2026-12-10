@@ -1,9 +1,90 @@
+import { memo } from "react"
+import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { Check, CheckCircle2, CircleAlert, Loader2, ShieldAlert, Square, X } from "lucide-react"
 import { MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES } from "@/lib/novel"
 import type { MainControlStep } from "@/lib/novel/control-plane"
 
 const PROJECT_LIFECYCLE_TOOL_SET = new Set<string>(MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES)
+const STEP_PARAMS_MAX_CHARS = 120
+const stepParamsSummaryCache = new WeakMap<Record<string, unknown>, string>()
+
+function appendBoundedStepParamJson(
+  value: unknown,
+  out: string[],
+  budget: { left: number },
+  depth: number,
+): void {
+  if (budget.left <= 0) return
+  const push = (chunk: string) => {
+    if (budget.left <= 0) return
+    if (chunk.length <= budget.left) {
+      out.push(chunk)
+      budget.left -= chunk.length
+    } else {
+      out.push(chunk.slice(0, budget.left))
+      budget.left = 0
+    }
+  }
+  if (value === null) {
+    push("null")
+    return
+  }
+  const kind = typeof value
+  if (kind === "string") {
+    const str = value as string
+    const clipped = str.length > budget.left + 4 ? str.slice(0, budget.left + 4) : str
+    push(JSON.stringify(clipped))
+    return
+  }
+  if (kind === "number" || kind === "boolean") {
+    push(String(value))
+    return
+  }
+  if (kind !== "object") {
+    push("null")
+    return
+  }
+  if (depth >= 4) {
+    push("…")
+    return
+  }
+  if (Array.isArray(value)) {
+    push("[")
+    for (let i = 0; i < value.length && budget.left > 0; i += 1) {
+      if (i > 0) push(",")
+      appendBoundedStepParamJson(value[i], out, budget, depth + 1)
+    }
+    push("]")
+    return
+  }
+  push("{")
+  let first = true
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v === undefined || typeof v === "function" || typeof v === "symbol") continue
+    if (budget.left <= 0) break
+    if (!first) push(",")
+    first = false
+    push(JSON.stringify(k))
+    push(":")
+    appendBoundedStepParamJson(v, out, budget, depth + 1)
+  }
+  push("}")
+}
+
+function summarizeStepParams(params: Record<string, unknown>): string {
+  const cached = stepParamsSummaryCache.get(params)
+  if (cached !== undefined) return cached
+  if (Object.keys(params).length === 0) {
+    stepParamsSummaryCache.set(params, "")
+    return ""
+  }
+  const out: string[] = []
+  appendBoundedStepParamJson(params, out, { left: STEP_PARAMS_MAX_CHARS }, 0)
+  const summary = out.join("")
+  stepParamsSummaryCache.set(params, summary)
+  return summary
+}
 
 function resolveProjectLifecycleTargetWorkspace(step: MainControlStep): string | null {
   if (!PROJECT_LIFECYCLE_TOOL_SET.has(step.name)) return null
@@ -48,19 +129,110 @@ export const STEP_STATUS_BADGE: Record<MainControlStep["status"], { key: string;
   },
 }
 
-export function StepIcon({ status }: { status: MainControlStep["status"] }) {
+export const StepIcon = memo(function StepIcon({ status }: { status: MainControlStep["status"] }) {
   if (status === "running") return <Loader2 className="h-3 w-3 animate-spin text-primary" />
   if (status === "error") return <CircleAlert className="h-3 w-3 text-destructive" />
   if (status === "approval_required") return <ShieldAlert className="h-3 w-3 text-warning-foreground" />
   if (status === "cancelled") return <Square className="h-3 w-3 text-muted-foreground" />
   return <CheckCircle2 className="h-3 w-3 text-success" />
+})
+
+interface MainControlStepRowProps {
+  step: MainControlStep
+  busyThisStep: boolean
+  onApproveStep?: (callId: string) => void
+  onRejectStep?: (callId: string) => void
+  t: TFunction
 }
+
+const MainControlStepRow = memo(function MainControlStepRow({
+  step,
+  busyThisStep,
+  onApproveStep,
+  onRejectStep,
+  t,
+}: MainControlStepRowProps) {
+  const badge = STEP_STATUS_BADGE[step.status]
+  const previewText = step.preview ?? step.result
+  const targetWorkspacePath = resolveProjectLifecycleTargetWorkspace(step)
+  const paramSummary = summarizeStepParams(step.params)
+
+  return (
+    <li
+      className="flex flex-col gap-1"
+      data-testid={`main-control-step-${step.name}`}
+      data-step-status={step.status}
+    >
+      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+        <StepIcon status={step.status} />
+        <code className="text-xs">{step.name}</code>
+        <span
+          className={`rounded border px-1 py-0.5 text-[11px] leading-none ${badge.className}`}
+          data-testid={`main-control-step-status-${step.callId}`}
+          data-status={step.status}
+        >
+          {t(badge.key)}
+        </span>
+        <span className="truncate text-muted-foreground">{paramSummary}</span>
+      </div>
+      {step.status === "approval_required" ? (
+        <div
+          className="ml-4 flex flex-col gap-1 rounded border border-warning/40 bg-warning/10 p-1.5 text-xs"
+          data-testid={`main-control-step-approval-${step.callId}`}
+        >
+          {previewText ? (
+            <p className="line-clamp-4 whitespace-pre-wrap text-muted-foreground">
+              {t("mainControl.stepPreviewLabel")}：{previewText.slice(0, 400)}
+            </p>
+          ) : null}
+          {targetWorkspacePath ? (
+            <p
+              className="break-all font-mono text-xs text-foreground"
+              data-testid={`main-control-step-target-workspace-${step.callId}`}
+            >
+              {t("mainControl.projectLifecycleTargetPath", {
+                path: targetWorkspacePath,
+                defaultValue: "Target workspace: {{path}}",
+              })}
+            </p>
+          ) : null}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busyThisStep || !onApproveStep}
+              onClick={() => onApproveStep?.(step.callId)}
+              data-testid={`main-control-step-approve-${step.callId}`}
+              className="flex h-6 items-center gap-1 rounded border border-primary bg-primary px-2 text-xs font-medium text-primary-foreground disabled:opacity-50"
+            >
+              <Check className="h-3 w-3" />
+              {t("mainControl.stepApprove")}
+            </button>
+            <button
+              type="button"
+              disabled={busyThisStep || !onRejectStep}
+              onClick={() => onRejectStep?.(step.callId)}
+              data-testid={`main-control-step-reject-${step.callId}`}
+              className="flex h-6 items-center gap-1 rounded border px-2 text-xs hover:bg-accent disabled:opacity-50"
+            >
+              <X className="h-3 w-3" />
+              {t("mainControl.stepReject")}
+            </button>
+          </div>
+        </div>
+      ) : step.result || step.error ? (
+        <p className="ml-4 line-clamp-3 whitespace-pre-wrap text-xs text-muted-foreground">
+          {(step.error ?? step.result ?? "").slice(0, 400)}
+        </p>
+      ) : null}
+    </li>
+  )
+})
 
 /**
  * 主控 Agent 执行步骤列表（按 F1-F15 拆出）。
  * 真实渲染 running / done / error / approval_required / cancelled 五态，并在待确认步骤提供确认/拒绝操作。
  */
-export function MainControlStepsBlock({
+export const MainControlStepsBlock = memo(function MainControlStepsBlock({
   steps,
   busyApprovalCallId = null,
   onApproveStep,
@@ -77,86 +249,18 @@ export function MainControlStepsBlock({
         <p className="text-xs text-muted-foreground">{t("mainControl.stepsEmpty")}</p>
       ) : (
         <ul className="flex flex-col gap-1.5">
-          {steps.map((step) => {
-            const badge = STEP_STATUS_BADGE[step.status]
-            const busyThisStep = busyApprovalCallId === step.callId
-            const previewText = step.preview ?? step.result
-            const targetWorkspacePath = resolveProjectLifecycleTargetWorkspace(step)
-            return (
-              <li
-                key={step.callId}
-                className="flex flex-col gap-1"
-                data-testid={`main-control-step-${step.name}`}
-                data-step-status={step.status}
-              >
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <StepIcon status={step.status} />
-                  <code className="text-xs">{step.name}</code>
-                  <span
-                    className={`rounded border px-1 py-0.5 text-[11px] leading-none ${badge.className}`}
-                    data-testid={`main-control-step-status-${step.callId}`}
-                    data-status={step.status}
-                  >
-                    {t(badge.key)}
-                  </span>
-                  <span className="truncate text-muted-foreground">
-                    {Object.keys(step.params).length > 0 ? JSON.stringify(step.params).slice(0, 120) : ""}
-                  </span>
-                </div>
-                {step.status === "approval_required" ? (
-                  <div
-                    className="ml-4 flex flex-col gap-1 rounded border border-warning/40 bg-warning/10 p-1.5 text-xs"
-                    data-testid={`main-control-step-approval-${step.callId}`}
-                  >
-                    {previewText ? (
-                      <p className="line-clamp-4 whitespace-pre-wrap text-muted-foreground">
-                        {t("mainControl.stepPreviewLabel")}：{previewText.slice(0, 400)}
-                      </p>
-                    ) : null}
-                    {targetWorkspacePath ? (
-                      <p
-                        className="break-all font-mono text-xs text-foreground"
-                        data-testid={`main-control-step-target-workspace-${step.callId}`}
-                      >
-                        {t("mainControl.projectLifecycleTargetPath", {
-                          path: targetWorkspacePath,
-                          defaultValue: "Target workspace: {{path}}",
-                        })}
-                      </p>
-                    ) : null}
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={busyThisStep || !onApproveStep}
-                        onClick={() => onApproveStep?.(step.callId)}
-                        data-testid={`main-control-step-approve-${step.callId}`}
-                        className="flex h-6 items-center gap-1 rounded border border-primary bg-primary px-2 text-xs font-medium text-primary-foreground disabled:opacity-50"
-                      >
-                        <Check className="h-3 w-3" />
-                        {t("mainControl.stepApprove")}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyThisStep || !onRejectStep}
-                        onClick={() => onRejectStep?.(step.callId)}
-                        data-testid={`main-control-step-reject-${step.callId}`}
-                        className="flex h-6 items-center gap-1 rounded border px-2 text-xs hover:bg-accent disabled:opacity-50"
-                      >
-                        <X className="h-3 w-3" />
-                        {t("mainControl.stepReject")}
-                      </button>
-                    </div>
-                  </div>
-                ) : step.result || step.error ? (
-                  <p className="ml-4 line-clamp-3 whitespace-pre-wrap text-xs text-muted-foreground">
-                    {(step.error ?? step.result ?? "").slice(0, 400)}
-                  </p>
-                ) : null}
-              </li>
-            )
-          })}
+          {steps.map((step) => (
+            <MainControlStepRow
+              key={step.callId}
+              step={step}
+              busyThisStep={busyApprovalCallId === step.callId}
+              onApproveStep={onApproveStep}
+              onRejectStep={onRejectStep}
+              t={t}
+            />
+          ))}
         </ul>
       )}
     </div>
   )
-}
+})

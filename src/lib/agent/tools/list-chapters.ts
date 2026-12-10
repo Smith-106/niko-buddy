@@ -1,6 +1,8 @@
 import type { Tool } from "../types"
 import { listDirectory } from "@/commands/fs"
-import { flattenMdFiles } from "@/lib/novel/chapter"
+import { flattenMdFiles } from "@/lib/novel/kernel"
+import { logger, toErrorMessage } from "@/lib/utils"
+import type { ListDirectoryFn } from "./read-markdown-resource"
 
 /** 仅匹配「第N章/节/回」，避免 backup-2024 等文件名污染最新章号 */
 function extractStrictChapterNumber(text: string): number | null {
@@ -10,7 +12,10 @@ function extractStrictChapterNumber(text: string): number | null {
   return Number.isFinite(n) && n > 0 ? n : null
 }
 
-export function createListChaptersTool(chaptersDir: string): Tool {
+export function createListChaptersTool(
+  chaptersDir: string,
+  listDir: ListDirectoryFn = listDirectory,
+): Tool {
   return {
     name: "list_chapters",
     description:
@@ -19,7 +24,7 @@ export function createListChaptersTool(chaptersDir: string): Tool {
     parameters: {},
     execute: async () => {
       try {
-        const files = await listDirectory(chaptersDir)
+        const files = await listDir(chaptersDir)
         const chapters = flattenMdFiles(files).map((f) => f.name.replace(/\.md$/i, ""))
         const numbers = chapters
           .map((name) => extractStrictChapterNumber(name))
@@ -36,7 +41,11 @@ export function createListChaptersTool(chaptersDir: string): Tool {
           lines.push("找大纲时以「本次要写的目标章号」为准，不要用最新已写章号直接当卷纲匹配锚点。")
         }
         return lines.join("\n")
-      } catch {
+      } catch (err) {
+        logger.warn("list-chapters", "failed to list chapters directory", {
+          chaptersDir,
+          error: toErrorMessage(err),
+        })
         return "错误：无法列出章节目录"
       }
     },

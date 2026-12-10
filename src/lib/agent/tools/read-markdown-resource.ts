@@ -22,6 +22,79 @@ interface DirectoryCandidate {
 
 export type ReadTextFile = (path: string) => Promise<string>
 
+export type ListDirectoryFn = (
+  path: string,
+  options?: { maxDepth?: number },
+) => Promise<FileNode[]>
+
+export interface RunDirectoryCache {
+  listDirectory: ListDirectoryFn
+  invalidate: () => void
+}
+
+interface AttachedReadFileMeta {
+  cache: RunDirectoryCache
+  isDefaultReadFile: boolean
+}
+
+const attachedReadFileMeta = new WeakMap<ReadTextFile, AttachedReadFileMeta>()
+
+/** 为单次 Agent 运行创建轻量级目录列举缓存，任何写入工具触发后立即失效。 */
+export function createRunDirectoryCache(
+  baseListDirectory: ListDirectoryFn = listDirectory,
+): RunDirectoryCache {
+  const entries = new Map<string, Promise<FileNode[]>>()
+  let version = 0
+
+  return {
+    listDirectory: (dirPath, options) => {
+      const normalizedDir = normalizePath(dirPath).replace(/\/+$/, "") || dirPath
+      const key = `${normalizedDir}::${options?.maxDepth ?? "all"}`
+      const hit = entries.get(key)
+      if (hit) return hit
+
+      const capturedVersion = version
+      const promise = (
+        options === undefined
+          ? baseListDirectory(dirPath)
+          : baseListDirectory(dirPath, options)
+      ).catch((err) => {
+        if (entries.get(key) === promise) entries.delete(key)
+        throw err
+      })
+
+      if (capturedVersion === version) {
+        entries.set(key, promise)
+      }
+      return promise
+    },
+    invalidate: () => {
+      version += 1
+      entries.clear()
+    },
+  }
+}
+
+/** 将运行期目录缓存绑定到 readTextFile 包装器上，供 read_* / list_outlines 等读取工具透明复用。 */
+export function attachRunDirectoryCache(
+  readTextFile: ReadTextFile,
+  cache: RunDirectoryCache,
+  isDefaultReadFile: boolean,
+): ReadTextFile {
+  const wrapped: ReadTextFile = (filePath) => readTextFile(filePath)
+  attachedReadFileMeta.set(wrapped, { cache, isDefaultReadFile })
+  return wrapped
+}
+
+export function resolveRunDirectoryCache(readTextFile?: ReadTextFile): RunDirectoryCache | undefined {
+  return readTextFile ? attachedReadFileMeta.get(readTextFile)?.cache : undefined
+}
+
+export function isDefaultReadTextFile(readTextFile?: ReadTextFile): boolean {
+  if (!readTextFile || readTextFile === readFile) return true
+  return attachedReadFileMeta.get(readTextFile)?.isDefaultReadFile === true
+}
+
 type ReadMarkdownResourceOutcome =
   | { kind: "file"; content: string; resolvedPath: string }
   | { kind: "directory"; content: string }
@@ -75,9 +148,13 @@ function extractChapterNumber(value: string): number | null {
   return null
 }
 
-async function safeListDirectory(path: string): Promise<FileNode[]> {
+async function safeListDirectory(
+  path: string,
+  options?: { maxDepth?: number },
+  listDir: ListDirectoryFn = listDirectory,
+): Promise<FileNode[]> {
   try {
-    return await listDirectory(path)
+    return options === undefined ? await listDir(path) : await listDir(path, options)
   } catch (err) {
     logger.warn("read-markdown-resource", "failed to list directory, fallback empty", {
       path,
@@ -87,14 +164,32 @@ async function safeListDirectory(path: string): Promise<FileNode[]> {
   }
 }
 
-async function collectMarkdownCandidates(
-  rootDir: string,
-  depth = 0,
-  maxDepth = 3,
+async function walkMarkdownEntries(
+  entries: FileNode[],
+  depth: number,
+  maxDepth: number,
+  listDir: ListDirectoryFn,
 ): Promise<{ files: MarkdownCandidate[]; directories: DirectoryCandidate[] }> {
-  const entries = await safeListDirectory(rootDir)
   const files: MarkdownCandidate[] = []
   const directories: DirectoryCandidate[] = []
+
+  // 仅当后端未预填 children（例如扁平 mock 或浅层列举）时才按层并行补拉子目录。
+  const unexpandedDirs = entries.filter(
+    (entry) => entry.is_dir && depth < maxDepth && entry.children === undefined,
+  )
+  const fetchedByPath = new Map<string, FileNode[]>()
+  if (unexpandedDirs.length > 0) {
+    const remainingDepth = Math.max(1, maxDepth - depth)
+    const fetched = await Promise.all(
+      unexpandedDirs.map(async (dir) => ({
+        path: dir.path,
+        children: await safeListDirectory(dir.path, { maxDepth: remainingDepth }, listDir),
+      })),
+    )
+    for (const item of fetched) {
+      fetchedByPath.set(item.path, item.children)
+    }
+  }
 
   for (const entry of entries) {
     if (!entry.is_dir) {
@@ -109,13 +204,26 @@ async function collectMarkdownCandidates(
       continue
     }
 
-    const childResult = await collectMarkdownCandidates(entry.path, depth + 1, maxDepth)
+    const childNodes = Array.isArray(entry.children)
+      ? entry.children
+      : (fetchedByPath.get(entry.path) ?? [])
+    const childResult = await walkMarkdownEntries(childNodes, depth + 1, maxDepth, listDir)
     directories.push({ name: entry.name, path: entry.path, children: childResult.files })
     files.push(...childResult.files)
     directories.push(...childResult.directories)
   }
 
   return { files, directories }
+}
+
+async function collectMarkdownCandidates(
+  rootDir: string,
+  depth = 0,
+  maxDepth = 3,
+  listDir: ListDirectoryFn = listDirectory,
+): Promise<{ files: MarkdownCandidate[]; directories: DirectoryCandidate[] }> {
+  const entries = await safeListDirectory(rootDir, { maxDepth: maxDepth + 1 }, listDir)
+  return walkMarkdownEntries(entries, depth, maxDepth, listDir)
 }
 
 function scoreCandidate(query: string, candidate: MarkdownCandidate): number {
@@ -246,7 +354,8 @@ async function resolveMarkdownResource(
   }
 
   const normalizedBase = normalizeLexicalPath(baseDir)
-  const { files, directories } = await collectMarkdownCandidates(baseDir)
+  const listDir = resolveRunDirectoryCache(readTextFile)?.listDirectory ?? listDirectory
+  const { files, directories } = await collectMarkdownCandidates(baseDir, 0, 3, listDir)
   const directoryMatch = findDirectoryMatch(queryName, directories)
   if (directoryMatch) {
     const nestedList = formatCandidateList(directoryMatch.children)

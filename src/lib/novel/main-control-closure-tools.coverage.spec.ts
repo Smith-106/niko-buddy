@@ -192,7 +192,7 @@ describe("main-control-closure-tools coverage", () => {
     expect(preview).toContain("bookCompleted=true")
 
     const okOut = await settleTool.execute({ bookCompleted: true })
-    expect(okOut).toContain('"bookCompletedState": true')
+    expect(JSON.parse(okOut)).toMatchObject({ bookCompletedState: true })
 
     const errOut = await settleTool.execute({ arcReview: true })
     expect(errOut).toContain("错误：workflow_settle_arc 执行失败 - settle disk error")
@@ -286,7 +286,7 @@ describe("main-control-closure-tools coverage", () => {
         runDraftRecordReview: runDraftRecordReview as MainControlClosureToolDeps["runDraftRecordReview"],
       })
       const out = await tool.execute({ draftId: "draft_ch1", autoArmEnabled: false })
-      expect(out).toContain('"isolatedContext": true')
+      expect(JSON.parse(out)).toMatchObject({ isolatedContext: true })
     }
   })
 
@@ -362,17 +362,17 @@ describe("main-control-closure-tools coverage", () => {
     expect(failDefaultMsg).toBe("错误：export_book 执行失败 - 导出器返回失败")
 
     const mdOut = await exportTool.execute({ format: "markdown" })
-    expect(mdOut).toContain('"format": "markdown"')
+    expect(JSON.parse(mdOut)).toMatchObject({ format: "markdown" })
 
     const docxOut = await exportTool.execute({ format: "docx" })
-    expect(docxOut).toContain('"format": "docx"')
+    expect(JSON.parse(docxOut)).toMatchObject({ format: "docx" })
 
     const epubWithMeta = await exportTool.execute({ format: "epub", title: "书名" })
-    expect(epubWithMeta).toContain('"format": "epub"')
+    expect(JSON.parse(epubWithMeta)).toMatchObject({ format: "epub" })
     await exportTool.execute({ format: "epub" })
 
     const finWithMeta = await exportTool.execute({ format: "finalize", title: "书名", author: "作者" })
-    expect(finWithMeta).toContain('"format": "finalize"')
+    expect(JSON.parse(finWithMeta)).toMatchObject({ format: "finalize" })
     await exportTool.execute({ format: "finalize" })
 
     exportProject.mockRejectedValueOnce(new Error("export crashed"))

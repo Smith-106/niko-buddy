@@ -88,8 +88,8 @@ describe("createReadOutlineTool — 直接读取", () => {
 
     expect(result).toBe("「章纲」是目录，不是单个大纲。可读取以下条目：\n1. 第一章\n2. 第二章")
     // 只有候选枚举读了 outlines 根目录，快照目录没被碰。
-    expect(fsMocks.listDirectory).toHaveBeenCalledWith(OUTLINES_DIR)
-    expect(fsMocks.listDirectory).not.toHaveBeenCalledWith(SNAPSHOT_DIR)
+    expect(fsMocks.listDirectory).toHaveBeenCalledWith(OUTLINES_DIR, { maxDepth: 4 })
+    expect(fsMocks.listDirectory).not.toHaveBeenCalledWith(SNAPSHOT_DIR, expect.anything())
   })
 })
 
@@ -101,8 +101,8 @@ describe("createReadOutlineTool — 非宽泛请求不回落快照", () => {
 
     expect(result).toBe("错误：无法读取大纲「大纲/章纲」，请确认文件存在")
     expect(fsMocks.listDirectory).toHaveBeenCalledTimes(1)
-    expect(fsMocks.listDirectory).toHaveBeenCalledWith(OUTLINES_DIR)
-    expect(fsMocks.listDirectory).not.toHaveBeenCalledWith(SNAPSHOT_DIR)
+    expect(fsMocks.listDirectory).toHaveBeenCalledWith(OUTLINES_DIR, { maxDepth: 4 })
+    expect(fsMocks.listDirectory).not.toHaveBeenCalledWith(SNAPSHOT_DIR, expect.anything())
   })
 
   it("找不到文件且候选为空时给出「请确认文件存在」，不回落快照", async () => {
@@ -170,7 +170,7 @@ describe("createReadOutlineTool — 宽泛请求回落大纲快照", () => {
         "第十章线",
       ].join("\n"),
     )
-    expect(fsMocks.listDirectory).toHaveBeenCalledWith(SNAPSHOT_DIR)
+    expect(fsMocks.listDirectory).toHaveBeenCalledWith(SNAPSHOT_DIR, { maxDepth: 1 })
   })
 
   it("单个快照读取失败或内容为空时跳过，其余照常拼接", async () => {
@@ -229,7 +229,7 @@ describe("createReadOutlineTool — 宽泛请求回落大纲快照", () => {
 
     expect(result).toContain("## outline-1.snapshot.md")
     expect(result).toContain("首章线")
-    expect(fsMocks.listDirectory).toHaveBeenCalledWith("E:/Novel/.novel/snapshots")
+    expect(fsMocks.listDirectory).toHaveBeenCalledWith("E:/Novel/.novel/snapshots", { maxDepth: 1 })
   })
 
   it("快照目录列举失败时回退到原始错误结果（不抛错）", async () => {
@@ -265,6 +265,6 @@ describe("createReadOutlineTool — 宽泛请求回落大纲快照", () => {
 
     await expect(tool.execute({ name: "大纲" })).resolves.toBe("错误：无法读取大纲「大纲」，请确认文件存在")
     expect(fsMocks.listDirectory).toHaveBeenCalledTimes(1)
-    expect(fsMocks.listDirectory).toHaveBeenCalledWith("/novel/outlines")
+    expect(fsMocks.listDirectory).toHaveBeenCalledWith("/novel/outlines", { maxDepth: 4 })
   })
 })

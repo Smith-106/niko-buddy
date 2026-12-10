@@ -54,6 +54,170 @@ function getAbortedResult(): AssembleChatContextResult {
   }
 }
 
+const PAGE_PREFETCH_CONCURRENCY = 6
+
+interface CandidatePage {
+  title: string
+  path: string
+  priority: number
+}
+
+function trimIndexByRelevance(rawIndex: string, text: string, indexBudget: number): string {
+  if (rawIndex.length <= indexBudget) return rawIndex
+  const tokens = tokenizeQuery(text)
+  const lines = rawIndex.split("\n")
+  const keptLines: string[] = []
+  let keptSize = 0
+  for (const line of lines) {
+    const isHeader = line.startsWith("##")
+    const lower = line.toLowerCase()
+    const isRelevant = tokens.some((t) => lower.includes(t))
+    if (isHeader || isRelevant) {
+      if (keptSize + line.length + 1 <= indexBudget) {
+        keptLines.push(line)
+        keptSize += line.length + 1
+      }
+    }
+  }
+  let index = keptLines.join("\n")
+  /* v8 ignore next */
+  if (index.length < rawIndex.length) {
+    index += "\n\n[...index trimmed to relevant entries...]"
+  }
+  return index
+}
+
+async function prefetchCandidatePages(
+  candidates: readonly CandidatePage[],
+  signal?: AbortSignal,
+): Promise<Map<string, string | null>> {
+  const uniquePaths: string[] = []
+  const seen = new Set<string>()
+  for (const c of candidates) {
+    if (!seen.has(c.path)) {
+      seen.add(c.path)
+      uniquePaths.push(c.path)
+    }
+  }
+  const contents = new Map<string, string | null>()
+  if (uniquePaths.length === 0) return contents
+
+  let cursor = 0
+  const workerCount = Math.min(PAGE_PREFETCH_CONCURRENCY, uniquePaths.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < uniquePaths.length) {
+        if (signal?.aborted) return
+        const idx = cursor
+        cursor += 1
+        const filePath = uniquePaths[idx]
+        try {
+          const raw = await readFile(filePath)
+          contents.set(filePath, raw)
+        } catch (err) {
+          logger.warn("ChatPanel", "read wiki page failed during context assembly", {
+            filePath,
+            error: toErrorMessage(err),
+          })
+          contents.set(filePath, null)
+        }
+      }
+    }),
+  )
+  return contents
+}
+
+type ContextEngineMod = typeof import("@/lib/novel/context-engine")
+type PrefetchedContextPackOutcome =
+  | {
+      ok: true
+      contextEngineMod: ContextEngineMod
+      pack: Awaited<ReturnType<ContextEngineMod["buildContextPack"]>>
+    }
+  | {
+      ok: false
+      contextEngineMod?: ContextEngineMod
+      stage: "import" | "build"
+      error: unknown
+    }
+
+async function startNovelContextPackLoad(
+  pp: string,
+  text: string,
+  chapterNumber: number | undefined,
+  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"],
+  llmConfig: LlmConfig,
+): Promise<PrefetchedContextPackOutcome> {
+  let contextEngineMod: ContextEngineMod
+  try {
+    contextEngineMod = await import("@/lib/novel/context-engine")
+  } catch (error) {
+    return { ok: false, stage: "import", error }
+  }
+  try {
+    const pack = await contextEngineMod.buildContextPack(pp, text, chapterNumber, {
+      novelMode: true,
+      novelConfig,
+      llmConfig,
+    })
+    return { ok: true, contextEngineMod, pack }
+  } catch (error) {
+    return { ok: false, contextEngineMod, stage: "build", error }
+  }
+}
+
+function buildDegradedContextPack(
+  contextEngineMod: ContextEngineMod,
+  text: string,
+): Awaited<ReturnType<ContextEngineMod["buildContextPack"]>> {
+  const createEmpty =
+    "createEmptyContextPackWithGap" in contextEngineMod
+      ? (
+          contextEngineMod as {
+            createEmptyContextPackWithGap?: (
+              task: string,
+              ref: string,
+              reason?: "datasource_error" | "budget_exceeded" | "tier_compressible" | "temporal_history_unavailable",
+            ) => Awaited<ReturnType<ContextEngineMod["buildContextPack"]>>
+          }
+        ).createEmptyContextPackWithGap
+      : undefined
+  if (typeof createEmpty === "function") {
+    return createEmpty(text, "chat_context_pack", "datasource_error")
+  }
+  return {
+    task: text,
+    chapterGoal: "",
+    outline: "",
+    recentSummaries: [],
+    previousChapterEnding: "",
+    characterStates: "",
+    soulDoc: "",
+    characterAuras: "",
+    cognitionStates: "",
+    foreshadowingStates: "",
+    timeline: "",
+    relatedSettings: "",
+    canonRules: "",
+    writingStyle: "",
+    searchResults: "",
+    graphSearchResults: "",
+    mustDo: "",
+    mustAvoid: "",
+    nextChapterAdvice: "",
+    revisionDirectives: "",
+    gaps: [
+      {
+        type: "load_failed" as const,
+        ref: "chat_context_pack",
+        reason: "datasource_error" as const,
+        originalLength: 0,
+        retainedLength: 0,
+      },
+    ],
+  }
+}
+
 /**
  * 装配聊天系统上下文（chat-panel 拆分 T6）。
  *
@@ -156,7 +320,14 @@ if (project && greetingOnly) {
     maxPageSize: MAX_PAGE_SIZE,
   } = computeContextBudget(llmConfig.maxContextSize)
 
-  const [rawIndex, purpose] = await Promise.all([
+  const shouldLoadNovelContext = Boolean(novelMode && project && effectiveTaskRoute)
+  const novelConfigForPack = shouldLoadNovelContext ? useWikiStore.getState().novelConfig : undefined
+  // 独立数据源并行拉取：index/purpose、searchWiki、知识图谱与小说上下文包无相互依赖，同时起飞缩短首字等待。
+  const contextPackPromise = shouldLoadNovelContext && novelConfigForPack
+    ? startNovelContextPackLoad(pp, text, effectiveTaskRoute!.chapterNumber, novelConfigForPack, llmConfig)
+    : null
+
+  const [rawIndex, purpose, searchResults, graphResult] = await Promise.all([
     readFile(`${pp}/wiki/index.md`).catch((err) => {
       logger.warn("ChatPanel", "read wiki index.md failed, continuing without index", { error: toErrorMessage(err) })
       return ""
@@ -165,52 +336,28 @@ if (project && greetingOnly) {
       logger.warn("ChatPanel", "read purpose.md failed, continuing without purpose", { error: toErrorMessage(err) })
       return ""
     }),
+    searchWiki(pp, text, {
+      rerank: true,
+      topK: 10,
+      rerankPurpose: "用于聊天问答时挑选最值得注入上下文的知识页面。",
+    }),
+    import("@/lib/graph-relevance").then(async ({ buildRetrievalGraph, getRelatedNodes }) => ({
+      graph: await buildRetrievalGraph(pp, dataVersion),
+      getRelatedNodes,
+    })),
   ])
   if (signal?.aborted) return getAbortedResult()
 
   // ── Phase 1: Tokenized search → top 10 ────────────────
-  const searchResults = await searchWiki(pp, text, {
-    rerank: true,
-    topK: 10,
-    rerankPurpose: "用于聊天问答时挑选最值得注入上下文的知识页面。",
-  })
-  if (signal?.aborted) return getAbortedResult()
   const topSearchResults = searchResults.slice(0, 10)
 
   // ── Trim index by relevance if over budget ─────────────
-  let index = rawIndex
-  if (rawIndex.length > INDEX_BUDGET) {
-    const tokens = tokenizeQuery(text)
-    const lines = rawIndex.split("\n")
-    const keptLines: string[] = []
-    let keptSize = 0
-
-    for (const line of lines) {
-      const isHeader = line.startsWith("##")
-      const lower = line.toLowerCase()
-      const isRelevant = tokens.some((t) => lower.includes(t))
-
-      if (isHeader || isRelevant) {
-        if (keptSize + line.length + 1 <= INDEX_BUDGET) {
-          keptLines.push(line)
-          keptSize += line.length + 1
-        }
-      }
-    }
-    index = keptLines.join("\n")
-    /* v8 ignore next */
-    if (index.length < rawIndex.length) {
-      index += "\n\n[...index trimmed to relevant entries...]"
-    }
-  }
+  const index = trimIndexByRelevance(rawIndex, text, INDEX_BUDGET)
 
   // ── Phase 2: Graph 1-level expansion ───────────────────
   // Note: Vector search (if enabled) is already merged into searchResults
   // by searchWiki() in search.ts — no duplicate code needed here.
-  const { buildRetrievalGraph, getRelatedNodes } = await import("@/lib/graph-relevance")
-  if (signal?.aborted) return getAbortedResult()
-  const graph = await buildRetrievalGraph(pp, dataVersion)
-  if (signal?.aborted) return getAbortedResult()
+  const { graph, getRelatedNodes } = graphResult
   const expandedIds = new Set<string>()
   const searchHitPaths = new Set(topSearchResults.map((r) => r.path))
   const graphExpansions: { title: string; path: string; relevance: number }[] = []
@@ -234,44 +381,63 @@ if (project && greetingOnly) {
   type PageEntry = { title: string; path: string; content: string; priority: number }
   const relevantPages: PageEntry[] = []
 
-  const tryAddPage = async (title: string, filePath: string, priority: number): Promise<boolean> => {
-    if (signal?.aborted || usedChars >= PAGE_BUDGET) return false
-    try {
-      const raw = await readFile(filePath)
-      if (signal?.aborted) return false
-      const relativePath = getRelativePath(filePath, pp)
-      const truncated = raw.length > MAX_PAGE_SIZE
-        ? raw.slice(0, MAX_PAGE_SIZE) + "\n\n[...truncated...]"
-        : raw
-      if (usedChars + truncated.length > PAGE_BUDGET) return false
-      usedChars += truncated.length
-      relevantPages.push({ title, path: relativePath, content: truncated, priority })
-      return true
-    } catch (err) {
-      logger.warn("ChatPanel", "read wiki page failed during context assembly", { filePath, error: toErrorMessage(err) })
-      return false
-    }
+  // 按 P0(标题命中) -> P1(正文命中) -> P2(图谱扩展) 去重保序，先限流并发预取，再严格按原优先级累加至 PAGE_BUDGET。
+  const orderedCandidates: CandidatePage[] = []
+  const candidateSeen = new Set<string>()
+  const pushCandidate = (title: string, path: string, priority: number) => {
+    if (candidateSeen.has(path)) return
+    candidateSeen.add(path)
+    orderedCandidates.push({ title, path, priority })
+  }
+  for (const r of topSearchResults) {
+    if (r.titleMatch) pushCandidate(r.title, r.path, 0)
+  }
+  for (const r of topSearchResults) {
+    if (!r.titleMatch) pushCandidate(r.title, r.path, 1)
+  }
+  for (const exp of graphExpansions) {
+    pushCandidate(exp.title, exp.path, 2)
   }
 
-  // P0: Title matches
-  for (const r of topSearchResults.filter((r) => r.titleMatch)) {
-    if (signal?.aborted) return getAbortedResult()
-    await tryAddPage(r.title, r.path, 0)
+  const prefetchedPages = await prefetchCandidatePages(orderedCandidates, signal)
+  if (signal?.aborted) return getAbortedResult()
+
+  const tryCommitRawPage = (title: string, filePath: string, priority: number, raw: string | null): boolean => {
+    if (raw === null || usedChars >= PAGE_BUDGET) return false
+    const relativePath = getRelativePath(filePath, pp)
+    const truncated = raw.length > MAX_PAGE_SIZE
+      ? raw.slice(0, MAX_PAGE_SIZE) + "\n\n[...truncated...]"
+      : raw
+    if (usedChars + truncated.length > PAGE_BUDGET) return false
+    usedChars += truncated.length
+    relevantPages.push({ title, path: relativePath, content: truncated, priority })
+    return true
   }
-  // P1: Content matches
-  for (const r of topSearchResults.filter((r) => !r.titleMatch)) {
-    if (signal?.aborted) return getAbortedResult()
-    await tryAddPage(r.title, r.path, 1)
+
+  for (const candidate of orderedCandidates) {
+    if (usedChars >= PAGE_BUDGET) break
+    tryCommitRawPage(
+      candidate.title,
+      candidate.path,
+      candidate.priority,
+      prefetchedPages.get(candidate.path) ?? null,
+    )
   }
-  // P2: Graph expansions
-  for (const exp of graphExpansions) {
-    if (signal?.aborted) return getAbortedResult()
-    await tryAddPage(exp.title, exp.path, 2)
-  }
+
   // P3: Overview fallback
   if (relevantPages.length === 0) {
     if (signal?.aborted) return getAbortedResult()
-    await tryAddPage("Overview", `${pp}/wiki/overview.md`, 3)
+    const overviewPath = `${pp}/wiki/overview.md`
+    try {
+      const overviewRaw = await readFile(overviewPath)
+      if (signal?.aborted) return getAbortedResult()
+      tryCommitRawPage("Overview", overviewPath, 3, overviewRaw)
+    } catch (err) {
+      logger.warn("ChatPanel", "read wiki page failed during context assembly", {
+        filePath: overviewPath,
+        error: toErrorMessage(err),
+      })
+    }
   }
   if (signal?.aborted) return getAbortedResult()
 
@@ -292,69 +458,27 @@ if (project && greetingOnly) {
   let stableCanonRulesBase = ""
   // Phase 1：运行时任务自定义技能独立槽位（跨章可复用、与 P1 去 AI 解耦）。
   let stableRuntimeSkills = ""
-  if (novelMode && project && effectiveTaskRoute) {
+  if (shouldLoadNovelContext && contextPackPromise && novelConfigForPack && effectiveTaskRoute) {
     try {
       const taskDirective = buildTaskDirective(effectiveTaskRoute)
       const goldenDirective = buildGoldenThreeChapterDirective(goldenThreeChapter)
-      const novelConfig = useWikiStore.getState().novelConfig
-      const contextEngineMod = await import("@/lib/novel/context-engine")
-      const { buildContextPack, contextPackToPrompt, renderCanonRulesBaseForStablePrefix } = contextEngineMod
+      const novelConfig = novelConfigForPack
+      const outcome = await contextPackPromise
       if (signal?.aborted) return getAbortedResult()
-      const contextPack = await buildContextPack(pp, text, effectiveTaskRoute.chapterNumber, {
-        novelMode: true,
-        novelConfig,
-        llmConfig,
-      }).catch((err) => {
-        const message = toErrorMessage(err)
+      if (!outcome.ok && outcome.stage === "import") {
+        throw outcome.error
+      }
+      const contextEngineMod = outcome.contextEngineMod!
+      const { contextPackToPrompt, renderCanonRulesBaseForStablePrefix } = contextEngineMod
+      let contextPack: Awaited<ReturnType<ContextEngineMod["buildContextPack"]>>
+      if (outcome.ok) {
+        contextPack = outcome.pack
+      } else {
+        const message = toErrorMessage(outcome.error)
         logger.warn("ChatPanel", "buildContextPack failed, degrading to empty pack", { error: message })
         toast.info(i18n.t("chat.contextPackDegraded"))
-        const createEmpty =
-          "createEmptyContextPackWithGap" in contextEngineMod
-            ? (
-                contextEngineMod as {
-                  createEmptyContextPackWithGap?: (
-                    task: string,
-                    ref: string,
-                    reason?: "datasource_error" | "budget_exceeded" | "tier_compressible" | "temporal_history_unavailable",
-                  ) => Awaited<ReturnType<typeof buildContextPack>>
-                }
-              ).createEmptyContextPackWithGap
-            : undefined
-        if (typeof createEmpty === "function") {
-          return createEmpty(text, "chat_context_pack", "datasource_error")
-        }
-        return {
-          task: text,
-          chapterGoal: "",
-          outline: "",
-          recentSummaries: [],
-          previousChapterEnding: "",
-          characterStates: "",
-          soulDoc: "",
-          characterAuras: "",
-          cognitionStates: "",
-          foreshadowingStates: "",
-          timeline: "",
-          relatedSettings: "",
-          canonRules: "",
-          writingStyle: "",
-          searchResults: "",
-          graphSearchResults: "",
-          mustDo: "",
-          mustAvoid: "",
-          nextChapterAdvice: "",
-          revisionDirectives: "",
-          gaps: [
-            {
-              type: "load_failed" as const,
-              ref: "chat_context_pack",
-              reason: "datasource_error" as const,
-              originalLength: 0,
-              retainedLength: 0,
-            },
-          ],
-        }
-      })
+        contextPack = buildDegradedContextPack(contextEngineMod, text)
+      }
       if (signal?.aborted) return getAbortedResult()
       // Wave C6: 接入 ContextPackReplayPanel —— 捕获本次装配结果供回放面板只读展示。
       setReplayContextPack(contextPack)

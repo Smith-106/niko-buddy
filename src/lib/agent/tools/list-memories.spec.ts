@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createListMemoriesTool } from "./list-memories"
 
 const fsMocks = vi.hoisted(() => ({
-  listDirectory: vi.fn<(path: string) => Promise<import("@/types/wiki").FileNode[]>>(),
+  listDirectory: vi.fn<(path: string, options?: { maxDepth?: number }) => Promise<import("@/types/wiki").FileNode[]>>(),
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => {
@@ -32,7 +32,7 @@ describe("list_memories 工具行为", () => {
     const tool = createListMemoriesTool("/mem")
     const output = await tool.execute({})
 
-    expect(fsMocks.listDirectory).toHaveBeenCalledWith("/mem")
+    expect(fsMocks.listDirectory).toHaveBeenCalledWith("/mem", { maxDepth: 1 })
     // 目录 sub 与 notes.txt 被过滤；编号从 1 开始连续
     expect(output).toBe("可用记忆条目列表:\n1. 角色设定\n2. 行文习惯")
   })

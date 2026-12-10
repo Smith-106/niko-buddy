@@ -9,7 +9,6 @@ import {
 } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
-import { isLikelyChapterOutline, summarizeChapterOutlineQuality } from "@/lib/novel"
 
 const WINDOWS_RESERVED_DEVICE_RE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i
 
@@ -177,7 +176,13 @@ function resolveOutlineWriteParams(params: Record<string, unknown>): {
   }
 }
 
-function buildChapterOutlineQualityText(outlineName: string, content: string): string {
+async function buildChapterOutlineQualityText(
+  outlineName: string,
+  content: string,
+): Promise<string> {
+  const { isLikelyChapterOutline, summarizeChapterOutlineQuality } = await import(
+    "@/lib/novel/director"
+  )
   if (!isLikelyChapterOutline(content, outlineName)) return ""
   const quality = summarizeChapterOutlineQuality(content)
   if (quality.valid && quality.warnings.length === 0) {
@@ -222,13 +227,15 @@ export function createWriteOutlineNodeTool(outlinesDir: string, options: WriteOu
           const modeText = originalContent.includes(`## ${nodeTitle}`)
             ? "目标文件已存在，确认后仍不会直接覆盖。请先在中间编辑区确认，或另存为新版本。"
             : "目标文件已存在，确认后仍不会直接追加。请先选择覆盖、另存为新版本或追加修改说明。"
-          return `无法直接写入「${outlineName}」：${modeText}\n\n预览：\n${newSection}${buildChapterOutlineQualityText(outlineName, newSection)}`
+          const qualityText = await buildChapterOutlineQualityText(outlineName, newSection)
+          return `无法直接写入「${outlineName}」：${modeText}\n\n预览：\n${newSection}${qualityText}`
         }
       } catch (error) {
         // 存在性未知时按「将写入」预览降级（execute 路径仍有覆盖/追加守卫，非数据风险）；留痕便于诊断
         logger.info("AgentTools/write_outline_node", `preview 存在性检查失败，按新写入降级: ${toErrorMessage(error)}`)
       }
-      return `将写入大纲「${outlineName}」\n\n预览：\n${newSection}${buildChapterOutlineQualityText(outlineName, newSection)}`
+      const qualityText = await buildChapterOutlineQualityText(outlineName, newSection)
+      return `将写入大纲「${outlineName}」\n\n预览：\n${newSection}${qualityText}`
     },
     execute: async (params) => {
       const { outlineName, nodeTitle, nodeContent, targetError } = resolveOutlineWriteParams(params)
@@ -241,7 +248,13 @@ export function createWriteOutlineNodeTool(outlinesDir: string, options: WriteOu
           return `错误：「${outlineName}」已存在。请选择覆盖、另存为新版本或追加修改说明后再保存，系统不会静默覆盖已有章纲。`
         }
         await writeFileAtomic(path, content)
-        await syncWikiFtsAfterWrite(options.projectPath, [path])
+        // FTS 同步与回读校验并行启动且不阻塞返回，保留其内部失败队列与遥测语义。
+        void syncWikiFtsAfterWrite(options.projectPath, [path]).catch((err) => {
+          logger.warn("AgentTools/write_outline_node", "background syncWikiFtsAfterWrite failed", {
+            path,
+            error: toErrorMessage(err),
+          })
+        })
         const verified = await readFile(path)
         if (verified !== content) {
           return `已写入大纲节点「${nodeTitle}」到「${outlineName}」，警告：写入后读回验证失败，请手动检查文件内容。`

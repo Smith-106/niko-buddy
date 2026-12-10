@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Tool } from "@/lib/agent/types"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   assertStage2ProjectPath,
   formatMainControlMcpOutput,
@@ -27,6 +27,20 @@ interface WriteToolBuildContext {
   loaders: MainControlMcpWriteLoaders
 }
 
+function warmupPlanningWriteTools(
+  ctx: WriteToolBuildContext,
+  toolName: string,
+  hasInjectedRunner: boolean,
+): void {
+  if (hasInjectedRunner) return
+  void ctx.loaders.loadPlanningWriteTools().catch((err) => {
+    logger.warn("main-control-mcp-write-tools", "planning write tools warmup failed", {
+      toolName,
+      error: toErrorMessage(err),
+    })
+  })
+}
+
 async function executeStage2PlanningWrite<T extends { cleanParams: Record<string, unknown> }>(
   ctx: WriteToolBuildContext,
   toolName: string,
@@ -38,9 +52,14 @@ async function executeStage2PlanningWrite<T extends { cleanParams: Record<string
 ): Promise<string> {
   try {
     const root = assertStage2ProjectPath(ctx.projectPath, toolName, ctx.expectedProjectPath)
-    const parsers = await ctx.loaders.loadPlanningWriteParsers()
+    const [parsers, toolsMod] = injectedRunner
+      ? [await ctx.loaders.loadPlanningWriteParsers(), undefined]
+      : await Promise.all([
+          ctx.loaders.loadPlanningWriteParsers(),
+          ctx.loaders.loadPlanningWriteTools(),
+        ])
     const parsed = parseWith(parsers)
-    const runner = injectedRunner ?? pickDefaultRunner(await ctx.loaders.loadPlanningWriteTools())
+    const runner = injectedRunner ?? pickDefaultRunner(toolsMod!)
     const result = await runner(root, parsed.cleanParams)
     return formatMainControlMcpOutput(result, ctx.maxOutputChars)
   } catch (err) {
@@ -88,6 +107,7 @@ function buildDirectorUpsertWorldTool(ctx: WriteToolBuildContext): Tool {
       if (parsed.crossRefs !== undefined) details.push(`跨层引用：${parsed.crossRefs.length} 条`)
       if (parsed.deriveFromEntities) details.push("启用实体衍生")
       if (parsed.fillMissingRequired) details.push("自动补全必填层")
+      warmupPlanningWriteTools(ctx, "director_upsert_world", Boolean(ctx.deps?.runDirectorUpsertWorld))
       return `即将更新世界观蓝图（尚未写入磁盘）：\n- ${details.join("\n- ")}\n\n确认后执行，仅更新蓝图配置，不直接修改正式章节或正式记忆。`
     },
     execute: async (params) =>
@@ -210,6 +230,7 @@ function buildForeshadowingUpsertTool(ctx: WriteToolBuildContext): Tool {
       if (parsed.plantedChapter !== undefined) lines.push(`- 埋设章号：第 ${parsed.plantedChapter} 章`)
       if (parsed.resolvedChapter !== undefined) lines.push(`- 回收章号：第 ${parsed.resolvedChapter} 章`)
       lines.push("", "确认后执行，仅更新伏笔账本，不直接修改正式章节或正式记忆。")
+      warmupPlanningWriteTools(ctx, "foreshadowing_upsert", Boolean(ctx.deps?.runForeshadowingUpsert))
       return lines.join("\n")
     },
     execute: async (params) =>
@@ -275,6 +296,7 @@ function buildRulesUpsertBookRulesTool(ctx: WriteToolBuildContext): Tool {
       if (parsed.eraConstraintsPatch !== undefined) lines.push("- 包含时代/地域约束配置")
       if (parsed.fanficMode !== undefined) lines.push(`- 同人模式：${parsed.fanficMode}`)
       lines.push("", "确认后执行，仅更新治理规则，不直接修改正式章节或正式记忆。")
+      warmupPlanningWriteTools(ctx, "rules_upsert_book_rules", Boolean(ctx.deps?.runRulesUpsertBookRules))
       return lines.join("\n")
     },
     execute: async (params) =>
@@ -342,6 +364,7 @@ function buildDirectorCommitPhaseTool(ctx: WriteToolBuildContext): Tool {
       lines.push(`- 失败自动重试：${parsed.retryIfFailed ? "是" : "否"}`)
       lines.push(`- 阻断时持久化：${parsed.persistOnBlocked ? "是" : "否"}`)
       lines.push("", "确认后执行，严格走真实阶段门校验，不直接修改正式章节或正式记忆。")
+      warmupPlanningWriteTools(ctx, "director_commit_phase", Boolean(ctx.deps?.runDirectorCommitPhase))
       return lines.join("\n")
     },
     execute: async (params) =>
@@ -403,6 +426,7 @@ function buildCompassUpdateTool(ctx: WriteToolBuildContext): Tool {
         lines.push(`- 宣告收官卷：第 ${parsed.declareFinalVolume} 卷`)
       }
       lines.push("", "确认后执行，仅更新滚动规划指南针，不直接修改正式章节或正式记忆。")
+      warmupPlanningWriteTools(ctx, "compass_update", Boolean(ctx.deps?.runCompassUpdate))
       return lines.join("\n")
     },
     execute: async (params) =>
@@ -469,6 +493,7 @@ function buildSubplotUpsertTool(ctx: WriteToolBuildContext): Tool {
       if (parsed.abandoned !== undefined) lines.push(`- 标记废弃：${parsed.abandoned ? "是" : "否"}`)
       if (parsed.progressEntry !== undefined) lines.push(`- 追加进度：${parsed.progressEntry}`)
       lines.push("", "确认后执行，仅更新支线进度板，不直接修改正式章节或正式记忆。")
+      warmupPlanningWriteTools(ctx, "subplot_upsert", Boolean(ctx.deps?.runSubplotUpsert))
       return lines.join("\n")
     },
     execute: async (params) =>

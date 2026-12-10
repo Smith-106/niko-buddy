@@ -28,6 +28,59 @@ interface ReadWebPageToolResult {
 }
 
 const MAX_WEB_FETCH_REDIRECTS = 5
+const WEB_FETCH_TIMEOUT_MS = 20_000
+const MIN_HTML_PRESLICE_CHARS = 120_000
+
+function createTimedFetchSignal(
+  outerSignal?: AbortSignal,
+  timeoutMs = WEB_FETCH_TIMEOUT_MS,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController()
+  const onOuterAbort = () => {
+    controller.abort(outerSignal?.reason ?? new Error("网页读取已取消"))
+  }
+  if (outerSignal?.aborted) {
+    onOuterAbort()
+    return { signal: controller.signal, cleanup: () => {} }
+  }
+  outerSignal?.addEventListener("abort", onOuterAbort, { once: true })
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`网页读取超时（>${Math.round(timeoutMs / 1000)}s）`))
+  }, timeoutMs)
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer)
+      outerSignal?.removeEventListener("abort", onOuterAbort)
+    },
+  }
+}
+
+function raceWithAbortSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || "网页读取已取消")),
+    )
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(
+        signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || "网页读取已取消")),
+      )
+    }
+    signal.addEventListener("abort", onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(value)
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(err)
+      },
+    )
+  })
+}
 
 const hasTauriBridge = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
@@ -92,11 +145,17 @@ function formatSuccessResult(
   rawText: string,
   maxChars: number,
 ): string {
-  const looksHtml = /html/i.test(contentType) || /<html|<title|<body/i.test(rawText)
-  const title = looksHtml ? extractTitle(rawText) : undefined
-  const cleaned = looksHtml ? stripHtml(rawText) : rawText.replace(/\s+/g, " ").trim()
-  const truncated = cleaned.length > maxChars
-  const content = truncated ? cleaned.slice(0, maxChars) : cleaned
+  const preSliceLimit = Math.max(maxChars * 12, MIN_HTML_PRESLICE_CHARS)
+  const wasPreSliced = rawText.length > preSliceLimit
+  const workingText = wasPreSliced ? rawText.slice(0, preSliceLimit) : rawText
+  const looksHtml = /html/i.test(contentType) || /<html|<title|<body/i.test(workingText)
+  // 优先从裁剪窗口提取 <title>；极端情况下 <title> 位于窗口外时仅扫描正文头部，避免整页正则卡顿。
+  const title = looksHtml
+    ? (extractTitle(workingText) ?? (wasPreSliced ? extractTitle(rawText) : undefined))
+    : undefined
+  const cleaned = looksHtml ? stripHtml(workingText) : workingText.replace(/\s+/g, " ").trim()
+  const truncated = cleaned.length > maxChars || wasPreSliced
+  const content = cleaned.length > maxChars ? cleaned.slice(0, maxChars) : cleaned
 
   const result: ReadWebPageToolResult = {
     status: "ok",
@@ -129,7 +188,7 @@ export function createReadWebPageTool(deps: ReadWebPageDeps = {}): Tool {
       url: { type: "string", description: "要读取的网页 URL", required: true },
       maxChars: { type: "integer", description: "最多返回字符数，默认 6000，最大 20000" },
     },
-    execute: async (params) => {
+    execute: async (params, signal) => {
       const rawUrl = String(params.url ?? "").trim()
       const url = parseHttpUrl(rawUrl)
       const maxChars = toPositiveInteger(params.maxChars, 6000, 20000)
@@ -142,11 +201,17 @@ export function createReadWebPageTool(deps: ReadWebPageDeps = {}): Tool {
         return formatErrorResult(url.toString(), initialSsrfErr)
       }
 
+      const timed = createTimedFetchSignal(signal, WEB_FETCH_TIMEOUT_MS)
       try {
+        if (timed.signal.aborted) {
+          throw timed.signal.reason instanceof Error
+            ? timed.signal.reason
+            : new Error("网页读取已取消")
+        }
         if (!deps.fetchPage && hasTauriBridge()) {
-          const safeResp = await safeFetchWebPageViaRust(
-            url.toString(),
-            MAX_WEB_FETCH_REDIRECTS,
+          const safeResp = await raceWithAbortSignal(
+            safeFetchWebPageViaRust(url.toString(), MAX_WEB_FETCH_REDIRECTS),
+            timed.signal,
           )
           if (safeResp.status < 200 || safeResp.status >= 300) {
             return formatErrorResult(
@@ -174,6 +239,7 @@ export function createReadWebPageTool(deps: ReadWebPageDeps = {}): Tool {
             method: "GET",
             headers: { Accept: "text/html,text/plain;q=0.9,*/*;q=0.8" },
             redirect: "manual",
+            signal: timed.signal,
           })
 
           if (response.type === "opaqueredirect") {
@@ -228,7 +294,7 @@ export function createReadWebPageTool(deps: ReadWebPageDeps = {}): Tool {
           }
 
           const contentType = response.headers?.get("content-type") ?? ""
-          const rawText = await response.text()
+          const rawText = await raceWithAbortSignal(response.text(), timed.signal)
           return formatSuccessResult(currentUrl.toString(), contentType, rawText, maxChars)
         }
 
@@ -238,6 +304,8 @@ export function createReadWebPageTool(deps: ReadWebPageDeps = {}): Tool {
         )
       } catch (error) {
         return formatErrorResult(url.toString(), `网页读取失败：${toErrorMessage(error)}`)
+      } finally {
+        timed.cleanup()
       }
     },
   }

@@ -59,12 +59,12 @@ export async function collectProjectSnapshot(
   const [blueprint, entityFiles, outlineFiles, wikiChapterFiles, qmChapterFiles, snapshotNumbers, drafts] = await Promise.all([
     loadWorldBlueprint(projectPath).catch((err: unknown) => { logger.warn("Director", `loadWorldBlueprint failed; degrading to null: ${toErrorMessage(err)}`); return null }),
     listEntityFiles(projectPath).catch((err: unknown) => { logger.warn("Director", `listEntityFiles failed; degrading to empty: ${toErrorMessage(err)}`); return [] as Array<{ name: string; path: string }> }),
-    listDirectory(`${projectPath}/wiki/outlines`).catch((err: unknown) => { logger.warn("Director", `listDirectory(wiki/outlines) failed; degrading to empty: ${toErrorMessage(err)}`); return [] as Array<{ name: string; path: string; is_dir: boolean }> }),
-    listDirectory(`${projectPath}/wiki/chapters`).catch((err: unknown) => {
+    listDirectory(`${projectPath}/wiki/outlines`, { maxDepth: 1 }).catch((err: unknown) => { logger.warn("Director", `listDirectory(wiki/outlines) failed; degrading to empty: ${toErrorMessage(err)}`); return [] as Array<{ name: string; path: string; is_dir: boolean }> }),
+    listDirectory(`${projectPath}/wiki/chapters`, { maxDepth: 1 }).catch((err: unknown) => {
       logger.warn("Director", `listDirectory(wiki/chapters) failed; degrading to empty: ${toErrorMessage(err)}`)
       return [] as Array<{ name: string; path: string; is_dir: boolean }>
     }),
-    listDirectory(`${projectPath}/QM/chapters`).catch((err: unknown) => {
+    listDirectory(`${projectPath}/QM/chapters`, { maxDepth: 1 }).catch((err: unknown) => {
       logger.warn("Director", `listDirectory(QM/chapters) failed; degrading to empty: ${toErrorMessage(err)}`)
       return [] as Array<{ name: string; path: string; is_dir: boolean }>
     }),

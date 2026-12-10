@@ -24,10 +24,11 @@ function truncate(str: string, max: number): string {
 }
 
 export function createSummarizeSearchResultsTool(): Tool {
-  return {
+  const tool: Tool & { parallelSafe?: boolean } = {
     name: "summarize_search_results",
     description: "把 web_search 返回的原始搜索结果压缩成适合 AI 上下文的知识摘要。提取关键信息、来源列表和不确定说明。",
     category: "action",
+    parallelSafe: true,
     parameters: {
       results: { type: "string", description: "web_search 工具返回的原始 JSON 结果字符串", required: true },
       query: { type: "string", description: "搜索时使用的关键词" },
@@ -118,4 +119,5 @@ export function createSummarizeSearchResultsTool(): Tool {
       return JSON.stringify(result)
     },
   }
+  return tool
 }

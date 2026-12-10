@@ -193,22 +193,36 @@ async function queryCanonFromCommittedSnapshots(
   parsed: ParsedCanonQueryParams,
   canonError: string | undefined,
 ): Promise<string> {
-        const [
-          { factsFromCommittedSnapshots, queryFactsAt },
-          snapshots,
-          ledger,
-        ] = await Promise.all([
-          import("./temporal-memory"),
-          ctx.deps?.loadAllSnapshots
-            ? ctx.deps.loadAllSnapshots(ctx.projectPath)
-            : import("./context-engine-temporal").then((m) => m.loadAllSnapshots(ctx.projectPath)),
-          ctx.deps?.loadProjectionStatusLedger
-            ? ctx.deps.loadProjectionStatusLedger(ctx.projectPath).catch((err) => { logger.warn("main-control-mcp-tools", "injected loadProjectionStatusLedger failed, fallback undefined", { error: toErrorMessage(err) }); return undefined })
-            : import("./projection-status-ledger")
-                .then((m) => m.loadProjectionStatusLedger(ctx.projectPath))
-                .catch((err) => { logger.warn("main-control-mcp-tools", "loadProjectionStatusLedger failed, fallback undefined", { error: toErrorMessage(err) }); return undefined }),
-        ])
-        const allFacts = factsFromCommittedSnapshots(snapshots, ledger)
+        const useDefaultCachedSnapshots =
+          !ctx.deps?.loadAllSnapshots && !ctx.deps?.loadProjectionStatusLedger
+        let queryFactsAt: typeof import("./temporal-memory").queryFactsAt
+        let allFacts: Awaited<ReturnType<typeof import("./context-engine-temporal").loadCommittedSnapshotFactsCached>>
+        if (useDefaultCachedSnapshots) {
+          const [temporalMemoryMod, temporalEngineMod] = await Promise.all([
+            import("./temporal-memory"),
+            import("./context-engine-temporal"),
+          ])
+          queryFactsAt = temporalMemoryMod.queryFactsAt
+          allFacts = await temporalEngineMod.loadCommittedSnapshotFactsCached(ctx.projectPath)
+        } else {
+          const [
+            temporalMemoryMod,
+            snapshots,
+            ledger,
+          ] = await Promise.all([
+            import("./temporal-memory"),
+            ctx.deps?.loadAllSnapshots
+              ? ctx.deps.loadAllSnapshots(ctx.projectPath)
+              : import("./context-engine-temporal").then((m) => m.loadAllSnapshots(ctx.projectPath)),
+            ctx.deps?.loadProjectionStatusLedger
+              ? ctx.deps.loadProjectionStatusLedger(ctx.projectPath).catch((err) => { logger.warn("main-control-mcp-tools", "injected loadProjectionStatusLedger failed, fallback undefined", { error: toErrorMessage(err) }); return undefined })
+              : import("./projection-status-ledger")
+                  .then((m) => m.loadProjectionStatusLedger(ctx.projectPath))
+                  .catch((err) => { logger.warn("main-control-mcp-tools", "loadProjectionStatusLedger failed, fallback undefined", { error: toErrorMessage(err) }); return undefined }),
+          ])
+          queryFactsAt = temporalMemoryMod.queryFactsAt
+          allFacts = temporalMemoryMod.factsFromCommittedSnapshots(snapshots, ledger)
+        }
         const maxChapter = allFacts.reduce((max, fact) => Math.max(max, fact.validFrom), 0)
         const queryChapter = parsed.validAtChapter ?? Math.max(maxChapter, 1)
         const singleSubject =

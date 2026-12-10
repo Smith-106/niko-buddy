@@ -81,15 +81,122 @@ export function toWorkflowToolCalls(steps: readonly MainControlStep[]): Workflow
   }))
 }
 
-/** 生成可回放的轨迹条目（顺序 = 调用顺序）。 */
+const TRACE_PARAMS_SUMMARY_MAX_CHARS = 240
+const paramsSummaryCache = new WeakMap<Record<string, unknown>, string>()
+
+interface CachedStepTraceEntry {
+  hasFlow: boolean
+  title: string
+  summary: string
+  detailsSig: string
+  entry: TraceEntry
+}
+
+const perStepTraceCache = new WeakMap<MainControlStep, CachedStepTraceEntry>()
+const stepsTraceArrayCache = new WeakMap<readonly MainControlStep[], TraceEntry[]>()
+
+function appendBoundedJsonValue(
+  value: unknown,
+  out: string[],
+  budget: { left: number },
+  depth: number,
+): void {
+  if (budget.left <= 0) return
+  const push = (chunk: string) => {
+    if (budget.left <= 0) return
+    if (chunk.length <= budget.left) {
+      out.push(chunk)
+      budget.left -= chunk.length
+    } else {
+      out.push(chunk.slice(0, budget.left))
+      budget.left = 0
+    }
+  }
+  if (value === null) {
+    push("null")
+    return
+  }
+  const kind = typeof value
+  if (kind === "string") {
+    const str = value as string
+    const clipped = str.length > budget.left + 4 ? str.slice(0, budget.left + 4) : str
+    push(JSON.stringify(clipped))
+    return
+  }
+  if (kind === "number" || kind === "boolean") {
+    push(String(value))
+    return
+  }
+  if (kind !== "object") {
+    push("null")
+    return
+  }
+  if (depth >= 4) {
+    push("…")
+    return
+  }
+  if (Array.isArray(value)) {
+    push("[")
+    for (let i = 0; i < value.length && budget.left > 0; i += 1) {
+      if (i > 0) push(",")
+      appendBoundedJsonValue(value[i], out, budget, depth + 1)
+    }
+    push("]")
+    return
+  }
+  push("{")
+  let first = true
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v === undefined || typeof v === "function" || typeof v === "symbol") continue
+    if (budget.left <= 0) break
+    if (!first) push(",")
+    first = false
+    push(JSON.stringify(k))
+    push(":")
+    appendBoundedJsonValue(v, out, budget, depth + 1)
+  }
+  push("}")
+}
+
+function detailsSignature(
+  details: readonly { label: string; value: string; tone?: string }[] | undefined,
+): string {
+  if (!details || details.length === 0) return ""
+  let sig = ""
+  for (let i = 0; i < details.length; i += 1) {
+    const d = details[i]
+    sig += `${d.label}\u001f${d.value}\u001f${d.tone ?? ""}\u001e`
+  }
+  return sig
+}
+
+/** 生成可回放的轨迹条目（顺序 = 调用顺序；按步骤引用 WeakMap 缓存以降低高频步进开销）。 */
 export function buildTraceEntries(steps: readonly MainControlStep[]): TraceEntry[] {
+  if (steps.length === 0) return []
+  const cachedAll = stepsTraceArrayCache.get(steps)
+  if (cachedAll) return cachedAll
+
   const calls = toWorkflowToolCalls(steps)
   const semantic = buildAgentWorkflowSteps({ toolCalls: calls })
-  return steps.map((step, index) => {
+  const entries = steps.map((step, index) => {
     const flow = semantic[index]
+    const hasFlow = flow !== undefined
+    const title = flow?.title ?? step.name
+    const summary = flow?.summary ?? ""
+    const sig = hasFlow ? detailsSignature(flow.details) : ""
+    const cachedStep = perStepTraceCache.get(step)
+    if (
+      cachedStep &&
+      cachedStep.hasFlow === hasFlow &&
+      cachedStep.title === title &&
+      cachedStep.summary === summary &&
+      cachedStep.detailsSig === sig
+    ) {
+      return cachedStep.entry
+    }
     const durationMs =
       step.finishedAt !== undefined ? Math.max(0, step.finishedAt - step.at) : undefined
-    return {
+    const entry: TraceEntry = {
       callId: step.callId,
       name: step.name,
       input: summarizeParams(step.params),
@@ -99,25 +206,42 @@ export function buildTraceEntries(steps: readonly MainControlStep[]): TraceEntry
       startedAt: step.at,
       finishedAt: step.finishedAt,
       durationMs,
-      title: flow?.title ?? step.name,
-      summary: flow?.summary ?? "",
+      title,
+      summary,
       details: (flow?.details ?? []).map((detail) => ({
         label: detail.label,
         value: detail.value,
         tone: detail.tone,
       })),
     }
+    perStepTraceCache.set(step, { hasFlow, title, summary, detailsSig: sig, entry })
+    return entry
   })
+  stepsTraceArrayCache.set(steps, entries)
+  return entries
 }
 
 function truncate240(text: string): string {
-  return text.length > 240 ? `${text.slice(0, 240)}…` : text
+  return text.length > TRACE_PARAMS_SUMMARY_MAX_CHARS
+    ? `${text.slice(0, TRACE_PARAMS_SUMMARY_MAX_CHARS)}…`
+    : text
 }
 
 function summarizeParams(params: Record<string, unknown>): string {
+  const cached = paramsSummaryCache.get(params)
+  if (cached !== undefined) return cached
   const keys = Object.keys(params)
-  if (keys.length === 0) return "（无参数）"
-  return truncate240(JSON.stringify(params))
+  if (keys.length === 0) {
+    paramsSummaryCache.set(params, "（无参数）")
+    return "（无参数）"
+  }
+  const out: string[] = []
+  const budget = { left: TRACE_PARAMS_SUMMARY_MAX_CHARS + 1 }
+  appendBoundedJsonValue(params, out, budget, 0)
+  const joined = out.join("")
+  const result = truncate240(joined)
+  paramsSummaryCache.set(params, result)
+  return result
 }
 
 /** 阶段事件 → 快照投影（summary 复用 240 字口径）。 */

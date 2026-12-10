@@ -1,4 +1,4 @@
-import { useCallback, useEffect, type Dispatch, type RefObject, type SetStateAction } from "react"
+import { useCallback, useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import { fileExists } from "@/commands/fs"
 import type { AgentActivityEvent } from "@/lib/agent/types"
@@ -215,22 +215,22 @@ async function executeMainControlStart(
   const runStartProjectPath = params.projectPathRef.current
   const controller = resetStateForRunStart(params, trimmed, runStartProjectPath)
   try {
-    const wikiPath = await resolveWikiPath(params.projectPath, fileExists)
+    const planChapterNumber = resolveValidPlanChapter(params.currentChapterNumber)
+    const [wikiPath, runDeepChapterGeneration, planRecord] = await Promise.all([
+      resolveWikiPath(params.projectPath, fileExists),
+      params.novelMode ? resolveDeepChapterRunner(params.novelConfig) : Promise.resolve(undefined),
+      loadOptionalPlanRecord(params.projectPath, planChapterNumber),
+    ])
     const quality = createMainControlQualityDeps({
       projectPath: params.projectPath,
       llmConfig: params.llmConfig,
       signal: controller.signal,
     })
-    const runDeepChapterGeneration = params.novelMode
-      ? await resolveDeepChapterRunner(params.novelConfig)
-      : undefined
     const stageJournal = buildStageJournalRuntime(
       params.projectPath,
       params.novelConfig.stageJournalEnabled,
       params.novelConfig.journalTtlMs,
     )
-    const planChapterNumber = resolveValidPlanChapter(params.currentChapterNumber)
-    const planRecord = await loadOptionalPlanRecord(params.projectPath, planChapterNumber)
     if (!isRunContextActive(params, runStartProjectPath, controller) || controller.signal.aborted) {
       return
     }
@@ -541,7 +541,7 @@ function useTraceSnapshotLifecycle(params: UseMainControlRunActionsParams): Pers
     if (!result || extraActivities.length === 0 || resultProjectPathRef.current !== projectPath) return
     persistSnapshot({
       targetProjectPath: projectPath,
-      goal,
+      goal: params.runGoalRef.current || goalRef.current || goal,
       ok: result.ok,
       stopReason: result.error,
       roundsUsed: result.roundsUsed,
@@ -549,7 +549,7 @@ function useTraceSnapshotLifecycle(params: UseMainControlRunActionsParams): Pers
       steps: result.steps,
       activities: liveActivities,
     })
-  }, [liveActivities, extraActivities, goal, persistSnapshot, projectPath, result, resultProjectPathRef])
+  }, [liveActivities, extraActivities, goal, goalRef, params.runGoalRef, persistSnapshot, projectPath, result, resultProjectPathRef])
 
   // 回放：进面板时载入上一次运行的轨迹快照（缺失 / 损坏 / 可用 三态各自成态）。
   useEffect(() => {
@@ -579,13 +579,26 @@ function useTraceSnapshotLifecycle(params: UseMainControlRunActionsParams): Pers
 
 export function useMainControlRunActions(params: UseMainControlRunActionsParams) {
   const persistSnapshot = useTraceSnapshotLifecycle(params)
-  const start = (options: { confirmedReplayGoal?: boolean } = {}) =>
-    executeMainControlStart(params, persistSnapshot, options)
-  const handleApproveStep = (callId: string) =>
-    executeApproveStep(params, persistSnapshot, callId)
-  const handleRejectStep = (callId: string) =>
-    executeRejectStep(params, persistSnapshot, callId)
-  const stop = () => executeStopRun(params, persistSnapshot)
+  const paramsRef = useRef(params)
+  paramsRef.current = params
+
+  const start = useCallback(
+    (options: { confirmedReplayGoal?: boolean } = {}) =>
+      executeMainControlStart(paramsRef.current, persistSnapshot, options),
+    [persistSnapshot],
+  )
+  const handleApproveStep = useCallback(
+    (callId: string) => executeApproveStep(paramsRef.current, persistSnapshot, callId),
+    [persistSnapshot],
+  )
+  const handleRejectStep = useCallback(
+    (callId: string) => executeRejectStep(paramsRef.current, persistSnapshot, callId),
+    [persistSnapshot],
+  )
+  const stop = useCallback(
+    () => executeStopRun(paramsRef.current, persistSnapshot),
+    [persistSnapshot],
+  )
 
   return { start, handleApproveStep, handleRejectStep, stop }
 }

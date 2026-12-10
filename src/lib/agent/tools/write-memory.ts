@@ -74,7 +74,13 @@ export function createWriteMemoryTool(memoryDir: string, options: WriteMemoryOpt
       }
       try {
         await writeFileAtomic(path, content)
-        await syncWikiFtsAfterWrite(options.projectPath, [path])
+        // FTS 同步与回读校验并行启动且不阻塞返回，保留其内部失败队列与遥测语义。
+        void syncWikiFtsAfterWrite(options.projectPath, [path]).catch((err) => {
+          logger.warn("AgentTools/write_memory", "background syncWikiFtsAfterWrite failed", {
+            path,
+            error: toErrorMessage(err),
+          })
+        })
         const verified = await readFile(path)
         if (verified !== content) {
           return `已写入记忆「${name}」，警告：写入后读回验证失败，请手动检查文件内容。`

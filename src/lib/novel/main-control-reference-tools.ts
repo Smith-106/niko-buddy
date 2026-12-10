@@ -18,7 +18,7 @@ import type { Tool } from "@/lib/agent/types"
 import type { McpConfig, McpServerConfig } from "@/lib/mcp/config"
 import type { StructuredJsonSegment } from "@/lib/mcp/stdio-audit-guard"
 import type { McpToolCallRequest, McpToolCallResult } from "@/lib/mcp/types"
-import { toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { assertNoTechLeak } from "./kb-routing-pure"
 import { formatMainControlMcpOutput } from "./main-control-mcp-tools"
 import type {
@@ -247,18 +247,55 @@ function resolveWeKnoraTarget(
   }
 }
 
+interface PooledMcpConnectorLeaseLike {
+  connector: {
+    call: (
+      request: McpToolCallRequest,
+      params: Record<string, unknown>,
+      signal?: AbortSignal,
+    ) => Promise<McpToolCallResult>
+  }
+  release(): void
+}
+
+type RealConnectorModuleWithPool = typeof import("@/lib/mcp/real-connector") & {
+  acquirePooledMcpConnector?: (
+    config: McpConfig,
+    options?: { projectPath?: string; idleTtlMs?: number; skipToolsListOnConnect?: boolean },
+  ) => PooledMcpConnectorLeaseLike
+}
+
 async function defaultCallWeKnoraTool(
+  projectPath: string,
   server: McpServerConfig,
   request: McpToolCallRequest,
   params: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<McpToolCallResult> {
-  const { RealMcpConnector } = await import("@/lib/mcp/real-connector")
-  const connector = new RealMcpConnector({ servers: [server] })
+  const realConnectorMod = (await import("@/lib/mcp/real-connector")) as RealConnectorModuleWithPool
+  const acquirePooled = Object.keys(realConnectorMod).includes("acquirePooledMcpConnector")
+    ? realConnectorMod.acquirePooledMcpConnector
+    : undefined
+  if (typeof acquirePooled === "function") {
+    const lease = acquirePooled(
+      { servers: [server] },
+      { projectPath, skipToolsListOnConnect: true },
+    )
+    try {
+      return await lease.connector.call(request, params, signal)
+    } finally {
+      lease.release()
+    }
+  }
+  const connector = new realConnectorMod.RealMcpConnector({ servers: [server] })
   try {
     return await connector.call(request, params, signal)
   } finally {
-    await connector.closeAll().catch(() => undefined)
+    await connector.closeAll().catch((err) => {
+      logger.warn("main-control-reference-tools", "WeKnora connector closeAll failed", {
+        error: toErrorMessage(err),
+      })
+    })
   }
 }
 
@@ -327,6 +364,10 @@ function buildInspectReferencePackTool(
         return formatMainControlMcpOutput({ ...info, collectionCounts }, maxOutputChars)
       } catch (err) {
         const message = toErrorMessage(err)
+        if (isFileNotFoundError(err) || message.includes("REFERENCE_PACK_NOT_FOUND")) {
+          const readerMod = await import("./reference-pack-reader")
+          readerMod.invalidateReferencePackPathCache(projectPath)
+        }
         if (message.includes("tech 隔离断言失败")) {
           return `错误：inspect_reference_pack 触发 K-11 安全拦截 - ${message}`
         }
@@ -421,6 +462,10 @@ function buildSearchReferencePackTool(
         return formatMainControlMcpOutput({ ...rawOut, hits: normalizedHits }, maxOutputChars)
       } catch (err) {
         const message = toErrorMessage(err)
+        if (isFileNotFoundError(err) || message.includes("REFERENCE_PACK_NOT_FOUND")) {
+          const readerMod = await import("./reference-pack-reader")
+          readerMod.invalidateReferencePackPathCache(projectPath)
+        }
         if (message.includes("tech 隔离断言失败") || message.includes("REFERENCE_PACK_BLOCKED_COLLECTION")) {
           return `错误：search_reference_pack 触发 K-11 安全拦截 - ${message}`
         }
@@ -440,6 +485,7 @@ function buildSearchReferencePackTool(
 }
 
 async function executeWeKnoraReferenceQuery(
+  projectPath: string,
   params: Record<string, unknown>,
   maxOutputChars: number | undefined,
   deps?: Partial<MainControlReferenceToolDeps>,
@@ -466,7 +512,6 @@ async function executeWeKnoraReferenceQuery(
       )
     }
 
-    const caller = deps?.callWeKnoraTool ?? defaultCallWeKnoraTool
     const rpcArgs = target.normalizedMode === "index" ? target.args : { query, ...target.args }
     const requestPayload: McpToolCallRequest = {
       serverId: server.id,
@@ -474,10 +519,11 @@ async function executeWeKnoraReferenceQuery(
       toolName: target.toolName,
       nikoBuddyToolName: `mcp_${server.id}_${target.toolName}`,
     }
-    const result =
-      signal !== undefined
-        ? await caller(server, requestPayload, rpcArgs, signal)
-        : await caller(server, requestPayload, rpcArgs)
+    const result = deps?.callWeKnoraTool
+      ? (signal !== undefined
+          ? await deps.callWeKnoraTool(server, requestPayload, rpcArgs, signal)
+          : await deps.callWeKnoraTool(server, requestPayload, rpcArgs))
+      : await defaultCallWeKnoraTool(projectPath, server, requestPayload, rpcArgs, signal)
     if (result.status !== "ok") {
       const errText = result.message || "WeKnora MCP 服务当前不可用"
       const blocked = errText.includes("MCP_AUDIT_BLOCKED") || errText.includes("tech 隔离断言失败")
@@ -538,6 +584,7 @@ async function executeWeKnoraReferenceQuery(
 }
 
 function buildSearchWeKnoraReferenceTool(
+  projectPath: string,
   maxOutputChars: number | undefined,
   deps?: Partial<MainControlReferenceToolDeps>,
 ): Tool {
@@ -562,7 +609,8 @@ function buildSearchWeKnoraReferenceTool(
       limit: { type: "integer", description: "返回条数上限（1–20，默认 6）" },
       rerank: { type: "boolean", description: "仅 hybrid 模式生效：是否开启 Qwen3 Reranker 重排" },
     },
-    execute: (params, signal) => executeWeKnoraReferenceQuery(params, maxOutputChars, deps, signal),
+    execute: (params, signal) =>
+      executeWeKnoraReferenceQuery(projectPath, params, maxOutputChars, deps, signal),
   }
 }
 
@@ -576,6 +624,6 @@ export function createMainControlReferenceTools(
   return [
     buildInspectReferencePackTool(projectPath, defaultHintPath, maxOutputChars, deps),
     buildSearchReferencePackTool(projectPath, defaultHintPath, maxOutputChars, deps),
-    buildSearchWeKnoraReferenceTool(maxOutputChars, deps),
+    buildSearchWeKnoraReferenceTool(projectPath, maxOutputChars, deps),
   ]
 }

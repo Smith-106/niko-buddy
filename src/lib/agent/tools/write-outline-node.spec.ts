@@ -30,7 +30,7 @@ vi.mock("@/commands/fs", () => ({
   writeFileAtomic: fsMocks.writeFileAtomic,
 }))
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/director", () => ({
   isLikelyChapterOutline: novelMocks.isLikelyChapterOutline,
   summarizeChapterOutlineQuality: novelMocks.summarizeChapterOutlineQuality,
 }))

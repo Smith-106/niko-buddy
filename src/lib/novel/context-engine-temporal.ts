@@ -64,17 +64,25 @@ export const temporalFactsCache = new Map<string, { latestRevision: string; fact
 // exceeds the "~10 projects" assumption while still capping worst case.
 export const TEMPORAL_FACTS_CACHE_MAX = 16
 
-/** Set a cache entry, evicting the oldest (first-inserted) entry when over cap. */
-export function setTemporalFactsCache(pp: string, entry: { latestRevision: string; facts: TemporalFact[] }): void {
+function setBoundedFactsCache(
+  cache: Map<string, { latestRevision: string; facts: TemporalFact[] }>,
+  pp: string,
+  entry: { latestRevision: string; facts: TemporalFact[] },
+): void {
   // delete first so re-setting an existing key moves it to the end of insertion order (most-recent).
-  temporalFactsCache.delete(pp)
-  temporalFactsCache.set(pp, entry)
-  while (temporalFactsCache.size > TEMPORAL_FACTS_CACHE_MAX) {
-    const oldest = temporalFactsCache.keys().next().value
+  cache.delete(pp)
+  cache.set(pp, entry)
+  while (cache.size > TEMPORAL_FACTS_CACHE_MAX) {
+    const oldest = cache.keys().next().value
     /* v8 ignore next */
     if (oldest === undefined) break
-    temporalFactsCache.delete(oldest)
+    cache.delete(oldest)
   }
+}
+
+/** Set a cache entry, evicting the oldest (first-inserted) entry when over cap. */
+export function setTemporalFactsCache(pp: string, entry: { latestRevision: string; facts: TemporalFact[] }): void {
+  setBoundedFactsCache(temporalFactsCache, pp, entry)
 }
 
 /**
@@ -86,6 +94,18 @@ export function setTemporalFactsCache(pp: string, entry: { latestRevision: strin
  * Entries are deleted on settle.
  */
 const temporalFactsInFlight = new Map<string, Promise<TemporalFact[]>>()
+export const committedSnapshotFactsCache = new Map<
+  string,
+  { latestRevision: string; facts: TemporalFact[] }
+>()
+const committedSnapshotFactsInFlight = new Map<string, Promise<TemporalFact[]>>()
+
+function setCommittedSnapshotFactsCache(
+  pp: string,
+  entry: { latestRevision: string; facts: TemporalFact[] },
+): void {
+  setBoundedFactsCache(committedSnapshotFactsCache, pp, entry)
+}
 
 const DEFAULT_IO_CONCURRENCY = 16
 
@@ -572,13 +592,15 @@ export function loadTemporalFactsCached(projectPath: string): Promise<TemporalFa
   return build
 }
 
-async function loadTemporalFactsCachedInner(pp: string): Promise<TemporalFact[]> {
-  // K-6 / R2-P1-2：并行浅层列举 .novel（maxDepth: 1，仅读顶层 facts.json / projection-status.json 的 mtime_ms，
-  // 免疫 snapshots/ 或其它深层子目录触碰 Rust MAX_TREE_NODES=20_000 截断）+ 直接列举 .novel/snapshots
-  // （独享 20,000 节点配额）。若 snapshots 直读为空但 .novel 树含 snapshots.children（兼容旧 mock），
-  // 仍回退提取 snapshotsDir.children；仅节点存在但缺 mtime_ms 时回退 getFileModifiedTime。
-  // DEF-045: 追踪任意非 ENOENT 读取/stat/解析降级；只要 degraded === true，禁止写入 temporalFactsCache，
-  // 防止将不完整或虚构 mtime=0 的降级结果钉死在缓存中污染后续章节上下文。
+interface TemporalRevisionProbe {
+  latestRevision: string
+  entriesCount: number
+  degraded: boolean
+}
+
+async function probeTemporalRevision(pp: string): Promise<TemporalRevisionProbe> {
+  // K-6 / R2-P1-2：并行浅层列举 .novel（maxDepth: 1）+ 直接列举 .novel/snapshots，
+  // 并遵循 DEF-045：追踪任意非 ENOENT 读取/stat/解析降级，降级时严禁写入缓存。
   let degraded = false
   const [novelTree, directRes] = await Promise.all([
     listDirectory(`${pp}/.novel`, { maxDepth: 1 }).catch((err) => {
@@ -620,13 +642,103 @@ async function loadTemporalFactsCachedInner(pp: string): Promise<TemporalFact[]>
   }
 
   if (entries.length === 0) {
-    // No snapshots → nothing to fold. Still cache the empty result (ONLY when not degraded) so
-    // repeated builds don't re-readdir, and include facts.json & ledger mtime in the 6-segment
-    // revision token (`0:0:0:0:factsMtime:ledgerMtime`).
-    const emptyRevision = `0:0:0:0:${factsMtime}:${ledgerMtime}`
+    return {
+      latestRevision: `0:0:0:0:${factsMtime}:${ledgerMtime}`,
+      entriesCount: 0,
+      degraded,
+    }
+  }
+  const maxSnapshotNumber = entries.reduce((m, e) => Math.max(m, e.number), -Infinity)
+  const maxSnapshotMtime = entries.reduce((m, e) => Math.max(m, e.snapshotMtime), 0)
+  const snapshotCount = entries.length
+  const sumSnapshotMtime = entries.reduce((s, e) => s + e.snapshotMtime, 0)
+  return {
+    latestRevision: `${maxSnapshotNumber}:${maxSnapshotMtime}:${snapshotCount}:${sumSnapshotMtime}:${factsMtime}:${ledgerMtime}`,
+    entriesCount: snapshotCount,
+    degraded,
+  }
+}
+
+/**
+ * 已提交章节快照折叠事实缓存（供 canon_query 快照回退复用）：
+ * 复用 6 段 mtime 指纹 + singleflight + DEF-045 降级永不写缓存不变量，
+ * 不读取 facts.json，保持与 factsFromCommittedSnapshots(snapshots, ledger) 完全一致的语义。
+ */
+export function loadCommittedSnapshotFactsCached(projectPath: string): Promise<TemporalFact[]> {
+  const pp = normalizePath(projectPath)
+  const inFlight = committedSnapshotFactsInFlight.get(pp)
+  if (inFlight !== undefined) return inFlight
+  const build = loadCommittedSnapshotFactsCachedInner(pp).finally(() => {
+    if (committedSnapshotFactsInFlight.get(pp) === build) {
+      committedSnapshotFactsInFlight.delete(pp)
+    }
+  })
+  committedSnapshotFactsInFlight.set(pp, build)
+  return build
+}
+
+async function loadCommittedSnapshotFactsCachedInner(pp: string): Promise<TemporalFact[]> {
+  const rev = await probeTemporalRevision(pp)
+  let degraded = rev.degraded
+  if (!degraded) {
+    const cached = committedSnapshotFactsCache.get(pp)
+    if (cached && cached.latestRevision === rev.latestRevision) {
+      return cached.facts
+    }
+  }
+  if (rev.entriesCount === 0) {
+    if (!degraded) {
+      setCommittedSnapshotFactsCache(pp, { latestRevision: rev.latestRevision, facts: [] })
+    }
+    return []
+  }
+  const [snapshots, ledger] = await Promise.all([
+    loadAllSnapshots(pp).catch((err) => {
+      logger.warn("ContextEngineTemporal", "loadAllSnapshots failed in committed snapshot cache", {
+        projectPath: pp,
+        error: toErrorMessage(err),
+      })
+      degraded = true
+      return [] as ChapterSnapshot[]
+    }),
+    loadProjectionStatusLedger(pp).catch((err) => {
+      logger.warn(
+        "ContextEngineTemporal",
+        "loadProjectionStatusLedger failed in committed snapshot cache, fallback undefined",
+        {
+          projectPath: pp,
+          error: toErrorMessage(err),
+        },
+      )
+      if (!isFileNotFoundError(err)) degraded = true
+      return undefined
+    }),
+  ])
+  if (snapshots.length < rev.entriesCount) {
+    degraded = true
+  }
+  const facts = factsFromCommittedSnapshots(snapshots, ledger)
+  if (!degraded) {
+    setCommittedSnapshotFactsCache(pp, { latestRevision: rev.latestRevision, facts })
+  } else {
+    logger.warn(
+      "ContextEngineTemporal",
+      "skipping committed snapshot facts cache write due to degraded read",
+      { projectPath: pp },
+    )
+  }
+  return facts
+}
+
+async function loadTemporalFactsCachedInner(pp: string): Promise<TemporalFact[]> {
+  const rev = await probeTemporalRevision(pp)
+  let degraded = rev.degraded
+  const { latestRevision } = rev
+
+  if (rev.entriesCount === 0) {
     if (!degraded) {
       const cached = temporalFactsCache.get(pp)
-      if (cached && cached.latestRevision === emptyRevision) return cached.facts
+      if (cached && cached.latestRevision === latestRevision) return cached.facts
     }
     // 54 ③ 读侧：无 snapshots 但 facts.json 存在（如快照被清理）→ 仍投影事实表
     const factsPath = `${pp}/.novel/facts.json`
@@ -650,7 +762,7 @@ async function loadTemporalFactsCachedInner(pp: string): Promise<TemporalFact[]>
       }
     }
     if (!degraded) {
-      setTemporalFactsCache(pp, { latestRevision: emptyRevision, facts })
+      setTemporalFactsCache(pp, { latestRevision, facts })
     } else {
       logger.warn("ContextEngineTemporal", "skipping temporal facts cache write due to degraded read (empty entries)", {
         projectPath: pp,
@@ -658,13 +770,6 @@ async function loadTemporalFactsCachedInner(pp: string): Promise<TemporalFact[]>
     }
     return facts
   }
-  const maxSnapshotNumber = entries.reduce((m, e) => Math.max(m, e.number), -Infinity)
-  const maxSnapshotMtime = entries.reduce((m, e) => Math.max(m, e.snapshotMtime), 0)
-  // DC-6 (odyssey-improve, REG-001 同形) + K-6：6 段 revision 覆盖任意快照增删改
-  // 以及 facts.json / projection-status.json 变更，避免真源或台账变动后返回陈旧缓存。
-  const snapshotCount = entries.length
-  const sumSnapshotMtime = entries.reduce((s, e) => s + e.snapshotMtime, 0)
-  const latestRevision = `${maxSnapshotNumber}:${maxSnapshotMtime}:${snapshotCount}:${sumSnapshotMtime}:${factsMtime}:${ledgerMtime}`
   if (!degraded) {
     const cached = temporalFactsCache.get(pp)
     if (cached && cached.latestRevision === latestRevision) {
@@ -721,6 +826,8 @@ export function clearTemporalFactsCache(projectPath?: string): void {
   if (projectPath === undefined) {
     temporalFactsCache.clear()
     temporalFactsInFlight.clear()
+    committedSnapshotFactsCache.clear()
+    committedSnapshotFactsInFlight.clear()
     snapshotsInFlight.clear()
     clearDriftSampleCache()
     return
@@ -728,6 +835,8 @@ export function clearTemporalFactsCache(projectPath?: string): void {
   const pp = normalizePath(projectPath)
   temporalFactsCache.delete(pp)
   temporalFactsInFlight.delete(pp)
+  committedSnapshotFactsCache.delete(pp)
+  committedSnapshotFactsInFlight.delete(pp)
   snapshotsInFlight.delete(pp)
   clearDriftSampleCache(pp)
 }
@@ -739,6 +848,7 @@ export function clearTemporalFactsCache(projectPath?: string): void {
 export function __resetTemporalFactsCacheForTests(): void {
   clearTemporalFactsCache()
   temporalFactsInFlight.clear()
+  committedSnapshotFactsInFlight.clear()
 }
 
 /**

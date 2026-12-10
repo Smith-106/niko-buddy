@@ -68,6 +68,8 @@ function resolveAgentByName(
   targetName: string,
   blackboard: SimulationBlackboard,
 ): NovelAgent | undefined {
+  const direct = blackboard.allAgents.get(targetName)
+  if (direct) return direct
   for (const agent of blackboard.allAgents.values()) {
     if (agent.name === targetName || agent.characterId === targetName) {
       return agent
@@ -80,6 +82,64 @@ let inquireEventCounter = 0
 function nextInquireEventId(): string {
   inquireEventCounter++
   return `inquire_${Date.now()}_${inquireEventCounter}`
+}
+
+function clampRecallLimit(raw: unknown): number {
+  const numeric = typeof raw === "number" && Number.isFinite(raw) ? Math.floor(raw) : 20
+  return Math.min(50, Math.max(1, numeric))
+}
+
+function getCurrentSimulationRound(blackboard: SimulationBlackboard): number {
+  return blackboard.roundPlans.length > 0
+    ? blackboard.roundPlans[blackboard.roundPlans.length - 1].round
+    : 0
+}
+
+function collectCurrentRoundPublicEvents(
+  blackboard: SimulationBlackboard,
+  excludeActorId: string,
+): TimelineEvent[] {
+  const currentRound = getCurrentSimulationRound(blackboard)
+  // publicEvents 按轮次追加，倒序尾扫遇到更早轮次即短路，避免全量过滤。
+  const currentRoundEvents: TimelineEvent[] = []
+  for (let i = blackboard.publicEvents.length - 1; i >= 0; i -= 1) {
+    const event = blackboard.publicEvents[i]
+    if (event.round < currentRound) break
+    if (event.round === currentRound && event.actorId !== excludeActorId) {
+      currentRoundEvents.push(event)
+    }
+  }
+  currentRoundEvents.reverse()
+  return currentRoundEvents
+}
+
+function createInquireEvent(
+  agent: NovelAgent,
+  blackboard: SimulationBlackboard,
+  targetId: string,
+  targetDisplayName: string,
+  question: string,
+): TimelineEvent {
+  return {
+    id: nextInquireEventId(),
+    round: getCurrentSimulationRound(blackboard),
+    nodeIndex: 0,
+    actorId: agent.characterId,
+    actorName: agent.name,
+    actionType: "speak",
+    content: question,
+    targetId,
+    targetName: targetDisplayName,
+    observableBy: [agent.characterId, targetId],
+    impacts: [
+      {
+        characterId: targetId,
+        type: "knowledge",
+        detail: `${targetDisplayName}听到了${agent.name}的提问`,
+      },
+    ],
+    timestamp: new Date().toISOString(),
+  }
 }
 
 export function createSimAgentTools(
@@ -100,7 +160,7 @@ export function createSimAgentTools(
       },
     },
     execute: async (params) => {
-      const limit = typeof params.limit === "number" ? params.limit : 20
+      const limit = clampRecallLimit(params.limit)
       const events = getBlackboardVisibleEvents(blackboard, agent.characterId, limit)
       return formatEventsText(events)
     },
@@ -111,15 +171,7 @@ export function createSimAgentTools(
     description: "观察当前轮次其他角色的公开行为和言论。",
     category: "read",
     parameters: {},
-    execute: async () => {
-      const currentRound = blackboard.roundPlans.length > 0
-        ? blackboard.roundPlans[blackboard.roundPlans.length - 1].round
-        : 0
-      const currentRoundEvents = blackboard.publicEvents.filter(
-        (e) => e.round === currentRound && e.actorId !== agent.characterId,
-      )
-      return formatEventsText(currentRoundEvents)
-    },
+    execute: async () => formatEventsText(collectCurrentRoundPublicEvents(blackboard, agent.characterId)),
   }
 
   const inquireTool: Tool = {
@@ -149,28 +201,7 @@ export function createSimAgentTools(
       const targetId = target?.characterId ?? targetName
       const targetDisplayName = target?.name ?? targetName
 
-      const event: TimelineEvent = {
-        id: nextInquireEventId(),
-        round: blackboard.roundPlans.length > 0
-          ? blackboard.roundPlans[blackboard.roundPlans.length - 1].round
-          : 0,
-        nodeIndex: 0,
-        actorId: agent.characterId,
-        actorName: agent.name,
-        actionType: "speak",
-        content: question,
-        targetId,
-        targetName: targetDisplayName,
-        observableBy: [agent.characterId, targetId],
-        impacts: [
-          {
-            characterId: targetId,
-            type: "knowledge",
-            detail: `${targetDisplayName}听到了${agent.name}的提问`,
-          },
-        ],
-        timestamp: new Date().toISOString(),
-      }
+      const event = createInquireEvent(agent, blackboard, targetId, targetDisplayName, question)
       recordBlackboardEvent(blackboard, event)
       return `已向 ${targetDisplayName} 提出问题：${question}`
     },

@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const buildContextPackMock = vi.hoisted(() => vi.fn())
 const contextPackToPromptMock = vi.hoisted(() => vi.fn())
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/context-engine", () => ({
   buildContextPack: (...args: unknown[]) => buildContextPackMock(...args),
   contextPackToPrompt: (...args: unknown[]) => contextPackToPromptMock(...args),
 }))

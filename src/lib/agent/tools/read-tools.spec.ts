@@ -330,7 +330,7 @@ describe("read tools", () => {
     expect(result).toContain("归元魄第一次")
     expect(result).toContain("命中片段")
     expect(result).not.toContain("基础实现")
-    expect(listDirectory).toHaveBeenCalledWith("/project/wiki/chapters")
+    expect(listDirectory).toHaveBeenCalledWith("/project/wiki/chapters", { maxDepth: 1 })
     expect(readFile).toHaveBeenCalledWith("/project/wiki/chapters/第19章.md")
     expect(readFile).toHaveBeenCalledWith("/project/wiki/chapters/第20章.md")
     expect(readFile).not.toHaveBeenCalledWith("/project/wiki/chapters/notes.txt")

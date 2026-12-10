@@ -236,6 +236,31 @@ export const MAIN_CONTROL_STAGE2_TOOL_MASKS: Readonly<Record<MainControlToolMask
     ]),
   })
 
+export const MAIN_CONTROL_PURE_READ_TOOL_MASK: readonly string[] = buildSortedToolMask([
+  ...MAIN_CONTROL_READ_BASE_TOOLS,
+  "apply_skill",
+])
+
+const PURE_READ_INTENTS = new Set<NovelTaskIntent>([
+  "search_plot",
+  "character_query",
+  "foreshadowing_query",
+  "timeline_query",
+  "setting_query",
+  "lint_chapter",
+])
+
+const PLANNING_WRITE_OR_CLOSURE_VERB_RE =
+  /更新|修改|编辑|新建|创建|添加|新增|补充|补全|完善|规划|设计|设定为|写入|保存|删除|移除|建立|埋下|埋伏笔|记录|登记|结算|归档|导出|审稿|评审|批改|打分|采纳/i
+
+/** 区分纯只读查询与阶段 2 规划写 / 闭环写任务，避免无条件向纯查询泄露重型写工具 schema。 */
+export function isPureReadMainControlGoal(goal: string, intent: NovelTaskIntent): boolean {
+  if (!PURE_READ_INTENTS.has(intent)) return false
+  return !PLANNING_WRITE_OR_CLOSURE_VERB_RE.test(goal)
+}
+
+const resolvedMaskCache = new Map<string, readonly string[]>()
+
 export { classifyMainControlIntent, type MainControlToolMaskProfile }
 
 export function resolveMainControlToolMask(
@@ -246,29 +271,40 @@ export function resolveMainControlToolMask(
     enableAntigravitySubagentTool?: boolean
     enableClosureTools?: boolean
     enableReferenceTools?: boolean
+    pureRead?: boolean
   },
 ): readonly string[] {
+  const isPureReadMask = profile === "read_plan" && options?.pureRead === true
   const masks = options?.enableStage2WriteTools
     ? MAIN_CONTROL_STAGE2_TOOL_MASKS
     : MAIN_CONTROL_TOOL_MASKS
-  const base = masks[profile] ?? masks.full
-  if (
-    !options?.enableProjectLifecycleTools &&
-    !options?.enableAntigravitySubagentTool &&
-    !options?.enableClosureTools &&
-    !options?.enableReferenceTools
-  ) {
+  const base = isPureReadMask ? MAIN_CONTROL_PURE_READ_TOOL_MASK : (masks[profile] ?? masks.full)
+  const allowClosureTools = !isPureReadMask && Boolean(options?.enableClosureTools)
+  const allowLifecycle = Boolean(options?.enableProjectLifecycleTools)
+  const allowAntigravity = Boolean(options?.enableAntigravitySubagentTool)
+  const allowReference = Boolean(options?.enableReferenceTools)
+
+  if (!allowLifecycle && !allowAntigravity && !allowClosureTools && !allowReference) {
     return base
   }
-  return buildSortedToolMask([
+  const cacheKey = [
+    isPureReadMask ? "pure_read" : `${options?.enableStage2WriteTools ? "s2" : "s1"}:${profile in masks ? profile : "full"}`,
+    allowLifecycle ? "L" : "",
+    allowAntigravity ? "A" : "",
+    allowClosureTools ? "C" : "",
+    allowReference ? "R" : "",
+  ].join("|")
+  const cached = resolvedMaskCache.get(cacheKey)
+  if (cached) return cached
+  const built = buildSortedToolMask([
     ...base,
-    ...(options?.enableProjectLifecycleTools ? MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES : []),
-    ...(options?.enableAntigravitySubagentTool
-      ? MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES
-      : []),
-    ...(options?.enableClosureTools ? MAIN_CONTROL_CLOSURE_TOOL_NAMES : []),
-    ...(options?.enableReferenceTools ? MAIN_CONTROL_REFERENCE_TOOL_NAMES : []),
+    ...(allowLifecycle ? MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES : []),
+    ...(allowAntigravity ? MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES : []),
+    ...(allowClosureTools ? MAIN_CONTROL_CLOSURE_TOOL_NAMES : []),
+    ...(allowReference ? MAIN_CONTROL_REFERENCE_TOOL_NAMES : []),
   ])
+  resolvedMaskCache.set(cacheKey, built)
+  return built
 }
 
 export const MAIN_CONTROL_SYSTEM_PROMPT = `你是 Niko Buddy 的主控 Agent（阶段 1：只读 + 草稿）。
@@ -1032,6 +1068,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       onStep: options.onStep,
       onApprovalRequired: (call) => confirmController.registerPendingCall(call),
     })
+    const pureReadGoal = isPureReadMainControlGoal(goal, options.gateIntent ?? taskRoute.intent)
     const enabledToolNames = resolveMainControlEnabledToolNames(
       options,
       MAIN_CONTROL_TOOLS,
@@ -1040,7 +1077,11 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       optInNames,
       userMcpRuntime.names,
       DISALLOWED_MAIN_CONTROL_TOOL_SET,
-      resolveMainControlToolMask,
+      (profile, flags) =>
+        resolveMainControlToolMask(profile, {
+          ...flags,
+          pureRead: pureReadGoal,
+        }),
     )
     const { config, messages } = prepareMainControlAgentSetup({
       options,

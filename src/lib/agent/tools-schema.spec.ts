@@ -49,4 +49,28 @@ describe("toOpenAITools virtual 工具过滤", () => {
     ])
     expect(tools.map((tool) => tool.function.name)).toEqual(["read_chapter"])
   })
+
+  it("无必填参数时省略 required 字段以缩减工具 schema 开销", () => {
+    const tools = toOpenAITools([
+      {
+        name: "list_chapters",
+        description: "列出章节",
+        category: "read",
+        parameters: {},
+        execute: async () => "ok",
+      },
+      {
+        name: "read_outline",
+        description: "读取大纲",
+        category: "read",
+        parameters: {
+          name: { type: "string", description: "大纲名" },
+        },
+        execute: async () => "ok",
+      },
+    ])
+    expect(tools).toHaveLength(2)
+    expect("required" in tools[0]!.function.parameters).toBe(false)
+    expect("required" in tools[1]!.function.parameters).toBe(false)
+  })
 })

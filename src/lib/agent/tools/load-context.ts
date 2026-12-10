@@ -1,5 +1,4 @@
 import type { Tool } from "../types"
-import { buildContextPack, contextPackToPrompt } from "@/lib/novel"
 import type { BuildContextOptions, ContextPack, ContextPackToPromptOptions } from "@/lib/novel/context"
 import type { TaskRouteResult } from "@/lib/novel/pipeline"
 import type { NovelConfig } from "@/stores/wiki-store"
@@ -75,6 +74,7 @@ export function createLoadContextTool(
     parameters: {},
     execute: async () => {
       try {
+        const { buildContextPack, contextPackToPrompt } = await import("@/lib/novel/context-engine")
         const pack = options?.buildContextOptions !== undefined
           ? await buildContextPack(projectPath, userMessage, taskRoute?.chapterNumber, options.buildContextOptions)
           : await buildContextPack(projectPath, userMessage, taskRoute?.chapterNumber)

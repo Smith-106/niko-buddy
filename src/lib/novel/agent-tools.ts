@@ -62,7 +62,7 @@ export async function listScopeFiles(
   const pp = normalizePath(projectPath)
   const dir = scope === "chapters" ? `${pp}/wiki/chapters` : `${pp}/wiki/outlines`
   try {
-    const tree = await listDirectory(dir)
+    const tree = await listDirectory(dir, { maxDepth: 1 })
     return tree
       .filter((f) => f.name.endsWith(".md"))
       .map((f) => ({ name: f.name, path: `${dir}/${f.name}` }))
@@ -229,17 +229,46 @@ export async function applyFileEdit(
   }
 }
 
+const FILE_EDITS_CONCURRENCY = 6
+
 /**
- * 批量应用文件修改
+ * 批量应用文件修改：同一目标路径保持严格串行以防竞态，不同路径按有界并发执行并按原索引回填结果。
  */
 export async function applyFileEdits(
   projectPath: string,
   edits: FileEditAction[],
 ): Promise<FileEditResult[]> {
-  const results: FileEditResult[] = []
-  for (const edit of edits) {
-    results.push(await applyFileEdit(projectPath, edit))
+  if (edits.length === 0) return []
+  if (edits.length === 1) {
+    return [await applyFileEdit(projectPath, edits[0]!)]
   }
+  const pp = normalizePath(projectPath)
+  const groups = new Map<string, Array<{ index: number; edit: FileEditAction }>>()
+  for (let index = 0; index < edits.length; index += 1) {
+    const edit = edits[index]!
+    const candidate = edit.filePath.startsWith(pp) ? edit.filePath : `${pp}/${edit.filePath}`
+    const pathKey = normalizePath(candidate).toLowerCase()
+    const list = groups.get(pathKey)
+    if (list) list.push({ index, edit })
+    else groups.set(pathKey, [{ index, edit }])
+  }
+
+  const results = new Array<FileEditResult>(edits.length)
+  const groupList = Array.from(groups.values())
+  const workerCount = Math.min(FILE_EDITS_CONCURRENCY, groupList.length)
+  let nextGroup = 0
+
+  async function runGroupWorker(): Promise<void> {
+    while (nextGroup < groupList.length) {
+      const group = groupList[nextGroup]!
+      nextGroup += 1
+      for (const item of group) {
+        results[item.index] = await applyFileEdit(projectPath, item.edit)
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, () => runGroupWorker()))
   return results
 }
 

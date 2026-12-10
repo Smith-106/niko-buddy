@@ -6,6 +6,7 @@
  */
 import { invoke } from "@tauri-apps/api/core"
 import { fileExists, getExecutableDir, getResourceDir } from "@/commands/fs"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { assertNoTechLeak } from "./kb-routing-pure"
 import { mmrRerank } from "./search-strategy"
 
@@ -185,24 +186,92 @@ export function buildDefaultReferencePackCandidates(
   return candidates
 }
 
-async function defaultLoadReferenceAppDirs(): Promise<{
+interface ReferenceAppDirs {
   resourceDir: string | null
   executableDir: string | null
   userAssetsDir: string | null
-}> {
-  const [resOutcome, exeOutcome, appDataOutcome] = await Promise.allSettled([
-    getResourceDir(),
-    getExecutableDir(),
-    import("@tauri-apps/api/path").then(async ({ appDataDir, join }) => {
-      const base = await appDataDir()
-      return join(base, ".niko-buddy", "user-assets")
-    }),
-  ])
-  return {
-    resourceDir: resOutcome.status === "fulfilled" ? resOutcome.value : null,
-    executableDir: exeOutcome.status === "fulfilled" ? exeOutcome.value : null,
-    userAssetsDir: appDataOutcome.status === "fulfilled" ? appDataOutcome.value : null,
+}
+
+const REFERENCE_PACK_PATH_CACHE_TTL_MS = 30_000
+let referenceAppDirsInFlight: Promise<ReferenceAppDirs> | null = null
+const resolvedReferencePackPathCache = new Map<
+  string,
+  { path: string | null; expiresAt: number; projectKey: string }
+>()
+
+/** 清除参考包路径解析 TTL 缓存（按项目或全局），用于参考包被移除/替换后的即时重探测。 */
+export function invalidateReferencePackPathCache(projectPath?: string): void {
+  if (projectPath === undefined) {
+    resolvedReferencePackPathCache.clear()
+    return
   }
+  const normalized = normalizeSlashPath(projectPath).toLowerCase()
+  for (const [key, entry] of resolvedReferencePackPathCache.entries()) {
+    if (
+      entry.projectKey === normalized ||
+      (entry.path !== null && normalizeSlashPath(entry.path).toLowerCase() === normalized)
+    ) {
+      resolvedReferencePackPathCache.delete(key)
+    }
+  }
+}
+
+/** 清理参考包应用目录 singleflight 与路径缓存（测试或重置用）。 */
+export function clearReferencePackCaches(): void {
+  referenceAppDirsInFlight = null
+  resolvedReferencePackPathCache.clear()
+}
+
+function buildResolvedPathCacheKey(options: ResolveReferencePackPathOptions): {
+  key: string
+  projectKey: string
+} {
+  const projectKey = options.projectPath ? normalizeSlashPath(options.projectPath).toLowerCase() : ""
+  const packIdsKey = options.packIds ? options.packIds.join(",") : ""
+  const key = [
+    projectKey,
+    options.resourceDir === undefined ? "<auto>" : String(options.resourceDir ?? ""),
+    options.executableDir === undefined ? "<auto>" : String(options.executableDir ?? ""),
+    options.userAssetsDir === undefined ? "<auto>" : String(options.userAssetsDir ?? ""),
+    packIdsKey,
+    options.includeLegacyDevFallback === true ? "1" : "0",
+  ].join("|")
+  return { key, projectKey }
+}
+
+function isPackMissingError(err: unknown): boolean {
+  if (isFileNotFoundError(err)) return true
+  const msg = toErrorMessage(err)
+  return msg.includes("REFERENCE_PACK_NOT_FOUND") || /not\s+found|no\s+such\s+file|不存在/i.test(msg)
+}
+
+async function defaultLoadReferenceAppDirs(): Promise<ReferenceAppDirs> {
+  if (referenceAppDirsInFlight) return referenceAppDirsInFlight
+  const pending = (async (): Promise<ReferenceAppDirs> => {
+    const [resOutcome, exeOutcome, appDataOutcome] = await Promise.allSettled([
+      getResourceDir(),
+      getExecutableDir(),
+      import("@tauri-apps/api/path").then(async ({ appDataDir, join }) => {
+        const base = await appDataDir()
+        return join(base, ".niko-buddy", "user-assets")
+      }),
+    ])
+    const resolved: ReferenceAppDirs = {
+      resourceDir: resOutcome.status === "fulfilled" ? resOutcome.value : null,
+      executableDir: exeOutcome.status === "fulfilled" ? exeOutcome.value : null,
+      userAssetsDir: appDataOutcome.status === "fulfilled" ? appDataOutcome.value : null,
+    }
+    if (
+      resolved.resourceDir === null &&
+      resolved.executableDir === null &&
+      resolved.userAssetsDir === null
+    ) {
+      referenceAppDirsInFlight = null
+    }
+    return resolved
+  })()
+  referenceAppDirsInFlight = pending
+  return pending
 }
 
 async function safeProbePackExists(
@@ -211,8 +280,12 @@ async function safeProbePackExists(
 ): Promise<boolean> {
   try {
     return await probeFn(candidate)
-  } catch {
+  } catch (err) {
     // 非 Tauri 环境或未授权回退路径触发 FS_SCOPE_DENIED 时安全跳过继续探测下一个候选
+    logger.warn("reference-pack-reader", "safeProbePackExists skipped candidate", {
+      candidate,
+      error: toErrorMessage(err),
+    })
     return false
   }
 }
@@ -227,6 +300,18 @@ export async function resolveReferencePackPath(
       throw new Error("REFERENCE_PACK_INVALID_PATH: packPath must be a safe .sqlite/.sqlite3/.db path")
     }
     return explicit.replace(/\\/g, "/")
+  }
+
+  const canUsePathCache =
+    options.fileExists === undefined &&
+    options.loadAppDirs === undefined &&
+    options.inspectPack === undefined
+  const cacheMeta = canUsePathCache ? buildResolvedPathCacheKey(options) : null
+  if (cacheMeta) {
+    const cached = resolvedReferencePackPathCache.get(cacheMeta.key)
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.path
+    }
   }
 
   const needAppDirs =
@@ -246,9 +331,14 @@ export async function resolveReferencePackPath(
     includeLegacyDevFallback: options.includeLegacyDevFallback,
   })
   const probeFn = options.fileExists ?? fileExists
-  for (const candidate of candidates) {
-    const exists = await safeProbePackExists(candidate, probeFn)
-    if (!exists) continue
+  // 并行探测全部候选路径，随后严格按原始优先级顺序选取首个命中项。
+  const existsFlags = await Promise.all(
+    candidates.map((candidate) => safeProbePackExists(candidate, probeFn)),
+  )
+  let resolvedPath: string | null = null
+  for (let i = 0; i < candidates.length; i += 1) {
+    if (!existsFlags[i]) continue
+    const candidate = candidates[i]!
     if (options.inspectPack) {
       try {
         const meta = await options.inspectPack(candidate, { strict: true })
@@ -269,9 +359,17 @@ export async function resolveReferencePackPath(
         continue
       }
     }
-    return candidate
+    resolvedPath = candidate
+    break
   }
-  return null
+  if (cacheMeta) {
+    resolvedReferencePackPathCache.set(cacheMeta.key, {
+      path: resolvedPath,
+      expiresAt: Date.now() + REFERENCE_PACK_PATH_CACHE_TTL_MS,
+      projectKey: cacheMeta.projectKey,
+    })
+  }
+  return resolvedPath
 }
 
 function isSecurityOrDomainError(err: unknown): boolean {
@@ -328,6 +426,9 @@ export async function inspectReferencePack(
     }
     return result
   } catch (err) {
+    if (isPackMissingError(err)) {
+      invalidateReferencePackPathCache(options.projectPath ?? targetPath)
+    }
     if (options.strict || isSecurityOrDomainError(err)) {
       throw err
     }
@@ -385,6 +486,9 @@ export async function searchReferencePack(
       includeDrafts: options.includeDrafts ?? false,
     })
   } catch (err) {
+    if (isPackMissingError(err)) {
+      invalidateReferencePackPathCache(options.projectPath ?? packPath)
+    }
     if (options.strict || isSecurityOrDomainError(err)) {
       throw err
     }

@@ -28,6 +28,7 @@ import {
   DEFAULT_165K_PACK_ID,
   DEFAULT_WEKNORA_PACK_ID,
   buildDefaultReferencePackCandidates,
+  clearReferencePackCaches,
   inspectReferencePack,
   isSafeReferencePackPath,
   resolveReferencePackPath,
@@ -38,6 +39,7 @@ import {
 describe("reference-pack-reader (Wave 25 branch coverage)", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    clearReferencePackCaches()
     mocks.getResourceDir.mockResolvedValue(null)
     mocks.getExecutableDir.mockResolvedValue(null)
     mocks.appDataDir.mockResolvedValue("C:/AppData")
@@ -99,6 +101,7 @@ describe("reference-pack-reader (Wave 25 branch coverage)", () => {
       `C:/App/.niko-buddy/user-assets/reference-packs/${DEFAULT_165K_PACK_ID}.sqlite`,
     )
 
+    clearReferencePackCaches()
     mocks.getResourceDir.mockRejectedValueOnce(new Error("no resource dir"))
     mocks.getExecutableDir.mockRejectedValueOnce(new Error("no exe dir"))
     mocks.appDataDir.mockRejectedValueOnce(new Error("no app data"))

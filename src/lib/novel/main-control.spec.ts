@@ -2591,7 +2591,8 @@ describe("MOD-15: main-control execution lease & finally release", () => {
   })
 
   it("AUD-R08: approval_required 挂起时保留 MCP runtime 与租约，直至人工结算后释放", async () => {
-    const { RealMcpConnector } = await import("@/lib/mcp/real-connector")
+    const { RealMcpConnector, closeAllPooledMcpConnectors } = await import("@/lib/mcp/real-connector")
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     const listSpy = vi.spyOn(RealMcpConnector.prototype, "listRemoteTools").mockResolvedValue([])
     const closeSpy = vi.spyOn(RealMcpConnector.prototype, "closeAll").mockResolvedValue(undefined)
     try {
@@ -2638,6 +2639,8 @@ describe("MOD-15: main-control execution lease & finally release", () => {
         deps: { runner: approvalRunner as never, registry, now: () => 30_300 },
       })
       expect(paused.ok).toBe(false)
+      // 挂起期间池化租约 refCount > 0，即使超过空闲 TTL 也不会回收底层连接
+      vi.advanceTimersByTime(5 * 60_000 + 1_000)
       expect(closeSpy).not.toHaveBeenCalled()
 
       // 挂起期间同项目租约仍受保护
@@ -2651,9 +2654,10 @@ describe("MOD-15: main-control execution lease & finally release", () => {
       expect(concurrent.ok).toBe(false)
       expect(concurrent.error).toContain("Lease conflict")
 
-      // 人工拒绝后立即可释放租约并清理 MCP runtime
+      // 人工拒绝后立即可释放租约并释放 MCP 池化租约（空闲 TTL 到期后关闭底层连接）
       expect(paused.rejectToolCall?.("c-confirm-1", "取消")).toBe(true)
       await Promise.resolve()
+      vi.advanceTimersByTime(5 * 60_000 + 1_000)
       expect(closeSpy).toHaveBeenCalledTimes(1)
 
       const afterSettle = await runMainControlAgent({
@@ -2665,13 +2669,16 @@ describe("MOD-15: main-control execution lease & finally release", () => {
       })
       expect(afterSettle.ok).toBe(true)
     } finally {
+      vi.useRealTimers()
+      await closeAllPooledMcpConnectors("/proj-mcp-paused")
       closeSpy.mockRestore()
       listSpy.mockRestore()
     }
   })
 
   it("AUD-R08: resolveDiscoveredMcpTools 抛错时仍释放已创建的 MCP runtime", async () => {
-    const { RealMcpConnector } = await import("@/lib/mcp/real-connector")
+    const { RealMcpConnector, closeAllPooledMcpConnectors } = await import("@/lib/mcp/real-connector")
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     const listSpy = vi
       .spyOn(RealMcpConnector.prototype, "listRemoteTools")
       .mockResolvedValue([{ name: "remote_extra", description: "Extra", inputSchema: { type: "object" } }])
@@ -2705,12 +2712,33 @@ describe("MOD-15: main-control execution lease & finally release", () => {
           deps: { runner: fakeRunner([]), now: () => 30_600 },
         }),
       ).rejects.toThrow("remote discovery boom")
+      vi.advanceTimersByTime(5 * 60_000 + 1_000)
       expect(closeSpy).toHaveBeenCalledTimes(1)
     } finally {
+      vi.useRealTimers()
+      await closeAllPooledMcpConnectors("/proj-mcp-discovery-fail")
       closeSpy.mockRestore()
       mergeSpy.mockRestore()
       listSpy.mockRestore()
     }
+  })
+
+  it("TC-007: 纯读查询隔离重型收口写工具且掩码冻结有序", () => {
+    expect(mainControl.isPureReadMainControlGoal("请总结第 3 章剧情并查询角色关系", "search_plot")).toBe(true)
+    expect(mainControl.isPureReadMainControlGoal("查询主角人设与伏笔进展", "character_query")).toBe(true)
+    expect(mainControl.isPureReadMainControlGoal("请帮我续写第 4 章正文", "write_chapter")).toBe(false)
+    expect(mainControl.isPureReadMainControlGoal("执行第 3 章卷末结算并导出成书", "search_plot")).toBe(false)
+
+    const pureReadMask = resolveMainControlToolMask("read_plan", {
+      pureRead: true,
+      enableClosureTools: true,
+      enableStage2WriteTools: true,
+    })
+    expect(Object.isFrozen(pureReadMask)).toBe(true)
+    expect([...pureReadMask]).toEqual([...pureReadMask].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
+    expect(pureReadMask).not.toContain("workflow_settle_arc")
+    expect(pureReadMask).not.toContain("export_book")
+    expect(pureReadMask).not.toContain("draft_record_review")
   })
 })
 

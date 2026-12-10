@@ -114,6 +114,55 @@ export class RunEventLedgerStoreError extends RunEventLedgerError {
 }
 
 // ============================================================================
+// 解析基线缓存（按路径缓存已校验不可变账本，追加只校验增量尾段）
+// ============================================================================
+
+interface LedgerBaselineCacheEntry {
+  raw: string
+  newlineCount: number
+  ledger: RunEventLedger
+}
+
+const MAX_LEDGER_CACHE_ENTRIES = 32
+const MAX_CACHED_RAW_CHARS = 16 * 1024 * 1024
+const ledgerBaselineCache = new Map<string, LedgerBaselineCacheEntry>()
+
+function countNewlines(text: string): number {
+  let count = 0
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) count += 1
+  }
+  return count
+}
+
+function setLedgerBaselineCache(path: string, raw: string, ledger: RunEventLedger): void {
+  if (raw.length > MAX_CACHED_RAW_CHARS) {
+    ledgerBaselineCache.delete(path)
+    return
+  }
+  ledgerBaselineCache.delete(path)
+  ledgerBaselineCache.set(path, {
+    raw,
+    newlineCount: countNewlines(raw),
+    ledger,
+  })
+  while (ledgerBaselineCache.size > MAX_LEDGER_CACHE_ENTRIES) {
+    const oldest = ledgerBaselineCache.keys().next().value
+    if (oldest === undefined) break
+    ledgerBaselineCache.delete(oldest)
+  }
+}
+
+/** 清理账本解析基线缓存（可按 projectPath 精确失效或全量清空）。 */
+export function clearRunEventLedgerStoreCache(projectPath?: string): void {
+  if (projectPath) {
+    ledgerBaselineCache.delete(runEventsPath(projectPath))
+    return
+  }
+  ledgerBaselineCache.clear()
+}
+
+// ============================================================================
 // load（重建账本）
 // ============================================================================
 
@@ -122,37 +171,86 @@ export class RunEventLedgerStoreError extends RunEventLedgerError {
  * 解析 + RUN_EVENT_SCHEMA 校验 + appendRunEvent 逐条重建（seq 单调/eventId
  * 唯一复用账本校验）；损坏行抛 StoreError 含行号——不静默丢事件。
  */
-/** 全文 → 账本（缺失/空 → 空账本；损坏行 fail-loud 含行号）。load 与锁内追加共用同一解析。 */
-function parseLedgerText(raw: string | null): RunEventLedger {
-  if (raw === null || raw.length === 0) return createRunEventLedger()
-  let ledger = createRunEventLedger()
-  const lines = raw.split("\n")
+function parseLedgerLines(
+  text: string,
+  baseLedger: RunEventLedger,
+  startLineNumber: number,
+): RunEventLedger {
+  let ledger = baseLedger
+  const lines = text.split("\n")
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]?.replace(/\r$/, "").trim() ?? ""
     if (line.length === 0) continue
+    const lineNo = startLineNumber + i
     let parsed: unknown
     try {
       parsed = JSON.parse(line)
-    } catch {
-      throw new RunEventLedgerStoreError(`run-events.jsonl 第 ${i + 1} 行非法 JSON（损坏行 fail-loud，不静默丢事件）`)
+    } catch (err) {
+      throw new RunEventLedgerStoreError(
+        `run-events.jsonl 第 ${lineNo} 行非法 JSON（损坏行 fail-loud，不静默丢事件）: ${toErrorMessage(err)}`,
+      )
     }
     try {
       ledger = appendRunEvent(ledger, parsed as RunEventInput)
     } catch (err) {
       throw new RunEventLedgerStoreError(
-        `run-events.jsonl 第 ${i + 1} 行契约违反: ${toErrorMessage(err)}`,
+        `run-events.jsonl 第 ${lineNo} 行契约违反: ${toErrorMessage(err)}`,
       )
     }
   }
   return ledger
 }
 
+/** 全文 → 账本（缺失/空 → 空账本；损坏行 fail-loud 含行号）。load 与锁内追加共用同一解析。 */
+function parseLedgerText(raw: string | null): RunEventLedger {
+  if (raw === null || raw.length === 0) return createRunEventLedger()
+  return parseLedgerLines(raw, createRunEventLedger(), 1)
+}
+
+/** 带基线缓存的全文解析：命中同文 O(1) 返回；纯尾部追加只校验新增行；外部篡改自动全量 fail-closed。 */
+function parseLedgerTextCached(path: string, raw: string | null): RunEventLedger {
+  if (raw === null || raw.length === 0) {
+    ledgerBaselineCache.delete(path)
+    return createRunEventLedger()
+  }
+  const cached = ledgerBaselineCache.get(path)
+  if (cached) {
+    if (cached.raw === raw) {
+      return cached.ledger
+    }
+    if (
+      raw.length > cached.raw.length &&
+      cached.raw.endsWith("\n") &&
+      raw.startsWith(cached.raw)
+    ) {
+      const suffix = raw.slice(cached.raw.length)
+      try {
+        const next = parseLedgerLines(suffix, cached.ledger, cached.newlineCount + 1)
+        setLedgerBaselineCache(path, raw, next)
+        return next
+      } catch (err) {
+        ledgerBaselineCache.delete(path)
+        throw err
+      }
+    }
+  }
+  try {
+    const ledger = parseLedgerText(raw)
+    setLedgerBaselineCache(path, raw, ledger)
+    return ledger
+  } catch (err) {
+    ledgerBaselineCache.delete(path)
+    throw err
+  }
+}
+
 export async function loadRunEventLedgerStore(
   deps: RunEventLedgerStoreDeps,
   projectPath: string,
 ): Promise<RunEventLedger> {
-  const raw = await deps.readText(runEventsPath(projectPath))
-  return parseLedgerText(raw)
+  const path = runEventsPath(projectPath)
+  const raw = await deps.readText(path)
+  return parseLedgerTextCached(path, raw)
 }
 
 // ============================================================================
@@ -173,12 +271,16 @@ export async function appendRunEventToStore(
   projectPath: string,
   event: RunEventAppendInput,
 ): Promise<RunEventLedger> {
-  const ledger = await loadRunEventLedgerStore(deps, projectPath)
+  const path = runEventsPath(projectPath)
+  const existingRaw = await deps.readText(path)
+  const ledger = parseLedgerTextCached(path, existingRaw)
   const seq = ledger.events.length
   const eventId = event.eventId ?? `${event.kind}:${seq}`
   const next = appendRunEvent(ledger, { ...event, seq, eventId } as RunEventInput)
   const appended = next.events[next.events.length - 1] as RunEvent
-  await persistAppend(deps, projectPath, serializeEventLine(appended))
+  const line = serializeEventLine(appended)
+  await persistAppend(deps, projectPath, line)
+  setLedgerBaselineCache(path, (existingRaw ?? "") + line, next)
   return next
 }
 
@@ -188,15 +290,16 @@ export async function appendRunEventsToStore(
   projectPath: string,
   events: readonly RunEventAppendInput[],
 ): Promise<RunEventLedger> {
+  const path = runEventsPath(projectPath)
   // 并发安全路径：seq/eventId 在**文件锁内**基于最新账本分配。
   // 共识多模型并行写章节时，若在锁外分配，两方会拿到同一长度 N 并写出重复
   // seq/eventId，下一次 load 直接抛错（首页证据区整页退成「未评估」）。
   if (deps.appendTextLocked) {
-    const path = runEventsPath(projectPath)
     if (deps.ensureDir) await deps.ensureDir(path.slice(0, path.lastIndexOf("/")))
     let committed = createRunEventLedger()
+    let nextCachedRaw: string | null = null
     await deps.appendTextLocked(path, (existing) => {
-      const base = parseLedgerText(existing)
+      const base = parseLedgerTextCached(path, existing)
       const prepared: RunEventInput[] = []
       for (let i = 0; i < events.length; i += 1) {
         const event = events[i] as RunEventAppendInput
@@ -205,12 +308,18 @@ export async function appendRunEventsToStore(
         prepared.push({ ...event, seq, eventId } as RunEventInput)
       }
       const next = appendRunEvents(base, prepared)
+      const chunk = next.events.slice(base.events.length).map(serializeEventLine).join("")
       committed = next
-      return next.events.slice(base.events.length).map(serializeEventLine).join("")
+      nextCachedRaw = existing + chunk
+      return chunk
     })
+    if (nextCachedRaw !== null) {
+      setLedgerBaselineCache(path, nextCachedRaw, committed)
+    }
     return committed
   }
-  const ledger = await loadRunEventLedgerStore(deps, projectPath)
+  const existingRaw = await deps.readText(path)
+  const ledger = parseLedgerTextCached(path, existingRaw)
   const prepared: RunEventInput[] = []
   for (let i = 0; i < events.length; i += 1) {
     const event = events[i] as RunEventAppendInput
@@ -225,6 +334,7 @@ export async function appendRunEventsToStore(
     .join("")
   if (chunk.length > 0) {
     await persistAppend(deps, projectPath, chunk)
+    setLedgerBaselineCache(path, (existingRaw ?? "") + chunk, next)
   }
   return next
 }

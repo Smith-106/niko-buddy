@@ -4,7 +4,7 @@
  * 应用后可展开查看修改前后对比
  */
 
-import { useState, useCallback, useEffect, useRef } from "react"
+import { memo, useState, useCallback, useEffect, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { Check, X, FileText, AlertCircle, Pencil, ChevronDown, ChevronRight, Loader2, RotateCcw, Undo2 } from "lucide-react"
 import type { FileEditAction, FileEditResult } from "@/lib/novel/tools"
@@ -29,18 +29,23 @@ interface EditItemState {
   undoing?: boolean
 }
 
-function EditDiffView({ search, replace }: { search: string; replace: string }) {
+const DEFAULT_PENDING_STATE: EditItemState = Object.freeze({ status: "pending" })
+const DEFAULT_APPLIED_STATE: EditItemState = Object.freeze({ status: "applied" })
+
+const EditDiffView = memo(function EditDiffView({ search, replace }: { search: string; replace: string }) {
+  const searchLines = useMemo(() => search.split("\n"), [search])
+  const replaceLines = useMemo(() => replace.split("\n"), [replace])
   return (
     <div className="space-y-1 text-xs font-mono">
       <div className="rounded border border-destructive/35 bg-destructive/12 px-2 py-1.5">
-        {search.split("\n").map((line, i) => (
+        {searchLines.map((line, i) => (
           <div key={`search-${i}-${line.slice(0, 24)}`} className="text-foreground">
             <span className="mr-1 select-none font-semibold text-destructive">-</span>{line}
           </div>
         ))}
       </div>
       <div className="rounded border border-success/35 bg-success/12 px-2 py-1.5">
-        {replace.split("\n").map((line, i) => (
+        {replaceLines.map((line, i) => (
           <div key={`replace-${i}-${line.slice(0, 24)}`} className="text-success-foreground">
             <span className="mr-1 select-none font-semibold text-success-foreground">+</span>{line}
           </div>
@@ -48,9 +53,9 @@ function EditDiffView({ search, replace }: { search: string; replace: string }) 
       </div>
     </div>
   )
-}
+})
 
-function ProcessedEditsSummary({
+const ProcessedEditsSummary = memo(function ProcessedEditsSummary({
   edits,
   states,
   expandedItems,
@@ -158,9 +163,9 @@ function ProcessedEditsSummary({
       </div>
     </div>
   )
-}
+})
 
-function EditItemCardRow({
+const EditItemCardRow = memo(function EditItemCardRow({
   edit,
   index,
   state,
@@ -181,13 +186,13 @@ function EditItemCardRow({
   expanded: boolean
   anyBusy: boolean
   originalTextLabel: string
-  onToggleExpand: () => void
-  onApply: () => void
-  onEdit: () => void
-  onDismiss: () => void
-  onEditDraftChange: (value: string) => void
-  onSaveEdit: (value: string) => void
-  onCancelEdit: () => void
+  onToggleExpand: (index: number) => void
+  onApply: (index: number) => void
+  onEdit: (index: number) => void
+  onDismiss: (index: number) => void
+  onEditDraftChange: (index: number, value: string) => void
+  onSaveEdit: (index: number, value: string) => void
+  onCancelEdit: (index: number) => void
 }) {
   if (state.status === "dismissed") {
     return (
@@ -201,14 +206,14 @@ function EditItemCardRow({
     return (
       <div className={`rounded border px-2 py-1.5 ${isFailed ? "border-destructive/40 bg-destructive/10" : "border-success/40 bg-success/12"}`}>
         <div className="flex items-center justify-between gap-2">
-          <button type="button" onClick={onToggleExpand} className={`flex min-w-0 flex-1 items-center gap-1 text-left text-xs ${isFailed ? "text-destructive" : "text-success-foreground"}`}>
+          <button type="button" onClick={() => onToggleExpand(index)} className={`flex min-w-0 flex-1 items-center gap-1 text-left text-xs ${isFailed ? "text-destructive" : "text-success-foreground"}`}>
             {expanded ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />}
             <span className="min-w-0 truncate">{isFailed ? "!" : "✓"} {edit.filePath}</span>
             {state.result?.routedToDraft ? <span className="shrink-0 rounded border border-info/40 bg-info/10 px-1.5 py-0.5 text-[11px] text-info">已入草稿箱</span> : null}
             {state.result && !state.result.success ? <span className="shrink-0 text-destructive">({state.result.error})</span> : null}
           </button>
           {isFailed ? (
-            <button type="button" onClick={onApply} className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-xs text-foreground hover:bg-accent">
+            <button type="button" onClick={() => onApply(index)} className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-xs text-foreground hover:bg-accent">
               <RotateCcw className="h-3 w-3 shrink-0" />
               重试
             </button>
@@ -232,20 +237,20 @@ function EditItemCardRow({
         </div>
         <textarea
           value={state.editedReplace ?? edit.replace}
-          onChange={(e) => onEditDraftChange(e.target.value)}
+          onChange={(e) => onEditDraftChange(index, e.target.value)}
           className="w-full min-h-[80px] rounded border bg-background px-2 py-1.5 text-xs font-mono outline-none focus:border-ring"
         />
         <div className="mt-1 flex gap-1">
           <button
             type="button"
-            onClick={() => onSaveEdit(state.editedReplace ?? edit.replace)}
+            onClick={() => onSaveEdit(index, state.editedReplace ?? edit.replace)}
             className="min-h-6 rounded bg-primary px-2.5 py-0.5 text-xs text-primary-foreground hover:bg-primary/90"
           >
             确认
           </button>
           <button
             type="button"
-            onClick={onCancelEdit}
+            onClick={() => onCancelEdit(index)}
             className="min-h-6 rounded border px-2.5 py-0.5 text-xs text-muted-foreground hover:bg-accent"
           >
             取消
@@ -258,7 +263,7 @@ function EditItemCardRow({
   return (
     <div data-edit-index={index} className="rounded border bg-background p-2">
       <div className="flex items-center justify-between gap-2">
-        <button type="button" onClick={onToggleExpand} className="flex items-center gap-1 min-w-0 text-xs font-medium text-muted-foreground hover:text-foreground text-left">
+        <button type="button" onClick={() => onToggleExpand(index)} className="flex items-center gap-1 min-w-0 text-xs font-medium text-muted-foreground hover:text-foreground text-left">
           {expanded ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />}
           <span className="min-w-0 truncate">{edit.filePath}</span>
         </button>
@@ -267,7 +272,7 @@ function EditItemCardRow({
             type="button"
             disabled={anyBusy}
             aria-busy={isApplying}
-            onClick={onApply}
+            onClick={() => onApply(index)}
             className="inline-flex min-h-6 items-center gap-1 rounded border border-success/40 bg-success/15 px-2 py-0.5 text-xs font-medium text-success-foreground transition-colors duration-150 hover:bg-success/25 disabled:cursor-not-allowed disabled:opacity-50 shrink-0"
           >
             {isApplying ? <Loader2 className="h-3 w-3 animate-spin shrink-0" /> : null}
@@ -276,7 +281,7 @@ function EditItemCardRow({
           <button
             type="button"
             disabled={anyBusy}
-            onClick={onEdit}
+            onClick={() => onEdit(index)}
             aria-label="编辑"
             className="inline-flex min-h-6 min-w-6 items-center justify-center rounded border text-xs text-muted-foreground hover:bg-accent disabled:opacity-50 shrink-0"
           >
@@ -285,7 +290,7 @@ function EditItemCardRow({
           <button
             type="button"
             disabled={anyBusy}
-            onClick={onDismiss}
+            onClick={() => onDismiss(index)}
             aria-label="忽略"
             className="inline-flex min-h-6 min-w-6 items-center justify-center rounded border text-xs text-muted-foreground hover:text-destructive hover:bg-accent disabled:opacity-50 shrink-0"
           >
@@ -300,16 +305,20 @@ function EditItemCardRow({
       )}
     </div>
   )
-}
+})
 
-export function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: FileEditPreviewProps) {
+export const FileEditPreview = memo(function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: FileEditPreviewProps) {
   const { t } = useTranslation()
   const [itemStates, setItemStates] = useState<EditItemState[]>(
     () => edits.map(() => ({ status: applied ? "applied" : "pending" })),
   )
   const [expandedItems, setExpandedItems] = useState<Set<number>>(new Set())
   const applyingRef = useRef(false)
-  const effectiveItemStates = edits.map((_, index) => itemStates[index] ?? { status: applied ? "applied" : "pending" })
+  const fallbackItemState = applied ? DEFAULT_APPLIED_STATE : DEFAULT_PENDING_STATE
+  // 按每次渲染的实时 edits 派生状态（兼容调用方原地修改/稀疏数组），并用稳定常量维持子行 memo 命中。
+  const effectiveItemStates = edits.map((_, index) => itemStates[index] ?? fallbackItemState)
+  const effectiveItemStatesRef = useRef(effectiveItemStates)
+  effectiveItemStatesRef.current = effectiveItemStates
 
   useEffect(() => {
     setItemStates((prev) => {
@@ -322,18 +331,18 @@ export function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: 
     })
   }, [edits, applied])
 
-  const toggleExpand = (index: number) => {
+  const toggleExpand = useCallback((index: number) => {
     setExpandedItems((prev) => {
       const next = new Set(prev)
       if (next.has(index)) next.delete(index)
       else next.add(index)
       return next
     })
-  }
+  }, [])
 
   const handleApplyOne = useCallback(async (index: number) => {
     if (applyingRef.current) return
-    const state = effectiveItemStates[index]
+    const state = effectiveItemStatesRef.current[index]
     if (!state || state.status === "applying") return
     const edit = { ...edits[index] }
     if (state.editedReplace !== undefined) edit.replace = state.editedReplace
@@ -365,7 +374,11 @@ export function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: 
     } finally {
       applyingRef.current = false
     }
-  }, [edits, effectiveItemStates, onApply])
+  }, [edits, onApply])
+
+  const handleApplyOneClick = useCallback((index: number) => {
+    void handleApplyOne(index)
+  }, [handleApplyOne])
 
   const handleDismissOne = useCallback((index: number) => {
     setItemStates((prev) => {
@@ -385,6 +398,14 @@ export function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: 
     })
   }, [applied, edits])
 
+  const handleEditDraftChange = useCallback((index: number, value: string) => {
+    setItemStates((prev) => {
+      const next = [...prev]
+      next[index] = { ...next[index], editedReplace: value }
+      return next
+    })
+  }, [])
+
   const handleSaveEdit = useCallback((index: number, newReplace: string) => {
     setItemStates((prev) => {
       const next = [...prev]
@@ -393,12 +414,21 @@ export function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: 
     })
   }, [])
 
+  const handleCancelEdit = useCallback((index: number) => {
+    setItemStates((prev) => {
+      const next = [...prev]
+      next[index] = { ...next[index], status: "pending" }
+      return next
+    })
+  }, [])
+
   const handleApplyAll = useCallback(async () => {
     if (applyingRef.current) return
+    const latestStates = effectiveItemStatesRef.current
     const pendingEdits: { edit: FileEditAction; index: number }[] = []
     for (let i = 0; i < edits.length; i++) {
-      const state = effectiveItemStates[i]
-      if (state.status === "pending") {
+      const state = latestStates[i]
+      if (state?.status === "pending") {
         const edit = { ...edits[i] }
         if (state.editedReplace !== undefined) edit.replace = state.editedReplace
         pendingEdits.push({ edit, index: i })
@@ -410,7 +440,7 @@ export function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: 
     setItemStates((prev) => {
       const next = [...prev]
       pendingEdits.forEach((p) => {
-        next[p.index] = { ...(next[p.index] ?? effectiveItemStates[p.index]), status: "applying" }
+        next[p.index] = { ...(next[p.index] ?? latestStates[p.index]), status: "applying" }
       })
       return next
     })
@@ -421,7 +451,7 @@ export function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: 
         pendingEdits.forEach((p, ri) => {
           const result = editResults[ri]
           const failed = result ? !result.success : false
-          next[p.index] = { ...(next[p.index] ?? effectiveItemStates[p.index]), status: failed ? "failed" : "applied", result }
+          next[p.index] = { ...(next[p.index] ?? latestStates[p.index]), status: failed ? "failed" : "applied", result }
         })
         return next
       })
@@ -431,7 +461,7 @@ export function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: 
         const next = [...prev]
         pendingEdits.forEach((p) => {
           next[p.index] = {
-            ...(next[p.index] ?? effectiveItemStates[p.index]),
+            ...(next[p.index] ?? latestStates[p.index]),
             status: "failed",
             result: { filePath: p.edit.filePath, success: false, error: message },
           }
@@ -441,7 +471,7 @@ export function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: 
     } finally {
       applyingRef.current = false
     }
-  }, [edits, effectiveItemStates, onApply])
+  }, [edits, onApply])
 
   const handleUndoOne = useCallback(async (index: number, result: FileEditResult) => {
     if (!onUndo) return
@@ -467,6 +497,10 @@ export function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: 
     }
   }, [onUndo])
 
+  const handleUndoOneClick = useCallback((index: number, result: FileEditResult) => {
+    void handleUndoOne(index, result)
+  }, [handleUndoOne])
+
   const pendingCount = effectiveItemStates.filter((s) => s.status === "pending").length
   const anyBusy = effectiveItemStates.some((s) => s.status === "applying")
 
@@ -477,11 +511,13 @@ export function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: 
         states={effectiveItemStates}
         expandedItems={expandedItems}
         onToggleExpand={toggleExpand}
-        onRetry={(index) => void handleApplyOne(index)}
-        onUndo={onUndo ? (index, result) => void handleUndoOne(index, result) : undefined}
+        onRetry={handleApplyOneClick}
+        onUndo={onUndo ? handleUndoOneClick : undefined}
       />
     )
   }
+
+  const originalTextLabel = t("chat.originalText")
 
   return (
     <div className="mt-2 rounded-md border border-warning/40 bg-warning/12 p-3">
@@ -524,20 +560,14 @@ export function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: 
             state={effectiveItemStates[i]}
             expanded={expandedItems.has(i)}
             anyBusy={anyBusy}
-            originalTextLabel={t("chat.originalText")}
-            onToggleExpand={() => toggleExpand(i)}
-            onApply={() => void handleApplyOne(i)}
-            onEdit={() => handleEditOne(i)}
-            onDismiss={() => handleDismissOne(i)}
-            onEditDraftChange={(val) => {
-              setItemStates((prev) => {
-                const next = [...prev]
-                next[i] = { ...next[i], editedReplace: val }
-                return next
-              })
-            }}
-            onSaveEdit={(val) => handleSaveEdit(i, val)}
-            onCancelEdit={() => setItemStates((prev) => { const n = [...prev]; n[i] = { ...n[i], status: "pending" }; return n })}
+            originalTextLabel={originalTextLabel}
+            onToggleExpand={toggleExpand}
+            onApply={handleApplyOneClick}
+            onEdit={handleEditOne}
+            onDismiss={handleDismissOne}
+            onEditDraftChange={handleEditDraftChange}
+            onSaveEdit={handleSaveEdit}
+            onCancelEdit={handleCancelEdit}
           />
         ))}
       </div>
@@ -548,4 +578,4 @@ export function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: 
       </div>
     </div>
   )
-}
+})

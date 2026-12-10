@@ -347,3 +347,17 @@ describe("persistAppend 目录失败不假成功", () => {
     ).rejects.toThrow("mkdir denied")
   })
 })
+
+describe("TC-008: 账本解析基线缓存与外部篡改 fail-closed", () => {
+  it("连续增量追加命中基线缓存，外部篡改损坏行仍 fail-closed 报错", async () => {
+    const { deps, files } = memoryDeps()
+    await appendRunEventToStore(deps, PP, { ts: TS, kind: "generate", actor: "writer" })
+    const second = await appendRunEventToStore(deps, PP, { ts: TS, kind: "generate", actor: "writer" })
+    expect(second.events.map((e) => e.seq)).toEqual([0, 1])
+
+    // 模拟外部修改既有内容导致损坏，缓存不得掩盖损坏行
+    const filePath = runEventsPath(PP)
+    files.set(filePath, `${files.get(filePath) ?? ""}{broken-json\n`)
+    await expect(loadRunEventLedgerStore(deps, PP)).rejects.toThrow()
+  })
+})

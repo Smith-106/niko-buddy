@@ -273,14 +273,21 @@ async function resolveWorkflowExecutionSetup(
     toNumber(options.getFallbackParams?.().chapterNumber),
     Boolean(planBlueprint),
   )
-  if (planBlueprint && planChapterNumber !== undefined) {
-    try {
-      // source 缺省 "model"：本工具写入的永远是模型自拟文本，不得升格成用户确认。
-      await saveConfirmedPlan(options.projectPath, planChapterNumber, planBlueprint)
-    } catch (error) {
-      console.warn("[run-chapter-workflow] 计划持久化失败（非致命，不阻断生成）:", error)
-    }
-  }
+  const savePlanPromise =
+    planBlueprint && planChapterNumber !== undefined
+      ? // source 缺省 "model"：本工具写入的永远是模型自拟文本，不得升格成用户确认。
+        saveConfirmedPlan(options.projectPath, planChapterNumber, planBlueprint).catch((error) => {
+          console.warn("[run-chapter-workflow] 计划持久化失败（非致命，不阻断生成）:", error)
+        })
+      : Promise.resolve()
+  const workflowConfigPromise = options.projectPath
+    ? loadWorkflowConfig(options.projectPath).catch((err) => {
+        logger.warn("run-chapter-workflow", "loadWorkflowConfig failed, fallback null", {
+          error: toErrorMessage(err),
+        })
+        return null
+      })
+    : Promise.resolve(null)
   const effectiveChapterNumber =
     typeof rawChapterNumber === "number" ? rawChapterNumber : planChapterNumber
   // ISS-20260709-033: novelConfig 注入优先（getNovelConfig），缺省回退原惰性
@@ -288,9 +295,7 @@ async function resolveWorkflowExecutionSetup(
   const injectedNovelConfig = options.getNovelConfig
     ? options.getNovelConfig()
     : getWikiStorePort().getState().novelConfig
-  const workflowConfig = options.projectPath
-    ? await loadWorkflowConfig(options.projectPath).catch((err) => { logger.warn("run-chapter-workflow", "loadWorkflowConfig failed, fallback null", { error: toErrorMessage(err) }); return null })
-    : null
+  const [, workflowConfig] = await Promise.all([savePlanPromise, workflowConfigPromise])
   // DEBT-20261108-01 + W4-03：先应用项目级 .novel/workflow-config.json 覆写，
   // 再尊重显式 workflowMode（两者均缺省/standard 时原引用直通，P0 Consistency 不可关闭）。
   const novelConfig = resolveEffectiveWorkflowNovelConfig(

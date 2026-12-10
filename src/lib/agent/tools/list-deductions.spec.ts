@@ -31,7 +31,7 @@ describe("list-deductions（推演结果列表工具）", () => {
     ])
     const tool = createListDeductionsTool("/sim")
     const out = await tool.execute({})
-    expect(mocks.listDirectory).toHaveBeenCalledWith("/sim")
+    expect(mocks.listDirectory).toHaveBeenCalledWith("/sim", { maxDepth: 1 })
     expect(out).toBe("可用推演结果列表:\n1. case-a\n2. case-b")
   })
 

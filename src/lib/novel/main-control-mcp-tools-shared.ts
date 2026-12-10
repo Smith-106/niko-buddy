@@ -49,8 +49,8 @@ export const MAIN_CONTROL_MCP_WRITE_TOOL_NAMES = [
 
 export type MainControlMcpWriteToolName = (typeof MAIN_CONTROL_MCP_WRITE_TOOL_NAMES)[number]
 
-/** 单次只读门面返回文本上限（字符），超出时截断并附显式提示。 */
-export const MAX_MAIN_CONTROL_MCP_OUTPUT_CHARS = 12_000
+/** 单次只读门面返回文本上限（字符），对齐 Runner 10,000 上限并预留证据 ID 头，避免二次截断。 */
+export const MAX_MAIN_CONTROL_MCP_OUTPUT_CHARS = 9_600
 
 
 export const READ_ONLY_META = {
@@ -156,7 +156,7 @@ export interface MainControlMcpToolDeps {
   queryCanonEdges: (projectId: string, filter: CanonEdgeFilter) => Promise<CanonFact[]>
   loadAllSnapshots: (projectPath: string) => Promise<ChapterSnapshot[]>
   loadProjectionStatusLedger: (projectPath: string) => Promise<ProjectionStatusLedger | undefined>
-  /** 测试覆写：序列化输出字符上限（默认 12000，且始终不超过 12000）。 */
+  /** 测试覆写：序列化输出字符上限（默认 9600，且始终不超过 9600）。 */
   maxOutputChars?: number
 }
 
@@ -167,13 +167,13 @@ export function resolveOutputCap(raw?: number): number {
   return MAX_MAIN_CONTROL_MCP_OUTPUT_CHARS
 }
 
-/** 安全序列化只读门面结果，超过上限时截断并附显式说明。 */
+/** 安全序列化只读门面结果（紧凑 JSON 缩减 token 膨胀），超过上限时截断并附显式说明。 */
 export function formatMainControlMcpOutput(
   value: unknown,
   maxChars = MAX_MAIN_CONTROL_MCP_OUTPUT_CHARS,
 ): string {
   const cap = resolveOutputCap(maxChars)
-  const serialized = JSON.stringify(value, null, 2) ?? String(value)
+  const serialized = JSON.stringify(value) ?? String(value)
   if (serialized.length <= cap) {
     return serialized
   }
@@ -336,7 +336,7 @@ export interface MainControlMcpWriteToolDeps {
   ) => Promise<SubplotUpsertResult>
   /** 可选期望项目根路径（用于 Stage 2 路径边界守卫）。 */
   expectedProjectPath?: string
-  /** 测试覆写：序列化输出字符上限（默认 12000，且始终不超过 12000）。 */
+  /** 测试覆写：序列化输出字符上限（默认 9600，且始终不超过 9600）。 */
   maxOutputChars?: number
 }
 

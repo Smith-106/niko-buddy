@@ -74,8 +74,34 @@ interface ValidatedSubagentArgs {
   timeoutSecs: number
 }
 
+/** 零分配统计 Unicode 码点长度（跳过 UTF-16 代理对低位单元），避免 Array.from 产生大数组。 */
 function unicodeLength(text: string): number {
-  return Array.from(text).length
+  let count = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+    }
+    count += 1
+  }
+  return count
+}
+
+/** O(1) 短路检查 Unicode 码点长度是否超过上限（UTF-16 长度 <= 上限时必不超限）。 */
+function exceedsUnicodeLength(text: string, maxChars: number): boolean {
+  if (text.length <= maxChars) return false
+  let count = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+    }
+    count += 1
+    if (count > maxChars) return true
+  }
+  return false
 }
 
 function assertCompliancePermitted(): void {
@@ -102,7 +128,7 @@ function validateSubagentParams(params: Record<string, unknown>): ValidatedSubag
   if (!task) {
     throw new Error("task 参数不能为空")
   }
-  if (unicodeLength(task) > MAX_TASK_CHARS) {
+  if (exceedsUnicodeLength(task, MAX_TASK_CHARS)) {
     throw new Error(`task 参数过长：超过 ${MAX_TASK_CHARS} 字符上限`)
   }
 
@@ -132,7 +158,7 @@ function validateSubagentParams(params: Record<string, unknown>): ValidatedSubag
     }
     const trimmedContext = params.contextExcerpt.trim()
     if (trimmedContext) {
-      if (unicodeLength(trimmedContext) > MAX_CONTEXT_CHARS) {
+      if (exceedsUnicodeLength(trimmedContext, MAX_CONTEXT_CHARS)) {
         throw new Error(`contextExcerpt 参数过长：超过 ${MAX_CONTEXT_CHARS} 字符上限`)
       }
       contextExcerpt = trimmedContext

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type MutableRefObject } from "react"
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type MutableRefObject } from "react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
@@ -131,7 +131,13 @@ function useMainControlLocalState() {
   const [deepCopyNote, setDeepCopyNote] = useState<string | null>(null)
   const [deepGatesOpen, setDeepGatesOpen] = useState(false)
   // 章节页「生成本章草稿」交接的目标只预填，不自动执行（批次二·8）。
-  const [goal, setGoal] = useState(() => peekMainControlGoalHandoff() ?? "")
+  // 将 goal 文本输入状态隔离在子组件内，仅保留 ref + 同步回调，打字不重渲染步骤列表与拓扑图。
+  const goalInitRef = useRef<string | null>(null)
+  if (goalInitRef.current === null) {
+    goalInitRef.current = peekMainControlGoalHandoff() ?? ""
+  }
+  const goalRef = useRef<string>(goalInitRef.current)
+  const goalSyncRef = useRef<((value: string) => void) | null>(null)
   /**
    * 目标来源（结构化信号，RV-10 装配用；RV-12 的可识别性靠它）。
    *
@@ -139,18 +145,15 @@ function useMainControlLocalState() {
    * 交接；其余（含用户手输、回放回填）= user-input。绝不用文本正则推断意图。
    */
   const [goalSource, setGoalSource] = useState<"chapter-draft-handoff" | "user-input">(() =>
-    peekMainControlGoalHandoff() ? "chapter-draft-handoff" : "user-input",
+    goalRef.current ? "chapter-draft-handoff" : "user-input",
   )
   // RV-12：目标是从「上次运行快照」回填的（不是用户这次输入的）。
   const [goalFromReplay, setGoalFromReplay] = useState(false)
   // RV-12：以回填目标执行必须二次确认（误点「开始执行」= 重跑旧目标）。
   const [confirmReplayGoal, setConfirmReplayGoal] = useState(false)
-  // 目标最新值的 ref：回放 effect 是挂载时的一次性异步回调，不能靠闭包里的 goal 判断
-  // 「用户这会儿到底输了没有」（否则要么漏判、要么把 goal 塞进 deps 导致每敲一个字重读磁盘）。
-  const goalRef = useRef(goal)
   const applyGoal = useCallback((value: string) => {
     goalRef.current = value
-    setGoal(value)
+    goalSyncRef.current?.(value)
   }, [])
   const [steps, setSteps] = useState<MainControlStep[]>([])
   const stepsRef = useRef<MainControlStep[]>([])
@@ -167,10 +170,8 @@ function useMainControlLocalState() {
   const [tab, setTab] = useState<MainControlTab>(() => peekMainControlTabHandoff() ?? "run")
   // 管线动态：默认展开实况拓扑，开始运行自动展开，无需等磁盘轮询。
   const [motionOpen, setMotionOpen] = useState(true)
-  // 运行起点（已运行秒数展示用；10s 心跳 tick 驱动重渲染，无假进度条）。
+  // 运行起点（已运行秒数与卡住检测在顶部控制卡子组件内按 10s 心跳独立刷新，不重渲染步骤列表）。
   const [runStartAt, setRunStartAt] = useState<number | null>(null)
-  // 心跳 tick：运行时每 10 秒重渲染一次，用于卡住/超时提示（不碰主链计时）。
-  const [tick, setTick] = useState(0)
   const [trace, setTrace] = useState<TraceEntry[]>([])
   const [expanded, setExpanded] = useState<string[]>([])
   // 回放：上次运行的轨迹快照（读回端唯一真源，字段见 TraceReplay）。
@@ -195,7 +196,7 @@ function useMainControlLocalState() {
     deepSaveNote, setDeepSaveNote,
     deepCopyNote, setDeepCopyNote,
     deepGatesOpen, setDeepGatesOpen,
-    goal, goalRef, applyGoal,
+    goalRef, goalSyncRef, applyGoal,
     goalSource, setGoalSource,
     goalFromReplay, setGoalFromReplay,
     confirmReplayGoal, setConfirmReplayGoal,
@@ -209,7 +210,6 @@ function useMainControlLocalState() {
     tab, setTab,
     motionOpen, setMotionOpen,
     runStartAt, setRunStartAt,
-    tick, setTick,
     trace, setTrace,
     expanded, setExpanded,
     replay, setReplay,
@@ -222,7 +222,6 @@ type MainControlLocalState = ReturnType<typeof useMainControlLocalState>
 
 function useMainControlLifecycleSync(
   projectPath: string,
-  deepRunning: boolean,
   state: MainControlLocalState,
   abortRef: MutableRefObject<AbortController | null>,
   activeApprovalToolRef: MutableRefObject<string | null>,
@@ -238,8 +237,8 @@ function useMainControlLifecycleSync(
     setDeepCopyNote, setDeepGatesOpen, setDeepSaveNote, setDeepSavingDraft,
     setError, setExpanded, setExtraActivities, setGoalFromReplay, setGoalSource,
     setPlanBlueprintNotice, setReplay, setResult, setRunStartAt, setRunning,
-    setSnapshotIngestOpen, setSteps, setTick, setTrace,
-    stepsRef, resultRef, resultProjectPathRef, runGoalRef, running,
+    setSnapshotIngestOpen, setSteps, setTrace,
+    stepsRef, resultRef, resultProjectPathRef, runGoalRef,
   } = state
 
   useEffect(() => {
@@ -254,13 +253,6 @@ function useMainControlLifecycleSync(
     clearMainControlGoalHandoff()
     clearMainControlTabHandoff()
   }, [])
-
-  useEffect(() => {
-    // RV-13：深章也要心跳——跑几十分钟期间必须有「慢 vs 死了」的可观测判定。
-    if (!running && !deepRunning) return
-    const timer = setInterval(() => setTick((v) => v + 1), 10_000)
-    return () => clearInterval(timer)
-  }, [running, deepRunning, setTick])
 
   useEffect(() => {
     const switchedProject = prevProjectPathRef.current !== projectPath
@@ -318,27 +310,66 @@ function useMainControlLifecycleSync(
   ])
 }
 
+function computeHeartbeatMetrics(params: {
+  running: boolean
+  deepRunning: boolean
+  steps: MainControlStep[]
+  liveActivities: AgentActivityEvent[]
+  runStartAt: number | null
+  deepStartAt: number | null
+  t: TFunction
+}) {
+  const { running, deepRunning, steps, liveActivities, runStartAt, deepStartAt, t } = params
+  const now = Date.now()
+  const stuckStep = running
+    ? steps.find((s) => s.status === "running" && now - s.at > 90_000)
+    : undefined
+  const stuckSecs = stuckStep ? Math.floor((now - stuckStep.at) / 1000) : 0
+  let deepLastProgressAt: number | null = null
+  if (deepRunning) {
+    deepLastProgressAt = deepStartAt
+    for (const activity of liveActivities) {
+      if (deepLastProgressAt === null || activity.timestamp > deepLastProgressAt) {
+        deepLastProgressAt = activity.timestamp
+      }
+    }
+  }
+  const deepStuckSecs =
+    deepLastProgressAt !== null ? Math.max(Math.floor((now - deepLastProgressAt) / 1000), 0) : 0
+  const deepStuck = deepRunning && deepLastProgressAt !== null && deepStuckSecs > 90
+  const stuckLabel = stuckStep ? stuckStep.name : t("mainControl.deepChapterStepLabel")
+  const stuck = stuckStep !== undefined || deepStuck
+  const stuckSeconds = stuckStep ? stuckSecs : deepStuckSecs
+  const stuckTimeout = stuckSeconds >= 300
+  const activeStartAt = running ? runStartAt : deepRunning ? deepStartAt : null
+  const elapsedSecs = activeStartAt ? Math.max(Math.floor((now - activeStartAt) / 1000), 0) : 0
+  return {
+    stuckLabel,
+    stuck,
+    stuckSeconds,
+    stuckTimeout,
+    activeStartAt,
+    elapsedSecs,
+  }
+}
+
 function buildDisplayMetrics(params: {
   result: MainControlResult | null
   running: boolean
   replay: TraceReplay
   liveActivities: AgentActivityEvent[]
   steps: MainControlStep[]
-  deepRunning: boolean
-  deepStartAt: number | null
-  runStartAt: number | null
   error: string | null
   deepError: string | null
   cancelledAt: number | null
   deepCancelledAt: number | null
   deepChapterNumber: number | null | undefined
   currentChapterNumber: number | undefined
-  t: TFunction
 }) {
   const {
-    result, running, replay, liveActivities, steps, deepRunning, deepStartAt,
-    runStartAt, error, deepError, cancelledAt, deepCancelledAt,
-    deepChapterNumber, currentChapterNumber, t,
+    result, running, replay, liveActivities, steps,
+    error, deepError, cancelledAt, deepCancelledAt,
+    deepChapterNumber, currentChapterNumber,
   } = params
   // 回放快照（展示用）：本次运行一旦开始/已有结果，回放就完全不参与展示；运行中也不参与。
   const replaySnapshot = !result && !running && replay.status === "ready" ? replay.snapshot : null
@@ -395,31 +426,9 @@ function buildDisplayMetrics(params: {
         ? "text-warning-foreground"
         : "text-muted-foreground"
 
-  const stuckStep = running
-    ? steps.find((s) => s.status === "running" && Date.now() - s.at > 90_000)
-    : undefined
-  const stuckSecs = stuckStep ? Math.floor((Date.now() - stuckStep.at) / 1000) : 0
-  let deepLastProgressAt: number | null = null
-  if (deepRunning) {
-    deepLastProgressAt = deepStartAt
-    for (const activity of liveActivities) {
-      if (deepLastProgressAt === null || activity.timestamp > deepLastProgressAt) {
-        deepLastProgressAt = activity.timestamp
-      }
-    }
-  }
-  const deepStuckSecs =
-    deepLastProgressAt !== null ? Math.max(Math.floor((Date.now() - deepLastProgressAt) / 1000), 0) : 0
-  const deepStuck = deepRunning && deepLastProgressAt !== null && deepStuckSecs > 90
-  const stuckLabel = stuckStep ? stuckStep.name : t("mainControl.deepChapterStepLabel")
-  const stuck = stuckStep !== undefined || deepStuck
-  const stuckSeconds = stuckStep ? stuckSecs : deepStuckSecs
-  const stuckTimeout = stuckSeconds >= 300
   const hasPendingApproval = steps.some((s) => s.status === "approval_required")
   const runningStep = running ? [...steps].reverse().find((s) => s.status === "running") : undefined
   const doneCount = steps.filter((s) => s.status !== "running" && s.status !== "approval_required").length
-  const activeStartAt = running ? runStartAt : deepRunning ? deepStartAt : null
-  const elapsedSecs = activeStartAt ? Math.max(Math.floor((Date.now() - activeStartAt) / 1000), 0) : 0
 
   return {
     replaySnapshot,
@@ -430,15 +439,9 @@ function buildDisplayMetrics(params: {
     traceEmptyKey,
     replayVerdictKey,
     replayVerdictTone,
-    stuckLabel,
-    stuck,
-    stuckSeconds,
-    stuckTimeout,
     hasPendingApproval,
     runningStep,
     doneCount,
-    activeStartAt,
-    elapsedSecs,
     displayError: error ?? deepError,
     displayCancelledAt: cancelledAt ?? deepCancelledAt,
     displayDeepChapter: deepChapterNumber ?? currentChapterNumber,
@@ -482,10 +485,11 @@ function useMainControlActionsBundle(params: {
     [mountedRef, projectPathRef, store],
   )
 
-  const currentChapterNumber = useMemo(
-    () => parseChapterNumber(store.selectedFile?.split(/[\\/]/).pop() ?? "") ?? parseChapterNumber(local.goal),
-    [store.selectedFile, local.goal],
+  const resolveCurrentChapterNumber = useCallback(
+    () => parseChapterNumber(store.selectedFile?.split(/[\\/]/).pop() ?? "") ?? parseChapterNumber(local.goalRef.current),
+    [store.selectedFile, local.goalRef],
   )
+  const currentChapterNumber = resolveCurrentChapterNumber()
   const liveTrace = useMemo(() => buildTraceEntries(local.steps), [local.steps])
   const runActivities = useMemo(() => local.result?.activities ?? [], [local.result])
   const liveActivities = useMemo(
@@ -499,12 +503,18 @@ function useMainControlActionsBundle(params: {
   const runActions = useMainControlRunActions({
     abortRef, activeApprovalToolRef, aiWorkflowMode: store.aiWorkflowMode,
     applyGoal: local.applyGoal, bumpDataVersion: store.bumpDataVersion,
-    busyApprovalCallId: local.busyApprovalCallId, currentChapterNumber,
+    busyApprovalCallId: local.busyApprovalCallId,
+    get currentChapterNumber() {
+      return resolveCurrentChapterNumber()
+    },
     deepActivities: store.deepActivities, deepRunning: store.deepRunning,
     enableAntigravitySubagentTool: store.enableAntigravitySubagentTool,
     enableProjectLifecycleTools: store.enableProjectLifecycleTools,
     enableUserMcpTools: store.enableUserMcpTools, extraActivities: local.extraActivities,
-    goal: local.goal, goalFromReplay: local.goalFromReplay, goalRef: local.goalRef,
+    get goal() {
+      return local.goalRef.current
+    },
+    goalFromReplay: local.goalFromReplay, goalRef: local.goalRef,
     goalSource: local.goalSource, liveActivities, llmConfig: store.llmConfig, mountedRef,
     novelConfig: store.novelConfig, novelMode: store.novelMode, offlineMode: store.offlineMode,
     projectPath: store.projectPath, projectPathRef, result: local.result,
@@ -521,9 +531,16 @@ function useMainControlActionsBundle(params: {
 
   const deepActions = useMainControlDeepOutput({
     bumpDataVersion: store.bumpDataVersion, busyApprovalCallId: local.busyApprovalCallId,
-    currentChapterNumber, deepChapterNumber: store.deepChapterNumber, deepOutput: store.deepOutput,
+    get currentChapterNumber() {
+      return resolveCurrentChapterNumber()
+    },
+    deepChapterNumber: store.deepChapterNumber, deepOutput: store.deepOutput,
     deepRunning: store.deepRunning, deepSavedDraftId: store.deepSavedDraftId,
-    deepSavingDraft: local.deepSavingDraft, goal: local.goal, goalRef: local.goalRef,
+    deepSavingDraft: local.deepSavingDraft,
+    get goal() {
+      return local.goalRef.current
+    },
+    goalRef: local.goalRef,
     llmConfig: store.llmConfig, mountedRef, novelConfig: store.novelConfig,
     projectPath: store.projectPath, projectPathRef, running: local.running,
     setCancelledAt: local.setCancelledAt, setDeepCopyNote: local.setDeepCopyNote,
@@ -559,7 +576,6 @@ export function MainControlView(props: MainControlViewProps = {}) {
 
   useMainControlLifecycleSync(
     store.projectPath,
-    store.deepRunning,
     local,
     abortRef,
     activeApprovalToolRef,
@@ -571,15 +587,13 @@ export function MainControlView(props: MainControlViewProps = {}) {
     store, local, mountedRef, projectPathRef, activeApprovalToolRef, abortRef, t,
   })
 
-  void local.tick
   const metrics = buildDisplayMetrics({
     result: local.result, running: local.running, replay: local.replay,
     liveActivities: actions.liveActivities, steps: local.steps,
-    deepRunning: store.deepRunning, deepStartAt: store.deepStartAt,
-    runStartAt: local.runStartAt, error: local.error, deepError: store.deepError,
+    error: local.error, deepError: store.deepError,
     cancelledAt: local.cancelledAt, deepCancelledAt: store.deepCancelledAt,
     deepChapterNumber: store.deepChapterNumber,
-    currentChapterNumber: actions.currentChapterNumber, t,
+    currentChapterNumber: actions.currentChapterNumber,
   })
 
   return (
@@ -639,6 +653,7 @@ function MainControlPanelBody({
           store={store}
           local={local}
           metrics={metrics}
+          liveActivities={actions.liveActivities}
           liveTrace={actions.liveTrace}
           motionPanelId={motionPanelId}
           start={actions.start}
@@ -695,10 +710,203 @@ function MainControlPanelBody({
   )
 }
 
+/**
+ * 隔离目标输入与 10s 心跳 tick 的顶部控制卡：
+ * 打字与定时心跳仅重渲染此局部卡片，不触发下方步骤列表与管线动态拓扑重渲染。
+ */
+const MainControlRunControlsCard = memo(function MainControlRunControlsCard(props: {
+  goalRef: MutableRefObject<string>
+  goalSyncRef: MutableRefObject<((value: string) => void) | null>
+  goalSource: "chapter-draft-handoff" | "user-input"
+  goalFromReplay: boolean
+  confirmReplayGoal: boolean
+  setGoalSource: (src: "chapter-draft-handoff" | "user-input") => void
+  setGoalFromReplay: (v: boolean) => void
+  setConfirmReplayGoal: (v: boolean) => void
+  running: boolean
+  deepRunning: boolean
+  hasPendingApproval: boolean
+  busyApprovalCallId: string | null
+  novelMode: boolean
+  chapterTargetChars: number
+  runStartAt: number | null
+  deepStartAt: number | null
+  runningStep: MainControlStep | undefined
+  steps: MainControlStep[]
+  doneCount: number
+  liveActivities: AgentActivityEvent[]
+  displayError: string | null
+  planBlueprintNotice: PlanBlueprintNotice | null
+  displayCancelledAt: number | null
+  replay: TraceReplay
+  onStop: () => void
+  onStart: (options?: { confirmedReplayGoal?: boolean }) => Promise<void>
+  onStartDeep: () => Promise<void>
+  onOpenHeatmap: () => void
+  t: TFunction
+}) {
+  const {
+    goalRef, goalSyncRef, goalSource, goalFromReplay, confirmReplayGoal,
+    setGoalSource, setGoalFromReplay, setConfirmReplayGoal,
+    running, deepRunning, hasPendingApproval, busyApprovalCallId,
+    novelMode, chapterTargetChars, runStartAt, deepStartAt,
+    runningStep, steps, doneCount, liveActivities,
+    displayError, planBlueprintNotice, displayCancelledAt, replay,
+    onStop, onStart, onStartDeep, onOpenHeatmap, t,
+  } = props
+
+  const [goal, setGoal] = useState(() => goalRef.current)
+  // 心跳 tick 隔离在本卡片内：运行时每 10 秒局部刷新耗时与卡住/超时提示。
+  const [tick, setTick] = useState(0)
+
+  useEffect(() => {
+    setGoal(goalRef.current)
+    goalSyncRef.current = setGoal
+    return () => {
+      if (goalSyncRef.current === setGoal) {
+        goalSyncRef.current = null
+      }
+    }
+  }, [goalRef, goalSyncRef])
+
+  useEffect(() => {
+    // RV-13：深章也要心跳——跑几十分钟期间必须有「慢 vs 死了」的可观测判定。
+    if (!running && !deepRunning) return
+    const timer = setInterval(() => setTick((v) => v + 1), 10_000)
+    return () => clearInterval(timer)
+  }, [running, deepRunning])
+
+  const applyLocalGoal = useCallback(
+    (value: string) => {
+      goalRef.current = value
+      setGoal(value)
+    },
+    [goalRef],
+  )
+
+  const handleSetGoalSource = useCallback(
+    (src: "chapter-draft-handoff" | "user-input") => {
+      if (src !== goalSource) setGoalSource(src)
+    },
+    [goalSource, setGoalSource],
+  )
+
+  const handleSetGoalFromReplay = useCallback(
+    (v: boolean) => {
+      if (v !== goalFromReplay) setGoalFromReplay(v)
+    },
+    [goalFromReplay, setGoalFromReplay],
+  )
+
+  const handleSetConfirmReplayGoal = useCallback(
+    (v: boolean) => {
+      if (v !== confirmReplayGoal) setConfirmReplayGoal(v)
+    },
+    [confirmReplayGoal, setConfirmReplayGoal],
+  )
+
+  void tick
+  const heartbeat = computeHeartbeatMetrics({
+    running,
+    deepRunning,
+    steps,
+    liveActivities,
+    runStartAt,
+    deepStartAt,
+    t,
+  })
+
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border p-2">
+      <MainControlGoalEditor
+        goal={goal}
+        goalFromReplay={goalFromReplay}
+        confirmReplayGoal={confirmReplayGoal}
+        applyGoal={applyLocalGoal}
+        setGoalSource={handleSetGoalSource}
+        setGoalFromReplay={handleSetGoalFromReplay}
+        setConfirmReplayGoal={handleSetConfirmReplayGoal}
+        onConfirmReplay={() => void onStart({ confirmedReplayGoal: true })}
+        t={t}
+      />
+      <MainControlActionBar
+        running={running}
+        deepRunning={deepRunning}
+        hasPendingApproval={hasPendingApproval}
+        busyApprovalCallId={busyApprovalCallId}
+        goal={goal}
+        novelMode={novelMode}
+        chapterTargetChars={chapterTargetChars}
+        activeStartAt={heartbeat.activeStartAt}
+        elapsedSecs={heartbeat.elapsedSecs}
+        runningStep={runningStep}
+        steps={steps}
+        doneCount={doneCount}
+        onStop={onStop}
+        onStart={() => void onStart()}
+        onStartDeep={() => void onStartDeep()}
+        onOpenHeatmap={onOpenHeatmap}
+        t={t}
+      />
+      <MainControlStatusNotices
+        displayError={displayError}
+        planBlueprintNotice={planBlueprintNotice}
+        running={running}
+        deepRunning={deepRunning}
+        displayCancelledAt={displayCancelledAt}
+        stuck={heartbeat.stuck}
+        stuckTimeout={heartbeat.stuckTimeout}
+        stuckLabel={heartbeat.stuckLabel}
+        stuckSeconds={heartbeat.stuckSeconds}
+        replay={replay}
+        t={t}
+      />
+    </div>
+  )
+})
+
+const MainControlMotionCard = memo(function MainControlMotionCard({
+  motionOpen,
+  motionPanelId,
+  projectPath,
+  traceEntries,
+  onToggleMotion,
+  t,
+}: {
+  motionOpen: boolean
+  motionPanelId: string
+  projectPath: string
+  traceEntries: TraceEntry[] | undefined
+  onToggleMotion: () => void
+  t: TFunction
+}) {
+  return (
+    <div className="rounded-lg border p-2" data-testid="main-control-motion">
+      <button
+        type="button"
+        onClick={onToggleMotion}
+        data-testid="main-control-motion-toggle"
+        aria-expanded={motionOpen}
+        aria-controls={motionPanelId}
+        className="flex w-full items-center gap-2 text-left text-xs font-semibold"
+      >
+        <span>{motionOpen ? "▾" : "▸"}</span>
+        {t("mainControl.motionTitle")}
+      </button>
+      {motionOpen && projectPath ? (
+        <div id={motionPanelId} role="region" aria-label={t("mainControl.motionTitle")} className="mt-2">
+          <PipelineMotionView projectPath={projectPath} embedded traceEntries={traceEntries} />
+        </div>
+      ) : null}
+    </div>
+  )
+})
+
 function MainControlRunTabSection(props: {
   store: ReturnType<typeof useMainControlStoreBindings>
   local: MainControlLocalState
   metrics: MainControlMetrics
+  liveActivities: AgentActivityEvent[]
   liveTrace: TraceEntry[]
   motionPanelId: string
   start: (options?: { confirmedReplayGoal?: boolean }) => Promise<void>
@@ -709,57 +917,65 @@ function MainControlRunTabSection(props: {
   t: TFunction
 }) {
   const {
-    store, local, metrics, liveTrace, motionPanelId,
+    store, local, metrics, liveActivities, liveTrace, motionPanelId,
     start, stop, startDeepChapter, handleApproveStep, handleRejectStep, t,
   } = props
-  const activeTrace = (local.steps.length > 0 ? liveTrace : local.trace)
+  const activeTrace = useMemo(
+    () => (local.steps.length > 0 ? liveTrace : local.trace),
+    [local.steps.length, liveTrace, local.trace],
+  )
+  const motionTraceEntries = activeTrace.length > 0 ? activeTrace : undefined
+
+  const canApprove = Boolean(local.result?.approveToolCall && !local.running)
+  const canReject = Boolean(local.result?.rejectToolCall && !local.running)
+  const onApproveStepStable = useCallback(
+    (callId: string) => {
+      void handleApproveStep(callId)
+    },
+    [handleApproveStep],
+  )
+  const { setActiveView } = store
+  const { setMotionOpen } = local
+  const handleOpenHeatmap = useCallback(() => {
+    setActiveView("moduleHeatmap")
+  }, [setActiveView])
+  const handleToggleMotion = useCallback(() => {
+    setMotionOpen((v) => !v)
+  }, [setMotionOpen])
+
   return (
     <>
-      <div className="flex flex-col gap-2 rounded-lg border p-2">
-        <MainControlGoalEditor
-          goal={local.goal}
-          goalFromReplay={local.goalFromReplay}
-          confirmReplayGoal={local.confirmReplayGoal}
-          applyGoal={local.applyGoal}
-          setGoalSource={local.setGoalSource}
-          setGoalFromReplay={local.setGoalFromReplay}
-          setConfirmReplayGoal={local.setConfirmReplayGoal}
-          onConfirmReplay={() => void start({ confirmedReplayGoal: true })}
-          t={t}
-        />
-        <MainControlActionBar
-          running={local.running}
-          deepRunning={store.deepRunning}
-          hasPendingApproval={metrics.hasPendingApproval}
-          busyApprovalCallId={local.busyApprovalCallId}
-          goal={local.goal}
-          novelMode={store.novelMode}
-          chapterTargetChars={store.novelConfig.chapterTargetChars}
-          activeStartAt={metrics.activeStartAt}
-          elapsedSecs={metrics.elapsedSecs}
-          runningStep={metrics.runningStep}
-          steps={local.steps}
-          doneCount={metrics.doneCount}
-          onStop={stop}
-          onStart={() => void start()}
-          onStartDeep={() => void startDeepChapter()}
-          onOpenHeatmap={() => store.setActiveView("moduleHeatmap")}
-          t={t}
-        />
-        <MainControlStatusNotices
-          displayError={metrics.displayError}
-          planBlueprintNotice={local.planBlueprintNotice}
-          running={local.running}
-          deepRunning={store.deepRunning}
-          displayCancelledAt={metrics.displayCancelledAt}
-          stuck={metrics.stuck}
-          stuckTimeout={metrics.stuckTimeout}
-          stuckLabel={metrics.stuckLabel}
-          stuckSeconds={metrics.stuckSeconds}
-          replay={local.replay}
-          t={t}
-        />
-      </div>
+      <MainControlRunControlsCard
+        goalRef={local.goalRef}
+        goalSyncRef={local.goalSyncRef}
+        goalSource={local.goalSource}
+        goalFromReplay={local.goalFromReplay}
+        confirmReplayGoal={local.confirmReplayGoal}
+        setGoalSource={local.setGoalSource}
+        setGoalFromReplay={local.setGoalFromReplay}
+        setConfirmReplayGoal={local.setConfirmReplayGoal}
+        running={local.running}
+        deepRunning={store.deepRunning}
+        hasPendingApproval={metrics.hasPendingApproval}
+        busyApprovalCallId={local.busyApprovalCallId}
+        novelMode={store.novelMode}
+        chapterTargetChars={store.novelConfig.chapterTargetChars}
+        runStartAt={local.runStartAt}
+        deepStartAt={store.deepStartAt}
+        runningStep={metrics.runningStep}
+        steps={local.steps}
+        doneCount={metrics.doneCount}
+        liveActivities={liveActivities}
+        displayError={metrics.displayError}
+        planBlueprintNotice={local.planBlueprintNotice}
+        displayCancelledAt={metrics.displayCancelledAt}
+        replay={local.replay}
+        onStop={stop}
+        onStart={start}
+        onStartDeep={startDeepChapter}
+        onOpenHeatmap={handleOpenHeatmap}
+        t={t}
+      />
       <MainControlOptInToggles
         disabled={local.running || store.deepRunning}
         enableProjectLifecycleTools={store.enableProjectLifecycleTools}
@@ -774,27 +990,17 @@ function MainControlRunTabSection(props: {
       <MainControlStepsBlock
         steps={local.steps}
         busyApprovalCallId={local.busyApprovalCallId}
-        onApproveStep={local.result?.approveToolCall && !local.running ? (callId) => void handleApproveStep(callId) : undefined}
-        onRejectStep={local.result?.rejectToolCall && !local.running ? handleRejectStep : undefined}
+        onApproveStep={canApprove ? onApproveStepStable : undefined}
+        onRejectStep={canReject ? handleRejectStep : undefined}
       />
-      <div className="rounded-lg border p-2" data-testid="main-control-motion">
-        <button
-          type="button"
-          onClick={() => local.setMotionOpen((v) => !v)}
-          data-testid="main-control-motion-toggle"
-          aria-expanded={local.motionOpen}
-          aria-controls={motionPanelId}
-          className="flex w-full items-center gap-2 text-left text-xs font-semibold"
-        >
-          <span>{local.motionOpen ? "▾" : "▸"}</span>
-          {t("mainControl.motionTitle")}
-        </button>
-        {local.motionOpen && store.projectPath ? (
-          <div id={motionPanelId} role="region" aria-label={t("mainControl.motionTitle")} className="mt-2">
-            <PipelineMotionView projectPath={store.projectPath} embedded traceEntries={activeTrace.length > 0 ? activeTrace : undefined} />
-          </div>
-        ) : null}
-      </div>
+      <MainControlMotionCard
+        motionOpen={local.motionOpen}
+        motionPanelId={motionPanelId}
+        projectPath={store.projectPath}
+        traceEntries={motionTraceEntries}
+        onToggleMotion={handleToggleMotion}
+        t={t}
+      />
     </>
   )
 }

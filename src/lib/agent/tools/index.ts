@@ -1,6 +1,12 @@
 import type { ToolRegistry } from "../registry"
 import type { AgentActivityEvent, AgentToolEvent, Tool } from "../types"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
+import { readFile } from "@/commands/fs"
+import {
+  attachRunDirectoryCache,
+  createRunDirectoryCache,
+  type RunDirectoryCache,
+} from "./read-markdown-resource"
 import { createReadChapterTool } from "./read-chapter"
 import { createReadOutlineTool } from "./read-outline"
 import { createReadMemoryTool } from "./read-memory"
@@ -95,6 +101,72 @@ export interface ToolFactoryOptions {
   readTextFile?: (path: string) => Promise<string>
 }
 
+function withWriteDirectoryCacheInvalidation(tool: Tool, dirCache: RunDirectoryCache): Tool {
+  return {
+    ...tool,
+    execute: async (params, signal, context) => {
+      dirCache.invalidate()
+      try {
+        return await tool.execute(params, signal, context)
+      } finally {
+        dirCache.invalidate()
+      }
+    },
+  }
+}
+
+function registerVirtualContextTools(
+  registry: ToolRegistry,
+  options: ToolFactoryOptions,
+  shouldRegister: (name: string) => boolean,
+): void {
+  const vtc = options.virtualToolContext
+  if (!vtc) return
+  if (shouldRegister("route_task")) registry.register(createRouteTaskTool(vtc.userMessage))
+  if (vtc.taskRoute && shouldRegister("load_context")) {
+    const explicitMaxContextSize =
+      vtc.maxContextSize
+      ?? options.maxContextSize
+      ?? options.llmConfig?.maxContextSize
+    const rawBudget = vtc.tokenBudget
+      ?? (explicitMaxContextSize !== undefined
+        ? resolveContextPackTokenBudget({ maxContextSize: explicitMaxContextSize })
+        : 6000)
+    const tokenBudget = Number.isFinite(rawBudget) && rawBudget > 0
+      ? Math.min(rawBudget, 8000)
+      : 6000
+    const resolvedNovelConfig = vtc.novelConfig ?? options.novelConfig
+    const resolvedNovelMode = vtc.novelMode ?? options.novelMode
+    const explicitBuildContextOptions = vtc.buildContextOptions ?? options.buildContextOptions
+    const mergedBuildContextOptions: BuildContextOptions | undefined =
+      explicitBuildContextOptions || resolvedNovelConfig || resolvedNovelMode !== undefined
+        ? {
+            ...(options.llmConfig ? { llmConfig: options.llmConfig } : {}),
+            ...(resolvedNovelConfig ? { novelConfig: resolvedNovelConfig } : {}),
+            ...(resolvedNovelMode !== undefined ? { novelMode: resolvedNovelMode } : {}),
+            ...explicitBuildContextOptions,
+          }
+        : undefined
+    const loadContextOptions: LoadContextToolOptions = {
+      tokenBudget,
+      ...(mergedBuildContextOptions ? { buildContextOptions: mergedBuildContextOptions } : {}),
+      ...(resolvedNovelConfig ? { novelConfig: resolvedNovelConfig } : {}),
+    }
+    registry.register(
+      createLoadContextTool(vtc.projectPath, vtc.userMessage, vtc.taskRoute, loadContextOptions),
+    )
+  }
+  if (vtc.contextPack && shouldRegister("trim_context")) {
+    const tokenBudget = vtc.tokenBudget
+      ?? resolveContextPackTokenBudget({
+        maxContextSize: vtc.maxContextSize
+          ?? options.maxContextSize
+          ?? options.llmConfig?.maxContextSize,
+      })
+    registry.register(createTrimContextTool(vtc.contextPack, tokenBudget))
+  }
+}
+
 export function registerAllBuiltInTools(registry: ToolRegistry, options: ToolFactoryOptions): void {
   const chaptersDir = `${options.wikiPath}/chapters`
   const memoryDir = `${options.wikiPath}/memory`
@@ -105,34 +177,61 @@ export function registerAllBuiltInTools(registry: ToolRegistry, options: ToolFac
   const shouldRegister = (name: string) =>
     !disabledTools.has(name) && (!enabledToolNames || enabledToolNames.has(name))
 
-  if (shouldRegister("read_chapter")) registry.register(createReadChapterTool(chaptersDir, options.readTextFile))
-  if (shouldRegister("read_outline")) registry.register(createReadOutlineTool(outlinesDir, options.readTextFile))
-  if (shouldRegister("read_memory")) registry.register(createReadMemoryTool(memoryDir, options.readTextFile))
-  if (shouldRegister("read_deduction")) registry.register(createReadDeductionTool(simDir, options.readTextFile))
+  // 单次运行级目录缓存：跨 read_* / list_* / search_chapters 共享，任意写入工具触发后立即失效。
+  const dirCache = createRunDirectoryCache()
+  const runReadTextFile = attachRunDirectoryCache(
+    options.readTextFile ?? readFile,
+    dirCache,
+    options.readTextFile === undefined,
+  )
+
+  if (shouldRegister("read_chapter")) registry.register(createReadChapterTool(chaptersDir, runReadTextFile))
+  if (shouldRegister("read_outline")) registry.register(createReadOutlineTool(outlinesDir, runReadTextFile))
+  if (shouldRegister("read_memory")) registry.register(createReadMemoryTool(memoryDir, runReadTextFile))
+  if (shouldRegister("read_deduction")) registry.register(createReadDeductionTool(simDir, runReadTextFile))
   if (shouldRegister("read_chat_history")) registry.register(createReadChatHistoryTool(options.getChatConversations()))
   if (shouldRegister("read_outline_history")) registry.register(createReadOutlineHistoryTool(options.getOutlineConversations()))
-  if (shouldRegister("search_chapters")) registry.register(createSearchChaptersTool(chaptersDir, options.readTextFile))
-  if (shouldRegister("list_chapters")) registry.register(createListChaptersTool(chaptersDir))
+  if (shouldRegister("search_chapters")) registry.register(createSearchChaptersTool(chaptersDir, runReadTextFile))
+  if (shouldRegister("list_chapters")) registry.register(createListChaptersTool(chaptersDir, dirCache.listDirectory))
   if (shouldRegister("list_outlines")) {
     registry.register(
       createListOutlinesTool(outlinesDir, {
-        readTextFile: options.readTextFile,
+        readTextFile: runReadTextFile,
         getDefaultChapterNumber: () => options.virtualToolContext?.taskRoute?.chapterNumber,
       }),
     )
   }
-  if (shouldRegister("list_memories")) registry.register(createListMemoriesTool(memoryDir))
-  if (shouldRegister("list_deductions")) registry.register(createListDeductionsTool(simDir))
+  if (shouldRegister("list_memories")) registry.register(createListMemoriesTool(memoryDir, dirCache.listDirectory))
+  if (shouldRegister("list_deductions")) registry.register(createListDeductionsTool(simDir, dirCache.listDirectory))
   if (shouldRegister("write_chapter")) {
-    registry.register(createWriteChapterTool(chaptersDir, {
-      draftMode: options.draftMode,
-      projectPath: options.projectPath,
-      sourceConversationId: options.sourceConversationId,
-      sourceMessageId: options.sourceMessageId,
-    }))
+    registry.register(
+      withWriteDirectoryCacheInvalidation(
+        createWriteChapterTool(chaptersDir, {
+          draftMode: options.draftMode,
+          projectPath: options.projectPath,
+          sourceConversationId: options.sourceConversationId,
+          sourceMessageId: options.sourceMessageId,
+        }),
+        dirCache,
+      ),
+    )
   }
-  if (shouldRegister("write_outline_node")) registry.register(createWriteOutlineNodeTool(outlinesDir, { projectPath: options.projectPath }))
-  if (shouldRegister("write_memory")) registry.register(createWriteMemoryTool(memoryDir, { projectPath: options.projectPath }))
+  if (shouldRegister("write_outline_node")) {
+    registry.register(
+      withWriteDirectoryCacheInvalidation(
+        createWriteOutlineNodeTool(outlinesDir, { projectPath: options.projectPath }),
+        dirCache,
+      ),
+    )
+  }
+  if (shouldRegister("write_memory")) {
+    registry.register(
+      withWriteDirectoryCacheInvalidation(
+        createWriteMemoryTool(memoryDir, { projectPath: options.projectPath }),
+        dirCache,
+      ),
+    )
+  }
   if (shouldRegister("apply_skill")) registry.register(createApplySkillTool(options.getSkillConfig, options.getUserSkills))
   if (shouldRegister("web_search")) registry.register(createWebSearchTool(options.getSearchApiConfig))
   if (shouldRegister("read_web_page")) registry.register(createReadWebPageTool())
@@ -144,27 +243,31 @@ export function registerAllBuiltInTools(registry: ToolRegistry, options: ToolFac
     options.aiWorkflowMode &&
     options.runDeepChapterGeneration
   ) {
-    registry.register(createRunChapterWorkflowTool({
-      projectPath: options.projectPath,
-      llmConfig: options.chapterWritingLlmConfig || options.llmConfig!,
-      aiWorkflowMode: options.aiWorkflowMode,
-      runDeepChapterGeneration: options.runDeepChapterGeneration,
-      draftMode: options.draftMode,
-      sourceConversationId:
-        !options.sourceConversationId || options.sourceConversationId === "main-control:write_chapter"
-          ? "main-control:run_chapter_workflow"
-          : options.sourceConversationId,
-      sourceMessageId: options.sourceMessageId,
-      writeDraft: options.writeDraft,
-      onToolEvent: options.onToolEvent,
-      onActivityEvent: options.onActivityEvent,
-      stageJournal: options.stageJournal,
-      getPlanBlueprint: options.getPlanBlueprint,
-      getFallbackParams: options.getFallbackParams,
-      getSelectedSkillsPrompt: options.getSelectedSkillsPrompt,
-      ...(options.novelConfig ? { getNovelConfig: () => options.novelConfig! } : {}),
-    }))
-
+    registry.register(
+      withWriteDirectoryCacheInvalidation(
+        createRunChapterWorkflowTool({
+          projectPath: options.projectPath,
+          llmConfig: options.chapterWritingLlmConfig || options.llmConfig!,
+          aiWorkflowMode: options.aiWorkflowMode,
+          runDeepChapterGeneration: options.runDeepChapterGeneration,
+          draftMode: options.draftMode,
+          sourceConversationId:
+            !options.sourceConversationId || options.sourceConversationId === "main-control:write_chapter"
+              ? "main-control:run_chapter_workflow"
+              : options.sourceConversationId,
+          sourceMessageId: options.sourceMessageId,
+          writeDraft: options.writeDraft,
+          onToolEvent: options.onToolEvent,
+          onActivityEvent: options.onActivityEvent,
+          stageJournal: options.stageJournal,
+          getPlanBlueprint: options.getPlanBlueprint,
+          getFallbackParams: options.getFallbackParams,
+          getSelectedSkillsPrompt: options.getSelectedSkillsPrompt,
+          ...(options.novelConfig ? { getNovelConfig: () => options.novelConfig! } : {}),
+        }),
+        dirCache,
+      ),
+    )
   }
 
   if (options.qualityIteration) {
@@ -176,53 +279,13 @@ export function registerAllBuiltInTools(registry: ToolRegistry, options: ToolFac
     }
   }
   for (const tool of options.mcpTools ?? []) {
-    if (shouldRegister(tool.name)) registry.register(tool)
+    if (!shouldRegister(tool.name)) continue
+    registry.register(
+      tool.category === "write" || tool.name.startsWith("write_")
+        ? withWriteDirectoryCacheInvalidation(tool, dirCache)
+        : tool,
+    )
   }
 
-  if (options.virtualToolContext) {
-    const vtc = options.virtualToolContext
-    if (shouldRegister("route_task")) registry.register(createRouteTaskTool(vtc.userMessage))
-    if (vtc.taskRoute && shouldRegister("load_context")) {
-      const explicitMaxContextSize =
-        vtc.maxContextSize
-        ?? options.maxContextSize
-        ?? options.llmConfig?.maxContextSize
-      const rawBudget = vtc.tokenBudget
-        ?? (explicitMaxContextSize !== undefined
-          ? resolveContextPackTokenBudget({ maxContextSize: explicitMaxContextSize })
-          : 6000)
-      const tokenBudget = Number.isFinite(rawBudget) && rawBudget > 0
-        ? Math.min(rawBudget, 8000)
-        : 6000
-      const resolvedNovelConfig = vtc.novelConfig ?? options.novelConfig
-      const resolvedNovelMode = vtc.novelMode ?? options.novelMode
-      const explicitBuildContextOptions = vtc.buildContextOptions ?? options.buildContextOptions
-      const mergedBuildContextOptions: BuildContextOptions | undefined =
-        explicitBuildContextOptions || resolvedNovelConfig || resolvedNovelMode !== undefined
-          ? {
-              ...(options.llmConfig ? { llmConfig: options.llmConfig } : {}),
-              ...(resolvedNovelConfig ? { novelConfig: resolvedNovelConfig } : {}),
-              ...(resolvedNovelMode !== undefined ? { novelMode: resolvedNovelMode } : {}),
-              ...explicitBuildContextOptions,
-            }
-          : undefined
-      const loadContextOptions: LoadContextToolOptions = {
-        tokenBudget,
-        ...(mergedBuildContextOptions ? { buildContextOptions: mergedBuildContextOptions } : {}),
-        ...(resolvedNovelConfig ? { novelConfig: resolvedNovelConfig } : {}),
-      }
-      registry.register(
-        createLoadContextTool(vtc.projectPath, vtc.userMessage, vtc.taskRoute, loadContextOptions),
-      )
-    }
-    if (vtc.contextPack && shouldRegister("trim_context")) {
-      const tokenBudget = vtc.tokenBudget
-        ?? resolveContextPackTokenBudget({
-          maxContextSize: vtc.maxContextSize
-            ?? options.maxContextSize
-            ?? options.llmConfig?.maxContextSize,
-        })
-      registry.register(createTrimContextTool(vtc.contextPack, tokenBudget))
-    }
-  }
+  registerVirtualContextTools(registry, options, shouldRegister)
 }

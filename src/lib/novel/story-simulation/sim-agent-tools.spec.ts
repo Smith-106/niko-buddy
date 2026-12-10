@@ -490,4 +490,27 @@ describe("roundPlans 轮次", () => {
     const lastEvent = blackboard.events[blackboard.events.length - 1]
     expect(lastEvent.round).toBe(5)
   })
+
+  it("TC-008: recall 限幅到 [1, 50] 且 observe 尾扫按原时序返回本轮事件", async () => {
+    const { agentA, blackboard } = setupTwoAgents()
+    blackboard.roundPlans.push({ round: 2, nodeIndex: 0, strategy: "all-agents", turns: [] })
+    for (let i = 0; i < 60; i += 1) {
+      const round = i < 55 ? 1 : 2
+      recordBlackboardEvent(
+        blackboard,
+        makeTimelineEvent(`ev_${i}`, round, "b", "乙", ["a", "b"], `事件_${i}`),
+      )
+    }
+    const registry = createSimAgentTools(agentA, blackboard)
+    const recallRes = await registry.get("recall")!.execute({ limit: 999 })
+    expect(recallRes.split("\n")).toHaveLength(50)
+    const minRecallRes = await registry.get("recall")!.execute({ limit: 0 })
+    expect(minRecallRes.split("\n")).toHaveLength(1)
+
+    const observeRes = await registry.get("observe")!.execute({})
+    const lines = observeRes.split("\n")
+    expect(lines).toHaveLength(5)
+    expect(lines[0]).toContain("事件_55")
+    expect(lines[4]).toContain("事件_59")
+  })
 })

@@ -1,6 +1,5 @@
 import type { Tool } from "../types"
 import { readFile, writeFileAtomic, fileExists, createDirectory } from "@/commands/fs"
-import { writeDraft } from "@/lib/novel"
 import {
   hasUnsafeEncodedPathTokens,
   isAbsolutePath,
@@ -8,7 +7,7 @@ import {
   normalizeLexicalPath,
   normalizePath,
 } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 
 const WINDOWS_RESERVED_DEVICE_RE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i
@@ -82,6 +81,7 @@ export function createWriteChapterTool(chaptersDir: string, options: WriteChapte
 
       if (draftMode && projectPath) {
         try {
+          const { writeDraft } = await import("@/lib/novel/chapter")
           const draft = await writeDraft(projectPath, displayName, content, {
             sourceConversationId,
             sourceMessageId,
@@ -99,7 +99,13 @@ export function createWriteChapterTool(chaptersDir: string, options: WriteChapte
           await createDirectory(dir)
         }
         await writeFileAtomic(path, content)
-        await syncWikiFtsAfterWrite(projectPath, [path])
+        // FTS 同步与回读校验并行启动且不阻塞返回，保留其内部失败队列与遥测语义。
+        void syncWikiFtsAfterWrite(projectPath, [path]).catch((err) => {
+          logger.warn("AgentTools/write_chapter", "background syncWikiFtsAfterWrite failed", {
+            path,
+            error: toErrorMessage(err),
+          })
+        })
         const verified = await readFile(path)
         if (verified !== content) {
           return `已写入章节「${displayName}」，警告：写入后读回验证失败，请手动检查文件内容。`
