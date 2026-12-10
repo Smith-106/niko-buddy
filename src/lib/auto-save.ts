@@ -32,6 +32,7 @@ let lastObservedReviewItems: readonly unknown[] | null = null
 let lastSavedReviewFingerprint: string | null = null
 let lastSavedChatFingerprint: string | null = null
 let pendingChatFingerprint: string | null = null
+let autoSaveEpoch = 0
 
 function hashText(input: string): string {
   let h = 0x811c9dc5
@@ -85,10 +86,48 @@ function computeChatFingerprint(
 }
 
 function resetAutoSaveFingerprints(): void {
+  autoSaveEpoch += 1
   lastObservedReviewItems = null
   lastSavedReviewFingerprint = null
   lastSavedChatFingerprint = null
   pendingChatFingerprint = null
+}
+
+function runStreamingCheckpoint(getProjectPath: () => string | undefined): void {
+  if (autoSaveSuspendedDepth > 0) return
+  const currentProjectPath = getProjectPath()
+  if (!currentProjectPath || !isTauri()) return
+  const currentChat = getChatStorePort().getState()
+  if (Object.keys(currentChat.streamingContents).length === 0) {
+    clearStreamingCheckpoint()
+    return
+  }
+  const checkpointFingerprint = computeChatFingerprint(
+    currentProjectPath,
+    currentChat.conversations,
+    currentChat.messages,
+    currentChat.maxHistoryMessages,
+  )
+  // 流式文本尚未提交到 messages 时跳过无效落盘，避免每 10s 重复重写磁盘。
+  if (checkpointFingerprint === lastSavedChatFingerprint) return
+  const saveEpoch = autoSaveEpoch
+  saveChatHistory(
+    currentProjectPath,
+    currentChat.conversations,
+    currentChat.messages,
+    currentChat.maxHistoryMessages,
+  )
+    .then(() => {
+      if (saveEpoch === autoSaveEpoch) {
+        lastSavedChatFingerprint = checkpointFingerprint
+      }
+    })
+    .catch((err) => {
+      if (saveEpoch === autoSaveEpoch) {
+        lastSavedChatFingerprint = null
+      }
+      reportError(err)
+    })
 }
 
 /**
@@ -261,20 +300,7 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
       }
       if (!streamingCheckpointTimer) {
         streamingCheckpointTimer = setInterval(() => {
-          if (autoSaveSuspendedDepth > 0) return
-          const currentProjectPath = getProjectPath()
-          if (!currentProjectPath || !isTauri()) return
-          const currentChat = getChatStorePort().getState()
-          if (Object.keys(currentChat.streamingContents).length === 0) {
-            clearStreamingCheckpoint()
-            return
-          }
-          saveChatHistory(
-            currentProjectPath,
-            currentChat.conversations,
-            currentChat.messages,
-            currentChat.maxHistoryMessages,
-          ).catch((err) => reportError(err))
+          runStreamingCheckpoint(getProjectPath)
         }, STREAMING_CHECKPOINT_INTERVAL_MS)
       }
       return

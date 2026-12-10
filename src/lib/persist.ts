@@ -16,9 +16,78 @@ import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 const corruptReviewProjects = new Set<string>()
 const corruptChatProjects = new Set<string>()
 
+const PERSIST_CHAT_WRITE_CONCURRENCY = 6
+/** 已确认存在的存储目录缓存（按归一化 projectPath），写入失败时失效。 */
+const ensuredStorageDirs = new Set<string>()
+/** 最近已成功落盘并校验的聊天文件指纹缓存（索引与按会话分片）。 */
+const lastPersistedChatFingerprints = new Map<string, string>()
+
+function clearProjectPersistCache(projectPath: string): void {
+  ensuredStorageDirs.delete(projectPath)
+  const prefix = `${projectPath}::`
+  for (const key of lastPersistedChatFingerprints.keys()) {
+    if (key.startsWith(prefix)) {
+      lastPersistedChatFingerprints.delete(key)
+    }
+  }
+}
+
+export function __resetPersistCachesForTest(): void {
+  ensuredStorageDirs.clear()
+  lastPersistedChatFingerprints.clear()
+}
+
 export function __resetPersistCorruptionGuardsForTest(): void {
   corruptReviewProjects.clear()
   corruptChatProjects.clear()
+  __resetPersistCachesForTest()
+}
+
+function jsonFingerprint(serialized: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b1
+  for (let i = 0; i < serialized.length; i += 1) {
+    const code = serialized.charCodeAt(i)
+    h1 ^= code
+    h1 = Math.imul(h1, 0x01000193)
+    h2 ^= code + ((i & 0xff) << 8)
+    h2 = Math.imul(h2, 0x85ebca6b)
+  }
+  return `${serialized.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`
+}
+
+async function runWithConcurrencyLimit<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return
+  const workerCount = Math.min(Math.max(1, limit), items.length)
+  let nextIndex = 0
+  let hasError = false
+  let firstError: unknown = null
+
+  const runWorker = async (): Promise<void> => {
+    while (!hasError) {
+      const idx = nextIndex
+      if (idx >= items.length) return
+      nextIndex += 1
+      try {
+        await worker(items[idx])
+      } catch (err) {
+        if (!hasError) {
+          hasError = true
+          firstError = err
+        }
+        return
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
+  if (hasError) {
+    throw firstError
+  }
 }
 
 function tryParseArrayStrict<T>(content: string, fieldName: string = "items"): { ok: true; data: T[] } | { ok: false } {
@@ -59,8 +128,19 @@ async function quarantineCorruptFileOrAbort(filePath: string, label: string): Pr
 
 /** Ensure the `.niko-buddy/` and `.niko-buddy/chats/` directories exist. */
 async function ensureStorageDirs(projectPath: string): Promise<void> {
-  await createDirectory(`${projectPath}/.niko-buddy`).catch((err) => { logger.warn("persist", "createDirectory .niko-buddy failed", { projectPath, error: toErrorMessage(err) }) })
-  await createDirectory(`${projectPath}/.niko-buddy/chats`).catch((err) => { logger.warn("persist", "createDirectory .niko-buddy/chats failed", { projectPath, error: toErrorMessage(err) }) })
+  if (ensuredStorageDirs.has(projectPath)) return
+  let ok = true
+  await createDirectory(`${projectPath}/.niko-buddy`).catch((err) => {
+    ok = false
+    logger.warn("persist", "createDirectory .niko-buddy failed", { projectPath, error: toErrorMessage(err) })
+  })
+  await createDirectory(`${projectPath}/.niko-buddy/chats`).catch((err) => {
+    ok = false
+    logger.warn("persist", "createDirectory .niko-buddy/chats failed", { projectPath, error: toErrorMessage(err) })
+  })
+  if (ok) {
+    ensuredStorageDirs.add(projectPath)
+  }
 }
 
 /** Save review items as a JSON array to `.niko-buddy/review.json`. */
@@ -75,7 +155,12 @@ export async function saveReviewItems(projectPath: string, items: ReviewItem[]):
     corruptReviewProjects.delete(pp)
   }
   await ensureStorageDirs(pp)
-  await writeFileAtomic(target, JSON.stringify(items, null, 2))
+  try {
+    await writeFileAtomic(target, JSON.stringify(items, null, 2))
+  } catch (err) {
+    ensuredStorageDirs.delete(pp)
+    throw err
+  }
 }
 
 /** Load review items from `.niko-buddy/review.json`, returning [] on error while guarding against empty overwrite. */
@@ -111,16 +196,16 @@ function errorText(error: unknown): string {
 }
 
 /**
- * Write a JSON array to disk and verify it by re-reading and parsing.
+ * Write a pre-serialized JSON array to disk and verify it by re-reading and parsing.
  * Throws if the write-then-read cycle fails.
  */
-async function writeAndVerifyJsonArray<T>(
+async function writeAndVerifyJsonArray(
   path: string,
-  items: T[],
+  serialized: string,
   label: string,
   verify: (parsed: unknown) => boolean,
 ): Promise<void> {
-  await writeFileAtomic(path, JSON.stringify(items, null, 2))
+  await writeFileAtomic(path, serialized)
 
   let raw: string
   try {
@@ -138,6 +223,39 @@ async function writeAndVerifyJsonArray<T>(
 
   if (!verify(parsed)) {
     throw new Error(`${label} 写入后校验失败（${path}）`)
+  }
+}
+
+async function writeVerifiedChatSlice(
+  projectPath: string,
+  cacheKey: string,
+  fingerprint: string,
+  path: string,
+  serialized: string,
+  label: string,
+  verify: (parsed: unknown) => boolean,
+): Promise<void> {
+  try {
+    await writeAndVerifyJsonArray(path, serialized, label, verify)
+    lastPersistedChatFingerprints.set(cacheKey, fingerprint)
+  } catch (err) {
+    lastPersistedChatFingerprints.delete(cacheKey)
+    ensuredStorageDirs.delete(projectPath)
+    throw err
+  }
+}
+
+function pruneStaleConversationCache(
+  projectPath: string,
+  grouped: ReadonlyMap<string, DisplayMessage[]>,
+): void {
+  const convPrefix = `${projectPath}::conv::`
+  for (const key of lastPersistedChatFingerprints.keys()) {
+    if (!key.startsWith(convPrefix)) continue
+    const convId = key.slice(convPrefix.length)
+    if (!grouped.has(convId)) {
+      lastPersistedChatFingerprints.delete(key)
+    }
   }
 }
 
@@ -184,17 +302,26 @@ export async function saveChatHistory(
       if (conversations.length === 0 && messages.length === 0) {
         throw new Error(`Refusing to overwrite unreadable/corrupt ${convTarget} with empty chat history`)
       }
+      clearProjectPersistCache(pp)
       await quarantineCorruptFileOrAbort(convTarget, "conversations.json")
       corruptChatProjects.delete(pp)
     }
     await ensureStorageDirs(pp)
 
-    await writeAndVerifyJsonArray(
-      convTarget,
-      conversations,
-      "聊天会话索引",
-      (parsed) => verifyConversationSnapshot(parsed, conversations),
-    )
+    const indexKey = `${pp}::__index__`
+    const indexSerialized = JSON.stringify(conversations, null, 2)
+    const indexFingerprint = jsonFingerprint(indexSerialized)
+    if (lastPersistedChatFingerprints.get(indexKey) !== indexFingerprint) {
+      await writeVerifiedChatSlice(
+        pp,
+        indexKey,
+        indexFingerprint,
+        convTarget,
+        indexSerialized,
+        "聊天会话索引",
+        (parsed) => verifyConversationSnapshot(parsed, conversations),
+      )
+    }
 
     const grouped = new Map<string, DisplayMessage[]>()
     for (const msg of messages) {
@@ -202,16 +329,48 @@ export async function saveChatHistory(
       list.push(msg)
       grouped.set(msg.conversationId, list)
     }
+    pruneStaleConversationCache(pp, grouped)
+
+    const dirtyWrites: Array<{
+      cacheKey: string
+      fingerprint: string
+      path: string
+      serialized: string
+      label: string
+      trimmed: DisplayMessage[]
+    }> = []
 
     for (const [convId, msgs] of grouped) {
       const trimmed = msgs.slice(-(maxMessages || 100))
-      await writeAndVerifyJsonArray(
-        `${pp}/.niko-buddy/chats/${convId}.json`,
+      const serialized = JSON.stringify(trimmed, null, 2)
+      const fingerprint = jsonFingerprint(serialized)
+      const cacheKey = `${pp}::conv::${convId}`
+      if (lastPersistedChatFingerprints.get(cacheKey) === fingerprint) continue
+      dirtyWrites.push({
+        cacheKey,
+        fingerprint,
+        path: `${pp}/.niko-buddy/chats/${convId}.json`,
+        serialized,
+        label: `聊天消息文件 ${convId}`,
         trimmed,
-        `聊天消息文件 ${convId}`,
-        (parsed) => verifyMessageSnapshot(parsed, trimmed),
-      )
+      })
     }
+
+    await runWithConcurrencyLimit(
+      dirtyWrites,
+      PERSIST_CHAT_WRITE_CONCURRENCY,
+      async (task) => {
+        await writeVerifiedChatSlice(
+          pp,
+          task.cacheKey,
+          task.fingerprint,
+          task.path,
+          task.serialized,
+          task.label,
+          (parsed) => verifyMessageSnapshot(parsed, task.trimmed),
+        )
+      },
+    )
   })
 }
 
@@ -228,6 +387,7 @@ export async function loadChatHistory(projectPath: string): Promise<PersistedCha
   } catch (err) {
     if (!isFileNotFoundError(err)) {
       corruptChatProjects.add(pp)
+      clearProjectPersistCache(pp)
       logger.warn("persist", "conversations.json unreadable; guarding against empty overwrite", {
         projectPath,
         error: toErrorMessage(err),
@@ -272,6 +432,7 @@ export async function loadChatHistory(projectPath: string): Promise<PersistedCha
   const parsedConversations = tryParseArrayStrict<Conversation>(convContent, "conversations")
   if (!parsedConversations.ok) {
     corruptChatProjects.add(pp)
+    clearProjectPersistCache(pp)
     return { conversations: [], messages: [] }
   }
   corruptChatProjects.delete(pp)

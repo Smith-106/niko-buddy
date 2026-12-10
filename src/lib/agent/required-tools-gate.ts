@@ -4,8 +4,8 @@ import type { AiWorkflowMode } from "./workflow-mode"
 
 interface RequiredToolsGateInput {
   requiredToolsOnce?: string[] | null
-  availableToolNames: Iterable<string>
-  calledToolNames: Iterable<string>
+  availableToolNames: ReadonlySet<string> | readonly string[] | Iterable<string>
+  calledToolNames: ReadonlySet<string> | readonly string[] | Iterable<string>
   toolsEnabled: boolean
 }
 
@@ -14,11 +14,17 @@ export function missingRequiredToolsOnce(input: RequiredToolsGateInput): string[
   const required = (input.requiredToolsOnce ?? []).filter((name) => name.trim())
   if (!input.toolsEnabled || required.length === 0) return []
 
-  const available = new Set(input.availableToolNames)
+  const available: ReadonlySet<string> =
+    input.availableToolNames instanceof Set
+      ? (input.availableToolNames as ReadonlySet<string>)
+      : new Set(input.availableToolNames)
   const applicable = required.filter((name) => available.has(name))
   if (applicable.length === 0) return []
 
-  const called = new Set(input.calledToolNames)
+  const called: ReadonlySet<string> =
+    input.calledToolNames instanceof Set
+      ? (input.calledToolNames as ReadonlySet<string>)
+      : new Set(input.calledToolNames)
   return applicable.filter((name) => !called.has(name))
 }
 

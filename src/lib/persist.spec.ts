@@ -36,7 +36,13 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-import { loadChatHistory, saveChatHistory, loadReviewItems, saveReviewItems } from "./persist"
+import {
+  __resetPersistCachesForTest,
+  loadChatHistory,
+  saveChatHistory,
+  loadReviewItems,
+  saveReviewItems,
+} from "./persist"
 
 const projectPath = "E:\\Novel"
 const normalizedProjectPath = "E:/Novel"
@@ -74,6 +80,7 @@ describe("persist chat history", () => {
     fsState.fileMap.clear()
     fsState.createdDirs.clear()
     __resetProjectLocksForTesting()
+    __resetPersistCachesForTest()
     fsState.readFile.mockImplementation(async (path: string) => {
       const content = fsState.fileMap.get(path)
       if (content === undefined) {
@@ -155,6 +162,7 @@ describe("persist — full-coverage extensions", () => {
     fsState.fileMap.clear()
     fsState.createdDirs.clear()
     __resetProjectLocksForTesting()
+    __resetPersistCachesForTest()
     fsState.readFile.mockImplementation(async (path: string) => {
       const content = fsState.fileMap.get(path)
       if (content === undefined) {
@@ -341,5 +349,80 @@ describe("persist — full-coverage extensions", () => {
     // 两个会话元数据都保留（索引是真源），但只有能读到的那份消息进入结果。
     expect(loaded.conversations.map((c) => c.id)).toEqual(["conv-1", "conv-2"])
     expect(loaded.messages).toEqual(baseMessages)
+  })
+
+  it("TC-004：缓存 ensureStorageDirs 且跳过未变更的索引与会话文件重写，写入错误后自动失效目录缓存", async () => {
+    const conv2: Conversation = { ...baseConversation, id: "conv-2", title: "Conversation 2" }
+    const msg2: DisplayMessage = {
+      id: "msg-c2-1",
+      role: "user",
+      content: "第二会话",
+      timestamp: 20,
+      conversationId: "conv-2",
+    }
+
+    await saveChatHistory(projectPath, [baseConversation, conv2], [...baseMessages, msg2], 20)
+    expect(fsState.createDirectory).toHaveBeenCalledTimes(2)
+    expect(fsState.writeFileAtomic).toHaveBeenCalledTimes(3)
+
+    // 内容完全相同再次保存 → 0 次建目录、0 次写盘、0 次回读
+    fsState.createDirectory.mockClear()
+    fsState.writeFileAtomic.mockClear()
+    fsState.readFile.mockClear()
+    await saveChatHistory(projectPath, [baseConversation, conv2], [...baseMessages, msg2], 20)
+    expect(fsState.createDirectory).not.toHaveBeenCalled()
+    expect(fsState.writeFileAtomic).not.toHaveBeenCalled()
+    expect(fsState.readFile).not.toHaveBeenCalled()
+
+    // 仅 conv-2 新增消息 → 只重写 conv-2（索引与 conv-1 均跳过）
+    const msg2b: DisplayMessage = { ...msg2, id: "msg-c2-2", content: "新增" }
+    await saveChatHistory(projectPath, [baseConversation, conv2], [...baseMessages, msg2, msg2b], 20)
+    expect(fsState.createDirectory).not.toHaveBeenCalled()
+    expect(fsState.writeFileAtomic).toHaveBeenCalledTimes(1)
+    expect(fsState.writeFileAtomic).toHaveBeenCalledWith(
+      `${normalizedProjectPath}/.niko-buddy/chats/conv-2.json`,
+      expect.any(String),
+    )
+
+    // 写入失败后失效目录缓存，下次保存重新调用 createDirectory
+    fsState.writeFileAtomic.mockRejectedValueOnce(new Error("ENOSPC"))
+    await expect(
+      saveChatHistory(projectPath, [baseConversation, conv2], [...baseMessages, msg2, msg2b, { ...msg2, id: "msg-c2-3" }], 20),
+    ).rejects.toThrow("ENOSPC")
+
+    await saveChatHistory(projectPath, [baseConversation, conv2], [...baseMessages, msg2, msg2b, { ...msg2, id: "msg-c2-3" }], 20)
+    expect(fsState.createDirectory).toHaveBeenCalledTimes(2)
+  })
+
+  it("TC-004：大量脏会话按有界并发（<=6）写入并全部完成回读校验", async () => {
+    const convs: Conversation[] = Array.from({ length: 12 }, (_, i) => ({
+      ...baseConversation,
+      id: `conv-${i}`,
+      title: `Conv ${i}`,
+    }))
+    const msgs: DisplayMessage[] = convs.map((c, i) => ({
+      id: `m-${i}`,
+      role: "user",
+      content: `content-${i}`,
+      timestamp: i + 1,
+      conversationId: c.id,
+    }))
+
+    let inFlight = 0
+    let maxInFlight = 0
+    fsState.writeFileAtomic.mockImplementation(async (path: string, content: string) => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      fsState.fileMap.set(path, content)
+      inFlight -= 1
+    })
+
+    await saveChatHistory(projectPath, convs, msgs, 20)
+    expect(maxInFlight).toBeGreaterThanOrEqual(2)
+    expect(maxInFlight).toBeLessThanOrEqual(6)
+    expect(fsState.writeFileAtomic).toHaveBeenCalledTimes(13)
+    const loaded = await loadChatHistory(projectPath)
+    expect(loaded.messages).toHaveLength(12)
   })
 })

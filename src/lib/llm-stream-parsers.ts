@@ -210,12 +210,7 @@ export function createSseStreamTracker(): SseStreamTracker {
   }
 }
 
-/**
- * 消费单行原始 SSE 文本，维护当前 `event:` 类型、有效帧计数与坏 JSON 计数，
- * 并在命中流内错误帧时立即返回 `stream_error` 以中止流并交给上游弹性重试。
- */
-export function consumeSseStreamLine(tracker: SseStreamTracker, rawLine: string): SseLineOutcome {
-  const trimmed = rawLine.trim()
+function consumeTrimmedSseStreamLine(tracker: SseStreamTracker, trimmed: string): SseLineOutcome {
   if (!trimmed) {
     // SSE 协议以空行作为事件边界，重置当前 event 类型
     tracker.currentEvent = undefined
@@ -282,6 +277,14 @@ export function consumeSseStreamLine(tracker: SseStreamTracker, rawLine: string)
 }
 
 /**
+ * 消费单行原始 SSE 文本，维护当前 `event:` 类型、有效帧计数与坏 JSON 计数，
+ * 并在命中流内错误帧时立即返回 `stream_error` 以中止流并交给上游弹性重试。
+ */
+export function consumeSseStreamLine(tracker: SseStreamTracker, rawLine: string): SseLineOutcome {
+  return consumeTrimmedSseStreamLine(tracker, rawLine.trim())
+}
+
+/**
  * 若流中收到的所有非空 `data:` 行（排除 `[DONE]`）均解析失败且全程零有效输出，
  * 返回明确解析错误，避免损坏/截断流以清洁 `onDone()` 静默结束。
  */
@@ -337,14 +340,15 @@ export async function readSseByteStream(opts: SseByteStreamOptions): Promise<Sse
   }
 
   const processLine = (rawLine: string): string | null => {
-    const outcome = consumeSseStreamLine(tracker, rawLine)
+    const trimmed = rawLine.trim()
+    const outcome = consumeTrimmedSseStreamLine(tracker, trimmed)
     if (outcome.kind === "stream_error") return outcome.message
     if (outcome.kind === "bad_json") {
       opts.onBadJson?.(outcome.error)
       return null
     }
     if (outcome.kind === "data") {
-      if (opts.onData(rawLine.trim(), outcome.value)) {
+      if (opts.onData(trimmed, outcome.value)) {
         hasMeaningfulOutput = true
       }
     }

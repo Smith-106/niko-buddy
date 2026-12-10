@@ -4,6 +4,42 @@ import { isTauri } from "./platform"
 const TAG = "[reasoning-replay]"
 const RECENT_LOG_KEY = "niko-buddy.reasoningReplayLogs"
 const MAX_RECENT_LOGS = 40
+const ROUTINE_REPLAY_STAGES = new Set(["agent.round.tool_assistant"])
+
+let reasoningReplayDebugEnabled = false
+let tauriCorePromise: Promise<typeof import("@tauri-apps/api/core")> | null = null
+
+export interface LogReasoningReplayOptions {
+  /** 是否检测到真正的 reasoning_content 回放异常 */
+  anomaly?: boolean
+  /** 显式标记是否为常规轮次遥测（默认仅 agent.round.tool_assistant 视为常规） */
+  routine?: boolean
+}
+
+export function setReasoningReplayDebugEnabled(enabled: boolean): void {
+  reasoningReplayDebugEnabled = enabled
+}
+
+export function isReasoningReplayDebugEnabled(): boolean {
+  return reasoningReplayDebugEnabled || Boolean(
+    (globalThis as Record<string, unknown>).__QMAI_REASONING_REPLAY_DEBUG__,
+  )
+}
+
+export function shouldLogReasoningReplay(stage: string, anomaly = false): boolean {
+  if (anomaly || isReasoningReplayDebugEnabled()) return true
+  return !ROUTINE_REPLAY_STAGES.has(stage)
+}
+
+function loadTauriCore(): Promise<typeof import("@tauri-apps/api/core")> {
+  if (!tauriCorePromise) {
+    tauriCorePromise = import("@tauri-apps/api/core").catch((err) => {
+      tauriCorePromise = null
+      throw err
+    })
+  }
+  return tauriCorePromise
+}
 
 interface ReasoningMessageProbe {
   index: number
@@ -56,7 +92,7 @@ function probeReasoningMessages(messages: ChatMessage[]): ReasoningMessageProbe[
 
 function emitToTauriTerminal(line: string): void {
   if (!isTauri()) return
-  void import("@tauri-apps/api/core")
+  void loadTauriCore()
     .then(({ invoke }) => invoke("log_diagnostic", {
       message: line,
     }))
@@ -66,7 +102,13 @@ function emitToTauriTerminal(line: string): void {
 export function logReasoningReplay(
   stage: string,
   details: Record<string, unknown>,
+  options?: LogReasoningReplayOptions,
 ): void {
+  const isAnomaly = Boolean(options?.anomaly || details.anomaly === true)
+  const isRoutine = options?.routine ?? ROUTINE_REPLAY_STAGES.has(stage)
+  if (isRoutine && !isAnomaly && !isReasoningReplayDebugEnabled()) {
+    return
+  }
   const entry: ReasoningReplayLogEntry = {
     at: new Date().toISOString(),
     stage,

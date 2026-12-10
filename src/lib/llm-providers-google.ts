@@ -119,7 +119,16 @@ function flattenGoogleSystemParts(content: string | ContentBlock[]): string {
  * Gemini 要求 parameters 是 OpenAPI 子集；JSON Schema 的 object/properties/required
  * 与之兼容，但不支持 $schema / additionalProperties 等关键字，需剔除。
  */
+const googleFunctionDeclarationsCache = new WeakMap<
+  readonly unknown[],
+  { length: number; declarations: unknown[] }
+>()
+
 function toGoogleFunctionDeclarations(tools: unknown[]): unknown[] {
+  const cached = googleFunctionDeclarationsCache.get(tools)
+  if (cached && cached.length === tools.length) {
+    return cached.declarations.slice()
+  }
   const out: unknown[] = []
   for (const raw of tools) {
     const t = raw as { type?: string; function?: { name?: string; description?: string; parameters?: Record<string, unknown> } }
@@ -131,7 +140,8 @@ function toGoogleFunctionDeclarations(tools: unknown[]): unknown[] {
       ...(params ? { parameters: sanitizeToolSchema(params) } : {}),
     })
   }
-  return out
+  googleFunctionDeclarationsCache.set(tools, { length: tools.length, declarations: out })
+  return out.slice()
 }
 
 /** 解析 assistant.tool_calls 的 arguments 字符串成 Gemini 的 args 对象。 */
@@ -163,13 +173,16 @@ export function buildGoogleBody(
     if (m.role === "tool" || m.tool_call_id) {
       let response: Record<string, unknown> = { result: typeof m.content === "string" ? m.content : flattenGoogleSystemParts(m.content) }
       if (typeof m.content === "string") {
-        try {
-          const parsed = JSON.parse(m.content)
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) response = parsed as Record<string, unknown>
-        } catch (err) {
-          logger.warn("llm-providers-google", "tool message content is not JSON, treating as plain text", {
-            error: toErrorMessage(err),
-          })
+        const trimmed = m.content.trim()
+        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+          try {
+            const parsed = JSON.parse(trimmed)
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) response = parsed as Record<string, unknown>
+          } catch (err) {
+            logger.warn("llm-providers-google", "tool message content is not JSON, treating as plain text", {
+              error: toErrorMessage(err),
+            })
+          }
         }
       }
       contents.push({

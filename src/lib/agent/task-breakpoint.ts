@@ -2,6 +2,18 @@ import type { TraceWebSearch } from "./context-trace"
 import type { TraceMcpCall } from "./mcp-trace"
 import { normalizePath } from "@/lib/path-utils"
 
+let fsCommandsPromise: Promise<typeof import("@/commands/fs")> | null = null
+
+function loadFsCommands(): Promise<typeof import("@/commands/fs")> {
+  if (!fsCommandsPromise) {
+    fsCommandsPromise = import("@/commands/fs").catch((err) => {
+      fsCommandsPromise = null
+      throw err
+    })
+  }
+  return fsCommandsPromise
+}
+
 export interface TaskBreakpoint {
   taskId: string
   taskGoal: string
@@ -59,8 +71,8 @@ export async function saveTaskBreakpoint(
   projectPath: string,
   breakpoint: TaskBreakpoint
 ): Promise<void> {
-  const { writeFileAtomic } = await import("@/commands/fs")
-    const pp = normalizePath(projectPath)
+  const { writeFileAtomic } = await loadFsCommands()
+  const pp = normalizePath(projectPath)
   const filePath = `${pp}/.qm/breakpoint.json`
   await writeFileAtomic(filePath, JSON.stringify(breakpoint, null, 2))
 }
@@ -69,8 +81,8 @@ export async function loadTaskBreakpoint(
   projectPath: string
 ): Promise<TaskBreakpoint | null> {
   try {
-    const { readFile, fileExists } = await import("@/commands/fs")
-        const pp = normalizePath(projectPath)
+    const { readFile, fileExists } = await loadFsCommands()
+    const pp = normalizePath(projectPath)
     const filePath = `${pp}/.qm/breakpoint.json`
     const exists = await fileExists(filePath)
     if (!exists) return null
@@ -85,8 +97,8 @@ export async function clearTaskBreakpoint(
   projectPath: string
 ): Promise<void> {
   try {
-    const { writeFileAtomic } = await import("@/commands/fs")
-        const pp = normalizePath(projectPath)
+    const { writeFileAtomic } = await loadFsCommands()
+    const pp = normalizePath(projectPath)
     const filePath = `${pp}/.qm/breakpoint.json`
     await writeFileAtomic(filePath, JSON.stringify(null))
   } catch {

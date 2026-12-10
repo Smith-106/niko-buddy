@@ -359,3 +359,94 @@ describe("tokensToCharBudget 空消息", () => {
     expect(tokensToCharBudget([], 4321)).toBe(4321)
   })
 })
+
+describe("TC-003：charCodeAt 代理对等价性与 WeakMap 消息级缓存安全性", () => {
+  function referenceEstimateTokens(text: string): number {
+    if (!text) return 0
+    let cjk = 0
+    let asciiWord = 0
+    let other = 0
+    for (const char of text) {
+      const cp = char.codePointAt(0) ?? 0
+      if (
+        (cp >= 0x3400 && cp <= 0x4dbf)
+        || (cp >= 0x4e00 && cp <= 0x9fff)
+        || (cp >= 0xf900 && cp <= 0xfaff)
+        || (cp >= 0x3040 && cp <= 0x30ff)
+        || (cp >= 0xac00 && cp <= 0xd7af)
+        || (cp >= 0x1100 && cp <= 0x11ff)
+        || (cp >= 0x3000 && cp <= 0x303f)
+        || (cp >= 0xff00 && cp <= 0xffef)
+      ) {
+        cjk += 1
+      } else if (
+        (cp >= 0x30 && cp <= 0x39)
+        || (cp >= 0x41 && cp <= 0x5a)
+        || (cp >= 0x61 && cp <= 0x7a)
+        || cp === 0x20
+        || cp === 0x09
+        || cp === 0x0a
+        || cp === 0x0d
+        || cp === 0x5f
+      ) {
+        asciiWord += 1
+      } else {
+        other += 1
+      }
+    }
+    const raw = cjk * 1.0 + asciiWord * 0.25 + other * 0.5
+    return Math.max(1, Math.ceil(raw))
+  }
+
+  it("charCodeAt 实现与逐码点参考实现在混合 CJK/ASCII/emoji/孤立代理项上逐位等价", () => {
+    const samples = [
+      "",
+      "a",
+      "你好，世界！Hello World 12345",
+      "🚀🚀🎯🔥 表情与中文混合😀",
+      "ひらがなカタカナ한국어ＡＢＣ",
+      "孤立高位代理\uD83D与低位\uDE80和合法对\uD83D\uDE80",
+      "JSON: {\"key\":\"值\",\"arr\":[1,2,3]}",
+    ]
+    for (const sample of samples) {
+      expect(estimateTokens(sample)).toBe(referenceEstimateTokens(sample))
+    }
+  })
+
+  it("WeakMap 缓存命中一致且在消息字段/块数组/tool_calls 就地修改后绝不返回过期估算值", () => {
+    const msg: {
+      content: string | Array<{ type: string; text?: string }>
+      reasoning_content?: string
+      tool_calls?: Array<{ function: { name: string; arguments: string } }>
+    } = {
+      content: "初始文本",
+      reasoning_content: "短思考",
+      tool_calls: [{ function: { name: "read_file", arguments: "{\"a\":1}" } }],
+    }
+    const t1 = estimateMessageTokens(msg)
+    expect(estimateMessageTokens(msg)).toBe(t1)
+
+    // 修改字符串 content → 缓存失效重算
+    msg.content = "初始文本".repeat(20)
+    const t2 = estimateMessageTokens(msg)
+    expect(t2).toBeGreaterThan(t1)
+
+    // 修改 reasoning_content → 缓存失效重算
+    msg.reasoning_content = "长思考".repeat(30)
+    const t3 = estimateMessageTokens(msg)
+    expect(t3).toBeGreaterThan(t2)
+
+    // 修改 tool_calls 内层 arguments → 缓存失效重算
+    msg.tool_calls![0].function.arguments = JSON.stringify({ data: "x".repeat(400) })
+    const t4 = estimateMessageTokens(msg)
+    expect(t4).toBeGreaterThan(t3)
+
+    // 切换为块数组并就地改写块文本 → 缓存失效重算
+    const block = { type: "text", text: "块A" }
+    msg.content = [block]
+    const t5 = estimateMessageTokens(msg)
+    block.text = "块A".repeat(40)
+    const t6 = estimateMessageTokens(msg)
+    expect(t6).toBeGreaterThan(t5)
+  })
+})

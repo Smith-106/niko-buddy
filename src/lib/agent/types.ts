@@ -33,6 +33,8 @@ export interface Tool {
   description: string
   category: ToolCategory
   permission?: ToolPermission
+  /** 工具无副作用且允许与同批只读/并发安全工具并行执行（免确认、非写入、非终结型）。 */
+  parallelSafe?: boolean
   /** 0 表示不使用通用工具超时，适用于内部有阶段进度和取消信号的长流程工具。 */
   executeTimeoutMs?: number
   /**

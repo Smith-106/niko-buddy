@@ -83,4 +83,67 @@ describe("withWritingWakeLock — 持锁成功路径", () => {
       "release_wake_lock",
     ])
   })
+
+  it("TC-001：嵌套重入 withWritingWakeLock 不死锁，acquire/release 各仅调用一次且在外层结束后释放", async () => {
+    invokeMock.mockResolvedValue(true)
+    const events: string[] = []
+
+    const result = await withWritingWakeLock(true, async () => {
+      events.push("outer:start")
+      const inner = await withWritingWakeLock(true, async () => {
+        events.push("inner:run")
+        expect(invokeMock.mock.calls.map((c) => c[0])).toEqual(["acquire_wake_lock"])
+        return "nested-ok"
+      })
+      events.push("outer:after-inner")
+      // 内层结束后 holdCount 仍为 1，不得提前释放
+      expect(invokeMock.mock.calls.map((c) => c[0])).toEqual(["acquire_wake_lock"])
+      return `${inner}:outer`
+    })
+
+    expect(result).toBe("nested-ok:outer")
+    expect(events).toEqual(["outer:start", "inner:run", "outer:after-inner"])
+    expect(invokeMock.mock.calls.map((c) => c[0])).toEqual([
+      "acquire_wake_lock",
+      "release_wake_lock",
+    ])
+  })
+
+  it("TC-001：两个并发 withWritingWakeLock 真正并发执行不互相串行阻塞，全部结束后仅释放一次", async () => {
+    invokeMock.mockResolvedValue(true)
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let firstEntered!: () => void
+    const firstEnteredPromise = new Promise<void>((resolve) => {
+      firstEntered = resolve
+    })
+    let secondCompletedBeforeFirstReleased = false
+
+    const op1 = withWritingWakeLock(true, async () => {
+      firstEntered()
+      await firstGate
+      return "first"
+    })
+    await firstEnteredPromise
+
+    const op2 = withWritingWakeLock(true, async () => {
+      secondCompletedBeforeFirstReleased = true
+      return "second"
+    })
+
+    // 若 operation 仍包在串行队列中，op2 会永远卡在 op1 的 firstGate 之后
+    expect(await op2).toBe("second")
+    expect(secondCompletedBeforeFirstReleased).toBe(true)
+    // op1 仍在进行中，只应有 1 次 acquire，尚未 release
+    expect(invokeMock.mock.calls.map((c) => c[0])).toEqual(["acquire_wake_lock"])
+
+    releaseFirst()
+    expect(await op1).toBe("first")
+    expect(invokeMock.mock.calls.map((c) => c[0])).toEqual([
+      "acquire_wake_lock",
+      "release_wake_lock",
+    ])
+  })
 })

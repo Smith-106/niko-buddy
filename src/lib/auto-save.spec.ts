@@ -443,6 +443,12 @@ describe("R4-A10 streaming 10s checkpoint 与 lifecycle-flush 集成", () => {
     await vi.advanceTimersByTimeAsync(200)
     expect(mocks.saveChatHistory).toHaveBeenCalledTimes(1)
 
+    // TC-004：流式期间已提交 messages 未变化，下一个 10s checkpoint 跳过无效重写
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(mocks.saveChatHistory).toHaveBeenCalledTimes(1)
+
+    // 流式期间新增已提交消息后，下一个 10s checkpoint 正常落盘
+    mocks.chatMsgs = [{ id: "m1" }, { id: "m2" }]
     await vi.advanceTimersByTimeAsync(10_000)
     expect(mocks.saveChatHistory).toHaveBeenCalledTimes(2)
 
@@ -450,7 +456,7 @@ describe("R4-A10 streaming 10s checkpoint 与 lifecycle-flush 集成", () => {
     mocks.chatListener()?.({
       streamingContents: {},
       conversations: [{ id: "c1" }],
-      messages: [{ id: "m1" }],
+      messages: [{ id: "m1" }, { id: "m2" }],
     })
     await vi.advanceTimersByTimeAsync(10_000)
     // 流结束 500ms 防抖保存 1 次，之后不再有 10s interval 触发

@@ -172,7 +172,7 @@ async function fetchLocalCliModels(config: LlmConfig): Promise<LlmModelListResul
   const explicit = config.model.trim()
   if (explicit) return { models: [explicit] }
 
-  const detect = await detectLocalCliConfig(config.provider)
+  const detect = await detectLocalCliConfig(config.provider, { forceRefresh: true })
   const localModel = detect?.model?.trim() ?? ""
   if (!localModel) {
     throw new Error("当前本地 CLI 未配置默认模型，请先在本地 CLI 中设置模型，或在软件里手动填写模型。")

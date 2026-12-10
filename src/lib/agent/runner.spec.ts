@@ -839,9 +839,76 @@ describe("runner 覆盖增补：断点持久化", () => {
       expect(doneCount()).toBe(1)
       expect(record.finalText).toBe("终稿")
       expect(record.toolCalls).toHaveLength(2)
-      // 初始持久化 + 两次工具进度保存
-      expect(saveSpy.mock.calls.length).toBeGreaterThanOrEqual(3)
-      expect(clearSpy).toHaveBeenCalled()
+      // TC-002：同轮多次工具执行聚合为至多一次保存（初始 + 轮末聚合，不再逐工具同步阻塞落盘）
+      expect(saveSpy.mock.calls.length).toBeGreaterThanOrEqual(1)
+      expect(saveSpy.mock.calls.length).toBeLessThanOrEqual(2)
+      const lastSaved = saveSpy.mock.calls[saveSpy.mock.calls.length - 1]?.[1]
+      expect(lastSaved?.usedTools).toEqual(["read_chapter"])
+      expect(clearSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      saveSpy.mockRestore()
+      clearSpy.mockRestore()
+    }
+  })
+
+  it("TC-002：断点后台保存不阻塞下一轮 LLM 启动，且 clear 在在途保存完成后顺序清理并取消待写快照", async () => {
+    const tbMod = await import("./task-breakpoint")
+    let releaseFirstSave!: () => void
+    const firstSaveGate = new Promise<void>((resolve) => {
+      releaseFirstSave = resolve
+    })
+    const events: string[] = []
+    let saveInvocation = 0
+    const saveSpy = vi.spyOn(tbMod, "saveTaskBreakpoint").mockImplementation(async () => {
+      saveInvocation += 1
+      const id = saveInvocation
+      events.push(`save-start:${id}`)
+      if (id === 1) {
+        await firstSaveGate
+      }
+      events.push(`save-end:${id}`)
+    })
+    const clearSpy = vi.spyOn(tbMod, "clearTaskBreakpoint").mockImplementation(async () => {
+      events.push("clear")
+    })
+
+    const readTool: Tool = {
+      name: "read_chapter",
+      description: "读取章节",
+      category: "read",
+      permission: "auto",
+      parameters: {},
+      execute: async () => "ok",
+    }
+
+    let roundIndex = 0
+    mocks.streamChat.mockImplementation(async (_llm: unknown, _msgs: unknown, callbacks: StreamCallbacks) => {
+      roundIndex += 1
+      events.push(`llm-round:${roundIndex}`)
+      if (roundIndex === 1) {
+        callbacks.onToolCallDelta?.({ index: 0, id: "c1", name: "read_chapter", arguments: "{}" })
+      } else {
+        // 第 2 轮已启动时，第 1 次断点保存仍在飞行中（未被阻塞！）
+        expect(events).not.toContain("save-end:1")
+        callbacks.onToken("终稿")
+        // 放行在途保存，确保结束时的 clear 能顺利排空并清理
+        releaseFirstSave()
+      }
+      callbacks.onFinishReason?.("stop")
+      callbacks.onDone()
+    })
+
+    try {
+      const { record, errors } = await runAgent(
+        createConfig([readTool], { projectPath: "/tmp/qmai-runner-coalesce-test", taskGoal: "bg-save" }),
+        [readTool],
+      )
+      expect(errors).toEqual([])
+      expect(record.finalText).toBe("终稿")
+      expect(clearSpy).toHaveBeenCalledTimes(1)
+      // 第 2 轮 LLM 先于首次保存结束启动，且 clear 严格在在途保存结束后执行
+      expect(events.indexOf("llm-round:2")).toBeLessThan(events.indexOf("save-end:1"))
+      expect(events.indexOf("save-end:1")).toBeLessThan(events.indexOf("clear"))
     } finally {
       saveSpy.mockRestore()
       clearSpy.mockRestore()
@@ -2389,5 +2456,144 @@ describe("Wave 1.2: 静态 system 稳定、滚动尾断点 BP4 与只读工具�
     expect(doneCount()).toBe(0)
     expect(errors.map((e) => e.message)).toContain("操作已取消")
     expect(record.finalText).toBe("")
+  })
+
+  it("TC-002：parallelSafe=true 的非写入工具可并发执行，但 write/confirm/finalizesRun 仍严格串行", async () => {
+    let activeParallel = 0
+    let maxParallel = 0
+    let activeWrite = 0
+    let maxWrite = 0
+
+    const parallelAction: Tool = {
+      name: "analyze_slice",
+      description: "并发安全分析工具",
+      category: "action",
+      permission: "auto",
+      parallelSafe: true,
+      parameters: { id: { type: "number", description: "序号" } },
+      execute: async (p) => {
+        activeParallel += 1
+        maxParallel = Math.max(maxParallel, activeParallel)
+        await new Promise((resolve) => setTimeout(resolve, 15))
+        activeParallel -= 1
+        return `slice-${String(p.id)}`
+      },
+    }
+    const writeWithParallelFlag: Tool = {
+      name: "write_chapter",
+      description: "即使误标 parallelSafe 也必须串行的写入工具",
+      category: "write",
+      permission: "auto",
+      parallelSafe: true,
+      parameters: { id: { type: "number", description: "序号" } },
+      execute: async (p) => {
+        activeWrite += 1
+        maxWrite = Math.max(maxWrite, activeWrite)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        activeWrite -= 1
+        return `wrote-${String(p.id)}`
+      },
+    }
+
+    scriptStream([
+      {
+        toolCalls: [
+          { index: 0, id: "p1", name: "analyze_slice", arguments: JSON.stringify({ id: 1 }) },
+          { index: 1, id: "p2", name: "analyze_slice", arguments: JSON.stringify({ id: 2 }) },
+          { index: 2, id: "w1", name: "write_chapter", arguments: JSON.stringify({ id: 1 }) },
+          { index: 3, id: "w2", name: "write_chapter", arguments: JSON.stringify({ id: 2 }) },
+        ],
+      },
+      { text: "完成" },
+    ])
+
+    const tools = [parallelAction, writeWithParallelFlag]
+    const { record, errors } = await runAgent(createConfig(tools), tools)
+    expect(errors).toEqual([])
+    expect(maxParallel).toBe(2)
+    expect(maxWrite).toBe(1)
+    expect(record.toolCalls.map((tc) => tc.id)).toEqual(["p1", "p2", "w1", "w2"])
+  })
+
+  it("TC-002：reasoning-only 兜底重跑会清空残留 thinking_blocks，不向下一轮泄漏旧思考块", async () => {
+    const sentMessages: AgentMessage[][] = []
+    let callNum = 0
+    mocks.streamChat.mockImplementation(async (_llm: unknown, messages: unknown, callbacks: StreamCallbacks) => {
+      callNum += 1
+      sentMessages.push(JSON.parse(JSON.stringify(messages)) as AgentMessage[])
+      if (callNum === 1) {
+        // 首轮在 index 0 写入旧思考块 + 推理错误 → 触发 reasoning-only fallback
+        callbacks.onThinkingDelta?.({
+          index: 0,
+          kind: "block_start",
+          block: { type: "thinking", thinking: "stale-thinking", signature: "sig-old" },
+        })
+        callbacks.onReasoning?.("思考但未输出正文")
+        callbacks.onError(new Error("模型只输出了思考内容，没有输出正文"))
+        return
+      } else if (callNum === 2) {
+        // 回退重跑仅在 index 1 写入新思考块 + 工具调用：若旧数组未清空，index 0 的 stale-thinking 会泄漏！
+        callbacks.onThinkingDelta?.({
+          index: 1,
+          kind: "block_start",
+          block: { type: "thinking", thinking: "fresh-thinking", signature: "sig-new" },
+        })
+        callbacks.onToolCallDelta?.({ index: 0, id: "c_fresh", name: "read_chapter", arguments: "{}" })
+      } else {
+        callbacks.onToken("最终正文")
+      }
+      callbacks.onFinishReason?.("stop")
+      callbacks.onDone()
+    })
+
+    const readTool: Tool = {
+      name: "read_chapter",
+      description: "读取章节",
+      category: "read",
+      permission: "auto",
+      parameters: {},
+      execute: async () => "ok",
+    }
+
+    const { record, errors } = await runAgent(
+      createConfig([readTool], { llmConfig: { ...llmConfig, provider: "anthropic", model: "claude-sonnet-4-5" } }),
+      [readTool],
+    )
+    expect(errors).toEqual([])
+    expect(record.finalText).toBe("最终正文")
+    const assistantWithTool = sentMessages[2]?.find((m) => m.role === "assistant" && (m.tool_calls?.length ?? 0) > 0)
+    expect(assistantWithTool?.thinking_blocks).toEqual([
+      { type: "thinking", thinking: "fresh-thinking", signature: "sig-new" },
+    ])
+  })
+
+  it("TC-002：必调工具 nudge 合并到尾部 system 消息时采用浅拷贝替换，不就地改写原消息对象", async () => {
+    const trailingSystem: AgentMessage = { role: "system", content: "原始尾部系统指令" }
+    const sentMessages = scriptStream([
+      { text: "先直接回复一下" },
+      { toolCalls: [toolCallDelta("read_chapter", {}, "c_req")] },
+      { text: "已完成" },
+    ])
+    const readTool: Tool = {
+      name: "read_chapter",
+      description: "读取章节",
+      category: "read",
+      permission: "auto",
+      parameters: {},
+      execute: async () => "ok",
+    }
+    const { errors } = await runAgent(
+      createConfig([readTool], {
+        requiredToolsOnce: ["read_chapter"],
+        maxRounds: 4,
+      }),
+      [readTool],
+      [{ role: "user", content: "帮我读章节" }, trailingSystem],
+    )
+    expect(errors).toEqual([])
+    // 原始消息对象不得被就地污染
+    expect(trailingSystem.content).toBe("原始尾部系统指令")
+    // 第二轮仍收到了追加的 nudge 提示
+    expect(sentMessages.length).toBeGreaterThanOrEqual(2)
   })
 })

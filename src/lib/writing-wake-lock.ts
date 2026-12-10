@@ -80,21 +80,23 @@ export async function withWritingWakeLock<T>(
   if (!isTauri()) {
     return operation()
   }
-  return queue(async () => {
+  await queue(async () => {
     holdCount += 1
     if (holdCount === 1 && !active) {
       // acquire 失败返回 false（不抛错）：active 保持 false，finally
       // 跳过 release（无锁可放），operation 照常执行，写流程不中断。
       active = await acquireWakeLock()
     }
-    try {
-      return await operation()
-    } finally {
+  })
+  try {
+    return await operation()
+  } finally {
+    await queue(async () => {
       holdCount = Math.max(0, holdCount - 1)
       if (holdCount === 0 && active) {
         active = false
         await releaseWakeLock()
       }
-    }
-  })
+    })
+  }
 }

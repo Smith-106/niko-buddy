@@ -391,4 +391,22 @@ describe("trimChatMessagesToTokenBudget：token 语义（P0 回归）", () => {
     expect(trimmed).toEqual(messages)
     expect(estimateMessagesTokens(trimmed)).toBeGreaterThan(500)
   })
+
+  it("TC-003：O(M) 裁剪器在长对话历史（200 条）下保留前置 system 与末尾 user 并精准收敛至预算内", () => {
+    const messages: ChatMessage[] = [
+      { role: "system", content: text(500, "s") },
+      { role: "system", content: text(300, "r") },
+      ...Array.from({ length: 197 }, (_, idx) => ({
+        role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+        content: text(200, idx % 2 === 0 ? "u" : "a"),
+      })),
+      { role: "user", content: "最终请求" },
+    ]
+    const trimmed = trimChatMessagesToBudget(messages, 1_500)
+    expect(trimmed[0]).toBe(messages[0])
+    expect(trimmed[1]).toBe(messages[1])
+    expect(trimmed[trimmed.length - 1]).toBe(messages[messages.length - 1])
+    expect(totalTextLength(trimmed)).toBeLessThanOrEqual(1_500)
+    expect(trimmed.length).toBeLessThan(messages.length)
+  })
 })

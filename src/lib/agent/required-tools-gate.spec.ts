@@ -114,4 +114,24 @@ describe("missingRequiredToolsOnce 拦截判定", () => {
     expect(message).toContain("run_chapter_workflow")
     expect(message).toContain("禁止直接输出章节终稿正文")
   })
+
+  it("TC-002：直接接受预计算 ReadonlySet<string> 而无需数组转换", () => {
+    const available = new Set(["read_chapter", "run_chapter_workflow"])
+    expect(
+      missingRequiredToolsOnce({
+        requiredToolsOnce: ["run_chapter_workflow"],
+        availableToolNames: available,
+        calledToolNames: new Set<string>(),
+        toolsEnabled: true,
+      }),
+    ).toEqual(["run_chapter_workflow"])
+    expect(
+      missingRequiredToolsOnce({
+        requiredToolsOnce: ["run_chapter_workflow"],
+        availableToolNames: available,
+        calledToolNames: new Set(["run_chapter_workflow"]),
+        toolsEnabled: true,
+      }),
+    ).toEqual([])
+  })
 })

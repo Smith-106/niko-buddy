@@ -707,9 +707,13 @@ async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Pro
   }
 }
 
-function reportStreamSetupError(onError: (error: Error) => void, recordMetric: () => void, err: unknown): void {
+async function reportStreamSetupError(
+  onError: (error: Error) => void,
+  recordMetric: () => Promise<void>,
+  err: unknown,
+): Promise<void> {
   onError(err instanceof Error ? err : new Error(String(err)))
-  recordMetric()
+  await recordMetric()
 }
 
 function resolveCliStreamFn(provider: LlmConfig["provider"]) {
@@ -838,16 +842,20 @@ async function streamChatHeld(
   let metricsCacheWriteInputTokens = 0
   let metricsFirstResponseAt: number | undefined
 
-  // Prompt 缓存前缀指纹：优先取显式 cache_control 断点，无断点时对支持缓存的通道提取隐式前缀。
-  // 包 try/catch：诊断不能因为哈希失败而拖垮请求。
-  let cachePrefix: { prefixFingerprint?: string; prefixEstimatedTokens?: number } = {}
-  try {
-    cachePrefix = await buildLlmRequestPrefixDescriptor(resolvedLocal, messages, wireOverrides)
-  } catch {
-    cachePrefix = {}
-  }
+  // Prompt 缓存前缀指纹：异步发起、不阻塞上游 HTTP fetch/stream，流结束后在 recordMetric 中汇合落盘。
+  const cachePrefixPromise: Promise<{ prefixFingerprint?: string; prefixEstimatedTokens?: number }> =
+    Promise.resolve()
+      .then(() => buildLlmRequestPrefixDescriptor(resolvedLocal, messages, wireOverrides))
+      .catch((err) => {
+        logger.warn("llm-client", "failed to build request prefix descriptor (non-fatal)", {
+          error: err instanceof Error ? err.message : String(err),
+        })
+        return {}
+      })
 
-  const recordMetric = () => {
+  const recordMetric = async (): Promise<void> => {
+    const finishedAt = Date.now()
+    const cachePrefix = await cachePrefixPromise
     // 缓存诊断：把 trace 的 startGapMs/idleGapMs 算出来并随 metric 落盘。
     // 这两个值区分「缓存没命中」与「缓存本就过期」，是分析命中率的必要条件。
     let cacheDiagnostics: import("./llm-metrics").LlmCacheDiagnostics | undefined
@@ -857,7 +865,7 @@ async function streamChatHeld(
         ...(requestOverrides?.traceRunId ? { traceRunId: requestOverrides.traceRunId } : {}),
         ...cachePrefix,
         startedAt: metricsStart,
-        finishedAt: Date.now(),
+        finishedAt,
         ...(metricsFirstResponseAt !== undefined ? { firstResponseAt: metricsFirstResponseAt } : {}),
         usage: {
           ...(metricsInputTokens > 0 ? { inputTokens: metricsInputTokens } : {}),
@@ -903,7 +911,7 @@ async function streamChatHeld(
       ts: new Date().toISOString(),
       model: resolvedLocal.model,
       provider: resolvedLocal.provider,
-      durationMs: Date.now() - metricsStart,
+      durationMs: Math.max(0, finishedAt - metricsStart),
       success: metricsErrorKind === undefined,
       errorKind: metricsErrorKind,
       ...(requestOverrides?.traceRunId ? { traceId: requestOverrides.traceRunId } : {}),
@@ -944,7 +952,7 @@ async function streamChatHeld(
     try {
       return await cliStreamFn(runtimeConfig, messages, wrappedCallbacks, signal, wireOverrides)
     } finally {
-      recordMetric()
+      await recordMetric()
     }
   }
 
@@ -957,7 +965,7 @@ async function streamChatHeld(
     } catch (err) {
       // BB-0221: pre-stream setup failure must surface through onError,
       // not as a rejection — chat handlers await streamChat without try.
-      return reportStreamSetupError(onError, recordMetric, err)
+      return await reportStreamSetupError(onError, recordMetric, err)
     }
     mutableRuntimeConfig = mod.withCursorProxyEndpoint(mutableRuntimeConfig, endpoint)
   }
@@ -1148,6 +1156,6 @@ async function streamChatHeld(
     if (timeoutId !== undefined) {
       clearTimeout(timeoutId)
     }
-    recordMetric()
+    await recordMetric()
   }
 }

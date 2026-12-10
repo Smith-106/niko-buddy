@@ -79,43 +79,123 @@ function isAsciiWordChar(cp: number): boolean {
  * 结果向上取整并至少为 1，避免「非空文本估成 0 token」导致预算失效。
  */
 export function estimateTokens(text: string): number {
-  if (!text) return 0
+  const len = text.length
+  if (len === 0) return 0
 
   let cjk = 0
   let asciiWord = 0
   let other = 0
 
-  for (const char of text) {
-    const cp = char.codePointAt(0) ?? 0
-    if (isCjkCodePoint(cp)) cjk++
-    else if (isAsciiWordChar(cp)) asciiWord++
-    else other++
+  // 零分配 UTF-16 charCodeAt 循环，完整处理代理对（与 for..of 数值 100% 等价）
+  for (let i = 0; i < len; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) {
+      if (isAsciiWordChar(code)) asciiWord += 1
+      else other += 1
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      // 高代理项：若紧跟低代理项则合并为单个补充平面码点（不属于 BMP CJK/ASCII，归入 other）
+      if (i + 1 < len) {
+        const next = text.charCodeAt(i + 1)
+        if (next >= 0xdc00 && next <= 0xdfff) i += 1
+      }
+      other += 1
+    } else if (isCjkCodePoint(code)) {
+      cjk += 1
+    } else {
+      other += 1
+    }
   }
 
   const raw = cjk * 1.0 + asciiWord * 0.25 + other * 0.5
   return Math.max(1, Math.ceil(raw))
 }
 
-/**
- * 估算单条聊天消息的 token 数（含内容、工具调用参数、推理内容与固定开销）。
- *
- * 工具调用参数按 JSON 字符串计——它们确实会进请求体，漏计会让多轮工具循环
- * 的预算失真。
- */
-export function estimateMessageTokens(message: {
+type TokenEstimableMessage = {
   content: unknown
   tool_calls?: Array<{ function?: { name?: string; arguments?: string } }>
   reasoning_content?: string
   name?: string
-}): number {
+}
+
+interface MessageTokenCacheEntry {
+  content: unknown
+  contentBlockSnapshots: Array<{ block: unknown; type: unknown; text: unknown }> | null
+  reasoningContent: string | undefined
+  toolCalls: unknown
+  toolCallSnapshots: Array<{ call: unknown; fn: unknown; name: unknown; args: unknown }> | null
+  tokens: number
+}
+
+const messageTokenCache = new WeakMap<object, MessageTokenCacheEntry>()
+
+function matchesContentSnapshot(content: unknown, cached: MessageTokenCacheEntry): boolean {
+  if (content !== cached.content) return false
+  if (!Array.isArray(content)) return cached.contentBlockSnapshots === null
+  const snaps = cached.contentBlockSnapshots
+  if (!snaps || snaps.length !== content.length) return false
+  for (let i = 0; i < content.length; i += 1) {
+    const b = content[i] as { type?: unknown; text?: unknown } | undefined
+    const s = snaps[i]!
+    if (b !== s.block || b?.type !== s.type || b?.text !== s.text) return false
+  }
+  return true
+}
+
+function matchesToolCallsSnapshot(
+  toolCalls: TokenEstimableMessage["tool_calls"],
+  cached: MessageTokenCacheEntry,
+): boolean {
+  if (toolCalls !== cached.toolCalls) return false
+  if (!toolCalls?.length) return cached.toolCallSnapshots === null
+  const snaps = cached.toolCallSnapshots
+  if (!snaps || snaps.length !== toolCalls.length) return false
+  for (let i = 0; i < toolCalls.length; i += 1) {
+    const call = toolCalls[i]
+    const s = snaps[i]!
+    if (
+      call !== s.call
+      || call?.function !== s.fn
+      || call?.function?.name !== s.name
+      || call?.function?.arguments !== s.args
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * 估算单条聊天消息的 token 数（含内容、工具调用参数、推理内容与固定开销）。
+ *
+ * 工具调用参数按 JSON 字符串计——它们确实会进请求体，漏计会让多轮工具循环
+ * 的预算失真。通过 WeakMap 缓存已估算对象，并在命中前校验 content /
+ * reasoning_content / tool_calls 引用与关键字段快照，即使发生就地修改也绝不返回陈旧计数。
+ */
+export function estimateMessageTokens(message: TokenEstimableMessage): number {
+  const canCache = Boolean(message && typeof message === "object")
+  if (canCache) {
+    const cached = messageTokenCache.get(message)
+    if (
+      cached
+      && cached.reasoningContent === message.reasoning_content
+      && matchesContentSnapshot(message.content, cached)
+      && matchesToolCallsSnapshot(message.tool_calls, cached)
+    ) {
+      return cached.tokens
+    }
+  }
+
   let total = PER_MESSAGE_TOKEN_OVERHEAD
 
   const content = message.content
+  let contentBlockSnapshots: MessageTokenCacheEntry["contentBlockSnapshots"] = null
   if (typeof content === "string") {
     total += estimateTokens(content)
   } else if (Array.isArray(content)) {
-    for (const block of content) {
-      const b = block as { type?: string; text?: string; dataBase64?: string }
+    contentBlockSnapshots = new Array(content.length)
+    for (let i = 0; i < content.length; i += 1) {
+      const b = content[i] as { type?: string; text?: string; dataBase64?: string } | undefined
+      contentBlockSnapshots[i] = { block: b, type: b?.type, text: b?.text }
       if (b?.type === "text" && typeof b.text === "string") {
         total += estimateTokens(b.text)
       } else if (b?.type === "image") {
@@ -128,12 +208,32 @@ export function estimateMessageTokens(message: {
 
   if (message.reasoning_content) total += estimateTokens(message.reasoning_content)
 
+  let toolCallSnapshots: MessageTokenCacheEntry["toolCallSnapshots"] = null
   if (message.tool_calls?.length) {
-    for (const call of message.tool_calls) {
+    toolCallSnapshots = new Array(message.tool_calls.length)
+    for (let i = 0; i < message.tool_calls.length; i += 1) {
+      const call = message.tool_calls[i]
+      toolCallSnapshots[i] = {
+        call,
+        fn: call?.function,
+        name: call?.function?.name,
+        args: call?.function?.arguments,
+      }
       if (call?.function?.name) total += estimateTokens(call.function.name)
       if (call?.function?.arguments) total += estimateTokens(call.function.arguments)
       total += PER_MESSAGE_TOKEN_OVERHEAD
     }
+  }
+
+  if (canCache) {
+    messageTokenCache.set(message, {
+      content,
+      contentBlockSnapshots,
+      reasoningContent: message.reasoning_content,
+      toolCalls: message.tool_calls,
+      toolCallSnapshots,
+      tokens: total,
+    })
   }
 
   return total

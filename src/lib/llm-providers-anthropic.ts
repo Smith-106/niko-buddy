@@ -116,22 +116,36 @@ function mergeAnthropicContent(previous: unknown, next: unknown): unknown {
  * JSON Schema 的一个子集，$schema / $ref / additionalProperties 等关键字
  * 可能被上游以 400 拒绝。两条工具通道共用一个清洗函数，避免行为分叉。
  */
+const anthropicToolsCache = new WeakMap<
+  readonly unknown[],
+  { length: number; tools: ReadonlyArray<Record<string, unknown>> }
+>()
+
 function toAnthropicTools(tools: unknown[]): Array<Record<string, unknown>> {
-  const out: Array<Record<string, unknown>> = []
-  for (const raw of tools) {
-    const t = raw as { type?: string; function?: { name?: string; description?: string; parameters?: Record<string, unknown> } }
-    if (!t?.function?.name) continue
-    out.push({
-      name: t.function.name,
-      ...(t.function.description ? { description: t.function.description } : {}),
-      input_schema: t.function.parameters
-        ? sanitizeToolSchema(t.function.parameters)
-        : { type: "object", properties: {} },
-    })
+  const cached = anthropicToolsCache.get(tools)
+  let base: ReadonlyArray<Record<string, unknown>>
+  if (cached && cached.length === tools.length) {
+    base = cached.tools
+  } else {
+    const built: Array<Record<string, unknown>> = []
+    for (const raw of tools) {
+      const t = raw as { type?: string; function?: { name?: string; description?: string; parameters?: Record<string, unknown> } }
+      if (!t?.function?.name) continue
+      built.push({
+        name: t.function.name,
+        ...(t.function.description ? { description: t.function.description } : {}),
+        input_schema: t.function.parameters
+          ? sanitizeToolSchema(t.function.parameters)
+          : { type: "object", properties: {} },
+      })
+    }
+    base = built
+    anthropicToolsCache.set(tools, { length: tools.length, tools: base })
   }
-  if (out.length > 0) {
-    out[out.length - 1] = { ...out[out.length - 1], cache_control: { type: "ephemeral" } }
-  }
+  if (base.length === 0) return []
+  // 浅拷贝外壳并复制末尾元素，确保 clampAnthropicCacheBreakpoints 删除 cache_control 时不污染缓存
+  const out = base.slice()
+  out[out.length - 1] = { ...out[out.length - 1], cache_control: { type: "ephemeral" } }
   return out
 }
 

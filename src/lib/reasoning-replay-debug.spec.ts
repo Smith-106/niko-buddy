@@ -7,6 +7,8 @@ import {
   formatReasoningReplayRiskForError,
   isReasoningContentRequiredError,
   logReasoningReplay,
+  setReasoningReplayDebugEnabled,
+  shouldLogReasoningReplay,
   summarizeReasoningReplayRisk,
 } from "./reasoning-replay-debug"
 
@@ -53,6 +55,7 @@ describe("logReasoningReplay", () => {
   })
 
   afterEach(() => {
+    setReasoningReplayDebugEnabled(false)
     warnSpy.mockRestore()
     vi.unstubAllGlobals()
   })
@@ -123,6 +126,40 @@ describe("logReasoningReplay", () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(invoke).toHaveBeenCalled()
     } finally {
+      vi.mocked(isTauri).mockReturnValue(false)
+    }
+  })
+
+  it("TC-004：常规 agent.round.tool_assistant 轮次默认不写 sessionStorage、不刷 warn、不发 log_diagnostic IPC", async () => {
+    vi.mocked(invoke).mockClear()
+    vi.mocked(isTauri).mockReturnValue(true)
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem")
+    try {
+      expect(shouldLogReasoningReplay("agent.round.tool_assistant", false)).toBe(false)
+      logReasoningReplay("agent.round.tool_assistant", { round: 1, reasoningLen: 12 })
+      expect(warnSpy).not.toHaveBeenCalled()
+      expect(setItemSpy).not.toHaveBeenCalled()
+      expect(invoke).not.toHaveBeenCalled()
+
+      // 检测到真正的异常时必须落盘并上报
+      expect(shouldLogReasoningReplay("agent.round.tool_assistant", true)).toBe(true)
+      logReasoningReplay("agent.round.tool_assistant", { round: 2, reasoningLen: 0 }, { anomaly: true })
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      expect(setItemSpy).toHaveBeenCalledTimes(1)
+      await vi.waitFor(() => {
+        expect(invoke).toHaveBeenCalledTimes(1)
+      })
+
+      // 开启调试模式后常规轮次也可记录
+      warnSpy.mockClear()
+      setItemSpy.mockClear()
+      setReasoningReplayDebugEnabled(true)
+      expect(shouldLogReasoningReplay("agent.round.tool_assistant", false)).toBe(true)
+      logReasoningReplay("agent.round.tool_assistant", { round: 3, reasoningLen: 20 })
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      expect(setItemSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      setItemSpy.mockRestore()
       vi.mocked(isTauri).mockReturnValue(false)
     }
   })

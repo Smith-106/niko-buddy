@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { appendMcpCallTrace } from "./mcp-trace"
 import type { AgentToolEvent } from "./types"
 import type { ContextTrace } from "./context-trace"
@@ -161,5 +161,24 @@ describe("appendMcpCallTrace", () => {
       toolName: "write",
       status: "ok",
     })
+  })
+
+  it("TC-004：非 JSON 对象前缀的纯文本结果走 O(1) 快速回退，不调用 JSON.parse", () => {
+    const parseSpy = vi.spyOn(JSON, "parse")
+    try {
+      const out = appendMcpCallTrace(
+        emptyTrace(),
+        toolEvent({ name: "mcp_git_status", result: "plain text output without braces" }),
+      )
+      expect(parseSpy).not.toHaveBeenCalled()
+      expect(out.contextInfo?.mcpCalls?.[0]).toMatchObject({
+        serverId: "git",
+        toolName: "status",
+        status: "error",
+        message: "plain text output without braces",
+      })
+    } finally {
+      parseSpy.mockRestore()
+    }
   })
 })

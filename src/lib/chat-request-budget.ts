@@ -35,13 +35,6 @@ function messageLength(message: ChatMessage): number {
 }
 
 /**
- * Sums all characters across multiple messages.
- */
-function totalLength(messages: ChatMessage[]): number {
-  return messages.reduce((sum, message) => sum + messageLength(message), 0)
-}
-
-/**
  * Truncates text to fit within maxChars, preserving the tail.
  * Inserts truncation marker when necessary.
  */
@@ -89,19 +82,6 @@ function trimContent(
   }
 
   return reversed.reverse()
-}
-
-/**
- * Checks if a message at given index is part of leading system messages.
- */
-function isLeadingSystemMessage(
-  messages: ChatMessage[],
-  index: number,
-): boolean {
-  return (
-    messages[index]?.role === "system" &&
-    messages.slice(0, index).every((message) => message.role === "system")
-  )
 }
 
 /**
@@ -226,75 +206,90 @@ export function trimChatMessagesToBudget(
 ): ChatMessage[] {
   if (messages.length === 0) return messages
   if (!Number.isFinite(maxChars) || maxChars <= 0) return messages
-  if (totalLength(messages) <= maxChars) return messages
 
-  let next = [...messages]
+  const lengths = new Array<number>(messages.length)
+  let remainingChars = 0
+  for (let i = 0; i < messages.length; i += 1) {
+    const len = messageLength(messages[i]!)
+    lengths[i] = len
+    remainingChars += len
+  }
+  if (remainingChars <= maxChars) return messages
 
-  const canDrop = (
-    message: ChatMessage,
-    index: number,
-  ): boolean =>
-    index !== next.length - 1 &&
-    !isLeadingSystemMessage(next, index) &&
-    message.role !== "system"
-
-  // Pass 1: Drop oldest non-system, non-essential messages
-  while (totalLength(next) > maxChars) {
-    const droppableIndices = next
-      .map((message, index) => ({ message, index }))
-      .filter(({ message, index }) => canDrop(message, index))
-
-    if (droppableIndices.length <= 1) break
-    next = next.filter(
-      (_message, index) => index !== droppableIndices[0]?.index,
-    )
+  // Pass 1 (O(M)): Drop oldest non-system, non-essential messages (always preserve last message and >= 1 droppable)
+  const droppableIndices: number[] = []
+  for (let i = 0; i < messages.length - 1; i += 1) {
+    if (messages[i]?.role !== "system") {
+      droppableIndices.push(i)
+    }
   }
 
-  if (totalLength(next) <= maxChars) return next
-
-  // Pass 2: Trim content of older messages
-  for (
-    let i = 0;
-    i < next.length - 1 && totalLength(next) > maxChars;
-    i += 1
-  ) {
-    if (isLeadingSystemMessage(next, i) || next[i]?.role === "system") continue
-    const excess = totalLength(next) - maxChars
-    const current = next[i]
-    /* v8 ignore next */
-    if (!current) continue
-    const targetLength = Math.max(0, messageLength(current) - excess)
-    next[i] = trimMessage(current, targetLength)
+  let dropCount = 0
+  while (remainingChars > maxChars && droppableIndices.length - dropCount > 1) {
+    const dropIndex = droppableIndices[dropCount]!
+    remainingChars -= lengths[dropIndex]!
+    dropCount += 1
   }
 
-  if (totalLength(next) <= maxChars) return next
-
-  // Pass 3: Final pass for any remaining excess
-  for (
-    let i = 0;
-    i < next.length - 1 && totalLength(next) > maxChars;
-    i += 1
-  ) {
-    const current = next[i]
-    /* v8 ignore next */
-    if (!current) continue
-    const excess = totalLength(next) - maxChars
-    // G7（世界规则零截断）：system 段不再被通用裁剪器整体裁掉。
-    // 原实现 Pass 3 无 system 守卫——当超额只能由 system 段承担时（历史与资料
-    // 全被丢光仍超），它会连承载 canonRules 的 system 段一起裁，「硬性世界规则
-    // 不会被上下文预算挤掉」在生产路径上因此并不成立。
-    // 现语义：缓存块（稳定前缀，含世界规则 base）零截断，只压非缓存动态块；连
-    // 动态块都没有时跳过该消息，把超额交给上游/runner 报可读错误，绝不静默丢规则。
-    // G6 之后：canonRules 的 temporal 增量落在可变动态块，可被裁剪；base 仍零截断。
-    if (current.role === "system") {
-      const shrunk = trimSystemMessagePreservingCachedBlocks(current, excess)
-      if (shrunk) next[i] = shrunk
+  const next: ChatMessage[] = []
+  const nextLengths: number[] = []
+  let dropPtr = 0
+  for (let i = 0; i < messages.length; i += 1) {
+    if (dropPtr < dropCount && droppableIndices[dropPtr] === i) {
+      dropPtr += 1
       continue
     }
-    /* v8 ignore next -- 台账 chat-request-budget.ts L293：唯一到达路径在 L288 已对 role === "system" continue，此处 current 必非 system；而 isLeadingSystemMessage（L97-105）首条判据就是 messages[index]?.role === "system"，故恒 false */
-    if (isLeadingSystemMessage(next, i)) continue
-    const targetLength = Math.max(0, messageLength(current) - excess)
-    next[i] = trimMessage(current, targetLength)
+    next.push(messages[i]!)
+    nextLengths.push(lengths[i]!)
+  }
+
+  if (remainingChars <= maxChars) return next
+
+  let leadingSystemEnd = 0
+  while (leadingSystemEnd < next.length && next[leadingSystemEnd]?.role === "system") {
+    leadingSystemEnd += 1
+  }
+
+  // Pass 2 (O(M)): Trim content of older non-system messages
+  for (let i = leadingSystemEnd; i < next.length - 1 && remainingChars > maxChars; i += 1) {
+    const current = next[i]
+    if (!current || current.role === "system") continue
+    const excess = remainingChars - maxChars
+    const prevLen = nextLengths[i]!
+    const targetLength = Math.max(0, prevLen - excess)
+    const trimmed = trimMessage(current, targetLength)
+    const newLen = messageLength(trimmed)
+    next[i] = trimmed
+    nextLengths[i] = newLen
+    remainingChars += newLen - prevLen
+  }
+
+  if (remainingChars <= maxChars) return next
+
+  // Pass 3 (O(M)): Final pass for any remaining excess
+  for (let i = 0; i < next.length - 1 && remainingChars > maxChars; i += 1) {
+    const current = next[i]
+    if (!current) continue
+    const excess = remainingChars - maxChars
+    const prevLen = nextLengths[i]!
+    // G7（世界规则零截断）：缓存块（稳定前缀，含世界规则 base）零截断，只压非缓存动态块；
+    // 连动态块都没有时跳过该消息，把超额交给上游/runner 报可读错误，绝不静默丢规则。
+    if (current.role === "system") {
+      const shrunk = trimSystemMessagePreservingCachedBlocks(current, excess)
+      if (shrunk) {
+        const newLen = messageLength(shrunk)
+        next[i] = shrunk
+        nextLengths[i] = newLen
+        remainingChars += newLen - prevLen
+      }
+      continue
+    }
+    const targetLength = Math.max(0, prevLen - excess)
+    const trimmed = trimMessage(current, targetLength)
+    const newLen = messageLength(trimmed)
+    next[i] = trimmed
+    nextLengths[i] = newLen
+    remainingChars += newLen - prevLen
   }
 
   return next

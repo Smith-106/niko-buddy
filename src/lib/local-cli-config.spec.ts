@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { invoke } from "@tauri-apps/api/core"
 
@@ -19,8 +19,18 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import {
   detectLocalCliConfig,
+  invalidateLocalCliDetectCache,
   resolveRuntimeLocalCliConfig,
 } from "./local-cli-config"
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  invalidateLocalCliDetectCache()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 function makeConfig(overrides: Partial<LlmConfig> = {}): LlmConfig {
   return {
@@ -111,6 +121,7 @@ describe("resolveRuntimeLocalCliConfig", () => {
     vi.mocked(invoke).mockResolvedValue({ model: null })
     const config = makeConfig({ model: "" })
     await expect(resolveRuntimeLocalCliConfig(config)).resolves.toBe(config)
+    invalidateLocalCliDetectCache("claude-code")
     vi.mocked(invoke).mockResolvedValue({ installed: true, version: null, path: null, error: null })
     await expect(resolveRuntimeLocalCliConfig(config)).resolves.toBe(config)
   })
@@ -137,5 +148,59 @@ describe("resolveRuntimeLocalCliConfig", () => {
 
     await detectLocalCliConfig("antigravity-cli")
     expect(invoke).toHaveBeenCalledWith("antigravity_cli_detect")
+  })
+
+  it("TC-004：45s TTL 内命中内存缓存、并发调用去重、过期或显式失效后重新探测", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"))
+    isTauriMock.mockReturnValue(true)
+
+    let resolveFirst!: (v: unknown) => void
+    vi.mocked(invoke).mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveFirst = resolve
+      }),
+    )
+
+    // 并发调用共享同一次 IPC
+    const p1 = detectLocalCliConfig("claude-code")
+    const p2 = detectLocalCliConfig("claude-code")
+    expect(invoke).toHaveBeenCalledTimes(1)
+    resolveFirst({ installed: true, version: "1.0", path: "claude", model: "opus", error: null })
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1?.model).toBe("opus")
+    expect(r2?.model).toBe("opus")
+
+    // TTL 内再次调用直接命中缓存，不触发新 IPC
+    await vi.advanceTimersByTimeAsync(20_000)
+    const r3 = await detectLocalCliConfig("claude-code")
+    expect(r3?.model).toBe("opus")
+    expect(invoke).toHaveBeenCalledTimes(1)
+
+    // 超过 45s TTL 后重新探测
+    vi.mocked(invoke).mockResolvedValueOnce({
+      installed: true,
+      version: "1.1",
+      path: "claude",
+      model: "sonnet",
+      error: null,
+    })
+    await vi.advanceTimersByTimeAsync(26_000)
+    const r4 = await detectLocalCliConfig("claude-code")
+    expect(r4?.model).toBe("sonnet")
+    expect(invoke).toHaveBeenCalledTimes(2)
+
+    // 显式 invalidate 后立刻重新探测
+    vi.mocked(invoke).mockResolvedValueOnce({
+      installed: true,
+      version: "1.2",
+      path: "claude",
+      model: "haiku",
+      error: null,
+    })
+    invalidateLocalCliDetectCache("claude-code")
+    const r5 = await detectLocalCliConfig("claude-code")
+    expect(r5?.model).toBe("haiku")
+    expect(invoke).toHaveBeenCalledTimes(3)
   })
 })

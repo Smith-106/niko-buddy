@@ -91,8 +91,17 @@ function toResponsesToolChoice(choice: unknown): unknown {
  * responses:       `{ type:"function", name, description, parameters }`
  * 两者不可互换；直接透传 chat 形状会被 Responses 端点判为非法 schema。
  */
+const responsesToolsCache = new WeakMap<
+  readonly unknown[],
+  { length: number; tools: unknown[] }
+>()
+
 function toResponsesTools(tools: unknown[]): unknown[] {
-  return tools.map((tool) => {
+  const cached = responsesToolsCache.get(tools)
+  if (cached && cached.length === tools.length) {
+    return cached.tools.slice()
+  }
+  const built = tools.map((tool) => {
     if (!tool || typeof tool !== "object") return tool
     const raw = tool as { type?: string; function?: { name?: string; description?: string; parameters?: unknown } }
     if (raw.type !== "function" || !raw.function) return tool
@@ -104,6 +113,8 @@ function toResponsesTools(tools: unknown[]): unknown[] {
       parameters: parameters ?? { type: "object", properties: {} },
     }
   })
+  responsesToolsCache.set(tools, { length: tools.length, tools: built })
+  return built.slice()
 }
 
 /**

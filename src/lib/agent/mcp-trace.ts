@@ -37,8 +37,11 @@ function extractMcpCallTrace(event: AgentToolEvent): TraceMcpCall | null {
   const fallback = fallbackMcpCall(event)
   if (!event.result) return fallback
 
+  const trimmed = event.result.trim()
+  if (!trimmed.startsWith("{")) return fallback
+
   try {
-    const parsed = JSON.parse(event.result) as {
+    const parsed = JSON.parse(trimmed) as {
       status?: "ok" | "error"
       serverId?: string
       serverName?: string
@@ -46,6 +49,7 @@ function extractMcpCallTrace(event: AgentToolEvent): TraceMcpCall | null {
       summary?: string
       message?: string
     }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return fallback
     return {
       serverId: parsed.serverId || fallback.serverId,
       serverName: parsed.serverName || fallback.serverName,

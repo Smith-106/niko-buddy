@@ -71,14 +71,19 @@ vi.mock("./antigravity-cli-transport", () => ({
 
 // llm-request-trace 默认直通真实实现；单测按需让某一 builder 抛错，
 // 覆盖 llm-client 内「诊断失败不拖垮请求」的两个 catch（cachePrefix / cacheDiagnostics）。
-const traceFaults = vi.hoisted(() => ({ throwPrefix: false, throwTrace: false }))
+const traceFaults = vi.hoisted(() => ({
+  throwPrefix: false,
+  throwTrace: false,
+  delayPrefix: null as null | (() => Promise<void>),
+}))
 vi.mock("./llm-request-trace", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./llm-request-trace")>()
   return {
     ...actual,
-    buildLlmRequestPrefixDescriptor: (...a: never[]) => {
+    buildLlmRequestPrefixDescriptor: async (...a: never[]) => {
+      if (traceFaults.delayPrefix) await traceFaults.delayPrefix()
       if (traceFaults.throwPrefix) throw new Error("prefix hash boom")
-      return (actual.buildLlmRequestPrefixDescriptor as (...a: never[]) => unknown)(...a)
+      return (actual.buildLlmRequestPrefixDescriptor as (...a: never[]) => Promise<unknown>)(...a)
     },
     buildLlmRequestCacheTrace: (...a: never[]) => {
       if (traceFaults.throwTrace) throw new Error("trace boom")
@@ -3252,5 +3257,51 @@ describe("DEF-W2-043: HTTP 200 SSE 流内错误帧与全坏 JSON 帧 fail-closed
     expect(cb.onToken.mock.calls.map((c) => c[0])).toEqual(["Hello", " world"])
     expect(cb.onError).not.toHaveBeenCalled()
     expect(cb.onDone).toHaveBeenCalledTimes(1)
+  })
+
+  it("TC-003：不等待 buildLlmRequestPrefixDescriptor 即可立刻发出 fetch，并在流结束后仍记录完整 prefixFingerprint", async () => {
+    __clearMetricsBufferForTest()
+    let releasePrefix!: () => void
+    const prefixGate = new Promise<void>((resolve) => {
+      releasePrefix = resolve
+    })
+    let prefixResolved = false
+    traceFaults.delayPrefix = async () => {
+      await prefixGate
+      prefixResolved = true
+    }
+
+    let fetchObservedPrefixResolved: boolean | null = null
+    const body = sseLines(openAiToken("fast"), "data: [DONE]")
+    setupHttpFetch(
+      abortAwareFetch(async () => {
+        fetchObservedPrefixResolved = prefixResolved
+        // 在 fetch 启动后再放行后台 prefix hash，模拟慢 SHA-256 与网络并行
+        releasePrefix()
+        return streamResponse(body)
+      }),
+    )
+
+    const cb = makeCallbacks()
+    try {
+      await streamChat(
+        llmConfig({ provider: "openai", model: "gpt-4o" }),
+        [
+          { role: "system", content: "稳定的系统提示词" },
+          { role: "user", content: "hi" },
+        ],
+        cb,
+      )
+    } finally {
+      traceFaults.delayPrefix = null
+    }
+
+    expect(fetchObservedPrefixResolved).toBe(false)
+    expect(cb.onError).not.toHaveBeenCalled()
+    expect(cb.onDone).toHaveBeenCalledTimes(1)
+    const metrics = __peekMetricsBufferForTest()
+    expect(metrics.length).toBeGreaterThanOrEqual(1)
+    const last = metrics[metrics.length - 1]
+    expect(last?.cache?.prefixFingerprint).toMatch(/^[a-f0-9]{64}$/)
   })
 })

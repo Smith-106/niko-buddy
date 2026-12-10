@@ -16,6 +16,7 @@ import {
   parseGoogleLine,
   extractGoogleUsage,
 } from "./llm-providers"
+import { logger } from "@/lib/utils"
 import type { LlmConfig, ReasoningMode } from "@/stores/wiki-store"
 
 function customConfig(overrides: Partial<LlmConfig> = {}): LlmConfig {
@@ -1908,5 +1909,93 @@ describe("MOD-18 PBT: llm-providers fast-check 不变量", () => {
       }),
       { numRuns: 80 },
     )
+  })
+})
+
+describe("TC-003：工具转换 WeakMap 缓存与 Google 纯文本工具输出快速路径", () => {
+  it("Google 纯文本工具输出不触发 JSON.parse 异常或 logger.warn，合法 JSON 对象仍正常解析", () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    try {
+      const provider = getProviderConfig({
+        ...customConfig(),
+        provider: "google",
+        model: "gemini-2.5-pro",
+      })
+      const body = provider.buildBody([
+        { role: "user", content: "查章节" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            { id: "c1", type: "function", function: { name: "read_chapter", arguments: "{}" } },
+            { id: "c2", type: "function", function: { name: "get_stats", arguments: "{}" } },
+          ],
+        },
+        { role: "tool", content: "工具证据 ID：ev-1\n第一章正文内容", tool_call_id: "c1", name: "read_chapter" },
+        { role: "tool", content: "{\"count\":42,\"ok\":true}", tool_call_id: "c2", name: "get_stats" },
+      ]) as { contents: Array<{ role: string; parts: Array<{ functionResponse?: { name: string; response: unknown } }> }> }
+
+      expect(warnSpy).not.toHaveBeenCalled()
+      const toolParts = body.contents.flatMap((c) => c.parts).filter((p) => p.functionResponse)
+      expect(toolParts[0]?.functionResponse?.response).toEqual({ result: "工具证据 ID：ev-1\n第一章正文内容" })
+      expect(toolParts[1]?.functionResponse?.response).toEqual({ count: 42, ok: true })
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it("Anthropic/Google/Responses 复用同一 tools 数组命中缓存，且 Anthropic 4 断点裁剪不污染缓存对象", () => {
+    const sharedTools = [
+      {
+        type: "function" as const,
+        function: {
+          name: "read_chapter",
+          description: "读章节",
+          parameters: { type: "object", properties: { chapter: { type: "integer" } }, required: ["chapter"] },
+        },
+      },
+    ]
+
+    const anthropic = getProviderConfig({
+      ...customConfig(),
+      provider: "anthropic",
+      model: "claude-sonnet-4-5",
+    })
+    // 构造 4 个不相邻的 system 缓存断点，使第 5 个断点（末尾 tool）被 clampAnthropicCacheBreakpoints 删除
+    const heavySystem = [
+      { type: "text" as const, text: "s1", cacheControl: true },
+      { type: "text" as const, text: "gap1" },
+      { type: "text" as const, text: "s2", cacheControl: true },
+      { type: "text" as const, text: "gap2" },
+      { type: "text" as const, text: "s3", cacheControl: true },
+      { type: "text" as const, text: "gap3" },
+      { type: "text" as const, text: "s4", cacheControl: true },
+    ]
+    const clampedBody = anthropic.buildBody(
+      [
+        { role: "system", content: heavySystem },
+        { role: "user", content: "hi" },
+      ],
+      { tools: sharedTools },
+    ) as { tools?: Array<{ cache_control?: unknown }> }
+    expect(clampedBody.tools?.[0]?.cache_control).toBeUndefined()
+
+    // 下一轮无超限断点时复用同一 sharedTools，仍必须带回 cache_control（证明缓存未被污染）
+    const normalBody = anthropic.buildBody(
+      [{ role: "user", content: "hi" }],
+      { tools: sharedTools },
+    ) as { tools?: Array<{ cache_control?: unknown }> }
+    expect(normalBody.tools?.[0]?.cache_control).toEqual({ type: "ephemeral" })
+
+    // Google 与 Responses 同样对同一 sharedTools 多次构建返回等价工具定义
+    const google = getProviderConfig({ ...customConfig(), provider: "google", model: "gemini-2.5-pro" })
+    const g1 = google.buildBody([{ role: "user", content: "hi" }], { tools: sharedTools }) as { tools?: unknown }
+    const g2 = google.buildBody([{ role: "user", content: "hi" }], { tools: sharedTools }) as { tools?: unknown }
+    expect(g2.tools).toEqual(g1.tools)
+
+    const responses = getProviderConfig(customConfig({ apiMode: "responses", model: "gpt-5.4" }))
+    const r1 = responses.buildBody([{ role: "user", content: "hi" }], { tools: sharedTools }) as { tools?: unknown }
+    const r2 = responses.buildBody([{ role: "user", content: "hi" }], { tools: sharedTools }) as { tools?: unknown }
+    expect(r2.tools).toEqual(r1.tools)
   })
 })
