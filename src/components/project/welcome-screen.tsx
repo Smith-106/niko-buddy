@@ -9,6 +9,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { importBackup } from "@/lib/backup/import"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { toast } from "@/lib/toast"
+import logoImg from "@/assets/niko-buddy-logo.png"
 import { WelcomeWizard } from "./welcome-wizard"
 
 interface WelcomeScreenProps {
@@ -32,23 +33,23 @@ function RecentProjectsList({
   t: TranslateFn
 }) {
   return (
-    <div className="w-full max-w-md">
-      <div className="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
-        <Clock className="h-3.5 w-3.5" />
-        {t("welcome.recentProjects")}
+    <section className="w-full" aria-label={t("welcome.recentProjects")}>
+      <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
+        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>{t("welcome.recentProjects")}</span>
       </div>
-      <div className="rounded-lg border">
+      <div className="soft-card overflow-hidden">
         {projects.map((proj) => (
           <div
             key={proj.path}
-            className="group flex w-full items-center justify-between border-b px-4 py-3 text-left transition-colors last:border-b-0 hover:bg-accent"
+            className="group flex w-full items-center justify-between border-b border-border/60 px-4 py-3 text-left transition-colors last:border-b-0 hover:bg-accent/60"
           >
             <button
               type="button"
               onClick={() => onSelectProject(proj)}
-              className="min-w-0 flex-1 text-left"
+              className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <div className="truncate text-sm font-medium">{proj.name}</div>
+              <div className="truncate text-sm font-medium text-foreground">{proj.name}</div>
               <div className="truncate text-xs text-muted-foreground">
                 {proj.path}
               </div>
@@ -58,14 +59,14 @@ function RecentProjectsList({
               onClick={(e) => onRemoveRecent(e, proj.path)}
               aria-label={t("welcome.removeRecentAria", { name: proj.name })}
               title={t("welcome.removeRecentAria", { name: proj.name })}
-              className="ml-2 shrink-0 rounded p-1 opacity-0 transition-opacity hover:bg-destructive/10 group-hover:opacity-100 focus:opacity-100"
+              className="ml-2 shrink-0 rounded-md p-1.5 opacity-60 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 focus:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <X className="h-3.5 w-3.5 text-muted-foreground" />
+              <X className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
             </button>
           </div>
         ))}
       </div>
-    </div>
+    </section>
   )
 }
 
@@ -87,15 +88,17 @@ function RestoreBackupConfirmDialog({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
       role="dialog"
       aria-modal="true"
+      aria-labelledby="restore-backup-confirm-title"
+      aria-describedby="restore-backup-confirm-desc"
       onClick={(e) => {
         if (e.target === e.currentTarget) onCancel()
       }}
     >
       <div className="w-full max-w-sm rounded-lg border bg-background p-5 elevation-3">
-        <h2 className="text-base font-semibold">
+        <h2 id="restore-backup-confirm-title" className="text-base font-semibold">
           {t("welcome.restoreConfirmTitle")}
         </h2>
-        <p className="mt-2 text-sm text-muted-foreground">
+        <p id="restore-backup-confirm-desc" className="mt-2 text-sm text-muted-foreground">
           {t("welcome.restoreConfirmBody")}
         </p>
         <div className="mt-4 flex justify-end gap-2">
@@ -131,7 +134,10 @@ export function WelcomeScreen({
   useEffect(() => {
     if (!confirmRestore) return
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
       if (e.key === "Escape") {
+        e.preventDefault()
+        e.stopPropagation()
         setConfirmRestore(false)
       }
     }
@@ -171,28 +177,34 @@ export function WelcomeScreen({
   }
 
   return (
-    <div className="fixed inset-0 flex items-center justify-center bg-background">
-      <div className="flex flex-col items-center gap-8 px-4">
-        <div className="text-center">
-          <h1 className="text-3xl font-bold">{t(novelMode ? "novel.app.title" : "app.title")}</h1>
-          <p className="mt-2 text-muted-foreground">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="subtle-scroll fixed inset-0 overflow-y-auto bg-background outline-none"
+    >
+      <div className="mx-auto flex min-h-full w-full max-w-xl flex-col items-center justify-center gap-6 px-4 py-8">
+        <header className="flex flex-col items-center text-center">
+          <div className="soft-card mb-3 inline-flex h-14 w-14 items-center justify-center rounded-2xl p-2 elevation-1">
+            <img
+              src={logoImg}
+              alt={t("iconSidebar.logoAlt")}
+              className="h-10 w-10 rounded-xl"
+            />
+          </div>
+          <h1 className="text-3xl font-bold tracking-tight">{t(novelMode ? "novel.app.title" : "app.title")}</h1>
+          <p className="mt-2 max-w-md text-sm text-muted-foreground">
             {t(novelMode ? "novel.app.subtitle" : "app.subtitle")}
           </p>
-        </div>
+        </header>
 
-        <div className="flex flex-wrap justify-center gap-3">
-          <Button onClick={onCreateProject}>
-            <Plus className="mr-2 h-4 w-4" />
+        <div className="flex w-full max-w-sm flex-wrap items-center justify-center gap-3">
+          <Button size="lg" className="min-w-[9.5rem] flex-1" onClick={onCreateProject}>
+            <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
             {t("welcome.newProject")}
           </Button>
-          <Button variant="outline" onClick={onOpenProject}>
-            <FolderOpen className="mr-2 h-4 w-4" />
+          <Button variant="outline" size="lg" className="min-w-[9.5rem] flex-1" onClick={onOpenProject}>
+            <FolderOpen className="mr-2 h-4 w-4" aria-hidden="true" />
             {t("welcome.openProject")}
-          </Button>
-          {/* J01-T05：恢复数据降级为次级入口（ghost+小字），主操作=新建/打开 */}
-          <Button variant="ghost" size="sm" onClick={() => setConfirmRestore(true)} disabled={isRestoring}>
-            <Database className="mr-2 h-4 w-4" />
-            {isRestoring ? t("welcome.restoring") : t("welcome.restoreBackup")}
           </Button>
         </div>
 
@@ -213,6 +225,15 @@ export function WelcomeScreen({
           />
         )}
 
+        {/* J01-T05：恢复数据降级为底部次级入口（ghost+小字），主操作=新建/打开 */}
+        <div className="flex w-full flex-wrap items-center justify-center gap-2 border-t border-border/60 pt-4 text-xs text-muted-foreground">
+          <span>{t("welcome.restoreHint")}</span>
+          <Button variant="ghost" size="sm" onClick={() => setConfirmRestore(true)} disabled={isRestoring}>
+            <Database className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+            {isRestoring ? t("welcome.restoring") : t("welcome.restoreBackup")}
+          </Button>
+        </div>
+
         {/* J01-T05：恢复前应用内确认——说明操作性质+将进入文件选择；不直接用 alert */}
         {confirmRestore && (
           <RestoreBackupConfirmDialog
@@ -226,6 +247,6 @@ export function WelcomeScreen({
           />
         )}
       </div>
-    </div>
+    </main>
   )
 }

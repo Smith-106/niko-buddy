@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6525,
-  "loc": 382343
+  "edges": 6529,
+  "loc": 382731
  },
  "modules": [
   {
@@ -1765,7 +1765,7 @@
   {
    "p": "src/components/layout/app-layout.tsx",
    "s": 16,
-   "l": 801,
+   "l": 822,
    "r": true,
    "o": false,
    "x": false,
@@ -1924,15 +1924,18 @@
   {
    "p": "src/components/layout/command-palette.tsx",
    "s": 16,
-   "l": 337,
+   "l": 552,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     98,
+    364,
     392,
     529,
+    1163,
+    1200,
     1239,
     1248,
     1251
@@ -2045,7 +2048,7 @@
   {
    "p": "src/components/layout/icon-sidebar.tsx",
    "s": 16,
-   "l": 463,
+   "l": 469,
    "r": true,
    "o": false,
    "x": false,
@@ -2275,7 +2278,7 @@
   {
    "p": "src/components/layout/preview-chapter-toolbar.tsx",
    "s": 16,
-   "l": 466,
+   "l": 467,
    "r": true,
    "o": false,
    "x": false,
@@ -6528,7 +6531,7 @@
   {
    "p": "src/components/project/create-project-dialog.tsx",
    "s": 16,
-   "l": 351,
+   "l": 390,
    "r": true,
    "o": false,
    "x": false,
@@ -6536,6 +6539,7 @@
    "i": [
     5,
     307,
+    309,
     390,
     392,
     393,
@@ -6575,7 +6579,7 @@
   {
    "p": "src/components/project/welcome-screen.tsx",
    "s": 16,
-   "l": 231,
+   "l": 252,
    "r": true,
    "o": false,
    "x": false,
@@ -6600,7 +6604,7 @@
   {
    "p": "src/components/project/welcome-wizard.tsx",
    "s": 16,
-   "l": 518,
+   "l": 536,
    "r": true,
    "o": false,
    "x": false,
@@ -7687,7 +7691,7 @@
   {
    "p": "src/components/settings/sections/usage-guide-section.tsx",
    "s": 16,
-   "l": 74,
+   "l": 115,
    "r": true,
    "o": false,
    "x": false,
@@ -8549,7 +8553,7 @@
   {
    "p": "src/hooks/use-focus-trap.ts",
    "s": 18,
-   "l": 107,
+   "l": 133,
    "r": true,
    "o": false,
    "x": false,

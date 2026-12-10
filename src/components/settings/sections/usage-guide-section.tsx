@@ -1,9 +1,18 @@
 // MIT License - Copyright (c) 2026 Niko Buddy Contributors
 // SPDX-License-Identifier: MIT
 
-import { BookOpen, FileText, Sparkles } from "lucide-react"
+import { BookOpen, FileText, Keyboard, Sparkles } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { ResourceLink } from "../resource-link"
+
+const KEYBOARD_SHORTCUTS = [
+  { keys: "Ctrl/⌘ + K", labelKey: "settings.sections.usageGuide.shortcuts.commandPalette" },
+  { keys: "Ctrl/⌘ + \\", labelKey: "settings.sections.usageGuide.shortcuts.focusMode" },
+  { keys: "Ctrl/⌘ + J", labelKey: "settings.sections.usageGuide.shortcuts.aiChat" },
+  { keys: "Ctrl/⌘ + ,", labelKey: "settings.sections.usageGuide.shortcuts.settings" },
+  { keys: "Ctrl/⌘ + S", labelKey: "settings.sections.usageGuide.shortcuts.save" },
+  { keys: "Esc", labelKey: "settings.sections.usageGuide.shortcuts.escape" },
+] as const
 
 /** External documentation links displayed in the usage guide panel. */
 const GUIDE_LINKS = [
@@ -68,6 +77,38 @@ export function UsageGuideSection() {
           )
         })}
       </div>
+      <section
+        data-testid="usage-guide-shortcuts"
+        aria-label={t("settings.sections.usageGuide.shortcutsTitle")}
+        className="soft-card p-4"
+      >
+        <div className="flex items-start gap-3">
+          <div className="rounded-md bg-primary/10 p-2 text-primary">
+            <Keyboard className="h-4 w-4" aria-hidden="true" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-medium">{t("settings.sections.usageGuide.shortcutsTitle")}</h3>
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">
+              {t("settings.sections.usageGuide.shortcutsDesc")}
+            </p>
+            <dl className="mt-3 grid gap-2 sm:grid-cols-2">
+              {KEYBOARD_SHORTCUTS.map((item) => (
+                <div
+                  key={item.keys}
+                  className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-background/70 px-2.5 py-1.5 text-xs"
+                >
+                  <dt className="min-w-0 text-muted-foreground">{t(item.labelKey)}</dt>
+                  <dd className="shrink-0">
+                    <kbd className="rounded border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
+                      {item.keys}
+                    </kbd>
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </div>
+      </section>
     </div>
   )
 }

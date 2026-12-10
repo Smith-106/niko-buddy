@@ -125,11 +125,11 @@ function WindowControlButtons() {
   }
 
   return (
-    <div className="flex shrink-0 items-center gap-1">
+    <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
       <button
         type="button"
         onClick={() => win("min")}
-        className="soft-button flex h-7 w-9 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+        className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground sm:w-9"
         title={t("titleBar.minimize", { defaultValue: "最小化" })}
         aria-label={t("titleBar.minimize", { defaultValue: "最小化" })}
       >
@@ -138,7 +138,7 @@ function WindowControlButtons() {
       <button
         type="button"
         onClick={() => win("max")}
-        className="soft-button flex h-7 w-9 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+        className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground sm:w-9"
         title={t("titleBar.toggleMaximize", { defaultValue: "最大化/还原" })}
         aria-label={t("titleBar.toggleMaximize", { defaultValue: "最大化/还原" })}
       >
@@ -147,7 +147,7 @@ function WindowControlButtons() {
       <button
         type="button"
         onClick={() => win("close")}
-        className="soft-button flex h-7 w-9 items-center justify-center rounded-xl text-muted-foreground hover:bg-destructive/80 hover:text-destructive-foreground"
+        className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-destructive/80 hover:text-destructive-foreground sm:w-9"
         title={t("common.close", { defaultValue: "关闭" })}
         aria-label={t("common.close", { defaultValue: "关闭" })}
       >
@@ -183,7 +183,7 @@ export function TitleBar({
       // "deep" 让整个子树可拖；BUTTON/A/INPUT 等可点元素会自动阻断拖拽，
       // 双击该区域由 Tauri 内置处理为最大化/还原。
       data-tauri-drag-region="deep"
-      className={`flex h-10 shrink-0 items-center justify-between gap-2 overflow-hidden border-b bg-muted/40 px-3 transition-opacity duration-200 ${
+      className={`flex h-10 shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b bg-muted/40 px-2 transition-opacity duration-200 sm:gap-2 sm:px-3 ${
         focusMode ? "opacity-65 hover:opacity-100 focus-within:opacity-100" : ""
       }`}
     >
@@ -202,7 +202,7 @@ export function TitleBar({
             <Menu className="h-4 w-4" />
           </button>
         )}
-        <span className="truncate text-sm font-semibold">Niko Buddy</span>
+        <span className="shrink-0 whitespace-nowrap text-sm font-semibold">Niko Buddy</span>
         {project && (
           <>
             <span aria-hidden="true" className="hidden shrink-0 text-xs text-muted-foreground md:inline">·</span>
@@ -212,7 +212,7 @@ export function TitleBar({
           </>
         )}
       </div>
-      <div className="flex-1" />
+      <div className="hidden flex-1 sm:block" />
       {/* 中：命令面板入口（findings-1 F-12）——鼠标用户可见、不只靠快捷键。
           标题栏中央原本是一个空 `<div className="flex-1" />` 空槽。
           点击等价于 Ctrl/⌘+K；由 AppLayout 注入打开命令。 */}
@@ -227,7 +227,7 @@ export function TitleBar({
         <span className="sr-only text-xs lg:not-sr-only">{t("commandPalette.placeholder", { defaultValue: "搜索章节与功能" })}</span>
         <kbd className="hidden shrink-0 rounded border border-border px-1 text-xs lg:inline">{isMac ? "⌘ K" : "Ctrl K"}</kbd>
       </button>
-      <div className="flex-1" />
+      <div className="hidden flex-1 sm:block" />
       {/* 中：主题 / 专注 / 字号快捷入口 */}
       <TitleBarQuickActions />
       {/* 右：窗口控制（仅桌面端） */}

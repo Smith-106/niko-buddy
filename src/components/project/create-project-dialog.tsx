@@ -18,6 +18,37 @@ import { isTauri, pickDirectory } from "@/lib/platform"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { buildDefaultNovelDir } from "@/lib/default-paths"
 import { assessLlmHealth } from "@/lib/llm-health"
+import {
+  WELCOME_WIZARD_TONE_KEY,
+  WRITER_GENRE_TONES,
+  type WriterGenreTone,
+} from "./welcome-wizard"
+
+const WIZARD_TONE_LABEL_KEYS: Record<WriterGenreTone, string> = {
+  fantasy: "welcome.wizard.toneFantasy",
+  mystery: "welcome.wizard.toneMystery",
+  scifi: "welcome.wizard.toneScifi",
+  realistic: "welcome.wizard.toneRealistic",
+  general: "welcome.wizard.toneGeneral",
+}
+
+function readStoredWizardTone(): WriterGenreTone | null {
+  if (typeof localStorage === "undefined") return null
+  const raw = localStorage.getItem(WELCOME_WIZARD_TONE_KEY)
+  return raw && WRITER_GENRE_TONES.includes(raw as WriterGenreTone)
+    ? (raw as WriterGenreTone)
+    : null
+}
+
+function appendWizardToneToPurpose(
+  purpose: string,
+  tone: WriterGenreTone | null,
+  toneLabel: string | null,
+): string {
+  if (!tone || !toneLabel) return purpose
+  const trimmed = purpose.trimEnd()
+  return `${trimmed}\n\n## Genre Tone\n\n- ${toneLabel} (${tone})\n`
+}
 
 interface CreateProjectDialogProps {
   open: boolean
@@ -55,6 +86,8 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
   const [creating, setCreating] = useState(false)
   // ②-3 + P0-02：模板选择（TemplatePicker 接入）；默认随 novelMode 同步，用户手动选定后不再覆盖
   const novelMode = useWikiStore((s) => s.novelMode)
+  const wizardTone = isOpen && novelMode ? readStoredWizardTone() : null
+  const wizardToneLabel = wizardTone ? t(WIZARD_TONE_LABEL_KEYS[wizardTone]) : null
   const defaultTemplateId = novelMode ? "novel-demo" : "general"
   const [selectedTemplateId, setSelectedTemplateId] = useState(defaultTemplateId)
   const templateTouchedRef = useRef(false)
@@ -170,10 +203,11 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
       const pp = normalizePath(project.path)
 
       const template = getTemplate(selectedTemplateId)
+      const purposeContent = appendWizardToneToPurpose(template.purpose, wizardTone, wizardToneLabel)
       // PAT-IM1: 独立路径并行写 —— schema/purpose/extraDirs/seedFiles 路径互异，Promise.all 并发，语义不变。
       await Promise.all([
         writeFileAtomic(`${pp}/schema.md`, template.schema),
-        writeFileAtomic(`${pp}/purpose.md`, template.purpose),
+        writeFileAtomic(`${pp}/purpose.md`, purposeContent),
         ...template.extraDirs.map((dir) => createDirectory(`${pp}/${dir}`)),
         ...(template.seedFiles ?? []).map((seed) => writeFileAtomic(`${pp}/${seed.path}`, seed.content)),
       ])
@@ -251,6 +285,11 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
                   setSelectedTemplateId(id)
                 }}
               />
+              {wizardToneLabel ? (
+                <p data-testid="create-project-wizard-tone" className="text-xs text-muted-foreground">
+                  {t("project.wizardToneHint", { tone: wizardToneLabel })}
+                </p>
+              ) : null}
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="path">{t("project.parentDir")}</Label>

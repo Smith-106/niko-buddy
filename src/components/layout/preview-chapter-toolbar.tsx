@@ -97,6 +97,7 @@ function ChapterTitleInput({ p, focusMode = false }: { p: ChapterToolbarHeaderPr
   const { t } = useTranslation()
   return (
     <div className="relative flex min-w-0 sm:min-w-[12rem] max-w-full flex-1 items-center gap-1 overflow-hidden">
+      <h1 className="sr-only">{p.chapterDisplayTitle || t("preview.chapterTitle")}</h1>
       {p.chapterHeader ? (
         <>
           <span

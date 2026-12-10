@@ -127,7 +127,10 @@ function UnsavedCloseConfirmDialog({
   useEffect(() => {
     if (!open) return
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
       if (event.key === "Escape") {
+        event.preventDefault()
+        event.stopPropagation()
         onStay()
       }
     }
@@ -468,6 +471,8 @@ function UsageGuidePromptStrip({
   const { t } = useTranslation()
   return (
     <div
+      role="region"
+      aria-label={t("appLayout.usageGuidePrompt.title")}
       data-testid="usage-guide-prompt"
       className="flex shrink-0 items-center justify-between gap-2 border-b border-primary/20 bg-primary/5 px-3 py-0.5 text-xs"
     >
@@ -517,7 +522,10 @@ function useResponsiveShellDrawers(focusMode: boolean, isSettings: boolean) {
   useEffect(() => {
     if (!mobileNavOpen && !compactSidebarOpen) return
     const onEsc = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
       if (event.key === "Escape") {
+        event.preventDefault()
+        event.stopPropagation()
         setMobileNavOpen(false)
         setCompactSidebarOpen(false)
       }
@@ -586,6 +594,11 @@ function useAppLayoutGlobalShortcuts(params: {
       if (!event.shiftKey && event.key === "\\") {
         event.preventDefault()
         setFocusMode(!useWikiStore.getState().focusMode)
+        return
+      }
+      if (!event.shiftKey && event.key === ",") {
+        event.preventDefault()
+        useWikiStore.getState().setActiveView("settings")
         return
       }
       if (!event.shiftKey && key === "j") {
@@ -700,6 +713,12 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
       className="flex h-screen flex-col bg-background text-foreground"
       data-has-unsaved-changes={effectiveHasUnsavedChanges ? "true" : "false"}
     >
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-2 focus:z-[60] focus:rounded-md focus:border focus:border-primary focus:bg-background focus:px-3 focus:py-1.5 focus:text-xs focus:font-medium focus:text-foreground focus:elevation-3"
+      >
+        {t("appLayout.skipToContent")}
+      </a>
       <TitleBar
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         mobileNavOpen={drawers.mobileNavOpen}
@@ -754,21 +773,23 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
         )}
         <div ref={containerRef} className="flex min-w-0 flex-1 overflow-hidden">
         {drawers.showSidebar && (
-          <>
-            <aside
-              aria-label={t("appLayout.sidebar")}
-              className={
-                drawers.isCompactViewport
-                  ? `fixed bottom-0 top-10 z-40 flex w-72 max-w-[85vw] flex-col overflow-hidden border-r bg-sidebar elevation-3 ${drawers.isMobile ? "left-0" : "left-44"}`
-                  : "flex shrink-0 flex-col overflow-hidden border-r bg-sidebar"
-              }
+          <aside
+            aria-label={t("appLayout.sidebar")}
+            className={
+              drawers.isCompactViewport
+                ? `fixed bottom-0 top-10 z-40 flex w-72 max-w-[85vw] flex-col overflow-hidden border-r bg-sidebar elevation-3 ${drawers.isMobile ? "left-0" : "left-44"}`
+                : "flex shrink-0"
+            }
+          >
+            <div
+              className="flex min-h-0 flex-1 flex-col overflow-hidden border-r bg-sidebar"
               style={drawers.isCompactViewport ? undefined : { width: leftWidth }}
             >
               <div className="min-h-0 flex-1 overflow-hidden">
                 <ErrorBoundary key={`sidebar:${project?.id ?? "none"}:${activeView}`}><SidebarPanel /></ErrorBoundary>
               </div>
               <ErrorBoundary key={`activity:${project?.id ?? "none"}`}><ActivityPanel /></ErrorBoundary>
-            </aside>
+            </div>
             {!drawers.isCompactViewport && (
               <ResizeSplitter
                 orientation="vertical"
@@ -780,9 +801,9 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
                 onChange={setLeftWidth}
               />
             )}
-          </>
+          </aside>
         )}
-        <main className="min-w-0 flex-1 overflow-hidden">
+        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 overflow-hidden outline-none">
           <ErrorBoundary key={`main:${project?.id ?? "none"}:${activeView}`}>
             <ContentArea />
           </ErrorBoundary>

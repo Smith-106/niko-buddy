@@ -568,7 +568,7 @@ function WorkspaceToolsBar(props: {
           <span>{t("workspace.tools.campaign", { defaultValue: "长程战役调度" })}</span>
         </button>
         </WorkspaceMoreTools></>}
-        <span className="min-w-0 max-w-full truncate text-xs tabular-nums text-muted-foreground" data-testid="workspace-tools-target">
+        <span className="hidden min-w-0 max-w-full truncate text-xs tabular-nums text-muted-foreground sm:inline" data-testid="workspace-tools-target">
           {selectedFile
             ? `${chapterTitle} · ${fileName}${props.wordCountLabel ? ` · ${props.wordCountLabel}` : ""}${props.saveLabel ? ` · ${props.saveLabel}` : ""}${props.snapshotMtime ? ` · 本地快照 ${new Date(props.snapshotMtime).toLocaleString()}` : ""}`
             : t("workspace.tools.noFile")}

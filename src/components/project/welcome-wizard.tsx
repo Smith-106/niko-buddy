@@ -259,21 +259,27 @@ function WizardQuickStartChecklist({
 }) {
   const { t } = useTranslation()
   return (
-    <ol className="mt-3 space-y-1.5 text-xs text-muted-foreground">
-      <li className="flex items-center gap-2">
+    <ol className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs text-muted-foreground">
+      <li
+        className={`flex flex-col gap-1 rounded-md border p-2 transition-colors ${
+          step === 0 ? "border-primary/40 bg-primary/5" : "border-border/60 bg-background/60"
+        }`}
+      >
         <button
           type="button"
           data-testid="welcome-wizard-tab-0"
           aria-current={step === 0 ? "step" : undefined}
           onClick={() => onSelectStep(0)}
-          className={`shrink-0 rounded px-1.5 py-0.5 font-medium ${step === 0 ? "bg-primary text-primary-foreground" : "bg-muted text-foreground"}`}
+          className={`inline-flex w-fit items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+            step === 0 ? "bg-primary text-primary-foreground" : "bg-muted text-foreground hover:bg-accent"
+          }`}
         >
-          1.
+          {t("welcome.wizard.step1Tab", { defaultValue: "1. 作品与基调" })}
         </button>
         <button
           type="button"
           onClick={onCreateProject}
-          className="text-left leading-relaxed underline decoration-dotted underline-offset-2 hover:text-foreground"
+          className="line-clamp-2 text-left text-[11px] leading-snug underline decoration-dotted underline-offset-2 hover:text-foreground"
           title={t("welcome.quickStart1Action", { defaultValue: "新建项目，开始快速上手第一步" })}
         >
           {t("welcome.quickStart1", {
@@ -283,21 +289,27 @@ function WizardQuickStartChecklist({
           })}
         </button>
       </li>
-      <li className="flex items-center gap-2">
+      <li
+        className={`flex flex-col gap-1 rounded-md border p-2 transition-colors ${
+          step === 1 ? "border-primary/40 bg-primary/5" : "border-border/60 bg-background/60"
+        }`}
+      >
         <button
           type="button"
           data-testid="welcome-wizard-tab-1"
           aria-current={step === 1 ? "step" : undefined}
           onClick={() => onSelectStep(1)}
-          className={`shrink-0 rounded px-1.5 py-0.5 font-medium ${step === 1 ? "bg-primary text-primary-foreground" : "bg-muted text-foreground"}`}
+          className={`inline-flex w-fit items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+            step === 1 ? "bg-primary text-primary-foreground" : "bg-muted text-foreground hover:bg-accent"
+          }`}
         >
-          2.
+          {t("welcome.wizard.step2Tab", { defaultValue: "2. 模型 / ACP" })}
         </button>
         <button
           type="button"
           data-testid="welcome-configure-llm"
           onClick={onConfigure}
-          className="text-left leading-relaxed underline decoration-dotted underline-offset-2 hover:text-foreground"
+          className="line-clamp-2 text-left text-[11px] leading-snug underline decoration-dotted underline-offset-2 hover:text-foreground"
         >
           {t("welcome.quickStart2", {
             defaultValue:
@@ -305,17 +317,23 @@ function WizardQuickStartChecklist({
           })}
         </button>
       </li>
-      <li className="flex items-center gap-2">
+      <li
+        className={`flex flex-col gap-1 rounded-md border p-2 transition-colors ${
+          step === 2 ? "border-primary/40 bg-primary/5" : "border-border/60 bg-background/60"
+        }`}
+      >
         <button
           type="button"
           data-testid="welcome-wizard-tab-2"
           aria-current={step === 2 ? "step" : undefined}
           onClick={() => onSelectStep(2)}
-          className={`shrink-0 rounded px-1.5 py-0.5 font-medium ${step === 2 ? "bg-primary text-primary-foreground" : "bg-muted text-foreground"}`}
+          className={`inline-flex w-fit items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+            step === 2 ? "bg-primary text-primary-foreground" : "bg-muted text-foreground hover:bg-accent"
+          }`}
         >
-          3.
+          {t("welcome.wizard.step3Tab", { defaultValue: "3. Draft-first 保障" })}
         </button>
-        <span>
+        <span className="line-clamp-2 text-[11px] leading-snug">
           {t("welcome.quickStart3", {
             defaultValue: novelMode
               ? "开始写作：AI 写的内容先放进草稿，你点「采纳」后才写入正文和记忆"
@@ -459,7 +477,7 @@ export function WelcomeWizard({
     <section
       data-testid="welcome-wizard"
       aria-label={t("welcome.wizard.title", { defaultValue: "Writer-first 3 步创作引导" })}
-      className="w-full max-w-xl rounded-lg border bg-muted/30 p-4"
+      className="soft-card w-full p-4"
     >
       <div className="flex items-start justify-between gap-2">
         <div>

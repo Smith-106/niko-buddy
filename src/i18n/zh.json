@@ -85,6 +85,7 @@
     },
     "resizeSidebar": "调整侧边栏宽度",
     "sidebar": "工作区侧边栏",
+    "skipToContent": "跳至主要内容",
     "closeGuard": {
       "title": "仍有未保存编辑或未处理草稿",
       "description": "检测到当前存在未落盘的编辑内容或未处理草稿。直接退出可能导致最近修改丢失，确定要离开吗？",
@@ -310,6 +311,7 @@
     "quickStart3": "开始写作：AI 写的内容先放进草稿，你点「采纳」后才写入正文和记忆",
     "quickStart1Action": "新建项目，开始快速上手第一步",
     "restoreBackup": "恢复先前数据",
+    "restoreHint": "已有旧版备份？",
     "restoreConfirmTitle": "恢复先前数据？",
     "restoreConfirmBody": "将从备份文件恢复项目数据。下一步会选择备份文件；现有同名项目可能被覆盖，请先确认已备份当前工作。",
     "restoreConfirmGo": "选择备份并恢复",
@@ -420,6 +422,7 @@
     "llmSkipHint": "可暂不配置 API Key——内置直连 API 写作暂不可用，但建项后仍可通过左侧「Antigravity 面板（ACP）」使用官方 Antigravity 订阅直接写作，或稍后在「设置 → LLM 提供商」配置 API Key。",
     "llmAntigravityHint": "零 API Key 方案：已有 Google Antigravity 订阅？建项后可直接在左侧「Antigravity 面板（ACP）」连接本地 agy acp 写作，无需填写 API Key。",
     "createAndOpenAcp": "零 Key 创建并打开 Antigravity (ACP)",
+    "wizardToneHint": "已套用向导选定基调：{{tone}}",
     "stepName": "名称",
     "stepPath": "目录",
     "stepLlm": "模型服务",
@@ -1008,6 +1011,16 @@
           "userManualDesc": "适合正式使用时查阅的功能说明和操作细节。",
           "novelIntroTitle": "Niko Buddy小说介绍",
           "novelIntroDesc": "了解小说写作模式、章节库、大纲库和记忆能力。"
+        },
+        "shortcutsTitle": "常用键盘快捷键",
+        "shortcutsDesc": "核心高频动作均同时提供界面按钮与键盘快捷键，不强制记忆。",
+        "shortcuts": {
+          "commandPalette": "打开命令面板（搜章节、视图、设置与主题）",
+          "focusMode": "切换专注写作模式",
+          "aiChat": "展开 / 收起 AI 对话栏",
+          "settings": "打开设置中心",
+          "save": "保存当前章节",
+          "escape": "关闭当前弹窗或抽屉"
         }
       },
       "contactSupport": {
@@ -6145,9 +6158,17 @@
     "kindView": "视图",
     "kindChapter": "章节",
     "kindAction": "操作",
+    "kindSetting": "设置",
+    "kindTheme": "主题",
     "hint": "Ctrl/⌘+K 打开命令面板",
     "launchCampaign": "启动长程战役",
-    "launchIncubator": "冷启动孵化新书"
+    "launchIncubator": "冷启动孵化新书",
+    "toggleChat": "展开 / 收起 AI 对话栏",
+    "themeSystem": "主题：跟随系统",
+    "themeLight": "主题：浅色模式",
+    "themeDark": "主题：深色模式",
+    "themeDeepBlue": "主题：深蓝护眼",
+    "themeEyeCare": "主题：暖纸护眼"
   },
   "gate": {
     "confirm": {

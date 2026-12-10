@@ -85,6 +85,7 @@
     },
     "resizeSidebar": "Resize sidebar width",
     "sidebar": "Workspace sidebar",
+    "skipToContent": "Skip to main content",
     "closeGuard": {
       "title": "Unsaved Edits or Pending Drafts",
       "description": "You have unsaved editor changes or unhandled drafts. Exiting now may discard recent work. Are you sure you want to close?",
@@ -178,6 +179,7 @@
     "llmSkipHint": "You can skip API key setup for now — built-in direct API writing will be paused, while you can still write with your official Antigravity subscription in the Antigravity Panel (ACP) after creating the project, or configure an API key later in Settings → LLM provider.",
     "llmAntigravityHint": "Zero-API-key option: Already have a Google Antigravity subscription? After creating the project, open Antigravity Panel (ACP) in the sidebar to write directly via local agy acp without an API key.",
     "createAndOpenAcp": "Create & Open Antigravity (ACP) without API Key",
+    "wizardToneHint": "Using genre tone from setup wizard: {{tone}}",
     "stepName": "Name",
     "stepPath": "Folder",
     "stepLlm": "Model service",
@@ -817,6 +819,7 @@
     "quickStart3": "Start writing — chapter generation is Draft-first: AI draft writes to canon only after accept",
     "quickStart1Action": "Create a project, start quick-start step 1",
     "restoreBackup": "Restore previous data",
+    "restoreHint": "Have an existing backup?",
     "restoreConfirmTitle": "Restore previous data?",
     "restoreConfirmBody": "This restores project data from a backup file. You will pick a backup file next; existing projects with the same name may be overwritten — make sure current work is backed up.",
     "restoreConfirmGo": "Choose backup & restore",
@@ -1673,6 +1676,16 @@
           "userManualDesc": "Feature references and operational details for everyday use.",
           "novelIntroTitle": "Niko Buddy Novel Writing Overview",
           "novelIntroDesc": "Learn about novel-writing mode, chapter library, outline library, and memory capabilities."
+        },
+        "shortcutsTitle": "Keyboard Shortcuts",
+        "shortcutsDesc": "High-frequency actions are always accessible via both buttons and keyboard shortcuts.",
+        "shortcuts": {
+          "commandPalette": "Open Command Palette (search chapters, views, settings, and themes)",
+          "focusMode": "Toggle Focus Writing Mode",
+          "aiChat": "Toggle AI Chat Panel",
+          "settings": "Open Settings",
+          "save": "Save Current Chapter",
+          "escape": "Close active modal or drawer"
         }
       },
       "contactSupport": {
@@ -6145,9 +6158,17 @@
     "kindView": "View",
     "kindChapter": "Chapter",
     "kindAction": "Action",
+    "kindSetting": "Setting",
+    "kindTheme": "Theme",
     "hint": "Ctrl/⌘+K opens the command palette",
     "launchCampaign": "Launch Autonomous Campaign",
-    "launchIncubator": "Launch Novel Incubator"
+    "launchIncubator": "Launch Novel Incubator",
+    "toggleChat": "Toggle AI Chat Panel",
+    "themeSystem": "Theme: System",
+    "themeLight": "Theme: Light",
+    "themeDark": "Theme: Dark",
+    "themeDeepBlue": "Theme: Deep Blue",
+    "themeEyeCare": "Theme: Warm Paper"
   },
   "gate": {
     "confirm": {

@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from "react"
 import {
-  ArrowLeftRight, ChevronRight, Eye, Image, Monitor, Moon, Search, Settings, Sun, Trash2,
+  ArrowLeftRight, ChevronRight, Eye, Image, Monitor, Moon, Palette, Search, Settings, Sun, Trash2,
 } from "lucide-react"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { CoverPromptWorkbench } from "@/components/novel/cover-prompt-workbench"
@@ -36,6 +36,29 @@ interface IconSidebarProps {
   onOpenSidebar?: () => void
   onNavigate?: () => void
   onSwitchProject: () => void
+}
+
+/** 渲染与下一个切换动作语义一致的主题图标（避免与切换项目按钮撞图标）。 */
+function renderSidebarThemeIcon(theme: string) {
+  switch (theme) {
+    case "system": return <Sun className="h-5 w-5 shrink-0" aria-hidden="true" />
+    case "light": return <Moon className="h-5 w-5 shrink-0" aria-hidden="true" />
+    case "dark": return <Palette className="h-5 w-5 shrink-0" aria-hidden="true" />
+    case "deep-blue": return <Eye className="h-5 w-5 shrink-0" aria-hidden="true" />
+    case "eye-care": return <Monitor className="h-5 w-5 shrink-0" aria-hidden="true" />
+    default: return <Sun className="h-5 w-5 shrink-0" aria-hidden="true" />
+  }
+}
+
+function resolveSidebarThemeTooltip(theme: string, t: (key: string) => string): string {
+  switch (theme) {
+    case "system": return t("theme.toLight")
+    case "light": return t("theme.toDark")
+    case "dark": return t("theme.toDeepBlue")
+    case "deep-blue": return t("theme.toEyeCare")
+    case "eye-care": return t("theme.toSystem")
+    default: return t("theme.switch")
+  }
 }
 
 export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwitchProject }: IconSidebarProps) {
@@ -127,27 +150,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwit
     applyTheme(nextTheme)
   }
 
-  const getThemeIcon = () => {
-    switch (theme) {
-      case "light": return <Sun className="h-5 w-5 shrink-0" />
-      case "dark": return <Moon className="h-5 w-5 shrink-0" />
-      case "deep-blue": return <Monitor className="h-5 w-5 shrink-0" />
-      case "eye-care": return <Eye className="h-5 w-5 shrink-0" />
-      case "system": return <ArrowLeftRight className="h-5 w-5 shrink-0" />
-      default: return <Sun className="h-5 w-5 shrink-0" />
-    }
-  }
-
-  const getThemeTooltip = () => {
-    switch (theme) {
-      case "system": return t("theme.toLight")
-      case "light": return t("theme.toDark")
-      case "dark": return t("theme.toDeepBlue")
-      case "deep-blue": return t("theme.toEyeCare")
-      case "eye-care": return t("theme.toSystem")
-      default: return t("theme.switch")
-    }
-  }
+  const themeTooltip = resolveSidebarThemeTooltip(theme, t)
 
   const handleNavClick = (view: NavView) => {
     setSearchPanelOpen(false)
@@ -178,7 +181,10 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwit
 
   return (
     <>
-      <div className="flex h-full w-44 shrink-0 flex-col border-r bg-sidebar py-2">
+      <aside
+        aria-label={t("novel.nav.railLabel")}
+        className="flex h-full w-44 shrink-0 flex-col border-r bg-sidebar py-2"
+      >
         <button
           type="button"
           onClick={onToggleSidebar}
@@ -407,11 +413,11 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwit
           <button
             type="button"
             onClick={handleCycleTheme}
-            title={getThemeTooltip()}
+            title={themeTooltip}
             className="soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
           >
-            {getThemeIcon()}
-            <span className="min-w-0 flex-1 truncate text-sm">{getThemeTooltip()}</span>
+            {renderSidebarThemeIcon(theme)}
+            <span className="min-w-0 flex-1 truncate text-sm">{themeTooltip}</span>
           </button>
           <button
             type="button"
@@ -446,7 +452,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwit
             <span className="min-w-0 flex-1 truncate text-sm">{t("nav.switchProject")}</span>
           </button>
         </div>
-      </div>
+      </aside>
       {/* F-012: 封面 Prompt 工作台 dialog（纯客户端，不调 streamChat） */}
       <Dialog open={coverWorkbenchOpen} onOpenChange={setCoverWorkbenchOpen}>
         <DialogContent className="sm:max-w-lg">

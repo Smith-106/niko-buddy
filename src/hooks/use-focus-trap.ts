@@ -12,9 +12,33 @@ const FOCUSABLE_SELECTOR =
 
 const activeTrapStack: symbol[] = []
 
+function isElementVisibleForFocus(el: HTMLElement, container: HTMLElement): boolean {
+  if (el.hasAttribute("hidden") || el.hasAttribute("inert") || el.getAttribute("aria-hidden") === "true") {
+    return false
+  }
+  const hiddenAncestor = el.closest('[hidden], [inert], [aria-hidden="true"]')
+  if (hiddenAncestor && container.contains(hiddenAncestor)) {
+    return false
+  }
+  const closedDetails = el.closest("details:not([open])")
+  if (closedDetails && container.contains(closedDetails)) {
+    const ownSummary = el.closest("summary")
+    if (!ownSummary || ownSummary.parentElement !== closedDetails) {
+      return false
+    }
+  }
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+    const style = window.getComputedStyle(el)
+    if (style.display === "none" || style.visibility === "hidden") {
+      return false
+    }
+  }
+  return true
+}
+
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (el) => !el.hasAttribute("hidden") && el.getAttribute("aria-hidden") !== "true",
+    (el) => isElementVisibleForFocus(el, container),
   )
 }
 
@@ -24,7 +48,9 @@ function isTopTrap(token: symbol): boolean {
 
 function isFocusInsideHigherDialog(container: HTMLElement, activeEl: Element | null): boolean {
   if (!activeEl) return false
-  const dialogHost = activeEl.closest?.('[data-slot="dialog-content"]')
+  const dialogHost = activeEl.closest?.(
+    '[data-slot="dialog-content"], [role="dialog"][aria-modal="true"], [role="alertdialog"]',
+  )
   return Boolean(dialogHost && !container.contains(dialogHost))
 }
 
