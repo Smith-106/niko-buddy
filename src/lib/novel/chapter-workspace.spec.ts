@@ -151,4 +151,13 @@ describe("chapter-workspace（吸收自 inkos 安全章节工作区·原子提�
     fsMocks.createDirectory.mockRejectedValueOnce(new Error("workspace disk full"))
     await expect(appendChapterWorkspaceSnapshot("/proj", 1, "正文")).rejects.toThrow("workspace disk full")
   })
+
+  it("DEF-W2-075: commitSnapshot 复用 countChapterBodyWords 剥离 frontmatter 与 H1 标题", () => {
+    const store = commitSnapshot(
+      createEmptyChapterWorkspaceStore(),
+      1,
+      "---\ntitle: 第一章\n---\n# 第一章 标题\n\n雨停了。",
+    )
+    expect(store.snapshots[0].wordCount).toBe(4)
+  })
 })

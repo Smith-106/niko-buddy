@@ -238,12 +238,11 @@ describe("exportProject 并行化（TASK-403）", () => {
     expect(contentByPath.get(`${OUT}/snapshots/003.snapshot.json`)?.summary).toBe("snap-3")
   })
 
-  it("草稿章跳过、读失败章跳过、缺 title 回退文件名", async () => {
+  it("草稿章跳过、缺 title 回退文件名；存在不可读章节时 fail-closed 返回失败（DEF-W2-039）", async () => {
     fsState.reset()
     fsState.bypassGates = true
     fsState.directories.set(`${PROJECT}/wiki/chapters`, [
       { name: "draft.md", path: `${PROJECT}/wiki/chapters/draft.md`, is_dir: false },
-      { name: "broken.md", path: `${PROJECT}/wiki/chapters/broken.md`, is_dir: false },
       { name: "notitle.md", path: `${PROJECT}/wiki/chapters/notitle.md`, is_dir: false },
       { name: "ok.md", path: `${PROJECT}/wiki/chapters/ok.md`, is_dir: false },
     ])
@@ -251,7 +250,6 @@ describe("exportProject 并行化（TASK-403）", () => {
       `${PROJECT}/wiki/chapters/draft.md`,
       "---\nchapter_number: 9\ntitle: 草稿\nchapter_status: draft\n---\n草稿正文",
     )
-    // broken.md 在目录列表中但无文件内容 → readFile ENOENT → 跳过
     fsState.files.set(
       `${PROJECT}/wiki/chapters/notitle.md`,
       "---\nchapter_number: 2\nchapter_status: final\n---\n无题正文",
@@ -273,22 +271,45 @@ describe("exportProject 并行化（TASK-403）", () => {
     expect(out).toContain("# 一号")
     expect(out).toContain("# notitle")
     expect(out).not.toContain("草稿")
-    expect(out).not.toContain("broken")
-  })
 
-  it("listDirectory 抛错时章节段降级为空（仍写出空 complete-novel.md）", async () => {
-    fsState.reset()
-    fsState.bypassGates = true
-    vi.mocked(listDirectory).mockRejectedValueOnce(new Error("boom"))
-    const result = await exportProject({
+    // 加入不可读章节文件 → 严禁静默截断，必须返回 success: false
+    fsState.directories.set(`${PROJECT}/wiki/chapters`, [
+      { name: "ok.md", path: `${PROJECT}/wiki/chapters/ok.md`, is_dir: false },
+      { name: "broken.md", path: `${PROJECT}/wiki/chapters/broken.md`, is_dir: false },
+    ])
+    const failed = await exportProject({
       projectPath: PROJECT,
       exportPath: OUT,
       includeSnapshots: false,
       includeMeta: false,
     })
-    expect(result.success).toBe(true)
-    expect(result.chapterCount).toBe(0)
+    expect(failed.success).toBe(false)
+    expect(failed.message).toContain("broken.md")
+  })
+
+  it("listDirectory 仅 ENOENT 降级为空；非 ENOENT IO 错误 fail-closed 返回失败（DEF-W2-039）", async () => {
+    fsState.reset()
+    fsState.bypassGates = true
+    vi.mocked(listDirectory).mockRejectedValueOnce(new Error("ENOENT: no such file or directory"))
+    const missingOk = await exportProject({
+      projectPath: PROJECT,
+      exportPath: OUT,
+      includeSnapshots: false,
+      includeMeta: false,
+    })
+    expect(missingOk.success).toBe(true)
+    expect(missingOk.chapterCount).toBe(0)
     expect(fsState.writes[0].content).toBe("")
+
+    vi.mocked(listDirectory).mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    const ioFail = await exportProject({
+      projectPath: PROJECT,
+      exportPath: OUT,
+      includeSnapshots: false,
+      includeMeta: false,
+    })
+    expect(ioFail.success).toBe(false)
+    expect(ioFail.message).toContain("EACCES")
   })
 
   it("chapter_number 非数字/缺失 → num 归 0 仍导出（ternary 反分支）", async () => {
@@ -353,7 +374,7 @@ describe("exportProject 并行化（TASK-403）", () => {
     expect(JSON.parse(metaWrites[0].content).characters[0].name).toBe("林动")
   })
 
-  it("meta 段 loadCharacterStates 抛错时降级跳过", async () => {
+  it("meta 段 character-states.json 损坏时 fail-closed 返回失败，finalizeManuscript 拒绝盖章 MANIFEST（DEF-W2-039）", async () => {
     fsState.reset()
     fsState.bypassGates = true
     // character-states.json 内容为非法 JSON → loadCharacterStates throw
@@ -368,10 +389,19 @@ describe("exportProject 并行化（TASK-403）", () => {
       includeChapters: false,
       includeSnapshots: false,
     })
-    expect(result.success).toBe(true)
-    const metaWrites = fsState.writes.filter((w) => w.path.startsWith(`${OUT}/meta/`))
-    expect(metaWrites.map((w) => w.path)).not.toContain(`${OUT}/meta/character-states.json`)
-    expect(metaWrites.map((w) => w.path)).toContain(`${OUT}/meta/cognition-state.json`)
+    expect(result.success).toBe(false)
+    expect(result.message).toContain("character-states")
+
+    // finalizeManuscript 也必须中止且绝不写 MANIFEST.json
+    fsState.files.set(`${PROJECT}/wiki/chapters/001.md`, chapterFile(1, "第一章", "正文一。"))
+    fsState.directories.set(`${PROJECT}/wiki/chapters`, [
+      { name: "001.md", path: `${PROJECT}/wiki/chapters/001.md`, is_dir: false },
+    ])
+    const beforeWrites = fsState.writes.length
+    const fin = await finalizeManuscript({ projectPath: PROJECT, exportDir: OUT })
+    expect(fin.success).toBe(false)
+    expect(fin.message).toContain("出箱中止于项目导出")
+    expect(fsState.writes.slice(beforeWrites).some((w) => w.path.endsWith("MANIFEST.json"))).toBe(false)
   })
 
   it("cognition-state.json 缺失时 meta 段跳过 cognition 写盘", async () => {
@@ -541,10 +571,18 @@ describe("exportNovelDocx（Phase 1 统一导出）", () => {
     expect(result.chapterCount).toBe(0)
   })
 
-  it("listDirectory 抛错时章节段降级为空列表仍调用命令", async () => {
+  it("listDirectory 非 ENOENT 抛错时 DOCX 导出 fail-closed 返回失败，仅 ENOENT 降级为空（DEF-W2-039）", async () => {
     fsState.reset()
     fsState.bypassGates = true
-    vi.mocked(listDirectory).mockRejectedValueOnce(new Error("boom"))
+    vi.mocked(listDirectory).mockRejectedValueOnce(new Error("EACCES: boom"))
+    const failed = await exportNovelDocx({
+      projectPath: PROJECT,
+      exportPath: `${PROJECT}/complete-novel.docx`,
+    })
+    expect(failed.success).toBe(false)
+    expect(failed.message).toContain("EACCES")
+
+    vi.mocked(listDirectory).mockRejectedValueOnce(new Error("ENOENT: missing dir"))
     vi.mocked(invoke).mockResolvedValueOnce({
       success: true,
       exportedPath: `${PROJECT}/complete-novel.docx`,
@@ -559,31 +597,20 @@ describe("exportNovelDocx（Phase 1 统一导出）", () => {
     expect(result.chapterCount).toBe(0)
   })
 
-  it("章节文件不可读时跳过该章", async () => {
+  it("章节文件不可读时 DOCX 导出 fail-closed 返回失败（DEF-W2-039）", async () => {
     fsState.reset()
     fsState.bypassGates = true
-    // broken.md 在目录列表中但无文件内容 → readFile ENOENT → 跳过
     fsState.files.set(`${PROJECT}/wiki/chapters/001.md`, chapterFile(1, "第一章", "正文一"))
     fsState.directories.set(`${PROJECT}/wiki/chapters`, [
       { name: "001.md", path: `${PROJECT}/wiki/chapters/001.md`, is_dir: false },
       { name: "broken.md", path: `${PROJECT}/wiki/chapters/broken.md`, is_dir: false },
     ])
-    vi.mocked(invoke).mockResolvedValueOnce({
-      success: true,
-      exportedPath: `${PROJECT}/complete-novel.docx`,
-      chapterCount: 1,
-      message: "exported 1 chapters",
-    })
     const result = await exportNovelDocx({
       projectPath: PROJECT,
       exportPath: `${PROJECT}/complete-novel.docx`,
     })
-    expect(result.success).toBe(true)
-    expect(result.chapterCount).toBe(1)
-    expect(vi.mocked(invoke)).toHaveBeenCalledWith("export_novel_docx", {
-      chapters: [{ title: "第一章", body: "正文一" }],
-      exportPath: `${PROJECT}/complete-novel.docx`,
-    })
+    expect(result.success).toBe(false)
+    expect(result.message).toContain("broken.md")
   })
 
   it("章节缺少 title 字段时回退到文件名", async () => {
@@ -1110,5 +1137,19 @@ describe("P1-04 数值排序修复 + 范围筛选 + TXT/PDF 整本导出 + inspe
         paragraphs: ["作者：林深", "第一章 开局", "第一章正文。", "第二章 暗流", "第二章正文。"],
       }),
     )
+  })
+
+  it("DEF-W2-075: inspectExportableChapters 使用 countChapterBodyWords 剥离 frontmatter 与 H1 标题", async () => {
+    fsState.reset()
+    fsState.bypassGates = true
+    fsState.directories.set(`${PROJECT}/wiki/chapters`, [
+      { name: "c1.md", path: `${PROJECT}/wiki/chapters/c1.md`, is_dir: false },
+    ])
+    fsState.files.set(
+      `${PROJECT}/wiki/chapters/c1.md`,
+      "---\nchapter_number: 1\ntitle: 第一章\nchapter_status: final\n---\n# 第一章 标题不计入\n\n正文六字。",
+    )
+    const stats = await inspectExportableChapters(PROJECT)
+    expect(stats.totalWords).toBe(5)
   })
 })

@@ -159,6 +159,32 @@ describe("wiki-fts-native", () => {
     expect(await deleteWikiFtsNative("/P", "/P/wiki/entities/a.md")).toBeNull()
   })
 
+  it("DEF-W2-052: throwOnError=true 时 IPC 失败或非法返回向上抛错，非 Tauri 仍安全返回 null", async () => {
+    mocks.invoke.mockRejectedValueOnce(new Error("sqlite busy"))
+    await expect(
+      upsertWikiFtsNative("/P", "/P/wiki/entities/a.md", { throwOnError: true }),
+    ).rejects.toThrow("sqlite busy")
+
+    mocks.invoke.mockResolvedValueOnce("malformed-upsert")
+    await expect(
+      upsertWikiFtsNative("/P", "/P/wiki/entities/a.md", { throwOnError: true }),
+    ).rejects.toThrow("invalid response")
+
+    mocks.invoke.mockRejectedValueOnce(new Error("delete io err"))
+    await expect(
+      deleteWikiFtsNative("/P", "/P/wiki/entities/a.md", { throwOnError: true }),
+    ).rejects.toThrow("delete io err")
+
+    mocks.invoke.mockResolvedValueOnce({ deleted: "not-bool" })
+    await expect(
+      deleteWikiFtsNative("/P", "/P/wiki/entities/a.md", { throwOnError: true }),
+    ).rejects.toThrow("invalid response")
+
+    mocks.isTauri.mockReturnValue(false)
+    expect(await upsertWikiFtsNative("/P", "/P/wiki/entities/a.md", { throwOnError: true })).toBeNull()
+    expect(await deleteWikiFtsNative("/P", "/P/wiki/entities/a.md", { throwOnError: true })).toBeNull()
+  })
+
   it("getWikiFtsStatsNative 校验字段、补齐默认值并拦截异常", async () => {
     mocks.invoke.mockResolvedValueOnce({
       ready: true,

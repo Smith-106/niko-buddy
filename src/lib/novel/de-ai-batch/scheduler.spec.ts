@@ -81,12 +81,14 @@ const statusMocks = vi.hoisted(() => ({
   buildNextStatus: vi.fn(),
   loadNovelSessionStatus: vi.fn(),
   saveNovelSessionStatus: vi.fn(),
+  updateNovelSessionStatus: vi.fn(),
 }))
 
 vi.mock("../novel-session-status", () => ({
   buildNextStatus: statusMocks.buildNextStatus,
   loadNovelSessionStatus: statusMocks.loadNovelSessionStatus,
   saveNovelSessionStatus: statusMocks.saveNovelSessionStatus,
+  updateNovelSessionStatus: statusMocks.updateNovelSessionStatus,
 }))
 
 import {
@@ -130,6 +132,13 @@ function mockStatusOk(): void {
   statusMocks.loadNovelSessionStatus.mockResolvedValue({ status: "completed" })
   statusMocks.buildNextStatus.mockImplementation((base: any, overrides: any) => ({ ...base, ...overrides }))
   statusMocks.saveNovelSessionStatus.mockResolvedValue(undefined)
+  statusMocks.updateNovelSessionStatus.mockImplementation(async (pp: string, mutator: any) => {
+    const current = await statusMocks.loadNovelSessionStatus(pp)
+    const next = await mutator(current)
+    if (!next) return null
+    await statusMocks.saveNovelSessionStatus(pp, next)
+    return next
+  })
 }
 
 function mockUserMemoryEmpty(): void {
@@ -537,7 +546,7 @@ describe("de-ai-batch scheduler — accept/reject/discard", () => {
     statusMocks.loadNovelSessionStatus.mockResolvedValue({ status: "completed", de_ai_batch: readyState() })
     mockDraftAndChapterReads()
     const result = await acceptAllDeAiBatchDrafts("/p")
-    expect(result).toEqual({ accepted: 1, skipped: 1, conflicts: [] })
+    expect(result).toEqual({ accepted: 1, skipped: 1, conflicts: [], errors: [] })
     // DI-2：写盘改用 writeFileAtomic（非原子 writeFile 不再被调用）
     expect(fsMocks.writeFile).not.toHaveBeenCalled()
     expect(fsMocks.writeFileAtomic.mock.calls[0][0]).toBe("/p/wiki/chapters/第1章.md")
@@ -568,9 +577,9 @@ describe("de-ai-batch scheduler — accept/reject/discard", () => {
 
   it("acceptAll：ready 但草稿工件缺失 → skipped", async () => {
     statusMocks.loadNovelSessionStatus.mockResolvedValue({ status: "completed", de_ai_batch: readyState() })
-    fsMocks.readFile.mockRejectedValue(new Error("no draft"))
+    fsMocks.readFile.mockRejectedValue(new Error("ENOENT: no such file"))
     const result = await acceptAllDeAiBatchDrafts("/p")
-    expect(result).toEqual({ accepted: 0, skipped: 2, conflicts: [] })
+    expect(result).toEqual({ accepted: 0, skipped: 2, conflicts: [], errors: [] })
     expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 
@@ -579,7 +588,7 @@ describe("de-ai-batch scheduler — accept/reject/discard", () => {
     fsMocks.readFile.mockResolvedValue(draftJson())
     chapterUtilsMocks.findChapterFileByNumber.mockResolvedValue(null)
     const result = await acceptAllDeAiBatchDrafts("/p")
-    expect(result).toEqual({ accepted: 0, skipped: 2, conflicts: [] })
+    expect(result).toEqual({ accepted: 0, skipped: 2, conflicts: [], errors: [] })
     expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 
@@ -602,7 +611,7 @@ describe("de-ai-batch scheduler — accept/reject/discard", () => {
     statusMocks.loadNovelSessionStatus.mockResolvedValue({ status: "completed", de_ai_batch: readyState() })
     mockDraftAndChapterReads(CHAPTER_1.replace("title: 第一章", "title: 用户改过的标题"))
     const result = await acceptAllDeAiBatchDrafts("/p", { chapterNumbers: [1] })
-    expect(result).toEqual({ accepted: 0, skipped: 1, conflicts: [{ chapterNumber: 1, reason: "changed" }] })
+    expect(result).toEqual({ accepted: 0, skipped: 1, conflicts: [{ chapterNumber: 1, reason: "changed" }], errors: [] })
     expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 
@@ -637,7 +646,7 @@ describe("de-ai-batch scheduler — accept/reject/discard", () => {
 
   it("无批次状态：accept/reject/discard 均返回空结果", async () => {
     statusMocks.loadNovelSessionStatus.mockResolvedValue(null)
-    expect(await acceptAllDeAiBatchDrafts("/p")).toEqual({ accepted: 0, skipped: 0, conflicts: [] })
+    expect(await acceptAllDeAiBatchDrafts("/p")).toEqual({ accepted: 0, skipped: 0, conflicts: [], errors: [] })
     expect(await acceptDeAiBatchDraft("/p", 1)).toBe(false)
     expect(await rejectDeAiBatchDraft("/p", 1)).toBe(false)
     expect(await discardDeAiBatch("/p")).toBe(false)
@@ -835,18 +844,63 @@ describe("de-ai-batch scheduler — DI-2 章节读取失败补测", () => {
     })
   }
 
-  it("acceptAll：草稿工件可读但章节正文读取失败 → 保守 skip，不写盘", async () => {
+  it("acceptAll：草稿工件可读但章节正文读取失败 → 记入 errors 而不静默归并 skipped，不写盘", async () => {
     statusMocks.loadNovelSessionStatus.mockResolvedValue({ status: "completed", de_ai_batch: readyState() })
     fsMocks.readFile.mockImplementation(async (path: string) => {
       if (path.includes("de-ai-batch-drafts")) return draftJson()
       throw new Error(`章节读取失败: ${path}`)
     })
     const result = await acceptAllDeAiBatchDrafts("/p")
-    expect(result).toEqual({ accepted: 0, skipped: 2, conflicts: [] })
+    expect(result.accepted).toBe(0)
+    expect(result.skipped).toBe(1) // 仅第 2 章非 ready
+    expect(result.conflicts).toEqual([])
+    expect(result.errors).toEqual([
+      {
+        chapterNumber: 1,
+        reason: "chapter_read_error",
+        error: "章节读取失败: /p/wiki/chapters/第1章.md",
+      },
+    ])
     expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
     const calls = statusMocks.buildNextStatus.mock.calls
     const savedState = calls[calls.length - 1][1].de_ai_batch as DeAiBatchState
     // 读取失败不吞掉 ready 状态（用户可修好后重试）
     expect(savedState.perChapter[1].status).toBe("ready")
+  })
+
+  it("DEF-W2-069: 草稿 JSON 损坏记入 errors，且最终刷盘失败时不吞错伪造 completed", async () => {
+    statusMocks.loadNovelSessionStatus.mockResolvedValue({ status: "completed", de_ai_batch: readyState() })
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      if (path.includes("de-ai-batch-drafts")) return "{not-valid-json"
+      return CHAPTER_1
+    })
+    const res = await acceptAllDeAiBatchDrafts("/p")
+    expect(res.accepted).toBe(0)
+    expect(res.skipped).toBe(1)
+    expect(res.errors).toEqual([
+      expect.objectContaining({ chapterNumber: 1, reason: "draft_corrupt" }),
+    ])
+
+    // 最终 flush 失败必须 reject
+    statusMocks.loadNovelSessionStatus.mockResolvedValue({ status: "completed" })
+    mockChapterFiles()
+    mockLlmOk()
+    mockUserMemoryEmpty()
+    statusMocks.saveNovelSessionStatus.mockRejectedValue(new Error("final disk full"))
+    await expect(runDeAiBatch("/p", { llmConfig })).rejects.toThrow("final disk full")
+  })
+
+  it("DEF-W2-083: concurrency 为 NaN / Infinity 时安全回落默认并发数", async () => {
+    statusMocks.loadNovelSessionStatus.mockResolvedValue({ status: "completed" })
+    mockChapterFiles()
+    mockLlmOk()
+    mockUserMemoryEmpty()
+    await runDeAiBatch("/p", { llmConfig, concurrency: Number.NaN })
+    const savedNan = statusMocks.buildNextStatus.mock.calls.at(-1)?.[1].de_ai_batch as DeAiBatchState
+    expect(savedNan.concurrency).toBe(3)
+
+    await runDeAiBatch("/p", { llmConfig, concurrency: Number.POSITIVE_INFINITY })
+    const savedInf = statusMocks.buildNextStatus.mock.calls.at(-1)?.[1].de_ai_batch as DeAiBatchState
+    expect(savedInf.concurrency).toBe(3)
   })
 })

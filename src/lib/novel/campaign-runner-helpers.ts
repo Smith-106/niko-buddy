@@ -8,6 +8,7 @@
 
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { countChapterBodyWords } from "@/lib/chapter-word-count"
 import type { OutlineModel } from "./outline-model"
 import type {
   CampaignChapterResult,
@@ -21,9 +22,9 @@ import { runDeepChapterGeneration } from "./deep-chapter-generation"
 import { digestManagedDraftBody } from "./novel-session-status"
 import type { PipelineTimingCollector } from "./pipeline-concurrency"
 
-/** 统计非空白字符数。 */
+/** 统计章节正文字数（统一复用 chapter-word-count 单源口径）。 */
 export function countWords(text: string): number {
-  return text.replace(/\s/g, "").length
+  return countChapterBodyWords(text)
 }
 
 /** `campaign-runner` 注入给单章辅助流程的回调函数集合，避免模块环依赖。 */

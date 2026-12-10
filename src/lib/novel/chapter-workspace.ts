@@ -16,6 +16,7 @@
 
 import { createAtomicJsonStore } from "./projection-store"
 import { withProjectLock } from "./novel-locks"
+import { countChapterBodyWords } from "@/lib/chapter-word-count"
 
 export const CHAPTER_WORKSPACE_MAX_SNAPSHOTS = 20
 export const SNAPSHOT_PREVIEW_CHARS = 120
@@ -74,10 +75,7 @@ export async function appendChapterWorkspaceSnapshot(
 }
 
 function countWords(text: string): number {
-  // 中文按字计数 + ASCII 词计数（与中文小说字数直觉一致的近似）
-  const cjk = (text.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) ?? []).length
-  const asciiWords = (text.match(/[a-zA-Z0-9]+/g) ?? []).length
-  return cjk + asciiWords
+  return countChapterBodyWords(text)
 }
 
 /**

@@ -147,13 +147,24 @@ export async function generateCharacterSkill(
   ]
 
   let skillContent = ""
+  let streamError: unknown = null
 
   try {
     await streamChatManaged(llmConfig, messages, {
       onToken: (text) => { skillContent += text },
       onDone: () => {},
-      onError: (err) => { logger.error("Skill Generator", "LLM error", { error: toErrorMessage(err) }) },
+      onError: (err) => {
+        streamError = err
+        logger.error("Skill Generator", "LLM error", { error: toErrorMessage(err) })
+      },
     }, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)), undefined, { source: "SkillGenerator" })
+
+    if (streamError !== null) {
+      throw streamError instanceof Error ? streamError : new Error(toErrorMessage(streamError))
+    }
+    if (!skillContent.trim()) {
+      throw new Error("LLM returned empty skill content")
+    }
 
     // 如果生成的内容没有 frontmatter，添加一个
     if (!skillContent.startsWith("---")) {

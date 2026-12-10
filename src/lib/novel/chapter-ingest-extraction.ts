@@ -499,22 +499,16 @@ function canonicalChapterSourcePath(pp: string, rawPath: string): string {
 }
 
 function extractSnapshotBoundPath(rawJson: string): string | null {
-  try {
-    const parsed = JSON.parse(rawJson) as Record<string, unknown> | null
-    if (!parsed || typeof parsed !== "object") return null
-    for (const key of ["sourcePath", "chapterPath", "readPath"] as const) {
-      const value = parsed[key]
-      if (typeof value === "string" && value.trim().length > 0) return value.trim()
-    }
-    const sourceBinding = parsed.sourceBinding
-    if (sourceBinding && typeof sourceBinding === "object") {
-      const readPath = (sourceBinding as Record<string, unknown>).readPath
-      if (typeof readPath === "string" && readPath.trim().length > 0) return readPath.trim()
-    }
-  } catch (err) {
-    logger.warn("Chapter Ingest", "parse snapshot json for bound path check failed (non-fatal)", {
-      error: toErrorMessage(err),
-    })
+  const parsed = JSON.parse(rawJson) as Record<string, unknown> | null
+  if (!parsed || typeof parsed !== "object") return null
+  for (const key of ["sourcePath", "chapterPath", "readPath"] as const) {
+    const value = parsed[key]
+    if (typeof value === "string" && value.trim().length > 0) return value.trim()
+  }
+  const sourceBinding = parsed.sourceBinding
+  if (sourceBinding && typeof sourceBinding === "object") {
+    const readPath = (sourceBinding as Record<string, unknown>).readPath
+    if (typeof readPath === "string" && readPath.trim().length > 0) return readPath.trim()
   }
   return null
 }
@@ -581,7 +575,18 @@ async function deleteChapterSnapshotsUnlocked(
       preDeleteSnapshotRaw = raw
       boundPath = extractSnapshotBoundPath(raw)
     } catch (err) {
-      logger.warn("Chapter Ingest", "read snapshot for bound path check skipped (non-fatal)", { path: jsonPath, error: toErrorMessage(err) })
+      if (await isMissingFile(jsonPath, err)) {
+        logger.warn("Chapter Ingest", "snapshot missing for bound path check, continue delete", {
+          path: jsonPath,
+          error: toErrorMessage(err),
+        })
+      } else {
+        logger.error("Chapter Ingest", "bound path check failed (fail closed)", {
+          path: jsonPath,
+          error: toErrorMessage(err),
+        })
+        throw new Error(`无法校验快照源路径绑定，拒绝删除 (${jsonPath}): ${toErrorMessage(err)}`)
+      }
     }
     if (boundPath && canonicalChapterSourcePath(pp, boundPath) !== canonicalChapterSourcePath(pp, chapterPath)) {
       await removeMismatchedChapterStemEmbedding(pp, chapterNumber, chapterPath, boundPath)
@@ -592,9 +597,22 @@ async function deleteChapterSnapshotsUnlocked(
     preDeleteSnapshotRaw = await tryReadSnapshotJsonBeforeDelete(jsonPath)
   }
 
-  // ISS-20260712-REL-1: 空 catch 收敛 — 记诊断（warn + 脱敏 message），控制流不变
-  // （删除失败不阻断 rebuild；缺文件仍视为已删）。
-  try { if (await fileExists(jsonPath)) await deleteFile(jsonPath) } catch (err) { logger.warn("Chapter Ingest", "delete snapshot json failed (non-fatal)", { path: jsonPath, error: toErrorMessage(err) }) }
+  // 主快照文件删除 fail-closed：非缺失错误必须立即中止，严禁在主快照仍存在时继续清理关联台账并返回 deleted: true。
+  try {
+    if (await fileExists(jsonPath)) await deleteFile(jsonPath)
+  } catch (err) {
+    if (!(await isMissingFile(jsonPath, err))) {
+      logger.error("Chapter Ingest", "delete primary snapshot json failed", {
+        path: jsonPath,
+        error: toErrorMessage(err),
+      })
+      throw new Error(`删除主快照失败 (${jsonPath}): ${toErrorMessage(err)}`)
+    }
+    logger.warn("Chapter Ingest", "primary snapshot json already absent during delete", {
+      path: jsonPath,
+      error: toErrorMessage(err),
+    })
+  }
   try { if (await fileExists(mdPath)) await deleteFile(mdPath) } catch (err) { logger.warn("Chapter Ingest", "delete snapshot md failed (non-fatal)", { path: mdPath, error: toErrorMessage(err) }) }
   try { if (await fileExists(historyDir)) await deleteFile(historyDir) } catch (err) { logger.warn("Chapter Ingest", "delete snapshot history failed (non-fatal)", { path: historyDir, error: toErrorMessage(err) }) }
 

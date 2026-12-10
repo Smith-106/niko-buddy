@@ -12,12 +12,17 @@
 import { listDirectory, readFile } from "@/commands/fs"
 import { parseFrontmatter, type FrontmatterValue } from "@/lib/frontmatter"
 import { getFileName, normalizePath } from "@/lib/path-utils"
-import { todayStamp } from "@/lib/utils"
+import { isFileNotFoundError, logger, todayStamp, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
 
 export interface OpenKbWikiPageInput {
   path: string
   content: string
+}
+
+export interface OpenKbUnreadablePage {
+  path: string
+  error: string
 }
 
 export type OpenKbLintDimension =
@@ -26,6 +31,7 @@ export type OpenKbLintDimension =
   | "missing_frontmatter"
   | "alias_collision"
   | "contradictory_metadata"
+  | "read_error"
 
 export type OpenKbLintSeverity = "error" | "warn"
 
@@ -43,6 +49,8 @@ export interface OpenKbLintOptions {
   exemptOrphanFileNames?: readonly string[]
   /** 仅作入链引用统计的外部页面（如章节正文），本身不纳入设定校验 */
   inboundSourcePages?: readonly OpenKbWikiPageInput[]
+  /** 读取失败的 wiki 文件清单：计入 read_error 并保留目标占位，避免误报 broken_wikilink */
+  unreadablePages?: readonly OpenKbUnreadablePage[]
   today?: string
   /** 状态为 draft/wip/pending 时超过该天数判为陈旧（默认 180） */
   staleDays?: number
@@ -55,6 +63,7 @@ export interface OpenKbLintReport {
   warnCount: number
   byDimension: Record<OpenKbLintDimension, number>
   issues: OpenKbLintIssue[]
+  unreadablePaths?: string[]
 }
 
 interface ParsedWikiEntry {
@@ -142,7 +151,10 @@ function parseEntry(page: OpenKbWikiPageInput, exemptNames: ReadonlySet<string>)
   }
 }
 
-function buildTargetResolutionMap(entries: readonly ParsedWikiEntry[]): Map<string, Set<string>> {
+function buildTargetResolutionMap(
+  entries: readonly ParsedWikiEntry[],
+  unreadablePaths: readonly string[] = [],
+): Map<string, Set<string>> {
   const targetMap = new Map<string, Set<string>>()
   const register = (rawKey: string, path: string) => {
     const k = normalizeLookupKey(rawKey)
@@ -159,6 +171,14 @@ function buildTargetResolutionMap(entries: readonly ParsedWikiEntry[]): Map<stri
     register(relNoWiki, entry.path)
     if (entry.title) register(entry.title, entry.path)
     for (const alias of entry.aliases) register(alias, entry.path)
+  }
+  // 将无法读取的设定页路径/slug 注册为已存在目标，避免指向这些文件的 wikilink 被误报为断链。
+  for (const rawPath of unreadablePaths) {
+    const normPath = normalizePath(rawPath)
+    const slug = getFileName(normPath).toLowerCase().replace(/\.md$/i, "")
+    register(slug, normPath)
+    register(normPath, normPath)
+    register(normPath.replace(/^wiki\//i, ""), normPath)
   }
   return targetMap
 }
@@ -405,9 +425,23 @@ export function lintOpenKbWiki(
   const todayStr = options.today ?? todayStamp()
   const staleDays = options.staleDays ?? 180
 
+  const unreadablePages = options.unreadablePages ?? []
+  const unreadablePaths = Array.from(
+    new Set(unreadablePages.map((item) => normalizePath(item.path))),
+  ).sort()
+
   const entries = pages.map((p) => parseEntry(p, exemptNames))
-  const targetMap = buildTargetResolutionMap(entries)
+  const targetMap = buildTargetResolutionMap(entries, unreadablePaths)
   const issues: OpenKbLintIssue[] = []
+  for (const unreadable of unreadablePages) {
+    const normPath = normalizePath(unreadable.path)
+    issues.push({
+      dimension: "read_error",
+      severity: "error",
+      path: normPath,
+      message: `无法读取设定文件：${unreadable.error}`,
+    })
+  }
   const { outboundCount, inboundCount } = collectLinkGraphAndCheckBroken(
     entries,
     targetMap,
@@ -451,6 +485,7 @@ export function lintOpenKbWiki(
     missing_frontmatter: 0,
     alias_collision: 0,
     contradictory_metadata: 0,
+    read_error: 0,
   }
   let errorCount = 0
   let warnCount = 0
@@ -460,7 +495,15 @@ export function lintOpenKbWiki(
     else warnCount += 1
   }
 
-  return { scannedPages: entries.length, issueCount: issues.length, errorCount, warnCount, byDimension, issues }
+  return {
+    scannedPages: entries.length,
+    issueCount: issues.length,
+    errorCount,
+    warnCount,
+    byDimension,
+    issues,
+    unreadablePaths,
+  }
 }
 
 function flattenWikiMarkdownFiles(nodes: readonly FileNode[], out: FileNode[] = []): FileNode[] {
@@ -493,21 +536,36 @@ export async function lintProjectOpenKbWiki(
   let tree: FileNode[] = []
   try {
     tree = await listDirectory(`${pp}/wiki`)
-  } catch {
-    return lintOpenKbWiki([], options)
+  } catch (err) {
+    if (isFileNotFoundError(err)) {
+      return lintOpenKbWiki([], options)
+    }
+    logger.error("OpenKbLinter", "list wiki directory failed", {
+      wikiDir: `${pp}/wiki`,
+      error: toErrorMessage(err),
+    })
+    throw err
   }
 
   const mdNodes = flattenWikiMarkdownFiles(tree)
   if (mdNodes.length === 0) return lintOpenKbWiki([], options)
 
+  const unreadablePages: OpenKbUnreadablePage[] = [...(options.unreadablePages ?? [])]
   const contents = await Promise.all(
     mdNodes.map(async (node) => {
+      const relPath = toProjectRelative(pp, node.path)
       try {
         const content = await readFile(node.path)
         return typeof content === "string"
-          ? { path: toProjectRelative(pp, node.path), content }
+          ? { path: relPath, content }
           : null
-      } catch {
+      } catch (err) {
+        const errorMessage = toErrorMessage(err)
+        logger.warn("OpenKbLinter", "read wiki file failed during lint", {
+          path: relPath,
+          error: errorMessage,
+        })
+        unreadablePages.push({ path: relPath, error: errorMessage })
         return null
       }
     }),
@@ -526,5 +584,9 @@ export async function lintProjectOpenKbWiki(
     }
   }
 
-  return lintOpenKbWiki(settingPages, { ...options, inboundSourcePages: inboundSources })
+  return lintOpenKbWiki(settingPages, {
+    ...options,
+    inboundSourcePages: inboundSources,
+    unreadablePages,
+  })
 }

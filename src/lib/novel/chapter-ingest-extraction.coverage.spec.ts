@@ -370,17 +370,54 @@ describe("chapter-ingest-extraction (Wave 28 branch coverage)", () => {
     mocks.isMissingFile.mockResolvedValueOnce(false)
     expect(await deleteChapterSnapshots(pp, 4, { chapterPath: "wiki/chapters/c4.md" })).toBe(true)
 
-    // 7. 损坏 snapshot JSON -> extractSnapshotBoundPath catch (L518) + propagateDeletedSnapshotSourceTaintNonFatal parse catch (L782)
+    // 7. DEF-W2-041: 传 chapterPath 且快照 JSON 损坏 -> fail-closed 拒绝删除（严禁绕过 R3-M05 绑定校验）
+    mocks.deleteFile.mockClear()
     mocks.readFile.mockImplementation(async (path) => {
       if (path.endsWith(".snapshot.json")) return "{broken-json"
       throw new Error("ENOENT")
     })
-    expect(await deleteChapterSnapshots(pp, 5, { chapterPath: "wiki/chapters/c5.md" })).toBe(true)
+    mocks.isMissingFile.mockResolvedValueOnce(false)
+    await expect(
+      deleteChapterSnapshots(pp, 5, { chapterPath: "wiki/chapters/c5.md" }),
+    ).rejects.toThrow("无法校验快照源路径绑定")
+    expect(mocks.deleteFile).not.toHaveBeenCalled()
 
-    // 8. readFile(jsonPath) 抛错 (L587) + tryReadSnapshotJsonBeforeDelete fileExists 抛错 (L760/L764) + chapterNumber=0 跳过产物/向量清理 (L605/L668)
+    // 不传 chapterPath 时损坏快照仍可显式清理，并覆盖 propagateDeletedSnapshotSourceTaintNonFatal parse catch
+    mocks.fileExists.mockResolvedValue(true)
+    expect(await deleteChapterSnapshots(pp, 5, { onDataVersionBump: vi.fn() })).toBe(true)
+
+    // 8. readFile(jsonPath) 抛错 + tryReadSnapshotJsonBeforeDelete fileExists 抛错 + chapterNumber=0 跳过产物/向量清理
     mocks.readFile.mockRejectedValue(new Error("read boom"))
     mocks.fileExists.mockRejectedValueOnce(new Error("stat boom"))
     mocks.fileExists.mockResolvedValue(false)
     expect(await deleteChapterSnapshots(pp, 0, { onDataVersionBump: vi.fn() })).toBe(true)
+  })
+
+  it("DEF-W2-041: 绑定校验非 ENOENT 读错与主快照 deleteFile 失败均 fail-closed，绝不误删关联台账", async () => {
+    const pp = "C:/proj"
+
+    // 1) chapterPath 绑定校验遇 EACCES -> fail-closed 抛出，不删任何文件
+    mocks.deleteFile.mockClear()
+    mocks.readFile.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    mocks.isMissingFile.mockResolvedValueOnce(false)
+    await expect(
+      deleteChapterSnapshots(pp, 6, { chapterPath: "wiki/chapters/c6.md" }),
+    ).rejects.toThrow("无法校验快照源路径绑定")
+    expect(mocks.deleteFile).not.toHaveBeenCalled()
+
+    // 2) 主快照 deleteFile(jsonPath) 遇 EBUSY -> 立即抛出，不删 md/history/timeline/projection-ledger
+    mocks.deleteFile.mockReset()
+    mocks.removeChapterTimelineEvents.mockClear()
+    mocks.removeChapterFromProjectionLedger.mockClear()
+    mocks.readFile.mockResolvedValue(JSON.stringify({ sourcePath: "wiki/chapters/c7.md" }))
+    mocks.fileExists.mockResolvedValue(true)
+    mocks.deleteFile.mockRejectedValueOnce(new Error("EBUSY: file locked"))
+    mocks.isMissingFile.mockResolvedValueOnce(false)
+    await expect(
+      deleteChapterSnapshots(pp, 7, { chapterPath: "wiki/chapters/c7.md" }),
+    ).rejects.toThrow("删除主快照失败")
+    expect(mocks.deleteFile).toHaveBeenCalledTimes(1)
+    expect(mocks.removeChapterTimelineEvents).not.toHaveBeenCalled()
+    expect(mocks.removeChapterFromProjectionLedger).not.toHaveBeenCalled()
   })
 })

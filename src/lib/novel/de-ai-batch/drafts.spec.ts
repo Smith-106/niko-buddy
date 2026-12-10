@@ -26,6 +26,7 @@ import {
   deAiBatchDraftsDirPath,
   deleteDeAiBatchDraft,
   loadDeAiBatchDraft,
+  loadDeAiBatchDraftDetailed,
   saveDeAiBatchDraft,
 } from "./drafts"
 import { DE_AI_BATCH_SCHEMA, type DeAiBatchDraftArtifact } from "./types"
@@ -100,5 +101,26 @@ describe("de-ai-batch drafts", () => {
     fsMocks.fileExists.mockResolvedValue(false)
     expect(await deleteDeAiBatchDraft("C:/book", 3)).toBe(false)
     expect(fsMocks.deleteFile).not.toHaveBeenCalled()
+  })
+
+  it("DEF-W2-069: loadDeAiBatchDraftDetailed 区分 missing / corrupt / read_error / schema_mismatch", async () => {
+    fsMocks.readFile.mockRejectedValueOnce(new Error("ENOENT: no such file"))
+    expect(await loadDeAiBatchDraftDetailed("C:/book", 3)).toEqual({ artifact: null, reason: "missing" })
+
+    fsMocks.readFile.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    const readErr = await loadDeAiBatchDraftDetailed("C:/book", 3)
+    expect(readErr.artifact).toBeNull()
+    expect(readErr.reason).toBe("read_error")
+    expect(readErr.error).toContain("EACCES")
+
+    fsMocks.readFile.mockResolvedValueOnce("{broken json")
+    const corrupt = await loadDeAiBatchDraftDetailed("C:/book", 3)
+    expect(corrupt.artifact).toBeNull()
+    expect(corrupt.reason).toBe("corrupt")
+
+    fsMocks.readFile.mockResolvedValueOnce(JSON.stringify({ ...artifact(3), schemaVersion: "old" }))
+    const mismatch = await loadDeAiBatchDraftDetailed("C:/book", 3)
+    expect(mismatch.artifact).toBeNull()
+    expect(mismatch.reason).toBe("schema_mismatch")
   })
 })

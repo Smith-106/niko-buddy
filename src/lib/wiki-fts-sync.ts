@@ -1,3 +1,4 @@
+import { isTauri } from "@/lib/platform"
 import { toErrorMessage } from "@/lib/utils"
 
 export type WikiFtsSyncOp = "upsertWikiFtsNative" | "deleteWikiFtsNative"
@@ -75,7 +76,7 @@ async function syncWikiFtsBatch(
 ): Promise<void> {
   if (!projectPath || !projectPath.trim() || filePaths.length === 0) return
 
-  let handler: ((pp: string, fp: string) => Promise<unknown>) | undefined
+  let handler: ((pp: string, fp: string, options?: { throwOnError?: boolean }) => Promise<unknown>) | undefined
   try {
     const mod = await import("@/lib/novel/kernel")
     handler = mod?.[op]
@@ -99,8 +100,13 @@ async function syncWikiFtsBatch(
   for (const filePath of filePaths) {
     if (!filePath || !filePath.trim()) continue
     try {
-      await handler(projectPath, filePath)
-      clearFailureOnSuccess(projectPath, op, filePath)
+      const result = await handler(projectPath, filePath, { throwOnError: true })
+      if (isTauri() && result === null) {
+        throw new Error(`${op} failed (returned null in Tauri runtime)`)
+      }
+      if (result !== null) {
+        clearFailureOnSuccess(projectPath, op, filePath)
+      }
     } catch (err) {
       const errMsg = toErrorMessage(err)
       recordSyncFailure(projectPath, op, filePath, errMsg)

@@ -14,6 +14,7 @@ import { normalizePath, joinPath } from "@/lib/path-utils"
 import { fingerprintFileSample } from "./content-fingerprint"
 import { findBookLibraryEntry, upsertBookLibraryEntry } from "./library-store"
 import { readNormalizedImportSource } from "../chapter-import"
+import { countChapterBodyWords } from "@/lib/chapter-word-count"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface SplitNovelTextChapter {
@@ -113,7 +114,7 @@ export function splitNovelTextToChapters(rawText: string): SplitNovelTextChapter
     const bodyStart = match.index! + match[0].length
     const bodyEnd = matches[i + 1]?.index ?? normalized.length
     const body = normalized.slice(bodyStart, bodyEnd).trim()
-    const wordCount = body.replace(/\s+/g, "").length
+    const wordCount = countChapterBodyWords(body)
     const preview = body.replace(/\s+/g, " ").trim().slice(0, 120)
     const detectedChapterNumber = parseDetectedChapterNumber(match[1] ?? match[2])
     chapters.push({
@@ -206,7 +207,7 @@ async function writeSplitChaptersToDisk(
     const split = splitChapters[i]!
     const title = split.title
     const chapterContent = split.body ? `${title}\n${split.body}` : title
-    const wordCount = chapterContent.length
+    const wordCount = countChapterBodyWords(split.body)
     totalWords += wordCount
 
     const chapterId = `ch-${String(i + 1).padStart(4, "0")}`

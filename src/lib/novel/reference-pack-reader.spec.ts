@@ -335,4 +335,33 @@ describe("reference-pack-reader (Phase 1A / G1)", () => {
       }),
     ).rejects.toThrow(/tech 隔离断言失败/)
   })
+
+  it("DEF-W2-083: limit 为 NaN 或 Infinity 时回退到有限安全默认值，绝不向 IPC 传递 NaN", async () => {
+    tauriInvoke.mockResolvedValue({
+      packPath: "D:/writing/_reference-packs/weknora-wiki-v1.sqlite",
+      query: "悬念",
+      matchMode: "and",
+      elapsedMs: 1,
+      hits: [],
+    })
+    await searchReferencePack({
+      packPath: "D:/writing/_reference-packs/weknora-wiki-v1.sqlite",
+      query: "悬念",
+      limit: Number.NaN,
+      useMmr: false,
+    })
+    const nanCallArgs = tauriInvoke.mock.calls.at(-1)?.[1] as { limit?: number }
+    expect(Number.isFinite(nanCallArgs.limit)).toBe(true)
+    expect(nanCallArgs.limit).toBeGreaterThanOrEqual(1)
+
+    await searchReferencePack({
+      packPath: "D:/writing/_reference-packs/weknora-wiki-v1.sqlite",
+      query: "悬念",
+      limit: Number.POSITIVE_INFINITY,
+      useMmr: false,
+    })
+    const infCallArgs = tauriInvoke.mock.calls.at(-1)?.[1] as { limit?: number }
+    expect(Number.isFinite(infCallArgs.limit)).toBe(true)
+    expect(infCallArgs.limit).toBeGreaterThanOrEqual(1)
+  })
 })

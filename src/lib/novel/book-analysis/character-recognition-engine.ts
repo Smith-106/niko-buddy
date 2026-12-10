@@ -160,38 +160,38 @@ export async function llmScoreCharacters(
     .replace("{{midCandidates}}", candidateList)
     .replace("{{chapterSamples}}", chapterSamples)
 
-  try {
-    const llmFn = _llmCall ?? defaultLlmCall
-    const raw = await llmFn(prompt)
-    if (signal?.aborted) throw new Error("aborted")
-    const parsed = (parseLlmJsonArray(raw) ?? []) as Array<{
-      name: string
-      importanceScore: number
-      category: CharacterCategory
-      aliases?: string[]
-    }>
+  if (signal?.aborted) throw new Error("aborted")
 
-    // 合并：仅中频角色用 LLM 结果覆盖分数；高频角色保留启发式分数
-    const scored: RecognizedCharacter[] = candidates.map((c) => {
-      const isMidFreq = c.appearances <= 2
-      if (!isMidFreq) return c
-      const llmResult = parsed.find((p) => p.name === c.name)
-      if (llmResult) {
-        return {
-          ...c,
-          importanceScore: llmResult.importanceScore,
-          category: llmResult.category,
-          aliases: llmResult.aliases ?? c.aliases,
-        }
-      }
-      return c
-    })
-
-    return { scored }
-  } catch {
-    // LLM 失败 → 保留启发式分数
-    return { scored: candidates }
+  const llmFn = _llmCall ?? defaultLlmCall
+  const raw = await llmFn(prompt)
+  if (signal?.aborted) throw new Error("aborted")
+  const parsed = parseLlmJsonArray(raw) as Array<{
+    name: string
+    importanceScore: number
+    category: CharacterCategory
+    aliases?: string[]
+  }> | null
+  if (!parsed) {
+    throw new Error("LLM 返回无效角色评分 JSON")
   }
+
+  // 合并：仅中频角色用 LLM 结果覆盖分数；高频角色保留启发式分数
+  const scored: RecognizedCharacter[] = candidates.map((c) => {
+    const isMidFreq = c.appearances <= 2
+    if (!isMidFreq) return c
+    const llmResult = parsed.find((p) => p.name === c.name)
+    if (llmResult) {
+      return {
+        ...c,
+        importanceScore: llmResult.importanceScore,
+        category: llmResult.category,
+        aliases: llmResult.aliases ?? c.aliases,
+      }
+    }
+    return c
+  })
+
+  return { scored }
 }
 
 // ============================================================
@@ -203,6 +203,8 @@ export interface RecognizeCharactersInput {
   sourceBook: string
   llmConfig?: LlmConfig
   signal?: AbortSignal
+  /** 测试注入用 LLM 调用（可选，默认走 defaultLlmCall） */
+  _llmCall?: (prompt: string) => Promise<string>
 }
 
 export interface RecognizeCharactersOutput {
@@ -217,7 +219,8 @@ export interface RecognizeCharactersOutput {
 export async function recognizeCharacters(
   input: RecognizeCharactersInput
 ): Promise<RecognizeCharactersOutput> {
-  const { chapters, minChapters, sourceBook, llmConfig, signal } = input
+  const { chapters, minChapters, sourceBook, llmConfig, signal, _llmCall } = input
+  if (signal?.aborted) throw new Error("aborted")
 
   // 第一步：启发式识别
   const heuristicResult = heuristicRecognizeCharacters({
@@ -241,6 +244,7 @@ export async function recognizeCharacters(
       chapters,
       llmConfig,
       signal,
+      _llmCall,
     })
 
     return {
@@ -248,7 +252,11 @@ export async function recognizeCharacters(
       source: "llm",
     }
   } catch (err) {
-    // LLM 评分失败，回退到启发式结果
+    // 取消信号必须向上传播，绝不伪装为启发式或 LLM 成功
+    if (signal?.aborted || (err instanceof Error && err.message === "aborted")) {
+      throw err instanceof Error ? err : new Error("aborted")
+    }
+    // LLM 评分失败，诚实回退到启发式结果
     return {
       characters: heuristicResult,
       source: "heuristic",

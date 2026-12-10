@@ -430,13 +430,26 @@ describe("分支覆盖补齐：空文本/缺章号/标签回退/同章排序（�
   })
 })
 
-describe("loadClosureProjection 真源失败兜底", () => {
-  it("两个加载器都 reject → 各自回退 null，等价于空真源", async () => {
-    mocks.readFile.mockRejectedValue(new Error("boom"))
-    const p = await loadClosureProjection("/P")
-    expect(p.infoGaps).toEqual([])
-    expect(p.worldEvents).toEqual([])
-    expect(p.ripples).toEqual([])
-    expect(p.missingSources).toHaveLength(4)
+describe("loadClosureProjection 真源失败与缺失区分（DEF-W2-082）", () => {
+  it("ENOENT 缺失归入 missingSources；非 ENOENT / 损坏真源归入 unreadableSources 而非误报缺失", async () => {
+    mocks.readFile.mockRejectedValue(new Error("ENOENT: not found"))
+    const missing = await loadClosureProjection("/P")
+    expect(missing.infoGaps).toEqual([])
+    expect(missing.worldEvents).toEqual([])
+    expect(missing.ripples).toEqual([])
+    expect(missing.missingSources).toHaveLength(4)
+    expect(missing.unreadableSources).toEqual([])
+
+    // timeline.json 损坏/不可读 → 进入 unreadableSources，不得混进 missingSources
+    mocks.readFile.mockImplementation(async (path: string) => {
+      if (path.endsWith("timeline.json")) return "{corrupt-json"
+      throw new Error("ENOENT: not found")
+    })
+    const corrupt = await loadClosureProjection("/P")
+    expect(corrupt.worldEvents).toEqual([])
+    expect(corrupt.unreadableSources).toHaveLength(1)
+    expect(corrupt.unreadableSources?.[0]).toContain(".novel/timeline.json")
+    expect(corrupt.missingSources.some((m) => m.includes(".novel/timeline.json"))).toBe(false)
+    expect(corrupt.missingSources).toHaveLength(3)
   })
 })

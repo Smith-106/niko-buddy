@@ -201,4 +201,24 @@ describe("de-ai-batch concurrency — runBatch", () => {
   it("空队列直接完成", async () => {
     await expect(runBatch([], async () => {}, { concurrency: 3 })).resolves.toBeUndefined()
   })
+
+  it("DEF-W2-038: worker 抛出未捕获异常时调用 onWorkerError 回调且继续隔离其余项", async () => {
+    const errors: Array<{ item: number; msg: string }> = []
+    const processed: number[] = []
+    await runBatch(
+      [1, 2, 3],
+      async (item) => {
+        if (item === 2) throw new Error("worker crash")
+        processed.push(item)
+      },
+      {
+        concurrency: 2,
+        onWorkerError: (item, err) => {
+          errors.push({ item, msg: err instanceof Error ? err.message : String(err) })
+        },
+      },
+    )
+    expect(processed.sort()).toEqual([1, 3])
+    expect(errors).toEqual([{ item: 2, msg: "worker crash" }])
+  })
 })

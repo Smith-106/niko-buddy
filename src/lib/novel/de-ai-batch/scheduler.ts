@@ -40,7 +40,7 @@ import {
   measurePer1kProfile,
 } from "../voiceprint-target-profile"
 import { isTransientLlmError, runBatch, runWithBackoff } from "./concurrency"
-import { deleteDeAiBatchDraft, loadDeAiBatchDraft, saveDeAiBatchDraft } from "./drafts"
+import { deleteDeAiBatchDraft, loadDeAiBatchDraftDetailed, saveDeAiBatchDraft } from "./drafts"
 import {
   createDeAiBatchState,
   deriveRemainingQueue,
@@ -68,7 +68,7 @@ function nowIso(): string {
 }
 
 function clampConcurrency(value: number | undefined): number {
-  if (value === undefined) return DE_AI_BATCH_DEFAULT_CONCURRENCY
+  if (value === undefined || !Number.isFinite(value)) return DE_AI_BATCH_DEFAULT_CONCURRENCY
   return Math.min(DE_AI_BATCH_MAX_CONCURRENCY, Math.max(DE_AI_BATCH_MIN_CONCURRENCY, Math.floor(value)))
 }
 
@@ -496,8 +496,8 @@ export async function runDeAiBatch(
   )
   state.phase = options.signal?.aborted ? "paused" : "completed"
   state.updatedAt = nowIso()
-  persistState()
   await saveChain
+  await saveDeAiBatchState(projectPath, state)
   emitProgress({ phase: state.phase, current: null })
   return buildSummary(state, startedAt, startedMs)
 }
@@ -530,16 +530,23 @@ function buildSummary(state: DeAiBatchState, startedAt: string, startedMs: numbe
   }
 }
 
-/** DI-2: 回填结果——conflicts = 因章节已被用户修改而拒绝回填的章节（skip + 冲突提示）。 */
+export interface DeAiBatchAcceptError {
+  chapterNumber: number
+  reason: "draft_corrupt" | "draft_read_error" | "draft_schema_mismatch" | "chapter_read_error"
+  error: string
+}
+
+/** DI-2: 回填结果——conflicts = 因章节已被用户修改而拒绝回填的章节（skip + 冲突提示）；errors = 损坏/不可读诊断。 */
 export interface DeAiBatchAcceptResult {
   accepted: number
   skipped: number
   conflicts: Array<{ chapterNumber: number; reason: "changed" }>
+  errors: DeAiBatchAcceptError[]
 }
 
 /**
  * 一键回填：仅 ready 状态的草稿写回章节文件（保留 frontmatter/标题）。
- * 返回 { accepted, skipped, conflicts }（skipped = 非 ready / 工件缺失 / 文件缺失 / 冲突）。
+ * 返回 { accepted, skipped, conflicts, errors }（skipped = 非 ready / 工件缺失 / 文件缺失 / 冲突；errors = 草稿损坏或正文读取失败）。
  *
  * DI-2: 回填前 re-read 当前文件并与生成时快照 artifact.originalContent 比对，
  * 不一致（用户在批次期间编辑过）→ skip + conflicts 提示，不写盘；
@@ -550,35 +557,48 @@ export async function acceptAllDeAiBatchDrafts(
   options: { chapterNumbers?: number[] } = {},
 ): Promise<DeAiBatchAcceptResult> {
   const state = await loadDeAiBatchState(projectPath)
-  if (!state) return { accepted: 0, skipped: 0, conflicts: [] }
+  if (!state) return { accepted: 0, skipped: 0, conflicts: [], errors: [] }
   const targets = options.chapterNumbers ?? Object.keys(state.perChapter).map(Number)
   let accepted = 0
   let skipped = 0
   const conflicts: DeAiBatchAcceptResult["conflicts"] = []
+  const errors: DeAiBatchAcceptError[] = []
   for (const chapterNumber of targets) {
     const chapter = state.perChapter[chapterNumber]
     if (!chapter || chapter.status !== "ready") {
       skipped += 1
       continue
     }
-    const artifact = await loadDeAiBatchDraft(projectPath, chapterNumber)
-    if (!artifact) {
-      skipped += 1
+    const loadedDraft = await loadDeAiBatchDraftDetailed(projectPath, chapterNumber)
+    if (!loadedDraft.artifact) {
+      if (loadedDraft.reason === "missing") {
+        skipped += 1
+      } else {
+        const reason =
+          loadedDraft.reason === "corrupt"
+            ? "draft_corrupt"
+            : loadedDraft.reason === "schema_mismatch"
+              ? "draft_schema_mismatch"
+              : "draft_read_error"
+        errors.push({ chapterNumber, reason, error: loadedDraft.error ?? "草稿工件不可读" })
+      }
       continue
     }
+    const artifact = loadedDraft.artifact
     const filePath = await findChapterFileByNumber(projectPath, chapterNumber)
     if (!filePath) {
       skipped += 1
       continue
     }
     // DI-2 冲突守卫：以当前磁盘内容为真源与生成时快照比对（全文件等价判定，
-    // 覆盖正文与 frontmatter/标题）；读取失败同样保守 skip。
+    // 覆盖正文与 frontmatter/标题）；读取失败单独记入 errors 而不静默归并到 skipped。
     let currentContent: string
     try {
       currentContent = await readFile(filePath)
     } catch (err) {
-      logger.warn("de-ai-batch", "readFile chapter failed during accept conflict check, skipping", { chapterNumber, filePath, error: toErrorMessage(err) })
-      skipped += 1
+      const error = toErrorMessage(err)
+      logger.warn("de-ai-batch", "readFile chapter failed during accept conflict check", { chapterNumber, filePath, error })
+      errors.push({ chapterNumber, reason: "chapter_read_error", error })
       continue
     }
     const merged = replaceWholeChapterBodyIfUnchanged(
@@ -598,7 +618,7 @@ export async function acceptAllDeAiBatchDrafts(
   }
   state.updatedAt = nowIso()
   await saveDeAiBatchState(projectPath, state)
-  return { accepted, skipped, conflicts }
+  return { accepted, skipped, conflicts, errors }
 }
 
 /** 逐章 accept（单章兜底）。 */

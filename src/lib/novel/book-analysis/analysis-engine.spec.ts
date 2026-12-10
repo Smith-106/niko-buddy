@@ -385,4 +385,21 @@ describe("P1-03 splitNovelTextToChapters（纯内存零 IO 拆章）", () => {
     expect(splitNovelTextToChapters("   \r\n  ")).toEqual([])
     expect(splitNovelTextToChapters("一段没有章节标题的普通散文。")).toEqual([])
   })
+
+  it("DEF-W2-075: 内存拆章与落盘 frontmatter wordCount 均统一经 countChapterBodyWords 计算（忽略全角空白与首行 H1）", async () => {
+    const raw = `第1章 初见\n# 首行重复标题\n　　这是正文\t内容。`
+    const inMemory = splitNovelTextToChapters(raw)
+    expect(inMemory).toHaveLength(1)
+    expect(inMemory[0]!.wordCount).toBe("这是正文内容。".length)
+
+    fsMocks.readFile.mockResolvedValue(raw)
+    fsMocks.createDirectory.mockResolvedValue(undefined)
+    fsMocks.writeFile.mockResolvedValue(undefined)
+
+    const diskResult = await splitNovelIntoChapters("E:/Novel/raw.txt", "E:/Novel", {} as never)
+    expect(diskResult.chapters[0]?.wordCount).toBe(inMemory[0]!.wordCount)
+    expect(diskResult.metadata.totalWords).toBe(inMemory[0]!.wordCount)
+    const chapterWriteCall = fsMocks.writeFile.mock.calls.find(([p]) => String(p).endsWith("ch-0001.md"))
+    expect(chapterWriteCall?.[1]).toContain(`wordCount: ${inMemory[0]!.wordCount}`)
+  })
 })

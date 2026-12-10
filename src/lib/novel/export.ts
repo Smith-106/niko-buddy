@@ -12,12 +12,13 @@ import { exportPdf, validateExportTarget } from "@/lib/export/pdf-client"
 import { extractChapterNumber, flattenMdFilesBase } from "./chapter-utils"
 import { parseChapterNumber } from "./chapter-meta"
 import { parseFrontmatter } from "@/lib/frontmatter"
+import { countChapterBodyWords } from "@/lib/chapter-word-count"
 import { listSnapshots, loadSnapshot } from "./chapter-ingest"
 import { loadCharacterStates } from "./character-state"
 import { loadForeshadowingTracker } from "./foreshadowing-tracker"
 import { loadCognitionState } from "./character-cognition"
 import { buildInteractiveExport, type InteractiveStoryGraph } from "./interactive-film-graph"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 
 /** 书稿导出范围与草稿包含配置（P1-04）。 */
 export interface ManuscriptExportScope {
@@ -272,58 +273,63 @@ async function loadAllNonArchivedChapters(projectPath: string): Promise<ScopedCh
     const tree = await listDirectory(chaptersDir)
     files = flattenMdFilesBase(tree)
   } catch (err) {
-    logger.warn("Export", "list chapters directory failed (degraded to empty)", {
-      chaptersDir,
-      error: toErrorMessage(err),
-    })
-    files = []
+    if (isFileNotFoundError(err)) {
+      files = []
+    } else {
+      logger.error("Export", "list chapters directory failed", {
+        chaptersDir,
+        error: toErrorMessage(err),
+      })
+      throw new Error(`读取章节目录失败 (${chaptersDir}): ${toErrorMessage(err)}`)
+    }
   }
 
   // 并行 readFile + parseFrontmatter（Promise.all 并发读取）；最终按数值章号排序，
-  // 输出顺序确定性不因并行完成顺序改变。
+  // 输出顺序确定性不因并行完成顺序改变。任意章节文件不可读时 fail-closed 抛错，避免静默导出残缺稿件。
   const loaded = await Promise.all(
     files.map(async (file): Promise<ScopedChapterItem | null> => {
+      let raw: string
       try {
-        const raw = await readFile(file.path)
-        const parsed = parseFrontmatter(raw)
-        const fm = parsed.frontmatter as Record<string, unknown> | null
-        const statusRaw = typeof fm?.chapter_status === "string" ? fm.chapter_status.trim() : undefined
-        // 绝不导出 archived 章节
-        if (statusRaw === "archived") return null
-        const isFinal = !statusRaw || statusRaw === "final"
-        const fmNum = parseChapterNumber(fm?.chapter_number)
-        const chapterNumber = fmNum ?? extractChapterNumber(file.name)
-        const sortNum = chapterNumber ?? Number.POSITIVE_INFINITY
-        const baseTitle =
-          typeof fm?.title === "string" && fm.title.trim().length > 0
-            ? fm.title.trim()
-            : file.name.replace(/\.md$/i, "")
-        const exportTitle = isFinal
-          ? baseTitle
-          : (baseTitle.startsWith("【草稿】") ? baseTitle : `【草稿】${baseTitle}`)
-        const body = parsed.body.trim()
-        const normPath = normalizePath(file.path)
-        const relativePath = normPath.startsWith(rootPrefix)
-          ? normPath.slice(rootPrefix.length)
-          : normPath
-        const wordCount = stripMarkdownForPlainText(body).replace(/\s+/g, "").length
-        return {
-          chapterNumber,
-          sortNum,
-          fileName: file.name,
-          relativePath,
-          baseTitle,
-          exportTitle,
-          body,
-          isFinal,
-          wordCount,
-        }
+        raw = await readFile(file.path)
       } catch (err) {
-        logger.warn("Export", "skip unreadable chapter file during export scan", {
+        logger.error("Export", "read chapter file failed during export", {
           path: file.path,
           error: toErrorMessage(err),
         })
-        return null
+        throw new Error(`读取章节失败 (${file.name}): ${toErrorMessage(err)}`)
+      }
+      const parsed = parseFrontmatter(raw)
+      const fm = parsed.frontmatter as Record<string, unknown> | null
+      const statusRaw = typeof fm?.chapter_status === "string" ? fm.chapter_status.trim() : undefined
+      // 绝不导出 archived 章节
+      if (statusRaw === "archived") return null
+      const isFinal = !statusRaw || statusRaw === "final"
+      const fmNum = parseChapterNumber(fm?.chapter_number)
+      const chapterNumber = fmNum ?? extractChapterNumber(file.name)
+      const sortNum = chapterNumber ?? Number.POSITIVE_INFINITY
+      const baseTitle =
+        typeof fm?.title === "string" && fm.title.trim().length > 0
+          ? fm.title.trim()
+          : file.name.replace(/\.md$/i, "")
+      const exportTitle = isFinal
+        ? baseTitle
+        : (baseTitle.startsWith("【草稿】") ? baseTitle : `【草稿】${baseTitle}`)
+      const body = parsed.body.trim()
+      const normPath = normalizePath(file.path)
+      const relativePath = normPath.startsWith(rootPrefix)
+        ? normPath.slice(rootPrefix.length)
+        : normPath
+      const wordCount = countChapterBodyWords(raw)
+      return {
+        chapterNumber,
+        sortNum,
+        fileName: file.name,
+        relativePath,
+        baseTitle,
+        exportTitle,
+        body,
+        isFinal,
+        wordCount,
       }
     }),
   )
@@ -454,12 +460,12 @@ export async function exportProject(options: ExportOptions): Promise<ExportResul
       const snapshotsDir = `${exportPath}/snapshots`
       await createDirectory(snapshotsDir)
       try {
-        const nums = await listSnapshots(pp)
+        const nums = await listSnapshots(pp, { failLoud: true })
         // 并行 loadSnapshot（Promise.all 保序）；按 num 依序写盘（padStart 文件名），
-        // 输出顺序确定性不因并行完成顺序改变。
+        // 输出顺序确定性不因并行完成顺序改变。损坏或非 ENOENT 读错 fail-closed 上抛。
         const loaded = await Promise.all(
           nums.map(async (num) => {
-            const snap = await loadSnapshot(pp, num)
+            const snap = await loadSnapshot(pp, num, { failLoud: true })
             return { num, snap }
           }),
         )
@@ -475,32 +481,46 @@ export async function exportProject(options: ExportOptions): Promise<ExportResul
           }),
         )
       } catch (err) {
-        logger.warn("Export", "export snapshots skipped (optional)", {
-          error: toErrorMessage(err),
-        })
+        if (isFileNotFoundError(err)) {
+          logger.warn("Export", "export snapshots skipped (directory/file missing)", {
+            error: toErrorMessage(err),
+          })
+        } else {
+          logger.error("Export", "export snapshots failed", {
+            error: toErrorMessage(err),
+          })
+          throw new Error(`导出章节快照失败：${toErrorMessage(err)}`)
+        }
       }
     }
 
     if (includeMeta) {
       const metaDir = `${exportPath}/meta`
       await createDirectory(metaDir)
+      const metaErrors: string[] = []
 
       try {
         const chars = await loadCharacterStates(pp)
         await writeFile(`${metaDir}/character-states.json`, JSON.stringify(chars, null, 2))
       } catch (err) {
-        logger.warn("Export", "export character-states skipped (optional)", {
-          error: toErrorMessage(err),
-        })
+        if (isFileNotFoundError(err)) {
+          logger.warn("Export", "export character-states skipped (missing)", { error: toErrorMessage(err) })
+        } else {
+          logger.error("Export", "export character-states failed", { error: toErrorMessage(err) })
+          metaErrors.push(`character-states: ${toErrorMessage(err)}`)
+        }
       }
 
       try {
         const foreshadows = await loadForeshadowingTracker(pp)
         await writeFile(`${metaDir}/foreshadowing-tracker.json`, JSON.stringify(foreshadows, null, 2))
       } catch (err) {
-        logger.warn("Export", "export foreshadowing-tracker skipped (optional)", {
-          error: toErrorMessage(err),
-        })
+        if (isFileNotFoundError(err)) {
+          logger.warn("Export", "export foreshadowing-tracker skipped (missing)", { error: toErrorMessage(err) })
+        } else {
+          logger.error("Export", "export foreshadowing-tracker failed", { error: toErrorMessage(err) })
+          metaErrors.push(`foreshadowing-tracker: ${toErrorMessage(err)}`)
+        }
       }
 
       try {
@@ -509,9 +529,16 @@ export async function exportProject(options: ExportOptions): Promise<ExportResul
           await writeFile(`${metaDir}/cognition-state.json`, JSON.stringify(cognition, null, 2))
         }
       } catch (err) {
-        logger.warn("Export", "export cognition-state skipped (optional)", {
-          error: toErrorMessage(err),
-        })
+        if (isFileNotFoundError(err)) {
+          logger.warn("Export", "export cognition-state skipped (missing)", { error: toErrorMessage(err) })
+        } else {
+          logger.error("Export", "export cognition-state failed", { error: toErrorMessage(err) })
+          metaErrors.push(`cognition-state: ${toErrorMessage(err)}`)
+        }
+      }
+
+      if (metaErrors.length > 0) {
+        throw new Error(`导出元数据失败：${metaErrors.join("；")}`)
       }
     }
 

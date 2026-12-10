@@ -22,6 +22,8 @@
  */
 
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
+import { isDefaultMissingFileError } from "./projection-store"
 import {
   isTemporallyCovering,
   loadNarrativeState,
@@ -83,6 +85,10 @@ export interface ClosureSources {
   readonly narrativeState?: ClosureNarrativeInput | null
   /** timeline 真源（章级世界事件）。 */
   readonly timelineEntries?: readonly TimelineEntry[] | null
+  /** 读取/解析失败的真源文件路径集合（与缺失区分，不误归入 missingSources）。 */
+  readonly unreadableSourceFiles?: ReadonlySet<string>
+  /** 读取/解析失败的真源中文说明。 */
+  readonly unreadableSources?: readonly string[]
 }
 
 /** 一行只读投影（三个结构面共用一个行形状；与真源无关的字段恒 `null`）。 */
@@ -123,6 +129,8 @@ export interface ClosureProjection {
   readonly ripples: readonly ClosureRow[]
   /** 缺真源清单（中文理由）；真源齐备 → 空数组。 */
   readonly missingSources: readonly string[]
+  /** 损坏或读取失败的真源清单（与缺失区分）；无读错 → 空数组。 */
+  readonly unreadableSources?: readonly string[]
 }
 
 /** 世界事件排序：有章号优先（章号升序）→ 故事时间 → id 码点。确定性、可复现。 */
@@ -245,16 +253,22 @@ function toRippleRow(
 export function projectClosureState(sources: ClosureSources = {}): ClosureProjection {
   const narrative = sources.narrativeState ?? null
   const timelineEntries = sources.timelineEntries ?? null
+  const unreadableFiles = sources.unreadableSourceFiles
+  const narrativeUnreadable = Boolean(unreadableFiles?.has(CLOSURE_SOURCE_NARRATIVE))
+  const timelineUnreadable = Boolean(unreadableFiles?.has(CLOSURE_SOURCE_TIMELINE))
   const missingSources: string[] = []
+  const unreadableSources = [...(sources.unreadableSources ?? [])]
 
   // ── 信息差（谁在何时知道什么）─────────────────────────────────
   const infoGaps: ClosureRow[] = []
   const declarations = narrative?.declarations ?? []
   const visibilities = narrative?.visibilities ?? []
   if (declarations.length === 0) {
-    missingSources.push(
-      `信息差：${CLOSURE_SOURCE_NARRATIVE} 的 declarations 为空——没有任何声明，无法判定「谁知道什么」`,
-    )
+    if (!narrativeUnreadable) {
+      missingSources.push(
+        `信息差：${CLOSURE_SOURCE_NARRATIVE} 的 declarations 为空——没有任何声明，无法判定「谁知道什么」`,
+      )
+    }
   } else {
     for (const decl of declarations) infoGaps.push(toInfoGapRow(decl, visibilities))
     infoGaps.sort((a, b) => compareCodePoint(a.id, b.id))
@@ -263,18 +277,22 @@ export function projectClosureState(sources: ClosureSources = {}): ClosureProjec
   // ── 世界事件（章级 timeline + 故事时间级 narrative-state events）──
   const worldEvents: ClosureRow[] = []
   if (timelineEntries === null || timelineEntries.length === 0) {
-    missingSources.push(
-      `世界事件：${CLOSURE_SOURCE_TIMELINE} 的 entries 为空——没有章级世界事件可投影`,
-    )
+    if (!timelineUnreadable) {
+      missingSources.push(
+        `世界事件：${CLOSURE_SOURCE_TIMELINE} 的 entries 为空——没有章级世界事件可投影`,
+      )
+    }
   } else {
     for (const entry of timelineEntries) worldEvents.push(toTimelineRow(entry))
   }
 
   const events = narrative?.events ?? []
   if (events.length === 0) {
-    missingSources.push(
-      `世界事件（故事时间级）：${CLOSURE_SOURCE_NARRATIVE} 的 events 为空——没有 birth/death/change 事件可投影`,
-    )
+    if (!narrativeUnreadable) {
+      missingSources.push(
+        `世界事件（故事时间级）：${CLOSURE_SOURCE_NARRATIVE} 的 events 为空——没有 birth/death/change 事件可投影`,
+      )
+    }
   } else {
     for (const event of events) worldEvents.push(toNarrativeEventRow(event))
   }
@@ -290,9 +308,11 @@ export function projectClosureState(sources: ClosureSources = {}): ClosureProjec
     else downstreamByUpstream.set(event.causedBy, [event.eventId])
   }
   if (downstreamByUpstream.size === 0) {
-    missingSources.push(
-      `涟漪：${CLOSURE_SOURCE_NARRATIVE} 的 events 里没有任何 causedBy 因果链——无下游后果可派生（不造空行假装有涟漪）`,
-    )
+    if (!narrativeUnreadable) {
+      missingSources.push(
+        `涟漪：${CLOSURE_SOURCE_NARRATIVE} 的 events 里没有任何 causedBy 因果链——无下游后果可派生（不造空行假装有涟漪）`,
+      )
+    }
   } else {
     const byId = new Map(events.map((event) => [event.eventId, event]))
     for (const [upstreamId, downstreamIds] of downstreamByUpstream) {
@@ -301,7 +321,7 @@ export function projectClosureState(sources: ClosureSources = {}): ClosureProjec
     ripples.sort((a, b) => compareCodePoint(a.id, b.id))
   }
 
-  return { infoGaps, worldEvents, ripples, missingSources }
+  return { infoGaps, worldEvents, ripples, missingSources, unreadableSources }
 }
 
 /** 装载器签名（组件默认走它；测试可注入替身）。 */
@@ -309,18 +329,47 @@ export type ClosureProjectionLoader = (projectPath: string) => Promise<ClosurePr
 
 /**
  * 默认装载：读两个既有真源（`.novel/narrative-state.json` + `.novel/timeline.json`），
- * 纯内存投影。单个真源读失败不拖垮整面板：按「无真源」降级并进 `missingSources`。
+ * 纯内存投影。单个真源缺失进 `missingSources`；损坏或非 ENOENT 读取失败记告警并进 `unreadableSources`，
+ * 不将损坏真源误报为「缺失」。
  */
 export const loadClosureProjection: ClosureProjectionLoader = async (projectPath) => {
   const pp = normalizePath(projectPath).replace(/\/+$/, "")
-  /* v8 ignore start -- 台账 closure-projection.ts L317-318：两个加载器都不会 reject —— loadNarrativeState 的 atomic store 三项默认全宽松（onMissing/onCorrupt="empty"、isMissingError=()=>true），loadTimeline 现在可对损坏文档抛错（.catch 兜住） */
+  const unreadableSourceFiles = new Set<string>()
+  const unreadableSources: string[] = []
+
+  // loadNarrativeState 与 loadTimeline 均可能在损坏文档或非 ENOENT 读错时 reject；
+  // 此处显式区分缺失（ENOENT）与损坏/不可读，避免误归类到 missingSources。
   const [narrativeState, timeline] = await Promise.all([
-    loadNarrativeState(pp).catch(() => null),
-    loadTimeline(pp).catch(() => null),
+    loadNarrativeState(pp).catch((err) => {
+      if (isDefaultMissingFileError(err)) return null
+      const errorMessage = toErrorMessage(err)
+      logger.warn("ClosureProjection", "load narrative-state failed (unreadable/corrupt)", {
+        projectPath: pp,
+        source: CLOSURE_SOURCE_NARRATIVE,
+        error: errorMessage,
+      })
+      unreadableSourceFiles.add(CLOSURE_SOURCE_NARRATIVE)
+      unreadableSources.push(`${CLOSURE_SOURCE_NARRATIVE} 读取或解析失败：${errorMessage}`)
+      return null
+    }),
+    loadTimeline(pp).catch((err) => {
+      if (isDefaultMissingFileError(err)) return null
+      const errorMessage = toErrorMessage(err)
+      logger.warn("ClosureProjection", "load timeline failed (unreadable/corrupt)", {
+        projectPath: pp,
+        source: CLOSURE_SOURCE_TIMELINE,
+        error: errorMessage,
+      })
+      unreadableSourceFiles.add(CLOSURE_SOURCE_TIMELINE)
+      unreadableSources.push(`${CLOSURE_SOURCE_TIMELINE} 读取或解析失败：${errorMessage}`)
+      return null
+    }),
   ])
-  /* v8 ignore stop */
+
   return projectClosureState({
     narrativeState,
     timelineEntries: timeline ? timeline.entries : null,
+    unreadableSourceFiles,
+    unreadableSources,
   })
 }

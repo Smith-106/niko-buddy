@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => ({
   upsertWikiFtsNative: vi.fn(),
   deleteWikiFtsNative: vi.fn(),
+  isTauri: vi.fn(() => false),
   failImport: false,
+}))
+
+vi.mock("@/lib/platform", () => ({
+  isTauri: mocks.isTauri,
 }))
 
 function createWikiFtsNativeProxy<T extends Record<string, unknown>>(target: T): T {
@@ -51,6 +56,8 @@ describe("syncWikiFtsAfterWrite", () => {
   beforeEach(() => {
     mocks.upsertWikiFtsNative.mockReset()
     mocks.deleteWikiFtsNative.mockReset()
+    mocks.isTauri.mockReset()
+    mocks.isTauri.mockReturnValue(false)
     mocks.failImport = false
   })
 
@@ -78,8 +85,8 @@ describe("syncWikiFtsAfterWrite", () => {
 
     await syncWikiFtsAfterWrite("/p", ["", "  ", "/p/QM/a.md", "/p/QM/b.md"])
     expect(mocks.upsertWikiFtsNative).toHaveBeenCalledTimes(2)
-    expect(mocks.upsertWikiFtsNative).toHaveBeenNthCalledWith(1, "/p", "/p/QM/a.md")
-    expect(mocks.upsertWikiFtsNative).toHaveBeenNthCalledWith(2, "/p", "/p/QM/b.md")
+    expect(mocks.upsertWikiFtsNative).toHaveBeenNthCalledWith(1, "/p", "/p/QM/a.md", { throwOnError: true })
+    expect(mocks.upsertWikiFtsNative).toHaveBeenNthCalledWith(2, "/p", "/p/QM/b.md", { throwOnError: true })
     expect(warnSpy).not.toHaveBeenCalled()
   })
 
@@ -126,6 +133,8 @@ describe("syncWikiFtsAfterDelete", () => {
   beforeEach(() => {
     mocks.upsertWikiFtsNative.mockReset()
     mocks.deleteWikiFtsNative.mockReset()
+    mocks.isTauri.mockReset()
+    mocks.isTauri.mockReturnValue(false)
     mocks.failImport = false
   })
 
@@ -148,8 +157,8 @@ describe("syncWikiFtsAfterDelete", () => {
 
     await syncWikiFtsAfterDelete("/p", ["", "/p/wiki/a.md", "  ", "/p/wiki/b.md"])
     expect(mocks.deleteWikiFtsNative).toHaveBeenCalledTimes(2)
-    expect(mocks.deleteWikiFtsNative).toHaveBeenNthCalledWith(1, "/p", "/p/wiki/a.md")
-    expect(mocks.deleteWikiFtsNative).toHaveBeenNthCalledWith(2, "/p", "/p/wiki/b.md")
+    expect(mocks.deleteWikiFtsNative).toHaveBeenNthCalledWith(1, "/p", "/p/wiki/a.md", { throwOnError: true })
+    expect(mocks.deleteWikiFtsNative).toHaveBeenNthCalledWith(2, "/p", "/p/wiki/b.md", { throwOnError: true })
     expect(warnSpy).not.toHaveBeenCalled()
   })
 
@@ -178,6 +187,8 @@ describe("W7-3: wiki-fts-sync 失败队列与补偿重试", () => {
   beforeEach(() => {
     mocks.upsertWikiFtsNative.mockReset()
     mocks.deleteWikiFtsNative.mockReset()
+    mocks.isTauri.mockReset()
+    mocks.isTauri.mockReturnValue(false)
     mocks.failImport = false
     clearWikiFtsSyncFailures()
   })
@@ -238,6 +249,22 @@ describe("W7-3: wiki-fts-sync 失败队列与补偿重试", () => {
     expect(failures.some((f) => f.filePath === "/p-cap/file-0.md")).toBe(false)
     expect(failures.some((f) => f.filePath === "/p-cap/file-204.md")).toBe(true)
     expect(statsAfter.evictedCount - statsBefore.evictedCount).toBe(5)
+  })
+
+  it("DEF-W2-052: Tauri 运行时返回 null 视为同步失败入队，且重试持续返回 null 不误增 totalRecovered", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    mocks.isTauri.mockReturnValue(true)
+    const statsBefore = getWikiFtsSyncStats()
+    mocks.upsertWikiFtsNative.mockResolvedValue(null)
+    mocks.deleteWikiFtsNative.mockResolvedValue(null)
+
+    await syncWikiFtsAfterWrite("/p-tauri", ["/p-tauri/wiki/a.md"])
+    await syncWikiFtsAfterDelete("/p-tauri", ["/p-tauri/wiki/b.md"])
+    expect(getWikiFtsSyncFailures("/p-tauri")).toHaveLength(2)
+
+    const retryStillFail = await retryFailedWikiFtsSync("/p-tauri")
+    expect(retryStillFail).toEqual({ attempted: 2, succeeded: 0, remaining: 2 })
+    expect(getWikiFtsSyncStats().totalRecovered).toBe(statsBefore.totalRecovered)
   })
 })
 

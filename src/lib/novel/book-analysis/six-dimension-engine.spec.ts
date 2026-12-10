@@ -310,8 +310,9 @@ describe("six-dimension-engine", () => {
     expect(failResult.character.sixDimensionResearch?.publicMaterial).toContain("提取失败：llm boom")
   })
 
-  it("logs LLM errors via the onError callback", async () => {
+  it("propagates LLM errors via the onError callback and marks dimension failed (DEF-W2-054)", async () => {
     const { streamChat } = await import("@/lib/llm-client")
+    const progress: any[] = []
     ;(streamChat as any).mockImplementationOnce(async (_c: unknown, _m: unknown, callbacks: any) => {
       callbacks.onError?.(new Error("provider err"))
     })
@@ -321,8 +322,12 @@ describe("six-dimension-engine", () => {
       llmConfig: makeLlmConfig(),
       depth: "standard",
       bookTitle: "X",
+      onProgress: (p) => progress.push(p),
     })
-    expect(result.character.sixDimensionResearch?.publicMaterial).toContain("提取失败或返回空")
+    expect(result.character.sixDimensionResearch?.publicMaterial).toContain("提取失败：provider err")
+    const lastProgress = progress[progress.length - 1]
+    const pubDim = lastProgress?.dimensions?.find((d: any) => d.key === "publicMaterial")
+    expect(pubDim?.status).toBe("failed")
 
     ;(streamChat as any).mockImplementationOnce(async (_c: unknown, _m: unknown, callbacks: any) => {
       callbacks.onError?.("plain string")
@@ -334,7 +339,7 @@ describe("six-dimension-engine", () => {
       depth: "standard",
       bookTitle: "X",
     })
-    expect(result2.character.sixDimensionResearch?.publicMaterial).toContain("提取失败或返回空")
+    expect(result2.character.sixDimensionResearch?.publicMaterial).toContain("提取失败：plain string")
   })
 
   it("fast mode reports dimensions all done in single progress", async () => {

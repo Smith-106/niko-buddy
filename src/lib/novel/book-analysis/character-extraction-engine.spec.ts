@@ -20,10 +20,11 @@ import { describe, expect, it, vi, beforeEach } from "vitest"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { ExtractedCharacter } from "./types"
 
-const { readFileMock, writeFileMock, streamChatMock, analyzeSixDimensionsMock, extractSingleProfileMock } = vi.hoisted(
+const { readFileMock, writeFileMock, writeFileAtomicMock, streamChatMock, analyzeSixDimensionsMock, extractSingleProfileMock } = vi.hoisted(
   () => ({
     readFileMock: vi.fn<(path: string) => Promise<string>>(async () => ""),
     writeFileMock: vi.fn<(path: string, content: string) => Promise<void>>(async () => undefined),
+    writeFileAtomicMock: vi.fn<(path: string, content: string) => Promise<void>>(async () => undefined),
     streamChatMock: vi.fn(),
     analyzeSixDimensionsMock: vi.fn(),
     extractSingleProfileMock: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     ...actual,
       readFile: readFileMock,
       writeFile: writeFileMock,
+      writeFileAtomic: writeFileAtomicMock,
     
   }
 })
@@ -141,6 +143,12 @@ function lastWriteJson(): any {
   return JSON.parse(calls[calls.length - 1][1] as string)
 }
 
+function lastAtomicWriteJson(): any {
+  const calls = writeFileAtomicMock.mock.calls
+  expect(calls.length).toBeGreaterThan(0)
+  return JSON.parse(calls[calls.length - 1][1] as string)
+}
+
 function makeCharacter(over: Partial<ExtractedCharacter> = {}): ExtractedCharacter {
   return {
     id: "char-1",
@@ -221,6 +229,8 @@ beforeEach(() => {
   readFileMock.mockImplementation(async () => "")
   writeFileMock.mockReset()
   writeFileMock.mockImplementation(async () => undefined)
+  writeFileAtomicMock.mockReset()
+  writeFileAtomicMock.mockImplementation(async () => undefined)
 
   // 默认 6 维引擎 mock：调用 onProgress（触发内层进度透传箭头）+ 回填 sixDimensionMeta
   analyzeSixDimensionsMock.mockImplementation(async (input: any) => {
@@ -537,9 +547,12 @@ describe("extractCharactersFromChapters — 降级与错误路径", () => {
     expect(result.characters).toEqual([])
   })
 
-  it("识别 LLM onError 回调（Error）→ 记录日志后返回空", async () => {
+  it("识别 LLM onError 回调（Error）→ 抛错并被外层捕获返回空（即使已收到部分 token 也不误解析）", async () => {
     setChapters({ c1: chapterFile("第一章", 1) })
-    setStreamDispatch({ identifyThrow: new Error("identify err"), callOnError: true })
+    streamChatMock.mockImplementationOnce(async (_cfg: unknown, _msgs: unknown, handlers: any) => {
+      handlers.onToken?.(identifyJson([{ name: "半截角色", importance: 9 }]))
+      handlers.onError?.(new Error("identify err"))
+    })
     const result = await extractCharactersFromChapters({
       bookPath: "B",
       selectedChapterIds: ["c1"],
@@ -628,12 +641,18 @@ describe("extractCharactersFromChapters — 降级与错误路径", () => {
     expect(result.characters).toEqual([])
   })
 
-  it("深度分析 onError 回调（Error）→ 返回 null → 角色跳过", async () => {
+  it("深度分析 onError 回调（Error）→ 抛错跳过角色（即使已输出部分 JSON 也不采用）", async () => {
     setChapters({ c1: chapterFile("第一章", 1) })
-    setStreamDispatch({
-      identify: () => identifyJson([{ name: "韩立", importance: 9 }]),
-      analyzeThrow: new Error("analyze err"),
-      callOnError: true,
+    let call = 0
+    streamChatMock.mockImplementation(async (_cfg: unknown, _msgs: unknown, handlers: any) => {
+      call += 1
+      if (call === 1) {
+        handlers.onToken?.(identifyJson([{ name: "韩立", importance: 9 }]))
+        handlers.onDone?.()
+        return
+      }
+      handlers.onToken?.(FULL_ANALYZE)
+      handlers.onError?.(new Error("analyze err"))
     })
     const result = await extractCharactersFromChapters({
       bookPath: "B",
@@ -989,7 +1008,7 @@ describe("extractSingleCharacter — simple 模式", () => {
     // 清掉 6 维旧数据
     expect(result.character.sixDimensionResearch).toBeUndefined()
     expect(result.character.sixDimensionMeta).toBeUndefined()
-    const saved = lastWriteJson()
+    const saved = lastAtomicWriteJson()
     expect(saved.personalityProfile.personality).toBe("冷静")
     expect(saved.sixDimensionMeta).toBeUndefined()
   })
@@ -1015,7 +1034,7 @@ describe("extractSingleCharacter — simple 模式", () => {
     expect(input.chapterSamples).toBe("")
   })
 
-  it("simple：profileError 存在 → 抛 简单提取失败", async () => {
+  it("simple：profileError 存在 → 抛 简单提取失败且不覆盖磁盘角色文件（DEF-W2-048）", async () => {
     extractSingleProfileMock.mockResolvedValueOnce({
       name: "韩立",
       profile: { personality: "", motivation: "", speechStyle: "", behaviorPatterns: "", quotes: [] },
@@ -1026,16 +1045,26 @@ describe("extractSingleCharacter — simple 模式", () => {
       extractSingleCharacter({
         bookPath: "B",
         bookId: "b1",
-        character: makeCharacter(),
+        character: makeCharacter({
+          personalityProfile: {
+            personality: "原有画像",
+            motivation: "原有动机",
+            speechStyle: "原有口癖",
+            behaviorPatterns: "原有行为",
+            quotes: ["原有台词"],
+          },
+        }),
         mode: "simple",
         llmConfig,
       }),
     ).rejects.toThrow("简单提取失败：LLM 挂了")
+    expect(writeFileAtomicMock).not.toHaveBeenCalled()
+    expect(writeFileMock).not.toHaveBeenCalled()
   })
 
-  it("simple：writeFile 失败（Error）→ warn → 仍返回结果", async () => {
+  it("simple：writeFileAtomic 失败（Error）→ warn → 仍返回结果", async () => {
     setStreamDispatch({ single: () => "{}" })
-    writeFileMock.mockRejectedValueOnce(new Error("save fail"))
+    writeFileAtomicMock.mockRejectedValueOnce(new Error("save fail"))
     const result = await extractSingleCharacter({
       bookPath: "B",
       bookId: "b1",
@@ -1046,9 +1075,9 @@ describe("extractSingleCharacter — simple 模式", () => {
     expect(result.character.personalityProfile).toBeDefined()
   })
 
-  it("simple：writeFile 失败（string）→ warn → 仍返回结果", async () => {
+  it("simple：writeFileAtomic 失败（string）→ warn → 仍返回结果", async () => {
     setStreamDispatch({ single: () => "{}" })
-    writeFileMock.mockRejectedValueOnce("save fail string")
+    writeFileAtomicMock.mockRejectedValueOnce("save fail string")
     const result = await extractSingleCharacter({
       bookPath: "B",
       bookId: "b1",
@@ -1059,32 +1088,36 @@ describe("extractSingleCharacter — simple 模式", () => {
     expect(result.character.personalityProfile).toBeDefined()
   })
 
-  it("simple：realLlmCall onError 回调（Error）→ 记录日志", async () => {
+  it("simple：realLlmCall onError 回调（Error）→ 抛出错误且不覆盖磁盘（DEF-W2-048）", async () => {
     streamChatMock.mockImplementation(async (_cfg: unknown, _msgs: unknown, handlers: any) => {
       handlers.onError(new Error("llm err"))
     })
-    const result = await extractSingleCharacter({
-      bookPath: "B",
-      bookId: "b1",
-      character: makeCharacter(),
-      mode: "simple",
-      llmConfig,
-    })
-    expect(result.character.personalityProfile).toBeDefined()
+    await expect(
+      extractSingleCharacter({
+        bookPath: "B",
+        bookId: "b1",
+        character: makeCharacter(),
+        mode: "simple",
+        llmConfig,
+      }),
+    ).rejects.toThrow("llm err")
+    expect(writeFileAtomicMock).not.toHaveBeenCalled()
   })
 
-  it("simple：realLlmCall onError 回调（string）→ String(error) 分支", async () => {
+  it("simple：realLlmCall onError 回调（string）→ String(error) 抛出且不覆盖磁盘（DEF-W2-048）", async () => {
     streamChatMock.mockImplementation(async (_cfg: unknown, _msgs: unknown, handlers: any) => {
       handlers.onError("llm err string")
     })
-    const result = await extractSingleCharacter({
-      bookPath: "B",
-      bookId: "b1",
-      character: makeCharacter(),
-      mode: "simple",
-      llmConfig,
-    })
-    expect(result.character.personalityProfile).toBeDefined()
+    await expect(
+      extractSingleCharacter({
+        bookPath: "B",
+        bookId: "b1",
+        character: makeCharacter(),
+        mode: "simple",
+        llmConfig,
+      }),
+    ).rejects.toThrow("llm err string")
+    expect(writeFileAtomicMock).not.toHaveBeenCalled()
   })
 })
 
@@ -1118,7 +1151,7 @@ describe("extractSingleCharacter — six-dimension 模式", () => {
     expect(input.corpus).toBe("示例语料")
     expect(input.bookTitle).toBe("未知作品")
     expect(result.character.sixDimensionMeta?.depth).toBe("standard")
-    const saved = lastWriteJson()
+    const saved = lastAtomicWriteJson()
     expect(saved.sixDimensionMeta.depth).toBe("standard")
   })
 
@@ -1167,9 +1200,9 @@ describe("extractSingleCharacter — six-dimension 模式", () => {
     expect(analyzeSixDimensionsMock.mock.calls[0][0].corpus).toBe("")
   })
 
-  it("six-dimension：writeFile 失败（Error）→ warn → 仍返回", async () => {
+  it("six-dimension：writeFileAtomic 失败（Error）→ warn → 仍返回", async () => {
     analyzeSixDimensionsMock.mockResolvedValueOnce({ character: makeCharacter() })
-    writeFileMock.mockRejectedValueOnce(new Error("save fail"))
+    writeFileAtomicMock.mockRejectedValueOnce(new Error("save fail"))
     const result = await extractSingleCharacter({
       bookPath: "B",
       bookId: "b1",
@@ -1180,9 +1213,9 @@ describe("extractSingleCharacter — six-dimension 模式", () => {
     expect(result.character).toBeDefined()
   })
 
-  it("six-dimension：writeFile 失败（string）→ warn → 仍返回", async () => {
+  it("six-dimension：writeFileAtomic 失败（string）→ warn → 仍返回", async () => {
     analyzeSixDimensionsMock.mockResolvedValueOnce({ character: makeCharacter() })
-    writeFileMock.mockRejectedValueOnce("save fail string")
+    writeFileAtomicMock.mockRejectedValueOnce("save fail string")
     const result = await extractSingleCharacter({
       bookPath: "B",
       bookId: "b1",

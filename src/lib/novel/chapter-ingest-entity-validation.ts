@@ -15,28 +15,39 @@ import { readFile, fileExists } from "@/commands/fs"
 import { listEntityFiles, resolveEntityPath } from "./entity-subdir-resolver"
 import { buildEntityLinkIndex, resolveEntityLink, extractEntitySummary, type EntitySummary } from "@/lib/dedup"
 import { canonicalizeSnapshotCharacters, sanitizeEntitySlug } from "./graph-adapter"
+import { isDefaultMissingFileError } from "./projection-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { ChapterSnapshot, ValidationWarning } from "./chapter-ingest"
 
 export async function loadEntityLinkIndex(projectPath: string) {
+  let files: Array<{ name: string; path: string }>
   try {
     // listEntityFiles 聚合子目录+顶层散装，返回 {name:slug, path}。
-    const files = await listEntityFiles(projectPath)
-    const summaries = await Promise.all(files
-      .map(async (file) => {
-        try {
-          return extractEntitySummary(file.path, await readFile(file.path))
-        } catch {
-          logger.warn("Chapter Ingest", "silent-degrade: 降级返回空值（吞错已标记）", { line: 2825 })
-          return null
-        }
-      }))
-    return buildEntityLinkIndex(summaries.filter((summary): summary is EntitySummary => Boolean(summary)))
+    // 仅目录缺失（ENOENT）按空索引处理；权限/IO 失败向上传播，由外层 DEF-034 守卫记录 validation_failed。
+    files = await listEntityFiles(projectPath, { failLoud: true })
   } catch (err) {
-    // ISS-20260709-025 PAT-IM2: 实体链接索引构建失败记诊断，控制流不变（空索引降级）。
-    logger.warn("Chapter Ingest", "load entity link index failed, degrade to empty (non-fatal)", { error: toErrorMessage(err) })
-    return buildEntityLinkIndex([])
+    if (isDefaultMissingFileError(err)) {
+      return buildEntityLinkIndex([])
+    }
+    logger.warn("Chapter Ingest", "load entity link index failed", { error: toErrorMessage(err) })
+    throw err
   }
+
+  const summaries = await Promise.all(files.map(async (file) => {
+    try {
+      return extractEntitySummary(file.path, await readFile(file.path))
+    } catch (err) {
+      if (isDefaultMissingFileError(err)) {
+        return null
+      }
+      logger.warn("Chapter Ingest", "read entity file for link index failed", {
+        path: file.path,
+        error: toErrorMessage(err),
+      })
+      throw err
+    }
+  }))
+  return buildEntityLinkIndex(summaries.filter((summary): summary is EntitySummary => Boolean(summary)))
 }
 
 export function replaceCanonicalNames(values: string[], type: "character" | "location" | "organization" | "item", index: ReturnType<typeof buildEntityLinkIndex>, warnings: ValidationWarning[]): string[] {
@@ -132,19 +143,26 @@ export async function validateEntityReferences(
   const existsResults = await Promise.all(
     probes.map(async (probe) => {
       try {
-        return { probe, exists: await fileExists(probe.filePath), errored: false }
+        return { probe, exists: await fileExists(probe.filePath), error: null as unknown }
       } catch (err) {
-        // ISS-20260709-025 PAT-IM2: 探针失败记诊断，控制流不变（按不存在处理）。
-        logger.warn("Chapter Ingest", "entity exists probe failed, treat as new (non-fatal)", { path: probe.filePath, error: toErrorMessage(err) })
-        return { probe, exists: false, errored: true }
+        if (isDefaultMissingFileError(err)) {
+          return { probe, exists: false, error: null as unknown }
+        }
+        logger.warn("Chapter Ingest", "entity exists probe failed", {
+          path: probe.filePath,
+          error: toErrorMessage(err),
+        })
+        return { probe, exists: false, error: err }
       }
     }),
   )
 
-  for (const { probe, exists, errored } of existsResults) {
-    if (errored) {
-      snapshot.entityIsNew[probe.name] = true
-      warnings.push({ type: "entity_new", message: `新${probe.label}: ${probe.name}` })
+  for (const { probe, exists, error } of existsResults) {
+    if (error !== null) {
+      warnings.push({
+        type: "validation_failed",
+        message: `实体存在性校验失败（${probe.label}: ${probe.name}）：${toErrorMessage(error)}`,
+      })
     } else {
       snapshot.entityIsNew[probe.name] = !exists
       if (!exists) {
@@ -161,38 +179,40 @@ export async function validateCanonConflicts(
   snapshot: ChapterSnapshot,
 ): Promise<ValidationWarning[]> {
   const warnings: ValidationWarning[] = []
+  const canonPath = `${projectPath}/wiki/canon.md`
 
   try {
-    const canonPath = `${projectPath}/wiki/canon.md`
-    try {
-      await readFile(canonPath)
-    } catch (err) {
-      // ISS-20260709-025 PAT-IM2: 记诊断，控制流不变（无 canon 按零冲突处理）。
-      logger.warn("Chapter Ingest", "canon file missing, skip conflict check (non-fatal)", { error: toErrorMessage(err) })
+    await readFile(canonPath)
+  } catch (err) {
+    if (isDefaultMissingFileError(err)) {
+      logger.warn("Chapter Ingest", "canon file missing, skip conflict check (non-fatal)", {
+        error: toErrorMessage(err),
+      })
       return warnings
     }
+    logger.error("Chapter Ingest", "read canon file failed during conflict validation", {
+      path: canonPath,
+      error: toErrorMessage(err),
+    })
+    throw err
+  }
 
-    const conflictPatterns: [RegExp, string][] = [
-      [/推翻|打破|改写了|不再是/, "设定推翻"],
-      [/之前.+错误|误解|记错|搞错/, "历史修正"],
-      [/实际上.+不是|真相是|真正.*是/, "真相揭示"],
-    ]
+  const conflictPatterns: [RegExp, string][] = [
+    [/推翻|打破|改写了|不再是/, "设定推翻"],
+    [/之前.+错误|误解|记错|搞错/, "历史修正"],
+    [/实际上.+不是|真相是|真正.*是/, "真相揭示"],
+  ]
 
-    for (const event of snapshot.events) {
-      for (const [regex, label] of conflictPatterns) {
-        if (regex.test(event)) {
-          warnings.push({
-            type: "canon_conflict",
-            message: `${label}: "${event}" 可能与正史规则存在潜在冲突`,
-          })
-          break
-        }
+  for (const event of snapshot.events) {
+    for (const [regex, label] of conflictPatterns) {
+      if (regex.test(event)) {
+        warnings.push({
+          type: "canon_conflict",
+          message: `${label}: "${event}" 可能与正史规则存在潜在冲突`,
+        })
+        break
       }
     }
-  } catch (err) {
-    // 校验失败不影响主流程
-    // ISS-20260709-025 PAT-IM2: 记诊断，控制流不变。
-    logger.warn("Chapter Ingest", "canon conflict validation failed (non-fatal)", { error: toErrorMessage(err) })
   }
 
   return warnings

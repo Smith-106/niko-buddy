@@ -13,7 +13,7 @@ import {
   DE_AI_BATCH_JITTER,
   DE_AI_BATCH_MAX_RETRIES,
 } from "./types"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 /** 信号量原语：acquire/release/tryAcquire。 */
 export interface Semaphore {
@@ -117,23 +117,27 @@ export async function runWithBackoff<T>(
   throw new Error("runWithBackoff: unreachable")
 }
 
-export interface RunBatchOptions {
+export interface RunBatchOptions<T = unknown> {
   concurrency: number
   signal?: AbortSignal
+  onWorkerError?: (item: T, error: unknown) => void
 }
 
 /**
  * 固定并发槽数的 worker-pool 循环调度（非 Promise.all 一次性全投）。
- * 每项失败被隔离（worker 内部已记录失败详情），单章失败不炸整批。
+ * 每项失败被隔离（worker 内部已记录失败详情），单章失败不炸整批；
+ * 未捕获异常会记录 `logger.error` 并通过可选 `onWorkerError` 回调通知调度方。
  * 中止后 worker 不再取新项，in-flight 项自然完成。
  */
 export async function runBatch<T>(
   queue: readonly T[],
   worker: (item: T) => Promise<void>,
-  options: RunBatchOptions,
+  options: RunBatchOptions<T>,
 ): Promise<void> {
   const items = [...queue]
-  const workerCount = Math.max(1, Math.min(Math.floor(options.concurrency), items.length))
+  if (items.length === 0) return
+  const safeConcurrency = Number.isFinite(options.concurrency) ? Math.floor(options.concurrency) : 1
+  const workerCount = Math.max(1, Math.min(safeConcurrency, items.length))
   let cursor = 0
   const workers = Array.from({ length: workerCount }, async () => {
     while (true) {
@@ -144,8 +148,19 @@ export async function runBatch<T>(
       const item = items[index]
       try {
         await worker(item)
-      } catch {
-        // 失败隔离：worker 内部已记录失败详情；此处兜底防止单章异常炸掉整批
+      } catch (err) {
+        logger.error("de-ai-batch-concurrency", "runBatch worker threw uncaught error", {
+          item,
+          error: toErrorMessage(err),
+        })
+        try {
+          options.onWorkerError?.(item, err)
+        } catch (callbackErr) {
+          logger.error("de-ai-batch-concurrency", "runBatch onWorkerError callback threw", {
+            item,
+            error: toErrorMessage(callbackErr),
+          })
+        }
       }
     }
   })

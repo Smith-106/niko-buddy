@@ -9,7 +9,7 @@
 import {
   buildNextStatus,
   loadNovelSessionStatus,
-  saveNovelSessionStatus,
+  updateNovelSessionStatus,
 } from "../novel-session-status"
 import { DE_AI_BATCH_SCHEMA, type DeAiBatchState } from "./types"
 
@@ -23,15 +23,15 @@ export async function loadDeAiBatchState(projectPath: string): Promise<DeAiBatch
  * 批次继续在内存运行，仅断点恢复不可用。
  */
 export async function saveDeAiBatchState(projectPath: string, state: DeAiBatchState): Promise<boolean> {
-  const status = await loadNovelSessionStatus(projectPath)
-  if (!status) return false
-  const next = buildNextStatus(status, {
-    updated_at: state.updatedAt,
-    status: status.status,
-    de_ai_batch: state,
+  const updated = await updateNovelSessionStatus(projectPath, (current) => {
+    if (!current) return null
+    return buildNextStatus(current, {
+      updated_at: state.updatedAt,
+      status: current.status,
+      de_ai_batch: state,
+    })
   })
-  await saveNovelSessionStatus(projectPath, next)
-  return true
+  return updated !== null
 }
 
 export function createDeAiBatchState(input: {

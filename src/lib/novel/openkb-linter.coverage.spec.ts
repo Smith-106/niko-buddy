@@ -108,11 +108,16 @@ describe("openkb-linter (Wave 25 branch coverage)", () => {
     expect(report.issues.some((i) => i.message.includes("YYYY-MM-DD"))).toBe(true)
   })
 
-  it("handles lintProjectOpenKbWiki empty/failed wiki dir, hidden dirs, nested subdirs, sources and readFile failures", async () => {
-    fsMocks.listDirectory.mockRejectedValueOnce(new Error("no wiki dir"))
+  it("handles lintProjectOpenKbWiki ENOENT vs IO error, hidden dirs, nested subdirs, sources and unreadable pages (DEF-W2-068)", async () => {
+    fsMocks.listDirectory.mockRejectedValueOnce(new Error("ENOENT: no wiki dir"))
     const emptyReport = await lintProjectOpenKbWiki("E:/MissingWiki")
     expect(emptyReport.scannedPages).toBe(0)
     expect(emptyReport.issueCount).toBe(0)
+    expect(emptyReport.unreadablePaths).toEqual([])
+
+    // 非 ENOENT 目录读取错误必须 fail-closed 抛出
+    fsMocks.listDirectory.mockRejectedValueOnce(new Error("EACCES: wiki dir denied"))
+    await expect(lintProjectOpenKbWiki("E:/DeniedWiki")).rejects.toThrow("EACCES")
 
     fsMocks.listDirectory.mockResolvedValueOnce([
       {
@@ -148,7 +153,7 @@ describe("openkb-linter (Wave 25 branch coverage)", () => {
 
     fsMocks.readFile.mockImplementation(async (p: string) => {
       if (p.endsWith("sect.md")) {
-        return "---\ntype: faction\ntitle: 青云宗\nupdated: 2026-12-01\n---\n宗门简介"
+        return "---\ntype: faction\ntitle: 青云宗\nupdated: 2026-12-01\n---\n宗门简介，关联 [[unreadable]]"
       }
       if (p.endsWith("raw-note.md")) {
         return "来源摘录提及 [[sect]]"
@@ -161,6 +166,11 @@ describe("openkb-linter (Wave 25 branch coverage)", () => {
 
     const nestedReport = await lintProjectOpenKbWiki("E:/Book", { today: "2026-12-03" })
     expect(nestedReport.scannedPages).toBe(1)
-    expect(nestedReport.issueCount).toBe(0)
+    expect(nestedReport.unreadablePaths).toEqual(["wiki/entities/factions/unreadable.md"])
+    expect(nestedReport.byDimension.read_error).toBe(1)
+    // 指向不可读页的 [[unreadable]] 不得误报 broken_wikilink
+    expect(nestedReport.byDimension.broken_wikilink).toBe(0)
+    expect(nestedReport.errorCount).toBe(1)
+    expect(nestedReport.issueCount).toBe(1)
   })
 })

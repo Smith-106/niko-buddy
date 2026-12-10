@@ -118,6 +118,7 @@ async function callLlmForDimension(
 ): Promise<string> {
   const messages: ChatMessage[] = [{ role: "user", content: prompt }]
   let response = ""
+  let streamError: unknown = null
   await streamChatManaged(
     llmConfig,
     messages,
@@ -127,6 +128,7 @@ async function callLlmForDimension(
       },
       onDone: () => {},
       onError: (err) => {
+        streamError = err
         logger.error("Six-Dimension", "LLM error", { error: toErrorMessage(err) })
       },
     },
@@ -134,6 +136,9 @@ async function callLlmForDimension(
     { utilityRole: "extract" },
     { source: "SixDimensionEngine" },
   )
+  if (streamError !== null) {
+    throw streamError instanceof Error ? streamError : new Error(toErrorMessage(streamError))
+  }
   return response.trim()
 }
 

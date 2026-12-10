@@ -16,7 +16,7 @@ import type {
   SixDimensionKey,
   SixDimensionProgressItem,
 } from "./types"
-import { readFile, writeFile } from "@/commands/fs"
+import { readFile, writeFile, writeFileAtomic } from "@/commands/fs"
 import { joinPath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
@@ -128,13 +128,21 @@ ${chapterContent.substring(0, 8000)} ${chapterContent.length > 8000 ? "...(内�
   ]
 
   let response = ""
+  let streamError: unknown = null
 
   try {
     await streamChatManaged(llmConfig, messages, {
       onToken: (text) => { response += text },
       onDone: () => {},
-      onError: (err) => { logger.error("Character Extraction", "LLM error", { error: toErrorMessage(err) }) },
+      onError: (err) => {
+        streamError = err
+        logger.error("Character Extraction", "LLM error", { error: toErrorMessage(err) })
+      },
     }, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)), undefined, { source: "CharacterExtractionIdentify" })
+
+    if (streamError !== null) {
+      throw streamError instanceof Error ? streamError : new Error(toErrorMessage(streamError))
+    }
 
     // 解析 JSON（jsonrepair 容错）
     const data = parseLlmJsonObject(response)
@@ -200,13 +208,21 @@ ${corpus}
   ]
 
   let response = ""
+  let streamError: unknown = null
 
   try {
     await streamChatManaged(llmConfig, messages, {
       onToken: (text) => { response += text },
       onDone: () => {},
-      onError: (err) => { logger.error("Character Extraction", "LLM error", { error: toErrorMessage(err) }) },
+      onError: (err) => {
+        streamError = err
+        logger.error("Character Extraction", "LLM error", { error: toErrorMessage(err) })
+      },
     }, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)), undefined, { source: "CharacterExtractionAnalyze" })
+
+    if (streamError !== null) {
+      throw streamError instanceof Error ? streamError : new Error(toErrorMessage(streamError))
+    }
 
     // 解析 JSON（jsonrepair 容错）
     const data = parseLlmJsonObject(response)
@@ -501,18 +517,25 @@ export async function extractSingleCharacter(
   // 这里我们额外提供 simple 模式用的 LLM 闭包
   const realLlmCall = async (prompt: string): Promise<string> => {
     let response = ""
+    let streamError: unknown = null
     await streamChatManaged(
       llmConfig,
       [{ role: "user", content: prompt }],
       {
         onToken: (text) => { response += text },
         onDone: () => {},
-        onError: (err) => { logger.error("single-reextract", "LLM error", { error: toErrorMessage(err) }) },
+        onError: (err) => {
+          streamError = err
+          logger.error("single-reextract", "LLM error", { error: toErrorMessage(err) })
+        },
       },
       combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)),
       undefined,
       { source: "CharacterSingleReextract" },
     )
+    if (streamError !== null) {
+      throw streamError instanceof Error ? streamError : new Error(toErrorMessage(streamError))
+    }
     return response.trim()
   }
 
@@ -539,6 +562,10 @@ export async function extractSingleCharacter(
       signal,
       _llmCall: realLlmCall,
     })
+    if (profileError) {
+      // DEF-W2-048: 提取失败必须先中止，严禁覆盖已有 personalityProfile / sixDimensionResearch 磁盘文件
+      throw new Error(`简单提取失败：${profileError}`)
+    }
     const updated: ExtractedCharacter = {
       ...character,
       personalityProfile: profile,
@@ -548,16 +575,12 @@ export async function extractSingleCharacter(
       sixDimensionMeta: undefined,
     }
     try {
-      await writeFile(
+      await writeFileAtomic(
         joinPath(bookPath, "characters", `${character.id}.json`),
         JSON.stringify(updated, null, 2),
       )
     } catch (err) {
       logger.warn("single-reextract", `保存失败：${character.name}`, { error: toErrorMessage(err) })
-    }
-    if (profileError) {
-      // 透传错误信息，让 viewer 能 toast 提示
-      throw new Error(`简单提取失败：${profileError}`)
     }
     return { character: updated }
   }
@@ -573,7 +596,7 @@ export async function extractSingleCharacter(
     signal,
   })
   try {
-    await writeFile(
+    await writeFileAtomic(
       joinPath(bookPath, "characters", `${character.id}.json`),
       JSON.stringify(result.character, null, 2),
     )

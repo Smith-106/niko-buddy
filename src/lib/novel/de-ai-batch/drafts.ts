@@ -8,6 +8,7 @@
 
 import { createDirectory, deleteFile, fileExists, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { DE_AI_BATCH_SCHEMA, type DeAiBatchDraftArtifact } from "./types"
 
 const DE_AI_BATCH_DRAFTS_DIR = "de-ai-batch-drafts"
@@ -30,21 +31,50 @@ export async function saveDeAiBatchDraft(
   return path
 }
 
+export interface DeAiBatchDraftLoadResult {
+  artifact: DeAiBatchDraftArtifact | null
+  reason?: "missing" | "corrupt" | "read_error" | "schema_mismatch"
+  error?: string
+}
+
+export async function loadDeAiBatchDraftDetailed(
+  projectPath: string,
+  chapterNumber: number,
+): Promise<DeAiBatchDraftLoadResult> {
+  const path = deAiBatchDraftPath(projectPath, chapterNumber)
+  let raw: string
+  try {
+    raw = await readFile(path)
+  } catch (err) {
+    if (isFileNotFoundError(err)) {
+      return { artifact: null, reason: "missing" }
+    }
+    const error = toErrorMessage(err)
+    logger.warn("de-ai-batch-drafts", "failed to read draft artifact", { path, error })
+    return { artifact: null, reason: "read_error", error }
+  }
+  let parsed: DeAiBatchDraftArtifact
+  try {
+    parsed = JSON.parse(raw) as DeAiBatchDraftArtifact
+  } catch (err) {
+    const error = toErrorMessage(err)
+    logger.warn("de-ai-batch-drafts", "draft artifact JSON corrupt", { path, error })
+    return { artifact: null, reason: "corrupt", error }
+  }
+  if (parsed?.schemaVersion !== DE_AI_BATCH_SCHEMA || parsed.chapterNumber !== chapterNumber) {
+    const error = `草稿 schema 或章节号不匹配（期望 ${DE_AI_BATCH_SCHEMA} / #${chapterNumber}）`
+    logger.warn("de-ai-batch-drafts", "draft artifact schema mismatch", { path, error })
+    return { artifact: null, reason: "schema_mismatch", error }
+  }
+  return { artifact: parsed }
+}
+
 export async function loadDeAiBatchDraft(
   projectPath: string,
   chapterNumber: number,
 ): Promise<DeAiBatchDraftArtifact | null> {
-  const path = deAiBatchDraftPath(projectPath, chapterNumber)
-  try {
-    const raw = await readFile(path)
-    const parsed = JSON.parse(raw) as DeAiBatchDraftArtifact
-    if (parsed?.schemaVersion !== DE_AI_BATCH_SCHEMA || parsed.chapterNumber !== chapterNumber) {
-      return null
-    }
-    return parsed
-  } catch {
-    return null
-  }
+  const loaded = await loadDeAiBatchDraftDetailed(projectPath, chapterNumber)
+  return loaded.artifact
 }
 
 export async function deleteDeAiBatchDraft(projectPath: string, chapterNumber: number): Promise<boolean> {

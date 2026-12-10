@@ -119,9 +119,15 @@ export async function searchWikiFtsNative(
   }
 }
 
+export interface WikiFtsMutationOptions {
+  /** 为 true 时在 IPC 失败或返回畸形结果时向上抛出异常，供失败重试队列感知。 */
+  throwOnError?: boolean
+}
+
 export async function upsertWikiFtsNative(
   projectPath: string,
   filePath: string,
+  options?: WikiFtsMutationOptions,
 ): Promise<WikiFtsUpsertResult | null> {
   if (!isTauri()) return null
   try {
@@ -131,6 +137,9 @@ export async function upsertWikiFtsNative(
     })
     const rec = asRecord(raw)
     if (!rec || typeof rec.updated !== "boolean" || typeof rec.relPath !== "string") {
+      if (options?.throwOnError) {
+        throw new Error("wiki_fts_upsert returned invalid response")
+      }
       return null
     }
     return {
@@ -141,6 +150,9 @@ export async function upsertWikiFtsNative(
     }
   } catch (err) {
     console.warn("[wiki-fts] wiki_fts_upsert failed:", toErrorMessage(err))
+    if (options?.throwOnError) {
+      throw err instanceof Error ? err : new Error(toErrorMessage(err))
+    }
     return null
   }
 }
@@ -148,6 +160,7 @@ export async function upsertWikiFtsNative(
 export async function deleteWikiFtsNative(
   projectPath: string,
   filePath: string,
+  options?: WikiFtsMutationOptions,
 ): Promise<WikiFtsDeleteResult | null> {
   if (!isTauri()) return null
   try {
@@ -157,6 +170,9 @@ export async function deleteWikiFtsNative(
     })
     const rec = asRecord(raw)
     if (!rec || typeof rec.deleted !== "boolean" || typeof rec.relPath !== "string") {
+      if (options?.throwOnError) {
+        throw new Error("wiki_fts_delete returned invalid response")
+      }
       return null
     }
     return {
@@ -165,6 +181,9 @@ export async function deleteWikiFtsNative(
     }
   } catch (err) {
     logger.warn("wiki-fts", "wiki_fts_delete failed, fallback null", { error: toErrorMessage(err) })
+    if (options?.throwOnError) {
+      throw err instanceof Error ? err : new Error(toErrorMessage(err))
+    }
     return null
   }
 }

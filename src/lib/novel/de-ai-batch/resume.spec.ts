@@ -3,13 +3,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const statusMocks = vi.hoisted(() => ({
   buildNextStatus: vi.fn(),
   loadNovelSessionStatus: vi.fn(),
-  saveNovelSessionStatus: vi.fn(),
+  updateNovelSessionStatus: vi.fn(),
 }))
 
 vi.mock("../novel-session-status", () => ({
   buildNextStatus: statusMocks.buildNextStatus,
   loadNovelSessionStatus: statusMocks.loadNovelSessionStatus,
-  saveNovelSessionStatus: statusMocks.saveNovelSessionStatus,
+  updateNovelSessionStatus: statusMocks.updateNovelSessionStatus,
 }))
 
 import {
@@ -116,26 +116,29 @@ describe("de-ai-batch resume — load/save", () => {
     expect(await loadDeAiBatchState("/p")).toBeNull()
   })
 
-  it("saveDeAiBatchState：经 buildNextStatus 线穿并保存", async () => {
+  it("saveDeAiBatchState：经 updateNovelSessionStatus 项目锁 + buildNextStatus 线穿并保存", async () => {
     const s = state()
-    statusMocks.loadNovelSessionStatus.mockResolvedValue({ status: "completed" })
     statusMocks.buildNextStatus.mockImplementation((base: any, overrides: any) => ({
       ...base,
       ...overrides,
     }))
-    statusMocks.saveNovelSessionStatus.mockResolvedValue(undefined)
+    statusMocks.updateNovelSessionStatus.mockImplementation(async (_pp: string, mutator: any) => {
+      return mutator({ status: "completed" })
+    })
     const ok = await saveDeAiBatchState("/p", s)
     expect(ok).toBe(true)
+    expect(statusMocks.updateNovelSessionStatus).toHaveBeenCalledWith("/p", expect.any(Function))
     expect(statusMocks.buildNextStatus).toHaveBeenCalledWith(
       { status: "completed" },
       expect.objectContaining({ de_ai_batch: s, status: "completed" }),
     )
-    expect(statusMocks.saveNovelSessionStatus).toHaveBeenCalled()
   })
 
   it("saveDeAiBatchState：status.json 不存在返回 false（best-effort）", async () => {
-    statusMocks.loadNovelSessionStatus.mockResolvedValue(null)
+    statusMocks.updateNovelSessionStatus.mockImplementation(async (_pp: string, mutator: any) => {
+      return mutator(null)
+    })
     expect(await saveDeAiBatchState("/p", state())).toBe(false)
-    expect(statusMocks.saveNovelSessionStatus).not.toHaveBeenCalled()
+    expect(statusMocks.buildNextStatus).not.toHaveBeenCalled()
   })
 })

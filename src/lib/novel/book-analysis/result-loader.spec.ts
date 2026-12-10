@@ -196,4 +196,30 @@ describe("loadBookAnalysisResult 角色文件读取失败", () => {
     expect(result?.characters).toHaveLength(1)
     expect(result?.characters[0].name).toBe("好人")
   })
+
+  it("单个角色 JSON 损坏（JSON.parse 抛错）时不打崩 Promise.all，保留健康角色并记录 corruptFiles（DEF-W2-070）", async () => {
+    mockedRead.mockImplementation(async (p) => {
+      if (p.endsWith("metadata.json")) {
+        return JSON.stringify({ title: "T", totalChapters: 1, totalWords: 1, sourceType: "file", createdAt: 0, updatedAt: 0 })
+      }
+      if (p.endsWith("good.json")) return JSON.stringify({ id: "c-good", name: "好人" })
+      if (p.endsWith("corrupt.json")) return "{broken-json"
+      return ""
+    })
+    mockedList.mockImplementation(async (dir) => {
+      if (dir.endsWith("characters")) {
+        return [
+          { name: "good.json", is_dir: false, path: `${dir}/good.json` },
+          { name: "corrupt.json", is_dir: false, path: `${dir}/corrupt.json` },
+        ]
+      }
+      return []
+    })
+    const result = await loadBookAnalysisResult("/proj", "book-corrupt")
+    expect(result).not.toBeNull()
+    expect(result?.characters).toHaveLength(1)
+    expect(result?.characters[0].name).toBe("好人")
+    expect(result?.corruptFiles).toHaveLength(1)
+    expect(result?.corruptFiles?.[0]).toContain("corrupt.json")
+  })
 })

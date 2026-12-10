@@ -29,10 +29,15 @@ export async function loadStyleProfile(bookPath: string): Promise<BookStyleProfi
   }
 }
 
+export interface BookAnalysisLoadResult extends BookAnalysisResult {
+  /** 读取或 JSON 解析失败而被跳过的角色文件路径清单。 */
+  corruptFiles?: string[]
+}
+
 export async function loadBookAnalysisResult(
   projectPath: string,
   bookId: string,
-): Promise<BookAnalysisResult | null> {
+): Promise<BookAnalysisLoadResult | null> {
   const bookPath = joinPath(projectPath, "book-analysis", bookId)
   let metadata: BookAnalysisMetadata
   try {
@@ -44,23 +49,25 @@ export async function loadBookAnalysisResult(
   }
 
   const characters: ExtractedCharacter[] = []
+  const corruptFiles: string[] = []
   try {
     const charactersDir = joinPath(bookPath, "characters")
     const files = await listDirectory(charactersDir)
     // PAT-IM1（ISS-20260709-024）：角色 JSON 彼此独立，并行读取后按目录顺序回填。
+    // DEF-W2-070: 将 .catch 挂在 JSON.parse 之后，防止单个损坏角色 JSON 拖垮 Promise.all 清空所有健康角色。
     const jsonFiles = files.filter((f) => !f.is_dir && f.name.endsWith(".json"))
     const parsed = await Promise.all(
       jsonFiles.map((f) =>
-        readFile(f.path).then(
-          (content) => JSON.parse(content) as ExtractedCharacter,
-          (err) => {
-            logger.warn("Result Loader", "failed to read character JSON file, skipping", {
+        readFile(f.path)
+          .then((content) => JSON.parse(content) as ExtractedCharacter)
+          .catch((err) => {
+            corruptFiles.push(f.path)
+            logger.warn("Result Loader", "failed to read or parse character JSON file, skipping", {
               path: f.path,
               error: toErrorMessage(err),
             })
             return null
-          },
-        ),
+          }),
       ),
     )
     for (const item of parsed) {
@@ -107,5 +114,5 @@ export async function loadBookAnalysisResult(
 
   const styleProfile = (await loadStyleProfile(bookPath)) ?? undefined
 
-  return { metadata, characters, skills, bookId, styleProfile }
+  return { metadata, characters, skills, bookId, styleProfile, corruptFiles }
 }

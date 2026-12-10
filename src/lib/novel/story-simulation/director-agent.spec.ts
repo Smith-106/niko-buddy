@@ -275,7 +275,7 @@ describe("directorEvaluate", () => {
     expect(result.injectEvent).toBeUndefined()
   })
 
-  it("LLM 失败时应返回默认评估且不阻断", async () => {
+  it("LLM 失败时应向上抛出错误而非伪造默认 3.0 评分（DEF-W2-079）", async () => {
     const { streamChat } = await import("@/lib/llm-client")
 
     vi.mocked(streamChat).mockImplementationOnce(
@@ -285,29 +285,17 @@ describe("directorEvaluate", () => {
       },
     )
 
-    const result = await directorEvaluate({
-      node: mockNode,
-      nodeTimelineEvents: mockTimelineEvents,
-      worldRules: "这是一个玄幻世界",
-      llmConfig: mockLlmConfig,
-    })
-
-    expect(result.scores.tension).toBe(3)
-    expect(result.scores.pace).toBe(3)
-    expect(result.scores.characterUtilization).toBe(3)
-    expect(result.scores.characterArc).toBe(3)
-    expect(result.scores.infoDensity).toBe(3)
-    expect(result.scores.emotionalResonance).toBe(3)
-    expect(result.scores.logicConsistency).toBe(3)
-    expect(result.totalScore).toBe(3.0)
-    expect(result.highlights).toEqual([])
-    expect(result.issues).toEqual([])
-    expect(result.suggestion).toBe("")
-    expect(result.shouldInjectEvent).toBe(false)
-    expect(result.injectEvent).toBeUndefined()
+    await expect(
+      directorEvaluate({
+        node: mockNode,
+        nodeTimelineEvents: mockTimelineEvents,
+        worldRules: "这是一个玄幻世界",
+        llmConfig: mockLlmConfig,
+      }),
+    ).rejects.toThrow("网络连接失败")
   })
 
-  it("LLM 返回无效 JSON 时应返回默认评估", async () => {
+  it("LLM 返回无效 JSON 时应抛出解析错误（DEF-W2-079）", async () => {
     const { streamChat } = await import("@/lib/llm-client")
 
     vi.mocked(streamChat).mockImplementationOnce(
@@ -318,17 +306,14 @@ describe("directorEvaluate", () => {
       },
     )
 
-    const result = await directorEvaluate({
-      node: mockNode,
-      nodeTimelineEvents: mockTimelineEvents,
-      worldRules: "这是一个玄幻世界",
-      llmConfig: mockLlmConfig,
-    })
-
-    expect(result.scores.tension).toBe(3)
-    expect(result.scores.pace).toBe(3)
-    expect(result.scores.characterUtilization).toBe(3)
-    expect(result.totalScore).toBe(3.0)
+    await expect(
+      directorEvaluate({
+        node: mockNode,
+        nodeTimelineEvents: mockTimelineEvents,
+        worldRules: "这是一个玄幻世界",
+        llmConfig: mockLlmConfig,
+      }),
+    ).rejects.toThrow("no parseable JSON")
   })
 
   it("各维度分数超出范围时应钳制到 1-5 并取整", async () => {
@@ -473,42 +458,44 @@ describe("directorEvaluate 提示词与解析兜底", () => {
     expect(result.suggestion).toBe("保持张力")
   })
 
-  it("signal 已中止时丢弃模型输出，返回默认评估", async () => {
+  it("signal 已中止时应抛出 aborted 错误（调用前与流中中止均不采用输出，DEF-W2-079）", async () => {
     const { streamChat } = await import("@/lib/llm-client")
 
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(
+      directorEvaluate({
+        node: mockNode,
+        nodeTimelineEvents: mockTimelineEvents,
+        worldRules: "这是一个玄幻世界",
+        llmConfig: mockLlmConfig,
+        signal: preAborted.signal,
+      }),
+    ).rejects.toThrow("aborted")
+
+    const midController = new AbortController()
     vi.mocked(streamChat).mockImplementationOnce((_config, _messages, callbacks) => {
       callbacks.onToken(
         JSON.stringify({
           scores: buildMockScores({ tension: 5 }),
           totalScore: 5,
           highlights: ["不应采用"],
-          issues: [],
-          suggestion: "不应采用",
-          shouldInjectEvent: true,
-          injectEvent: "不应采用",
         }),
       )
+      midController.abort()
       callbacks.onDone()
       return Promise.resolve()
     })
 
-    const controller = new AbortController()
-    controller.abort()
-
-    const result = await directorEvaluate({
-      node: mockNode,
-      nodeTimelineEvents: mockTimelineEvents,
-      worldRules: "这是一个玄幻世界",
-      llmConfig: mockLlmConfig,
-      signal: controller.signal,
-    })
-
-    expect(result.scores.tension).toBe(3)
-    expect(result.totalScore).toBe(3)
-    expect(result.highlights).toEqual([])
-    expect(result.suggestion).toBe("")
-    expect(result.shouldInjectEvent).toBe(false)
-    expect(result.injectEvent).toBeUndefined()
+    await expect(
+      directorEvaluate({
+        node: mockNode,
+        nodeTimelineEvents: mockTimelineEvents,
+        worldRules: "这是一个玄幻世界",
+        llmConfig: mockLlmConfig,
+        signal: midController.signal,
+      }),
+    ).rejects.toThrow("aborted")
   })
 
   it("scores 缺失时各维度回退默认分，suggestion 缺失时为空串", async () => {
@@ -537,5 +524,48 @@ describe("directorEvaluate 提示词与解析兜底", () => {
     expect(result.totalScore).toBe(3)
     expect(result.highlights).toEqual(["只有亮点"])
     expect(result.suggestion).toBe("")
+  })
+
+  it("DEF-W2-079: 非有限分数（NaN / Infinity）与非法 totalScore 不得污染评估结果", async () => {
+    const { streamChat } = await import("@/lib/llm-client")
+    vi.mocked(streamChat).mockImplementationOnce((_config, _messages, callbacks) => {
+      callbacks.onToken('{"placeholder":true}')
+      callbacks.onDone()
+      return Promise.resolve()
+    })
+    const parseSpy = vi.spyOn(JSON, "parse").mockReturnValueOnce({
+      scores: {
+        tension: Number.NaN,
+        pace: Number.POSITIVE_INFINITY,
+        characterUtilization: Number.NEGATIVE_INFINITY,
+        characterArc: "NaN",
+        infoDensity: 4,
+        emotionalResonance: 4,
+        logicConsistency: 4,
+      },
+      totalScore: Number.NaN,
+      highlights: [],
+      issues: [],
+      suggestion: "ok",
+      shouldInjectEvent: false,
+    })
+    try {
+      const result = await directorEvaluate({
+        node: mockNode,
+        nodeTimelineEvents: mockTimelineEvents,
+        worldRules: "这是一个玄幻世界",
+        llmConfig: mockLlmConfig,
+      })
+      expect(Number.isFinite(result.scores.tension)).toBe(true)
+      expect(result.scores.tension).toBe(3)
+      expect(result.scores.pace).toBe(3)
+      expect(result.scores.characterUtilization).toBe(3)
+      expect(result.scores.characterArc).toBe(3)
+      expect(Number.isFinite(result.totalScore)).toBe(true)
+      expect(result.totalScore).toBeGreaterThanOrEqual(1)
+      expect(result.totalScore).toBeLessThanOrEqual(5)
+    } finally {
+      parseSpy.mockRestore()
+    }
   })
 })

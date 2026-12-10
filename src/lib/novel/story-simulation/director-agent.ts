@@ -16,25 +16,6 @@ export function shouldInjectEvent(eval_: DirectorEvaluation): boolean {
   return eval_.shouldInjectEvent && !!eval_.injectEvent
 }
 
-const DEFAULT_SCORES: DirectorScore = {
-  tension: 3,
-  pace: 3,
-  characterUtilization: 3,
-  characterArc: 3,
-  infoDensity: 3,
-  emotionalResonance: 3,
-  logicConsistency: 3,
-}
-
-const DEFAULT_EVALUATION: DirectorEvaluation = {
-  scores: { ...DEFAULT_SCORES },
-  totalScore: 3.0,
-  highlights: [],
-  issues: [],
-  suggestion: "",
-  shouldInjectEvent: false,
-}
-
 function extractJson(text: string): string | null {
   const trimmed = text.trim()
 
@@ -77,6 +58,7 @@ function extractJson(text: string): string | null {
 }
 
 function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min
   return Math.max(min, Math.min(max, value))
 }
 
@@ -159,7 +141,8 @@ function buildUserMessage(
 }
 
 function parseScore(raw: unknown, defaultValue: number = 3): number {
-  const num = typeof raw === "number" ? raw : defaultValue
+  const safeDefault = Number.isFinite(defaultValue) ? defaultValue : 3
+  const num = typeof raw === "number" && Number.isFinite(raw) ? raw : safeDefault
   return Math.round(clamp(num, 1, 5))
 }
 
@@ -188,89 +171,108 @@ export async function directorEvaluate(
 ): Promise<DirectorEvaluation> {
   const { node, nodeTimelineEvents, worldRules, llmConfig, signal } = input
 
+  if (signal?.aborted) {
+    throw new Error("aborted")
+  }
+
+  const messages: ChatMessage[] = [
+    { role: "system", content: buildSystemPrompt() },
+    {
+      role: "user",
+      content: buildUserMessage(node, nodeTimelineEvents, worldRules),
+    },
+  ]
+
+  let result = ""
+  let streamError: unknown = null
+
+  await streamChatManaged(
+    llmConfig,
+    messages,
+    {
+      onToken: (token) => {
+        result += token
+      },
+      onDone: () => {},
+      onError: (err) => {
+        streamError = err
+      },
+    },
+    signal,
+    undefined,
+    { source: "StorySimDirectorAgent" },
+  )
+
+  if (streamError !== null) {
+    const error = streamError instanceof Error ? streamError : new Error(toErrorMessage(streamError))
+    logger.warn("director-agent", "evaluation LLM stream failed", { error: error.message })
+    throw error
+  }
+  if (signal?.aborted) {
+    throw new Error("aborted")
+  }
+
+  const jsonText = extractJson(result)
+  if (!jsonText) {
+    const error = new Error("Director evaluation returned no parseable JSON")
+    logger.warn("director-agent", "evaluation JSON missing", { error: error.message })
+    throw error
+  }
+
+  let data: Record<string, unknown>
   try {
-    const messages: ChatMessage[] = [
-      { role: "system", content: buildSystemPrompt() },
-      {
-        role: "user",
-        content: buildUserMessage(node, nodeTimelineEvents, worldRules),
-      },
-    ]
-
-    let result = ""
-    let streamError: Error | null = null
-
-    await streamChatManaged(
-      llmConfig,
-      messages,
-      {
-        onToken: (token) => {
-          result += token
-        },
-        onDone: () => {},
-        onError: (err) => {
-          streamError = err
-        },
-      },
-      signal,
-      undefined,
-      { source: "StorySimDirectorAgent" },
-    )
-
-    if (streamError) throw streamError
-    if (signal?.aborted) return { ...DEFAULT_EVALUATION, scores: { ...DEFAULT_SCORES } }
-
-    const jsonText = extractJson(result)
-    if (!jsonText) {
-      return { ...DEFAULT_EVALUATION, scores: { ...DEFAULT_SCORES } }
+    const parsed = JSON.parse(jsonText) as unknown
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Director evaluation JSON root must be an object")
     }
-
-    const data = JSON.parse(jsonText) as Record<string, unknown>
-
-    const scoresRaw =
-      typeof data.scores === "object" && data.scores !== null
-        ? (data.scores as Record<string, unknown>)
-        : {}
-
-    const scores: DirectorScore = {
-      tension: parseScore(scoresRaw.tension),
-      pace: parseScore(scoresRaw.pace),
-      characterUtilization: parseScore(scoresRaw.characterUtilization),
-      characterArc: parseScore(scoresRaw.characterArc),
-      infoDensity: parseScore(scoresRaw.infoDensity),
-      emotionalResonance: parseScore(scoresRaw.emotionalResonance),
-      logicConsistency: parseScore(scoresRaw.logicConsistency),
-    }
-
-    const totalScoreRaw =
-      typeof data.totalScore === "number" ? data.totalScore : calcTotalScore(scores)
-    const totalScore = clamp(totalScoreRaw, 1, 5)
-
-    const highlights = parseStringArray(data.highlights)
-    const issues = parseStringArray(data.issues)
-
-    const suggestion = String(data.suggestion ?? "").trim()
-
-    const shouldInjectEvent = data.shouldInjectEvent === true
-
-    const injectEvent =
-      data.injectEvent !== undefined && data.injectEvent !== null && data.injectEvent !== ""
-        ? String(data.injectEvent).trim()
-        : undefined
-
-    return {
-      scores,
-      totalScore,
-      highlights,
-      issues,
-      suggestion,
-      shouldInjectEvent,
-      injectEvent,
-    }
+    data = parsed as Record<string, unknown>
   } catch (err) {
-    logger.warn("director-agent", "evaluation JSON parse failed, returning default evaluation", {
+    logger.warn("director-agent", "evaluation JSON parse failed", {
       error: toErrorMessage(err),
     })
-    return { ...DEFAULT_EVALUATION, scores: { ...DEFAULT_SCORES } }
+    throw err instanceof Error ? err : new Error(toErrorMessage(err))
+  }
+
+  const scoresRaw =
+    typeof data.scores === "object" && data.scores !== null
+      ? (data.scores as Record<string, unknown>)
+      : {}
+
+  const scores: DirectorScore = {
+    tension: parseScore(scoresRaw.tension),
+    pace: parseScore(scoresRaw.pace),
+    characterUtilization: parseScore(scoresRaw.characterUtilization),
+    characterArc: parseScore(scoresRaw.characterArc),
+    infoDensity: parseScore(scoresRaw.infoDensity),
+    emotionalResonance: parseScore(scoresRaw.emotionalResonance),
+    logicConsistency: parseScore(scoresRaw.logicConsistency),
+  }
+
+  const totalScoreRaw =
+    typeof data.totalScore === "number" && Number.isFinite(data.totalScore)
+      ? data.totalScore
+      : calcTotalScore(scores)
+  const totalScore = clamp(totalScoreRaw, 1, 5)
+
+  const highlights = parseStringArray(data.highlights)
+  const issues = parseStringArray(data.issues)
+
+  const suggestion = String(data.suggestion ?? "").trim()
+
+  const shouldInjectEvent = data.shouldInjectEvent === true
+
+  const injectEvent =
+    data.injectEvent !== undefined && data.injectEvent !== null && data.injectEvent !== ""
+      ? String(data.injectEvent).trim()
+      : undefined
+
+  return {
+    scores,
+    totalScore,
+    highlights,
+    issues,
+    suggestion,
+    shouldInjectEvent,
+    injectEvent,
   }
 }

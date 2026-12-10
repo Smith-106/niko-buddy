@@ -87,18 +87,18 @@ describe("llmScoreCharacters", () => {
     expect(high!.importanceScore).toBe(50)
   })
 
-  it("LLM 失败时回退到启发式分数", async () => {
+  it("LLM 失败时向上传播错误而非静默伪装成功（DEF-W2-081）", async () => {
     const llmCall = vi.fn().mockRejectedValue(new Error("network error"))
-    const result = await llmScoreCharacters({
-      candidates: [
-        { id: "1", name: "A", aliases: [], appearances: 1, chapterIndices: [0], importanceScore: 50, category: "配角", sourceBook: "" },
-      ],
-      chapters: [{ index: 0, content: "x" }],
-      llmConfig: stubLlmConfig,
-      _llmCall: llmCall,
-    })
-    expect(result.scored[0].importanceScore).toBe(50)  // 保持启发式分数
-    expect(result.scored[0].category).toBe("配角")
+    await expect(
+      llmScoreCharacters({
+        candidates: [
+          { id: "1", name: "A", aliases: [], appearances: 1, chapterIndices: [0], importanceScore: 50, category: "配角", sourceBook: "" },
+        ],
+        chapters: [{ index: 0, content: "x" }],
+        llmConfig: stubLlmConfig,
+        _llmCall: llmCall,
+      }),
+    ).rejects.toThrow("network error")
   })
 
   it("没有中频候选时直接返回，跳过 LLM 调用", async () => {
@@ -233,27 +233,30 @@ describe("llmScoreCharacters 更多分支", () => {
     expect(result.scored[0].aliases).toEqual(["原别名"])
   })
 
-  it("未注入 _llmCall → 回退 defaultLlmCall（抛错）→ 回退启发式", async () => {
-    const result = await llmScoreCharacters({
-      candidates: [mid("许七安")],
-      chapters: [{ index: 0, content: "x" }],
-      llmConfig: stubLlmConfig,
-    })
-    expect(result.scored[0].importanceScore).toBe(30)
+  it("未注入 _llmCall → 回退 defaultLlmCall 并传播错误（DEF-W2-081）", async () => {
+    await expect(
+      llmScoreCharacters({
+        candidates: [mid("许七安")],
+        chapters: [{ index: 0, content: "x" }],
+        llmConfig: stubLlmConfig,
+      }),
+    ).rejects.toThrow("defaultLlmCall not implemented")
   })
 
-  it("signal 已中止 → 抛 aborted → 回退启发式", async () => {
+  it("signal 已中止 → 传播 aborted 错误（DEF-W2-081）", async () => {
     const controller = new AbortController()
     controller.abort()
     const llmCall = vi.fn().mockResolvedValue("[]")
-    const result = await llmScoreCharacters({
-      candidates: [mid("许七安")],
-      chapters: [{ index: 0, content: "x" }],
-      llmConfig: stubLlmConfig,
-      _llmCall: llmCall,
-      signal: controller.signal,
-    })
-    expect(result.scored[0].importanceScore).toBe(30)
+    await expect(
+      llmScoreCharacters({
+        candidates: [mid("许七安")],
+        chapters: [{ index: 0, content: "x" }],
+        llmConfig: stubLlmConfig,
+        _llmCall: llmCall,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow("aborted")
+    expect(llmCall).not.toHaveBeenCalled()
   })
 
   it("未中止 signal → 正常通过", async () => {
@@ -269,15 +272,16 @@ describe("llmScoreCharacters 更多分支", () => {
     expect(result.scored[0].importanceScore).toBe(90)
   })
 
-  it("JSON 解析失败（非 JSON）→ 回退启发式", async () => {
+  it("JSON 解析失败（非 JSON）→ 传播解析错误（DEF-W2-081）", async () => {
     const llmCall = vi.fn().mockResolvedValue("不是 JSON")
-    const result = await llmScoreCharacters({
-      candidates: [mid("许七安")],
-      chapters: [{ index: 0, content: "x" }],
-      llmConfig: stubLlmConfig,
-      _llmCall: llmCall,
-    })
-    expect(result.scored[0].importanceScore).toBe(30)
+    await expect(
+      llmScoreCharacters({
+        candidates: [mid("许七安")],
+        chapters: [{ index: 0, content: "x" }],
+        llmConfig: stubLlmConfig,
+        _llmCall: llmCall,
+      }),
+    ).rejects.toThrow("无效角色评分 JSON")
   })
 })
 
@@ -312,7 +316,10 @@ describe("recognizeCharacters 统一入口", () => {
     expect(result.characters.length).toBeGreaterThan(0)
   })
 
-  it("有 llmConfig → llm 评分路径", async () => {
+  it("有 llmConfig 且 LLM 成功 → source 为 llm", async () => {
+    const llmCall = vi.fn().mockResolvedValue(
+      JSON.stringify([{ name: "许七安", importanceScore: 92, category: "主角" }]),
+    )
     const result = await recognizeCharacters({
       chapters: [
         { index: 0, content: "许七安出门。" },
@@ -321,9 +328,46 @@ describe("recognizeCharacters 统一入口", () => {
       minChapters: 2,
       sourceBook: "长夜书",
       llmConfig: stubLlmConfig,
+      _llmCall: llmCall,
     })
     expect(result.source).toBe("llm")
     expect(result.characters.length).toBeGreaterThan(0)
+    expect(result.characters.find((c) => c.name === "许七安")?.importanceScore).toBe(92)
+  })
+
+  it("有 llmConfig 但 LLM 失败 → 诚实降级为 heuristic 并附带 error（DEF-W2-081）", async () => {
+    const llmCall = vi.fn().mockRejectedValue(new Error("provider timeout"))
+    const result = await recognizeCharacters({
+      chapters: [
+        { index: 0, content: "许七安出门。" },
+        { index: 1, content: "许七安回来。" },
+      ],
+      minChapters: 2,
+      sourceBook: "长夜书",
+      llmConfig: stubLlmConfig,
+      _llmCall: llmCall,
+    })
+    expect(result.source).toBe("heuristic")
+    expect(result.error).toBe("provider timeout")
+    expect(result.characters.length).toBeGreaterThan(0)
+  })
+
+  it("signal 已中止 → 向上抛出 aborted，不降级伪装（DEF-W2-081）", async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await expect(
+      recognizeCharacters({
+        chapters: [
+          { index: 0, content: "许七安出门。" },
+          { index: 1, content: "许七安回来。" },
+        ],
+        minChapters: 2,
+        sourceBook: "长夜书",
+        llmConfig: stubLlmConfig,
+        _llmCall: vi.fn().mockResolvedValue("[]"),
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow("aborted")
   })
 
   it("llmScoreCharacters 抛 Error（chapters Proxy 在 slice 时抛错）→ 回退启发式 + error 消息", async () => {

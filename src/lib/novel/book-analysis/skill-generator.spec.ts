@@ -195,13 +195,13 @@ name: 许七安
     expect(streamChatMock.mock.calls[0][1]).toContainEqual({ role: "user", content: expect.stringContaining("未知") })
   })
 
-  it("fallback: LLM 内容无 frontmatter → 自动补 frontmatter + onError 分支", async () => {
+  it("fallback: LLM 内容无 frontmatter 且正常完成 → 自动补 frontmatter", async () => {
     streamChatMock.mockImplementation(async (_cfg: unknown, _msgs: unknown, callbacks: {
       onToken: (t: string) => void
-      onError: (e: unknown) => void
+      onDone: () => void
     }) => {
       callbacks.onToken("# 角色内容")
-      callbacks.onError(new Error("stream failed"))
+      callbacks.onDone()
     })
     const md = await generateCharacterSkill(baseCharacter, metadata, stubLlmConfig)
     expect(md.startsWith("---")).toBe(true)
@@ -209,16 +209,30 @@ name: 许七安
     expect(md).toContain("# 角色内容")
   })
 
-  it("fallback: onError 收到非 Error 值", async () => {
+  it("fallback: onError 收到 Error（即使无 token 或仅部分 token）→ 走降级基础模板（DEF-W2-080）", async () => {
     streamChatMock.mockImplementation(async (_cfg: unknown, _msgs: unknown, callbacks: {
       onToken: (t: string) => void
       onError: (e: unknown) => void
     }) => {
-      callbacks.onToken("x")
+      callbacks.onToken("# 截断内容")
+      callbacks.onError(new Error("stream failed"))
+    })
+    const md = await generateCharacterSkill(baseCharacter, metadata, stubLlmConfig)
+    expect(md).toContain("## 角色基本信息")
+    expect(md).toContain("## 使用建议")
+    expect(md).not.toContain("# 截断内容")
+  })
+
+  it("fallback: onError 收到非 Error 值 → 走降级基础模板（DEF-W2-080）", async () => {
+    streamChatMock.mockImplementation(async (_cfg: unknown, _msgs: unknown, callbacks: {
+      onToken: (t: string) => void
+      onError: (e: unknown) => void
+    }) => {
       callbacks.onError("raw string")
     })
     const md = await generateCharacterSkill(baseCharacter, metadata, stubLlmConfig)
-    expect(md).toContain("x")
+    expect(md).toContain("## 角色基本信息")
+    expect(md).toContain("## 使用建议")
   })
 
   it("fallback: streamChat 抛错 → 返回基础模板（空别名 / 有/无描述的关系）", async () => {

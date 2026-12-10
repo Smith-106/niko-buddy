@@ -366,10 +366,12 @@ export async function searchReferencePack(
     packPath = discovered
   }
   const safeCollections = validateRequestedCollections(options.collections)
-  const limit = Math.max(
-    1,
-    Math.min(MAX_REFERENCE_LIMIT, Math.trunc(options.limit ?? DEFAULT_REFERENCE_LIMIT)),
-  )
+  const rawLimit = options.limit ?? DEFAULT_REFERENCE_LIMIT
+  const safeLimit =
+    typeof rawLimit === "number" && Number.isFinite(rawLimit)
+      ? Math.trunc(rawLimit)
+      : DEFAULT_REFERENCE_LIMIT
+  const limit = Math.max(1, Math.min(MAX_REFERENCE_LIMIT, safeLimit))
   const useMmr = options.useMmr ?? true
   const fetchLimit = useMmr ? Math.min(50, Math.max(limit * 2, limit + 4)) : limit
 
