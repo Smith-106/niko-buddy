@@ -237,7 +237,7 @@ pub(super) fn stage_verified_archive(
 
     // ── 内容层摘要复核（从磁盘重算）──
     let roots = staged_roots(params.staging_root);
-    let entries = enumerate_entries(&roots);
+    let entries = enumerate_entries(&roots)?;
     let component_counts = count_entries_by_component(&entries);
     let actual_digest = compute_content_digest_from_disk(&entries)?;
     if actual_digest != manifest.content_sha256.to_lowercase() {

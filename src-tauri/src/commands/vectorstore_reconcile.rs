@@ -328,14 +328,41 @@ fn pending_queue_lock(project_path: &str) -> Arc<Mutex<()>> {
     Arc::clone(locks.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
 }
 
-fn read_reconcile_pending_unlocked(project_path: &str) -> Vec<ReconcilePendingEntry> {
+fn try_read_reconcile_pending_unlocked(
+    project_path: &str,
+) -> Result<Vec<ReconcilePendingEntry>, String> {
     let path = reconcile_pending_path(project_path);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Vec::new();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("read reconcile-pending failed '{path}': {e}")),
     };
-    text.lines()
-        .filter_map(|l| serde_json::from_str::<ReconcilePendingEntry>(l).ok())
-        .collect()
+    let mut entries = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<ReconcilePendingEntry>(line) {
+            Ok(entry) => entries.push(entry),
+            Err(e) => {
+                log::warn!(
+                    "[vectorstore] skipping malformed reconcile-pending line {} in '{path}': {e}",
+                    idx + 1
+                );
+            }
+        }
+    }
+    Ok(entries)
+}
+
+fn read_reconcile_pending_unlocked(project_path: &str) -> Vec<ReconcilePendingEntry> {
+    match try_read_reconcile_pending_unlocked(project_path) {
+        Ok(entries) => entries,
+        Err(err) => {
+            log::warn!("[vectorstore] {err}");
+            Vec::new()
+        }
+    }
 }
 
 fn write_reconcile_pending_unlocked(
@@ -372,7 +399,7 @@ where
 {
     let lock = pending_queue_lock(project_path);
     let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut entries = read_reconcile_pending_unlocked(project_path);
+    let mut entries = try_read_reconcile_pending_unlocked(project_path)?;
     let before = entries.clone();
     let result = f(&mut entries)?;
     if entries != before {

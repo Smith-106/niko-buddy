@@ -223,8 +223,14 @@ fn add_dir_to_zip(
         let entry = match walk_entry {
             Ok(e) => e,
             Err(e) => {
-                warnings.push(format!("备份遍历跳过: {}", e));
-                continue;
+                if e.depth() == 0
+                    && e.io_error()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+                {
+                    warnings.push(format!("备份遍历跳过: {}", e));
+                    continue;
+                }
+                return Err(format!("备份遍历失败: {}", e));
             }
         };
 
@@ -640,12 +646,27 @@ fn pack_backup_project<F: Fn(&BackupProgressPayload)>(
         return Err("备份已取消".into());
     }
     let project_path = Path::new(&project.path);
-    if !project_path.exists() {
-        warnings.push(format!(
-            "项目路径不存在，已跳过: {} ({})",
-            project.name, project.path
-        ));
-        return Ok(());
+    match fs::metadata(project_path) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(format!(
+                "项目路径不是有效目录，已中止备份: {} ({})",
+                project.name, project.path
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            warnings.push(format!(
+                "项目路径不存在，已跳过: {} ({})",
+                project.name, project.path
+            ));
+            return Ok(());
+        }
+        Err(e) => {
+            return Err(format!(
+                "无法访问项目目录 {} ({}): {}",
+                project.name, project.path, e
+            ));
+        }
     }
 
     on_progress(&BackupProgressPayload {
@@ -662,22 +683,21 @@ fn pack_backup_project<F: Fn(&BackupProgressPayload)>(
         let candidate_path = project_path.join(candidate);
         if candidate_path.is_dir() {
             let sub_prefix = format!("{}/{}", zip_prefix, KNOWLEDGE_ZIP_NAME);
-            if let Err(e) = add_dir_to_zip(
+            add_dir_to_zip(
                 zip,
                 &candidate_path,
                 &sub_prefix,
                 file_count,
                 warnings,
                 &BACKUP_CANCEL,
-            ) {
+            )
+            .map_err(|e| {
                 if BACKUP_CANCEL.load(Ordering::SeqCst) {
-                    return Err("备份已取消".into());
+                    "备份已取消".to_string()
+                } else {
+                    format!("复制项目 {} 的知识目录({})失败: {}", project.name, candidate, e)
                 }
-                warnings.push(format!(
-                    "复制项目 {} 的知识目录({})失败: {}",
-                    project.name, candidate, e
-                ));
-            }
+            })?;
             break;
         }
     }
@@ -689,22 +709,21 @@ fn pack_backup_project<F: Fn(&BackupProgressPayload)>(
         let subdir_path = project_path.join(subdir);
         if subdir_path.is_dir() {
             let sub_prefix = format!("{}/{}", zip_prefix, subdir);
-            if let Err(e) = add_dir_to_zip(
+            add_dir_to_zip(
                 zip,
                 &subdir_path,
                 &sub_prefix,
                 file_count,
                 warnings,
                 &BACKUP_CANCEL,
-            ) {
+            )
+            .map_err(|e| {
                 if BACKUP_CANCEL.load(Ordering::SeqCst) {
-                    return Err("备份已取消".into());
+                    "备份已取消".to_string()
+                } else {
+                    format!("复制项目 {} 的 {} 目录失败: {}", project.name, subdir, e)
                 }
-                warnings.push(format!(
-                    "复制项目 {} 的 {} 目录失败: {}",
-                    project.name, subdir, e
-                ));
-            }
+            })?;
         }
     }
 

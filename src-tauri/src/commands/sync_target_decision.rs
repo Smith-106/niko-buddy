@@ -235,6 +235,7 @@ pub fn local_state(project_path: &Path, manifest_id: &str) -> RevisionState {
 
 /// 本地单调版本（无记录为 0）。
 #[cfg(test)]
+#[allow(dead_code)]
 pub fn local_revision(project_path: &Path, manifest_id: &str) -> u64 {
     local_state(project_path, manifest_id).revision
 }
@@ -268,6 +269,7 @@ pub fn try_base_state_before(
 ///
 /// 无更早记录（首次传输）或指纹为空（传输健康行）→ `None`（= 无 base）。
 #[cfg(test)]
+#[allow(dead_code)]
 pub fn base_state_before(
     project_path: &Path,
     manifest_id: &str,

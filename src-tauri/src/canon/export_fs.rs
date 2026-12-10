@@ -252,58 +252,68 @@ fn should_descend_or_include(entry: &walkdir::DirEntry) -> bool {
 }
 
 /// 枚举一个组件目录下的全部普通文件 → (zip 内路径, 磁盘路径)，按 zip 路径排序。
-/// 不跟随符号链接/Windows 重解析点，并硬排除子级 `backups` 与 `.t34c-*`。
-pub(crate) fn enumerate_dir(root: &Path, zip_prefix: &str) -> Vec<(String, PathBuf)> {
+/// 不跟随符号链接/Windows 重解析点，并硬排除子级 `backups` 与 `.t34c-*`；
+/// 任何 WalkDir I/O 失败均直接返回 `Err`（fail-closed），绝不静默丢弃文件后生成截断备份。
+pub(crate) fn enumerate_dir(
+    root: &Path,
+    zip_prefix: &str,
+) -> Result<Vec<(String, PathBuf)>, String> {
     let mut out: Vec<(String, PathBuf)> = Vec::new();
-    for entry in WalkDir::new(root)
+    for entry_res in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
         .filter_entry(should_descend_or_include)
-        .filter_map(|e| e.ok())
     {
+        let entry = entry_res.map_err(|e| {
+            format!(
+                "枚举备份目录 '{}' 失败，已中止以避免截断归档: {e}",
+                root.display()
+            )
+        })?;
         if entry.depth() == 0 || !entry.file_type().is_file() {
             continue;
         }
         if is_symlink_or_reparse_point(entry.path()) {
             continue;
         }
-        let rel = match entry.path().strip_prefix(root) {
-            Ok(r) => r.to_path_buf(),
-            Err(_) => continue,
-        };
+        let rel = entry
+            .path()
+            .strip_prefix(root)
+            .map_err(|e| format!("路径剥离失败 '{}': {e}", entry.path().display()))?
+            .to_path_buf();
         let name = format!("{zip_prefix}{}", to_zip_path(&rel));
         out.push((name, entry.path().to_path_buf()));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
+    Ok(out)
 }
 
 /// 全部数据条目（status → drafts → lancedb → wiki → snapshots → qm-drafts → root-docs 组内有序）。
 /// 兼容 v1：当后 4 个组件皆空时，条目序列与 v1 逐字节一致。
-pub(crate) fn enumerate_entries(roots: &ComponentRoots) -> Vec<(String, PathBuf)> {
+pub(crate) fn enumerate_entries(roots: &ComponentRoots) -> Result<Vec<(String, PathBuf)>, String> {
     let mut all = Vec::new();
     if let Some(s) = &roots.status {
         all.push((format!("{STATUS_PREFIX}status.json"), s.clone()));
     }
     if let Some(d) = &roots.drafts {
-        all.extend(enumerate_dir(d, DRAFTS_PREFIX));
+        all.extend(enumerate_dir(d, DRAFTS_PREFIX)?);
     }
     if let Some(l) = &roots.lancedb {
-        all.extend(enumerate_dir(l, LANCEDB_PREFIX));
+        all.extend(enumerate_dir(l, LANCEDB_PREFIX)?);
     }
     if let Some(w) = &roots.wiki {
-        all.extend(enumerate_dir(w, WIKI_PREFIX));
+        all.extend(enumerate_dir(w, WIKI_PREFIX)?);
     }
     if let Some(sn) = &roots.snapshots {
-        all.extend(enumerate_dir(sn, SNAPSHOTS_PREFIX));
+        all.extend(enumerate_dir(sn, SNAPSHOTS_PREFIX)?);
     }
     if let Some(qd) = &roots.qm_drafts {
-        all.extend(enumerate_dir(qd, QM_DRAFTS_PREFIX));
+        all.extend(enumerate_dir(qd, QM_DRAFTS_PREFIX)?);
     }
     for (name, path) in &roots.root_docs {
         all.push((format!("{ROOT_DOCS_PREFIX}{name}"), path.clone()));
     }
-    all
+    Ok(all)
 }
 
 /// 流式读取文件：同时喂给 zip writer 和 per-file hasher，返回 (len, hex)。

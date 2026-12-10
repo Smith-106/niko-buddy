@@ -336,7 +336,7 @@ fn pack_project_with_cancel(
         warnings.push(format!("缺少 {LANCEDB_REL}，包内不含 Canon LanceDB 快照"));
     }
 
-    let entries = enumerate_entries(&roots);
+    let entries = enumerate_entries(&roots)?;
     // 将 ZipWriter 作用域收敛在辅助函数内，确保取消或出错时先关闭文件句柄再删除半成品（Windows 必需）。
     let packed = match pack_entries_and_manifest(
         app,
@@ -1595,7 +1595,7 @@ mod tests {
 
         // 既有 zip 容器内容层摘要仍可用且行为不变（回归）。
         let roots = ComponentRoots::from_project(&project);
-        let entries = enumerate_entries(&roots);
+        let entries = enumerate_entries(&roots).unwrap();
         let legacy = compute_content_digest_from_disk(&entries).unwrap();
         assert_eq!(legacy.len(), 64, "既有内容层摘要仍为 sha256 hex");
 
