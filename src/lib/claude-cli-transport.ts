@@ -51,10 +51,12 @@ export async function warmClaudeCliTimeouts(): Promise<void> {
   try {
     const { getStore } = await import("./web-store")
     const store = await getStore()
-    const first = await store.get<number>(STORE_KEY_FIRST_MEANINGFUL_TIMEOUT_MS)
-    const inact = await store.get<number>(STORE_KEY_INACTIVITY_TIMEOUT_MS)
-    const midConv = await store.get<number>(STORE_KEY_MID_CONVERSATION_HEARTBEAT_MS)
-    const grace = await store.get<number>(STORE_KEY_SIGTERM_GRACE_MS)
+    const [first, inact, midConv, grace] = await Promise.all([
+      store.get<number>(STORE_KEY_FIRST_MEANINGFUL_TIMEOUT_MS),
+      store.get<number>(STORE_KEY_INACTIVITY_TIMEOUT_MS),
+      store.get<number>(STORE_KEY_MID_CONVERSATION_HEARTBEAT_MS),
+      store.get<number>(STORE_KEY_SIGTERM_GRACE_MS),
+    ])
     const clampPositive = (v: unknown, fallback: number) =>
       typeof v === "number" && Number.isFinite(v) && v >= 5_000 ? v : fallback
     const clampGrace = (v: unknown, fallback: number) =>

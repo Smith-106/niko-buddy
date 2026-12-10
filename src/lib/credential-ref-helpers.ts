@@ -182,24 +182,46 @@ async function resolveApiKeyString(rawVal: string): Promise<string> {
   return rawVal
 }
 
+interface ApiKeyResolveSlot {
+  target: Record<string, unknown>
+  key: string
+  rawVal: string
+}
+
+function cloneAndCollectApiKeySlots(value: unknown, slots: ApiKeyResolveSlot[]): unknown {
+  if (value === null || value === undefined || typeof value !== "object") return value
+  if (Array.isArray(value)) {
+    return value.map((item) => cloneAndCollectApiKeySlots(item, slots))
+  }
+  const cloned: Record<string, unknown> = {}
+  for (const [key, fieldVal] of Object.entries(value as Record<string, unknown>)) {
+    if (isApiKeyField(key) && typeof fieldVal === "string" && fieldVal) {
+      cloned[key] = fieldVal
+      slots.push({ target: cloned, key, rawVal: fieldVal })
+    } else if (typeof fieldVal === "object" && fieldVal !== null) {
+      cloned[key] = cloneAndCollectApiKeySlots(fieldVal, slots)
+    } else {
+      cloned[key] = fieldVal
+    }
+  }
+  return cloned
+}
+
 /**
  * Resolve all API key fields (`vault::` pointers and legacy `enc::v1::` ciphertexts) back to memory.
+ * 收集整棵对象树的所有密钥槽位后经 Promise.all 并发解密，消除串行 OS keyring 往返耗时。
  */
 export async function resolveApiKeysInObject<T = unknown>(obj: T): Promise<T> {
   if (obj === null || obj === undefined || typeof obj !== "object") return obj
-  if (Array.isArray(obj)) {
-    const items = await Promise.all(obj.map((item) => resolveApiKeysInObject(item)))
-    return items as unknown as T
-  }
-  const result: Record<string, unknown> = { ...(obj as Record<string, unknown>) }
-  for (const [key, fieldVal] of Object.entries(result)) {
-    if (isApiKeyField(key) && typeof fieldVal === "string" && fieldVal) {
-      result[key] = await resolveApiKeyString(fieldVal)
-    } else if (typeof fieldVal === "object" && fieldVal !== null) {
-      result[key] = await resolveApiKeysInObject(fieldVal)
+  const slots: ApiKeyResolveSlot[] = []
+  const cloned = cloneAndCollectApiKeySlots(obj, slots)
+  if (slots.length > 0) {
+    const resolvedValues = await Promise.all(slots.map((slot) => resolveApiKeyString(slot.rawVal)))
+    for (let i = 0; i < slots.length; i++) {
+      slots[i].target[slots[i].key] = resolvedValues[i]
     }
   }
-  return result as T
+  return cloned as T
 }
 
 /** Return `true` when an object holds plaintext keys or (with OS vault active) unmigrated `enc::v1::` keys. */

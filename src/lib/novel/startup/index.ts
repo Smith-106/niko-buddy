@@ -11,5 +11,4 @@
 export { shutdownAntiAiTelemetrySink } from "../anti-ai-telemetry-sink"
 export { applyAntiAiTelemetryConsentOnProjectOpen } from "../anti-ai-telemetry-wiring"
 export { loadNovelSessionStatus, markSessionInterrupted } from "../novel-session-status"
-export { activateCanonDualMigration } from "../canon-backfill"
 export { loadTaskSummaries, attachTaskPersistence } from "../book-analysis/task-persistence"

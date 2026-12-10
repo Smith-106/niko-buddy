@@ -11,8 +11,45 @@
  */
 import { useRef, useEffect, useMemo, useId } from "react"
 import { useTranslation } from "react-i18next"
-import * as echarts from "echarts"
+import * as echarts from "echarts/core"
+import type { ComposeOption } from "echarts/core"
+import { BarChart, LineChart, RadarChart } from "echarts/charts"
+import type { BarSeriesOption, LineSeriesOption, RadarSeriesOption } from "echarts/charts"
+import {
+  GridComponent,
+  LegendComponent,
+  RadarComponent,
+  TooltipComponent,
+} from "echarts/components"
+import type {
+  GridComponentOption,
+  LegendComponentOption,
+  RadarComponentOption,
+  TooltipComponentOption,
+} from "echarts/components"
+import { CanvasRenderer } from "echarts/renderers"
 import type { TensionSample, QuantifiedHit, SixReviewDimensionKey } from "@/lib/novel/review"
+
+echarts.use([
+  LineChart,
+  BarChart,
+  RadarChart,
+  GridComponent,
+  TooltipComponent,
+  LegendComponent,
+  RadarComponent,
+  CanvasRenderer,
+])
+
+type ThrillEChartsOption = ComposeOption<
+  | LineSeriesOption
+  | BarSeriesOption
+  | RadarSeriesOption
+  | GridComponentOption
+  | TooltipComponentOption
+  | LegendComponentOption
+  | RadarComponentOption
+>
 
 // ============================================================================
 // 辅助：初始化/销毁 ECharts 实例
@@ -20,7 +57,7 @@ import type { TensionSample, QuantifiedHit, SixReviewDimensionKey } from "@/lib/
 
 function useECharts(
   containerRef: React.RefObject<HTMLDivElement | null>,
-  option: echarts.EChartsOption | null,
+  option: ThrillEChartsOption | null,
 ) {
   const instanceRef = useRef<echarts.ECharts | null>(null)
 
@@ -69,7 +106,7 @@ export function TensionCurveChart({ tensionCurve }: TensionCurveChartProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const chartId = useId()
 
-  const option = useMemo<echarts.EChartsOption | null>(() => {
+  const option = useMemo<ThrillEChartsOption | null>(() => {
     if (!tensionCurve || tensionCurve.length === 0) return null
 
     const positions = tensionCurve.map((s) => (s.positionRatio * 100).toFixed(1))
@@ -133,7 +170,7 @@ export function TensionCurveChart({ tensionCurve }: TensionCurveChartProps) {
           areaStyle: { opacity: 0.15 },
         },
       ],
-    } as echarts.EChartsOption
+    } as ThrillEChartsOption
   }, [tensionCurve])
 
   useECharts(containerRef, option)
@@ -171,7 +208,7 @@ export function BeatIntensityChart({ hits }: BeatIntensityChartProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const chartId = useId()
 
-  const option = useMemo<echarts.EChartsOption | null>(() => {
+  const option = useMemo<ThrillEChartsOption | null>(() => {
     if (!hits || hits.length === 0) return null
 
     const sorted = [...hits].sort((a, b) => a.positionRatio - b.positionRatio)
@@ -221,7 +258,7 @@ export function BeatIntensityChart({ hits }: BeatIntensityChartProps) {
           barMaxWidth: 20,
         },
       ],
-    } as echarts.EChartsOption
+    } as ThrillEChartsOption
   }, [hits])
 
   useECharts(containerRef, option)
@@ -280,7 +317,7 @@ export function SixDimRadarChart({ scores, labels }: SixDimRadarChartProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const chartId = useId()
 
-  const option = useMemo<echarts.EChartsOption | null>(() => {
+  const option = useMemo<ThrillEChartsOption | null>(() => {
     const dims = DIM_ORDER
     const indicator = dims.map((key) => ({
       name: labels?.[key] ?? DIM_LABELS[key],
@@ -325,7 +362,7 @@ export function SixDimRadarChart({ scores, labels }: SixDimRadarChartProps) {
           ],
         },
       ],
-    } as echarts.EChartsOption
+    } as ThrillEChartsOption
   }, [scores, labels])
 
   useECharts(containerRef, option)

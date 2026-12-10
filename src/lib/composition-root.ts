@@ -1,4 +1,4 @@
-import i18n from "@/i18n"
+import i18n, { ensureLanguageLoaded } from "@/i18n"
 import { useWikiStore, type WikiState } from "@/stores/wiki-store"
 import { useReviewStore } from "@/stores/review-store"
 import { isTauri } from "@/lib/platform"
@@ -43,6 +43,54 @@ function llmMetricsDateStamp(d: Date = new Date()): string {
 
 let inFlightInit: Promise<void> | null = null
 let boundPagehideWindow: unknown = null
+
+function isDeepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== "object") {
+    return false
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!isDeepEqual(a[i], b[i])) return false
+    }
+    return true
+  }
+  const aObj = a as Record<string, unknown>
+  const bObj = b as Record<string, unknown>
+  const aKeys = Object.keys(aObj).filter((k) => aObj[k] !== undefined)
+  const bKeys = Object.keys(bObj).filter((k) => bObj[k] !== undefined)
+  if (aKeys.length !== bKeys.length) return false
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(bObj, key)) return false
+    if (!isDeepEqual(aObj[key], bObj[key])) return false
+  }
+  return true
+}
+
+function scheduleIdleTask(task: () => void): void {
+  const win =
+    typeof window !== "undefined"
+      ? (window as unknown as {
+          requestIdleCallback?: (cb: () => void, options?: { timeout?: number }) => number
+        })
+      : null
+  if (win && typeof win.requestIdleCallback === "function") {
+    win.requestIdleCallback(() => task(), { timeout: 2000 })
+    return
+  }
+  task()
+}
+
+function runNonBlockingTask(label: string, fn: () => unknown): void {
+  try {
+    void Promise.resolve(fn()).catch((err) => {
+      logger.warn("composition-root", `${label} failed`, { error: toErrorMessage(err) })
+    })
+  } catch (err) {
+    logger.warn("composition-root", `${label} failed`, { error: toErrorMessage(err) })
+  }
+}
 
 async function runInitializeApp(): Promise<void> {
   registerNovelHostPortsFromStores()
@@ -117,7 +165,10 @@ async function runInitializeApp(): Promise<void> {
         const override = (savedProviderConfigs ?? {})[savedActivePreset]
         const resolved = resolveConfig(preset, override, currentFallback)
         useWikiStore.getState().setLlmConfig(resolved)
-        await saveLlmConfig(resolved)
+        // 仅当重新解析结果与持久化快照存在字段差异时才落盘，避免每次冷启动无条件写盘与 vault 往返。
+        if (!isDeepEqual(resolved, savedConfig)) {
+          await saveLlmConfig(resolved)
+        }
       }
     } else if (envLlmDefault) {
       useWikiStore.getState().setActivePresetId(envLlmDefault.activePresetId)
@@ -130,6 +181,7 @@ async function runInitializeApp(): Promise<void> {
       useWikiStore.getState().setProxyConfig(savedProxy)
     }
     if (savedLang) {
+      await ensureLanguageLoaded(savedLang)
       await i18n.changeLanguage(savedLang)
     }
     if (savedNovelMode !== null) {
@@ -161,16 +213,20 @@ async function runInitializeApp(): Promise<void> {
       boundPagehideWindow = window
       window.addEventListener("pagehide", () => runLifecycleFlushes())
     }
-    // One-time plaintext→encrypted apiKey migration (re-saves any plaintext values encrypted).
-    await migratePlaintextApiKeys()
+    // One-time plaintext→encrypted apiKey migration（空闲非阻塞执行，不拉长首屏启动时间）。
+    scheduleIdleTask(() => {
+      runNonBlockingTask("migratePlaintextApiKeys", () => migratePlaintextApiKeys())
+    })
   } catch (err) {
     console.error("应用初始化失败:", err)
   } finally {
     performance.mark("app-init-end") // bench: startup latency anchor
-    void checkForAppUpdate({ mode: "silent" })
-    // Strict opt-in: initAnalytics() no-ops unless the user explicitly enabled telemetry.
-    void initAnalytics()
-    void cleanupStaleProjectsAndConfigs().catch((err) => { logger.warn("composition-root", "cleanupStaleProjectsAndConfigs failed", { error: toErrorMessage(err) }) })
+    scheduleIdleTask(() => {
+      runNonBlockingTask("checkForAppUpdate", () => checkForAppUpdate({ mode: "silent" }))
+      // Strict opt-in: initAnalytics() no-ops unless the user explicitly enabled telemetry.
+      runNonBlockingTask("initAnalytics", () => initAnalytics())
+      runNonBlockingTask("cleanupStaleProjectsAndConfigs", () => cleanupStaleProjectsAndConfigs())
+    })
   }
 }
 
@@ -206,110 +262,105 @@ async function configureProjectMetricsPaths(projectPath: string): Promise<void> 
 
 /**
  * 项目打开后的项目级加载（组合根）。
- * 抽取自 App.tsx 的 handleProjectOpened：重置项目状态、写入项目相关 store、
- * 恢复队列/定时导入/文件同步、加载文件树/审查项/聊天历史（含中断深度章节恢复）。
+ * 抽取自 App.tsx 的 handleProjectOpened：阶段 1 重置旧状态并同步写入项目壳层基础态，
+ * 阶段 2 将配置读取、遥测/指标路径、后台同步、文件树、审查项与聊天/拆书任务最大并发水合。
  */
-async function hydrateProjectCoreSettings(
-  proj: WikiProject,
-  opts?: { fromCreate?: boolean; landingView?: WikiState["activeView"] },
-): Promise<void> {
-  await resetProjectState()
-
-  useWikiStore.getState().setProject(proj)
-  // #34 反 AI 影子遥测：按 F-34 显式同意（默认关）在项目打开处接线；
-  // 切换项目前会先 flush 上一项目残留缓冲（applyAntiAiTelemetryConsentOnProjectOpen 内部）。
-  const { applyAntiAiTelemetryConsentOnProjectOpen } = await import("@/lib/novel/startup")
-  await applyAntiAiTelemetryConsentOnProjectOpen(proj.path)
-  await configureProjectMetricsPaths(proj.path)
-  useWikiStore.getState().clearTransientTaskState()
-  // 保留用户已持久化的 novelMode 偏好；仅在尚未初始化（undefined）时默认开启小说模式
-  if (useWikiStore.getState().novelMode === undefined) {
-    useWikiStore.getState().setNovelMode(true)
-  }
-  const projectNovelConfig = await loadNovelConfig(proj.id, proj.path)
+async function hydrateProjectCoreSettings(proj: WikiProject): Promise<void> {
+  const [projectNovelConfig, savedAiWorkflowMode, projectRevisionFeedbackWindowConfig] =
+    await Promise.all([
+      loadNovelConfig(proj.id, proj.path),
+      loadAiWorkflowMode(),
+      loadRevisionFeedbackWindowConfig(proj.id, proj.path),
+    ])
   if (projectNovelConfig) {
     useWikiStore.getState().setNovelConfig(projectNovelConfig)
   }
   // D1=A：工作流强度是全局单键（不随项目覆盖），每次打开项目都重新载入全局值；
   // 缺失/非法值由 resolveAiWorkflowMode 归一为 "standard"。
-  const savedAiWorkflowMode = await loadAiWorkflowMode()
   useWikiStore.getState().setAiWorkflowMode(resolveAiWorkflowMode(savedAiWorkflowMode))
-  const projectRevisionFeedbackWindowConfig = await loadRevisionFeedbackWindowConfig(proj.id, proj.path)
   useWikiStore.getState().setRevisionFeedbackWindowConfig(projectRevisionFeedbackWindowConfig)
-  useWikiStore.getState().setSelectedFile(null)
-  // J01-T02 (F-005): 仅新建项目进 director，打开已有项目一律落 wiki（防 ISS-20260927-001 回归）。
-  const landingView: WikiState["activeView"] =
-    opts?.landingView ??
-    (opts?.fromCreate && useWikiStore.getState().novelMode ? "director" : "wiki")
-  useWikiStore.getState().setActiveView(landingView)
-  useWikiStore.getState().bumpDataVersion()
-  await saveLastProject(proj)
 }
 
 async function hydrateProjectBackgroundSync(proj: WikiProject): Promise<void> {
-  if (isTauri()) {
-    try {
-      const { restoreQueue: restoreIngestQueue } = await import("@/lib/ingest-queue")
-      await restoreIngestQueue(proj.id, proj.path)
-    } catch (err) {
-      console.error("恢复摄取队列失败:", err)
-    }
-    import("@/lib/dedup-queue").then(({ restoreQueue }) => {
-      restoreQueue(proj.id, proj.path).catch((err) =>
-        console.error("恢复去重队列失败:", err)
-      )
-    })
-  }
-
-  try {
-    const savedScheduledImport = await loadScheduledImportConfig(proj.path)
-    if (savedScheduledImport) {
-      let path = savedScheduledImport.path
-      if (path && !path.startsWith("/") && !path.match(/^[a-zA-Z]:[/\\]/)) {
-        path = `${proj.path}/${path}`
-      }
-      useWikiStore.getState().setScheduledImportConfig({
-        ...savedScheduledImport,
-        path,
-      })
-    } else {
-      useWikiStore.getState().setScheduledImportConfig({
-        enabled: false,
-        path: `${proj.path}/raw/sources`,
-        interval: 60,
-        lastScan: null,
-      })
-    }
-  } catch (err) {
-    console.error("加载定时导入配置失败:", err)
-  }
+  const ingestPromise = isTauri()
+    ? import("@/lib/ingest-queue")
+        .then(({ restoreQueue: restoreIngestQueue }) => restoreIngestQueue(proj.id, proj.path))
+        .catch((err) => {
+          console.error("恢复摄取队列失败:", err)
+        })
+    : Promise.resolve()
 
   if (isTauri()) {
-    const scheduledImportConfig = useWikiStore.getState().scheduledImportConfig
-    if (scheduledImportConfig.enabled && scheduledImportConfig.path && scheduledImportConfig.interval > 0) {
-      import("@/lib/scheduled-import").then(({ startScheduledImport }) => {
-        startScheduledImport(proj, scheduledImportConfig)
-      }).catch((err) =>
-        console.error("启动定时导入失败:", err)
-      )
-    }
-
-    import("@/lib/project-file-sync").then(async ({ startProjectFileSync, stopProjectFileSync }) => {
-      const config = await loadSourceWatchConfig(proj.id, proj.path)
-      useWikiStore.getState().setSourceWatchConfig(config)
-      if (config.enabled) {
-        startProjectFileSync(proj, config).catch((err) =>
-          console.error("启动项目文件同步失败:", err)
+    import("@/lib/dedup-queue")
+      .then(({ restoreQueue }) => {
+        restoreQueue(proj.id, proj.path).catch((err) =>
+          console.error("恢复去重队列失败:", err),
         )
-      } else {
-        stopProjectFileSync().catch((err) => { logger.warn("composition-root", "stopProjectFileSync failed", { error: toErrorMessage(err) }) })
-      }
-    }).catch((err) => console.error("配置项目文件同步失败:", err))
+      })
+      .catch((err) => {
+        console.error("加载去重队列模块失败:", err)
+      })
+
+    import("@/lib/project-file-sync")
+      .then(async ({ startProjectFileSync, stopProjectFileSync }) => {
+        const config = await loadSourceWatchConfig(proj.id, proj.path)
+        useWikiStore.getState().setSourceWatchConfig(config)
+        if (config.enabled) {
+          startProjectFileSync(proj, config).catch((err) =>
+            console.error("启动项目文件同步失败:", err),
+          )
+        } else {
+          stopProjectFileSync().catch((err) => {
+            logger.warn("composition-root", "stopProjectFileSync failed", {
+              error: toErrorMessage(err),
+            })
+          })
+        }
+      })
+      .catch((err) => console.error("配置项目文件同步失败:", err))
     scheduleStartupVectorReconcile(proj.path)
   }
+
+  const scheduledImportPromise = (async () => {
+    try {
+      const savedScheduledImport = await loadScheduledImportConfig(proj.path)
+      if (savedScheduledImport) {
+        let path = savedScheduledImport.path
+        if (path && !path.startsWith("/") && !path.match(/^[a-zA-Z]:[/\\]/)) {
+          path = `${proj.path}/${path}`
+        }
+        useWikiStore.getState().setScheduledImportConfig({
+          ...savedScheduledImport,
+          path,
+        })
+      } else {
+        useWikiStore.getState().setScheduledImportConfig({
+          enabled: false,
+          path: `${proj.path}/raw/sources`,
+          interval: 60,
+          lastScan: null,
+        })
+      }
+    } catch (err) {
+      console.error("加载定时导入配置失败:", err)
+    }
+
+    if (isTauri()) {
+      const scheduledImportConfig = useWikiStore.getState().scheduledImportConfig
+      if (scheduledImportConfig.enabled && scheduledImportConfig.path && scheduledImportConfig.interval > 0) {
+        import("@/lib/scheduled-import")
+          .then(({ startScheduledImport }) => {
+            startScheduledImport(proj, scheduledImportConfig)
+          })
+          .catch((err) => console.error("启动定时导入失败:", err))
+      }
+    }
+  })()
+
+  await Promise.all([ingestPromise, scheduledImportPromise])
 }
 
-async function hydrateProjectChatAndTasks(proj: WikiProject): Promise<void> {
+async function hydrateProjectChatHistory(proj: WikiProject): Promise<void> {
   try {
     const [
       savedChat,
@@ -320,14 +371,20 @@ async function hydrateProjectChatAndTasks(proj: WikiProject): Promise<void> {
       import("@/lib/novel/startup"),
       import("@/lib/chat/resume"),
     ])
-    const interruptedStatus = await loadNovelSessionStatus(proj.path).catch((err) => { logger.warn("composition-root", "loadNovelSessionStatus fallback null", { error: toErrorMessage(err) }); return null })
+    const interruptedStatus = await loadNovelSessionStatus(proj.path).catch((err) => {
+      logger.warn("composition-root", "loadNovelSessionStatus fallback null", {
+        error: toErrorMessage(err),
+      })
+      return null
+    })
     // S2-PR3: 未显式配置 canon_migration 的小说项目打开时非阻断自动触发双写激活
+    // 直接按需动态导入 @/lib/novel/canon，避免 startup 轻量入口静态关联重型 canon 图。
     if (
       isTauri() &&
       useWikiStore.getState().novelMode &&
       interruptedStatus?.canon_migration === undefined
     ) {
-      void import("@/lib/novel/startup")
+      void import("@/lib/novel/canon")
         .then(({ activateCanonDualMigration }) => activateCanonDualMigration(proj.path))
         .catch((err) => {
           console.warn("[composition-root] 自动激活 Canon 双写迁移失败（非阻断）:", err)
@@ -337,7 +394,12 @@ async function hydrateProjectChatAndTasks(proj: WikiProject): Promise<void> {
     // J10-02: 重启发现 running/paused 残留 → 回写 status.json 标 interrupted 持久态，
     // 防止幽灵 running 跨重启复活（落盘态=读回态=UI语义一致）。
     if (interruptedStatus && (interruptedStatus.status === "running" || interruptedStatus.status === "paused")) {
-      await markSessionInterrupted(proj.path).catch((err) => { logger.warn("composition-root", "markSessionInterrupted failed", { error: toErrorMessage(err) }); return null })
+      await markSessionInterrupted(proj.path).catch((err) => {
+        logger.warn("composition-root", "markSessionInterrupted failed", {
+          error: toErrorMessage(err),
+        })
+        return null
+      })
     }
     if (hydratedChat.conversations.length > 0) {
       useChatStore.getState().setConversations(hydratedChat.conversations)
@@ -354,6 +416,9 @@ async function hydrateProjectChatAndTasks(proj: WikiProject): Promise<void> {
   } catch (err) {
     console.error("加载聊天历史失败:", err)
   }
+}
+
+async function hydrateProjectTaskSummaries(proj: WikiProject): Promise<void> {
   try {
     const { loadTaskSummaries, attachTaskPersistence } = await import("@/lib/novel/startup")
     const persistedTasks = await loadTaskSummaries(proj.path)
@@ -373,18 +438,16 @@ async function hydrateProjectChatAndTasks(proj: WikiProject): Promise<void> {
   }
 }
 
-export async function hydrateProjectOnOpen(
-  proj: WikiProject,
-  opts?: { fromCreate?: boolean; landingView?: WikiState["activeView"] },
-): Promise<void> {
-  await hydrateProjectCoreSettings(proj, opts)
-  await hydrateProjectBackgroundSync(proj)
+async function hydrateProjectFileTree(proj: WikiProject): Promise<void> {
   try {
     const tree = await listDirectory(proj.path)
     useWikiStore.getState().setFileTree(tree)
   } catch (err) {
     console.error("加载文件树失败:", err)
   }
+}
+
+async function hydrateProjectReviews(proj: WikiProject): Promise<void> {
   try {
     const savedReview = await loadReviewItems(proj.path)
     if (savedReview.length > 0) {
@@ -393,5 +456,42 @@ export async function hydrateProjectOnOpen(
   } catch (err) {
     console.error("加载审查项失败:", err)
   }
-  await hydrateProjectChatAndTasks(proj)
+}
+
+export async function hydrateProjectOnOpen(
+  proj: WikiProject,
+  opts?: { fromCreate?: boolean; landingView?: WikiState["activeView"] },
+): Promise<void> {
+  // 阶段 1：清空旧项目态并同步建立新项目壳层视图状态，让后续全部 IO 并发展开
+  await resetProjectState()
+
+  const wikiStore = useWikiStore.getState()
+  wikiStore.setProject(proj)
+  wikiStore.clearTransientTaskState()
+  // 保留用户已持久化的 novelMode 偏好；仅在尚未初始化（undefined）时默认开启小说模式
+  if (useWikiStore.getState().novelMode === undefined) {
+    wikiStore.setNovelMode(true)
+  }
+  wikiStore.setSelectedFile(null)
+  // J01-T02 (F-005): 仅新建项目进 director，打开已有项目一律落 wiki（防 ISS-20260927-001 回归）。
+  const landingView: WikiState["activeView"] =
+    opts?.landingView ??
+    (opts?.fromCreate && useWikiStore.getState().novelMode ? "director" : "wiki")
+  wikiStore.setActiveView(landingView)
+  wikiStore.bumpDataVersion()
+
+  // 阶段 2：核心配置、遥测/指标目录、最近项目持久化、后台同步、文件树、审查项与聊天/拆书并发水合
+  await Promise.all([
+    hydrateProjectCoreSettings(proj),
+    import("@/lib/novel/startup").then(({ applyAntiAiTelemetryConsentOnProjectOpen }) =>
+      applyAntiAiTelemetryConsentOnProjectOpen(proj.path),
+    ),
+    configureProjectMetricsPaths(proj.path),
+    saveLastProject(proj),
+    hydrateProjectBackgroundSync(proj),
+    hydrateProjectFileTree(proj),
+    hydrateProjectReviews(proj),
+    hydrateProjectChatHistory(proj),
+    hydrateProjectTaskSummaries(proj),
+  ])
 }

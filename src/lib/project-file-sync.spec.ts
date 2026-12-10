@@ -399,8 +399,20 @@ describe("refreshTree", () => {
       changedTasks: changed,
     })
     await rescanProjectFileSync(project)
+    expect(mocks.listDirectory).not.toHaveBeenCalled()
+    expect(wikiStore.bumpDataVersion).toHaveBeenCalled()
     expect(mocks.readFile).toHaveBeenCalledWith("/proj/wiki/selected.md")
     expect(wikiStore.setFileContent).toHaveBeenCalledWith("old content")
+  })
+
+  it("refreshes the file tree when a debounced batch includes created/deleted alongside modified", async () => {
+    vi.useFakeTimers()
+    await startProjectFileSync(project)
+    emit("file-sync://changed", "pid", [task({ id: "c1", path: "wiki/new.md", kind: "created" })])
+    emit("file-sync://changed", "pid", [task({ id: "c2", path: "wiki/new.md", kind: "modified" })])
+    await vi.advanceTimersByTimeAsync(250)
+    expect(mocks.listDirectory).toHaveBeenCalledWith("/proj")
+    expect(wikiStore.bumpDataVersion).toHaveBeenCalled()
   })
 
   it("skips the reload when the editor holds unsaved changes", async () => {

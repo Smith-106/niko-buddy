@@ -5,7 +5,8 @@ import { BeatIntensityChart, SixDimRadarChart, TensionCurveChart } from "./thril
 import { render } from "@/test-helpers/component-test-utils"
 
 const captured: unknown[] = []
-vi.mock("echarts", () => ({
+vi.mock("echarts/core", () => ({
+  use: () => {},
   init: () => ({
     setOption: (opt: unknown) => {
       captured.push(opt)

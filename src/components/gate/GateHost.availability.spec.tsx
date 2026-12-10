@@ -15,8 +15,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/kernel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/kernel")>()
   return {
     ...actual,
     listPendingGates: mocks.listPendingGates,

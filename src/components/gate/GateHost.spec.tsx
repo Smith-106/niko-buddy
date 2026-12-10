@@ -20,8 +20,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/kernel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/kernel")>()
   return {
     ...actual,
     listPendingGates: mocks.listPendingGates,
@@ -161,5 +161,58 @@ describe("GateHost / 壳层接线", () => {
 
     expect(screen.queryByTestId("confirm-gate-dialog")).toBeNull()
     expect(screen.queryByTestId("gate-halt-banner")).toBeNull()
+  })
+
+  it("连续空闲时平滑退避到 3s，切回聚焦立即恢复高频轮询，页面隐藏时暂停轮询", async () => {
+    render(<GateHost enabled pollMs={1000} />)
+    await act(async () => {})
+    expect(mocks.listPendingGates).toHaveBeenCalledTimes(1)
+
+    // 第 1 次空闲后仍在 1000ms 内完成第 2 次轮询
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(mocks.listPendingGates).toHaveBeenCalledTimes(2)
+
+    // 连续 2 次空闲后退避至 3000ms：再过 2000ms 不应触发第 3 次轮询
+    await act(async () => {
+      vi.advanceTimersByTime(2000)
+    })
+    expect(mocks.listPendingGates).toHaveBeenCalledTimes(2)
+
+    // 再过 1000ms（累计 3000ms）触发第 3 次轮询
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(mocks.listPendingGates).toHaveBeenCalledTimes(3)
+
+    // 窗口重新聚焦立即唤醒并恢复高频轮询
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"))
+    })
+    expect(mocks.listPendingGates).toHaveBeenCalledTimes(4)
+
+    // document.hidden = true 时停止轮询
+    const hiddenDescriptor = Object.getOwnPropertyDescriptor(document, "hidden")
+    Object.defineProperty(document, "hidden", { configurable: true, value: true })
+    try {
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"))
+        vi.advanceTimersByTime(10_000)
+      })
+      expect(mocks.listPendingGates).toHaveBeenCalledTimes(4)
+
+      Object.defineProperty(document, "hidden", { configurable: true, value: false })
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"))
+      })
+      expect(mocks.listPendingGates).toHaveBeenCalledTimes(5)
+    } finally {
+      if (hiddenDescriptor) {
+        Object.defineProperty(document, "hidden", hiddenDescriptor)
+      } else {
+        Object.defineProperty(document, "hidden", { configurable: true, value: false })
+      }
+    }
   })
 })

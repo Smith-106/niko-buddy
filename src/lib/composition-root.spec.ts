@@ -569,6 +569,60 @@ describe("initializeApp", () => {
     await expect(initializeApp()).resolves.toBeUndefined()
     expect(mocks.cleanupStaleProjectsAndConfigs).toHaveBeenCalledTimes(1)
   })
+
+  it("skips saveLlmConfig on cold start when resolved preset config matches savedConfig", async () => {
+    const savedConfig = llmConfig({ model: "claude-opus-4-1" })
+    mocks.loadTheme.mockResolvedValue("light")
+    mocks.loadLlmConfig.mockResolvedValue(savedConfig)
+    mocks.loadProviderConfigs.mockResolvedValue({})
+    mocks.loadActivePresetId.mockResolvedValue("claude-code")
+    mocks.resolveConfig.mockReturnValue({ ...savedConfig })
+    mocks.getLastProject.mockResolvedValue(null)
+    mocks.checkForAppUpdate.mockResolvedValue(undefined)
+    mocks.initAnalytics.mockResolvedValue(undefined)
+
+    await initializeApp()
+
+    expect(mocks.wikiState.setLlmConfig).toHaveBeenCalledWith(savedConfig)
+    expect(mocks.saveLlmConfig).not.toHaveBeenCalled()
+  })
+
+  it("defers non-critical startup tail via requestIdleCallback when available", async () => {
+    const idleCallbacks: Array<() => void> = []
+    vi.stubGlobal("window", {
+      addEventListener: vi.fn(),
+      requestIdleCallback: vi.fn((cb: () => void) => {
+        idleCallbacks.push(cb)
+        return idleCallbacks.length
+      }),
+    })
+    try {
+      mocks.loadTheme.mockResolvedValue(null)
+      mocks.loadLlmConfig.mockResolvedValue(null)
+      mocks.loadEnvLlmDefault.mockReturnValue(null)
+      mocks.loadProviderConfigs.mockResolvedValue(null)
+      mocks.loadActivePresetId.mockResolvedValue(null)
+      mocks.getLastProject.mockResolvedValue(null)
+      mocks.checkForAppUpdate.mockResolvedValue(undefined)
+      mocks.initAnalytics.mockResolvedValue(undefined)
+
+      await initializeApp()
+
+      expect(mocks.migratePlaintextApiKeys).not.toHaveBeenCalled()
+      expect(mocks.checkForAppUpdate).not.toHaveBeenCalled()
+      expect(mocks.initAnalytics).not.toHaveBeenCalled()
+      expect(mocks.cleanupStaleProjectsAndConfigs).not.toHaveBeenCalled()
+      expect(idleCallbacks.length).toBeGreaterThanOrEqual(2)
+
+      for (const cb of idleCallbacks) cb()
+      expect(mocks.migratePlaintextApiKeys).toHaveBeenCalledTimes(1)
+      expect(mocks.checkForAppUpdate).toHaveBeenCalledWith({ mode: "silent" })
+      expect(mocks.initAnalytics).toHaveBeenCalledTimes(1)
+      expect(mocks.cleanupStaleProjectsAndConfigs).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe("hydrateProjectOnOpen", () => {

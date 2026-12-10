@@ -2,8 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, Loader2 } from "lucide-react";
 
-import { GATE_TIMEOUT_MS, confirmGate, isExpired, rejectGate, remainingWindowMs } from "@/lib/novel"
-import type { GateOutcome, PendingGate } from "@/lib/novel/governance"
+import {
+  GATE_TIMEOUT_MS,
+  confirmGate,
+  isExpired,
+  rejectGate,
+  remainingWindowMs,
+} from "@/lib/novel/kernel"
+import type { GateOutcome, PendingGate } from "@/lib/novel/kernel"
 import { toErrorMessage } from "@/lib/utils"
 import { MeterBar, StatusChip } from "@/components/ui/status-visuals"
 import { useFocusTrap } from "@/hooks/use-focus-trap"

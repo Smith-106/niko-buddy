@@ -6,7 +6,6 @@ import { getRecentProjects, removeFromRecentProjects } from "@/lib/project-store
 import type { WikiProject } from "@/types/wiki"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
-import { importBackup } from "@/lib/backup/import"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { toast } from "@/lib/toast"
 import logoImg from "@/assets/niko-buddy-logo.png"
@@ -159,6 +158,7 @@ export function WelcomeScreen({
     if (isRestoring) return
     setIsRestoring(true)
     try {
+      const { importBackup } = await import("@/lib/backup/import")
       const result = await importBackup("full", undefined, (_progress) => {
       })
       if (result.success) {

@@ -23,53 +23,19 @@
  */
 
 import { z } from "zod"
+export {
+  SAFETY_INVARIANTS,
+  assertInvariantsNotDisabled,
+  pickInvariantOverrides,
+} from "./config-invariants"
+export type { SafetyInvariantName } from "./config-invariants"
 
 // ──────────────────────────────────────────────────────────────────────────
-// 三安全不变量（GOV-OBS-05 / GOV-EVAL-08）
+// 三安全不变量 Schema（GOV-OBS-05 / GOV-EVAL-08）
 // ──────────────────────────────────────────────────────────────────────────
-
-/**
- * 三安全不变量（MUST NOT 可被运行时关闭）。
- * 布尔值即语义：tech_visible_to_agent 恒 false（tech 结构性缺席由数据面保证 +
- * assertNoTechLeak 兜底，E-02）。
- */
-export const SAFETY_INVARIANTS = Object.freeze({
-  /** fold 写路径必须经 createAtomicJsonStore/writeFileAtomic（temp+fsync+rename） */
-  fold_atomic_fsync: true,
-  /** tech 对写作 Agent 不可见（routing.agent 无 tech + assertNoTechLeak 常驻） */
-  tech_visible_to_agent: false,
-  /** 晋升必有 accept 凭证（evaluateGate 无 bypass） */
-  promotion_require_accept: true,
-} as const)
-
-export type SafetyInvariantName = keyof typeof SAFETY_INVARIANTS
 
 /** override 配置 schema：任何键（含三不变量名）→ parse 抛错（GOV-OBS-05）。 */
 export const GOV_INVARIANT_OVERRIDE_SCHEMA = z.object({}).strict()
-
-/**
- * 断言不变量未被关闭：任何配置试图覆盖三不变量 → throw fail-loud。
- * 空对象通过；含任意键（含未知键）→ 抛错。
- */
-export function assertInvariantsNotDisabled(config: unknown): void {
-  GOV_INVARIANT_OVERRIDE_SCHEMA.parse(config)
-}
-
-/**
- * 只投影命中 SAFETY_INVARIANTS 的键（P1-IMP-01 运行时强制接线）。
- * 纯函数：不修改入参；未知键/无关键不投影（不误伤常规配置）。
- * 返回值直接可喂 assertInvariantsNotDisabled：空对象通过，任何不变量键出现 → throw。
- */
-export function pickInvariantOverrides(raw: unknown): Record<string, unknown> {
-  if (typeof raw !== "object" || raw === null) return {}
-  const picked: Record<string, unknown> = {}
-  for (const name of Object.keys(SAFETY_INVARIANTS)) {
-    if (Object.prototype.hasOwnProperty.call(raw, name)) {
-      picked[name] = (raw as Record<string, unknown>)[name]
-    }
-  }
-  return picked
-}
 
 // ──────────────────────────────────────────────────────────────────────────
 // DimensionCoord 27 格坐标（GOV-REV-02/06，G-8）

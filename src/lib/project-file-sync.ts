@@ -17,7 +17,7 @@ import { getFileSyncStorePort, getWikiStorePort } from "@/lib/novel/host-port"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { safeUnlisten } from "@/lib/safe-unlisten"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
-import { resolveDefaultModel } from "@/lib/novel"
+import { resolveDefaultModel } from "@/lib/novel/kernel"
 import type { WikiProject } from "@/types/wiki"
 import type { SourceWatchConfig } from "@/stores/wiki-store"
 import type { FileChangeTask } from "@/commands/file-sync"
@@ -35,13 +35,14 @@ let startSeq = 0
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
 let pendingPaths = new Set<string>()
 let pendingTasks = new Map<string, FileChangeTask>()
+let pendingNeedsTreeRefresh = false
 let activeWatchConfig = normalizeSourceWatchConfig()
 
 async function teardownProjectFileSync(): Promise<void> {
   safeUnlisten(unlistenQueue); safeUnlisten(unlistenChanged)
   unlistenQueue = null; unlistenChanged = null
   if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null }
-  pendingPaths.clear(); pendingTasks.clear()
+  pendingPaths.clear(); pendingTasks.clear(); pendingNeedsTreeRefresh = false
   getFileSyncStorePort().getState().clear()
   try { await stopProjectFileWatcher() } catch { /* stale watcher */ }
 }
@@ -138,45 +139,71 @@ export async function rescanProjectFileSync(
   const changedTasks = Array.isArray(result?.changedTasks) ? result.changedTasks : []
   if (changedTasks.length > 0) {
     const paths = [...new Set(changedTasks.map((t) => t.path))]
-    await processBatch(project, paths, changedTasks)
+    const needsTreeRefresh = changedTasks.some((t) => t.kind !== "modified")
+    await processBatch(project, paths, changedTasks, needsTreeRefresh)
   } else {
-    await refreshTree(project, [])
+    await refreshTree(project, [], true)
   }
 }
 
 function scheduleRefresh(tasks: FileChangeTask[]): void {
+  if (tasks.length === 0) {
+    pendingNeedsTreeRefresh = true
+  }
   for (const task of tasks) {
     pendingPaths.add(task.path)
     pendingTasks.set(task.path, task)
+    if (task.kind !== "modified") {
+      pendingNeedsTreeRefresh = true
+    }
   }
   if (refreshTimer) return
   refreshTimer = setTimeout(() => {
     refreshTimer = null
     const project = getWikiStorePort().getState().project
-    if (!project) { pendingPaths.clear(); pendingTasks.clear(); return }
+    if (!project) {
+      pendingPaths.clear()
+      pendingTasks.clear()
+      pendingNeedsTreeRefresh = false
+      return
+    }
     const paths = [...pendingPaths]
     const tasks = [...pendingTasks.values()]
-    pendingPaths.clear(); pendingTasks.clear()
-    void processBatch(project, paths, tasks).catch((err) => {
+    const needsTreeRefresh = pendingNeedsTreeRefresh || tasks.length === 0
+    pendingPaths.clear()
+    pendingTasks.clear()
+    pendingNeedsTreeRefresh = false
+    void processBatch(project, paths, tasks, needsTreeRefresh).catch((err) => {
       logger.warn("file-sync", "scheduled processBatch failed", { error: toErrorMessage(err) })
     })
   }, 250)
 }
 
-async function processBatch(project: WikiProject, paths: string[], tasks: FileChangeTask[]): Promise<void> {
+async function processBatch(
+  project: WikiProject,
+  paths: string[],
+  tasks: FileChangeTask[],
+  needsTreeRefresh: boolean,
+): Promise<void> {
   await cleanupDeleted(project, tasks)
   await enqueueRawChanges(project, tasks)
-  await refreshTree(project, paths)
+  await refreshTree(project, paths, needsTreeRefresh)
 }
 
-async function refreshTree(project: WikiProject, relativePaths: string[]): Promise<void> {
+async function refreshTree(
+  project: WikiProject,
+  relativePaths: string[],
+  needsTreeRefresh = true,
+): Promise<void> {
   const pp = normalizePath(project.path)
   if (getWikiStorePort().getState().project?.id !== project.id) return
-  try {
-    const tree = await listDirectory(pp)
-    if (getWikiStorePort().getState().project?.id !== project.id) return
-    getWikiStorePort().getState().setFileTree(tree)
-  } catch (err) { console.warn("[file-sync] failed to refresh file tree:", err) }
+  if (needsTreeRefresh) {
+    try {
+      const tree = await listDirectory(pp)
+      if (getWikiStorePort().getState().project?.id !== project.id) return
+      getWikiStorePort().getState().setFileTree(tree)
+    } catch (err) { console.warn("[file-sync] failed to refresh file tree:", err) }
+  }
 
   const store = getWikiStorePort().getState()
   if (store.project?.id !== project.id) return

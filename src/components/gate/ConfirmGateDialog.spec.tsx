@@ -11,7 +11,7 @@ import {
   waitFor,
 } from "@/test-helpers/component-test-utils";
 import { ConfirmGateDialog, GateHaltBanner } from "./ConfirmGateDialog";
-import type { GateOutcome, PendingGate } from "@/lib/novel/governance"
+import type { GateOutcome, PendingGate } from "@/lib/novel/kernel"
 
 const mocks = vi.hoisted(() => ({
   confirmGate: vi.fn(),
@@ -40,8 +40,8 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: mocks.t }),
 }));
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>();
+vi.mock("@/lib/novel/kernel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/kernel")>();
   return {
     ...actual,
     confirmGate: mocks.confirmGate,

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { getStore } from "./web-store"
+import { getStore, resetWebStoreCacheForTests } from "./web-store"
 
 const memory = new Map<string, string>()
 vi.stubGlobal("localStorage", {
@@ -34,6 +34,7 @@ import { isTauri } from "@/lib/platform"
 const BROWSER_KEY = "niko-buddy.app-state"
 
 afterEach(() => {
+  resetWebStoreCacheForTests()
   vi.mocked(isTauri).mockReturnValue(true)
   memory.clear()
   vi.clearAllMocks()
@@ -70,6 +71,23 @@ describe("Tauri 路径（plugin-store 适配）", () => {
     expect(inner.delete).toHaveBeenCalledWith("k")
     await store.save()
     expect(inner.save).toHaveBeenCalled()
+  })
+
+  it("并发与重复调用 getStore 复用同一 Tauri Store 单例；load 失败后清空缓存可重试", async () => {
+    const [a, b] = await Promise.all([getStore(), getStore()])
+    const c = await getStore()
+    expect(a).toBe(b)
+    expect(b).toBe(c)
+    expect(inner.load).toHaveBeenCalledTimes(1)
+
+    resetWebStoreCacheForTests()
+    inner.load.mockRejectedValueOnce(new Error("store busy"))
+    await expect(getStore()).rejects.toThrow("store busy")
+
+    // 失败清空缓存后，下一次调用可重新成功
+    const recovered = await getStore()
+    expect(recovered).toBeTruthy()
+    expect(inner.load).toHaveBeenCalledTimes(3)
   })
 })
 
@@ -119,12 +137,32 @@ describe("浏览器路径（localStorage 同键契约）", () => {
     }
   })
 
-  it("localStorage 缺席时读写与 keys 不崩（SSR/受限环境）", async () => {
-    vi.stubGlobal("localStorage", undefined)
+  it("内存镜像命中时跳过重复 JSON.parse", async () => {
     const store = await browser()
-    await expect(store.get("k")).resolves.toBeNull()
-    await expect(store.set("k", 1)).resolves.toBeUndefined()
-    await expect(store.delete("k")).resolves.toBeUndefined()
-    await expect(store.keys()).resolves.toEqual([])
+    await store.set("a", 1)
+    await store.set("b", 2)
+    const parseSpy = vi.spyOn(JSON, "parse")
+    try {
+      await expect(store.get("a")).resolves.toBe(1)
+      await expect(store.get("b")).resolves.toBe(2)
+      await expect(store.keys()).resolves.toEqual(["a", "b"])
+      expect(parseSpy).not.toHaveBeenCalled()
+    } finally {
+      parseSpy.mockRestore()
+    }
+  })
+
+  it("localStorage 缺席时读写与 keys 不崩（SSR/受限环境）", async () => {
+    const prevStorage = globalThis.localStorage
+    vi.stubGlobal("localStorage", undefined)
+    try {
+      const store = await browser()
+      await expect(store.get("k")).resolves.toBeNull()
+      await expect(store.set("k", 1)).resolves.toBeUndefined()
+      await expect(store.delete("k")).resolves.toBeUndefined()
+      await expect(store.keys()).resolves.toEqual([])
+    } finally {
+      vi.stubGlobal("localStorage", prevStorage)
+    }
   })
 })

@@ -337,4 +337,51 @@ describe("credential-ref-helpers", () => {
       errorSpy.mockRestore()
     }
   })
+
+  it("并发解密对象树中的所有 vault API key 槽位而非串行等待", async () => {
+    const inFlight: string[] = []
+    let maxConcurrent = 0
+    const resolvers = new Map<string, (val: string) => void>()
+
+    mocks.invoke.mockImplementation(async (cmd, args) => {
+      if (cmd === "vault_get_secret") {
+        const key = String(args?.key ?? "")
+        inFlight.push(key)
+        maxConcurrent = Math.max(maxConcurrent, inFlight.length)
+        return await new Promise<string>((resolve) => {
+          resolvers.set(key, (val) => {
+            const idx = inFlight.indexOf(key)
+            if (idx >= 0) inFlight.splice(idx, 1)
+            resolve(val)
+          })
+        })
+      }
+      return mocks.defaultInvoke(cmd, args)
+    })
+
+    const promise = resolveApiKeysInObject({
+      apiKey: "vault::llm-key:root:apiKey",
+      nested: {
+        a: { api_key: "vault::llm-key:a:api_key" },
+        list: [{ apiKey: "vault::llm-key:list0:apiKey" }],
+      },
+    })
+
+    // 全部 3 个 keyring 解密请求应在同一轮事件循环中并发发出
+    expect(maxConcurrent).toBe(3)
+    expect(resolvers.size).toBe(3)
+
+    resolvers.get("llm-key:root:apiKey")?.("sk-root")
+    resolvers.get("llm-key:a:api_key")?.("sk-a")
+    resolvers.get("llm-key:list0:apiKey")?.("sk-list0")
+
+    const resolved = await promise
+    expect(resolved).toEqual({
+      apiKey: "sk-root",
+      nested: {
+        a: { api_key: "sk-a" },
+        list: [{ apiKey: "sk-list0" }],
+      },
+    })
+  })
 })

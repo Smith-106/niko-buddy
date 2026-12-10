@@ -21,9 +21,25 @@ export {
   resolveEntityPath,
 } from "../entity-subdir-resolver"
 export type { EntitySubdir, ResolveEntityPathOptions } from "../entity-subdir-resolver"
-export { clipText } from "../character-aura-utils"
-export { isDraftChapterFile } from "../chapter-utils"
-export { isFinalChapter } from "../chapter-meta"
+export { clipText } from "../clip-text"
+export {
+  assertInvariantsNotDisabled,
+  isDraftChapterFile,
+  isFinalChapter,
+  pickInvariantOverrides,
+  sanitizeJournalTtlMs,
+} from "../config-invariants"
+export {
+  GATE_TIMEOUT_MS,
+  confirmGate,
+  fetchLoopState,
+  isExpired,
+  listPendingGates,
+  rejectGate,
+  remainingWindowMs,
+  resumeAfterHalt,
+} from "../confirm-gate-entry"
+export type { GateOutcome, LoopState, PendingGate } from "../confirm-gate-entry"
 export { computeCheckpointDigest } from "../checkpoint-digest"
 export {
   OUTLINE_FIND_CHAPTER_INTENTS,
@@ -40,8 +56,6 @@ export {
   withProjectLock,
   __resetLocksForTest,
 } from "../novel-locks"
-export { assertInvariantsNotDisabled, pickInvariantOverrides } from "../kb-governance"
-export { sanitizeJournalTtlMs } from "../stage-output-journal"
 export { splitJsonlLines, writeJsonlWithRotation } from "../jsonl-rotation"
 export {
   deleteWikiFtsNative,

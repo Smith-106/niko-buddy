@@ -7,7 +7,8 @@ import { render } from "@/test-helpers/component-test-utils"
 // jsdom 无 canvas：echarts.init 会崩，mock 捕获 setOption 以便断言 tooltip 含义文案
 const captured: unknown[] = []
 const resizeCalls: number[] = []
-vi.mock("echarts", () => ({
+vi.mock("echarts/core", () => ({
+  use: () => {},
   init: () => ({
     setOption: (opt: unknown) => {
       captured.push(opt)

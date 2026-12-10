@@ -18,7 +18,7 @@ import {
 import type { FileNode, WikiProject } from "@/types/wiki"
 import { isAbsolutePath, normalizePath } from "@/lib/path-utils"
 import { getOptionalWikiState, getWikiStorePort } from "@/lib/novel/host-port"
-import { resolveDefaultModel } from "@/lib/novel"
+import { resolveDefaultModel } from "@/lib/novel/kernel"
 import type { ScheduledImportConfig } from "@/stores/wiki-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 // ISS-20260708-001（依赖倒置）：lib 热路径只依赖抽象/类型。

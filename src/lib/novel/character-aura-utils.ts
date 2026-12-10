@@ -69,11 +69,7 @@ export function safeSkillSlug(id: string, name: string): string {
   return cleanedName ? `${id}-${cleanedName}` : id
 }
 
-export function clipText(value: string, maxLength: number): string {
-  const normalized = value.replace(/\s+/g, " ").trim()
-  if (normalized.length <= maxLength) return normalized
-  return `${normalized.slice(0, maxLength)}……`
-}
+export { clipText } from "./clip-text"
 
 export function markdownToPlainText(markdown: string): string {
   return markdown

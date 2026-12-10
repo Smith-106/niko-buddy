@@ -49,7 +49,8 @@ import { TechniquePanel } from "./technique-panel"
 import { useWikiStore } from "@/stores/wiki-store"
 
 // Odyssey FIX：echarts 真实例在 jsdom 无 canvas 会崩，图表分区标题断言需要可解析的实例
-vi.mock("echarts", () => ({
+vi.mock("echarts/core", () => ({
+  use: () => {},
   init: () => ({ setOption: () => {}, resize: () => {}, dispose: () => {} }),
 }))
 import type { ArcProgressionInput, ArcProgressionResult, ThrillQuantifierResult, CompiledTechniqueRegistry } from "@/lib/novel/review"

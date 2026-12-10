@@ -349,7 +349,9 @@ describe("WelcomeScreen", () => {
     renderWelcome()
     fireEvent.click(screen.getByText("welcome.restoreBackup"))
     fireEvent.click(screen.getByText("welcome.restoreConfirmGo"))
-    expect(mocks.importBackup).toHaveBeenCalledTimes(1)
+    await waitFor(() => {
+      expect(mocks.importBackup).toHaveBeenCalledTimes(1)
+    })
 
     // 恢复中再次打开确认框并点确认 → handleRestoreBackup 的 isRestoring 守卫命中
     fireEvent.click(screen.getByText("welcome.restoring"))
@@ -377,7 +379,9 @@ describe("WelcomeScreen", () => {
     expect(screen.getByText("welcome.restoring")).toBeInTheDocument()
 
     // handler guard: isRestoring=true 时按钮 disabled，importBackup 只调用一次
-    expect(mocks.importBackup).toHaveBeenCalledTimes(1)
+    await waitFor(() => {
+      expect(mocks.importBackup).toHaveBeenCalledTimes(1)
+    })
 
     resolveImport({ success: true, projects: [] })
     await waitFor(() => {

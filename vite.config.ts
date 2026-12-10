@@ -17,6 +17,23 @@ const port = Number(process.env.QMAI_PORT ?? 2420)
 // UI can show the running app version without duplicating the string.
 const pkgJson = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "package.json"), "utf-8"))
 
+// Vite 构建期拆分与预加载排除规则（同时兼容 POSIX `/` 与 Windows `\` 路径分隔符）
+const EXCLUDED_PRELOAD_CHUNK_RE =
+  /(?:^|[\\/])(?:milkdown-vendor|katex-vendor|graphology-vendor|xyflow-vendor|monaco-vendor|echarts-vendor|cytoscape-vendor|canon|community-summary|thrill-echarts)[-.]/
+
+const REACT_VENDOR_RE = /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/
+const UI_CORE_VENDOR_RE = /[\\/]node_modules[\\/](?:clsx|tailwind-merge|zustand|i18next|react-i18next)[\\/]/
+const MILKDOWN_VENDOR_RE = /[\\/]node_modules[\\/](?:@milkdown|prosemirror-[^\\/]+|@prosemirror)[\\/]/
+const KATEX_VENDOR_RE = /[\\/]node_modules[\\/](?:katex|remark-math|rehype-katex)[\\/]/
+const GRAPHOLOGY_VENDOR_RE = /[\\/]node_modules[\\/](?:@react-sigma|sigma|graphology(?:-[^\\/]+)?)[\\/]/
+const XYFLOW_VENDOR_RE = /[\\/]node_modules[\\/](?:@xyflow)[\\/]/
+const MONACO_VENDOR_RE = /[\\/]node_modules[\\/](?:@monaco-editor|monaco-editor)[\\/]/
+const ECHARTS_VENDOR_RE = /[\\/]node_modules[\\/](?:echarts|zrender)[\\/]/
+const CYTOSCAPE_VENDOR_RE = /[\\/]node_modules[\\/](?:cytoscape(?:-[^\\/]+)?)[\\/]/
+// 启动热路径轻量 novel 模块独立成块，防止被 Rolldown 合并进 1.7MB canon 块
+const NOVEL_STARTUP_RE =
+  /[\\/]src[\\/]lib[\\/]novel[\\/](?:startup[\\/]|novel-session-status(?:-[^\\/]+)?\.ts|novel-status-construction\.ts|anti-ai-telemetry-(?:sink|wiring)\.ts|book-analysis[\\/]task-persistence\.ts)/
+
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
   plugins: [react(), tailwindcss()],
@@ -51,33 +68,28 @@ export default defineConfig(async () => ({
     chunkSizeWarningLimit: 700,
     modulePreload: {
       resolveDependencies(_filename: string, deps: string[]) {
-        return deps.filter((dep) => !dep.includes("graphology-vendor"))
+        return deps.filter((dep) => !EXCLUDED_PRELOAD_CHUNK_RE.test(dep))
       },
     },
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id: string) {
-          if (id.includes("node_modules")) {
-            if (id.includes("react") || id.includes("scheduler")) {
-              return "react-vendor"
-            }
-            if (id.includes("@milkdown")) {
-              return "milkdown-vendor"
-            }
-            if (id.includes("katex") || id.includes("remark-math") || id.includes("rehype-katex")) {
-              return "katex-vendor"
-            }
-            if (id.includes("cytoscape")) {
-              return "cytoscape-vendor"
-            }
-            if (id.includes("@react-sigma") || id.includes("sigma")) {
-              return "sigma-vendor"
-            }
-            if (id.includes("graphology")) {
-              return "graphology-vendor"
-            }
-          }
-          return undefined
+        // 使用 Rolldown 原生 codeSplitting + includeDependenciesRecursively: false，
+        // 避免 manualChunks 的递归归并把 react 误吸入 @react-sigma 所属的 graphology-vendor，
+        // 同时将启动期轻量 novel 模块独立于 1.7MB canon 主块之外。
+        codeSplitting: {
+          includeDependenciesRecursively: false,
+          groups: [
+            { name: "react-vendor", test: REACT_VENDOR_RE, priority: 100 },
+            { name: "ui-core-vendor", test: UI_CORE_VENDOR_RE, priority: 90 },
+            { name: "novel-startup", test: NOVEL_STARTUP_RE, priority: 80 },
+            { name: "milkdown-vendor", test: MILKDOWN_VENDOR_RE, priority: 50 },
+            { name: "katex-vendor", test: KATEX_VENDOR_RE, priority: 50 },
+            { name: "graphology-vendor", test: GRAPHOLOGY_VENDOR_RE, priority: 50 },
+            { name: "xyflow-vendor", test: XYFLOW_VENDOR_RE, priority: 50 },
+            { name: "monaco-vendor", test: MONACO_VENDOR_RE, priority: 50 },
+            { name: "echarts-vendor", test: ECHARTS_VENDOR_RE, priority: 50 },
+            { name: "cytoscape-vendor", test: CYTOSCAPE_VENDOR_RE, priority: 50 },
+          ],
         },
       },
     },
