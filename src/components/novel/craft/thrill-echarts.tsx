@@ -51,6 +51,18 @@ type ThrillEChartsOption = ComposeOption<
   | RadarComponentOption
 >
 
+const TOOLTIP_HTML_ESCAPE_MAP: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+}
+
+function escapeTooltipHtml(raw: string): string {
+  return raw.replace(/[&<>"']/g, (ch) => TOOLTIP_HTML_ESCAPE_MAP[ch] ?? ch)
+}
+
 // ============================================================================
 // 辅助：初始化/销毁 ECharts 实例
 // ============================================================================
@@ -119,12 +131,12 @@ export function TensionCurveChart({ tensionCurve }: TensionCurveChartProps) {
         formatter: (params: unknown) => {
           const arr = params as Array<{ seriesName: string; value: number; axisValueLabel: string }>
           if (!Array.isArray(arr)) return ""
-          const pos = arr[0]?.axisValueLabel ?? ""
+          const pos = escapeTooltipHtml(String(arr[0]?.axisValueLabel ?? ""))
           const lines = arr.map((p) => {
             const meaning = p.seriesName === "原始张力"
               ? "该位置爽点原始叠加强度（0–1）"
               : "滑动平均后的阅读体感节奏（0–1）"
-            return `${p.seriesName}: ${p.value.toFixed(3)}（${meaning}）`
+            return `${escapeTooltipHtml(String(p.seriesName ?? ""))}: ${p.value.toFixed(3)}（${meaning}）`
           })
           return [`全书位置 ${pos}%`, ...lines].join("<br/>")
         },
@@ -227,7 +239,7 @@ export function BeatIntensityChart({ hits }: BeatIntensityChartProps) {
           const hit = sorted[idx]
           if (!hit) return ""
           return [
-            `类型: ${hit.beatType}（全书位置 ${(hit.positionRatio * 100).toFixed(1)}%）`,
+            `类型: ${escapeTooltipHtml(hit.beatType)}（全书位置 ${(hit.positionRatio * 100).toFixed(1)}%）`,
             `加权强度: ${hit.weightedIntensity.toFixed(3)}（原始强度 × 闭环权重，>1 为高光）`,
             `原始强度: ${hit.rawIntensity.toFixed(3)}（该 beat 自身强度，0–1+）`,
             `闭环: ${hit.closureState === "closed" ? "已闭环疏解" : "开放延宕"}`,
@@ -334,7 +346,10 @@ export function SixDimRadarChart({ scores, labels }: SixDimRadarChartProps) {
           const arr = params as Array<{ value: number[]; name: string }>
           if (!Array.isArray(arr) || arr.length === 0) return ""
           const head = "六维评分（0–10 分，越高越好）"
-          return [head, ...dims.map((_key, i) => `${indicator[i].name}: ${values[i].toFixed(1)} / 10`)].join("<br/>")
+          return [
+            head,
+            ...dims.map((_key, i) => `${escapeTooltipHtml(indicator[i].name)}: ${values[i].toFixed(1)} / 10`),
+          ].join("<br/>")
         },
       },
       radar: {

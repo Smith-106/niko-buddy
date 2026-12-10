@@ -96,8 +96,59 @@ export const PROJECT_DRIFT_EXEMPT_OPS: ReadonlySet<StateOp> = new Set<StateOp>([
   "set",
   "project",
   "project-activate",
-  "pipeline-status",
 ])
+
+/**
+ * 归一化项目路径用于跨平台比较：
+ * 统一 `\\` -> `/`，剥离 `//?/`（及 `//?/UNC/`）前缀与尾随 `/`，
+ * Windows 盘符路径或 UNC 路径按大小写不敏感比较。
+ */
+function normalizeProjectPathForCompare(raw: string): string {
+  let normalized = raw.trim().replace(/\\/g, "/")
+  if (/^\/\/\?\/UNC\//i.test(normalized)) {
+    normalized = `//${normalized.slice(8)}`
+  } else if (normalized.startsWith("//?/")) {
+    normalized = normalized.slice(4)
+  }
+  while (
+    normalized.length > 1
+    && normalized.endsWith("/")
+    && !/^[a-zA-Z]:\/$/.test(normalized)
+  ) {
+    normalized = normalized.slice(0, -1)
+  }
+  if (/^[a-zA-Z]:(?:\/|$)/.test(normalized) || normalized.startsWith("//")) {
+    return normalized.toLowerCase()
+  }
+  return normalized
+}
+
+/** 判断两个项目路径是否指向同一项目（Windows 盘符与 UNC 路径大小写与斜杠不敏感）。 */
+export function areProjectPathsEqual(a: string, b: string): boolean {
+  const left = a.trim()
+  const right = b.trim()
+  if (!left || !right) return false
+  return normalizeProjectPathForCompare(left) === normalizeProjectPathForCompare(right)
+}
+
+/**
+ * 校验当前活跃项目路径是否相对 `expectedProjectPath` 发生漂移。
+ *
+ * 约定：若提供非空 `expectedProjectPath`，当未打开项目或路径归一化后不一致时，
+ * 统一返回 `${PROJECT_DRIFT_ERROR_PREFIX}${activeProjectPath ?? ""}` 哨兵错误。
+ */
+export function checkExpectedProjectDrift(
+  activeProjectPath: string | null | undefined,
+  expectedProjectPath: string | undefined,
+): string | null {
+  const expected = typeof expectedProjectPath === "string" ? expectedProjectPath.trim() : ""
+  if (!expected) return null
+  const active = typeof activeProjectPath === "string" ? activeProjectPath.trim() : ""
+  if (!active || !areProjectPathsEqual(active, expected)) {
+    return `${PROJECT_DRIFT_ERROR_PREFIX}${active}`
+  }
+  return null
+}
 
 export interface StateResponse {
   ok: boolean

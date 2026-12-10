@@ -225,6 +225,10 @@ pub struct SessionInfo {
     /// 已通过安全规范化校验的绑定路径缓存键（供热路径 O(1) 快速比对，不参与序列化）。
     #[serde(skip)]
     pub(crate) verified_bound_key: Option<String>,
+    /// 已通过 `paths_refer_to_same_project` 校验的前端路径拼写别名（如 Windows 斜杠/大小写变体），
+    /// 用于状态桥后续调用直接 O(1) 单往返命中；绑定切换或清除时失效，不参与序列化。
+    #[serde(skip)]
+    pub(crate) frontend_project_alias: Option<String>,
 }
 
 impl SessionInfo {
@@ -238,6 +242,7 @@ impl SessionInfo {
         self.bound_project_path = Some(trimmed.to_string());
         self.project_generation = self.project_generation.saturating_add(1);
         self.verified_bound_key = None;
+        self.frontend_project_alias = None;
         self.project_generation
     }
 
@@ -245,6 +250,7 @@ impl SessionInfo {
     pub fn clear_bound_project(&mut self) {
         self.bound_project_path = None;
         self.verified_bound_key = None;
+        self.frontend_project_alias = None;
     }
 }
 
@@ -385,6 +391,7 @@ impl SessionRegistry {
                 bound_project_path: None,
                 project_generation: 0,
                 verified_bound_key: None,
+                frontend_project_alias: None,
             },
         );
         id
@@ -620,6 +627,33 @@ impl SessionRegistry {
                 session.verified_bound_key = Some(path.to_string());
             }
         }
+    }
+
+    /// 缓存已通过 `paths_refer_to_same_project` 校验的前端激活路径拼写别名；
+    /// 仅当会话当前绑定路径仍等于 `bound` 时生效，防止跨项目切换串写。
+    pub(crate) fn cache_frontend_project_alias(&self, id: &str, bound: &str, alias: &str) {
+        let trimmed_alias = alias.trim();
+        if trimmed_alias.is_empty() {
+            return;
+        }
+        let mut guard = self.lock();
+        if let Some(session) = guard.entries.get_mut(id) {
+            if session.bound_project_path.as_deref() == Some(bound) {
+                if trimmed_alias == bound {
+                    session.frontend_project_alias = None;
+                } else {
+                    session.frontend_project_alias = Some(trimmed_alias.to_string());
+                }
+            }
+        }
+    }
+
+    /// 原子读取指定会话当前绑定的项目根路径及其已缓存的前端路径别名。
+    pub(crate) fn bound_project_and_alias_of(&self, id: &str) -> Option<(String, Option<String>)> {
+        let guard = self.lock();
+        let session = guard.entries.get(id)?;
+        let bound = session.bound_project_path.clone()?;
+        Some((bound, session.frontend_project_alias.clone()))
     }
 
     /// 清除指定会话的项目绑定。未知会话返回 `false`。
@@ -1301,5 +1335,55 @@ mod tests {
             }
         );
         assert_eq!(reg.scope_of(&idle_other), None);
+    }
+
+    #[test]
+    fn frontend_project_alias_caches_and_invalidates_on_rebind_or_clear() {
+        let reg = SessionRegistry::new();
+        let sid = reg.create(SessionScope::Project);
+        assert_eq!(reg.bound_project_and_alias_of(&sid), None);
+
+        reg.bind_project(&sid, r"C:\Work\BookA");
+        assert_eq!(
+            reg.bound_project_and_alias_of(&sid),
+            Some((r"C:\Work\BookA".to_string(), None))
+        );
+
+        // 绑定路径不匹配时必须忽略，防止过期在途请求污染新项目绑定。
+        reg.cache_frontend_project_alias(&sid, r"C:\Work\StaleBook", "C:/Work/StaleBook");
+        assert_eq!(
+            reg.bound_project_and_alias_of(&sid),
+            Some((r"C:\Work\BookA".to_string(), None))
+        );
+
+        // 匹配当前绑定路径时写入前端拼写别名，且不参与序列化。
+        reg.cache_frontend_project_alias(&sid, r"C:\Work\BookA", "C:/Work/BookA");
+        assert_eq!(
+            reg.bound_project_and_alias_of(&sid),
+            Some((
+                r"C:\Work\BookA".to_string(),
+                Some("C:/Work/BookA".to_string()),
+            ))
+        );
+        let info = reg.list().into_iter().find(|s| s.id == sid).unwrap();
+        let serialized = serde_json::to_value(&info).unwrap();
+        assert!(serialized.get("frontend_project_alias").is_none());
+
+        // 切换到其他项目后别名自动失效。
+        reg.bind_project(&sid, r"C:\Work\BookB");
+        assert_eq!(
+            reg.bound_project_and_alias_of(&sid),
+            Some((r"C:\Work\BookB".to_string(), None))
+        );
+
+        // 再次缓存后调用 clear_bound_project 必须同步清空别名。
+        reg.cache_frontend_project_alias(&sid, r"C:\Work\BookB", "c:/work/bookb");
+        assert!(reg.clear_bound_project(&sid));
+        assert_eq!(reg.bound_project_and_alias_of(&sid), None);
+        reg.bind_project(&sid, r"C:\Work\BookB");
+        assert_eq!(
+            reg.bound_project_and_alias_of(&sid),
+            Some((r"C:\Work\BookB".to_string(), None))
+        );
     }
 }

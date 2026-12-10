@@ -132,6 +132,12 @@ export async function runWithConcurrency<T, R>(
 
 type CachedOutcome<T> = { ok: true; value: T } | { ok: false; error: unknown }
 
+const INVALID_UTF8_ERROR_RE = /INVALID_UTF8|invalid\s+utf-?8/i
+
+function isInvalidUtf8Error(error: unknown): boolean {
+  return INVALID_UTF8_ERROR_RE.test(toErrorMessage(error))
+}
+
 /** 单次 buildContextPack 请求级共享读缓存：消除同次 build 内重复 readFile / listDirectory IPC。 */
 export interface BuildReadCache {
   readFile: (path: string, opts?: { exactUtf8?: boolean }) => Promise<string>
@@ -162,8 +168,9 @@ export function createBuildReadCache(): BuildReadCache {
       const exactPending = filePromises.get(exactKey)
       if (exactPending) {
         const outcome = await exactPending
-        if (!outcome.ok) throw outcome.error
-        return outcome.value
+        if (outcome.ok) return outcome.value
+        // 严格 UTF-8 校验失败不应阻断常规 lossy 读取，回退走 rawKey 路径
+        if (!isInvalidUtf8Error(outcome.error)) throw outcome.error
       }
     } else if (!filePromises.has(exactKey)) {
       const rawPending = filePromises.get(rawKey)

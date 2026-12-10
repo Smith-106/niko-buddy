@@ -64,18 +64,27 @@ export function sanitizeJournalTtlMs(raw: unknown): number | undefined {
   return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : undefined
 }
 
-const DRAFT_CHAPTER_SUFFIXES = ["-去ai味稿.md", ".draft.md", ".tmp"] as const
+/**
+ * 草稿文件名后缀（大小写不敏感；单一真源，供 `chapter-utils` 等模块复导出）。
+ *
+ * 草稿与正式章节同目录存放，文件名里带正文章号（如 `chapter-001-去AI味稿.md`），
+ * 命名与过滤共用此处常量，避免多处字面量各自漂移。
+ */
+export const DRAFT_FILENAME_SUFFIXES = ["-去AI味稿.md", ".draft.md", ".tmp"] as const
+
+/** 草稿文件的主后缀（新草稿命名用，与过滤口径同源）。 */
+export const DRAFT_FILENAME_SUFFIX = DRAFT_FILENAME_SUFFIXES[0]
 
 /**
- * 是否为草稿文件（不参与章节索引、排序与导出，口径与 chapter-utils 一致）。
+ * 是否为草稿文件（不参与章节索引、排序与导出）。
  */
 export function isDraftChapterFile(name: string): boolean {
   const lower = name.toLowerCase()
-  return DRAFT_CHAPTER_SUFFIXES.some((suffix) => lower.endsWith(suffix))
+  return DRAFT_FILENAME_SUFFIXES.some((suffix) => lower.endsWith(suffix.toLowerCase()))
 }
 
 /**
- * 判定 frontmatter 是否标记为定稿章节（口径与 chapter-meta 一致）。
+ * 判定 frontmatter 是否标记为定稿章节（单一真源，供 `chapter-meta` 等模块复导出）。
  */
 export function isFinalChapter(frontmatter: Record<string, unknown>): boolean {
   return frontmatter.chapter_status === "final"

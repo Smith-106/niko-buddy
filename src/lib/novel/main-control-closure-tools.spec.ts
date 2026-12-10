@@ -4,6 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ToolRegistry } from "@/lib/agent/registry"
+import { runLifecycleFlushes } from "@/lib/lifecycle-flush"
 import { resetApprovedToolCalls } from "@/lib/agent/tool-executor"
 import type { AgentRunCallbacks, AgentRunRecord, AgentMessage } from "@/lib/agent/types"
 import type { LlmConfig } from "@/stores/wiki-store"
@@ -28,6 +29,8 @@ import type {
   QualityReviewGateInput,
 } from "@/lib/mcp/draft-record-review-tool"
 import type { WorkflowSettleArcResult } from "@/lib/mcp/workflow-settle-arc-tool"
+import { createRunEventLedger } from "./run-event-ledger"
+import * as runEventLedgerStore from "./run-event-ledger-store"
 import type { ChapterDraft } from "./lifecycle-types"
 
 const llmMocks = vi.hoisted(() => ({
@@ -696,5 +699,52 @@ describe("main-control.ts enableClosureTools opt-in 接线", () => {
     expect(approve.ok).toBe(true)
     expect(approve.approved).toBe(true)
     expect(runWorkflowSettleArc).toHaveBeenCalledTimes(1)
+  })
+
+  it("REV-032: 闭环工具遥测通过 lifecycle-flush 注册，runLifecycleFlushes 会等待后台写盘完成", async () => {
+    let resolveAppend!: () => void
+    let appendFinished = false
+    const appendSpy = vi
+      .spyOn(runEventLedgerStore, "appendRunEventsToStore")
+      .mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => {
+          resolveAppend = resolve
+        })
+        appendFinished = true
+        return createRunEventLedger()
+      })
+
+    try {
+      const settleTool = createMainControlClosureTools(TEST_PROJECT, {
+        runWorkflowSettleArc: vi.fn(async () => ({
+          projectPath: TEST_PROJECT,
+          chapterNumber: 12,
+          arcSummaryWritten: true,
+          volumeSummaryWritten: false,
+          bookFinalized: false,
+          updatedStatus: { currentArc: 2 },
+        })) as never,
+      })[0]
+
+      await settleTool.execute({ chapterNumber: 12, arcReview: true })
+      expect(appendSpy).toHaveBeenCalledTimes(1)
+      expect(appendFinished).toBe(false)
+
+      let flushed = false
+      const flushPromise = runLifecycleFlushes().then((res) => {
+        flushed = true
+        return res
+      })
+      await Promise.resolve()
+      expect(flushed).toBe(false)
+
+      resolveAppend()
+      const flushResult = await flushPromise
+      expect(appendFinished).toBe(true)
+      expect(flushResult.total).toBeGreaterThanOrEqual(1)
+      expect(flushResult.failed).toBe(0)
+    } finally {
+      appendSpy.mockRestore()
+    }
   })
 })

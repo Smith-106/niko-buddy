@@ -247,6 +247,8 @@ fn cleanup_on_exit(app: &tauri::AppHandle) {
     if let Some(scheduler) = app.try_state::<commands::sync_scheduler::SyncSchedulerState>() {
         scheduler.stop_sync();
     }
+    // 应用退出前同步刷盘后台审计队列，确保排队中的 Allowed 审计记录在进程终止前落盘。
+    crate::agent_gate::flush_gate_audit();
 }
 
 #[cfg(windows)]

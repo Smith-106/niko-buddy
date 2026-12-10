@@ -24,6 +24,7 @@ import type {
   QualityReviewGateInput,
 } from "@/lib/mcp/draft-record-review-tool"
 import type { WorkflowSettleArcResult } from "@/lib/mcp/workflow-settle-arc-tool"
+import { registerLifecycleFlush } from "@/lib/lifecycle-flush"
 import {
   arePathsEqual,
   hasUnsafeEncodedPathTokens,
@@ -735,6 +736,8 @@ const enqueueClosureRunEventPersist: typeof appendRunEventsToStore = (
 export function flushClosureTelemetry(): Promise<void> {
   return closureTelemetryTail
 }
+
+registerLifecycleFlush("novel:closure-telemetry", () => flushClosureTelemetry())
 
 async function emitClosureTelemetry(
   projectPath: string,

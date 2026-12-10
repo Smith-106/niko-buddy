@@ -92,6 +92,8 @@ export interface PipelineTaskSnapshot {
   taskId: string
   /** 任务种类（additive：老调用方不看这个字段也能工作）。 */
   kind?: PipelineTaskKind
+  /** 任务创建时绑定的项目路径（用于 `pipeline-status` 跨项目隔离校验）。 */
+  projectPath?: string
   status: PipelineTaskStatus
   /** 当前阶段。来自管线自己的 checkpoint stage，不另造阶段名。 */
   stage: string
@@ -121,6 +123,8 @@ export interface PipelineTaskSnapshot {
 }
 
 interface PipelineTaskRecord {
+  /** 任务所属项目路径（用于 `pipeline-status` 跨项目隔离校验）。 */
+  projectPath?: string
   snapshot: PipelineTaskSnapshot
 }
 
@@ -134,11 +138,24 @@ function registerTask(
   kind: PipelineTaskKind,
   stage: string,
   runner: (record: PipelineTaskRecord) => Promise<Partial<PipelineTaskSnapshot>>,
+  projectPath?: string,
 ): { taskId: string; stage: string } {
   const taskId = nextTaskId()
   const startedAt = Date.now()
+  const resolvedProjectPath =
+    (typeof projectPath === "string" && projectPath.trim())
+    || (getWikiStorePort().getState().project?.path ?? "").trim()
+    || undefined
   const record: PipelineTaskRecord = {
-    snapshot: { taskId, kind, status: "running", stage, startedAt },
+    ...(resolvedProjectPath ? { projectPath: resolvedProjectPath } : {}),
+    snapshot: {
+      taskId,
+      kind,
+      ...(resolvedProjectPath ? { projectPath: resolvedProjectPath } : {}),
+      status: "running",
+      stage,
+      startedAt,
+    },
   }
   tasks.set(taskId, record)
   pruneIfNeeded()
@@ -350,7 +367,7 @@ export function startPipelineTask(
       partial: result.partial === true,
     }, adoptionGate)
     return { ...base, adoptionGate, artifactPath: draft.path }
-  })
+  }, projectPath)
 
   return { ok: true, taskId, stage }
 }
@@ -485,7 +502,7 @@ export function startDirectorAdvanceTask(
       throw new PipelineTaskError("阶段门未通过，请在应用内查看原因。")
     }
     return progress
-  })
+  }, projectPath)
 
   return { ok: true, taskId, stage }
 }
@@ -528,7 +545,7 @@ export function startOutlineGenerationTask(
       : await generateOutlineFile(projectPath, llmConfig, prompt, new AbortController().signal)
     await refreshProjectState(projectPath)
     return { artifactPath: generated.outlinePath, contentChars: generated.content.length }
-  })
+  }, projectPath)
 
   return { ok: true, taskId, stage }
 }
@@ -546,9 +563,14 @@ export interface OutlineGenerationTaskParams {
 
 /** 查任务快照。未知 id 返回 `null`（调用方据此报"未知 taskId"，不猜）。 */
 export function getPipelineTask(taskId: string): PipelineTaskSnapshot | null {
-  const snapshot = tasks.get(taskId)?.snapshot
-  if (!snapshot) return null
-  return { ...snapshot, durationMs: Math.max(0, (snapshot.finishedAt ?? Date.now()) - snapshot.startedAt) }
+  const record = tasks.get(taskId)
+  if (!record) return null
+  const { snapshot, projectPath } = record
+  return {
+    ...snapshot,
+    ...(projectPath && !snapshot.projectPath ? { projectPath } : {}),
+    durationMs: Math.max(0, (snapshot.finishedAt ?? Date.now()) - snapshot.startedAt),
+  }
 }
 
 /** 清空登记表（测试用）。 */

@@ -1,5 +1,6 @@
 import yaml from "js-yaml"
 import { parseFrontmatter } from "@/lib/frontmatter"
+import { isFinalChapter } from "./config-invariants"
 
 export type ChapterStatus = "outline" | "draft" | "revised" | "final" | "archived"
 export type OutlineType = "chapter-outline" | "volume-outline" | "story-outline"
@@ -48,9 +49,7 @@ export function isOutlinePage(frontmatter: Record<string, unknown>): boolean {
   return frontmatter.type === "outline" || typeof frontmatter.outline_type === "string"
 }
 
-export function isFinalChapter(frontmatter: Record<string, unknown>): boolean {
-  return normalizeChapterStatus(frontmatter.chapter_status) === "final"
-}
+export { isFinalChapter }
 
 export function updateChapterStatus(content: string, status: ChapterStatus): string {
   const { frontmatter, body } = parseFrontmatter(content)

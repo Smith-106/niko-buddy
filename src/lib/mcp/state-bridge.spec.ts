@@ -3345,12 +3345,12 @@ describe("W6 split coverage — state-bridge-rules planning snapshot", () => {
     })
     expect(loadStatus).not.toHaveBeenCalled()
 
-    // 3. 当前未打开项目：拒绝执行
+    // 3. 当前未打开项目：统一返回漂移哨兵拒绝执行（REV-023）
     const emptyRes = await handleStateRequest(
       request({ op: "project-state", expectedProjectPath: "/proj-stale" }),
       deps({ readProjectPath: () => "   ", loadStatus }),
     )
-    expect(emptyRes).toEqual({ ok: false, error: "当前未打开项目" })
+    expect(emptyRes).toEqual({ ok: false, error: "__MCP_BRIDGE_PROJECT_DRIFT__:" })
     expect(loadStatus).not.toHaveBeenCalled()
 
     // 4. 豁免 op（schema / project）不被 expectedProjectPath 拦截
@@ -3364,5 +3364,82 @@ describe("W6 split coverage — state-bridge-rules planning snapshot", () => {
       base,
     )
     expect(projectRes).toEqual({ ok: true, value: { projectPath: "/proj-active" } })
+  })
+
+  it("REV-023: expectedProjectPath 兼容 Windows 大小写、斜杠、尾随斜杠与 //?/ 前缀", async () => {
+    const loadStatus = vi.fn(async () => ({ phase: "writing" }))
+    const winDeps = deps({
+      readProjectPath: () => "C:\\Users\\Niko\\BookOne\\",
+      loadStatus,
+    })
+
+    const res1 = await handleStateRequest(
+      request({ op: "project-state", expectedProjectPath: "c:/users/niko/bookone" }),
+      winDeps,
+    )
+    expect(res1.ok).toBe(true)
+
+    const res2 = await handleStateRequest(
+      request({ op: "project-state", expectedProjectPath: "//?/C:/Users/Niko/BookOne/" }),
+      winDeps,
+    )
+    expect(res2.ok).toBe(true)
+
+    const res3 = await handleStateRequest(
+      request({ op: "project-state", expectedProjectPath: "\\\\?\\c:\\users\\niko\\bookone" }),
+      winDeps,
+    )
+    expect(res3.ok).toBe(true)
+    expect(loadStatus).toHaveBeenCalledTimes(3)
+  })
+
+  it("REV-022: pipeline-status 不再豁免项目漂移校验，且拒绝跨项目任务查询", async () => {
+    const taskSnapshot = {
+      taskId: "ptask_cross",
+      kind: "chapter" as const,
+      projectPath: "C:\\Books\\ProjectA\\",
+      status: "running" as const,
+      stage: "drafting",
+      startedAt: 1,
+    }
+
+    // 1. expectedProjectPath 漂移时直接以漂移哨兵拦截，不读任务表
+    const readPipeline = vi.fn(() => taskSnapshot)
+    const driftRes = await handleStateRequest(
+      request({
+        op: "pipeline-status",
+        params: { taskId: "ptask_cross" },
+        expectedProjectPath: "C:/Books/ProjectA",
+      }),
+      deps({ readProjectPath: () => "C:/Books/ProjectB", readPipeline }),
+    )
+    expect(driftRes).toEqual({
+      ok: false,
+      error: "__MCP_BRIDGE_PROJECT_DRIFT__:C:/Books/ProjectB",
+    })
+    expect(readPipeline).not.toHaveBeenCalled()
+
+    // 2. 活跃项目已切换至 ProjectB 且调用方期望也是 ProjectB，但任务属于 ProjectA → 拒绝跨项目查询
+    const crossRes = await handleStateRequest(
+      request({
+        op: "pipeline-status",
+        params: { taskId: "ptask_cross" },
+        expectedProjectPath: "C:/Books/ProjectB",
+      }),
+      deps({ readProjectPath: () => "C:/Books/ProjectB", readPipeline }),
+    )
+    expect(crossRes.ok).toBe(false)
+    expect(crossRes.error).toContain("拒绝跨项目查询")
+
+    // 3. Windows 路径大小写/斜杠等价的同项目查询放行
+    const sameRes = await handleStateRequest(
+      request({
+        op: "pipeline-status",
+        params: { taskId: "ptask_cross" },
+        expectedProjectPath: "//?/c:/books/projecta",
+      }),
+      deps({ readProjectPath: () => "c:/books/projecta", readPipeline }),
+    )
+    expect(sameRes).toEqual({ ok: true, value: taskSnapshot })
   })
 })

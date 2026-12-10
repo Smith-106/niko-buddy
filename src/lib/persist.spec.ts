@@ -38,6 +38,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 
 import {
   __resetPersistCachesForTest,
+  clearPersistCaches,
   loadChatHistory,
   saveChatHistory,
   loadReviewItems,
@@ -424,5 +425,43 @@ describe("persist — full-coverage extensions", () => {
     expect(fsState.writeFileAtomic).toHaveBeenCalledTimes(13)
     const loaded = await loadChatHistory(projectPath)
     expect(loaded.messages).toHaveLength(12)
+  })
+
+  it("REV-030: clearPersistCaches 支持按项目或全量清理目录与聊天指纹缓存", async () => {
+    const projectB = "E:\\NovelB"
+    await saveChatHistory(projectPath, [baseConversation], baseMessages, 20)
+    await saveChatHistory(projectB, [baseConversation], baseMessages, 20)
+    fsState.createDirectory.mockClear()
+    fsState.writeFileAtomic.mockClear()
+
+    // 仅清理 projectPath：projectB 保持命中缓存跳过写入，projectPath 重新建目录并落盘
+    clearPersistCaches(projectPath)
+    await saveChatHistory(projectB, [baseConversation], baseMessages, 20)
+    expect(fsState.createDirectory).not.toHaveBeenCalled()
+    expect(fsState.writeFileAtomic).not.toHaveBeenCalled()
+
+    await saveChatHistory(projectPath, [baseConversation], baseMessages, 20)
+    expect(fsState.createDirectory).toHaveBeenCalledTimes(2)
+    expect(fsState.writeFileAtomic).toHaveBeenCalledTimes(2)
+
+    // 不传参清空全部项目缓存
+    fsState.createDirectory.mockClear()
+    fsState.writeFileAtomic.mockClear()
+    clearPersistCaches()
+    await saveChatHistory(projectB, [baseConversation], baseMessages, 20)
+    expect(fsState.createDirectory).toHaveBeenCalledTimes(2)
+    expect(fsState.writeFileAtomic).toHaveBeenCalledTimes(2)
+  })
+
+  it("REV-030: loadChatHistory 成功从磁盘加载后清理该项目指纹缓存，外部编辑后下次保存不被跳过", async () => {
+    await saveChatHistory(projectPath, [baseConversation], baseMessages, 20)
+    fsState.writeFileAtomic.mockClear()
+
+    // 模拟外部恢复/修改磁盘文件后重新加载
+    await loadChatHistory(projectPath)
+
+    // 下次保存即使内容与加载前缓存一致，也必须重新落盘
+    await saveChatHistory(projectPath, [baseConversation], baseMessages, 20)
+    expect(fsState.writeFileAtomic).toHaveBeenCalledTimes(2)
   })
 })

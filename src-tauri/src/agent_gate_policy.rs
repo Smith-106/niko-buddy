@@ -718,16 +718,34 @@ fn write_audit_payload_sync(root: &Path, payload: &str) {
         return;
     }
     let dir = audit_dir_path(root);
-    if std::fs::create_dir_all(&dir).is_err() {
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        log::error!(
+            "[agent_gate] failed to create audit dir {}: {e}",
+            dir.display()
+        );
         return;
     }
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
+    let audit_file = join_rel(root, GATE_AUDIT_FILE);
+    let mut f = match std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(join_rel(root, GATE_AUDIT_FILE))
+        .open(&audit_file)
     {
-        let _ = f.write_all(payload.as_bytes());
+        Ok(f) => f,
+        Err(e) => {
+            log::error!(
+                "[agent_gate] failed to open audit file {}: {e}",
+                audit_file.display()
+            );
+            return;
+        }
+    };
+    if let Err(e) = f.write_all(payload.as_bytes()) {
+        log::error!(
+            "[agent_gate] failed to write audit file {}: {e}",
+            audit_file.display()
+        );
     }
 }
 
@@ -811,7 +829,27 @@ pub(crate) fn append_audit(root: Option<&Path>, rec: &GateAuditRecord) {
     append_audit_batch(root, std::slice::from_ref(rec));
 }
 
+fn should_use_async_audit_writer(recs: &[GateAuditRecord]) -> bool {
+    recs.iter().all(|rec| {
+        rec.decision == Decision::Allowed
+            && !is_destructive_op(&rec.op)
+            && !rec.op.eq_ignore_ascii_case("rollbackDeleteFile")
+    })
+}
+
 pub(crate) fn append_audit_batch(root: Option<&Path>, recs: &[GateAuditRecord]) {
+    #[cfg(test)]
+    let auto_flush = TEST_AUTO_FLUSH_ALLOWED_AUDIT.load(Ordering::SeqCst);
+    #[cfg(not(test))]
+    let auto_flush = false;
+    append_audit_batch_with_auto_flush(root, recs, auto_flush);
+}
+
+fn append_audit_batch_with_auto_flush(
+    root: Option<&Path>,
+    recs: &[GateAuditRecord],
+    #[cfg_attr(not(test), allow(unused_variables))] auto_flush_async: bool,
+) {
     if recs.is_empty() {
         return;
     }
@@ -827,9 +865,8 @@ pub(crate) fn append_audit_batch(root: Option<&Path>, recs: &[GateAuditRecord]) 
         return;
     }
 
-    // 普通 Allowed 走有界后台批量写线程；Denied / RequireConfirm / ResumeAfterHalt 必须同步直写。
-    let all_allowed = recs.iter().all(|rec| rec.decision == Decision::Allowed);
-    if all_allowed {
+    // 仅非破坏性 Allowed 走有界后台批量写线程；破坏性 Allowed（含 rollbackDeleteFile）与 Denied / RequireConfirm / ResumeAfterHalt 必须同步直写。
+    if should_use_async_audit_writer(recs) {
         if let Some(tx) = audit_writer_tx() {
             match tx.try_send(AuditWriterCmd::Append {
                 root: root.to_path_buf(),
@@ -837,7 +874,7 @@ pub(crate) fn append_audit_batch(root: Option<&Path>, recs: &[GateAuditRecord]) 
             }) {
                 Ok(()) => {
                     #[cfg(test)]
-                    if TEST_AUTO_FLUSH_ALLOWED_AUDIT.load(Ordering::SeqCst) {
+                    if auto_flush_async {
                         flush_audit_writer();
                     }
                     return;
@@ -961,7 +998,6 @@ pub(crate) fn effective_decision(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(windows)]
     use super::*;
 
     #[cfg(windows)]
@@ -1196,6 +1232,67 @@ mod tests {
             assert_eq!(check_symlink_or_reparse_point(&junction).unwrap(), true);
             let _ = std::fs::remove_dir(&junction);
         }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn destructive_allowed_audit_writes_synchronously_without_flush() {
+        let make_rec = |op: &str, decision: Decision| GateAuditRecord {
+            ts: now_ms(),
+            op: op.to_string(),
+            target: ".novel/cache/tmp.md".to_string(),
+            class: RebuildClass::DerivedRebuildable,
+            hit_criteria: vec![],
+            decision,
+            actor: GateActor::Agent,
+        };
+
+        let non_destructive = make_rec("writeFile", Decision::Allowed);
+        let destructive_delete = make_rec("deleteFile", Decision::Allowed);
+        let rollback_delete = make_rec("rollbackDeleteFile", Decision::Allowed);
+        let denied = make_rec("writeFile", Decision::Denied);
+
+        assert!(should_use_async_audit_writer(std::slice::from_ref(
+            &non_destructive
+        )));
+        assert!(!should_use_async_audit_writer(std::slice::from_ref(
+            &destructive_delete
+        )));
+        assert!(!should_use_async_audit_writer(std::slice::from_ref(
+            &rollback_delete
+        )));
+        assert!(!should_use_async_audit_writer(&[
+            non_destructive.clone(),
+            destructive_delete.clone(),
+        ]));
+        assert!(!should_use_async_audit_writer(std::slice::from_ref(
+            &denied
+        )));
+
+        let base =
+            std::env::temp_dir().join(format!("niko-rev021-sync-audit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+
+        // 关闭后台自动刷盘且不调用 flush_audit_writer：破坏性 Allowed 与 rollbackDeleteFile 必须已同步落盘。
+        append_audit_batch_with_auto_flush(
+            Some(&base),
+            &[destructive_delete, rollback_delete],
+            false,
+        );
+
+        let audit_path = join_rel(&base, GATE_AUDIT_FILE);
+        let raw = std::fs::read_to_string(&audit_path)
+            .expect("destructive Allowed records must be written synchronously without flush");
+        let lines: Vec<&str> = raw.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("\"op\":\"deleteFile\""));
+        assert!(lines[1].contains("\"op\":\"rollbackDeleteFile\""));
+
+        // 不可写根路径（普通文件充当 root）下 write_audit_payload_sync 应记录错误而非 panic。
+        let file_as_root = base.join("not_a_dir");
+        std::fs::write(&file_as_root, "blocker").unwrap();
+        write_audit_payload_sync(&file_as_root, "{\"test\":true}\n");
 
         let _ = std::fs::remove_dir_all(&base);
     }

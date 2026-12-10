@@ -113,4 +113,84 @@ describe("state-bridge-bootstrap", () => {
       error: null,
     })
   })
+
+  it("REV-023: bootstrap 对 Windows 斜杠/大小写与 //?/ 前缀视作同项目并放行", async () => {
+    registerNovelHostPorts({
+      wikiStore: {
+        getState: () => ({ project: { path: "D:\\Books\\Current\\" } }),
+        setState: vi.fn(),
+      } as never,
+    })
+    mocks.handleStateRequest.mockResolvedValueOnce({ ok: true, value: { chapters: [] } })
+
+    await installStateBridge()
+    await listener!({
+      payload: {
+        id: "req-win-norm",
+        op: "chapter-list",
+        expectedProjectPath: "//?/d:/books/current",
+      },
+    })
+
+    expect(mocks.handleStateRequest).toHaveBeenCalledTimes(1)
+    expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
+      id: "req-win-norm",
+      ok: true,
+      value: { chapters: [] },
+      error: null,
+    })
+  })
+
+  it("REV-023: 未打开项目时 bootstrap 返回统一漂移哨兵 __MCP_BRIDGE_PROJECT_DRIFT__:", async () => {
+    registerNovelHostPorts({
+      wikiStore: {
+        getState: () => ({ project: null }),
+        setState: vi.fn(),
+      } as never,
+    })
+
+    await installStateBridge()
+    await listener!({
+      payload: {
+        id: "req-no-proj",
+        op: "chapter-list",
+        expectedProjectPath: "D:/BookExpected",
+      },
+    })
+
+    expect(mocks.handleStateRequest).not.toHaveBeenCalled()
+    expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
+      id: "req-no-proj",
+      ok: false,
+      value: null,
+      error: "__MCP_BRIDGE_PROJECT_DRIFT__:",
+    })
+  })
+
+  it("REV-022: pipeline-status 在 bootstrap 阶段即受 expectedProjectPath 漂移拦截", async () => {
+    registerNovelHostPorts({
+      wikiStore: {
+        getState: () => ({ project: { path: "D:/BookB" } }),
+        setState: vi.fn(),
+      } as never,
+    })
+
+    await installStateBridge()
+    await listener!({
+      payload: {
+        id: "req-pipe-drift",
+        op: "pipeline-status",
+        params: { taskId: "ptask_1" },
+        expectedProjectPath: "D:/BookA",
+      },
+    })
+
+    expect(mocks.handleStateRequest).not.toHaveBeenCalled()
+    expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
+      id: "req-pipe-drift",
+      ok: false,
+      value: null,
+      error: "__MCP_BRIDGE_PROJECT_DRIFT__:D:/BookB",
+    })
+  })
 })

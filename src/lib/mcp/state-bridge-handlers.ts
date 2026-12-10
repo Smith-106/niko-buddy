@@ -37,6 +37,7 @@ import {
   DRAFT_ID_PATTERN,
   MAX_CHAPTER_LIMIT,
   MAX_MECHANICAL_GATE_TEXT_CHARS,
+  areProjectPathsEqual,
   type StateBridgeDeps,
   type StateRequestPayload,
   type StateResponse,
@@ -272,6 +273,27 @@ async function handlePipelineAndDirectorOp(
       const snapshot = deps.readPipeline(taskId)
       if (!snapshot) {
         return { ok: false, error: `未知 taskId: ${taskId}（任务不存在或已被清理）` }
+      }
+      const taskProjectPath =
+        typeof snapshot === "object"
+        && snapshot !== null
+        && typeof (snapshot as { projectPath?: unknown }).projectPath === "string"
+          ? (snapshot as { projectPath: string }).projectPath.trim()
+          : ""
+      if (taskProjectPath) {
+        const expectedProjectPath =
+          typeof payload.expectedProjectPath === "string" ? payload.expectedProjectPath.trim() : ""
+        const activeProjectPath = (deps.readProjectPath() ?? "").trim()
+        if (
+          !activeProjectPath
+          || !areProjectPathsEqual(taskProjectPath, activeProjectPath)
+          || (expectedProjectPath && !areProjectPathsEqual(taskProjectPath, expectedProjectPath))
+        ) {
+          return {
+            ok: false,
+            error: `任务 ${taskId} 属于其他项目，拒绝跨项目查询`,
+          }
+        }
       }
       return { ok: true, value: snapshot }
     }

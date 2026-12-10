@@ -44,6 +44,7 @@ import {
   PROJECT_DRIFT_EXEMPT_OPS,
   RULES_SECTIONS,
   STATE_REQUEST_EVENT,
+  checkExpectedProjectDrift,
   type RulesSection,
   type StateBridgeDeps,
   type StateOp,
@@ -60,6 +61,7 @@ export {
   PROJECT_DRIFT_EXEMPT_OPS,
   RULES_SECTIONS,
   STATE_REQUEST_EVENT,
+  checkExpectedProjectDrift,
   selectChapter,
   type RulesSection,
   type StateBridgeDeps,
@@ -113,15 +115,19 @@ export async function handleStateRequest(
     if (!payload || typeof payload.id !== "string" || payload.id.length === 0) {
       return { ok: false, error: "请求缺少 id" }
     }
+    if (payload.op === "project") {
+      const projectPath = (deps.readProjectPath() ?? "").trim()
+      if (!projectPath) {
+        return { ok: false, error: "未打开项目：请先在应用中打开一个项目" }
+      }
+      return { ok: true, value: { projectPath } }
+    }
     const expectedProjectPath =
       typeof payload.expectedProjectPath === "string" ? payload.expectedProjectPath.trim() : ""
     if (expectedProjectPath.length > 0 && !PROJECT_DRIFT_EXEMPT_OPS.has(payload.op)) {
-      const activeProjectPath = (deps.readProjectPath() ?? "").trim()
-      if (!activeProjectPath) {
-        return { ok: false, error: "当前未打开项目" }
-      }
-      if (activeProjectPath !== expectedProjectPath) {
-        return { ok: false, error: `${PROJECT_DRIFT_ERROR_PREFIX}${activeProjectPath}` }
+      const driftError = checkExpectedProjectDrift(deps.readProjectPath(), expectedProjectPath)
+      if (driftError) {
+        return { ok: false, error: driftError }
       }
     }
     return await dispatchStateRequest(payload, deps, defaultDeps.listDrafts!)

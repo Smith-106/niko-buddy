@@ -177,6 +177,38 @@ pub(crate) fn require_non_empty_string_field<'a>(
 
 /// 待决请求表：`id → oneshot 发送端`。
 ///
+/// 状态桥待决请求表上限，防止慢前端或并发突发导致内存无限增长。
+const MAX_PENDING_BRIDGE_REQUESTS: usize = 128;
+
+/// RAII 守卫：当 `request_with` Future 在挂起期间被取消/丢弃时立即清理待决槽位。
+struct PendingBridgeWaiterGuard<'a> {
+    bridge: &'a StateBridgeState,
+    id: String,
+    armed: bool,
+}
+
+impl<'a> PendingBridgeWaiterGuard<'a> {
+    fn new(bridge: &'a StateBridgeState, id: String) -> Self {
+        Self {
+            bridge,
+            id,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PendingBridgeWaiterGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.bridge.forget(&self.id);
+        }
+    }
+}
+
 /// 内部用 `Arc` 包裹：`ToolContext` 需要把桥句柄带进每个工具，克隆必须是
 /// **共享同一张表**而不是复制一张——否则工具 resolve 的是另一份表，响应永远
 /// 落不到等待者手里。
@@ -229,18 +261,24 @@ impl StateBridgeState {
         F: FnOnce(StateRequestPayload) -> Result<(), String>,
     {
         let id = uuid::Uuid::new_v4().to_string();
+        let op = query.op.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
             let mut guard = match self.pending.lock() {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
+            if guard.len() >= MAX_PENDING_BRIDGE_REQUESTS {
+                return Err(format!(
+                    "状态桥待决请求已满（上限 {MAX_PENDING_BRIDGE_REQUESTS}，op={op}），拒绝新请求"
+                ));
+            }
             guard.insert(id.clone(), tx);
         }
+        let mut waiter_guard = PendingBridgeWaiterGuard::new(self, id.clone());
 
-        let op = query.op.clone();
         if let Err(emit_err) = emit(StateRequestPayload {
-            id: id.clone(),
+            id,
             op: query.op,
             key: query.key,
             path: query.path,
@@ -250,26 +288,25 @@ impl StateBridgeState {
             params: query.params,
             expected_project_path: query.expected_project_path,
         }) {
-            self.forget(&id);
             return Err(format!("状态桥事件发送失败（op={op}）：{emit_err}"));
         }
 
         let timeout = self.timeout();
         match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(outcome)) => outcome.into_result(),
+            Ok(Ok(outcome)) => {
+                // resolve() 已移除待决条目，解除 RAII 守卫避免冗余加锁。
+                waiter_guard.disarm();
+                outcome.into_result()
+            }
             Ok(Err(_)) => {
-                // 发送端被 drop：通常是超时清理后前端才回传，或状态桥被重建。
-                self.forget(&id);
+                // 发送端被 drop：由 waiter_guard 在退出时兜底清理 pending。
                 Err(format!("状态桥请求被丢弃（op={op}）"))
             }
-            Err(_) => {
-                self.forget(&id);
-                Err(format!(
-                    "状态桥超时（{}s，op={op}）：前端未响应。常见原因：应用刚启动主线程繁忙、\
-                     前端未挂载，或状态桥监听器未安装（非 Tauri 环境）",
-                    timeout.as_secs()
-                ))
-            }
+            Err(_) => Err(format!(
+                "状态桥超时（{}s，op={op}）：前端未响应。常见原因：应用刚启动主线程繁忙、\
+                 前端未挂载，或状态桥监听器未安装（非 Tauri 环境）",
+                timeout.as_secs()
+            )),
         }
     }
 
@@ -532,5 +569,79 @@ mod tests {
                 .expect("valid string field"),
             "/proj/a"
         );
+    }
+
+    #[tokio::test]
+    async fn dropped_in_flight_request_cleans_up_pending_and_enforces_capacity_cap() {
+        let bridge = StateBridgeState::with_timeout(Duration::from_secs(30));
+
+        // 1. 单个在途请求被取消（Future drop）后必须立刻释放 pending 槽位。
+        let emitted = Arc::new(tokio::sync::Notify::new());
+        let emitted_tx = Arc::clone(&emitted);
+        {
+            let mut fut = Box::pin(bridge.request_with(
+                move |_| {
+                    emitted_tx.notify_one();
+                    Ok(())
+                },
+                StateQuery::with_key("get", "k"),
+            ));
+            tokio::select! {
+                biased;
+                _ = &mut fut => panic!("in-flight future must stay pending"),
+                _ = emitted.notified() => {
+                    assert_eq!(bridge.pending_count(), 1);
+                }
+            }
+        }
+        assert_eq!(
+            bridge.pending_count(),
+            0,
+            "dropping an in-flight request_with future must remove pending entry immediately"
+        );
+
+        // 2. 填满 MAX_PENDING_BRIDGE_REQUESTS 后，新请求必须 fail-closed 拒绝且不调用 emit。
+        let mut in_flight = Vec::with_capacity(MAX_PENDING_BRIDGE_REQUESTS);
+        for i in 0..MAX_PENDING_BRIDGE_REQUESTS {
+            let ready = Arc::new(tokio::sync::Notify::new());
+            let ready_tx = Arc::clone(&ready);
+            let mut fut = Box::pin(bridge.request_with(
+                move |_| {
+                    ready_tx.notify_one();
+                    Ok(())
+                },
+                StateQuery::with_key("get", &format!("k-{i}")),
+            ));
+            tokio::select! {
+                biased;
+                _ = &mut fut => panic!("in-flight future {i} must stay pending"),
+                _ = ready.notified() => {}
+            }
+            in_flight.push(fut);
+        }
+        assert_eq!(bridge.pending_count(), MAX_PENDING_BRIDGE_REQUESTS);
+
+        let emit_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let emit_called_clone = Arc::clone(&emit_called);
+        let overflow_err = bridge
+            .request_with(
+                move |_| {
+                    emit_called_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                },
+                StateQuery::with_key("get", "overflow"),
+            )
+            .await
+            .expect_err("saturated bridge must reject new requests fail-closed");
+        assert!(overflow_err.contains("已满"), "{overflow_err}");
+        assert!(
+            !emit_called.load(std::sync::atomic::Ordering::SeqCst),
+            "cap rejection must happen before emit"
+        );
+        assert_eq!(bridge.pending_count(), MAX_PENDING_BRIDGE_REQUESTS);
+
+        // 批量取消在途 Future 后，待决表瞬间归零且恢复可接收新请求。
+        drop(in_flight);
+        assert_eq!(bridge.pending_count(), 0);
     }
 }

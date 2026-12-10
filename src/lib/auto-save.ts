@@ -1,5 +1,5 @@
 import { getChatStorePort, getOptionalWikiState, getReviewStorePort } from "@/lib/novel/host-port"
-import { saveReviewItems, saveChatHistory } from "./persist"
+import { saveReviewItems, saveChatHistory, clearPersistCaches } from "./persist"
 import { isTauri } from "@/lib/platform"
 import { registerLifecycleFlush, runLifecycleFlushes } from "@/lib/lifecycle-flush"
 import { toast } from "@/lib/toast"
@@ -154,15 +154,24 @@ export async function flushAutoSave(
   const getProjectPath = deps?.getProjectPath ?? defaultGetProjectPath
   const projectPath = getProjectPath()
   if (!projectPath || !isTauri()) return
+  const saveEpoch = autoSaveEpoch
   let firstErr: unknown = null
   try {
     const items = getReviewStorePort().getState().items
     await saveReviewItems(projectPath, items)
-    lastSavedReviewFingerprint = computeReviewFingerprint(projectPath, items)
+    if (saveEpoch === autoSaveEpoch) {
+      lastSavedReviewFingerprint = computeReviewFingerprint(projectPath, items)
+    }
   } catch (err) {
-    lastSavedReviewFingerprint = null
+    if (saveEpoch === autoSaveEpoch) {
+      lastSavedReviewFingerprint = null
+    }
     reportError(err)
     firstErr ??= err
+  }
+  if (saveEpoch !== autoSaveEpoch) {
+    if (options?.throwOnError && firstErr !== null) throw firstErr
+    return
   }
   const chatState = getChatStorePort().getState()
   const isStreaming = Object.keys(chatState.streamingContents).length > 0
@@ -177,17 +186,21 @@ export async function flushAutoSave(
       chatState.messages,
       chatState.maxHistoryMessages,
     )
-    lastSavedChatFingerprint = computeChatFingerprint(
-      projectPath,
-      chatState.conversations,
-      chatState.messages,
-      chatState.maxHistoryMessages,
-    )
-    if (!isStreaming) {
-      dirtyWhileStreaming = false
+    if (saveEpoch === autoSaveEpoch) {
+      lastSavedChatFingerprint = computeChatFingerprint(
+        projectPath,
+        chatState.conversations,
+        chatState.messages,
+        chatState.maxHistoryMessages,
+      )
+      if (!isStreaming) {
+        dirtyWhileStreaming = false
+      }
     }
   } catch (err) {
-    lastSavedChatFingerprint = null
+    if (saveEpoch === autoSaveEpoch) {
+      lastSavedChatFingerprint = null
+    }
     reportError(err)
     firstErr ??= err
   }
@@ -225,6 +238,7 @@ export function runWithAutoSaveSuspended<T>(fn: () => T): T {
   autoSaveSuspendedDepth += 1
   cancelPendingAutoSaveTimers()
   resetAutoSaveFingerprints()
+  clearPersistCaches()
   try {
     return fn()
   } finally {
@@ -276,12 +290,16 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
         const itemsToSave = liveItems.length > 0 || state.items.length === 0 ? liveItems : state.items
         const savedFingerprint = computeReviewFingerprint(projectPath, itemsToSave)
         if (savedFingerprint === lastSavedReviewFingerprint) return
+        const saveEpoch = autoSaveEpoch
         saveReviewItems(projectPath, itemsToSave)
           .then(() => {
+            if (saveEpoch !== autoSaveEpoch) return
             lastSavedReviewFingerprint = savedFingerprint
           })
           .catch((err) => {
-            lastSavedReviewFingerprint = null
+            if (saveEpoch === autoSaveEpoch) {
+              lastSavedReviewFingerprint = null
+            }
             reportError(err)
           })
       }
@@ -349,6 +367,7 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
           latestChat.maxHistoryMessages,
         )
         if (!dirtyWhileStreaming && savedFingerprint === lastSavedChatFingerprint) return
+        const saveEpoch = autoSaveEpoch
         saveChatHistory(
           projectPath,
           conversations,
@@ -356,12 +375,15 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
           latestChat.maxHistoryMessages,
         )
           .then(() => {
+            if (saveEpoch !== autoSaveEpoch) return
             lastSavedChatFingerprint = savedFingerprint
             dirtyWhileStreaming = false
           })
           .catch((err) => {
-            lastSavedChatFingerprint = null
-            dirtyWhileStreaming = true
+            if (saveEpoch === autoSaveEpoch) {
+              lastSavedChatFingerprint = null
+              dirtyWhileStreaming = true
+            }
             reportError(err)
           })
       }

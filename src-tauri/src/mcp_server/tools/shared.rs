@@ -183,17 +183,17 @@ impl ToolContext {
             None
         } else {
             match (&self.session_id, &self.sessions) {
-                (Some(sid), Some(sessions)) => sessions.bound_project_of(sid),
+                (Some(sid), Some(sessions)) => sessions.bound_project_and_alias_of(sid),
                 _ => None,
             }
         };
 
-        let Some(bound) = bound_opt else {
+        let Some((bound, cached_alias)) = bound_opt else {
             return send(query).await.map_err(ToolError::internal);
         };
 
         let mut first_query = query.clone();
-        first_query.expected_project_path = Some(bound.clone());
+        first_query.expected_project_path = Some(cached_alias.unwrap_or_else(|| bound.clone()));
         match send(first_query).await {
             Ok(val) => Ok(val),
             Err(err_msg) => {
@@ -217,7 +217,10 @@ impl ToolContext {
                     return Err(session_project_mismatch_error(&bound, active_path));
                 }
 
-                // 别名/斜杠/大小写指向同一规范目录：改用前端激活路径重试一次。
+                // 别名/斜杠/大小写指向同一规范目录：缓存前端激活路径别名供后续 O(1) 单往返命中，再重试一次。
+                if let (Some(sid), Some(sessions)) = (&self.session_id, &self.sessions) {
+                    sessions.cache_frontend_project_alias(sid, &bound, active_path);
+                }
                 query.expected_project_path = Some(active_path.to_string());
                 match send(query).await {
                     Ok(val) => Ok(val),
@@ -288,6 +291,8 @@ impl ToolContext {
                     }
                     if bound == active_path {
                         sessions.cache_verified_bound_project(sid, generation, &bound);
+                    } else {
+                        sessions.cache_frontend_project_alias(sid, &bound, &active_path);
                     }
                 }
             }
@@ -300,7 +305,7 @@ impl ToolContext {
 fn is_project_drift_exempt_op(op: &str) -> bool {
     matches!(
         op,
-        "schema" | "list" | "get" | "set" | "project" | "project-activate" | "pipeline-status"
+        "schema" | "list" | "get" | "set" | "project" | "project-activate"
     )
 }
 
@@ -1085,6 +1090,120 @@ mod tests {
             .await
             .expect("exempt op ok");
         assert_eq!(*seen.lock().unwrap(), vec![None]);
+    }
+
+    #[tokio::test]
+    async fn pipeline_status_carries_expected_project_path_and_rejects_drift() {
+        assert!(!is_project_drift_exempt_op("pipeline-status"));
+        let (ctx, _, _) = ctx_with_bound_project("/work/NovelPipeA");
+        let seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let sc = Arc::clone(&seen);
+        let ok = ctx
+            .bridge_query_with(StateQuery::new("pipeline-status"), move |q| {
+                sc.lock().unwrap().push(q.expected_project_path);
+                async { Ok(json!({ "status": "running" })) }
+            })
+            .await
+            .expect("matching project should pass");
+        assert_eq!(ok["status"], "running");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![Some("/work/NovelPipeA".to_string())]
+        );
+
+        let err = ctx
+            .bridge_query_with(StateQuery::new("pipeline-status"), |_q| async {
+                Err(format!(
+                    "{}/work/NovelPipeB",
+                    state_bridge::PROJECT_DRIFT_ERROR_PREFIX
+                ))
+            })
+            .await
+            .expect_err("drifted pipeline-status must be rejected");
+        assert_eq!(err.code, crate::mcp_server::protocol::PERMISSION_DENIED);
+        assert!(err.message.contains("SESSION_PROJECT_MISMATCH"));
+    }
+
+    #[tokio::test]
+    async fn bridge_query_with_caches_frontend_alias_and_invalidates_on_rebind() {
+        #[cfg(windows)]
+        let (bound, alias, next_bound) = (
+            r"C:\Work\NovelCache",
+            r"C:/work/novelcache",
+            r"C:\Work\NovelNext",
+        );
+        #[cfg(not(windows))]
+        let (bound, alias, next_bound) =
+            ("/work/NovelCache", "/work/NovelCache/", "/work/NovelNext");
+
+        let (ctx, sessions, sid) = ctx_with_bound_project(bound);
+
+        // 1st call: 命中前端拼写差异，触发 2 次往返并缓存 alias。
+        let first_seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let fs = Arc::clone(&first_seen);
+        let v1 = ctx
+            .bridge_query_with(StateQuery::new("chapter-list"), move |q| {
+                let mut g = fs.lock().unwrap();
+                let attempt = g.len();
+                g.push(q.expected_project_path.clone());
+                drop(g);
+                async move {
+                    if attempt == 0 {
+                        Err(format!(
+                            "{}{alias}",
+                            state_bridge::PROJECT_DRIFT_ERROR_PREFIX
+                        ))
+                    } else {
+                        Ok(json!({ "round": 1 }))
+                    }
+                }
+            })
+            .await
+            .expect("first alias retry ok");
+        assert_eq!(v1, json!({ "round": 1 }));
+        assert_eq!(
+            *first_seen.lock().unwrap(),
+            vec![Some(bound.to_string()), Some(alias.to_string())]
+        );
+
+        // 2nd call: 直接带缓存的 alias，单往返 O(1) 成功。
+        let second_seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let ss = Arc::clone(&second_seen);
+        let v2 = ctx
+            .bridge_query_with(StateQuery::new("chapter-list"), move |q| {
+                ss.lock().unwrap().push(q.expected_project_path.clone());
+                async move {
+                    if q.expected_project_path.as_deref() == Some(alias) {
+                        Ok(json!({ "round": 2 }))
+                    } else {
+                        Err(format!(
+                            "{}{alias}",
+                            state_bridge::PROJECT_DRIFT_ERROR_PREFIX
+                        ))
+                    }
+                }
+            })
+            .await
+            .expect("cached alias single roundtrip ok");
+        assert_eq!(v2, json!({ "round": 2 }));
+        assert_eq!(*second_seen.lock().unwrap(), vec![Some(alias.to_string())]);
+
+        // 切换绑定项目后别名失效，第 3 次调用使用新的绑定路径。
+        sessions.bind_project(&sid, next_bound);
+        let third_seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let ts = Arc::clone(&third_seen);
+        let v3 = ctx
+            .bridge_query_with(StateQuery::new("chapter-list"), move |q| {
+                ts.lock().unwrap().push(q.expected_project_path);
+                async { Ok(json!({ "round": 3 })) }
+            })
+            .await
+            .expect("rebound project ok");
+        assert_eq!(v3, json!({ "round": 3 }));
+        assert_eq!(
+            *third_seen.lock().unwrap(),
+            vec![Some(next_bound.to_string())]
+        );
     }
 
     #[test]

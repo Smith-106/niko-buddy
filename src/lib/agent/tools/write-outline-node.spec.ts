@@ -6,6 +6,7 @@ import {
   validateOutlineWriteTarget,
 } from "./write-outline-node"
 import * as wikiFtsSync from "@/lib/wiki-fts-sync"
+import * as outlineListHelpers from "./outline-list-helpers"
 
 const fsMocks = vi.hoisted(() => ({
   fileExists: vi.fn(async (_p: string): Promise<boolean> => false),
@@ -388,6 +389,27 @@ describe("createWriteOutlineNodeTool：execute", () => {
       expect(ftsSpy).toHaveBeenCalledWith("/project", ["/project/wiki/outlines/卷纲.md"])
     } finally {
       ftsSpy.mockRestore()
+    }
+  })
+
+  it("REV-032: 成功写入大纲节点后主动失效对应路径的 frontmatter 缓存；失败或已存在时不失效", async () => {
+    const invalidateSpy = vi.spyOn(outlineListHelpers, "invalidateOutlineFrontmatterCachePath")
+    try {
+      const expectedContent = buildOutlineNodeWriteContent("节点", "正文")
+      fsMocks.readFile.mockResolvedValueOnce(expectedContent)
+      const tool = createWriteOutlineNodeTool("/project/wiki/outlines", { projectPath: "/project" })
+      const out = await tool.execute({ outlineName: "卷纲", nodeTitle: "节点", nodeContent: "正文" })
+      expect(out).toContain("读回验证通过")
+      expect(invalidateSpy).toHaveBeenCalledTimes(1)
+      expect(invalidateSpy).toHaveBeenCalledWith("/project/wiki/outlines/卷纲.md")
+
+      invalidateSpy.mockClear()
+      fsMocks.writeFileAtomic.mockRejectedValueOnce(new Error("io error"))
+      const failOut = await tool.execute({ outlineName: "卷纲2", nodeTitle: "节点", nodeContent: "正文" })
+      expect(failOut).toContain("错误：写入大纲失败")
+      expect(invalidateSpy).not.toHaveBeenCalled()
+    } finally {
+      invalidateSpy.mockRestore()
     }
   })
 })

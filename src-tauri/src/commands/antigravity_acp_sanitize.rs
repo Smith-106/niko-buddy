@@ -131,14 +131,22 @@ pub(crate) fn redact_basic_auth_tokens_cow(input: &str) -> Cow<'_, str> {
     let mut i = 0usize;
 
     while i < len {
-        if i + 13 <= len && bytes[i..i + 13].eq_ignore_ascii_case(b"authorization") {
+        let matched_len =
+            if i + 19 <= len && bytes[i..i + 19].eq_ignore_ascii_case(b"proxy-authorization") {
+                Some(19)
+            } else if i + 13 <= len && bytes[i..i + 13].eq_ignore_ascii_case(b"authorization") {
+                Some(13)
+            } else {
+                None
+            };
+        if let Some(header_len) = matched_len {
             let prev_ok = i == 0 || {
                 let prev = bytes[i - 1];
                 !(prev.is_ascii_alphanumeric() || prev == b'_')
             };
             if prev_ok {
-                let mut p = i + 13;
-                while p < len && matches!(bytes[p], b' ' | b'\t') {
+                let mut p = i + header_len;
+                while p < len && matches!(bytes[p], b' ' | b'\t' | b'"' | b'\'') {
                     p += 1;
                 }
                 if p < len && matches!(bytes[p], b':' | b'=') {
@@ -698,4 +706,42 @@ pub(crate) fn sanitize_session_update_params(mut params: Value) -> Value {
         *update = sanitize_rpc_payload(taken);
     }
     params
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_basic_auth_handles_json_single_quoted_and_proxy_authorization() {
+        let json_header = r#"{"Authorization": "Basic dXNlcjpwYXNz"}"#;
+        assert_eq!(
+            redact_basic_auth_tokens_cow(json_header).as_ref(),
+            r#"{"Authorization": "Basic [REDACTED]"}"#
+        );
+
+        let single_quoted = "'Authorization': 'Basic dXNlcjpwYXNz'";
+        assert_eq!(
+            redact_basic_auth_tokens_cow(single_quoted).as_ref(),
+            "'Authorization': 'Basic [REDACTED]'"
+        );
+
+        let proxy_json = r#"{"Proxy-Authorization": "Basic dXNlcjpwYXNz"}"#;
+        assert_eq!(
+            redact_basic_auth_tokens_cow(proxy_json).as_ref(),
+            r#"{"Proxy-Authorization": "Basic [REDACTED]"}"#
+        );
+
+        // 幂等性与无害文本零分配快速路径。
+        let already_redacted = r#"{"Proxy-Authorization": "Basic [REDACTED]"}"#;
+        assert!(matches!(
+            redact_basic_auth_tokens_cow(already_redacted),
+            Cow::Borrowed(_)
+        ));
+        let prose = "The authorization policy was basic and clear.";
+        assert!(matches!(
+            redact_basic_auth_tokens_cow(prose),
+            Cow::Borrowed(_)
+        ));
+    }
 }

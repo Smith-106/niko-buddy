@@ -32,6 +32,7 @@ import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { computeCheckpointDigestOf } from "./checkpoint-digest"
+import { sanitizeJournalTtlMs } from "./config-invariants"
 import {
   CasConflictError,
   LeaseConflictError,
@@ -66,14 +67,10 @@ export const JOURNAL_SCHEMA_VERSION = 1
 let journalTtlMsOverride: number | null = null
 
 /**
- * F12（Round-12 架构残留整改）：TTL sanitize 唯一真源 —— 仅有限正数视为显式覆盖；
- * 其余（undefined/NaN/<=0/Infinity/非数字）一律视为缺席 → 回退默认链。
- * 全局链（setJournalTtlMs）与 per-project 链（project-store normalize）共用同一谓词，
- * 消灭 R12 架构复评指出的“双链校验不对称”。
+ * F12（Round-12 架构残留整改）：TTL sanitize 唯一真源收敛至 `./config-invariants`，
+ * 此处显式复导出以保持既有导入路径兼容。
  */
-export function sanitizeJournalTtlMs(raw: unknown): number | undefined {
-  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : undefined
-}
+export { sanitizeJournalTtlMs }
 
 /** 安全接线面：设置编排面 cache TTL（ms）。有限正数即全量生效；null/非法值恢复默认。 */
 export function setJournalTtlMs(ms: number | null): void {

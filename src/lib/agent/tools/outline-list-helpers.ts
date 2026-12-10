@@ -66,6 +66,8 @@ interface OutlineFrontmatterCacheEntry {
 
 const OUTLINE_READ_CONCURRENCY = 12
 const MAX_FRONTMATTER_CACHE_ENTRIES = 512
+/** 文件系统 mtime 粒度可能为 1s，2s 窗口内跳过缓存避免返回同秒覆写前的陈旧 frontmatter。 */
+const RACY_MTIME_WINDOW_MS = 2000
 const outlineFrontmatterCache = new Map<string, OutlineFrontmatterCacheEntry>()
 
 /** 清空大纲 frontmatter 元数据缓存（测试或强制刷新用）。 */
@@ -73,10 +75,16 @@ export function clearOutlineFrontmatterCache(): void {
   outlineFrontmatterCache.clear()
 }
 
+/** 使单个大纲文件的 frontmatter 缓存失效（写盘成功后调用，避免同秒 mtime 命中旧元数据）。 */
+export function invalidateOutlineFrontmatterCachePath(filePath: string): void {
+  outlineFrontmatterCache.delete(normalizePath(filePath))
+}
+
 function readOutlineFrontmatterCache(
   filePath: string,
   mtimeMs: number,
 ): OutlineFrontmatterCacheEntry | undefined {
+  if (Math.abs(Date.now() - mtimeMs) <= RACY_MTIME_WINDOW_MS) return undefined
   const key = normalizePath(filePath)
   const cached = outlineFrontmatterCache.get(key)
   if (!cached || cached.mtimeMs !== mtimeMs) return undefined

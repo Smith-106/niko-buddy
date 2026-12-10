@@ -59,35 +59,38 @@ impl FileSyncState {
         watcher: Option<RecommendedWatcher>,
         project_id: Option<String>,
         project_path: Option<PathBuf>,
-    ) -> Result<(), String> {
+    ) -> Result<(Option<RecommendedWatcher>, Option<String>), String> {
         let mut inner = self.inner.lock().map_err(|_| "file sync state poisoned")?;
-        inner.watcher = watcher;
+        let prev_watcher = std::mem::replace(&mut inner.watcher, watcher);
         inner.project_id = project_id;
-        inner.project_path = project_path;
-        Ok(())
+        let prev_root = std::mem::replace(&mut inner.project_path, project_path)
+            .map(|p| p.to_string_lossy().to_string());
+        Ok((prev_watcher, prev_root))
     }
 
-    pub(crate) fn take_watcher(&self) -> Result<Option<RecommendedWatcher>, String> {
-        let mut inner = self.inner.lock().map_err(|_| "file sync state poisoned")?;
-        let watcher = inner.watcher.take();
-        inner.project_id = None;
-        inner.project_path = None;
-        Ok(watcher)
+    pub(crate) fn take_watcher(
+        &self,
+    ) -> Result<(Option<RecommendedWatcher>, Option<String>), String> {
+        self.set_watcher(None, None, None)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn clear_watcher(&self) -> Result<(), String> {
-        let _ = self.take_watcher()?;
-        Ok(())
+        self.take_watcher().map(|_| ())
     }
 
     /// 应用退出时的同步清理：递增监听代次以令后台监听线程尽快退出，并用 poison-safe 锁释放 watcher。
     pub fn stop_sync(&self) {
         WATCHER_GENERATION.fetch_add(1, Ordering::SeqCst);
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.watcher = None;
-        inner.project_id = None;
-        inner.project_path = None;
+        let (prev_watcher, prev_root) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.project_id = None;
+            (inner.watcher.take(), inner.project_path.take())
+        };
+        drop(prev_watcher);
+        if let Some(root) = prev_root {
+            super::wiki_fts::evict_wiki_fts_ro_pool_for_project(&root.to_string_lossy());
+        }
     }
 }
 
@@ -411,8 +414,17 @@ pub async fn start_project_file_watcher(
             })
             .await?;
 
-        // ISS-20260731-002 去孪生收敛：复用 set_watcher（曾仅被已删 server-facing 孪生簇调用）。
-        state.set_watcher(Some(watcher), Some(project_id.clone()), Some(root))?;
+        let new_root = root.to_string_lossy().to_string();
+        let (prev_watcher, prev_root) =
+            state.set_watcher(Some(watcher), Some(project_id.clone()), Some(root))?;
+        if let Some(old_root) =
+            prev_root.filter(|old| !super::wiki_fts::same_wiki_fts_project(old, &new_root))
+        {
+            super::wiki_fts::evict_wiki_fts_ro_pool_for_project(&old_root);
+        }
+        if let Some(prev_watcher) = prev_watcher {
+            let _ = tauri::async_runtime::spawn_blocking(move || drop(prev_watcher)).await;
+        }
         emit_queue(&app, &project_id, &queue);
         Ok(queue)
     })
@@ -424,8 +436,10 @@ pub async fn stop_project_file_watcher(state: State<'_, FileSyncState>) -> Resul
     run_guarded_async("stop_project_file_watcher", async move {
         crate::app_lock::require_unlocked_async().await?;
         WATCHER_GENERATION.fetch_add(1, Ordering::SeqCst);
-        // 取出旧 watcher 并立即释放状态锁，移交 blocking 线程池销毁以避免阻塞 async 执行器。
-        let old_watcher = state.take_watcher()?;
+        let (old_watcher, old_root) = state.take_watcher()?;
+        if let Some(root) = old_root {
+            super::wiki_fts::evict_wiki_fts_ro_pool_for_project(&root);
+        }
         if let Some(watcher) = old_watcher {
             let _ = tauri::async_runtime::spawn_blocking(move || drop(watcher)).await;
         }
@@ -1188,14 +1202,6 @@ fn emit_changed_batch(app: &AppHandle, project_id: &str, tasks: Vec<FileChangeTa
     };
     let _ = app.emit(EVENT_CHANGED, payload);
 }
-
-// ── Server-facing public API 注记（ISS-20260731-002 处置）────────────────────
-// 曾在此处存在与 Tauri 命令路径同构的 server-facing 孪生簇（EventEmitter /
-// emit_via_callback / do_start|stop|rescan|retry|ignore / *_with_emit，共 11 处
-// #[allow(dead_code)]，约 360 行）：grep 证零外部引用（lib.rs 仅注册 Tauri 命令版；
-// tests 用 process_queue_inner 直测），属真死孪生，已整簇删除。若未来需要无 Tauri
-// 依赖的服务面，应以 process_queue_inner（已参数化 emit 闭包）为唯一核心重建，
-// 不再另起孪生实现。
 
 #[cfg(test)]
 mod tests {
@@ -2033,11 +2039,21 @@ mod w30_coverage_tests {
         assert!(format!("{:?}", payload.clone()).contains("project_id"));
         assert_eq!(serde_json::to_value(&payload).unwrap()["projectId"], "p1");
 
-        // FileSyncState 正常 set/clear 与 poisoned 错误分支
+        // FileSyncState 正常 set/take/clear（含旧根路径交接）与 poisoned 错误分支
         let state = FileSyncState::default();
-        state
+        let (prev_w, prev_r) = state
             .set_watcher(None, Some("p1".into()), Some(PathBuf::from("C:/tmp/p1")))
             .unwrap();
+        assert!(prev_w.is_none());
+        assert!(prev_r.is_none());
+        let (prev_w2, prev_r2) = state
+            .set_watcher(None, Some("p2".into()), Some(PathBuf::from("C:/tmp/p2")))
+            .unwrap();
+        assert!(prev_w2.is_none());
+        assert_eq!(prev_r2.as_deref(), Some("C:/tmp/p1"));
+        let (taken_w, taken_r) = state.take_watcher().unwrap();
+        assert!(taken_w.is_none());
+        assert_eq!(taken_r.as_deref(), Some("C:/tmp/p2"));
         state.clear_watcher().unwrap();
 
         let poisoned = Arc::new(FileSyncState::default());

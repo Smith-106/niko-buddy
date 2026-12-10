@@ -733,7 +733,20 @@ describe("startPipelineTask 落草稿（G1）A01 回执状态", () => {
     expect(writeChapterDraft.mock.calls[0][2]).toBe(expected)
     const snap = getPipelineTask(res.taskId)
     expect(snap?.status).toBe("done")
+    expect(snap?.projectPath).toBe("/proj")
     expect(snap?.artifactPath).toBe("/proj/.qm-drafts/draft_1.md")
     expect(snap?.adoptionGate).toBe(expected)
+  })
+
+  it("REV-022: 任务快照记录创建时的 projectPath（chapter / director / outline）", () => {
+    runDeepChapterGeneration.mockImplementation(() => new Promise(() => {}))
+    const ch = startPipelineTask({ userRequest: "写第一章", chapterNumber: 1 })
+    const dir = startDirectorAdvanceTask({ maxPhases: 1 })
+    const out = startOutlineGenerationTask({ prompt: "生成总纲" })
+    expect(ch.ok && dir.ok && out.ok).toBe(true)
+    if (!ch.ok || !dir.ok || !out.ok) return
+    expect(getPipelineTask(ch.taskId)?.projectPath).toBe("/proj")
+    expect(getPipelineTask(dir.taskId)?.projectPath).toBe("/proj")
+    expect(getPipelineTask(out.taskId)?.projectPath).toBe("/proj")
   })
 })

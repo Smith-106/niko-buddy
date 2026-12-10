@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => {
     isTauri: vi.fn(),
     saveReviewItems: vi.fn(),
     saveChatHistory: vi.fn(),
+    clearPersistCaches: vi.fn(),
     reviewItems: [] as unknown[],
     chatConvs: [] as unknown[],
     chatMsgs: [] as unknown[],
@@ -58,6 +59,7 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
 vi.mock("./persist", () => ({
   saveReviewItems: mocks.saveReviewItems,
   saveChatHistory: mocks.saveChatHistory,
+  clearPersistCaches: mocks.clearPersistCaches,
 }))
 vi.mock("@/lib/platform", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/platform")>()
@@ -520,6 +522,78 @@ describe("R4-A10 streaming 10s checkpoint 与 lifecycle-flush 集成", () => {
     await vi.advanceTimersByTimeAsync(5_000)
     expect(mocks.saveReviewItems).not.toHaveBeenCalled()
     expect(mocks.saveChatHistory).not.toHaveBeenCalled()
+    expect(mocks.clearPersistCaches).toHaveBeenCalledTimes(1)
+    cleanup()
+  })
+
+  it("REV-030: reviewTimer / chatTimer 在途保存跨越 runWithAutoSaveSuspended 后不污染新 epoch 指纹与 dirty 标记", async () => {
+    mocks.getProject.mockReturnValue({ path: "E:/ProjectA" })
+    let resolveReview!: () => void
+    let resolveChat!: () => void
+    mocks.saveReviewItems.mockImplementationOnce(
+      () => new Promise<void>((r) => { resolveReview = r }),
+    )
+    mocks.saveChatHistory.mockImplementationOnce(
+      () => new Promise<void>((r) => { resolveChat = r }),
+    )
+    const cleanup = setupAutoSave()
+
+    const items = [{ id: "r1" }]
+    const convs = [{ id: "c1" }]
+    const msgs = [{ id: "m1" }]
+    mocks.reviewItems = items
+    mocks.chatConvs = convs
+    mocks.chatMsgs = msgs
+    mocks.reviewListener()?.({ items })
+    mocks.chatListener()?.({ streamingContents: {}, conversations: convs, messages: msgs })
+
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(mocks.saveReviewItems).toHaveBeenCalledTimes(1)
+    expect(mocks.saveChatHistory).toHaveBeenCalledTimes(1)
+
+    // 在途保存尚未完成时发生项目重置（递增 autoSaveEpoch）
+    runWithAutoSaveSuspended(() => {})
+    resolveReview()
+    resolveChat()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // 若旧回调错误写入了 lastSaved*Fingerprint，下面同内容再次保存会被误跳过；
+    // 正确 epoch 守卫下必须重新执行保存。
+    mocks.saveReviewItems.mockResolvedValueOnce(undefined)
+    mocks.saveChatHistory.mockResolvedValueOnce(undefined)
+    mocks.reviewListener()?.({ items })
+    mocks.chatListener()?.({ streamingContents: {}, conversations: convs, messages: msgs })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(mocks.saveReviewItems).toHaveBeenCalledTimes(2)
+    expect(mocks.saveChatHistory).toHaveBeenCalledTimes(2)
+    cleanup()
+  })
+
+  it("REV-030: flushAutoSave 跨越 epoch 重置后不写入过期指纹也不继续向旧项目写 chat", async () => {
+    mocks.getProject.mockReturnValue({ path: "E:/ProjectA" })
+    mocks.reviewItems = [{ id: "r1" }]
+    mocks.chatConvs = [{ id: "c1" }]
+    mocks.chatMsgs = [{ id: "m1" }]
+    let resolveReview!: () => void
+    mocks.saveReviewItems.mockImplementationOnce(
+      () => new Promise<void>((r) => { resolveReview = r }),
+    )
+
+    const cleanup = setupAutoSave()
+    const flushing = flushAutoSave()
+    runWithAutoSaveSuspended(() => {})
+    resolveReview()
+    await flushing
+
+    // review 保存期间已发生重置，不应再把重置后的 chatStore 写向旧项目
+    expect(mocks.saveChatHistory).not.toHaveBeenCalled()
+
+    // 旧 review 指纹也未被写入：再次变更同内容仍应触发保存
+    mocks.saveReviewItems.mockResolvedValueOnce(undefined)
+    mocks.reviewListener()?.({ items: [{ id: "r1" }] })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(mocks.saveReviewItems).toHaveBeenCalledTimes(2)
     cleanup()
   })
 })

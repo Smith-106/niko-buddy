@@ -9,6 +9,7 @@ import {
 } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
+import { invalidateOutlineFrontmatterCachePath } from "./outline-list-helpers"
 
 const WINDOWS_RESERVED_DEVICE_RE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i
 
@@ -248,6 +249,7 @@ export function createWriteOutlineNodeTool(outlinesDir: string, options: WriteOu
           return `错误：「${outlineName}」已存在。请选择覆盖、另存为新版本或追加修改说明后再保存，系统不会静默覆盖已有章纲。`
         }
         await writeFileAtomic(path, content)
+        invalidateOutlineFrontmatterCachePath(path)
         // FTS 同步与回读校验并行启动且不阻塞返回，保留其内部失败队列与遥测语义。
         void syncWikiFtsAfterWrite(options.projectPath, [path]).catch((err) => {
           logger.warn("AgentTools/write_outline_node", "background syncWikiFtsAfterWrite failed", {

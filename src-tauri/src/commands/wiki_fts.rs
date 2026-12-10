@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
@@ -20,10 +20,12 @@ const MAX_SNIPPET_CHARS: usize = 300;
 const MAX_QUERY_TOKENS: usize = 24;
 const MAX_SEARCH_LIMIT: usize = 100;
 const MAX_RO_POOL_CONNS: usize = 4;
+const WIKI_FTS_RO_POOL_IDLE_TTL: Duration = Duration::from_secs(120);
 
 struct CachedRoConn {
     key: String,
     generation: u64,
+    last_used: Instant,
     conn: Connection,
 }
 
@@ -62,16 +64,49 @@ fn wiki_fts_write_gen(key: &str) -> Arc<AtomicU64> {
         .clone()
 }
 
-fn evict_ro_pool_for_key(key: &str) {
-    let pool = WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()));
-    let mut guard = pool.lock().unwrap_or_else(|p| p.into_inner());
-    guard.retain(|entry| entry.key != key);
+fn wiki_fts_project_prefix(project_path: &str) -> String {
+    let normalized = project_path.trim().replace('\\', "/");
+    #[cfg(target_os = "windows")]
+    let normalized = normalized.trim_start_matches("//?/").to_ascii_lowercase();
+    normalized.trim_end_matches('/').to_string()
+}
+
+pub(crate) fn same_wiki_fts_project(a: &str, b: &str) -> bool {
+    wiki_fts_project_prefix(a) == wiki_fts_project_prefix(b)
+}
+
+fn evict_expired_ro_pool_locked(guard: &mut VecDeque<CachedRoConn>, now: Instant) {
+    guard
+        .retain(|entry| now.saturating_duration_since(entry.last_used) < WIKI_FTS_RO_POOL_IDLE_TTL);
 }
 
 fn bump_write_gen_and_evict(key: &str) {
     let gen_counter = wiki_fts_write_gen(key);
+    let pool = WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()));
+    let mut guard = pool.lock().unwrap_or_else(|p| p.into_inner());
     gen_counter.fetch_add(1, Ordering::AcqRel);
-    evict_ro_pool_for_key(key);
+    guard.retain(|entry| entry.key != key);
+}
+
+/// 立即驱逐指定项目下全部只读 FTS 连接并递增该项目的已有写代次，
+/// 确保 Windows 在项目切换或关闭时即刻释放 SQLite 文件句柄且在途读不会回填旧句柄。
+pub(crate) fn evict_wiki_fts_ro_pool_for_project(project_path: &str) {
+    let prefix = wiki_fts_project_prefix(project_path);
+    if prefix.is_empty() {
+        return;
+    }
+    let prefix_slash = format!("{prefix}/");
+    let pool = WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()));
+    let mut pool_guard = pool.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(gens_map) = WIKI_FTS_WRITE_GENS.get() {
+        let gens_guard = gens_map.lock().unwrap_or_else(|p| p.into_inner());
+        for (key, counter) in gens_guard.iter() {
+            if key == &prefix || key.starts_with(&prefix_slash) {
+                counter.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+    }
+    pool_guard.retain(|entry| entry.key != prefix && !entry.key.starts_with(&prefix_slash));
 }
 
 /// 从只读连接池借出匹配当前写代次且已完成 schema 检查的连接；
@@ -87,6 +122,7 @@ where
     let cached_conn = {
         let pool = WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()));
         let mut guard = pool.lock().unwrap_or_else(|p| p.into_inner());
+        evict_expired_ro_pool_locked(&mut guard, Instant::now());
         let mut found = None;
         let mut idx = guard.len();
         while idx > 0 {
@@ -114,17 +150,22 @@ where
     };
 
     let result = f(&conn);
-    if result.is_ok() && gen_counter.load(Ordering::Acquire) == current_gen {
+    if result.is_ok() {
         let pool = WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()));
         let mut guard = pool.lock().unwrap_or_else(|p| p.into_inner());
-        while guard.len() >= MAX_RO_POOL_CONNS {
-            guard.pop_front();
+        let now = Instant::now();
+        evict_expired_ro_pool_locked(&mut guard, now);
+        if gen_counter.load(Ordering::Acquire) == current_gen {
+            while guard.len() >= MAX_RO_POOL_CONNS {
+                guard.pop_front();
+            }
+            guard.push_back(CachedRoConn {
+                key,
+                generation: current_gen,
+                last_used: now,
+                conn,
+            });
         }
-        guard.push_back(CachedRoConn {
-            key,
-            generation: current_gen,
-            conn,
-        });
     }
     result.map(Some)
 }
@@ -703,7 +744,7 @@ fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, Str
     let lock_key = wiki_fts_lock_key(&db_path);
     let write_lock = wiki_fts_write_lock(&db_path);
     let _write_guard = write_lock.lock().unwrap_or_else(|p| p.into_inner());
-    evict_ro_pool_for_key(&lock_key);
+    bump_write_gen_and_evict(&lock_key);
     let mut conn = init_write_connection(&db_path)?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1226,15 +1267,87 @@ mod tests {
                 .expect("search after delete")
                 .is_empty());
 
-            // rebuild 递增代次并驱逐旧连接
+            // rebuild 递增代次（重建开始 + 提交后两次）并驱逐旧连接
             wiki_fts_rebuild_sync(&proj).expect("rebuild2");
             let gen3 = wiki_fts_write_gen(&key).load(Ordering::Acquire);
-            assert!(gen3 > gen2);
+            assert!(gen3 >= gen2 + 2);
             let hits4 = wiki_fts_search_sync(&proj, "青云秘境", Some(5)).expect("search4");
             assert_eq!(hits4.len(), 1);
         });
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ro_pool_enforces_idle_ttl_and_project_scoped_eviction() {
+        let dir_a = make_temp_wiki_project("ro_pool_ttl_a");
+        let dir_b = make_temp_wiki_project("ro_pool_ttl_b");
+        fs::write(dir_a.join("QM/a.md"), "# 甲\n\n苍穹剑意。").expect("write a");
+        fs::write(dir_b.join("QM/b.md"), "# 乙\n\n寒月刀法。").expect("write b");
+        let proj_a = dir_a.to_string_lossy().to_string();
+        let proj_b = dir_b.to_string_lossy().to_string();
+
+        with_test_scope_override(false, None, || {
+            let reb_a = wiki_fts_rebuild_sync(&proj_a).expect("rebuild a");
+            let reb_b = wiki_fts_rebuild_sync(&proj_b).expect("rebuild b");
+            let key_a = wiki_fts_lock_key(Path::new(&reb_a.db_path));
+            let key_b = wiki_fts_lock_key(Path::new(&reb_b.db_path));
+
+            assert_eq!(
+                wiki_fts_search_sync(&proj_a, "苍穹剑意", Some(5))
+                    .expect("search a")
+                    .len(),
+                1
+            );
+            assert_eq!(
+                wiki_fts_search_sync(&proj_b, "寒月刀法", Some(5))
+                    .expect("search b")
+                    .len(),
+                1
+            );
+
+            // 1. 按项目路径驱逐（含尾部斜杠/大小写变体）仅移除项目 A 且递增其写代次，不影响项目 B。
+            let gen_a_before = wiki_fts_write_gen(&key_a).load(Ordering::Acquire);
+            #[cfg(windows)]
+            let variant_a = format!("{}/", proj_a.replace('\\', "/").to_uppercase());
+            #[cfg(not(windows))]
+            let variant_a = format!("{proj_a}/");
+            evict_wiki_fts_ro_pool_for_project(&variant_a);
+            assert!(
+                wiki_fts_write_gen(&key_a).load(Ordering::Acquire) > gen_a_before,
+                "项目驱逐必须递增写代次以阻止在途查询回填旧连接"
+            );
+            {
+                let pool = WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()));
+                let guard = pool.lock().unwrap_or_else(|p| p.into_inner());
+                assert!(!guard.iter().any(|e| e.key == key_a));
+                assert!(guard.iter().any(|e| e.key == key_b));
+            }
+
+            // 2. 空闲 TTL 驱逐逻辑：超过 WIKI_FTS_RO_POOL_IDLE_TTL 的连接被清理，未过期连接保留。
+            let base = Instant::now();
+            let mut deque = VecDeque::new();
+            deque.push_back(CachedRoConn {
+                key: "expired".to_string(),
+                generation: 1,
+                last_used: base,
+                conn: Connection::open_in_memory().expect("mem conn 1"),
+            });
+            deque.push_back(CachedRoConn {
+                key: "fresh".to_string(),
+                generation: 1,
+                last_used: base + Duration::from_secs(60),
+                conn: Connection::open_in_memory().expect("mem conn 2"),
+            });
+            evict_expired_ro_pool_locked(&mut deque, base + WIKI_FTS_RO_POOL_IDLE_TTL);
+            assert_eq!(deque.len(), 1);
+            assert_eq!(deque[0].key, "fresh");
+
+            evict_wiki_fts_ro_pool_for_project(&proj_b);
+        });
+
+        let _ = fs::remove_dir_all(&dir_a);
+        let _ = fs::remove_dir_all(&dir_b);
     }
 }
 

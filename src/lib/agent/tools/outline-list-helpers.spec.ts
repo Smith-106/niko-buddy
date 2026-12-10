@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   buildOutlineListToolResult,
+  clearOutlineFrontmatterCache,
   extractOutlineFolder,
   extractOutlineTypeFields,
   formatOutlineListLine,
+  invalidateOutlineFrontmatterCachePath,
   listOutlineEntries,
   type OutlineListEntry,
 } from "./outline-list-helpers"
@@ -283,5 +285,55 @@ describe("TC-005: 预填 children 树遍历与 mtime_ms frontmatter 缓存", () 
     const third = await listOutlineEntries("/o-cache")
     expect(third[0]?.outlineType).toBe("volume-outline")
     expect(vi.mocked(readFile)).toHaveBeenCalledTimes(2)
+  })
+
+  it("REV-032: 近 2 秒 racy-mtime 窗口内不复用缓存，避免同秒覆写返回陈旧元数据", async () => {
+    clearOutlineFrontmatterCache()
+    const recentMtime = Date.now() - 500
+    vi.mocked(listDirectory).mockResolvedValueOnce([
+      { name: "第1章.md", path: "/o-racy/第1章.md", is_dir: false, mtime_ms: recentMtime },
+    ])
+    vi.mocked(readFile).mockResolvedValueOnce("---\ntype: outline\noutline_type: chapter-outline\n---\n")
+
+    const first = await listOutlineEntries("/o-racy")
+    expect(first[0]?.outlineType).toBe("chapter-outline")
+    expect(vi.mocked(readFile)).toHaveBeenCalledTimes(1)
+
+    // 同秒内文件内容更新但 mtime_ms 仍处于 2s 窗口内，必须重读
+    vi.mocked(listDirectory).mockResolvedValueOnce([
+      { name: "第1章.md", path: "/o-racy/第1章.md", is_dir: false, mtime_ms: recentMtime },
+    ])
+    vi.mocked(readFile).mockResolvedValueOnce("---\ntype: outline\noutline_type: volume-outline\n---\n")
+
+    const second = await listOutlineEntries("/o-racy")
+    expect(second[0]?.outlineType).toBe("volume-outline")
+    expect(vi.mocked(readFile)).toHaveBeenCalledTimes(2)
+  })
+
+  it("REV-032: invalidateOutlineFrontmatterCachePath 仅精确失效指定文件路径", async () => {
+    clearOutlineFrontmatterCache()
+    vi.mocked(listDirectory).mockResolvedValueOnce([
+      { name: "第1章.md", path: "/o-inv/第1章.md", is_dir: false, mtime_ms: 1000 },
+      { name: "第2章.md", path: "/o-inv/第2章.md", is_dir: false, mtime_ms: 1000 },
+    ])
+    vi.mocked(readFile)
+      .mockResolvedValueOnce("---\ntype: outline\noutline_type: chapter-outline\n---\n")
+      .mockResolvedValueOnce("---\ntype: outline\noutline_type: volume-outline\n---\n")
+
+    await listOutlineEntries("/o-inv")
+    expect(vi.mocked(readFile)).toHaveBeenCalledTimes(2)
+
+    invalidateOutlineFrontmatterCachePath("/o-inv\\第1章.md")
+
+    vi.mocked(listDirectory).mockResolvedValueOnce([
+      { name: "第1章.md", path: "/o-inv/第1章.md", is_dir: false, mtime_ms: 1000 },
+      { name: "第2章.md", path: "/o-inv/第2章.md", is_dir: false, mtime_ms: 1000 },
+    ])
+    vi.mocked(readFile).mockResolvedValueOnce("---\ntype: outline\noutline_type: story-outline\n---\n")
+
+    const reloaded = await listOutlineEntries("/o-inv")
+    expect(vi.mocked(readFile)).toHaveBeenCalledTimes(3)
+    expect(reloaded.find((e) => e.relativePath === "第1章.md")?.outlineType).toBe("story-outline")
+    expect(reloaded.find((e) => e.relativePath === "第2章.md")?.outlineType).toBe("volume-outline")
   })
 })

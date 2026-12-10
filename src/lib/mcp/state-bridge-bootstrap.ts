@@ -16,9 +16,9 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { getWikiStorePort } from "@/lib/novel/host-port"
 
 import {
-  PROJECT_DRIFT_ERROR_PREFIX,
   PROJECT_DRIFT_EXEMPT_OPS,
   STATE_REQUEST_EVENT,
+  checkExpectedProjectDrift,
   type StateRequestPayload,
   type StateResponse,
 } from "./state-bridge-types"
@@ -59,12 +59,12 @@ function tryHandleFastPath(payload: StateRequestPayload): StateResponse | null {
     typeof payload.expectedProjectPath === "string" ? payload.expectedProjectPath.trim() : ""
   if (expectedProjectPath.length > 0 && !PROJECT_DRIFT_EXEMPT_OPS.has(payload.op)) {
     try {
-      const activeProjectPath = (getWikiStorePort().getState().project?.path ?? "").trim()
-      if (!activeProjectPath) {
-        return { ok: false, error: "当前未打开项目" }
-      }
-      if (activeProjectPath !== expectedProjectPath) {
-        return { ok: false, error: `${PROJECT_DRIFT_ERROR_PREFIX}${activeProjectPath}` }
+      const driftError = checkExpectedProjectDrift(
+        getWikiStorePort().getState().project?.path,
+        expectedProjectPath,
+      )
+      if (driftError) {
+        return { ok: false, error: driftError }
       }
     } catch (error) {
       return { ok: false, error: formatBootstrapError(error) }

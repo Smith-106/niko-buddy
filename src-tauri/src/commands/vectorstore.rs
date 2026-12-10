@@ -51,6 +51,11 @@ pub async fn maybe_compact_chunks(
     if total_changes < CHUNK_COMPACTION_THRESHOLD {
         return Ok(None);
     }
+    let Some(flag) = try_acquire_chunk_compaction_flag(project_path) else {
+        log::debug!("[vectorstore] maybe_compact_chunks skipped: compaction already in flight");
+        return Ok(None);
+    };
+    let _flag_guard = ChunkCompactionFlagGuard(flag);
     compact_chunks_unchecked(project_path).await.map(Some)
 }
 
@@ -59,6 +64,11 @@ pub async fn maybe_compact_chunks(
 pub async fn compact_chunks(project_path: &str) -> Result<ChunkCompactionReport, String> {
     super::vectorstore_ann::assert_vectorstore_scope(project_path, crate::fs_scope::Access::Write)
         .await?;
+    let Some(flag) = try_acquire_chunk_compaction_flag(project_path) else {
+        log::debug!("[vectorstore] compact_chunks skipped: compaction already in flight");
+        return Ok(ChunkCompactionReport::default());
+    };
+    let _flag_guard = ChunkCompactionFlagGuard(flag);
     compact_chunks_unchecked(project_path).await
 }
 
@@ -173,10 +183,15 @@ impl Drop for ChunkCompactionFlagGuard {
     }
 }
 
-fn try_acquire_chunk_compaction_flag(project_path: &str) -> Option<Arc<AtomicBool>> {
+fn chunk_compaction_key(project_path: &str) -> String {
     let key = super::vectorstore_ann::normalized_db_path(project_path);
     #[cfg(windows)]
     let key = key.to_lowercase();
+    key
+}
+
+fn try_acquire_chunk_compaction_flag(project_path: &str) -> Option<Arc<AtomicBool>> {
+    let key = chunk_compaction_key(project_path);
     let flag = {
         let mut map = CHUNK_COMPACTING_PROJECTS.lock().unwrap_or_else(|poisoned| {
             log::error!("[vectorstore] CHUNK_COMPACTING_PROJECTS poisoned; recovering");
@@ -238,13 +253,14 @@ fn now_epoch_ms() -> u64 {
 ///   - Missing table: compact_chunks returns an empty report (Ok) → no-op.
 ///   - Errors are swallowed (logged on debug builds) and never propagated.
 async fn maybe_trigger_after_write(project_path: &str, delta: u64) {
+    let key = chunk_compaction_key(project_path);
     let now = now_epoch_ms();
     let reached = {
         let mut counters = lock_chunk_write_mutations();
         let mut ts_map = lock_chunk_last_mutation_ts();
-        ts_map.insert(project_path.to_string(), now);
+        ts_map.insert(key.clone(), now);
 
-        let entry = counters.entry(project_path.to_string()).or_insert(0);
+        let entry = counters.entry(key).or_insert(0);
         *entry = entry.saturating_add(delta);
         let reached = *entry >= CHUNK_COMPACTION_THRESHOLD;
         if reached {
@@ -260,6 +276,9 @@ async fn maybe_trigger_after_write(project_path: &str, delta: u64) {
     // 阈值触发的 compact_chunks + IVF-PQ 重训改为带 per-project AtomicBool 防重入的后台任务，
     // 不阻塞同步写 IPC 路径。调用方已在写入口完成 fs_scope(Write) 校验。
     let Some(flag) = try_acquire_chunk_compaction_flag(project_path) else {
+        log::debug!(
+            "[vectorstore] maybe_trigger_after_write skipped: compaction already in flight"
+        );
         return;
     };
     let owned_path = project_path.to_string();
@@ -281,28 +300,32 @@ pub async fn adaptive_idle_compaction(
 ) -> Result<Option<ChunkCompactionReport>, String> {
     super::vectorstore_ann::assert_vectorstore_scope(project_path, crate::fs_scope::Access::Write)
         .await?;
+    let key = chunk_compaction_key(project_path);
     let now = now_epoch_ms();
     let should_run = {
-        let mut counters = lock_chunk_write_mutations();
+        let counters = lock_chunk_write_mutations();
         let ts_map = lock_chunk_last_mutation_ts();
-        let dirty = counters.get(project_path).copied().unwrap_or(0);
-        let last_ts = ts_map.get(project_path).copied().unwrap_or(0);
+        let dirty = counters.get(&key).copied().unwrap_or(0);
+        let last_ts = ts_map.get(&key).copied().unwrap_or(0);
 
-        if dirty >= IDLE_COMPACTION_DIRTY_THRESHOLD
+        dirty >= IDLE_COMPACTION_DIRTY_THRESHOLD
             && now.saturating_sub(last_ts) >= IDLE_COMPACTION_WINDOW_MS
-        {
-            counters.insert(project_path.to_string(), 0);
-            true
-        } else {
-            false
-        }
     };
 
-    if should_run {
-        compact_chunks(project_path).await.map(Some)
-    } else {
-        Ok(None)
+    if !should_run {
+        return Ok(None);
     }
+
+    let Some(flag) = try_acquire_chunk_compaction_flag(project_path) else {
+        log::debug!("[vectorstore] adaptive_idle_compaction skipped: compaction already in flight");
+        return Ok(None);
+    };
+    let _flag_guard = ChunkCompactionFlagGuard(flag);
+    {
+        let mut counters = lock_chunk_write_mutations();
+        counters.insert(key, 0);
+    }
+    compact_chunks_unchecked(project_path).await.map(Some)
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -1557,7 +1580,8 @@ mod tests_v2 {
         // test shouldn't need that many synthetic writes. Reading the counter back as 0 asserts
         // compaction dispatched and reset it. Keying by this project's temp
         // path keeps the test deterministic even though tests run in parallel.
-        lock_chunk_write_mutations().insert(pp.clone(), CHUNK_COMPACTION_THRESHOLD - 2);
+        let key = chunk_compaction_key(&pp);
+        lock_chunk_write_mutations().insert(key.clone(), CHUNK_COMPACTION_THRESHOLD - 2);
 
         let result =
             vector_upsert_chunks(pp.clone(), "page-a".into(), make_chunks("page-a", 2, 16)).await;
@@ -1567,7 +1591,7 @@ mod tests_v2 {
         );
 
         // Compaction dispatched ⇒ the project's counter reset to 0.
-        let remaining = lock_chunk_write_mutations().get(&pp).copied().unwrap_or(0);
+        let remaining = lock_chunk_write_mutations().get(&key).copied().unwrap_or(0);
         assert_eq!(
             remaining, 0,
             "crossing the threshold resets the project's cumulative counter"
@@ -1593,10 +1617,11 @@ mod tests_v2 {
     async fn idle_compaction_below_dirty_threshold_is_noop() {
         let p = tmp_project();
         let pp = p.to_string_lossy().to_string();
+        let key = chunk_compaction_key(&pp);
 
         // Dirty count below threshold -> Ok(None)
-        lock_chunk_write_mutations().insert(pp.clone(), IDLE_COMPACTION_DIRTY_THRESHOLD - 1);
-        lock_chunk_last_mutation_ts().insert(pp.clone(), 0); // Window elapsed long ago
+        lock_chunk_write_mutations().insert(key.clone(), IDLE_COMPACTION_DIRTY_THRESHOLD - 1);
+        lock_chunk_last_mutation_ts().insert(key, 0); // Window elapsed long ago
 
         let res = adaptive_idle_compaction(&pp).await.unwrap();
         assert!(res.is_none());
@@ -1606,15 +1631,16 @@ mod tests_v2 {
     async fn idle_compaction_triggers_when_dirty_and_idle_window_elapsed() {
         let p = tmp_project();
         let pp = p.to_string_lossy().to_string();
+        let key = chunk_compaction_key(&pp);
 
         vector_upsert_chunks(pp.clone(), "page-b".into(), make_chunks("page-b", 4, 16))
             .await
             .unwrap();
 
         // Set dirty count at/above threshold, and last mutation timestamp in the past
-        lock_chunk_write_mutations().insert(pp.clone(), IDLE_COMPACTION_DIRTY_THRESHOLD);
+        lock_chunk_write_mutations().insert(key.clone(), IDLE_COMPACTION_DIRTY_THRESHOLD);
         lock_chunk_last_mutation_ts().insert(
-            pp.clone(),
+            key.clone(),
             now_epoch_ms().saturating_sub(IDLE_COMPACTION_WINDOW_MS + 100),
         );
 
@@ -1622,14 +1648,67 @@ mod tests_v2 {
         assert!(res.is_some());
 
         // Dirty count reset to 0 after compaction
-        let remaining = lock_chunk_write_mutations().get(&pp).copied().unwrap_or(0);
+        let remaining = lock_chunk_write_mutations().get(&key).copied().unwrap_or(0);
         assert_eq!(remaining, 0);
+    }
+
+    #[tokio::test]
+    async fn compaction_entrypoints_coordinate_via_flag_and_unify_project_keys() {
+        let p = tmp_project();
+        let pp = p.to_string_lossy().to_string();
+        let key = chunk_compaction_key(&pp);
+        #[cfg(windows)]
+        let variant = format!("{}/", pp.replace('\\', "/").to_uppercase());
+        #[cfg(not(windows))]
+        let variant = format!("{pp}/");
+        assert_eq!(chunk_compaction_key(&variant), key);
+
+        vector_upsert_chunks(pp.clone(), "page-c".into(), make_chunks("page-c", 3, 16))
+            .await
+            .unwrap();
+
+        // 使用路径变体写入脏计数，确认与规范路径命中同一计数器及时间戳键。
+        lock_chunk_write_mutations().insert(key.clone(), 0);
+        maybe_trigger_after_write(&variant, IDLE_COMPACTION_DIRTY_THRESHOLD).await;
+        assert_eq!(
+            lock_chunk_write_mutations().get(&key).copied(),
+            Some(IDLE_COMPACTION_DIRTY_THRESHOLD)
+        );
+        lock_chunk_last_mutation_ts().insert(
+            key.clone(),
+            now_epoch_ms().saturating_sub(IDLE_COMPACTION_WINDOW_MS + 100),
+        );
+
+        // 模拟同项目已有压实在途：所有入口必须通过同一原子标志防重入并优雅跳过。
+        let flag = try_acquire_chunk_compaction_flag(&variant).expect("acquire in-flight flag");
+        let guard = ChunkCompactionFlagGuard(flag);
+
+        let forced = compact_chunks(&pp).await.unwrap();
+        assert_eq!(forced.fragments_removed, 0);
+        assert_eq!(forced.old_versions_removed, 0);
+        assert!(maybe_compact_chunks(&pp, CHUNK_COMPACTION_THRESHOLD)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(adaptive_idle_compaction(&pp).await.unwrap().is_none());
+        // 被并发跳过时不得清空待压实脏计数。
+        assert_eq!(
+            lock_chunk_write_mutations().get(&key).copied(),
+            Some(IDLE_COMPACTION_DIRTY_THRESHOLD)
+        );
+
+        // 释放标志后，空闲压实应正常执行并重置脏计数。
+        drop(guard);
+        let ran = adaptive_idle_compaction(&pp).await.unwrap();
+        assert!(ran.is_some());
+        assert_eq!(lock_chunk_write_mutations().get(&key).copied(), Some(0));
     }
 
     #[tokio::test]
     async fn compaction_mutexes_recover_from_poison() {
         let p = tmp_project();
         let pp = p.to_string_lossy().to_string();
+        let key = chunk_compaction_key(&pp);
 
         let _ = std::thread::spawn(|| {
             let _counters = CHUNK_WRITE_MUTATIONS
@@ -1647,7 +1726,7 @@ mod tests_v2 {
 
         // 生产写路径与空闲压缩路径在锁被毒化后均须优雅恢复而非 panic。
         maybe_trigger_after_write(&pp, 3).await;
-        assert_eq!(lock_chunk_write_mutations().get(&pp).copied(), Some(3));
+        assert_eq!(lock_chunk_write_mutations().get(&key).copied(), Some(3));
         let idle = adaptive_idle_compaction(&pp).await.unwrap();
         assert!(idle.is_none());
 
@@ -2416,13 +2495,14 @@ mod tests_v2 {
             .unwrap();
         assert_eq!(do_vector_count_chunks(pp.clone()).await.unwrap(), 8);
 
-        lock_chunk_write_mutations().insert(pp.clone(), 0);
+        let key = chunk_compaction_key(&pp);
+        lock_chunk_write_mutations().insert(key.clone(), 0);
         do_vector_delete_page(pp.clone(), "page-a".into())
             .await
             .unwrap();
 
         assert_eq!(do_vector_count_chunks(pp.clone()).await.unwrap(), 5);
-        assert_eq!(lock_chunk_write_mutations().get(&pp).copied(), Some(3));
+        assert_eq!(lock_chunk_write_mutations().get(&key).copied(), Some(3));
     }
 
     #[tokio::test]

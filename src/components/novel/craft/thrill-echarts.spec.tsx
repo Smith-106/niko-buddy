@@ -85,6 +85,42 @@ describe("thrill-echarts tooltip 含义（Odyssey FIX-1）", () => {
     expect(container.querySelector("[title]")?.getAttribute("title")).toContain("0–10")
     unmount()
   })
+
+  it("REV-033: 三个图表 HTML tooltip 均转义动态字段中的 HTML 元字符以防 XSS", () => {
+    const xss = `<img src="x" onerror='alert(1)'>&`
+    const escaped = `&lt;img src=&quot;x&quot; onerror=&#39;alert(1)&#39;&gt;&amp;`
+
+    // 1. TensionCurveChart: pos 与 seriesName
+    captured.length = 0
+    const u1 = render(<TensionCurveChart tensionCurve={[{ positionRatio: 0.2, raw: 0.5, smoothed: 0.4 }]} />)
+    const t1 = (lastOption().tooltip ?? {}) as { formatter?: (p: unknown) => string }
+    const html1 = t1.formatter?.([{ seriesName: xss, value: 0.5, axisValueLabel: xss }]) ?? ""
+    expect(html1).toContain(escaped)
+    expect(html1).not.toContain("<img")
+    u1.unmount()
+
+    // 2. BeatIntensityChart: hit.beatType
+    captured.length = 0
+    const u2 = render(
+      <BeatIntensityChart
+        hits={[{ beatType: xss, rawIntensity: 0.9, weightedIntensity: 1.1, positionRatio: 0.3, closureState: "closed", arcId: null }]}
+      />,
+    )
+    const t2 = (lastOption().tooltip ?? {}) as { formatter?: (p: unknown) => string }
+    const html2 = t2.formatter?.([{ value: 1.1, dataIndex: 0 }]) ?? ""
+    expect(html2).toContain(`类型: ${escaped}`)
+    expect(html2).not.toContain("<img")
+    u2.unmount()
+
+    // 3. SixDimRadarChart: indicator[i].name (via labels)
+    captured.length = 0
+    const u3 = render(<SixDimRadarChart scores={{ thrill: 8 }} labels={{ thrill: xss }} />)
+    const t3 = (lastOption().tooltip ?? {}) as { formatter?: (p: unknown) => string }
+    const html3 = t3.formatter?.([{ value: [8, 0, 0, 0, 0, 0], name: "六维评分" }]) ?? ""
+    expect(html3).toContain(`${escaped}: 8.0 / 10`)
+    expect(html3).not.toContain("<img")
+    u3.unmount()
+  })
 })
 
 describe("尺寸变化响应", () => {

@@ -32,9 +32,20 @@ function clearProjectPersistCache(projectPath: string): void {
   }
 }
 
-export function __resetPersistCachesForTest(): void {
+/** 清除持久化目录与聊天指纹缓存（指定项目时仅清该项目，缺省时清空全部）。 */
+export function clearPersistCaches(projectPath?: string): void {
+  if (projectPath !== undefined) {
+    const trimmed = projectPath.trim()
+    if (!trimmed) return
+    clearProjectPersistCache(normalizePath(trimmed))
+    return
+  }
   ensuredStorageDirs.clear()
   lastPersistedChatFingerprints.clear()
+}
+
+export function __resetPersistCachesForTest(): void {
+  clearPersistCaches()
 }
 
 export function __resetPersistCorruptionGuardsForTest(): void {
@@ -401,6 +412,7 @@ export async function loadChatHistory(projectPath: string): Promise<PersistedCha
 
       if (Array.isArray(parsed)) {
         corruptChatProjects.delete(pp)
+        clearProjectPersistCache(pp)
         const legacy = parsed as DisplayMessage[]
         const defaultConv: Conversation = {
           id: "default",
@@ -415,6 +427,7 @@ export async function loadChatHistory(projectPath: string): Promise<PersistedCha
 
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         corruptChatProjects.delete(pp)
+        clearProjectPersistCache(pp)
         return parsed as PersistedChatData
       }
 
@@ -423,6 +436,7 @@ export async function loadChatHistory(projectPath: string): Promise<PersistedCha
     } catch (legacyErr) {
       if (isFileNotFoundError(legacyErr)) {
         corruptChatProjects.delete(pp)
+        clearProjectPersistCache(pp)
       }
       logger.warn("persist", "legacy chat-history.json load failed, fallback empty", { projectPath, error: toErrorMessage(legacyErr) })
       return { conversations: [], messages: [] }
@@ -436,6 +450,7 @@ export async function loadChatHistory(projectPath: string): Promise<PersistedCha
     return { conversations: [], messages: [] }
   }
   corruptChatProjects.delete(pp)
+  clearProjectPersistCache(pp)
   const conversations = parsedConversations.data
 
   const allMessages: DisplayMessage[] = []
