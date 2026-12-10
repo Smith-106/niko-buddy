@@ -347,8 +347,9 @@ export function promotionRetryPath(projectPath: string): string {
   return `${normalizePath(projectPath)}/.novel/promotion-retry.jsonl`
 }
 
-/** 追加一行到 JSONL（R3-M01：短锁防并发丢行；仅真 ENOENT 视为空新建，其余 IO 异常 fail-closed 上抛）。 */
-async function appendJsonl(path: string, line: unknown): Promise<void> {
+/** 批量追加多行到 JSONL（短锁防并发丢行；O(1) 次原子写；非真 ENOENT 异常 fail-closed 上抛）。 */
+async function appendJsonlBatch(path: string, lines: readonly unknown[]): Promise<void> {
+  if (lines.length === 0) return
   const normPath = normalizePath(path)
   await withProjectLock(`promotion-jsonl:${normPath}`, async () => {
     const dir = normPath.slice(0, normPath.lastIndexOf("/"))
@@ -361,14 +362,41 @@ async function appendJsonl(path: string, line: unknown): Promise<void> {
         throw err
       }
     }
-    await writeFileAtomic(normPath, existing + JSON.stringify(line) + "\n")
+    const serialized = lines.map((line) => JSON.stringify(line)).join("\n") + "\n"
+    await writeFileAtomic(normPath, existing + serialized)
   })
+}
+
+/** 追加一行到 JSONL（复用 appendJsonlBatch 短锁与 fail-closed 语义）。 */
+async function appendJsonl(path: string, line: unknown): Promise<void> {
+  await appendJsonlBatch(path, [line])
+}
+
+type PromotionAuditEvent = {
+  type: PromotionEventType
+  replayKey: string
+  channel: PromotionChannel
+  detail?: string
+  ts: string
+}
+
+/** 批量追加晋升事件（单次原子落盘；写失败 warn 不阻断晋升主路径）。 */
+async function appendPromotionEventsBatch(
+  projectPath: string,
+  events: readonly PromotionAuditEvent[],
+): Promise<void> {
+  if (events.length === 0) return
+  try {
+    await appendJsonlBatch(promotionEventsPath(projectPath), events)
+  } catch (err) {
+    logger.warn("promotion-bridge", `event batch append failed (non-fatal): ${toErrorMessage(err)}`)
+  }
 }
 
 /** 追加晋升事件（append-only；写失败 warn 不阻断晋升主路径——事件层允许间隙）。 */
 export async function appendPromotionEvent(
   projectPath: string,
-  event: { type: PromotionEventType; replayKey: string; channel: PromotionChannel; detail?: string; ts: string },
+  event: PromotionAuditEvent,
 ): Promise<void> {
   try {
     await appendJsonl(promotionEventsPath(projectPath), event)
@@ -398,6 +426,47 @@ export async function appendFoldConflictLog(
   }
 }
 
+function buildPromotionRetryEntry(
+  input: PromoteInput,
+  reason: string,
+  now: number,
+): PromotionRetryEntry {
+  const entity = input.entity ?? input.chapterId
+  return {
+    replayKey: computePromotionReplayKey(input.channel, input.chapterId, entity, input.revision),
+    channel: input.channel,
+    chapterId: input.chapterId,
+    chapterNumber: input.chapterNumber,
+    revision: input.revision,
+    entity: input.entity,
+    input: {
+      ...input,
+      projectPath: normalizePath(input.projectPath),
+      ...(input.gateContext ? { gateContext: { ...input.gateContext } } : {}),
+      ...(input.trustSource ? { trustSource: { ...input.trustSource } } : {}),
+    },
+    reason,
+    attempts: 1,
+    nextRetryAt: now + computePromotionRetryBackoffMs(1),
+    enqueuedAt: now,
+  }
+}
+
+/** 批量入重试队列（单次原子落盘，仅瞬态 IO 失败入队）。 */
+async function enqueuePromotionRetriesBatch(
+  projectPath: string,
+  entries: ReadonlyArray<{ input: PromoteInput; reason: string }>,
+  now: number = Date.now(),
+): Promise<void> {
+  if (entries.length === 0) return
+  try {
+    const lines = entries.map((item) => buildPromotionRetryEntry(item.input, item.reason, now))
+    await appendJsonlBatch(promotionRetryPath(projectPath), lines)
+  } catch (err) {
+    logger.warn("promotion-bridge", `retry batch enqueue failed (non-fatal): ${toErrorMessage(err)}`)
+  }
+}
+
 /** 入重试队列（C-12 / R3-M01：仅瞬态 IO 失败入队，携带完整 PromoteInput 载荷供重放）。 */
 export async function enqueuePromotionRetry(
   projectPath: string,
@@ -406,26 +475,7 @@ export async function enqueuePromotionRetry(
   now: number = Date.now(),
 ): Promise<void> {
   try {
-    const entity = input.entity ?? input.chapterId
-    const line: PromotionRetryEntry = {
-      replayKey: computePromotionReplayKey(input.channel, input.chapterId, entity, input.revision),
-      channel: input.channel,
-      chapterId: input.chapterId,
-      chapterNumber: input.chapterNumber,
-      revision: input.revision,
-      entity: input.entity,
-      input: {
-        ...input,
-        projectPath: normalizePath(input.projectPath),
-        ...(input.gateContext ? { gateContext: { ...input.gateContext } } : {}),
-        ...(input.trustSource ? { trustSource: { ...input.trustSource } } : {}),
-      },
-      reason,
-      attempts: 1,
-      nextRetryAt: now + computePromotionRetryBackoffMs(1),
-      enqueuedAt: now,
-    }
-    await appendJsonl(promotionRetryPath(projectPath), line)
+    await appendJsonl(promotionRetryPath(projectPath), buildPromotionRetryEntry(input, reason, now))
   } catch (err) {
     logger.warn("promotion-bridge", `retry enqueue failed (non-fatal): ${toErrorMessage(err)}`)
   }
@@ -491,197 +541,21 @@ export const inMemoryCapabilitySink: CapabilitySink = {
 // 编排（promote：三段短锁 + 补写 sink + 严禁 BLOCK 入重试队列）
 // ──────────────────────────────────────────────────────────────────────────
 
-type PromotionPhase1Outcome =
-  | { kind: "replayed"; record: PromotionRecord }
-  | { kind: "backfill"; record: PromotionRecord }
-  | { kind: "blocked"; reason: string }
-  | { kind: "created"; record: PromotionRecord }
-  | { kind: "save_failed"; err: unknown }
-
-async function runPromotionPhase1(
-  input: PromoteInput,
-  lockKey: string,
-  replayKey: string,
-  nowIso: string,
-): Promise<PromotionPhase1Outcome> {
-  // 阶段 1（短锁 promotions:${pp}）：查键幂等 / 门控 / 首次原子落盘，绝不持锁执行外部 sink IO
-  return withProjectLock(lockKey, async () => {
-    const store = await promotionsStore.load(input.projectPath)
-    const existing = store.records[replayKey]
-    if (existing) {
-      if (existing.targetRef?.entryId) {
-        return { kind: "replayed" as const, record: existing }
-      }
-      return { kind: "backfill" as const, record: existing }
-    }
-
-    const gateCtx: GateContext = {
-      channel: input.channel,
-      draftStatus: input.gateContext?.draftStatus,
-      acceptTimestamp: input.acceptTimestamp ?? input.gateContext?.acceptTimestamp,
-      isFinalChapter: input.gateContext?.isFinalChapter,
-      decisionGatesPass: input.gateContext?.decisionGatesPass,
-      consistencyP0: input.gateContext?.consistencyP0,
-      dualWriteConsistent: input.gateContext?.dualWriteConsistent,
-      rangeValid: input.gateContext?.rangeValid,
-      snapshotReadable: input.gateContext?.snapshotReadable,
-      manualFinal: input.gateContext?.manualFinal,
-      ambiguous: input.gateContext?.ambiguous,
-    }
-    const verdict = evaluateGate(input.channel, gateCtx)
-    if (verdict.verdict === "BLOCK") {
-      return { kind: "blocked" as const, reason: verdict.reason ?? "gate-blocked" }
-    }
-
-    const record: PromotionRecord = {
-      channel: input.channel,
-      sourceRef: { chapterId: input.chapterId, chapterNumber: input.chapterNumber, revision: input.revision },
-      targetRef: {},
-      acceptTimestamp: input.acceptTimestamp ?? "",
-      replayKey,
-      gatePass: {
-        decisionGates: input.gateContext?.decisionGatesPass !== false,
-        consistencyP0: input.gateContext?.consistencyP0 !== false,
-        manualFinal: input.gateContext?.manualFinal === true,
-        evaluatedAt: nowIso,
-      },
-      finalSnapshot: {
-        chapterId: input.chapterId,
-        contentDigestPrefix: input.contentDigestPrefix ?? "",
-        extractedAt: nowIso,
-      },
-      // E-06 (C-3): 缺省 trustSource 修正——unknown license 按 GOV-TRUST 保守默认
-      // 应为 blocked（原 reference_only 与「未知/未声明 → blocked」相反）；
-      // 仅新记录生效，不回改历史记录（hy3 F-10 migration 注记）。
-      trustSource: input.trustSource ?? { adrTrust: "blocked", license: "unknown" },
-      status: "promoted",
-      recordedAt: nowIso,
-    }
-
-    const next: PromotionStore = { records: { ...store.records, [replayKey]: record } }
-    try {
-      await promotionsStore.save(input.projectPath, next)
-    } catch (err) {
-      return { kind: "save_failed" as const, err }
-    }
-    return { kind: "created" as const, record }
-  })
-}
-
-async function syncPromotionCapabilitySink(
-  input: PromoteInput,
-  sink: CapabilitySink,
-  targetRecord: PromotionRecord,
-  lockKey: string,
-  replayKey: string,
-  enqueueRetryOnFailure: boolean,
-): Promise<PromotionRecord> {
-  // 阶段 2（锁外）：执行外部 CapabilitySink 写入（失败入队重放，不回滚已落盘 record——凭证先行，C-13）
-  let finalRecord: PromotionRecord = targetRecord
-  let written: { entryId: string; hash: string } | null = null
-  try {
-    written = await sink.write(input.projectPath, targetRecord)
-  } catch (err) {
-    if (enqueueRetryOnFailure) {
-      await enqueuePromotionRetry(input.projectPath, input, `sink-write-failed: ${toErrorMessage(err)}`)
-    }
-  }
-
-  // 阶段 3（短锁 promotions:${pp}）：重读最新 store，仅合并写入该 replayKey 的 targetRef.entryId
-  if (written !== null) {
-    const entryId = written.entryId
-    try {
-      finalRecord = await withProjectLock(lockKey, async () => {
-        const latestStore = await promotionsStore.load(input.projectPath)
-        const latest = latestStore.records[replayKey] ?? targetRecord
-        const merged: PromotionRecord = {
-          ...latest,
-          targetRef: { ...latest.targetRef, entryId },
-        }
-        await promotionsStore.save(input.projectPath, {
-          records: { ...latestStore.records, [replayKey]: merged },
-        })
-        return merged
-      })
-    } catch (err) {
-      if (enqueueRetryOnFailure) {
-        await enqueuePromotionRetry(input.projectPath, input, `sink-ref-save-failed: ${toErrorMessage(err)}`)
-      }
-    }
-  }
-  return finalRecord
-}
-
 async function promoteInternal(
   input: PromoteInput,
   sink: CapabilitySink,
   enqueueRetryOnFailure: boolean,
 ): Promise<PromoteResult> {
-  const pp = normalizePath(input.projectPath)
-  const lockKey = `promotions:${pp}`
-  const entity = input.entity ?? input.chapterId
-  const replayKey = computePromotionReplayKey(input.channel, input.chapterId, entity, input.revision)
-  const nowIso = new Date().toISOString()
-
-  const phase1 = await runPromotionPhase1(input, lockKey, replayKey, nowIso)
-
-  if (phase1.kind === "replayed") {
-    await appendPromotionEvent(input.projectPath, {
-      type: "promote_replayed",
-      replayKey,
-      channel: input.channel,
-      detail: "same replayKey → same PromotionRecord (idempotent replay)",
-      ts: nowIso,
-    })
-    return { record: phase1.record, replayed: true }
-  }
-
-  if (phase1.kind === "blocked") {
-    // R3-M01: 策略门控 BLOCK 绝不进入瞬态重试队列，仅写 ambiguity_block 审计事件
-    await appendPromotionEvent(input.projectPath, {
-      type: "ambiguity_block",
-      replayKey,
-      channel: input.channel,
-      detail: phase1.reason,
-      ts: nowIso,
-    })
-    return { record: null, replayed: false, blocked: { reason: phase1.reason } }
-  }
-
-  if (phase1.kind === "save_failed") {
-    await appendPromotionEvent(input.projectPath, {
-      type: "promote_failed",
-      replayKey,
-      channel: input.channel,
-      detail: `atomic save failed: ${toErrorMessage(phase1.err)}`,
-      ts: nowIso,
-    })
-    if (enqueueRetryOnFailure) {
-      await enqueuePromotionRetry(input.projectPath, input, `atomic-save-failed: ${toErrorMessage(phase1.err)}`)
-    }
-    throw phase1.err
-  }
-
-  const finalRecord = await syncPromotionCapabilitySink(
-    input,
+  const results = new Array<PromoteResult>(1)
+  await promoteBatchProjectGroup(
+    input.projectPath,
+    normalizePath(input.projectPath),
+    [{ index: 0, input }],
     sink,
-    phase1.record,
-    lockKey,
-    replayKey,
     enqueueRetryOnFailure,
+    results,
   )
-
-  const isBackfill = phase1.kind === "backfill"
-  await appendPromotionEvent(input.projectPath, {
-    type: isBackfill ? "promote_replayed" : "promote_success",
-    replayKey,
-    channel: input.channel,
-    detail: isBackfill
-      ? `backfill sink entryId=${finalRecord.targetRef.entryId ?? "pending"}`
-      : `entity=${entity} revision=${input.revision}`,
-    ts: nowIso,
-  })
-  return { record: finalRecord, replayed: isBackfill }
+  return results[0]!
 }
 
 /**
@@ -698,6 +572,313 @@ export async function promote(
   sink: CapabilitySink = inMemoryCapabilitySink,
 ): Promise<PromoteResult> {
   return promoteInternal(input, sink, true)
+}
+
+const PROMOTION_SINK_BATCH_CONCURRENCY = 8
+
+function buildGateContext(input: PromoteInput): GateContext {
+  return {
+    channel: input.channel,
+    draftStatus: input.gateContext?.draftStatus,
+    acceptTimestamp: input.acceptTimestamp ?? input.gateContext?.acceptTimestamp,
+    isFinalChapter: input.gateContext?.isFinalChapter,
+    decisionGatesPass: input.gateContext?.decisionGatesPass,
+    consistencyP0: input.gateContext?.consistencyP0,
+    dualWriteConsistent: input.gateContext?.dualWriteConsistent,
+    rangeValid: input.gateContext?.rangeValid,
+    snapshotReadable: input.gateContext?.snapshotReadable,
+    manualFinal: input.gateContext?.manualFinal,
+    ambiguous: input.gateContext?.ambiguous,
+  }
+}
+
+function buildPromotionRecord(
+  input: PromoteInput,
+  replayKey: string,
+  nowIso: string,
+): PromotionRecord {
+  return {
+    channel: input.channel,
+    sourceRef: { chapterId: input.chapterId, chapterNumber: input.chapterNumber, revision: input.revision },
+    targetRef: {},
+    acceptTimestamp: input.acceptTimestamp ?? "",
+    replayKey,
+    gatePass: {
+      decisionGates: input.gateContext?.decisionGatesPass !== false,
+      consistencyP0: input.gateContext?.consistencyP0 !== false,
+      manualFinal: input.gateContext?.manualFinal === true,
+      evaluatedAt: nowIso,
+    },
+    finalSnapshot: {
+      chapterId: input.chapterId,
+      contentDigestPrefix: input.contentDigestPrefix ?? "",
+      extractedAt: nowIso,
+    },
+    // E-06 (C-3): 缺省 trustSource 修正——unknown license 按 GOV-TRUST 保守默认 blocked
+    trustSource: input.trustSource ?? { adrTrust: "blocked", license: "unknown" },
+    status: "promoted",
+    recordedAt: nowIso,
+  }
+}
+
+type BatchPhase1Item = {
+  index: number
+  input: PromoteInput
+  entity: string
+  replayKey: string
+} & (
+  | { kind: "replayed"; record: PromotionRecord }
+  | { kind: "backfill"; record: PromotionRecord }
+  | { kind: "blocked"; reason: string }
+  | { kind: "created"; record: PromotionRecord }
+)
+
+async function runPromotionBatchPhase1(
+  projectPath: string,
+  lockKey: string,
+  group: ReadonlyArray<{ index: number; input: PromoteInput }>,
+  nowIso: string,
+): Promise<{ items: BatchPhase1Item[]; saveError: unknown | null }> {
+  return withProjectLock(lockKey, async () => {
+    const store = await promotionsStore.load(projectPath)
+    const workingRecords: Record<string, PromotionRecord> = { ...store.records }
+    const items: BatchPhase1Item[] = []
+    let createdCount = 0
+
+    for (const { index, input } of group) {
+      const entity = input.entity ?? input.chapterId
+      const replayKey = computePromotionReplayKey(input.channel, input.chapterId, entity, input.revision)
+      const existing = workingRecords[replayKey]
+      if (existing) {
+        items.push({
+          index,
+          input,
+          entity,
+          replayKey,
+          kind: existing.targetRef?.entryId ? "replayed" : "backfill",
+          record: existing,
+        })
+        continue
+      }
+      const verdict = evaluateGate(input.channel, buildGateContext(input))
+      if (verdict.verdict === "BLOCK") {
+        items.push({
+          index,
+          input,
+          entity,
+          replayKey,
+          kind: "blocked",
+          reason: verdict.reason ?? "gate-blocked",
+        })
+        continue
+      }
+      const record = buildPromotionRecord(input, replayKey, nowIso)
+      workingRecords[replayKey] = record
+      createdCount += 1
+      items.push({ index, input, entity, replayKey, kind: "created", record })
+    }
+
+    if (createdCount > 0) {
+      try {
+        await promotionsStore.save(projectPath, { records: workingRecords })
+      } catch (err) {
+        return { items, saveError: err }
+      }
+    }
+    return { items, saveError: null }
+  })
+}
+
+async function syncPromotionBatchCapabilitySink(
+  projectPath: string,
+  lockKey: string,
+  sink: CapabilitySink,
+  items: readonly BatchPhase1Item[],
+): Promise<{
+  mergedByReplayKey: Map<string, PromotionRecord>
+  retryEntries: Array<{ input: PromoteInput; reason: string }>
+}> {
+  // 按 replayKey 去重待写 sink 项，避免批内重复键重复触发外部写入
+  const uniqueTasks = new Map<string, { input: PromoteInput; record: PromotionRecord }>()
+  for (const item of items) {
+    if (item.kind === "created" || item.kind === "backfill") {
+      if (!uniqueTasks.has(item.replayKey)) {
+        uniqueTasks.set(item.replayKey, { input: item.input, record: item.record })
+      }
+    }
+  }
+  const taskList = [...uniqueTasks.entries()]
+  const entryIdByReplayKey = new Map<string, string>()
+  const retryEntries: Array<{ input: PromoteInput; reason: string }> = []
+
+  // Phase 2（锁外）：受控并发执行 sink.write（凭证先行，失败仅入重试队列不回滚）
+  let cursor = 0
+  const workerCount = Math.min(PROMOTION_SINK_BATCH_CONCURRENCY, taskList.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < taskList.length) {
+        const current = cursor
+        cursor += 1
+        const [replayKey, task] = taskList[current]!
+        try {
+          const written = await sink.write(projectPath, task.record)
+          entryIdByReplayKey.set(replayKey, written.entryId)
+        } catch (err) {
+          retryEntries.push({
+            input: task.input,
+            reason: `sink-write-failed: ${toErrorMessage(err)}`,
+          })
+        }
+      }
+    }),
+  )
+
+  const mergedByReplayKey = new Map<string, PromotionRecord>()
+  if (entryIdByReplayKey.size === 0) {
+    return { mergedByReplayKey, retryEntries }
+  }
+
+  // Phase 3（单次短锁）：一次性合并回写所有成功项的 targetRef.entryId
+  try {
+    await withProjectLock(lockKey, async () => {
+      const latestStore = await promotionsStore.load(projectPath)
+      const nextRecords: Record<string, PromotionRecord> = { ...latestStore.records }
+      for (const [replayKey, entryId] of entryIdByReplayKey) {
+        const fallback = uniqueTasks.get(replayKey)!.record
+        const latest = latestStore.records[replayKey] ?? fallback
+        const merged: PromotionRecord = {
+          ...latest,
+          targetRef: { ...latest.targetRef, entryId },
+        }
+        nextRecords[replayKey] = merged
+        mergedByReplayKey.set(replayKey, merged)
+      }
+      await promotionsStore.save(projectPath, { records: nextRecords })
+    })
+  } catch (err) {
+    mergedByReplayKey.clear()
+    const reason = `sink-ref-save-failed: ${toErrorMessage(err)}`
+    for (const replayKey of entryIdByReplayKey.keys()) {
+      const task = uniqueTasks.get(replayKey)!
+      retryEntries.push({ input: task.input, reason })
+    }
+  }
+  return { mergedByReplayKey, retryEntries }
+}
+
+async function promoteBatchProjectGroup(
+  projectPath: string,
+  pp: string,
+  group: ReadonlyArray<{ index: number; input: PromoteInput }>,
+  sink: CapabilitySink,
+  enqueueRetryOnFailure: boolean,
+  results: PromoteResult[],
+): Promise<void> {
+  const lockKey = `promotions:${pp}`
+  const nowIso = new Date().toISOString()
+  const phase1 = await runPromotionBatchPhase1(projectPath, lockKey, group, nowIso)
+
+  if (phase1.saveError !== null) {
+    const errMsg = toErrorMessage(phase1.saveError)
+    const failedItems = phase1.items.filter((item) => item.kind === "created")
+    await appendPromotionEventsBatch(
+      projectPath,
+      failedItems.map((item) => ({
+        type: "promote_failed" as const,
+        replayKey: item.replayKey,
+        channel: item.input.channel,
+        detail: `atomic save failed: ${errMsg}`,
+        ts: nowIso,
+      })),
+    )
+    if (enqueueRetryOnFailure) {
+      await enqueuePromotionRetriesBatch(
+        projectPath,
+        failedItems.map((item) => ({
+          input: item.input,
+          reason: `atomic-save-failed: ${errMsg}`,
+        })),
+      )
+    }
+    throw phase1.saveError
+  }
+
+  const { mergedByReplayKey, retryEntries } = await syncPromotionBatchCapabilitySink(
+    projectPath,
+    lockKey,
+    sink,
+    phase1.items,
+  )
+  if (enqueueRetryOnFailure) {
+    await enqueuePromotionRetriesBatch(projectPath, retryEntries)
+  }
+
+  const events: PromotionAuditEvent[] = []
+  for (const item of phase1.items) {
+    if (item.kind === "replayed") {
+      events.push({
+        type: "promote_replayed",
+        replayKey: item.replayKey,
+        channel: item.input.channel,
+        detail: "same replayKey → same PromotionRecord (idempotent replay)",
+        ts: nowIso,
+      })
+      results[item.index] = { record: item.record, replayed: true }
+      continue
+    }
+    if (item.kind === "blocked") {
+      events.push({
+        type: "ambiguity_block",
+        replayKey: item.replayKey,
+        channel: item.input.channel,
+        detail: item.reason,
+        ts: nowIso,
+      })
+      results[item.index] = { record: null, replayed: false, blocked: { reason: item.reason } }
+      continue
+    }
+    const finalRecord = mergedByReplayKey.get(item.replayKey) ?? item.record
+    const isBackfill = item.kind === "backfill"
+    events.push({
+      type: isBackfill ? "promote_replayed" : "promote_success",
+      replayKey: item.replayKey,
+      channel: item.input.channel,
+      detail: isBackfill
+        ? `backfill sink entryId=${finalRecord.targetRef.entryId ?? "pending"}`
+        : `entity=${item.entity} revision=${item.input.revision}`,
+      ts: nowIso,
+    })
+    results[item.index] = { record: finalRecord, replayed: isBackfill }
+  }
+  await appendPromotionEventsBatch(projectPath, events)
+}
+
+/**
+ * 批量晋升编排入口（O(1) 磁盘原子写）。
+ * 将 N 条同项目晋升合并为单次 Phase1 原子写、受控并发 sink 写、单次 Phase3 合并回写与单次
+ * promotion-events.jsonl 批量追加，完整保留单条 `promote` 的门控代数、幂等键与 fail-closed 语义。
+ */
+export async function promoteBatch(
+  inputs: readonly PromoteInput[],
+  sink: CapabilitySink = inMemoryCapabilitySink,
+): Promise<PromoteResult[]> {
+  if (inputs.length === 0) return []
+  const byProject = new Map<string, Array<{ index: number; input: PromoteInput }>>()
+  for (let i = 0; i < inputs.length; i++) {
+    const input = inputs[i]!
+    const pp = normalizePath(input.projectPath)
+    const bucket = byProject.get(pp)
+    if (bucket) {
+      bucket.push({ index: i, input })
+    } else {
+      byProject.set(pp, [{ index: i, input }])
+    }
+  }
+  const results = new Array<PromoteResult>(inputs.length)
+  for (const [pp, group] of byProject) {
+    await promoteBatchProjectGroup(group[0]!.input.projectPath, pp, group, sink, true, results)
+  }
+  return results
 }
 
 function parsePromotionRetryLines(raw: string, projectPath: string): PromotionRetryEntry[] {

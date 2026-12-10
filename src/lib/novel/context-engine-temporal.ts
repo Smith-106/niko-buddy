@@ -20,6 +20,14 @@ import type {
   TemporalFact,
 } from "./temporal-memory"
 import {
+  FTS_INDEX_VERSION,
+  ftsIndexPath,
+  getWikiFtsStatsNative,
+  searchFtsIndex,
+  searchWikiFtsNative,
+  type FtsIndex,
+} from "./fts-index"
+import {
   getFileModifiedTime,
   listDirectory,
   readFile,
@@ -78,6 +86,357 @@ export function setTemporalFactsCache(pp: string, entry: { latestRevision: strin
  * Entries are deleted on settle.
  */
 const temporalFactsInFlight = new Map<string, Promise<TemporalFact[]>>()
+
+const DEFAULT_IO_CONCURRENCY = 16
+
+/** 受控并发池（保序）：避免数百章节/快照同时触发无界 IPC 风暴。 */
+export async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const limit = Math.max(1, Math.min(Math.floor(concurrency) || 1, items.length))
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const runWorker = async (): Promise<void> => {
+    while (nextIndex < items.length) {
+      const current = nextIndex
+      nextIndex += 1
+      results[current] = await worker(items[current], current)
+    }
+  }
+  await Promise.all(Array.from({ length: limit }, () => runWorker()))
+  return results
+}
+
+type CachedOutcome<T> = { ok: true; value: T } | { ok: false; error: unknown }
+
+/** 单次 buildContextPack 请求级共享读缓存：消除同次 build 内重复 readFile / listDirectory IPC。 */
+export interface BuildReadCache {
+  readFile: (path: string, opts?: { exactUtf8?: boolean }) => Promise<string>
+  readFileOrNull: (path: string, opts?: { exactUtf8?: boolean }) => Promise<string | null>
+  listDirectory: (path: string, opts?: { maxDepth?: number }) => Promise<FileNode[]>
+  formalChapterCache: Map<string, Promise<unknown>>
+  isNativeFtsIndexed: (projectPath: string) => Promise<boolean>
+  getFtsIndex: (projectPath: string) => Promise<FtsIndex | null>
+}
+
+const buildReadCacheByContext = new WeakMap<object, BuildReadCache>()
+
+export function createBuildReadCache(): BuildReadCache {
+  const filePromises = new Map<string, Promise<CachedOutcome<string>>>()
+  const dirPromises = new Map<string, Promise<CachedOutcome<FileNode[]>>>()
+  const formalChapterCache = new Map<string, Promise<unknown>>()
+  const nativeFtsIndexedPromises = new Map<string, Promise<boolean>>()
+  const ftsIndexPromises = new Map<string, Promise<FtsIndex | null>>()
+
+  const readFileCached = async (path: string, opts?: { exactUtf8?: boolean }): Promise<string> => {
+    const normPath = normalizePath(path)
+    const exactKey = `exact:${normPath}`
+    const rawKey = `raw:${normPath}`
+    const wantsExact = Boolean(opts?.exactUtf8)
+    const key = wantsExact ? exactKey : rawKey
+
+    if (!wantsExact) {
+      const exactPending = filePromises.get(exactKey)
+      if (exactPending) {
+        const outcome = await exactPending
+        if (!outcome.ok) throw outcome.error
+        return outcome.value
+      }
+    } else if (!filePromises.has(exactKey)) {
+      const rawPending = filePromises.get(rawKey)
+      if (rawPending) {
+        const rawOutcome = await rawPending
+        // from_utf8_lossy 遇非法 UTF-8 必产生 U+FFFD；无 U+FFFD 时 raw 与 exactUtf8 字节等价
+        if (rawOutcome.ok && !rawOutcome.value.includes("\uFFFD")) {
+          return rawOutcome.value
+        }
+      }
+    }
+
+    let pending = filePromises.get(key)
+    if (!pending) {
+      pending = (async (): Promise<CachedOutcome<string>> => {
+        try {
+          const value = opts ? await readFile(path, opts) : await readFile(path)
+          return { ok: true, value }
+        } catch (error) {
+          if (!isFileNotFoundError(error)) {
+            filePromises.delete(key)
+          }
+          return { ok: false, error }
+        }
+      })()
+      filePromises.set(key, pending)
+    }
+    const outcome = await pending
+    if (!outcome.ok) throw outcome.error
+    return outcome.value
+  }
+
+  const readFileOrNull = async (path: string, opts?: { exactUtf8?: boolean }): Promise<string | null> => {
+    try {
+      return await readFileCached(path, opts)
+    } catch (error) {
+      if (!isFileNotFoundError(error)) {
+        logger.warn("ContextEngineTemporal", "BuildReadCache.readFileOrNull failed", {
+          path,
+          error: toErrorMessage(error),
+        })
+      }
+      return null
+    }
+  }
+
+  const listDirectoryCached = async (path: string, opts?: { maxDepth?: number }): Promise<FileNode[]> => {
+    const key = `${opts?.maxDepth ?? "all"}:${normalizePath(path)}`
+    let pending = dirPromises.get(key)
+    if (!pending) {
+      pending = (async (): Promise<CachedOutcome<FileNode[]>> => {
+        try {
+          const value = opts ? await listDirectory(path, opts) : await listDirectory(path)
+          return { ok: true, value }
+        } catch (error) {
+          if (!isFileNotFoundError(error)) {
+            dirPromises.delete(key)
+          }
+          return { ok: false, error }
+        }
+      })()
+      dirPromises.set(key, pending)
+    }
+    const outcome = await pending
+    if (!outcome.ok) throw outcome.error
+    return outcome.value
+  }
+
+  const isNativeFtsIndexed = (projectPath: string): Promise<boolean> => {
+    const pp = normalizePath(projectPath)
+    let pending = nativeFtsIndexedPromises.get(pp)
+    if (!pending) {
+      pending = getWikiFtsStatsNative(pp)
+        .then((stats) => Boolean(stats?.ready && stats.docCount > 0))
+        .catch((err) => {
+          logger.warn("ContextEngineTemporal", "getWikiFtsStatsNative failed in BuildReadCache", {
+            projectPath: pp,
+            error: toErrorMessage(err),
+          })
+          return false
+        })
+      nativeFtsIndexedPromises.set(pp, pending)
+    }
+    return pending
+  }
+
+  const getFtsIndex = (projectPath: string): Promise<FtsIndex | null> => {
+    const pp = normalizePath(projectPath)
+    let pending = ftsIndexPromises.get(pp)
+    if (!pending) {
+      pending = (async (): Promise<FtsIndex | null> => {
+        const raw = await readFileOrNull(ftsIndexPath(pp))
+        if (!raw) return null
+        try {
+          const parsed = JSON.parse(raw) as Partial<FtsIndex>
+          if (parsed && parsed.version === FTS_INDEX_VERSION && parsed.docs && parsed.postings) {
+            return parsed as FtsIndex
+          }
+        } catch (err) {
+          logger.warn("ContextEngineTemporal", "parse fts-index.json failed in BuildReadCache", {
+            projectPath: pp,
+            error: toErrorMessage(err),
+          })
+        }
+        return null
+      })()
+      ftsIndexPromises.set(pp, pending)
+    }
+    return pending
+  }
+
+  return {
+    readFile: readFileCached,
+    readFileOrNull,
+    listDirectory: listDirectoryCached,
+    formalChapterCache,
+    isNativeFtsIndexed,
+    getFtsIndex,
+  }
+}
+
+export interface WikiSearchHitLite {
+  path: string
+  title: string
+  snippet: string
+}
+
+/**
+ * 在具备请求级 BuildReadCache 的 buildContextPack 热路径中，优先经由原生 SQLite FTS5
+ * 或单次缓存的 `.niko-buddy/fts-index.json` 检索，避免 6+ 个降级数据源重复触发全盘 wiki 扫描。
+ * 无缓存或无可用索引时 100% 透传 fallbackSearch（`searchWiki`）。
+ */
+export async function searchWikiViaFtsOrFallback(
+  projectPath: string,
+  query: string,
+  topK: number,
+  readCache: BuildReadCache | undefined,
+  fallbackSearch: () => Promise<ReadonlyArray<WikiSearchHitLite>>,
+): Promise<ReadonlyArray<WikiSearchHitLite>> {
+  if (!readCache) {
+    return fallbackSearch()
+  }
+  const pp = normalizePath(projectPath)
+  try {
+    const nativeHits = await searchWikiFtsNative(pp, query, topK)
+    if (nativeHits !== null) {
+      if (nativeHits.length > 0) {
+        return nativeHits.map((h) => ({ path: h.path, title: h.title, snippet: h.snippet }))
+      }
+      if (await readCache.isNativeFtsIndexed(pp)) {
+        return []
+      }
+    }
+  } catch (err) {
+    logger.warn("ContextEngineTemporal", "searchWikiFtsNative failed, falling back to JSON FTS / wiki scan", {
+      projectPath: pp,
+      error: toErrorMessage(err),
+    })
+  }
+
+  const ftsIndex = await readCache.getFtsIndex(pp)
+  if (ftsIndex && Object.keys(ftsIndex.docs).length > 0) {
+    const hits = searchFtsIndex(ftsIndex, query, topK)
+    return hits.map((h) => ({ path: h.path, title: h.title, snippet: "" }))
+  }
+  return fallbackSearch()
+}
+
+export function attachBuildReadCache(context: object, cache: BuildReadCache): BuildReadCache {
+  buildReadCacheByContext.set(context, cache)
+  return cache
+}
+
+export function getBuildReadCache(context: object | undefined): BuildReadCache | undefined {
+  return context ? buildReadCacheByContext.get(context) : undefined
+}
+
+export interface DriftSampleResult {
+  driftCount: number
+  driftedFiles: string[]
+}
+
+const DRIFT_SAMPLE_CACHE_MAX = 16
+const DEFAULT_DRIFT_SAMPLE_TTL_MS = 60_000
+const driftSampleCache = new Map<string, { fingerprint: string; sampledAt: number; value: DriftSampleResult }>()
+const driftSampleInFlight = new Map<string, Promise<DriftSampleResult | null>>()
+
+function buildNodeFingerprint(nodes: readonly FileNode[], suffix: string): { sig: string; validMtime: boolean } {
+  const matched = nodes
+    .filter((n) => !n.is_dir && n.name.endsWith(suffix))
+    .sort((a, b) => a.name.localeCompare(b.name))
+  let hasPositiveMtime = false
+  const parts: string[] = []
+  for (const node of matched) {
+    if (typeof node.mtime_ms !== "number" || !Number.isFinite(node.mtime_ms) || node.mtime_ms <= 0) {
+      return { sig: "", validMtime: false }
+    }
+    hasPositiveMtime = true
+    parts.push(`${node.name}@${node.mtime_ms}`)
+  }
+  return { sig: `${matched.length}:${parts.join(",")}`, validMtime: hasPositiveMtime }
+}
+
+async function computeDriftStateFingerprint(
+  pp: string,
+  readCache?: BuildReadCache,
+): Promise<string | null> {
+  const listDir = readCache ? readCache.listDirectory : listDirectory
+  let novelNodes: FileNode[]
+  let snapNodes: FileNode[]
+  try {
+    novelNodes = await listDir(`${pp}/.novel`, { maxDepth: 1 })
+  } catch (err) {
+    if (!isFileNotFoundError(err)) {
+      logger.warn("ContextEngineTemporal", "computeDriftStateFingerprint list .novel failed", { error: toErrorMessage(err) })
+    }
+    return null
+  }
+  try {
+    snapNodes = await listDir(`${pp}/.novel/snapshots`)
+  } catch (err) {
+    if (!isFileNotFoundError(err)) {
+      logger.warn("ContextEngineTemporal", "computeDriftStateFingerprint list snapshots failed", { error: toErrorMessage(err) })
+      return null
+    }
+    snapNodes = []
+  }
+  const novelSig = buildNodeFingerprint(novelNodes, ".json")
+  const snapSig = snapNodes.length > 0 ? buildNodeFingerprint(snapNodes, ".snapshot.json") : { sig: "0:", validMtime: true }
+  if (!novelSig.validMtime || !snapSig.validMtime) return null
+  return `${novelSig.sig}|${snapSig.sig}`
+}
+
+/**
+ * buildContextPack 热路径漂移采样缓存（指纹 + TTL + in-flight 去重）：
+ * 仅当 `.novel/*.json` 与 `.novel/snapshots/*.snapshot.json` 均携带有效正 mtime 且指纹未变时复用；
+ * 采样返回 null/抛错绝不写缓存（DEF-045）。
+ */
+export async function sampleTruthFoldDriftCached(
+  projectPath: string,
+  sampleFn: (pp: string) => Promise<DriftSampleResult | null>,
+  options?: { readCache?: BuildReadCache; ttlMs?: number },
+): Promise<DriftSampleResult | null> {
+  const pp = normalizePath(projectPath)
+  const ttlMs = options?.ttlMs ?? DEFAULT_DRIFT_SAMPLE_TTL_MS
+  const fingerprint = await computeDriftStateFingerprint(pp, options?.readCache)
+  if (fingerprint !== null) {
+    const cached = driftSampleCache.get(pp)
+    if (cached && cached.fingerprint === fingerprint && Date.now() - cached.sampledAt <= ttlMs) {
+      return cached.value
+    }
+  }
+  const flightKey = fingerprint ? `${pp}::${fingerprint}` : null
+  if (flightKey) {
+    const existing = driftSampleInFlight.get(flightKey)
+    if (existing) return existing
+  }
+  const run = (async (): Promise<DriftSampleResult | null> => {
+    const sampled = await sampleFn(pp)
+    if (sampled !== null && fingerprint !== null) {
+      driftSampleCache.delete(pp)
+      driftSampleCache.set(pp, { fingerprint, sampledAt: Date.now(), value: sampled })
+      while (driftSampleCache.size > DRIFT_SAMPLE_CACHE_MAX) {
+        const oldest = driftSampleCache.keys().next().value
+        if (oldest === undefined) break
+        driftSampleCache.delete(oldest)
+      }
+    }
+    return sampled
+  })()
+  if (flightKey) {
+    driftSampleInFlight.set(flightKey, run)
+    try {
+      return await run
+    } finally {
+      if (driftSampleInFlight.get(flightKey) === run) driftSampleInFlight.delete(flightKey)
+    }
+  }
+  return run
+}
+
+export function clearDriftSampleCache(projectPath?: string): void {
+  if (projectPath === undefined) {
+    driftSampleCache.clear()
+    driftSampleInFlight.clear()
+    return
+  }
+  const pp = normalizePath(projectPath)
+  driftSampleCache.delete(pp)
+  for (const key of driftSampleInFlight.keys()) {
+    if (key.startsWith(`${pp}::`)) driftSampleInFlight.delete(key)
+  }
+}
 
 /**
  * ISS-20260709-030（F-004）第二层：snapshot 全量加载的 in-flight 去重。
@@ -333,11 +692,11 @@ async function loadTemporalFactsCachedInner(pp: string): Promise<TemporalFact[]>
       // 解析失败/损坏 → 回退 snapshot 折叠（additive 安全，不因坏表阻断，但标记 degraded 禁止缓存）
       logger.warn("ContextEngineTemporal", "loadFactsFile failed, falling back to snapshots", { error: toErrorMessage(err) })
       degraded = true
-      facts = factsFromCommittedSnapshots(await loadAllSnapshots(pp), await loadProjectionStatusLedger(pp))
+      const [snapshots, ledger] = await Promise.all([loadAllSnapshots(pp), loadProjectionStatusLedger(pp)])
+      facts = factsFromCommittedSnapshots(snapshots, ledger)
     }
   } else {
-    const snapshots = await loadAllSnapshots(pp)
-    const ledger = await loadProjectionStatusLedger(pp)
+    const [snapshots, ledger] = await Promise.all([loadAllSnapshots(pp), loadProjectionStatusLedger(pp)])
     facts = factsFromCommittedSnapshots(snapshots, ledger)
   }
   if (!degraded) {
@@ -363,12 +722,14 @@ export function clearTemporalFactsCache(projectPath?: string): void {
     temporalFactsCache.clear()
     temporalFactsInFlight.clear()
     snapshotsInFlight.clear()
+    clearDriftSampleCache()
     return
   }
   const pp = normalizePath(projectPath)
   temporalFactsCache.delete(pp)
   temporalFactsInFlight.delete(pp)
   snapshotsInFlight.delete(pp)
+  clearDriftSampleCache(pp)
 }
 
 /**
@@ -397,7 +758,7 @@ export async function loadAllSnapshots(projectPath: string): Promise<ChapterSnap
   if (inFlight) return inFlight
   const load = (async (): Promise<ChapterSnapshot[]> => {
     const numbers = (await listSnapshots(pp)).filter((n) => n > 0)
-    const loaded = await Promise.all(numbers.map((n) => loadSnapshot(pp, n)))
+    const loaded = await runWithConcurrency(numbers, DEFAULT_IO_CONCURRENCY, (n) => loadSnapshot(pp, n))
     return loaded.filter((s): s is ChapterSnapshot => s !== null && s.chapterNumber > 0)
   })()
   snapshotsInFlight.set(pp, load)

@@ -1,5 +1,5 @@
 import { searchWiki, type SearchWikiOptions } from "@/lib/search"
-import { readFile } from "@/commands/fs"
+import { readFile, writeFileAtomic } from "@/commands/fs"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { EmbeddingConfig } from "@/types/app-config"
 import { loadSnapshot, listSnapshots } from "./chapter-ingest"
@@ -9,7 +9,7 @@ import {
   rankCanonMarkdownFallback,
   rerankCanonHitsScoped,
 } from "./canon-scope-policy"
-import { loadFtsIndex, searchFtsIndex, searchWikiFtsNative } from "./fts-index"
+import { getWikiFtsStatsNative, loadFtsIndex, searchFtsIndex, searchWikiFtsNative } from "./fts-index"
 import type { RetrievalTraceEntry } from "./retrieval-trace"
 import {
   RETRIEVAL_BUDGET_PATHS,
@@ -27,28 +27,125 @@ import { searchCanonHybrid, type CanonSearchHit } from "./canon-graph-client"
 import { logDegradation } from "./context-engine-gaps"
 import type { NovelSearchParams, NovelSearchResult } from "./search-adapter"
 
+const MAX_RETRIEVAL_TRACE_LINES = 500
+const NATIVE_FTS_READY_TTL_MS = 30_000
+const NATIVE_FTS_NOT_READY_TTL_MS = 5_000
+const MAX_NATIVE_FTS_READY_CACHE = 32
+
+interface RetrievalTraceQueue {
+  pending: string[]
+  flushing: boolean
+}
+
+const retrievalTraceQueues = new Map<string, RetrievalTraceQueue>()
+const nativeFtsReadyCache = new Map<string, { indexed: boolean; expiresAt: number }>()
+
+/** 清理原生 FTS 就绪态缓存（供测试或索引重建后立即刷新）。 */
+export function clearNativeFtsReadyCache(): void {
+  nativeFtsReadyCache.clear()
+}
+
+function setNativeFtsReadyCache(pp: string, indexed: boolean): void {
+  const ttl = indexed ? NATIVE_FTS_READY_TTL_MS : NATIVE_FTS_NOT_READY_TTL_MS
+  if (nativeFtsReadyCache.has(pp)) {
+    nativeFtsReadyCache.delete(pp)
+  } else if (nativeFtsReadyCache.size >= MAX_NATIVE_FTS_READY_CACHE) {
+    const oldest = nativeFtsReadyCache.keys().next().value
+    if (oldest !== undefined) nativeFtsReadyCache.delete(oldest)
+  }
+  nativeFtsReadyCache.set(pp, { indexed, expiresAt: Date.now() + ttl })
+}
+
+async function isNativeFtsIndexedForZeroHits(pp: string): Promise<boolean> {
+  const now = Date.now()
+  const cached = nativeFtsReadyCache.get(pp)
+  if (cached && cached.expiresAt > now) {
+    return cached.indexed
+  }
+  try {
+    const stats = await getWikiFtsStatsNative(pp)
+    if (stats === null) {
+      return true
+    }
+    const indexed = stats.ready && stats.docCount > 0
+    setNativeFtsReadyCache(pp, indexed)
+    return indexed
+  } catch (err) {
+    logger.warn("Novel Search", "getWikiFtsStatsNative failed while checking empty native FTS result", {
+      error: toErrorMessage(err),
+    })
+    return false
+  }
+}
+
+function appendAndCapTraceLines(existing: string, newLines: readonly string[]): string {
+  const existingTrimmed = existing.trimEnd()
+  if (!existingTrimmed) {
+    const kept = newLines.length > MAX_RETRIEVAL_TRACE_LINES
+      ? newLines.slice(-MAX_RETRIEVAL_TRACE_LINES)
+      : newLines
+    return `${kept.join("\n")}\n`
+  }
+  let existingCount = 1
+  for (let i = 0; i < existingTrimmed.length; i += 1) {
+    if (existingTrimmed.charCodeAt(i) === 10) existingCount += 1
+  }
+  if (existingCount + newLines.length <= MAX_RETRIEVAL_TRACE_LINES) {
+    return `${existingTrimmed}\n${newLines.join("\n")}\n`
+  }
+  const merged = existingTrimmed.split("\n")
+  for (const line of newLines) merged.push(line)
+  return `${merged.slice(-MAX_RETRIEVAL_TRACE_LINES).join("\n")}\n`
+}
+
 /**
  * 64 号实施接线: 追加检索 trace 到 .niko-buddy/retrieval-traces.jsonl（每行一条）。
- * 静默失败（观测层不得影响主检索路径）。
+ * 静默失败（观测层不得影响主检索路径）；并发突发自动合并落盘并将总行数封顶至
+ * MAX_RETRIEVAL_TRACE_LINES，消除长会话下的 O(T²) 全量重读/重写放大。
  */
 export async function appendRetrievalTraceQuietly(
   projectPath: string,
   trace: RetrievalTraceEntry,
 ): Promise<void> {
+  let line: string
   try {
-    const { readFile, writeFileAtomic } = await import("@/commands/fs")
-    const filePath = `${projectPath}/.niko-buddy/retrieval-traces.jsonl`
-    let existing = ""
-    try {
-      existing = await readFile(filePath)
-    } catch (err) {
-      logger.warn("Novel Search", "read existing retrieval trace failed (non-fatal)", { error: toErrorMessage(err) })
-      existing = ""
+    line = JSON.stringify(trace)
+  } catch (err) {
+    logger.warn("Novel Search", "appendRetrievalTraceQuietly serialize failed (non-fatal)", { error: toErrorMessage(err) })
+    return
+  }
+
+  let queue = retrievalTraceQueues.get(projectPath)
+  if (!queue) {
+    queue = { pending: [], flushing: false }
+    retrievalTraceQueues.set(projectPath, queue)
+  }
+  queue.pending.push(line)
+  if (queue.flushing) return
+
+  queue.flushing = true
+  const filePath = `${projectPath}/.niko-buddy/retrieval-traces.jsonl`
+  try {
+    while (queue.pending.length > 0) {
+      let existing = ""
+      try {
+        existing = await readFile(filePath)
+      } catch (err) {
+        logger.warn("Novel Search", "read existing retrieval trace failed (non-fatal)", { error: toErrorMessage(err) })
+        existing = ""
+      }
+      const batch = queue.pending.splice(0, queue.pending.length)
+      if (batch.length === 0) break
+      const nextContent = appendAndCapTraceLines(existing, batch)
+      await writeFileAtomic(filePath, nextContent)
     }
-    const line = JSON.stringify(trace)
-    await writeFileAtomic(filePath, existing ? `${existing.trimEnd()}\n${line}\n` : `${line}\n`)
   } catch (err) {
     logger.warn("Novel Search", "appendRetrievalTraceQuietly failed (non-fatal)", { error: toErrorMessage(err) })
+  } finally {
+    queue.flushing = false
+    if (queue.pending.length === 0) {
+      retrievalTraceQueues.delete(projectPath)
+    }
   }
 }
 
@@ -93,17 +190,22 @@ export async function searchKeywordWithFtsFallback(
 ): Promise<NovelSearchResult[]> {
   try {
     const nativeHits = await searchWikiFtsNative(pp, query, branchLimit)
-    if (nativeHits && nativeHits.length > 0) {
-      const mappedNative: NovelSearchResult[] = nativeHits.map((hit) => ({
-        type: "keyword",
-        path: hit.path,
-        title: hit.title,
-        snippet: hit.snippet,
-        relevance: hit.score,
-      }))
-      const scopedNative = authoritativeOnly ? filterAuthoritative(mappedNative) : mappedNative
-      if (scopedNative.length > 0) {
+    if (nativeHits !== null) {
+      if (nativeHits.length > 0) {
+        setNativeFtsReadyCache(pp, true)
+        const mappedNative: NovelSearchResult[] = nativeHits.map((hit) => ({
+          type: "keyword",
+          path: hit.path,
+          title: hit.title,
+          snippet: hit.snippet,
+          relevance: hit.score,
+        }))
+        const scopedNative = authoritativeOnly ? filterAuthoritative(mappedNative) : mappedNative
         return scopedNative.slice(0, topK)
+      }
+      // 原生 SQLite FTS5 已建库且正常返回 0 命中时直接返回 []，避免盲目回退 multi-MB JSON FTS + 全盘扫描
+      if (await isNativeFtsIndexedForZeroHits(pp)) {
+        return []
       }
     }
   } catch (err) {
@@ -248,10 +350,12 @@ export async function runRecentChapterSearch(
     if (chapterNumbers.length === 0) return []
 
     const recentNumbers = chapterNumbers.slice(-topK).reverse()
+    const snapshots = await Promise.all(recentNumbers.map((num) => loadSnapshot(pp, num)))
     const items: NovelSearchResult[] = []
 
-    for (const num of recentNumbers) {
-      const snap = await loadSnapshot(pp, num)
+    for (let i = 0; i < recentNumbers.length; i += 1) {
+      const num = recentNumbers[i]!
+      const snap = snapshots[i]
       if (snap) {
         const paddedNum = String(num).padStart(3, "0")
         items.push({

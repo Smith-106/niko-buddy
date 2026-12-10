@@ -439,60 +439,72 @@ export async function collectCompletionChecklistInput(
   // 调用时，本模块顶层只留 projection-store + type-only import，彻底零循环风险）。
   // deps.listSnapshots 测试缝：注入后跳过巨型模块加载，消除全量并发下冷加载
   // 击穿 15s testTimeout 的 flaky（根因见 #92：T18 冷加载 ~7.2s 实证）。
-  const listSnapshotsFn =
-    deps.listSnapshots ?? (await import("./chapter-ingest")).listSnapshots
-  const { loadForeshadowingTracker } = await import("./foreshadowing-tracker")
-  const { loadSubplotBoard } = await import("./subplot-board")
-  const { deriveAllThreadArcStates } = await import("./story-thread-arcs")
+  const needSubplot = options.openThreads === undefined
+  const [listSnapshotsFn, { loadForeshadowingTracker }, subplotMods] = await Promise.all([
+    deps.listSnapshots
+      ? Promise.resolve(deps.listSnapshots)
+      : import("./chapter-ingest").then((m) => m.listSnapshots),
+    import("./foreshadowing-tracker"),
+    needSubplot
+      ? Promise.all([import("./subplot-board"), import("./story-thread-arcs")])
+      : Promise.resolve(null),
+  ])
+
+  const [snapshotsRes, foreshadowRes, subplotRes] = await Promise.all([
+    listSnapshotsFn(projectPath)
+      .then((snapshots) => ({ snapshots, error: null as string | null }))
+      .catch((err) => {
+        if (!isDefaultMissingFileError(err)) {
+          const detail = toErrorMessage(err)
+          logger.warn("StoryCompass", "collectCompletionChecklistInput listSnapshots failed", { projectPath, error: detail })
+          return { snapshots: [] as number[], error: `snapshots 读取失败：${detail}` }
+        }
+        return { snapshots: [] as number[], error: null as string | null }
+      }),
+    loadForeshadowingTracker(projectPath)
+      .then((fore) => ({
+        count: fore
+          ? fore.items.filter((f) => f.status === "planted" || f.status === "advanced").length
+          : 0,
+        error: null as string | null,
+      }))
+      .catch((err) => {
+        if (!isDefaultMissingFileError(err)) {
+          const detail = toErrorMessage(err)
+          logger.warn("StoryCompass", "collectCompletionChecklistInput loadForeshadowingTracker failed", { projectPath, error: detail })
+          return { count: 0, error: `foreshadowing-tracker 读取失败：${detail}` }
+        }
+        return { count: 0, error: null as string | null }
+      }),
+    needSubplot && subplotMods
+      ? subplotMods[0].loadSubplotBoard(projectPath)
+          .then((board) => {
+            if (!board) return { threads: [] as string[], error: null as string | null }
+            const derived = subplotMods[1].deriveAllThreadArcStates(board.items, currentChapter)
+            const openTitles = derived
+              .filter((d) => d.arcState !== "Resolved" && d.arcState !== "Unresolved")
+              .map((d) => d.title)
+            return { threads: [...new Set(openTitles)], error: null as string | null }
+          })
+          .catch((err) => {
+            if (!isDefaultMissingFileError(err)) {
+              const detail = toErrorMessage(err)
+              logger.warn("StoryCompass", "collectCompletionChecklistInput loadSubplotBoard failed", { projectPath, error: detail })
+              return { threads: [] as string[], error: `subplot-board 读取失败：${detail}` }
+            }
+            return { threads: [] as string[], error: null as string | null }
+          })
+      : Promise.resolve({ threads: options.openThreads ?? [], error: null as string | null }),
+  ])
+
   const loadErrors: string[] = []
-  let snapshots: number[] = []
-  try {
-    snapshots = await listSnapshotsFn(projectPath)
-  } catch (err) {
-    if (!isDefaultMissingFileError(err)) {
-      const detail = toErrorMessage(err)
-      logger.warn("StoryCompass", "collectCompletionChecklistInput listSnapshots failed", { projectPath, error: detail })
-      loadErrors.push(`snapshots 读取失败：${detail}`)
-    }
-  }
-  const completedChapters = snapshots.filter((n) => n > 0).length
+  if (snapshotsRes.error) loadErrors.push(snapshotsRes.error)
+  if (foreshadowRes.error) loadErrors.push(foreshadowRes.error)
+  if (subplotRes.error) loadErrors.push(subplotRes.error)
 
-  let activeForeshadowCount = 0
-  try {
-    const fore = await loadForeshadowingTracker(projectPath)
-    activeForeshadowCount = fore
-      ? fore.items.filter((f) => f.status === "planted" || f.status === "advanced").length
-      : 0
-  } catch (err) {
-    if (!isDefaultMissingFileError(err)) {
-      const detail = toErrorMessage(err)
-      logger.warn("StoryCompass", "collectCompletionChecklistInput loadForeshadowingTracker failed", { projectPath, error: detail })
-      loadErrors.push(`foreshadowing-tracker 读取失败：${detail}`)
-    }
-  }
-
-  let openThreads = options.openThreads
-  if (openThreads === undefined) {
-    try {
-      const board = await loadSubplotBoard(projectPath)
-      if (board) {
-        const derived = deriveAllThreadArcStates(board.items, currentChapter)
-        const openTitles = derived
-          .filter((d) => d.arcState !== "Resolved" && d.arcState !== "Unresolved")
-          .map((d) => d.title)
-        openThreads = [...new Set(openTitles)]
-      } else {
-        openThreads = []
-      }
-    } catch (err) {
-      if (!isDefaultMissingFileError(err)) {
-        const detail = toErrorMessage(err)
-        logger.warn("StoryCompass", "collectCompletionChecklistInput loadSubplotBoard failed", { projectPath, error: detail })
-        loadErrors.push(`subplot-board 读取失败：${detail}`)
-      }
-      openThreads = []
-    }
-  }
+  const completedChapters = snapshotsRes.snapshots.filter((n) => n > 0).length
+  const activeForeshadowCount = foreshadowRes.count
+  const openThreads = needSubplot ? subplotRes.threads : options.openThreads!
 
   return {
     completedChapters,

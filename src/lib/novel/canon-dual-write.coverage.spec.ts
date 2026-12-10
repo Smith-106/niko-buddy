@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { EvidenceSpan } from "./projection-audit"
 
 const promoteMock = vi.hoisted(() => ({
-  promote: vi.fn(async () => ({ kind: "promoted" as const })),
+  promoteBatch: vi.fn(async (inputs: unknown[]) =>
+    inputs.map(() => ({ record: {} as never, replayed: false })),
+  ),
 }))
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }))
@@ -11,7 +13,7 @@ vi.mock("./promotion-bridge", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./promotion-bridge")>()
   return {
     ...actual,
-    promote: promoteMock.promote,
+    promoteBatch: promoteMock.promoteBatch,
   }
 })
 
@@ -147,8 +149,10 @@ describe("canon-dual-write branch coverage", () => {
     )
     expect(report.written).toBe(3)
     expect(report.results[0]?.evidenceSpan).toEqual(span)
-    expect(promoteMock.promote).toHaveBeenCalledTimes(3)
-    expect(promoteMock.promote).toHaveBeenCalledWith(
+    expect(promoteMock.promoteBatch).toHaveBeenCalledTimes(1)
+    const batchInputs = promoteMock.promoteBatch.mock.calls[0]![0]
+    expect(batchInputs).toHaveLength(3)
+    expect(batchInputs).toContainEqual(
       expect.objectContaining({
         entity: "ch1-fallback",
         contentDigestPrefix: undefined,

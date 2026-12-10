@@ -6,8 +6,6 @@
 import {
   queryCanonEdges,
 } from "./canon-graph-client"
-import type {
-} from "./chapter-ingest"
 import {
   resolveChapterPovCharacter,
 } from "./character-cognition"
@@ -36,8 +34,6 @@ import {
 import type {
   TemporalFact,
 } from "./temporal-memory"
-import {
-} from "@/lib/path-utils"
 import { logDegradation } from "./context-engine-gaps"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { loadTemporalFactsCached } from "./context-engine-temporal"
@@ -70,26 +66,27 @@ export async function loadCanonSourceFacts(
   if (migrationMode === "dual" || migrationMode === "shadow") {
     // canon 路径：T14 投影读出口结构化查询（POV 句柄 known_by/digest 已在投影层剥离）。
     try {
-      // 第一查询：当前章有效边（旧行为 is_valid_at 严格半开区间 → 保护一致性）。
-      const edges = await queryCanonEdges(pp, {
-        valid_at_chapter: targetChapter,
-        archived: false,
-        include_txn_retracted: false,
-      })
+      // 第一查询与当前章 POV 解析相互独立，并行执行减少一次往返等待；
+      // DEF-015: POV 解析失败时局部降级为仅放行公开事实（sentinel known_by），既防秘密越权又避免误弃已载入的 current 正史。
+      const [edges, povId] = await Promise.all([
+        queryCanonEdges(pp, {
+          valid_at_chapter: targetChapter,
+          archived: false,
+          include_txn_retracted: false,
+        }),
+        Promise.resolve()
+          .then(() => resolveChapterPovCharacter(pp, targetChapter))
+          .catch((povErr) => {
+            logger.warn("context-engine-technique", "resolveChapterPovCharacter failed, restricting former canon query to public-only", {
+              projectPath: pp,
+              chapter: targetChapter,
+              error: toErrorMessage(povErr),
+            })
+            return "__pov_unresolved_public_only__"
+          }),
+      ])
       const current = fromCanonGraph(edges)
       // 第二查询：include_invalidated=true 召回已失效窗口边（"曾以为"）。
-      // DEF-015: POV 解析失败时局部降级为仅放行公开事实（sentinel known_by），既防秘密越权又避免误弃已载入的 current 正史。
-      let povId: string | null = null
-      try {
-        povId = await resolveChapterPovCharacter(pp, targetChapter)
-      } catch (povErr) {
-        logger.warn("context-engine-technique", "resolveChapterPovCharacter failed, restricting former canon query to public-only", {
-          projectPath: pp,
-          chapter: targetChapter,
-          error: toErrorMessage(povErr),
-        })
-        povId = "__pov_unresolved_public_only__"
-      }
       const formerEdges = await queryCanonEdges(pp, {
         valid_at_chapter: targetChapter,
         archived: false,

@@ -40,6 +40,7 @@ import { rerankCandidates } from "@/lib/rerank"
 import { selectRelevantNovelVectorResults } from "./vector-relevance"
 import { reorderByEntityBoost } from "./entity-boost"
 import { logDegradation } from "./context-engine-gaps"
+import { searchWikiViaFtsOrFallback, type BuildReadCache } from "./context-engine-temporal"
 import { searchCanonHybrid, type CanonSearchHit } from "./canon-graph-client"
 import { extractProjectNameFromPath, filterCanonDocsByPovMask, parseDoesNotKnowFromPovText, rerankCanonHitsScoped } from "./canon-scope-policy"
 import type { ContextBuildSession, ContextGapReason } from "./context-data-source"
@@ -91,6 +92,8 @@ export interface ContextRetrievalOptions extends BuildContextOptions {
   projectGenre?: string
   /** R7-A04: 可选 POV 禁用未知事实列表（省略时按章节 POV 从过程库解析）。 */
   forbiddenFacts?: readonly string[]
+  /** PERF-B4: 请求级共享读缓存，用于关键词索引分支优先走 FTS 索引避免全盘 wiki 扫描。 */
+  readCache?: BuildReadCache
 }
 
 /**
@@ -754,6 +757,27 @@ async function filterCanonHitsWithPovMask(params: {
   return masked.allowed
 }
 
+function searchUnifiedKeywordIndex(pp: string, task: string, limit: number, options: ContextRetrievalOptions) {
+  const indexQuery = `关键词索引 向量索引 ${task}`
+  const topK = Math.max(limit, 4)
+  return searchWikiViaFtsOrFallback(pp, indexQuery, topK, options.readCache, () =>
+    searchWiki(pp, indexQuery, {
+      rerank: true,
+      topK,
+      rerankPurpose: "用于补充剧情上下文中的索引和记忆条目。",
+      includeVector: false,
+      ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+      ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
+      ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
+    }),
+  ).catch((err: unknown) => {
+    logger.warn("ContextRetrieval", "keyword index retrieval failed, degrading to empty", { error: String(err) })
+    logDegradation("keyword index retrieval failed, degrading to empty", err, { retrievalFailed: true })
+    recordRetrievalGap(options, "searchResults:keyword", "datasource_error")
+    return []
+  })
+}
+
 export async function searchRelevantContentUnified(
   pp: string,
   task: string,
@@ -802,20 +826,7 @@ export async function searchRelevantContentUnified(
       anchors,
       povPromise,
     }),
-    searchWiki(pp, `关键词索引 向量索引 ${task}`, {
-      rerank: true,
-      topK: Math.max(limit, 4),
-      rerankPurpose: "用于补充剧情上下文中的索引和记忆条目。",
-      includeVector: false,
-      ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
-      ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
-      ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
-    }).catch((err: unknown) => {
-      logger.warn("ContextRetrieval", "keyword index retrieval failed, degrading to empty", { error: String(err) })
-      logDegradation("keyword index retrieval failed, degrading to empty", err, { retrievalFailed: true })
-      recordRetrievalGap(options, "searchResults:keyword", "datasource_error")
-      return []
-    }),
+    searchUnifiedKeywordIndex(pp, task, limit, options),
     (async (): Promise<CanonSearchHit[]> => {
       if (typeof searchCanonHybrid !== "function") return []
       const [queryEmbedding, povResolution] = await Promise.all([
@@ -868,7 +879,17 @@ export async function searchRelevantContentUnified(
         })
       : dedupedCandidates
 
-  const reranked = await runUnifiedRerankWithConfidenceGate(query, activeCandidates, limit, options)
+  const povResolution = await povPromise
+  const [reranked, filteredCanonHits] = await Promise.all([
+    runUnifiedRerankWithConfidenceGate(query, activeCandidates, limit, options),
+    filterCanonHitsWithPovMask({
+      pp,
+      chapterNumber,
+      canonHits,
+      options,
+      povResolution,
+    }),
+  ])
   const boostEntities = [...(options.entityNames ?? []), ...entityHints]
   const ordered = orderUnifiedCandidatesWithTaintBarrier(
     reranked,
@@ -880,15 +901,6 @@ export async function searchRelevantContentUnified(
     taintLedger,
     activeCandidates,
   )
-
-  const povResolution = await povPromise
-  const filteredCanonHits = await filterCanonHitsWithPovMask({
-    pp,
-    chapterNumber,
-    canonHits,
-    options,
-    povResolution,
-  })
   const scopedCanonHits = rerankCanonHitsScoped(canonQuery, filteredCanonHits, {
     project: extractProjectNameFromPath(pp),
   })
@@ -1036,16 +1048,42 @@ export async function searchGraphRelevantContent(
       }
     }
     const allNames = [...candidateNames, ...nextNames]
-    const scoredNodes = await collectGraphScoredSnippets(
-      graph,
-      allNames,
-      { getRelatedNodes, readFile },
-      {
-        onReadError: () => {
-          logger.warn("ContextEngine", "silent-degrade: 降级返回空值（吞错已标记）", { line: 2433 })
+    const communityPromise = (async (): Promise<string> => {
+      try {
+        const { searchCommunitySummaries } = await import("./community-summary")
+        const rawCommunity =
+          options?.embeddingConfig !== undefined || options?.offlineMode !== undefined
+            ? await searchCommunitySummaries(
+                pp,
+                task,
+                3,
+                options?.embeddingConfig,
+                options?.offlineMode !== undefined ? { offlineMode: options.offlineMode } : undefined,
+              )
+            : await searchCommunitySummaries(pp, task, 3)
+        if (!rawCommunity) return ""
+        const fw = sanitizeContextWithFirewall(rawCommunity, { sourceType: "community_summary" })
+        return fw.strippedCount > 0 ? fw.sanitizedText : rawCommunity
+      } catch (err) {
+        logDegradation("community summary vector search failed, skipping", err, { retrievalFailed: true })
+        recordRetrievalGap(options, "graphSearchResults:community", "datasource_error")
+        return ""
+      }
+    })()
+
+    const [scoredNodes, communityResults] = await Promise.all([
+      collectGraphScoredSnippets(
+        graph,
+        allNames,
+        { getRelatedNodes, readFile },
+        {
+          onReadError: () => {
+            logger.warn("ContextEngine", "silent-degrade: 降级返回空值（吞错已标记）", { line: 2433 })
+          },
         },
-      },
-    )
+      ),
+      communityPromise,
+    ])
     const slicedNodes = scoredNodes.slice(0, 10)
     const topNodes = await rerankCandidates(
       task,
@@ -1074,28 +1112,6 @@ export async function searchGraphRelevantContent(
     const nodeResults = safeNodes.length > 0
       ? safeNodes.map((n) => `- 【${n.title}】(关联度 ${n.relevance}): ${n.snippet}`).join("\n")
       : ""
-
-    let communityResults = ""
-    try {
-      const { searchCommunitySummaries } = await import("./community-summary")
-      const rawCommunity =
-        options?.embeddingConfig !== undefined || options?.offlineMode !== undefined
-          ? await searchCommunitySummaries(
-              pp,
-              task,
-              3,
-              options?.embeddingConfig,
-              options?.offlineMode !== undefined ? { offlineMode: options.offlineMode } : undefined,
-            )
-          : await searchCommunitySummaries(pp, task, 3)
-      if (rawCommunity) {
-        const fw = sanitizeContextWithFirewall(rawCommunity, { sourceType: "community_summary" })
-        communityResults = fw.strippedCount > 0 ? fw.sanitizedText : rawCommunity
-      }
-    } catch (err) {
-      logDegradation("community summary vector search failed, skipping", err, { retrievalFailed: true })
-      recordRetrievalGap(options, "graphSearchResults:community", "datasource_error")
-    }
 
     const truncationNotice = propagateGraphTruncation(graph, scoredNodes.length, slicedNodes.length, options)
     return [nodeResults, communityResults, truncationNotice].filter(Boolean).join("\n")

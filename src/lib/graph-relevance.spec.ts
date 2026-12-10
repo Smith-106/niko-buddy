@@ -375,3 +375,31 @@ test("AUD-P09: evicts stale versions for the same project and bounds cross-proje
   await buildRetrievalGraph("/Proj-0", 1)
   expect(mockedListDirectory).toHaveBeenCalledTimes(11)
 })
+
+test("PERF-B4: auto-version mode caches on unchanged mtime_ms and invalidates when mtime_ms changes", async () => {
+  mockedListDirectory.mockResolvedValue([
+    { name: "Hero.md", path: "/AutoProj/wiki/Hero.md", is_dir: false, mtime_ms: 1000, size: 32 },
+  ])
+  mockedReadFile.mockResolvedValue("---\ntitle: Hero v1\ntype: entity\n---\n")
+
+  const g1 = await buildRetrievalGraph("/AutoProj")
+  expect(g1.nodes.get("Hero")?.title).toBe("Hero v1")
+  expect(mockedReadFile).toHaveBeenCalledTimes(1)
+
+  // mtime_ms 未变 → 命中自动指纹缓存，0 次额外 readFile
+  const g2 = await buildRetrievalGraph("/AutoProj")
+  expect(g2).toBe(g1)
+  expect(mockedReadFile).toHaveBeenCalledTimes(1)
+
+  // 文件修改后 mtime_ms 推进 → 自动失效重建（修复硬编码 dataVersion=0 永久陈旧问题）
+  mockedListDirectory.mockResolvedValue([
+    { name: "Hero.md", path: "/AutoProj/wiki/Hero.md", is_dir: false, mtime_ms: 2000, size: 36 },
+  ])
+  mockedReadFile.mockResolvedValue("---\ntitle: Hero v2\ntype: entity\n---\n")
+
+  const g3 = await buildRetrievalGraph("/AutoProj")
+  expect(g3).not.toBe(g1)
+  expect(g3.dataVersion).toBeGreaterThan(g1.dataVersion)
+  expect(g3.nodes.get("Hero")?.title).toBe("Hero v2")
+  expect(mockedReadFile).toHaveBeenCalledTimes(2)
+})

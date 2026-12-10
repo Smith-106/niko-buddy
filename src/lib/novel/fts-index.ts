@@ -120,48 +120,48 @@ export function searchFtsIndex(
   const qTokens = tokenizeForBm25(query)
   if (qTokens.length === 0) return []
 
-  // 候选文档：任一查询词命中倒排的并集
-  const candidateIds = new Set<string>()
-  for (const t of qTokens) {
-    const list = idx.postings[t]
-    if (list) for (const id of list) candidateIds.add(id)
+  const uniqueQTokens = Array.from(new Set(qTokens))
+  let N = 0
+  let totalLen = 0
+  for (const docId in idx.docs) {
+    if (Object.prototype.hasOwnProperty.call(idx.docs, docId)) {
+      N += 1
+      totalLen += idx.docs[docId]!.length
+    }
   }
-  if (candidateIds.size === 0) return []
+  if (N === 0) return []
 
-  const N = Object.keys(idx.docs).length
   const k1 = 1.5
   const b = 0.75
-  const avgLen = N > 0
-    ? Object.values(idx.docs).reduce((s, d) => s + d.length, 0) / N
-    : 0
+  const avgLenSafe = Math.max(totalLen / N, 1)
 
-  const idf = (t: string): number => {
-    const n = idx.docFreq[t] ?? 0
-    return Math.log(1 + (N - n + 0.5) / (n + 0.5))
+  // 单遍按词元聚合 postings → O(N + Σ|postings[q]|)，消除 O(|candidates|×|q|×|postings|) 嵌套扫描
+  const scoreByDoc = new Map<string, number>()
+  for (const q of uniqueQTokens) {
+    const list = idx.postings[q]
+    if (!list || list.length === 0) continue
+
+    const tfForToken = new Map<string, number>()
+    for (let i = 0; i < list.length; i += 1) {
+      const did = list[i]!
+      tfForToken.set(did, (tfForToken.get(did) ?? 0) + 1)
+    }
+
+    const n = idx.docFreq[q] ?? 0
+    const idfQ = Math.log(1 + (N - n + 0.5) / (n + 0.5))
+    for (const [id, f] of tfForToken) {
+      const meta = idx.docs[id]
+      if (!meta) continue
+      const denom = f + k1 * (1 - b + b * (meta.length / avgLenSafe))
+      const termScore = idfQ * ((f * (k1 + 1)) / denom)
+      scoreByDoc.set(id, (scoreByDoc.get(id) ?? 0) + termScore)
+    }
   }
+  if (scoreByDoc.size === 0) return []
 
   const scored: FtsQueryHit[] = []
-  for (const id of candidateIds) {
-    const meta = idx.docs[id]
-    if (!meta) continue
-    // tf：postings 中该 doc 出现次数（每 token 独立计数）
-    const tf = new Map<string, number>()
-    for (const q of qTokens) {
-      const list = idx.postings[q]
-      if (list) {
-        let cnt = 0
-        for (const did of list) if (did === id) cnt++
-        if (cnt > 0) tf.set(q, cnt)
-      }
-    }
-    let score = 0
-    for (const q of new Set(qTokens)) {
-      const f = tf.get(q) ?? 0
-      if (f === 0) continue
-      const len = meta.length
-      const denom = f + k1 * (1 - b + b * (len / Math.max(avgLen, 1)))
-      score += idf(q) * ((f * (k1 + 1)) / denom)
-    }
+  for (const [id, score] of scoreByDoc) {
+    const meta = idx.docs[id]!
     scored.push({ id, path: meta.path, title: meta.title, score })
   }
 
@@ -227,22 +227,45 @@ export async function rebuildWikiFtsIndex(
     }
   }
 
-  const errors: string[] = []
-  const docs: Array<{ id: string; title: string; text: string; path: string }> = []
+  const liveErrors: string[] = []
+  const docSlots: Array<{ id: string; title: string; text: string; path: string } | null> = new Array(files.length).fill(null)
+  const errorSlots: Array<string | null> = new Array(files.length).fill(null)
+  const workerCount = Math.min(12, files.length)
+  let cursor = 0
+  let reported = 0
 
-  for (let i = 0; i < files.length; i++) {
-    const file = files[i]
-    onProgress?.({ total: files.length, completed: i, current: file.name, errors })
-    try {
-      const content = await readFile(file.path)
-      const pageId = file.name.replace(/\.md$/, "")
-      const titleMatch = content.match(/^#\s+(.+)/m)
-      const title = titleMatch?.[1]?.trim() ?? pageId
-      docs.push({ id: pageId, title, text: content, path: file.path })
-    } catch (err) {
-      const msg = toErrorMessage(err)
-      errors.push(`${file.name}：${msg}`)
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < files.length) {
+      const i = cursor
+      cursor += 1
+      const file = files[i]!
+      const completedBefore = reported
+      reported += 1
+      onProgress?.({ total: files.length, completed: completedBefore, current: file.name, errors: liveErrors })
+      try {
+        const content = await readFile(file.path)
+        const pageId = file.name.replace(/\.md$/, "")
+        const titleMatch = content.match(/^#\s+(.+)/m)
+        const title = titleMatch?.[1]?.trim() ?? pageId
+        docSlots[i] = { id: pageId, title, text: content, path: file.path }
+      } catch (err) {
+        const msg = toErrorMessage(err)
+        const formatted = `${file.name}：${msg}`
+        errorSlots[i] = formatted
+        liveErrors.push(formatted)
+      }
     }
+  })
+
+  await Promise.all(workers)
+
+  const docs: Array<{ id: string; title: string; text: string; path: string }> = []
+  const errors: string[] = []
+  for (let i = 0; i < files.length; i += 1) {
+    const doc = docSlots[i]
+    if (doc) docs.push(doc)
+    const errText = errorSlots[i]
+    if (errText) errors.push(errText)
   }
 
   const index = buildFtsIndex(docs, { now: new Date().toISOString() })

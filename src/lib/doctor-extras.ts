@@ -35,6 +35,10 @@ export interface DoctorOpenKbLintSummary {
 }
 
 export interface DoctorExtrasCollected extends Record<string, unknown> {
+  /** 当 status.json 已由 collectDoctorExtras 成功读出时透传 true，避免 runProjectDoctor 重复读盘。 */
+  statusJsonExists?: boolean
+  /** 当章节备份目录已并行检查时透传，避免 runProjectDoctor 二次 listDirectory。 */
+  backupsPresent?: boolean
   canonDualWriteEnabled: boolean
   ftsIndexReady: boolean
   budgetTasks: ReadonlyArray<{ taskId: string }>
@@ -49,42 +53,29 @@ export interface DoctorExtrasCollected extends Record<string, unknown> {
   openKbLintSummary: DoctorOpenKbLintSummary | null
 }
 
-export async function collectDoctorExtras(projectPath: string): Promise<DoctorExtrasCollected> {
-  const pp = normalizePath(projectPath)
-  // 首 tick 并行派发全部 IO：避免串行 await 把读盘拖到测试 mockClear() 之后（dashboard-view 竞态）且更快。
-  const [canonRev, ftsIdx, ftsNativeStats, status, proposal, drafts, graph, openKbLint] = await Promise.all([
-    getCanonRevision(pp).catch((err) => { logger.warn("DoctorExtras", "getCanonRevision failed", { error: toErrorMessage(err) }); return 0 }),
-    loadFtsIndex(pp).catch((err) => { logger.warn("DoctorExtras", "loadFtsIndex failed", { error: toErrorMessage(err) }); return null }),
-    getWikiFtsStatsNative(pp).catch((err) => { logger.warn("DoctorExtras", "getWikiFtsStatsNative failed", { error: toErrorMessage(err) }); return null }),
-    loadNovelSessionStatus(pp).catch((err) => { logger.warn("DoctorExtras", "loadNovelSessionStatus failed", { error: toErrorMessage(err) }); return null }),
-    loadFanficMergeProposal(pp).catch((err) => { logger.warn("DoctorExtras", "loadFanficMergeProposal failed", { error: toErrorMessage(err) }); return null }),
-    listDirectory(`${pp}/.novel/translation-drafts`)
-      .then((tree) => tree.filter((n) => !n.is_dir).length)
-      .catch((err) => { logger.warn("DoctorExtras", "listDirectory translation-drafts failed", { error: toErrorMessage(err) }); return 0 }),
-    loadInteractiveGraph(pp).catch((err) => { logger.warn("DoctorExtras", "loadInteractiveGraph failed", { error: toErrorMessage(err) }); return null }),
-    lintProjectOpenKbWiki(pp).catch((err) => { logger.warn("DoctorExtras", "lintProjectOpenKbWiki failed", { error: toErrorMessage(err) }); return null }),
-  ])
-  const canonDualWriteEnabled = canonRev > 0
-  const ftsIndexReady = ftsIdx !== null || Boolean(ftsNativeStats?.ready)
-  let budgetTasks: DoctorExtrasCollected["budgetTasks"] = []
-  let budgetCompleted: string[] = []
-  let budgetTotals: DoctorExtrasCollected["budgetTotals"] = { tokenCost: 0, latencyMs: 0, entries: 0 }
+async function resolveDoctorFtsIndexReady(pp: string): Promise<boolean> {
+  // 优先检查原生 SQLite FTS5；已就绪时直接短路跳过 multi-MB fts-index.json 的全量 JSON.parse
+  const nativeStats = await getWikiFtsStatsNative(pp).catch((err) => {
+    logger.warn("DoctorExtras", "getWikiFtsStatsNative failed", { error: toErrorMessage(err) })
+    return null
+  })
+  if (nativeStats?.ready) return true
+  const ftsIdx = await loadFtsIndex(pp).catch((err) => {
+    logger.warn("DoctorExtras", "loadFtsIndex failed", { error: toErrorMessage(err) })
+    return null
+  })
+  return ftsIdx !== null
+}
+
+async function loadStatusAndVolumeArc(pp: string): Promise<{
+  status: Awaited<ReturnType<typeof loadNovelSessionStatus>>
+  volumeArc: DoctorExtrasCollected["volumeArc"]
+}> {
+  const status = await loadNovelSessionStatus(pp).catch((err) => {
+    logger.warn("DoctorExtras", "loadNovelSessionStatus failed", { error: toErrorMessage(err) })
+    return null
+  })
   let volumeArc: DoctorExtrasCollected["volumeArc"] = null
-  if (status?.current_task?.task_id) {
-    budgetTasks = [{ taskId: status.current_task.task_id }]
-    if (status.current_task.status === "completed") budgetCompleted = [status.current_task.task_id]
-  }
-  // budget 完整台账真源：status.json stage_metrics 累计（tokenCost/latencyMs/条数）。
-  if (Array.isArray(status?.stage_metrics)) {
-    let tokenCost = 0
-    let latencyMs = 0
-    for (const entry of status.stage_metrics) {
-      if (typeof entry?.tokenCost === "number" && Number.isFinite(entry.tokenCost)) tokenCost += entry.tokenCost
-      if (typeof entry?.latencyMs === "number" && Number.isFinite(entry.latencyMs)) latencyMs += entry.latencyMs
-    }
-    budgetTotals = { tokenCost, latencyMs, entries: status.stage_metrics.length }
-  }
-  // volumeArc 真源：卷纲 frontmatter（chapter_range_*）定位当前卷 + allocateVolumeArc 派段。
   if (typeof status?.current_task?.chapter_number === "number") {
     const chapterNumber = status.current_task.chapter_number
     try {
@@ -106,6 +97,46 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
       volumeArc = null
     }
   }
+  return { status, volumeArc }
+}
+
+export async function collectDoctorExtras(projectPath: string): Promise<DoctorExtrasCollected> {
+  const pp = normalizePath(projectPath)
+  // 首 tick 并行派发全部独立 IO（status+volumeArc 链式重叠其他重 IO，native FTS5 就绪短路跳过 fts-index.json）
+  const [canonRev, ftsIndexReady, statusAndArc, proposal, drafts, graph, openKbLint, backupsPresent] =
+    await Promise.all([
+      getCanonRevision(pp).catch((err) => { logger.warn("DoctorExtras", "getCanonRevision failed", { error: toErrorMessage(err) }); return 0 }),
+      resolveDoctorFtsIndexReady(pp),
+      loadStatusAndVolumeArc(pp),
+      loadFanficMergeProposal(pp).catch((err) => { logger.warn("DoctorExtras", "loadFanficMergeProposal failed", { error: toErrorMessage(err) }); return null }),
+      listDirectory(`${pp}/.novel/translation-drafts`)
+        .then((tree) => tree.filter((n) => !n.is_dir).length)
+        .catch((err) => { logger.warn("DoctorExtras", "listDirectory translation-drafts failed", { error: toErrorMessage(err) }); return 0 }),
+      loadInteractiveGraph(pp).catch((err) => { logger.warn("DoctorExtras", "loadInteractiveGraph failed", { error: toErrorMessage(err) }); return null }),
+      lintProjectOpenKbWiki(pp).catch((err) => { logger.warn("DoctorExtras", "lintProjectOpenKbWiki failed", { error: toErrorMessage(err) }); return null }),
+      listDirectory(`${pp}/.niko-buddy/chapter-backups`)
+        .then((tree) => tree.some((n) => !n.is_dir))
+        .catch((err) => { logger.warn("DoctorExtras", "listDirectory chapter-backups failed", { error: toErrorMessage(err) }); return false }),
+    ])
+  const { status, volumeArc } = statusAndArc
+  const canonDualWriteEnabled = canonRev > 0
+  let budgetTasks: DoctorExtrasCollected["budgetTasks"] = []
+  let budgetCompleted: string[] = []
+  let budgetTotals: DoctorExtrasCollected["budgetTotals"] = { tokenCost: 0, latencyMs: 0, entries: 0 }
+  if (status?.current_task?.task_id) {
+    budgetTasks = [{ taskId: status.current_task.task_id }]
+    if (status.current_task.status === "completed") budgetCompleted = [status.current_task.task_id]
+  }
+  // budget 完整台账真源：status.json stage_metrics 累计（tokenCost/latencyMs/条数）。
+  if (Array.isArray(status?.stage_metrics)) {
+    let tokenCost = 0
+    let latencyMs = 0
+    for (const entry of status.stage_metrics) {
+      if (typeof entry?.tokenCost === "number" && Number.isFinite(entry.tokenCost)) tokenCost += entry.tokenCost
+      if (typeof entry?.latencyMs === "number" && Number.isFinite(entry.latencyMs)) latencyMs += entry.latencyMs
+    }
+    budgetTotals = { tokenCost, latencyMs, entries: status.stage_metrics.length }
+  }
   const fanficMergePending = proposal
     ? { sourceBookId: proposal.sourceBookId, mode: proposal.mode }
     : null
@@ -124,6 +155,8 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
       }
     : null
   return {
+    ...(status !== null ? { statusJsonExists: true } : {}),
+    backupsPresent,
     canonDualWriteEnabled,
     ftsIndexReady,
     budgetTasks,

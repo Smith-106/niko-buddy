@@ -143,20 +143,26 @@ function compareWorldEvent(a: ClosureRow, b: ClosureRow): number {
   return compareCodePoint(a.storyTime ?? "", b.storyTime ?? "") || compareCodePoint(a.id, b.id)
 }
 
-/** 信息差行：一条声明 + 它的可见性（已知/未知角色）。 */
+const EMPTY_VISIBILITIES: readonly VisibilityDeclaration[] = []
+
+/** 信息差行：一条声明 + 已按 declarationId 预索引的可见性记录（已知/未知角色）。 */
 function toInfoGapRow(
   decl: NarrativeDeclaration,
-  visibilities: readonly VisibilityDeclaration[],
+  declVisibilities: readonly VisibilityDeclaration[],
 ): ClosureRow {
   // 时态口径与 `narrative-state.isTemporallyCovering` 对齐：只在声明生效时刻
   // （`decl.validFrom`）仍持有该可见性的角色才算「已知 / 未知」；已撤销（validTo 闭合
   // 早于该时刻）的记录不再计入，避免同一角色既算已知又算未知。
   const at = asText(decl.validFrom) ?? ""
-  const mine = visibilities.filter(
-    (v) => v.declarationId === decl.declarationId && (at === "" || isTemporallyCovering(v.validFrom, v.validTo, at)),
-  )
-  const known = sortedUnique(mine.filter((v) => v.state === "known").map((v) => v.characterId))
-  const unknown = sortedUnique(mine.filter((v) => v.state === "unknown").map((v) => v.characterId))
+  const knownIds: string[] = []
+  const unknownIds: string[] = []
+  for (const v of declVisibilities) {
+    if (at !== "" && !isTemporallyCovering(v.validFrom, v.validTo, at)) continue
+    if (v.state === "known") knownIds.push(v.characterId)
+    else if (v.state === "unknown") unknownIds.push(v.characterId)
+  }
+  const known = sortedUnique(knownIds)
+  const unknown = sortedUnique(unknownIds)
   const entity = asText(decl.entityId)
   const property = asText(decl.property)
   const label = entity && property ? `${entity}.${property}` : entity ?? property ?? decl.declarationId
@@ -270,7 +276,16 @@ export function projectClosureState(sources: ClosureSources = {}): ClosureProjec
       )
     }
   } else {
-    for (const decl of declarations) infoGaps.push(toInfoGapRow(decl, visibilities))
+    // 预索引 visibilities（O(V)），将信息差投影复杂度由 O(D×V) 降至 O(D+V)
+    const visibilitiesByDecl = new Map<string, VisibilityDeclaration[]>()
+    for (const v of visibilities) {
+      const list = visibilitiesByDecl.get(v.declarationId)
+      if (list) list.push(v)
+      else visibilitiesByDecl.set(v.declarationId, [v])
+    }
+    for (const decl of declarations) {
+      infoGaps.push(toInfoGapRow(decl, visibilitiesByDecl.get(decl.declarationId) ?? EMPTY_VISIBILITIES))
+    }
     infoGaps.sort((a, b) => compareCodePoint(a.id, b.id))
   }
 

@@ -121,8 +121,36 @@ export async function listSnapshotHistory(
   }
 }
 
+const HISTORY_IO_CONCURRENCY = 16
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const limit = Math.max(1, Math.min(concurrency, items.length))
+  const results = new Array<R>(items.length)
+  let nextIdx = 0
+  const runWorker = async (): Promise<void> => {
+    while (nextIdx < items.length) {
+      const current = nextIdx
+      nextIdx += 1
+      results[current] = await worker(items[current])
+    }
+  }
+  await Promise.all(Array.from({ length: limit }, () => runWorker()))
+  return results
+}
+
+export interface ChapterHistoryReadCache {
+  readFile: (path: string, opts?: { exactUtf8?: boolean }) => Promise<string>
+  listDirectory: (path: string, opts?: { maxDepth?: number }) => Promise<Awaited<ReturnType<typeof listDirectory>>>
+}
+
 async function collectChapterMdFiles(
   nodes: Awaited<ReturnType<typeof listDirectory>>,
+  listDir: (path: string) => Promise<Awaited<ReturnType<typeof listDirectory>>>,
 ): Promise<Array<{ name: string; path: string }>> {
   const files: Array<{ name: string; path: string }> = []
   for (const node of nodes) {
@@ -132,12 +160,12 @@ async function collectChapterMdFiles(
         children = node.children
       } else {
         try {
-          children = await listDirectory(node.path)
+          children = await listDir(node.path)
         } catch (error) {
           throw new Error(`Cannot list chapter subdirectory ${node.path}: ${toErrorMessage(error)}`)
         }
       }
-      files.push(...(await collectChapterMdFiles(children)))
+      files.push(...(await collectChapterMdFiles(children, listDir)))
       continue
     }
     if (node.name.endsWith(".md") && !isDraftChapterFile(node.name)) {
@@ -149,50 +177,53 @@ async function collectChapterMdFiles(
 
 export async function listActualChapterNumbers(
   projectPath: string,
-  options?: { failOnUnreadableChapter?: boolean },
+  options?: { failOnUnreadableChapter?: boolean; readCache?: ChapterHistoryReadCache },
 ): Promise<number[]> {
   const pp = normalizePath(projectPath)
   const chaptersDir = `${pp}/wiki/chapters`
+  const listDir = options?.readCache ? (dir: string) => options.readCache!.listDirectory(dir) : listDirectory
+  const readFn = options?.readCache ? options.readCache.readFile : readFile
   let nodes: Awaited<ReturnType<typeof listDirectory>>
   try {
-    nodes = await listDirectory(chaptersDir)
+    nodes = await listDir(chaptersDir)
   } catch (error) {
     if (await isMissingFile(chaptersDir, error)) return []
     throw new Error(`Cannot list chapter sources: ${toErrorMessage(error)}`)
   }
   // M2-02: 递归展开分卷子目录并排除草稿文件；子目录读错 fail-loud 上抛，
   // 防止不完整的章号集合收窄快照范围、错误重写派生记忆。
-  const mdFiles = await collectChapterMdFiles(nodes)
-  const chapterNumbers = await Promise.all(
-    mdFiles.map(async node => {
-      try {
-        const raw = await readFile(node.path, { exactUtf8: true })
-        const { frontmatter } = parseFrontmatter(raw.replace(/^\uFEFF/, ""))
-        return frontmatter && isChapterPage(frontmatter) ? parseChapterNumber(frontmatter.chapter_number) : null
-      } catch (error) {
-        if (options?.failOnUnreadableChapter) {
-          throw new Error(`Cannot read chapter source ${node.path}: ${toErrorMessage(error)}`)
-        }
-        logger.warn("Chapter Ingest", "Skipping unreadable chapter source during listing", { path: node.path, error: toErrorMessage(error) })
-        return null
+  const mdFiles = await collectChapterMdFiles(nodes, listDir)
+  const chapterNumbers = await mapWithConcurrency(mdFiles, HISTORY_IO_CONCURRENCY, async (node) => {
+    try {
+      const raw = await readFn(node.path, { exactUtf8: true })
+      const { frontmatter } = parseFrontmatter(raw.replace(/^\uFEFF/, ""))
+      return frontmatter && isChapterPage(frontmatter) ? parseChapterNumber(frontmatter.chapter_number) : null
+    } catch (error) {
+      if (options?.failOnUnreadableChapter) {
+        throw new Error(`Cannot read chapter source ${node.path}: ${toErrorMessage(error)}`)
       }
-    }),
-  )
+      logger.warn("Chapter Ingest", "Skipping unreadable chapter source during listing", { path: node.path, error: toErrorMessage(error) })
+      return null
+    }
+  })
   return chapterNumbers.filter((chapterNumber): chapterNumber is number => Number.isFinite(chapterNumber))
 }
 
 export async function loadValidMemorySnapshots(
   projectPath: string,
   latestSnapshot?: ChapterSnapshot,
-  options?: { failOnUnreadableChapter?: boolean },
+  options?: { failOnUnreadableChapter?: boolean; readCache?: ChapterHistoryReadCache },
 ): Promise<ChapterSnapshot[]> {
   const pp = normalizePath(projectPath)
-  const actualChapterNumbers = await listActualChapterNumbers(pp, options)
-  const snapshotNumbers = await listSnapshots(pp, { failLoud: true })
+  const [actualChapterNumbers, snapshotNumbers] = await Promise.all([
+    listActualChapterNumbers(pp, options),
+    listSnapshots(pp, { failLoud: true }),
+  ])
   const snapshotMap = new Map<number, ChapterSnapshot>()
 
   // Rebuilding from a partial set would overwrite last-good derived memory.
-  const loadedSnapshots = await Promise.all(snapshotNumbers.filter(chapterNumber => chapterNumber > 0).map(async chapterNumber => {
+  const positiveNumbers = snapshotNumbers.filter(chapterNumber => chapterNumber > 0)
+  const loadedSnapshots = await mapWithConcurrency(positiveNumbers, HISTORY_IO_CONCURRENCY, async chapterNumber => {
     try {
       const current = await readSnapshotForReplacement(pp, chapterNumber)
       if (!current) throw new Error("Snapshot disappeared after listing.")
@@ -200,7 +231,7 @@ export async function loadValidMemorySnapshots(
     } catch (error) {
       throw new Error(`Cannot rebuild memory from chapter ${chapterNumber}: ${toErrorMessage(error)}`)
     }
-  }))
+  })
   for (const loadedSnapshot of loadedSnapshots) {
     if (isValidMemorySnapshot(loadedSnapshot, actualChapterNumbers)) {
       snapshotMap.set(loadedSnapshot.chapterNumber, loadedSnapshot)

@@ -156,6 +156,42 @@ export interface SnapshotScanResult {
   }
 }
 
+async function runBoundedPool<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  const workerCount = Math.max(1, Math.min(concurrency, items.length))
+  let cursor = 0
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor
+      cursor += 1
+      results[idx] = await worker(items[idx]!)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
+/** 仅提取文件头部的 frontmatter 块，避免在扫库阶段把整章数万字正文传入 parseFrontmatter 复制切分。 */
+function extractFrontmatterHeaderSlice(raw: string): string | null {
+  const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
+  if (clean.startsWith("---\n") || clean.startsWith("---\r\n")) {
+    const closeIdx = clean.indexOf("\n---", 3)
+    if (closeIdx !== -1) {
+      const afterClose = clean.indexOf("\n", closeIdx + 4)
+      return afterClose === -1 ? clean : clean.slice(0, afterClose + 1)
+    }
+    return clean
+  }
+  const head = clean.length > 512 ? clean.slice(0, 512) : clean
+  if (!head.includes("---")) return null
+  return clean
+}
+
 async function scanFinalChapterSources(
   projectPath: string,
 ): Promise<{
@@ -185,23 +221,24 @@ async function scanFinalChapterSources(
     duplicateChapterPaths: {} as Record<number, string[]>,
   }
 
-  for (let i = 0; i < files.length; i += SNAPSHOT_SCAN_CONCURRENCY) {
-    const slice = files.slice(i, i + SNAPSHOT_SCAN_CONCURRENCY)
-    const reads = await Promise.all(slice.map(async (f) => {
-      try {
-        return { path: f.path, raw: await readFile(f.path, { exactUtf8: true }), error: null as string | null }
-      } catch (err) {
-        return { path: f.path, raw: null, error: toErrorMessage(err) }
-      }
-    }))
-    for (const r of reads) {
-      if (r.raw === null) { excluded.unreadable++; errors.push(`正式章读取失败（${r.path}）：${r.error}`); continue }
-      const fm = parseFrontmatter(r.raw.replace(/^\uFEFF/, "")).frontmatter
-      const n = fm ? parseChapterNumber(fm.chapter_number) : null
-      if (!fm || fm.type !== "chapter" || n === null || !Number.isSafeInteger(n) || n <= 0) { excluded.invalid++; continue }
-      if (!isFinalChapter(fm)) { excluded.nonFinal++; continue }
-      finals.set(n, [...(finals.get(n) ?? []), r.path])
+  const reads = await runBoundedPool(files, SNAPSHOT_SCAN_CONCURRENCY, async (f) => {
+    try {
+      return { path: f.path, raw: await readFile(f.path, { exactUtf8: true }), error: null as string | null }
+    } catch (err) {
+      return { path: f.path, raw: null, error: toErrorMessage(err) }
     }
+  })
+
+  for (const r of reads) {
+    if (r.raw === null) { excluded.unreadable++; errors.push(`正式章读取失败（${r.path}）：${r.error}`); continue }
+    const headerSlice = extractFrontmatterHeaderSlice(r.raw)
+    const fm = headerSlice ? parseFrontmatter(headerSlice).frontmatter : null
+    const n = fm ? parseChapterNumber(fm.chapter_number) : null
+    if (!fm || fm.type !== "chapter" || n === null || !Number.isSafeInteger(n) || n <= 0) { excluded.invalid++; continue }
+    if (!isFinalChapter(fm)) { excluded.nonFinal++; continue }
+    const list = finals.get(n)
+    if (list) list.push(r.path)
+    else finals.set(n, [r.path])
   }
 
   const numbers: number[] = []
@@ -393,40 +430,36 @@ export async function scanSnapshotBackfill(
     Math.min(opts.concurrency ?? SNAPSHOT_SCAN_CONCURRENCY, chapters.length || 1),
   )
 
-  for (let index = 0; index < chapters.length; index += concurrency) {
-    const slice = chapters.slice(index, index + concurrency)
-    const reads = await Promise.all(
-      slice.map(async (chapter) => {
-        const path = snapshotJsonPath(pp, chapter)
-        try {
-          return { chapter, raw: await readFile(path), error: null as string | null }
-        } catch (err) {
-          return { chapter, raw: null, error: toErrorMessage(err) }
-        }
-      }),
-    )
-    for (const read of reads) {
-      if (read.error !== null) {
-        errors.push(`第 ${read.chapter} 章快照读取失败：${read.error}`)
-        pending.push({
-          chapter: read.chapter,
-          reason: SNAPSHOT_BACKFILL_REASONS.unreadable,
-          missingFields: [],
-          revision: null,
-        })
-        continue
-      }
-      const verdict = classifySnapshotFields(safeParseJson(read.raw ?? ""))
-      if (verdict.complete) continue
-      /* v8 ignore next -- complete=false 时 reason 恒非 null（classifySnapshotFields 契约） */
-      const reason = verdict.reason ?? SNAPSHOT_BACKFILL_REASONS.unreadable
+  const reads = await runBoundedPool(chapters, concurrency, async (chapter) => {
+    const path = snapshotJsonPath(pp, chapter)
+    try {
+      return { chapter, raw: await readFile(path), error: null as string | null }
+    } catch (err) {
+      return { chapter, raw: null, error: toErrorMessage(err) }
+    }
+  })
+
+  for (const read of reads) {
+    if (read.error !== null) {
+      errors.push(`第 ${read.chapter} 章快照读取失败：${read.error}`)
       pending.push({
         chapter: read.chapter,
-        reason,
-        missingFields: verdict.missingFields,
-        revision: verdict.revision,
+        reason: SNAPSHOT_BACKFILL_REASONS.unreadable,
+        missingFields: [],
+        revision: null,
       })
+      continue
     }
+    const verdict = classifySnapshotFields(safeParseJson(read.raw ?? ""))
+    if (verdict.complete) continue
+    /* v8 ignore next -- complete=false 时 reason 恒非 null（classifySnapshotFields 契约） */
+    const reason = verdict.reason ?? SNAPSHOT_BACKFILL_REASONS.unreadable
+    pending.push({
+      chapter: read.chapter,
+      reason,
+      missingFields: verdict.missingFields,
+      revision: verdict.revision,
+    })
   }
 
   pending.sort((a, b) => a.chapter - b.chapter)
@@ -956,14 +989,25 @@ export interface BatchExtractProgress {
   percent: number
 }
 
-/** 进度快照（纯函数）。 */
+/** 进度快照（纯函数，单遍计数）。 */
 export function batchQueueProgress(state: BatchExtractQueueState): BatchExtractProgress {
   const total = state.drafts.length
-  const completed = state.drafts.filter((draft) => draft.status === "ready").length
-  const accepted = state.drafts.filter((draft) => draft.status === "accepted").length
-  const failed = state.drafts.filter((draft) => draft.status === "failed").length
-  const pending = state.drafts.filter((draft) => draft.status === "pending").length
-  const done = completed + accepted + failed + state.drafts.filter((draft) => draft.status === "uncertain").length
+  let completed = 0
+  let accepted = 0
+  let failed = 0
+  let pending = 0
+  let uncertain = 0
+  for (const draft of state.drafts) {
+    switch (draft.status) {
+      case "ready": completed += 1; break
+      case "accepted": accepted += 1; break
+      case "failed": failed += 1; break
+      case "pending": pending += 1; break
+      case "uncertain": uncertain += 1; break
+      default: break
+    }
+  }
+  const done = completed + accepted + failed + uncertain
   return {
     completed,
     failed,

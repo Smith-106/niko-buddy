@@ -22,6 +22,7 @@ export interface WikiFtsSyncStats {
 }
 
 const MAX_FTS_FAILURE_QUEUE = 200
+const WIKI_FTS_SYNC_CONCURRENCY = 12
 const failureQueue = new Map<string, WikiFtsSyncFailure>()
 let totalFailuresRecorded = 0
 let totalRecovered = 0
@@ -97,20 +98,46 @@ async function syncWikiFtsBatch(
     return
   }
 
-  for (const filePath of filePaths) {
-    if (!filePath || !filePath.trim()) continue
-    try {
-      const result = await handler(projectPath, filePath, { throwOnError: true })
-      if (isTauri() && result === null) {
-        throw new Error(`${op} failed (returned null in Tauri runtime)`)
+  const validPaths = filePaths.filter((filePath) => Boolean(filePath && filePath.trim()))
+  if (validPaths.length === 0) return
+
+  type BatchOutcome =
+    | { ok: true; filePath: string; cleared: boolean }
+    | { ok: false; filePath: string; errMsg: string }
+
+  const outcomes: BatchOutcome[] = new Array(validPaths.length)
+  const workerCount = Math.min(WIKI_FTS_SYNC_CONCURRENCY, validPaths.length)
+  const activeHandler = handler
+  let cursor = 0
+
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < validPaths.length) {
+      const idx = cursor
+      cursor += 1
+      const filePath = validPaths[idx]!
+      try {
+        const result = await activeHandler(projectPath, filePath, { throwOnError: true })
+        if (isTauri() && result === null) {
+          throw new Error(`${op} failed (returned null in Tauri runtime)`)
+        }
+        outcomes[idx] = { ok: true, filePath, cleared: result !== null }
+      } catch (err) {
+        outcomes[idx] = { ok: false, filePath, errMsg: toErrorMessage(err) }
       }
-      if (result !== null) {
-        clearFailureOnSuccess(projectPath, op, filePath)
+    }
+  })
+
+  await Promise.all(workers)
+
+  // 按输入顺序应用成功恢复与失败入队，保证有界 FIFO 淘汰确定性
+  for (const outcome of outcomes) {
+    if (outcome.ok) {
+      if (outcome.cleared) {
+        clearFailureOnSuccess(projectPath, op, outcome.filePath)
       }
-    } catch (err) {
-      const errMsg = toErrorMessage(err)
-      recordSyncFailure(projectPath, op, filePath, errMsg)
-      console.warn(warnMessage, errMsg)
+    } else {
+      recordSyncFailure(projectPath, op, outcome.filePath, outcome.errMsg)
+      console.warn(warnMessage, outcome.errMsg)
     }
   }
 }

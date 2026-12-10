@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   searchCanonHybrid: vi.fn(),
   visibleInfoFor: vi.fn(),
   searchWikiFtsNative: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+  getWikiFtsStatsNative: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   searchReferencePack: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
 }))
 
@@ -30,6 +31,10 @@ vi.mock("./fts-index", async (importOriginal) => {
       mocks.searchWikiFtsNative.getMockImplementation()
         ? (mocks.searchWikiFtsNative(...args) as ReturnType<typeof actual.searchWikiFtsNative>)
         : actual.searchWikiFtsNative(...(args as Parameters<typeof actual.searchWikiFtsNative>)),
+    getWikiFtsStatsNative: (...args: unknown[]) =>
+      mocks.getWikiFtsStatsNative.getMockImplementation()
+        ? (mocks.getWikiFtsStatsNative(...args) as ReturnType<typeof actual.getWikiFtsStatsNative>)
+        : actual.getWikiFtsStatsNative(...(args as Parameters<typeof actual.getWikiFtsStatsNative>)),
   }
 })
 
@@ -196,6 +201,7 @@ beforeEach(() => {
   mocks.visibleInfoFor.mockResolvedValue("")
   mocks.writeFileAtomic.mockResolvedValue(undefined)
   mocks.searchWikiFtsNative.mockReset()
+  mocks.getWikiFtsStatsNative.mockReset()
   mocks.searchReferencePack.mockReset()
 })
 
@@ -3158,5 +3164,89 @@ describe("Wave 22 (R6-A06): retrieveDualTrack 跨体裁过滤、T28 craft 注入
 
     expect(res.ranked.map((r) => r.title)).toEqual(["公开档案"])
     expect(res.gaps.some((g) => g.collection === "canon_pov_mask" && g.message.includes("1 条"))).toBe(true)
+  })
+})
+
+describe("PERF-B4: 原生 SQLite FTS5 0 命中不盲退与 retrieval-traces 有界合并", () => {
+  it("原生 SQLite FTS5 已建库且返回 0 命中时直接返回 []，不触发 fts-index.json 与 searchWiki 回退；未建库时正常回退", async () => {
+    const { clearNativeFtsReadyCache } = await import("./search-adapter-helpers")
+    clearNativeFtsReadyCache()
+
+    // 1. 已建库且返回 0 命中 → 直接返回 []，不读 fts-index.json 也不调用 searchWiki
+    mocks.searchWikiFtsNative.mockResolvedValueOnce([])
+    mocks.getWikiFtsStatsNative.mockResolvedValueOnce({
+      ready: true,
+      docCount: 120,
+      wikiDir: "wiki",
+      dbPath: `${pp}/.niko-buddy/wiki-fts.sqlite`,
+      updatedAt: 1700000000,
+    })
+    mocks.searchWiki.mockResolvedValue([keywordItem()])
+
+    const emptyRes = await novelMixedSearch({
+      projectPath: pp,
+      query: "不存在的冷门词条",
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: false,
+    })
+    expect(emptyRes).toEqual([])
+    expect(mocks.searchWiki).not.toHaveBeenCalled()
+    expect(mocks.readFile).not.toHaveBeenCalledWith(`${pp}/.niko-buddy/fts-index.json`)
+
+    // 2. 未建库（ready: false）→ 回退至 searchWiki
+    clearNativeFtsReadyCache()
+    mocks.searchWikiFtsNative.mockResolvedValueOnce([])
+    mocks.getWikiFtsStatsNative.mockResolvedValueOnce({
+      ready: false,
+      docCount: 0,
+      wikiDir: "wiki",
+      dbPath: `${pp}/.niko-buddy/wiki-fts.sqlite`,
+      updatedAt: 0,
+    })
+    const fallbackRes = await novelMixedSearch({
+      projectPath: pp,
+      query: "剑",
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: false,
+    })
+    expect(mocks.searchWiki).toHaveBeenCalledTimes(1)
+    expect(fallbackRes).toHaveLength(1)
+  })
+
+  it("appendRetrievalTraceQuietly 合并并发写并将 retrieval-traces.jsonl 封顶至 500 行（消除 O(T²) 增长）", async () => {
+    const { appendRetrievalTraceQuietly } = await import("./search-adapter-helpers")
+    const existing520 = Array.from({ length: 520 }, (_, i) => JSON.stringify({ traceId: `old-${i}` })).join("\n") + "\n"
+    mocks.readFile.mockResolvedValue(existing520)
+
+    const tracePp = "/novels/trace-cap-test"
+    const writes: string[] = []
+    mocks.writeFileAtomic.mockImplementation(async (_p: string, content: string) => {
+      writes.push(content)
+    })
+
+    await Promise.all(
+      Array.from({ length: 5 }, (_, i) =>
+        appendRetrievalTraceQuietly(tracePp, {
+          traceId: `new-${i}`,
+          timestamp: "2026-12-10T00:00:00.000Z",
+          chapter: 1,
+          query: "剑",
+          channel: "hybrid",
+          latencyMs: 1,
+          hits: [],
+        }),
+      ),
+    )
+
+    // 5 次并发调用被合并为 1 次原子写，且总行数严格封顶 500 行（保留最新 5 条）
+    expect(writes).toHaveLength(1)
+    const lines = writes[0]!.trim().split("\n")
+    expect(lines).toHaveLength(500)
+    expect(lines[lines.length - 1]).toContain("new-4")
+    expect(lines[0]).not.toContain("old-0")
   })
 })

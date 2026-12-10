@@ -1,8 +1,5 @@
 import type { ChapterSnapshot } from "./chapter-ingest"
-import {
-  getFactsAt,
-  type TemporalFact,
-} from "./temporal-memory"
+import type { TemporalFact } from "./temporal-memory"
 import { resolveCanonicalName } from "./character-cognition"
 import type { NameAliasMap } from "./book-analysis/types"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -92,8 +89,11 @@ export async function runFactCheck(
   // supplies a temporalFacts view; otherwise behavior is unchanged.
   const temporalFacts = options?.temporalFacts
   if (temporalFacts && temporalFacts.length > 0) {
-    for (const snapshot of sorted) {
-      results.push(...checkTemporalConsistency(snapshot, temporalFacts, options?.aliasMap))
+    const indexedFacts = buildTemporalFactIndex(temporalFacts, options?.aliasMap)
+    if (indexedFacts.size > 0) {
+      for (const snapshot of sorted) {
+        results.push(...checkTemporalConsistency(snapshot, indexedFacts, options?.aliasMap))
+      }
     }
   }
 
@@ -105,9 +105,32 @@ export async function runFactCheck(
 }
 
 /**
+ * 预按规范主体名索引未过期、非 belief/hypothesis 的 TemporalFact（O(|facts|)），
+ * 将跨章时序检查由 O(C × F × |facts|) 降至 O(|facts| + C × F × avgFactsPerSubject)，
+ * 与 getFactsAt(chapterNumber, undefined, temporalFacts, aliasMap) 语义 100% 等价。
+ */
+function buildTemporalFactIndex(
+  temporalFacts: readonly TemporalFact[],
+  aliasMap?: NameAliasMap,
+): Map<string, TemporalFact[]> {
+  const bySubject = new Map<string, TemporalFact[]>()
+  for (const fact of temporalFacts) {
+    const exp = fact.expired_at ?? fact.expiredAt
+    if (exp != null) continue
+    // 落点②：belief/hypothesis 模态的上游事实不触发矛盾判定
+    if (fact.modality === "belief" || fact.modality === "hypothesis") continue
+    const canonicalSubject = resolveCanonicalName(fact.subject, aliasMap)
+    const bucket = bySubject.get(canonicalSubject)
+    if (bucket) bucket.push(fact)
+    else bySubject.set(canonicalSubject, [fact])
+  }
+  return bySubject
+}
+
+/**
  * TASK-004: per-chapter temporal consistency check. For each canon fact
  * authored at this chapter, verify the subject's currently-valid temporal
- * facts (validFrom<=chapter && validUntil>chapter or unset) are not
+ * facts (validFrom<chapter && (validUntil>chapter or unset)) are not
  * contradicted by the new canon statement. Findings carry temporalFactId for
  * supersession-chain traceability.
  *
@@ -120,31 +143,24 @@ export async function runFactCheck(
  */
 function checkTemporalConsistency(
   snapshot: ChapterSnapshot,
-  temporalFacts: readonly TemporalFact[],
+  factsBySubject: ReadonlyMap<string, readonly TemporalFact[]>,
   aliasMap?: NameAliasMap,
 ): FactCheckResult[] {
   const results: FactCheckResult[] = []
-  const activeFacts = getFactsAt(snapshot.chapterNumber, undefined, temporalFacts, aliasMap)
 
   for (const rawFact of snapshot.newCanonFacts) {
     const rawSubject = extractFactSubject(rawFact)
     if (!rawSubject) continue
     const subject = resolveCanonicalName(rawSubject, aliasMap)
 
-    const subjectActive = activeFacts.filter(
-      (f) => resolveCanonicalName(f.subject, aliasMap) === subject,
-    )
-    for (const prior of subjectActive) {
+    const subjectFacts = factsBySubject.get(subject)
+    if (!subjectFacts) continue
+
+    for (const prior of subjectFacts) {
       // Only flag when the new canon statement contradicts a still-valid
-      // prior fact (negation-style). Affirmations are not flagged — the
-      // rule engine's setting_conflict detector already covers plain
-      // contradictions; this pass focuses on time-window violations.
+      // prior fact (validFrom < chapter && (validUntil === undefined || validUntil > chapter)).
       if (prior.validFrom >= snapshot.chapterNumber) continue
-      // 落点②：belief/hypothesis 模态的上游事实不触发矛盾判定
-      // （角色「相信/假设」≠ 事实陈述，不应作为 setting_conflict 依据）。
-      // 仅 canon 图投影经 fromCanonGraph 携带 modality 的 TemporalFact 能触发此 suppression
-      // （见 temporal-memory.fromCanonGraph）；原始 snapshot 字符串比较路径无 modality。
-      if (prior.modality === "belief" || prior.modality === "hypothesis") continue
+      if (prior.validUntil !== undefined && prior.validUntil <= snapshot.chapterNumber) continue
       const contradicted = areFactsContradictory(prior.object || prior.predicate, rawFact)
       if (!contradicted) continue
 
@@ -165,6 +181,36 @@ function checkTemporalConsistency(
   return results
 }
 
+const CHARACTER_SEVERITY_LEVELS: Record<string, number> = {
+  "健康": 5,
+  "轻伤": 4,
+  "受伤": 3,
+  "重伤": 2,
+  "濒死": 1,
+  "死亡": 0,
+  "已死": 0,
+}
+
+const ITEM_GIVE_KEYWORDS = ["给", "交给", "夺取", "失去"] as const
+const ITEM_TAKE_KEYWORDS = ["获得", "拿到", "拾取"] as const
+const ORG_PREV_KEYWORDS = ["易主", "夺权", "换帅", "推翻"] as const
+const ORG_CURR_KEYWORDS = ["新主", "接任", "上位"] as const
+const TIMELINE_EXCLUSIVE_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ["出发", "到达"],
+  ["死亡", "出现"],
+  ["开始", "结束"],
+  ["闭关", "外出"],
+]
+const FACT_NEGATIONS = ["不是", "不再", "并非", "没有"] as const
+const FACT_AFFIRMATIONS = ["是", "属于", "拥有"] as const
+const RELATIONSHIP_REVERSAL_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ["友好", "敌对"],
+  ["信任", "怀疑"],
+  ["爱慕", "仇恨"],
+  ["同盟", "敌对"],
+]
+const RELATIONSHIP_TRANSITION_KEYWORDS = ["关系", "背叛", "决裂", "和解"] as const
+
 function checkCharacterJump(
   prev: ChapterSnapshot,
   curr: ChapterSnapshot,
@@ -173,22 +219,12 @@ function checkCharacterJump(
   const prevMap = parseStateChanges(prev.characterStateChanges)
   const currMap = parseStateChanges(curr.characterStateChanges)
 
-  const severityLevels: Record<string, number> = {
-    "健康": 5,
-    "轻伤": 4,
-    "受伤": 3,
-    "重伤": 2,
-    "濒死": 1,
-    "死亡": 0,
-    "已死": 0,
-  }
-
   for (const [name, currState] of currMap) {
     const prevState = prevMap.get(name)
     if (!prevState) continue
 
-    const prevLevel = severityLevels[prevState]
-    const currLevel = severityLevels[currState]
+    const prevLevel = CHARACTER_SEVERITY_LEVELS[prevState]
+    const currLevel = CHARACTER_SEVERITY_LEVELS[currState]
     if (prevLevel !== undefined && currLevel !== undefined) {
       const delta = prevLevel - currLevel
       if (delta >= 2) {
@@ -244,16 +280,25 @@ function checkItemHolderChange(
   const results: FactCheckResult[] = []
   const prevHolders = extractItemHolders(prev)
   const currHolders = extractItemHolders(curr)
+  let prevTransferEvents: string[] | null = null
+  let currAcquireEvents: string[] | null = null
 
   for (const [itemName, currHolder] of currHolders) {
     const prevHolder = prevHolders.get(itemName)
     if (!prevHolder || prevHolder === currHolder) continue
 
-    const hasTransferEvent = prev.events.some((event) =>
-      event.includes(itemName) && ["给", "交给", "夺取", "失去"].some((keyword) => event.includes(keyword)),
-    ) || curr.events.some((event) =>
-      event.includes(itemName) && ["获得", "拿到", "拾取"].some((keyword) => event.includes(keyword)),
-    )
+    if (prevTransferEvents === null) {
+      prevTransferEvents = prev.events.filter((event) =>
+        ITEM_GIVE_KEYWORDS.some((keyword) => event.includes(keyword)),
+      )
+      currAcquireEvents = curr.events.filter((event) =>
+        ITEM_TAKE_KEYWORDS.some((keyword) => event.includes(keyword)),
+      )
+    }
+
+    const hasTransferEvent =
+      prevTransferEvents.some((event) => event.includes(itemName))
+      || currAcquireEvents!.some((event) => event.includes(itemName))
 
     if (!hasTransferEvent) {
       results.push({
@@ -290,16 +335,25 @@ function checkOrgFlip(
   const results: FactCheckResult[] = []
   const prevOrgs = extractOrgLeaders(prev)
   const currOrgs = extractOrgLeaders(curr)
+  let prevPowerEvents: string[] | null = null
+  let currPowerEvents: string[] | null = null
 
   for (const [orgName, currLeader] of currOrgs) {
     const prevLeader = prevOrgs.get(orgName)
     if (!prevLeader || prevLeader === currLeader) continue
 
-    const hasPowerChange = prev.events.some((event) =>
-      event.includes(orgName) && ["易主", "夺权", "换帅", "推翻"].some((keyword) => event.includes(keyword)),
-    ) || curr.events.some((event) =>
-      event.includes(orgName) && ["新主", "接任", "上位"].some((keyword) => event.includes(keyword)),
-    )
+    if (prevPowerEvents === null) {
+      prevPowerEvents = prev.events.filter((event) =>
+        ORG_PREV_KEYWORDS.some((keyword) => event.includes(keyword)),
+      )
+      currPowerEvents = curr.events.filter((event) =>
+        ORG_CURR_KEYWORDS.some((keyword) => event.includes(keyword)),
+      )
+    }
+
+    const hasPowerChange =
+      prevPowerEvents.some((event) => event.includes(orgName))
+      || currPowerEvents!.some((event) => event.includes(orgName))
 
     if (!hasPowerChange) {
       results.push({
@@ -334,13 +388,25 @@ function checkTimelineConflict(
   curr: ChapterSnapshot,
 ): FactCheckResult[] {
   const results: FactCheckResult[] = []
+  if (prev.timelineEvents.length === 0 || curr.timelineEvents.length === 0) return results
+
+  const currByTime = new Map<string, string[]>()
+  for (const currEvent of curr.timelineEvents) {
+    const currTime = extractTimeHint(currEvent)
+    if (!currTime) continue
+    const bucket = currByTime.get(currTime)
+    if (bucket) bucket.push(currEvent)
+    else currByTime.set(currTime, [currEvent])
+  }
+  if (currByTime.size === 0) return results
 
   for (const prevEvent of prev.timelineEvents) {
-    for (const currEvent of curr.timelineEvents) {
-      const prevTime = extractTimeHint(prevEvent)
-      const currTime = extractTimeHint(currEvent)
-      if (!prevTime || !currTime || prevTime !== currTime) continue
+    const prevTime = extractTimeHint(prevEvent)
+    if (!prevTime) continue
+    const matchedCurr = currByTime.get(prevTime)
+    if (!matchedCurr) continue
 
+    for (const currEvent of matchedCurr) {
       if (checkTimelineContradiction(prevEvent, currEvent)) {
         results.push({
           severity: "high",
@@ -365,14 +431,7 @@ function extractTimeHint(event: string): string | null {
 }
 
 function checkTimelineContradiction(a: string, b: string): boolean {
-  const exclusivePairs: Array<[string, string]> = [
-    ["出发", "到达"],
-    ["死亡", "出现"],
-    ["开始", "结束"],
-    ["闭关", "外出"],
-  ]
-
-  for (const [left, right] of exclusivePairs) {
+  for (const [left, right] of TIMELINE_EXCLUSIVE_PAIRS) {
     if ((a.includes(left) && b.includes(right)) || (a.includes(right) && b.includes(left))) {
       return true
     }
@@ -386,13 +445,25 @@ function checkSettingConflict(
   curr: ChapterSnapshot,
 ): FactCheckResult[] {
   const results: FactCheckResult[] = []
+  if (prev.newCanonFacts.length === 0 || curr.newCanonFacts.length === 0) return results
+
+  const currBySubject = new Map<string, string[]>()
+  for (const currFact of curr.newCanonFacts) {
+    const currSubject = extractFactSubject(currFact)
+    if (!currSubject) continue
+    const bucket = currBySubject.get(currSubject)
+    if (bucket) bucket.push(currFact)
+    else currBySubject.set(currSubject, [currFact])
+  }
+  if (currBySubject.size === 0) return results
 
   for (const prevFact of prev.newCanonFacts) {
-    for (const currFact of curr.newCanonFacts) {
-      const prevSubject = extractFactSubject(prevFact)
-      const currSubject = extractFactSubject(currFact)
-      if (!prevSubject || !currSubject || prevSubject !== currSubject) continue
+    const prevSubject = extractFactSubject(prevFact)
+    if (!prevSubject) continue
+    const matchedCurr = currBySubject.get(prevSubject)
+    if (!matchedCurr) continue
 
+    for (const currFact of matchedCurr) {
       // 注（落点②）：本路径比对原始 snapshot 字符串（newCanonFacts），不携带 modality，
       // 故无 belief/hypothesis 可言 —— 矛盾判定按原语义照常进行；modal 抑制仅作用于
       // 经 canon 图投影携带 modality 的 TemporalFact（checkTemporalConsistency 路径）。
@@ -420,17 +491,10 @@ function extractFactSubject(fact: string): string | null {
 }
 
 function areFactsContradictory(a: string, b: string): boolean {
-  const negations = ["不是", "不再", "并非", "没有"]
-  const affirmations = ["是", "属于", "拥有"]
-
-  for (const negation of negations) {
-    for (const affirmation of affirmations) {
-      if ((a.includes(negation) && b.includes(affirmation)) || (b.includes(negation) && a.includes(affirmation))) {
-        return true
-      }
-    }
-  }
-
+  const aHasNeg = FACT_NEGATIONS.some((n) => a.includes(n))
+  const bHasNeg = FACT_NEGATIONS.some((n) => b.includes(n))
+  if (aHasNeg && FACT_AFFIRMATIONS.some((aff) => b.includes(aff))) return true
+  if (bHasNeg && FACT_AFFIRMATIONS.some((aff) => a.includes(aff))) return true
   return false
 }
 
@@ -441,28 +505,23 @@ function checkRelationshipReversal(
   const results: FactCheckResult[] = []
   const prevRels = parseRelationships(prev.relationshipChanges)
   const currRels = parseRelationships(curr.relationshipChanges)
-  const reversalPairs: Array<[string, string]> = [
-    ["友好", "敌对"],
-    ["信任", "怀疑"],
-    ["爱慕", "仇恨"],
-    ["同盟", "敌对"],
-  ]
+  let hasTransitionEvent: boolean | null = null
 
   for (const [pairKey, currStatus] of currRels) {
     const prevStatus = prevRels.get(pairKey)
     if (!prevStatus) continue
 
-    for (const [positive, negative] of reversalPairs) {
+    for (const [positive, negative] of RELATIONSHIP_REVERSAL_PAIRS) {
       const isReversed =
         (prevStatus.includes(positive) && currStatus.includes(negative)) ||
         (prevStatus.includes(negative) && currStatus.includes(positive))
       if (!isReversed) continue
 
-      const hasTransitionEvent = prev.events.some((event) =>
-        ["关系", "背叛", "决裂", "和解"].some((keyword) => event.includes(keyword)),
-      ) || curr.events.some((event) =>
-        ["关系", "背叛", "决裂", "和解"].some((keyword) => event.includes(keyword)),
-      )
+      if (hasTransitionEvent === null) {
+        hasTransitionEvent =
+          prev.events.some((event) => RELATIONSHIP_TRANSITION_KEYWORDS.some((keyword) => event.includes(keyword)))
+          || curr.events.some((event) => RELATIONSHIP_TRANSITION_KEYWORDS.some((keyword) => event.includes(keyword)))
+      }
 
       if (!hasTransitionEvent) {
         results.push({
@@ -548,8 +607,15 @@ export async function verifyFactCheckLlm(
 ): Promise<FactCheckResult[]> {
   if (results.length === 0) return results
 
-  const pendingResults = results.filter((result) => result.confidence < 1)
-  if (pendingResults.length === 0) return results
+  const pendingEntries: Array<{ item: FactCheckResult; originalIndex: number }> = []
+  for (let i = 0; i < results.length; i += 1) {
+    const item = results[i]!
+    if (item.confidence < 1) {
+      pendingEntries.push({ item, originalIndex: i })
+      if (pendingEntries.length === 5) break
+    }
+  }
+  if (pendingEntries.length === 0) return results
 
   try {
     const { resolveNovelModel } = await import("./model-resolver")
@@ -573,8 +639,7 @@ export async function verifyFactCheckLlm(
     )
     if (!hasUsableLlm(llmConfig)) return results
 
-    const pendingItems = pendingResults.slice(0, 5)
-    const itemsText = pendingItems.map((item, index) => {
+    const itemsText = pendingEntries.map(({ item }, index) => {
       const prevContent = chapterContents[item.chapters[0]]?.slice(0, 500) || "(无内容)"
       const currContent = chapterContents[item.chapters[1]]?.slice(0, 500) || "(无内容)"
       return `### ${index + 1}. ${item.message}
@@ -650,20 +715,18 @@ ${itemsText}`
     for (const verdict of verdicts) {
       if (typeof verdict.index !== "number") continue
       const idx = verdict.index - 1
-      if (idx < 0 || idx >= pendingItems.length) continue
+      if (idx < 0 || idx >= pendingEntries.length) continue
 
-      const originalIndex = results.indexOf(pendingItems[idx])
-      /* v8 ignore next */
-      if (originalIndex < 0) continue
+      const { item: pendingItem, originalIndex } = pendingEntries[idx]!
 
       results[originalIndex] = {
         ...results[originalIndex],
         confidence: typeof verdict.adjustedConfidence === "number"
           ? Math.max(0, Math.min(1, verdict.adjustedConfidence))
-          : pendingItems[idx].confidence,
+          : pendingItem.confidence,
         suggestion: verdict.note
-          ? `${pendingItems[idx].suggestion} [LLM: ${verdict.note}]`
-          : pendingItems[idx].suggestion,
+          ? `${pendingItem.suggestion} [LLM: ${verdict.note}]`
+          : pendingItem.suggestion,
       }
     }
 

@@ -11,6 +11,7 @@
 
 import { readFile, listDirectory } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 
 export type DoctorSeverity = "ok" | "warn" | "error"
 
@@ -204,21 +205,32 @@ export async function runProjectDoctor(
 ): Promise<DoctorReport> {
   const pp = normalizePath(projectPath)
 
-  let statusJsonExists = false
-  try {
-    await readFile(`${pp}/.novel/status.json`)
-    statusJsonExists = true
-  } catch {
-    statusJsonExists = false
-  }
+  // 复用调用方（如 collectDoctorExtras）已探测的只读结果，避免重复读盘；缺失时并行探测
+  const statusPromise: Promise<boolean> =
+    typeof extras.statusJsonExists === "boolean"
+      ? Promise.resolve(extras.statusJsonExists)
+      : readFile(`${pp}/.novel/status.json`)
+          .then(() => true)
+          .catch((err) => {
+            if (!isFileNotFoundError(err)) {
+              logger.warn("Doctor", "read status.json failed", { error: toErrorMessage(err) })
+            }
+            return false
+          })
 
-  let backupsPresent = false
-  try {
-    const tree = await listDirectory(`${pp}/.niko-buddy/chapter-backups`)
-    backupsPresent = tree.some((n) => !n.is_dir)
-  } catch {
-    backupsPresent = false
-  }
+  const backupsPromise: Promise<boolean> =
+    typeof extras.backupsPresent === "boolean"
+      ? Promise.resolve(extras.backupsPresent)
+      : listDirectory(`${pp}/.niko-buddy/chapter-backups`)
+          .then((tree) => tree.some((n) => !n.is_dir))
+          .catch((err) => {
+            if (!isFileNotFoundError(err)) {
+              logger.warn("Doctor", "list chapter-backups failed", { error: toErrorMessage(err) })
+            }
+            return false
+          })
+
+  const [statusJsonExists, backupsPresent] = await Promise.all([statusPromise, backupsPromise])
 
   const ctx: DoctorContext = {
     statusJsonExists,
@@ -226,7 +238,7 @@ export async function runProjectDoctor(
     ftsIndexReady: extras.ftsIndexReady === true,
     backupsPresent,
     budgetTasks: Array.isArray(extras.budgetTasks) ? (extras.budgetTasks as { taskId: string }[]) : [],
-      budgetCompleted: Array.isArray(extras.budgetCompleted) ? (extras.budgetCompleted as string[]) : [],
+    budgetCompleted: Array.isArray(extras.budgetCompleted) ? (extras.budgetCompleted as string[]) : [],
     budgetTotals:
       extras.budgetTotals && typeof extras.budgetTotals === "object"
         ? (extras.budgetTotals as DoctorContext["budgetTotals"])

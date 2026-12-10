@@ -15,7 +15,7 @@ import { splitJsonlLines, writeJsonlWithRotation, type JsonlRotationOptions } fr
 import { normalizePath } from "@/lib/path-utils"
 import { computeCheckpointDigestOf } from "./checkpoint-digest"
 import { twoPhaseReconcile } from "./canon-reconcile"
-import { promote } from "./promotion-bridge"
+import { promoteBatch, type PromoteInput } from "./promotion-bridge"
 import { isMissingFile } from "./chapter-ingest-utils"
 import { canonicalLockKey, withProjectLock } from "./novel-locks"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -382,10 +382,33 @@ export function attachEvidenceSpanToOp(
   return span ? { ...op, canonPayload: embedEvidenceSpanInCanonPayload(op.canonPayload, span), evidenceSpan: span } : op
 }
 
+const CANON_EPISODE_WRITE_CONCURRENCY = 8
+
+async function runBoundedRange<T>(
+  start: number,
+  end: number,
+  concurrency: number,
+  out: T[],
+  worker: (idx: number) => Promise<T>,
+): Promise<void> {
+  let cursor = start
+  const workers = Math.min(concurrency, end - start)
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (cursor < end) {
+        const idx = cursor
+        cursor += 1
+        out[idx] = await worker(idx)
+      }
+    }),
+  )
+}
+
 /**
- * 批量双写：当 `deps.writeLegacyBatch` 注入时，将整批旧 view 写合并为单次原子批写，
- * 同时按序逐条执行 `safeWrite(deps.writeCanon, ...)` 以严格保持 supersede 顺序语义；
- * 未注入时无缝回退逐条 `attemptDualWrite`。
+ * 批量双写：当 `deps.writeLegacyBatch` 注入时，将整批旧 view 写合并为单次原子批写；
+ * 连续的幂等 `episode` 写操作采用受控并发（concurrency=8）消除串行 IPC 瀑布，
+ * 任何 `supersede` / `supersede_by_digest` 写操作严格充当顺序栅栏逐条执行以保持写前门与覆盖顺序语义；
+ * 未注入 `writeLegacyBatch` 时沿相同分段并发/栅栏纪律执行 `attemptDualWrite`。
  */
 async function executeDualWriteBatch(
   deps: CanonDualWriteDeps,
@@ -394,9 +417,20 @@ async function executeDualWriteBatch(
 ): Promise<CanonWriteOutcome[]> {
   if (ops.length === 0) return []
   if (!deps.writeLegacyBatch) {
-    const outcomes: CanonWriteOutcome[] = []
-    for (const op of ops) {
-      outcomes.push(await attemptDualWrite(deps, projectPath, op))
+    const outcomes = new Array<CanonWriteOutcome>(ops.length)
+    let i = 0
+    while (i < ops.length) {
+      if (ops[i]!.canonPayload.kind === "episode") {
+        let j = i + 1
+        while (j < ops.length && ops[j]!.canonPayload.kind === "episode") j += 1
+        await runBoundedRange(i, j, CANON_EPISODE_WRITE_CONCURRENCY, outcomes, (idx) =>
+          attemptDualWrite(deps, projectPath, ops[idx]!),
+        )
+        i = j
+      } else {
+        outcomes[i] = await attemptDualWrite(deps, projectPath, ops[i]!)
+        i += 1
+      }
     }
     return outcomes
   }
@@ -408,9 +442,20 @@ async function executeDualWriteBatch(
     projectPath,
     ops.map((op) => op.legacyPayload),
   )
-  const canonOutcomes: WriteOutcome[] = []
-  for (const op of ops) {
-    canonOutcomes.push(await safeWrite(deps.writeCanon, projectPath, op.canonPayload))
+  const canonOutcomes = new Array<WriteOutcome>(ops.length)
+  let i = 0
+  while (i < ops.length) {
+    if (ops[i]!.canonPayload.kind === "episode") {
+      let j = i + 1
+      while (j < ops.length && ops[j]!.canonPayload.kind === "episode") j += 1
+      await runBoundedRange(i, j, CANON_EPISODE_WRITE_CONCURRENCY, canonOutcomes, (idx) =>
+        safeWrite(deps.writeCanon, projectPath, ops[idx]!.canonPayload),
+      )
+      i = j
+    } else {
+      canonOutcomes[i] = await safeWrite(deps.writeCanon, projectPath, ops[i]!.canonPayload)
+      i += 1
+    }
   }
   const legacyOutcomes = await legacyPromise
   return ops.map((op, idx) => {
@@ -638,9 +683,10 @@ export async function shadowWriteCanon(
       snapshotRevision >= 1
         ? snapshotRevision
         : 1
+    const promoteInputs: PromoteInput[] = []
     for (let i = 0; i < ops.length; i++) {
-      const op = ops[i]
-      const outcome = results[i]
+      const op = ops[i]!
+      const outcome = results[i]!
       const settled = outcome.consistent || replayedDigests.has(outcome.digest)
       if (!settled || op.canonPayload.kind !== "episode") continue
       const ep = op.canonPayload.episode
@@ -661,17 +707,20 @@ export async function shadowWriteCanon(
         typeof ep.id === "string" && ep.id.trim().length > 0
           ? ep.id.trim()
           : (resolvedDigest ? `ch${parsedChapter}-ep-${resolvedDigest.slice(0, 12)}` : chapterId)
+      promoteInputs.push({
+        channel: "canon-dual-write",
+        projectPath,
+        chapterId,
+        chapterNumber: parsedChapter,
+        revision: effectiveRevision,
+        entity: episodeEntity,
+        gateContext: { isFinalChapter: true, dualWriteConsistent: true },
+        contentDigestPrefix: resolvedDigest ? resolvedDigest.slice(0, 16) : undefined,
+      })
+    }
+    if (promoteInputs.length > 0) {
       try {
-        await promote({
-          channel: "canon-dual-write",
-          projectPath,
-          chapterId,
-          chapterNumber: parsedChapter,
-          revision: effectiveRevision,
-          entity: episodeEntity,
-          gateContext: { isFinalChapter: true, dualWriteConsistent: true },
-          contentDigestPrefix: resolvedDigest ? resolvedDigest.slice(0, 16) : undefined,
-        })
+        await promoteBatch(promoteInputs)
       } catch (err) {
         logger.warn(
           "promotion-bridge",

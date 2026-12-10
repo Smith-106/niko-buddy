@@ -66,7 +66,26 @@ const RELATION_WEIGHT: Record<string, number> = {
 // ── Cache ──────────────────────────────────────────────────────────
 
 const MAX_GRAPH_CACHE_ENTRIES = 8
+const GRAPH_READ_CONCURRENCY = 16
+const AUTO_GRAPH_NO_MTIME_TTL_MS = 5_000
 const graphCache = new Map<string, Promise<RetrievalGraph>>()
+
+interface AutoGraphCacheEntry {
+  fingerprint: string
+  hasMtime: boolean
+  builtAt: number
+  graph: RetrievalGraph
+}
+
+const autoGraphCache = new Map<string, AutoGraphCacheEntry>()
+const autoGraphInFlight = new Map<string, Promise<RetrievalGraph>>()
+const autoVersionSeq = new Map<string, number>()
+
+const RELATION_NAME_TO_TYPE = new Map<string, string>()
+for (const [type, label] of Object.entries(NOVEL_RELATION_LABELS)) {
+  RELATION_NAME_TO_TYPE.set(type, type)
+  RELATION_NAME_TO_TYPE.set(label, type)
+}
 
 // ── Helpers ────────────────────────────────────────────────────────
 
@@ -137,11 +156,7 @@ function extractWikilinks(content: string): string[] {
 }
 
 function relationNameToType(name: string): string | undefined {
-  const norm = name.trim()
-  for (const [type, label] of Object.entries(NOVEL_RELATION_LABELS)) {
-    if (norm === type || norm === label) return type
-  }
-  return undefined
+  return RELATION_NAME_TO_TYPE.get(name.trim())
 }
 
 function extractRelationLinks(content: string): Array<{ target: string; relation: string }> {
@@ -214,12 +229,86 @@ function degree(node: RetrievalNode): number {
 
 // ── Core API ───────────────────────────────────────────────────────
 
+function computeMdTreeFingerprint(mdFiles: readonly FileNode[]): { fingerprint: string; hasMtime: boolean } {
+  let hasMtime = false
+  const parts = mdFiles.map((f) => {
+    const mtime = typeof f.mtime_ms === "number" && Number.isFinite(f.mtime_ms) && f.mtime_ms > 0
+      ? f.mtime_ms
+      : 0
+    if (mtime > 0) hasMtime = true
+    const size = typeof f.size === "number" && Number.isFinite(f.size) ? f.size : -1
+    return `${f.path}\0${mtime}\0${size}`
+  })
+  parts.sort()
+  return { fingerprint: `${mdFiles.length}|${parts.join("\n")}`, hasMtime }
+}
+
+function setAutoGraphCache(pp: string, entry: AutoGraphCacheEntry): void {
+  if (autoGraphCache.has(pp)) {
+    autoGraphCache.delete(pp)
+  } else {
+    while (autoGraphCache.size >= MAX_GRAPH_CACHE_ENTRIES) {
+      const oldestKey = autoGraphCache.keys().next().value
+      if (oldestKey === undefined) break
+      autoGraphCache.delete(oldestKey)
+    }
+  }
+  autoGraphCache.set(pp, entry)
+}
+
+async function buildRetrievalGraphAuto(pp: string): Promise<RetrievalGraph> {
+  const inFlight = autoGraphInFlight.get(pp)
+  if (inFlight) return inFlight
+
+  const promise = (async (): Promise<RetrievalGraph> => {
+    const wikiRoot = `${pp}/wiki`
+    let tree: FileNode[]
+    try {
+      tree = await listDirectory(wikiRoot)
+    } catch (err) {
+      logger.warn("graph-relevance", "listDirectory wikiRoot failed", { wikiRoot, error: toErrorMessage(err) })
+      return { nodes: new Map(), dataVersion: 0 }
+    }
+
+    const mdFiles = flattenMd(tree)
+    const { fingerprint, hasMtime } = computeMdTreeFingerprint(mdFiles)
+    const cached = autoGraphCache.get(pp)
+    const now = Date.now()
+    if (
+      cached
+      && cached.fingerprint === fingerprint
+      && (cached.hasMtime || now - cached.builtAt < AUTO_GRAPH_NO_MTIME_TTL_MS)
+    ) {
+      autoGraphCache.delete(pp)
+      autoGraphCache.set(pp, cached)
+      return cached.graph
+    }
+
+    const nextVersion = (autoVersionSeq.get(pp) ?? 0) + 1
+    autoVersionSeq.set(pp, nextVersion)
+    const graph = await buildGraphFromFiles(mdFiles, nextVersion)
+    setAutoGraphCache(pp, { fingerprint, hasMtime, builtAt: now, graph })
+    return graph
+  })().finally(() => {
+    if (autoGraphInFlight.get(pp) === promise) {
+      autoGraphInFlight.delete(pp)
+    }
+  })
+
+  autoGraphInFlight.set(pp, promise)
+  return promise
+}
+
 /** Build (or retrieve cached) retrieval graph for a project. */
 export async function buildRetrievalGraph(
   projectPath: string,
-  dataVersion: number = 0,
+  dataVersion?: number,
 ): Promise<RetrievalGraph> {
   const pp = normalizePath(projectPath)
+  if (dataVersion === undefined) {
+    return buildRetrievalGraphAuto(pp)
+  }
+
   const key = `${pp}:${dataVersion}`
   const cached = graphCache.get(key)
   if (cached) {
@@ -256,8 +345,36 @@ async function buildGraphInternal(projectPath: string, dataVersion: number): Pro
   try { tree = await listDirectory(wikiRoot) } catch (err) { logger.warn("graph-relevance", "listDirectory wikiRoot failed", { wikiRoot, error: toErrorMessage(err) }); return { nodes: new Map(), dataVersion } }
 
   const mdFiles = flattenMd(tree)
+  return buildGraphFromFiles(mdFiles, dataVersion)
+}
 
-  // First pass — read all files
+async function readMdFilesBounded(
+  mdFiles: readonly FileNode[],
+): Promise<Array<{ ok: true; content: string } | { ok: false; content: string }>> {
+  if (mdFiles.length === 0) return []
+  const out: Array<{ ok: true; content: string } | { ok: false; content: string }> = new Array(mdFiles.length)
+  const workerCount = Math.min(GRAPH_READ_CONCURRENCY, mdFiles.length)
+  let cursor = 0
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < mdFiles.length) {
+      const idx = cursor
+      cursor += 1
+      const file = mdFiles[idx]!
+      try {
+        const content = await readFile(file.path)
+        out[idx] = { ok: true, content }
+      } catch (err) {
+        logger.warn("graph-relevance", "readFile failed during graph build", { path: file.path, error: toErrorMessage(err) })
+        out[idx] = { ok: false, content: "" }
+      }
+    }
+  })
+  await Promise.all(workers)
+  return out
+}
+
+async function buildGraphFromFiles(mdFiles: readonly FileNode[], dataVersion: number): Promise<RetrievalGraph> {
+  // First pass — read all files with bounded concurrency (16)
   type RawNode = {
     id: string; title: string; type: string; path: string
     sources: string[]; rawLinks: string[]
@@ -265,16 +382,8 @@ async function buildGraphInternal(projectPath: string, dataVersion: number): Pro
   }
   const rawNodes: RawNode[] = []
 
-  // PAT-IM: 独立项并行 —— 并发 readFile（Promise.all 保序回填），再按原序串行过滤/push，历史跳过语义不变。
-  const relevanceContents = await Promise.all(
-    mdFiles.map((file) => readFile(file.path).then(
-      (content) => ({ ok: true as const, content }),
-      (err: unknown) => {
-        logger.warn("graph-relevance", "readFile failed during graph build", { path: file.path, error: toErrorMessage(err) })
-        return { ok: false as const, content: "" }
-      },
-    )),
-  )
+  // PAT-IM: 独立项受控并发读取（保序回填），再按原序串行过滤/push，历史跳过语义不变。
+  const relevanceContents = await readMdFilesBounded(mdFiles)
   for (let relevanceIndex = 0; relevanceIndex < mdFiles.length; relevanceIndex += 1) {
     const file = mdFiles[relevanceIndex]
     const read = relevanceContents[relevanceIndex]
@@ -384,10 +493,44 @@ export function getRelatedNodes(
   const source = graph.nodes.get(nodeId)
   if (!source) return []
 
+  // 循环外预计算 source 的 sources 集合、邻居 Adamic-Adar 权重与关系边权重，避免 V 次重复构建
+  const srcA = new Set(source.sources)
+  const nbAWeights: Array<[string, number]> = []
+  for (const nid of neighbors(source)) {
+    const nb = graph.nodes.get(nid)
+    if (nb) nbAWeights.push([nid, 1 / Math.log(Math.max(degree(nb), 2))])
+  }
+  const affMap = TYPE_AFFINITY[source.type]
+  const sourceRelByTarget = new Map<string, number>()
+  for (const e of source.relationEdges) {
+    sourceRelByTarget.set(e.target, (sourceRelByTarget.get(e.target) ?? 0) + (RELATION_WEIGHT[e.relation] ?? 0.5))
+  }
+
   const scored: Array<{ node: RetrievalNode; relevance: number }> = []
   for (const [id, node] of graph.nodes) {
     if (id === nodeId) continue
-    const rel = calculateRelevance(source, node, graph)
+    const direct = ((source.outLinks.has(id) ? 1 : 0) + (node.outLinks.has(nodeId) ? 1 : 0)) * W.directLink
+    let shared = 0
+    if (srcA.size > 0) {
+      for (const s of node.sources) if (srcA.has(s)) shared += 1
+    }
+    const sourceScore = shared * W.sourceOverlap
+
+    let aa = 0
+    if (nbAWeights.length > 0 && (node.outLinks.size > 0 || node.inLinks.size > 0)) {
+      for (const [nid, invLogDeg] of nbAWeights) {
+        if (node.outLinks.has(nid) || node.inLinks.has(nid)) aa += invLogDeg
+      }
+    }
+    const neighborScore = aa * W.commonNeighbor
+    const typeScore = (affMap?.[node.type] ?? 0.5) * W.typeAffinity
+
+    let relWeight = sourceRelByTarget.get(id) ?? 0
+    for (const e of node.relationEdges) {
+      if (e.target === nodeId) relWeight += RELATION_WEIGHT[e.relation] ?? 0.5
+    }
+    const relScore = relWeight * W.relationTypeMatch
+    const rel = direct + sourceScore + neighborScore + typeScore + relScore
     /* v8 ignore next */
     if (rel > 0) scored.push({ node, relevance: rel })
   }
@@ -399,4 +542,7 @@ export function getRelatedNodes(
 /** Clear the in-memory graph cache. */
 export function clearGraphCache(): void {
   graphCache.clear()
+  autoGraphCache.clear()
+  autoGraphInFlight.clear()
+  autoVersionSeq.clear()
 }

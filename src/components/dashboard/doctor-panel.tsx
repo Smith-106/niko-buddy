@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { CapabilityReplayDrawer } from "./capability-replay-drawer"
 import { Stethoscope, RefreshCw } from "lucide-react"
@@ -22,8 +22,15 @@ import { toErrorMessage } from "@/lib/utils"
  * 零 LLM。需要处理的发现单独列出，正常项收成一行，不再整段预格式化文本。
  */
 function DoctorFindings({ report }: { readonly report: DoctorReport }) {
-  const problems = report.findings.filter((finding) => finding.severity === "error" || finding.severity === "warn")
-  const ok = report.findings.filter((finding) => finding.severity === "ok")
+  const { problems, ok } = useMemo(() => {
+    const nextProblems: DoctorReport["findings"] = []
+    const nextOk: DoctorReport["findings"] = []
+    for (const finding of report.findings) {
+      if (finding.severity === "error" || finding.severity === "warn") nextProblems.push(finding)
+      else if (finding.severity === "ok") nextOk.push(finding)
+    }
+    return { problems: nextProblems, ok: nextOk }
+  }, [report.findings])
   const verdict =
     report.verdict === "critical" ? "严重" : report.verdict === "degraded" ? "退化" : report.verdict === "healthy" ? "健康" : report.verdict
   const verdictBadgeClass =
@@ -72,22 +79,28 @@ export function DoctorPanel() {
   const [error, setError] = useState<string | null>(null)
   const [healing, setHealing] = useState<string | null>(null)
   const [healNote, setHealNote] = useState<string | null>(null)
+  const runSeqRef = useRef(0)
+
+  const runDiagnosis = useCallback(async (pp: string) => {
+    const extras = await collectDoctorExtras(pp)
+    return runProjectDoctor(pp, extras)
+  }, [])
 
   const run = useCallback(async () => {
     /* v8 ignore next -- 台账 doctor-panel.tsx：run 的 !projectPath 守卫不可达 —— 两个调用点都已前提阻断：挂载 effect 在下方 `if (!projectPath) return` 先判；刷新按钮 disabled={running || !projectPath} 使无项目时点击不触发。无项目时页面只渲染空态提示 */
     if (!projectPath) return
+    const seq = ++runSeqRef.current
     setRunning(true)
     setError(null)
     try {
-      const extras = await collectDoctorExtras(projectPath)
-      const r = await runProjectDoctor(projectPath, extras)
-      setReport(r)
+      const r = await runDiagnosis(projectPath)
+      if (seq === runSeqRef.current) setReport(r)
     } catch (err) {
-      setError(`${t("novel.doctor.failed")}：${toErrorMessage(err)}`)
+      if (seq === runSeqRef.current) setError(`${t("novel.doctor.failed")}：${toErrorMessage(err)}`)
     } finally {
-      setRunning(false)
+      if (seq === runSeqRef.current) setRunning(false)
     }
-  }, [projectPath, t])
+  }, [projectPath, runDiagnosis, t])
 
   const heal = useCallback(
     async (kind: "fts" | "compaction" | "reconcile") => {
@@ -106,15 +119,16 @@ export function DoctorPanel() {
           const r = await safeRunVectorReconcile(projectPath)
           setHealNote(`向量对账 ok=${r.ok} ${r.detail}`)
         }
-        const extras = await collectDoctorExtras(projectPath)
-        setReport(await runProjectDoctor(projectPath, extras))
+        const seq = ++runSeqRef.current
+        const r = await runDiagnosis(projectPath)
+        if (seq === runSeqRef.current) setReport(r)
       } catch (err) {
         setHealNote(toErrorMessage(err))
       } finally {
         setHealing(null)
       }
     },
-    [projectPath, healing],
+    [projectPath, healing, runDiagnosis],
   )
 
   // 项目打开/切换后自动跑一次（只读诊断，无副作用）；无项目时渲染空态提示

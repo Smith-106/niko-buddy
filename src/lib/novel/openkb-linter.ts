@@ -66,6 +66,18 @@ export interface OpenKbLintReport {
   unreadablePaths?: string[]
 }
 
+interface ParsedWikiEntryCore {
+  path: string
+  fileName: string
+  slug: string
+  typeVal: string
+  frontmatter: Record<string, FrontmatterValue> | null
+  title: string
+  aliases: string[]
+  related: string[]
+  wikilinks: string[]
+}
+
 interface ParsedWikiEntry {
   path: string
   slug: string
@@ -77,9 +89,42 @@ interface ParsedWikiEntry {
   wikilinks: string[]
 }
 
+interface CachedOpenKbFileEntry {
+  mtimeMs: number
+  relPath: string
+  core: ParsedWikiEntryCore
+}
+
 const DEFAULT_REQUIRED_FIELDS = ["type", "title", "updated"] as const
 const DEFAULT_EXEMPT_INDEX_NAMES = new Set(["index.md", "readme.md"])
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+const OPENKB_READ_CONCURRENCY = 16
+const MAX_OPENKB_FILE_CACHE_ENTRIES = 2000
+
+const openKbFileCache = new Map<string, CachedOpenKbFileEntry>()
+
+/** 清空 OpenKB Linter 单文件 `(path, mtimeMs)` 解析缓存。 */
+export function clearOpenKbLinterCache(): void {
+  openKbFileCache.clear()
+}
+
+function getCachedOpenKbFile(absKey: string, mtimeMs: number, relPath: string): ParsedWikiEntryCore | null {
+  const cached = openKbFileCache.get(absKey)
+  if (!cached || cached.mtimeMs !== mtimeMs || cached.relPath !== relPath) return null
+  // LRU 刷新
+  openKbFileCache.delete(absKey)
+  openKbFileCache.set(absKey, cached)
+  return cached.core
+}
+
+function setCachedOpenKbFile(absKey: string, mtimeMs: number, relPath: string, core: ParsedWikiEntryCore): void {
+  openKbFileCache.delete(absKey)
+  openKbFileCache.set(absKey, { mtimeMs, relPath, core })
+  if (openKbFileCache.size > MAX_OPENKB_FILE_CACHE_ENTRIES) {
+    const oldestKey = openKbFileCache.keys().next().value
+    if (oldestKey !== undefined) openKbFileCache.delete(oldestKey)
+  }
+}
 
 function normalizeLookupKey(raw: string): string {
   return raw
@@ -132,23 +177,43 @@ function extractWikilinksFromMarkdown(body: string): string[] {
   return targets
 }
 
-function parseEntry(page: OpenKbWikiPageInput, exemptNames: ReadonlySet<string>): ParsedWikiEntry {
-  const normPath = normalizePath(page.path)
+function parseEntryCore(rawPath: string, content: string): ParsedWikiEntryCore {
+  const normPath = normalizePath(rawPath)
   const fileName = getFileName(normPath).toLowerCase()
   const slug = fileName.replace(/\.md$/i, "")
-  const { frontmatter, body } = parseFrontmatter(page.content)
+  const { frontmatter, body } = parseFrontmatter(content)
   const typeVal = scalarField(frontmatter, "type").toLowerCase()
-  const isIndex = exemptNames.has(fileName) || typeVal === "index"
   return {
     path: normPath,
+    fileName,
     slug,
-    isIndex,
+    typeVal,
     frontmatter,
     title: scalarField(frontmatter, "title"),
     aliases: listField(frontmatter, "aliases"),
     related: listField(frontmatter, "related"),
     wikilinks: extractWikilinksFromMarkdown(body),
   }
+}
+
+function materializeEntry(
+  core: ParsedWikiEntryCore,
+  exemptNames: ReadonlySet<string>,
+): ParsedWikiEntry {
+  return {
+    path: core.path,
+    slug: core.slug,
+    isIndex: exemptNames.has(core.fileName) || core.typeVal === "index",
+    frontmatter: core.frontmatter,
+    title: core.title,
+    aliases: core.aliases,
+    related: core.related,
+    wikilinks: core.wikilinks,
+  }
+}
+
+function parseEntry(page: OpenKbWikiPageInput, exemptNames: ReadonlySet<string>): ParsedWikiEntry {
+  return materializeEntry(parseEntryCore(page.path, page.content), exemptNames)
 }
 
 function buildTargetResolutionMap(
@@ -321,8 +386,7 @@ function checkMetadataContradictions(
 function collectLinkGraphAndCheckBroken(
   entries: readonly ParsedWikiEntry[],
   targetMap: ReadonlyMap<string, Set<string>>,
-  inboundSources: readonly OpenKbWikiPageInput[],
-  exemptNames: ReadonlySet<string>,
+  inboundEntries: readonly ParsedWikiEntry[],
   issues: OpenKbLintIssue[],
 ): { outboundCount: Map<string, number>; inboundCount: Map<string, number> } {
   const outboundCount = new Map<string, number>()
@@ -358,9 +422,15 @@ function collectLinkGraphAndCheckBroken(
     }
   }
 
-  for (const extPage of inboundSources) {
-    const extEntry = parseEntry(extPage, exemptNames)
-    for (const rawTarget of [...extEntry.wikilinks, ...extEntry.related]) {
+  for (const extEntry of inboundEntries) {
+    for (const rawTarget of extEntry.wikilinks) {
+      const resolved = targetMap.get(normalizeLookupKey(rawTarget))
+      if (!resolved) continue
+      for (const dest of resolved) {
+        inboundCount.set(dest, (inboundCount.get(dest) ?? 0) + 1)
+      }
+    }
+    for (const rawTarget of extEntry.related) {
       const resolved = targetMap.get(normalizeLookupKey(rawTarget))
       if (!resolved) continue
       for (const dest of resolved) {
@@ -411,17 +481,12 @@ function checkEntryFrontmatterAndCollisions(
   }
 }
 
-/**
- * 零向量 5 维设定百科 Linter（纯函数）。
- */
-export function lintOpenKbWiki(
-  pages: readonly OpenKbWikiPageInput[],
-  options: OpenKbLintOptions = {},
+function lintParsedEntries(
+  entries: readonly ParsedWikiEntry[],
+  inboundEntries: readonly ParsedWikiEntry[],
+  options: OpenKbLintOptions,
 ): OpenKbLintReport {
   const requiredFields = options.requiredFrontmatterFields ?? DEFAULT_REQUIRED_FIELDS
-  const exemptNames = new Set(
-    (options.exemptOrphanFileNames ?? [...DEFAULT_EXEMPT_INDEX_NAMES]).map((n) => n.toLowerCase()),
-  )
   const todayStr = options.today ?? todayStamp()
   const staleDays = options.staleDays ?? 180
 
@@ -430,7 +495,6 @@ export function lintOpenKbWiki(
     new Set(unreadablePages.map((item) => normalizePath(item.path))),
   ).sort()
 
-  const entries = pages.map((p) => parseEntry(p, exemptNames))
   const targetMap = buildTargetResolutionMap(entries, unreadablePaths)
   const issues: OpenKbLintIssue[] = []
   for (const unreadable of unreadablePages) {
@@ -445,8 +509,7 @@ export function lintOpenKbWiki(
   const { outboundCount, inboundCount } = collectLinkGraphAndCheckBroken(
     entries,
     targetMap,
-    options.inboundSourcePages ?? [],
-    exemptNames,
+    inboundEntries,
     issues,
   )
 
@@ -506,6 +569,21 @@ export function lintOpenKbWiki(
   }
 }
 
+/**
+ * 零向量 5 维设定百科 Linter（纯函数）。
+ */
+export function lintOpenKbWiki(
+  pages: readonly OpenKbWikiPageInput[],
+  options: OpenKbLintOptions = {},
+): OpenKbLintReport {
+  const exemptNames = new Set(
+    (options.exemptOrphanFileNames ?? [...DEFAULT_EXEMPT_INDEX_NAMES]).map((n) => n.toLowerCase()),
+  )
+  const entries = pages.map((p) => parseEntry(p, exemptNames))
+  const inboundEntries = (options.inboundSourcePages ?? []).map((p) => parseEntry(p, exemptNames))
+  return lintParsedEntries(entries, inboundEntries, options)
+}
+
 function flattenWikiMarkdownFiles(nodes: readonly FileNode[], out: FileNode[] = []): FileNode[] {
   for (const node of nodes) {
     if (node.name.startsWith(".")) continue
@@ -525,8 +603,15 @@ function toProjectRelative(projectPath: string, absOrRelPath: string): string {
   return normFile
 }
 
+type ReadWikiNodeResult =
+  | { kind: "parsed"; core: ParsedWikiEntryCore }
+  | { kind: "unreadable"; page: OpenKbUnreadablePage }
+  | { kind: "skip" }
+
 /**
  * 扫描项目 `wiki/` 目录并执行只读 5 维 OpenKB 百科 Linter。
+ * 使用受控并发池（concurrency=16）与基于 `(absPath, mtime_ms)` 的单文件解析缓存，
+ * 避免大规模百科目录触发无界 IPC 风暴与重复正则扫描。
  */
 export async function lintProjectOpenKbWiki(
   projectPath: string,
@@ -550,43 +635,83 @@ export async function lintProjectOpenKbWiki(
   const mdNodes = flattenWikiMarkdownFiles(tree)
   if (mdNodes.length === 0) return lintOpenKbWiki([], options)
 
-  const unreadablePages: OpenKbUnreadablePage[] = [...(options.unreadablePages ?? [])]
-  const contents = await Promise.all(
-    mdNodes.map(async (node) => {
-      const relPath = toProjectRelative(pp, node.path)
-      try {
-        const content = await readFile(node.path)
-        return typeof content === "string"
-          ? { path: relPath, content }
-          : null
-      } catch (err) {
-        const errorMessage = toErrorMessage(err)
-        logger.warn("OpenKbLinter", "read wiki file failed during lint", {
-          path: relPath,
-          error: errorMessage,
-        })
-        unreadablePages.push({ path: relPath, error: errorMessage })
-        return null
+  const readResults = new Array<ReadWikiNodeResult>(mdNodes.length)
+  let cursor = 0
+  const workers = Math.min(OPENKB_READ_CONCURRENCY, mdNodes.length)
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (cursor < mdNodes.length) {
+        const idx = cursor
+        cursor += 1
+        const node = mdNodes[idx]!
+        const relPath = toProjectRelative(pp, node.path)
+        const absKey = normalizePath(node.path)
+        const mtimeMs =
+          typeof node.mtime_ms === "number" && Number.isFinite(node.mtime_ms) && node.mtime_ms > 0
+            ? node.mtime_ms
+            : null
+        if (mtimeMs !== null) {
+          const cached = getCachedOpenKbFile(absKey, mtimeMs, relPath)
+          if (cached) {
+            readResults[idx] = { kind: "parsed", core: cached }
+            continue
+          }
+        }
+        try {
+          const content = await readFile(node.path)
+          if (typeof content !== "string") {
+            readResults[idx] = { kind: "skip" }
+            continue
+          }
+          const core = parseEntryCore(relPath, content)
+          if (mtimeMs !== null) {
+            setCachedOpenKbFile(absKey, mtimeMs, relPath, core)
+          }
+          readResults[idx] = { kind: "parsed", core }
+        } catch (err) {
+          openKbFileCache.delete(absKey)
+          const errorMessage = toErrorMessage(err)
+          logger.warn("OpenKbLinter", "read wiki file failed during lint", {
+            path: relPath,
+            error: errorMessage,
+          })
+          readResults[idx] = { kind: "unreadable", page: { path: relPath, error: errorMessage } }
+        }
       }
     }),
   )
 
-  const settingPages: OpenKbWikiPageInput[] = []
-  const inboundSources: OpenKbWikiPageInput[] = [...(options.inboundSourcePages ?? [])]
+  const exemptNames = new Set(
+    (options.exemptOrphanFileNames ?? [...DEFAULT_EXEMPT_INDEX_NAMES]).map((n) => n.toLowerCase()),
+  )
+  const unreadablePages: OpenKbUnreadablePage[] = [...(options.unreadablePages ?? [])]
+  const settingEntries: ParsedWikiEntry[] = []
+  const inboundEntries: ParsedWikiEntry[] = (options.inboundSourcePages ?? []).map((p) =>
+    parseEntry(p, exemptNames),
+  )
 
-  for (const item of contents) {
-    if (!item) continue
-    const rel = item.path.toLowerCase()
-    if (rel.startsWith("wiki/chapters/") || rel.startsWith("chapters/") || rel.startsWith("wiki/sources/") || rel.startsWith("sources/")) {
-      inboundSources.push(item)
+  for (const item of readResults) {
+    if (!item || item.kind === "skip") continue
+    if (item.kind === "unreadable") {
+      unreadablePages.push(item.page)
+      continue
+    }
+    const entry = materializeEntry(item.core, exemptNames)
+    const rel = entry.path.toLowerCase()
+    if (
+      rel.startsWith("wiki/chapters/") ||
+      rel.startsWith("chapters/") ||
+      rel.startsWith("wiki/sources/") ||
+      rel.startsWith("sources/")
+    ) {
+      inboundEntries.push(entry)
     } else {
-      settingPages.push(item)
+      settingEntries.push(entry)
     }
   }
 
-  return lintOpenKbWiki(settingPages, {
+  return lintParsedEntries(settingEntries, inboundEntries, {
     ...options,
-    inboundSourcePages: inboundSources,
     unreadablePages,
   })
 }

@@ -1170,10 +1170,13 @@ describe("W1 补强：canonStoreWriter 剩余 IPC 分支", () => {
 })
 
 describe("W1 补强：shadowWriteCanon promoteChannel 晋升接线", () => {
-  it("一致 episode 逐个晋升：有效章晋升、无 entity_id 回填、非法章跳过、非 episode 跳过", async () => {
-    const promoteSpy = vi
-      .spyOn(promotionBridge, "promote")
-      .mockResolvedValue({ record: {} as never, replayed: false })
+  it("一致 episode 批量晋升：有效章晋升、无 entity_id 回填、非法章跳过、非 episode 跳过", async () => {
+    const promoteBatchSpy = vi
+      .spyOn(promotionBridge, "promoteBatch")
+      .mockResolvedValue([
+        { record: {} as never, replayed: false },
+        { record: {} as never, replayed: false },
+      ])
     try {
       const report = await shadowWriteCanon(
         depsWith(okOutcome(), okOutcome()),
@@ -1201,22 +1204,26 @@ describe("W1 补强：shadowWriteCanon promoteChannel 晋升接线", () => {
       )
       expect(report.written).toBe(4)
       expect(report.reconcile.consistent).toBe(true)
-      expect(promoteSpy).toHaveBeenCalledTimes(2)
-      expect(promoteSpy.mock.calls[0]![0]).toMatchObject({
+      expect(promoteBatchSpy).toHaveBeenCalledTimes(1)
+      const batchArgs = promoteBatchSpy.mock.calls[0]![0]
+      expect(batchArgs).toHaveLength(2)
+      expect(batchArgs[0]).toMatchObject({
         channel: "canon-dual-write",
         projectPath: "P",
         chapterId: "ch3",
         chapterNumber: 3,
         revision: 1,
       })
-      expect(promoteSpy.mock.calls[1]![0]).toMatchObject({ chapterId: "ch4", chapterNumber: 4 })
+      expect(batchArgs[1]).toMatchObject({ chapterId: "ch4", chapterNumber: 4 })
     } finally {
-      promoteSpy.mockRestore()
+      promoteBatchSpy.mockRestore()
     }
   })
 
-  it("promote 抛错 → warn 吞错，双写报告仍一致", async () => {
-    const promoteSpy = vi.spyOn(promotionBridge, "promote").mockRejectedValueOnce(new Error("promo down"))
+  it("promoteBatch 抛错 → warn 吞错，双写报告仍一致", async () => {
+    const promoteBatchSpy = vi
+      .spyOn(promotionBridge, "promoteBatch")
+      .mockRejectedValueOnce(new Error("promo down"))
     try {
       const report = await shadowWriteCanon(
         depsWith(okOutcome(), okOutcome()),
@@ -1227,9 +1234,9 @@ describe("W1 补强：shadowWriteCanon promoteChannel 晋升接线", () => {
       )
       expect(report.written).toBe(1)
       expect(report.reconcile.consistent).toBe(true)
-      expect(promoteSpy).toHaveBeenCalledTimes(1)
+      expect(promoteBatchSpy).toHaveBeenCalledTimes(1)
     } finally {
-      promoteSpy.mockRestore()
+      promoteBatchSpy.mockRestore()
     }
   })
 })
@@ -1612,9 +1619,9 @@ describe("R2-M01 / R2-M07 写前门五项修复与 twoPhaseReconcile 自愈补�
   })
 
   it("R2-M07 twoPhaseReconcile 自愈成功后对 replayedDigests 补齐 promote", async () => {
-    const promoteSpy = vi
-      .spyOn(promotionBridge, "promote")
-      .mockResolvedValue({ record: {} as never, replayed: false })
+    const promoteBatchSpy = vi
+      .spyOn(promotionBridge, "promoteBatch")
+      .mockResolvedValue([{ record: {} as never, replayed: false }])
     try {
       let queueContents = ""
       let canonCalls = 0
@@ -1643,8 +1650,9 @@ describe("R2-M01 / R2-M07 写前门五项修复与 twoPhaseReconcile 自愈补�
         "canon-dual-write",
       )
       expect(report.reconcile.consistent).toBe(true)
-      expect(promoteSpy).toHaveBeenCalledTimes(1)
-      expect(promoteSpy.mock.calls[0]![0]).toMatchObject({
+      expect(promoteBatchSpy).toHaveBeenCalledTimes(1)
+      expect(promoteBatchSpy.mock.calls[0]![0]).toHaveLength(1)
+      expect(promoteBatchSpy.mock.calls[0]![0][0]).toMatchObject({
         channel: "canon-dual-write",
         projectPath: "P-heal-promote",
         chapterId: "chapter-6",
@@ -1653,14 +1661,17 @@ describe("R2-M01 / R2-M07 写前门五项修复与 twoPhaseReconcile 自愈补�
         contentDigestPrefix: "abcdef0123456789",
       })
     } finally {
-      promoteSpy.mockRestore()
+      promoteBatchSpy.mockRestore()
     }
   })
 
   it("R3-M01: shadowWriteCanon 透传 snapshotRevision 并以 episode.id 作 entity 避免同章多事实 replayKey 碰撞", async () => {
-    const promoteSpy = vi
-      .spyOn(promotionBridge, "promote")
-      .mockResolvedValue({ record: {} as never, replayed: false })
+    const promoteBatchSpy = vi
+      .spyOn(promotionBridge, "promoteBatch")
+      .mockResolvedValue([
+        { record: {} as never, replayed: false },
+        { record: {} as never, replayed: false },
+      ])
     try {
       await shadowWriteCanon(
         depsWith(okOutcome(), okOutcome()),
@@ -1681,20 +1692,22 @@ describe("R2-M01 / R2-M07 写前门五项修复与 twoPhaseReconcile 自愈补�
         "canon-dual-write",
         4,
       )
-      expect(promoteSpy).toHaveBeenCalledTimes(2)
-      expect(promoteSpy.mock.calls[0]![0]).toMatchObject({
+      expect(promoteBatchSpy).toHaveBeenCalledTimes(1)
+      const batchArgs = promoteBatchSpy.mock.calls[0]![0]
+      expect(batchArgs).toHaveLength(2)
+      expect(batchArgs[0]).toMatchObject({
         chapterId: "chapter-5",
         revision: 4,
         entity: "ch5-ep-111111111111",
       })
-      expect(promoteSpy.mock.calls[1]![0]).toMatchObject({
+      expect(batchArgs[1]).toMatchObject({
         chapterId: "chapter-5",
         revision: 4,
         entity: "ch5-ep-222222222222",
       })
-      expect(promoteSpy.mock.calls[0]![0].entity).not.toBe(promoteSpy.mock.calls[1]![0].entity)
+      expect(batchArgs[0]!.entity).not.toBe(batchArgs[1]!.entity)
     } finally {
-      promoteSpy.mockRestore()
+      promoteBatchSpy.mockRestore()
     }
   })
 

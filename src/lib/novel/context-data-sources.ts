@@ -23,34 +23,24 @@ import type { DataSource, ContextLoadContext } from "./context-data-source"
 import { loadBinding } from "./story-simulation/framework-binding"
 import { loadFrameworks } from "./story-simulation/framework-store"
 
-// ISS-20260709-031: 单向依赖 —— 直接引用各 helper 的定义源模块，
-// 不再经由 ./context-engine 中转（后者聚合 getAllDataSources，本模块再
-// 回引它即构成 context-engine ↔ context-data-sources 运行时双向 import）。
-// 定义源：大纲读取 ← context-engine-outline；检索 ← context-retrieval；
-// 纯组装（join/select） ← context-task-brief-builders。三者均零运行时
-// 回引 context-engine / context-data-sources（仅 type-only import）。
-import {
-  readOutlineContent,
-  readChapterOutlineContent,
-} from "./context-engine-outline"
-import {
-  searchRelevantContentUnified,
-  searchGraphRelevantContent,
-} from "./context-retrieval"
-import {
-  selectLookbackChapterNumbers,
-  joinNonEmpty,
-} from "./context-task-brief-builders"
+// ISS-20260709-031: 单向依赖 —— 直接引用各 helper 定义源模块，零运行时回引 context-engine。
+import { readOutlineContent, readChapterOutlineContent } from "./context-engine-outline"
+import { searchRelevantContentUnified, searchGraphRelevantContent } from "./context-retrieval"
+import { selectLookbackChapterNumbers, joinNonEmpty } from "./context-task-brief-builders"
 import { tieredSlice } from "./context-engine-gaps"
-import { loadOutlineModel } from "./outline-model-store"
 import {
-  formatSegmentSummariesForContext,
-  hasVolumeOrArcSummaryKeys,
-  loadSegmentSummaries,
-} from "./segment-summary"
+  getBuildReadCache,
+  runWithConcurrency,
+  searchWikiViaFtsOrFallback,
+  type BuildReadCache,
+  type WikiSearchHitLite,
+} from "./context-engine-temporal"
+import { loadOutlineModel } from "./outline-model-store"
+import { formatSegmentSummariesForContext, hasVolumeOrArcSummaryKeys, loadSegmentSummaries } from "./segment-summary"
 import type { CharacterState, CharacterStateStore } from "./character-state"
 
 const FALLBACK_CHARACTER_STATES_MAX_CHARS = 3000
+const CHAPTER_IO_CONCURRENCY = 16
 
 const RECENT_CHAPTER_CONTENT_MAX_CHARS = 6000
 const RECENT_CHAPTER_CONTENT_HEAD_CHARS = 2200
@@ -81,6 +71,7 @@ type FormalChapterRead =
 async function readFormalChapterContents(
   projectPath: string,
   chapterNumbers: number[],
+  readCache?: BuildReadCache,
 ): Promise<{ contents: Map<number, string>; errors: unknown[] }> {
   const contents = new Map<number, string>()
   const errors: unknown[] = []
@@ -91,11 +82,12 @@ async function readFormalChapterContents(
   }
   if (targets.size === 0) return { contents, errors }
 
-  // 目录与本次原文只在当前 load 内保留；逻辑 wiki 路径由现有 FS 合同映射。
   const chapterRoot = `${normalizePath(projectPath).replace(/\/+$/, "")}/wiki/chapters`
+  const listDir = readCache ? readCache.listDirectory : listDirectory
+  const readFn = readCache ? readCache.readFile : readFile
   let files: ReturnType<typeof flattenMdFiles>
   try {
-    files = flattenMdFiles(await listDirectory(chapterRoot))
+    files = flattenMdFiles(await listDir(chapterRoot))
   } catch (error) {
     errors.push(error)
     return { contents, errors }
@@ -103,37 +95,43 @@ async function readFormalChapterContents(
   const candidates = files
     .map((file) => ({ ...file, byName: extractChapterNumber(file.name.replace(/\.md$/, "")) }))
     .filter((file) => file.byName === null || targets.has(file.byName))
-  const reads = await Promise.all(candidates.map(async (file): Promise<FormalChapterRead> => {
-    try {
-      const path = normalizePath(file.path)
-      if (!path.startsWith(`${chapterRoot}/`) || path.split("/").some((part) => part === "." || part === "..")
-        || path.slice(path.lastIndexOf("/") + 1) !== file.name) {
-        throw new Error(`Invalid chapter path: ${file.path}`)
+  const parseCandidate = (file: (typeof candidates)[number]): Promise<FormalChapterRead> => {
+    const cacheKey = `${chapterRoot}|${normalizePath(file.path)}|${file.byName ?? ""}`
+    const cached = readCache?.formalChapterCache.get(cacheKey) as Promise<FormalChapterRead> | undefined
+    if (cached) return cached
+    const run = (async (): Promise<FormalChapterRead> => {
+      try {
+        const path = normalizePath(file.path)
+        if (!path.startsWith(`${chapterRoot}/`) || path.split("/").some((part) => part === "." || part === "..")
+          || path.slice(path.lastIndexOf("/") + 1) !== file.name) {
+          throw new Error(`Invalid chapter path: ${file.path}`)
+        }
+        const content = await readFn(file.path)
+        const parsed = parseFrontmatter(content)
+        const frontmatter = parsed.frontmatter
+        if (!frontmatter && parsed.rawBlock) {
+          const lines = parsed.rawBlock.split(/\r?\n/)
+          const closingFence = lines.map((line) => line.trim()).lastIndexOf("---")
+          yaml.load(lines.slice(1, closingFence).join("\n"), { schema: yaml.JSON_SCHEMA })
+        }
+        const hasChapterNumber = Object.prototype.hasOwnProperty.call(frontmatter ?? {}, "chapter_number")
+        const meta = hasChapterNumber ? parseChapterMeta(frontmatter ?? {}) : null
+        if (hasChapterNumber && (!meta || !Number.isSafeInteger(meta.chapterNumber) || meta.chapterNumber <= 0)) {
+          throw new Error(`Invalid chapter identity: ${file.path}`)
+        }
+        if (file.byName !== null && (!Number.isSafeInteger(file.byName) || file.byName <= 0
+          || (meta && meta.chapterNumber !== file.byName))) {
+          throw new Error(`Conflicting chapter identity: ${file.path}`)
+        }
+        return { chapterNumber: file.byName ?? meta?.chapterNumber ?? null, content }
+      } catch (error) {
+        return { chapterNumber: file.byName, error }
       }
-      const content = await readFile(file.path)
-      const parsed = parseFrontmatter(content)
-      const frontmatter = parsed.frontmatter
-      // null 同时表示空元数据和解析失败；仅检查 parser 已定位的 YAML 块，
-      // 合法空块与没有 frontmatter 的旧正文继续按文件名识别。
-      if (!frontmatter && parsed.rawBlock) {
-        const lines = parsed.rawBlock.split(/\r?\n/)
-        const closingFence = lines.map((line) => line.trim()).lastIndexOf("---")
-        yaml.load(lines.slice(1, closingFence).join("\n"), { schema: yaml.JSON_SCHEMA })
-      }
-      const hasChapterNumber = Object.prototype.hasOwnProperty.call(frontmatter ?? {}, "chapter_number")
-      const meta = hasChapterNumber ? parseChapterMeta(frontmatter ?? {}) : null
-      if (hasChapterNumber && (!meta || !Number.isSafeInteger(meta.chapterNumber) || meta.chapterNumber <= 0)) {
-        throw new Error(`Invalid chapter identity: ${file.path}`)
-      }
-      if (file.byName !== null && (!Number.isSafeInteger(file.byName) || file.byName <= 0
-        || (meta && meta.chapterNumber !== file.byName))) {
-        throw new Error(`Conflicting chapter identity: ${file.path}`)
-      }
-      return { chapterNumber: file.byName ?? meta?.chapterNumber ?? null, content }
-    } catch (error) {
-      return { chapterNumber: file.byName, error }
-    }
-  }))
+    })()
+    readCache?.formalChapterCache.set(cacheKey, run)
+    return run
+  }
+  const reads = await runWithConcurrency(candidates, CHAPTER_IO_CONCURRENCY, parseCandidate)
 
   const failedChapters = new Set<number>()
   for (const result of reads) {
@@ -174,11 +172,16 @@ function novelDraftPath(projectPath: string, chapterNumber: number): string {
   return `${pp}/.novel/chapters/${chapterNumber}/draft.md`
 }
 
-async function readNovelDraftBody(projectPath: string, chapterNumber: number): Promise<string> {
+async function readNovelDraftBody(
+  projectPath: string,
+  chapterNumber: number,
+  readCache?: BuildReadCache,
+): Promise<string> {
   /* v8 ignore next -- 防御性守卫：唯一调用点已前置 chapterNumber > 1 并由 selectRecentChapterNumbersForContent 产出正整数章号 */
   if (!chapterNumber || chapterNumber < 1) return ""
+  const readFn = readCache ? readCache.readFile : readFile
   try {
-    return stripFrontmatterBody(await readFile(novelDraftPath(projectPath, chapterNumber)))
+    return stripFrontmatterBody(await readFn(novelDraftPath(projectPath, chapterNumber)))
   } catch (err) {
     logger.warn("ContextDataSources", "readNovelDraftBody fallback to empty", { chapterNumber, error: toErrorMessage(err) })
     return ""
@@ -195,10 +198,16 @@ function draftSummaryLine(chapterNumber: number, body: string): string {
   return head ? `第${chapterNumber}章（draft 节选）：${head}`: ""
 }
 
-async function readWikiResultContents(results: ReadonlyArray<{ path: string }>, limit: number, sourceName: string): Promise<string[]> {
+async function readWikiResultContents(
+  results: ReadonlyArray<{ path: string }>,
+  limit: number,
+  sourceName: string,
+  readCache?: BuildReadCache,
+): Promise<string[]> {
+  const readFn = readCache ? readCache.readFile : readFile
   return Promise.all(
     results.slice(0, limit).map((r) =>
-      readFile(r.path).catch((err) => {
+      readFn(r.path).catch((err) => {
         logger.warn("ContextDataSources", `${sourceName} wiki read failed`, { path: r.path, error: toErrorMessage(err) })
         return ""
       }),
@@ -431,27 +440,25 @@ export const recentChapterContentsDataSource: DataSource<string[]> = {
     )
     if (chapterNumbers.length === 0) return []
 
-    // 按真实文件身份读前情，避免普通 token OR 搜索首项冒充指定章节。
-    // 各章回退独立并行且按窗口保序，任何正式或 draft 失败只记录一次 gap。
-    const { contents, errors } = await readFormalChapterContents(context.projectPath, chapterNumbers)
-    const results = await Promise.all(
-      chapterNumbers.map(async (chapterNumber) => {
-        if (!Number.isSafeInteger(chapterNumber) || chapterNumber <= 0) return null
-        const content = contents.get(chapterNumber)
-        if (content !== undefined) {
-          const body = stripFrontmatterBody(content)
-          if (body) return `## 第${chapterNumber}章正文片段\n${excerptChapterContent(body)}`
-        }
-        try {
-          const draftBody = stripFrontmatterBody(await readFile(novelDraftPath(context.projectPath, chapterNumber)))
-          if (!draftBody) return null
-          return `## 第${chapterNumber}章正文片段（draft）\n${excerptChapterContent(draftBody)}`
-        } catch (error) {
-          errors.push(error)
-          return null
-        }
-      }),
-    )
+    const readCache = getBuildReadCache(context)
+    const readFn = readCache ? readCache.readFile : readFile
+    const { contents, errors } = await readFormalChapterContents(context.projectPath, chapterNumbers, readCache)
+    const results = await runWithConcurrency(chapterNumbers, CHAPTER_IO_CONCURRENCY, async (chapterNumber) => {
+      if (!Number.isSafeInteger(chapterNumber) || chapterNumber <= 0) return null
+      const content = contents.get(chapterNumber)
+      if (content !== undefined) {
+        const body = stripFrontmatterBody(content)
+        if (body) return `## 第${chapterNumber}章正文片段\n${excerptChapterContent(body)}`
+      }
+      try {
+        const draftBody = stripFrontmatterBody(await readFn(novelDraftPath(context.projectPath, chapterNumber)))
+        if (!draftBody) return null
+        return `## 第${chapterNumber}章正文片段（draft）\n${excerptChapterContent(draftBody)}`
+      } catch (error) {
+        errors.push(error)
+        return null
+      }
+    })
     if (errors.length > 0) context.recordGap?.("recentChapterContents", "datasource_error")
     return results.filter((r): r is string => r !== null)
   },
@@ -474,6 +481,21 @@ function buildSearchWikiDiOptions(context: ContextLoadContext): SearchWikiOption
   }
 }
 
+function searchWikiForDataSource(
+  context: ContextLoadContext,
+  query: string,
+  topK: number,
+): Promise<ReadonlyArray<WikiSearchHitLite>> {
+  const wikiOpts = buildSearchWikiDiOptions(context)
+  return searchWikiViaFtsOrFallback(
+    context.projectPath,
+    query,
+    topK,
+    getBuildReadCache(context),
+    () => (wikiOpts ? searchWiki(context.projectPath, query, wikiOpts) : searchWiki(context.projectPath, query)),
+  )
+}
+
 export const fallbackRecentSummariesDataSource: DataSource<string[]> = {
   name: "fallbackRecentSummaries",
   priority: 5,
@@ -484,47 +506,36 @@ export const fallbackRecentSummariesDataSource: DataSource<string[]> = {
   async load(context: ContextLoadContext): Promise<string[]> {
     const summaries: string[] = []
     try {
-      const wikiOpts = buildSearchWikiDiOptions(context)
-      const results = wikiOpts
-        ? await searchWiki(context.projectPath, "type:chapter", wikiOpts)
-        : await searchWiki(context.projectPath, "type:chapter")
-      // PAT-T1 (odyssey sibling): parallelize the per-chapter read+parse —
-      // the fallback twin of recentChapterContentsDataSource (PERF-NEW-03
-      // fixed the primary; this fallback was still serial). Each iteration is
-      // independent (own file path + own parse), so Promise.all + filter
-      // preserves order without serial N IPC round-trips.
-      // IC-02: per-item read failures must surface exactly once. The outer
-      // searchWiki catch (below) covers index-level failure; this flag covers
-      // item-level drops without double-counting when both fire (the outer
-      // throw path never sets the flag).
+      const topK = Math.max(50, (context.config.recentSummaryWindow || 5) * 4)
+      const results = await searchWikiForDataSource(context, "type:chapter", topK)
       let itemLoadFailed = false
+      const readCache = getBuildReadCache(context)
+      const readFn = readCache ? readCache.readFile : readFile
       const candidates = selectFallbackSummaryCandidates(
         results,
         context.chapterNumber,
         context.config.recentSummaryWindow,
       )
-      const fetched = await Promise.all(
-        candidates.map(async (r) => {
-          try {
-            const content = await readFile(r.path)
-            const parsed = parseFrontmatter(content)
-            const fm = parsed.frontmatter as Record<string, unknown> | null
-            const meta = fm ? parseChapterMeta(fm) : null
-            if (meta && (!context.chapterNumber || meta.chapterNumber < context.chapterNumber)) {
-              const body = parsed.body.trim()
-              return { chapter: meta.chapterNumber, text: `第${meta.chapterNumber}章 (${meta.status}): ${body.slice(0, 800)}` }
-            }
-            return null
-          } catch (err) {
-            logger.warn("ContextDataSources", "fallbackRecentSummaries item read failed", {
-              path: r.path,
-              error: toErrorMessage(err),
-            })
-            itemLoadFailed = true
-            return null
+      const fetched = await runWithConcurrency(candidates, CHAPTER_IO_CONCURRENCY, async (r) => {
+        try {
+          const content = await readFn(r.path)
+          const parsed = parseFrontmatter(content)
+          const fm = parsed.frontmatter as Record<string, unknown> | null
+          const meta = fm ? parseChapterMeta(fm) : null
+          if (meta && (!context.chapterNumber || meta.chapterNumber < context.chapterNumber)) {
+            const body = parsed.body.trim()
+            return { chapter: meta.chapterNumber, text: `第${meta.chapterNumber}章 (${meta.status}): ${body.slice(0, 800)}` }
           }
-        }),
-      )
+          return null
+        } catch (err) {
+          logger.warn("ContextDataSources", "fallbackRecentSummaries item read failed", {
+            path: r.path,
+            error: toErrorMessage(err),
+          })
+          itemLoadFailed = true
+          return null
+        }
+      })
       if (itemLoadFailed) context.recordGap?.("fallbackRecentSummaries", "datasource_error")
       const eligible = fetched.filter((s): s is { chapter: number; text: string } => s !== null)
       // 指定目标章时，先过滤历史章，再截取最近 N 章并按章号升序渲染。
@@ -549,9 +560,10 @@ export const fallbackRecentSummariesDataSource: DataSource<string[]> = {
         context.chapterNumber,
         Math.min(2, effectiveSummaryWindow),
       )
+      const readCache = getBuildReadCache(context)
       const draftSummaries = await Promise.all(
         nums.map(async (n) => {
-          const body = await readNovelDraftBody(context.projectPath, n)
+          const body = await readNovelDraftBody(context.projectPath, n, readCache)
           return body ? draftSummaryLine(n, body) : ""
         }),
       )
@@ -573,7 +585,9 @@ export const fallbackPreviousEndingDataSource: DataSource<string> = {
   async load(context: ContextLoadContext): Promise<string> {
     if (!context.chapterNumber || context.chapterNumber <= 1) return ""
     const chapterNumber = context.chapterNumber - 1
-    const { contents, errors } = await readFormalChapterContents(context.projectPath, [chapterNumber])
+    const readCache = getBuildReadCache(context)
+    const readFn = readCache ? readCache.readFile : readFile
+    const { contents, errors } = await readFormalChapterContents(context.projectPath, [chapterNumber], readCache)
     const content = contents.get(chapterNumber)
     let ending = ""
     if (content !== undefined) {
@@ -583,7 +597,7 @@ export const fallbackPreviousEndingDataSource: DataSource<string> = {
     }
     if (!ending && Number.isSafeInteger(chapterNumber) && chapterNumber > 0) {
       try {
-        const draftBody = stripFrontmatterBody(await readFile(novelDraftPath(context.projectPath, chapterNumber)))
+        const draftBody = stripFrontmatterBody(await readFn(novelDraftPath(context.projectPath, chapterNumber)))
         if (draftBody) ending = draftEndingExcerpt(draftBody)
       } catch (error) {
         errors.push(error)
@@ -739,12 +753,9 @@ export const fallbackCharacterStatesDataSource: DataSource<string> = {
       // 未指定章号时保持原有 structured → wiki 读取顺序。
     }
     try {
-      const wikiOpts = buildSearchWikiDiOptions(context)
-      const results = wikiOpts
-        ? await searchWiki(context.projectPath, "type:entity character", wikiOpts)
-        : await searchWiki(context.projectPath, "type:entity character")
+      const results = await searchWikiForDataSource(context, "type:entity character", 5)
       if (results.length > 0) {
-        const contents = await readWikiResultContents(results, 5, "fallbackCharacterStates")
+        const contents = await readWikiResultContents(results, 5, "fallbackCharacterStates", getBuildReadCache(context))
         const joined = contents.filter(Boolean).join("\n---\n")
         return tieredSlice(
           joined,
@@ -773,12 +784,9 @@ export const fallbackForeshadowingStatesDataSource: DataSource<string> = {
   },
   async load(context: ContextLoadContext): Promise<string> {
     try {
-      const wikiOpts = buildSearchWikiDiOptions(context)
-      const results = wikiOpts
-        ? await searchWiki(context.projectPath, "伏笔 foreshadowing", wikiOpts)
-        : await searchWiki(context.projectPath, "伏笔 foreshadowing")
+      const results = await searchWikiForDataSource(context, "伏笔 foreshadowing", 3)
       if (results.length > 0) {
-        const contents = await readWikiResultContents(results, 3, "fallbackForeshadowingStates")
+        const contents = await readWikiResultContents(results, 3, "fallbackForeshadowingStates", getBuildReadCache(context))
         return contents.filter(Boolean).join("\n---\n").slice(0, 2000)
       }
     } catch {
@@ -796,12 +804,10 @@ export const fallbackTimelineDataSource: DataSource<string> = {
   priority: 9,
   async load(context: ContextLoadContext): Promise<string> {
     try {
-      const wikiOpts = buildSearchWikiDiOptions(context)
-      const results = wikiOpts
-        ? await searchWiki(context.projectPath, "timeline 时间线", wikiOpts)
-        : await searchWiki(context.projectPath, "timeline 时间线")
+      const results = await searchWikiForDataSource(context, "timeline 时间线", 1)
       if (results.length > 0) {
-        const content = await readFile(results[0].path)
+        const readCache = getBuildReadCache(context)
+        const content = readCache ? await readCache.readFile(results[0].path) : await readFile(results[0].path)
         return content.slice(0, 2000)
       }
     } catch {
@@ -819,12 +825,9 @@ export const relatedSettingsDataSource: DataSource<string> = {
   priority: 10,
   async load(context: ContextLoadContext): Promise<string> {
     try {
-      const wikiOpts = buildSearchWikiDiOptions(context)
-      const results = wikiOpts
-        ? await searchWiki(context.projectPath, "setting 设定 location 地点", wikiOpts)
-        : await searchWiki(context.projectPath, "setting 设定 location 地点")
+      const results = await searchWikiForDataSource(context, "setting 设定 location 地点", 3)
       if (results.length > 0) {
-        const contents = await readWikiResultContents(results, 3, "relatedSettings")
+        const contents = await readWikiResultContents(results, 3, "relatedSettings", getBuildReadCache(context))
         return contents.filter(Boolean).join("\n---\n").slice(0, 2000)
       }
     } catch {
@@ -842,12 +845,10 @@ export const canonRulesDataSource: DataSource<string> = {
   priority: 11,
   async load(context: ContextLoadContext): Promise<string> {
     try {
-      const wikiOpts = buildSearchWikiDiOptions(context)
-      const results = wikiOpts
-        ? await searchWiki(context.projectPath, "canon 正史 rule 规则", wikiOpts)
-        : await searchWiki(context.projectPath, "canon 正史 rule 规则")
+      const results = await searchWikiForDataSource(context, "canon 正史 rule 规则", 1)
       if (results.length > 0) {
-        const content = await readFile(results[0].path)
+        const readCache = getBuildReadCache(context)
+        const content = readCache ? await readCache.readFile(results[0].path) : await readFile(results[0].path)
         return content.slice(0, 2000)
       }
     } catch {
@@ -872,12 +873,10 @@ export const writingStyleDataSource: DataSource<string> = {
     }
 
     try {
-      const wikiOpts = buildSearchWikiDiOptions(context)
-      const results = wikiOpts
-        ? await searchWiki(context.projectPath, "style 风格 writing 写作", wikiOpts)
-        : await searchWiki(context.projectPath, "style 风格 writing 写作")
+      const results = await searchWikiForDataSource(context, "style 风格 writing 写作", 1)
       if (results.length > 0) {
-        const content = await readFile(results[0].path)
+        const readCache = getBuildReadCache(context)
+        const content = readCache ? await readCache.readFile(results[0].path) : await readFile(results[0].path)
         return content.slice(0, 1000)
       }
     } catch (err) {
@@ -925,6 +924,7 @@ export const searchResultsDataSource: DataSource<string> = {
           ...(context.referencePackPath !== undefined ? { referencePackPath: context.referencePackPath } : {}),
           recordGap: context.recordGap,
           buildSession: context.buildSession,
+          readCache: getBuildReadCache(context),
         },
       )
     } catch {

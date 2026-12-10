@@ -20,7 +20,10 @@ import {
   PROJECTION_REGISTRY,
   type ProjectionFoldContext,
 } from "./projection-status-ledger"
-import { loadValidMemorySnapshots } from "./chapter-ingest-history"
+import {
+  loadValidMemorySnapshots,
+  type ChapterHistoryReadCache,
+} from "./chapter-ingest-history"
 import {
   rebuildRegistryProjections,
   unfoldedDriftClasses,
@@ -54,37 +57,40 @@ export interface TruthFoldDrift {
 export async function computeTruthFoldDrift(
   projectPath: string,
   now = "",
+  options?: { readCache?: ChapterHistoryReadCache },
 ): Promise<TruthFoldDrift[]> {
-  const snapshots = await loadValidMemorySnapshots(projectPath, undefined, { failOnUnreadableChapter: true })
+  const snapshots = await loadValidMemorySnapshots(projectPath, undefined, {
+    failOnUnreadableChapter: true,
+    readCache: options?.readCache,
+  })
   const foldCtx: ProjectionFoldContext = { now }
-  const results: TruthFoldDrift[] = []
-
-  const compare = async (file: string, live: unknown, replay: unknown): Promise<void> => {
-    const [liveHash, replayHash] = await Promise.all([truthStoreHash(live), truthStoreHash(replay)])
-    results.push({ file, liveHash, replayHash, drifted: liveHash !== replayHash })
-  }
 
   // P2-IMP-14: drift 重放路径经注册表同源遍历——live = entry.load（盘上原值，
   // 含 cognition 缺文件 null 语义），replay = entry.foldFromSnapshot（与
   // rebuild/ingest 同一 fold）。比对文件集合 = 注册表带 file 的 store 条目集
-  // （9 类），与写盘路径结构上同源（原 9 段硬编码收敛于此）。
-  for (const [, entry] of Object.entries(PROJECTION_REGISTRY)) {
-    if (!entry.file || !entry.load || !entry.foldFromSnapshot) continue
-    const live = await entry.load(projectPath)
-    const replay = applyStoreArrayFieldCaps(entry.file, entry.foldFromSnapshot(snapshots, foldCtx))
-    await compare(entry.file, live, replay)
-  }
-
-  return results
+  // （9 类），与写盘路径结构上同源（原 9 段硬编码收敛于此），并按注册表序并行比对。
+  const registryEntries = Object.entries(PROJECTION_REGISTRY).filter(
+    ([, entry]) => Boolean(entry.file && entry.load && entry.foldFromSnapshot),
+  )
+  return Promise.all(
+    registryEntries.map(async ([, entry]): Promise<TruthFoldDrift> => {
+      const file = entry.file!
+      const live = await entry.load!(projectPath)
+      const replay = applyStoreArrayFieldCaps(file, entry.foldFromSnapshot!(snapshots, foldCtx))
+      const [liveHash, replayHash] = await Promise.all([truthStoreHash(live), truthStoreHash(replay)])
+      return { file, liveHash, replayHash, drifted: liveHash !== replayHash }
+    }),
+  )
 }
 
 // ── sampleTruthFoldDrift ──
 export async function sampleTruthFoldDrift(
   projectPath: string,
   now = "",
+  options?: { readCache?: ChapterHistoryReadCache },
 ): Promise<{ driftCount: number; driftedFiles: string[] } | null> {
   try {
-    const results = await computeTruthFoldDrift(projectPath, now)
+    const results = await computeTruthFoldDrift(projectPath, now, options)
     const driftedFiles = results.filter((r) => r.drifted).map((r) => r.file)
     return { driftCount: driftedFiles.length, driftedFiles }
   } catch (err) {

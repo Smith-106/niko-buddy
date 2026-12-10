@@ -1,11 +1,10 @@
-import { readFile, } from "@/commands/fs"
+import { readFile } from "@/commands/fs"
 import { listEntityFiles } from "./entity-subdir-resolver"
 // G2（D1/BG-1）：条件路由源 A 改读 outline-model sidecar 的 chapter.entities 字段。
 // 只走 loadOutlineModel（内部 readFile + typeof/JSON.parse 双守卫）；不得改用存在性探测
 //（conditional-routing.spec.ts 未 mock 该 API，会走真实 Tauri invoke 在 node 抛错）。
 import { loadOutlineModel } from "./outline-model-store"
 import { flattenOutlineChapters } from "./outline-model"
-import { } from "@/lib/search"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { getWikiStorePort } from "./host-port"
@@ -24,7 +23,6 @@ import {
   type TemporalFact,
 } from "./temporal-memory"
 import { auditTemporalFactsStatus, temporalEmptySoftGapRef } from "./temporal-facts-audit"
-import { } from "./projection-status-ledger"
 import { buildCharacterAuraContext } from "./character-aura"
 import { buildReferenceContext, type ReferenceContextResult } from "@/lib/reference/search"
 import { loadHardInjectForContextBuild } from "./context-retrieval"
@@ -51,12 +49,8 @@ import {
 } from "./related-chapters"
 import * as foreshadowingTracker from "./foreshadowing-tracker"
 import type { ForeshadowingStore } from "./foreshadowing-tracker"
-import { } from "./chapter-utils"
 import { loadSanitizedReferenceBindings } from "./reference-binding"
 import { auditContextPackFieldWithGap } from "./prompt-injection-auditor"
-import { } from "./canon-graph-client"
-import { } from "./craft/technique-compiler"
-import type { } from "./craft/technique-compiler"
 import type { BudgetExceededSinks, CompactBreakerState } from "./context-compact"
 import type { loadPersistedCommunitySummaries as loadPersistedCommunitySummariesType } from "./community-summary"
 
@@ -268,7 +262,6 @@ async function loadPackEnrichmentSources(params: {
 }> {
   const { pp, task, context, options, rawData, temporalFactsPreloaded, session, novelConfig, resolvedReferencePackPath } = params
   const foreshadowingLoadPromise = foreshadowingTracker.loadForeshadowingTracker(pp)
-  void foreshadowingLoadPromise.catch((err) => { logger.warn("ContextEngine", "foreshadowing tracker preload failed", { error: toErrorMessage(err) }); return undefined })
   const foreshadowingStorePromise: Promise<ForeshadowingStore | null> = foreshadowingLoadPromise.catch((error) => {
     logDegradation("foreshadowing tracker load failed, skipping structured injection", error, { sourceFailed: true })
     session.recordGap("foreshadowingStates", "datasource_error")
@@ -336,7 +329,7 @@ async function loadPackEnrichmentSources(params: {
           chapterNumber: context.chapterNumber,
           outline: joinNonEmpty([typeof rawData.outline === "string" ? rawData.outline : "", typeof rawData.chapterOutline === "string" ? rawData.chapterOutline : ""], "\n\n"),
           sceneCharacters: extractSceneCharacters(rawData),
-        }).catch((error) => {
+        }, getBuildReadCache(context)).catch((error) => {
           logger.warn("ContextEngine", "conditional entity routing failed", { error: toErrorMessage(error) })
           logDegradation("conditional entity routing failed, skipping injection", error, { sourceFailed: true })
           return [] as ContextEntity[]
@@ -402,15 +395,31 @@ async function finalizeBuiltContextPack(params: {
       pack.kbReferences = hardInjectResult.kbReferences
     }
   }
-  let referenceBindingsText = ""
-  try {
-    referenceBindingsText = await loadSanitizedReferenceBindings(pp, context.chapterNumber ?? 0)
-  } catch (error) {
-    logDegradation("reference bindings load failed, skipping injection", error, { sourceFailed: true })
+  const readCache = getBuildReadCache(context)
+  const [referenceBindingsOutcome, userMemoryStore, driftSample] = await Promise.all([
+    loadSanitizedReferenceBindings(pp, context.chapterNumber ?? 0).then(
+      (text) => ({ ok: true as const, text }),
+      (error: unknown) => {
+        logger.warn("ContextEngine", "reference bindings load failed, skipping injection", { error: toErrorMessage(error) })
+        logDegradation("reference bindings load failed, skipping injection", error, { sourceFailed: true })
+        return { ok: false as const, text: "" }
+      },
+    ),
+    /* v8 ignore next -- 台账 context-engine.ts L491：loadUserMemoryForProject（user-memory/session.ts L39-51）内部 loadUserMemory（store.ts L15-35）自带 try/catch，读失败/解析失败一律返回 createDefaultStore，从不 reject */
+    loadUserMemoryForProject(pp).catch((err) => { logger.warn("ContextEngine", "loadUserMemoryForProject failed", { error: toErrorMessage(err) }); return null }),
+    sampleTruthFoldDriftCached(
+      pp,
+      (p) => (readCache ? sampleTruthFoldDrift(p, "", { readCache }) : sampleTruthFoldDrift(p)),
+      { readCache },
+    ).catch((err) => {
+      logger.warn("ContextEngine", "sampleTruthFoldDrift failed", { error: toErrorMessage(err) })
+      return null
+    }),
+  ])
+  if (!referenceBindingsOutcome.ok) {
     pack.gaps.push({ type: "load_failed", ref: "referenceBindings", reason: "datasource_error", originalLength: 0, retainedLength: 0 })
-    referenceBindingsText = ""
   }
-  pack.referenceBindings = auditContextPackFieldWithGap("referenceBindings", referenceBindingsText, pack.gaps) || undefined
+  pack.referenceBindings = auditContextPackFieldWithGap("referenceBindings", referenceBindingsOutcome.text, pack.gaps) || undefined
   pack.formerFacts = canonSource.former.length > 0 ? canonSource.former : undefined
   pack.techniqueBlocks = techniqueText || undefined
   pack.sourceTimingsMs = timings
@@ -447,17 +456,8 @@ async function finalizeBuiltContextPack(params: {
     chapterNumber: context.chapterNumber,
     conditionalRoutingEnabled: novelConfig.conditionalRoutingEnabled,
   }, options.telemetrySink)
-  /* v8 ignore next -- 台账 context-engine.ts L491：loadUserMemoryForProject（user-memory/session.ts L39-51）内部 loadUserMemory（store.ts L15-35）自带 try/catch，读失败/解析失败一律返回 createDefaultStore，从不 reject */
-  const userMemoryStore = await loadUserMemoryForProject(pp).catch((err) => { logger.warn("ContextEngine", "loadUserMemoryForProject failed", { error: toErrorMessage(err) }); return null })
   if (session.budget) {
     pack.contextUsage = buildContextUsage(session.budget, userMemoryStore)
-  }
-  let driftSample: { driftCount: number; driftedFiles: string[] } | null = null
-  try {
-    driftSample = await sampleTruthFoldDrift(pp)
-  } catch (err) {
-    logger.warn("ContextEngine", "sampleTruthFoldDrift failed", { error: toErrorMessage(err) })
-    driftSample = null
   }
   pack.kbMetrics = await collectKbMetricsLive({
     projectPath: pp,
@@ -479,7 +479,8 @@ function buildLoadContext(
   const revisionFeedbackWindowConfig = options.revisionFeedbackWindowConfig ?? getWikiStorePort().getState().revisionFeedbackWindowConfig
   const llmConfig = options.llmConfig ?? getWikiStorePort().getState().llmConfig
 
-  return {
+  const readCache = createBuildReadCache()
+  const loadContext: ContextLoadContext = {
     projectPath,
     task,
     chapterNumber: chapterNumber ?? extractChapterNumberFromTask(task),
@@ -498,8 +499,10 @@ function buildLoadContext(
       revisionFeedbackWindowConfig,
     },
     recordGap: session ? session.recordGap : recordDatasourceLoadFailure,
-    getSharedValidSnapshots: createLazyValidSnapshotsLoader(projectPath),
+    getSharedValidSnapshots: createLazyValidSnapshotsLoader(projectPath, readCache),
   }
+  attachBuildReadCache(loadContext, readCache)
+  return loadContext
 }
 
 /**
@@ -574,64 +577,55 @@ async function buildContextPackFromRawData(
   // 内 rawStrField/rawStrArrField 与原内联三 helper 语义同一。
   const snapshots = normalizeRawSnapshots(rawData)
 
-  // 职责 1：摘要/正文/delta/上章结尾
+  // 职责 1 + 4：纯同步段落（不依赖投影与伏笔 IO），先算好供角色氛围匹配复用。
   const { recentSummaries, recentChapterContents, recentStateDeltas, previousChapterEnding } =
     resolveSummaryBasics(rawData, snapshots)
+  const { chapterGoal, mergedOutline, revisionDirectives } =
+    resolveChapterGoalSection(rawData, context.chapterNumber)
+  const targetChapter = context.chapterNumber ?? 0
+  const rawCanonRules = rawStrField(rawData.canonRules)
+  const readCache = getBuildReadCache(context)
 
-  // 职责 2：投影预取 + 伏笔库预取并行 + 人物状态拼装
-  const [projections, foreshadowingStore] = await Promise.all([
+  // 职责 2 + 5 + 7：全部独立异步读取合并单次 Promise.all，消除三段串行瀑布。
+  const [
+    projections,
+    foreshadowingStore,
+    characterAuras,
+    communitySummaries,
+    bookRulesFragment,
+    derivedStores,
+  ] = await Promise.all([
     loadProjectionTexts(context.projectPath, {
       beforeChapter: context.chapterNumber,
       recordGap: context.recordGap,
       preloadedSnapshots: context.getSharedValidSnapshots,
     }),
     foreshadowingStorePromise ?? Promise.resolve(null),
+    buildCharacterAuraContext(context.projectPath, context.task, {
+      matchingText: resolveAuraMatchingText(rawData, snapshots, chapterGoal),
+    }).catch((error) => {
+      logDegradation("character aura context build failed, degrading to empty", error, { sourceFailed: true })
+      context.recordGap?.("characterAuras", "datasource_error")
+      return ""
+    }),
+    loadCommunitySummaryText(context.projectPath, {
+      novelConfig: context.novelConfig,
+    }),
+    loadBookRulesPromptFragment(context.projectPath, readCache),
+    resolveDerivedStoreSections(context.projectPath, context.recordGap),
   ])
   const characterStates = resolveCharacterStates(rawData, snapshots, projections)
-  
-  // 职责 3：时间线 + 伏笔（持久化 foreshadowing-tracker 过滤未来埋设章并入 protected foreshadowingStates）
   const timeline = resolveTimelineSection(rawData, snapshots)
   const trackerForeshadowingText = formatForeshadowingTrackerForChapter(
     foreshadowingStore,
     context.chapterNumber,
   )
   const foreshadowingStates = resolveForeshadowingSection(rawData, snapshots, trackerForeshadowingText)
-
-  // 职责 4：章节目标 + 合并大纲 + 修订指令
-  const { chapterGoal, mergedOutline, revisionDirectives } =
-    resolveChapterGoalSection(rawData, context.chapterNumber)
-
-  // 构建角色氛围上下文（依赖其他数据）
-  const characterAuraPromise = buildCharacterAuraContext(context.projectPath, context.task, {
-    matchingText: resolveAuraMatchingText(rawData, snapshots, chapterGoal),
-  }).catch((error) => {
-    logDegradation("character aura context build failed, degrading to empty", error, { sourceFailed: true })
-    context.recordGap?.("characterAuras", "datasource_error")
-    return ""
-  })
-
-  // 职责 5：时序 canon 基线（含只读 .novel/book-rules.json 治理约束）+ 社区摘要并发（temporal 预载直传消费）。
-  const targetChapter = context.chapterNumber ?? 0
-  const rawCanonRules = rawStrField(rawData.canonRules)
-  const temporalFactsPromise = Promise.resolve(temporalFactsPreloaded)
-  const communityPromise = loadCommunitySummaryText(context.projectPath, {
-    novelConfig: context.novelConfig,
-  })
-  const bookRulesPromise = loadBookRulesPromptFragment(context.projectPath)
-
-  const [characterAuras, temporalFacts, communitySummaries, bookRulesFragment] = await Promise.all([
-    characterAuraPromise,
-    temporalFactsPromise,
-    communityPromise,
-    bookRulesPromise,
-  ])
+  const temporalFacts = temporalFactsPreloaded
   const baseCanonRules = bookRulesFragment
     ? joinNonEmpty([rawCanonRules, bookRulesFragment], "\n\n")
     : rawCanonRules
   const canonRules = applyTemporalFactsToCanonRules(baseCanonRules, temporalFacts, targetChapter)
-
-  // 职责 7：派生 stores（世界骨架/叙事可见性）
-  const derivedStores = await resolveDerivedStoreSections(context.projectPath, context.recordGap)
 
   // 职责 6：最终装配
   return {
@@ -710,6 +704,7 @@ const ENTITY_READ_CONCURRENCY = 16
 export async function selectActiveEntities(
   pp: string,
   hints: { chapterNumber?: number; outline: string; sceneCharacters: string },
+  readCache?: BuildReadCache,
 ): Promise<ContextEntity[]> {
   let files: FileNode[]
   try {
@@ -725,89 +720,82 @@ export async function selectActiveEntities(
   const mdFiles = files.filter((f) => !f.is_dir && f.name.toLowerCase().endsWith(".md"))
   if (mdFiles.length === 0) return []
 
-  // K-6：按 ENTITY_READ_CONCURRENCY=16 分批并行读取 entity page 内容（保序、防无界并发打满 IPC）。
-  const contents: Array<{ path: string; content: string } | null> = []
-  for (let i = 0; i < mdFiles.length; i += ENTITY_READ_CONCURRENCY) {
-    const batch = mdFiles.slice(i, i + ENTITY_READ_CONCURRENCY)
-    const batchResults = await Promise.all(
-      batch.map(async (f) => {
-        try {
-          return { path: f.path, content: await readFile(f.path) }
-        } catch (err) {
-          logger.warn("ContextEngine", "selectActiveEntities readFile failed, skipping entity page", {
-            path: f.path,
-            error: toErrorMessage(err),
-          })
-          return null
-        }
-      }),
-    )
-    contents.push(...batchResults)
-  }
-
   const chapterN = hints.chapterNumber
-  // 双源匹配文本：chapter outline mentions + scene characters。
-  const outlineText = hints.outline ?? ""
-  const sceneCharactersText = hints.sceneCharacters ?? ""
-  // 源 A 升级（D1/BG-1）：从 outline 文本 substring 猜测 → sidecar 的 chapter.entities 字段寻址。
-  // 章定位用 flattenOutlineChapters 后按 `chapter`（= 全局章号）单值匹配：恰 1 命中才采信，
-  // 0 或 ≥2 命中一律回退旧文本路径（hints 里没有 volume，findOutlineChapter 需卷号，用不了）。
-  // sidecar 不可读/损坏/章号缺省 → chapterEntities 保持 null，行为与改前逐字节等价。
-  let chapterEntities: string[] | null = null
-  if (typeof chapterN === "number" && Number.isFinite(chapterN)) {
-    try {
-      const loaded = await loadOutlineModel(pp)
-      const model = loaded.model
-      if (model) {
-        const hits = flattenOutlineChapters(model).filter((chapter) => chapter.chapter === chapterN)
-        if (hits.length === 1) {
-          // R-13 防御层：entities 非 string[]（如 "张三"）不得交给 `.some` 抛 TypeError；
-          // 非数组置 null 走文本回退，元素级非 string 一律过滤。
-          const rawEntities: unknown = hits[0].entities
-          chapterEntities = Array.isArray(rawEntities)
-            ? rawEntities.filter((name): name is string => typeof name === "string")
-            : null
-          // R-05 记账：空数组与 null 同路回退（孵化器真实形态章 entities 恒为 []）。
-          if (chapterEntities && chapterEntities.length === 0) {
-            logger.warn("ContextEngine", "outline-model 该章未列 entities，回退 outline 文本匹配", {
+  const readFn = readCache ? readCache.readFile : readFile
+  const outlineEntitiesPromise: Promise<string[] | null> =
+    typeof chapterN === "number" && Number.isFinite(chapterN)
+      ? loadOutlineModel(pp).then((loaded) => {
+          const model = loaded.model
+          if (!model) return null
+          const hits = flattenOutlineChapters(model).filter((chapter) => chapter.chapter === chapterN)
+          if (hits.length === 1) {
+            const rawEntities: unknown = hits[0].entities
+            const parsed = Array.isArray(rawEntities)
+              ? rawEntities.filter((name): name is string => typeof name === "string")
+              : null
+            if (parsed && parsed.length === 0) {
+              logger.warn("ContextEngine", "outline-model 该章未列 entities，回退 outline 文本匹配", {
+                chapterNumber: chapterN,
+              })
+            }
+            return parsed
+          }
+          if (hits.length > 1) {
+            logger.warn("ContextEngine", "outline-model 章号歧义，回退文本匹配", {
               chapterNumber: chapterN,
+              hits: hits.length,
             })
           }
-        } else if (hits.length > 1) {
-          // 卷内章号重启导致多卷都有同一章号：无法判定归属，退回文本匹配并记账。
-          logger.warn("ContextEngine", "outline-model 章号歧义，回退文本匹配", {
-            chapterNumber: chapterN,
-            hits: hits.length,
-          })
-        }
+          return null
+        }).catch((err) => {
+          logger.warn("ContextEngine", "selectActiveEntities loadOutlineModel failed", { error: toErrorMessage(err) })
+          return null
+        })
+      : Promise.resolve(null)
+
+  // K-6：受控并发池并行读取 entity page 内容，并与 outline-model 读取重叠执行。
+  const [contents, chapterEntities] = await Promise.all([
+    runWithConcurrency(mdFiles, ENTITY_READ_CONCURRENCY, async (f) => {
+      try {
+        return { path: f.path, content: await readFn(f.path) }
+      } catch (err) {
+        logger.warn("ContextEngine", "selectActiveEntities readFile failed, skipping entity page", {
+          path: f.path,
+          error: toErrorMessage(err),
+        })
+        return null
       }
-    } catch (err) {
-      // sidecar 读取/解析异常不得抛到 buildContextPack（也不能新增 status.json 写路径）。
-      logger.warn("ContextEngine", "selectActiveEntities loadOutlineModel failed", { error: toErrorMessage(err) })
-      chapterEntities = null
-    }
-  }
+    }),
+    outlineEntitiesPromise,
+  ])
+
+  const outlineText = hints.outline ?? ""
+  const sceneCharactersText = hints.sceneCharacters ?? ""
+  const normalizedChapterEntitySet =
+    chapterEntities && chapterEntities.length > 0
+      ? new Set(chapterEntities.map(normalizeEntityName))
+      : null
+
   const matchSource = (entityName: string): boolean => {
     /* v8 ignore next */
     if (!entityName || entityName.length < 1) return false
-    // 源 A：有 sidecar 章节实体时走字段寻址（精确匹配），否则回退 outline 文本 mentions。
-    // R-05：空数组必须与 null 同路回退（`[]` 对 `if` 是 truthy，旧写法会把回退整段跳过）。
-    if (chapterEntities && chapterEntities.length > 0) {
-      const target = normalizeEntityName(entityName)
-      if (chapterEntities.some((name) => normalizeEntityName(name) === target)) return true
+    if (normalizedChapterEntitySet) {
+      if (normalizedChapterEntitySet.has(normalizeEntityName(entityName))) return true
     } else if (outlineText.includes(entityName)) {
       return true
     }
-    // 源 B（scene characters）：entity name 出现在 characterStates 文本中。
     if (sceneCharactersText.includes(entityName)) return true
     return false
   }
 
+  // 单遍 parseFrontmatter：同时构建全量与命中集合，零命中降级直接复用，避免双重解析。
+  const allParsed: ContextEntity[] = []
   const matched: ContextEntity[] = []
   for (const entry of contents) {
     if (!entry) continue
     const fm = parseFrontmatter(entry.content).frontmatter
     const name = typeof fm?.title === "string" ? fm.title : ""
+    if (!name) continue
     const type = typeof fm?.type === "string" ? fm.type : "entity"
     const rawTags = fm?.tags
     const tags: string[] = Array.isArray(rawTags)
@@ -815,27 +803,15 @@ export async function selectActiveEntities(
       : typeof rawTags === "string"
         ? rawTags.split(",").map((t) => t.trim()).filter(Boolean)
         : []
-    if (!name) continue
-    if (!matchSource(name)) continue
-    matched.push({ entityId: entry.path, name, type, tags })
+    const entity: ContextEntity = { entityId: entry.path, name, type, tags }
+    allParsed.push(entity)
+    if (matchSource(name)) matched.push(entity)
   }
 
   // 零 entity 优雅降级：双源匹配为空时回退全量（加性原则，不减少上下文）+ warning。
   if (matched.length === 0) {
-    // P1-IMP-13: 分级记录（RECOVERABLE — 路由采源零命中，回退全量）
     logDegradation("conditional routing matched zero entities, falling back to all entities (additive — no context reduced)", undefined, { sourceFailed: true })
-    return contents.filter(Boolean).map((entry) => {
-      const fm = parseFrontmatter(entry!.content).frontmatter
-      const name = typeof fm?.title === "string" ? fm.title : ""
-      const type = typeof fm?.type === "string" ? fm.type : "entity"
-      const rawTags = fm?.tags
-      const tags: string[] = Array.isArray(rawTags)
-        ? rawTags.filter((t): t is string => typeof t === "string")
-        : typeof rawTags === "string"
-          ? rawTags.split(",").map((t) => t.trim()).filter(Boolean)
-          : []
-      return { entityId: entry!.path, name, type, tags }
-    }).filter((e) => e.name.length > 0)
+    return allParsed
   }
 
   // token 预算内 entity 优先级：主线 > 配角 > 背景层级（relevance tags）。
@@ -890,8 +866,14 @@ import {
 export { orderTechniqueBlocksByPreference } from "./context-engine-technique-sources"
 import {
   __resetTemporalFactsCacheForTests,
+  attachBuildReadCache,
+  createBuildReadCache,
+  getBuildReadCache,
+  loadAllSnapshots,
+  runWithConcurrency,
+  sampleTruthFoldDriftCached,
+  type BuildReadCache,
 } from "./context-engine-temporal"
-import { loadAllSnapshots } from "./context-engine-temporal"
 export type { LayeredRecallMode, ContextPackToPromptOptions } from "./context-engine-prompt"
 export { contextPackToPrompt, canonRulesDelta, splitCanonRules, renderCanonRulesBaseForStablePrefix } from "./context-engine-prompt"
 export {

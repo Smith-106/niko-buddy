@@ -4,7 +4,9 @@
 
 import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import type { ChapterSnapshot } from "./chapter-ingest"
+import type { BuildReadCache } from "./context-engine-temporal"
 import { buildRevisionDirectives, type NovelRevisionFeedback } from "./revision-feedback"
 import { renderTemporalCanonBlock, type TemporalFact } from "./temporal-memory"
 import {
@@ -42,12 +44,13 @@ import type {
 
 export function createLazyValidSnapshotsLoader(
   projectPath: string,
+  readCache?: BuildReadCache,
 ): () => Promise<readonly ChapterSnapshot[]> {
   let pending: Promise<readonly ChapterSnapshot[]> | null = null
   return () => {
     if (pending === null) {
       pending = import("./chapter-ingest-history").then(({ loadValidMemorySnapshots }) =>
-        loadValidMemorySnapshots(projectPath),
+        loadValidMemorySnapshots(projectPath, undefined, readCache ? { readCache } : undefined),
       )
     }
     return pending
@@ -131,13 +134,23 @@ export function formatForeshadowingTrackerForChapter(
     : ""
 }
 
-export async function loadBookRulesPromptFragment(projectPath: string): Promise<string> {
+export async function loadBookRulesPromptFragment(
+  projectPath: string,
+  readCache?: BuildReadCache,
+): Promise<string> {
+  const rulesPath = `${normalizePath(projectPath)}/.novel/book-rules.json`
   try {
-    const raw = await readFile(`${normalizePath(projectPath)}/.novel/book-rules.json`)
+    const raw = readCache ? await readCache.readFile(rulesPath) : await readFile(rulesPath)
     if (!raw || !raw.trim()) return ""
     const rules = normalizeBookRules(JSON.parse(raw))
     return rules ? bookRulesToPromptFragment(rules) : ""
-  } catch {
+  } catch (err) {
+    if (!isFileNotFoundError(err)) {
+      logger.warn("ContextEngineSections", "loadBookRulesPromptFragment failed, skipping", {
+        path: rulesPath,
+        error: toErrorMessage(err),
+      })
+    }
     return ""
   }
 }
@@ -227,33 +240,29 @@ export async function resolveDerivedStoreSections(
   projectPath: string,
   recordGap?: (ref: string, reason?: ContextGapReason) => void,
 ): Promise<DerivedStoreSections> {
-  // MIG-002: 世界骨架接入 context pack — loadWorldBlueprint 非空且有完备层时
-  // 渲染为 prompt 片段注入；null/空骨架 → undefined → 不渲染（字节级不变）。
-  const worldBlueprint = await loadWorldBlueprint(projectPath).then(
-    (bp) => (bp ? worldBlueprintToPromptFragment(bp) || undefined : undefined),
-  ).catch((error) => {
-    logDegradation("world blueprint load failed, skipping", error, { sourceFailed: true })
-    recordGap?.("worldBlueprint", "datasource_error")
-    return undefined
-  })
-  // MIG-003: 叙事信息差可见性——loadNarrativeState 非空且有效声明时
-  // 渲染视角可见性摘要；空 store → undefined → 不渲染。
-  const narrativeVisibility = await loadNarrativeState(projectPath).then(
-    (store) => narrativeVisibilitySummary(store) || undefined,
-  ).catch((error) => {
-    logDegradation("narrative visibility load failed, skipping", error, { sourceFailed: true })
-    recordGap?.("narrativeVisibility", "datasource_error")
-    return undefined
-  })
-  // TASK-W4-01: 市场热点雷达接入 context pack — 仅在 useInContext=true 且有信号时
-  // 按热度与预算渲染；关闭开关或无信号 → undefined → 不渲染（字节级不变）。
-  const marketRadar = await loadMarketRadarStore(projectPath).then(
-    (store) => formatMarketRadarContext(store) || undefined,
-  ).catch((error) => {
-    logDegradation("market radar load failed, skipping", error, { sourceFailed: true })
-    recordGap?.("marketRadar", "datasource_error")
-    return undefined
-  })
+  const [worldBlueprint, narrativeVisibility, marketRadar] = await Promise.all([
+    loadWorldBlueprint(projectPath).then(
+      (bp) => (bp ? worldBlueprintToPromptFragment(bp) || undefined : undefined),
+    ).catch((error) => {
+      logDegradation("world blueprint load failed, skipping", error, { sourceFailed: true })
+      recordGap?.("worldBlueprint", "datasource_error")
+      return undefined
+    }),
+    loadNarrativeState(projectPath).then(
+      (store) => narrativeVisibilitySummary(store) || undefined,
+    ).catch((error) => {
+      logDegradation("narrative visibility load failed, skipping", error, { sourceFailed: true })
+      recordGap?.("narrativeVisibility", "datasource_error")
+      return undefined
+    }),
+    loadMarketRadarStore(projectPath).then(
+      (store) => formatMarketRadarContext(store) || undefined,
+    ).catch((error) => {
+      logDegradation("market radar load failed, skipping", error, { sourceFailed: true })
+      recordGap?.("marketRadar", "datasource_error")
+      return undefined
+    }),
+  ])
   return { worldBlueprint, narrativeVisibility, marketRadar }
 }
 

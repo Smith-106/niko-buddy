@@ -359,21 +359,23 @@ async function runMultiQueryFanoutIfEnabled(
   const branchLimit = authoritativeOnly ? Math.max(topK * 3, 15) : topK
   const extraBatches = await Promise.all(
     extraQueries.map(async (subQ) => {
+      const [kw, vec] = await Promise.all([
+        params.includeKeyword !== false
+          ? runSearchBranch(
+              "keyword",
+              searchKeywordWithFtsFallback(pp, subQ, topK, branchLimit, authoritativeOnly, params.offlineMode),
+            )
+          : Promise.resolve<NovelSearchResult[]>([]),
+        params.includeVector
+          ? runSearchBranch(
+              "vector",
+              runVectorSearch(pp, subQ, branchLimit, params.embCfg, params.offlineMode),
+            )
+          : Promise.resolve<NovelSearchResult[]>([]),
+      ])
       const subItems: NovelSearchResult[] = []
-      if (params.includeKeyword !== false) {
-        const kw = await runSearchBranch(
-          "keyword",
-          searchKeywordWithFtsFallback(pp, subQ, topK, branchLimit, authoritativeOnly, params.offlineMode),
-        )
-        subItems.push(...kw)
-      }
-      if (params.includeVector) {
-        const vec = await runSearchBranch(
-          "vector",
-          runVectorSearch(pp, subQ, branchLimit, params.embCfg, params.offlineMode),
-        )
-        subItems.push(...(authoritativeOnly ? filterAuthoritative(vec) : vec))
-      }
+      if (kw.length > 0) subItems.push(...kw)
+      if (vec.length > 0) subItems.push(...(authoritativeOnly ? filterAuthoritative(vec) : vec))
       return subItems
     }),
   )
@@ -763,25 +765,53 @@ async function loadChannelACanonAndPov(
   const hardInject: HardInjectItem[] = []
   let hardInjectChars = 0
   let truncatedCount = 0
-  let canonFacts: CanonFact[] = []
-  if (params.povCharacter) {
-    try {
-      canonFacts = await getFactsKnownBy(params.projectPath, params.povCharacter, params.chapterNumber)
-    } catch (err) {
-      const msg = toErrorMessage(err)
-      logger.warn("Novel Search", "[retrieveDualTrack] getFactsKnownBy failed, degrading channel A", {
-        povCharacter: params.povCharacter,
-        chapterNumber: params.chapterNumber,
-        error: msg,
-      })
-      gaps.push({
-        collection: "canon_facts",
-        impactedIntents: [params.intent ?? "lookup"],
-        message: `canon_facts_unavailable: ${msg}`,
-      })
-    }
-  }
-  for (const fact of canonFacts) {
+
+  // 独立数据源并行：canon 事实与过程库 POV 投影无数据依赖，并发拉取并按原序装配与记 gap
+  const [canonLoad, povLoad] = await Promise.all([
+    params.povCharacter
+      ? getFactsKnownBy(params.projectPath, params.povCharacter, params.chapterNumber)
+          .then((facts) => ({ facts, gap: null as KbGap | null }))
+          .catch((err) => {
+            const msg = toErrorMessage(err)
+            logger.warn("Novel Search", "[retrieveDualTrack] getFactsKnownBy failed, degrading channel A", {
+              povCharacter: params.povCharacter,
+              chapterNumber: params.chapterNumber,
+              error: msg,
+            })
+            return {
+              facts: [] as CanonFact[],
+              gap: {
+                collection: "canon_facts",
+                impactedIntents: [params.intent ?? "lookup"],
+                message: `canon_facts_unavailable: ${msg}`,
+              } as KbGap,
+            }
+          })
+      : Promise.resolve({ facts: [] as CanonFact[], gap: null as KbGap | null }),
+    params.povCharacter && params.chapterNumber
+      ? visibleInfoFor(params.projectPath, params.povCharacter, params.chapterNumber)
+          .then((rawPovText) => ({ rawPovText, gap: null as KbGap | null }))
+          .catch((err) => {
+            const msg = toErrorMessage(err)
+            logger.warn("Novel Search", "[retrieveDualTrack] visibleInfoFor failed, degrading channel A", {
+              povCharacter: params.povCharacter,
+              chapterNumber: params.chapterNumber,
+              error: msg,
+            })
+            return {
+              rawPovText: "",
+              gap: {
+                collection: "process_library",
+                impactedIntents: [params.intent ?? "lookup"],
+                message: `process_library_unavailable: ${msg}`,
+              } as KbGap,
+            }
+          })
+      : Promise.resolve({ rawPovText: "", gap: null as KbGap | null }),
+  ])
+
+  if (canonLoad.gap) gaps.push(canonLoad.gap)
+  for (const fact of canonLoad.facts) {
     const text = `${fact.sourceId} ${fact.predicate} ${fact.targetId}`
     if (hardInjectChars + text.length > capChars) {
       truncatedCount += 1
@@ -795,24 +825,11 @@ async function loadChannelACanonAndPov(
     })
     hardInjectChars += text.length
   }
+
   let forbiddenFacts: string[] = []
   if (params.povCharacter && params.chapterNumber) {
-    let rawPovText = ""
-    try {
-      rawPovText = await visibleInfoFor(params.projectPath, params.povCharacter, params.chapterNumber)
-    } catch (err) {
-      const msg = toErrorMessage(err)
-      logger.warn("Novel Search", "[retrieveDualTrack] visibleInfoFor failed, degrading channel A", {
-        povCharacter: params.povCharacter,
-        chapterNumber: params.chapterNumber,
-        error: msg,
-      })
-      gaps.push({
-        collection: "process_library",
-        impactedIntents: [params.intent ?? "lookup"],
-        message: `process_library_unavailable: ${msg}`,
-      })
-    }
+    if (povLoad.gap) gaps.push(povLoad.gap)
+    const rawPovText = povLoad.rawPovText
     const fwPov = rawPovText
       ? sanitizeContextWithFirewall(rawPovText, { sourceType: "process_library" })
       : null
@@ -841,12 +858,6 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
     gaps.push(...routeByQueryIntent(params.intent).gaps)
   }
 
-  const { hardInject, forbiddenFacts, truncatedCount } = await loadChannelACanonAndPov(
-    params,
-    capChars,
-    gaps,
-  )
-
   const {
     povCharacter: _povCharacter,
     intent: _intent,
@@ -858,17 +869,25 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
     projectGenre: _projectGenre,
     ...searchOptions
   } = params
-  const ranked = _skipChannelBRanked
-    ? []
-    : await novelMixedSearch({
-        ...searchOptions,
-        topK: params.topK ?? 8,
-        includeCanon: false,
-        ...(params.offlineMode !== undefined ? { offlineMode: params.offlineMode } : {}),
-      })
 
-  // P1-IMP-17 + MOD-15：通道 B 双源（KB-VIEW + Context Firewall）+ 可选离线 SQLite 参考包零 LLM 检索。
-  const kbReferencesRaw = await collectKbReferencesForDualTrack(params, gaps)
+  // 通道 A（canon+POV）、通道 B（全文混合检索）与 KB 参考包互无依赖，并发执行并按原序合并 gaps
+  const channelAGaps: KbGap[] = []
+  const kbRefGaps: KbGap[] = []
+  const [channelA, ranked, kbReferencesRaw] = await Promise.all([
+    loadChannelACanonAndPov(params, capChars, channelAGaps),
+    _skipChannelBRanked
+      ? Promise.resolve<NovelSearchResult[]>([])
+      : novelMixedSearch({
+          ...searchOptions,
+          topK: params.topK ?? 8,
+          includeCanon: false,
+          ...(params.offlineMode !== undefined ? { offlineMode: params.offlineMode } : {}),
+        }),
+    // P1-IMP-17 + MOD-15：通道 B 双源（KB-VIEW + Context Firewall）+ 可选离线 SQLite 参考包零 LLM 检索。
+    collectKbReferencesForDualTrack(params, kbRefGaps),
+  ])
+  gaps.push(...channelAGaps, ...kbRefGaps)
+  const { hardInject, forbiddenFacts, truncatedCount } = channelA
   let filteredHardInject = hardInject
   let filteredRanked = ranked
   let kbReferences = kbReferencesRaw

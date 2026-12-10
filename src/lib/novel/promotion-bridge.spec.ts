@@ -39,6 +39,7 @@ import {
   evaluateGate,
   PROMOTION_GATE_ALGEBRA,
   promote,
+  promoteBatch,
   promotionAudit,
   promotionReplaySuccessRate,
   appendFoldConflictLog,
@@ -559,5 +560,93 @@ describe("E-05 import 边界（C-10：promotion-bridge 不 import vector/embeddi
     expect(text).not.toMatch(/import[^;]*@\/lib\/embedding/)
     expect(text).not.toMatch(/import[^;]*vector-store/)
     expect(text).not.toMatch(/import[^;]*lancedb/i)
+  })
+})
+
+describe("PERF-B4: promoteBatch O(1) 批写与 fail-closed 回归", () => {
+  it("20 条新晋升记录仅执行 O(1) = 3 次 writeFileAtomic（而非 3K = 60 次），并完整落盘 20 条事件", async () => {
+    const disk = installStatefulFs()
+    const { sink } = makeDrillSink()
+    const inputs = Array.from({ length: 20 }, (_, i) =>
+      makeInput({
+        chapterId: `chapter-${i + 1}`,
+        chapterNumber: i + 1,
+        entity: `entity-${i + 1}`,
+        contentDigestPrefix: `digest${String(i + 1).padStart(10, "0")}`,
+      }),
+    )
+
+    const results = await promoteBatch(inputs, sink)
+
+    expect(results).toHaveLength(20)
+    expect(results.every((r) => !r.blocked && !r.replayed && r.record?.status === "promoted" && Boolean(r.record.targetRef.entryId))).toBe(true)
+    // Phase 1 promotions.json (1) + Phase 3 promotions.json (1) + promotion-events.jsonl (1) = 3 次原子写
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(3)
+
+    const eventsRaw = disk.get(promotionEventsPath(PROJECT)) ?? ""
+    const eventLines = eventsRaw.trim().split("\n").filter(Boolean)
+    expect(eventLines).toHaveLength(20)
+  })
+
+  it("批内重复 replayKey 自动幂等去重、BLOCK 门控 fail-closed 不入重试队列、部分 sink 失败单次批量入重试队列", async () => {
+    const disk = installStatefulFs()
+    const sinkWrite = vi.fn(async (_pp: string, record: PromotionRecord) => {
+      if (record.sourceRef.chapterId === "chapter-fail") {
+        throw new Error("sink transient error")
+      }
+      return { entryId: `entry-${record.sourceRef.chapterId}`, hash: `h-${record.sourceRef.chapterId}` }
+    })
+    const sink: CapabilitySink = {
+      write: sinkWrite,
+      reset: async () => undefined,
+      fingerprint: async () => "",
+    }
+
+    const base = makeInput({ chapterId: "chapter-ok", entity: "ok-entity", contentDigestPrefix: "aaaa1111aaaa1111" })
+    const dup = makeInput({ chapterId: "chapter-ok", entity: "ok-entity", contentDigestPrefix: "aaaa1111aaaa1111" })
+    const blocked = makeInput({
+      chapterId: "chapter-blocked",
+      entity: "blocked-entity",
+      contentDigestPrefix: "bbbb2222bbbb2222",
+      gateContext: { draftStatus: "draft", decisionGatesPass: false },
+    })
+    const failing = makeInput({ chapterId: "chapter-fail", entity: "fail-entity", contentDigestPrefix: "cccc3333cccc3333" })
+
+    const results = await promoteBatch([base, dup, blocked, failing], sink)
+
+    expect(results[0]!.blocked).toBeUndefined()
+    expect(results[0]!.replayed).toBe(false)
+    expect(results[0]!.record?.status).toBe("promoted")
+    expect(results[0]!.record?.targetRef.entryId).toBe("entry-chapter-ok")
+
+    expect(results[1]!.blocked).toBeUndefined()
+    expect(results[1]!.replayed).toBe(true)
+    expect(results[1]!.record?.replayKey).toBe(results[0]!.record?.replayKey)
+
+    expect(results[2]!.record).toBeNull()
+    expect(results[2]!.blocked?.reason).toBeTruthy()
+
+    // 凭证先行：Phase 1 落盘成功但 sink 写失败 → targetRef.entryId 仍为空，待重试队列补写
+    expect(results[3]!.blocked).toBeUndefined()
+    expect(results[3]!.record?.targetRef.entryId).toBeUndefined()
+
+    // dup 与 blocked 绝不触发 sink.write
+    expect(sinkWrite).toHaveBeenCalledTimes(2)
+
+    // 仅 fail-entity 进入重试队列，blocked 不入重试队列
+    const retryRaw = disk.get(promotionRetryPath(PROJECT)) ?? ""
+    const retryLines = retryRaw.trim().split("\n").filter(Boolean)
+    expect(retryLines).toHaveLength(1)
+    expect(retryLines[0]).toContain("chapter-fail")
+  })
+
+  it("promotions.json 损坏时 promoteBatch 保持 fail-closed 抛错且不覆写损坏文件", async () => {
+    const disk = installStatefulFs()
+    disk.set(`${PROJECT}/.novel/promotions.json`, "{corrupted json")
+    const { sink } = makeDrillSink()
+
+    await expect(promoteBatch([makeInput()], sink)).rejects.toThrow()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(disk.get(`${PROJECT}/.novel/promotions.json`)).toBe("{corrupted json")
   })
 })
