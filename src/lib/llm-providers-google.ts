@@ -1,6 +1,6 @@
 import { applyJsonSchemaOverride } from "./llm-schema-adapter"
-import type { ChatMessage, ContentBlock, RequestOverrides, StreamUsage } from "./llm-providers-shared"
-import { sanitizeToolSchema } from "./llm-providers-shared"
+import type { CachedToolConversion, ChatMessage, ContentBlock, RequestOverrides, StreamUsage } from "./llm-providers-shared"
+import { getCachedConvertedTools, sanitizeToolSchema } from "./llm-providers-shared"
 import { extractSseErrorEvent, parseSseDataPayload } from "./llm-stream-parsers"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -121,27 +121,25 @@ function flattenGoogleSystemParts(content: string | ContentBlock[]): string {
  */
 const googleFunctionDeclarationsCache = new WeakMap<
   readonly unknown[],
-  { length: number; declarations: unknown[] }
+  CachedToolConversion<unknown>
 >()
 
 function toGoogleFunctionDeclarations(tools: unknown[]): unknown[] {
-  const cached = googleFunctionDeclarationsCache.get(tools)
-  if (cached && cached.length === tools.length) {
-    return cached.declarations.slice()
-  }
-  const out: unknown[] = []
-  for (const raw of tools) {
-    const t = raw as { type?: string; function?: { name?: string; description?: string; parameters?: Record<string, unknown> } }
-    if (!t?.function?.name) continue
-    const params = t.function.parameters
-    out.push({
-      name: t.function.name,
-      ...(t.function.description ? { description: t.function.description } : {}),
-      ...(params ? { parameters: sanitizeToolSchema(params) } : {}),
-    })
-  }
-  googleFunctionDeclarationsCache.set(tools, { length: tools.length, declarations: out })
-  return out.slice()
+  const declarations = getCachedConvertedTools(googleFunctionDeclarationsCache, tools, (items) => {
+    const out: unknown[] = []
+    for (const raw of items) {
+      const t = raw as { type?: string; function?: { name?: string; description?: string; parameters?: Record<string, unknown> } }
+      if (!t?.function?.name) continue
+      const params = t.function.parameters
+      out.push({
+        name: t.function.name,
+        ...(t.function.description ? { description: t.function.description } : {}),
+        ...(params ? { parameters: sanitizeToolSchema(params) } : {}),
+      })
+    }
+    return out
+  })
+  return declarations.slice()
 }
 
 /** 解析 assistant.tool_calls 的 arguments 字符串成 Gemini 的 args 对象。 */

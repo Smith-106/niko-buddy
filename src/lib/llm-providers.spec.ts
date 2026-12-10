@@ -1998,4 +1998,74 @@ describe("TC-003：工具转换 WeakMap 缓存与 Google 纯文本工具输出�
     const r2 = responses.buildBody([{ role: "user", content: "hi" }], { tools: sharedTools }) as { tools?: unknown }
     expect(r2.tools).toEqual(r1.tools)
   })
+
+  it("REV-043: 同长度工具数组原地替换元素或改写定义字段时自动失效 WeakMap 缓存", () => {
+    const mutableTools: Array<{
+      type: "function"
+      function: { name: string; description: string; parameters: Record<string, unknown> }
+    }> = [
+      {
+        type: "function",
+        function: {
+          name: "tool_v1",
+          description: "旧描述",
+          parameters: { type: "object", properties: { a: { type: "string" } } },
+        },
+      },
+    ]
+
+    const anthropic = getProviderConfig({ ...customConfig(), provider: "anthropic", model: "claude-sonnet-4-5" })
+    const google = getProviderConfig({ ...customConfig(), provider: "google", model: "gemini-2.5-pro" })
+    const responses = getProviderConfig(customConfig({ apiMode: "responses", model: "gpt-5.4" }))
+
+    const a1 = anthropic.buildBody([{ role: "user", content: "hi" }], { tools: mutableTools }) as {
+      tools: Array<{ name: string; description?: string }>
+    }
+    const g1 = google.buildBody([{ role: "user", content: "hi" }], { tools: mutableTools }) as {
+      tools: Array<{ functionDeclarations: Array<{ name: string; description?: string }> }>
+    }
+    const r1 = responses.buildBody([{ role: "user", content: "hi" }], { tools: mutableTools }) as {
+      tools: Array<{ name: string; description?: string }>
+    }
+    expect(a1.tools[0].name).toBe("tool_v1")
+    expect(g1.tools[0].functionDeclarations[0].name).toBe("tool_v1")
+    expect(r1.tools[0].name).toBe("tool_v1")
+
+    // 1. 原地替换数组元素（length 保持为 1）
+    mutableTools[0] = {
+      type: "function",
+      function: {
+        name: "tool_v2",
+        description: "替换后描述",
+        parameters: { type: "object", properties: { b: { type: "number" } } },
+      },
+    }
+    const a2 = anthropic.buildBody([{ role: "user", content: "hi" }], { tools: mutableTools }) as {
+      tools: Array<{ name: string; description?: string }>
+    }
+    const g2 = google.buildBody([{ role: "user", content: "hi" }], { tools: mutableTools }) as {
+      tools: Array<{ functionDeclarations: Array<{ name: string; description?: string }> }>
+    }
+    const r2 = responses.buildBody([{ role: "user", content: "hi" }], { tools: mutableTools }) as {
+      tools: Array<{ name: string; description?: string }>
+    }
+    expect(a2.tools[0]).toMatchObject({ name: "tool_v2", description: "替换后描述" })
+    expect(g2.tools[0].functionDeclarations[0]).toMatchObject({ name: "tool_v2", description: "替换后描述" })
+    expect(r2.tools[0]).toMatchObject({ name: "tool_v2", description: "替换后描述" })
+
+    // 2. 原地修改字段（数组与元素引用均未变）
+    mutableTools[0].function.description = "原地更新描述"
+    const a3 = anthropic.buildBody([{ role: "user", content: "hi" }], { tools: mutableTools }) as {
+      tools: Array<{ name: string; description?: string }>
+    }
+    const g3 = google.buildBody([{ role: "user", content: "hi" }], { tools: mutableTools }) as {
+      tools: Array<{ functionDeclarations: Array<{ name: string; description?: string }> }>
+    }
+    const r3 = responses.buildBody([{ role: "user", content: "hi" }], { tools: mutableTools }) as {
+      tools: Array<{ name: string; description?: string }>
+    }
+    expect(a3.tools[0].description).toBe("原地更新描述")
+    expect(g3.tools[0].functionDeclarations[0].description).toBe("原地更新描述")
+    expect(r3.tools[0].description).toBe("原地更新描述")
+  })
 })

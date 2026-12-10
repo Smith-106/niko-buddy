@@ -2,8 +2,8 @@ import type { LlmConfig } from "@/stores/wiki-store"
 import { isAzureOpenAiEndpoint } from "@/lib/azure-openai"
 import { applyJsonSchemaOverride } from "./llm-schema-adapter"
 import { defaultModelHealthRegistry } from "./llm-resilience"
-import type { ChatMessage, ContentBlock, RequestOverrides } from "./llm-providers-shared"
-import { effectiveReasoning, reasoningEffort, tryJoinTextBlocks } from "./llm-providers-shared"
+import type { CachedToolConversion, ChatMessage, ContentBlock, RequestOverrides } from "./llm-providers-shared"
+import { effectiveReasoning, getCachedConvertedTools, reasoningEffort, tryJoinTextBlocks } from "./llm-providers-shared"
 
 function toOpenAiContent(content: string | ContentBlock[]): unknown {
   if (typeof content === "string") return content
@@ -93,27 +93,24 @@ function toResponsesToolChoice(choice: unknown): unknown {
  */
 const responsesToolsCache = new WeakMap<
   readonly unknown[],
-  { length: number; tools: unknown[] }
+  CachedToolConversion<unknown>
 >()
 
 function toResponsesTools(tools: unknown[]): unknown[] {
-  const cached = responsesToolsCache.get(tools)
-  if (cached && cached.length === tools.length) {
-    return cached.tools.slice()
-  }
-  const built = tools.map((tool) => {
-    if (!tool || typeof tool !== "object") return tool
-    const raw = tool as { type?: string; function?: { name?: string; description?: string; parameters?: unknown } }
-    if (raw.type !== "function" || !raw.function) return tool
-    const { name, description, parameters } = raw.function
-    return {
-      type: "function",
-      ...(name ? { name } : {}),
-      ...(description ? { description } : {}),
-      parameters: parameters ?? { type: "object", properties: {} },
-    }
-  })
-  responsesToolsCache.set(tools, { length: tools.length, tools: built })
+  const built = getCachedConvertedTools(responsesToolsCache, tools, (items) =>
+    items.map((tool) => {
+      if (!tool || typeof tool !== "object") return tool
+      const raw = tool as { type?: string; function?: { name?: string; description?: string; parameters?: unknown } }
+      if (raw.type !== "function" || !raw.function) return tool
+      const { name, description, parameters } = raw.function
+      return {
+        type: "function",
+        ...(name ? { name } : {}),
+        ...(description ? { description } : {}),
+        parameters: parameters ?? { type: "object", properties: {} },
+      }
+    }),
+  )
   return built.slice()
 }
 

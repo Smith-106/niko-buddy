@@ -228,3 +228,72 @@ export function tryJoinTextBlocks(content: readonly ContentBlock[]): string | nu
   }
   return out
 }
+
+interface CachedToolEntrySnapshot {
+  readonly raw: unknown
+  readonly type: unknown
+  readonly fn: unknown
+  readonly name: unknown
+  readonly description: unknown
+  readonly parameters: unknown
+}
+
+export interface CachedToolConversion<T> {
+  readonly snapshots: readonly CachedToolEntrySnapshot[]
+  readonly converted: readonly T[]
+}
+
+function captureToolEntrySnapshot(raw: unknown): CachedToolEntrySnapshot {
+  const rec = raw && typeof raw === "object"
+    ? (raw as {
+        type?: unknown
+        function?: { name?: unknown; description?: unknown; parameters?: unknown }
+      })
+    : undefined
+  const fn = rec?.function
+  const fnObj = fn && typeof fn === "object" ? fn : undefined
+  return {
+    raw,
+    type: rec?.type,
+    fn,
+    name: fnObj?.name,
+    description: fnObj?.description,
+    parameters: fnObj?.parameters,
+  }
+}
+
+/**
+ * 复用 WeakMap 缓存已清洗/转换的 Provider 工具定义，同时逐项校验数组元素与
+ * `type` / `function` / `name` / `description` / `parameters` 引用，防止调用方
+ * 原地替换或原地改写字段（数组 length 不变）时命中陈旧工具 schema。
+ */
+export function getCachedConvertedTools<T>(
+  cache: WeakMap<readonly unknown[], CachedToolConversion<T>>,
+  tools: readonly unknown[],
+  build: (items: readonly unknown[]) => readonly T[],
+): readonly T[] {
+  const cached = cache.get(tools)
+  if (cached && cached.snapshots.length === tools.length) {
+    let allMatch = true
+    for (let i = 0; i < tools.length; i += 1) {
+      const snap = cached.snapshots[i]
+      const cur = captureToolEntrySnapshot(tools[i])
+      if (
+        cur.raw !== snap.raw
+        || cur.type !== snap.type
+        || cur.fn !== snap.fn
+        || cur.name !== snap.name
+        || cur.description !== snap.description
+        || cur.parameters !== snap.parameters
+      ) {
+        allMatch = false
+        break
+      }
+    }
+    if (allMatch) return cached.converted
+  }
+  const snapshots = tools.map(captureToolEntrySnapshot)
+  const converted = build(tools)
+  cache.set(tools, { snapshots, converted })
+  return converted
+}

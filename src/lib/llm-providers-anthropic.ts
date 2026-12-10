@@ -1,8 +1,9 @@
 import type { LlmConfig } from "@/stores/wiki-store"
 import { normalizeStandardJsonSchema } from "./llm-schema-adapter"
-import type { ChatMessage, ContentBlock, RequestOverrides } from "./llm-providers-shared"
+import type { CachedToolConversion, ChatMessage, ContentBlock, RequestOverrides } from "./llm-providers-shared"
 import {
   effectiveReasoning,
+  getCachedConvertedTools,
   JSON_CONTENT_TYPE,
   sanitizeToolSchema,
   tryJoinTextBlocks,
@@ -118,17 +119,13 @@ function mergeAnthropicContent(previous: unknown, next: unknown): unknown {
  */
 const anthropicToolsCache = new WeakMap<
   readonly unknown[],
-  { length: number; tools: ReadonlyArray<Record<string, unknown>> }
+  CachedToolConversion<Record<string, unknown>>
 >()
 
 function toAnthropicTools(tools: unknown[]): Array<Record<string, unknown>> {
-  const cached = anthropicToolsCache.get(tools)
-  let base: ReadonlyArray<Record<string, unknown>>
-  if (cached && cached.length === tools.length) {
-    base = cached.tools
-  } else {
+  const base = getCachedConvertedTools(anthropicToolsCache, tools, (items) => {
     const built: Array<Record<string, unknown>> = []
-    for (const raw of tools) {
+    for (const raw of items) {
       const t = raw as { type?: string; function?: { name?: string; description?: string; parameters?: Record<string, unknown> } }
       if (!t?.function?.name) continue
       built.push({
@@ -139,9 +136,8 @@ function toAnthropicTools(tools: unknown[]): Array<Record<string, unknown>> {
           : { type: "object", properties: {} },
       })
     }
-    base = built
-    anthropicToolsCache.set(tools, { length: tools.length, tools: base })
-  }
+    return built
+  })
   if (base.length === 0) return []
   // 浅拷贝外壳并复制末尾元素，确保 clampAnthropicCacheBreakpoints 删除 cache_control 时不污染缓存
   const out = base.slice()
