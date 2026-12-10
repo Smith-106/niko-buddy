@@ -485,14 +485,19 @@ impl CanonStore {
             for b in &batches {
                 for json in read_data_column(b)? {
                     if json.is_empty() {
-                        continue;
+                        return Err(
+                            "corrupt canon_entities row: empty data payload during upsert_entities"
+                                .to_string(),
+                        );
                     }
-                    if let Ok(ent) = serde_json::from_str::<CanonEntity>(&json) {
-                        existing_by_id
-                            .entry(ent.id.clone())
-                            .and_modify(|prev| *prev = merge_canon_entity(prev, &ent))
-                            .or_insert(ent);
-                    }
+                    // DEF-012: 禁止 if let Ok(ent) 静默跳过损坏行导致后续覆盖擦除既有实体历史。
+                    let ent = serde_json::from_str::<CanonEntity>(&json).map_err(|e| {
+                        format!("corrupt canon_entities row JSON during upsert_entities: {e}")
+                    })?;
+                    existing_by_id
+                        .entry(ent.id.clone())
+                        .and_modify(|prev| *prev = merge_canon_entity(prev, &ent))
+                        .or_insert(ent);
                 }
             }
         }

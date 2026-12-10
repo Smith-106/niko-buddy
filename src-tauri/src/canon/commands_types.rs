@@ -95,7 +95,7 @@ pub struct CanonSearchHit {
     pub score: f64,
 }
 
-/// `canon_search` 响应（含缓存命中诊断、当前 `max_revision` 与图检索截断声明）。
+/// `canon_search` 响应（含缓存命中诊断、当前 `max_revision`、图检索截断与降级声明）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CanonSearchResponse {
     pub hits: Vec<CanonSearchHit>,
@@ -105,4 +105,7 @@ pub struct CanonSearchResponse {
     pub graph_truncated: bool,
     #[serde(default)]
     pub truncation_reason: Option<String>,
+    /// DEF-044: FTS / 向量召回 / 行水合任一阶段发生降级错误时为 true（且禁止写入 revision 缓存）。
+    #[serde(default)]
+    pub degraded: bool,
 }

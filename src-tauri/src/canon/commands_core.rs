@@ -514,13 +514,18 @@ async fn load_raw_rows_by_ids(
     search: &CanonSearch,
     table_name: &str,
     ids: &HashSet<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, bool), String> {
     if ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
     let db_table = match search.connection().open_table(table_name).execute().await {
         Ok(t) => t,
-        Err(_) => return Ok(Vec::new()),
+        Err(err) => {
+            log::warn!(
+                "[canon] load_raw_rows_by_ids open_table {table_name} failed (degraded): {err}"
+            );
+            return Ok((Vec::new(), true));
+        }
     };
     let id_list = ids
         .iter()
@@ -533,7 +538,10 @@ async fn load_raw_rows_by_ids(
             .try_collect::<Vec<_>>()
             .await
             .map_err(|e| format!("canon_search collect {table_name}: {e}"))?,
-        Err(_) => return Ok(Vec::new()),
+        Err(err) => {
+            log::warn!("[canon] load_raw_rows_by_ids query {table_name} failed (degraded): {err}");
+            return Ok((Vec::new(), true));
+        }
     };
     let mut out = Vec::new();
     for batch in &batches {
@@ -543,7 +551,12 @@ async fn load_raw_rows_by_ids(
             }
         }
     }
-    Ok(out)
+    Ok((out, false))
+}
+
+fn is_missing_fts_index_error(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    lower.contains("fts") || lower.contains("index") || lower.contains("not found")
 }
 
 async fn recall_table_fts_or_like(
@@ -552,21 +565,44 @@ async fn recall_table_fts_or_like(
     kind: &str,
     query: &str,
     recall_limit: usize,
-) -> Vec<RecallItem> {
-    let items = match search.fts_query(table, query, recall_limit).await {
-        Ok(v) if !v.is_empty() => v,
-        _ => search
-            .fts_query_like(table, query, recall_limit)
-            .await
-            .unwrap_or_default(),
+) -> (Vec<RecallItem>, bool) {
+    let (items, degraded) = match search.fts_query(table, query, recall_limit).await {
+        Ok(v) if !v.is_empty() => (v, false),
+        Ok(_) => match search.fts_query_like(table, query, recall_limit).await {
+            Ok(v) => (v, false),
+            Err(err) => {
+                log::warn!("[canon] fts_query_like failed on {kind} (degraded): {err}");
+                (Vec::new(), true)
+            }
+        },
+        Err(fts_err) => {
+            let fts_unexpected = !is_missing_fts_index_error(&fts_err);
+            match search.fts_query_like(table, query, recall_limit).await {
+                Ok(v) => {
+                    if fts_unexpected {
+                        log::warn!(
+                            "[canon] fts_query failed on {kind}, fell back to LIKE (degraded): {fts_err}"
+                        );
+                    }
+                    (v, fts_unexpected)
+                }
+                Err(like_err) => {
+                    log::warn!(
+                        "[canon] both fts_query ({fts_err}) and fts_query_like ({like_err}) failed on {kind} (degraded)"
+                    );
+                    (Vec::new(), true)
+                }
+            }
+        }
     };
-    items
+    let namespaced = items
         .into_iter()
         .map(|mut item| {
             item.id = namespaced_recall_id(kind, &item.id);
             item
         })
-        .collect()
+        .collect();
+    (namespaced, degraded)
 }
 
 fn embedding_cache_hash(embedding: Option<&[f32]>) -> Option<String> {
@@ -585,6 +621,7 @@ struct LoadedSearchMaps {
     entities: HashMap<String, CanonEntity>,
     episodes: HashMap<String, CanonEpisode>,
     edges: HashMap<String, CanonEdge>,
+    degraded: bool,
 }
 
 struct GraphExpansionOutcome {
@@ -617,28 +654,47 @@ async fn load_search_maps(
         }
     }
 
-    let (entity_rows, episode_rows, edge_rows) = tokio::try_join!(
+    let ((entity_rows, ent_deg), (episode_rows, ep_deg), (edge_rows, edge_deg)) = tokio::try_join!(
         load_raw_rows_by_ids(search, CANON_TABLE_ENTITIES, &entity_ids),
         load_raw_rows_by_ids(search, CANON_TABLE_EPISODES, &episode_ids),
         load_raw_rows_by_ids(search, CANON_TABLE_EDGES, &edge_ids),
     )?;
+    let mut degraded = ent_deg || ep_deg || edge_deg;
 
     let mut entities = HashMap::new();
     for json in entity_rows {
-        if let Ok(ent) = serde_json::from_str::<CanonEntity>(&json) {
-            entities.insert(namespaced_recall_id("entity", &ent.id), ent);
+        match serde_json::from_str::<CanonEntity>(&json) {
+            Ok(ent) => {
+                entities.insert(namespaced_recall_id("entity", &ent.id), ent);
+            }
+            Err(err) => {
+                log::warn!("[canon] failed to hydrate CanonEntity row (degraded): {err}");
+                degraded = true;
+            }
         }
     }
     let mut episodes = HashMap::new();
     for json in episode_rows {
-        if let Ok(ep) = serde_json::from_str::<CanonEpisode>(&json) {
-            episodes.insert(namespaced_recall_id("episode", &ep.id), ep);
+        match serde_json::from_str::<CanonEpisode>(&json) {
+            Ok(ep) => {
+                episodes.insert(namespaced_recall_id("episode", &ep.id), ep);
+            }
+            Err(err) => {
+                log::warn!("[canon] failed to hydrate CanonEpisode row (degraded): {err}");
+                degraded = true;
+            }
         }
     }
     let mut edges = HashMap::new();
     for json in edge_rows {
-        if let Ok(edge) = serde_json::from_str::<CanonEdge>(&json) {
-            edges.insert(namespaced_recall_id("edge", &edge.id), edge);
+        match serde_json::from_str::<CanonEdge>(&json) {
+            Ok(edge) => {
+                edges.insert(namespaced_recall_id("edge", &edge.id), edge);
+            }
+            Err(err) => {
+                log::warn!("[canon] failed to hydrate CanonEdge row (degraded): {err}");
+                degraded = true;
+            }
         }
     }
 
@@ -646,6 +702,7 @@ async fn load_search_maps(
         entities,
         episodes,
         edges,
+        degraded,
     })
 }
 
@@ -889,19 +946,26 @@ async fn append_graph_neighbor_hits(
     chapter_max: Option<i32>,
     entity_type_norm: Option<&str>,
     top_k: usize,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     if hits.len() >= top_k || neighbor_ids.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let neighbor_set: HashSet<String> = neighbor_ids.iter().cloned().collect();
     let existing_ids: HashSet<String> = hits.iter().map(|h| h.id.clone()).collect();
     let base_score = hits.last().map(|h| h.score * 0.5).unwrap_or(0.25);
-    for json in load_raw_rows_by_ids(search, CANON_TABLE_ENTITIES, &neighbor_set).await? {
+    let (rows, mut degraded) =
+        load_raw_rows_by_ids(search, CANON_TABLE_ENTITIES, &neighbor_set).await?;
+    for json in rows {
         if hits.len() >= top_k {
             break;
         }
-        let Ok(ent) = serde_json::from_str::<CanonEntity>(&json) else {
-            continue;
+        let ent = match serde_json::from_str::<CanonEntity>(&json) {
+            Ok(ent) => ent,
+            Err(err) => {
+                log::warn!("[canon] failed to hydrate neighbor CanonEntity row (degraded): {err}");
+                degraded = true;
+                continue;
+            }
         };
         if existing_ids.contains(&ent.id) {
             continue;
@@ -913,7 +977,7 @@ async fn append_graph_neighbor_hits(
             hits.push(hit);
         }
     }
-    Ok(())
+    Ok(degraded)
 }
 
 async fn recall_fts_all_tables(
@@ -921,23 +985,23 @@ async fn recall_fts_all_tables(
     trimmed: &str,
     entity_type_norm: Option<&str>,
     recall_limit: usize,
-) -> Vec<RecallItem> {
+) -> (Vec<RecallItem>, bool) {
     if trimmed.is_empty() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let recall = |tbl, kind| recall_table_fts_or_like(search, tbl, kind, trimmed, recall_limit);
     match entity_type_norm {
         Some("episode") => recall(CanonFtsTable::Episodes, "episode").await,
         Some("edge") => recall(CanonFtsTable::Edges, "edge").await,
         _ => {
-            let (mut entities, episodes, edges) = tokio::join!(
+            let ((mut entities, d1), (episodes, d2), (edges, d3)) = tokio::join!(
                 recall(CanonFtsTable::Entities, "entity"),
                 recall(CanonFtsTable::Episodes, "episode"),
                 recall(CanonFtsTable::Edges, "edge"),
             );
             entities.extend(episodes);
             entities.extend(edges);
-            entities
+            (entities, d1 || d2 || d3)
         }
     }
 }
@@ -1054,6 +1118,7 @@ pub async fn canon_search_with_pov_impl(
             max_revision: rev,
             graph_truncated: false,
             truncation_reason: None,
+            degraded: false,
         });
     }
 
@@ -1086,17 +1151,18 @@ pub async fn canon_search_with_pov_impl(
                 max_revision: rev,
                 graph_truncated: false,
                 truncation_reason: None,
+                degraded: false,
             });
         }
     }
 
     let search = CanonSearch::from_connection(&project_id, store.db.clone());
     let recall_limit = (top_k * 4).clamp(20, 200);
-    let (all_fts, vec_hits) = tokio::join!(
+    let ((all_fts, fts_degraded), (vec_hits, vec_degraded)) = tokio::join!(
         recall_fts_all_tables(&search, trimmed, entity_type_norm.as_deref(), recall_limit),
         async {
             if let Some(emb) = query_embedding.as_deref().filter(|v| !v.is_empty()) {
-                crate::canon::backfill::recall_canon_vectors(
+                match crate::canon::backfill::recall_canon_vectors(
                     &project_id,
                     emb,
                     entity_type_norm.as_deref(),
@@ -1104,20 +1170,24 @@ pub async fn canon_search_with_pov_impl(
                     recall_limit,
                 )
                 .await
-                .unwrap_or_else(|e| {
-                    log::warn!(
-                        "[canon] recall_canon_vectors failed for '{project_id}' (falling back to FTS-only): {e}"
-                    );
-                    Vec::new()
-                })
+                {
+                    Ok(hits) => (hits, false),
+                    Err(e) => {
+                        log::warn!(
+                            "[canon] recall_canon_vectors failed for '{project_id}' (degraded, skipping cache): {e}"
+                        );
+                        (Vec::new(), true)
+                    }
+                }
             } else {
-                Vec::new()
+                (Vec::new(), false)
             }
         }
     );
 
     let fused = CanonSearchEngine::default().search(&all_fts, &vec_hits, chapter_max, recall_limit);
     let mut maps = load_search_maps(&search, &fused).await?;
+    let maps_degraded = maps.degraded;
     let mut bundle = build_seed_search_hits(
         fused,
         &mut maps,
@@ -1146,7 +1216,7 @@ pub async fn canon_search_with_pov_impl(
         }
     };
 
-    append_graph_neighbor_hits(
+    let neighbor_degraded = append_graph_neighbor_hits(
         &search,
         &graph_outcome.neighbor_ids,
         &mut bundle.hits,
@@ -1157,7 +1227,9 @@ pub async fn canon_search_with_pov_impl(
     )
     .await?;
 
-    if !graph_outcome.truncated {
+    // DEF-044: 任一检索/水合阶段发生错误降级时禁止将不完整/空结果写入 revision 缓存，防止永久投毒。
+    let degraded = fts_degraded || vec_degraded || maps_degraded || neighbor_degraded;
+    if !graph_outcome.truncated && !degraded {
         state.put_cached_search(
             &project_id,
             cache_key,
@@ -1172,6 +1244,7 @@ pub async fn canon_search_with_pov_impl(
         max_revision: rev,
         graph_truncated: graph_outcome.truncated,
         truncation_reason: graph_outcome.reason,
+        degraded,
     })
 }
 

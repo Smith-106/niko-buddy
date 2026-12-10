@@ -75,18 +75,26 @@ impl CanonStore {
             .await
             .map_err(|e| format!("collect revision: {e}"))?;
         for b in &batches {
-            if let Some(arr) = b
+            if b.num_rows() == 0 {
+                continue;
+            }
+            let arr = b
                 .column_by_name("value")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-            {
-                for i in 0..arr.len() {
-                    if arr.is_null(i) {
-                        continue;
-                    }
-                    if let Ok(v) = arr.value(i).parse::<u64>() {
-                        return Ok(v);
-                    }
+                .ok_or_else(|| {
+                    "corrupt canon_revision: missing StringArray value column in canon_meta"
+                        .to_string()
+                })?;
+            for i in 0..arr.len() {
+                if arr.is_null(i) {
+                    // DEF-013: canon_revision 行存在但为 NULL 时 fail-closed，禁止静默回零破坏单调性。
+                    return Err("corrupt canon_revision: NULL value in canon_meta".to_string());
                 }
+                let raw = arr.value(i).trim();
+                let v = raw.parse::<u64>().map_err(|e| {
+                    format!("corrupt canon_revision: non-u64 value '{raw}' in canon_meta: {e}")
+                })?;
+                return Ok(v);
             }
         }
         Ok(0)

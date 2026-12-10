@@ -576,8 +576,6 @@ pub fn rerank_local_with_onnx_backend(
         };
     }
 
-    let query_tokens = tokenize_for_rerank(query);
-    let prepared_query = PreparedQuery::new(&query_tokens);
     let started = Instant::now();
     let deadline = timeout_ms.map(Duration::from_millis);
 
@@ -598,19 +596,34 @@ pub fn rerank_local_with_onnx_backend(
             }
             break;
         }
-        let (score, best_window_index) = score_candidate_with_onnx_backend(
-            backend, query, candidate, cfg,
-        )
-        .unwrap_or_else(|_| score_candidate_max_pooling_prepared(&prepared_query, candidate, cfg));
-        scored_records.push((
-            idx,
-            LocalRerankScoredItem {
-                id: candidate.id.clone(),
-                score,
-                scored: true,
-                best_window_index,
-            },
-        ));
+        // DEF-048: 单条 ONNX 推理失败时标记 partial=true 并归入 unscored_records，
+        // 禁止把不同量纲的词面分混入 ONNX logit 排序池并伪报 scored:true / partial:false。
+        match score_candidate_with_onnx_backend(backend, query, candidate, cfg) {
+            Ok((score, best_window_index)) => {
+                scored_records.push((
+                    idx,
+                    LocalRerankScoredItem {
+                        id: candidate.id.clone(),
+                        score,
+                        scored: true,
+                        best_window_index,
+                    },
+                ));
+            }
+            Err(err) => {
+                log::warn!(
+                    "[rerank_local] ONNX scoring failed for candidate '{}' (marking partial): {err}",
+                    candidate.id
+                );
+                partial = true;
+                unscored_records.push(LocalRerankScoredItem {
+                    id: candidate.id.clone(),
+                    score: 0.0,
+                    scored: false,
+                    best_window_index: 0,
+                });
+            }
+        }
     }
 
     scored_records.sort_by(|(idx_a, item_a), (idx_b, item_b)| {
