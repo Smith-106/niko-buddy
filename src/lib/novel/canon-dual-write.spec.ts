@@ -1075,13 +1075,13 @@ describe("W1 补强：canon revision 预热（getCanonRevision / warmCanonCacheF
   })
 })
 
-describe("W1 补强：resolvePreWriteGateMode store 异常回退", () => {
-  it("getState 抛错 → fail-safe 回退 warn（不阻断写可用性）", () => {
+describe("W1 补强：resolvePreWriteGateMode store 异常 fail-closed", () => {
+  it("getState 抛错 → fail-closed 回退 block（DEF-008：禁止静默降级放行）", () => {
     const spy = vi.spyOn(useWikiStore, "getState").mockImplementationOnce(() => {
       throw new Error("store down")
     })
     try {
-      expect(resolvePreWriteGateMode()).toBe("warn")
+      expect(resolvePreWriteGateMode()).toBe("block")
     } finally {
       spy.mockRestore()
     }

@@ -20,6 +20,7 @@
  */
 
 import { invoke } from "@tauri-apps/api/core"
+import { isTauri } from "@/lib/platform"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 /**
@@ -37,6 +38,15 @@ async function invokeCanon<T>(command: "canon_facts_known_by" | "canon_query" | 
   try {
     return await invoke<T>(command, args)
   } catch (err) {
+    // DEF-009: Tauri 宿主运行时 IPC/DB 异常必须 fail-closed 抛错，避免下游把故障误判为合法空结果；
+    // 仅在非 Tauri 宿主（Node 无头/纯单测）下降级为空结果。
+    if (isTauri()) {
+      logger.error("canon-graph-client", `${command} failed in Tauri runtime`, {
+        command,
+        error: toErrorMessage(err),
+      })
+      throw err
+    }
     logger.warn("canon-graph-client", `${command} unavailable; falling back to empty result`, {
       command,
       error: toErrorMessage(err),
@@ -354,6 +364,8 @@ export interface CanonSearchResponseRaw {
   hits: RawCanonSearchHit[]
   cache_hit: boolean
   max_revision: number
+  /** DEF-044: 后端召回/水化发生降级时为 true，提醒上层结果可能不完整。 */
+  degraded?: boolean
 }
 
 /** 前端消费的 Canon 混合检索投影命中（F-13 边界：无 `known_by`/`digest`）。 */
@@ -403,6 +415,12 @@ export async function searchCanonHybrid(
     },
     { hits: [], cache_hit: false, max_revision: 0 },
   )
+  if (resp?.degraded === true) {
+    logger.warn("canon-graph-client", "canon_search returned degraded partial result", {
+      projectPath,
+      hitCount: resp.hits?.length ?? 0,
+    })
+  }
   return (resp?.hits ?? []).map((h) => ({
     id: h.id,
     kind: h.kind,

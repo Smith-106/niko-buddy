@@ -9,7 +9,7 @@ import {
   canonUpsertEntities,
 } from "@/commands/canon"
 import { normalizePath } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { EmbeddingConfig } from "@/types/app-config"
 import { enrichCanonEntitiesWithEmbeddings } from "./canon-entity-embedding"
 import {
@@ -152,14 +152,20 @@ export async function upsertCanonEntities(
   }
 }
 
-/** 写前 gate 模式读取：读取 NovelConfig.preWriteGateMode，缺省/异常回退 warn。 */
-export function resolvePreWriteGateMode(): PreWriteGateMode {
+/** 写前 gate 模式读取：显式入参优先，其次读取 NovelConfig.preWriteGateMode；store 异常时 fail-closed 返回 block（DEF-008）。 */
+export function resolvePreWriteGateMode(explicitMode?: PreWriteGateMode): PreWriteGateMode {
+  if (explicitMode === "block" || explicitMode === "warn") {
+    return explicitMode
+  }
   try {
     const mode = getWikiStorePort().getState().novelConfig.preWriteGateMode
     return mode === "block" ? "block" : DEFAULT_PRE_WRITE_GATE_MODE
-  } catch {
-    // store 不可用 (非 UI 环境/早期启动) → fail-safe 回退 warn, 不阻断写可用性
-    return DEFAULT_PRE_WRITE_GATE_MODE
+  } catch (err) {
+    // DEF-008: store 不可用/异常 → fail-closed 拦截，禁止静默降级为 warn 放行潜在 L1 硬冲突写入
+    logger.warn("canon-dual-write-store", "resolvePreWriteGateMode store unavailable, failing closed to block", {
+      error: toErrorMessage(err),
+    })
+    return "block"
   }
 }
 
@@ -376,8 +382,15 @@ export async function resolvePriorEdgesForSupersede(
   try {
     const res = await canonQuery(projectPath, filter)
     return Array.isArray(res?.edges) ? res.edges : []
-  } catch {
-    return []
+  } catch (err) {
+    // DEF-008: 查询先序活跃边失败时 fail-closed 向上抛错，严禁静默返回 [] 导致旧边未封顶而新旧矛盾边并存
+    logger.warn("canon-dual-write-store", "resolvePriorEdgesForSupersede failed, rethrowing to abort unsealed supersede", {
+      projectPath,
+      entityCount: entityIds.length,
+      predicateCount: predicates.length,
+      error: toErrorMessage(err),
+    })
+    throw err
   }
 }
 

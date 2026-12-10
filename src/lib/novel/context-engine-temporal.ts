@@ -27,7 +27,7 @@ import {
 import {
   normalizePath,
 } from "@/lib/path-utils"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import type {
   FileNode,
 } from "@/types/wiki"
@@ -96,9 +96,9 @@ export function __getTemporalFactsInFlightSizeForTests(): number {
  * 复用 `listDirectory` 返回的 `mtime_ms`；仅节点缺 `mtime_ms` 时按去重后的 path 回退
  * `getFileModifiedTime`，并按输入序回填。
  */
-async function extractSnapshotEntriesWithMtime(
+async function extractSnapshotEntriesWithMtimeWithStatus(
   tree: readonly FileNode[],
-): Promise<{ number: number; snapshotMtime: number }[]> {
+): Promise<{ entries: { number: number; snapshotMtime: number }[]; degraded: boolean }> {
   const entries = tree
     .filter((f) => !f.is_dir && f.name.endsWith(".snapshot.json"))
     .map((f) => {
@@ -124,23 +124,52 @@ async function extractSnapshotEntriesWithMtime(
       fallbackPaths.push(e.file.path)
     }
   }
+  let degraded = false
   // 仅未携带 mtime 的节点走回退路径（正常项目上为空）。
   await Promise.all(
     fallbackPaths.map(async (filePath) => {
-      const mtime = await getFileModifiedTime(filePath).catch((err) => { logger.warn("ContextEngineTemporal", "getFileModifiedTime failed", { filePath, error: toErrorMessage(err) }); return 0 })
+      const mtime = await getFileModifiedTime(filePath).catch((err) => {
+        logger.warn("ContextEngineTemporal", "getFileModifiedTime failed", { filePath, error: toErrorMessage(err) })
+        if (!isFileNotFoundError(err)) degraded = true
+        return 0
+      })
       mtimeByPath.set(filePath, mtime)
     }),
   )
-  return entries.map((e) => ({
-    number: e.num,
-    snapshotMtime: mtimeByPath.get(e.file.path) ?? 0,
-  }))
+  return {
+    entries: entries.map((e) => ({
+      number: e.num,
+      snapshotMtime: mtimeByPath.get(e.file.path) ?? 0,
+    })),
+    degraded,
+  }
 }
 
-async function resolveFileNodeMtime(node: FileNode | undefined): Promise<number> {
-  if (!node || node.is_dir) return 0
-  if (typeof node.mtime_ms === "number") return node.mtime_ms
-  return getFileModifiedTime(node.path).catch((err) => { logger.warn("ContextEngineTemporal", "resolveFileNodeMtime failed", { path: node.path, error: toErrorMessage(err) }); return 0 })
+async function resolveFileNodeMtimeWithStatus(
+  node: FileNode | undefined,
+): Promise<{ mtime: number; degraded: boolean }> {
+  if (!node || node.is_dir) return { mtime: 0, degraded: false }
+  if (typeof node.mtime_ms === "number") return { mtime: node.mtime_ms, degraded: false }
+  try {
+    return { mtime: await getFileModifiedTime(node.path), degraded: false }
+  } catch (err) {
+    logger.warn("ContextEngineTemporal", "resolveFileNodeMtime failed", { path: node.path, error: toErrorMessage(err) })
+    return { mtime: 0, degraded: !isFileNotFoundError(err) }
+  }
+}
+
+async function listSnapshotEntriesWithMtimeInner(
+  projectPath: string,
+): Promise<{ entries: { number: number; snapshotMtime: number }[]; degraded: boolean }> {
+  const pp = normalizePath(projectPath)
+  const snapshotDir = `${pp}/.novel/snapshots`
+  try {
+    const tree = await listDirectory(snapshotDir)
+    return await extractSnapshotEntriesWithMtimeWithStatus(tree)
+  } catch (err) {
+    logger.warn("ContextEngineTemporal", "listDirectory snapshots failed", { snapshotDir, error: toErrorMessage(err) })
+    return { entries: [], degraded: !isFileNotFoundError(err) }
+  }
 }
 
 /**
@@ -154,15 +183,7 @@ async function resolveFileNodeMtime(node: FileNode | undefined): Promise<number>
 export async function listSnapshotEntriesWithMtime(
   projectPath: string,
 ): Promise<{ number: number; snapshotMtime: number }[]> {
-  const pp = normalizePath(projectPath)
-  const snapshotDir = `${pp}/.novel/snapshots`
-  try {
-    const tree = await listDirectory(snapshotDir)
-    return await extractSnapshotEntriesWithMtime(tree)
-  } catch (err) {
-    logger.warn("ContextEngineTemporal", "listDirectory snapshots failed", { snapshotDir, error: toErrorMessage(err) })
-    return []
-  }
+  return (await listSnapshotEntriesWithMtimeInner(projectPath)).entries
 }
 
 /**
@@ -197,46 +218,67 @@ async function loadTemporalFactsCachedInner(pp: string): Promise<TemporalFact[]>
   // 免疫 snapshots/ 或其它深层子目录触碰 Rust MAX_TREE_NODES=20_000 截断）+ 直接列举 .novel/snapshots
   // （独享 20,000 节点配额）。若 snapshots 直读为空但 .novel 树含 snapshots.children（兼容旧 mock），
   // 仍回退提取 snapshotsDir.children；仅节点存在但缺 mtime_ms 时回退 getFileModifiedTime。
-  const [novelTree, directEntries] = await Promise.all([
-    listDirectory(`${pp}/.novel`, { maxDepth: 1 }).catch((err) => { logger.warn("ContextEngineTemporal", "listDirectory .novel failed", { error: toErrorMessage(err) }); return null }),
-    listSnapshotEntriesWithMtime(pp),
+  // DEF-045: 追踪任意非 ENOENT 读取/stat/解析降级；只要 degraded === true，禁止写入 temporalFactsCache，
+  // 防止将不完整或虚构 mtime=0 的降级结果钉死在缓存中污染后续章节上下文。
+  let degraded = false
+  const [novelTree, directRes] = await Promise.all([
+    listDirectory(`${pp}/.novel`, { maxDepth: 1 }).catch((err) => {
+      logger.warn("ContextEngineTemporal", "listDirectory .novel failed", { error: toErrorMessage(err) })
+      if (!isFileNotFoundError(err)) degraded = true
+      return null
+    }),
+    listSnapshotEntriesWithMtimeInner(pp),
   ])
 
   let factsMtime = 0
   let ledgerMtime = 0
-  let entries = directEntries
+  let entries = directRes.entries
+  let usedFallbackChildren = false
 
   if (Array.isArray(novelTree)) {
     const factsNode = novelTree.find((n) => !n.is_dir && n.name === "facts.json")
     const ledgerNode = novelTree.find((n) => !n.is_dir && n.name === "projection-status.json")
     const snapshotsDir = novelTree.find((n) => n.is_dir && n.name === "snapshots")
 
-    const [resolvedFactsMtime, resolvedLedgerMtime, fallbackEntries] = await Promise.all([
-      resolveFileNodeMtime(factsNode),
-      resolveFileNodeMtime(ledgerNode),
+    const [resolvedFacts, resolvedLedger, fallbackRes] = await Promise.all([
+      resolveFileNodeMtimeWithStatus(factsNode),
+      resolveFileNodeMtimeWithStatus(ledgerNode),
       entries.length === 0 && Array.isArray(snapshotsDir?.children)
-        ? extractSnapshotEntriesWithMtime(snapshotsDir.children)
+        ? extractSnapshotEntriesWithMtimeWithStatus(snapshotsDir.children)
         : Promise.resolve(null),
     ])
-    factsMtime = resolvedFactsMtime
-    ledgerMtime = resolvedLedgerMtime
-    if (fallbackEntries !== null) {
-      entries = fallbackEntries
+    factsMtime = resolvedFacts.mtime
+    ledgerMtime = resolvedLedger.mtime
+    if (resolvedFacts.degraded || resolvedLedger.degraded) degraded = true
+    if (fallbackRes !== null) {
+      entries = fallbackRes.entries
+      usedFallbackChildren = true
+      if (fallbackRes.degraded) degraded = true
     }
+  }
+  if (!usedFallbackChildren && directRes.degraded) {
+    degraded = true
   }
 
   if (entries.length === 0) {
-    // No snapshots → nothing to fold. Still cache the empty result so
-    // repeated builds don't re-readdir, but include facts.json & ledger mtime
-    // in the 6-segment revision token (`0:0:0:0:factsMtime:ledgerMtime`) so
-    // writing facts.json / projection-status.json invalidates the empty cache.
+    // No snapshots → nothing to fold. Still cache the empty result (ONLY when not degraded) so
+    // repeated builds don't re-readdir, and include facts.json & ledger mtime in the 6-segment
+    // revision token (`0:0:0:0:factsMtime:ledgerMtime`).
     const emptyRevision = `0:0:0:0:${factsMtime}:${ledgerMtime}`
-    const cached = temporalFactsCache.get(pp)
-    if (cached && cached.latestRevision === emptyRevision) return cached.facts
+    if (!degraded) {
+      const cached = temporalFactsCache.get(pp)
+      if (cached && cached.latestRevision === emptyRevision) return cached.facts
+    }
     // 54 ③ 读侧：无 snapshots 但 facts.json 存在（如快照被清理）→ 仍投影事实表
     const factsPath = `${pp}/.novel/facts.json`
     const factsRaw =
-      typeof readFile === "function" ? await Promise.resolve(readFile(factsPath)).catch((err) => { logger.warn("ContextEngineTemporal", "readFile facts.json failed (empty entries)", { error: toErrorMessage(err) }); return null }) : null
+      typeof readFile === "function"
+        ? await Promise.resolve(readFile(factsPath)).catch((err) => {
+            logger.warn("ContextEngineTemporal", "readFile facts.json failed (empty entries)", { error: toErrorMessage(err) })
+            if (!isFileNotFoundError(err)) degraded = true
+            return null
+          })
+        : null
     let facts: TemporalFact[] = []
     if (factsRaw != null && factsRaw.trim().length > 0) {
       try {
@@ -244,10 +286,17 @@ async function loadTemporalFactsCachedInner(pp: string): Promise<TemporalFact[]>
         facts = factsFromFactsFile(loadFactsFile(factsRaw))
       } catch (err) {
         logger.warn("ContextEngineTemporal", "loadFactsFile failed (empty entries)", { error: toErrorMessage(err) })
+        degraded = true
         facts = []
       }
     }
-    setTemporalFactsCache(pp, { latestRevision: emptyRevision, facts })
+    if (!degraded) {
+      setTemporalFactsCache(pp, { latestRevision: emptyRevision, facts })
+    } else {
+      logger.warn("ContextEngineTemporal", "skipping temporal facts cache write due to degraded read (empty entries)", {
+        projectPath: pp,
+      })
+    }
     return facts
   }
   const maxSnapshotNumber = entries.reduce((m, e) => Math.max(m, e.number), -Infinity)
@@ -257,9 +306,11 @@ async function loadTemporalFactsCachedInner(pp: string): Promise<TemporalFact[]>
   const snapshotCount = entries.length
   const sumSnapshotMtime = entries.reduce((s, e) => s + e.snapshotMtime, 0)
   const latestRevision = `${maxSnapshotNumber}:${maxSnapshotMtime}:${snapshotCount}:${sumSnapshotMtime}:${factsMtime}:${ledgerMtime}`
-  const cached = temporalFactsCache.get(pp)
-  if (cached && cached.latestRevision === latestRevision) {
-    return cached.facts
+  if (!degraded) {
+    const cached = temporalFactsCache.get(pp)
+    if (cached && cached.latestRevision === latestRevision) {
+      return cached.facts
+    }
   }
   // 54 号设计 ③ 读侧接线：facts.json（ADR-26 真源）存在 → 优先投影；
   // ENOENT（legacy 项目 / 尚未 ingest）→ 回退 snapshot 折叠（零行为变更）。
@@ -267,14 +318,21 @@ async function loadTemporalFactsCachedInner(pp: string): Promise<TemporalFact[]>
   let facts: TemporalFact[]
   // perf/mock 环境可能未注入 readFile → 防御式降级到 snapshot 折叠
   const factsRaw =
-      typeof readFile === "function" ? await Promise.resolve(readFile(factsPath)).catch((err) => { logger.warn("ContextEngineTemporal", "readFile facts.json failed", { error: toErrorMessage(err) }); return null }) : null
+    typeof readFile === "function"
+      ? await Promise.resolve(readFile(factsPath)).catch((err) => {
+          logger.warn("ContextEngineTemporal", "readFile facts.json failed", { error: toErrorMessage(err) })
+          if (!isFileNotFoundError(err)) degraded = true
+          return null
+        })
+      : null
   if (factsRaw != null && factsRaw.trim().length > 0) {
     try {
       const { loadFactsFile } = await import("./facts-store")
       facts = factsFromFactsFile(loadFactsFile(factsRaw))
     } catch (err) {
-      // 解析失败/损坏 → 回退 snapshot 折叠（additive 安全，不因坏表阻断）
+      // 解析失败/损坏 → 回退 snapshot 折叠（additive 安全，不因坏表阻断，但标记 degraded 禁止缓存）
       logger.warn("ContextEngineTemporal", "loadFactsFile failed, falling back to snapshots", { error: toErrorMessage(err) })
+      degraded = true
       facts = factsFromCommittedSnapshots(await loadAllSnapshots(pp), await loadProjectionStatusLedger(pp))
     }
   } else {
@@ -282,7 +340,13 @@ async function loadTemporalFactsCachedInner(pp: string): Promise<TemporalFact[]>
     const ledger = await loadProjectionStatusLedger(pp)
     facts = factsFromCommittedSnapshots(snapshots, ledger)
   }
-  setTemporalFactsCache(pp, { latestRevision, facts })
+  if (!degraded) {
+    setTemporalFactsCache(pp, { latestRevision, facts })
+  } else {
+    logger.warn("ContextEngineTemporal", "skipping temporal facts cache write due to degraded read", {
+      projectPath: pp,
+    })
+  }
   return facts
 }
 

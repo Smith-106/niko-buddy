@@ -1,7 +1,7 @@
 import { createAtomicJsonStore } from "./projection-store"
 import { withProjectionStoreWriteLock } from "./projection-status-ledger"
 import { normalizePath } from "@/lib/path-utils"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { readFile } from "@/commands/fs"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import { matchesAnyAlias } from "./book-analysis/alias-resolver"
@@ -594,24 +594,51 @@ export async function resolveChapterPovCharacter(
   projectPath: string,
   chapter: number,
 ): Promise<string | null> {
+  const pp = normalizePath(projectPath)
+  // 快照路径与 chapter-ingest.snapshotJsonPath 同形（该函数未导出，且本模块已被
+  // chapter-ingest 运行时 import——直读 JSON 避免 character-cognition ↔
+  // chapter-ingest 运行时循环依赖）。
+  const prefix = chapter < 0
+    ? `outline-${String(Math.abs(chapter)).padStart(3, "0")}`
+    : String(chapter).padStart(3, "0")
+  const snapshotPath = `${pp}/.novel/snapshots/${prefix}.snapshot.json`
+  let raw: string
   try {
-    const pp = normalizePath(projectPath)
-    // 快照路径与 chapter-ingest.snapshotJsonPath 同形（该函数未导出，且本模块已被
-    // chapter-ingest 运行时 import——直读 JSON 避免 character-cognition ↔
-    // chapter-ingest 运行时循环依赖）。
-    const prefix = chapter < 0
-      ? `outline-${String(Math.abs(chapter)).padStart(3, "0")}`
-      : String(chapter).padStart(3, "0")
-    const raw = await readFile(`${pp}/.novel/snapshots/${prefix}.snapshot.json`)
-    const parsed = JSON.parse(raw) as { povCharacter?: unknown }
-    const declared = typeof parsed.povCharacter === "string" ? parsed.povCharacter.trim() : ""
-    if (!declared) return null
-    // 解析：NFKC + 中点折叠为规范形（无 aliasMap 回退路径；别名折叠可后续叠加）。
-    return resolveCanonicalName(declared) || null
-  } catch {
-    // 快照缺失/损坏 → null（优雅降级为世界层投影，不阻断主链）。
-    return null
+    raw = await readFile(snapshotPath)
+  } catch (err) {
+    // DEF-015: 仅在快照确实不存在（ENOENT）或纯 Node 无 Tauri 宿主环境下返回 null；
+    // 权限/I/O 故障必须向上抛错，严禁伪装成“无 POV”导致下游放开全部受限认知秘密。
+    const msg = toErrorMessage(err)
+    if (
+      isFileNotFoundError(err) ||
+      msg.includes("window is not defined") ||
+      msg.includes("__TAURI_INTERNALS__")
+    ) {
+      return null
+    }
+    logger.warn("CharacterCognition", "resolveChapterPovCharacter read failed", {
+      snapshotPath,
+      chapter,
+      error: msg,
+    })
+    throw err
   }
+  let parsed: { povCharacter?: unknown }
+  try {
+    parsed = JSON.parse(raw) as { povCharacter?: unknown }
+  } catch (err) {
+    // DEF-015: 快照 JSON 损坏时 fail-closed 抛错，由上层按 POV 解析失败进入仅放行公开事实模式。
+    logger.warn("CharacterCognition", "resolveChapterPovCharacter corrupt snapshot JSON", {
+      snapshotPath,
+      chapter,
+      error: toErrorMessage(err),
+    })
+    throw err
+  }
+  const declared = typeof parsed?.povCharacter === "string" ? parsed.povCharacter.trim() : ""
+  if (!declared) return null
+  // 解析：NFKC + 中点折叠为规范形（无 aliasMap 回退路径；别名折叠可后续叠加）。
+  return resolveCanonicalName(declared) || null
 }
 
 /**

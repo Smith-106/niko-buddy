@@ -1193,4 +1193,44 @@ describe("R7-A04: context-retrieval 统一路径 POV 认知遮蔽守卫", () => 
       povCharacter: "苏七",
     })
   })
+
+  it("DEF-014 & DEF-015: 畸形 adrScore(NaN) 被 fail-closed 拦截；POV 解析异常时仅放行公开事实并屏蔽角色秘密", async () => {
+    const gaps: Array<{ ref: string; reason: string }> = []
+    mocks.resolveChapterPovCharacter.mockRejectedValueOnce(new Error("EACCES snapshot unreadable"))
+    mocks.novelMixedSearch.mockResolvedValueOnce([
+      {
+        type: "memory",
+        path: "/p/book/wiki/memory/bad-adr.md",
+        title: "畸形ADR来源",
+        snippet: "不应透传的畸形元数据内容",
+        adrScore: Number.NaN,
+      } as never,
+    ])
+    mocks.searchCanonHybrid.mockResolvedValueOnce([
+      { id: "c-pub", kind: "fact", entityType: "rule", score: 0.9, title: "公开铁律", snippet: "人人皆知" },
+      {
+        id: "c-secret",
+        kind: "fact",
+        entityType: "secret",
+        score: 0.95,
+        title: "绝密暗杀计划",
+        snippet: "仅反派知晓的秘密",
+        knownBy: ["反派甲"],
+      } as unknown as CanonSearchHit,
+    ])
+    const out = await searchRelevantContentUnified("/p/book", "铁律", 6, 5, {
+      novelConfig: DUAL_OFF,
+      recordGap: (ref, reason) => gaps.push({ ref, reason }),
+    })
+    expect(mocks.searchCanonHybrid).toHaveBeenLastCalledWith("/p/book", "铁律", {
+      chapterMax: 6,
+      limit: 5,
+      povCharacter: "__pov_unresolved_public_only__",
+    })
+    expect(out).not.toContain("畸形ADR来源")
+    expect(out).toContain("公开铁律")
+    expect(out).not.toContain("绝密暗杀计划")
+    expect(gaps).toContainEqual({ ref: "canonHits:pov_character", reason: "datasource_error" })
+    expect(gaps).toContainEqual({ ref: "searchResults:trust:/p/book/wiki/memory/bad-adr.md", reason: "datasource_error" })
+  })
 })

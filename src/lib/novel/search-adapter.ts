@@ -720,7 +720,7 @@ function collectKbReferencesWithFirewall(
         title,
         rawSummary: entry["purpose"] ? String(entry["purpose"]).slice(0, 200) : undefined,
         path: `reference/${collection}/${name}`,
-        trust: String(entry["trust"] ?? "reference_only"),
+        trust: (typeof entry["trust"] === "string" ? entry["trust"].trim() : "") || "blocked",
         query_intent: Array.isArray(entry["query_intent"]) ? (entry["query_intent"] as string[]) : [],
       })
       if (!ok) {
@@ -948,7 +948,7 @@ async function collectKbReferencesForDualTrack(params: DualTrackParams, gaps: Kb
         title: hit.title,
         rawSummary: (hit.snippet || hit.summary || "").slice(0, 200) || undefined,
         path: hit.path,
-        trust: hit.trust || "reference_only",
+        trust: (typeof hit.trust === "string" ? hit.trust.trim() : "") || "blocked",
         query_intent: [params.intent],
       })
       if (!ok) break

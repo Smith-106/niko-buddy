@@ -1085,7 +1085,7 @@ export async function searchByEmbedding(
   query: string,
   cfg: EmbeddingConfig,
   topK: number = 10,
-  options?: { offlineMode?: boolean },
+  options?: { offlineMode?: boolean; onError?: (err: unknown) => void; throwOnError?: boolean },
 ): Promise<PageSearchResult[]> {
   if (!cfg.enabled || !cfg.model) return []
 
@@ -1103,7 +1103,12 @@ export async function searchByEmbedding(
     rawChunks = await vectorSearchChunks(projectPath, queryEmb, Math.max(topK * 3, 30))
   } catch (err) {
     // ISS-20260709-050: 脱敏 — 只记名与 message。
+    // DEF-048: 支持向上层暴露错误回调或显式抛错，避免调用方无法区分"零命中"与"向量检索故障"。
     console.error(`[Embedding] LanceDB chunk search failed: ${err instanceof Error ? `${err.name}: ${err.message}` : toErrorMessage(err)}`)
+    options?.onError?.(err)
+    if (options?.throwOnError) {
+      throw err
+    }
     return []
   }
   if (rawChunks.length === 0) return []

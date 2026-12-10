@@ -148,7 +148,7 @@ describe("canon-dual-write-store — entity & DTO builders", () => {
     expect(failed.error).toContain("upsert crash")
   })
 
-  it("resolvePreWriteGateMode returns block, warn, and safe fallback on throw", () => {
+  it("resolvePreWriteGateMode returns block, warn, and fail-closed block on throw", () => {
     mockedStoreFns.getWikiStorePort.mockReturnValueOnce({
       getState: () => ({ novelConfig: { preWriteGateMode: "block" } }),
     })
@@ -162,7 +162,7 @@ describe("canon-dual-write-store — entity & DTO builders", () => {
     mockedStoreFns.getWikiStorePort.mockImplementationOnce(() => {
       throw new Error("store not ready")
     })
-    expect(resolvePreWriteGateMode()).toBe("warn")
+    expect(resolvePreWriteGateMode()).toBe("block")
   })
 
   it("sanitizeCanonWriteEdge validates required fields and preserves all Option/default fields + entity_a/b fallback", () => {
@@ -280,8 +280,9 @@ describe("canon-dual-write-store — resolvePriorEdgesForSupersede & canonStoreW
     expect(ok).toHaveLength(1)
 
     mockedStoreFns.canonQuery.mockRejectedValueOnce(new Error("db fail"))
-    const err = await resolvePriorEdgesForSupersede("/proj", [{ source_id: "s", predicate: "p" }])
-    expect(err).toEqual([])
+    await expect(
+      resolvePriorEdgesForSupersede("/proj", [{ source_id: "s", predicate: "p" }]),
+    ).rejects.toThrow("db fail")
   })
 
   it("canonStoreWriter executes episode, entities, supersede_by_digest, supersede pre-write gates, and unknown fallback", async () => {

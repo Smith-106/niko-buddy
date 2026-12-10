@@ -489,8 +489,14 @@ describe("searchWiki — rerank", () => {
     expect(results.map((r) => r.path)).toEqual([`${PP}/wiki/a.md`, `${PP}/wiki/b.md`])
 
     mocks.rerankCandidates.mockRejectedValue("plain string failure")
-    const results2 = await searchWiki(PP, "needle", { includeVector: false, rerank: true })
+    const degradedEvents: Array<{ stage: string; reason: string }> = []
+    const results2 = await searchWiki(PP, "needle", {
+      includeVector: false,
+      rerank: true,
+      onDegraded: (info) => degradedEvents.push(info),
+    })
     expect(results2).toHaveLength(2)
+    expect(degradedEvents).toContainEqual({ stage: "rerank", reason: "plain string failure" })
   })
 
   it("forwards DI offlineMode / llmConfig / rerankConfig options to rerankCandidates", async () => {

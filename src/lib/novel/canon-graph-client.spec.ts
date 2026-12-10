@@ -326,7 +326,7 @@ describe("searchCanonHybrid（S2-PR3 Canon 混合检索）", () => {
     })
   })
 
-  it("invoke 抛错时通过 logger.warn 告警并优雅降级返回 []", async () => {
+  it("非 Tauri 宿主 invoke 抛错时通过 logger.warn 告警并优雅降级返回 []", async () => {
     const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
     try {
       vi.mocked(invoke).mockRejectedValueOnce(new Error("tauri unavailable"))
@@ -338,6 +338,28 @@ describe("searchCanonHybrid（S2-PR3 Canon 混合检索）", () => {
       )
     } finally {
       warnSpy.mockRestore()
+    }
+  })
+
+  it("DEF-009: Tauri 运行时宿主下 invoke 抛错必须 fail-closed 向上抛错", async () => {
+    const origWindow = (globalThis as Record<string, unknown>).window
+    ;(globalThis as Record<string, unknown>).window = { __TAURI_INTERNALS__: {} }
+    const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => {})
+    try {
+      vi.mocked(invoke).mockRejectedValueOnce(new Error("canon db locked"))
+      await expect(searchCanonHybrid("proj-1", "林渊")).rejects.toThrow("canon db locked")
+      expect(errorSpy).toHaveBeenCalledWith(
+        "canon-graph-client",
+        "canon_search failed in Tauri runtime",
+        { command: "canon_search", error: "canon db locked" },
+      )
+    } finally {
+      errorSpy.mockRestore()
+      if (origWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window
+      } else {
+        ;(globalThis as Record<string, unknown>).window = origWindow
+      }
     }
   })
 })

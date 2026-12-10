@@ -261,9 +261,10 @@ describe("search-adapter (Wave 30 branch coverage)", () => {
       collections: {
         craft: [
           {},
+          { name: "dialogue-missing-trust", title: "dialogue missing trust", purpose: "fail-closed" },
           { name: "dialogue-blocked", title: "dialogue blocked", trust: "blocked", purpose: "skip" },
-          { name: "fw-blocked", title: "dialogue firewall", purpose: "inject" },
-          { name: "rule-dup", title: "dialogue kept", domain: "not-array", query_intent: "not-array" },
+          { name: "fw-blocked", title: "dialogue firewall", trust: "reference_only", purpose: "inject" },
+          { name: "rule-dup", title: "dialogue kept", trust: "reference_only", domain: "not-array", query_intent: "not-array" },
         ],
       },
     }

@@ -261,9 +261,10 @@ describe("context-retrieval coverage", () => {
       usage: { hardInjectChars: 120, truncatedCount: 2 },
       kbReferences: [
         { collection: "ref", path: "/kb/1.md", title: "BlockedRef", trust: "blocked" },
-        { collection: "ref", path: "/kb/2.md", title: "FWBlock", summary: "__FIREWALL_BLOCK__", trust: "verified" },
-        { collection: "ref", path: "/kb/3.md", title: "FWEmpty", summary: "__FIREWALL_EMPTY_STRIP__", trust: "verified" },
-        { collection: "ref", path: "/kb/4.md", title: "KBOK", summary: "可靠参考", trust: "verified" },
+        { collection: "ref", path: "/kb/unknown.md", title: "UnknownTrustRef", summary: "未知等级应拦截", trust: "verified" },
+        { collection: "ref", path: "/kb/2.md", title: "FWBlock", summary: "__FIREWALL_BLOCK__", trust: "reference_only" },
+        { collection: "ref", path: "/kb/3.md", title: "FWEmpty", summary: "__FIREWALL_EMPTY_STRIP__", trust: "reference_only" },
+        { collection: "ref", path: "/kb/4.md", title: "KBOK", summary: "可靠参考", trust: "full" },
       ],
     })
     mocks.searchWiki.mockResolvedValueOnce([])
@@ -281,6 +282,7 @@ describe("context-retrieval coverage", () => {
     expect(buildSession.recordGap).toHaveBeenCalled()
     expect(dualOut).toContain("CanonKeep")
     expect(dualOut).toContain("KBOK")
+    expect(dualOut).not.toContain("UnknownTrustRef")
   })
 
   it("runVectorSearchForContext records truncation gaps via buildSession and global gapSink", async () => {

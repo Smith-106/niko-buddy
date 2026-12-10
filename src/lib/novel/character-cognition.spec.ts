@@ -689,6 +689,14 @@ describe("resolveChapterPovCharacter (P2-IMP-12 POV 真源)", () => {
     seedSnapshot("/pov-dirty", 4, { chapterNumber: 4, povCharacter: 42 })
     await expect(resolveChapterPovCharacter("/pov-dirty", 4)).resolves.toBeNull()
   })
+
+  it("DEF-015: 非 ENOENT I/O 异常与损坏快照 JSON 必须 fail-closed 抛错，绝不静默伪装成无 POV", async () => {
+    fsMocks.readFile.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    await expect(resolveChapterPovCharacter("/pov-eacces", 5)).rejects.toThrow("EACCES")
+
+    fsMocks.files.set("/pov-corrupt/.novel/snapshots/006.snapshot.json", "{bad json")
+    await expect(resolveChapterPovCharacter("/pov-corrupt", 6)).rejects.toThrow()
+  })
 })
 
 describe("R2-M04 遥测桶保留与并发锁保护", () => {

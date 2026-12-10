@@ -198,7 +198,7 @@ export function retrieveKbReferences(
         title,
         summary,
         path: `reference/${collection}/${name}`,
-        trust: String(entry["trust"] ?? "reference_only"),
+        trust: (typeof entry["trust"] === "string" ? entry["trust"].trim() : "") || "blocked",
         query_intent: Array.isArray(entry["query_intent"]) ? (entry["query_intent"] as string[]) : [],
       })
       refChars += entryText.length

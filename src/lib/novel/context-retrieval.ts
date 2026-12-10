@@ -213,15 +213,35 @@ interface UnifiedCandidateItem {
   dirtySources?: readonly string[]
   license?: string
   adrScore?: number
+  /** DEF-014: 候选条目携带了畸形 trust 元数据（如 NaN/Infinity adrScore 或非字符串 license），需 fail-closed 拦截。 */
+  invalidTrustMeta?: boolean
 }
 
-function pickCandidateTrustMeta(item: unknown): { license?: string; adrScore?: number } {
+/** DEF-015: POV 解析异常时的 fail-closed 哨兵——仅放行无 knownBy 限制或通配符 "*" 的公开事实，严禁泄露任何角色专属秘密。 */
+export const POV_FAIL_CLOSED_SENTINEL = "__pov_unresolved_public_only__"
+
+interface UnifiedPovResolution {
+  povCharacter: string | undefined
+  failed: boolean
+}
+
+function pickCandidateTrustMeta(item: unknown): { license?: string; adrScore?: number; invalidTrustMeta?: boolean } {
   if (!item || typeof item !== "object") return {}
   const rec = item as { license?: unknown; adrScore?: unknown; meta?: { license?: unknown; adrScore?: unknown } }
-  const license = typeof rec.license === "string" ? rec.license : typeof rec.meta?.license === "string" ? rec.meta.license : undefined
-  const adrRaw = typeof rec.adrScore === "number" ? rec.adrScore : rec.meta?.adrScore
-  const adrScore = typeof adrRaw === "number" && Number.isFinite(adrRaw) ? adrRaw : undefined
-  return { ...(license !== undefined ? { license } : {}), ...(adrScore !== undefined ? { adrScore } : {}) }
+  const hasLicense = rec.license !== undefined || rec.meta?.license !== undefined
+  const rawLicense = rec.license !== undefined ? rec.license : rec.meta?.license
+  const license = typeof rawLicense === "string" && rawLicense.trim().length > 0 ? rawLicense : undefined
+  const hasAdr = rec.adrScore !== undefined || rec.meta?.adrScore !== undefined
+  const rawAdr = rec.adrScore !== undefined ? rec.adrScore : rec.meta?.adrScore
+  const adrScore = typeof rawAdr === "number" && Number.isFinite(rawAdr) ? rawAdr : undefined
+  const invalidTrustMeta =
+    (hasAdr && adrScore === undefined) ||
+    (hasLicense && license === undefined)
+  return {
+    ...(license !== undefined ? { license } : {}),
+    ...(adrScore !== undefined ? { adrScore } : {}),
+    ...(invalidTrustMeta ? { invalidTrustMeta: true } : {}),
+  }
 }
 
 function buildUnifiedCandidates(
@@ -330,10 +350,12 @@ function orderUnifiedCandidatesWithTaintBarrier(
         : prev?.dirtySources
     const license = r.license ?? prev?.license
     const adrScore = r.adrScore ?? prev?.adrScore
+    const invalidTrustMeta = Boolean(r.invalidTrustMeta || prev?.invalidTrustMeta)
     return {
       ...r,
       ...(license !== undefined ? { license } : {}),
       ...(adrScore !== undefined ? { adrScore } : {}),
+      ...(invalidTrustMeta ? { invalidTrustMeta: true } : {}),
       ...(isTainted ? { needs_review: true } : {}),
       ...(taintReasons?.length ? { taintReasons } : {}),
       ...(dirtySources?.length ? { dirtySources } : {}),
@@ -353,6 +375,7 @@ function orderUnifiedCandidatesWithTaintBarrier(
     ...(r.relevance !== undefined ? { relevance: r.relevance } : {}),
     ...(r.license !== undefined ? { license: r.license } : {}),
     ...(r.adrScore !== undefined ? { adrScore: r.adrScore } : {}),
+    ...(r.invalidTrustMeta ? { invalidTrustMeta: true } : {}),
     ...(r.needs_review ? { needs_review: true } : {}),
     ...(r.taintReasons?.length ? { taintReasons: r.taintReasons } : {}),
     ...(r.dirtySources?.length ? { dirtySources: r.dirtySources } : {}),
@@ -409,7 +432,7 @@ async function runUnifiedRerankWithConfidenceGate(
 }
 
 function formatUnifiedContextLines(
-  ordered: ReadonlyArray<{ title: string; snippet?: string; path?: string; license?: string; adrScore?: number }>,
+  ordered: ReadonlyArray<{ title: string; snippet?: string; path?: string; license?: string; adrScore?: number; invalidTrustMeta?: boolean }>,
   canonHits: readonly CanonSearchHit[],
   limit: number,
   truncationNotice: string,
@@ -417,6 +440,11 @@ function formatUnifiedContextLines(
   kbReferences: readonly KbReferenceEntry[] = [],
 ): string {
   const trustedOrdered = ordered.filter((item) => {
+    // DEF-014: 携带畸形 trust 元数据（如 NaN/Infinity adrScore 或非法 license）时 fail-closed 拦截，绝不按无元数据放行。
+    if (item.invalidTrustMeta || (item.adrScore !== undefined && !Number.isFinite(item.adrScore))) {
+      recordRetrievalGap(options, `searchResults:trust:${item.path ?? item.title}`, "datasource_error")
+      return false
+    }
     if (item.license === undefined && typeof item.adrScore !== "number") return true
     const verdict = auditRagSource({
       ...(item.license !== undefined ? { license: item.license } : {}),
@@ -536,24 +564,29 @@ function resolveTrustGrades(
   )
 }
 
-/** 解析统一检索的章节 POV 角色（显式入参优先；IO 失败记 warn 与 gap 后降级为 undefined）。 */
+/** 解析统一检索的章节 POV 角色（显式入参优先；IO/解析异常时 fail-closed 标记 failed 并下发公开只读哨兵）。 */
 async function resolveUnifiedChapterPov(
   pp: string,
   chapterNumber: number | undefined,
   options: ContextRetrievalOptions,
-): Promise<string | undefined> {
-  if (options.povCharacter !== undefined) return options.povCharacter
-  if (!chapterNumber || chapterNumber <= 0) return undefined
-  return (
-    (await resolveChapterPovCharacter(pp, chapterNumber).catch((err: unknown) => {
-      logger.warn("ContextRetrieval", "resolveChapterPovCharacter failed during unified retrieval", {
-        chapterNumber,
-        error: String(err),
-      })
-      recordRetrievalGap(options, "canonHits:pov_character", "datasource_error")
-      return null
-    })) ?? undefined
-  )
+): Promise<UnifiedPovResolution> {
+  if (options.povCharacter !== undefined) {
+    return { povCharacter: options.povCharacter, failed: false }
+  }
+  if (!chapterNumber || chapterNumber <= 0) {
+    return { povCharacter: undefined, failed: false }
+  }
+  try {
+    const resolved = await resolveChapterPovCharacter(pp, chapterNumber)
+    return { povCharacter: resolved ?? undefined, failed: false }
+  } catch (err: unknown) {
+    logger.warn("ContextRetrieval", "resolveChapterPovCharacter failed during unified retrieval", {
+      chapterNumber,
+      error: String(err),
+    })
+    recordRetrievalGap(options, "canonHits:pov_character", "datasource_error")
+    return { povCharacter: POV_FAIL_CLOSED_SENTINEL, failed: true }
+  }
 }
 
 async function loadUnifiedSemanticCandidates(params: {
@@ -567,7 +600,7 @@ async function loadUnifiedSemanticCandidates(params: {
   excludeTainted: boolean
   trustGrades: Record<string, TrustGrade> | undefined
   anchors: string[]
-  povPromise: Promise<string | undefined>
+  povPromise: Promise<UnifiedPovResolution>
 }): Promise<{
   semanticResults: NovelSearchResult[]
   truncationNotice: string
@@ -579,7 +612,8 @@ async function loadUnifiedSemanticCandidates(params: {
   const trustEnabled = novelConfig.trustFilterEnabled !== false
   if (novelConfig.dualKbRoutingEnabled) {
     let truncationNotice = ""
-    const povCharacter = await povPromise
+    const povResolution = await povPromise
+    const povCharacter = povResolution.failed ? undefined : povResolution.povCharacter
     const projectGenre = options.projectGenre ?? (novelConfig.genre?.trim() || undefined)
     const dual = await retrieveDualTrack({
       projectPath: pp,
@@ -675,15 +709,21 @@ async function filterCanonHitsWithPovMask(params: {
   chapterNumber: number | undefined
   canonHits: readonly CanonSearchHit[]
   options: ContextRetrievalOptions
-  resolvedPovCharacter: string | undefined
+  povResolution: UnifiedPovResolution
 }): Promise<CanonSearchHit[]> {
-  const { pp, chapterNumber, canonHits, options, resolvedPovCharacter } = params
+  const { pp, chapterNumber, canonHits, options, povResolution } = params
   if (canonHits.length === 0) return [...canonHits]
 
-  const povCharacter = options.povCharacter ?? resolvedPovCharacter
+  const povCharacter = options.povCharacter ?? povResolution.povCharacter
 
   let forbiddenFacts: readonly string[] = options.forbiddenFacts ?? []
-  if (options.forbiddenFacts === undefined && povCharacter && chapterNumber && chapterNumber > 0) {
+  if (
+    options.forbiddenFacts === undefined &&
+    povCharacter &&
+    !povResolution.failed &&
+    chapterNumber &&
+    chapterNumber > 0
+  ) {
     const rawPovText = await visibleInfoFor(pp, povCharacter, chapterNumber).catch((err: unknown) => {
       logger.warn("ContextRetrieval", "visibleInfoFor failed during canon POV mask filter", {
         povCharacter,
@@ -778,10 +818,11 @@ export async function searchRelevantContentUnified(
     }),
     (async (): Promise<CanonSearchHit[]> => {
       if (typeof searchCanonHybrid !== "function") return []
-      const [queryEmbedding, povCharacter] = await Promise.all([
+      const [queryEmbedding, povResolution] = await Promise.all([
         resolveCanonQueryEmbedding(canonQuery, options),
         povPromise,
       ])
+      const povCharacter = povResolution.povCharacter
       return searchCanonHybrid(pp, canonQuery, {
         chapterMax: chapterNumber,
         limit: Math.max(Math.min(limit, 6), 3),
@@ -840,13 +881,13 @@ export async function searchRelevantContentUnified(
     activeCandidates,
   )
 
-  const resolvedPovCharacter = await povPromise
+  const povResolution = await povPromise
   const filteredCanonHits = await filterCanonHitsWithPovMask({
     pp,
     chapterNumber,
     canonHits,
     options,
-    resolvedPovCharacter,
+    povResolution,
   })
   const scopedCanonHits = rerankCanonHitsScoped(canonQuery, filteredCanonHits, {
     project: extractProjectNameFromPath(pp),

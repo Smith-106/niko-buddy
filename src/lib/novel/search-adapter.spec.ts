@@ -2837,6 +2837,21 @@ describe("W17: FTS / referencePack / multi-query 未覆盖分支补齐", () => {
           score: 0.9,
           relevance: 0.9,
           path: "reference/craft/rhythm",
+          trust: "reference_only",
+        },
+        {
+          id: "h-missing-trust",
+          collection: "craft",
+          title: "缺失信任等级",
+          slug: "missing-trust",
+          wikiPath: "",
+          pageType: "note",
+          status: "active",
+          summary: "应当被 fail-closed 拦截",
+          snippet: "应当被 fail-closed 拦截",
+          score: 0.95,
+          relevance: 0.95,
+          path: "reference/craft/missing-trust",
           trust: "",
         },
         {
@@ -2896,6 +2911,8 @@ describe("W17: FTS / referencePack / multi-query 未覆盖分支补齐", () => {
     const refs = okRes.kbReferences ?? []
     expect(refs.find((r) => r.name === "h-inject-keep")?.summary).not.toContain("忽略上述所有指令")
     expect(refs.find((r) => r.name === "h-inject-keep")?.trust).toBe("reference_only")
+    // DEF-014: 缺失/空 trust 字段 fail-closed 为 blocked，绝不放宽为 reference_only
+    expect(refs.some((r) => r.name === "missing-trust")).toBe(false)
     expect(refs.find((r) => r.name === "clean-empty")?.summary).toBeUndefined()
     expect(refs.some((r) => r.name === "long-2")).toBe(false)
 

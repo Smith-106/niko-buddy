@@ -175,10 +175,16 @@ describe("context-firewall (MOD-05 句级防注入与信任分门控)", () => {
     expect(
       sanitizeContextWithFirewall("NaN阈值拦截", { trustScore: 0.29, minTrustScore: Number.NaN }).allowed,
     ).toBe(false)
-    // NaN trustScore 回退 grade / path 默认信任度
-    expect(
-      sanitizeContextWithFirewall("NaN分数回退", { trustScore: Number.NaN, trustGrade: "reference_only" }).allowed,
-    ).toBe(true)
+    // DEF-014: NaN/非有限 trustScore 与未知 trustGrade 必须 fail-closed（trustScore=0, blockedByTrust=true）
+    const nanScore = sanitizeContextWithFirewall("NaN分数拦截", { trustScore: Number.NaN, trustGrade: "reference_only" })
+    expect(nanScore.allowed).toBe(false)
+    expect(nanScore.blockedByTrust).toBe(true)
+    expect(nanScore.trustScore).toBe(0)
+
+    const unknownGrade = sanitizeContextWithFirewall("未知等级拦截", { trustGrade: "typo_grade" as never })
+    expect(unknownGrade.allowed).toBe(false)
+    expect(unknownGrade.blockedByTrust).toBe(true)
+    expect(unknownGrade.trustScore).toBe(0)
 
     // 越界 clamp 至 [0, 1]
     expect(

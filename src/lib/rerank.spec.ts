@@ -582,6 +582,7 @@ describe("MOD-04 — RANK_SCORE_PROVIDERS 隔离与本地 Rust 重排路径", ()
       useLocalRustRerank: true,
     })
     expect(res.provider).toBe(RANK_SCORE_PROVIDERS.RRF_FALLBACK)
+    expect(res.degraded).toBe(true)
     expect(res.candidates.map((c) => c.id)).toEqual(["a", "b"])
     expect(mocks.streamChat).not.toHaveBeenCalled()
     expect(mocks.requestDirectRerank).not.toHaveBeenCalled()

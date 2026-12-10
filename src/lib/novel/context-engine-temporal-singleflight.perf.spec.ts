@@ -481,4 +481,32 @@ describe("K-6 / R2-P1-2 时序事实缓存 6 段 revision 与 .novel 浅层列�
     expect(fsMocks.listDirectory).toHaveBeenCalledWith("/P-k6-err/.novel", { maxDepth: 1 })
     expect(fsMocks.listDirectory).toHaveBeenCalledWith("/P-k6-err/.novel/snapshots")
   })
+
+  it("DEF-045: listDirectory 非 ENOENT 瞬时异常降级时不污染缓存，故障恢复后下次调用立即加载真实数据", async () => {
+    let transientError = true
+    fsMocks.listDirectory.mockImplementation(async (dir: string) => {
+      if (transientError) throw new Error("EIO: transient read error")
+      if (dir === "/P-def045/.novel") {
+        return [
+          { name: "facts.json", path: "/P-def045/.novel/facts.json", is_dir: false, mtime_ms: 400 },
+          { name: "snapshots", path: "/P-def045/.novel/snapshots", is_dir: true },
+        ]
+      }
+      if (dir === "/P-def045/.novel/snapshots") return []
+      return []
+    })
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (transientError) throw new Error("EIO: transient read error")
+      if (p === "/P-def045/.novel/facts.json") return makeFactsJson("恢复后的正史古戒")
+      throw new Error("ENOENT")
+    })
+
+    const first = await loadTemporalFactsCached("/P-def045")
+    expect(first).toEqual([])
+
+    transientError = false
+    const recovered = await loadTemporalFactsCached("/P-def045")
+    expect(recovered).toHaveLength(1)
+    expect(recovered[0]?.object).toBe("恢复后的正史古戒")
+  })
 })

@@ -50,6 +50,8 @@ export interface SearchWikiOptions {
   rerankConfig?: RerankConfig
   /** 显式 LLM 配置；缺省回退全局 store。 */
   llmConfig?: LlmConfig
+  /** DEF-048: 向量检索或重排发生异常/局部降级时的可观测回调。 */
+  onDegraded?: (info: { stage: "vector" | "rerank"; reason: string }) => void
 }
 
 const MAX_RESULTS = 20
@@ -443,9 +445,10 @@ export async function searchWiki(
       const embCfg = options.embeddingConfig ?? getOptionalWikiState()?.embeddingConfig
       if (embCfg?.enabled && embCfg.model) {
         const { searchByEmbedding } = await import("@/lib/embedding")
-        const vectorResults = options.offlineMode !== undefined
-          ? await searchByEmbedding(pp, query, embCfg, 10, { offlineMode })
-          : await searchByEmbedding(pp, query, embCfg, 10)
+        const vectorResults = await searchByEmbedding(pp, query, embCfg, 10, {
+          ...(options.offlineMode !== undefined ? { offlineMode } : {}),
+          throwOnError: true,
+        })
 
         // Build vectorRank by page_id (slug); searchByEmbedding returns
         // results pre-sorted by descending similarity.
@@ -525,7 +528,9 @@ export async function searchWiki(
         }
       }
     } catch (err) {
-      console.error(`[Vector Search] Skipped: ${err instanceof Error ? err.message : "not available"}`)
+      const reason = err instanceof Error ? err.message : "not available"
+      console.error(`[Vector Search] Skipped: ${reason}`)
+      options.onDegraded?.({ stage: "vector", reason })
       vectorRank = new Map()
     }
   } else {
@@ -578,6 +583,18 @@ export async function searchWiki(
         ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
         ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
         ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
+        onResultMeta: (meta) => {
+          if (meta.degraded || meta.partial) {
+            const reason = meta.partial ? "partial_rerank" : "rerank_fallback"
+            logger.warn("search", "rerank returned degraded/partial result", {
+              provider: meta.provider,
+              partial: meta.partial,
+              degraded: meta.degraded ?? false,
+              scoredCount: meta.scoredCount,
+            })
+            options.onDegraded?.({ stage: "rerank", reason })
+          }
+        },
       },
     )
     return reranked
@@ -585,7 +602,9 @@ export async function searchWiki(
     // F-16 (CWE-532): rerank may hit an embedding/rerank provider whose error
     // object carries request URL/auth — message-only, mirroring :356 vector
     // search catch (PAT-G2 file-internal twin).
-    console.warn("[search] rerank failed, using fused order:", toErrorMessage(error))
+    const reason = toErrorMessage(error)
+    console.warn("[search] rerank failed, using fused order:", reason)
+    options.onDegraded?.({ stage: "rerank", reason })
     return limited
   }
 }

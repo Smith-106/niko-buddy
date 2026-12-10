@@ -52,6 +52,8 @@ export interface RerankOptions {
   localTimeoutMs?: number
   /** 强制仅使用本地文件探针（offlineMode 下强制为 true）。 */
   localFilesOnly?: boolean
+  /** DEF-048: 可选元信息回调，供上层感知 partial / degraded 回退状态而不改变 rerankCandidates 返回类型。 */
+  onResultMeta?: (meta: Pick<RankedRerankResult<RerankCandidate>, "provider" | "partial" | "scoredCount" | "degraded">) => void
 }
 
 export interface RankedRerankResult<T extends RerankCandidate = RerankCandidate> {
@@ -61,6 +63,8 @@ export interface RankedRerankResult<T extends RerankCandidate = RerankCandidate>
   scoredCount: number
   /** 仅包含当前 `provider` 同源分数尺度下的原始/模型得分。 */
   scoresById: Record<string, number>
+  /** DEF-048: 当本地/远端重排发生异常回退 RRF 或局部评分降级时为 true。 */
+  degraded?: boolean
 }
 
 function extractJsonObject(raw: string): RerankResponse {
@@ -161,6 +165,7 @@ function writeCacheEntry<T extends RerankCandidate>(
 function buildRrfFallbackResult<T extends RerankCandidate>(
   candidates: T[],
   topK?: number,
+  degraded = false,
 ): RankedRerankResult<T> {
   const sliced = candidates.slice(0, topK ?? candidates.length)
   const scoresById: Record<string, number> = {}
@@ -173,6 +178,7 @@ function buildRrfFallbackResult<T extends RerankCandidate>(
     partial: false,
     scoredCount: sliced.length,
     scoresById,
+    ...(degraded ? { degraded: true } : {}),
   }
 }
 
@@ -226,6 +232,7 @@ async function runLocalRustRerank<T extends RerankCandidate>(
       partial: resp.partial,
       scoredCount: resp.scored_count,
       scoresById,
+      ...(resp.partial ? { degraded: true } : {}),
     }
   } catch (error) {
     console.warn("[rerank] local rust rerank failed, falling back to RRF order:", toErrorMessage(error))
@@ -401,20 +408,47 @@ export async function rerankCandidatesWithMeta<T extends RerankCandidate>(
     const localResult = await runLocalRustRerank(query, candidates, candidateLimit, options, offlineMode)
     if (localResult) {
       writeCacheEntry(cacheKey, candidatesKey, localResult)
+      options.onResultMeta?.({
+        provider: localResult.provider,
+        partial: localResult.partial,
+        scoredCount: localResult.scoredCount,
+        degraded: localResult.degraded,
+      })
       return localResult
     }
-    return buildRrfFallbackResult(candidates, options.topK)
+    const fallback = buildRrfFallbackResult(candidates, options.topK, true)
+    options.onResultMeta?.({
+      provider: fallback.provider,
+      partial: fallback.partial,
+      scoredCount: fallback.scoredCount,
+      degraded: fallback.degraded,
+    })
+    return fallback
   }
 
   if (offlineMode) {
-    return buildRrfFallbackResult(candidates, options.topK)
+    const fallback = buildRrfFallbackResult(candidates, options.topK)
+    options.onResultMeta?.({
+      provider: fallback.provider,
+      partial: fallback.partial,
+      scoredCount: fallback.scoredCount,
+      degraded: fallback.degraded,
+    })
+    return fallback
   }
 
   const rawLlmConfig = options.llmConfig ?? storeState!.llmConfig
   const llmConfig = resolveDefaultModel(rawLlmConfig)
   const modelConfig = rerankConfig ? resolveRerankModel(llmConfig, rerankConfig) : null
   if (!modelConfig) {
-    return buildRrfFallbackResult(candidates, options.topK)
+    const fallback = buildRrfFallbackResult(candidates, options.topK)
+    options.onResultMeta?.({
+      provider: fallback.provider,
+      partial: fallback.partial,
+      scoredCount: fallback.scoredCount,
+      degraded: fallback.degraded,
+    })
+    return fallback
   }
 
   const remoteResult = isRerankCapableEndpoint(modelConfig)
@@ -422,9 +456,22 @@ export async function rerankCandidatesWithMeta<T extends RerankCandidate>(
     : await runLlmJsonRerank(modelConfig, query, candidates, candidateLimit, options)
 
   if (!remoteResult) {
-    return buildRrfFallbackResult(candidates, options.topK)
+    const fallback = buildRrfFallbackResult(candidates, options.topK, true)
+    options.onResultMeta?.({
+      provider: fallback.provider,
+      partial: fallback.partial,
+      scoredCount: fallback.scoredCount,
+      degraded: fallback.degraded,
+    })
+    return fallback
   }
   writeCacheEntry(cacheKey, candidatesKey, remoteResult)
+  options.onResultMeta?.({
+    provider: remoteResult.provider,
+    partial: remoteResult.partial,
+    scoredCount: remoteResult.scoredCount,
+    degraded: remoteResult.degraded,
+  })
   return remoteResult
 }
 

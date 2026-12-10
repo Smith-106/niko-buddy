@@ -132,15 +132,21 @@ const INJECTION_RULES: readonly FirewallRule[] = [
 ]
 
 function resolveTrustScore(meta?: ContextFirewallSourceMeta): number {
-  if (typeof meta?.trustScore === "number" && Number.isFinite(meta.trustScore)) {
-    return Math.max(0, Math.min(1, meta.trustScore))
+  // DEF-014: 显式传入非法 trustScore（NaN/Infinity/非数字）或未知 trustGrade 时 fail-closed 返回 0，
+  // 禁止静默落回满信任 1。
+  if (meta?.trustScore !== undefined) {
+    if (typeof meta.trustScore === "number" && Number.isFinite(meta.trustScore)) {
+      return Math.max(0, Math.min(1, meta.trustScore))
+    }
+    return 0
   }
-  if (meta?.trustGrade) {
-    const g = meta.trustGrade.toLowerCase()
+  if (meta?.trustGrade !== undefined) {
+    const g = typeof meta.trustGrade === "string" ? meta.trustGrade.trim().toLowerCase() : ""
     if (g === "blocked") return 0
     if (g === "reference_only") return 0.5
     if (g === "scoped") return 0.75
     if (g === "full") return 1
+    return 0
   }
   const normalizedPath = (meta?.path ?? "").replace(/\\/g, "/").toLowerCase()
   if (

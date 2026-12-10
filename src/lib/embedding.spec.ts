@@ -532,6 +532,16 @@ describe("searchByEmbedding", () => {
     expect(await searchByEmbedding("/P", "q", cfg())).toEqual([])
   })
 
+  it("DEF-048: invokes onError and rethrows when throwOnError=true on vector search failure", async () => {
+    const onError = vi.fn()
+    fetchMock.mockResolvedValueOnce(okJsonResponse({ data: [{ embedding: [1] }] }))
+    invokeMock.mockRejectedValueOnce(new Error("lancedb io error"))
+    await expect(
+      searchByEmbedding("/P", "q", cfg(), 5, { onError, throwOnError: true }),
+    ).rejects.toThrow("lancedb io error")
+    expect(onError).toHaveBeenCalledTimes(1)
+  })
+
   it("returns [] when no chunks match", async () => {
     fetchMock.mockResolvedValueOnce(okJsonResponse({ data: [{ embedding: [1] }] }))
     invokeMock.mockResolvedValueOnce([])
