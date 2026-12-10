@@ -12,6 +12,12 @@ import { getUpgradeThreshold, getRepairScope, GATE_MAPPING, normalizeAuditGenre 
 
 export type DeepChapterDecisionGateKey = "consistency" | "anti_ai" | "quality"
 export type DeepChapterGateVerdict = "pending" | "pass" | "warning" | "fail" | "manual_review"
+export type SixDimStatus = "complete" | "partial_failed" | "failed" | "skipped"
+
+export interface SixDimGateMetadata {
+  status?: SixDimStatus
+  coreFailed?: boolean
+}
 
 export interface DeepChapterDecisionGate {
   status: "pending" | "passed" | "failed"
@@ -28,6 +34,10 @@ export interface DeepChapterDecisionGates {
   anti_ai: DeepChapterDecisionGate
   quality: DeepChapterDecisionGate
   overall: DeepChapterGateVerdict
+  /** DEF-032: 6-dim 审查执行健康态，用于阻断 6-dim 全挂或核心维失败时的自动采纳。 */
+  six_dim_status?: SixDimStatus
+  /** DEF-032: 核心一致性/连续性维度（consistency/continuity）是否发生 executionFailed。 */
+  six_dim_core_failed?: boolean
 }
 
 export function createEmptyDecisionGate(): DeepChapterDecisionGate {
@@ -110,6 +120,7 @@ export function buildDecisionGates(
   manualReviewRequired = false,
   genre?: string,
   semanticReviewCompleted = true,
+  sixDimMeta?: SixDimGateMetadata,
 ): DeepChapterDecisionGates {
   const grouped: Record<DeepChapterDecisionGateKey, NovelReviewResult[]> = {
     consistency: [],
@@ -158,6 +169,35 @@ export function buildDecisionGates(
   // ISS-20260709-044: overall 经显式分支函数聚合（与改前 CORR-108 注释块逐项等价）。
   gates.overall = resolveOverallVerdict(gates, manualReviewRequired)
   if (!semanticReviewCompleted && gates.overall === "pass") gates.overall = "pending"
+  // DEF-032: 透传或从 findings 自动推导 6-dim 失败态，防止 6-dim 全挂 / 核心维执行失败被下游视为干净 pass。
+  const inferredSixDimFailed = reviewResults.some((item) => item.message.startsWith("[6-dim review unavailable:"))
+  const inferredCoreDimFailed = reviewResults.some((item) => {
+    if (item.relatedMemory !== "dimension-execution-failed") return false
+    const normalizedType = (item.type || "").trim().toLowerCase()
+    return (
+      normalizedType === "consistency"
+      || normalizedType === "continuity"
+      || resolveDecisionGateKey(item.type) === "consistency"
+    )
+  })
+  const inferredAnyDimFailed = reviewResults.some(
+    (item) => item.relatedMemory === "dimension-execution-failed",
+  )
+  const resolvedSixDimStatus: SixDimStatus | undefined =
+    sixDimMeta?.status
+    ?? (inferredSixDimFailed ? "failed" : inferredAnyDimFailed ? "partial_failed" : undefined)
+  const resolvedCoreFailed: boolean | undefined =
+    sixDimMeta?.coreFailed !== undefined
+      ? sixDimMeta.coreFailed
+      : inferredCoreDimFailed
+        ? true
+        : undefined
+  if (resolvedSixDimStatus !== undefined) {
+    gates.six_dim_status = resolvedSixDimStatus
+  }
+  if (resolvedCoreFailed === true) {
+    gates.six_dim_core_failed = true
+  }
   return gates
 }
 
@@ -282,7 +322,13 @@ export function isNonBlockingQualityUpgrade(gates: DeepChapterDecisionGates): bo
 
 export function decideDraftAdoptionGate(
   gates: DeepChapterDecisionGates,
-  evidence: { reviewed: boolean; manualReviewRequired?: boolean; partial?: boolean },
+  evidence: {
+    reviewed: boolean
+    manualReviewRequired?: boolean
+    partial?: boolean
+    sixDimStatus?: SixDimStatus
+    sixDimCoreFailed?: boolean
+  },
 ): DraftGateStatus {
   if (evidence.partial) return "partial"
   if (evidence.manualReviewRequired || gates.overall === "manual_review") return "manual_review"
@@ -297,6 +343,12 @@ export function decideDraftAdoptionGate(
     || (gates.overall === "fail" && !nonBlockingQualityUpgrade)
   ) {
     return "blocked"
+  }
+  // DEF-032: 6-dim 审查完全失败或核心一致性/连续性维度 executionFailed 时，禁止返回 "passed" 自动采纳。
+  const effectiveSixDimStatus = evidence.sixDimStatus ?? gates.six_dim_status
+  const effectiveSixDimCoreFailed = evidence.sixDimCoreFailed === true || gates.six_dim_core_failed === true
+  if (effectiveSixDimStatus === "failed" || effectiveSixDimCoreFailed) {
+    return "unassessed"
   }
   // 注：上方已阻断 anti_ai.status === "failed"，且 nonBlockingQualityUpgrade 额外要求 anti_ai.status === "passed"。
   if (

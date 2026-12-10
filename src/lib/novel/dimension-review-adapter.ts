@@ -73,6 +73,7 @@ import {
 export {
   DIM_TO_GATE_TYPE,
   DimParseError,
+  deriveDimensionStatusFromScore,
   deriveScoreVerdict,
   minimalReworkSet,
   minimalReworkSetFromDimensionIssues,
@@ -728,7 +729,14 @@ export async function runSixDimensionReview({
   const resolvedBaseLlmConfig = llmConfig ?? getWikiStorePort().getState().llmConfig
   const llmConfigResolved = resolveNovelModel(resolvedBaseLlmConfig, injectedNovelConfig, "review")
   const resolvedNovelMode = novelMode ?? getWikiStorePort().getState().novelMode
-  if (!hasUsableLlm(llmConfigResolved) || !resolvedNovelMode) return {}
+  if (!hasUsableLlm(llmConfigResolved) || !resolvedNovelMode) {
+    logger.warn("Dimension Review", "6-dimension review skipped due to unusable LLM or non-novel mode", {
+      hasUsableLlm: hasUsableLlm(llmConfigResolved),
+      novelMode: resolvedNovelMode,
+      chapterNumber,
+    })
+    return {}
+  }
 
   // ISS-20260713-002 + R2-W09: 复用调用方已传包；缺省现场构建时补全 DI 透传。
   const contextPack = injectedContextPack ?? await buildContextPack(

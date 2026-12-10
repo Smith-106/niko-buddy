@@ -136,13 +136,32 @@ describe("runDeepChapterGenerationConsensus", () => {
     await expect(runDeepChapterGenerationConsensus(input(true, ["mA", "mB"]))).rejects.toThrow("all-down")
   })
 
-  it("evaluation parse failure degrades to zero-score first-candidate win", async () => {
+  it("evaluation parse failure degrades to fallback candidate with consensusDegraded & manualReviewRequired (DEF-033)", async () => {
     streamChatMock.mockImplementation(async (_c, _m, callbacks) => {
       callbacks.onToken?.("not-json")
     })
-    const r = await runDeepChapterGenerationConsensus(input(true, ["mA", "mB"]))
-    expect(r.finalContent).toBe("draft-mA") // 全 0 平票 → 确定性取 A
+    const traces: ConsensusTrace[] = []
+    const r = await runDeepChapterGenerationConsensus(input(true, ["mA", "mB"]), {}, undefined, undefined, (t) => traces.push(t))
+    expect(r.finalContent).toBe("draft-mA") // 全失败回退确定性取 A，但显式降级 + 转人工复核
+    expect(r.manualReviewRequired).toBe(true)
+    expect(traces[0]?.consensusDegraded).toBe(true)
     void evalByTarget
+  })
+
+  it("DEF-033: 40/100 互评分折叠为 4.0（不截顶成 10），null/空串分作废", async () => {
+    const traces: ConsensusTrace[] = []
+    streamChatMock.mockImplementation(async (_c, messages, callbacks) => {
+      const prompt = JSON.stringify(messages)
+      if (prompt.includes("draft-mA")) {
+        callbacks.onToken?.('{"score": 40, "rationale": "偏弱"}')
+      } else {
+        callbacks.onToken?.('{"score": 8.5, "rationale": "更好"}')
+      }
+    })
+    const r = await runDeepChapterGenerationConsensus(input(true, ["mA", "mB"]), {}, undefined, undefined, (t) => traces.push(t))
+    expect(r.finalContent).toBe("draft-mB")
+    expect(traces[0]?.averageScores.find((s) => s.candidate === "A")?.average).toBe(4)
+    expect(traces[0]?.consensusDegraded).toBeUndefined()
   })
 })
 

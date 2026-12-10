@@ -83,11 +83,26 @@ export function uniqueNonEmpty(values: string[]): string[] {
 }
 
 /**
- * 严重度枚举校验：合法值原样返回，非法回退 "warning"。
+ * 严重度枚举校验：合法值与高危同义词（critical/blocking/blocker/fatal/p0）收敛至规范枚举，
+ * 避免 LLM 报告 critical/blocking 硬伤时被静默降级为 warning（DEF-033）；其余非法值保守回退 "warning"。
  * 含 lint 域 validateLintSeverity 同形（已合并）。
  */
 export function validateSeverity(value: unknown): "error" | "warning" | "info" {
-  if (value === "error" || value === "warning" || value === "info") return value
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase()
+    if (
+      normalized === "error"
+      || normalized === "critical"
+      || normalized === "blocking"
+      || normalized === "blocker"
+      || normalized === "fatal"
+      || normalized === "p0"
+    ) {
+      return "error"
+    }
+    if (normalized === "warning" || normalized === "warn") return "warning"
+    if (normalized === "info") return "info"
+  }
   return "warning"
 }
 

@@ -168,6 +168,39 @@ async fn rollback_table_to_version(table: &lancedb::Table, version: u64, context
     }
 }
 
+fn pending_backfill_marker_path(project_path: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(db_path(project_path)).join(".canon-backfill-pending")
+}
+
+fn write_pending_backfill_marker(marker_path: &std::path::Path) {
+    if let Some(parent) = marker_path.parent() {
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            log::error!(
+                "[canon_store] failed to create parent dir for pending backfill marker {:?}: {err}",
+                marker_path
+            );
+            return;
+        }
+    }
+    if let Err(err) = std::fs::write(marker_path, b"pending\n") {
+        log::error!(
+            "[canon_store] failed to persist pending backfill marker {:?}: {err}",
+            marker_path
+        );
+    }
+}
+
+fn clear_pending_backfill_marker(marker_path: &std::path::Path) {
+    if let Err(err) = std::fs::remove_file(marker_path) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            log::warn!(
+                "[canon_store] failed to clear pending backfill marker {:?}: {err}",
+                marker_path
+            );
+        }
+    }
+}
+
 impl CanonStore {
     /// 打开/初始化 canon 库但不自动执行 schema 迁移（供显式迁移/回滚路径与测试使用）。
     ///
@@ -262,6 +295,8 @@ impl CanonStore {
             project_path,
         )?;
         let cache_key = crate::commands::vectorstore_ann::canonical_cache_key(project_path);
+        let pending_marker = pending_backfill_marker_path(project_path);
+        let has_pending_backfill = pending_marker.exists();
         let cached = {
             let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
                 log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
@@ -270,7 +305,7 @@ impl CanonStore {
             guard.get(&cache_key)
         };
         if let Some(entry) = cached {
-            if entry.manifest.version == CURRENT_SCHEMA_VERSION {
+            if entry.manifest.version == CURRENT_SCHEMA_VERSION && !has_pending_backfill {
                 return Ok(Self {
                     db: entry.db,
                     manifest: entry.manifest,
@@ -284,6 +319,7 @@ impl CanonStore {
         }
 
         let mut store = Self::open_without_auto_migrate(project_path).await?;
+        let mut backfill_still_pending = has_pending_backfill;
         if store.manifest.version < CURRENT_SCHEMA_VERSION {
             let _guard = migrate_lock().lock().await;
             // 双检磁盘 manifest，防止并发 open 重复触发 add_columns
@@ -301,12 +337,44 @@ impl CanonStore {
             store.manifest = latest;
             if store.manifest.version < CURRENT_SCHEMA_VERSION {
                 store.migrate_up(CURRENT_SCHEMA_VERSION).await?;
-                let _ =
-                    crate::canon::backfill::backfill_and_index_post_migrate(&store.project_path)
-                        .await;
+                // DEF-034: 落盘 pending-backfill 标记，避免 backfill 失败被吞后永久失索引。
+                write_pending_backfill_marker(&pending_marker);
+                backfill_still_pending = true;
+                match crate::canon::backfill::backfill_and_index_post_migrate(&store.project_path)
+                    .await
+                {
+                    Ok(_) => {
+                        clear_pending_backfill_marker(&pending_marker);
+                        backfill_still_pending = false;
+                    }
+                    Err(err) => {
+                        log::error!(
+                            "[canon_store] post-migrate backfill_and_index_post_migrate failed; pending marker retained for next open retry: {err}"
+                        );
+                    }
+                }
+            }
+        } else if backfill_still_pending {
+            let _guard = migrate_lock().lock().await;
+            if pending_marker.exists() {
+                match crate::canon::backfill::backfill_and_index_post_migrate(&store.project_path)
+                    .await
+                {
+                    Ok(_) => {
+                        clear_pending_backfill_marker(&pending_marker);
+                        backfill_still_pending = false;
+                    }
+                    Err(err) => {
+                        log::error!(
+                            "[canon_store] pending post-migrate backfill retry failed: {err}"
+                        );
+                    }
+                }
+            } else {
+                backfill_still_pending = false;
             }
         }
-        if store.manifest.version == CURRENT_SCHEMA_VERSION {
+        if store.manifest.version == CURRENT_SCHEMA_VERSION && !backfill_still_pending {
             let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
                 log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
                 e.into_inner()

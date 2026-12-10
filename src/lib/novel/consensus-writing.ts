@@ -36,6 +36,8 @@ export interface ConsensusTrace {
   winner: string
   rationaleDigest: string
   failedSeats: string[]
+  /** DEF-033: 当全部互评席位均失败（evaluations.length === 0）时显式标记为降级回退，禁止无感知放行。 */
+  consensusDegraded?: boolean
 }
 
 export type ConsensusTraceListener = (trace: ConsensusTrace) => void
@@ -169,12 +171,25 @@ async function evaluateDraft(
   const jsonMatch = text.trim().match(/\{[\s\S]*\}/)
   if (!jsonMatch) throw new Error("互评没有返回 JSON")
   const parsed = JSON.parse(jsonMatch[0]) as { score?: unknown; rationale?: unknown }
-  const score = typeof parsed.score === "number" ? parsed.score : Number(parsed.score)
-  if (!Number.isFinite(score)) throw new Error("互评分数无效")
+  const rawScoreValue = parsed.score
+  // DEF-033: 拒绝 null/undefined/boolean/空串/负值/>100，并将 0-100 量纲正确折叠至 0-10（禁止 40/100 截顶为 10/10）。
+  const rawScore =
+    typeof rawScoreValue === "number"
+      ? rawScoreValue
+      : typeof rawScoreValue === "string" && rawScoreValue.trim() !== ""
+        ? Number(rawScoreValue.trim())
+        : Number.NaN
+  if (!Number.isFinite(rawScore) || rawScore < 0 || rawScore > 100) {
+    throw new Error(`互评分数无效：${String(rawScoreValue)}`)
+  }
+  const normalizedScore =
+    rawScore > 10.5
+      ? Math.round((rawScore / 10) * 10) / 10
+      : Math.min(10, Math.max(0, rawScore))
   return {
     voter: "",
     candidate: "",
-    score: Math.min(10, Math.max(0, score)),
+    score: normalizedScore,
     rationale: String(parsed.rationale || ""),
   }
 }
@@ -302,6 +317,14 @@ export async function runDeepChapterGenerationConsensus(
     if (valid.length > 0) evaluations = valid
   }
 
+  const consensusDegraded = evaluations.length === 0
+  if (consensusDegraded) {
+    logger.warn(
+      "Consensus Writing",
+      "All peer evaluations failed; degrading to deterministic fallback candidate and requiring manual review",
+      { eligibleCount: eligibleSeats.length, rounds },
+    )
+  }
   const outcome = pickBestDraft(candidates, evaluations)
   const winnerSeat = eligibleSeats.find((s) => s.anonymousId === outcome.winner.anonymousId)!
   onTrace?.({
@@ -309,8 +332,13 @@ export async function runDeepChapterGenerationConsensus(
     debateRounds: rounds,
     averageScores: outcome.averageScores,
     winner: outcome.winner.anonymousId,
-    rationaleDigest: outcome.rationaleDigest,
+    rationaleDigest: consensusDegraded
+      ? "共识互评全部失败（已降级回退并标记人工复核）"
+      : outcome.rationaleDigest,
     failedSeats,
+    ...(consensusDegraded ? { consensusDegraded: true } : {}),
   })
-  return winnerSeat.result
+  return consensusDegraded
+    ? { ...winnerSeat.result, manualReviewRequired: true }
+    : winnerSeat.result
 }

@@ -388,6 +388,7 @@ export async function runInitialStage4Review(
   state.reviewParseFailedFlag = state.reviewParseFailedFlag || stage4ParseFailed
   state.decisionGates = buildDecisionGates(
     state.reviewResults, state.retryCount, stage4ParseFailed ? true : undefined, ctx.effectiveGenre, stage4SemanticCompleted,
+    { status: stage4.sixDimStatus, coreFailed: stage4.sixDimCoreFailed },
   )
   assertNotAborted(signal, USER_ABORT_MESSAGE)
   callbacks.onThinking?.(formatReviewThinking(state.reviewResults))
@@ -451,7 +452,10 @@ export async function runResumedStage55Review(
       state.reviewResults = [...stage55StateDelta, ...applyChapterContractCheck(taskBrief, state.currentContent, stage55.reviewResults)]
       state.reviewParseFailedFlag = state.reviewParseFailedFlag || stage55ParseFailed
       state.manualReviewRequired = stage55ParseFailed
-      state.decisionGates = buildDecisionGates(state.reviewResults, state.retryCount, stage55ParseFailed ? true : false, ctx.effectiveGenre, stage55SemanticCompleted)
+      state.decisionGates = buildDecisionGates(
+        state.reviewResults, state.retryCount, stage55ParseFailed ? true : false, ctx.effectiveGenre, stage55SemanticCompleted,
+        { status: stage55.sixDimStatus, coreFailed: stage55.sixDimCoreFailed },
+      )
       assertNotAborted(signal, USER_ABORT_MESSAGE)
       await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_revision", {
         taskBrief,
@@ -706,7 +710,10 @@ export async function recheckAfterRevisionAndGuard(
 
   const stage5SemanticCompleted = stage5.semanticReviewCompleted === true
   state.semanticallyReviewedContent = stage5SemanticCompleted ? state.currentContent : undefined
-  state.decisionGates = buildDecisionGates(state.reviewResults, state.retryCount, undefined, ctx.effectiveGenre, stage5SemanticCompleted)
+  state.decisionGates = buildDecisionGates(
+    state.reviewResults, state.retryCount, undefined, ctx.effectiveGenre, stage5SemanticCompleted,
+    { status: stage5.sixDimStatus, coreFailed: stage5.sixDimCoreFailed },
+  )
   let verdictRolledBack = false
   if (stepMeta.revisionAdopted && state.latestStyleDrift) {
     const snap = stepMeta.revisionSnapshot
@@ -797,7 +804,10 @@ async function applyTrackBPolishCandidate(
     const stage57SemanticCompleted = stage57.semanticReviewCompleted === true
     const stage57StateDelta = recheckStateDelta ? await recheckStateDelta(polishedContent) : []
     const nextReviewResults = [...stage57StateDelta, ...applyChapterContractCheck(taskBrief, polishedContent, stage57.reviewResults)]
-    const nextDecisionGates = buildDecisionGates(nextReviewResults, state.retryCount, undefined, ctx.effectiveGenre, stage57SemanticCompleted)
+    const nextDecisionGates = buildDecisionGates(
+      nextReviewResults, state.retryCount, undefined, ctx.effectiveGenre, stage57SemanticCompleted,
+      { status: stage57.sixDimStatus, coreFailed: stage57.sixDimCoreFailed },
+    )
     const nextBlockingIssues = collectBlockingIssues(nextDecisionGates)
     if (nextBlockingIssues.length > 0) {
       rollbackPolish(`抛光引入 ${nextBlockingIssues.length} 个阻断问题`)

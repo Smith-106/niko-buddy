@@ -182,10 +182,11 @@ export function parseDimensionReviewResult(
 
   const resolved = parsed!
   const issues = Array.isArray(resolved.issues) ? resolved.issues : []
+  const score = parseStrictDimensionScore(resolved.score, jsonMatch[0])
   return {
     dimensionKey: dimension.key,
-    score: normalizeScore(resolved.score),
-    status: validateStatus(resolved.status, issues.length),
+    score,
+    status: validateStatus(resolved.status, score, issues.length),
     summary: String(resolved.summary || ""),
     thinking: formatDimensionThinking(dimension, thinking),
     issues: issues.map((item) => normalizeIssue(dimension.key, item as Record<string, unknown>)),
@@ -244,14 +245,38 @@ export function formatDimensionThinking(dimension: SixReviewDimensionDefinition,
  * when raw > 10.5 (same rule as step0 A/B calibration arm).
  */
 export function normalizeDimensionScore(value: unknown): number {
-  const raw = typeof value === "number" ? value : Number(value)
+  if (
+    value === null
+    || value === undefined
+    || typeof value === "boolean"
+    || (typeof value === "string" && value.trim() === "")
+  ) {
+    return 0
+  }
+  const raw = typeof value === "number" ? value : typeof value === "string" ? Number(value.trim()) : Number.NaN
   if (!Number.isFinite(raw)) return 0
   const score = raw > 10.5 ? raw / 10 : raw
   return Math.max(0, Math.min(10, Math.round(score * 10) / 10))
 }
 
-function normalizeScore(value: unknown): number {
-  return normalizeDimensionScore(value)
+/**
+ * DEF-033: 严格解析 LLM 输出的维度分数，拒绝 null / 空串 / 非数值 / 越界值，
+ * 抛出 DimParseError 交由上层标记 executionFailed，防止被静默转为真实 0 分。
+ */
+function parseStrictDimensionScore(value: unknown, rawText: string): number {
+  if (
+    value === null
+    || value === undefined
+    || typeof value === "boolean"
+    || (typeof value === "string" && value.trim() === "")
+  ) {
+    throw new DimParseError(rawText, `Invalid dimension score: ${JSON.stringify(value)}`)
+  }
+  const raw = typeof value === "number" ? value : typeof value === "string" ? Number(value.trim()) : Number.NaN
+  if (!Number.isFinite(raw) || raw < 0 || raw > 100) {
+    throw new DimParseError(rawText, `Dimension score out of valid [0, 100] range: ${String(value)}`)
+  }
+  return normalizeDimensionScore(raw)
 }
 
 // ── §GAP-88-02 评分↔档位一致性机械校验 ────────────────────────────────
@@ -270,6 +295,20 @@ export function deriveScoreVerdict(score: number): ScoreDerivedVerdict {
   if (score <= 6) return "warning"
   if (score < 8.5) return "warning"
   return "info"
+}
+
+/**
+ * DEF-035: 评分 → 维度档位唯一真源（对齐 validateDimensionScoreBand 全部区间，零断档）：
+ *   !finite / <=4  → "error"（硬伤）
+ *   (4, 6.5)       → "medium"（及格但平淡，落于 [4, 7]）
+ *   [6.5, 8.5)     → "low"（良级，落于 [6.5, 8.5]）
+ *   >=8.5          → "pass"（可发表，落于 [8.5, 10]）
+ */
+export function deriveDimensionStatusFromScore(score: number): DimensionReviewStatus {
+  if (!Number.isFinite(score) || score <= 4) return "error"
+  if (score < 6.5) return "medium"
+  if (score < 8.5) return "low"
+  return "pass"
 }
 
 /**
@@ -300,11 +339,14 @@ export function validateDimensionScoreBand(
   }
 }
 
-function validateStatus(value: unknown, issueCount: number): DimensionReviewStatus {
+function validateStatus(value: unknown, score: number, issueCount: number): DimensionReviewStatus {
   if (value === "error" || value === "high" || value === "medium" || value === "low" || value === "pass") {
     return value
   }
-  return issueCount === 0 ? "pass" : "medium"
+  // DEF-033: 未知 status 按 score 派生（而非盲目返回 "pass"），若含 issues 且分数落在 pass 档则保守降为 medium。
+  const derived = deriveDimensionStatusFromScore(score)
+  if (issueCount > 0 && derived === "pass") return "medium"
+  return derived
 }
 
 // ── §GAP-90-08 授权边界最小返工集（ainovel AffectedChapters 派生模式）────────

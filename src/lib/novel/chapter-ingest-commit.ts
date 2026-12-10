@@ -190,8 +190,15 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
     snapshot.validationWarnings = [...linkWarnings, ...entityWarnings, ...canonWarnings, ...truthAuthorityWarnings]
     snapshot.entityIsNew = snapshot.entityIsNew || {}
   } catch (err) {
-    logger.warn("Chapter Ingest", "Validation failed", { error: toErrorMessage(err) })
-    snapshot.validationWarnings = []
+    const detail = toErrorMessage(err)
+    logger.warn("Chapter Ingest", "Validation failed", { error: detail })
+    // DEF-034: 校验阶段抛错时严禁把 validationWarnings 清空为 [] 落盘伪造“零冲突”，显式落盘 validation_failed 告警。
+    snapshot.validationWarnings = [
+      {
+        type: "validation_failed",
+        message: `章节实体/正史校验异常（未完成冲突核验）：${detail}`,
+      },
+    ]
     snapshot.entityIsNew = {}
   }
 

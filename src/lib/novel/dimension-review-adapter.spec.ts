@@ -1215,18 +1215,78 @@ describe("six-dimension review adapter", () => {
     expect(result.summary).toBe("s")
   })
 
-  it("unknown status with zero issues resolves to pass", async () => {
-    streamChatMock.mockImplementation(async (_c: unknown, _messages: Array<{ role: string; content: unknown }>, callbacks: StreamCallbacks) => {
+  it("unknown status derives canonically from score rather than blindly resolving to pass (DEF-033)", async () => {
+    streamChatMock.mockImplementationOnce(async (_c: unknown, _messages: Array<{ role: string; content: unknown }>, callbacks: StreamCallbacks) => {
       callbacks.onToken(JSON.stringify({ score: 6, status: "unknown", issues: [] }))
       callbacks.onDone()
     })
-    const result = await reviewChapterDimension({
+    const mediumRes = await reviewChapterDimension({
       llmConfig,
       contextPack,
       chapterContent: "正文",
       dimension: SIX_REVIEW_DIMENSIONS.thrill,
     })
-    expect(result.status).toBe("pass")
+    expect(mediumRes.status).toBe("medium")
+
+    streamChatMock.mockImplementationOnce(async (_c: unknown, _messages: Array<{ role: string; content: unknown }>, callbacks: StreamCallbacks) => {
+      callbacks.onToken(JSON.stringify({ score: 9, status: "unknown", issues: [] }))
+      callbacks.onDone()
+    })
+    const passRes = await reviewChapterDimension({
+      llmConfig,
+      contextPack,
+      chapterContent: "正文",
+      dimension: SIX_REVIEW_DIMENSIONS.thrill,
+    })
+    expect(passRes.status).toBe("pass")
+
+    streamChatMock.mockImplementationOnce(async (_c: unknown, _messages: Array<{ role: string; content: unknown }>, callbacks: StreamCallbacks) => {
+      callbacks.onToken(JSON.stringify({ score: 3, status: "unknown", issues: [] }))
+      callbacks.onDone()
+    })
+    const errRes = await reviewChapterDimension({
+      llmConfig,
+      contextPack,
+      chapterContent: "正文",
+      dimension: SIX_REVIEW_DIMENSIONS.thrill,
+    })
+    expect(errRes.status).toBe("error")
+  })
+
+  it("DEF-033: null/空串/越界 score 抛 DimParseError 且 critical/blocking severity 映射为 error", async () => {
+    for (const badScore of [null, "", "N/A", -2, 150]) {
+      streamChatMock.mockImplementation(async (_c: unknown, _messages: Array<{ role: string; content: unknown }>, callbacks: StreamCallbacks) => {
+        callbacks.onToken(JSON.stringify({ score: badScore, status: "pass", issues: [] }))
+        callbacks.onDone()
+      })
+      await expect(
+        reviewChapterDimension({
+          llmConfig,
+          contextPack,
+          chapterContent: "正文",
+          dimension: SIX_REVIEW_DIMENSIONS.thrill,
+        }),
+      ).rejects.toThrow(/score|DimParseError/i)
+    }
+
+    streamChatMock.mockImplementation(async (_c: unknown, _messages: Array<{ role: string; content: unknown }>, callbacks: StreamCallbacks) => {
+      callbacks.onToken(JSON.stringify({
+        score: 3,
+        status: "error",
+        issues: [
+          { severity: "critical", type: "consistency", message: "致命矛盾" },
+          { severity: "BLOCKING", type: "continuity", message: "阻断断层" },
+        ],
+      }))
+      callbacks.onDone()
+    })
+    const criticalRes = await reviewChapterDimension({
+      llmConfig,
+      contextPack,
+      chapterContent: "正文",
+      dimension: SIX_REVIEW_DIMENSIONS.consistency,
+    })
+    expect(criticalRes.issues.map((i) => i.severity)).toEqual(["error", "error"])
   })
 
   it("builds failed-dimension results with the DimParseError message in the six-dim run", async () => {

@@ -22,6 +22,7 @@ import type {
 import type { GateRunStatus } from "@/lib/novel/governance"
 import {
   SIX_REVIEW_DIMENSION_ORDER,
+  deriveDimensionStatusFromScore,
   type DimensionReviewResult,
   type NovelReviewResult,
   type SixReviewDimensionKey,
@@ -184,16 +185,19 @@ export function mergeRecordedDimensionResults(
     const score = scores[key]
     if (score === undefined) continue
     const prev = merged[key]
+    // DEF-035: 创建与更新双路径统一复用 dimension-result-scoring 真源档位映射，消除 8.0→pass / 3.0→high 漂移与陈旧 status。
+    const derivedStatus = deriveDimensionStatusFromScore(score)
     const entry: DimensionReviewResult = prev
       ? {
           ...prev,
           score,
+          status: derivedStatus,
           ...(summary ? { summary } : {}),
         }
       : {
           dimensionKey: key,
           score,
-          status: score >= 8 ? "pass" : score >= 6 ? "medium" : "high",
+          status: derivedStatus,
           summary: summary ?? "",
           thinking: "",
           issues: [],

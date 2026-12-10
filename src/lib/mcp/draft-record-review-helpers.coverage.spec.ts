@@ -77,19 +77,22 @@ describe("draft-record-review-helpers branch coverage", () => {
     expect(warned.verdict).toBe("warning")
     expect(warned.repair_suggestions).toEqual(["压缩结尾独白"])
 
-    const [d0, d1, d2] = SIX_REVIEW_DIMENSION_ORDER
+    const [d0, d1, d2, d3] = SIX_REVIEW_DIMENSION_ORDER
     const first = mergeRecordedDimensionResults(
       undefined,
-      { [d0!]: 8.5, [d1!]: 6.5, [d2!]: 4 },
+      { [d0!]: 8.5, [d1!]: 8.0, [d2!]: 6.0, [d3!]: 4 },
       null,
     )
     expect(first[d0!]?.status).toBe("pass")
-    expect(first[d1!]?.status).toBe("medium")
-    expect(first[d2!]?.status).toBe("high")
+    expect(first[d1!]?.status).toBe("low")
+    expect(first[d2!]?.status).toBe("medium")
+    expect(first[d3!]?.status).toBe("error")
 
-    const updated = mergeRecordedDimensionResults(first, { [d0!]: 9 }, "复检通过")
-    expect(updated[d0!]?.score).toBe(9)
-    expect(updated[d0!]?.summary).toBe("复检通过")
+    // DEF-035: 更新已有维度分数时 status 必须同步重新派生（不再沿用旧 pass 状态）。
+    const updated = mergeRecordedDimensionResults(first, { [d0!]: 3.0 }, "复检发现硬伤")
+    expect(updated[d0!]?.score).toBe(3)
+    expect(updated[d0!]?.status).toBe("error")
+    expect(updated[d0!]?.summary).toBe("复检发现硬伤")
   })
 
   it("parses valid scores/meta and rejects invalid dimension key, blockingIssues, and callerProfile", () => {

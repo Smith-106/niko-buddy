@@ -9,7 +9,7 @@ import type { CanonDualWriteDeps } from "./canon-dual-write"
 import type { RawCanonEdge } from "./canon-graph-client"
 
 export interface ValidationWarning {
-  type: "entity_new" | "canon_conflict" | "truth_authority_conflict"
+  type: "entity_new" | "canon_conflict" | "truth_authority_conflict" | "validation_failed"
   message: string
 }
 

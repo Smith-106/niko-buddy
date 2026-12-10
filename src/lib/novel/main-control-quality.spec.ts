@@ -114,6 +114,33 @@ describe("createMainControlQualityDeps scoreChapter 真实六维过滤", () => {
     const deps = createMainControlQualityDeps({ projectPath: "/proj", llmConfig: LLM })
     await expect(deps.scoreChapter("正文")).resolves.toEqual({ consistency: 9 })
   })
+
+  it("DEF-016: executionFailed=true 不得按真实 0 分计入，且核心维度失败或覆盖不足时 fail-closed 报错", async () => {
+    // 非核心维度单维 executionFailed（5/6 有效）→ 剔除失败维，绝不混入 score: 0
+    runSixDimensionReview.mockResolvedValueOnce({
+      thrill: { score: 8, status: "low", summary: "", issues: [] },
+      consistency: { score: 8.5, status: "pass", summary: "", issues: [] },
+      pacing: { score: 7.5, status: "low", summary: "", issues: [] },
+      character: { score: 8, status: "low", summary: "", issues: [] },
+      continuity: { score: 8.5, status: "pass", summary: "", issues: [] },
+      pull: { score: 0, status: "error", executionFailed: true, summary: "timeout", issues: [] },
+    })
+    const deps = createMainControlQualityDeps({ projectPath: "/proj", llmConfig: LLM })
+    const partial = await deps.scoreChapter("正文")
+    expect(partial).not.toHaveProperty("pull")
+    expect(Object.keys(partial)).toHaveLength(5)
+
+    // 核心维度 consistency executionFailed → fail-closed 报错
+    runSixDimensionReview.mockResolvedValueOnce({
+      thrill: { score: 9, status: "pass", summary: "", issues: [] },
+      consistency: { score: 0, status: "error", executionFailed: true, summary: "timeout", issues: [] },
+      pacing: { score: 9, status: "pass", summary: "", issues: [] },
+      character: { score: 9, status: "pass", summary: "", issues: [] },
+      continuity: { score: 9, status: "pass", summary: "", issues: [] },
+      pull: { score: 9, status: "pass", summary: "", issues: [] },
+    })
+    await expect(deps.scoreChapter("正文")).rejects.toThrow(/核心维度失败或覆盖不足/)
+  })
 })
 
 describe("createMainControlQualityDeps scoreChapter contextPack 逐维路径", () => {
@@ -173,6 +200,21 @@ describe("createMainControlQualityDeps scoreChapter contextPack 逐维路径", (
     reviewChapterDimension.mockResolvedValue({ score: Number.POSITIVE_INFINITY })
     const deps = createMainControlQualityDeps({ projectPath: "/proj", llmConfig: LLM, contextPack: PACK })
     await expect(deps.scoreChapter("正文")).rejects.toThrow(/六维评分无结果/)
+  })
+
+  it("DEF-016: 5/6 维度失败仅剩 1 维高分，或核心维度 consistency/continuity 失败时拒绝返回伪高分", async () => {
+    reviewChapterDimension.mockImplementation(async ({ dimension }: { dimension: { key: string } }) => {
+      if (dimension.key === "thrill") return { score: 9 }
+      throw new Error(`${dimension.key} failed`)
+    })
+    const deps = createMainControlQualityDeps({ projectPath: "/proj", llmConfig: LLM, contextPack: PACK })
+    await expect(deps.scoreChapter("正文")).rejects.toThrow(/核心维度失败或覆盖不足/)
+
+    reviewChapterDimension.mockImplementation(async ({ dimension }: { dimension: { key: string } }) => {
+      if (dimension.key === "continuity") return { score: 0, executionFailed: true }
+      return { score: 9 }
+    })
+    await expect(deps.scoreChapter("正文")).rejects.toThrow(/核心维度失败或覆盖不足/)
   })
 })
 

@@ -324,6 +324,7 @@ async function evaluateStage76PostReview(params: RunStage76Params): Promise<Stag
     undefined,
     effectiveGenre,
     postSemanticCompleted,
+    { status: postStage.sixDimStatus, coreFailed: postStage.sixDimCoreFailed },
   )
   const postBlockingIssues = collectBlockingIssues(postDecisionGates)
   // R2-REV-001：collectBlockingIssues 强制执行 Consistency(P0) > Anti-AI(P1) > Quality(P2)

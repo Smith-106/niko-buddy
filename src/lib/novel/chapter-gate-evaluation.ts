@@ -178,7 +178,14 @@ export async function evaluateChapterGates(
 
   const semanticReviewCompleted = stage.semanticReviewCompleted === true
   const reviewResults = applyChapterContractCheck(taskBrief, input.chapterContent, stage.reviewResults)
-  const decisionGates = buildDecisionGates(reviewResults, retryCount, undefined, effectiveGenre, semanticReviewCompleted)
+  const decisionGates = buildDecisionGates(
+    reviewResults,
+    retryCount,
+    undefined,
+    effectiveGenre,
+    semanticReviewCompleted,
+    { status: stage.sixDimStatus, coreFailed: stage.sixDimCoreFailed },
+  )
 
   const passed = decisionGates.consistency.status !== "failed" && decisionGates.anti_ai.status !== "failed"
   return finishGateEvalHit(startedAt, passed, `第${chapterNumber}章三门评估`, {

@@ -543,4 +543,19 @@ describe("commitIngestSnapshot — facts-store 段", () => {
     expect(ch13[0]!.id).not.toBe("fact-1")
     expect(runCanonDualWriteHook).toHaveBeenCalled()
   })
+
+  it("DEF-034: 实体/正史校验抛错时在落盘快照中持久化 validation_failed 告警（不清空为 []）", async () => {
+    validationMocks.validateCanonConflicts.mockRejectedValueOnce(new Error("canon db offline"))
+    const snapshot = mkSnapshot({ newCanonFacts: [] })
+    const { params } = mkParams(snapshot)
+    const result = await commitIngestSnapshot(params)
+    expect(result.status).toBe("committed")
+    if (result.status !== "committed") throw new Error("expected committed result")
+    expect(result.snapshot.validationWarnings).toEqual([
+      expect.objectContaining({
+        type: "validation_failed",
+        message: expect.stringContaining("canon db offline"),
+      }),
+    ])
+  })
 })

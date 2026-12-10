@@ -42,9 +42,13 @@ import { stripCodeFence } from "./chapter-typography"
 /** 去掉模型偶尔包上的 ``` 代码围栏（真源在 chapter-typography，此处再导出保持既有引用面）。 */
 export { stripCodeFence }
 
+const CORE_SCORE_DIMENSIONS = new Set(["consistency", "continuity"])
+
 /**
  * 真实六维评分：走既有 `runSixDimensionReview`（每维一个 LLM 调用 + 上下文包）。
- * 无可用户模型或非小说模式时该函数返回空对象——此时如实报错，不静默造分。
+ * 无可用模型或非小说模式时该函数返回空对象——此时如实报错，不静默造分。
+ * DEF-016: 严禁把 `executionFailed: true` 的占位 0 分当作真实评分，
+ * 核心维度执行失败或有效覆盖不足时 fail-closed 报错，防止触发伪 0 分重写风暴或 1/6 伪高分放行。
  */
 async function realSixDimScore(options: MainControlQualityOptions, content: string): Promise<Record<string, number>> {
   const results = await runSixDimensionReview({
@@ -55,11 +59,28 @@ async function realSixDimScore(options: MainControlQualityOptions, content: stri
     signal: options.signal,
   })
   const dims: Record<string, number> = {}
+  const failedDimensions: string[] = []
   for (const [key, result] of Object.entries(results)) {
-    if (result && Number.isFinite(result.score)) dims[key] = result.score
+    if (!result) continue
+    if (result.executionFailed === true) {
+      failedDimensions.push(key)
+      continue
+    }
+    if (Number.isFinite(result.score)) dims[key] = result.score
   }
   if (Object.keys(dims).length === 0) {
-    throw new Error("六维评分无结果：请检查模型可用性与小说模式是否开启")
+    const suffix = failedDimensions.length > 0 ? `（执行失败维度：${failedDimensions.join("、")}）` : ""
+    throw new Error(`六维评分无结果：请检查模型可用性与小说模式是否开启${suffix}`)
+  }
+  const coreFailed = failedDimensions.filter((key) => CORE_SCORE_DIMENSIONS.has(key))
+  const attemptedCount = Object.keys(dims).length + failedDimensions.length
+  if (
+    coreFailed.length > 0
+    || (failedDimensions.length > 0 && Object.keys(dims).length < Math.ceil((attemptedCount * 2) / 3))
+  ) {
+    throw new Error(
+      `六维评分不完整（核心维度失败或覆盖不足 ${Object.keys(dims).length}/${attemptedCount}，失败维度：${failedDimensions.join("、")}）`,
+    )
   }
   return dims
 }
@@ -104,7 +125,7 @@ async function scoreWithContextPack(
   const dimensions = Object.values(SIX_REVIEW_DIMENSIONS)
   // 限流 2 并发：每维是一次两阶段真实评审，六维齐发会打满网关连接
   // （实测触发「超过 20 秒无响应」的假超时）。
-  const outcomes: PromiseSettledResult<{ score: number }>[] = new Array(dimensions.length)
+  const outcomes: PromiseSettledResult<{ score: number; executionFailed?: boolean }>[] = new Array(dimensions.length)
   let cursor = 0
   const worker = async () => {
     while (cursor < dimensions.length) {
@@ -125,17 +146,37 @@ async function scoreWithContextPack(
   }
   await Promise.all([worker(), worker()])
   const dims: Record<string, number> = {}
+  const failedKeys: string[] = []
   const failures: string[] = []
   outcomes.forEach((outcome, index) => {
     const key = dimensions[index].key
-    if (outcome.status === "fulfilled" && Number.isFinite(outcome.value.score)) {
+    if (
+      outcome.status === "fulfilled"
+      && outcome.value
+      && outcome.value.executionFailed !== true
+      && Number.isFinite(outcome.value.score)
+    ) {
       dims[key] = outcome.value.score
     } else {
-      failures.push(outcome.status === "rejected" ? `${key}: ${String(outcome.reason)}` : `${key}: 无分数`)
+      failedKeys.push(key)
+      failures.push(
+        outcome.status === "rejected"
+          ? `${key}: ${String(outcome.reason)}`
+          : outcome.value?.executionFailed === true
+            ? `${key}: 执行失败`
+            : `${key}: 无分数`,
+      )
     }
   })
   if (Object.keys(dims).length === 0) {
     throw new Error(`六维评分无结果：${failures.slice(0, 2).join("；") || "所有维度均无分数"}`)
+  }
+  const coreFailed = failedKeys.filter((key) => CORE_SCORE_DIMENSIONS.has(key))
+  const minCoverage = Math.ceil((dimensions.length * 2) / 3)
+  if (coreFailed.length > 0 || Object.keys(dims).length < minCoverage) {
+    throw new Error(
+      `六维评分不完整（核心维度失败或覆盖不足 ${Object.keys(dims).length}/${dimensions.length}）：${failures.slice(0, 3).join("；")}`,
+    )
   }
   return dims
 }

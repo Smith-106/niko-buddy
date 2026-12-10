@@ -97,7 +97,12 @@ export function normalizeValidationWarnings(value: unknown): ValidationWarning[]
     const rawType = (item as { type?: unknown }).type
     const message = normalizeSnapshotText((item as { message?: unknown }).message).trim()
     if (!message) return []
-    if (rawType === "entity_new" || rawType === "canon_conflict") {
+    if (
+      rawType === "entity_new"
+      || rawType === "canon_conflict"
+      || rawType === "truth_authority_conflict"
+      || rawType === "validation_failed"
+    ) {
       return [{ type: rawType as ValidationWarning["type"], message }]
     }
     return []

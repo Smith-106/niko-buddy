@@ -540,7 +540,16 @@ export async function prepareInteractiveChapterSnapshot(
     ]
     validationClone.validationWarnings = validationWarnings
   } catch (err) {
-    warnings.push(`实体与正史只读预检部分降级：${toErrorMessage(err)}`)
+    const detail = toErrorMessage(err)
+    warnings.push(`实体与正史只读预检部分降级：${detail}`)
+    // DEF-034: 同步保留显式 validation_failed 告警，避免预检失败被呈现为零冲突。
+    validationWarnings = [
+      {
+        type: "validation_failed",
+        message: `实体与正史只读预检异常（未完成冲突核验）：${detail}`,
+      },
+    ]
+    validationClone.validationWarnings = validationWarnings
   }
 
   const preview = buildSnapshotMemorySyncPreview(validationClone)

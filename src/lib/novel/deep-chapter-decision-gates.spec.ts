@@ -225,5 +225,30 @@ describe("N-4 decideDraftAdoptionGate 真值矩阵与 Quality upgradedToFail 死
       overall: "pending",
     }
     expect(decideDraftAdoptionGate(forgedOverallPending, { reviewed: true })).toBe("unassessed")
+
+    // DEF-032: 6-dim 审查完全失败或核心维度 executionFailed 时禁止自动采纳放行（不得返回 passed）
+    const sixDimFailedGates = buildDecisionGates(
+      [{ severity: "info", type: "quality", message: "[6-dim review unavailable: timeout]", evidence: "", relatedMemory: "", suggestion: "" }],
+      0,
+    )
+    expect(sixDimFailedGates.six_dim_status).toBe("failed")
+    expect(decideDraftAdoptionGate(sixDimFailedGates, { reviewed: true })).toBe("unassessed")
+
+    const coreDimFailedGates = buildDecisionGates(
+      [{ severity: "warning", type: "continuity", message: "[6-dim 执行失败·非阻断] 连续性超时", evidence: "", relatedMemory: "dimension-execution-failed", suggestion: "" }],
+      0,
+    )
+    expect(coreDimFailedGates.six_dim_status).toBe("partial_failed")
+    expect(coreDimFailedGates.six_dim_core_failed).toBe(true)
+    expect(decideDraftAdoptionGate(coreDimFailedGates, { reviewed: true })).toBe("unassessed")
+
+    // 非核心维度单维 executionFailed（如 pacing）仍可由 buildDecisionGates 记 partial_failed 但不误锁核心 passed
+    const nonCorePartialGates = buildDecisionGates(
+      [{ severity: "warning", type: "pacing", message: "[6-dim 执行失败·非阻断] 节奏超时", evidence: "", relatedMemory: "dimension-execution-failed", suggestion: "" }],
+      0,
+    )
+    expect(nonCorePartialGates.six_dim_status).toBe("partial_failed")
+    expect(nonCorePartialGates.six_dim_core_failed).toBeUndefined()
+    expect(decideDraftAdoptionGate(nonCorePartialGates, { reviewed: true })).toBe("passed")
   })
 })

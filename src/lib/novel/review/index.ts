@@ -7,7 +7,7 @@
  */
 
 export type { ContinuityOverrideReasonCode } from "../deterministic-continuity-engine"
-export { SIX_REVIEW_DIMENSIONS, SIX_REVIEW_DIMENSION_ORDER, buildDimensionReviewPrompt, summarizeScoringModels, minimalReworkSet, minimalReworkSetFromDimensionIssues } from "../dimension-review-adapter"
+export { SIX_REVIEW_DIMENSIONS, SIX_REVIEW_DIMENSION_ORDER, buildDimensionReviewPrompt, deriveDimensionStatusFromScore, summarizeScoringModels, minimalReworkSet, minimalReworkSetFromDimensionIssues } from "../dimension-review-adapter"
 export type { DimensionReviewResult, ScoringModelSummary, SixReviewDimensionKey, MinimalReworkIssue } from "../dimension-review-adapter"
 export { deleteGenerationHistoryEntry, listGenerationHistory, saveGenerationHistoryEntry } from "../generation-history"
 export type { GenerationHistoryEntry } from "../generation-history"

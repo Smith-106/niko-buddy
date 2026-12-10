@@ -18,6 +18,7 @@ import { loadAcceptedTrainingRulePackFromProposals } from "./accept-draft-with-i
 import { buildWorldConstraintPack } from "./world-constraint-gate"
 import { runContinuityMechanicalPreflight, isReviewParseError, type NovelReviewResult } from "./review-adapter"
 import { dimensionResultsToReviewResults, type SixReviewDimensionKey, type DimensionReviewResult } from "./dimension-review-adapter"
+import type { SixDimStatus } from "./deep-chapter-decision-gates"
 import { recordAntiAiShadowTelemetry } from "./anti-ai-shadow-telemetry"
 import { runFactCheckMechanicalPreflight } from "./fact-check-preflight"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -118,6 +119,10 @@ export async function runFullReviewWithSixDim(
   reviewParseFailed?: boolean
   /** A01: 仅当语义审查在输入内容上实际跑过回调标记时为 true。 */
   semanticReviewCompleted?: boolean
+  /** DEF-032: 6-dim 审查执行健康态（complete / partial_failed / failed / skipped）。 */
+  sixDimStatus?: SixDimStatus
+  /** DEF-032: 核心一致性/连续性维度（consistency/continuity）是否发生执行失败。 */
+  sixDimCoreFailed?: boolean
 }> {
   // (a) reviewChapter — signal-aware ternary (both branches must stay or
   // non-signal callers break). Matches the original stage-4 call shape.
@@ -146,6 +151,8 @@ export async function runFullReviewWithSixDim(
       reviewResults: priorMechanicalResults,
       dimensionResults: {},
       semanticReviewCompleted: false,
+      sixDimStatus: "skipped",
+      sixDimCoreFailed: false,
     }
   }
   const sixDimP: Promise<SixDimOutcome> = runSixDim
@@ -245,6 +252,8 @@ export async function runFullReviewWithSixDim(
         dimensionResults: {},
         reviewParseFailed: true,
         semanticReviewCompleted: false,
+        sixDimStatus: "skipped",
+        sixDimCoreFailed: false,
       }
     }
     throw err
@@ -254,9 +263,11 @@ export async function runFullReviewWithSixDim(
   // (c)+(d) F-003 6-dim block: non-blocking. A 6-dim failure must not break
   // the main review flow.
   let dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {}
+  let sixDimStatus: SixDimStatus = "skipped"
+  let sixDimCoreFailed = false
   const sixDimOutcome = await sixDimP
   // ISS-20260709-049: 穷尽处理三分支（success/failure/skipped），default 编译期兜底。
-  // 行为等价：failure 记 info gap（非阻塞）、success 合并举证、skipped 空合并。
+  // DEF-032: 显式追踪 sixDimStatus 与 sixDimCoreFailed，避免 6-dim 全挂或核心维失败被下游自动采纳。
   switch (sixDimOutcome.kind) {
     case "failure": {
       // CORR-109 (IC-02 contract): record the gap. The prior catch only logged
@@ -265,6 +276,7 @@ export async function runFullReviewWithSixDim(
       // F-003/ARCH-001 "6-dim orphan" silently recurred). Push an info-severity
       // NovelReviewResult so status.json / ContextGap consumers can see the 6-dim
       // review was skipped, not clean. Non-blocking preserved (info, not error).
+      sixDimStatus = "failed"
       const sixDimErr = sixDimOutcome.error
       const errMsg = toErrorMessage(sixDimErr)
       // F-16 (CWE-532): message-only to avoid leaking provider request details.
@@ -284,7 +296,19 @@ export async function runFullReviewWithSixDim(
     }
     case "success": {
       dimensionResults = sixDimOutcome.results
-      if (Object.keys(dimensionResults).length > 0) {
+      const entries = Object.entries(dimensionResults).filter(
+        (entry): entry is [SixReviewDimensionKey, DimensionReviewResult] => Boolean(entry[1]),
+      )
+      if (entries.length > 0) {
+        const failedEntries = entries.filter(([, result]) => result.executionFailed === true)
+        sixDimCoreFailed = failedEntries.some(([key]) => key === "consistency" || key === "continuity")
+        if (failedEntries.length === entries.length) {
+          sixDimStatus = "failed"
+        } else if (failedEntries.length > 0) {
+          sixDimStatus = "partial_failed"
+        } else {
+          sixDimStatus = "complete"
+        }
         // §GAP-88-03 (ainovel 强制举证硬门激活): 传入 content 作 chapterBody，
         // 使 dimensionResultsToReviewResults 内的举证机械校验真正生效——无
         // chapterBody 时 verifyEvidenceCitations 全跳过，硬门形同虚设。
@@ -292,11 +316,17 @@ export async function runFullReviewWithSixDim(
           ...reviewResults,
           ...dimensionResultsToReviewResults(dimensionResults, content),
         ]
+      } else {
+        sixDimStatus = "skipped"
+        logger.warn("Deep Chapter", "6-dimension review returned empty results (skipped or config drift)", {
+          chapterNumber,
+        })
       }
       break
     }
     case "skipped": {
       // runSixDimensionReview 缺失（测试注入/降级路径）：空合并，保持既有语义。
+      sixDimStatus = "skipped"
       break
     }
     default: {
@@ -328,5 +358,5 @@ export async function runFullReviewWithSixDim(
   void recordAntiAiShadowTelemetry(content, chapterNumber).catch((err) => {
     logger.warn("Deep Chapter", "recordAntiAiShadowTelemetry failed (non-fatal)", { error: toErrorMessage(err) })
   })
-  return { reviewResults, dimensionResults, semanticReviewCompleted }
+  return { reviewResults, dimensionResults, semanticReviewCompleted, sixDimStatus, sixDimCoreFailed }
 }
