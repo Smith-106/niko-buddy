@@ -37,8 +37,7 @@ use crate::canon::types::{
     CANON_TABLE_EPISODES,
 };
 use crate::commands::vectorstore_ann::{
-    detect_vector_column_spec, ensure_ivf_pq_index, get_or_connect_db, invalidate_db_conn,
-    l2_normalize,
+    detect_vector_column_spec, ensure_ivf_pq_index, get_or_connect_db, l2_normalize,
 };
 
 /// Canon 实体向量表名（Float16 + Cosine + IvfPq）。
@@ -426,7 +425,8 @@ fn canon_vectors_batch(rows: &[CanonVectorRow], dim: i32) -> Result<RecordBatch,
         valid_at.push(row.valid_at);
         invalid_at.push(row.invalid_at);
         archived.push(Some(row.archived));
-        let norm = l2_normalize(&row.vector);
+        let norm = l2_normalize(&row.vector)
+            .map_err(|e| format!("Canon vector '{}' is invalid: {e}", row.entity_id))?;
         flat_f16.extend(norm.into_iter().map(f16::from_f32));
     }
 
@@ -454,22 +454,22 @@ fn canon_vectors_batch(rows: &[CanonVectorRow], dim: i32) -> Result<RecordBatch,
     .map_err(|e| format!("Canon vectors batch error: {e}"))
 }
 
-async fn recreate_canon_vectors_table(
+async fn create_canon_vectors_table(
     db: &Connection,
-    project_path: &str,
-    exists: bool,
     batches: Vec<RecordBatch>,
 ) -> Result<Table, String> {
-    if exists {
-        db.drop_table(CANON_TABLE_VECTORS, &[])
-            .await
-            .map_err(|e| format!("Drop {CANON_TABLE_VECTORS}: {e}"))?;
-        invalidate_db_conn(project_path).await;
-    }
     db.create_table(CANON_TABLE_VECTORS, batches)
         .execute()
         .await
         .map_err(|e| format!("Create {CANON_TABLE_VECTORS}: {e}"))
+}
+
+fn canon_distance_to_score(raw_dist: f32) -> Option<f64> {
+    if !raw_dist.is_finite() {
+        return None;
+    }
+    let score = 1.0 / (1.0 + (raw_dist.max(0.0) as f64));
+    score.is_finite().then_some(score)
 }
 
 pub(crate) fn is_valid_canon_embedding(vec: &[f32]) -> bool {
@@ -766,17 +766,19 @@ pub async fn upsert_canon_vectors(
                 .map_err(|e| format!("Add {CANON_TABLE_VECTORS}: {e}"))?;
             tbl
         } else {
-            recreate_canon_vectors_table(&db, project_path, true, batches).await?
+            return Err(format!(
+                "Canon vector table '{CANON_TABLE_VECTORS}' schema mismatch (existing: {spec:?}, incoming: Float16[{dim}]); refusing destructive drop during incremental upsert — run a full vector rebuild"
+            ));
         }
     } else {
-        recreate_canon_vectors_table(&db, project_path, false, batches).await?
+        create_canon_vectors_table(&db, batches).await?
     };
 
     let _ = ensure_ivf_pq_index(&table).await?;
     Ok(rows.len())
 }
 
-/// 从 `canon_vectors` 召回实体语义候选（缺失或维度不匹配时优雅返回空列表）。
+/// 从 `canon_vectors` 召回实体语义候选（表缺失时返回空列表；维度不匹配或损坏向量列时 fail-closed 返回 Err 以触发降级并阻止缓存投毒）。
 pub(crate) async fn recall_canon_vectors(
     project_path: &str,
     query_embedding: &[f32],
@@ -792,6 +794,7 @@ pub(crate) async fn recall_canon_vectors(
             return Ok(Vec::new());
         }
     }
+    let normalized = l2_normalize(query_embedding)?;
 
     let db = get_or_connect_db(project_path).await?;
     let tables = db
@@ -810,7 +813,17 @@ pub(crate) async fn recall_canon_vectors(
         .map_err(|e| format!("Open {CANON_TABLE_VECTORS}: {e}"))?;
     match detect_vector_column_spec(&table).await? {
         Some((_, table_dim)) if table_dim == query_embedding.len() as i32 => {}
-        _ => return Ok(Vec::new()),
+        Some((dtype, table_dim)) => {
+            return Err(format!(
+                "Canon query embedding dim {} does not match {CANON_TABLE_VECTORS} schema ({dtype:?}[{table_dim}])",
+                query_embedding.len()
+            ));
+        }
+        None => {
+            return Err(format!(
+                "{CANON_TABLE_VECTORS} is missing a valid FixedSizeList vector column"
+            ));
+        }
     }
 
     let mut clauses = vec!["(archived = false OR archived IS NULL)".to_string()];
@@ -825,7 +838,6 @@ pub(crate) async fn recall_canon_vectors(
         limit
     };
 
-    let normalized = l2_normalize(query_embedding);
     let batches: Vec<RecordBatch> = table
         .vector_search(normalized)
         .map_err(|e| format!("Canon vector search init: {e}"))?
@@ -867,8 +879,22 @@ pub(crate) async fn recall_canon_vectors(
                     continue;
                 }
             }
-            let distance = distances.value(i).max(0.0) as f64;
-            let raw_score = 1.0 / (1.0 + distance);
+            if distances.is_null(i) {
+                log::warn!(
+                    "[canon_vectors] skipping entity '{}' with NULL _distance",
+                    entity_ids.value(i)
+                );
+                continue;
+            }
+            let raw_dist = distances.value(i);
+            let Some(raw_score) = canon_distance_to_score(raw_dist) else {
+                log::warn!(
+                    "[canon_vectors] skipping entity '{}' with non-finite _distance ({})",
+                    entity_ids.value(i),
+                    raw_dist
+                );
+                continue;
+            };
             let ref_chapter = valid_at
                 .filter(|col| !col.is_null(i))
                 .map(|col| col.value(i))
@@ -897,6 +923,7 @@ mod tests {
     use crate::canon::search::{CanonFtsTable, CanonSearch};
     use crate::canon::store_state::{edge_fts_text, entity_fts_text, episode_fts_text};
     use crate::canon::types::{EdgeKind, CURRENT_SCHEMA_VERSION};
+    use crate::commands::vectorstore_ann::invalidate_db_conn;
     use arrow_schema::DataType;
     use lancedb::index::IndexType;
     use std::path::PathBuf;

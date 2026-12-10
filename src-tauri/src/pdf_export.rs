@@ -133,8 +133,8 @@ pub(crate) fn has_illegal_colon(path_str: &str) -> bool {
     false
 }
 
-fn is_symlink_or_reparse_point(path: &Path) -> bool {
-    crate::agent_gate_policy::is_symlink_or_reparse_point(path)
+fn check_symlink_or_reparse_point(path: &Path) -> Result<bool, String> {
+    crate::agent_gate_policy::check_symlink_or_reparse_point(path)
 }
 
 fn is_macos_system_symlink(path: &Path) -> bool {
@@ -154,7 +154,7 @@ pub(crate) fn assert_no_symlink_in_path(path: &Path) -> Result<(), String> {
         if ancestor.as_os_str().is_empty() || ancestor.file_name().is_none() {
             break;
         }
-        if !is_macos_system_symlink(ancestor) && is_symlink_or_reparse_point(ancestor) {
+        if !is_macos_system_symlink(ancestor) && check_symlink_or_reparse_point(ancestor)? {
             return Err(format!(
                 "export path '{}' traverses symlink or reparse point '{}'",
                 path.display(),
@@ -165,22 +165,41 @@ pub(crate) fn assert_no_symlink_in_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn canonicalize_existing_prefix(path: &Path) -> Option<PathBuf> {
+pub(crate) fn canonicalize_existing_prefix(path: &Path) -> Result<Option<PathBuf>, String> {
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     let mut cur = path;
     loop {
-        if cur.exists() {
-            let mut base = std::fs::canonicalize(cur).ok()?;
-            for part in tail.into_iter().rev() {
-                base.push(part);
+        match cur.try_exists() {
+            Ok(true) => {
+                let mut base = std::fs::canonicalize(cur).map_err(|e| {
+                    format!(
+                        "failed to canonicalize existing prefix '{}': {e}",
+                        cur.display()
+                    )
+                })?;
+                for part in tail.into_iter().rev() {
+                    base.push(part);
+                }
+                return Ok(Some(base));
             }
-            return Some(base);
+            Ok(false) => {}
+            Err(e) => {
+                return Err(format!(
+                    "failed to inspect path prefix '{}': {e}",
+                    cur.display()
+                ));
+            }
         }
-        let name = cur.file_name()?.to_os_string();
-        tail.push(name);
-        cur = cur.parent()?;
+        let Some(name) = cur.file_name() else {
+            return Ok(None);
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            return Ok(None);
+        };
+        cur = parent;
         if cur.as_os_str().is_empty() {
-            return None;
+            return Ok(None);
         }
     }
 }
@@ -207,14 +226,55 @@ fn check_segments_outside_data_sections(
     Ok(())
 }
 
-fn is_project_root_dir(dir: &Path) -> bool {
+fn is_project_root_dir(dir: &Path) -> Result<bool, String> {
     let probe = if dir.as_os_str().is_empty() {
         Path::new(".")
     } else {
         dir
     };
     let novel_dir = probe.join(".novel");
-    novel_dir.is_dir() || novel_dir.join("status.json").is_file()
+    match std::fs::symlink_metadata(&novel_dir) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "refusing to trust symlinked project marker '{}'",
+                    novel_dir.display()
+                ));
+            }
+            if meta.is_dir() {
+                return Ok(true);
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "failed to inspect project marker '{}': {e}",
+                novel_dir.display()
+            ));
+        }
+    }
+    let status_file = novel_dir.join("status.json");
+    match std::fs::symlink_metadata(&status_file) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "refusing to trust symlinked project marker '{}'",
+                    status_file.display()
+                ));
+            }
+            Ok(meta.is_file())
+        }
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                || e.kind() == std::io::ErrorKind::NotADirectory =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(format!(
+            "failed to inspect project marker '{}': {e}",
+            status_file.display()
+        )),
+    }
 }
 
 fn check_standalone_path_components(path: &Path, scope_desc: &str) -> Result<(), String> {
@@ -237,7 +297,7 @@ fn check_standalone_path_components(path: &Path, scope_desc: &str) -> Result<(),
                         "target '{scope_desc}' is inside data section '{cleaned}'"
                     ));
                 }
-                if PROJECT_DATA_SEGMENTS.contains(&cleaned) && is_project_root_dir(&prefix) {
+                if PROJECT_DATA_SEGMENTS.contains(&cleaned) && is_project_root_dir(&prefix)? {
                     return Err(format!(
                         "target '{scope_desc}' is inside project data section '{cleaned}'"
                     ));
@@ -282,7 +342,7 @@ pub(crate) fn assert_standalone_export_path_safe(target: &Path) -> Result<(), St
     check_standalone_path_components(target, &raw_str)?;
     assert_no_symlink_in_path(target)?;
 
-    if let Some(canon) = canonicalize_existing_prefix(target) {
+    if let Some(canon) = canonicalize_existing_prefix(target)? {
         let canon_norm = normalized(&canon);
         let (c_raw, _) = crate::agent_gate_policy::normalized_lower_segments(
             strip_windows_verbatim_prefix(&canon_norm),
@@ -387,10 +447,19 @@ pub fn assert_export_path_outside_data_sections(
 
     assert_no_symlink_in_path(&resolved).map_err(PdfExportError::PathInsideDataSection)?;
 
-    if let (Some(canon_resolved), Ok(canon_root)) = (
-        canonicalize_existing_prefix(&resolved),
-        std::fs::canonicalize(project_root),
-    ) {
+    let canon_resolved =
+        canonicalize_existing_prefix(&resolved).map_err(PdfExportError::PathInsideDataSection)?;
+    let canon_root = match std::fs::canonicalize(project_root) {
+        Ok(p) => Some(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(PdfExportError::PathInsideDataSection(format!(
+                "failed to canonicalize project root '{}': {e}",
+                project_root.display()
+            )));
+        }
+    };
+    if let (Some(canon_resolved), Some(canon_root)) = (canon_resolved, canon_root) {
         let canon_text = normalized(&canon_resolved);
         let canon_root_text = normalized(&canon_root);
         let (c_raw, c_folded) = crate::agent_gate_policy::normalized_lower_segments(
@@ -720,7 +789,7 @@ pub fn export_pdf(request: &PdfExportRequest) -> Result<PdfExportReport, PdfExpo
     let bytes_written = {
         let _mutation = crate::commands::fs::lock_file_mutations().map_err(PdfExportError::Io)?;
         assert_export_path_outside_data_sections(&request.project_root, &target)?;
-        if is_symlink_or_reparse_point(&target) {
+        if check_symlink_or_reparse_point(&target).map_err(PdfExportError::Io)? {
             return Err(PdfExportError::PathInsideDataSection(format!(
                 "target '{}' is a symlink or reparse point",
                 target.display()
@@ -1627,5 +1696,47 @@ mod pdfexport {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn def_w2_009_canonicalize_prefix_and_is_project_root_fail_closed() {
+        let base =
+            std::env::temp_dir().join(format!("niko-def-w2-009-pdf-{}", uuid::Uuid::new_v4()));
+        let real_proj = base.join("real_proj");
+        std::fs::create_dir_all(real_proj.join(".novel")).unwrap();
+        std::fs::write(real_proj.join(".novel").join("status.json"), "{}").unwrap();
+        assert_eq!(is_project_root_dir(&real_proj).unwrap(), true);
+
+        let empty_dir = base.join("empty");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        assert_eq!(is_project_root_dir(&empty_dir).unwrap(), false);
+
+        let prefix = canonicalize_existing_prefix(&empty_dir.join("future").join("out.pdf"))
+            .expect("existing ancestor canonicalizes");
+        assert!(prefix.is_some());
+
+        #[cfg(windows)]
+        {
+            let link_proj = base.join("link_proj");
+            let outside_novel = base.join("outside_novel");
+            std::fs::create_dir_all(&link_proj).unwrap();
+            std::fs::create_dir_all(&outside_novel).unwrap();
+            std::fs::write(outside_novel.join("status.json"), "{}").unwrap();
+            let link_novel = link_proj.join(".novel");
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link_novel)
+                .arg(&outside_novel)
+                .status()
+                .expect("spawn mklink /J");
+            assert!(status.success());
+            assert!(
+                is_project_root_dir(&link_proj).is_err(),
+                "symlinked .novel must fail closed in is_project_root_dir"
+            );
+            let _ = std::fs::remove_dir(&link_novel);
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

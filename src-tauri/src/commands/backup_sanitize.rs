@@ -191,11 +191,19 @@ pub fn write_sanitized_global_entries<W: Write + std::io::Seek>(
     file_count: &mut usize,
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
+    let state_bytes_opt = match fs::read(app_state_path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(format!(
+                "读取 app-state.json 失败 ({}): {e}",
+                app_state_path.display()
+            ));
+        }
+    };
     zip.start_file("global/app-state.json", opts)
         .map_err(|e| format!("创建 app-state zip 条目失败: {e}"))?;
-    if app_state_path.exists() {
-        let state_bytes =
-            fs::read(app_state_path).map_err(|e| format!("读取 app-state.json 失败: {e}"))?;
+    if let Some(state_bytes) = state_bytes_opt {
         match serde_json::from_slice::<serde_json::Value>(&state_bytes) {
             Ok(mut state_val) => {
                 sanitize_backup_json(&mut state_val);
@@ -288,5 +296,54 @@ mod tests {
             obj.get("contact").and_then(|v| v.as_str()),
             Some("author@example.com")
         );
+    }
+
+    #[test]
+    fn def_w2_022_write_sanitized_global_entries_fails_closed_on_read_error() {
+        let base = std::env::temp_dir().join(format!("niko-def-w2-022-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let opts = SimpleFileOptions::default();
+
+        // 1) Genuinely missing app-state.json writes {} with warning
+        let missing = base.join("missing-app-state.json");
+        let mut cursor = std::io::Cursor::new(Vec::<u8>::new());
+        let mut file_count = 0usize;
+        let mut warnings = Vec::new();
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            write_sanitized_global_entries(
+                &mut zip,
+                opts,
+                &missing,
+                &serde_json::json!({"k": "v"}),
+                &mut file_count,
+                &mut warnings,
+            )
+            .expect("missing app-state should fall back to {}");
+            zip.finish().unwrap();
+        }
+        assert!(warnings.iter().any(|w| w.contains("不存在")));
+
+        // 2) Non-NotFound read error (directory at app_state_path) MUST return Err instead of writing {}
+        let unreadable_dir = base.join("dir-as-app-state.json");
+        std::fs::create_dir_all(&unreadable_dir).unwrap();
+        let mut cursor2 = std::io::Cursor::new(Vec::<u8>::new());
+        let mut file_count2 = 0usize;
+        let mut warnings2 = Vec::new();
+        {
+            let mut zip = ZipWriter::new(&mut cursor2);
+            let err = write_sanitized_global_entries(
+                &mut zip,
+                opts,
+                &unreadable_dir,
+                &serde_json::json!({}),
+                &mut file_count2,
+                &mut warnings2,
+            )
+            .expect_err("unreadable app-state must fail closed");
+            assert!(err.contains("读取 app-state.json 失败"), "got: {err}");
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

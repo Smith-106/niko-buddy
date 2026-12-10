@@ -225,14 +225,33 @@ pub(crate) async fn invalidate_db_conn(project_path: &str) {
     crate::canon::store::invalidate_canon_store_cache(project_path);
 }
 
-/// L2-normalize an embedding slice; zero-norm vectors pass through unchanged.
-pub(crate) fn l2_normalize(v: &[f32]) -> Vec<f32> {
-    let norm_sq: f64 = v.iter().map(|&x| (x as f64) * (x as f64)).sum();
-    if norm_sq <= 0.0 || !norm_sq.is_finite() {
-        return v.to_vec();
+/// L2-normalize an embedding slice; rejects empty, non-finite (`NaN`/`Inf`),
+/// and zero-norm vectors fail-closed so cosine search cannot emit `NaN` distances.
+pub(crate) fn l2_normalize(v: &[f32]) -> Result<Vec<f32>, String> {
+    if v.is_empty() {
+        return Err("Embedding vector must not be empty".to_string());
     }
-    let inv = (1.0 / norm_sq.sqrt()) as f32;
-    v.iter().map(|&x| x * inv).collect()
+    if !v.iter().all(|x| x.is_finite()) {
+        return Err("Embedding vector contains non-finite (NaN/Inf) value".to_string());
+    }
+    let norm_sq: f64 = v.iter().map(|&x| (x as f64) * (x as f64)).sum();
+    if !norm_sq.is_finite() || norm_sq <= 0.0 {
+        return Err("Embedding vector has zero or non-finite L2 norm".to_string());
+    }
+    let norm = norm_sq.sqrt();
+    if !norm.is_finite() || norm <= 0.0 {
+        return Err("Embedding vector has invalid L2 norm".to_string());
+    }
+    let inv = 1.0 / norm;
+    let mut out = Vec::with_capacity(v.len());
+    for &x in v {
+        let scaled = (x as f64 * inv) as f32;
+        if !scaled.is_finite() {
+            return Err("Normalized embedding contains non-finite value".to_string());
+        }
+        out.push(scaled);
+    }
+    Ok(out)
 }
 
 fn make_schema_v2_with_type(dim: i32, elem_type: DataType) -> Arc<Schema> {
@@ -286,7 +305,13 @@ fn build_batch_columns_rows(
         indexes.push(c.chunk_index);
         texts.push(c.chunk_text.clone());
         heading_paths.push(c.heading_path.clone());
-        flat_vectors.extend_from_slice(&l2_normalize(&c.embedding));
+        let normalized = l2_normalize(&c.embedding).map_err(|e| {
+            format!(
+                "Chunk #{} on page '{}' has invalid embedding: {e}",
+                c.chunk_index, page_id
+            )
+        })?;
+        flat_vectors.extend_from_slice(&normalized);
     }
 
     let cols: Vec<ArrayRef> = vec![
@@ -417,7 +442,7 @@ pub(crate) async fn execute_cosine_vector_search(
             ));
         }
     }
-    let normalized = l2_normalize(&query_embedding);
+    let normalized = l2_normalize(&query_embedding)?;
     let stream = table
         .vector_search(normalized)
         .map_err(|e| format!("Search error: {e}"))?
@@ -915,13 +940,11 @@ mod w28_coverage_tests {
         // "." normalizes to empty PathBuf, exercising the fallback base branch.
         assert_eq!(normalized_db_path("."), "./.niko-buddy/lancedb");
 
-        assert_eq!(l2_normalize(&[]), Vec::<f32>::new());
-        assert_eq!(l2_normalize(&[0.0, 0.0, 0.0]), vec![0.0, 0.0, 0.0]);
-        let nan_out = l2_normalize(&[f32::NAN, 1.0]);
-        assert!(nan_out[0].is_nan());
-        let inf_out = l2_normalize(&[f32::INFINITY, 0.0]);
-        assert!(inf_out[0].is_infinite());
-        let unit = l2_normalize(&[3.0, 4.0]);
+        assert!(l2_normalize(&[]).is_err());
+        assert!(l2_normalize(&[0.0, 0.0, 0.0]).is_err());
+        assert!(l2_normalize(&[f32::NAN, 1.0]).is_err());
+        assert!(l2_normalize(&[f32::INFINITY, 0.0]).is_err());
+        let unit = l2_normalize(&[3.0, 4.0]).expect("valid vector must normalize");
         assert!((unit[0] - 0.6).abs() < 1e-5);
         assert!((unit[1] - 0.8).abs() < 1e-5);
 
@@ -1237,6 +1260,65 @@ mod w28_coverage_tests {
             .await
             .expect("search f16");
         assert_eq!(hits[0].page_id, "new-f16");
+
+        invalidate_db_conn(&pp).await;
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[tokio::test]
+    async fn def_w2_049_vectorstore_ann_rejects_nan_inf_and_zero_norm_on_ingest_and_query() {
+        let p = tmp_ann_project();
+        let pp = p.to_string_lossy().to_string();
+
+        // Ingest rejection: zero-norm, NaN, Inf chunks all rejected by make_batch_v2_f16
+        for bad_emb in [
+            vec![0.0_f32; 8],
+            vec![f32::NAN, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![f32::INFINITY, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![f32::NEG_INFINITY, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ] {
+            let res = make_batch_v2_f16(
+                make_schema_v2_f16(8),
+                "bad-page",
+                &[ChunkUpsertInput {
+                    chunk_index: 0,
+                    chunk_text: "bad".into(),
+                    heading_path: "".into(),
+                    embedding: bad_emb,
+                }],
+                8,
+            );
+            assert!(res.is_err(), "invalid embedding must fail closed on ingest");
+        }
+
+        // Seed a valid chunk table, then confirm invalid query embeddings fail closed
+        crate::commands::vectorstore::do_vector_upsert_chunks(
+            pp.clone(),
+            "ok-page".into(),
+            vec![ChunkUpsertInput {
+                chunk_index: 0,
+                chunk_text: "valid".into(),
+                heading_path: "".into(),
+                embedding: basis_vec(8, 0, 1.0),
+            }],
+        )
+        .await
+        .expect("valid upsert");
+
+        let db = get_or_connect_db(&pp).await.expect("connect");
+        let tbl = db.open_table("wiki_chunks_v2").execute().await.unwrap();
+        for bad_query in [
+            vec![0.0_f32; 8],
+            vec![f32::NAN, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![f32::INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ] {
+            assert!(
+                execute_cosine_vector_search(&tbl, bad_query, 3)
+                    .await
+                    .is_err(),
+                "invalid query embedding must fail closed"
+            );
+        }
 
         invalidate_db_conn(&pp).await;
         let _ = std::fs::remove_dir_all(&p);

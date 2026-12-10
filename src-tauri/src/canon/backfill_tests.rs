@@ -324,3 +324,151 @@ async fn canon_upsert_entities_impl_deletes_archived_and_honors_last_write_wins(
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn def_w2_010_upsert_canon_vectors_refuses_drop_on_dim_mismatch_and_preserves_history() {
+    let dir = tmp_vec_project();
+    let pp = dir.to_string_lossy().to_string();
+
+    upsert_canon_vectors(
+        &pp,
+        &[
+            CanonVectorRow {
+                entity_id: "ent-hist-1".into(),
+                entity_type: "character".into(),
+                canonical_name: "林清".into(),
+                first_seen_chapter: 1,
+                valid_at: Some(1),
+                invalid_at: None,
+                archived: false,
+                vector: vec32(1.0),
+            },
+            CanonVectorRow {
+                entity_id: "ent-hist-2".into(),
+                entity_type: "item".into(),
+                canonical_name: "玉佩".into(),
+                first_seen_chapter: 2,
+                valid_at: Some(2),
+                invalid_at: None,
+                archived: false,
+                vector: vec32(2.0),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    // Incremental upsert with mismatched dim (16 != 32) MUST return Err and NEVER drop_table
+    let mut vec16 = vec![0.0_f32; 16];
+    vec16[0] = 1.0;
+    let err = upsert_canon_vectors(
+        &pp,
+        &[CanonVectorRow {
+            entity_id: "ent-bad-dim".into(),
+            entity_type: "character".into(),
+            canonical_name: "维度错".into(),
+            first_seen_chapter: 3,
+            valid_at: Some(3),
+            invalid_at: None,
+            archived: false,
+            vector: vec16,
+        }],
+    )
+    .await
+    .expect_err("dim mismatch during incremental upsert must fail closed");
+    assert!(
+        err.contains("schema mismatch") && err.contains("rebuild"),
+        "got: {err}"
+    );
+    assert_eq!(
+        read_vector_entity_ids(&pp).await,
+        vec!["ent-hist-1", "ent-hist-2"],
+        "historical vectors must be preserved intact on dim mismatch"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn def_w2_049_and_051_canon_vectors_reject_invalid_vectors_and_dim_mismatch_on_recall() {
+    assert_eq!(super::canon_distance_to_score(f32::NAN), None);
+    assert_eq!(super::canon_distance_to_score(f32::INFINITY), None);
+    assert_eq!(super::canon_distance_to_score(f32::NEG_INFINITY), None);
+    assert!((super::canon_distance_to_score(0.0).unwrap() - 1.0).abs() < 1e-9);
+
+    let dir = tmp_vec_project();
+    let pp = dir.to_string_lossy().to_string();
+
+    // Reject zero-norm / NaN / Inf on upsert
+    for bad_vec in [
+        vec![0.0_f32; 32],
+        {
+            let mut v = vec32(1.0);
+            v[3] = f32::NAN;
+            v
+        },
+        {
+            let mut v = vec32(1.0);
+            v[3] = f32::INFINITY;
+            v
+        },
+    ] {
+        assert!(
+            upsert_canon_vectors(
+                &pp,
+                &[CanonVectorRow {
+                    entity_id: "ent-bad".into(),
+                    entity_type: "character".into(),
+                    canonical_name: "坏向量".into(),
+                    first_seen_chapter: 1,
+                    valid_at: Some(1),
+                    invalid_at: None,
+                    archived: false,
+                    vector: bad_vec,
+                }],
+            )
+            .await
+            .is_err(),
+            "non-finite or zero-norm vector must fail closed on upsert"
+        );
+    }
+
+    // Seed valid 32-dim row
+    upsert_canon_vectors(
+        &pp,
+        &[CanonVectorRow {
+            entity_id: "ent-ok".into(),
+            entity_type: "character".into(),
+            canonical_name: "正常实体".into(),
+            first_seen_chapter: 1,
+            valid_at: Some(1),
+            invalid_at: None,
+            archived: false,
+            vector: vec32(1.0),
+        }],
+    )
+    .await
+    .unwrap();
+
+    // Recall with NaN / zero-norm fails closed
+    assert!(
+        super::recall_canon_vectors(&pp, &vec![0.0_f32; 32], None, None, 5)
+            .await
+            .is_err()
+    );
+    let mut nan_q = vec32(1.0);
+    nan_q[1] = f32::NAN;
+    assert!(super::recall_canon_vectors(&pp, &nan_q, None, None, 5)
+        .await
+        .is_err());
+
+    // DEF-W2-051: Recall with mismatched dim returns Err (NOT Ok(vec![]))
+    let mut dim16_q = vec![0.0_f32; 16];
+    dim16_q[0] = 1.0;
+    let err = super::recall_canon_vectors(&pp, &dim16_q, None, None, 5)
+        .await
+        .expect_err("dim mismatch on recall must return Err to trigger degraded flag");
+    assert!(err.contains("does not match"), "got: {err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,7 +1,9 @@
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use crate::agent_gate_policy::metadata_is_symlink_or_reparse_point;
+use crate::agent_gate_policy::{
+    assert_no_symlink_in_ancestors, metadata_is_symlink_or_reparse_point,
+};
 use crate::commands::fs::{assert_safe_fs_path, KNOWLEDGE_DIR};
 use crate::fs_scope::{assert_path, Access};
 
@@ -84,32 +86,7 @@ fn validate_no_traversal_or_trailing_dot(raw: &str) -> Result<(), String> {
 }
 
 fn ensure_no_symlink_components(base: &Path, target: &Path) -> Result<(), String> {
-    let mut cur = base.to_path_buf();
-    if let Ok(meta) = fs::symlink_metadata(&cur) {
-        if metadata_is_symlink_or_reparse_point(&meta) {
-            return Err(format!("拒绝符号链接或重解析点目录: {}", cur.display()));
-        }
-    }
-    let rel = target
-        .strip_prefix(base)
-        .map_err(|_| format!("路径超出项目根范围: {}", target.display()))?;
-    for comp in rel.components() {
-        match comp {
-            Component::Normal(part) => {
-                cur.push(part);
-                if let Ok(meta) = fs::symlink_metadata(&cur) {
-                    if metadata_is_symlink_or_reparse_point(&meta) {
-                        return Err(format!("拒绝符号链接或重解析点路径: {}", cur.display()));
-                    }
-                }
-            }
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(format!("非法相对路径组件: {}", target.display()));
-            }
-        }
-    }
-    Ok(())
+    assert_no_symlink_in_ancestors(base, target)
 }
 
 fn validate_project_root(project_path: &str, access: Access) -> Result<PathBuf, String> {
@@ -140,16 +117,37 @@ pub(crate) fn resolve_wiki_root(project_path: &str) -> Result<ResolvedWikiRoot, 
             if meta.is_dir() {
                 (qm_dir, PRIMARY_WIKI_DIR)
             } else {
-                (legacy_dir, LEGACY_WIKI_DIR)
+                return Err(format!(
+                    "知识目录路径已存在但不是目录: {}",
+                    qm_dir.display()
+                ));
             }
         }
-        Err(_) => {
-            if let Ok(meta) = fs::symlink_metadata(&legacy_dir) {
-                if metadata_is_symlink_or_reparse_point(&meta) {
-                    return Err(format!("拒绝符号链接知识目录: {}", legacy_dir.display()));
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match fs::symlink_metadata(&legacy_dir) {
+                Ok(meta) => {
+                    if metadata_is_symlink_or_reparse_point(&meta) {
+                        return Err(format!("拒绝符号链接知识目录: {}", legacy_dir.display()));
+                    }
+                    if !meta.is_dir() {
+                        return Err(format!(
+                            "遗留知识目录路径已存在但不是目录: {}",
+                            legacy_dir.display()
+                        ));
+                    }
+                }
+                Err(le) if le.kind() == std::io::ErrorKind::NotFound => {}
+                Err(le) => {
+                    return Err(format!(
+                        "无法检查遗留知识目录 {}: {le}",
+                        legacy_dir.display()
+                    ));
                 }
             }
             (legacy_dir, LEGACY_WIKI_DIR)
+        }
+        Err(e) => {
+            return Err(format!("无法检查知识目录 {}: {e}", qm_dir.display()));
         }
     };
 
@@ -327,6 +325,54 @@ mod tests {
         assert!(is_draft_markdown_name("notes/outline.draft.md"));
         assert!(is_draft_markdown_name("notes/work.TMP"));
         assert!(!is_draft_markdown_name("chapters/第三章.md"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn def_w2_034_resolve_wiki_root_and_symlink_guard_fail_closed() {
+        let dir = temp_project("def_w2_034");
+        let dir_str = dir.to_string_lossy().to_string();
+
+        with_test_scope_override(false, None, || {
+            // Regular file at QM must fail closed instead of falling back to wiki/
+            fs::write(dir.join("QM"), "not a dir").unwrap();
+            let err = resolve_wiki_root(&dir_str).expect_err("non-dir QM must fail closed");
+            assert!(err.contains("不是目录"), "got: {err}");
+            fs::remove_file(dir.join("QM")).unwrap();
+
+            // Regular file at legacy wiki/ must also fail closed
+            fs::write(dir.join("wiki"), "not a dir").unwrap();
+            let err2 = resolve_wiki_root(&dir_str).expect_err("non-dir wiki must fail closed");
+            assert!(err2.contains("不是目录"), "got: {err2}");
+            fs::remove_file(dir.join("wiki")).unwrap();
+
+            // ensure_no_symlink_components delegates to assert_no_symlink_in_ancestors
+            assert!(ensure_no_symlink_components(&dir, &dir.join("..").join("escape")).is_err());
+
+            #[cfg(windows)]
+            {
+                let outside = temp_project("def_w2_034_outside");
+                let qm_link = dir.join("QM");
+                let status = std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(&qm_link)
+                    .arg(&outside)
+                    .status()
+                    .expect("spawn mklink /J");
+                assert!(status.success());
+                assert!(
+                    resolve_wiki_root(&dir_str).is_err(),
+                    "junction QM must fail closed"
+                );
+                assert!(
+                    ensure_no_symlink_components(&dir, &qm_link.join("a.md")).is_err(),
+                    "ensure_no_symlink_components must reject junction ancestor"
+                );
+                let _ = fs::remove_dir(&qm_link);
+                let _ = fs::remove_dir_all(&outside);
+            }
+        });
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

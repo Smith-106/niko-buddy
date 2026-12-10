@@ -10,15 +10,17 @@ use tauri::AppHandle;
 use zip::ZipArchive;
 
 use super::export::{
-    emit_canon_progress, parse_sidecar_checksum, FORMAT_VERSION, MANIFEST_ENTRY, MANIFEST_KIND,
+    emit_canon_progress, parse_sidecar_checksum_strict, FORMAT_VERSION, MANIFEST_ENTRY,
+    MANIFEST_KIND,
 };
 use super::export_fs::{
-    assert_no_symlink_in_ancestors, compute_content_digest_from_disk, enumerate_entries, err_ctx,
-    is_symlink_or_reparse_point, read_entry_bytes, safe_staging_target, staged_roots,
-    stream_file_sha256, DRAFTS_PREFIX, DRAFTS_REL, LANCEDB_PREFIX, LANCEDB_REL, LEGACY_WIKI_REL,
-    MAX_ARCHIVE_ENTRIES, MAX_ENTRY_UNCOMPRESSED_BYTES, MAX_MANIFEST_ENTRY_BYTES,
-    MAX_TOTAL_UNCOMPRESSED_BYTES, QM_DRAFTS_PREFIX, QM_DRAFTS_REL, QM_REL, ROOT_DOCS_PREFIX,
-    ROOT_DOC_WHITELIST, SNAPSHOTS_PREFIX, SNAPSHOTS_REL, STATUS_PREFIX, STATUS_REL, WIKI_PREFIX,
+    assert_no_symlink_in_ancestors, check_symlink_or_reparse_point,
+    compute_content_digest_from_disk, enumerate_entries, err_ctx, read_entry_bytes,
+    safe_staging_target, staged_roots, stream_file_sha256, DRAFTS_PREFIX, DRAFTS_REL,
+    LANCEDB_PREFIX, LANCEDB_REL, LEGACY_WIKI_REL, MAX_ARCHIVE_ENTRIES,
+    MAX_ENTRY_UNCOMPRESSED_BYTES, MAX_MANIFEST_ENTRY_BYTES, MAX_TOTAL_UNCOMPRESSED_BYTES,
+    QM_DRAFTS_PREFIX, QM_DRAFTS_REL, QM_REL, ROOT_DOCS_PREFIX, ROOT_DOC_WHITELIST,
+    SNAPSHOTS_PREFIX, SNAPSHOTS_REL, STATUS_PREFIX, STATUS_REL, WIKI_PREFIX,
 };
 use super::export_types::{CanonBackupComponentCounts, ManifestComponents, ProjectBackupManifest};
 
@@ -47,17 +49,16 @@ pub(super) fn count_entries_by_component(
     counts
 }
 
-/// 容器层校验：有期望值用期望值，否则找 sidecar；都没有返回 None（降级）。
+/// 容器层校验：有期望值用期望值，否则严格读取 sidecar（仅 NotFound 降级返回 None；损坏/空/非 64 位 hex/读失败硬中止）。
 pub(super) fn compare_container_checksum(
     zip_path: &Path,
     expected: Option<&str>,
 ) -> Result<(Option<bool>, String), String> {
     let actual = stream_file_sha256(zip_path)?;
-    let expected_norm = expected
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_lowercase)
-        .or_else(|| parse_sidecar_checksum(zip_path));
+    let expected_norm = match expected.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(exp) => Some(exp.to_lowercase()),
+        None => parse_sidecar_checksum_strict(zip_path)?,
+    };
     Ok((
         expected_norm.map(|exp| exp == actual.to_lowercase()),
         actual,
@@ -200,8 +201,23 @@ pub(super) fn stage_verified_archive(
     warnings: &mut Vec<String>,
     container_verified_out: &mut Option<bool>,
 ) -> Result<StagedArchive, String> {
-    if !params.zip_path.is_file() {
-        return Err(format!("备份文件不存在: {}", params.zip_path.display()));
+    match fs::metadata(params.zip_path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {
+            return Err(format!(
+                "备份路径不是普通文件: {}",
+                params.zip_path.display()
+            ))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!("备份文件不存在: {}", params.zip_path.display()));
+        }
+        Err(e) => {
+            return Err(err_ctx(
+                format!("检查备份文件 {} 失败", params.zip_path.display()).as_str(),
+                e,
+            ));
+        }
     }
 
     // ── 容器层校验和 ──
@@ -236,7 +252,7 @@ pub(super) fn stage_verified_archive(
     )?;
 
     // ── 内容层摘要复核（从磁盘重算）──
-    let roots = staged_roots(params.staging_root);
+    let roots = staged_roots(params.staging_root)?;
     let entries = enumerate_entries(&roots)?;
     let component_counts = count_entries_by_component(&entries);
     let actual_digest = compute_content_digest_from_disk(&entries)?;
@@ -312,27 +328,58 @@ pub(super) struct ReplaceOutcome {
 }
 
 /// BLOCKING-1 铁律：v2 恢复 `wiki/` 时优先替换现存 `{project}/QM`，
-/// 否则若 `{project}/wiki` 存在则替换 `wiki/`，两者皆无默认写 `{project}/QM`。
+/// 否则若 `{project}/wiki` 存在则替换 `wiki/`，两者皆无（仅 `ErrorKind::NotFound`）默认写 `{project}/QM`；
+/// 任意非 `NotFound` 元数据错误一律 fail-closed 中止恢复。
 pub(super) fn resolve_wiki_restore_target(project: &Path) -> Result<PathBuf, String> {
     let qm = project.join(QM_REL);
-    if is_symlink_or_reparse_point(&qm) {
-        return Err(format!(
-            "安全拦截：恢复目标 {} 为符号链接或重解析点，已中止恢复",
-            qm.display()
-        ));
-    }
-    if qm.exists() {
-        return Ok(qm);
+    match fs::symlink_metadata(&qm) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "安全拦截：恢复目标 {} 为符号链接或重解析点，已中止恢复",
+                    qm.display()
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(format!(
+                    "安全拦截：恢复目标 {} 已存在但不是目录，已中止恢复",
+                    qm.display()
+                ));
+            }
+            return Ok(qm);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "检查恢复目标 {} 失败，已中止恢复: {e}",
+                qm.display()
+            ));
+        }
     }
     let legacy = project.join(LEGACY_WIKI_REL);
-    if is_symlink_or_reparse_point(&legacy) {
-        return Err(format!(
-            "安全拦截：恢复目标 {} 为符号链接或重解析点，已中止恢复",
-            legacy.display()
-        ));
-    }
-    if legacy.exists() {
-        return Ok(legacy);
+    match fs::symlink_metadata(&legacy) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "安全拦截：恢复目标 {} 为符号链接或重解析点，已中止恢复",
+                    legacy.display()
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(format!(
+                    "安全拦截：恢复目标 {} 已存在但不是目录，已中止恢复",
+                    legacy.display()
+                ));
+            }
+            return Ok(legacy);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "检查恢复目标 {} 失败，已中止恢复: {e}",
+                legacy.display()
+            ));
+        }
     }
     Ok(qm)
 }
@@ -347,21 +394,52 @@ fn build_replace_plan(
     stamp: &str,
 ) -> Result<Vec<PlannedSwap>, ReplaceOutcome> {
     // BLOCKING-R2-02：在构建计划或创建目录前，先确认项目根与 backups_root 及其祖先链不含符号链接/重解析点。
-    if is_symlink_or_reparse_point(project) {
-        return Err(ReplaceOutcome {
-            error: Some(format!(
-                "安全拦截：项目根目录 {} 为符号链接或重解析点，已中止替换",
-                project.display()
-            )),
-            ..Default::default()
-        });
+    match check_symlink_or_reparse_point(project) {
+        Ok(false) => {}
+        Ok(true) => {
+            return Err(ReplaceOutcome {
+                error: Some(format!(
+                    "安全拦截：项目根目录 {} 为符号链接或重解析点，已中止替换",
+                    project.display()
+                )),
+                ..Default::default()
+            });
+        }
+        Err(e) => {
+            return Err(ReplaceOutcome {
+                error: Some(format!(
+                    "检查项目根目录 {} 失败，已中止替换: {e}",
+                    project.display()
+                )),
+                ..Default::default()
+            });
+        }
     }
-    if is_symlink_or_reparse_point(backups_root)
-        || assert_no_symlink_in_ancestors(project, backups_root).is_err()
-    {
+    match check_symlink_or_reparse_point(backups_root) {
+        Ok(false) => {}
+        Ok(true) => {
+            return Err(ReplaceOutcome {
+                error: Some(format!(
+                    "安全拦截：备份暂存根目录 {} 或其祖先链含符号链接或重解析点，已中止替换",
+                    backups_root.display()
+                )),
+                ..Default::default()
+            });
+        }
+        Err(e) => {
+            return Err(ReplaceOutcome {
+                error: Some(format!(
+                    "检查备份暂存根目录 {} 失败，已中止替换: {e}",
+                    backups_root.display()
+                )),
+                ..Default::default()
+            });
+        }
+    }
+    if let Err(e) = assert_no_symlink_in_ancestors(project, backups_root) {
         return Err(ReplaceOutcome {
             error: Some(format!(
-                "安全拦截：备份暂存根目录 {} 或其祖先链含符号链接或重解析点，已中止替换",
+                "安全拦截：备份暂存根目录 {} 或其祖先链含符号链接或重解析点，已中止替换 ({e})",
                 backups_root.display()
             )),
             ..Default::default()
@@ -482,12 +560,29 @@ fn validate_and_materialize_replace_plan(
             });
         }
         if kind.is_dir() {
-            if !staged.exists() {
-                if let Err(e) = fs::create_dir_all(staged) {
+            match fs::symlink_metadata(staged) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if let Err(ce) = fs::create_dir_all(staged) {
+                        return Err(ReplaceOutcome {
+                            error: Some(err_ctx(
+                                format!(
+                                    "为空目录组件 {} 创建暂存目录 {} 失败",
+                                    kind.label(),
+                                    staged.display()
+                                )
+                                .as_str(),
+                                ce,
+                            )),
+                            ..Default::default()
+                        });
+                    }
+                }
+                Err(e) => {
                     return Err(ReplaceOutcome {
                         error: Some(err_ctx(
                             format!(
-                                "为空目录组件 {} 创建暂存目录 {} 失败",
+                                "检查暂存目录 {} ({}) 失败，已中止替换",
                                 kind.label(),
                                 staged.display()
                             )
@@ -498,15 +593,44 @@ fn validate_and_materialize_replace_plan(
                     });
                 }
             }
-        } else if !staged.is_file() {
-            return Err(ReplaceOutcome {
-                error: Some(format!(
-                    "暂存目录缺少组件 {} 文件 ({})，已中止替换",
-                    kind.label(),
-                    staged.display()
-                )),
-                ..Default::default()
-            });
+        } else {
+            match fs::symlink_metadata(staged) {
+                Ok(meta) if meta.is_file() => {}
+                Ok(_) => {
+                    return Err(ReplaceOutcome {
+                        error: Some(format!(
+                            "暂存目录组件 {} 不是普通文件 ({})，已中止替换",
+                            kind.label(),
+                            staged.display()
+                        )),
+                        ..Default::default()
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(ReplaceOutcome {
+                        error: Some(format!(
+                            "暂存目录缺少组件 {} 文件 ({})，已中止替换",
+                            kind.label(),
+                            staged.display()
+                        )),
+                        ..Default::default()
+                    });
+                }
+                Err(e) => {
+                    return Err(ReplaceOutcome {
+                        error: Some(err_ctx(
+                            format!(
+                                "检查暂存文件 {} ({}) 失败，已中止替换",
+                                kind.label(),
+                                staged.display()
+                            )
+                            .as_str(),
+                            e,
+                        )),
+                        ..Default::default()
+                    });
+                }
+            }
         }
     }
 
@@ -519,13 +643,35 @@ fn validate_and_materialize_replace_plan(
     Ok(())
 }
 
-fn execute_phase1_swaps<F>(
+fn probe_live_target(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                Err(format!(
+                    "安全拦截：目标 {} 为符号链接或重解析点，已中止替换",
+                    path.display()
+                ))
+            } else {
+                Ok(true)
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(err_ctx(
+            format!("检查现有目标 {} 状态失败，已中止替换", path.display()).as_str(),
+            e,
+        )),
+    }
+}
+
+pub(super) fn execute_phase1_swaps_with_probe<F, P>(
     plan: Vec<PlannedSwap>,
     warnings: &mut Vec<String>,
     rename_fn: &mut F,
+    probe_fn: &mut P,
 ) -> (Vec<SwappedComponent>, Option<String>, Vec<String>)
 where
     F: FnMut(&Path, &Path) -> std::io::Result<()>,
+    P: FnMut(&Path) -> Result<bool, String>,
 {
     let mut swapped: Vec<SwappedComponent> = Vec::new();
     let mut phase1_err: Option<String> = None;
@@ -541,7 +687,15 @@ where
                 break;
             }
         }
-        let existed_before = current.exists();
+        // DEF-W2-001：仅 ErrorKind::NotFound 视为 existed_before = false；
+        // 其余元数据错误（EACCES/EBUSY/EIO 等）立即 fail-closed 中止，绝不覆写未备份的现存文件或误判回滚。
+        let existed_before = match probe_fn(&current) {
+            Ok(existed) => existed,
+            Err(e) => {
+                phase1_err = Some(e);
+                break;
+            }
+        };
         if existed_before {
             if let Err(e) = rename_fn(&current, &aside) {
                 phase1_err = Some(err_ctx(
@@ -586,6 +740,17 @@ where
     (swapped, phase1_err, rollback_failures)
 }
 
+fn execute_phase1_swaps<F>(
+    plan: Vec<PlannedSwap>,
+    warnings: &mut Vec<String>,
+    rename_fn: &mut F,
+) -> (Vec<SwappedComponent>, Option<String>, Vec<String>)
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    execute_phase1_swaps_with_probe(plan, warnings, rename_fn, &mut probe_live_target)
+}
+
 fn finalize_phase2a_cleanup(
     swapped: &[SwappedComponent],
     warnings: &mut Vec<String>,
@@ -601,17 +766,19 @@ fn finalize_phase2a_cleanup(
             RestoreComponentKind::QmDrafts => outcome.restored_qm_drafts = true,
             RestoreComponentKind::RootDoc(_) => outcome.restored_root_docs = true,
         }
-        if sc.existed_before && sc.aside.exists() {
+        if sc.existed_before {
             let rm_res = if sc.kind.is_dir() {
                 fs::remove_dir_all(&sc.aside)
             } else {
                 fs::remove_file(&sc.aside)
             };
             if let Err(e) = rm_res {
-                warnings.push(format!(
-                    "清理旧副本 {} 失败（不影响恢复结果）: {e}",
-                    sc.aside.display()
-                ));
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    warnings.push(format!(
+                        "清理旧副本 {} 失败（不影响恢复结果）: {e}",
+                        sc.aside.display()
+                    ));
+                }
             }
         }
     }
@@ -764,4 +931,143 @@ where
         warnings,
         &mut rename_fn,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_restore_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("niko-def-w2-001-{tag}-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn def_w2_001_phase1_swap_probe_error_aborts_before_touching_live_files() {
+        let base = temp_restore_dir("first-err");
+        let project = base.join("proj");
+        let staging = base.join("staging");
+        let backups = base.join("backups");
+        fs::create_dir_all(project.join(".novel")).unwrap();
+        fs::create_dir_all(staging.join("status")).unwrap();
+        fs::create_dir_all(&backups).unwrap();
+        let current = project.join(".novel/status.json");
+        let staged = staging.join("status/status.json");
+        let aside = backups.join("old-status.json");
+        fs::write(&current, "LIVE-UNTOUCHED").unwrap();
+        fs::write(&staged, "STAGED-NEW").unwrap();
+
+        let plan = vec![(
+            RestoreComponentKind::Status,
+            staged.clone(),
+            current.clone(),
+            aside,
+        )];
+        let mut warnings = Vec::new();
+        let mut rename_calls = 0usize;
+        let (swapped, phase1_err, rollback_failures) = execute_phase1_swaps_with_probe(
+            plan,
+            &mut warnings,
+            &mut |from, to| {
+                rename_calls += 1;
+                fs::rename(from, to)
+            },
+            &mut |_| Err("simulated EACCES probing live status.json".to_string()),
+        );
+        assert!(phase1_err.is_some());
+        assert!(swapped.is_empty());
+        assert!(rollback_failures.is_empty());
+        assert_eq!(rename_calls, 0, "probe error must abort before any rename");
+        assert_eq!(fs::read_to_string(&current).unwrap(), "LIVE-UNTOUCHED");
+        assert_eq!(fs::read_to_string(&staged).unwrap(), "STAGED-NEW");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn def_w2_001_phase1_second_component_probe_error_rolls_back_first_only() {
+        let base = temp_restore_dir("second-err");
+        let project = base.join("proj");
+        let staging = base.join("staging");
+        let backups = base.join("backups");
+        fs::create_dir_all(project.join(".novel/drafts")).unwrap();
+        fs::create_dir_all(staging.join("status")).unwrap();
+        fs::create_dir_all(staging.join("drafts")).unwrap();
+        fs::create_dir_all(&backups).unwrap();
+
+        let status_cur = project.join(".novel/status.json");
+        let status_stg = staging.join("status/status.json");
+        let status_aside = backups.join("old-status.json");
+        fs::write(&status_cur, "LIVE-STATUS").unwrap();
+        fs::write(&status_stg, "NEW-STATUS").unwrap();
+
+        let drafts_cur = project.join(".novel/drafts");
+        let drafts_stg = staging.join("drafts");
+        let drafts_aside = backups.join("old-drafts");
+        fs::write(drafts_cur.join("d1.md"), "LIVE-DRAFT").unwrap();
+        fs::write(drafts_stg.join("d1.md"), "NEW-DRAFT").unwrap();
+
+        let plan = vec![
+            (
+                RestoreComponentKind::Status,
+                status_stg,
+                status_cur.clone(),
+                status_aside,
+            ),
+            (
+                RestoreComponentKind::Drafts,
+                drafts_stg,
+                drafts_cur.clone(),
+                drafts_aside,
+            ),
+        ];
+        let mut warnings = Vec::new();
+        let (swapped, phase1_err, rollback_failures) = execute_phase1_swaps_with_probe(
+            plan,
+            &mut warnings,
+            &mut |from, to| fs::rename(from, to),
+            &mut |p| {
+                if p == drafts_cur.as_path() {
+                    Err("simulated EBUSY on drafts".to_string())
+                } else {
+                    probe_live_target(p)
+                }
+            },
+        );
+        assert!(phase1_err.is_some());
+        assert_eq!(swapped.len(), 1);
+        let outcome = rollback_phase2b_swaps(
+            swapped,
+            phase1_err,
+            rollback_failures,
+            &mut warnings,
+            &mut |from, to| fs::rename(from, to),
+        );
+        assert!(outcome.error.is_some());
+        assert!(!outcome.restored_status);
+        assert_eq!(fs::read_to_string(&status_cur).unwrap(), "LIVE-STATUS");
+        assert_eq!(
+            fs::read_to_string(drafts_cur.join("d1.md")).unwrap(),
+            "LIVE-DRAFT"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn def_w2_001_resolve_wiki_restore_target_fails_closed_on_non_dir_qm() {
+        let base = temp_restore_dir("wiki-target");
+        // Missing both -> defaults to QM
+        assert_eq!(resolve_wiki_restore_target(&base).unwrap(), base.join("QM"));
+        // Only legacy wiki dir -> targets legacy wiki
+        fs::create_dir_all(base.join("wiki")).unwrap();
+        assert_eq!(
+            resolve_wiki_restore_target(&base).unwrap(),
+            base.join("wiki")
+        );
+        // Regular file at QM must fail closed rather than silently choosing wiki
+        fs::write(base.join("QM"), "not a dir").unwrap();
+        assert!(resolve_wiki_restore_target(&base).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
 }

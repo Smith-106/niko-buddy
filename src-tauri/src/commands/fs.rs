@@ -139,15 +139,27 @@ fn reject_unsafe_storage_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn resolve_project_storage_path(path: &str) -> Result<String, String> {
+fn resolve_project_storage_path_with_exists<F>(
+    path: &str,
+    mut exists_fn: F,
+) -> Result<String, String>
+where
+    F: FnMut(&Path) -> std::io::Result<bool>,
+{
     let normalized = path.replace('\\', "/");
 
     // 段级卫生守卫（纵深防御）：先拒绝再段替换，替换目标段均为安全常量。
     reject_unsafe_storage_path(&normalized)?;
 
+    let check_exists = |target: &str, exists_fn: &mut F| -> Result<bool, String> {
+        exists_fn(Path::new(target))
+            .map_err(|e| format!("Failed to check path existence for '{target}': {e}"))
+    };
+
     // 先尝试替换所有 .llm-wiki → .niko-buddy（可能有多个嵌套）
     if let Some(candidate) = replace_all_path_segments(&normalized, LEGACY_META_DIR, META_DIR) {
-        if Path::new(&candidate).exists() || !Path::new(&normalized).exists() {
+        if check_exists(&candidate, &mut exists_fn)? || !check_exists(&normalized, &mut exists_fn)?
+        {
             return Ok(candidate);
         }
     }
@@ -156,12 +168,17 @@ pub(crate) fn resolve_project_storage_path(path: &str) -> Result<String, String>
     if let Some(candidate) =
         replace_all_path_segments(&normalized, LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR)
     {
-        if Path::new(&candidate).exists() || !Path::new(&normalized).exists() {
+        if check_exists(&candidate, &mut exists_fn)? || !check_exists(&normalized, &mut exists_fn)?
+        {
             return Ok(candidate);
         }
     }
 
     Ok(normalized)
+}
+
+pub(crate) fn resolve_project_storage_path(path: &str) -> Result<String, String> {
+    resolve_project_storage_path_with_exists(path, |p| p.try_exists())
 }
 
 pub(super) fn virtualize_project_storage_path(path: &Path) -> String {
@@ -247,7 +264,9 @@ pub fn do_read_file(path: &str) -> Result<String, String> {
         match ext.as_str() {
             e if OFFICE_EXTS.contains(&e) => extract_office_text(&path, e),
             e if IMAGE_EXTS.contains(&e) => {
-                let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                let size = fs::metadata(&path)
+                    .map_err(|err| format!("Failed to stat image file '{}': {}", path, err))?
+                    .len();
                 Ok(format!(
                     "[Image: {} ({:.1} KB)]",
                     p.file_name().unwrap_or_default().to_string_lossy(),
@@ -255,7 +274,9 @@ pub fn do_read_file(path: &str) -> Result<String, String> {
                 ))
             }
             e if MEDIA_EXTS.contains(&e) => {
-                let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                let size = fs::metadata(&path)
+                    .map_err(|err| format!("Failed to stat media file '{}': {}", path, err))?
+                    .len();
                 Ok(format!(
                     "[Media: {} ({:.1} MB)]",
                     p.file_name().unwrap_or_default().to_string_lossy(),
@@ -270,20 +291,16 @@ pub fn do_read_file(path: &str) -> Result<String, String> {
             e if is_plain_text_ext(e) => read_plain_text_file(&path),
             _ => match fs::read_to_string(&path) {
                 Ok(content) => Ok(content),
-                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    Err(format!("File does not exist: '{}'", path))
+                }
+                Err(e) if e.kind() == ErrorKind::InvalidData => {
                     Err(format!("INVALID_UTF8: '{}'", path))
                 }
-                Err(e) => {
-                    let exists = p.exists();
-                    if !exists {
-                        Err(format!("File does not exist: '{}'", path))
-                    } else {
-                        Err(format!(
-                                "Failed to read file '{}' as text: {} (likely binary, locked, or non-UTF-8)",
-                                path, e,
-                            ))
-                    }
-                }
+                Err(e) => Err(format!(
+                    "Failed to read file '{}' as text: {} (likely binary, locked, or non-UTF-8)",
+                    path, e,
+                )),
             },
         }
     })
@@ -561,15 +578,34 @@ pub fn do_list_directory_with_depth(
         let p = Path::new(&path);
         crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
         assert_safe_fs_path(p)?;
-        if !p.exists() {
-            return Err(format!("Path does not exist: '{}'", path));
+        let meta = match fs::symlink_metadata(p) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Err(format!("Path does not exist: '{}'", path));
+            }
+            Err(e) => {
+                return Err(format!("Failed to stat directory '{}': {}", path, e));
+            }
+        };
+        if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+            return Err(format!(
+                "Refusing symlink or reparse point directory: '{}'",
+                path
+            ));
         }
-        if !p.is_dir() {
+        if !meta.is_dir() {
             return Err(format!("Path is not a directory: '{}'", path));
         }
         let depth_limit = max_depth.unwrap_or(30).clamp(1, 30);
         let mut remaining = MAX_TREE_NODES;
-        let nodes = build_tree(p, 0, depth_limit, &mut remaining)?;
+        let mut truncated = false;
+        let nodes = build_tree(p, 0, depth_limit, &mut remaining, &mut truncated)?;
+        if truncated {
+            log::warn!(
+                "[fs::list_directory] directory listing truncated at MAX_TREE_NODES ({MAX_TREE_NODES}) under '{}'",
+                path
+            );
+        }
         Ok(nodes)
     })
 }
@@ -588,43 +624,105 @@ pub async fn list_directory(
     .map_err(|e| format!("list_directory blocking task join error: {e}"))?
 }
 
+fn inspect_tree_entry(
+    entry_res: std::io::Result<fs::DirEntry>,
+    parent_dir: &Path,
+) -> Result<Option<(fs::DirEntry, bool, Option<u64>)>, String> {
+    let entry = match entry_res {
+        Ok(entry) => entry,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            log::warn!(
+                "[fs::list_directory] skipped vanished entry while reading '{}': {}",
+                parent_dir.display(),
+                e
+            );
+            return Ok(None);
+        }
+        Err(e) => {
+            log::warn!(
+                "[fs::list_directory] failed to read directory entry under '{}': {}",
+                parent_dir.display(),
+                e
+            );
+            return Err(format!(
+                "Failed to read directory entry under '{}': {}",
+                parent_dir.display(),
+                e
+            ));
+        }
+    };
+    // Skip dotfiles; use to_string_lossy so non-UTF-8 filenames are still visible
+    if entry.file_name().to_string_lossy().starts_with('.') {
+        return Ok(None);
+    }
+    let entry_path = entry.path();
+    // Single non-following symlink_metadata yields symlink/reparse check, is_dir, and mtime_ms
+    // in one syscall instead of file_type + is_symlink_or_reparse_point + metadata.
+    let meta = match fs::symlink_metadata(&entry_path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            log::warn!(
+                "[fs::list_directory] skipped vanished path '{}': {}",
+                entry_path.display(),
+                e
+            );
+            return Ok(None);
+        }
+        Err(e) => {
+            log::warn!(
+                "[fs::list_directory] failed to stat entry '{}': {}",
+                entry_path.display(),
+                e
+            );
+            return Err(format!(
+                "Failed to stat directory entry '{}': {}",
+                entry_path.display(),
+                e
+            ));
+        }
+    };
+    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+        log::warn!(
+            "[fs::list_directory] skipped symlink/reparse point entry '{}'",
+            entry_path.display()
+        );
+        return Ok(None);
+    }
+    let is_dir = meta.is_dir();
+    let mtime_ms = if is_dir {
+        None
+    } else {
+        meta.modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+    };
+    Ok(Some((entry, is_dir, mtime_ms)))
+}
+
 fn build_tree(
     dir: &Path,
     depth: usize,
     max_depth: usize,
     remaining: &mut usize,
+    truncated: &mut bool,
 ) -> Result<Vec<FileNode>, String> {
-    if depth >= max_depth || *remaining == 0 {
+    if depth >= max_depth {
+        return Ok(vec![]);
+    }
+    if *remaining == 0 {
+        *truncated = true;
         return Ok(vec![]);
     }
 
-    let mut entries: Vec<(fs::DirEntry, bool, Option<u64>)> = fs::read_dir(dir)
-        .map_err(|e| format!("Failed to read directory '{}': {}", dir.display(), e))?
-        .filter_map(|entry| entry.ok())
-        .filter_map(|entry| {
-            // Skip dotfiles; use to_string_lossy so non-UTF-8 filenames are still visible
-            if entry.file_name().to_string_lossy().starts_with('.') {
-                return None;
-            }
-            let entry_path = entry.path();
-            // Single non-following symlink_metadata yields symlink/reparse check, is_dir, and mtime_ms
-            // in one syscall instead of file_type + is_symlink_or_reparse_point + metadata.
-            let meta = fs::symlink_metadata(&entry_path).ok()?;
-            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
-                return None;
-            }
-            let is_dir = meta.is_dir();
-            let mtime_ms = if is_dir {
-                None
-            } else {
-                meta.modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as u64)
-            };
-            Some((entry, is_dir, mtime_ms))
-        })
-        .collect();
+    let read_dir = fs::read_dir(dir)
+        .map_err(|e| format!("Failed to read directory '{}': {}", dir.display(), e))?;
+    let mut entries: Vec<(fs::DirEntry, bool, Option<u64>)> = Vec::new();
+    for entry_res in read_dir {
+        if let Some(item) = inspect_tree_entry(entry_res, dir)? {
+            entries.push(item);
+        }
+    }
 
     // Sort: directories first, then alphabetical within each group (without following symlinks)
     entries.sort_by(
@@ -638,6 +736,7 @@ fn build_tree(
     let mut nodes = Vec::new();
     for (entry, is_dir, mtime_ms) in entries {
         if *remaining == 0 {
+            *truncated = true;
             break;
         }
         *remaining -= 1;
@@ -652,7 +751,7 @@ fn build_tree(
         let path_str = virtualize_project_storage_path(&entry_path);
 
         let children = if is_dir {
-            let kids = build_tree(&entry_path, depth + 1, max_depth, remaining)?;
+            let kids = build_tree(&entry_path, depth + 1, max_depth, remaining, truncated)?;
             if kids.is_empty() {
                 None
             } else {
@@ -762,6 +861,37 @@ pub struct FileBase64 {
     pub mime_type: String,
 }
 
+/// Hard cap for `read_file_as_base64` (aligned with `MAX_OFFICE_FILE_BYTES`, 128 MiB)
+/// so oversized binaries cannot OOM the Rust/IPC/WebView pipeline.
+const MAX_BASE64_FILE_BYTES: u64 = 128 * 1024 * 1024;
+
+fn read_file_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let meta =
+        fs::metadata(path).map_err(|e| format!("Failed to stat '{}': {}", path.display(), e))?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "File '{}' is too large for base64 read ({} bytes exceeds limit of {} bytes)",
+            path.display(),
+            meta.len(),
+            max_bytes
+        ));
+    }
+    let file =
+        fs::File::open(path).map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
+    let mut bytes = Vec::with_capacity((meta.len().min(max_bytes)) as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
+    if (bytes.len() as u64) > max_bytes {
+        return Err(format!(
+            "File '{}' is too large for base64 read (exceeded limit of {} bytes during read)",
+            path.display(),
+            max_bytes
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Core logic for `read_file_as_base64`, callable from both Tauri commands and Axum handlers.
 pub fn do_read_file_as_base64(path: &str) -> Result<FileBase64, String> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
@@ -770,7 +900,7 @@ pub fn do_read_file_as_base64(path: &str) -> Result<FileBase64, String> {
         let p = Path::new(&path);
         crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
         assert_safe_fs_path(p)?;
-        let bytes = fs::read(&path).map_err(|e| format!("Failed to read '{}': {}", path, e))?;
+        let bytes = read_file_bytes_capped(p, MAX_BASE64_FILE_BYTES)?;
         let ext = p
             .extension()
             .and_then(|e| e.to_str())
@@ -811,7 +941,8 @@ pub fn do_file_exists(path: &str) -> Result<bool, String> {
         let p = Path::new(&path);
         crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
         assert_safe_fs_path(p)?;
-        Ok(p.exists())
+        p.try_exists()
+            .map_err(|e| format!("Failed to check existence of '{}': {}", path, e))
     })
 }
 
@@ -3579,6 +3710,162 @@ mod tests {
 
         crate::app_lock::__set_unlocked_for_test(true);
         assert!(get_executable_dir().is_ok());
+    }
+
+    #[test]
+    fn def_w2_007_resolve_project_storage_path_fails_closed_on_os_error() {
+        // EACCES on wiki/ must NOT silently redirect to QM/
+        let err = resolve_project_storage_path_with_exists("C:/proj/wiki/ch1.md", |p| {
+            let s = p.to_string_lossy();
+            if s.contains("/QM/") {
+                Ok(false)
+            } else {
+                Err(std::io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    "simulated EACCES on wiki",
+                ))
+            }
+        })
+        .expect_err("non-NotFound OS error on wiki/ must fail closed");
+        assert!(err.contains("Failed to check path existence"), "got: {err}");
+
+        // EBUSY on .llm-wiki/ must NOT silently redirect to .niko-buddy/
+        let err2 = resolve_project_storage_path_with_exists("C:/proj/.llm-wiki/state.json", |p| {
+            let s = p.to_string_lossy();
+            if s.contains("/.niko-buddy/") {
+                Ok(false)
+            } else {
+                Err(std::io::Error::new(ErrorKind::Other, "simulated EBUSY"))
+            }
+        })
+        .expect_err("non-NotFound OS error on .llm-wiki/ must fail closed");
+        assert!(
+            err2.contains("Failed to check path existence"),
+            "got: {err2}"
+        );
+
+        // EACCES on QM/ candidate must also fail closed rather than falling back to wiki/
+        let err3 = resolve_project_storage_path_with_exists("C:/proj/wiki/ch1.md", |p| {
+            if p.to_string_lossy().contains("/QM/") {
+                Err(std::io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    "simulated EACCES on QM",
+                ))
+            } else {
+                Ok(true)
+            }
+        })
+        .expect_err("non-NotFound OS error on QM/ must fail closed");
+        assert!(
+            err3.contains("Failed to check path existence"),
+            "got: {err3}"
+        );
+
+        // Behavioral equivalence: both genuinely missing (Ok(false)) redirects to QM/
+        let ok = resolve_project_storage_path_with_exists("C:/proj/wiki/ch1.md", |_| Ok(false))
+            .expect("missing wiki redirects to QM");
+        assert_eq!(ok, "C:/proj/QM/ch1.md");
+    }
+
+    #[test]
+    fn def_w2_008_file_exists_and_read_file_preserve_io_errors() {
+        let root = make_temp_dir("def-w2-008");
+        let existing = root.join("hello.txt");
+        let missing_txt = root.join("missing.customext");
+        let missing_png = root.join("missing.png");
+        let missing_mp4 = root.join("missing.mp4");
+        let dir_as_unknown = root.join("folder.customext");
+        fs::write(&existing, "hello").unwrap();
+        fs::create_dir_all(&dir_as_unknown).unwrap();
+
+        assert!(do_file_exists(&existing.to_string_lossy()).unwrap());
+        assert!(!do_file_exists(&missing_txt.to_string_lossy()).unwrap());
+
+        // Missing image/media MUST return Err rather than fabricating 0.0 KB/MB placeholder
+        let img_err =
+            do_read_file(&missing_png.to_string_lossy()).expect_err("missing image must error");
+        assert!(
+            img_err.contains("Failed to stat image file"),
+            "got: {img_err}"
+        );
+        let med_err =
+            do_read_file(&missing_mp4.to_string_lossy()).expect_err("missing media must error");
+        assert!(
+            med_err.contains("Failed to stat media file"),
+            "got: {med_err}"
+        );
+
+        // Missing unknown ext -> File does not exist; directory with unknown ext -> read error (NOT File does not exist!)
+        let not_found_err = do_read_file(&missing_txt.to_string_lossy()).unwrap_err();
+        assert!(
+            not_found_err.contains("File does not exist"),
+            "got: {not_found_err}"
+        );
+        let dir_err = do_read_file(&dir_as_unknown.to_string_lossy()).unwrap_err();
+        assert!(
+            dir_err.contains("Failed to read file") && !dir_err.contains("File does not exist"),
+            "non-NotFound read error must not be disguised as File does not exist: {dir_err}"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn def_w2_028_build_tree_tracks_truncation_and_fails_closed_on_entry_io_error() {
+        let root = make_temp_dir("def-w2-028");
+        fs::write(root.join("a.md"), "a").unwrap();
+        fs::write(root.join("b.md"), "b").unwrap();
+        fs::write(root.join("c.md"), "c").unwrap();
+
+        // 1) Non-NotFound read_dir entry error fails closed instead of being silently dropped
+        let denied_res = inspect_tree_entry(
+            Err(std::io::Error::new(
+                ErrorKind::PermissionDenied,
+                "entry access denied",
+            )),
+            &root,
+        );
+        assert!(
+            denied_res.is_err(),
+            "non-NotFound entry error must fail closed"
+        );
+
+        // 2) Transient NotFound entry error is skipped cleanly
+        let vanished_res = inspect_tree_entry(
+            Err(std::io::Error::new(ErrorKind::NotFound, "entry vanished")),
+            &root,
+        )
+        .expect("transient NotFound should skip");
+        assert!(vanished_res.is_none());
+
+        // 3) Truncation flag accurately reports when MAX_TREE_NODES budget is exhausted
+        let mut remaining = 1usize;
+        let mut truncated = false;
+        let nodes = build_tree(&root, 0, 5, &mut remaining, &mut truncated).unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert!(
+            truncated,
+            "truncation must be recorded when node budget hits 0"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn def_w2_074_read_file_as_base64_enforces_size_cap() {
+        assert_eq!(MAX_BASE64_FILE_BYTES, 128 * 1024 * 1024);
+        let root = make_temp_dir("def-w2-074");
+        let ok_file = root.join("exact.bin");
+        let over_file = root.join("over.bin");
+        fs::write(&ok_file, vec![b'X'; 16]).unwrap();
+        fs::write(&over_file, vec![b'Y'; 17]).unwrap();
+
+        assert_eq!(read_file_bytes_capped(&ok_file, 16).unwrap().len(), 16);
+        let err = read_file_bytes_capped(&over_file, 16)
+            .expect_err("file exceeding cap must be rejected before full read");
+        assert!(err.contains("too large for base64 read"), "got: {err}");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
 

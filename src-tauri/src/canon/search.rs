@@ -645,8 +645,8 @@ impl CanonGraph {
 //     全覆盖 + LanceDB 集成测试（FTS 索引路径 / 向量召回）在本文件内。
 
 use super::search_io::{
-    append_legacy_null_fts_matches, collect_fts_recall_items, ensure_fts_index_on_table,
-    get_or_open_connection, table_has_legacy_null_fts_text,
+    collect_fts_recall_items, ensure_fts_index_on_table, get_or_open_connection,
+    maybe_append_legacy_null_fts_matches, read_table_version_opt, table_has_legacy_null_fts_text,
 };
 use crate::canon::types::{CANON_TABLE_EDGES, CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES};
 use arrow_array::{Array, Float32Array, StringArray};
@@ -700,7 +700,9 @@ impl CanonSearch {
             .execute()
             .await
             .map_err(|e| format!("open {table_name}: {e}"))?;
-        let version = db_table.version().await.unwrap_or(0);
+        let mut ignored = false;
+        let version =
+            read_table_version_opt(&db_table, table_name, "ensure_fts", &mut ignored).await;
         ensure_fts_index_on_table(&self.db_key, &db_table, table_name, column, version)
             .await
             .map(|_| ())
@@ -713,8 +715,20 @@ impl CanonSearch {
         term: &str,
         limit: usize,
     ) -> Result<Vec<RecallItem>, String> {
+        self.fts_query_with_status(table, term, limit)
+            .await
+            .map(|(items, _)| items)
+    }
+
+    /// FTS 召回并回传降级状态（供 `commands_core` 阻止缓存投毒）。
+    pub(crate) async fn fts_query_with_status(
+        &self,
+        table: CanonFtsTable,
+        term: &str,
+        limit: usize,
+    ) -> Result<(Vec<RecallItem>, bool), String> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
         let table_name = table.table_name();
         let mut db_table = self
@@ -731,11 +745,12 @@ impl CanonSearch {
         let has_fts_text_col = schema.field_with_name("fts_text").is_ok();
         if !has_fts_text_col {
             drop(db_table);
-            return self.fts_query_like(table, term, limit).await;
+            return self.fts_query_like_with_status(table, term, limit).await;
         }
         let fts_column = "fts_text";
         let fts_query_term = tokenize_fts_query(term);
-        let mut version = db_table.version().await.unwrap_or(0);
+        let mut degraded = false;
+        let mut version = read_table_version_opt(&db_table, table_name, "fts", &mut degraded).await;
 
         if ensure_fts_index_on_table(&self.db_key, &db_table, table_name, fts_column, version)
             .await?
@@ -746,7 +761,9 @@ impl CanonSearch {
                 .execute()
                 .await
                 .map_err(|e| format!("open {table_name}: {e}"))?;
-            version = db_table.version().await.unwrap_or(version);
+            version =
+                read_table_version_opt(&db_table, table_name, "fts_post_index", &mut degraded)
+                    .await;
         }
         let fts = FullTextSearchQuery::new(fts_query_term)
             .with_column(fts_column.to_string())
@@ -764,14 +781,12 @@ impl CanonSearch {
             .map_err(|e| format!("fts collect: {e}"))?;
         let mut out = collect_fts_recall_items(table, &batches, limit);
 
-        if has_fts_text_col
-            && out.len() < limit
-            && !term.trim().is_empty()
-            && table_has_legacy_null_fts_text(&self.db_key, &db_table, table_name, version).await
-        {
-            append_legacy_null_fts_matches(
+        if has_fts_text_col && out.len() < limit && !term.trim().is_empty() {
+            degraded |= maybe_append_legacy_null_fts_matches(
+                &self.db_key,
                 &db_table,
                 table,
+                version,
                 term,
                 has_archived_col,
                 limit,
@@ -779,7 +794,7 @@ impl CanonSearch {
             )
             .await;
         }
-        Ok(out)
+        Ok((out, degraded))
     }
 
     /// FTS 兼容退化：SQL `LOWER(data) LIKE` 子串召回（无 FTS 索引/建索引失败时）。
@@ -789,8 +804,20 @@ impl CanonSearch {
         term: &str,
         limit: usize,
     ) -> Result<Vec<RecallItem>, String> {
+        self.fts_query_like_with_status(table, term, limit)
+            .await
+            .map(|(items, _)| items)
+    }
+
+    /// FTS LIKE 召回并回传降级状态（供 `commands_core` 阻止缓存投毒）。
+    pub(crate) async fn fts_query_like_with_status(
+        &self,
+        table: CanonFtsTable,
+        term: &str,
+        limit: usize,
+    ) -> Result<(Vec<RecallItem>, bool), String> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
         let table_name = table.table_name();
         let db_table = self
@@ -805,9 +832,21 @@ impl CanonSearch {
             .map_err(|e| format!("schema {table_name}: {e}"))?;
         let has_archived_col = schema.field_with_name("archived").is_ok();
         let has_fts_text_col = schema.field_with_name("fts_text").is_ok();
-        let version = db_table.version().await.unwrap_or(0);
+        let mut degraded = false;
+        let version =
+            read_table_version_opt(&db_table, table_name, "fts_like", &mut degraded).await;
         let has_legacy_null = if has_fts_text_col {
-            table_has_legacy_null_fts_text(&self.db_key, &db_table, table_name, version).await
+            match table_has_legacy_null_fts_text(&self.db_key, &db_table, table_name, version).await
+            {
+                Ok(flag) => flag,
+                Err(e) => {
+                    log::warn!(
+                        "[canon_search] legacy null fts_text probe failed on {table_name} during LIKE (degraded): {e}"
+                    );
+                    degraded = true;
+                    true
+                }
+            }
         } else {
             true
         };
@@ -869,7 +908,9 @@ impl CanonSearch {
                 if needs_safe_filter && !row_matches_safe_fts(table, json, term) {
                     continue;
                 }
-                let (id, ref_ch, archived) = extract_id_chapter_archived(table, json);
+                let Some((id, ref_ch, archived)) = extract_id_chapter_archived(table, json) else {
+                    continue;
+                };
                 if archived {
                     continue;
                 }
@@ -885,7 +926,7 @@ impl CanonSearch {
                 }
             }
         }
-        Ok(out)
+        Ok((out, degraded))
     }
 
     /// 向量召回：`Table::vector_search(query_embedding)`（与 vectorstore.rs 同源 API）。
@@ -949,13 +990,24 @@ impl CanonSearch {
                     continue;
                 }
                 let json = arr.value(i);
-                let (id, ref_ch, archived) = extract_id_chapter_archived(table, json);
+                let Some((id, ref_ch, archived)) = extract_id_chapter_archived(table, json) else {
+                    continue;
+                };
                 if archived {
                     continue;
                 }
                 // raw_score = 1/(1+distance)（vectorstore.rs 同款约定，诊断用）
                 let raw = match dists {
-                    Some(d) if !d.is_null(i) => 1.0 / (1.0 + d.value(i) as f64),
+                    Some(d) if !d.is_null(i) => {
+                        let dist = d.value(i);
+                        if !dist.is_finite() {
+                            log::warn!(
+                                "[canon_search] skipping row '{id}' with non-finite _distance ({dist})"
+                            );
+                            continue;
+                        }
+                        1.0 / (1.0 + (dist.max(0.0) as f64))
+                    }
                     _ => 1.0,
                 };
                 out.push(RecallItem::new(
@@ -990,21 +1042,32 @@ impl CanonFtsTable {
 }
 
 /// 从 `data` JSON 列抽取 id、参考章节与 archived 软删标记（按表类型）。
+/// 损坏 JSON、缺失 `id` 或空/空白 `id` 一律返回 `None` 并记录警告，禁止把原始 JSON 或空 id 注入 RRF。
 pub(crate) fn extract_id_chapter_archived(
     table: CanonFtsTable,
     json: &str,
-) -> (String, Option<i32>, bool) {
-    // 轻量解析：优先 serde_json；失败则退化（id 占位，archived=false）。
+) -> Option<(String, Option<i32>, bool)> {
     let v: serde_json::Value = match serde_json::from_str(json) {
         Ok(v) => v,
-        Err(_) => return (json.to_string(), None, false),
+        Err(e) => {
+            log::warn!(
+                "[canon_search] skipping corrupt JSON row in {}: {e}",
+                table.table_name()
+            );
+            return None;
+        }
+    };
+    let id = match v.get("id").and_then(|x| x.as_str()).map(str::trim) {
+        Some(s) if !s.is_empty() => s.to_string(),
+        _ => {
+            log::warn!(
+                "[canon_search] skipping row with missing or empty id in {}",
+                table.table_name()
+            );
+            return None;
+        }
     };
     let archived = v.get("archived").and_then(|x| x.as_bool()).unwrap_or(false);
-    let id = v
-        .get("id")
-        .and_then(|x| x.as_str())
-        .unwrap_or("")
-        .to_string();
     let ref_ch = match table {
         CanonFtsTable::Entities => v.get("first_seen_chapter").and_then(|x| x.as_i64()),
         CanonFtsTable::Episodes => v.get("chapter_number").and_then(|x| x.as_i64()),
@@ -1013,14 +1076,13 @@ pub(crate) fn extract_id_chapter_archived(
             .and_then(|x| x.as_i64())
             .or_else(|| v.get("reference_time").and_then(|x| x.as_i64())),
     };
-    (id, ref_ch.map(|x| x as i32), archived)
+    Some((id, ref_ch.map(|x| x as i32), archived))
 }
 
 /// 从 `data` JSON 列抽取 id 与参考章节（按表类型）。
 #[cfg(test)]
-fn extract_id_and_chapter(table: CanonFtsTable, json: &str) -> (String, Option<i32>) {
-    let (id, ref_ch, _) = extract_id_chapter_archived(table, json);
-    (id, ref_ch)
+fn extract_id_and_chapter(table: CanonFtsTable, json: &str) -> Option<(String, Option<i32>)> {
+    extract_id_chapter_archived(table, json).map(|(id, ref_ch, _)| (id, ref_ch))
 }
 
 /// F-13 安全匹配：`fts_text IS NULL` 的 v4 遗留行只允许按安全投影字段匹配，绝不命中 `known_by`/`digest`。
@@ -1495,7 +1557,8 @@ mod tests {
         let (id, ch) = extract_id_and_chapter(
             CanonFtsTable::Entities,
             r#"{"id":"e1","first_seen_chapter":7}"#,
-        );
+        )
+        .unwrap();
         assert_eq!(id, "e1");
         assert_eq!(ch, Some(7));
     }
@@ -1505,7 +1568,8 @@ mod tests {
         let (id, ch) = extract_id_and_chapter(
             CanonFtsTable::Episodes,
             r#"{"id":"ep1","chapter_number":3}"#,
-        );
+        )
+        .unwrap();
         assert_eq!(id, "ep1");
         assert_eq!(ch, Some(3));
     }
@@ -2791,5 +2855,163 @@ mod perf_tests {
             .as_deref()
             .is_some_and(|r| r.contains("node limit (2)")));
         assert_eq!(capped.nodes, vec!["n0", "n1"]);
+    }
+
+    #[test]
+    fn def_w2_066_extract_id_chapter_archived_skips_corrupt_and_empty_ids() {
+        use arrow_array::{ArrayRef, RecordBatch};
+        use arrow_schema::{DataType, Field, Schema};
+        use std::sync::Arc;
+
+        assert_eq!(
+            extract_id_chapter_archived(CanonFtsTable::Entities, "{not valid json"),
+            None
+        );
+        assert_eq!(
+            extract_id_chapter_archived(CanonFtsTable::Entities, r#"{"canonical_name":"no-id"}"#),
+            None
+        );
+        assert_eq!(
+            extract_id_chapter_archived(CanonFtsTable::Entities, r#"{"id":""}"#),
+            None
+        );
+        assert_eq!(
+            extract_id_chapter_archived(CanonFtsTable::Entities, r#"{"id":"   "}"#),
+            None
+        );
+        assert_eq!(
+            extract_id_chapter_archived(
+                CanonFtsTable::Entities,
+                r#"{"id":"e1","first_seen_chapter":4,"archived":true}"#,
+            ),
+            Some(("e1".to_string(), Some(4), true))
+        );
+
+        // Verify collect_fts_recall_items drops corrupt & empty-id rows instead of polluting RRF
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("data", DataType::Utf8, false),
+            Field::new("_score", DataType::Float32, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec![
+                    "{corrupt json",
+                    r#"{"id":"","first_seen_chapter":1}"#,
+                    r#"{"id":"ent-good","first_seen_chapter":2}"#,
+                ])) as ArrayRef,
+                Arc::new(Float32Array::from(vec![Some(1.0), Some(1.0), Some(2.5)])) as ArrayRef,
+            ],
+        )
+        .unwrap();
+        let items = collect_fts_recall_items(CanonFtsTable::Entities, &[batch], 10);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "ent-good");
+        assert_eq!(items[0].reference_chapter, Some(2));
+    }
+
+    #[tokio::test]
+    async fn def_w2_047_050_065_legacy_null_probe_append_and_version_bypass_cache() {
+        use crate::canon::search_io::{
+            append_legacy_null_fts_matches, cached_meta_entry_for_test, clear_meta_cache_for_test,
+        };
+        use arrow_array::{ArrayRef, RecordBatch};
+        use arrow_schema::{DataType, Field, Schema};
+        use std::sync::Arc;
+
+        let dir = std::env::temp_dir().join(format!(
+            "canon-search-def-w2-047-050-065-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pp = dir.to_string_lossy().to_string();
+        let db_key = format!("{}/def-w2-047-050-065", db_path(&pp));
+        let search = CanonSearch::open(&pp).await.unwrap();
+
+        // 1) Table WITHOUT `fts_text` column: probe & append must return Err and NOT poison meta cache
+        let schema_no_fts = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("data", DataType::Utf8, false),
+        ]));
+        let batch_no_fts = RecordBatch::try_new(
+            schema_no_fts,
+            vec![
+                Arc::new(StringArray::from(vec!["e1"])) as ArrayRef,
+                Arc::new(StringArray::from(vec![r#"{"id":"e1"}"#])) as ArrayRef,
+            ],
+        )
+        .unwrap();
+        let tbl_no_fts = search
+            .connection()
+            .create_table("legacy_no_fts_col", vec![batch_no_fts])
+            .execute()
+            .await
+            .unwrap();
+        clear_meta_cache_for_test(&db_key, "legacy_no_fts_col");
+
+        let probe_err =
+            table_has_legacy_null_fts_text(&db_key, &tbl_no_fts, "legacy_no_fts_col", Some(7))
+                .await
+                .expect_err("probe on table missing fts_text must return Err");
+        assert!(
+            probe_err.contains("legacy null fts_text probe"),
+            "got: {probe_err}"
+        );
+        assert_eq!(
+            cached_meta_entry_for_test(&db_key, "legacy_no_fts_col"),
+            None,
+            "failed probe must NEVER cache Some(false) or poison CANON_SEARCH_TABLE_META_CACHE"
+        );
+
+        let mut out = Vec::new();
+        let append_err = append_legacy_null_fts_matches(
+            &tbl_no_fts,
+            CanonFtsTable::Entities,
+            "e1",
+            false,
+            5,
+            &mut out,
+        )
+        .await
+        .expect_err("append_legacy_null_fts_matches must propagate query errors");
+        assert!(
+            append_err.contains("legacy null fts match"),
+            "got: {append_err}"
+        );
+
+        // 2) DEF-W2-065: Table WITH `fts_text` column, called with `version = None` must bypass meta cache (no version=0 entry!)
+        let schema_with_fts = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("data", DataType::Utf8, false),
+            Field::new("fts_text", DataType::Utf8, true),
+        ]));
+        let batch_with_fts = RecordBatch::try_new(
+            schema_with_fts,
+            vec![
+                Arc::new(StringArray::from(vec!["e2"])) as ArrayRef,
+                Arc::new(StringArray::from(vec![r#"{"id":"e2"}"#])) as ArrayRef,
+                Arc::new(StringArray::from(vec![Some("林渊")])) as ArrayRef,
+            ],
+        )
+        .unwrap();
+        let tbl_with_fts = search
+            .connection()
+            .create_table("with_fts_col", vec![batch_with_fts])
+            .execute()
+            .await
+            .unwrap();
+        clear_meta_cache_for_test(&db_key, "with_fts_col");
+
+        let has_null = table_has_legacy_null_fts_text(&db_key, &tbl_with_fts, "with_fts_col", None)
+            .await
+            .expect("probe with version=None succeeds");
+        assert!(!has_null);
+        assert_eq!(
+            cached_meta_entry_for_test(&db_key, "with_fts_col"),
+            None,
+            "version=None must bypass table meta cache and never write a version=0 entry"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

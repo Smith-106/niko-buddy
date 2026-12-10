@@ -80,8 +80,8 @@ use super::export_types::{ManifestComponents, ProjectBackupManifest};
 
 // M4-1：文件底层原语已剥离至 `export_fs.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 pub(crate) use super::export_fs::{
-    assert_no_symlink_in_ancestors, base_opts, copy_and_hash, enumerate_entries, err_ctx, hex,
-    is_symlink_or_reparse_point, normalize_pass, now_stamp, sanitize_reason, sidecar_path,
+    assert_no_symlink_in_ancestors, base_opts, check_symlink_or_reparse_point, copy_and_hash,
+    enumerate_entries, err_ctx, hex, normalize_pass, now_stamp, sanitize_reason, sidecar_path,
     stream_file_sha256, unique_suffix, ComponentRoots, BACKUP_CANCELLED_ERR, DRAFTS_REL,
     LANCEDB_REL, STATUS_REL,
 };
@@ -306,14 +306,14 @@ fn pack_project_with_cancel(
         cleanup_partial_backup(output_zip);
         return Err(BACKUP_CANCELLED_ERR.to_string());
     }
-    if is_symlink_or_reparse_point(project_path) {
+    if check_symlink_or_reparse_point(project_path)? {
         return Err(format!(
             "安全拦截：项目根目录 {} 为符号链接或重解析点",
             project_path.display()
         ));
     }
-    if is_symlink_or_reparse_point(output_zip)
-        || is_symlink_or_reparse_point(&sidecar_path(output_zip))
+    if check_symlink_or_reparse_point(output_zip)?
+        || check_symlink_or_reparse_point(&sidecar_path(output_zip))?
     {
         return Err(format!(
             "安全拦截：输出路径 {} 或其 sidecar 为符号链接/重解析点",
@@ -321,7 +321,7 @@ fn pack_project_with_cancel(
         ));
     }
 
-    let roots = ComponentRoots::from_project(project_path);
+    let roots = ComponentRoots::from_project(project_path)?;
 
     let mut warnings = Vec::new();
     if roots.status.is_none() {
@@ -380,10 +380,38 @@ pub(crate) fn write_checksum_sidecar(
     Ok(sp)
 }
 
-/// 解析 sidecar 首个空白前的 token 作为 hex；不存在/解析失败返回 None。
+/// 严格解析 `.sha256` sidecar 首个空白前的 64 位 SHA-256 十六进制串（DEF-W2-029）：
+/// - 仅当 sidecar 文件明确不存在（`ErrorKind::NotFound`）时返回 `Ok(None)`；
+/// - 任意读取 I/O 错误、非 UTF-8、空文件或非 64 位十六进制内容一律返回 `Err`，防止损坏/被篡改 sidecar 静默降级绕过校验。
+pub(crate) fn parse_sidecar_checksum_strict(zip_path: &Path) -> Result<Option<String>, String> {
+    let sp = sidecar_path(zip_path);
+    let bytes = match fs::read(&sp) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "读取校验和文件 {} 失败，已中止校验: {e}",
+                sp.display()
+            ));
+        }
+    };
+    let text = String::from_utf8(bytes)
+        .map_err(|e| format!("校验和文件 {} 非有效 UTF-8，已中止校验: {e}", sp.display()))?;
+    let Some(token) = text.split_whitespace().next() else {
+        return Err(format!("校验和文件 {} 为空，已中止校验", sp.display()));
+    };
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "校验和文件 {} 格式非法（期望 64 位 SHA-256 十六进制串），已中止校验",
+            sp.display()
+        ));
+    }
+    Ok(Some(token.to_ascii_lowercase()))
+}
+
+/// 兼容包装（供 `skill_bundle` 等只接受 `Option<String>` 且将 `None` 视为硬拒的既有调用方使用）。
 pub(crate) fn parse_sidecar_checksum(zip_path: &Path) -> Option<String> {
-    let text = fs::read_to_string(sidecar_path(zip_path)).ok()?;
-    text.split_whitespace().next().map(str::to_lowercase)
+    parse_sidecar_checksum_strict(zip_path).ok().flatten()
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -407,7 +435,7 @@ fn export_project_impl_with_cancel(
     cancel: Option<&AtomicBool>,
 ) -> Result<CanonExportResult, String> {
     let project = Path::new(&request.project_path);
-    if is_symlink_or_reparse_point(project) {
+    if check_symlink_or_reparse_point(project)? {
         return Ok(failed_export(format!(
             "安全拦截：项目根目录 {} 为符号链接或重解析点",
             request.project_path
@@ -564,26 +592,48 @@ fn validate_restore_roots(
     auto_dir: &Path,
     warnings: Vec<String>,
 ) -> Option<CanonRestoreResult> {
-    if is_symlink_or_reparse_point(project) {
-        return Some(failed_restore(
-            format!(
-                "安全拦截：项目根目录 {} 为符号链接或重解析点，已中止恢复",
-                project.display()
-            ),
-            None,
-            None,
-            warnings,
-            0,
-        ));
+    match check_symlink_or_reparse_point(project) {
+        Ok(false) => {}
+        Ok(true) => {
+            return Some(failed_restore(
+                format!(
+                    "安全拦截：项目根目录 {} 为符号链接或重解析点，已中止恢复",
+                    project.display()
+                ),
+                None,
+                None,
+                warnings,
+                0,
+            ));
+        }
+        Err(e) => {
+            return Some(failed_restore(
+                format!("检查项目根目录 {} 失败，已中止恢复: {e}", project.display()),
+                None,
+                None,
+                warnings,
+                0,
+            ));
+        }
     }
     for (label, path) in [
         ("backups 根目录", backups_root),
         ("staging 目录", staging),
         ("自动备份目录", auto_dir),
     ] {
-        if is_symlink_or_reparse_point(path)
-            || assert_no_symlink_in_ancestors(project, path).is_err()
-        {
+        let is_link = match check_symlink_or_reparse_point(path) {
+            Ok(flag) => flag,
+            Err(e) => {
+                return Some(failed_restore(
+                    format!("检查{label} ({}) 失败，已中止恢复: {e}", path.display()),
+                    None,
+                    None,
+                    warnings,
+                    0,
+                ));
+            }
+        };
+        if is_link || assert_no_symlink_in_ancestors(project, path).is_err() {
             return Some(failed_restore(
                 format!(
                     "安全拦截：{label} ({}) 或其祖先链含符号链接或重解析点，已中止恢复",
@@ -615,7 +665,7 @@ fn auto_backup_before_restore(
     manifest_version: u32,
     warnings: &mut Vec<String>,
 ) -> Result<PreRestoreBackup, String> {
-    if !ComponentRoots::from_project(project).has_any() {
+    if !ComponentRoots::from_project(project)?.has_any() {
         warnings.push("当前项目无可备份状态，跳过恢复前自动备份".to_string());
         return Ok(PreRestoreBackup::Done(None));
     }
@@ -815,7 +865,7 @@ fn auto_backup_impl_with_cancel(
     cancel: Option<&AtomicBool>,
 ) -> Result<CanonAutoBackupResult, String> {
     let project = Path::new(&request.project_path);
-    if is_symlink_or_reparse_point(project) {
+    if check_symlink_or_reparse_point(project)? {
         return Ok(CanonAutoBackupResult {
             success: false,
             backup_path: None,
@@ -836,7 +886,7 @@ fn auto_backup_impl_with_cancel(
             error: Some(format!("项目目录不存在: {}", request.project_path)),
         });
     }
-    let roots = ComponentRoots::from_project(project);
+    let roots = ComponentRoots::from_project(project)?;
     if !roots.has_any() {
         return Ok(CanonAutoBackupResult {
             success: false,
@@ -1558,11 +1608,22 @@ mod tests {
         let dir = tmp_dir("sidecar");
         let zip = dir.join("x.zip");
         fs::write(&zip, b"data").unwrap();
-        write_checksum_sidecar(&zip, "ABCDEF1234").unwrap();
+        let valid_upper = "ABCDEF0123456789".repeat(4);
+        let valid_lower = valid_upper.to_ascii_lowercase();
+        write_checksum_sidecar(&zip, &valid_upper).unwrap();
+        assert_eq!(
+            parse_sidecar_checksum_strict(&zip).unwrap().as_deref(),
+            Some(valid_lower.as_str()),
+            "首 token 且小写归一"
+        );
         assert_eq!(
             parse_sidecar_checksum(&zip).as_deref(),
-            Some("abcdef1234"),
-            "首 token 且小写归一"
+            Some(valid_lower.as_str()),
+            "兼容包装亦返回 64 位小写 hex"
+        );
+        assert_eq!(
+            parse_sidecar_checksum_strict(&dir.join("ghost.zip")).unwrap(),
+            None
         );
         assert_eq!(parse_sidecar_checksum(&dir.join("ghost.zip")), None);
     }
@@ -1594,7 +1655,7 @@ mod tests {
         );
 
         // 既有 zip 容器内容层摘要仍可用且行为不变（回归）。
-        let roots = ComponentRoots::from_project(&project);
+        let roots = ComponentRoots::from_project(&project).unwrap();
         let entries = enumerate_entries(&roots).unwrap();
         let legacy = compute_content_digest_from_disk(&entries).unwrap();
         assert_eq!(legacy.len(), 64, "既有内容层摘要仍为 sha256 hex");
@@ -2647,7 +2708,7 @@ mod tests {
             "测试环境应能创建目录链接或 Windows Junction"
         );
 
-        let roots = ComponentRoots::from_project(&proj_novel_link);
+        let roots = ComponentRoots::from_project(&proj_novel_link).unwrap();
         assert!(roots.status.is_none(), ".novel 为符号链接时不得采纳 status");
         assert!(roots.drafts.is_none(), ".novel 为符号链接时不得采纳 drafts");
         assert!(
@@ -2773,7 +2834,9 @@ mod tests {
         let proj_root_link = proj_root_parent.join("linked-project");
         assert!(make_dir_link(&src_project, &proj_root_link));
         assert!(
-            !ComponentRoots::from_project(&proj_root_link).has_any(),
+            !ComponentRoots::from_project(&proj_root_link)
+                .unwrap()
+                .has_any(),
             "project 本身为符号链接时不得采纳任何组件"
         );
         let restored_root = restore_project_impl_with_progress(
@@ -2897,5 +2960,128 @@ mod tests {
         })
         .expect_err("unregistered canon_verify_export must fail fs_scope");
         assert!(verify_err.contains("FS_SCOPE_DENIED"), "got: {verify_err}");
+    }
+
+    #[test]
+    fn def_w2_029_sidecar_checksum_strict_aborts_on_corrupt_or_unreadable_sidecar() {
+        let project = seed_project("def-w2-029-sidecar");
+        let zip_dir = tmp_dir("def-w2-029-zips");
+        let zip_path = zip_dir.join("backup.zip");
+        let exp = export_project_impl_with_progress(
+            &CanonExportRequest {
+                project_path: project.to_string_lossy().to_string(),
+                output_zip_path: zip_path.to_string_lossy().to_string(),
+                passphrase: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(exp.success);
+
+        let sidecar = sidecar_path(&zip_path);
+        // 1) Valid 64-hex sidecar succeeds
+        assert!(exp.checksum_sha256.is_some());
+        assert_eq!(
+            parse_sidecar_checksum_strict(&zip_path).unwrap(),
+            exp.checksum_sha256
+        );
+
+        // 2) Corrupt / empty / non-UTF8 / non-64-hex sidecars MUST return Err (not Ok(None))
+        for bad_bytes in [
+            b"".as_slice(),
+            b"   \n".as_slice(),
+            b"deadbeef  backup.zip\n".as_slice(),
+            b"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz  backup.zip\n"
+                .as_slice(),
+            &[0xff, 0xfe, 0x00, 0x80],
+        ] {
+            fs::write(&sidecar, bad_bytes).unwrap();
+            assert!(
+                parse_sidecar_checksum_strict(&zip_path).is_err(),
+                "bad sidecar {bad_bytes:?} must fail closed"
+            );
+            // End-to-end restore must hard-abort when sidecar is corrupt
+            let restore = restore_project_impl_with_progress(
+                &CanonRestoreRequest {
+                    project_path: project.to_string_lossy().to_string(),
+                    zip_path: zip_path.to_string_lossy().to_string(),
+                    expected_checksum: None,
+                    passphrase: None,
+                },
+                None,
+            )
+            .unwrap();
+            assert!(!restore.success, "corrupt sidecar must abort restore");
+            assert!(restore.error.is_some());
+        }
+
+        // 3) Non-NotFound read error (directory at sidecar path) must return Err
+        fs::remove_file(&sidecar).unwrap();
+        fs::create_dir_all(&sidecar).unwrap();
+        assert!(parse_sidecar_checksum_strict(&zip_path).is_err());
+
+        // 4) Genuinely missing sidecar (NotFound) returns Ok(None)
+        fs::remove_dir_all(&sidecar).unwrap();
+        assert_eq!(parse_sidecar_checksum_strict(&zip_path).unwrap(), None);
+    }
+
+    #[test]
+    fn def_w2_021_component_roots_fails_closed_on_os_error_and_blocks_symlink_qm_fallback() {
+        let project = tmp_dir("def-w2-021-roots");
+        fs::create_dir_all(project.join("wiki")).unwrap();
+        let legacy_roots = ComponentRoots::from_project(&project).unwrap();
+        assert_eq!(legacy_roots.wiki, Some(project.join("wiki")));
+
+        fs::create_dir_all(project.join("QM")).unwrap();
+        let qm_roots = ComponentRoots::from_project(&project).unwrap();
+        assert_eq!(qm_roots.wiki, Some(project.join("QM")));
+
+        // Non-NotFound OS error (e.g. EACCES on QM/ or .novel/) MUST fail closed with Err
+        // instead of silently omitting components or falling back to legacy wiki/.
+        let qm_path = project.join("QM");
+        let err_qm = match ComponentRoots::from_project_with_probe(&project, |p| {
+            if p == qm_path.as_path() {
+                Err("simulated EACCES on QM".to_string())
+            } else {
+                crate::canon::export_fs::probe_entry(p)
+            }
+        }) {
+            Ok(_) => panic!("non-NotFound OS error on QM must fail closed"),
+            Err(e) => e,
+        };
+        assert!(err_qm.contains("EACCES"), "got: {err_qm}");
+
+        let novel_path = project.join(".novel");
+        let err_novel = match ComponentRoots::from_project_with_probe(&project, |p| {
+            if p == novel_path.as_path() {
+                Err("simulated EBUSY on .novel".to_string())
+            } else {
+                crate::canon::export_fs::probe_entry(p)
+            }
+        }) {
+            Ok(_) => panic!("non-NotFound OS error on .novel must fail closed"),
+            Err(e) => e,
+        };
+        assert!(err_novel.contains("EBUSY"), "got: {err_novel}");
+
+        #[cfg(windows)]
+        {
+            fs::remove_dir_all(project.join("QM")).unwrap();
+            let outside = tmp_dir("def-w2-021-outside");
+            let qm_link = project.join("QM");
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&qm_link)
+                .arg(&outside)
+                .status()
+                .expect("spawn mklink /J");
+            assert!(status.success());
+            let linked_roots = ComponentRoots::from_project(&project).unwrap();
+            assert!(
+                linked_roots.wiki.is_none(),
+                "junction QM must not be adopted and must NOT silently fall back to legacy wiki/"
+            );
+            let _ = fs::remove_dir(&qm_link);
+        }
     }
 }

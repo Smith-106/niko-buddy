@@ -144,7 +144,13 @@ pub(crate) fn err_ctx(prefix: &str, e: impl std::fmt::Display) -> String {
 // 组件枚举（pack 与 verify 共用同一套顺序，保证 content digest 逐字节一致）
 // ──────────────────────────────────────────────────────────────────────────
 
+/// 严格（fail-closed）判定路径是否为符号链接或 Windows 名称代理重解析点（统一委托 `agent_gate_policy`）。
+pub(crate) fn check_symlink_or_reparse_point(path: &Path) -> Result<bool, String> {
+    crate::agent_gate_policy::check_symlink_or_reparse_point(path)
+}
+
 /// 判定路径是否为符号链接或 Windows 名称代理重解析点（统一委托 `agent_gate_policy`）。
+#[allow(dead_code)]
 pub(crate) fn is_symlink_or_reparse_point(path: &Path) -> bool {
     crate::agent_gate_policy::is_symlink_or_reparse_point(path)
 }
@@ -154,12 +160,35 @@ pub(crate) fn assert_no_symlink_in_ancestors(root: &Path, target: &Path) -> Resu
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(root, target)
 }
 
-fn is_real_file(path: &Path) -> bool {
-    path.is_file() && !is_symlink_or_reparse_point(path)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EntryProbe {
+    Missing,
+    Symlink,
+    File,
+    Dir,
+    Other,
 }
 
-fn is_real_dir(path: &Path) -> bool {
-    path.is_dir() && !is_symlink_or_reparse_point(path)
+pub(super) fn probe_entry(path: &Path) -> Result<EntryProbe, String> {
+    let normalized = crate::agent_gate_policy::strip_trailing_entry_traversal(path);
+    match fs::symlink_metadata(&normalized) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                Ok(EntryProbe::Symlink)
+            } else if meta.is_file() {
+                Ok(EntryProbe::File)
+            } else if meta.is_dir() {
+                Ok(EntryProbe::Dir)
+            } else {
+                Ok(EntryProbe::Other)
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(EntryProbe::Missing),
+        Err(e) => Err(format!(
+            "检查备份路径 '{}' 元数据失败: {e}",
+            normalized.display()
+        )),
+    }
 }
 
 /// 7 个全量书稿备份组件在磁盘上的根（None/空 = 该组件不存在）。
@@ -175,57 +204,88 @@ pub(crate) struct ComponentRoots {
 }
 
 impl ComponentRoots {
-    pub(crate) fn from_project(project: &Path) -> Self {
-        // BLOCKING-R2-02：项目根本身为符号链接/重解析点时一律不采纳任何组件。
-        if is_symlink_or_reparse_point(project) {
-            return ComponentRoots {
-                status: None,
-                drafts: None,
-                lancedb: None,
-                wiki: None,
-                snapshots: None,
-                qm_drafts: None,
-                root_docs: Vec::new(),
-            };
+    fn empty() -> Self {
+        Self {
+            status: None,
+            drafts: None,
+            lancedb: None,
+            wiki: None,
+            snapshots: None,
+            qm_drafts: None,
+            root_docs: Vec::new(),
+        }
+    }
+
+    pub(crate) fn from_project(project: &Path) -> Result<Self, String> {
+        Self::from_project_with_probe(project, probe_entry)
+    }
+
+    pub(super) fn from_project_with_probe<F>(project: &Path, mut probe: F) -> Result<Self, String>
+    where
+        F: FnMut(&Path) -> Result<EntryProbe, String>,
+    {
+        // BLOCKING-R2-02 + DEF-W2-021：仅 ErrorKind::NotFound 视为缺失；非 NotFound 元数据错误 fail-closed 上抛。
+        if matches!(probe(project)?, EntryProbe::Symlink) {
+            return Ok(Self::empty());
         }
 
-        // BLOCKING-R2-02：多级子路径先确认中间父目录（`.novel` / `.niko-buddy`）非符号链接/重解析点。
-        let novel_safe = !is_symlink_or_reparse_point(&project.join(".novel"));
-        let niko_safe = !is_symlink_or_reparse_point(&project.join(".niko-buddy"));
+        // BLOCKING-R2-02：多级子路径先确认中间父目录（`.novel` / `.niko-buddy`）为真实目录且非符号链接/重解析点。
+        let novel_dir_ok = matches!(probe(&project.join(".novel"))?, EntryProbe::Dir);
+        let niko_dir_ok = matches!(probe(&project.join(".niko-buddy"))?, EntryProbe::Dir);
 
         let status = project.join(STATUS_REL);
         let drafts = project.join(DRAFTS_REL);
         let lancedb = project.join(LANCEDB_REL);
-        // BLOCKING-1 铁律：QM/ 优先于 wiki/；仅当 QM/ 不存在（且非悬空符号链接）且 wiki/ 存在时回退 wiki/。
+        // BLOCKING-1 铁律：QM/ 优先于 wiki/；仅当 QM/ 明确不存在（ErrorKind::NotFound）且 wiki/ 为真实目录时回退 wiki/。
         let qm = project.join(QM_REL);
         let legacy_wiki = project.join(LEGACY_WIKI_REL);
-        let wiki = if is_real_dir(&qm) {
-            Some(qm)
-        } else if !qm.exists() && !is_symlink_or_reparse_point(&qm) && is_real_dir(&legacy_wiki) {
-            Some(legacy_wiki)
-        } else {
-            None
+        let wiki = match probe(&qm)? {
+            EntryProbe::Dir => Some(qm),
+            EntryProbe::Missing => match probe(&legacy_wiki)? {
+                EntryProbe::Dir => Some(legacy_wiki),
+                EntryProbe::Missing
+                | EntryProbe::Symlink
+                | EntryProbe::File
+                | EntryProbe::Other => None,
+            },
+            EntryProbe::Symlink | EntryProbe::File | EntryProbe::Other => None,
         };
         let snapshots = project.join(SNAPSHOTS_REL);
         let qm_drafts = project.join(QM_DRAFTS_REL);
-        let mut root_docs: Vec<(String, PathBuf)> = ROOT_DOC_WHITELIST
-            .iter()
-            .filter_map(|name| {
-                let p = project.join(name);
-                is_real_file(&p).then(|| ((*name).to_string(), p))
-            })
-            .collect();
+        let mut root_docs: Vec<(String, PathBuf)> = Vec::new();
+        for name in ROOT_DOC_WHITELIST {
+            let p = project.join(name);
+            if matches!(probe(&p)?, EntryProbe::File) {
+                root_docs.push((name.to_string(), p));
+            }
+        }
         root_docs.sort_by(|a, b| a.0.cmp(&b.0));
 
-        ComponentRoots {
-            status: (novel_safe && is_real_file(&status)).then_some(status),
-            drafts: (novel_safe && is_real_dir(&drafts)).then_some(drafts),
-            lancedb: (niko_safe && is_real_dir(&lancedb)).then_some(lancedb),
+        Ok(ComponentRoots {
+            status: if novel_dir_ok && matches!(probe(&status)?, EntryProbe::File) {
+                Some(status)
+            } else {
+                None
+            },
+            drafts: if novel_dir_ok && matches!(probe(&drafts)?, EntryProbe::Dir) {
+                Some(drafts)
+            } else {
+                None
+            },
+            lancedb: if niko_dir_ok && matches!(probe(&lancedb)?, EntryProbe::Dir) {
+                Some(lancedb)
+            } else {
+                None
+            },
             wiki,
-            snapshots: (novel_safe && is_real_dir(&snapshots)).then_some(snapshots),
-            qm_drafts: is_real_dir(&qm_drafts).then_some(qm_drafts),
+            snapshots: if novel_dir_ok && matches!(probe(&snapshots)?, EntryProbe::Dir) {
+                Some(snapshots)
+            } else {
+                None
+            },
+            qm_drafts: matches!(probe(&qm_drafts)?, EntryProbe::Dir).then_some(qm_drafts),
             root_docs,
-        }
+        })
     }
 
     /// 任一组件存在即返回 true（供 `has_current_state` 与 `auto_backup` 统一判定）。
@@ -240,30 +300,50 @@ impl ComponentRoots {
     }
 }
 
-fn should_descend_or_include(entry: &walkdir::DirEntry) -> bool {
-    if entry.depth() == 0 {
-        return !is_symlink_or_reparse_point(entry.path());
-    }
-    if entry.file_type().is_symlink() || is_symlink_or_reparse_point(entry.path()) {
-        return false;
-    }
-    let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
-    !(lower == "backups" || lower.starts_with(".t34c-"))
-}
-
 /// 枚举一个组件目录下的全部普通文件 → (zip 内路径, 磁盘路径)，按 zip 路径排序。
 /// 不跟随符号链接/Windows 重解析点，并硬排除子级 `backups` 与 `.t34c-*`；
-/// 任何 WalkDir I/O 失败均直接返回 `Err`（fail-closed），绝不静默丢弃文件后生成截断备份。
+/// 任何 WalkDir 或元数据 I/O 失败均直接返回 `Err`（fail-closed），绝不静默丢弃文件后生成截断备份。
 pub(crate) fn enumerate_dir(
     root: &Path,
     zip_prefix: &str,
 ) -> Result<Vec<(String, PathBuf)>, String> {
+    if check_symlink_or_reparse_point(root)? {
+        return Ok(Vec::new());
+    }
+    let inspect_err = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+    let inspect_err_cb = std::rc::Rc::clone(&inspect_err);
     let mut out: Vec<(String, PathBuf)> = Vec::new();
     for entry_res in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(should_descend_or_include)
+        .filter_entry(move |entry| {
+            if inspect_err_cb.borrow().is_some() {
+                return false;
+            }
+            if entry.depth() == 0 {
+                return true;
+            }
+            if entry.file_type().is_symlink() {
+                return false;
+            }
+            match check_symlink_or_reparse_point(entry.path()) {
+                Ok(true) => return false,
+                Ok(false) => {}
+                Err(err) => {
+                    *inspect_err_cb.borrow_mut() = Some(err);
+                    return false;
+                }
+            }
+            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            !(lower == "backups" || lower.starts_with(".t34c-"))
+        })
     {
+        if let Some(err) = inspect_err.borrow_mut().take() {
+            return Err(format!(
+                "检查备份目录 '{}' 条目失败，已中止以避免截断归档: {err}",
+                root.display()
+            ));
+        }
         let entry = entry_res.map_err(|e| {
             format!(
                 "枚举备份目录 '{}' 失败，已中止以避免截断归档: {e}",
@@ -273,7 +353,7 @@ pub(crate) fn enumerate_dir(
         if entry.depth() == 0 || !entry.file_type().is_file() {
             continue;
         }
-        if is_symlink_or_reparse_point(entry.path()) {
+        if check_symlink_or_reparse_point(entry.path())? {
             continue;
         }
         let rel = entry
@@ -283,6 +363,12 @@ pub(crate) fn enumerate_dir(
             .to_path_buf();
         let name = format!("{zip_prefix}{}", to_zip_path(&rel));
         out.push((name, entry.path().to_path_buf()));
+    }
+    if let Some(err) = inspect_err.borrow_mut().take() {
+        return Err(format!(
+            "检查备份目录 '{}' 条目失败，已中止以避免截断归档: {err}",
+            root.display()
+        ));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
@@ -475,8 +561,8 @@ pub(crate) fn map_zip_read_err(e: ZipError) -> String {
     }
 }
 
-/// staging 内全部 7 组件根（从解压产物构造）。
-pub(crate) fn staged_roots(staging: &Path) -> ComponentRoots {
+/// staging 内全部 7 组件根（从解压产物构造；非 NotFound 元数据错误 fail-closed 上抛）。
+pub(crate) fn staged_roots(staging: &Path) -> Result<ComponentRoots, String> {
     let status = staging.join("status").join("status.json");
     let drafts = staging.join("drafts");
     let lancedb = staging.join("canon-lancedb");
@@ -484,24 +570,24 @@ pub(crate) fn staged_roots(staging: &Path) -> ComponentRoots {
     let snapshots = staging.join("snapshots");
     let qm_drafts = staging.join("qm-drafts");
     let root_docs_dir = staging.join("root-docs");
-    let mut root_docs: Vec<(String, PathBuf)> = ROOT_DOC_WHITELIST
-        .iter()
-        .filter_map(|name| {
-            let p = root_docs_dir.join(name);
-            is_real_file(&p).then(|| ((*name).to_string(), p))
-        })
-        .collect();
+    let mut root_docs: Vec<(String, PathBuf)> = Vec::new();
+    for name in ROOT_DOC_WHITELIST {
+        let p = root_docs_dir.join(name);
+        if matches!(probe_entry(&p)?, EntryProbe::File) {
+            root_docs.push((name.to_string(), p));
+        }
+    }
     root_docs.sort_by(|a, b| a.0.cmp(&b.0));
 
-    ComponentRoots {
-        status: is_real_file(&status).then_some(status),
-        drafts: is_real_dir(&drafts).then_some(drafts),
-        lancedb: is_real_dir(&lancedb).then_some(lancedb),
-        wiki: is_real_dir(&wiki).then_some(wiki),
-        snapshots: is_real_dir(&snapshots).then_some(snapshots),
-        qm_drafts: is_real_dir(&qm_drafts).then_some(qm_drafts),
+    Ok(ComponentRoots {
+        status: matches!(probe_entry(&status)?, EntryProbe::File).then_some(status),
+        drafts: matches!(probe_entry(&drafts)?, EntryProbe::Dir).then_some(drafts),
+        lancedb: matches!(probe_entry(&lancedb)?, EntryProbe::Dir).then_some(lancedb),
+        wiki: matches!(probe_entry(&wiki)?, EntryProbe::Dir).then_some(wiki),
+        snapshots: matches!(probe_entry(&snapshots)?, EntryProbe::Dir).then_some(snapshots),
+        qm_drafts: matches!(probe_entry(&qm_drafts)?, EntryProbe::Dir).then_some(qm_drafts),
         root_docs,
-    }
+    })
 }
 
 /// Zip-Slip 防护的安全目标路径拼接（限定在单组件根目录内，逐 Component 拒绝逃逸与非法字符）。

@@ -172,22 +172,42 @@ fn pending_backfill_marker_path(project_path: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(db_path(project_path)).join(".canon-backfill-pending")
 }
 
-fn write_pending_backfill_marker(marker_path: &std::path::Path) {
+fn write_pending_backfill_marker(marker_path: &std::path::Path) -> Result<(), String> {
     if let Some(parent) = marker_path.parent() {
-        if let Err(err) = std::fs::create_dir_all(parent) {
+        std::fs::create_dir_all(parent).map_err(|err| {
             log::error!(
                 "[canon_store] failed to create parent dir for pending backfill marker {:?}: {err}",
                 marker_path
             );
-            return;
-        }
+            format!(
+                "failed to create parent dir for pending backfill marker '{}': {err}",
+                marker_path.display()
+            )
+        })?;
     }
-    if let Err(err) = std::fs::write(marker_path, b"pending\n") {
+    std::fs::write(marker_path, b"pending\n").map_err(|err| {
         log::error!(
             "[canon_store] failed to persist pending backfill marker {:?}: {err}",
             marker_path
         );
-    }
+        format!(
+            "failed to persist pending backfill marker '{}': {err}",
+            marker_path.display()
+        )
+    })
+}
+
+fn pending_backfill_marker_exists(marker_path: &std::path::Path) -> Result<bool, String> {
+    marker_path.try_exists().map_err(|err| {
+        log::error!(
+            "[canon_store] failed to check pending backfill marker {:?}: {err}",
+            marker_path
+        );
+        format!(
+            "failed to inspect pending backfill marker '{}': {err}",
+            marker_path.display()
+        )
+    })
 }
 
 fn clear_pending_backfill_marker(marker_path: &std::path::Path) {
@@ -296,7 +316,7 @@ impl CanonStore {
         )?;
         let cache_key = crate::commands::vectorstore_ann::canonical_cache_key(project_path);
         let pending_marker = pending_backfill_marker_path(project_path);
-        let has_pending_backfill = pending_marker.exists();
+        let has_pending_backfill = pending_backfill_marker_exists(&pending_marker)?;
         let cached = {
             let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
                 log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
@@ -336,9 +356,14 @@ impl CanonStore {
             }
             store.manifest = latest;
             if store.manifest.version < CURRENT_SCHEMA_VERSION {
-                store.migrate_up(CURRENT_SCHEMA_VERSION).await?;
-                // DEF-034: 落盘 pending-backfill 标记，避免 backfill 失败被吞后永久失索引。
-                write_pending_backfill_marker(&pending_marker);
+                // DEF-034 / DEF-W2-023: 先落盘 pending-backfill 标记再升级 manifest，
+                // 落盘失败立即 fail-closed 返回 Err，绝不缓存 CURRENT_SCHEMA_VERSION。
+                write_pending_backfill_marker(&pending_marker)?;
+                if let Err(err) = store.migrate_up(CURRENT_SCHEMA_VERSION).await {
+                    clear_pending_backfill_marker(&pending_marker);
+                    invalidate_canon_store_cache(project_path);
+                    return Err(err);
+                }
                 backfill_still_pending = true;
                 match crate::canon::backfill::backfill_and_index_post_migrate(&store.project_path)
                     .await
@@ -356,7 +381,7 @@ impl CanonStore {
             }
         } else if backfill_still_pending {
             let _guard = migrate_lock().lock().await;
-            if pending_marker.exists() {
+            if pending_backfill_marker_exists(&pending_marker)? {
                 match crate::canon::backfill::backfill_and_index_post_migrate(&store.project_path)
                     .await
                 {
@@ -3691,6 +3716,58 @@ mod tests {
         assert_eq!(all_total, 2);
         let ids: Vec<&str> = all_page.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, vec!["ep'quote", "ep-z"]);
+    }
+
+    #[tokio::test]
+    async fn def_w2_023_pending_backfill_marker_failure_aborts_open_without_caching_current() {
+        let dir = std::env::temp_dir().join(format!("niko-def-w2-023-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pp = dir.to_string_lossy().to_string();
+
+        // 1) Initialize store then downgrade manifest to v1 to force auto-migration path
+        {
+            let store = CanonStore::open_without_auto_migrate(&pp).await.unwrap();
+            CanonStore::save_manifest(&store.db, &SchemaManifest::new(SchemaVersion(1)))
+                .await
+                .unwrap();
+        }
+        invalidate_canon_store_cache(&pp);
+
+        // 2) Place a directory at `.canon-backfill-pending` so write_pending_backfill_marker fails
+        let marker = pending_backfill_marker_path(&pp);
+        std::fs::create_dir_all(&marker).unwrap();
+        assert!(
+            write_pending_backfill_marker(&marker).is_err(),
+            "writing pending marker onto directory must return Err"
+        );
+
+        let open_err = match CanonStore::open(&pp).await {
+            Ok(_) => panic!("open must fail closed when pending backfill marker cannot persist"),
+            Err(e) => e,
+        };
+        assert!(
+            open_err.contains("failed to persist pending backfill marker"),
+            "got: {open_err}"
+        );
+
+        // 3) Verify CANON_STORE_CACHE did NOT cache CURRENT_SCHEMA_VERSION
+        let cache_key = crate::commands::vectorstore_ann::canonical_cache_key(&pp);
+        let cached = canon_store_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&cache_key);
+        assert!(
+            cached.is_none(),
+            "failed open must never cache CURRENT_SCHEMA_VERSION"
+        );
+
+        // 4) After clearing blocker dir, open succeeds and migrates cleanly
+        std::fs::remove_dir_all(&marker).unwrap();
+        let recovered = CanonStore::open(&pp).await.expect("open after cleanup");
+        assert_eq!(recovered.manifest().version, CURRENT_SCHEMA_VERSION);
+
+        invalidate_canon_store_cache(&pp);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

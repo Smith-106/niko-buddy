@@ -127,10 +127,18 @@ pub(super) fn assert_controlled_backup_export_sandbox(
     assert_no_symlink_in_ancestors(project_root, &resolved)?;
     assert_no_symlink_in_ancestors(project_root, &sidecar_path(&resolved))?;
 
-    if let (Some(canon_resolved), Ok(canon_root)) = (
-        crate::pdf_export::canonicalize_existing_prefix(&resolved),
-        fs::canonicalize(project_root),
-    ) {
+    let canon_resolved = crate::pdf_export::canonicalize_existing_prefix(&resolved)?;
+    let canon_root = match fs::canonicalize(project_root) {
+        Ok(p) => Some(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(format!(
+                "无法规范化项目根目录 '{}': {e}",
+                project_root.display()
+            ));
+        }
+    };
+    if let (Some(canon_resolved), Some(canon_root)) = (canon_resolved, canon_root) {
         let canon_text = canon_resolved.to_string_lossy().replace('\\', "/");
         let canon_root_text = canon_root.to_string_lossy().replace('\\', "/");
         let (c_raw, c_folded) = crate::agent_gate_policy::normalized_lower_segments(

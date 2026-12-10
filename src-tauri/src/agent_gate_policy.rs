@@ -101,7 +101,22 @@ pub(crate) fn strip_trailing_entry_traversal(path: &Path) -> PathBuf {
     }
 }
 
-/// 判断路径本身是否为符号链接或 Windows 重解析点（不存在时返回 `false`）。
+/// 严格（fail-closed）判断路径本身是否为符号链接或 Windows 名称代理重解析点。
+/// 仅当路径明确不存在（`ErrorKind::NotFound`）时返回 `Ok(false)`；
+/// 其余元数据读取错误（如 `PermissionDenied` / `EBUSY` / `EIO`）一律上抛 `Err`，绝不静默放行。
+pub(crate) fn check_symlink_or_reparse_point(path: &Path) -> Result<bool, String> {
+    let normalized = strip_trailing_entry_traversal(path);
+    match std::fs::symlink_metadata(&normalized) {
+        Ok(meta) => Ok(metadata_is_symlink_or_reparse_point(&meta)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!(
+            "failed to inspect path '{}': {e}",
+            normalized.display()
+        )),
+    }
+}
+
+/// 判断路径本身是否为符号链接或 Windows 重解析点（不存在时返回 `false`；安全敏感调用方应优先使用 [`check_symlink_or_reparse_point`]）。
 pub(crate) fn is_symlink_or_reparse_point(path: &Path) -> bool {
     let normalized = strip_trailing_entry_traversal(path);
     let Ok(meta) = std::fs::symlink_metadata(&normalized) else {
@@ -305,7 +320,7 @@ pub(crate) fn assert_no_symlink_or_reparse_in_scope(
                 .as_deref()
                 .and_then(|canon| strip_path_under_root(canon, target))
         }) {
-            if is_symlink_or_reparse_point(&normalized_raw_root) {
+            if check_symlink_or_reparse_point(&normalized_raw_root)? {
                 return Err(format!(
                     "symlink or reparse point rejected at project root: {}",
                     normalized_raw_root.display()
@@ -900,5 +915,41 @@ mod tests {
         )
         .is_err());
         assert!(assert_no_symlink_or_reparse_in_scope(Path::new(""), None).is_err());
+    }
+
+    #[test]
+    fn def_w2_009_check_symlink_or_reparse_point_fails_closed() {
+        let base =
+            std::env::temp_dir().join(format!("niko-def-w2-009-agp-{}", uuid::Uuid::new_v4()));
+        let real_file = base.join("real.txt");
+        let missing = base.join("does-not-exist.txt");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(&real_file, "ok").unwrap();
+
+        assert_eq!(check_symlink_or_reparse_point(&real_file).unwrap(), false);
+        assert_eq!(check_symlink_or_reparse_point(&missing).unwrap(), false);
+        // NUL 字符触发 OS InvalidInput 错误，必须 fail-closed 返回 Err 而非 Ok(false)。
+        assert!(
+            check_symlink_or_reparse_point(Path::new("bad\0path")).is_err(),
+            "non-NotFound OS error must fail closed"
+        );
+
+        #[cfg(windows)]
+        {
+            let target_dir = base.join("target");
+            let junction = base.join("junc");
+            std::fs::create_dir_all(&target_dir).unwrap();
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junction)
+                .arg(&target_dir)
+                .status()
+                .expect("spawn mklink /J");
+            assert!(status.success());
+            assert_eq!(check_symlink_or_reparse_point(&junction).unwrap(), true);
+            let _ = std::fs::remove_dir(&junction);
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

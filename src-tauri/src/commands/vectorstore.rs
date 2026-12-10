@@ -1,4 +1,4 @@
-use arrow_array::{Float32Array, StringArray, UInt32Array};
+use arrow_array::{Array, Float32Array, StringArray, UInt32Array};
 use lancedb::table::{CompactionOptions, OptimizeAction};
 use lancedb::Table;
 use serde::{Deserialize, Serialize};
@@ -827,19 +827,42 @@ pub async fn do_vector_search_chunks(
             .ok_or("Missing _distance column")?;
 
         for i in 0..batch.num_rows() {
+            if distances.is_null(i) {
+                log::warn!(
+                    "[vectorstore] skipping chunk '{}' with NULL _distance",
+                    chunk_ids.value(i)
+                );
+                continue;
+            }
             let distance = distances.value(i);
+            let Some(score) = cosine_distance_to_score(distance) else {
+                log::warn!(
+                    "[vectorstore] skipping chunk '{}' with non-finite _distance ({})",
+                    chunk_ids.value(i),
+                    distance
+                );
+                continue;
+            };
             out.push(ChunkSearchResult {
                 chunk_id: chunk_ids.value(i).to_string(),
                 page_id: page_ids.value(i).to_string(),
                 chunk_index: chunk_indexes.value(i),
                 chunk_text: chunk_texts.value(i).to_string(),
                 heading_path: heading_paths.value(i).to_string(),
-                score: 1.0 / (1.0 + distance.max(0.0)),
+                score,
             });
         }
     }
 
     Ok(out)
+}
+
+fn cosine_distance_to_score(distance: f32) -> Option<f32> {
+    if !distance.is_finite() {
+        return None;
+    }
+    let score = 1.0 / (1.0 + distance.max(0.0));
+    score.is_finite().then_some(score)
 }
 
 #[tauri::command]
@@ -2492,6 +2515,16 @@ mod tests_v2 {
         let pages = scan_distinct_page_ids(&pp).await.unwrap();
         assert_eq!(pages.len(), 1);
         assert!(pages.contains("page-keep"));
+    }
+
+    #[test]
+    fn def_w2_049_cosine_distance_to_score_rejects_non_finite() {
+        assert_eq!(cosine_distance_to_score(f32::NAN), None);
+        assert_eq!(cosine_distance_to_score(f32::INFINITY), None);
+        assert_eq!(cosine_distance_to_score(f32::NEG_INFINITY), None);
+        assert!((cosine_distance_to_score(0.0).unwrap() - 1.0).abs() < 1e-6);
+        assert!((cosine_distance_to_score(-0.01).unwrap() - 1.0).abs() < 1e-6);
+        assert!((cosine_distance_to_score(1.0).unwrap() - 0.5).abs() < 1e-6);
     }
 }
 

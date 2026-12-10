@@ -570,10 +570,16 @@ async fn recall_table_fts_or_like(
     query: &str,
     recall_limit: usize,
 ) -> (Vec<RecallItem>, bool) {
-    let (items, degraded) = match search.fts_query(table, query, recall_limit).await {
-        Ok(v) if !v.is_empty() => (v, false),
-        Ok(_) => match search.fts_query_like(table, query, recall_limit).await {
-            Ok(v) => (v, false),
+    let (items, degraded) = match search
+        .fts_query_with_status(table, query, recall_limit)
+        .await
+    {
+        Ok((v, fts_deg)) if !v.is_empty() => (v, fts_deg),
+        Ok((_, fts_deg)) => match search
+            .fts_query_like_with_status(table, query, recall_limit)
+            .await
+        {
+            Ok((v, like_deg)) => (v, fts_deg || like_deg),
             Err(err) => {
                 log::warn!("[canon] fts_query_like failed on {kind} (degraded): {err}");
                 (Vec::new(), true)
@@ -581,14 +587,17 @@ async fn recall_table_fts_or_like(
         },
         Err(fts_err) => {
             let fts_unexpected = !is_missing_fts_index_error(&fts_err);
-            match search.fts_query_like(table, query, recall_limit).await {
-                Ok(v) => {
+            match search
+                .fts_query_like_with_status(table, query, recall_limit)
+                .await
+            {
+                Ok((v, like_deg)) => {
                     if fts_unexpected {
                         log::warn!(
                             "[canon] fts_query failed on {kind}, fell back to LIKE (degraded): {fts_err}"
                         );
                     }
-                    (v, fts_unexpected)
+                    (v, fts_unexpected || like_deg)
                 }
                 Err(like_err) => {
                     log::warn!(
@@ -1295,6 +1304,64 @@ mod tests {
         assert_eq!(hybrid.hits[0].id, "ent-vec-upsert");
         assert_eq!(hybrid.hits[0].kind, "entity");
         assert!(hybrid.hits[0].score > 0.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn def_w2_051_dim_mismatch_marks_canon_search_degraded_and_skips_query_cache() {
+        let dir = tmp_canon_core_project();
+        let pp = dir.to_string_lossy().to_string();
+        let state = CanonCommandState::default();
+
+        let mut ent = CanonEntity::new("ent-dim32", "character", "沈青霜", 1);
+        let mut emb32 = vec![0.0_f32; 32];
+        emb32[2] = 1.0;
+        ent.embedding = Some(emb32);
+        canon_upsert_entities_impl(&state, pp.clone(), vec![ent])
+            .await
+            .unwrap();
+
+        let mut bad_dim16 = vec![0.0_f32; 16];
+        bad_dim16[0] = 1.0;
+
+        let first = canon_search_with_pov_impl(
+            &state,
+            pp.clone(),
+            "无匹配关键词".into(),
+            None,
+            None,
+            None,
+            Some(5),
+            Some(500),
+            Some(bad_dim16.clone()),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(first.degraded, "dim mismatch must mark response degraded");
+        assert!(!first.cache_hit);
+
+        // Second identical query MUST NOT hit CanonQueryCache (proving degraded result was not cached)
+        let second = canon_search_with_pov_impl(
+            &state,
+            pp.clone(),
+            "无匹配关键词".into(),
+            None,
+            None,
+            None,
+            Some(5),
+            Some(500),
+            Some(bad_dim16),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(second.degraded);
+        assert!(
+            !second.cache_hit,
+            "degraded dim-mismatch result must never poison CanonQueryCache"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
