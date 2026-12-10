@@ -896,11 +896,13 @@ describe("de-ai-batch scheduler — DI-2 章节读取失败补测", () => {
     mockLlmOk()
     mockUserMemoryEmpty()
     await runDeAiBatch("/p", { llmConfig, concurrency: Number.NaN })
-    const savedNan = statusMocks.buildNextStatus.mock.calls.at(-1)?.[1].de_ai_batch as DeAiBatchState
+    const nanCalls = statusMocks.buildNextStatus.mock.calls
+    const savedNan = nanCalls[nanCalls.length - 1]?.[1].de_ai_batch as DeAiBatchState
     expect(savedNan.concurrency).toBe(3)
 
     await runDeAiBatch("/p", { llmConfig, concurrency: Number.POSITIVE_INFINITY })
-    const savedInf = statusMocks.buildNextStatus.mock.calls.at(-1)?.[1].de_ai_batch as DeAiBatchState
+    const infCalls = statusMocks.buildNextStatus.mock.calls
+    const savedInf = infCalls[infCalls.length - 1]?.[1].de_ai_batch as DeAiBatchState
     expect(savedInf.concurrency).toBe(3)
   })
 })

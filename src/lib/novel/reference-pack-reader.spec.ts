@@ -350,7 +350,8 @@ describe("reference-pack-reader (Phase 1A / G1)", () => {
       limit: Number.NaN,
       useMmr: false,
     })
-    const nanCallArgs = tauriInvoke.mock.calls.at(-1)?.[1] as { limit?: number }
+    const nanCalls = tauriInvoke.mock.calls
+    const nanCallArgs = nanCalls[nanCalls.length - 1]?.[1] as { limit?: number }
     expect(Number.isFinite(nanCallArgs.limit)).toBe(true)
     expect(nanCallArgs.limit).toBeGreaterThanOrEqual(1)
 
@@ -360,7 +361,8 @@ describe("reference-pack-reader (Phase 1A / G1)", () => {
       limit: Number.POSITIVE_INFINITY,
       useMmr: false,
     })
-    const infCallArgs = tauriInvoke.mock.calls.at(-1)?.[1] as { limit?: number }
+    const infCalls = tauriInvoke.mock.calls
+    const infCallArgs = infCalls[infCalls.length - 1]?.[1] as { limit?: number }
     expect(Number.isFinite(infCallArgs.limit)).toBe(true)
     expect(infCallArgs.limit).toBeGreaterThanOrEqual(1)
   })

@@ -252,8 +252,8 @@ describe("CORR-A: loadNovelSessionStatus 损坏回读保全（corrupt-preserve�
           ...baseInput,
           finalContent: "第四章正文",
         }),
-      () => pauseDeepChapterSession({ ...baseInput, pauseReason: "user_pause" }),
-      () => blockDeepChapterSession({ ...baseInput, pauseReason: "gate_blocked" }),
+      () => pauseDeepChapterSession({ ...baseInput, errorMessage: "user_pause" }),
+      () => blockDeepChapterSession({ ...baseInput, errorMessage: "gate_blocked" }),
       () => rejectDeepChapterDraft(baseInput),
     ]
 
