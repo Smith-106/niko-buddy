@@ -639,14 +639,14 @@ describe("ingestChapter — full success path with projections", () => {
     expect(md).toContain("- 阿宁->持有->黑剑")
   })
 
-  it("builds the entity link index from existing entity pages during linking", async () => {
+  it("builds the entity link index from existing entity pages during linking (skips ENOENT, fail-closed on IO error)", async () => {
     mockChapterSource(chapterContent())
     fsMocks.listDirectory.mockImplementation(async (path: string) => {
       const p = String(path)
       if (p.endsWith("wiki/entities")) {
         return [
           { name: "阿宁.md", path: `${PROJECT}/wiki/entities/阿宁.md`, is_dir: false },
-          { name: "坏页.md", path: `${PROJECT}/wiki/entities/坏页.md`, is_dir: false },
+          { name: "已删页.md", path: `${PROJECT}/wiki/entities/已删页.md`, is_dir: false },
         ]
       }
       throw new Error("ENOENT: no such file or directory")
@@ -654,7 +654,7 @@ describe("ingestChapter — full success path with projections", () => {
     fsMocks.readFile.mockImplementation(async (path: string) => {
       const p = String(path)
       if (p.endsWith("wiki/entities/阿宁.md")) return "# 阿宁\n\n主角"
-      if (p.endsWith("wiki/entities/坏页.md")) throw new Error("read denied")
+      if (p.endsWith("wiki/entities/已删页.md")) throw new Error("ENOENT: no such file or directory")
       if (p.endsWith(".wiki-patch.json")) return JSON.stringify({ sharedWiki: true, entries: [] })
       throw new Error("ENOENT: no such file or directory")
     })
@@ -664,6 +664,23 @@ describe("ingestChapter — full success path with projections", () => {
     expect(result.snapshot).not.toBeNull()
     expect(moduleMocks.buildEntityLinkIndex).toHaveBeenCalledWith(
       expect.arrayContaining([expect.objectContaining({ path: "wiki/entities/阿宁.md" })]),
+    )
+
+    // 非缺失 IO 错误（read denied）须按 fail-closed 向上传播并记录 validation_failed 告警
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      const p = String(path)
+      if (p.endsWith("wiki/entities/阿宁.md")) return "# 阿宁\n\n主角"
+      if (p.endsWith("wiki/entities/已删页.md")) throw new Error("read denied")
+      if (p.endsWith(".wiki-patch.json")) return JSON.stringify({ sharedWiki: true, entries: [] })
+      throw new Error("ENOENT: no such file or directory")
+    })
+    mockChapterSource(chapterContent())
+    mockLlmJsonResponse(llmSnapshotJson())
+    const deniedResult = await ingestChapter(PROJECT, CHAPTER_PATH)
+    expect(deniedResult.snapshot?.validationWarnings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "validation_failed", message: expect.stringContaining("read denied") }),
+      ]),
     )
   })
 
@@ -761,17 +778,22 @@ describe("ingestChapter — validation warning branches", () => {
     expect(result.snapshot!.validationWarnings!.filter((w) => w.type === "canon_conflict")).toHaveLength(0)
   })
 
-  it("marks entities as new only when their wiki file does not exist, and handles probe errors", async () => {
+  it("marks entities as new only when their wiki file does not exist, and records validation_failed on non-ENOENT probe errors", async () => {
     mockChapterSource(chapterContent())
     mockLlmJsonResponse(llmSnapshotJson())
-    // 阿宁/宁/码头 exist on disk except 码头; one probe throws
+    // DEF-W2-040: 非 ENOENT 探测失败不得误判为新实体，而是记录 validation_failed 告警
     fsMocks.fileExists.mockImplementation(async (path: string) => {
       const p = String(path)
       if (p.endsWith("阿宁.md")) throw new Error("probe denied")
       return p.endsWith("码头.md")
     })
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
-    expect(result.snapshot!.entityIsNew).toEqual({ 阿宁: true, 码头: false })
+    expect(result.snapshot!.entityIsNew).toEqual({ 码头: false })
+    expect(result.snapshot!.validationWarnings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "validation_failed", message: expect.stringContaining("probe denied") }),
+      ]),
+    )
   })
 
   it("collapses entity references to canonical names and remaps detail records", async () => {

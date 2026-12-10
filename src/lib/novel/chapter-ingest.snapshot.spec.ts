@@ -872,15 +872,23 @@ describe("deleteChapterSnapshots (rebuild path)", () => {
     expect(bump).toHaveBeenCalled()
   })
 
-  it("单个产物删除失败不阻断其余两条删除，也不阻断 rebuild/bump（逐条 catch）", async () => {
-    // 文件都在，但底层删除全部失败（权限/占用）：三条各进一次 catch，控制流不变
+  it("主快照删除失败按 fail-closed 中止；其余附属产物删除失败不阻断清理与 bump", async () => {
+    // 1. 主快照 json 删除非 ENOENT 失败必须立即中止，严禁假绿清理关联台账
     fsMocks.fileExists.mockResolvedValue(true)
     fsMocks.deleteFile.mockRejectedValue(new Error("delete denied"))
-    const bump = vi.fn()
+    const blockedBump = vi.fn()
+    await expect(deleteChapterSnapshots(PROJECT, 1, blockedBump)).rejects.toThrow("删除主快照失败")
+    expect(blockedBump).not.toHaveBeenCalled()
 
+    // 2. 主快照删除成功后，其余 6 条附属产物删除失败逐条容错，不阻断后续删除与 bump
+    fsMocks.deleteFile.mockReset()
+    fsMocks.deleteFile.mockImplementation(async (path: string) => {
+      if (String(path).endsWith("001.snapshot.json")) return undefined
+      throw new Error("delete denied")
+    })
+    const bump = vi.fn()
     await expect(deleteChapterSnapshots(PROJECT, 1, bump)).resolves.toBeUndefined()
 
-    // 快照 3 条 + R2-M03 chapter-ingest-output 4 条都尝试过：前一条失败不会提前退出（catch 只记诊断）
     expect(fsMocks.deleteFile).toHaveBeenCalledWith(`${PROJECT}/.novel/snapshots/001.snapshot.json`)
     expect(fsMocks.deleteFile).toHaveBeenCalledWith(`${PROJECT}/.novel/snapshots/001.snapshot.md`)
     expect(fsMocks.deleteFile).toHaveBeenCalledWith(`${PROJECT}/.novel/snapshots/history/001`)
@@ -889,7 +897,6 @@ describe("deleteChapterSnapshots (rebuild path)", () => {
     expect(fsMocks.deleteFile).toHaveBeenCalledWith(`${PROJECT}/.novel/chapter-ingest-output/001.search-index.json`)
     expect(fsMocks.deleteFile).toHaveBeenCalledWith(`${PROJECT}/.novel/chapter-ingest-output/001.vector-index.json`)
     expect(fsMocks.deleteFile).toHaveBeenCalledTimes(7)
-    // 缺文件仍视为已删、删除失败非致命：rebuild 与 bump 照常执行
     expect(bump).toHaveBeenCalledTimes(1)
   })
 

@@ -352,12 +352,28 @@ describe("main-control-reference-tools 边界与默认路径覆盖", () => {
         schemaVersion: "1",
         totalPages: 3,
         sizeBytes: 1024,
-        collectionCounts: { blocked: 1, tech: 2 },
+        collectionCounts: { craft: 1, tech: 2 },
       }),
       searchPack: searchSpy,
     })
     const mixedInspect = JSON.parse((await byName(mixedTools, "inspect_reference_pack").execute!({})) as string)
-    expect(mixedInspect.collectionCounts).toMatchObject({ stem_ref: 2 })
+    expect(mixedInspect.collectionCounts).toMatchObject({ craft: 1, stem_ref: 2 })
+
+    // K-11 强隔离：collectionCounts 含 blocked 分区时必须拦截并禁止返回计数
+    const blockedTools = createMainControlReferenceTools("E:/Book", {
+      defaultPackPath: "E:/Book/ref.sqlite",
+      inspectPack: vi.fn().mockResolvedValue({
+        packPath: "E:/Book/ref.sqlite",
+        packId: "pack-blocked",
+        schemaVersion: "1",
+        totalPages: 3,
+        sizeBytes: 1024,
+        collectionCounts: { blocked: 1, tech: 2 },
+      }),
+      searchPack: searchSpy,
+    })
+    const blockedInspect = (await byName(blockedTools, "inspect_reference_pack").execute!({})) as string
+    expect(blockedInspect).toContain("K-11 安全拦截")
 
     const emptyQueryOut = (await byName(mixedTools, "search_reference_pack").execute!({ query: "   " })) as string
     expect(emptyQueryOut).toContain("错误：search_reference_pack")
