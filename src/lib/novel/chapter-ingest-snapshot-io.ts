@@ -189,6 +189,7 @@ export async function saveChapterIngestOutput(
 export async function loadSnapshot(
   projectPath: string,
   chapterNumber: number,
+  opts?: { failLoud?: boolean },
 ): Promise<ChapterSnapshot | null> {
   const pp = normalizePath(projectPath)
   const prefix = chapterNumber < 0
@@ -201,7 +202,10 @@ export async function loadSnapshot(
       chapterId: `chapter-${chapterNumber}`,
       chapterNumber,
     })
-  } catch {
+  } catch (err) {
+    if (opts?.failLoud && !(await isMissingFile(jsonPath, err))) {
+      throw err instanceof Error ? err : new Error(toErrorMessage(err))
+    }
     logger.warn("Chapter Ingest", "silent-degrade: 降级返回空值（吞错已标记）", { line: 3003 })
     return null
   }

@@ -18,6 +18,7 @@ import { createDefaultStructureThrilPacingPlan } from "./chapter-structure-plan"
 import { formatStageThinking } from "./chapter-utils"
 import { appendRewriteRateASample } from "./character-cognition"
 import { loadCharacterStates } from "./character-state"
+import { isDefaultMissingFileError } from "./projection-store"
 import type { ContextPack } from "./context-engine"
 import { partitionProperNounCharacters } from "./de-ai-preserve-lock"
 import { checkContinuityCritical } from "./deep-chapter-continuity"
@@ -317,6 +318,7 @@ export async function loadCharacterProperNounContext(
   let plateauCharacterNames: string[] = []
   let activeCharacterNames: string[] = []
   let deceasedCharacterNames: string[] = []
+  let characterStatesUnreliable = false
   try {
     const charStore = await loadCharacterStates(projectPath)
     const chars = charStore.characters ?? []
@@ -324,15 +326,24 @@ export async function loadCharacterProperNounContext(
     ;({ activeNames: activeCharacterNames, deceasedNames: deceasedCharacterNames } =
       partitionProperNounCharacters(chars, chapterNumber))
   } catch (err) {
-    logger.warn("DeepChapterReviewRepair", "loadCharacterProperNounContext failed; degrading to activeEntities only", {
-      projectPath,
-      chapterNumber,
-      error: toErrorMessage(err),
-    })
+    if (!isDefaultMissingFileError(err)) {
+      characterStatesUnreliable = true
+      logger.error("DeepChapterReviewRepair", "loadCharacterProperNounContext failed (non-ENOENT); withholding unverified activeEntities from proper-noun lock", {
+        projectPath,
+        chapterNumber,
+        error: toErrorMessage(err),
+      })
+    } else {
+      logger.warn("DeepChapterReviewRepair", "loadCharacterProperNounContext missing character-states; degrading to activeEntities only", {
+        projectPath,
+        chapterNumber,
+        error: toErrorMessage(err),
+      })
+    }
     plateauCharacterNames = []
   }
   const deceasedSet = new Set(deceasedCharacterNames)
-  const entityNames = Array.isArray(contextPack.activeEntities)
+  const entityNames = !characterStatesUnreliable && Array.isArray(contextPack.activeEntities)
     ? contextPack.activeEntities.map((e) => (e?.name ?? "").trim()).filter((n) => n.length > 0 && !deceasedSet.has(n))
     : []
   const knownProperNouns = [...new Set([...activeCharacterNames, ...entityNames].map((n) => n.trim()).filter((n) => n.length > 0))]
@@ -515,10 +526,21 @@ export async function evaluateRepairCircuitBreakers(
         ])
       }
     } catch (err) {
-      // emotion-ledger store 缺失或损坏时降级为原返修逻辑，并记录可观测诊断日志
-      logger.warn("emotion-ledger", "failed to load emotion ledger, fallback to standard repair", {
+      const detail = toErrorMessage(err)
+      if (!isDefaultMissingFileError(err)) {
+        // DEF-031: emotion-ledger.json 损坏或不可读时按 Fail-Closed 触发熔断转人工，禁止放行返修。
+        logger.error("emotion-ledger", "failed to load emotion ledger (fail-closed circuit breaker)", {
+          projectPath: input.projectPath,
+          error: detail,
+        })
+        return tripCircuitBreaker(ctx, state, "阶段5.5：情绪账本读取异常熔断转人工", [
+          `情绪账本加载失败（${detail}），无法验证角色情绪债务熔断阈值，已按 Fail-Closed 转人工处理。`, "",
+          formatReviewIssueList(state.blockingIssues),
+        ])
+      }
+      logger.warn("emotion-ledger", "emotion ledger missing (ENOENT), continuing standard repair", {
         projectPath: input.projectPath,
-        error: toErrorMessage(err),
+        error: detail,
       })
     }
     const continuityCritical = await checkContinuityCritical(input.projectPath, input.chapterNumber, state.currentContent)

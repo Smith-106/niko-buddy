@@ -16,7 +16,7 @@
  */
 
 import { readFile, writeFileAtomic, createDirectory } from "@/commands/fs"
-import { toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, toErrorMessage } from "@/lib/utils"
 import {
   LIBRARY_IDS,
   entrySchemaFor,
@@ -65,12 +65,15 @@ export class AssetLibraryStoreError extends Error {
   }
 }
 
-function createFsDeps(): Required<AssetLibraryStoreDeps> {
+function createFsDeps(strictRead = false): Required<AssetLibraryStoreDeps> {
   return {
     readText: async (path) => {
       try {
         return await readFile(path)
-      } catch {
+      } catch (err) {
+        if (strictRead && !isFileNotFoundError(err)) {
+          throw new AssetLibraryStoreError(`读取资产库文件失败（${path}）：${toErrorMessage(err)}`)
+        }
         return null
       }
     },
@@ -150,24 +153,50 @@ export async function loadAssetLibraryArtifact(
   projectPath: string,
   libraryId: LibraryId,
   deps: AssetLibraryStoreDeps = {},
+  options: { strict?: boolean } = {},
 ): Promise<LibraryArtifact | null> {
-  const io = { ...createFsDeps(), ...deps }
+  const strict = Boolean(options.strict)
+  const io = { ...createFsDeps(strict), ...deps }
   const raw = await io.readText(assetLibraryFilePath(projectPath, libraryId))
   if (raw === null || raw.length === 0) return null
+  let parsed: LibraryArtifact
   try {
-    const parsed = JSON.parse(raw) as LibraryArtifact
-    if (parsed.libraryId !== libraryId) return null
-    if (!Array.isArray(parsed.entries)) return null
-    // 信任边界：磁盘内容必须守恒（篡改必失配）且每条通过 schema，否则不当作真源回显。
-    if (!verifyLibraryConservation(parsed).conserved) return null
-    const schema = entrySchemaFor(libraryId)
-    for (const entry of parsed.entries) {
-      if (!schema.safeParse(entry).success) return null
+    parsed = JSON.parse(raw) as LibraryArtifact
+  } catch (err) {
+    if (strict) {
+      throw new AssetLibraryStoreError(`资产库 ${libraryId} JSON 损坏：${toErrorMessage(err)}`)
     }
-    return parsed
-  } catch {
     return null
   }
+  if (!parsed || typeof parsed !== "object" || parsed.libraryId !== libraryId) {
+    if (strict) {
+      throw new AssetLibraryStoreError(`资产库 ${libraryId} 标识不匹配`)
+    }
+    return null
+  }
+  if (!Array.isArray(parsed.entries)) {
+    if (strict) {
+      throw new AssetLibraryStoreError(`资产库 ${libraryId} entries 结构非法`)
+    }
+    return null
+  }
+  // 信任边界：磁盘内容必须守恒（篡改必失配）且每条通过 schema，否则不当作真源回显。
+  if (!verifyLibraryConservation(parsed).conserved) {
+    if (strict) {
+      throw new AssetLibraryStoreError(`资产库 ${libraryId} 守恒校验失败（疑似文件被篡改或损坏）`)
+    }
+    return null
+  }
+  const schema = entrySchemaFor(libraryId)
+  for (const entry of parsed.entries) {
+    if (!schema.safeParse(entry).success) {
+      if (strict) {
+        throw new AssetLibraryStoreError(`资产库 ${libraryId} 条目 schema 校验失败`)
+      }
+      return null
+    }
+  }
+  return parsed
 }
 
 /** 读取全部库快照（顺序 = LIBRARY_IDS，固定在 UI 上不抖动）。 */

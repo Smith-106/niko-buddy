@@ -261,15 +261,15 @@ function expectedDecision(s: ControlState): ExpectedDecision {
     case "draft":
       return { action: "write_draft", role: "writer", chapter: s.chapterNumber }
     case "review": {
-      const allPending =
-        s.gates.consistency === "pending" &&
-        s.gates.anti_ai === "pending" &&
-        s.gates.quality === "pending"
-      if (allPending) return { action: "review", role: "reviewer", chapter: s.chapterNumber }
       if (s.gates.consistency === "fail") return { action: "revise", role: "writer", chapter: s.chapterNumber }
       if (s.gates.anti_ai === "fail" && s.antiAiMode === "block") {
         return { action: "revise", role: "writer", chapter: s.chapterNumber }
       }
+      const anyPending =
+        s.gates.consistency === "pending" ||
+        s.gates.anti_ai === "pending" ||
+        s.gates.quality === "pending"
+      if (anyPending) return { action: "review", role: "reviewer", chapter: s.chapterNumber }
       return { action: "judge", role: "judge", chapter: s.chapterNumber }
     }
     case "revision":

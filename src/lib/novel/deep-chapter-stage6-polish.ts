@@ -14,6 +14,7 @@ import { logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig } from "@/types/app-config"
 import { formatStageThinking } from "./chapter-utils"
 import { loadCharacterStates } from "./character-state"
+import { isDefaultMissingFileError } from "./projection-store"
 import type { ContextPack } from "./context-engine"
 import { applyDeAiSpanEdits, parseDeAiEditPlanChecked, type DeAiSpanEdit } from "./de-ai-adapter"
 import {
@@ -113,6 +114,7 @@ export async function collectStage6ProperNouns(
 ): Promise<string[]> {
   let activeCharacterNames: string[] = []
   let deceasedNames: string[] = []
+  let characterStatesUnreliable = false
   if (projectPath.trim().length > 0) {
     try {
       const store = await loadCharacterStates(projectPath)
@@ -120,15 +122,23 @@ export async function collectStage6ProperNouns(
       activeCharacterNames = partitioned.activeNames
       deceasedNames = partitioned.deceasedNames
     } catch (error) {
-      logger.warn("DeepChapter", "Stage 6 loadCharacterStates failed (non-fatal)", {
-        error: toErrorMessage(error),
-      })
+      if (!isDefaultMissingFileError(error)) {
+        // DEF-036: 角色状态库损坏/不可读时无法过滤已故角色，保守不将未核验的 activeEntities 注入专名锁。
+        characterStatesUnreliable = true
+        logger.error("DeepChapter", "Stage 6 loadCharacterStates failed (non-ENOENT); withholding unverified activeEntities", {
+          error: toErrorMessage(error),
+        })
+      } else {
+        logger.warn("DeepChapter", "Stage 6 loadCharacterStates missing (ENOENT)", {
+          error: toErrorMessage(error),
+        })
+      }
       activeCharacterNames = []
       deceasedNames = []
     }
   }
   const deceasedSet = new Set(deceasedNames)
-  const entityNames = Array.isArray(contextPack.activeEntities)
+  const entityNames = !characterStatesUnreliable && Array.isArray(contextPack.activeEntities)
     ? contextPack.activeEntities
         .map((entity) => (entity?.name ?? "").trim())
         .filter((name) => name.length > 0 && !deceasedSet.has(name))

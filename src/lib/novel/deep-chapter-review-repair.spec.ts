@@ -455,7 +455,8 @@ describe("runReviewAndRepair 平台期早退", () => {
     warnSpy.mockRestore()
   })
 
-  it("loadCharacterProperNounContext 读取角色状态失败时记录 logger.warn 并降级为 activeEntities", async () => {
+  it("loadCharacterProperNounContext 读取角色状态遇非 ENOENT 错误时 fail-closed 不放行未核验 activeEntities，ENOENT 时兼容降级 (DEF-036)", async () => {
+    const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => {})
     const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
     fsReadFileMock.mockRejectedValueOnce(new Error("EACCES: character-states locked"))
     const res = await loadCharacterProperNounContext("/P", 3, {
@@ -464,17 +465,28 @@ describe("runReviewAndRepair 平台期早退", () => {
     } as ContextPack)
     expect(res).toEqual({
       plateauCharacterNames: [],
-      knownProperNouns: ["沈照"],
+      knownProperNouns: [],
     })
-    expect(warnSpy).toHaveBeenCalledWith(
+    expect(errorSpy).toHaveBeenCalledWith(
       "DeepChapterReviewRepair",
-      "loadCharacterProperNounContext failed; degrading to activeEntities only",
+      "loadCharacterProperNounContext failed (non-ENOENT); withholding unverified activeEntities from proper-noun lock",
       expect.objectContaining({
         projectPath: "/P",
         chapterNumber: 3,
         error: expect.stringContaining("EACCES"),
       }),
     )
+
+    // 文件缺失（新项目 ENOENT）仍兼容使用 activeEntities
+    const enoentRes = await loadCharacterProperNounContext("/P", 3, {
+      ...CONTEXT_PACK,
+      activeEntities: [{ entityId: "e1", name: "沈照", type: "character" }],
+    } as ContextPack)
+    expect(enoentRes).toEqual({
+      plateauCharacterNames: [],
+      knownProperNouns: ["沈照"],
+    })
+    errorSpy.mockRestore()
     warnSpy.mockRestore()
   })
 })

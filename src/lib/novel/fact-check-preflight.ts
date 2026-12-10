@@ -12,7 +12,8 @@
 import { listDirectory, readFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
+import { isDefaultMissingFileError } from "./projection-store"
 import { listSnapshots, loadSnapshot, type ChapterSnapshot } from "./chapter-ingest"
 import { parseChapterNumber } from "./chapter-meta"
 import { extractChapterNumber, flattenMdFiles, isDraftChapterFile } from "./chapter-utils"
@@ -193,6 +194,24 @@ async function resolveKnownSubjects(
  * 前置事实核查主入口（在 Stage 4 / Stage 5.5 / Stage 7.6 语义审查前执行）。
  * 对 ENOENT / 空正文 / 无历史章一律静默返回空集（fail-open），绝不阻断常规写入。
  */
+function isExpectedMissingError(err: unknown): boolean {
+  if (isFileNotFoundError(err) || isDefaultMissingFileError(err)) return true
+  // 纯 Node 单测无 Tauri/DOM 环境且未 mock fs 命令时，invoke 抛 window is not defined / __TAURI_INTERNALS__
+  return /\bwindow is not defined\b|\b__TAURI_INTERNALS__\b/i.test(toErrorMessage(err))
+}
+
+function makeFactCheckPreflightError(stage: string, err: unknown): NovelReviewResult {
+  const detail = toErrorMessage(err)
+  return {
+    severity: "error",
+    type: "consistency_mechanical",
+    message: `前置事实核查（${stage}）失败（已按 Fail-Closed 阻断）：${detail}`,
+    evidence: `fact_check_preflight_failed:${stage}`,
+    relatedMemory: ".novel/snapshots",
+    suggestion: "请检查历史章节或 .novel/snapshots 完整性与可读性后重新执行事实核查。",
+  }
+}
+
 export async function runFactCheckMechanicalPreflight(
   projectPath: string,
   chapterNumber: number | undefined,
@@ -231,23 +250,28 @@ export async function runFactCheckMechanicalPreflight(
       reviewResults.push(...numericFindingsToReviewResults(numericFindings, targetCh))
     }
   } catch (err) {
-    logger.warn("FactCheckPreflight", `Numeric preflight degraded (non-blocking): ${toErrorMessage(err)}`)
+    logger.warn("FactCheckPreflight", `Numeric preflight failed (fail-closed): ${toErrorMessage(err)}`)
+    if (!isExpectedMissingError(err)) {
+      reviewResults.push(makeFactCheckPreflightError("numeric", err))
+    }
   }
 
   // (2) 快照规则事实一致性前置检查（若存在 targetChapter 快照或调用方传入 draftSnapshot）
   try {
     const snapNumbers = await Promise.resolve()
-      .then(() => listSnapshots(projectPath))
+      .then(() => listSnapshots(projectPath, { failLoud: true }))
       .catch((err: unknown) => {
-        logger.warn("FactCheckPreflight", `list snapshots failed (non-fatal): ${toErrorMessage(err)}`)
-        return [] as number[]
+        if (isExpectedMissingError(err)) {
+          return [] as number[]
+        }
+        throw err
       })
     const targetSnapNum = validTargetChapter ?? options.draftSnapshot?.chapterNumber
     // 仅纳入正章号快照（outline-001.snapshot.json 解析为 -1，不可与正文第 1 章交叉比对导致误杀）
     const filteredNumbers = (targetSnapNum !== undefined
       ? snapNumbers.filter((n) => n > 0 && (n < targetSnapNum || (n === targetSnapNum && !options.draftSnapshot)))
       : snapNumbers.filter((n) => n > 0))
-    const loadedSnaps = (await Promise.all(filteredNumbers.map((n) => loadSnapshot(projectPath, n))))
+    const loadedSnaps = (await Promise.all(filteredNumbers.map((n) => loadSnapshot(projectPath, n, { failLoud: true }))))
       .filter((s): s is ChapterSnapshot => s !== null && s.chapterNumber > 0)
     const targetSnap = options.draftSnapshot
       ? (targetSnapNum !== undefined
@@ -264,7 +288,10 @@ export async function runFactCheckMechanicalPreflight(
       reviewResults.push(...snapshotFactCheckToReviewResults(report.results, targetSnap.chapterNumber))
     }
   } catch (err) {
-    logger.warn("FactCheckPreflight", `Snapshot fact preflight degraded (non-blocking): ${toErrorMessage(err)}`)
+    logger.warn("FactCheckPreflight", `Snapshot fact preflight failed (fail-closed): ${toErrorMessage(err)}`)
+    if (!isExpectedMissingError(err)) {
+      reviewResults.push(makeFactCheckPreflightError("snapshot", err))
+    }
   }
 
   const blockingCount = reviewResults.filter((r) => r.severity === "error").length

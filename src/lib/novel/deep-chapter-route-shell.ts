@@ -87,11 +87,12 @@ export function resolveAntiAiMode(
   return fromInput ?? fromConfig ?? "off"
 }
 
-/** T09 AntiAiMode (含自定义 string&{}) → route() 内核三档字面量（未知档归 off，route() 仅 block 硬挡）。 */
+/** T09 AntiAiMode (含自定义 string&{}) → route() 内核三档字面量（DEF-047: 未知档保守归 warn，不再静默降为 off）。 */
 function normalizeAntiAiMode(mode: AntiAiMode): KernelAntiAiMode {
+  if (mode === "off") return "off"
   if (mode === "warn") return "warn"
   if (mode === "block") return "block"
-  return "off"
+  return "warn"
 }
 
 /**

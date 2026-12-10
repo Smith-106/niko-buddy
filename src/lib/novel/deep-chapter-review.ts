@@ -65,7 +65,11 @@ async function runWorldConstraintMechanicalPreflight(
   chapterText: string,
 ): Promise<NovelReviewResult[]> {
   try {
-    const artifact = await loadAssetLibraryArtifact(projectPath, "world_sample")
+    // DEF-018: 严格读取 world_sample.json（区分缺失 vs 篡改/损坏/读取失败），
+    // 防止资产库被篡改或 RuleStack 完整性异常被吞为 [] 导致世界观硬约束失效。
+    const artifact = await loadAssetLibraryArtifact(projectPath, "world_sample", undefined, {
+      strict: true,
+    })
     const samples: readonly WorldSampleEntry[] = artifact
       ? (artifact.entries as readonly WorldSampleEntry[])
       : []
@@ -82,10 +86,18 @@ async function runWorldConstraintMechanicalPreflight(
     const stackResult = runRuleStack(stack, { isFinale: false, chapterContent: chapterText })
     return stackResult.allFindings.map(worldRuleFindingToReviewResult)
   } catch (err) {
-    logger.warn("Deep Chapter", "World constraint preflight degraded (non-blocking)", {
-      error: toErrorMessage(err),
+    const detail = toErrorMessage(err)
+    logger.warn("Deep Chapter", "World constraint preflight failed (fail-closed)", {
+      error: detail,
     })
-    return []
+    return [{
+      severity: "error",
+      type: "consistency_mechanical",
+      message: `世界约束预检失败（已按 Fail-Closed 阻断）：${detail}`,
+      evidence: "world_constraint_preflight_failed",
+      relatedMemory: WORLD_SAMPLE_MEMORY_PATH,
+      suggestion: "请检查 .novel/asset-library/world_sample.json 完整性与可读性后再重试审查。",
+    }]
   }
 }
 

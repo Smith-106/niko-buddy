@@ -17,6 +17,7 @@ import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-r
 import { formatStageThinking } from "./chapter-utils"
 import { updateNovelSessionStatus } from "./novel-session-status"
 import { loadCharacterStates } from "./character-state"
+import { isDefaultMissingFileError } from "./projection-store"
 import {
   extractEmbeddedStateDeltaJson,
   runStateDeltaLightCheckOnDraft,
@@ -655,9 +656,22 @@ export async function runPostDraftStateDeltaLightCheck(
     }
     return reviewResults
   } catch (error) {
-    logger.warn("DeepChapter", "StateDelta light-check failed (non-fatal)", {
-      error: toErrorMessage(error),
+    const detail = toErrorMessage(error)
+    logger.warn("DeepChapter", "StateDelta light-check failed", {
+      error: detail,
+      blocksTrackA: Boolean(novelConfig.stateDeltaBlocksTrackA),
     })
+    // DEF-036: 开启 Track A 阻断时，非缺失错误必须 fail-closed 返回阻断项，防止状态门控静默旁路。
+    if (novelConfig.stateDeltaBlocksTrackA && !isDefaultMissingFileError(error)) {
+      return [{
+        severity: "error",
+        type: "consistency_mechanical",
+        message: `StateDelta 轻检执行失败（已按 Fail-Closed 阻断 Track A）：${detail}`,
+        evidence: "state_delta_light_check_failed",
+        relatedMemory: ".novel/character-states.json",
+        suggestion: "请检查角色状态库或 StateDelta 输入完整性后重试。",
+      }]
+    }
     return []
   }
 }

@@ -527,7 +527,7 @@ describe("deep-chapter-review.ts", () => {
     ])
   })
 
-  it("W4-13-3: 世界样本 JSON 损坏或守恒失配时静默降级为空数组不阻断审稿", async () => {
+  it("W4-13-3: 世界样本 JSON 损坏或守恒失配时按 DEF-018 fail-closed 返回阻断错误", async () => {
     for (const payload of [
       "{not-valid-json",
       JSON.stringify({
@@ -544,7 +544,9 @@ describe("deep-chapter-review.ts", () => {
         throw err
       })
 
-      const reviewChapter = vi.fn(async () => [])
+      const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => [
+        ...(options?.injectedWorldConstraintResults ?? []),
+      ])
       const runSixDimensionReview = vi.fn(async () => ({}))
       const deps = {
         buildContextPack: vi.fn(),
@@ -565,19 +567,35 @@ describe("deep-chapter-review.ts", () => {
       )
 
       expect(runSixDimensionReview).toHaveBeenCalledWith(
-        expect.objectContaining({ priorReviewResults: [] }),
+        expect.objectContaining({
+          priorReviewResults: [
+            expect.objectContaining({
+              severity: "error",
+              type: "consistency_mechanical",
+              evidence: "world_constraint_preflight_failed",
+            }),
+          ],
+        }),
       )
-      expect(out.reviewResults).toEqual([])
+      expect(out.reviewResults).toEqual([
+        expect.objectContaining({
+          severity: "error",
+          type: "consistency_mechanical",
+          evidence: "world_constraint_preflight_failed",
+        }),
+      ])
     }
   })
 
-  it("W4-13-3: loadAssetLibraryArtifact 抛错时记录 warn 诊断并降级为空数组继续审稿", async () => {
+  it("W4-13-3: loadAssetLibraryArtifact 抛错时记录 warn 诊断并按 DEF-018 fail-closed 返回阻断错误", async () => {
     loadAssetLibraryArtifactOverride.fn = vi.fn(async () => {
       throw new Error("asset store I/O error")
     })
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
     try {
-      const reviewChapter = vi.fn(async () => [])
+      const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => [
+        ...(options?.injectedWorldConstraintResults ?? []),
+      ])
       const runSixDimensionReview = vi.fn(async () => ({}))
       const deps = {
         buildContextPack: vi.fn(),
@@ -598,11 +616,25 @@ describe("deep-chapter-review.ts", () => {
       )
 
       expect(runSixDimensionReview).toHaveBeenCalledWith(
-        expect.objectContaining({ priorReviewResults: [] }),
+        expect.objectContaining({
+          priorReviewResults: [
+            expect.objectContaining({
+              severity: "error",
+              type: "consistency_mechanical",
+              evidence: "world_constraint_preflight_failed",
+            }),
+          ],
+        }),
       )
-      expect(out.reviewResults).toEqual([])
+      expect(out.reviewResults).toEqual([
+        expect.objectContaining({
+          severity: "error",
+          type: "consistency_mechanical",
+          evidence: "world_constraint_preflight_failed",
+        }),
+      ])
       const logged = warnSpy.mock.calls.map((c) => c.map(String).join(" ")).join("\n")
-      expect(logged).toContain("World constraint preflight degraded (non-blocking)")
+      expect(logged).toContain("World constraint preflight failed (fail-closed)")
       expect(logged).toContain("asset store I/O error")
     } finally {
       warnSpy.mockRestore()

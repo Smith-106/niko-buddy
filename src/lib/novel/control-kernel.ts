@@ -308,17 +308,19 @@ export function route(state: ControlState): Instruction {
     case "draft":
       return { action: "write_draft", role: "writer", chapter: state.chapterNumber, reason: `写第 ${state.chapterNumber} 章草稿`, shellMode }
     case "review": {
-      const allPending =
-        state.gates.consistency === "pending" &&
-        state.gates.anti_ai === "pending" &&
-        state.gates.quality === "pending"
-      if (allPending) {
-        return { action: "review", role: "reviewer", chapter: state.chapterNumber, reason: `评审第 ${state.chapterNumber} 章草稿`, shellMode }
-      }
+      // DEF-047: 先判已知硬失败（避免已有 fail 时反复重审）；
+      // 其余情况只要任一门控尚未出结论（anyPending），不得跳过未评门控直奔 judge。
       const verdict = gateRouting(state)
       if (verdict === "revise") {
         const antiNote = antiAiReason(state)
         return { action: "revise", role: "writer", chapter: state.chapterNumber, reason: antiNote || "门控失败, 必须修订", shellMode }
+      }
+      const anyPending =
+        state.gates.consistency === "pending" ||
+        state.gates.anti_ai === "pending" ||
+        state.gates.quality === "pending"
+      if (anyPending) {
+        return { action: "review", role: "reviewer", chapter: state.chapterNumber, reason: `评审第 ${state.chapterNumber} 章草稿`, shellMode }
       }
       const antiNote = antiAiReason(state)
       return { action: "judge", role: "judge", chapter: state.chapterNumber, reason: antiNote || "评审通过, 进入终审", shellMode }

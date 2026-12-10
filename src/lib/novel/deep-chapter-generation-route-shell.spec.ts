@@ -195,13 +195,14 @@ describe("T10 薄编排化：route() 接入 + T09 字段 + role→model 解析�
 })
 
 describe("normalizeAntiAiMode 经 buildDeepChapterRouteRuntime 归一", () => {
-  it("warn / block 原样透传，未知档归 off", () => {
+  it("off / warn / block 原样透传，未知档保守归 warn (DEF-047)", () => {
     const cfg = baseNovelConfig()
+    expect(buildDeepChapterRouteRuntime(baseInput({ antiAiMode: "off" }), undefined, cfg).antiAiMode).toBe("off")
     expect(buildDeepChapterRouteRuntime(baseInput({ antiAiMode: "warn" }), undefined, cfg).antiAiMode).toBe("warn")
     expect(buildDeepChapterRouteRuntime(baseInput({ antiAiMode: "block" }), undefined, cfg).antiAiMode).toBe("block")
     expect(
       buildDeepChapterRouteRuntime(baseInput({ antiAiMode: "custom-x" as never }), undefined, cfg).antiAiMode,
-    ).toBe("off")
+    ).toBe("warn")
   })
 })
 

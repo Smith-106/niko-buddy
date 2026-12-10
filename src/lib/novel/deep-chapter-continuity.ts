@@ -27,6 +27,7 @@ import { listSnapshots, loadSnapshot } from "./chapter-ingest-snapshot-io"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import { mergeChapterPhysicalSlices } from "./physical-continuity-extractor"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { isDefaultMissingFileError } from "./projection-store"
 
 export interface ContinuityPhysicalCheckOptions {
   snapshots?: ChapterSnapshot[]
@@ -90,15 +91,26 @@ async function loadAndEvaluateContinuity(
   chapterNum: number,
   options: ContinuityPhysicalCheckOptions | undefined,
   logSuffix: string,
+  strictFailClosed = false,
 ): Promise<{
   subplotStore: Awaited<ReturnType<typeof loadSubplotBoard>>
   findings: ContinuityFinding[]
   summary: ReturnType<typeof summarizeContinuityFindings>
 }> {
+  const handleStoreError = <T>(
+    label: string,
+    fallback: T,
+  ) => (err: unknown): T => {
+    if (strictFailClosed && !isDefaultMissingFileError(err)) {
+      throw err instanceof Error ? err : new Error(`${label} failed: ${toErrorMessage(err)}`)
+    }
+    logger.warn("continuity-engine", `${label} degraded${logSuffix}`, { error: toErrorMessage(err) })
+    return fallback
+  }
   const [foreshadowingStore, subplotStore, characterStore, loadedSnapshots] = await Promise.all([
-    loadForeshadowingTracker(projectPath).catch((err) => { logger.warn("continuity-engine", `loadForeshadowingTracker degraded${logSuffix}`, { error: toErrorMessage(err) }); return { items: [], lastUpdated: "" } }),
-    loadSubplotBoard(projectPath).catch((err) => { logger.warn("continuity-engine", `loadSubplotBoard degraded${logSuffix}`, { error: toErrorMessage(err) }); return { items: [], lastUpdated: "" } }),
-    loadCharacterStates(projectPath).catch((err) => { logger.warn("continuity-engine", `loadCharacterStates degraded${logSuffix}`, { error: toErrorMessage(err) }); return { characters: [], lastUpdated: "" } }),
+    loadForeshadowingTracker(projectPath).catch(handleStoreError("loadForeshadowingTracker", { items: [], lastUpdated: "" })),
+    loadSubplotBoard(projectPath).catch(handleStoreError("loadSubplotBoard", { items: [], lastUpdated: "" })),
+    loadCharacterStates(projectPath).catch(handleStoreError("loadCharacterStates", { characters: [], lastUpdated: "" })),
     options?.snapshots !== undefined
       ? Promise.resolve(options.snapshots)
       : loadChapterPhysicalSnapshots(projectPath, chapterNum > 0 ? chapterNum : undefined),
@@ -201,7 +213,7 @@ export async function checkContinuityCritical(
   currentChapter: number | undefined,
   chapterText?: string,
   options?: Omit<ContinuityPhysicalCheckOptions, "currentText">,
-): Promise<{ tripped: boolean; reason: string }> {
+): Promise<{ tripped: boolean; reason: string; degraded?: boolean }> {
   const startMs = Date.now()
   try {
     const chapterNum = currentChapter ?? 0
@@ -210,6 +222,7 @@ export async function checkContinuityCritical(
       chapterNum,
       { ...options, currentText: chapterText },
       " in critical check",
+      true,
     )
     const critical = findings.filter(
       (f) => f.severity === "critical" && f.subtype === "consistency_mechanical",
@@ -217,12 +230,16 @@ export async function checkContinuityCritical(
     // E-04 (C-8 生成侧为辅): 审计三口诀 critical 并入 — 复用审查侧预检 (含 JSONL
     // 落盘幂等), 正文在场实体提取 + 证据分级; critical → error 并入 tripped 判定,
     // manualHandoff 语义不变 (机械 critical 不进 fix-loop LLM 重写)。
+    // DEF-007: 非缺失异常必须 fail-closed 向上触发熔断转人工，不得静默降级为无问题放行。
     let auditCritical: NovelReviewResult[] = []
     try {
       auditCritical = await runAuditTriadPreflight(projectPath, chapterNum, { chapterText })
         .then((rs) => rs.filter((r) => r.severity === "error"))
     } catch (err) {
-      logger.warn("continuity-engine", "runAuditTriadPreflight degraded", { error: toErrorMessage(err) })
+      if (!isDefaultMissingFileError(err)) {
+        throw err instanceof Error ? err : new Error(`runAuditTriadPreflight failed: ${toErrorMessage(err)}`)
+      }
+      logger.warn("continuity-engine", "runAuditTriadPreflight missing input (ENOENT)", { error: toErrorMessage(err) })
       auditCritical = []
     }
     // TASK-010 (Decision 7.2): critical 分流 metric — short_circuit_hits=tripped 数
@@ -253,7 +270,8 @@ export async function checkContinuityCritical(
       reason: `连续性机械 critical: ${list} (死亡角色活跃态/伏笔逾期未回收/信息边界泄露, 走人工处理避免 fix-loop LLM 重写加深不一致)`,
     }
   } catch (err) {
-    logger.warn("continuity-engine", "critical check degraded: " + (err as Error).message)
+    const detail = toErrorMessage(err)
+    logger.warn("continuity-engine", "critical check failed (fail-closed): " + detail)
     collectContinuityMetric({
       execution_ms: Date.now() - startMs,
       critical_count: 0,
@@ -261,12 +279,16 @@ export async function checkContinuityCritical(
       warning_count: 0,
       data_gap_count: 0,
       overrides_hit: 0,
-      short_circuit_hits: 0,
+      short_circuit_hits: 1,
       engine_error_count: 1,
       gate: "consistency",
       timestamp: new Date().toISOString(),
     })
-    return { tripped: false, reason: "" }
+    return {
+      tripped: true,
+      degraded: true,
+      reason: `连续性门控数据读取或引擎执行失败（Fail-Closed 转人工）：${detail}`,
+    }
   }
 }
 export function buildPlotForecastHint(
