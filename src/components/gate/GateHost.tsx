@@ -30,12 +30,15 @@ export function GateHost({ pollMs = 1000, enabled = isTauri() }: GateHostProps) 
   const [loop, setLoop] = useState<LoopState | null>(null);
   // C3：连续失败计数 → 达阈值给用户可见的「门服务不可用」角标，恢复后自动消失。
   const [consecutiveFailures, setConsecutiveFailures] = useState(0);
+  const [resuming, setResuming] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
       const [gates, state] = await Promise.all([listPendingGates(), fetchLoopState()]);
-      setPending(gates[0] ?? null);
-      setLoop(state);
+      const firstGate = Array.isArray(gates) ? gates[0] : null;
+      const validGate = firstGate && typeof firstGate.request_id === "string" ? firstGate : null;
+      setPending(validGate);
+      setLoop(state && typeof state === "object" ? state : null);
       setConsecutiveFailures(0);
     } catch {
       // 门不可用（命令未注册 / 浏览器预览 / 无项目）时不阻断写作；
@@ -55,11 +58,13 @@ export function GateHost({ pollMs = 1000, enabled = isTauri() }: GateHostProps) 
   const haltRequestId = loop?.halt_request_id ?? null;
   const handleResume = useCallback(() => {
     /* v8 ignore next -- 台账 GateHost.tsx L62：handleResume 只经 onResume={haltRequestId ? handleResume : undefined}（L80）下传，haltRequestId 为 null 时根本不会传入，故守卫恒不成立 */
-    if (!haltRequestId) return;
+    if (!haltRequestId || resuming) return;
+    setResuming(true);
     void resumeAfterHalt(haltRequestId, "resumed from host banner").finally(() => {
+      setResuming(false);
       void refresh();
     });
-  }, [haltRequestId, refresh]);
+  }, [haltRequestId, resuming, refresh]);
 
   const handleResolved = useCallback(() => {
     void refresh();
@@ -69,10 +74,11 @@ export function GateHost({ pollMs = 1000, enabled = isTauri() }: GateHostProps) 
 
   return (
     <>
-      {/* 壳层内容多为 fixed inset-0：横幅需自身定位才能盖住它并接收点击。 */}
-      <div className="relative">
+      {/* 壳层内容多为 fixed inset-0：横幅使用 fixed 顶置在 40px 标题栏下方，避免被推至视口外。 */}
+      <div className="fixed top-10 inset-x-0 z-[70]">
         <GateHaltBanner
           halted={loop?.halted === true}
+          resuming={resuming}
           onResume={haltRequestId ? handleResume : undefined}
         />
         {consecutiveFailures >= GATE_HOST_FAILURE_THRESHOLD ? (

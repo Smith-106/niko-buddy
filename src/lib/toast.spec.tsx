@@ -105,8 +105,9 @@ describe("ToastProvider", () => {
     expect(text).toContain("ok")
     expect(text).toContain("bad")
     expect(text).toContain("note")
-    // three toast cards + trigger button
-    expect(document.querySelectorAll('[role="status"]').length).toBe(3)
+    // two status cards (success/info) + one alert card (error)
+    expect(document.querySelectorAll('[role="status"]').length).toBe(2)
+    expect(document.querySelectorAll('[role="alert"]').length).toBe(1)
   })
 
   it("auto-dismisses toasts without an action after the duration", () => {
@@ -123,6 +124,33 @@ describe("ToastProvider", () => {
       vi.advanceTimersByTime(4000)
     })
     expect(document.body.textContent).not.toContain("自动消失")
+  })
+
+  it("keeps error toasts visible for 8s and pauses countdown on hover", () => {
+    render(
+      <ToastProvider>
+        <button onClick={() => toast.error("写入失败")}>go</button>
+      </ToastProvider>,
+    )
+    act(() => {
+      document.querySelector("button")!.click()
+    })
+    const card = document.querySelector('[role="alert"]') as HTMLElement
+    expect(card).toBeTruthy()
+    act(() => {
+      vi.advanceTimersByTime(4000)
+    })
+    expect(document.body.textContent).toContain("写入失败")
+    act(() => {
+      card.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
+      vi.advanceTimersByTime(10_000)
+    })
+    expect(document.body.textContent).toContain("写入失败")
+    act(() => {
+      card.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }))
+      vi.advanceTimersByTime(4500)
+    })
+    expect(document.body.textContent).not.toContain("写入失败")
   })
 
   it("does not auto-dismiss toasts that carry an action", () => {

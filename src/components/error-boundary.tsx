@@ -54,7 +54,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   render() {
     if (this.state.hasError) {
-      if (this.props.fallback) return this.props.fallback
+      if (this.props.fallback !== undefined) return this.props.fallback
       return (
         <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground">
           <p className="text-destructive font-medium">{i18n.t("errorBoundary.title")}</p>

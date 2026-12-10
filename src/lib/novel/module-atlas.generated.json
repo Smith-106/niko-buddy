@@ -90,20 +90,21 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6499,
-  "loc": 380447
+  "edges": 6500,
+  "loc": 380570
  },
  "modules": [
   {
    "p": "src/App.tsx",
    "s": 18,
-   "l": 294,
+   "l": 297,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     5,
+    61,
     64,
     81,
     132,
@@ -1353,7 +1354,7 @@
   {
    "p": "src/components/gate/ConfirmGateDialog.tsx",
    "s": 16,
-   "l": 287,
+   "l": 351,
    "r": true,
    "o": false,
    "x": false,
@@ -1366,6 +1367,7 @@
     1212
    ],
    "e": [
+    "lucide-react",
     "react",
     "react-i18next"
    ]
@@ -1373,7 +1375,7 @@
   {
    "p": "src/components/gate/GateHost.tsx",
    "s": 16,
-   "l": 94,
+   "l": 100,
    "r": true,
    "o": false,
    "x": false,
@@ -6494,7 +6496,7 @@
   {
    "p": "src/components/project/create-project-dialog.tsx",
    "s": 16,
-   "l": 361,
+   "l": 351,
    "r": true,
    "o": false,
    "x": false,
@@ -7300,7 +7302,7 @@
   {
    "p": "src/components/settings/sections/llm-provider-section.tsx",
    "s": 16,
-   "l": 300,
+   "l": 294,
    "r": true,
    "o": false,
    "x": false,
@@ -8462,7 +8464,7 @@
   {
    "p": "src/components/ui/status-visuals.tsx",
    "s": 16,
-   "l": 63,
+   "l": 67,
    "r": true,
    "o": false,
    "x": false,
@@ -21348,7 +21350,7 @@
   {
    "p": "src/lib/toast.tsx",
    "s": 18,
-   "l": 201,
+   "l": 263,
    "r": true,
    "o": false,
    "x": false,

@@ -144,9 +144,15 @@ describe("ConfirmGateDialog — 渲染", () => {
     await waitFor(() => expect(mocks.rejectGate).toHaveBeenCalledTimes(1));
   });
 
-  it("打开时聚焦确认按钮", () => {
+  it("打开时安全聚焦拒绝按钮（防止误敲 Enter 放行高危写入）", () => {
     render(<ConfirmGateDialog pending={makePending()} nowMs={nowMs} />);
-    expect(document.activeElement).toBe(screen.getByTestId("confirm-gate-accept"));
+    expect(document.activeElement).toBe(screen.getByTestId("confirm-gate-reject"));
+  });
+
+  it("hit_criteria 缺失时降级为空数组不崩溃", () => {
+    const malformed = { ...makePending(), hit_criteria: undefined as unknown as string[] };
+    render(<ConfirmGateDialog pending={malformed} nowMs={nowMs} />);
+    expect(screen.getByTestId("confirm-gate-dialog")).toBeTruthy();
   });
 });
 
@@ -336,8 +342,9 @@ describe("GateHaltBanner — 熔断横幅", () => {
     await waitFor(() => expect(accept.disabled).toBe(true));
 
     // busy 中全部按钮 disabled → querySelectorAll 为空 → Tab 陷阱提前返回，不移动焦点
+    const beforeTab = document.activeElement;
     fireEvent.keyDown(window, { key: "Tab" });
-    expect(document.activeElement).not.toBe(screen.getByTestId("confirm-gate-reject"));
+    expect(document.activeElement).toBe(beforeTab);
 
     // 越过 deadline：自动裁决 effect 无 busy 判断 → settle(false) 被 busy 守卫拦下
     now = NOW + 120_000;

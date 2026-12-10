@@ -98,7 +98,7 @@ describe("GateHost — C3 连续失败角标", () => {
       vi.advanceTimersByTime(1000)
     })
     const badge = screen.getByTestId("gate-service-unavailable") // 第 3 次失败 → 角标
-    expect(badge.textContent).toContain("门服务不可用")
+    expect(badge.textContent).toContain("门控服务不可用")
 
     // 恢复：一次成功查询即清零计数 → 角标消失。
     mocks.listPendingGates.mockResolvedValue([])

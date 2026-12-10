@@ -186,7 +186,7 @@
     --muted-foreground: oklch(0.463 0 0); /* AA≥4.5:1 on white (was 0.556 ≈ 3.4:1) */
     --accent: oklch(0.97 0 0);
     --accent-foreground: oklch(0.205 0 0);
-    --destructive: oklch(0.577 0.245 27.325);
+    --destructive: oklch(0.515 0.22 27.325); /* AA≥4.5:1 on light card/sidebar & with white foreground */
     --destructive-foreground: oklch(0.985 0 0);
     --success: oklch(0.62 0.17 145);
     --warning: oklch(0.72 0.16 75);
@@ -380,6 +380,10 @@
   html {
     @apply font-sans;
     font-synthesis-weight: none;
+    }
+  ::selection {
+    background: color-mix(in oklch, var(--primary) 18%, transparent);
+    color: inherit;
     }
   select {
     background-color: var(--background);
@@ -577,36 +581,34 @@
   transition: visibility 0s linear 200ms;
 }
 
-/* 全局键盘焦点环（WCAG 2.4.7 + 1.4.11，odyssey-ui-rest 20260914 / ui-audit-20261016 F-A1）：
-   覆盖未携带组件级 focus-visible 类的裸 button/a/表单控件/role=button 卡片；shadcn 组件自身的
-   .focus-visible:ring-* 类特异性更高不受影响，视觉同 token 一致。
-   2026-10-16 修正：白名单补 input/textarea/select 与 role=menuitem/option/checkbox/radio
-   （旧版这些元素落到 UA 默认 outline，颜色为 outline-ring/50 → 1.54:1，低于 3:1）。 */
-button:focus-visible,
-a:focus-visible,
-summary:focus-visible,
-input:focus-visible,
-textarea:focus-visible,
-select:focus-visible,
-[role="button"]:focus-visible,
-[role="switch"]:focus-visible,
-[role="tab"]:focus-visible,
-[role="menuitem"]:focus-visible,
-[role="option"]:focus-visible,
-[role="checkbox"]:focus-visible,
-[role="radio"]:focus-visible,
-[tabindex="0"]:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--ring);
-}
+/* 全局键盘焦点环（WCAG 2.4.7 + 1.4.11）：置于 @layer base，确保组件级 @layer utilities（如 focus-visible:shadow-none / focus-visible:ring-*）可按层叠顺序正常覆盖。 */
+@layer base {
+  button:focus-visible,
+  a:focus-visible,
+  summary:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible,
+  [role="button"]:focus-visible,
+  [role="switch"]:focus-visible,
+  [role="tab"]:focus-visible,
+  [role="menuitem"]:focus-visible,
+  [role="option"]:focus-visible,
+  [role="checkbox"]:focus-visible,
+  [role="radio"]:focus-visible,
+  [tabindex="0"]:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--ring);
+  }
 
-/* 原生交互控件禁用态基线：确保所有表单与裸按钮均有可感知的禁用反馈 */
-button:disabled,
-input:disabled,
-select:disabled,
-textarea:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
+  /* 原生交互控件禁用态基线：确保所有表单与裸按钮均有可感知的禁用反馈 */
+  button:disabled,
+  input:disabled,
+  select:disabled,
+  textarea:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
 }
 
 /* Skeleton 占位条 — content-aware 加载骨架复用 */

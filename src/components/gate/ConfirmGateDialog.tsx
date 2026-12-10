@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { AlertTriangle, Loader2 } from "lucide-react";
 
 import { GATE_TIMEOUT_MS, confirmGate, isExpired, rejectGate, remainingWindowMs } from "@/lib/novel"
 import type { GateOutcome, PendingGate } from "@/lib/novel/governance"
@@ -31,12 +32,69 @@ const CRITERION_LABEL: Record<string, string> = {
 
 const GATE_CRITERION_ORDER = Object.keys(CRITERION_LABEL);
 
-function orderedHitCriteria(hits: readonly string[]): string[] {
+function orderedHitCriteria(hits: readonly string[] | null | undefined): string[] {
+  if (!Array.isArray(hits)) return [];
   const rank = (key: string) => {
     const index = GATE_CRITERION_ORDER.indexOf(key);
     return index === -1 ? GATE_CRITERION_ORDER.length : index;
   };
   return [...hits].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
+function ConfirmGateActions({
+  rejectRef,
+  busy,
+  expired,
+  dangerous,
+  lastAttempt,
+  onSettle,
+  rejectLabel,
+  acceptLabel,
+}: {
+  rejectRef: React.RefObject<HTMLButtonElement | null>;
+  busy: boolean;
+  expired: boolean;
+  dangerous: boolean;
+  lastAttempt: boolean | null;
+  onSettle: (accept: boolean) => void;
+  rejectLabel: string;
+  acceptLabel: string;
+}) {
+  return (
+    <div className="mt-4 flex justify-end gap-2">
+      <button
+        ref={rejectRef}
+        type="button"
+        disabled={busy}
+        aria-busy={busy && lastAttempt === false ? true : undefined}
+        data-testid="confirm-gate-reject"
+        onClick={() => onSettle(false)}
+        className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-sm font-medium transition-colors hover:bg-accent active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+      >
+        {busy && lastAttempt === false ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
+        {rejectLabel}
+      </button>
+      <button
+        type="button"
+        disabled={busy || expired}
+        aria-busy={busy && lastAttempt === true ? true : undefined}
+        data-testid="confirm-gate-accept"
+        onClick={() => onSettle(true)}
+        className={
+          dangerous
+            ? "inline-flex items-center gap-1.5 rounded-md bg-destructive px-3 py-1.5 text-sm font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            : "inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+        }
+      >
+        {busy && lastAttempt === true ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
+        {acceptLabel}
+      </button>
+    </div>
+  );
+}
+
+function isDangerousGate(pending: PendingGate, safeHits: readonly string[]): boolean {
+  return pending.class === "irreversible" || safeHits.includes("destructive_op");
 }
 
 /**
@@ -114,13 +172,13 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
     void settle(false);
   }, [pending, remaining, clock, settle]);
 
-  // UX-G3-D6: 打开时记录此前焦点并聚焦确认区，关闭时归还（WCAG 2.4.3）。
+  // 安全聚焦（WAI-ARIA AlertDialog / WCAG 2.4.3）：默认聚焦安全按钮「拒绝」，防误敲 Enter 放行高危写入。
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const acceptRef = useRef<HTMLButtonElement | null>(null);
+  const rejectRef = useRef<HTMLButtonElement | null>(null);
 
   useFocusTrap(dialogRef, {
     active: Boolean(pending),
-    initialFocusRef: acceptRef,
+    initialFocusRef: rejectRef,
     autoFocus: true,
     restoreFocus: true,
   });
@@ -128,9 +186,11 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
   useEffect(() => {
     if (!pending) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
-        void settle(false);
-      }
+      if (e.key !== "Escape" || busy || e.defaultPrevented) return;
+      if (document.querySelector('[data-testid="app-lock-overlay"]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void settle(false);
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
@@ -140,6 +200,9 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
 
   const expired = isExpired(pending, clock());
   const seconds = Math.ceil(remaining / 1000);
+  const safeHits = orderedHitCriteria(pending.hit_criteria);
+  const dangerous = isDangerousGate(pending, safeHits);
+  const classLabelKey = CLASS_LABEL[pending.class];
 
   return (
     <div
@@ -150,11 +213,12 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
       aria-labelledby="confirm-gate-title"
       data-testid="confirm-gate-dialog"
       data-gate-timeout-ms={GATE_TIMEOUT_MS}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 outline-none"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4 outline-none animate-in fade-in-0 duration-150"
     >
-      <div className="w-full max-w-lg rounded-lg bg-background p-5 elevation-3">
-        <h2 id="confirm-gate-title" className="text-lg font-semibold">
-          {t("gate.confirm.title")}
+      <div className="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-lg bg-background p-5 elevation-3 animate-in fade-in-0 zoom-in-95 duration-150">
+        <h2 id="confirm-gate-title" className="flex items-center gap-2 text-lg font-semibold">
+          {dangerous ? <AlertTriangle className="h-5 w-5 shrink-0 text-destructive" aria-hidden="true" /> : null}
+          <span>{t("gate.confirm.title")}</span>
         </h2>
 
         <dl className="mt-3 space-y-1 text-sm">
@@ -170,21 +234,24 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
           </div>
           <div className="flex gap-2">
             <dt className="w-20 shrink-0 text-muted-foreground">{t("gate.confirm.classLabel")}</dt>
-            <dd data-testid="confirm-gate-class">{t(CLASS_LABEL[pending.class])}</dd>
+            <dd data-testid="confirm-gate-class" className={dangerous ? "font-medium text-destructive" : undefined}>
+              {classLabelKey ? t(classLabelKey) : String(pending.class ?? "")}
+            </dd>
           </div>
           <div className="flex gap-2">
             <dt className="w-20 shrink-0 text-muted-foreground">{t("gate.confirm.criteriaLabel")}</dt>
             <dd className="flex min-w-0 flex-col gap-1" data-testid="confirm-gate-criteria">
               <MeterBar
                 label={t("gate.confirm.criteriaLabel")}
-                value={pending.hit_criteria.length}
-                max={Math.max(GATE_CRITERION_ORDER.length, pending.hit_criteria.length)}
+                value={safeHits.length}
+                max={Math.max(GATE_CRITERION_ORDER.length, safeHits.length)}
+                tone={dangerous ? "risk" : "default"}
               />
               <div className="flex flex-wrap gap-1">
-                {orderedHitCriteria(pending.hit_criteria).map((c) => (
+                {safeHits.map((c) => (
                   <StatusChip
                     key={c}
-                    tone="warning"
+                    tone={c === "destructive_op" ? "danger" : "warning"}
                     label={CRITERION_LABEL[c] ? t(CRITERION_LABEL[c]) : c}
                   />
                 ))}
@@ -194,16 +261,16 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
         </dl>
 
         <details className="mt-3">
-          <summary className="cursor-pointer text-xs text-muted-foreground">{t("gate.confirm.diffLabel")}</summary>
+          <summary className="cursor-pointer text-xs text-muted-foreground transition-colors hover:text-foreground">{t("gate.confirm.diffLabel")}</summary>
           <pre
             className="mt-1 max-h-32 overflow-auto rounded bg-muted p-2 text-xs"
             data-testid="confirm-gate-diff"
           >
-            {pending.diff_summary}
+            {pending.diff_summary ?? ""}
           </pre>
         </details>
 
-        <p className="mt-2 text-xs text-muted-foreground" data-testid="confirm-gate-timeout">
+        <p className="mt-2 text-xs tabular-nums text-muted-foreground" data-testid="confirm-gate-timeout">
           {expired ? t("gate.confirm.timeout") : t("gate.confirm.windowNotice", { seconds })}
         </p>
 
@@ -226,27 +293,16 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
           </div>
         ) : null}
 
-        <div className="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            data-testid="confirm-gate-reject"
-            onClick={() => void settle(false)}
-            className="rounded-md border border-border bg-background px-3 py-1.5 text-sm hover:bg-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-          >
-            {t("gate.confirm.reject")}
-          </button>
-          <button
-            ref={acceptRef}
-            type="button"
-            disabled={busy || expired}
-            data-testid="confirm-gate-accept"
-            onClick={() => void settle(true)}
-            className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-          >
-            {t("gate.confirm.accept")}
-          </button>
-        </div>
+        <ConfirmGateActions
+          rejectRef={rejectRef}
+          busy={busy}
+          expired={expired}
+          dangerous={dangerous}
+          lastAttempt={lastAttempt}
+          onSettle={(accept) => void settle(accept)}
+          rejectLabel={t("gate.confirm.reject")}
+          acceptLabel={t("gate.confirm.accept")}
+        />
       </div>
     </div>
   );
@@ -255,9 +311,11 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
 /** 熔断横幅：停机等待人工，不因重启自动恢复。 */
 export function GateHaltBanner({
   halted,
+  resuming = false,
   onResume,
 }: {
   halted: boolean;
+  resuming?: boolean;
   onResume?: () => void;
 }) {
   const { t } = useTranslation();
@@ -266,16 +324,22 @@ export function GateHaltBanner({
     <div
       role="alert"
       data-testid="gate-halt-banner"
-      className="flex items-center justify-between gap-3 bg-destructive/15 px-4 py-2 text-sm"
+      className="flex items-center justify-between gap-3 border-b border-destructive/30 bg-background/95 px-4 py-2 text-sm elevation-2"
     >
-      <span>{t("gate.halt.banner")}</span>
+      <span className="flex items-center gap-2 text-destructive font-medium">
+        <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span>{t("gate.halt.banner")}</span>
+      </span>
       {onResume ? (
         <button
           type="button"
+          disabled={resuming}
+          aria-busy={resuming || undefined}
           onClick={onResume}
           data-testid="gate-halt-resume"
-          className="rounded border border-destructive/50 bg-background px-2 py-0.5 text-xs font-medium text-foreground hover:bg-accent"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded border border-destructive/50 bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
         >
+          {resuming ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : null}
           {t("gate.halt.resume")}
         </button>
       ) : null}

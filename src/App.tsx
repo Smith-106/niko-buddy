@@ -9,6 +9,7 @@ import { hydrateProjectOnOpen, initializeApp } from "@/lib/composition-root"
 import { APP_LOCK_CONFIGURED_STORAGE_KEY, AppLockOverlay } from "@/components/lock/AppLockOverlay"
 import { logger, safeStorageGet, toErrorMessage } from "@/lib/utils"
 import { ConfirmDialogHost } from "@/components/ui/confirm-dialog-host"
+import { ErrorBoundary } from "@/components/error-boundary"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import { WelcomeScreen } from "@/components/project/welcome-screen"
 import { CreateProjectDialog } from "@/components/project/create-project-dialog"
@@ -184,14 +185,14 @@ function AppWorkspaceShell() {
       {/* P0-02：独立模型配置框在无项目欢迎屏与已开项目建项弹窗中统一可用，关闭后按来源回到建项弹窗 */}
       <Dialog open={showLlmConfigDialog} onOpenChange={handleLlmConfigOpenChange}>
         <DialogContent
-          className="max-h-[85vh] overflow-y-auto sm:max-w-2xl"
+          className="max-h-[85vh] overflow-y-auto overflow-x-hidden sm:max-w-2xl"
           closeLabel={i18n.t("common.close")}
         >
           <DialogHeader>
             <DialogTitle>{i18n.t("settings.sections.llm.title")}</DialogTitle>
             <DialogDescription>{i18n.t("settings.sections.llm.description")}</DialogDescription>
           </DialogHeader>
-          {showLlmConfigDialog ? <Suspense fallback={null}><LlmProviderSection /></Suspense> : null}
+          {showLlmConfigDialog ? <Suspense fallback={null}><LlmProviderSection hideHeader /></Suspense> : null}
         </DialogContent>
       </Dialog>
     </>
@@ -282,9 +283,11 @@ function App() {
       )}
       {/* 门与锁最后挂载：欢迎屏与主布局都是 fixed inset-0，先挂会被遮住指针事件。 */}
       <AppLockOverlay onReady={handleLockReady} />
-      <Suspense fallback={null}>
-        <GateHost />
-      </Suspense>
+      <ErrorBoundary fallback={null}>
+        <Suspense fallback={null}>
+          <GateHost />
+        </Suspense>
+      </ErrorBoundary>
       <ConfirmDialogHost />
     </>
   )

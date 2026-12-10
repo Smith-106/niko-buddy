@@ -38,15 +38,18 @@ export function MeterBar({
   label,
   value,
   max,
+  tone = "default",
 }: {
   label: string
   value: number
   max: number
+  tone?: "default" | "risk"
 }) {
   const safeMax = Number.isFinite(max) && max > 0 ? max : 1
   const safeValue = Number.isFinite(value) ? Math.min(Math.max(value, 0), safeMax) : 0
   const text = `${formatMeterValue(safeValue)}/${formatMeterValue(safeMax)}`
   const caption = `${label} ${text}`
+  const riskAttrs = tone === "risk" ? { optimum: 0, low: 1, high: Math.max(2, Math.ceil(safeMax / 2)) } : {}
   return (
     <div className="flex min-w-0 items-center gap-2 text-xs">
       <span className="truncate tabular-nums">{caption}</span>
@@ -54,6 +57,7 @@ export function MeterBar({
         min={0}
         max={safeMax}
         value={safeValue}
+        {...riskAttrs}
         aria-label={caption}
         className="h-2 w-16"
       />

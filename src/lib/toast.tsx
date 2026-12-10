@@ -41,38 +41,78 @@ interface ToastApi {
 const ToastContext = createContext<ToastApi | null>(null)
 
 const TOAST_DURATION_MS = 4000
+const TOAST_ERROR_DURATION_MS = 8000
+
+interface TimerEntry {
+  timer: ReturnType<typeof setTimeout> | null
+  remainingMs: number
+  startedAt: number
+}
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([])
   const idRef = useRef(0)
-  const timersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map())
+  const timersRef = useRef<Map<number, TimerEntry>>(new Map())
+
+  const clearEntry = useCallback((id: number) => {
+    const entry = timersRef.current.get(id)
+    if (entry?.timer) clearTimeout(entry.timer)
+    timersRef.current.delete(id)
+  }, [])
 
   const dismiss = useCallback((id: number) => {
     setItems((current) => current.filter((item) => item.id !== id))
-    const timer = timersRef.current.get(id)
-    if (timer) {
-      clearTimeout(timer)
-      timersRef.current.delete(id)
-    }
+    clearEntry(id)
+  }, [clearEntry])
+
+  const startTimer = useCallback(
+    (id: number, delayMs: number) => {
+      const existing = timersRef.current.get(id)
+      if (existing?.timer) clearTimeout(existing.timer)
+      const timer = setTimeout(() => dismiss(id), Math.max(0, delayMs))
+      timersRef.current.set(id, { timer, remainingMs: Math.max(0, delayMs), startedAt: Date.now() })
+    },
+    [dismiss],
+  )
+
+  const pauseTimer = useCallback((id: number) => {
+    const entry = timersRef.current.get(id)
+    if (!entry?.timer) return
+    clearTimeout(entry.timer)
+    const elapsed = Date.now() - entry.startedAt
+    timersRef.current.set(id, {
+      timer: null,
+      remainingMs: Math.max(250, entry.remainingMs - elapsed),
+      startedAt: Date.now(),
+    })
   }, [])
+
+  const resumeTimer = useCallback(
+    (id: number) => {
+      const entry = timersRef.current.get(id)
+      if (!entry || entry.timer) return
+      startTimer(id, entry.remainingMs)
+    },
+    [startTimer],
+  )
 
   const push = useCallback(
     (kind: ToastKind, message: string, action?: ToastAction) => {
       const id = ++idRef.current
       setItems((current) => [...current, { id, kind, message, createdAt: Date.now(), action }])
-      // 带 action 的 toast 不自动消失，必须由用户点击关闭或操作按钮
+      // 带 action 的 toast 不自动消失；错误类提示延长至 8s 便于阅读或复制
       if (!action) {
-        const timer = setTimeout(() => dismiss(id), TOAST_DURATION_MS)
-        timersRef.current.set(id, timer)
+        const duration = kind === "error" ? TOAST_ERROR_DURATION_MS : TOAST_DURATION_MS
+        startTimer(id, duration)
       }
     },
-    [dismiss],
+    [startTimer],
   )
 
   useEffect(() => {
     const timers = timersRef.current
     return () => {
-      timers.forEach((timer) => clearTimeout(timer))
+      timers.forEach((entry) => { if (entry.timer) clearTimeout(entry.timer) })
       timers.clear()
     }
   }, [])
@@ -101,7 +141,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             className="pointer-events-none fixed top-4 right-4 z-[1000] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2"
           >
             {items.map((item) => (
-              <ToastCard key={item.id} item={item} onDismiss={() => dismiss(item.id)} />
+              <ToastCard
+                key={item.id}
+                item={item}
+                onDismiss={() => dismiss(item.id)}
+                onPause={() => pauseTimer(item.id)}
+                onResume={() => resumeTimer(item.id)}
+              />
             ))}
           </div>,
           document.body,
@@ -110,9 +156,20 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   )
 }
 
-function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: () => void }) {
+function ToastCard({
+  item,
+  onDismiss,
+  onPause,
+  onResume,
+}: {
+  item: ToastItem
+  onDismiss: () => void
+  onPause: () => void
+  onResume: () => void
+}) {
   const config = KIND_STYLES[item.kind]
   const Icon = config.icon
+  const isError = item.kind === "error"
   const handleAction = () => {
     try {
       item.action?.onClick()
@@ -122,10 +179,15 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: () => void
   }
   return (
     <div
-      role="status"
-      className={`pointer-events-auto flex items-start gap-2 rounded-md border bg-background p-3 elevation-3 ${config.container}`}
+      role={isError ? "alert" : "status"}
+      aria-live={isError ? "assertive" : undefined}
+      onMouseEnter={onPause}
+      onMouseLeave={onResume}
+      onFocus={onPause}
+      onBlur={onResume}
+      className={`pointer-events-auto flex items-start gap-2 rounded-md border bg-background p-3 elevation-3 animate-in fade-in-0 slide-in-from-right-2 duration-200 ${config.container}`}
     >
-      <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${config.iconClass}`} />
+      <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${config.iconClass}`} aria-hidden="true" />
       <div className="flex-1 whitespace-pre-wrap text-sm leading-5 text-foreground">{item.message}</div>
       {item.action && (
         <button
@@ -139,10 +201,10 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: () => void
       <button
         type="button"
         onClick={onDismiss}
-        className="ml-1 rounded p-0.5 text-muted-foreground hover:bg-muted"
+        className="ml-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         aria-label="关闭提示"
       >
-        <X className="h-3.5 w-3.5" />
+        <X className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
     </div>
   )

@@ -74,21 +74,10 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
   // PAT-U5（ISS-20260712-006 batch-2）：折叠触发点补 aria-controls + region。
   const llmPanelId = useId()
   const llmHealth = assessLlmHealth(llmConfig)
-  const llmTone = llmHealth.canWrite
-    ? "text-success-foreground"
-    : "text-warning-foreground"
-
-  // J01-T06 (F-006)：建项步骤指示——让用户知道自己在哪一步、还剩几步。
-  // 步骤为逻辑分区（名称→目录→模型服务→创建），非分页；返回/关闭不丢输入（state 保留）。
+  const llmTone = llmHealth.canWrite ? "text-success-foreground" : "text-warning-foreground"
   const hasName = name.trim().length > 0
   const hasPath = path.trim().length > 0
-  const currentStep = !hasName
-    ? 0
-    : !hasPath
-      ? 1
-      : llmHealth.canWrite || creating
-        ? 3
-        : 2
+  const currentStep = !hasName ? 0 : !hasPath ? 1 : llmHealth.canWrite || creating ? 3 : 2
   const STEPS = [
     t("project.stepName", { defaultValue: "名称" }),
     t("project.stepPath", { defaultValue: "目录" }),
@@ -214,11 +203,11 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
 
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[min(88dvh,760px)] flex-col overflow-hidden sm:max-w-lg">
+        <DialogHeader className="shrink-0">
           <DialogTitle>{t("project.createTitle")}</DialogTitle>
           {/* J01-T06：步骤进度指示（逻辑分区，非分页） */}
-          <div className="flex items-center gap-1 pt-2 text-xs text-muted-foreground" aria-label={t("project.stepProgress", { defaultValue: "创建步骤" })}>
+          <div className="flex flex-wrap items-center gap-1 pt-2 text-xs text-muted-foreground" aria-label={t("project.stepProgress", { defaultValue: "创建步骤" })}>
             {STEPS.map((label, i) => (
               <span
                 key={`step-${label.slice(0, 24)}-${i}`}
@@ -240,6 +229,7 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
           </div>
         </DialogHeader>
         <form
+          className="flex min-h-0 flex-1 flex-col"
           onSubmit={(event) => {
             event.preventDefault()
             if (!creating) {
@@ -247,7 +237,7 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
             }
           }}
         >
-          <div className="flex flex-col gap-4 py-4">
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto py-4 pr-1 subtle-scroll">
             <div className="flex flex-col gap-2">
               <Label htmlFor="name">{t("project.name")}</Label>
               <Input id="name" value={name} onChange={(e) => setName(e.target.value)} placeholder={t("project.namePlaceholder")} />
@@ -334,7 +324,7 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
             </div>
             {error && <p className="text-sm text-destructive">{error}</p>}
           </div>
-          <DialogFooter className="flex-wrap gap-2">
+          <DialogFooter className="shrink-0 flex-wrap gap-2 border-t pt-3">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t("project.cancel")}</Button>
             {!llmHealth.canWrite && (
               <Button

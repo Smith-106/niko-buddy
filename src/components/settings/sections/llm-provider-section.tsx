@@ -11,7 +11,7 @@ import { CustomProviderCards } from "./custom-provider-cards"
 import { LlmCacheStatsCard } from "../llm-cache-stats-card"
 import { toErrorMessage } from "@/lib/utils"
 
-export function LlmProviderSection() {
+export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolean } = {}) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const providerConfigs = useWikiStore((s) => s.providerConfigs)
@@ -80,16 +80,8 @@ export function LlmProviderSection() {
 
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [savedId, setSavedId] = useState<string | null>(null)
-  // savedId 徽标 1.5s 后自动清除。定时器必须在卸载时清理：否则回调会在组件树
-  // （及其 DOM 环境）拆除后才触发 setState，React 调度器会去访问 window 并抛
-  // ReferenceError: window is not defined（CI node 环境下表现为未处理错误 → 退出码 1）。
   const savedIdTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(
-    () => () => {
-      if (savedIdTimer.current !== null) clearTimeout(savedIdTimer.current)
-    },
-    [],
-  )
+  useEffect(() => () => { if (savedIdTimer.current !== null) clearTimeout(savedIdTimer.current) }, [])
 
   function toggleExpand(id: string) {
     setExpanded((prev) => ({ ...prev, [id]: !prev[id] }))
@@ -140,13 +132,15 @@ export function LlmProviderSection() {
   }
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-semibold">{t("settings.sections.llm.title")}</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {t("settings.sections.llm.description")}
-        </p>
-      </div>
+    <div className="w-full min-w-0 space-y-6">
+      {!hideHeader && (
+        <div>
+          <h2 className="text-xl font-semibold">{t("settings.sections.llm.title")}</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {t("settings.sections.llm.description")}
+          </p>
+        </div>
+      )}
 
       {!project && (
         <div
