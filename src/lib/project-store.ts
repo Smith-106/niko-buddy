@@ -5,7 +5,15 @@ import {
 } from "@/lib/discarded-writing-config-notice"
 import type { WikiProject } from "@/types/wiki"
 import type { LlmConfig, SearchApiConfig, EmbeddingConfig, MultimodalConfig, OutputLanguage, ProviderConfigs, ProxyConfig, ScheduledImportConfig, SourceWatchConfig, NovelConfig, RerankConfig } from "@/types/app-config"
-import { DEFAULT_NOVEL_CONFIG, DEFAULT_RERANK_CONFIG, isSearchRecipeId } from "@/lib/novel-config-defaults"
+import {
+  DEFAULT_NOVEL_CONFIG,
+  DEFAULT_RERANK_CONFIG,
+  clampChapterTargetChars,
+  clampConsensusDebateRounds,
+  clampMultimodalConcurrency,
+  clampReviewStageTimeoutMs,
+  isSearchRecipeId,
+} from "@/lib/novel-config-defaults"
 import { normalizeSourceWatchConfig } from "@/lib/source-watch-config"
 import { normalizeMcpConfig, type McpConfig } from "@/lib/mcp/config"
 import { normalizePath } from "@/lib/path-utils"
@@ -157,13 +165,22 @@ const MULTIMODAL_KEY = "multimodalConfig"
 
 export async function saveMultimodalConfig(config: MultimodalConfig): Promise<void> {
   const store = await getStore()
-  await store.set(MULTIMODAL_KEY, await sealApiKeysInObject(config, MULTIMODAL_KEY))
+  const normalized: MultimodalConfig = {
+    ...config,
+    concurrency: clampMultimodalConcurrency(config.concurrency),
+  }
+  await store.set(MULTIMODAL_KEY, await sealApiKeysInObject(normalized, MULTIMODAL_KEY))
 }
 
 export async function loadMultimodalConfig(): Promise<MultimodalConfig | null> {
   const store = await getStore()
   const raw = (await store.get<MultimodalConfig>(MULTIMODAL_KEY)) ?? null
-  return raw === null ? null : await resolveApiKeysInObject(raw)
+  if (raw === null) return null
+  const resolved = await resolveApiKeysInObject(raw)
+  return {
+    ...resolved,
+    concurrency: clampMultimodalConcurrency(resolved.concurrency),
+  }
 }
 
 // IMPORTANT: Keep this key in sync with the Rust setup hook
@@ -965,10 +982,31 @@ function normalizeNovelConfig(
   // DEC-R5=A：旧配置里的 writingModel 键——只告警、不阻断，值由下方白名单重建自然丢弃。
   warnDeprecatedWritingModel(config, scope, projectPath)
   return {
-    contextTokenBudget: Math.max(0, config.contextTokenBudget ?? DEFAULT_NOVEL_CONFIG.contextTokenBudget),
-    recentSummaryWindow: Math.max(1, Math.min(30, config.recentSummaryWindow ?? DEFAULT_NOVEL_CONFIG.recentSummaryWindow)),
-    searchTopK: Math.max(1, Math.min(20, config.searchTopK ?? DEFAULT_NOVEL_CONFIG.searchTopK)),
-    chapterTargetChars: Math.max(500, Math.min(20000, config.chapterTargetChars ?? DEFAULT_NOVEL_CONFIG.chapterTargetChars)),
+    contextTokenBudget: Math.max(
+      0,
+      typeof config.contextTokenBudget === "number" && Number.isFinite(config.contextTokenBudget)
+        ? config.contextTokenBudget
+        : DEFAULT_NOVEL_CONFIG.contextTokenBudget,
+    ),
+    recentSummaryWindow: Math.max(
+      1,
+      Math.min(
+        30,
+        typeof config.recentSummaryWindow === "number" && Number.isFinite(config.recentSummaryWindow)
+          ? Math.floor(config.recentSummaryWindow)
+          : DEFAULT_NOVEL_CONFIG.recentSummaryWindow,
+      ),
+    ),
+    searchTopK: Math.max(
+      1,
+      Math.min(
+        20,
+        typeof config.searchTopK === "number" && Number.isFinite(config.searchTopK)
+          ? Math.floor(config.searchTopK)
+          : DEFAULT_NOVEL_CONFIG.searchTopK,
+      ),
+    ),
+    chapterTargetChars: clampChapterTargetChars(config.chapterTargetChars),
     autoIngestOnSave: config.autoIngestOnSave ?? DEFAULT_NOVEL_CONFIG.autoIngestOnSave,
     autoExtractOnImport: config.autoExtractOnImport ?? DEFAULT_NOVEL_CONFIG.autoExtractOnImport,
     reviewBeforeSave: config.reviewBeforeSave ?? DEFAULT_NOVEL_CONFIG.reviewBeforeSave,
@@ -1004,7 +1042,7 @@ function normalizeNovelConfig(
     consensusEnabled: config.consensusEnabled ?? DEFAULT_NOVEL_CONFIG.consensusEnabled,
     consensusReviewModels: config.consensusReviewModels ?? DEFAULT_NOVEL_CONFIG.consensusReviewModels,
     consensusWritingModels: config.consensusWritingModels ?? DEFAULT_NOVEL_CONFIG.consensusWritingModels,
-    consensusDebateRounds: config.consensusDebateRounds ?? DEFAULT_NOVEL_CONFIG.consensusDebateRounds,
+    consensusDebateRounds: clampConsensusDebateRounds(config.consensusDebateRounds),
     communitySummaryEnabled: config.communitySummaryEnabled ?? DEFAULT_NOVEL_CONFIG.communitySummaryEnabled,
     communitySummaryInterval: Math.max(1, Math.min(50, config.communitySummaryInterval ?? DEFAULT_NOVEL_CONFIG.communitySummaryInterval)),
     communitySummaryAsync: config.communitySummaryAsync ?? DEFAULT_NOVEL_CONFIG.communitySummaryAsync,
@@ -1039,9 +1077,9 @@ function normalizeNovelConfig(
     dialoguePunctuationStyle: config.dialoguePunctuationStyle ?? DEFAULT_NOVEL_CONFIG.dialoguePunctuationStyle,
     paragraphIndent: config.paragraphIndent ?? DEFAULT_NOVEL_CONFIG.paragraphIndent,
     quoteConvention: config.quoteConvention ?? DEFAULT_NOVEL_CONFIG.quoteConvention,
-    // Phase 3：保留单阶段审稿超时覆盖与当前激活工艺预设 ID（避免 normalize 静默丢弃扩展键）。
+    // Phase 3：保留单阶段审稿超时覆盖与当前激活工艺预设 ID（避免 normalize 静默丢弃扩展键，并按唯一真源钳制 60s..30min；DEF-055）。
     ...(typeof config.reviewStageTimeoutMs === "number" && Number.isFinite(config.reviewStageTimeoutMs) && config.reviewStageTimeoutMs > 0
-      ? { reviewStageTimeoutMs: Math.floor(config.reviewStageTimeoutMs) }
+      ? { reviewStageTimeoutMs: clampReviewStageTimeoutMs(config.reviewStageTimeoutMs) }
       : {}),
     ...(typeof config.activeCraftPresetId === "string" && config.activeCraftPresetId.trim()
       ? { activeCraftPresetId: config.activeCraftPresetId.trim() }

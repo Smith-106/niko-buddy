@@ -5,6 +5,7 @@ import type { LlmConfig } from "@/stores/wiki-store"
 import type { ProviderOverride } from "@/stores/wiki-store"
 import { isNonEmptyString } from "@/lib/string-guards"
 import { AZURE_OPENAI_API_VERSION } from "@/lib/azure-openai"
+import { DEFAULT_OLLAMA_URL } from "@/lib/novel-config-defaults"
 import type { LlmPreset } from "./llm-presets"
 
 /**
@@ -94,7 +95,7 @@ export function resolveConfig(
       provider: "ollama",
       apiKey: "",
       model,
-      ollamaUrl: ov.baseUrl ?? preset.baseUrl ?? "http://localhost:11434",
+      ollamaUrl: ov.baseUrl ?? preset.baseUrl ?? DEFAULT_OLLAMA_URL,
       customEndpoint: fallback.customEndpoint,
       maxContextSize,
       reasoning,

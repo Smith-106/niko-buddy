@@ -192,6 +192,7 @@ describe("llmRecognizeCharacters 边界分支", () => {
       { name: "甲", importanceScore: "85", category: "乱写", chapterIndices: [0] },
       { name: "乙", importanceScore: "abc", category: "乱写", chapterIndices: [0] },
       { name: "丙", importanceScore: 40, category: "乱写", chapterIndices: [0] },
+      { name: "戊", importanceScore: 35, category: "乱写", chapterIndices: [0] },
       { name: "丁", importanceScore: 10, category: "乱写", chapterIndices: [0] },
     ])
     const result = await llmRecognizeCharacters({
@@ -202,8 +203,9 @@ describe("llmRecognizeCharacters 边界分支", () => {
     })
     expect(result.find((c) => c.name === "甲")!.category).toBe("主角") // 85 >= 70
     expect(result.find((c) => c.name === "乙")!.importanceScore).toBe(50)
-    expect(result.find((c) => c.name === "乙")!.category).toBe("配角") // 50 >= 30
-    expect(result.find((c) => c.name === "丙")!.category).toBe("配角")
+    expect(result.find((c) => c.name === "乙")!.category).toBe("配角") // 50 >= 40
+    expect(result.find((c) => c.name === "丙")!.category).toBe("配角") // 40 >= 40
+    expect(result.find((c) => c.name === "戊")!.category).toBe("次要") // DEF-063: 35 < 40，与 character-recognition-engine 统一
     expect(result.find((c) => c.name === "丁")!.category).toBe("次要")
   })
 

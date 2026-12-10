@@ -518,4 +518,13 @@ describe("invariants", () => {
     expect(chunks[0].headingPath).toBe("# First Heading")
     expect(chunks[0].text).toContain("Short preamble before headings.")
   })
+
+  it("DEF-056: scales omitted maxChars down when targetChars is lowered below default", () => {
+    const text = Array.from({ length: 12 }, (_, i) => `Paragraph ${i}: ` + "word ".repeat(30)).join("\n\n")
+    const chunks = chunkMarkdown(text, { targetChars: 300, overlapChars: 0 })
+    expect(chunks.length).toBeGreaterThan(2)
+    for (const c of chunks) {
+      expect(c.text.length).toBeLessThanOrEqual(450)
+    }
+  })
 })

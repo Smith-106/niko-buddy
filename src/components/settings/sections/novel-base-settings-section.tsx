@@ -12,6 +12,7 @@ import {
   subscribeDiscardedWritingConfig,
 } from "@/lib/discarded-writing-config-notice"
 import { useWikiStore, type NovelConfig } from "@/stores/wiki-store"
+import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import type { SettingsDraft, DraftSetter } from "../settings-types"
 import {
   NovelDecimalField,
@@ -523,15 +524,19 @@ export function NovelBaseSettingsSection({ draft, setDraft, updateNovelConfig }:
                 ["conditionalRoutingEnabled", "conditionalRoutingEnabled"],
                 ["inspectorEnabled", "inspectorEnabled"],
                 ["stateDeltaBlocksTrackA", "stateDeltaBlocksTrackA"],
-              ] as const).map(([configKey, i18nKey]) => (
-                <NovelSwitchRow
-                  key={configKey}
-                  label={t(`novel.settings.${i18nKey}`)}
-                  tipKey={`${i18nKey}Hint`}
-                  checked={draft.novelConfig[configKey] !== false}
-                  onChange={() => updateNovelConfig({ [configKey]: !(draft.novelConfig[configKey] !== false) } as Partial<NovelConfig>)}
-                />
-              ))}
+              ] as const).map(([configKey, i18nKey]) => {
+                // DEF-058: 从 DEFAULT_NOVEL_CONFIG 派生缺省态，避免 sceneBreakdownEnabled / stateDeltaBlocksTrackA 被误渲染为默认开启。
+                const isEnabled = (draft.novelConfig[configKey] ?? DEFAULT_NOVEL_CONFIG[configKey]) === true
+                return (
+                  <NovelSwitchRow
+                    key={configKey}
+                    label={t(`novel.settings.${i18nKey}`)}
+                    tipKey={`${i18nKey}Hint`}
+                    checked={isEnabled}
+                    onChange={() => updateNovelConfig({ [configKey]: !isEnabled } as Partial<NovelConfig>)}
+                  />
+                )
+              })}
             </div>
 
             <NovelOrchestrationSwitches draft={draft} updateNovelConfig={updateNovelConfig} />

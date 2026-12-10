@@ -500,17 +500,23 @@ export function resetHttpFetchForTests(): void {
  * All of them collapse DNS/TLS/connection-refused/CORS-preflight into
  * a single opaque error. AbortErrors are explicitly excluded.
  */
+const FETCH_NETWORK_TYPE_ERROR_RE =
+  /failed to fetch|networkerror|network request failed|load failed|fetch failed|internet disconnected|network error|connection refused|econnrefused|econnreset|etimedout/i
+
 export function isFetchNetworkError(err: unknown): boolean {
   if (!(err instanceof Error)) return false
   if (err.name === "AbortError") return false
-  // Chromium / Edge WebView2
-  if (err.name === "TypeError") return true
+  const message = err.message ?? ""
+  // DEF-051: 仅将真正的网络层 TypeError 判为可重试断网，绝不把任意程序员 TypeError（如 undefined 属性读取 / Invalid URL）误判为网络错误。
+  if (err.name === "TypeError") {
+    return FETCH_NETWORK_TYPE_ERROR_RE.test(message)
+  }
   // WebKit (macOS / Linux GTK)
-  if (err.message === "Load failed") return true
+  if (message === "Load failed") return true
   // Chromium mid-stream drop
-  if (err.message === "Failed to fetch") return true
+  if (message === "Failed to fetch") return true
   // Tauri plugin-http / Rust reqwest send-stage failure
-  if (/error sending request for url/i.test(err.message)) return true
-  if (err.message.includes("network error")) return true
+  if (/error sending request for url/i.test(message)) return true
+  if (/network error/i.test(message)) return true
   return false
 }

@@ -383,9 +383,12 @@ describe("isFetchNetworkError", () => {
     expect(isFetchNetworkError(new Error("a network error occurred while talking to the upstream"))).toBe(true)
   })
 
-  it("returns false for unrelated errors", () => {
+  it("returns false for unrelated errors and programmer TypeErrors (DEF-051)", () => {
     expect(isFetchNetworkError(new Error("HTTP 500 Internal Server Error"))).toBe(false)
     expect(isFetchNetworkError(new Error("Request failed with status code 429"))).toBe(false)
+    expect(isFetchNetworkError(new TypeError("Cannot read properties of undefined (reading 'headers')"))).toBe(false)
+    expect(isFetchNetworkError(new TypeError("Invalid URL"))).toBe(false)
+    expect(isFetchNetworkError(new TypeError("NetworkError when attempting to fetch resource."))).toBe(true)
   })
 })
 

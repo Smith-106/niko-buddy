@@ -201,8 +201,14 @@ export async function requestRemote(
   projectPath: string,
   serverId: string,
   payload: string,
+  timeoutMs?: number,
 ): Promise<RemotePayload> {
-  return invoke<RemotePayload>("mcp_remote_request", { projectPath, serverId, payload });
+  return invoke<RemotePayload>("mcp_remote_request", {
+    projectPath,
+    serverId,
+    payload,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  });
 }
 
 export async function closeRemote(serverId: string, projectPath?: string): Promise<boolean> {

@@ -11,6 +11,7 @@ import { normalizePath } from "@/lib/path-utils"
 import type { TrashItem } from "@/lib/trash"
 import { CHAT_DOCK_POSITION_KEY, FOCUS_MODE_KEY, OFFLINE_MODE_KEY, UI_FONT_SIZE_SCALE_KEY } from "./wiki-store-config"
 import { DEFAULT_AI_WORKFLOW_MODE, type AiWorkflowMode } from "@/lib/agent/workflow-mode"
+import { DEFAULT_MULTIMODAL_CONCURRENCY, DEFAULT_OLLAMA_URL } from "@/lib/novel-config-defaults"
 
 import type { AppActiveView } from "@/types/app-config"
 import type {
@@ -268,7 +269,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
     apiKey: "",
     maxContextSize: DEFAULT_MAX_CONTEXT_TOKENS,
     model: "",
-    ollamaUrl: "http://localhost:11434",
+    ollamaUrl: DEFAULT_OLLAMA_URL,
     customEndpoint: "",
     azureApiVersion: "2024-10-21",
     azureModelFamily: "auto",
@@ -305,12 +306,12 @@ export const useWikiStore = create<WikiState>((set, get) => ({
     provider: "custom",
     apiKey: "",
     model: "",
-    ollamaUrl: "http://localhost:11434",
+    ollamaUrl: DEFAULT_OLLAMA_URL,
     customEndpoint: "",
     azureApiVersion: "2024-10-21",
     azureModelFamily: "auto",
     apiMode: "chat_completions",
-    concurrency: 4,
+    concurrency: DEFAULT_MULTIMODAL_CONCURRENCY,
   },
   outputLanguage: "Chinese",
   aiWorkflowMode: DEFAULT_AI_WORKFLOW_MODE,

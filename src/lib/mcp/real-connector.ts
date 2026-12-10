@@ -1,4 +1,10 @@
-import { normalizeMcpJsonSchema, type McpConfig, type McpServerConfig } from "./config"
+import {
+  MAX_MCP_TIMEOUT_MS,
+  MIN_MCP_TIMEOUT_MS,
+  normalizeMcpJsonSchema,
+  type McpConfig,
+  type McpServerConfig,
+} from "./config"
 import type { McpJsonSchema, McpToolCaller, McpToolCallRequest, McpToolCallResult, McpToolDescriptor } from "./types"
 import {
   DEFAULT_JSON_RPC_TIMEOUT_MS,
@@ -16,6 +22,7 @@ export const DEFAULT_MCP_CALL_TIMEOUT_MS =
 interface ConnectedMcpServer {
   client: JsonRpcClient
   remoteTools: RemoteToolInfo[]
+  remoteToolsError?: string
   remoteTransport?: TauriRemoteMcpTransport
 }
 
@@ -94,6 +101,7 @@ export class RealMcpConnector {
       throw new Error(`未找到 MCP 服务：${serverId}`)
     }
 
+    const callTimeoutMs = resolveServerTimeoutMs(server)
     let transport: TauriStdioTransport | TauriRemoteMcpTransport
     let remoteTransport: TauriRemoteMcpTransport | undefined
     if (server.transport === "http" || server.transport === "sse") {
@@ -106,6 +114,7 @@ export class RealMcpConnector {
         serverId: server.id,
         transport: server.transport,
         endpoint: server.endpoint,
+        ...(callTimeoutMs !== undefined ? { timeoutMs: callTimeoutMs } : {}),
       })
       transport = remoteTransport
     } else {
@@ -124,7 +133,6 @@ export class RealMcpConnector {
         this.handleNotification(serverId, notification)
       },
     })
-    const callTimeoutMs = resolveServerTimeoutMs(server)
     try {
       const initParams = {
         protocolVersion: "2025-06-18",
@@ -156,14 +164,19 @@ export class RealMcpConnector {
         throw err
       }
       // 握手后立即拉取远端工具列表，用于校验/回填本地 descriptor（见 listRemoteTools）。
-      const remoteTools = await (signal !== undefined
+      const fetched = await (signal !== undefined
         ? this.fetchTools(client, callTimeoutMs, signal)
         : this.fetchTools(client, callTimeoutMs))
       if (expectedGeneration !== this.generation) {
         throw new Error(`MCP 服务“${server.name}”连接已在握手期间关闭`)
       }
 
-      this.clients.set(serverId, { client, remoteTools, remoteTransport })
+      this.clients.set(serverId, {
+        client,
+        remoteTools: fetched.tools,
+        ...(fetched.error ? { remoteToolsError: fetched.error } : {}),
+        remoteTransport,
+      })
       return client
     } catch (error) {
       await client.close().catch((closeErr) => {
@@ -195,7 +208,15 @@ export class RealMcpConnector {
     const server = this.findServer(serverId)
     const serverName = server?.name ?? serverId
     try {
-      const tools = await this.listRemoteTools(serverId)
+      await this.ensureConnected(serverId)
+      const entry = this.clients.get(serverId)
+      // DEF-060: tools/list 失败时绝不能在“测试连接”中报假绿 ok/0 工具，必须驱逐故障连接并返回 error。
+      if (entry?.remoteToolsError) {
+        const errMessage = entry.remoteToolsError
+        await this.evictClient(serverId, entry.client)
+        throw new Error(`tools/list 失败：${errMessage}`)
+      }
+      const tools = entry?.remoteTools ?? []
       return {
         status: "ok",
         serverName,
@@ -369,6 +390,7 @@ export class RealMcpConnector {
         const current = this.clients.get(serverId)
         if (refreshed && this.generation === gen && current && current.client === entry.client) {
           current.remoteTools = refreshed
+          current.remoteToolsError = undefined
         }
       } catch (err) {
         // 后台刷新失败不驱逐已握手客户端，并保留现有工具缓存。
@@ -411,7 +433,7 @@ export class RealMcpConnector {
     client: JsonRpcClient,
     timeoutMs?: number,
     signal?: AbortSignal,
-  ): Promise<RemoteToolInfo[]> {
+  ): Promise<{ tools: RemoteToolInfo[]; error?: string }> {
     try {
       const result = signal !== undefined
         ? await client.call<{ tools?: RemoteToolInfo[] }>(
@@ -423,13 +445,17 @@ export class RealMcpConnector {
         : timeoutMs !== undefined
           ? await client.call<{ tools?: RemoteToolInfo[] }>("tools/list", {}, timeoutMs)
           : await client.call<{ tools?: RemoteToolInfo[] }>("tools/list", {})
-      return Array.isArray(result?.tools) ? result.tools : []
+      return { tools: Array.isArray(result?.tools) ? result.tools : [] }
     } catch (err) {
-      // tools/list 失败不阻断握手；descriptor 继续以本地配置为准。
+      if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        throw err
+      }
+      const message = toErrorMessage(err)
+      // tools/list 失败不阻断普通握手（descriptor 继续以本地配置为准），但记录错误供 testConnection 严格判错（DEF-060）。
       logger.warn("MCP", "fetchTools failed, falling back to local descriptors", {
-        error: toErrorMessage(err),
+        error: message,
       })
-      return []
+      return { tools: [], error: message }
     }
   }
 }
@@ -438,9 +464,9 @@ function resolveServerTimeoutMs(server: McpServerConfig): number | undefined {
   if (
     typeof server.timeoutMs === "number" &&
     Number.isFinite(server.timeoutMs) &&
-    server.timeoutMs > 0
+    server.timeoutMs >= MIN_MCP_TIMEOUT_MS
   ) {
-    return server.timeoutMs
+    return Math.min(MAX_MCP_TIMEOUT_MS, Math.floor(server.timeoutMs))
   }
   return undefined
 }

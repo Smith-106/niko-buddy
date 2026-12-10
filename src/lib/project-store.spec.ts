@@ -262,8 +262,35 @@ describe("llm / provider config round-trips", () => {
     await saveEmbeddingConfig(embed as never)
     await expect(loadEmbeddingConfig()).resolves.toEqual(embed)
     await saveMultimodalConfig(multi as never)
-    await expect(loadMultimodalConfig()).resolves.toEqual(multi)
+    await expect(loadMultimodalConfig()).resolves.toEqual({ ...multi, concurrency: 4 })
     await expect(loadSearchApiConfig().then(() => null)).resolves.toBeNull()
+  })
+
+  it("DEF-055 & DEF-062: chapterTargetChars/consensusDebateRounds/reviewStageTimeoutMs/multimodal.concurrency 按唯一真源归一化", async () => {
+    await saveNovelConfig({
+      chapterTargetChars: 0,
+      consensusDebateRounds: 99,
+      reviewStageTimeoutMs: 1_000,
+    } as never)
+    const loadedZero = await loadNovelConfig()
+    expect(loadedZero?.chapterTargetChars).toBe(3000)
+    expect(loadedZero?.consensusDebateRounds).toBe(5)
+    expect(loadedZero?.reviewStageTimeoutMs).toBe(60_000)
+
+    await saveNovelConfig({
+      chapterTargetChars: Number.NaN,
+      consensusDebateRounds: Number.NaN,
+      reviewStageTimeoutMs: 9_999_999,
+    } as never)
+    const loadedNan = await loadNovelConfig()
+    expect(loadedNan?.chapterTargetChars).toBe(3000)
+    expect(loadedNan?.consensusDebateRounds).toBe(1)
+    expect(loadedNan?.reviewStageTimeoutMs).toBe(1_800_000)
+
+    await mocks.store.set("multimodalConfig", { enabled: true, concurrency: 0 })
+    expect((await loadMultimodalConfig())?.concurrency).toBe(4)
+    await mocks.store.set("multimodalConfig", { enabled: true, concurrency: 99 })
+    expect((await loadMultimodalConfig())?.concurrency).toBe(16)
   })
 
   it("saveProxyConfig force-flushes to disk and round-trips", async () => {

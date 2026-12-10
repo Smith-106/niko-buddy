@@ -11,7 +11,7 @@ import { streamChatManaged } from "@/lib/llm-stream"
 import type { ChatMessage } from "@/lib/llm-client"
 import type { LlmConfig } from "@/types/app-config"
 import { parseLlmJsonArray } from "./llm-json"
-import { stableCharacterId } from "./character-recognition-engine"
+import { classifyByScore, stableCharacterId } from "./character-recognition-engine"
 import type { RecognizedCharacter, CharacterCategory } from "./types"
 
 // ============================================================
@@ -220,8 +220,6 @@ function normalizeCategory(
   if (category === "主角" || category === "配角" || category === "次要") {
     return category
   }
-  // 类别无效时按分数兜底
-  if (score >= 70) return "主角"
-  if (score >= 30) return "配角"
-  return "次要"
+  // DEF-063: 类别无效时复用权威 importanceScore 分档阈值（>=70 主角 / >=40 配角 / 其余次要）
+  return classifyByScore(score)
 }

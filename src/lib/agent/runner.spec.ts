@@ -1221,7 +1221,7 @@ describe("runner 覆盖增补：工具不支持降级与重试", () => {
     expect(errors).toEqual([])
   })
 
-  it("首轮 onError 上报工具不支持、重试抛错 → ModelDoesNotSupportToolsError", async () => {
+  it("DEF-050: 首轮 onError 上报工具不支持、去工具重试抛非工具故障（如 401/429/网络/Abort）→ 透传真实错误不塌缩", async () => {
     let n = 0
     mocks.streamChat.mockImplementation(async (_llm: unknown, _messages: unknown, cb: StreamCallbacks) => {
       n += 1
@@ -1230,7 +1230,7 @@ describe("runner 覆盖增补：工具不支持降级与重试", () => {
         cb.onDone()
         return
       }
-      throw new Error("retry-down")
+      throw new Error("HTTP 401 Unauthorized")
     })
     const { run, errors, doneCount } = baseRun([readTool()])
     const record = await run()
@@ -1238,24 +1238,39 @@ describe("runner 覆盖增补：工具不支持降级与重试", () => {
     expect(record.finalText).toBe("")
     expect(doneCount()).toBe(0)
     expect(errors).toHaveLength(1)
-    expect(errors[0]).toBeInstanceOf(ModelDoesNotSupportToolsError)
+    expect(errors[0]).not.toBeInstanceOf(ModelDoesNotSupportToolsError)
+    expect(errors[0].message).toContain("401 Unauthorized")
   })
 
-  it("去工具重试后流式再报错 → 直接报模型不支持工具", async () => {
+  it("DEF-050: 去工具重试后流式再报非工具错误 → 透传真实错误；若仍报工具不支持 → 报 ModelDoesNotSupportToolsError", async () => {
     let n = 0
     mocks.streamChat.mockImplementation(async (_llm: unknown, _messages: unknown, cb: StreamCallbacks) => {
       n += 1
       if (n === 1) throw new Error("function call is not supported")
-      cb.onError?.(new Error("downstream-boom"))
+      cb.onError?.(new Error("HTTP 429 rate limit exceeded"))
       cb.onDone()
     })
-    const { run, errors, doneCount } = baseRun([readTool()])
-    const record = await run()
+    const first = baseRun([readTool()])
+    const record = await first.run()
     expect(n).toBe(2)
     expect(record.finalText).toBe("")
-    expect(doneCount()).toBe(0)
-    expect(errors).toHaveLength(1)
-    expect(errors[0]).toBeInstanceOf(ModelDoesNotSupportToolsError)
+    expect(first.doneCount()).toBe(0)
+    expect(first.errors).toHaveLength(1)
+    expect(first.errors[0]).not.toBeInstanceOf(ModelDoesNotSupportToolsError)
+    expect(first.errors[0].message).toContain("429")
+
+    let m = 0
+    mocks.streamChat.mockImplementation(async (_llm: unknown, _messages: unknown, cb: StreamCallbacks) => {
+      m += 1
+      if (m === 1) throw new Error("function call is not supported")
+      cb.onError?.(new Error("tools are not supported by this model"))
+      cb.onDone()
+    })
+    const second = baseRun([readTool()])
+    await second.run()
+    expect(m).toBe(2)
+    expect(second.errors).toHaveLength(1)
+    expect(second.errors[0]).toBeInstanceOf(ModelDoesNotSupportToolsError)
   })
 
   it("推理独占错误且推理未禁用 → 关推理重试成功", async () => {

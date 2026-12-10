@@ -95,6 +95,17 @@ export function chunkMarkdown(
 ): Chunk[] {
   const opts: ChunkingOptions = { ...DEFAULT_OPTIONS, ...(userOptions ?? {}) }
 
+  // DEF-056: 调用方显式调小 targetChars 且未传 maxChars 时，不沿用 1500 硬上限，按 1.5x 默认比例同步收缩。
+  if (
+    userOptions?.maxChars === undefined &&
+    userOptions?.targetChars !== undefined &&
+    Number.isFinite(userOptions.targetChars) &&
+    userOptions.targetChars > 0 &&
+    userOptions.targetChars < DEFAULT_OPTIONS.targetChars
+  ) {
+    opts.maxChars = Math.max(opts.targetChars, Math.round(opts.targetChars * 1.5))
+  }
+
   if (opts.maxChars < opts.targetChars) {
     // Defensive: nonsensical config. Caller mistake. Swap.
     opts.maxChars = opts.targetChars

@@ -185,6 +185,13 @@ describe("MCP config 逐层降级（非记录 / 坏工具 / 坏 schema）", () =
       timeoutMs: 0.5,
     })
     expect(subMillisecond?.timeoutMs).toBeUndefined()
+
+    const capped = normalizeMcpServerConfig({
+      id: "weknora",
+      name: "WeKnora",
+      timeoutMs: 999_999,
+    })
+    expect(capped?.timeoutMs).toBe(300_000)
   })
 
   it("A-13 & A-22: 保留 http/sse transport 与 endpoint，并支持递归 nested schema 与深度限制", () => {

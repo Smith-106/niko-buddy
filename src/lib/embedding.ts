@@ -712,8 +712,10 @@ async function collectPageChunkRows(
   options?: { signal?: AbortSignal; offlineMode?: boolean; fingerprintBatch?: FingerprintBatchSession },
 ): Promise<EmbedPageRows> {
   if (!cfg.enabled || !cfg.model) return { rows: [], failedChunks: 0, dedupedChunks: 0, chunksTotal: 0 }
+  const maxChunkChars = cfg.maxChunkChars ?? 1000
   const chunks = chunkMarkdown(content, {
-    targetChars: cfg.maxChunkChars ?? 1000,
+    targetChars: maxChunkChars,
+    maxChars: maxChunkChars,
     overlapChars: cfg.overlapChunkChars ?? 200,
   })
   if (chunks.length === 0) return { rows: [], failedChunks: 0, dedupedChunks: 0, chunksTotal: 0 }

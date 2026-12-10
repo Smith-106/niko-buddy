@@ -8,6 +8,7 @@ import { listDirectory, readFile } from "@/commands/fs"
 import { searchWiki, type SearchWikiOptions } from "@/lib/search"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
+import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { parseChapterMeta } from "./chapter-meta"
 import { extractChapterNumber, flattenMdFiles } from "./chapter-utils"
@@ -385,7 +386,7 @@ export const snapshotDataSource: DataSource<{
     // P2-IMP-10 (M2): stateDelta additive — chapter_summaries 投影 store 渲染。
     // chapterSummariesToContextText 近 N 章键控子表（空 store → ''）；加载失败
     // 降级空 store（投影 fold_rebuildable，缺失不阻断主链）。窗口与
-    // recentSummaryWindow 对齐（无效/缺省回退函数默认 3）。
+    // recentSummaryWindow 对齐（无效/缺省回退 DEFAULT_NOVEL_CONFIG.recentSummaryWindow；DEF-064）。
     const summariesStore = await loadChapterSummaries(projectPath).catch((err) => {
       logger.warn("ContextDataSources", "loadChapterSummaries fallback to null", {
         error: toErrorMessage(err),
@@ -398,8 +399,12 @@ export const snapshotDataSource: DataSource<{
         entries: summariesStore.entries.filter((entry) => entry.chapter < chapterNumber),
       }
       : summariesStore
+    const effectiveSummaryWindow =
+      typeof config.recentSummaryWindow === "number" && Number.isFinite(config.recentSummaryWindow) && config.recentSummaryWindow > 0
+        ? Math.floor(config.recentSummaryWindow)
+        : DEFAULT_NOVEL_CONFIG.recentSummaryWindow
     const recentStateDeltas = summariesBeforeChapter
-      ? chapterSummariesToContextText(summariesBeforeChapter, config.recentSummaryWindow > 0 ? config.recentSummaryWindow : 3)
+      ? chapterSummariesToContextText(summariesBeforeChapter, effectiveSummaryWindow)
       : ""
     const characterStates = joinNonEmpty(
       validLookback
@@ -545,9 +550,15 @@ export const fallbackRecentSummariesDataSource: DataSource<string[]> = {
     // short summaries from previous draft.md bodies so mid-chapter Track A
     // review is not empty (knowhow tip-20260808-6a2d3059f753c4a8).
     if (summaries.length === 0 && context.chapterNumber && context.chapterNumber > 1) {
+      const effectiveSummaryWindow =
+        typeof context.config.recentSummaryWindow === "number" &&
+        Number.isFinite(context.config.recentSummaryWindow) &&
+        context.config.recentSummaryWindow > 0
+          ? Math.floor(context.config.recentSummaryWindow)
+          : DEFAULT_NOVEL_CONFIG.recentSummaryWindow
       const nums = selectRecentChapterNumbersForContent(
         context.chapterNumber,
-        Math.min(2, context.config.recentSummaryWindow || 2),
+        Math.min(2, effectiveSummaryWindow),
       )
       const draftSummaries = await Promise.all(
         nums.map(async (n) => {

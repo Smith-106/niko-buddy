@@ -23,6 +23,8 @@ import {
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import {
+  ATOMIC_READ_MAX_OFFSET,
+  CHARACTER_READ_MAX_QUERY_CHARS,
   assertObjectParams,
   assertProjectPath,
   CONTROL_CHAR_RE,
@@ -397,12 +399,12 @@ export async function runCharacterRead(
   assertObjectParams(params, CHARACTER_READ_KEYS, toolName)
 
   const name = validateSafeCharacterName(params.name, toolName)
-  const query = readOptionalNonEmptyString(params, "query", toolName, 200)
+  const query = readOptionalNonEmptyString(params, "query", toolName, CHARACTER_READ_MAX_QUERY_CHARS)
   const aliveOnly = readOptionalBoolean(params, "aliveOnly", toolName) ?? false
   const includeAura = readOptionalBoolean(params, "includeAura", toolName) ?? (name !== undefined)
   const includeState = readOptionalBoolean(params, "includeState", toolName) ?? true
   const includeRelationships = readOptionalBoolean(params, "includeRelationships", toolName) ?? true
-  const offset = readOptionalIntInRange(params, "offset", 0, 100_000, toolName) ?? 0
+  const offset = readOptionalIntInRange(params, "offset", 0, ATOMIC_READ_MAX_OFFSET, toolName) ?? 0
   const limit = readOptionalIntInRange(params, "limit", 1, MAX_PAGE_LIMIT, toolName) ?? DEFAULT_PAGE_LIMIT
 
   const deps: CharacterReadDeps = {

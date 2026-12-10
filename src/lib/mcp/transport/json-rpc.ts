@@ -1,4 +1,5 @@
 import { logger, toErrorMessage } from "@/lib/utils"
+import mcpContracts from "../mcp-contracts.json"
 
 export interface StdioTransport {
   send(data: string): Promise<void>
@@ -37,7 +38,7 @@ interface JsonRpcFailure {
 
 type JsonRpcResponse<T> = JsonRpcSuccess<T> | JsonRpcFailure
 
-export const DEFAULT_JSON_RPC_TIMEOUT_MS = 90_000
+export const DEFAULT_JSON_RPC_TIMEOUT_MS = mcpContracts.mcpRpcDefaultTimeoutMs
 
 export class JsonRpcTransportError extends Error {
   constructor(message: string) {

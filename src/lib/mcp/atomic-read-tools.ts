@@ -28,6 +28,8 @@ import {
   type ForeshadowingStore,
 } from "@/lib/novel/memory"
 import {
+  ATOMIC_READ_MAX_CHAPTER,
+  ATOMIC_READ_MAX_OFFSET,
   assertObjectParams,
   assertProjectPath,
   DEFAULT_PAGE_LIMIT,
@@ -160,9 +162,9 @@ export async function runForeshadowingList(
   }
 
   const characterFilter = readOptionalNonEmptyString(params, "character", toolName, 128)
-  const explicitCurrentChapter = readOptionalIntInRange(params, "currentChapter", 1, 100_000, toolName)
+  const explicitCurrentChapter = readOptionalIntInRange(params, "currentChapter", 1, ATOMIC_READ_MAX_CHAPTER, toolName)
   const includeDebtExplicit = readOptionalBoolean(params, "includeDebt", toolName)
-  const offset = readOptionalIntInRange(params, "offset", 0, 100_000, toolName) ?? 0
+  const offset = readOptionalIntInRange(params, "offset", 0, ATOMIC_READ_MAX_OFFSET, toolName) ?? 0
   const limit = readOptionalIntInRange(params, "limit", 1, MAX_PAGE_LIMIT, toolName) ?? DEFAULT_PAGE_LIMIT
 
   const loadTracker = depsOverrides?.loadTracker ?? loadForeshadowingTracker

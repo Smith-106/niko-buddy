@@ -17,6 +17,7 @@ import {
   type PeerEvaluation,
 } from "./consensus-aggregate"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { clampConsensusDebateRounds } from "@/lib/novel-config-defaults"
 import { getNovelRoleTemperature, resolveConsensusModels } from "./model-resolver"
 
 /**
@@ -275,7 +276,7 @@ export async function runDeepChapterGenerationConsensus(
     eligibleSeats.map((s) => [s.anonymousId, s.result.taskBrief ?? ""]),
   )
   let evaluations: PeerEvaluation[] = []
-  const rounds = Math.max(1, cfg.consensusDebateRounds)
+  const rounds = clampConsensusDebateRounds(cfg.consensusDebateRounds)
   for (let round = 0; round < rounds; round++) {
     if (signal?.aborted) throw new Error(CONSENSUS_ABORT_MESSAGE)
     const roundEvals = await Promise.allSettled(

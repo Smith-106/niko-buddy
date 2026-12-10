@@ -80,7 +80,7 @@ export function heuristicRecognizeCharacters(input: HeuristicInput): RecognizedC
   return results.sort((a, b) => b.appearances - a.appearances)
 }
 
-function classifyByScore(score: number): CharacterCategory {
+export function classifyByScore(score: number): CharacterCategory {
   if (score >= 70) return "主角"
   if (score >= 40) return "配角"
   return "次要"

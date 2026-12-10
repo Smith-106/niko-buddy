@@ -1,5 +1,6 @@
 import type { LlmConfig, ProviderConfigs } from "@/stores/wiki-store"
 import { DEFAULT_MAX_CONTEXT_TOKENS } from "./llm-context-limits"
+import { DEFAULT_OLLAMA_URL } from "./novel-config-defaults"
 
 const trimEnv = (value: unknown): string => {
   return typeof value === "string" ? value.trim() : ""
@@ -34,7 +35,7 @@ export function loadEnvLlmDefault(): {
     provider: "custom",
     apiKey,
     model,
-    ollamaUrl: "http://localhost:11434",
+    ollamaUrl: DEFAULT_OLLAMA_URL,
     customEndpoint,
     maxContextSize,
     apiMode: "chat_completions",

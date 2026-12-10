@@ -5,6 +5,7 @@ import { useId } from "react"
 import { useTranslation } from "react-i18next"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { DEFAULT_OLLAMA_URL } from "@/lib/novel-config-defaults"
 import type { SettingsDraft, DraftSetter } from "../settings-types"
 
 interface Props {
@@ -160,7 +161,7 @@ export function MultimodalSection({ draft, setDraft }: Props) {
               {draft.multimodalProvider === "ollama" && (
                 <div className="space-y-2">
                   <Label htmlFor={`${baseId}-ollama-url`}>{t("settings.sections.multimodal.ollamaUrl", "Ollama URL")}</Label>
-                  <Input id={`${baseId}-ollama-url`} value={draft.multimodalOllamaUrl} onChange={(e) => setDraft("multimodalOllamaUrl", e.target.value)} placeholder="http://localhost:11434" />
+                  <Input id={`${baseId}-ollama-url`} value={draft.multimodalOllamaUrl} onChange={(e) => setDraft("multimodalOllamaUrl", e.target.value)} placeholder={DEFAULT_OLLAMA_URL} />
                 </div>
               )}
 

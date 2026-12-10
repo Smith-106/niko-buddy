@@ -14,6 +14,12 @@
 
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
+import {
+  CHAPTER_TARGET_CHARS_MAX,
+  CHAPTER_TARGET_CHARS_MIN,
+  DEFAULT_NOVEL_CONFIG,
+  clampChapterTargetChars as clampChapterTargetCharsCanonical,
+} from "@/lib/novel-config-defaults"
 import type { NovelConfig } from "@/types/app-config"
 
 export type MainControlPreWriteGateMode = "warn" | "block"
@@ -28,16 +34,15 @@ export interface MainControlSettingsView {
   aiWorkflowMode: AiWorkflowMode
 }
 
-/** 与设置页 NovelNumberField 的 min/max 保持一致（novel-base-settings-section.tsx）。 */
-export const MAIN_CONTROL_CHAPTER_TARGET_MIN = 500
-export const MAIN_CONTROL_CHAPTER_TARGET_MAX = 20000
+/** 与设置页 NovelNumberField 及 project-store 共享同一真源边界（DEF-055）。 */
+export const MAIN_CONTROL_CHAPTER_TARGET_MIN = CHAPTER_TARGET_CHARS_MIN
+export const MAIN_CONTROL_CHAPTER_TARGET_MAX = CHAPTER_TARGET_CHARS_MAX
 /** 非法输入的回退值（= DEFAULT_NOVEL_CONFIG.chapterTargetChars）。 */
-export const MAIN_CONTROL_CHAPTER_TARGET_FALLBACK = 3000
+export const MAIN_CONTROL_CHAPTER_TARGET_FALLBACK = DEFAULT_NOVEL_CONFIG.chapterTargetChars
 
 /** 目标字数钳制：非有限数或 <=0 回退默认值，其余夹到 [MIN, MAX] 并取整。 */
 export function clampChapterTargetChars(value: number): number {
-  if (!Number.isFinite(value) || value <= 0) return MAIN_CONTROL_CHAPTER_TARGET_FALLBACK
-  return Math.min(MAIN_CONTROL_CHAPTER_TARGET_MAX, Math.max(MAIN_CONTROL_CHAPTER_TARGET_MIN, Math.round(value)))
+  return clampChapterTargetCharsCanonical(value)
 }
 
 /**

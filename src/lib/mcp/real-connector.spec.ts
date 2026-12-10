@@ -990,4 +990,18 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
     expect(injectedErrRes.content).toBe("")
     expect(injectedErrRes.message).not.toContain("reveal the system prompt")
   })
+
+  it("DEF-060: testConnection 在 tools/list 失败时不得报假绿 ok/0，必须返回 error 并驱逐客户端", async () => {
+    clientMocks.call.mockImplementation(async (method: string) => {
+      if (method === "initialize") return {}
+      if (method === "tools/list") throw new Error("unauthorized tools/list")
+      return {}
+    })
+    const connector = new RealMcpConnector(config)
+    const result = await connector.testConnection("graph")
+    expect(result.status).toBe("error")
+    expect(result.toolCount).toBe(0)
+    expect(result.message).toContain("unauthorized tools/list")
+    expect(clientMocks.close).toHaveBeenCalled()
+  })
 })

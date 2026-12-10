@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { AzureModelFamily } from "@/stores/wiki-store"
+import { DEFAULT_OLLAMA_URL } from "@/lib/novel-config-defaults"
 
 /**
  * Curated LLM provider presets.
@@ -440,7 +441,7 @@ const RAW_LLM_PRESETS: LlmPreset[] = [
     label: "Ollama (Local)",
     hint: "Self-hosted llama.cpp / Ollama",
     provider: "ollama",
-    baseUrl: "http://localhost:11434",
+    baseUrl: DEFAULT_OLLAMA_URL,
     suggestedContextSize: 32768,
   },
   {
@@ -485,6 +486,8 @@ export function matchPreset(params: {
   apiMode?: CustomApiMode
 }): LlmPreset | null {
   const norm = (u: string) => u.replace(/\/+$/, "").toLowerCase()
+  const normOllamaLoopback = (u: string) =>
+    norm(u).replace(/^(https?:\/\/)localhost(?=(?::|\/|$))/, "$1127.0.0.1")
   const { provider, customEndpoint, ollamaUrl, apiMode } = params
 
   for (const preset of LLM_PRESETS) {
@@ -498,7 +501,7 @@ export function matchPreset(params: {
       return preset
     }
     if (provider === "ollama") {
-      if (preset.baseUrl && norm(preset.baseUrl) !== norm(ollamaUrl)) continue
+      if (preset.baseUrl && normOllamaLoopback(preset.baseUrl) !== normOllamaLoopback(ollamaUrl)) continue
       return preset
     }
     return preset

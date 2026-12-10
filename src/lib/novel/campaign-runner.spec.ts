@@ -155,8 +155,11 @@ vi.mock("./rebuild", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./rebuild")>()),
   verifyRebuildOutcome: vi.fn(async () => {}),
 }))
-vi.mock("./chapter-ingest", () => ({
+vi.mock("./chapter-ingest", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./chapter-ingest")>()),
   ingestChapter: mocks.ingestChapter,
+  listSnapshots: vi.fn(async () => []),
+  loadSnapshot: vi.fn(async () => null),
 }))
 
 vi.mock("./canon-dual-write", () => ({

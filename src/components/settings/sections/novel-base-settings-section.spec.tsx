@@ -286,4 +286,21 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     // value 为 null：守卫 notice.value === "" 放行 null，展示时 ?? "" 兜底。
     expect(screen.getByTestId("novel-writing-model-discarded-notice")).toBeInTheDocument()
   })
+
+  it("DEF-058: sceneBreakdownEnabled 与 stateDeltaBlocksTrackA 缺省时渲染为关闭态（与运行时默认一致）", () => {
+    const updateNovelConfig = vi.fn()
+    render(
+      <NovelBaseSettingsSection
+        draft={{ novelConfig: {} } as never}
+        setDraft={vi.fn() as never}
+        updateNovelConfig={updateNovelConfig}
+      />,
+    )
+    const sceneSwitch = screen.getByRole("switch", { name: "novel.settings.sceneBreakdownEnabled" })
+    const deltaSwitch = screen.getByRole("switch", { name: "novel.settings.stateDeltaBlocksTrackA" })
+    expect(sceneSwitch).toHaveAttribute("aria-checked", "false")
+    expect(deltaSwitch).toHaveAttribute("aria-checked", "false")
+    fireEvent.click(sceneSwitch)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ sceneBreakdownEnabled: true })
+  })
 })

@@ -43,19 +43,12 @@ export function toError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
 }
 
-/** 审查阶段墙钟上限的默认值与钳制区间（60s–30min）。 */
-export const REVIEW_STAGE_TIMEOUT_DEFAULT_MS = 300_000
-const REVIEW_STAGE_TIMEOUT_MIN_MS = 60_000
-const REVIEW_STAGE_TIMEOUT_MAX_MS = 1_800_000
+import {
+  REVIEW_STAGE_TIMEOUT_DEFAULT_MS,
+  clampReviewStageTimeoutMs,
+} from "@/lib/novel-config-defaults"
 
-/**
- * 钳制 `novelConfig.reviewStageTimeoutMs`。非数字/非法值 → 回退默认 5 分钟，
- * 保证未配置时行为与改前逐字节一致。
- */
-export function clampReviewStageTimeoutMs(value: unknown): number {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return REVIEW_STAGE_TIMEOUT_DEFAULT_MS
-  return Math.max(REVIEW_STAGE_TIMEOUT_MIN_MS, Math.min(REVIEW_STAGE_TIMEOUT_MAX_MS, Math.floor(value)))
-}
+export { REVIEW_STAGE_TIMEOUT_DEFAULT_MS, clampReviewStageTimeoutMs }
 
 export interface NovelReviewCallbacks {
   onThinking?: (content: string) => void

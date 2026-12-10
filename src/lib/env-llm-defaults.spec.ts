@@ -53,7 +53,7 @@ describe("loadEnvLlmDefault", () => {
       apiMode: "chat_completions",
       reasoning: { mode: "auto" },
     })
-    expect(result?.config.ollamaUrl).toBe("http://localhost:11434")
+    expect(result?.config.ollamaUrl).toBe("http://127.0.0.1:11434")
     expect(result?.config.maxContextSize).toBe(DEFAULT_MAX_CONTEXT_TOKENS)
     expect(result?.providerConfigs.custom).toMatchObject({
       apiKey: "sk-123",

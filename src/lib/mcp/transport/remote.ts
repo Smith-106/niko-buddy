@@ -7,6 +7,7 @@ export interface TauriRemoteMcpTransportOptions {
   serverId: string
   transport: "http" | "sse"
   endpoint?: string
+  timeoutMs?: number
 }
 
 interface PendingReceiveWaiter {
@@ -106,7 +107,12 @@ export class TauriRemoteMcpTransport implements StdioTransport {
       throw new Error("MCP 远程传输已关闭")
     }
     const expectsResponse = hasJsonRpcId(data)
-    const response = await requestRemote(this.options.projectPath, this.options.serverId, data)
+    const response = await requestRemote(
+      this.options.projectPath,
+      this.options.serverId,
+      data,
+      this.options.timeoutMs,
+    )
     if (this.closed) {
       throw new Error("MCP 远程传输已关闭")
     }

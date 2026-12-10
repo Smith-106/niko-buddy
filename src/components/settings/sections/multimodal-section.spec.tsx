@@ -100,7 +100,7 @@ describe("MultimodalSection", () => {
     render(<ControlledSection initial={makeDraft({ multimodalEnabled: true })} />)
     const select = screen.getByDisplayValue("Custom (OpenAI-compat)") as HTMLSelectElement
     fireEvent.change(select, { target: { value: "ollama" } })
-    expect(screen.getByPlaceholderText("http://localhost:11434")).toBeInTheDocument()
+    expect(screen.getByPlaceholderText("http://127.0.0.1:11434")).toBeInTheDocument()
     expect(screen.queryByPlaceholderText("http://localhost:1234/v1")).not.toBeInTheDocument()
   })
 
@@ -126,7 +126,7 @@ describe("MultimodalSection", () => {
         initial={makeDraft({ multimodalEnabled: true, multimodalProvider: "openai" })}
       />,
     )
-    expect(screen.queryByPlaceholderText("http://localhost:11434")).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText("http://127.0.0.1:11434")).not.toBeInTheDocument()
     expect(screen.queryByPlaceholderText("http://localhost:1234/v1")).not.toBeInTheDocument()
   })
 
@@ -138,7 +138,7 @@ describe("MultimodalSection", () => {
         setDraftSpy={setDraftSpy as DraftSetter}
       />,
     )
-    fireEvent.change(screen.getByPlaceholderText("http://localhost:11434"), {
+    fireEvent.change(screen.getByPlaceholderText("http://127.0.0.1:11434"), {
       target: { value: "http://ollama.local:11434" },
     })
     expect(setDraftSpy).toHaveBeenCalledWith("multimodalOllamaUrl", "http://ollama.local:11434")

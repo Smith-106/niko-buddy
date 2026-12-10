@@ -38,6 +38,7 @@ import { writeFileAtomic, readFile, createDirectory, fileExists, readFileAsBase6
 import { captionImage } from "@/lib/vision-caption"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { normalizePath } from "@/lib/path-utils"
+import { clampMultimodalConcurrency } from "@/lib/novel-config-defaults"
 import { bytesToHex, toErrorMessage } from "@/lib/utils"
 
 interface CaptionEntry {
@@ -426,7 +427,7 @@ export async function captionMarkdownImages(
 
   // De-dupe target refs by URL up front, keeping FIRST occurrence for richer inline context.
   const uniqueRefs = dedupeImageRefs(targetRefs)
-  const concurrency = Math.max(1, options?.concurrency ?? 1)
+  const concurrency = clampMultimodalConcurrency(options?.concurrency)
   const total = uniqueRefs.length
   let completed = 0
   let nextIdx = 0

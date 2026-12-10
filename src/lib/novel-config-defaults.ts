@@ -15,13 +15,61 @@ export const SEARCH_RECIPE_IDS = [
 export const isSearchRecipeId = (val: unknown): val is SearchRecipeId =>
   typeof val === "string" && (SEARCH_RECIPE_IDS as readonly string[]).includes(val)
 
+/** 本地 Ollama 默认地址（统一 127.0.0.1 避免 IPv6 ::1 漂移；DEF-059）。 */
+export const DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+
+/** 多模态视觉识图默认并发度及合法边界（DEF-062）。 */
+export const DEFAULT_MULTIMODAL_CONCURRENCY = 4
+export const MULTIMODAL_CONCURRENCY_MIN = 1
+export const MULTIMODAL_CONCURRENCY_MAX = 16
+
+export function clampMultimodalConcurrency(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return DEFAULT_MULTIMODAL_CONCURRENCY
+  }
+  return Math.min(MULTIMODAL_CONCURRENCY_MAX, Math.max(MULTIMODAL_CONCURRENCY_MIN, Math.floor(value)))
+}
+
+/** 章节目标字数、共识辩论轮次与审稿阶段超时的跨模块唯一真源边界（DEF-055）。 */
+export const CHAPTER_TARGET_CHARS_MIN = 500
+export const CHAPTER_TARGET_CHARS_MAX = 20000
+export const CONSENSUS_DEBATE_ROUNDS_MIN = 1
+export const CONSENSUS_DEBATE_ROUNDS_MAX = 5
+export const REVIEW_STAGE_TIMEOUT_DEFAULT_MS = 300_000
+export const REVIEW_STAGE_TIMEOUT_MIN_MS = 60_000
+export const REVIEW_STAGE_TIMEOUT_MAX_MS = 1_800_000
+
+/** 目标字数钳制：非有限数或 <=0 回退默认值（3000），其余夹到 [500, 20000] 并取整（DEF-055）。 */
+export function clampChapterTargetChars(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return DEFAULT_NOVEL_CONFIG.chapterTargetChars
+  }
+  return Math.min(CHAPTER_TARGET_CHARS_MAX, Math.max(CHAPTER_TARGET_CHARS_MIN, Math.round(value)))
+}
+
+/** 共识辩论轮次钳制：非有限数回退默认值（1），其余夹到 [1, 5] 并取整（DEF-055）。 */
+export function clampConsensusDebateRounds(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_NOVEL_CONFIG.consensusDebateRounds
+  }
+  return Math.min(CONSENSUS_DEBATE_ROUNDS_MAX, Math.max(CONSENSUS_DEBATE_ROUNDS_MIN, Math.floor(value)))
+}
+
+/** 审查阶段墙钟上限钳制：非数字/非正数回退默认 5 分钟，其余夹到 [60s, 30min]（DEF-055）。 */
+export function clampReviewStageTimeoutMs(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return REVIEW_STAGE_TIMEOUT_DEFAULT_MS
+  }
+  return Math.max(REVIEW_STAGE_TIMEOUT_MIN_MS, Math.min(REVIEW_STAGE_TIMEOUT_MAX_MS, Math.floor(value)))
+}
+
 export const DEFAULT_RERANK_CONFIG: RerankConfig = {
   enabled: false,
   useMainLlm: true,
   provider: "custom",
   apiKey: "",
   model: "",
-  ollamaUrl: "http://127.0.0.1:11434",
+  ollamaUrl: DEFAULT_OLLAMA_URL,
   customEndpoint: "",
   apiMode: "chat_completions",
   maxCandidates: 12,

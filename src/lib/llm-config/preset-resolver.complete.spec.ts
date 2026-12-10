@@ -165,7 +165,7 @@ describe("resolveConfig — ollama provider", () => {
 
   it("defaults to the preset baseUrl and suggested context size", () => {
     const config = resolveConfig(preset("ollama-local"), undefined, fallback)
-    expect(config.ollamaUrl).toBe("http://localhost:11434")
+    expect(config.ollamaUrl).toBe("http://127.0.0.1:11434")
     expect(config.maxContextSize).toBe(32768)
   })
 })
@@ -258,14 +258,14 @@ describe("resolveConfig — fallback defaults with minimal synthetic presets", (
     expect(config.customEndpoint).toBe("https://synth.example/v1")
   })
 
-  it("ollama preset without baseUrl falls back to localhost:11434", () => {
+  it("ollama preset without baseUrl falls back to 127.0.0.1:11434", () => {
     const synthetic: LlmPreset = {
       id: "synth-ollama",
       label: "synth",
       provider: "ollama",
     }
     const config = resolveConfig(synthetic, undefined, fallback)
-    expect(config.ollamaUrl).toBe("http://localhost:11434")
+    expect(config.ollamaUrl).toBe("http://127.0.0.1:11434")
   })
 
   it("azure preset without baseUrl/apiVersion/family falls back to empty + defaults", () => {

@@ -89,10 +89,12 @@ export interface StateResponse {
   error?: string
 }
 
+import mcpContracts from "./mcp-contracts.json"
+
 /** `chapter.read` 与 `draft.read` 的默认返回行数上限：单章动辄上万字，不设限会撑爆 MCP 响应。 */
 export const DEFAULT_CHAPTER_LIMIT = 200
-/** `chapter.read` 与 `draft.read` 的硬上限：客户端可以要更多，但不能无限。 */
-export const MAX_CHAPTER_LIMIT = 2000
+/** `chapter.read` 与 `draft.read` 的硬上限：客户端可以要更多，但不能无限（与 Rust `DRAFT_READ_MAX_LIMIT` 同源；DEF-057）。 */
+export const MAX_CHAPTER_LIMIT = mcpContracts.draftReadMaxLimit
 /** `gate.check_mechanical` 待检正文硬上限（字符数）。 */
 export const MAX_MECHANICAL_GATE_TEXT_CHARS = 100_000
 /** `outline-write` 大纲内容硬上限（字符数）。 */

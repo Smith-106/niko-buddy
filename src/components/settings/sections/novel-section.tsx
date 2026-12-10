@@ -28,6 +28,7 @@ import { CommitCsvInput, CommitNumberInput, CommitTextarea, CommitTextInput } fr
 import type { SettingsDraft, DraftSetter } from "../settings-types"
 import type { LlmConfig, NovelConfig, RevisionFeedbackWindowConfig } from "@/stores/wiki-store"
 import { TASK_PROMPT_KEYS } from "@/stores/wiki-store"
+import { CONSENSUS_DEBATE_ROUNDS_MAX, CONSENSUS_DEBATE_ROUNDS_MIN } from "@/lib/novel-config-defaults"
 import { toErrorMessage } from "@/lib/utils"
 import { toast } from "@/lib/toast"
 
@@ -561,8 +562,8 @@ function NovelConsensusSection({
             <Label htmlFor={`${ids}-consensus-rounds`} className="text-sm">{t("novel.settings.consensusDebateRounds")}</Label>
             <CommitNumberInput
               id={`${ids}-consensus-rounds`}
-              min={1}
-              max={5}
+              min={CONSENSUS_DEBATE_ROUNDS_MIN}
+              max={CONSENSUS_DEBATE_ROUNDS_MAX}
               value={novelConfig.consensusDebateRounds}
               onCommit={(n) => updateNovelConfig({ consensusDebateRounds: n })}
               className="w-24"

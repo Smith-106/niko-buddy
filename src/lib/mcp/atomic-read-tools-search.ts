@@ -28,6 +28,11 @@ import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { searchWiki, tokenizeQuery, type SearchResult } from "@/lib/search"
 import {
+  ATOMIC_READ_MAX_CHAPTER,
+  ATOMIC_READ_MAX_OFFSET,
+  STYLE_EXEMPLARS_MAX_CHARS_PER_ITEM,
+  STYLE_EXEMPLARS_MAX_TOP_K,
+  STYLE_EXEMPLARS_MIN_CHARS_PER_ITEM,
   assertObjectParams,
   assertProjectPath,
   DEFAULT_CONTEXT_CHARS,
@@ -198,11 +203,17 @@ export async function runStyleExemplars(
   const markTypes = parseStyleMarkTypes(params.markTypes, toolName)
   const category = readOptionalNonEmptyString(params, "category", toolName, 128)
   const chapterId = readOptionalNonEmptyString(params, "chapterId", toolName, 128)
-  const topK = readOptionalIntInRange(params, "topK", 1, 100, toolName)
+  const topK = readOptionalIntInRange(params, "topK", 1, STYLE_EXEMPLARS_MAX_TOP_K, toolName)
   const maxCharsPerItem =
-    readOptionalIntInRange(params, "maxCharsPerItem", 50, 10_000, toolName)
+    readOptionalIntInRange(
+      params,
+      "maxCharsPerItem",
+      STYLE_EXEMPLARS_MIN_CHARS_PER_ITEM,
+      STYLE_EXEMPLARS_MAX_CHARS_PER_ITEM,
+      toolName,
+    )
     ?? STYLE_EXEMPLAR_TEXT_MAX_CHARS
-  const offset = readOptionalIntInRange(params, "offset", 0, 100_000, toolName) ?? 0
+  const offset = readOptionalIntInRange(params, "offset", 0, ATOMIC_READ_MAX_OFFSET, toolName) ?? 0
   const limit = readOptionalIntInRange(params, "limit", 1, MAX_PAGE_LIMIT, toolName) ?? DEFAULT_PAGE_LIMIT
 
   const loadFn = depsOverrides?.loadStyleExemplars ?? loadStyleExemplars
@@ -606,8 +617,8 @@ export async function runChapterSearch(
     scope = params.scope as ChapterSearchScope
   }
 
-  const chapterStart = readOptionalIntInRange(params, "chapterStart", 1, 100_000, toolName)
-  const chapterEnd = readOptionalIntInRange(params, "chapterEnd", 1, 100_000, toolName)
+  const chapterStart = readOptionalIntInRange(params, "chapterStart", 1, ATOMIC_READ_MAX_CHAPTER, toolName)
+  const chapterEnd = readOptionalIntInRange(params, "chapterEnd", 1, ATOMIC_READ_MAX_CHAPTER, toolName)
   if (chapterStart !== undefined && chapterEnd !== undefined && chapterStart > chapterEnd) {
     throw new Error(
       `${toolName} 参数冲突：chapterStart（${chapterStart}）不得大于 chapterEnd（${chapterEnd}）`,

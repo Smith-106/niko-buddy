@@ -56,7 +56,9 @@ export interface EpistemicCheckResult {
   checkedBy: "slm" | "rule_fallback"
 }
 
-export const DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+import { DEFAULT_OLLAMA_URL } from "@/lib/novel-config-defaults"
+
+export const DEFAULT_OLLAMA_BASE_URL = DEFAULT_OLLAMA_URL
 
 /** 轻量端侧小模型推荐优先级正则（参数越小，初筛越快） */
 const SLM_PREFERENCE_REGEX = [

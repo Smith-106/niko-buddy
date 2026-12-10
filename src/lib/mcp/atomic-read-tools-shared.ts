@@ -7,6 +7,7 @@
  */
 
 import { normalizePath } from "@/lib/path-utils"
+import mcpContracts from "./mcp-contracts.json"
 
 export const READ_ONLY_META = {
   readOnly: true as const,
@@ -14,19 +15,28 @@ export const READ_ONLY_META = {
   diskWrites: 0 as const,
 }
 
+export const ATOMIC_READ_MAX_CHAPTER = mcpContracts.atomicReadMaxChapter
+export const ATOMIC_READ_MAX_OFFSET = mcpContracts.atomicReadMaxOffset
+export const OUTLINE_READ_MAX_OFFSET = mcpContracts.outlineReadMaxOffset
+export const OUTLINE_READ_MAX_VOLUME = mcpContracts.outlineReadMaxVolume
+export const CHARACTER_READ_MAX_QUERY_CHARS = mcpContracts.characterReadMaxQueryChars
+export const STYLE_EXEMPLARS_MAX_TOP_K = mcpContracts.styleExemplarsMaxTopK
+export const STYLE_EXEMPLARS_MIN_CHARS_PER_ITEM = mcpContracts.styleExemplarsMinCharsPerItem
+export const STYLE_EXEMPLARS_MAX_CHARS_PER_ITEM = mcpContracts.styleExemplarsMaxCharsPerItem
+
 export const DEFAULT_PAGE_LIMIT = 50
-export const MAX_PAGE_LIMIT = 200
+export const MAX_PAGE_LIMIT = mcpContracts.characterReadMaxLimit
 export const DEFAULT_OUTLINE_FILE_LIMIT = 16_000
-export const MAX_OUTLINE_FILE_LIMIT = 50_000
+export const MAX_OUTLINE_FILE_LIMIT = mcpContracts.outlineReadFileMaxLimit
 export const MAX_OUTLINE_FILENAME_CHARS = 128
-export const MAX_OUTLINE_WINDOW = 10
+export const MAX_OUTLINE_WINDOW = mcpContracts.outlineReadMaxWindow
 export const MAX_ENTITY_MARKDOWN_CHARS = 20_000
 export const DEFAULT_SEARCH_LIMIT = 20
-export const MAX_SEARCH_LIMIT = 100
+export const MAX_SEARCH_LIMIT = mcpContracts.chapterSearchMaxLimit
 export const DEFAULT_CONTEXT_CHARS = 120
-export const MIN_CONTEXT_CHARS = 20
-export const MAX_CONTEXT_CHARS = 1000
-export const MAX_QUERY_CHARS = 500
+export const MIN_CONTEXT_CHARS = mcpContracts.chapterSearchMinContextChars
+export const MAX_CONTEXT_CHARS = mcpContracts.chapterSearchMaxContextChars
+export const MAX_QUERY_CHARS = mcpContracts.chapterSearchMaxQueryChars
 export const MAX_LOCAL_CHAPTER_SCAN = 200
 
 export const WINDOWS_RESERVED_BASENAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i

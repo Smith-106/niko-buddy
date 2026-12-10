@@ -33,6 +33,7 @@ import {
   isRequiredToolExecutionFulfilled,
 } from "./required-tool-fallback"
 import { withWritingWakeLock } from "../writing-wake-lock"
+import { isFetchNetworkError } from "../tauri-fetch"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 export class ModelDoesNotSupportToolsError extends Error {
@@ -461,7 +462,12 @@ function buildRoundStreamCallbacks(
 }
 
 function isToolUnsupportedError(err: unknown): boolean {
+  if (err instanceof Error && err.name === "AbortError") return false
+  if (isFetchNetworkError(err)) return false
   const msg = toErrorMessage(err)
+  if (/\b(?:401|403|429)\b|unauthorized|forbidden|rate[\s_-]*limit|too many requests|quota|aborted|cancelled|canceled/i.test(msg)) {
+    return false
+  }
   return /function[\s_.-]*call|tool_choice|tools?\s+(?:is|are)\s+not\s+supported|does\s+not\s+support\s+(?:function|tools?)|unsupported\s+(?:function|tools?|tool_choice)|不支持\s*(?:工具|function\s*call|FunctionCall)/i.test(msg)
 }
 
@@ -521,6 +527,15 @@ async function streamRoundWithFallbacks(
     ctx.callbacks.onError(new ModelDoesNotSupportToolsError())
     return { terminatedRecord: ctx.record, hasOpenaiTools: Boolean(openaiTools) }
   }
+  const failAfterToolsFallback = (err: unknown) => {
+    // DEF-050: 去工具重试本身失败时，仅在重试错误仍属于“模型不支持工具”且未取消时才上报 ModelDoesNotSupportToolsError；
+    // AbortError / 401 / 403 / 429 / 网络断连 / 下游故障一律原样透传，避免错误语义塌缩。
+    if (!ctx.signal?.aborted && isToolUnsupportedError(err)) {
+      return failToolsUnsupported()
+    }
+    ctx.callbacks.onError(err instanceof Error ? err : new Error(String(err)))
+    return { terminatedRecord: ctx.record, hasOpenaiTools: Boolean(openaiTools) }
+  }
   const resetRoundBuffer = () => {
     state.roundText = ""
     state.roundReasoningContent = ""
@@ -547,7 +562,7 @@ async function streamRoundWithFallbacks(
         logger.warn("agent-runner", "retry without tools failed after unsupported-tools error", {
           error: toErrorMessage(retryErr),
         })
-        return failToolsUnsupported()
+        return failAfterToolsFallback(retryErr)
       }
     } else {
       ctx.callbacks.onError(err instanceof Error ? err : new Error(String(err)))
@@ -562,7 +577,7 @@ async function streamRoundWithFallbacks(
       logger.warn("agent-runner", "retry without tools failed after streamError", {
         error: toErrorMessage(retryErr),
       })
-      return failToolsUnsupported()
+      return failAfterToolsFallback(retryErr)
     }
   }
 
@@ -592,7 +607,7 @@ async function streamRoundWithFallbacks(
 
   if (state.streamError) {
     if (attemptedToolsFallback) {
-      return failToolsUnsupported()
+      return failAfterToolsFallback(state.streamError)
     }
     // Token-limit truncation: keep the partial round text so callers
     // can show it and offer continuation, instead of dropping the

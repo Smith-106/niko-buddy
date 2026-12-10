@@ -1,4 +1,9 @@
 import { MAX_SCHEMA_DEPTH, type McpJsonSchema, type McpJsonSchemaProperty, type McpToolDescriptor, type McpToolOperation } from "./types"
+import mcpContracts from "./mcp-contracts.json"
+
+export const MIN_MCP_TIMEOUT_MS = mcpContracts.mcpRpcMinTimeoutMs
+export const MAX_MCP_TIMEOUT_MS = mcpContracts.mcpRpcMaxTimeoutMs
+export const DEFAULT_MCP_TIMEOUT_MS = mcpContracts.mcpRpcDefaultTimeoutMs
 
 /** MCP transport kinds: local stdio subprocess or opt-in remote HTTP/SSE. */
 export type McpTransport = "stdio" | "http" | "sse"
@@ -233,5 +238,8 @@ function readOptionalPositiveTimeoutMs(input: unknown): number | undefined {
     return undefined
   }
   const floored = Math.floor(input)
-  return floored >= 1 ? floored : undefined
+  if (floored < MIN_MCP_TIMEOUT_MS) {
+    return undefined
+  }
+  return Math.min(MAX_MCP_TIMEOUT_MS, floored)
 }

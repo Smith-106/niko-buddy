@@ -20,6 +20,7 @@ import { getNovelRoleTemperature, type NovelRoleTemperatureKey } from "./model-r
 import { resolveTaskExtraPrompt } from "./task-customization"
 import { appendTaskExtraSection } from "./deep-chapter-prompts"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { CONSENSUS_DEBATE_ROUNDS_MAX, DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 
@@ -194,8 +195,12 @@ export async function runDimensionConsensus(options: DimensionConsensusOptions):
     issues: r.issues,
   }))
 
-  // 辩论轮：互看匿名意见再评（单模型直通不辩论）
-  for (let round = 0; round < Math.max(0, debateRounds) && ballots.length > 1; round++) {
+  // 辩论轮：互看匿名意见再评（单模型直通不辩论；显式 0 跳过辩论，上限与配置唯一真源 CONSENSUS_DEBATE_ROUNDS_MAX 对齐；DEF-055）
+  const effectiveDebateRounds =
+    typeof debateRounds === "number" && Number.isFinite(debateRounds)
+      ? Math.min(CONSENSUS_DEBATE_ROUNDS_MAX, Math.max(0, Math.floor(debateRounds)))
+      : DEFAULT_NOVEL_CONFIG.consensusDebateRounds
+  for (let round = 0; round < effectiveDebateRounds && ballots.length > 1; round++) {
     if (signal?.aborted) throw new Error(CONSENSUS_ABORT_MESSAGE)
     const nextBallots = await Promise.all(
       usable.map(async (llmConfig, i) => {

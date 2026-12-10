@@ -22,6 +22,9 @@ import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
 import {
+  ATOMIC_READ_MAX_CHAPTER,
+  OUTLINE_READ_MAX_OFFSET,
+  OUTLINE_READ_MAX_VOLUME,
   assertObjectParams,
   assertProjectPath,
   DEFAULT_OUTLINE_FILE_LIMIT,
@@ -298,11 +301,11 @@ export async function runOutlineRead(
   }
 
   const filename = hasFilename ? validateSafeOutlineFilename(params.filename, toolName) : undefined
-  const chapterNumber = readOptionalIntInRange(params, "chapterNumber", 1, 100_000, toolName)
+  const chapterNumber = readOptionalIntInRange(params, "chapterNumber", 1, ATOMIC_READ_MAX_CHAPTER, toolName)
   const windowSize = readOptionalIntInRange(params, "window", 0, MAX_OUTLINE_WINDOW, toolName) ?? 0
-  const volume = readOptionalIntInRange(params, "volume", 1, 10_000, toolName)
+  const volume = readOptionalIntInRange(params, "volume", 1, OUTLINE_READ_MAX_VOLUME, toolName)
   const includeSummaryOnly = readOptionalBoolean(params, "includeSummaryOnly", toolName) ?? false
-  const offset = readOptionalIntInRange(params, "offset", 0, 10_000_000, toolName) ?? 0
+  const offset = readOptionalIntInRange(params, "offset", 0, OUTLINE_READ_MAX_OFFSET, toolName) ?? 0
 
   const deps: OutlineReadDeps = {
     loadOutlineModel,
