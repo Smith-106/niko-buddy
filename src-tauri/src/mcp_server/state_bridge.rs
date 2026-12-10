@@ -38,6 +38,9 @@ pub const REQUEST_EVENT: &str = "mcp:state-request";
 /// 不在超时值上调优就能解决的范围内。
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// 前端状态桥在 `activeProjectPath != expectedProjectPath` 时返回的哨兵错误前缀（跨批次 Contract C）。
+pub(crate) const PROJECT_DRIFT_ERROR_PREFIX: &str = "__MCP_BRIDGE_PROJECT_DRIFT__:";
+
 /// 桥请求（发往前端的载荷）。
 #[derive(Debug, Clone, Serialize)]
 pub struct StateRequestPayload {
@@ -57,6 +60,12 @@ pub struct StateRequestPayload {
     /// 项目动作用：原样透传的参数对象（桥不解释，各 op 自行校验）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub params: Option<Value>,
+    /// 单往返项目漂移预期路径：前端校验激活项目不一致时拒执行目标 op 并回传漂移哨兵错误。
+    #[serde(
+        rename = "expectedProjectPath",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_project_path: Option<String>,
 }
 
 /// 一次桥查询的参数。
@@ -72,6 +81,7 @@ pub struct StateQuery {
     pub limit: Option<u64>,
     pub value: Option<Value>,
     pub params: Option<Value>,
+    pub expected_project_path: Option<String>,
 }
 
 impl StateQuery {
@@ -113,6 +123,12 @@ impl StateQuery {
     /// 项目动作查询：带参数对象。
     pub fn with_params(mut self, params: Value) -> Self {
         self.params = Some(params);
+        self
+    }
+
+    /// 附带单往返项目漂移预期路径（跨批次 Contract C）。
+    pub fn with_expected_project_path(mut self, path: impl Into<String>) -> Self {
+        self.expected_project_path = Some(path.into());
         self
     }
 }
@@ -207,9 +223,10 @@ impl StateBridgeState {
     /// 发起一次请求并等待响应。
     ///
     /// `emit` 抽成闭包是为了可测：测试里直接用闭包模拟前端回传，不需要真实 AppHandle。
+    /// 若 `emit` 返回 `Err`，立即清理待决表并 fail-fast，避免无谓阻塞 15s 超时。
     pub async fn request_with<F>(&self, emit: F, query: StateQuery) -> Result<Value, String>
     where
-        F: FnOnce(StateRequestPayload),
+        F: FnOnce(StateRequestPayload) -> Result<(), String>,
     {
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -222,7 +239,7 @@ impl StateBridgeState {
         }
 
         let op = query.op.clone();
-        emit(StateRequestPayload {
+        if let Err(emit_err) = emit(StateRequestPayload {
             id: id.clone(),
             op: query.op,
             key: query.key,
@@ -231,7 +248,11 @@ impl StateBridgeState {
             limit: query.limit,
             value: query.value,
             params: query.params,
-        });
+            expected_project_path: query.expected_project_path,
+        }) {
+            self.forget(&id);
+            return Err(format!("状态桥事件发送失败（op={op}）：{emit_err}"));
+        }
 
         let timeout = self.timeout();
         match tokio::time::timeout(timeout, rx).await {
@@ -280,11 +301,10 @@ pub async fn request(
     bridge
         .request_with(
             move |payload| {
-                if let Err(e) = app.emit(REQUEST_EVENT, payload) {
-                    // emit 失败通常意味着没有 webview 在听；不在这里报错是因为
-                    // request_with 会在超时后给出更完整的错误。
+                app.emit(REQUEST_EVENT, payload).map_err(|e| {
                     log::warn!("[mcp_server] emit {REQUEST_EVENT} failed: {e}");
-                }
+                    e.to_string()
+                })
             },
             query,
         )
@@ -333,6 +353,7 @@ mod tests {
                                 },
                             );
                         });
+                        Ok(())
                     },
                     StateQuery::with_key("get", "k"),
                 )
@@ -347,7 +368,7 @@ mod tests {
         // 前端从不回传：必须返回 Err，而不是 Ok(None)。
         let bridge = StateBridgeState::with_timeout(Duration::from_millis(50));
         let err = bridge
-            .request_with(|_payload| {}, StateQuery::with_key("get", "k"))
+            .request_with(|_payload| Ok(()), StateQuery::with_key("get", "k"))
             .await
             .expect_err("must time out");
         assert!(err.contains("超时"), "错误信息要能指向真实原因: {err}");
@@ -356,6 +377,57 @@ mod tests {
             0,
             "超时后必须清理待决表，避免 id 泄漏"
         );
+    }
+
+    #[tokio::test]
+    async fn emit_failure_fails_fast_and_forgets_pending_entry() {
+        let bridge = StateBridgeState::with_timeout(Duration::from_secs(15));
+        let started = std::time::Instant::now();
+        let err = bridge
+            .request_with(
+                |_payload| Err("webview detached".to_string()),
+                StateQuery::with_key("get", "k"),
+            )
+            .await
+            .expect_err("emit failure must fail fast");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "emit 失败必须立刻返回，不得卡住 15s 超时"
+        );
+        assert!(err.contains("状态桥事件发送失败"), "{err}");
+        assert!(err.contains("webview detached"), "{err}");
+        assert_eq!(bridge.pending_count(), 0, "emit 失败后必须清理待决表");
+    }
+
+    #[test]
+    fn expected_project_path_serializes_camel_case_and_omits_when_none() {
+        let query = StateQuery::new("chapter-read").with_expected_project_path("C:/Work/BookA");
+        assert_eq!(
+            query.expected_project_path.as_deref(),
+            Some("C:/Work/BookA")
+        );
+
+        let with_expected = StateRequestPayload {
+            id: "req-1".to_string(),
+            op: query.op,
+            key: query.key,
+            path: query.path,
+            offset: query.offset,
+            limit: query.limit,
+            value: query.value,
+            params: query.params,
+            expected_project_path: query.expected_project_path,
+        };
+        let encoded = serde_json::to_value(&with_expected).expect("serialize payload");
+        assert_eq!(encoded["expectedProjectPath"], "C:/Work/BookA");
+        assert!(encoded.get("expected_project_path").is_none());
+
+        let without_expected = StateRequestPayload {
+            expected_project_path: None,
+            ..with_expected
+        };
+        let encoded_none = serde_json::to_value(&without_expected).expect("serialize payload");
+        assert!(encoded_none.get("expectedProjectPath").is_none());
     }
 
     #[tokio::test]
@@ -389,6 +461,7 @@ mod tests {
                             },
                         );
                     });
+                    Ok(())
                 },
                 StateQuery::with_key("get", "x"),
             )
@@ -420,6 +493,7 @@ mod tests {
                                 },
                             );
                         });
+                        Ok(())
                     },
                     StateQuery::new("get"),
                 )

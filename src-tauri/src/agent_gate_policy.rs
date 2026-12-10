@@ -12,7 +12,12 @@
 //! `agent_gate.rs` 经 `pub` / `pub(crate) use` 回引，外部 import 面零变化
 //! （外部引用与 4 个 Tauri 命令留守原文件）。
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::agent_gate::{
@@ -690,27 +695,30 @@ pub(crate) fn halt_path(root: &Path) -> PathBuf {
     join_rel(root, GATE_HALT_FILE)
 }
 
-pub(crate) fn append_audit(root: Option<&Path>, rec: &GateAuditRecord) {
-    append_audit_batch(root, std::slice::from_ref(rec));
+/// 普通 `Allowed` 审计异步队列容量上限；背压满时回落同步直写，确保审计零丢失。
+const AUDIT_WRITER_QUEUE_CAPACITY: usize = 256;
+/// 后台审计线程单批次合并上限，防止持续高吞吐下延迟落盘。
+const AUDIT_WRITER_MAX_BATCH: usize = 64;
+
+enum AuditWriterCmd {
+    Append { root: PathBuf, payload: String },
+    Flush(SyncSender<()>),
 }
 
-pub(crate) fn append_audit_batch(root: Option<&Path>, recs: &[GateAuditRecord]) {
-    if recs.is_empty() {
+#[cfg(test)]
+static TEST_AUTO_FLUSH_ALLOWED_AUDIT: AtomicBool = AtomicBool::new(true);
+
+#[cfg(test)]
+pub(crate) fn set_test_auto_flush_allowed_audit(enabled: bool) {
+    TEST_AUTO_FLUSH_ALLOWED_AUDIT.store(enabled, Ordering::SeqCst);
+}
+
+fn write_audit_payload_sync(root: &Path, payload: &str) {
+    if payload.is_empty() {
         return;
     }
-    let Some(root) = root else { return };
     let dir = audit_dir_path(root);
     if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let mut payload = String::new();
-    for rec in recs {
-        if let Ok(line) = serde_json::to_string(rec) {
-            payload.push_str(&line);
-            payload.push('\n');
-        }
-    }
-    if payload.is_empty() {
         return;
     }
     use std::io::Write;
@@ -721,6 +729,130 @@ pub(crate) fn append_audit_batch(root: Option<&Path>, recs: &[GateAuditRecord]) 
     {
         let _ = f.write_all(payload.as_bytes());
     }
+}
+
+fn drain_and_write_audit_batch(
+    rx: &mpsc::Receiver<AuditWriterCmd>,
+    first_root: PathBuf,
+    first_payload: String,
+) -> Vec<SyncSender<()>> {
+    let mut by_root: HashMap<PathBuf, String> = HashMap::new();
+    by_root.insert(first_root, first_payload);
+    let mut flush_waiters: Vec<SyncSender<()>> = Vec::new();
+    let mut count = 1usize;
+
+    while count < AUDIT_WRITER_MAX_BATCH {
+        match rx.try_recv() {
+            Ok(AuditWriterCmd::Append { root, payload }) => {
+                by_root.entry(root).or_default().push_str(&payload);
+                count += 1;
+            }
+            Ok(AuditWriterCmd::Flush(ack)) => {
+                flush_waiters.push(ack);
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+
+    for (root, payload) in by_root {
+        write_audit_payload_sync(&root, &payload);
+    }
+    flush_waiters
+}
+
+fn audit_writer_tx() -> Option<&'static SyncSender<AuditWriterCmd>> {
+    static WRITER: OnceLock<Option<SyncSender<AuditWriterCmd>>> = OnceLock::new();
+    WRITER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::sync_channel::<AuditWriterCmd>(AUDIT_WRITER_QUEUE_CAPACITY);
+            let spawned = std::thread::Builder::new()
+                .name("agent-gate-audit-writer".to_string())
+                .spawn(move || {
+                    while let Ok(cmd) = rx.recv() {
+                        match cmd {
+                            AuditWriterCmd::Append { root, payload } => {
+                                let waiters = drain_and_write_audit_batch(&rx, root, payload);
+                                for ack in waiters {
+                                    let _ = ack.send(());
+                                }
+                            }
+                            AuditWriterCmd::Flush(ack) => {
+                                let _ = ack.send(());
+                            }
+                        }
+                    }
+                });
+            match spawned {
+                Ok(_) => Some(tx),
+                Err(e) => {
+                    log::warn!(
+                        "[agent_gate] failed to spawn audit writer thread, falling back to sync writes: {e}"
+                    );
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+/// 阻塞等待后台审计写线程把所有已入队的普通 `Allowed` 审计记录刷入磁盘（用于关闭流程与测试）。
+pub(crate) fn flush_audit_writer() {
+    let Some(tx) = audit_writer_tx() else {
+        return;
+    };
+    let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+    if tx.send(AuditWriterCmd::Flush(ack_tx)).is_ok() {
+        let _ = ack_rx.recv();
+    }
+}
+
+pub(crate) fn append_audit(root: Option<&Path>, rec: &GateAuditRecord) {
+    append_audit_batch(root, std::slice::from_ref(rec));
+}
+
+pub(crate) fn append_audit_batch(root: Option<&Path>, recs: &[GateAuditRecord]) {
+    if recs.is_empty() {
+        return;
+    }
+    let Some(root) = root else { return };
+    let mut payload = String::new();
+    for rec in recs {
+        if let Ok(line) = serde_json::to_string(rec) {
+            payload.push_str(&line);
+            payload.push('\n');
+        }
+    }
+    if payload.is_empty() {
+        return;
+    }
+
+    // 普通 Allowed 走有界后台批量写线程；Denied / RequireConfirm / ResumeAfterHalt 必须同步直写。
+    let all_allowed = recs.iter().all(|rec| rec.decision == Decision::Allowed);
+    if all_allowed {
+        if let Some(tx) = audit_writer_tx() {
+            match tx.try_send(AuditWriterCmd::Append {
+                root: root.to_path_buf(),
+                payload,
+            }) {
+                Ok(()) => {
+                    #[cfg(test)]
+                    if TEST_AUTO_FLUSH_ALLOWED_AUDIT.load(Ordering::SeqCst) {
+                        flush_audit_writer();
+                    }
+                    return;
+                }
+                Err(TrySendError::Full(AuditWriterCmd::Append { payload, .. }))
+                | Err(TrySendError::Disconnected(AuditWriterCmd::Append { payload, .. })) => {
+                    write_audit_payload_sync(root, &payload);
+                    return;
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    write_audit_payload_sync(root, &payload);
 }
 
 pub(crate) fn outcome(

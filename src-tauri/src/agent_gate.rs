@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -290,6 +291,51 @@ static HALTED_HINT: AtomicBool = AtomicBool::new(false);
 static HALT_EPOCH: AtomicU64 = AtomicU64::new(0);
 /// 仅串行化 `gate-halt.json` 磁盘写/删，绝不与 `GATE` 锁嵌套持有。
 static HALT_FILE_IO_LOCK: Mutex<()> = Mutex::new(());
+/// 非熔断磁盘探测结果缓存窗口（2 秒）：同根同代次窗口内免去每次普通放行都同步读盘。
+const CLEAN_HALT_PROBE_TTL: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone)]
+struct CleanHaltProbeCache {
+    root: PathBuf,
+    epoch: u64,
+    probed_at: Instant,
+}
+
+static CLEAN_HALT_PROBE_CACHE: Mutex<Option<CleanHaltProbeCache>> = Mutex::new(None);
+
+fn invalidate_clean_halt_probe_cache() {
+    let mut cache = CLEAN_HALT_PROBE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *cache = None;
+}
+
+fn record_clean_halt_probe(root: PathBuf, epoch: u64) {
+    let mut cache = CLEAN_HALT_PROBE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *cache = Some(CleanHaltProbeCache {
+        root,
+        epoch,
+        probed_at: Instant::now(),
+    });
+}
+
+fn has_fresh_clean_halt_probe(root: &Path, epoch: u64) -> bool {
+    let cache = CLEAN_HALT_PROBE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    cache.as_ref().is_some_and(|entry| {
+        entry.epoch == epoch
+            && entry.root == root
+            && entry.probed_at.elapsed() < CLEAN_HALT_PROBE_TTL
+    })
+}
+
+/// 阻塞等待后台审计写线程把普通 `Allowed` 审计记录刷入磁盘（用于优雅关闭与测试）。
+pub fn flush_gate_audit() {
+    crate::agent_gate_policy::flush_audit_writer();
+}
 
 fn state() -> &'static Mutex<GateState> {
     GATE.get_or_init(|| Mutex::new(GateState::empty()))
@@ -317,23 +363,32 @@ fn build_active_root_cache(dir: &Path) -> ActiveRootCache {
 pub fn set_gate_project_root(dir: PathBuf) {
     let cache = build_active_root_cache(&dir);
     let disk_halt = read_halt_from_disk(&dir);
-    let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-    if g.root.as_deref() != Some(dir.as_path()) {
-        g.root = Some(dir);
-        g.halt = None;
-        g.grants.clear();
-        g.pending.clear();
-        g.events.clear();
-        g.timed_out.clear();
-        g.rollback_tickets.clear();
-        HALT_EPOCH.fetch_add(1, Ordering::AcqRel);
+    let (epoch, is_clean) = {
+        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        if g.root.as_deref() != Some(dir.as_path()) {
+            g.root = Some(dir.clone());
+            g.halt = None;
+            g.grants.clear();
+            g.pending.clear();
+            g.events.clear();
+            g.timed_out.clear();
+            g.rollback_tickets.clear();
+            HALT_EPOCH.fetch_add(1, Ordering::AcqRel);
+        }
+        if g.halt.is_none() {
+            g.halt = disk_halt;
+        }
+        let is_clean = g.halt.is_none();
+        HALTED_HINT.store(!is_clean, Ordering::Release);
+        let mut active = ACTIVE_ROOT.write().unwrap_or_else(|e| e.into_inner());
+        *active = Some(cache);
+        (HALT_EPOCH.load(Ordering::Acquire), is_clean)
+    };
+    if is_clean {
+        record_clean_halt_probe(dir, epoch);
+    } else {
+        invalidate_clean_halt_probe_cache();
     }
-    if g.halt.is_none() {
-        g.halt = disk_halt;
-    }
-    HALTED_HINT.store(g.halt.is_some(), Ordering::Release);
-    let mut active = ACTIVE_ROOT.write().unwrap_or_else(|e| e.into_inner());
-    *active = Some(cache);
 }
 
 /// 返回当前绑定到 `agent_gate` 的活动项目根路径缓存（`RwLock` 读路径，不争抢 `GATE` Mutex）。
@@ -396,7 +451,13 @@ fn probe_disk_halt_outside_lock() -> Option<(PathBuf, u64, Option<HaltRecord>)> 
     }
     let epoch = HALT_EPOCH.load(Ordering::Acquire);
     let root = active_gate_project_root()?;
+    if has_fresh_clean_halt_probe(&root, epoch) {
+        return None;
+    }
     let rec = read_halt_from_disk(&root);
+    if rec.is_none() && HALT_EPOCH.load(Ordering::Acquire) == epoch {
+        record_clean_halt_probe(root.clone(), epoch);
+    }
     Some((root, epoch, rec))
 }
 
@@ -474,6 +535,7 @@ pub fn detect_tool_loop(key: &str, now_ms: u64) -> bool {
         record_event(&mut g, key, now_ms)
     };
     if let Some((root, rec, epoch)) = persist {
+        invalidate_clean_halt_probe_cache();
         if let Some(root) = root {
             persist_halt_to_disk(&root, &rec, epoch);
         }
@@ -666,6 +728,7 @@ pub fn gate_authorize(op: &str, target: &str, actor: GateActor) -> GateOutcome {
         (root, audits, halt_persist, result)
     };
     if let Some((halt_root, halt_rec, halt_epoch)) = halt_persist {
+        invalidate_clean_halt_probe_cache();
         persist_halt_to_disk(&halt_root, &halt_rec, halt_epoch);
     }
     append_audit_batch(root.as_deref(), &audits);
@@ -917,6 +980,7 @@ pub fn resolve_impl(
             HALT_EPOCH.fetch_add(1, Ordering::AcqRel);
             g.root.clone()
         };
+        invalidate_clean_halt_probe_cache();
 
         let rec = GateAuditRecord {
             ts: now,
@@ -1015,13 +1079,16 @@ pub fn resolve_impl(
 pub fn __reset_state_for_test() {
     let root = active_gate_project_root();
     let disk_halt = root.as_deref().and_then(read_halt_from_disk);
-    let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-    let preserved_root = g.root.clone();
-    *g = GateState::empty();
-    g.root = preserved_root;
-    g.halt = disk_halt;
-    HALTED_HINT.store(g.halt.is_some(), Ordering::Release);
-    HALT_EPOCH.fetch_add(1, Ordering::AcqRel);
+    {
+        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let preserved_root = g.root.clone();
+        *g = GateState::empty();
+        g.root = preserved_root;
+        g.halt = disk_halt;
+        HALTED_HINT.store(g.halt.is_some(), Ordering::Release);
+        HALT_EPOCH.fetch_add(1, Ordering::AcqRel);
+    }
+    invalidate_clean_halt_probe_cache();
 }
 
 // ---------------------------------------------------------------------------
@@ -1040,7 +1107,9 @@ pub async fn confirm_gate_classify(
             .as_deref()
             .map(GateActor::parse)
             .unwrap_or(GateActor::Agent);
-        Ok(classify_impl(&op, &target, actor).decision)
+        tokio::task::spawn_blocking(move || classify_impl(&op, &target, actor).decision)
+            .await
+            .map_err(|e| format!("confirm_gate_classify blocking task failed: {e}"))
     })
     .await
 }
@@ -1049,7 +1118,9 @@ pub async fn confirm_gate_classify(
 pub async fn confirm_gate_pending() -> Result<Vec<PendingGate>, String> {
     crate::panic_guard::run_guarded_async("confirm_gate_pending", async move {
         crate::app_lock::require_unlocked_async().await?;
-        Ok(pending_impl())
+        tokio::task::spawn_blocking(pending_impl)
+            .await
+            .map_err(|e| format!("confirm_gate_pending blocking task failed: {e}"))
     })
     .await
 }
@@ -1062,7 +1133,10 @@ pub async fn confirm_gate_resolve(
 ) -> Result<GateOutcome, String> {
     crate::panic_guard::run_guarded_async("confirm_gate_resolve", async move {
         crate::app_lock::require_unlocked_async().await?;
-        resolve_impl(&request_id, decision, &note.unwrap_or_default())
+        let note = note.unwrap_or_default();
+        tokio::task::spawn_blocking(move || resolve_impl(&request_id, decision, &note))
+            .await
+            .map_err(|e| format!("confirm_gate_resolve blocking task failed: {e}"))?
     })
     .await
 }
@@ -1071,7 +1145,9 @@ pub async fn confirm_gate_resolve(
 pub async fn confirm_gate_loop_state() -> Result<LoopState, String> {
     crate::panic_guard::run_guarded_async("confirm_gate_loop_state", async move {
         crate::app_lock::require_unlocked_async().await?;
-        Ok(loop_state_impl())
+        tokio::task::spawn_blocking(loop_state_impl)
+            .await
+            .map_err(|e| format!("confirm_gate_loop_state blocking task failed: {e}"))
     })
     .await
 }
@@ -2042,5 +2118,59 @@ mod tests {
         );
         drop(sync_guard2);
         handle2.join().expect("second async thread should finish");
+    }
+
+    #[test]
+    fn clean_halt_probe_cache_populates_and_invalidates_on_root_switch_and_async_allowed_audit_flushes(
+    ) {
+        let _serial = serial();
+        struct RestoreAutoFlush;
+        impl Drop for RestoreAutoFlush {
+            fn drop(&mut self) {
+                crate::agent_gate_policy::set_test_auto_flush_allowed_audit(true);
+            }
+        }
+
+        let tree_a = TempTree::new("halt-cache-a");
+        let tree_b = TempTree::new("halt-cache-b");
+        set_gate_project_root(tree_a.root.clone());
+        let epoch_a = HALT_EPOCH.load(Ordering::Acquire);
+        assert!(
+            has_fresh_clean_halt_probe(&tree_a.root, epoch_a),
+            "切到无熔断项目根后应写入非熔断探针缓存"
+        );
+
+        // 关闭测试自动刷盘，验证后台有界写线程批量写入 Allowed 审计并在 flush_gate_audit 后可见。
+        crate::agent_gate_policy::set_test_auto_flush_allowed_audit(false);
+        let _restore = RestoreAutoFlush;
+        for i in 0..4 {
+            let out = gate_authorize("writeFile", &format!("notes/ch-{i}.md"), GateActor::Agent);
+            assert!(out.may_proceed());
+        }
+        flush_gate_audit();
+        let audit_raw = std::fs::read_to_string(tree_a.root.join(GATE_AUDIT_FILE))
+            .expect("flushed allowed audit log must exist");
+        let lines: Vec<&str> = audit_raw.lines().collect();
+        assert_eq!(lines.len(), 4, "4 条 Allowed 审计应全部由后台写线程刷盘");
+
+        // 在项目 B 预先写入熔断文件，切换项目根时必须同步读盘并使非熔断缓存失效。
+        std::fs::create_dir_all(audit_dir_path(&tree_b.root)).unwrap();
+        let halt_b = HaltRecord {
+            fingerprint: "deletefile|b.md".to_string(),
+            request_id: "halt-cache-b".to_string(),
+            count: LOOP_THRESHOLD,
+            ts: now_ms(),
+            reason: "pre-existing halt".to_string(),
+        };
+        std::fs::write(
+            halt_path(&tree_b.root),
+            serde_json::to_string(&halt_b).unwrap(),
+        )
+        .unwrap();
+
+        set_gate_project_root(tree_b.root.clone());
+        let epoch_b = HALT_EPOCH.load(Ordering::Acquire);
+        assert!(!has_fresh_clean_halt_probe(&tree_b.root, epoch_b));
+        assert!(loop_state_impl().halted);
     }
 }

@@ -138,6 +138,7 @@ impl ToolContext {
         self.trusted_workspaces.as_ref()
     }
 
+    #[cfg(test)]
     pub(super) async fn ensure_bound_session_not_drifted_with<F, Fut>(
         &self,
         fetch_project: F,
@@ -155,26 +156,83 @@ impl ToolContext {
         Ok(())
     }
 
-    /// 经状态桥读 WebView 侧状态（若当前会话已绑定项目，则先校验跨会话项目未漂移）。
+    /// 经状态桥读 WebView 侧状态（对已绑定会话的非豁免 op，通过 `expectedProjectPath` 在单次往返内校验未漂移）。
     pub(in crate::mcp_server) async fn bridge_query(
         &self,
         query: StateQuery,
     ) -> Result<Value, ToolError> {
         let app = self.app()?;
-        if !matches!(
-            query.op.as_str(),
-            "schema" | "list" | "get" | "set" | "project" | "project-activate" | "pipeline-status"
-        ) {
-            self.ensure_bound_session_not_drifted_with(|| async {
-                state_bridge::request(app, &self.bridge, StateQuery::new("project"))
-                    .await
-                    .map_err(ToolError::internal)
-            })
-            .await?;
+        self.bridge_query_with(query, |q| {
+            let app = app.clone();
+            let bridge = self.bridge.clone();
+            async move { state_bridge::request(&app, &bridge, q).await }
+        })
+        .await
+    }
+
+    pub(super) async fn bridge_query_with<F, Fut>(
+        &self,
+        mut query: StateQuery,
+        mut send: F,
+    ) -> Result<Value, ToolError>
+    where
+        F: FnMut(StateQuery) -> Fut,
+        Fut: Future<Output = Result<Value, String>>,
+    {
+        let bound_opt = if is_project_drift_exempt_op(query.op.as_str()) {
+            None
+        } else {
+            match (&self.session_id, &self.sessions) {
+                (Some(sid), Some(sessions)) => sessions.bound_project_of(sid),
+                _ => None,
+            }
+        };
+
+        let Some(bound) = bound_opt else {
+            return send(query).await.map_err(ToolError::internal);
+        };
+
+        let mut first_query = query.clone();
+        first_query.expected_project_path = Some(bound.clone());
+        match send(first_query).await {
+            Ok(val) => Ok(val),
+            Err(err_msg) => {
+                let Some(active_path) =
+                    err_msg.strip_prefix(state_bridge::PROJECT_DRIFT_ERROR_PREFIX)
+                else {
+                    return Err(ToolError::internal(err_msg));
+                };
+                let bound_for_check = bound.clone();
+                let active_for_check = active_path.to_string();
+                let same_project = tokio::task::spawn_blocking(move || {
+                    crate::mcp_server::trusted_workspaces::paths_refer_to_same_project(
+                        &bound_for_check,
+                        &active_for_check,
+                    )
+                })
+                .await
+                .map_err(|e| ToolError::internal(format!("项目路径漂移校验后台任务异常: {e}")))?;
+
+                if !same_project {
+                    return Err(session_project_mismatch_error(&bound, active_path));
+                }
+
+                // 别名/斜杠/大小写指向同一规范目录：改用前端激活路径重试一次。
+                query.expected_project_path = Some(active_path.to_string());
+                match send(query).await {
+                    Ok(val) => Ok(val),
+                    Err(retry_err) => {
+                        if let Some(new_active) =
+                            retry_err.strip_prefix(state_bridge::PROJECT_DRIFT_ERROR_PREFIX)
+                        {
+                            Err(session_project_mismatch_error(&bound, new_active))
+                        } else {
+                            Err(ToolError::internal(retry_err))
+                        }
+                    }
+                }
+            }
         }
-        state_bridge::request(app, &self.bridge, query)
-            .await
-            .map_err(ToolError::internal)
     }
 
     /// 取当前项目路径（状态桥 `project` op），并校验或初始化会话级项目绑定以阻断跨会话漂移。
@@ -208,21 +266,73 @@ impl ToolContext {
         }
 
         if let (Some(sid), Some(sessions)) = (&self.session_id, &self.sessions) {
-            if let Some((bound, _gen)) = sessions.bind_project_if_unbound(sid, &active_path) {
-                if !crate::mcp_server::trusted_workspaces::paths_refer_to_same_project(
-                    &bound,
-                    &active_path,
-                ) {
-                    return Err(ToolError::permission(format!(
-                        "会话项目绑定漂移（SESSION_PROJECT_MISMATCH）：当前会话已绑定项目 '{}'，但应用当前激活项目为 '{}'。请调用 project.switch 显式切换项目，或使用绑定对应项目的新会话。",
-                        bound, active_path
-                    )));
+            if let Some((bound, generation)) = sessions.bind_project_if_unbound(sid, &active_path) {
+                let fast_match = bound == active_path
+                    && (sessions.is_verified_bound_project(sid, generation, &active_path)
+                        || active_gate_root_matches_bound(&bound));
+                if !fast_match {
+                    let bound_for_check = bound.clone();
+                    let active_for_check = active_path.clone();
+                    let same_project = tokio::task::spawn_blocking(move || {
+                        crate::mcp_server::trusted_workspaces::paths_refer_to_same_project(
+                            &bound_for_check,
+                            &active_for_check,
+                        )
+                    })
+                    .await
+                    .map_err(|e| {
+                        ToolError::internal(format!("项目路径一致性校验后台任务异常: {e}"))
+                    })?;
+                    if !same_project {
+                        return Err(session_project_mismatch_error(&bound, &active_path));
+                    }
+                    if bound == active_path {
+                        sessions.cache_verified_bound_project(sid, generation, &bound);
+                    }
                 }
             }
         }
 
         Ok(active_path)
     }
+}
+
+fn is_project_drift_exempt_op(op: &str) -> bool {
+    matches!(
+        op,
+        "schema" | "list" | "get" | "set" | "project" | "project-activate" | "pipeline-status"
+    )
+}
+
+fn session_project_mismatch_error(bound: &str, active_path: &str) -> ToolError {
+    ToolError::permission(format!(
+        "会话项目绑定漂移（SESSION_PROJECT_MISMATCH）：当前会话已绑定项目 '{}'，但应用当前激活项目为 '{}'。请调用 project.switch 显式切换项目，或使用绑定对应项目的新会话。",
+        bound, active_path
+    ))
+}
+
+fn active_gate_root_matches_bound(bound: &str) -> bool {
+    if bound.contains("..") {
+        return false;
+    }
+    let Some(cached) = crate::agent_gate::active_gate_project_root_cached() else {
+        return false;
+    };
+    if !cached.canon_resolved {
+        return false;
+    }
+    let canon = cached.stripped_canon.to_string_lossy();
+    if canon.as_ref() == bound || cached.raw.to_string_lossy().as_ref() == bound {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let bound_fwd = bound.replace('\\', "/");
+        if canon.replace('\\', "/").eq_ignore_ascii_case(&bound_fwd) {
+            return true;
+        }
+    }
+    false
 }
 
 /// 取可选布尔参数。给了就必须是 boolean——把字符串 "true" 当真的话，调用方
@@ -264,11 +374,20 @@ pub(super) const CONTEXT_INSPECT_POLL_INTERVAL: std::time::Duration =
     std::time::Duration::from_millis(250);
 pub(super) const CONTEXT_INSPECT_MAX_WAIT: std::time::Duration =
     std::time::Duration::from_secs(180);
+const ASYNC_BRIDGE_POLL_BACKOFF_MS: [u64; 4] = [20, 50, 100, 250];
+
+fn async_bridge_poll_delay(
+    attempt: usize,
+    max_interval: std::time::Duration,
+) -> std::time::Duration {
+    let step_ms = ASYNC_BRIDGE_POLL_BACKOFF_MS[attempt.min(ASYNC_BRIDGE_POLL_BACKOFF_MS.len() - 1)];
+    std::time::Duration::from_millis(step_ms).min(max_interval)
+}
 
 /// 通用异步桥任务轮询执行器（由 `context.inspect` 与 `context.prepare_write` 共享）。
 ///
-/// 先发 `start_op`：若前端同步完成则直接返回；若进入后台异步任务，则按
-/// `poll_interval` 轮询 `poll_op` 直至 `done` / `failed` 或超过 `max_wait`。
+/// 先发 `start_op`：若前端同步完成则直接返回；若进入后台异步任务，则按自适应退避
+/// （`20ms -> 50ms -> 100ms -> 250ms`，受 `poll_interval` 上限约束）轮询 `poll_op` 直至 `done` / `failed` 或超过 `max_wait`。
 pub(super) async fn run_async_bridge_job<F, Fut>(
     tool_name: &str,
     start_op: &str,
@@ -308,14 +427,19 @@ where
         .to_string();
 
     let deadline = std::time::Instant::now() + max_wait;
+    let mut poll_attempt = 0usize;
     loop {
-        if std::time::Instant::now() >= deadline {
+        let now = std::time::Instant::now();
+        if now >= deadline {
             return Err(ToolError::internal(format!(
                 "{tool_name} 任务超时（>{}s，jobId={job_id}）",
                 max_wait.as_secs()
             )));
         }
-        tokio::time::sleep(poll_interval).await;
+        let remaining = deadline.saturating_duration_since(now);
+        let delay = async_bridge_poll_delay(poll_attempt, poll_interval).min(remaining);
+        poll_attempt = poll_attempt.saturating_add(1);
+        tokio::time::sleep(delay).await;
         let polled =
             query_bridge(StateQuery::new(poll_op).with_params(json!({ "jobId": job_id }))).await?;
         match polled.get("status").and_then(|v| v.as_str()) {
@@ -841,5 +965,155 @@ pub(super) fn validate_optional_non_empty_text(
             }
             Ok(Some(text))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    fn ctx_with_bound_project(bound: &str) -> (ToolContext, Arc<SessionRegistry>, String) {
+        let sessions = Arc::new(SessionRegistry::new());
+        let sid = sessions.create(SessionScope::Project);
+        sessions.bind_project(&sid, bound);
+        let ctx = ToolContext::for_test().for_caller_with_request_context(
+            SessionScope::Project,
+            ToolProfile::WriterSub,
+            Some(sid.clone()),
+            Some(Arc::clone(&sessions)),
+            None,
+        );
+        (ctx, sessions, sid)
+    }
+
+    #[tokio::test]
+    async fn bridge_query_with_uses_single_roundtrip_expected_project_path() {
+        let bound = if cfg!(windows) {
+            r"C:\Work\NovelSingle"
+        } else {
+            "/work/NovelSingle"
+        };
+        let (ctx, _, _) = ctx_with_bound_project(bound);
+        let seen = Arc::new(Mutex::new(Vec::<StateQuery>::new()));
+        let seen_clone = Arc::clone(&seen);
+        let res = ctx
+            .bridge_query_with(StateQuery::new("chapter-list"), move |q| {
+                seen_clone.lock().unwrap().push(q);
+                async { Ok(json!({ "chapters": [] })) }
+            })
+            .await
+            .expect("single roundtrip should succeed");
+        assert_eq!(res, json!({ "chapters": [] }));
+        let calls = seen.lock().unwrap();
+        assert_eq!(calls.len(), 1, "已绑定会话应仅发 1 次状态桥往返");
+        assert_eq!(calls[0].op, "chapter-list");
+        assert_eq!(calls[0].expected_project_path.as_deref(), Some(bound));
+    }
+
+    #[tokio::test]
+    async fn bridge_query_with_rejects_drift_and_retries_once_on_same_project_alias() {
+        #[cfg(windows)]
+        let (bound, alias, other) = (
+            r"C:\Work\NovelAlias",
+            r"\\?\c:/work/novelalias/",
+            r"C:\Work\NovelOther",
+        );
+        #[cfg(not(windows))]
+        let (bound, alias, other) = ("/work/NovelAlias", "/work/NovelAlias/", "/work/NovelOther");
+
+        // 1. 真正项目漂移：直接返回 SESSION_PROJECT_MISMATCH，绝不重试。
+        let (ctx_drift, _, _) = ctx_with_bound_project(bound);
+        let drift_calls = Arc::new(Mutex::new(0usize));
+        let dc = Arc::clone(&drift_calls);
+        let err = ctx_drift
+            .bridge_query_with(StateQuery::new("chapter-list"), move |_q| {
+                *dc.lock().unwrap() += 1;
+                let sentinel = format!("{}{other}", state_bridge::PROJECT_DRIFT_ERROR_PREFIX);
+                async move { Err(sentinel) }
+            })
+            .await
+            .expect_err("real drift must be rejected");
+        assert_eq!(err.code, crate::mcp_server::protocol::PERMISSION_DENIED);
+        assert!(
+            err.message.contains("SESSION_PROJECT_MISMATCH"),
+            "{}",
+            err.message
+        );
+        assert_eq!(*drift_calls.lock().unwrap(), 1);
+
+        // 2. 等价别名路径：验证为同一项目后，改用 active_path 精确重试一次。
+        let (ctx_alias, _, _) = ctx_with_bound_project(bound);
+        let seen_expected = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let se = Arc::clone(&seen_expected);
+        let val = ctx_alias
+            .bridge_query_with(StateQuery::new("chapter-list"), move |q| {
+                let mut guard = se.lock().unwrap();
+                let attempt = guard.len();
+                guard.push(q.expected_project_path.clone());
+                drop(guard);
+                async move {
+                    if attempt == 0 {
+                        Err(format!(
+                            "{}{alias}",
+                            state_bridge::PROJECT_DRIFT_ERROR_PREFIX
+                        ))
+                    } else {
+                        Ok(json!({ "ok": true }))
+                    }
+                }
+            })
+            .await
+            .expect("alias retry must succeed");
+        assert_eq!(val, json!({ "ok": true }));
+        let history = seen_expected.lock().unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].as_deref(), Some(bound));
+        assert_eq!(history[1].as_deref(), Some(alias));
+    }
+
+    #[tokio::test]
+    async fn bridge_query_with_exempt_ops_omit_expected_project_path() {
+        let (ctx, _, _) = ctx_with_bound_project("/work/NovelExempt");
+        let seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let sc = Arc::clone(&seen);
+        let _ = ctx
+            .bridge_query_with(StateQuery::new("project"), move |q| {
+                sc.lock().unwrap().push(q.expected_project_path);
+                async { Ok(json!({ "projectPath": "/work/NovelExempt" })) }
+            })
+            .await
+            .expect("exempt op ok");
+        assert_eq!(*seen.lock().unwrap(), vec![None]);
+    }
+
+    #[test]
+    fn async_bridge_poll_delay_ramps_and_caps_at_poll_interval() {
+        let cap = std::time::Duration::from_millis(250);
+        assert_eq!(
+            async_bridge_poll_delay(0, cap),
+            std::time::Duration::from_millis(20)
+        );
+        assert_eq!(
+            async_bridge_poll_delay(1, cap),
+            std::time::Duration::from_millis(50)
+        );
+        assert_eq!(
+            async_bridge_poll_delay(2, cap),
+            std::time::Duration::from_millis(100)
+        );
+        assert_eq!(
+            async_bridge_poll_delay(3, cap),
+            std::time::Duration::from_millis(250)
+        );
+        assert_eq!(
+            async_bridge_poll_delay(10, cap),
+            std::time::Duration::from_millis(250)
+        );
+        let fast_cap = std::time::Duration::from_millis(1);
+        assert_eq!(
+            async_bridge_poll_delay(0, fast_cap),
+            std::time::Duration::from_millis(1)
+        );
     }
 }

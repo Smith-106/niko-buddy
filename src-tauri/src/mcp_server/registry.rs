@@ -7,7 +7,8 @@
 //! 每个工具自带 JSON Schema（`input_schema`），客户端据此生成调用参数；
 //! 服务端仍要自己校验（客户端不可信），校验失败的报 `INVALID_PARAMS`。
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
 
@@ -462,60 +463,107 @@ pub trait McpTool: Send + Sync {
     }
 }
 
+const SESSION_SCOPE_COUNT: usize = 5;
+const TOOL_PROFILE_COUNT: usize = 4;
+const TOOLS_LIST_CACHE_SLOTS: usize = SESSION_SCOPE_COUNT * TOOL_PROFILE_COUNT;
+
+fn scope_cache_index(scope: SessionScope) -> usize {
+    match scope {
+        SessionScope::Read => 0,
+        SessionScope::Settings => 1,
+        SessionScope::Project => 2,
+        SessionScope::Auto => 3,
+        SessionScope::Full => 4,
+    }
+}
+
+fn profile_cache_index(profile: ToolProfile) -> usize {
+    match profile {
+        ToolProfile::WriterSub => 0,
+        ToolProfile::Reviewer => 1,
+        ToolProfile::Architect => 2,
+        ToolProfile::FullLegacy => 3,
+    }
+}
+
+fn list_cache_slot(scope: SessionScope, profile: ToolProfile) -> usize {
+    scope_cache_index(scope) * TOOL_PROFILE_COUNT + profile_cache_index(profile)
+}
+
 /// 工具注册表。
 ///
 /// 注册顺序即 `tools/list` 的顺序，保持稳定输出便于客户端 diff。
-#[derive(Default)]
+/// 同时维护 `HashMap<&'static str, usize>` O(1) 名称索引与按 `(SessionScope, ToolProfile)`
+/// 惰性预缓存的 `tools/list` 载荷，消除 56 工具线性扫描与重复 JSON Schema 构造。
 pub struct ToolRegistry {
     tools: Vec<Arc<dyn McpTool>>,
+    index_by_name: HashMap<&'static str, usize>,
+    list_all_cache: OnceLock<Value>,
+    list_for_cache: [OnceLock<Value>; TOOLS_LIST_CACHE_SLOTS],
+}
+
+impl Default for ToolRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ToolRegistry {
     pub fn new() -> Self {
-        Self { tools: Vec::new() }
+        Self {
+            tools: Vec::new(),
+            index_by_name: HashMap::new(),
+            list_all_cache: OnceLock::new(),
+            list_for_cache: std::array::from_fn(|_| OnceLock::new()),
+        }
     }
 
     /// 注册一个工具。重名直接 panic——这是编程错误，不是运行时状况。
     pub fn register(&mut self, tool: Arc<dyn McpTool>) {
         let name = tool.name();
         assert!(
-            !self.tools.iter().any(|t| t.name() == name),
+            !self.index_by_name.contains_key(name),
             "duplicate MCP tool name: {name}"
         );
+        let idx = self.tools.len();
         self.tools.push(tool);
+        self.index_by_name.insert(name, idx);
+        self.list_all_cache = OnceLock::new();
+        self.list_for_cache = std::array::from_fn(|_| OnceLock::new());
+    }
+
+    fn build_list_payload<'a>(&self, iter: impl Iterator<Item = &'a Arc<dyn McpTool>>) -> Value {
+        let tools: Vec<Value> = iter
+            .map(|t| {
+                json!({
+                    "name": t.name(),
+                    "description": t.description(),
+                    "inputSchema": t.input_schema(),
+                })
+            })
+            .collect();
+        json!({ "tools": tools })
     }
 
     /// `tools/list` 的全量 result 体（保持既有内省与兼容性测试语义不变）。
     pub fn list(&self) -> Value {
-        let tools: Vec<Value> = self
-            .tools
-            .iter()
-            .map(|t| {
-                json!({
-                    "name": t.name(),
-                    "description": t.description(),
-                    "inputSchema": t.input_schema(),
-                })
-            })
-            .collect();
-        json!({ "tools": tools })
+        self.list_all_cache
+            .get_or_init(|| self.build_list_payload(self.tools.iter()))
+            .clone()
     }
 
-    /// 按 `(scope, profile)` 单调交集过滤后的 `tools/list` result 体。
+    /// 按 `(scope, profile)` 单调交集过滤后的 `tools/list` result 体（按组合缓存）。
     pub fn list_for(&self, scope: SessionScope, profile: ToolProfile) -> Value {
-        let tools: Vec<Value> = self
-            .tools
-            .iter()
-            .filter(|t| scope.satisfies(t.required_scope()) && profile.allows(t.name()))
-            .map(|t| {
-                json!({
-                    "name": t.name(),
-                    "description": t.description(),
-                    "inputSchema": t.input_schema(),
-                })
+        let slot = list_cache_slot(scope, profile);
+        self.list_for_cache[slot]
+            .get_or_init(|| {
+                self.build_list_payload(
+                    self.tools.iter().filter(|t| {
+                        scope.satisfies(t.required_scope()) && profile.allows(t.name())
+                    }),
+                )
             })
-            .collect();
-        json!({ "tools": tools })
+            .clone()
     }
 
     /// 按名调用。未知工具返回 `None`，由调用方决定报 `METHOD_NOT_FOUND`。
@@ -525,16 +573,15 @@ impl ToolRegistry {
         name: &str,
         args: &Value,
     ) -> Option<Result<Value, ToolError>> {
-        let tool = self.tools.iter().find(|t| t.name() == name)?;
+        let idx = *self.index_by_name.get(name)?;
+        let tool = &self.tools[idx];
         Some(tool.call(ctx, args).await)
     }
 
     /// 某工具所需的权限域。未知工具返回 `None`。
     pub fn required_scope(&self, name: &str) -> Option<SessionScope> {
-        self.tools
-            .iter()
-            .find(|t| t.name() == name)
-            .map(|t| t.required_scope())
+        let idx = *self.index_by_name.get(name)?;
+        Some(self.tools[idx].required_scope())
     }
 
     /// 需要**高于只读**权限的工具名（安全断言用）。
@@ -962,6 +1009,38 @@ mod tests {
             for alt in repl {
                 assert!(ToolProfile::Reviewer.allows(alt));
                 assert_eq!(reg.required_scope(alt), Some(SessionScope::Read));
+            }
+        }
+    }
+
+    #[test]
+    fn registry_o1_index_and_list_for_cache_match_expected_visibility() {
+        let reg = crate::mcp_server::tools::build_registry();
+        assert_eq!(reg.index_by_name.len(), reg.len());
+        for name in reg.names() {
+            assert!(reg.required_scope(name).is_some());
+        }
+        assert_eq!(reg.required_scope("does.not.exist"), None);
+
+        // 连续两次调用命中预缓存且与 names_visible_to_profile 完全一致。
+        for scope in [
+            SessionScope::Read,
+            SessionScope::Settings,
+            SessionScope::Project,
+            SessionScope::Auto,
+            SessionScope::Full,
+        ] {
+            for profile in ToolProfile::ALL {
+                let first = reg.list_for(scope, profile);
+                let second = reg.list_for(scope, profile);
+                assert_eq!(first, second);
+                let cached_names: Vec<&str> = first["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|item| item["name"].as_str().unwrap())
+                    .collect();
+                assert_eq!(cached_names, reg.names_visible_to_profile(scope, profile));
             }
         }
     }

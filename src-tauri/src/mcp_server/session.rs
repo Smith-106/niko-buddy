@@ -29,6 +29,23 @@ pub const MAX_SESSIONS: usize = 64;
 /// 会话空闲 TTL（30 分钟）：超过该时间无调用的会话会被自动淘汰。
 pub const SESSION_IDLE_TTL_MS: u64 = 30 * 60 * 1000;
 
+/// 全表空闲会话清理的摊还间隔（30 秒）：热路径先执行 O(1) 单条 TTL 校验，到达间隔再扫全表。
+pub const SESSION_FULL_EVICTION_INTERVAL_MS: u64 = 30_000;
+
+/// 单次加锁校验并刷新会话活跃时间的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidateSessionOutcome {
+    /// 会话存在、未过期且 profile 一致，已刷新 `last_call_at` 与 `calls`。
+    Valid {
+        scope: SessionScope,
+        profile: ToolProfile,
+    },
+    /// 会话不存在或已超过空闲 TTL（已顺带驱逐）。
+    UnknownOrExpired,
+    /// 会话存在且未过期，但请求声明的 profile 与会话冻结 profile 不一致（未刷新活跃时间）。
+    ProfileMismatch { frozen: ToolProfile },
+}
+
 /// 会话权限域。
 ///
 /// **刻意不做全序**：`Project` 不蕴含 `Settings`，`Settings` 也不蕴含 `Project`。
@@ -205,6 +222,9 @@ pub struct SessionInfo {
     pub bound_project_path: Option<String>,
     /// 项目绑定代际：初始为 `0`，每次有效打开或切换项目递增 `1`。
     pub project_generation: u64,
+    /// 已通过安全规范化校验的绑定路径缓存键（供热路径 O(1) 快速比对，不参与序列化）。
+    #[serde(skip)]
+    pub(crate) verified_bound_key: Option<String>,
 }
 
 impl SessionInfo {
@@ -217,19 +237,27 @@ impl SessionInfo {
         }
         self.bound_project_path = Some(trimmed.to_string());
         self.project_generation = self.project_generation.saturating_add(1);
+        self.verified_bound_key = None;
         self.project_generation
     }
 
     /// 清除该会话当前绑定的项目路径（保留单调代际不归零）。
     pub fn clear_bound_project(&mut self) {
         self.bound_project_path = None;
+        self.verified_bound_key = None;
     }
+}
+
+#[derive(Default)]
+struct SessionTable {
+    entries: HashMap<String, SessionInfo>,
+    last_full_eviction_ms: Option<u64>,
 }
 
 /// 会话表。
 #[derive(Default)]
 pub struct SessionRegistry {
-    sessions: Mutex<HashMap<String, SessionInfo>>,
+    table: Mutex<SessionTable>,
 }
 
 impl SessionRegistry {
@@ -283,7 +311,8 @@ impl SessionRegistry {
     /// 按指定时间戳清理空闲过期会话。
     pub fn evict_expired_at(&self, now: u64) {
         let mut guard = self.lock();
-        evict_expired_locked(&mut guard, now);
+        evict_expired_locked(&mut guard.entries, now);
+        guard.last_full_eviction_ms = Some(now);
     }
 
     /// 指定时间戳新建会话：先淘汰超过 [`SESSION_IDLE_TTL_MS`] 的空闲会话，
@@ -322,9 +351,11 @@ impl SessionRegistry {
     ) -> String {
         let id = uuid::Uuid::new_v4().to_string();
         let mut guard = self.lock();
-        evict_expired_locked(&mut guard, now);
-        while guard.len() >= MAX_SESSIONS {
+        evict_expired_locked(&mut guard.entries, now);
+        guard.last_full_eviction_ms = Some(now);
+        while guard.entries.len() >= MAX_SESSIONS {
             let oldest_key = guard
+                .entries
                 .iter()
                 .min_by(|(ka, a), (kb, b)| {
                     a.last_call_at
@@ -336,9 +367,9 @@ impl SessionRegistry {
             let Some(key) = oldest_key else {
                 break;
             };
-            guard.remove(&key);
+            guard.entries.remove(&key);
         }
-        guard.insert(
+        guard.entries.insert(
             id.clone(),
             SessionInfo {
                 id: id.clone(),
@@ -353,9 +384,62 @@ impl SessionRegistry {
                 client_version,
                 bound_project_path: None,
                 project_generation: 0,
+                verified_bound_key: None,
             },
         );
         id
+    }
+
+    /// 单次加锁完成会话存在性校验、单条 O(1) TTL 检查、30s 摊还全表过期驱逐、
+    /// 冻结 `ToolProfile` 比对与活跃时间/计数刷新。
+    pub fn validate_and_touch(
+        &self,
+        id: &str,
+        requested_profile: Option<ToolProfile>,
+    ) -> ValidateSessionOutcome {
+        self.validate_and_touch_at(id, requested_profile, now_ms())
+    }
+
+    /// 指定时间戳执行单锁会话校验与刷新（测试与确定性时钟用）。
+    pub fn validate_and_touch_at(
+        &self,
+        id: &str,
+        requested_profile: Option<ToolProfile>,
+        now: u64,
+    ) -> ValidateSessionOutcome {
+        let mut guard = self.lock();
+        let should_evict_all = match guard.last_full_eviction_ms {
+            None => true,
+            Some(last) => {
+                now < last || now.saturating_sub(last) >= SESSION_FULL_EVICTION_INTERVAL_MS
+            }
+        };
+        if should_evict_all {
+            evict_expired_locked(&mut guard.entries, now);
+            guard.last_full_eviction_ms = Some(now);
+        }
+        if let Some(session) = guard.entries.get(id) {
+            if now.saturating_sub(session.last_call_at) >= SESSION_IDLE_TTL_MS {
+                guard.entries.remove(id);
+                return ValidateSessionOutcome::UnknownOrExpired;
+            }
+        }
+        let Some(session) = guard.entries.get_mut(id) else {
+            return ValidateSessionOutcome::UnknownOrExpired;
+        };
+        if let Some(req_prof) = requested_profile {
+            if req_prof != session.profile {
+                return ValidateSessionOutcome::ProfileMismatch {
+                    frozen: session.profile,
+                };
+            }
+        }
+        session.last_call_at = now;
+        session.calls += 1;
+        ValidateSessionOutcome::Valid {
+            scope: effective_scope_of(session),
+            profile: session.profile,
+        }
     }
 
     /// 记录一次调用。未知或已超空闲 TTL 的 id 返回 `false`（过期项同时驱逐，不新建、不报错）。
@@ -366,13 +450,13 @@ impl SessionRegistry {
     /// 指定时间戳记录一次调用。未知或已超空闲 TTL 的 id 返回 `false`。
     pub fn touch_at(&self, id: &str, now: u64) -> bool {
         let mut guard = self.lock();
-        if let Some(session) = guard.get(id) {
+        if let Some(session) = guard.entries.get(id) {
             if now.saturating_sub(session.last_call_at) >= SESSION_IDLE_TTL_MS {
-                guard.remove(id);
+                guard.entries.remove(id);
                 return false;
             }
         }
-        match guard.get_mut(id) {
+        match guard.entries.get_mut(id) {
             Some(session) => {
                 session.last_call_at = now;
                 session.calls += 1;
@@ -384,12 +468,12 @@ impl SessionRegistry {
 
     /// 取某会话的权限域。未知 id 返回 `None`（调用方按**最小权限**处理，不隐式创建）。
     pub fn scope_of(&self, id: &str) -> Option<SessionScope> {
-        self.lock().get(id).map(|s| s.scope)
+        self.lock().entries.get(id).map(|s| s.scope)
     }
 
     /// 取某会话在 `initialize` 时冻结的工具 Profile。未知 id 返回 `None`。
     pub fn profile_of(&self, id: &str) -> Option<ToolProfile> {
-        self.lock().get(id).map(|s| s.profile)
+        self.lock().entries.get(id).map(|s| s.profile)
     }
 
     /// 某会话**实际生效**的权限域：普通 scope 叠加逐会话 `full` / `auto` 授权。
@@ -398,20 +482,14 @@ impl SessionRegistry {
     /// 而两处各读一半是权限系统最经典的漏法。优先级：`full` > `auto` > 连接时的 scope。
     pub fn effective_scope(&self, id: &str) -> Option<SessionScope> {
         let guard = self.lock();
-        let session = guard.get(id)?;
-        Some(if session.full_granted {
-            SessionScope::Full
-        } else if session.auto_granted {
-            SessionScope::Auto
-        } else {
-            session.scope
-        })
+        let session = guard.entries.get(id)?;
+        Some(effective_scope_of(session))
     }
 
     /// 授予某会话完整写入。未知 id 返回 `false`（不隐式创建会话）。
     pub fn grant_full(&self, id: &str) -> bool {
         let mut guard = self.lock();
-        match guard.get_mut(id) {
+        match guard.entries.get_mut(id) {
             Some(session) => {
                 session.full_granted = true;
                 true
@@ -423,7 +501,7 @@ impl SessionRegistry {
     /// 吊销某会话的完整写入（不影响它原有的 scope）。未知 id 返回 `false`。
     pub fn revoke_full(&self, id: &str) -> bool {
         let mut guard = self.lock();
-        match guard.get_mut(id) {
+        match guard.entries.get_mut(id) {
             Some(session) => {
                 session.full_granted = false;
                 true
@@ -434,7 +512,11 @@ impl SessionRegistry {
 
     /// 某会话是否被授予了完整写入。
     pub fn has_full(&self, id: &str) -> bool {
-        self.lock().get(id).map(|s| s.full_granted).unwrap_or(false)
+        self.lock()
+            .entries
+            .get(id)
+            .map(|s| s.full_granted)
+            .unwrap_or(false)
     }
 
     /// 授予某会话自动编排（`auto` = settings + project，不含直写正文）。
@@ -442,7 +524,7 @@ impl SessionRegistry {
     /// 未知 id 返回 `false`（不隐式创建会话）——与 [`Self::grant_full`] 同理。
     pub fn grant_auto(&self, id: &str) -> bool {
         let mut guard = self.lock();
-        match guard.get_mut(id) {
+        match guard.entries.get_mut(id) {
             Some(session) => {
                 session.auto_granted = true;
                 true
@@ -454,7 +536,7 @@ impl SessionRegistry {
     /// 吊销某会话的自动编排（不影响它原有的 scope 与 `full` 授权）。
     pub fn revoke_auto(&self, id: &str) -> bool {
         let mut guard = self.lock();
-        match guard.get_mut(id) {
+        match guard.entries.get_mut(id) {
             Some(session) => {
                 session.auto_granted = false;
                 true
@@ -465,7 +547,11 @@ impl SessionRegistry {
 
     /// 某会话是否被授予了自动编排。
     pub fn has_auto(&self, id: &str) -> bool {
-        self.lock().get(id).map(|s| s.auto_granted).unwrap_or(false)
+        self.lock()
+            .entries
+            .get(id)
+            .map(|s| s.auto_granted)
+            .unwrap_or(false)
     }
 
     /// 为指定会话绑定/切换项目路径并递增 `project_generation`。未知会话或空路径返回 `None`。
@@ -475,8 +561,25 @@ impl SessionRegistry {
             return None;
         }
         let mut guard = self.lock();
-        let session = guard.get_mut(id)?;
+        let session = guard.entries.get_mut(id)?;
         Some(session.bind_project(trimmed))
+    }
+
+    /// 为指定会话绑定经安全规范化验证的项目路径，同时缓存热路径比对键。
+    pub(crate) fn bind_verified_project(
+        &self,
+        id: &str,
+        canonical_project_path: impl AsRef<str>,
+    ) -> Option<u64> {
+        let trimmed = canonical_project_path.as_ref().trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut guard = self.lock();
+        let session = guard.entries.get_mut(id)?;
+        let generation = session.bind_project(trimmed);
+        session.verified_bound_key = Some(trimmed.to_string());
+        Some(generation)
     }
 
     /// 若会话尚未绑定项目，则原子写入初始绑定基线；若已绑定则直接返回当前 `(bound_project_path, project_generation)`。
@@ -490,7 +593,7 @@ impl SessionRegistry {
             return None;
         }
         let mut guard = self.lock();
-        let session = guard.get_mut(id)?;
+        let session = guard.entries.get_mut(id)?;
         if let Some(existing) = session.bound_project_path.clone() {
             return Some((existing, session.project_generation));
         }
@@ -498,10 +601,31 @@ impl SessionRegistry {
         Some((trimmed.to_string(), next_gen))
     }
 
+    /// 查询指定会话在当前代际下是否已缓存并校验过相同的绑定路径。
+    pub(crate) fn is_verified_bound_project(&self, id: &str, generation: u64, path: &str) -> bool {
+        let guard = self.lock();
+        guard.entries.get(id).is_some_and(|session| {
+            session.project_generation == generation
+                && session.verified_bound_key.as_deref() == Some(path)
+        })
+    }
+
+    /// 在通过 `paths_refer_to_same_project` 校验后，为对应代际写入热路径绑定缓存键。
+    pub(crate) fn cache_verified_bound_project(&self, id: &str, generation: u64, path: &str) {
+        let mut guard = self.lock();
+        if let Some(session) = guard.entries.get_mut(id) {
+            if session.project_generation == generation
+                && session.bound_project_path.as_deref() == Some(path)
+            {
+                session.verified_bound_key = Some(path.to_string());
+            }
+        }
+    }
+
     /// 清除指定会话的项目绑定。未知会话返回 `false`。
     pub fn clear_bound_project(&self, id: &str) -> bool {
         let mut guard = self.lock();
-        match guard.get_mut(id) {
+        match guard.entries.get_mut(id) {
             Some(session) => {
                 session.clear_bound_project();
                 true
@@ -513,18 +637,20 @@ impl SessionRegistry {
     /// 查询指定会话当前绑定的项目根路径。
     pub fn bound_project_of(&self, id: &str) -> Option<String> {
         self.lock()
+            .entries
             .get(id)
             .and_then(|s| s.bound_project_path.clone())
     }
 
     /// 查询指定会话的项目绑定代际。未知会话返回 `None`。
     pub fn project_generation_of(&self, id: &str) -> Option<u64> {
-        self.lock().get(id).map(|s| s.project_generation)
+        self.lock().entries.get(id).map(|s| s.project_generation)
     }
 
     /// 原子读取指定会话的项目绑定快照 `(bound_project_path, project_generation)`。
     pub fn project_binding_of(&self, id: &str) -> Option<(Option<String>, u64)> {
         self.lock()
+            .entries
             .get(id)
             .map(|s| (s.bound_project_path.clone(), s.project_generation))
     }
@@ -532,14 +658,14 @@ impl SessionRegistry {
     /// 当前会话快照，按连接时间升序（稳定顺序，避免界面列表跳动）。
     pub fn list(&self) -> Vec<SessionInfo> {
         let guard = self.lock();
-        let mut out: Vec<SessionInfo> = guard.values().cloned().collect();
+        let mut out: Vec<SessionInfo> = guard.entries.values().cloned().collect();
         out.sort_by_key(|s| (s.connected_at, s.id.clone()));
         out
     }
 
     /// 会话数。
     pub fn len(&self) -> usize {
-        self.lock().len()
+        self.lock().entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -548,19 +674,31 @@ impl SessionRegistry {
 
     /// 主动移除指定会话（MCP Streamable HTTP `DELETE /mcp` 使用）。返回是否存在并已移除。
     pub fn remove(&self, id: &str) -> bool {
-        self.lock().remove(id).is_some()
+        self.lock().entries.remove(id).is_some()
     }
 
     /// 清空（停止服务时调用：监听一停，握手过期的会话就不该继续显示为"连着"）。
     pub fn clear(&self) {
-        self.lock().clear();
+        let mut guard = self.lock();
+        guard.entries.clear();
+        guard.last_full_eviction_ms = None;
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, SessionInfo>> {
-        match self.sessions.lock() {
+    fn lock(&self) -> std::sync::MutexGuard<'_, SessionTable> {
+        match self.table.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         }
+    }
+}
+
+fn effective_scope_of(session: &SessionInfo) -> SessionScope {
+    if session.full_granted {
+        SessionScope::Full
+    } else if session.auto_granted {
+        SessionScope::Auto
+    } else {
+        session.scope
     }
 }
 
@@ -1086,5 +1224,82 @@ mod tests {
         standalone.clear_bound_project();
         assert_eq!(standalone.bound_project_path, None);
         assert_eq!(standalone.project_generation, 2);
+    }
+
+    #[test]
+    fn validate_and_touch_at_enforces_ttl_profile_freeze_and_amortized_eviction() {
+        let reg = SessionRegistry::new();
+        let stale = reg.create_at_with_client_and_profile(
+            SessionScope::Read,
+            10_000,
+            None,
+            None,
+            ToolProfile::WriterSub,
+        );
+        let active = reg.create_at_with_client_and_profile(
+            SessionScope::Project,
+            10_000,
+            None,
+            None,
+            ToolProfile::Architect,
+        );
+        reg.grant_auto(&active);
+
+        // 1. 合法请求：单锁更新 calls 与 last_call_at，并返回有效 scope 与冻结 profile。
+        let ok = reg.validate_and_touch_at(&active, Some(ToolProfile::Architect), 20_000);
+        assert_eq!(
+            ok,
+            ValidateSessionOutcome::Valid {
+                scope: SessionScope::Auto,
+                profile: ToolProfile::Architect,
+            }
+        );
+        let active_info = reg.list().into_iter().find(|s| s.id == active).unwrap();
+        assert_eq!(active_info.calls, 1);
+        assert_eq!(active_info.last_call_at, 20_000);
+
+        // 2. profile 失配：绝不刷新 calls 或 last_call_at。
+        let mismatch = reg.validate_and_touch_at(&active, Some(ToolProfile::FullLegacy), 25_000);
+        assert_eq!(
+            mismatch,
+            ValidateSessionOutcome::ProfileMismatch {
+                frozen: ToolProfile::Architect,
+            }
+        );
+        let active_after_mismatch = reg.list().into_iter().find(|s| s.id == active).unwrap();
+        assert_eq!(active_after_mismatch.calls, 1);
+        assert_eq!(active_after_mismatch.last_call_at, 20_000);
+
+        // 3. 在 30s 摊还窗口内访问已过期的 stale：单条 O(1) TTL 检查仍立即拦截并驱逐。
+        let near_expire = 10_000 + SESSION_IDLE_TTL_MS - 5_000;
+        assert_eq!(
+            reg.validate_and_touch_at(&active, None, near_expire),
+            ValidateSessionOutcome::Valid {
+                scope: SessionScope::Auto,
+                profile: ToolProfile::Architect,
+            }
+        );
+        let just_expired = 10_000 + SESSION_IDLE_TTL_MS;
+        assert_eq!(
+            reg.validate_and_touch_at(&stale, None, just_expired),
+            ValidateSessionOutcome::UnknownOrExpired
+        );
+        assert_eq!(reg.scope_of(&stale), None);
+
+        // 4. 另建一个过期会话，确认 30s 摊还窗口到达后随其他活跃请求一并清理。
+        let idle_other = reg.create_at(SessionScope::Read, just_expired);
+        // 保持 active 在 TTL 内保活，而 idle_other 不再续期直至超过 TTL + 30s 摊还窗口。
+        assert!(reg.touch_at(&active, just_expired + SESSION_IDLE_TTL_MS / 2));
+        let after_other_ttl =
+            just_expired + SESSION_IDLE_TTL_MS + SESSION_FULL_EVICTION_INTERVAL_MS;
+        assert!(reg.touch_at(&active, after_other_ttl - 1_000));
+        assert_eq!(
+            reg.validate_and_touch_at(&active, None, after_other_ttl),
+            ValidateSessionOutcome::Valid {
+                scope: SessionScope::Auto,
+                profile: ToolProfile::Architect,
+            }
+        );
+        assert_eq!(reg.scope_of(&idle_other), None);
     }
 }

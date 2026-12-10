@@ -13,6 +13,7 @@
 
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tauri::AppHandle;
@@ -84,10 +85,10 @@ fn validate_project_name(raw: &str) -> Result<String, ToolError> {
     Ok(validated.to_string())
 }
 
-fn require_trusted_store(ctx: &ToolContext) -> Result<&TrustedWorkspacesStore, ToolError> {
+fn require_trusted_store(ctx: &ToolContext) -> Result<Arc<TrustedWorkspacesStore>, ToolError> {
     let store = ctx
         .trusted_workspaces()
-        .map(|arc| arc.as_ref())
+        .cloned()
         .ok_or_else(|| ToolError::internal("受信任工作区存储未就绪，已拒绝执行项目生命周期操作"))?;
     if store.get_roots().is_empty() {
         return Err(ToolError::permission(
@@ -126,10 +127,10 @@ fn bind_session_project_if_present(ctx: &ToolContext, canonical_project_path: &s
     let (Some(sid), Some(sessions)) = (ctx.session_id(), ctx.sessions()) else {
         return None;
     };
-    sessions.bind_project(sid, canonical_project_path)
+    sessions.bind_verified_project(sid, canonical_project_path)
 }
 
-fn validate_activation_response_path(
+async fn validate_activation_response_path_async(
     bridge_data: &Value,
     canonical_project_path: &str,
 ) -> Result<(), ToolError> {
@@ -139,11 +140,20 @@ fn validate_activation_response_path(
                 "UI 侧激活响应校验失败（{reason}，请求路径 '{}'），已中止会话绑定",
                 canonical_project_path
             ))
-        })?;
-    if !paths_refer_to_same_project(reported, canonical_project_path) {
+        })?
+        .to_string();
+    let expected = canonical_project_path.to_string();
+    let reported_for_check = reported.clone();
+    let expected_for_check = expected.clone();
+    let same = tokio::task::spawn_blocking(move || {
+        paths_refer_to_same_project(&reported_for_check, &expected_for_check)
+    })
+    .await
+    .map_err(|e| ToolError::internal(format!("UI 侧激活响应路径校验后台任务异常: {e}")))?;
+    if !same {
         return Err(ToolError::internal(format!(
             "UI 侧激活返回的项目路径 '{}' 与请求路径 '{}' 不一致，已中止会话绑定",
-            reported, canonical_project_path
+            reported, expected
         )));
     }
     Ok(())
@@ -169,54 +179,61 @@ where
         .map_err(|e| ToolError::invalid_params(format!("invalid 'parentDir': {e}")))?;
 
     let store = require_trusted_store(ctx)?;
-    let parent_trusted = store
-        .is_path_or_existing_ancestor_trusted(&stripped_parent)
-        .map_err(|e| map_trust_error("受信任工作区校验拒绝 parentDir", e))?;
-    if !parent_trusted {
-        return Err(ToolError::permission(format!(
-            "parentDir '{}' 不在任何已配置的受信任工作区内，已拒绝 project.create",
-            clean_display_path(&stripped_parent)
-        )));
-    }
+    let parent_raw_owned = parent_raw.to_string();
+    let name_for_check = name.clone();
+    let normalized_parent = tokio::task::spawn_blocking(move || -> Result<PathBuf, ToolError> {
+        let parent_trusted = store
+            .is_path_or_existing_ancestor_trusted(&stripped_parent)
+            .map_err(|e| map_trust_error("受信任工作区校验拒绝 parentDir", e))?;
+        if !parent_trusted {
+            return Err(ToolError::permission(format!(
+                "parentDir '{}' 不在任何已配置的受信任工作区内，已拒绝 project.create",
+                clean_display_path(&stripped_parent)
+            )));
+        }
 
-    let normalized_parent = match clean_existing_dir_forward(parent_raw) {
-        Ok(canon_parent) => PathBuf::from(canon_parent),
-        Err(canon_err) => match std::fs::symlink_metadata(&stripped_parent) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => stripped_parent.clone(),
-            _ => return Err(map_trust_error("parentDir 目录状态不安全", canon_err)),
-        },
-    };
+        let normalized_parent = match clean_existing_dir_forward(&parent_raw_owned) {
+            Ok(canon_parent) => PathBuf::from(canon_parent),
+            Err(canon_err) => match std::fs::symlink_metadata(&stripped_parent) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => stripped_parent.clone(),
+                _ => return Err(map_trust_error("parentDir 目录状态不安全", canon_err)),
+            },
+        };
 
-    let candidate_target = normalized_parent.join(&name);
-    let target_trusted = store
-        .is_path_or_existing_ancestor_trusted(&candidate_target)
-        .map_err(|e| map_trust_error("目标项目路径安全校验失败", e))?;
-    if !target_trusted {
-        return Err(ToolError::permission(format!(
-            "目标项目路径 '{}' 超出受信任工作区范围，已拒绝 project.create",
-            clean_display_path(&candidate_target)
-        )));
-    }
+        let candidate_target = normalized_parent.join(&name_for_check);
+        let target_trusted = store
+            .is_path_or_existing_ancestor_trusted(&candidate_target)
+            .map_err(|e| map_trust_error("目标项目路径安全校验失败", e))?;
+        if !target_trusted {
+            return Err(ToolError::permission(format!(
+                "目标项目路径 '{}' 超出受信任工作区范围，已拒绝 project.create",
+                clean_display_path(&candidate_target)
+            )));
+        }
+        Ok(normalized_parent)
+    })
+    .await
+    .map_err(|e| ToolError::internal(format!("project.create 路径安全校验后台任务失败: {e}")))??;
 
     ensure_ready()?;
 
     let parent_str = clean_display_path(&normalized_parent).replace('\\', "/");
     let name_for_blocking = name.clone();
     let parent_for_blocking = parent_str;
-    let project = tokio::task::spawn_blocking(move || {
-        create_project_with_optional_app(
+    let (project, canonical_project_path) = tokio::task::spawn_blocking(move || {
+        let project = create_project_with_optional_app(
             app_handle.as_ref(),
             name_for_blocking,
             parent_for_blocking,
         )
+        .map_err(map_project_command_error)?;
+        let canonical_project_path = clean_existing_dir_forward(&project.path).map_err(|e| {
+            ToolError::internal(format!("project.create 完成后路径规范化校验失败: {e}"))
+        })?;
+        Ok::<_, ToolError>((project, canonical_project_path))
     })
     .await
-    .map_err(|e| ToolError::internal(format!("project.create 后台任务执行失败: {e}")))?
-    .map_err(map_project_command_error)?;
-
-    let canonical_project_path = clean_existing_dir_forward(&project.path).map_err(|e| {
-        ToolError::internal(format!("project.create 完成后路径规范化校验失败: {e}"))
-    })?;
+    .map_err(|e| ToolError::internal(format!("project.create 后台任务执行失败: {e}")))??;
 
     let bridge_data = activate(StateQuery::new("project-activate").with_params(json!({
         "path": canonical_project_path,
@@ -224,7 +241,7 @@ where
         "mode": "create",
     })))
     .await?;
-    validate_activation_response_path(&bridge_data, &canonical_project_path)?;
+    validate_activation_response_path_async(&bridge_data, &canonical_project_path).await?;
 
     let project_generation = bind_session_project_if_present(ctx, &canonical_project_path);
 
@@ -259,34 +276,42 @@ where
         .map_err(|e| ToolError::invalid_params(format!("invalid 'path': {e}")))?;
 
     let store = require_trusted_store(ctx)?;
-    let ancestor_trusted = store
-        .is_path_or_existing_ancestor_trusted(&stripped_path)
-        .map_err(|e| map_trust_error("受信任工作区安全校验失败", e))?;
-    if !ancestor_trusted {
-        return Err(ToolError::permission(format!(
-            "路径 '{}' 不在任何已配置的受信任工作区内，已拒绝 project.{mode}",
-            clean_display_path(&stripped_path)
-        )));
-    }
-
-    let trusted = store
-        .is_path_trusted_or_child(&stripped_path)
-        .map_err(|e| {
-            if e.contains("does not exist") || e.contains("not a directory") {
-                ToolError::invalid_params(format!("目标项目目录不存在或不是目录: {e}"))
-            } else {
-                map_trust_error("受信任工作区校验拒绝路径", e)
+    let raw_path_owned = raw_path.to_string();
+    let canonical_project_path =
+        tokio::task::spawn_blocking(move || -> Result<String, ToolError> {
+            let ancestor_trusted = store
+                .is_path_or_existing_ancestor_trusted(&stripped_path)
+                .map_err(|e| map_trust_error("受信任工作区安全校验失败", e))?;
+            if !ancestor_trusted {
+                return Err(ToolError::permission(format!(
+                    "路径 '{}' 不在任何已配置的受信任工作区内，已拒绝 project.{mode}",
+                    clean_display_path(&stripped_path)
+                )));
             }
-        })?;
-    if !trusted {
-        return Err(ToolError::permission(format!(
-            "路径 '{}' 不在任何已配置的受信任工作区内，已拒绝 project.{mode}",
-            clean_display_path(&stripped_path)
-        )));
-    }
 
-    let canonical_project_path = clean_existing_dir_forward(raw_path)
-        .map_err(|e| map_trust_error("目标项目路径安全校验失败", e))?;
+            let trusted = store
+                .is_path_trusted_or_child(&stripped_path)
+                .map_err(|e| {
+                    if e.contains("does not exist") || e.contains("not a directory") {
+                        ToolError::invalid_params(format!("目标项目目录不存在或不是目录: {e}"))
+                    } else {
+                        map_trust_error("受信任工作区校验拒绝路径", e)
+                    }
+                })?;
+            if !trusted {
+                return Err(ToolError::permission(format!(
+                    "路径 '{}' 不在任何已配置的受信任工作区内，已拒绝 project.{mode}",
+                    clean_display_path(&stripped_path)
+                )));
+            }
+
+            clean_existing_dir_forward(&raw_path_owned)
+                .map_err(|e| map_trust_error("目标项目路径安全校验失败", e))
+        })
+        .await
+        .map_err(|e| {
+            ToolError::internal(format!("project.{mode} 路径安全校验后台任务失败: {e}"))
+        })??;
 
     ensure_ready()?;
 
@@ -304,7 +329,7 @@ where
         "mode": mode,
     })))
     .await?;
-    validate_activation_response_path(&bridge_data, &canonical_project_path)?;
+    validate_activation_response_path_async(&bridge_data, &canonical_project_path).await?;
 
     let project_generation = bind_session_project_if_present(ctx, &canonical_project_path);
 

@@ -29,9 +29,11 @@
 //! 硬约束：「不得自动删到无法回滚最近一次」。所以哪怕最新快照已经放了 8 天，
 //! 也留着——宁可多占一份磁盘，也不能让用户刚被写坏的文件没有退路。
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use crate::canon::write_authority::{
     classify_target, may_write, requires_snapshot, WriteDecision, WriteSource,
@@ -46,6 +48,19 @@ pub const MAX_SNAPSHOTS: usize = 50;
 
 /// 保留上限：最多这么久（秒）。
 pub const MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// 快照年龄巡检最小间隔（毫秒）：快照数未超上限且上次巡检距今不足 60 秒时跳过全量元数据读取。
+const PRUNE_AGE_SWEEP_INTERVAL_MS: u64 = 60_000;
+
+/// 独立快照裁剪锁：与 `FILE_MUTATION_LOCK` 分离，避免目录裁剪阻塞正常文件写入。
+static SNAPSHOT_PRUNE_LOCK: Mutex<()> = Mutex::new(());
+
+/// 按规范项目根目录记录最近一次全量年龄巡检时间戳。
+static LAST_AGE_SWEEP_BY_PROJECT: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
+
+fn last_age_sweep_map() -> &'static Mutex<HashMap<PathBuf, u64>> {
+    LAST_AGE_SWEEP_BY_PROJECT.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 /// 一个快照的引用（写进审计行的 `snapshot_ref`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -523,25 +538,65 @@ pub struct SnapshotEntry {
 pub fn list_snapshots(project: &Path) -> Result<Vec<SnapshotEntry>, String> {
     let root = canonical_project(project)?;
     let dir = anchored_state_path(&root, &snapshots_dir(&root))?;
-    Ok(list_snapshot_entries_with_validity(&root, &dir)?
+    Ok(list_snapshot_entries_with_validity(&dir)?
         .into_iter()
         .map(|(entry, _)| entry)
         .collect())
 }
 
-fn file_mtime_ms(path: &Path) -> u64 {
-    fs::metadata(path)
+#[derive(serde::Deserialize)]
+struct SnapTs {
+    ts_ms: Option<u64>,
+}
+
+fn metadata_mtime_ms(meta: &fs::Metadata) -> u64 {
+    meta.modified()
         .ok()
-        .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
-fn list_snapshot_entries_with_validity(
-    root: &Path,
-    dir: &Path,
-) -> Result<Vec<(SnapshotEntry, bool)>, String> {
+/// 已锚定快照目录下的单层直接子项守卫：单次 `symlink_metadata` 拒绝符号链接/重解析点与非普通文件。
+fn verify_direct_snapshot_child(path: &Path) -> Result<fs::Metadata, String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("无法检查快照元数据 {}: {e}", path.display()))?;
+    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+        return Err(format!(
+            "项目状态路径不可重定向（符号链接或重解析点）：{}",
+            path.display()
+        ));
+    }
+    if !meta.is_file() {
+        return Err(format!("快照元数据不是普通文件：{}", path.display()));
+    }
+    Ok(meta)
+}
+
+fn count_snapshot_meta_files(dir: &Path) -> Result<Option<usize>, String> {
+    let read = match fs::read_dir(dir) {
+        Ok(read) => read,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("无法读取快照目录 {}: {e}", dir.display())),
+    };
+    let mut count = 0usize;
+    for entry in read {
+        let entry = entry.map_err(|e| format!("无法枚举快照目录 {}: {e}", dir.display()))?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str
+            .strip_suffix(".meta.json")
+            .is_some_and(valid_snapshot_id)
+        {
+            count += 1;
+        }
+    }
+    Ok(Some(count))
+}
+
+fn list_snapshot_entries_with_validity(dir: &Path) -> Result<Vec<(SnapshotEntry, bool)>, String> {
     let read = match fs::read_dir(dir) {
         Ok(read) => read,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -557,12 +612,13 @@ fn list_snapshot_entries_with_validity(
         else {
             continue;
         };
-        let meta_path = state_file(root, &entry.path())?;
+        let meta_path = entry.path();
+        let meta = verify_direct_snapshot_child(&meta_path)?;
         let text = fs::read_to_string(&meta_path)
             .map_err(|e| format!("无法读取快照元数据 {}: {e}", meta_path.display()))?;
-        let parsed_ts = serde_json::from_str::<serde_json::Value>(&text)
+        let parsed_ts = serde_json::from_str::<SnapTs>(&text)
             .ok()
-            .and_then(|meta| meta.get("ts_ms").and_then(|v| v.as_u64()));
+            .and_then(|snap| snap.ts_ms);
         let (ts_ms, meta_valid) = match parsed_ts {
             Some(ts) => (ts, true),
             None => {
@@ -570,7 +626,7 @@ fn list_snapshot_entries_with_validity(
                     "[mcp_server::writes] snapshot meta {} missing valid ts_ms; skipping auto-prune (fail-closed)",
                     meta_path.display()
                 );
-                (file_mtime_ms(&meta_path), false)
+                (metadata_mtime_ms(&meta), false)
             }
         };
         out.push((
@@ -590,9 +646,29 @@ fn list_snapshot_entries_with_validity(
 /// 规则：最多 [`MAX_SNAPSHOTS`] 个、最多 [`MAX_AGE_SECS`] 秒，先到者为准；
 /// **索引 0（最新有效快照）永不删除**，且元数据损坏的快照跳过自动裁剪（fail-closed）。
 pub fn prune_snapshots(project: &Path, now_ms: u64) -> Result<Vec<String>, String> {
+    let _prune_guard = SNAPSHOT_PRUNE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let root = canonical_project(project)?;
     let dir = anchored_state_path(&root, &snapshots_dir(&root))?;
-    let entries = list_snapshot_entries_with_validity(&root, &dir)?;
+
+    let within_age_sweep_window = {
+        let map = last_age_sweep_map()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.get(&root).copied().is_some_and(|last| {
+            now_ms >= last && now_ms.saturating_sub(last) < PRUNE_AGE_SWEEP_INTERVAL_MS
+        })
+    };
+    if within_age_sweep_window {
+        match count_snapshot_meta_files(&dir)? {
+            None => return Ok(Vec::new()),
+            Some(count) if count <= MAX_SNAPSHOTS => return Ok(Vec::new()),
+            Some(_) => {}
+        }
+    }
+
+    let entries = list_snapshot_entries_with_validity(&dir)?;
     let mut removed = Vec::new();
     let mut valid_rank = 0usize;
     for (entry, meta_valid) in entries.iter() {
@@ -622,6 +698,17 @@ pub fn prune_snapshots(project: &Path, now_ms: u64) -> Result<Vec<String>, Strin
         }
         removed.push(entry.id.clone());
     }
+
+    if !entries.is_empty() {
+        let mut map = last_age_sweep_map()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if map.len() > 256 {
+            map.clear();
+        }
+        map.insert(root, now_ms);
+    }
+
     Ok(removed)
 }
 
@@ -1207,5 +1294,41 @@ mod tests {
 
         let _ = std::fs::remove_dir(&truth_dir);
         let _ = std::fs::remove_dir(&linked_proj);
+    }
+
+    #[test]
+    fn prune_preserves_corrupt_meta_and_fast_returns_within_age_sweep_window() {
+        let project = TempProject::new("prune-fast-corrupt");
+        let target = project.path().join("canon").join("ch.md");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"v1").unwrap();
+
+        let first = create_snapshot(project.path(), &target).unwrap().id;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let second = create_snapshot(project.path(), &target).unwrap().id;
+
+        // 写入一个损坏的 .meta.json：必须 fail-closed 保留，绝不自动删除。
+        let dir = snapshots_dir(project.path());
+        let corrupt_meta = meta_path(&dir, "snap_1_corrupt");
+        std::fs::write(&corrupt_meta, b"{not valid json").unwrap();
+
+        let base_now = now_ms();
+        assert!(prune_snapshots(project.path(), base_now)
+            .unwrap()
+            .is_empty());
+        assert!(corrupt_meta.exists(), "损坏元数据不得被自动删除");
+
+        // 60s 窗口内且数量 <= MAX_SNAPSHOTS：快速返回而不重读全部 .meta.json。
+        assert!(prune_snapshots(project.path(), base_now + 5_000)
+            .unwrap()
+            .is_empty());
+
+        // 超过 7 天后推进时钟：必须突破 60s 快速窗口并清理过期快照，同时保留最新有效快照与损坏快照。
+        let future = base_now + (MAX_AGE_SECS + 3600) * 1000;
+        let removed = prune_snapshots(project.path(), future).unwrap();
+        assert_eq!(removed, vec![first]);
+        assert!(corrupt_meta.exists(), "损坏元数据在过期巡检中仍不得被删除");
+        let left = list_snapshots(project.path()).unwrap();
+        assert!(left.iter().any(|e| e.id == second));
     }
 }

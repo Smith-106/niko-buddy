@@ -53,7 +53,7 @@ pub use http_guards::{
 };
 pub use session::ToolProfile;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 #[cfg(test)]
 use std::time::Duration;
 
@@ -96,7 +96,7 @@ pub struct ServerState {
     /// 服务端授予的权限域。新会话在 `initialize` 时继承它，之后不随服务端变化。
     pub granted_scope: session::SessionScope,
     revoked: std::sync::atomic::AtomicBool,
-    rate_limiter: Mutex<RateLimiter>,
+    rate_limiter: RateLimiter,
 }
 
 /// 本地回环 MCP 服务的运行期绑定指纹（供同进程 ACP 会话活体检测漂移/停机）。
@@ -364,11 +364,16 @@ fn resolve_mcp_session_context(
                 );
             }
         };
-        // 先驱逐过期会话，避免陈旧冻结 profile 被命中；且把 `touch(id)` 放在
-        // profile 校验通过之后，防止被 400 拒绝的提权尝试刷新活跃时间或计数。
-        state.sessions.evict_expired();
-        let Some(frozen) = state.sessions.profile_of(id) else {
-            return McpSessionOutcome::Reject(
+        // 单次加锁完成过期检查、冻结 profile 校验、活跃刷新与有效 scope 读取；
+        // profile 失配时绝不刷新活跃时间，防止被 400 拒绝的提权尝试给会话续命。
+        match state.sessions.validate_and_touch(id, requested_profile) {
+            session::ValidateSessionOutcome::Valid { scope, profile } => McpSessionOutcome::Ready {
+                issued_session_id: None,
+                active_session_id: Some(id.to_string()),
+                caller_scope: scope,
+                caller_profile: profile,
+            },
+            session::ValidateSessionOutcome::UnknownOrExpired => McpSessionOutcome::Reject(
                 (
                     StatusCode::NOT_FOUND,
                     axum::Json(json!({
@@ -376,40 +381,25 @@ fn resolve_mcp_session_context(
                     })),
                 )
                     .into_response(),
-            );
-        };
-        if let Some(req_prof) = requested_profile {
-            if req_prof != frozen {
-                return McpSessionOutcome::Reject((
-                    StatusCode::BAD_REQUEST,
-                    axum::Json(json!({
-                        "error": format!(
-                            "MCP tool profile is frozen for this session: requested `{}` does not match session profile `{}`",
-                            req_prof.as_str(),
-                            frozen.as_str()
-                        )
-                    })),
+            ),
+            session::ValidateSessionOutcome::ProfileMismatch { frozen } => {
+                let requested_str = requested_profile
+                    .map(session::ToolProfile::as_str)
+                    .unwrap_or("unknown");
+                McpSessionOutcome::Reject(
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "error": format!(
+                                "MCP tool profile is frozen for this session: requested `{}` does not match session profile `{}`",
+                                requested_str,
+                                frozen.as_str()
+                            )
+                        })),
+                    )
+                        .into_response(),
                 )
-                    .into_response());
             }
-        }
-        state.sessions.touch(id);
-        let Some(scope) = state.sessions.effective_scope(id) else {
-            return McpSessionOutcome::Reject(
-                (
-                    StatusCode::NOT_FOUND,
-                    axum::Json(json!({
-                        "error": "unknown or expired Mcp-Session-Id; call initialize again"
-                    })),
-                )
-                    .into_response(),
-            );
-        };
-        McpSessionOutcome::Ready {
-            issued_session_id: None,
-            active_session_id: Some(id.to_string()),
-            caller_scope: scope,
-            caller_profile: frozen,
         }
     }
 }
@@ -679,7 +669,7 @@ pub async fn start(
         trusted_workspaces,
         granted_scope,
         revoked: std::sync::atomic::AtomicBool::new(false),
-        rate_limiter: Mutex::new(RateLimiter::default_policy()),
+        rate_limiter: RateLimiter::default_policy(),
     };
     serve(state, port).await
 }
@@ -710,7 +700,7 @@ pub async fn start_headless_for_test(
         trusted_workspaces,
         granted_scope,
         revoked: std::sync::atomic::AtomicBool::new(false),
-        rate_limiter: Mutex::new(RateLimiter::default_policy()),
+        rate_limiter: RateLimiter::default_policy(),
     };
     serve(state, 0).await
 }
@@ -1170,7 +1160,7 @@ mod tests {
             trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Read,
             revoked: std::sync::atomic::AtomicBool::new(false),
-            rate_limiter: Mutex::new(RateLimiter::default_policy()),
+            rate_limiter: RateLimiter::default_policy(),
         })
     }
 
@@ -1815,7 +1805,7 @@ mod tests {
             trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Read,
             revoked: std::sync::atomic::AtomicBool::new(false),
-            rate_limiter: Mutex::new(RateLimiter::default_policy()),
+            rate_limiter: RateLimiter::default_policy(),
         };
         serve(state, 0).await.expect("start")
     }
@@ -2328,7 +2318,7 @@ mod tests {
             trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Read,
             revoked: std::sync::atomic::AtomicBool::new(false),
-            rate_limiter: Mutex::new(RateLimiter::new(Duration::from_secs(60), 3)),
+            rate_limiter: RateLimiter::new(Duration::from_secs(60), 3),
         };
         let tight_server = serve(tight_state, 0).await.expect("start tight server");
         let tight_sid = tight_server
@@ -2554,7 +2544,7 @@ mod tests {
             trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Project,
             revoked: std::sync::atomic::AtomicBool::new(false),
-            rate_limiter: Mutex::new(RateLimiter::default_policy()),
+            rate_limiter: RateLimiter::default_policy(),
         };
         let server = serve(project_state, 0).await.expect("start scoped server");
         let port = server.port;
@@ -2613,7 +2603,7 @@ mod tests {
             trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Read,
             revoked: std::sync::atomic::AtomicBool::new(false),
-            rate_limiter: Mutex::new(RateLimiter::default_policy()),
+            rate_limiter: RateLimiter::default_policy(),
         };
         let server_1 = serve(state_1, 0).await.expect("start server 1");
         let port_1 = server_1.port;
@@ -2658,7 +2648,7 @@ mod tests {
             trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Read,
             revoked: std::sync::atomic::AtomicBool::new(false),
-            rate_limiter: Mutex::new(RateLimiter::default_policy()),
+            rate_limiter: RateLimiter::default_policy(),
         };
         let server_2 = serve(state_2, 0).await.expect("start server 2");
         handle.replace(Some(server_2));
@@ -2683,7 +2673,7 @@ mod tests {
             trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Project,
             revoked: std::sync::atomic::AtomicBool::new(false),
-            rate_limiter: Mutex::new(RateLimiter::default_policy()),
+            rate_limiter: RateLimiter::default_policy(),
         };
         let server_3 = serve(state_3, 0).await.expect("start server 3");
         handle.replace(Some(server_3));
@@ -2976,7 +2966,7 @@ mod tests {
             trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Project,
             revoked: std::sync::atomic::AtomicBool::new(false),
-            rate_limiter: Mutex::new(RateLimiter::default_policy()),
+            rate_limiter: RateLimiter::default_policy(),
         };
         let project_server = serve(project_state, 0).await.expect("start project server");
         let project_url = format!("http://127.0.0.1:{}/mcp", project_server.port);
@@ -3110,7 +3100,7 @@ mod tests {
             trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Project,
             revoked: std::sync::atomic::AtomicBool::new(false),
-            rate_limiter: Mutex::new(RateLimiter::default_policy()),
+            rate_limiter: RateLimiter::default_policy(),
         };
         let server = serve(project_state, 0).await.expect("start project server");
         let base_url = format!("http://127.0.0.1:{}/mcp", server.port);
@@ -3542,7 +3532,7 @@ mod tests {
             trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Full,
             revoked: std::sync::atomic::AtomicBool::new(false),
-            rate_limiter: Mutex::new(RateLimiter::default_policy()),
+            rate_limiter: RateLimiter::default_policy(),
         };
         let full_server = serve(full_state, 0).await.expect("start full server");
         let bare_full_url = format!("http://127.0.0.1:{}/mcp", full_server.port);
@@ -3799,7 +3789,7 @@ mod tests {
             trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Project,
             revoked: std::sync::atomic::AtomicBool::new(false),
-            rate_limiter: Mutex::new(RateLimiter::default_policy()),
+            rate_limiter: RateLimiter::default_policy(),
         };
         let project_server = serve(project_state, 0).await.expect("start project server");
         let project_url = format!("http://127.0.0.1:{}/mcp", project_server.port);
@@ -4275,7 +4265,7 @@ mod tests {
             trusted_workspaces: Arc::clone(&trusted),
             granted_scope: session::SessionScope::Read,
             revoked: std::sync::atomic::AtomicBool::new(false),
-            rate_limiter: Mutex::new(RateLimiter::default_policy()),
+            rate_limiter: RateLimiter::default_policy(),
         };
 
         // 验证 `dispatch_as_with_session` 也直接共享 ServerState 的 Arc 句柄。

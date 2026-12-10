@@ -387,17 +387,13 @@ pub(super) fn direct_write_with_audit(
     let (mut audit_file, audit_path) = open_audit_log(&project)?;
     let snapshot = crate::mcp_server::writes::create_snapshot(&project, &physical)
         .map_err(|e| ToolError::internal(format!("{e}；为安全起见本次写入未执行")))?;
+    // 复用 create_snapshot 在持有 FILE_MUTATION_LOCK 期间算出的写前哈希，避免重复整文件读取。
     let before = snapshot.existed.then_some(snapshot.hash);
     let parent = physical
         .parent()
         .ok_or_else(|| ToolError::internal("直写目标没有父目录"))?;
     std::fs::create_dir_all(parent)
         .map_err(|e| ToolError::internal(format!("无法创建直写目标父目录: {e}")))?;
-    if file_hash(&physical).map_err(ToolError::internal)? != before {
-        return Err(ToolError::internal(
-            "直写冲突：目标在建立快照后已变化，未执行写入",
-        ));
-    }
 
     let bytes = contents.as_bytes();
     let expected_after = crate::mcp_server::writes::sha256_hex(bytes);
@@ -439,6 +435,9 @@ pub(super) fn direct_write_with_audit(
         )));
     }
 
+    // 目标写入与回读校验完成后立即释放全局 FILE_MUTATION_LOCK；后续快照裁剪由独立锁串行化。
+    drop(_mutation);
+
     // 先留下回滚所需的审计身份，再尝试维护；清理失败不能丢掉已提交写入的记录。
     let pruned =
         crate::mcp_server::writes::prune_snapshots(&project, crate::mcp_server::writes::now_ms())
@@ -459,6 +458,30 @@ pub(super) fn direct_write_with_audit(
         "audit": { "path": audit_path.display().to_string() },
         "note": "已直接写入正式文件（未经草稿确认）。可用 undo_last 回滚。",
     }))
+}
+
+/// 从 `formal-path` 响应或已验证的会话绑定路径提取项目根目录，消除多余的 `project` 往返。
+async fn resolve_direct_write_project_path(
+    ctx: &ToolContext,
+    resolved: &Value,
+) -> Result<String, ToolError> {
+    if let Some(inline_project_path) = resolved
+        .get("projectPath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let inline_val = json!({ "projectPath": inline_project_path });
+        return ctx
+            .project_path_with(|| async move { Ok(inline_val) })
+            .await;
+    }
+    if let (Some(sid), Some(sessions)) = (ctx.session_id(), ctx.sessions()) {
+        if let Some(bound) = sessions.bound_project_of(sid) {
+            return Ok(bound);
+        }
+    }
+    ctx.project_path().await
 }
 
 /// `chapter.write_direct` —— 直写正式章节正文（P3，需 full scope）。
@@ -511,7 +534,7 @@ impl crate::mcp_server::registry::McpTool for ChapterWriteDirectTool {
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| ToolError::internal("状态桥没有返回正式章节路径"))?
                 .to_string();
-            let project_path = ctx.project_path().await?;
+            let project_path = resolve_direct_write_project_path(ctx, &resolved).await?;
             tokio::task::spawn_blocking(move || {
                 direct_write(&project_path, "chapter.write_direct", &path, &content)
             })
@@ -572,7 +595,7 @@ impl crate::mcp_server::registry::McpTool for MemoryWriteTool {
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| ToolError::internal("状态桥没有返回正式记忆路径"))?
                 .to_string();
-            let project_path = ctx.project_path().await?;
+            let project_path = resolve_direct_write_project_path(ctx, &resolved).await?;
             tokio::task::spawn_blocking(move || {
                 direct_write(&project_path, "memory.write", &path, &content)
             })

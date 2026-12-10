@@ -4,6 +4,8 @@
 //! MCP HTTP 安全守卫、滑动窗口限流与 Profile 解析——自 `mcp_server/mod.rs` 剥离（M9 收敛拆分）。
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -21,8 +23,7 @@ pub const AUTH_FAIL_BACKOFF_THRESHOLD: u32 = 5;
 pub const AUTH_FAIL_BASE_BACKOFF_SECS: u64 = 2;
 pub const AUTH_FAIL_MAX_BACKOFF_SECS: u64 = 60;
 
-/// T5 叶子限流器：滑动窗口限流 + 鉴权失败指数退避（锁绝不跨 `.await` 持有）。
-pub(super) struct RateLimiter {
+struct RateLimiterInner {
     window: Duration,
     max_requests: usize,
     timestamps: VecDeque<Instant>,
@@ -30,14 +31,26 @@ pub(super) struct RateLimiter {
     auth_blocked_until: Option<Instant>,
 }
 
+/// T5 叶子限流器：滑动窗口限流 + 鉴权失败指数退避（锁绝不跨 `.await` 持有）。
+///
+/// 通过 `has_auth_failures` 原子标记，无连续鉴权失败的正常请求在 `record_auth_success`
+/// 上直接 O(1) 返回，无需二次加锁。
+pub(super) struct RateLimiter {
+    inner: Mutex<RateLimiterInner>,
+    has_auth_failures: AtomicBool,
+}
+
 impl RateLimiter {
     pub(super) fn new(window: Duration, max_requests: usize) -> Self {
         Self {
-            window,
-            max_requests,
-            timestamps: VecDeque::new(),
-            consecutive_auth_failures: 0,
-            auth_blocked_until: None,
+            inner: Mutex::new(RateLimiterInner {
+                window,
+                max_requests,
+                timestamps: VecDeque::new(),
+                consecutive_auth_failures: 0,
+                auth_blocked_until: None,
+            }),
+            has_auth_failures: AtomicBool::new(false),
         }
     }
 
@@ -48,26 +61,28 @@ impl RateLimiter {
         )
     }
 
-    pub(super) fn check_and_record_request(&mut self, now: Instant) -> Result<(), u64> {
-        if let Some(until) = self.auth_blocked_until {
+    pub(super) fn check_and_record_request(&self, now: Instant) -> Result<(), u64> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(until) = inner.auth_blocked_until {
             if now < until {
                 return Err(until.saturating_duration_since(now).as_secs().max(1));
             }
-            self.auth_blocked_until = None;
+            inner.auth_blocked_until = None;
         }
-        while let Some(&front) = self.timestamps.front() {
-            if now.saturating_duration_since(front) >= self.window {
-                self.timestamps.pop_front();
+        while let Some(&front) = inner.timestamps.front() {
+            if now.saturating_duration_since(front) >= inner.window {
+                inner.timestamps.pop_front();
             } else {
                 break;
             }
         }
-        if self.timestamps.len() >= self.max_requests {
-            let retry = self
+        if inner.timestamps.len() >= inner.max_requests {
+            let retry = inner
                 .timestamps
                 .front()
                 .map(|oldest| {
-                    self.window
+                    inner
+                        .window
                         .saturating_sub(now.saturating_duration_since(*oldest))
                         .as_secs()
                         .max(1)
@@ -75,25 +90,32 @@ impl RateLimiter {
                 .unwrap_or(1);
             return Err(retry);
         }
-        self.timestamps.push_back(now);
+        inner.timestamps.push_back(now);
         Ok(())
     }
 
-    pub(super) fn record_auth_failure(&mut self, now: Instant) -> Option<u64> {
-        self.consecutive_auth_failures = self.consecutive_auth_failures.saturating_add(1);
-        if self.consecutive_auth_failures >= AUTH_FAIL_BACKOFF_THRESHOLD {
-            let shift = (self.consecutive_auth_failures - AUTH_FAIL_BACKOFF_THRESHOLD).min(5);
+    pub(super) fn record_auth_failure(&self, now: Instant) -> Option<u64> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.consecutive_auth_failures = inner.consecutive_auth_failures.saturating_add(1);
+        self.has_auth_failures.store(true, Ordering::Release);
+        if inner.consecutive_auth_failures >= AUTH_FAIL_BACKOFF_THRESHOLD {
+            let shift = (inner.consecutive_auth_failures - AUTH_FAIL_BACKOFF_THRESHOLD).min(5);
             let backoff_secs =
                 (AUTH_FAIL_BASE_BACKOFF_SECS << shift).min(AUTH_FAIL_MAX_BACKOFF_SECS);
-            self.auth_blocked_until = Some(now + Duration::from_secs(backoff_secs));
+            inner.auth_blocked_until = Some(now + Duration::from_secs(backoff_secs));
             return Some(backoff_secs);
         }
         None
     }
 
-    pub(super) fn record_auth_success(&mut self) {
-        self.consecutive_auth_failures = 0;
-        self.auth_blocked_until = None;
+    pub(super) fn record_auth_success(&self) {
+        if !self.has_auth_failures.load(Ordering::Acquire) {
+            return;
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.consecutive_auth_failures = 0;
+        inner.auth_blocked_until = None;
+        self.has_auth_failures.store(false, Ordering::Release);
     }
 }
 
@@ -278,14 +300,11 @@ pub(super) fn verify_mcp_http_guards_traced(
     }
 
     let now = Instant::now();
-    {
-        let mut limiter = state.rate_limiter.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(retry_after) = limiter.check_and_record_request(now) {
-            log::warn!(
-                "[mcp_server] req_id={req_id} outcome=rate_limited status=429 retry_after={retry_after}"
-            );
-            return Some(rate_limited_response("rate limit exceeded", retry_after));
-        }
+    if let Err(retry_after) = state.rate_limiter.check_and_record_request(now) {
+        log::warn!(
+            "[mcp_server] req_id={req_id} outcome=rate_limited status=429 retry_after={retry_after}"
+        );
+        return Some(rate_limited_response("rate limit exceeded", retry_after));
     }
 
     let auth_header = headers
@@ -302,10 +321,7 @@ pub(super) fn verify_mcp_http_guards_traced(
         );
     }
     if !auth::verify_authorization(auth_header, &state.token) {
-        let backoff = {
-            let mut limiter = state.rate_limiter.lock().unwrap_or_else(|e| e.into_inner());
-            limiter.record_auth_failure(now)
-        };
+        let backoff = state.rate_limiter.record_auth_failure(now);
         if let Some(retry_after) = backoff {
             log::warn!(
                 "[mcp_server] req_id={req_id} outcome=auth_backoff status=429 retry_after={retry_after}"
@@ -327,10 +343,7 @@ pub(super) fn verify_mcp_http_guards_traced(
                 .into_response(),
         );
     }
-    {
-        let mut limiter = state.rate_limiter.lock().unwrap_or_else(|e| e.into_inner());
-        limiter.record_auth_success();
-    }
+    state.rate_limiter.record_auth_success();
     None
 }
 
@@ -445,5 +458,33 @@ mod audit_tests {
 
         let no_tool = format_mcp_audit_line(43, "initialize", None, None, "ok", 2);
         assert!(no_tool.contains("tool=- session=-"), "{no_tool}");
+    }
+
+    #[test]
+    fn rate_limiter_auth_success_uses_atomic_fast_path_and_resets_after_failures() {
+        let limiter = RateLimiter::default_policy();
+        assert!(!limiter.has_auth_failures.load(Ordering::Acquire));
+
+        // 无鉴权失败时，即使持锁调用 record_auth_success 也不阻塞（走原子快路径，不碰 Mutex）。
+        {
+            let _held = limiter.inner.lock().unwrap();
+            limiter.record_auth_success();
+        }
+        assert!(!limiter.has_auth_failures.load(Ordering::Acquire));
+
+        let now = Instant::now();
+        for _ in 0..(AUTH_FAIL_BACKOFF_THRESHOLD - 1) {
+            assert_eq!(limiter.record_auth_failure(now), None);
+            assert!(limiter.has_auth_failures.load(Ordering::Acquire));
+        }
+        assert_eq!(
+            limiter.record_auth_failure(now),
+            Some(AUTH_FAIL_BASE_BACKOFF_SECS)
+        );
+        assert!(limiter.check_and_record_request(now).is_err());
+
+        limiter.record_auth_success();
+        assert!(!limiter.has_auth_failures.load(Ordering::Acquire));
+        assert!(limiter.check_and_record_request(now).is_ok());
     }
 }
