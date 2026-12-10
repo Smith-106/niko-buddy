@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.42.4-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.43.0-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License" />
 </p>
@@ -23,13 +23,15 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.42.4（2026-12-09 发布，当前主干版本）
+## v2.43.0（2026-12-10 发布，当前主干版本）
 
-**当前主干版本（2026-12-09 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.42.4_windows_X64.exe`、便携版 `niko-buddy_2.42.4_windows_X64_portable.zip`）。
+**当前主干版本（2026-12-10 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.43.0_windows_X64.exe`、便携版 `niko-buddy_2.43.0_windows_X64_portable.zip`）。
 
-- 汇总正式发布未产出公开资产的 v2.42.0、v2.42.1、v2.42.2 与 v2.42.3 里程碑（遵循 RELEASING.md 保留既有不可变 tag）：完整向用户交付 31 波全栈质量治理、第 10 轮盲审 10/10 维度双精度达标、serde_json 1.0.157 安全修复、跨平台 POSIX 加固、双平台 Rust 覆盖率棘轮与 18/18 全绿门禁验证成果。
-- 修复 Windows 签名发布工作流：在 build.yml 的 Check release cadence 步骤中以只读最小权限显式传入源自 GITHUB_TOKEN 的 GH_TOKEN（与 Tauri 签名步骤完全隔离），解决 GitHub Actions 环境中 gh api 校验发布节奏失败的问题。
-- 在 scripts/ci-updater-artifacts.spec.mjs 中补充工作流回归断言，守卫 Check release cadence 步骤位置、执行命令与 GH_TOKEN 注入配置，防止后续回归阻断正式发版。
+- 全面重塑四主题写作壳层与响应式交互：打造简洁单条专注写作画布，修复 1280x720 视口弹窗裁切与 390px 窄屏抽屉/工具栏溢出，统一阴影层级与对比度令牌并打磨编辑稿纸视觉体验。
+- 打通高频导航、设置与首日上手体验：新增设置页即时搜索、Ctrl+, 快捷键与防抖串行落盘，命令面板全量索引设置分区与主题切换，优化欢迎页向导与首日模型自动激活，梳理资产库卡片层次并对 Antigravity ACP 未连接态采用渐进式披露。
+- 深化无障碍合规与编辑器输入稳定性：核心视图达成 WCAG AA 零违规，统一焦点陷阱与 Escape 隔离机制，高危确认门改为默认安全聚焦拒绝按钮以防误敲放行，并修复 Milkdown 样式级联覆盖、命令面板 IME 穿透及引用清框问题。
+- 完成全栈安全与架构加固：落地同步边界隔离、WebDAV SSRF 拦截、项目符号链接与目录联接防护、备份导出凭据脱敏、CSP 与 Tauri 权限收紧、Webview 外链守卫及循环依赖拆解。
+- 大幅提升稳定性、性能与可观测性：加固自动保存、快照恢复、备份导入、设定库、Wiki 全文检索、回收站隔离、文件同步与多章推进链路；优化首屏包体冷启动、流式对话、编辑器与图谱检索性能；补齐 Rust 崩溃守卫、结构化日志、有界环形缓冲与模型调用遥测。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**

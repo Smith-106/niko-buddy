@@ -15,6 +15,27 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.43.0（2026-12-10）：全栈 UI/UX 精修与安全/性能/可靠性里程碑正式版，汇总交付两轮 Odyssey UI 体验重塑、全栈安全可靠性加固与编辑器 IME/无障碍修复。
+    version: "2.43.0",
+    date: "2026-12-10",
+    highlights: {
+      en: [
+        "Overhauled the writing shell and responsive UX across four themes: delivered an uncluttered single-strip Focus Mode writing canvas, 1280x720 modal viewport scroll containment, 390px narrow-viewport drawers and action wrapping, unified elevation and contrast tokens, and editorial writing sheet refinements.",
+        "Streamlined daily navigation, settings, and onboarding: added instant Settings search with Ctrl+, shortcut and debounced serialized persistence, expanded Command Palette coverage to settings sections and themes, unified Welcome and Wizard tone handoff with first-day model auto-activation, refined Asset Library card hierarchy, and calmed Antigravity ACP onboarding with progressive disclosure.",
+        "Elevated accessibility and editor input fidelity: reached zero WCAG AA axe violations across core views, unified focus-trap Escape isolation, switched destructive confirmation gates to default-focus Reject safely, and fixed Milkdown hidden style cascading, Command Palette IME passthrough, and mention clearing.",
+        "Hardened full-stack security and architecture: enforced sync-scope isolation, WebDAV SSRF checks, project symlink and junction guards, backup export secret redaction, tightened CSP and Tauri capabilities, webview external link guards, and circular dependency removal.",
+        "Improved core reliability, performance, and observability: fortified auto-save, snapshot restore, backup import, canon store, wiki FTS, trash isolation, file-sync, and campaign runner paths; accelerated bundle cold-start, chat streaming, editor, graph, and search throughput; and added panic hooks, structured Rust logging, bounded log ring buffers, and LLM telemetry.",
+      ],
+      zh: [
+        "全面重塑四主题写作壳层与响应式交互：打造简洁单条专注写作画布，修复 1280x720 视口弹窗裁切与 390px 窄屏抽屉/工具栏溢出，统一阴影层级与对比度令牌并打磨编辑稿纸视觉体验。",
+        "打通高频导航、设置与首日上手体验：新增设置页即时搜索、Ctrl+, 快捷键与防抖串行落盘，命令面板全量索引设置分区与主题切换，优化欢迎页向导与首日模型自动激活，梳理资产库卡片层次并对 Antigravity ACP 未连接态采用渐进式披露。",
+        "深化无障碍合规与编辑器输入稳定性：核心视图达成 WCAG AA 零违规，统一焦点陷阱与 Escape 隔离机制，高危确认门改为默认安全聚焦拒绝按钮以防误敲放行，并修复 Milkdown 样式级联覆盖、命令面板 IME 穿透及引用清框问题。",
+        "完成全栈安全与架构加固：落地同步边界隔离、WebDAV SSRF 拦截、项目符号链接与目录联接防护、备份导出凭据脱敏、CSP 与 Tauri 权限收紧、Webview 外链守卫及循环依赖拆解。",
+        "大幅提升稳定性、性能与可观测性：加固自动保存、快照恢复、备份导入、设定库、Wiki 全文检索、回收站隔离、文件同步与多章推进链路；优化首屏包体冷启动、流式对话、编辑器与图谱检索性能；补齐 Rust 崩溃守卫、结构化日志、有界环形缓冲与模型调用遥测。",
+      ],
+    },
+  },
+  {
     // 2.42.4（2026-12-09）：Windows 签名构建与发布收口正式版，汇总交付未产出资产的 v2.42.0–v2.42.3（v2.42.3 已达 18/18 门禁全绿），修复 build.yml Check release cadence 缺失 GH_TOKEN。
     version: "2.42.4",
     date: "2026-12-09",

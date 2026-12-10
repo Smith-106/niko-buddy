@@ -351,6 +351,16 @@
       "scope": [
         "thirty-day-stable"
       ]
+    },
+    {
+      "tag": "v2.43.0",
+      "reason": "用户于 2026-12-10 明确指令「commit,push发布新版本」并交互确认发布 v2.43.0 正式版（stable 渠道，同意登记节奏豁免）。本版本汇总交付自 v2.42.4 以来的 70+ 个提交，包含两轮 Odyssey UI/UX 全面重塑（专注写作画布、720p/390px 响应式适配、设置中心搜索与防抖串行落盘、命令面板全量索引、欢迎向导与 ACP 渐进式披露、WCAG AA 零违规与确认门安全聚焦）、全栈安全/性能/可靠性/可观测性加固及 Milkdown/IME 缺陷修复。规则事实（UTC 2026-12-10）：上一已发布正式版 v2.42.4 发布于 UTC 2026-12-09T08:55:20Z（同属 ISO 周 2026-12-07），且近 30 天内 stable 数量超限，故触发 weekly-stable 与 thirty-day-stable；UTC 2026-12-10 当日无其他 stable，不触发 same-day-duplicate。未移动或删除任何已发布 tag，全部本地质量与构建门禁均通过。",
+      "approvedBy": "user",
+      "approvedAt": "2026-12-10",
+      "scope": [
+        "weekly-stable",
+        "thirty-day-stable"
+      ]
     }
   ]
 }
