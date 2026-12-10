@@ -19,6 +19,7 @@
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { isDefaultMissingFileError } from "./projection-store"
 
 /** 段大小（章数）：每 10 章一段，segmentIndex = floor((chapter-1)/10)。 */
 export const SEGMENT_SIZE = 10
@@ -148,20 +149,47 @@ export function segmentSummariesFilePath(projectPath: string): string {
 }
 
 /**
- * 加载段摘要表。文件缺失/不可读/JSON 非法 → {}（降级直通，不抛）。
+ * 严格加载段摘要表（RMW 写路径专用，DEF-W2-071）：
+ * 仅文件缺失（isDefaultMissingFileError）或空文件返回 {}；
+ * 非 ENOENT I/O 错误、损坏 JSON 或非对象根节点一律 fail-closed 向上抛出。
+ */
+export async function loadSegmentSummariesStrict(projectPath: string): Promise<SegmentSummaries> {
+  const filePath = segmentSummariesFilePath(projectPath)
+  let raw: string
+  try {
+    raw = await readFile(filePath)
+  } catch (err) {
+    if (isDefaultMissingFileError(err)) return {}
+    throw err
+  }
+  if (!raw || raw.trim().length === 0) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    throw new Error(`段摘要文件损坏（${filePath}）：${toErrorMessage(err)}`)
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`段摘要文件格式非法（${filePath}）：根节点必须为对象`)
+  }
+  const out: SegmentSummaries = {}
+  for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof v === "string") out[k] = v
+  }
+  return out
+}
+
+/**
+ * 加载段摘要表（只读降级路径）。文件缺失/不可读/JSON 非法 → {}（不抛）。
  */
 export async function loadSegmentSummaries(projectPath: string): Promise<SegmentSummaries> {
   try {
-    const raw = await readFile(segmentSummariesFilePath(projectPath))
-    if (!raw || raw.trim().length === 0) return {}
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
-    const out: SegmentSummaries = {}
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v === "string") out[k] = v
-    }
-    return out
-  } catch {
+    return await loadSegmentSummariesStrict(projectPath)
+  } catch (err) {
+    logger.warn("SegmentSummary", "loadSegmentSummaries failed, fallback empty", {
+      projectPath,
+      error: toErrorMessage(err),
+    })
     return {}
   }
 }

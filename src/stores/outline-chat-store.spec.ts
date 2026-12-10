@@ -56,6 +56,9 @@ beforeEach(() => {
     streamingContent: "",
     isStreaming: false,
     loaded: false,
+    loadedProjectPath: null,
+    loadError: null,
+    saveError: null,
   })
 })
 
@@ -299,19 +302,58 @@ describe("outline chat store — 磁盘加载", () => {
     expect(s.activeConversationId).toBeNull()
   })
 
-  it("JSON 损坏时进入 catch，loaded=true 空状态", async () => {
+  it("JSON 损坏时设置 loadError 并阻止 saveToDisk 覆写磁盘文件 (DEF-W2-045)", async () => {
     ;(readFile as Mock).mockResolvedValue("not json {{{")
     await useOutlineChatStore.getState().loadFromDisk()
     const s = useOutlineChatStore.getState()
     expect(s.loaded).toBe(true)
     expect(s.conversations).toEqual([])
     expect(s.activeConversationId).toBeNull()
+    expect(s.loadError).toContain("outline-chats.json 解析失败")
+    await useOutlineChatStore.getState().saveToDisk()
+    expect(writeFileAtomic).not.toHaveBeenCalled()
   })
 
-  it("readFile 拒绝时进入 catch，loaded=true", async () => {
-    ;(readFile as Mock).mockRejectedValue(new Error("EACCES"))
+  it("readFile 非 ENOENT 拒绝时设置 loadError 并阻止覆写；ENOENT 正常清空 loadError (DEF-W2-045)", async () => {
+    ;(readFile as Mock).mockRejectedValueOnce(new Error("EACCES"))
     await useOutlineChatStore.getState().loadFromDisk()
     expect(useOutlineChatStore.getState().loaded).toBe(true)
+    expect(useOutlineChatStore.getState().loadError).toBe("EACCES")
+    await useOutlineChatStore.getState().saveToDisk()
+    expect(writeFileAtomic).not.toHaveBeenCalled()
+
+    ;(readFile as Mock).mockRejectedValueOnce(new Error("ENOENT: no such file"))
+    await useOutlineChatStore.getState().loadFromDisk()
+    expect(useOutlineChatStore.getState().loadError).toBeNull()
+    expect(useOutlineChatStore.getState().conversations).toEqual([])
+    await useOutlineChatStore.getState().saveToDisk()
+    expect(writeFileAtomic).toHaveBeenCalledTimes(1)
+  })
+
+  it("切换项目时重置 conversations 与 activeConversationId，避免跨项目串写 (DEF-W2-045)", async () => {
+    ;(readFile as Mock).mockResolvedValueOnce(
+      JSON.stringify({
+        conversations: [{ id: "c-proj-a", title: "项目A", createdAt: 1, messages: [] }],
+        activeConversationId: "c-proj-a",
+      }),
+    )
+    await useOutlineChatStore.getState().loadFromDisk()
+    expect(useOutlineChatStore.getState().conversations).toHaveLength(1)
+    expect(useOutlineChatStore.getState().loadedProjectPath).toBe("E:/Novel")
+
+    // 切到项目 B 且尚未重新加载前调用 saveToDisk 不得把项目 A 对话写入项目 B
+    mockWiki.project = { path: "E:/NovelB" }
+    await useOutlineChatStore.getState().saveToDisk()
+    expect(writeFileAtomic).not.toHaveBeenCalled()
+
+    // 重新 loadFromDisk：即便项目 B 文件缺失，也会清空项目 A 状态
+    ;(readFile as Mock).mockRejectedValueOnce(new Error("ENOENT"))
+    await useOutlineChatStore.getState().loadFromDisk()
+    const s = useOutlineChatStore.getState()
+    expect(s.loadedProjectPath).toBe("E:/NovelB")
+    expect(s.conversations).toEqual([])
+    expect(s.activeConversationId).toBeNull()
+    expect(s.loadError).toBeNull()
   })
 })
 
@@ -323,15 +365,17 @@ describe("outline chat store — 磁盘保存", () => {
     expect(writeFileAtomic).not.toHaveBeenCalled()
   })
 
-  it("createDirectory 失败时错误被吞掉（内存状态保留）", async () => {
+  it("createDirectory 失败时记录并暴露 saveError（内存状态保留）(DEF-W2-045)", async () => {
     ;(createDirectory as Mock).mockRejectedValue(new Error("EACCES"))
     await expect(useOutlineChatStore.getState().saveToDisk()).resolves.toBeUndefined()
     expect(writeFileAtomic).not.toHaveBeenCalled()
+    expect(useOutlineChatStore.getState().saveError).toBe("EACCES")
   })
 
-  it("writeFileAtomic 失败时错误被吞掉", async () => {
+  it("writeFileAtomic 失败时记录并暴露 saveError (DEF-W2-045)", async () => {
     ;(writeFileAtomic as Mock).mockRejectedValue(new Error("ENOSPC"))
     await expect(useOutlineChatStore.getState().saveToDisk()).resolves.toBeUndefined()
+    expect(useOutlineChatStore.getState().saveError).toBe("ENOSPC")
   })
 
   it("saveToDisk 写出完整 conversations + activeConversationId", async () => {

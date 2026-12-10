@@ -10,6 +10,7 @@
  */
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import type { BookStyleProfile } from "./book-analysis/types"
 import { withProjectLock } from "./novel-locks"
 
@@ -121,6 +122,40 @@ function requireWritingStyleProjectPath(projectPath: string, action: string): st
   return trimmed
 }
 
+async function loadWritingStyleStoreForWrite(trimmedProjectPath: string): Promise<WritingStyleStore> {
+  let raw: string
+  try {
+    raw = await readFile(storePath(trimmedProjectPath))
+  } catch (err) {
+    if (isFileNotFoundError(err)) {
+      return { version: 1, enabledStyleId: null, styles: [] }
+    }
+    throw err
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    throw new Error(`文风预设存储 JSON 损坏，拒绝覆写：${toErrorMessage(err)}`)
+  }
+  if (!isPlainRecord(parsed)) {
+    throw new Error("文风预设存储根节点无效，拒绝覆写")
+  }
+  if (parsed.styles !== undefined && !Array.isArray(parsed.styles)) {
+    throw new Error("文风预设存储 styles 字段无效，拒绝覆写")
+  }
+  const styles = Array.isArray(parsed.styles)
+    ? parsed.styles
+        .map(sanitizeWritingStylePreset)
+        .filter((item): item is WritingStylePreset => item !== null)
+    : []
+  return {
+    version: 1,
+    enabledStyleId: typeof parsed.enabledStyleId === "string" ? parsed.enabledStyleId : null,
+    styles,
+  }
+}
+
 export async function loadWritingStyleStore(projectPath: string): Promise<WritingStyleStore> {
   const trimmedProjectPath = projectPath.trim()
   if (!trimmedProjectPath) {
@@ -142,7 +177,10 @@ export async function loadWritingStyleStore(projectPath: string): Promise<Writin
       enabledStyleId: typeof parsed.enabledStyleId === "string" ? parsed.enabledStyleId : null,
       styles,
     }
-  } catch {
+  } catch (err) {
+    if (!isFileNotFoundError(err)) {
+      logger.warn("writing-style-store", "failed to load writing style store", { error: toErrorMessage(err) })
+    }
     return { version: 1, enabledStyleId: null, styles: [] }
   }
 }
@@ -240,7 +278,7 @@ export async function upsertWritingStylePreset(
 ): Promise<WritingStylePreset> {
   const trimmedProjectPath = requireWritingStyleProjectPath(projectPath, "更新文风预设")
   return withProjectLock(`writing-style:${trimmedProjectPath}`, async () => {
-    const store = await loadWritingStyleStore(trimmedProjectPath)
+    const store = await loadWritingStyleStoreForWrite(trimmedProjectPath)
     const now = Date.now()
     const existingIndex = store.styles.findIndex((s) => s.sourceBook === input.sourceBook)
     let preset: WritingStylePreset
@@ -276,7 +314,7 @@ export async function createWritingStylePreset(
     throw new Error("风格预设名称不能为空")
   }
   return withProjectLock(`writing-style:${trimmedProjectPath}`, async () => {
-    const store = await loadWritingStyleStore(trimmedProjectPath)
+    const store = await loadWritingStyleStoreForWrite(trimmedProjectPath)
     const now = Date.now()
     const preset: WritingStylePreset = {
       id: nextPresetId(now),
@@ -302,7 +340,7 @@ export async function updateWritingStylePreset(
 ): Promise<WritingStylePreset> {
   const trimmedProjectPath = requireWritingStyleProjectPath(projectPath, "更新文风预设")
   return withProjectLock(`writing-style:${trimmedProjectPath}`, async () => {
-    const store = await loadWritingStyleStore(trimmedProjectPath)
+    const store = await loadWritingStyleStoreForWrite(trimmedProjectPath)
     const index = store.styles.findIndex((s) => s.id === id)
     if (index < 0) {
       throw new Error(`未找到风格预设：${id}`)
@@ -338,7 +376,7 @@ export async function duplicateWritingStylePreset(
 ): Promise<WritingStylePreset> {
   const trimmedProjectPath = requireWritingStyleProjectPath(projectPath, "复制文风预设")
   return withProjectLock(`writing-style:${trimmedProjectPath}`, async () => {
-    const store = await loadWritingStyleStore(trimmedProjectPath)
+    const store = await loadWritingStyleStoreForWrite(trimmedProjectPath)
     const source = store.styles.find((s) => s.id === id)
     if (!source) {
       throw new Error(`未找到风格预设：${id}`)
@@ -368,7 +406,7 @@ export async function deleteWritingStylePreset(
 ): Promise<WritingStyleStore> {
   const trimmedProjectPath = requireWritingStyleProjectPath(projectPath, "删除文风预设")
   return withProjectLock(`writing-style:${trimmedProjectPath}`, async () => {
-    const store = await loadWritingStyleStore(trimmedProjectPath)
+    const store = await loadWritingStyleStoreForWrite(trimmedProjectPath)
     const remaining = store.styles.filter((s) => s.id !== id)
     const nextEnabledId = store.enabledStyleId === id ? null : store.enabledStyleId
     if (remaining.length === store.styles.length && nextEnabledId === store.enabledStyleId) {
@@ -387,7 +425,7 @@ export async function deleteWritingStylePreset(
 export async function setEnabledWritingStyle(projectPath: string, styleId: string | null): Promise<WritingStyleStore> {
   const trimmedProjectPath = requireWritingStyleProjectPath(projectPath, "切换启用文风预设")
   return withProjectLock(`writing-style:${trimmedProjectPath}`, async () => {
-    const store = await loadWritingStyleStore(trimmedProjectPath)
+    const store = await loadWritingStyleStoreForWrite(trimmedProjectPath)
     const next: WritingStyleStore = {
       ...store,
       enabledStyleId: styleId && store.styles.some((s) => s.id === styleId) ? styleId : null,

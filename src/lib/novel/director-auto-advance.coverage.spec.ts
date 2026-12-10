@@ -136,15 +136,15 @@ describe("director-auto-advance (Wave 30 branch coverage)", () => {
       coreConflict: "",
     })
 
-    // 3) loadDirectorPersisted 抛错且 ideaInput 有效 -> 使用传入值
-    mocks.loadDirectorPersisted.mockRejectedValueOnce(new Error("enoent"))
+    // 3) DEF-W2-016: loadDirectorPersisted 抛错（损坏/I/O）时 fail-closed 透传，绝不覆盖磁盘状态
+    mocks.loadDirectorPersisted.mockRejectedValueOnce(new Error("EACCES: denied"))
     const fullIdea: DirectorIdeaInput = {
       title: "新书名",
       genre: "奇幻",
       coreConflict: "新冲突",
     }
-    await persistDirectorState("/proj", state, fullIdea)
-    expect(mocks.saveDirectorPersisted.mock.calls[2]?.[1].ideaInput).toEqual(fullIdea)
+    await expect(persistDirectorState("/proj", state, fullIdea)).rejects.toThrow(/EACCES/)
+    expect(mocks.saveDirectorPersisted).toHaveBeenCalledTimes(2)
   })
 
   it("advanceDirectorAutomatically(world) 覆盖 effectiveIdea -> storedIdea -> 空串 三级回退", async () => {

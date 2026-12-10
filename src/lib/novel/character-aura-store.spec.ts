@@ -341,4 +341,25 @@ describe("loadExistingResearchFiles", () => {
     expect(Object.keys(files)).toEqual(["01-writings.md"])
     expect(files["01-writings.md"]).toBe("# a")
   })
+
+  it("DEF-W2-020: 非 ENOENT 读错误时不跳过，防止 syncStoredCustomAuraFiles 覆写已有研究文档", async () => {
+    fsMocks.readFile.mockRejectedValue(new Error("EACCES: permission denied"))
+    await expect(loadExistingResearchFiles("/P/skill")).rejects.toThrow("EACCES")
+    await expect(syncStoredCustomAuraFiles(customAura("custom-1"))).rejects.toThrow("EACCES")
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
+
+  it("DEF-W2-020: 存储文件损坏或非 ENOENT 读取失败时 RMW 写入 fail-closed 且不覆写", async () => {
+    fsMocks.readFile.mockRejectedValueOnce(new Error("EACCES: locked"))
+    await expect(createCustomCharacterAura("/P", auraInput())).rejects.toThrow("EACCES")
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    fsMocks.readFile.mockResolvedValueOnce("{corrupt")
+    await expect(deleteCustomCharacterAura("/P", "custom-1")).rejects.toThrow(/JSON 损坏/)
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    fsMocks.readFile.mockResolvedValueOnce(JSON.stringify({ customAuras: "bad", bindings: [] }))
+    await expect(unbindCharacterAura("/P", "林动")).rejects.toThrow(/customAuras 字段损坏/)
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
 })

@@ -24,7 +24,7 @@
  */
 
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
-import { toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, toErrorMessage } from "@/lib/utils"
 import { OUTLINE_MODEL_SCHEMA_VERSION, validateOutlineModel, type OutlineModel } from "./outline-model"
 
 /** 侧车文件名（`.novel/outline-model.json`）。 */
@@ -55,9 +55,12 @@ function createFsDeps(): Required<OutlineModelStoreDeps> {
     readText: async (path) => {
       try {
         return await readFile(path)
-      } catch {
-        // 文件缺失 / 不可读统一按「没有侧车」处理；损坏由 JSON 解析分支显式报错。
-        return null
+      } catch (err) {
+        if (isFileNotFoundError(err)) {
+          // 仅文件缺失按「没有侧车」处理；非 ENOENT IO 错误必须显式传播，禁止伪装无侧车。
+          return null
+        }
+        throw err
       }
     },
     writeText: async (path, text) => {

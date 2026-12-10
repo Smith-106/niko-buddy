@@ -1,5 +1,5 @@
-import { createAtomicJsonStore } from "./projection-store"
-import { toErrorMessage } from "@/lib/utils"
+import { createAtomicJsonStore, isDefaultMissingFileError } from "./projection-store"
+import { logger, toErrorMessage } from "@/lib/utils"
 // 注：CompletionChecklistInput 定义在本文件（无须 import）；
 // foreshadowing-tracker / subplot-board / story-thread-arcs / chapter-ingest
 // 仅 collectCompletionChecklistInput（IO 层）使用，全部经函数内动态 import
@@ -183,7 +183,7 @@ export function updateCompass(
 // 完结判定清单（complete_book / 宣告收官卷前逐项核对）
 // ============================================================================
 
-/** 完结清单 6 条目的 id（固定顺序，与 ainovel 原文一致）。 */
+/** 完结清单 6 条目的 id（固定顺序，与 ainovel 原文一致）；另含真源读取失败的 fail-closed 阻断项。 */
 export type CompletionChecklistItemId =
   | "scale_anchor"
   | "ending_achieved"
@@ -191,6 +191,7 @@ export type CompletionChecklistItemId =
   | "foreshadowing_zero"
   | "character_fates"
   | "user_expectation"
+  | "source_integrity"
 
 export const COMPLETION_CHECKLIST_IDS: readonly CompletionChecklistItemId[] = [
   "scale_anchor",
@@ -217,6 +218,8 @@ export interface CompletionChecklistInput {
   characterFatesClear: boolean
   /** 用户启动 prompt 的目标长度/结局姿态是否相符（无明确预期传 null=跳过）。 */
   userExpectationMet?: boolean | null
+  /** 采集完结清单真源（snapshots / foreshadowing-tracker / subplot-board）时遇到的非缺失读取/损坏错误（fail-closed 阻断完本）。 */
+  loadErrors?: string[]
 }
 
 export interface CompletionChecklistItem {
@@ -310,6 +313,15 @@ export function evaluateCompletionChecklist(
           : "与用户预期不符（证据项：核对目标长度/结局姿态）",
     },
   ]
+
+  if (input.loadErrors && input.loadErrors.length > 0) {
+    items.push({
+      id: "source_integrity",
+      passed: false,
+      blocking: true,
+      detail: `完结清单真源读取失败（fail-closed 阻断）：${input.loadErrors.join("；")}`,
+    })
+  }
 
   // 全过 = 2-6 条中 blocking 项全 passed（第 1 条证据项、第 6 条非 blocking 不计入）。
   const blockingItems = items.filter((i) => i.blocking)
@@ -432,24 +444,52 @@ export async function collectCompletionChecklistInput(
   const { loadForeshadowingTracker } = await import("./foreshadowing-tracker")
   const { loadSubplotBoard } = await import("./subplot-board")
   const { deriveAllThreadArcStates } = await import("./story-thread-arcs")
-  const snapshots = await listSnapshotsFn(projectPath).catch(() => [] as number[])
+  const loadErrors: string[] = []
+  let snapshots: number[] = []
+  try {
+    snapshots = await listSnapshotsFn(projectPath)
+  } catch (err) {
+    if (!isDefaultMissingFileError(err)) {
+      const detail = toErrorMessage(err)
+      logger.warn("StoryCompass", "collectCompletionChecklistInput listSnapshots failed", { projectPath, error: detail })
+      loadErrors.push(`snapshots 读取失败：${detail}`)
+    }
+  }
   const completedChapters = snapshots.filter((n) => n > 0).length
 
-  const fore = await loadForeshadowingTracker(projectPath).catch(() => null)
-  const activeForeshadowCount = fore
-    ? fore.items.filter((f) => f.status === "planted" || f.status === "advanced").length
-    : 0
+  let activeForeshadowCount = 0
+  try {
+    const fore = await loadForeshadowingTracker(projectPath)
+    activeForeshadowCount = fore
+      ? fore.items.filter((f) => f.status === "planted" || f.status === "advanced").length
+      : 0
+  } catch (err) {
+    if (!isDefaultMissingFileError(err)) {
+      const detail = toErrorMessage(err)
+      logger.warn("StoryCompass", "collectCompletionChecklistInput loadForeshadowingTracker failed", { projectPath, error: detail })
+      loadErrors.push(`foreshadowing-tracker 读取失败：${detail}`)
+    }
+  }
 
   let openThreads = options.openThreads
   if (openThreads === undefined) {
-    const board = await loadSubplotBoard(projectPath).catch(() => null)
-    if (board) {
-      const derived = deriveAllThreadArcStates(board.items, currentChapter)
-      const openTitles = derived
-        .filter((d) => d.arcState !== "Resolved" && d.arcState !== "Unresolved")
-        .map((d) => d.title)
-      openThreads = [...new Set(openTitles)]
-    } else {
+    try {
+      const board = await loadSubplotBoard(projectPath)
+      if (board) {
+        const derived = deriveAllThreadArcStates(board.items, currentChapter)
+        const openTitles = derived
+          .filter((d) => d.arcState !== "Resolved" && d.arcState !== "Unresolved")
+          .map((d) => d.title)
+        openThreads = [...new Set(openTitles)]
+      } else {
+        openThreads = []
+      }
+    } catch (err) {
+      if (!isDefaultMissingFileError(err)) {
+        const detail = toErrorMessage(err)
+        logger.warn("StoryCompass", "collectCompletionChecklistInput loadSubplotBoard failed", { projectPath, error: detail })
+        loadErrors.push(`subplot-board 读取失败：${detail}`)
+      }
       openThreads = []
     }
   }
@@ -462,5 +502,6 @@ export async function collectCompletionChecklistInput(
     activeForeshadowCount,
     characterFatesClear: options.characterFatesClear ?? false,
     userExpectationMet: options.userExpectationMet ?? null,
+    ...(loadErrors.length > 0 ? { loadErrors } : {}),
   }
 }

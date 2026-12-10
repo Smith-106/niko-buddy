@@ -894,14 +894,13 @@ describe("novel-session-status", () => {
     expect(saved.anti_ai_mode).toBe("warn")
   })
 
-  it("ST-1: updateNovelSessionStatus 对缺失/损坏真源传 null 且跳过写盘；返回 null", async () => {
+  it("ST-1 / DEF-W2-002: updateNovelSessionStatus 缺失传 null 跳过写盘，损坏真源 fail-closed 抛错且不覆写", async () => {
     const missing = await updateNovelSessionStatus(projectPath, (current) => current)
     expect(missing).toBeNull()
     expect(fsState.fileMap.has(statusPath)).toBe(false)
 
     fsState.fileMap.set(statusPath, "{not-json")
-    const corrupt = await updateNovelSessionStatus(projectPath, (current) => current)
-    expect(corrupt).toBeNull()
+    await expect(updateNovelSessionStatus(projectPath, (current) => current)).rejects.toThrow(/拒绝在损坏或不可读的 status\.json/)
     expect(fsState.fileMap.get(statusPath)).toBe("{not-json")
   })
 

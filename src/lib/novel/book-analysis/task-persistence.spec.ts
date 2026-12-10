@@ -64,6 +64,17 @@ describe("loadTaskSummaries", () => {
     expect(out).toHaveLength(1)
     expect(out[0].id).toBe("t1")
   })
+
+  it("DEF-W2-053: rejects on non-ENOENT read error, corrupt JSON, or non-array root", async () => {
+    mocks.readFile.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    await expect(loadTaskSummaries("C:/p")).rejects.toThrow("EACCES")
+
+    mocks.readFile.mockResolvedValueOnce("{corrupt-json")
+    await expect(loadTaskSummaries("C:/p")).rejects.toThrow(/JSON 损坏/)
+
+    mocks.readFile.mockResolvedValueOnce(JSON.stringify({ not: "array" }))
+    await expect(loadTaskSummaries("C:/p")).rejects.toThrow(/不是数组/)
+  })
 })
 
 describe("attachTaskPersistence", () => {

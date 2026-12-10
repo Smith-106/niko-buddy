@@ -13,26 +13,58 @@
  */
 import { readFile, writeFileAtomic, fileExists } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { withProjectLock } from "@/lib/project-mutex"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 
 const FILE_NAME = ".niko-buddy/dedup-not-duplicates.json"
+
+function parseWhitelistArray(parsed: unknown): string[][] {
+  return (parsed as unknown[]).filter(
+    (g): g is string[] =>
+      Array.isArray(g) && g.every((s) => typeof s === "string"),
+  )
+}
+
+async function loadNotDuplicatesForWrite(projectPath: string): Promise<string[][]> {
+  const pp = normalizePath(projectPath)
+  const filePath = `${pp}/${FILE_NAME}`
+  let content: string
+  try {
+    content = await readFile(filePath)
+  } catch (err) {
+    if (isFileNotFoundError(err)) return []
+    throw err
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(content)
+  } catch (err) {
+    throw new Error(`dedup-not-duplicates.json 损坏，拒绝覆写：${toErrorMessage(err)}`)
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error("dedup-not-duplicates.json 根节点不是数组，拒绝覆写")
+  }
+  return parseWhitelistArray(parsed)
+}
 
 export async function loadNotDuplicates(projectPath: string): Promise<string[][]> {
   const pp = normalizePath(projectPath)
   const filePath = `${pp}/${FILE_NAME}`
   try {
     if (!(await fileExists(filePath))) return []
-  } catch {
+  } catch (err) {
+    logger.warn("dedup-storage", "fileExists failed when loading dedup whitelist", { error: toErrorMessage(err) })
     return []
   }
   try {
     const content = await readFile(filePath)
     const parsed = JSON.parse(content)
     if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (g): g is string[] =>
-        Array.isArray(g) && g.every((s) => typeof s === "string"),
-    )
-  } catch {
+    return parseWhitelistArray(parsed)
+  } catch (err) {
+    if (!isFileNotFoundError(err)) {
+      logger.warn("dedup-storage", "failed to load dedup whitelist", { error: toErrorMessage(err) })
+    }
     return []
   }
 }
@@ -54,13 +86,16 @@ export async function addNotDuplicate(
   slugs: string[],
 ): Promise<void> {
   if (slugs.length < 2) return
-  const list = await loadNotDuplicates(projectPath)
-  const normNew = canonicalKey(slugs)
-  for (const existing of list) {
-    if (canonicalKey(existing) === normNew) return // already there
-  }
-  list.push([...slugs].sort())
-  await saveNotDuplicates(projectPath, list)
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  await withProjectLock(`dedup-storage:${pp}`, async () => {
+    const list = await loadNotDuplicatesForWrite(projectPath)
+    const normNew = canonicalKey(slugs)
+    for (const existing of list) {
+      if (canonicalKey(existing) === normNew) return // already there
+    }
+    list.push([...slugs].sort())
+    await saveNotDuplicates(projectPath, list)
+  })
 }
 
 function canonicalKey(slugs: string[]): string {

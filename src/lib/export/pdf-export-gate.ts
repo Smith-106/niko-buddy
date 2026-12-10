@@ -26,6 +26,7 @@ import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { exportPdf, validateExportTarget, LINE_HEIGHT_RATIO, type PdfExportReport } from "./pdf-client"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { computeCheckpointDigest, isFinalChapter, withProjectLock } from "@/lib/novel/kernel"
+import { isDefaultMissingFileError } from "@/lib/novel/projection-store"
 import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -114,27 +115,61 @@ function isValidManuscriptExportEntry(value: unknown): value is ManuscriptExport
   )
 }
 
-async function readExportHistoryFile(projectPath: string): Promise<ExportHistoryFile> {
+async function readExportHistoryFile(
+  projectPath: string,
+  options?: { strict?: boolean },
+): Promise<ExportHistoryFile> {
+  const strict = options?.strict === true
+  let raw: string
   try {
-    const raw = await readFile(exportHistoryPath(projectPath))
-    const parsed = JSON.parse(raw) as Partial<ExportHistoryFile>
-    const entries = Array.isArray(parsed.entries)
-      ? parsed.entries.filter(
-          (e): e is PdfExportHistoryEntry =>
-            typeof e?.id === "string" && typeof e?.target === "string",
-        )
-      : []
-    const manuscriptExports = Array.isArray(parsed.manuscriptExports)
-      ? parsed.manuscriptExports.filter(isValidManuscriptExportEntry)
-      : undefined
-    return {
-      version: EXPORT_HISTORY_VERSION,
-      entries,
-      ...(manuscriptExports !== undefined ? { manuscriptExports } : {}),
-    }
+    raw = await readFile(exportHistoryPath(projectPath))
   } catch (err) {
-    logger.warn("PdfExportGate", "导出历史文件缺失或损坏，按空历史降级", { error: toErrorMessage(err) })
+    if (isDefaultMissingFileError(err)) {
+      return { version: EXPORT_HISTORY_VERSION, entries: [] }
+    }
+    if (strict) {
+      throw err
+    }
+    logger.warn("PdfExportGate", "读取导出历史文件失败，按空历史降级", { error: toErrorMessage(err) })
     return { version: EXPORT_HISTORY_VERSION, entries: [] }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    if (strict) {
+      throw new Error(`导出历史文件 JSON 损坏，拒绝覆写 .novel/${EXPORT_HISTORY_FILE}：${toErrorMessage(err)}`)
+    }
+    logger.warn("PdfExportGate", "导出历史文件 JSON 损坏，按空历史降级", { error: toErrorMessage(err) })
+    return { version: EXPORT_HISTORY_VERSION, entries: [] }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    if (strict) {
+      throw new Error(`导出历史文件结构无效（根节点不是对象），拒绝覆写 .novel/${EXPORT_HISTORY_FILE}`)
+    }
+    logger.warn("PdfExportGate", "导出历史文件结构无效，按空历史降级")
+    return { version: EXPORT_HISTORY_VERSION, entries: [] }
+  }
+  const rec = parsed as Partial<ExportHistoryFile>
+  if (strict && rec.entries !== undefined && !Array.isArray(rec.entries)) {
+    throw new Error(`导出历史文件 entries 字段无效，拒绝覆写 .novel/${EXPORT_HISTORY_FILE}`)
+  }
+  if (strict && rec.manuscriptExports !== undefined && !Array.isArray(rec.manuscriptExports)) {
+    throw new Error(`导出历史文件 manuscriptExports 字段无效，拒绝覆写 .novel/${EXPORT_HISTORY_FILE}`)
+  }
+  const entries = Array.isArray(rec.entries)
+    ? rec.entries.filter(
+        (e): e is PdfExportHistoryEntry =>
+          typeof e?.id === "string" && typeof e?.target === "string",
+      )
+    : []
+  const manuscriptExports = Array.isArray(rec.manuscriptExports)
+    ? rec.manuscriptExports.filter(isValidManuscriptExportEntry)
+    : undefined
+  return {
+    version: EXPORT_HISTORY_VERSION,
+    entries,
+    ...(manuscriptExports !== undefined ? { manuscriptExports } : {}),
   }
 }
 
@@ -170,7 +205,7 @@ export async function appendManuscriptExportHistory(
   entry: ManuscriptExportHistoryEntry,
 ): Promise<ManuscriptExportHistoryEntry[]> {
   return withProjectLock(exportHistoryLockKey(projectPath), async () => {
-    const file = await readExportHistoryFile(projectPath)
+    const file = await readExportHistoryFile(projectPath, { strict: true })
     const prev = file.manuscriptExports ?? []
     const nextList = [...prev.filter((e) => e.id !== entry.id), entry].slice(
       -MAX_MANUSCRIPT_EXPORT_HISTORY,
@@ -194,7 +229,7 @@ export async function markExportHistorySourceMissing(input: {
   chapterPath: string
 }): Promise<number> {
   return withProjectLock(exportHistoryLockKey(input.projectPath), async () => {
-    const file = await readExportHistoryFile(input.projectPath)
+    const file = await readExportHistoryFile(input.projectPath, { strict: true })
     if (file.entries.length === 0) return 0
     let marked = 0
     const nextEntries = file.entries.map((e) => {
@@ -287,8 +322,8 @@ export async function exportConfirmedChapterPdf(input: {
         ? Number(chapterNumberRaw)
         : null
 
-  // 门禁 6：幂等键命中则直接返回既有记录（同一内容同一目标无需重复渲染）。
-  const existing = await loadPdfExportHistory(input.projectPath)
+  // 门禁 6：幂等键命中则直接返回既有记录（同一内容同一目标无需重复渲染）；写前严格校验历史可读。
+  const existing = (await readExportHistoryFile(input.projectPath, { strict: true })).entries
   const id = `${input.target}::${contentDigest}`
   const hit = existing.find((e) => e.id === id)
   if (hit) {
@@ -345,7 +380,7 @@ export async function exportConfirmedChapterPdf(input: {
     exportedAt: new Date().toISOString(),
   }
   await withProjectLock(exportHistoryLockKey(input.projectPath), async () => {
-    const latest = await readExportHistoryFile(input.projectPath)
+    const latest = await readExportHistoryFile(input.projectPath, { strict: true })
     const entries = latest.entries.some((e) => e.id === entry.id)
       ? latest.entries
       : [...latest.entries, entry]

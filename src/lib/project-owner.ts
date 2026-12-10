@@ -19,6 +19,7 @@
  */
 
 import { readFile, writeFileAtomic } from "@/commands/fs"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 
 /** 本应用标识（owner.json 的 app 字段）。 */
 export const APP_OWNER_ID = "niko-buddy"
@@ -99,11 +100,20 @@ export async function claimProjectOwnership(
   const now = deps.now ? deps.now() : Date.now()
   const lockPath = `${projectPath}/${PROJECT_OWNER_FILE}`
   let existing: ProjectOwnerRecord | null = null
+  let raw: string | null = null
   try {
-    const raw = await deps.readFile(lockPath)
-    existing = parseOwnerRecord(raw)
-  } catch {
+    raw = await deps.readFile(lockPath)
+  } catch (err) {
+    if (!isFileNotFoundError(err)) {
+      throw new Error(`无法读取项目占用锁 ${lockPath}：${toErrorMessage(err)}`)
+    }
     // 无 owner.json → 首次打开
+  }
+  if (raw !== null) {
+    existing = parseOwnerRecord(raw)
+    if (!existing) {
+      throw new Error(`项目占用锁 ${lockPath} 内容损坏或格式非法，拒绝覆盖接管`)
+    }
   }
 
   if (existing) {
@@ -140,13 +150,15 @@ export async function releaseProjectOwnership(
   deps: OwnerDeps = defaultOwnerDeps(),
 ): Promise<void> {
   const lockPath = `${projectPath}/${PROJECT_OWNER_FILE}`
-  let existing: ProjectOwnerRecord | null = null
+  let raw: string
   try {
-    const raw = await deps.readFile(lockPath)
-    existing = parseOwnerRecord(raw)
-  } catch {
-    return // 无记录无需释放
+    raw = await deps.readFile(lockPath)
+  } catch (err) {
+    if (isFileNotFoundError(err)) return // 无记录无需释放
+    logger.warn("ProjectOwner", "releaseProjectOwnership read failed", { lockPath, error: toErrorMessage(err) })
+    throw err
   }
+  const existing = parseOwnerRecord(raw)
   if (!existing || existing.app !== APP_OWNER_ID) return
   await deps.writeFileAtomic(
     lockPath,

@@ -21,6 +21,7 @@ import { listSnapshots } from "./chapter-ingest"
 import { isDraftChapterFile } from "./chapter-utils"
 import { listChapterDrafts } from "./draft-manager"
 import { listEntityFiles } from "./entity-subdir-resolver"
+import { isDefaultMissingFileError } from "./projection-store"
 import type { ChapterDraft } from "./lifecycle-types"
 
 const DIRECTOR_STATE_FILE = "director-pipeline.json"
@@ -237,16 +238,37 @@ export function retryDirector(state: DirectorPipelineState): DirectorPipelineSta
   return retryDirectorPhase(state)
 }
 
-/** 从磁盘加载导演状态；不存在时返回全新管线。 */
+/** 从磁盘加载导演状态；仅文件缺失时返回全新管线，I/O 异常或内容损坏 fail-closed 向上抛出。 */
 export async function loadDirectorState(projectPath: string): Promise<DirectorPipelineState> {
   const path = directorStatePath(projectPath)
+  let raw: string
   try {
-    const raw = await readFile(path)
-    return JSON.parse(raw) as DirectorPipelineState
+    raw = await readFile(path)
   } catch (err) {
-    logger.warn("Director", `loadDirectorState failed; creating fresh pipeline: ${toErrorMessage(err)}`)
-    return createDirectorPipeline()
+    if (isDefaultMissingFileError(err)) {
+      logger.info("Director", `loadDirectorState missing file; creating fresh pipeline: ${toErrorMessage(err)}`)
+      return createDirectorPipeline()
+    }
+    logger.warn("Director", `loadDirectorState read failed: ${toErrorMessage(err)}`)
+    throw err
   }
+  if (!raw || !raw.trim()) return createDirectorPipeline()
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    throw new Error(`导演状态文件损坏（${path}）：${toErrorMessage(err)}`)
+  }
+  if (isDirectorStateValid(parsed)) return parsed
+  if (
+    parsed
+    && typeof parsed === "object"
+    && "state" in parsed
+    && isDirectorStateValid((parsed as { state?: unknown }).state)
+  ) {
+    return (parsed as { state: DirectorPipelineState }).state
+  }
+  throw new Error(`导演状态文件结构非法（${path}）`)
 }
 
 /** 序列化导演状态到 .novel/（调用方负责写盘，此处给出 JSON）。 */

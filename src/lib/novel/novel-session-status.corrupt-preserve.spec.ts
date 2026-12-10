@@ -37,6 +37,9 @@ const fsState = vi.hoisted(() => {
     writeFileAtomic: vi.fn<typeof import("@/commands/fs").writeFileAtomic>(async (path, content) => {
       fileMap.set(path, content)
     }),
+    writeFilesAtomic: vi.fn<typeof import("@/commands/fs").writeFilesAtomic>(async (files) => {
+      for (const [path, content] of files) fileMap.set(path, content)
+    }),
   }
 })
 
@@ -47,13 +50,20 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     createDirectory: fsState.createDirectory,
     readFile: fsState.readFile,
     writeFileAtomic: fsState.writeFileAtomic,
+    writeFilesAtomic: fsState.writeFilesAtomic,
   }
 })
 
 import {
+  blockDeepChapterSession,
+  completeDeepChapterSession,
   loadNovelSessionStatus,
   novelSessionStatusPath,
+  pauseDeepChapterSession,
+  persistDeepChapterCheckpoint,
+  rejectDeepChapterDraft,
   startDeepChapterSession,
+  updateNovelSessionStatus,
 } from "./novel-session-status"
 
 const projectPath = "E:\\Novel"
@@ -109,6 +119,9 @@ describe("CORR-A: loadNovelSessionStatus 损坏回读保全（corrupt-preserve�
     })
     fsState.writeFileAtomic.mockImplementation(async (path: string, content: string) => {
       fsState.fileMap.set(path, content)
+    })
+    fsState.writeFilesAtomic.mockImplementation(async (files: Array<[string, string]>) => {
+      for (const [path, content] of files) fsState.fileMap.set(path, content)
     })
   })
 
@@ -214,5 +227,55 @@ describe("CORR-A: loadNovelSessionStatus 损坏回读保全（corrupt-preserve�
     expect(fsState.fileMap.get(statusPath)).toBe(corruptRaw)
     expect(corruptSiblingPaths()).toHaveLength(0)
     expect(fsState.writeFileAtomic).toHaveBeenCalledTimes(1)
+  })
+
+  it("DEF-W2-002: 五大 RMW 写入口在 status.json 损坏或非 ENOENT 读错时一律 fail-closed，绝不覆盖原文件", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    const corruptRaw = "{corrupt-status"
+    const baseInput = {
+      projectPath,
+      conversationId: "conv-rmw",
+      userRequest: "写第 4 章",
+      chapterNumber: 4,
+      sessionId: "sess-rmw",
+    }
+    const invokeAll = () => [
+      () => updateNovelSessionStatus(projectPath, (cur) => cur ?? (validStatusObject() as never)),
+      () =>
+        persistDeepChapterCheckpoint({
+          ...baseInput,
+          checkpoint: { stage: "drafting", chapterNumber: 4 } as never,
+        }),
+      () =>
+        completeDeepChapterSession({
+          ...baseInput,
+          finalContent: "第四章正文",
+        }),
+      () => pauseDeepChapterSession({ ...baseInput, pauseReason: "user_pause" }),
+      () => blockDeepChapterSession({ ...baseInput, pauseReason: "gate_blocked" }),
+      () => rejectDeepChapterDraft(baseInput),
+    ]
+
+    // 1. JSON 损坏 → 拒绝写入 status.json，原坏字节原样保留
+    for (const run of invokeAll()) {
+      fsState.fileMap.clear()
+      fsState.fileMap.set(statusPath, corruptRaw)
+      fsState.writeFilesAtomic.mockClear()
+      await expect(run()).rejects.toThrow(/拒绝在损坏或不可读的 status\.json 上执行/)
+      expect(fsState.fileMap.get(statusPath)).toBe(corruptRaw)
+      expect(fsState.writeFilesAtomic).not.toHaveBeenCalled()
+    }
+
+    // 2. 非 ENOENT 读错误（EACCES）→ 透传抛错，不触碰磁盘
+    for (const run of invokeAll()) {
+      fsState.fileMap.clear()
+      fsState.writeFileAtomic.mockClear()
+      fsState.writeFilesAtomic.mockClear()
+      fsState.readFile.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+      await expect(run()).rejects.toThrow(/EACCES/)
+      expect(fsState.writeFileAtomic).not.toHaveBeenCalled()
+      expect(fsState.writeFilesAtomic).not.toHaveBeenCalled()
+    }
   })
 })

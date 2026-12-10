@@ -1055,22 +1055,28 @@ describe("53 P1-2 / B8: preWriteGateMode 真实配置读取（BLOCK 分支可达
 
 
 describe("W1 补强：canon revision 预热（getCanonRevision / warmCanonCacheFromRevision）", () => {
-  it("invoke 返回 max_revision → 透出；失败 → 0（新库/不可用）", async () => {
-    invokeMock.mockResolvedValue({ max_revision: 7 })
+  it("DEF-W2-046: invoke 返回 max_revision → 透出；IPC/LanceDB 失败 → 上抛而非伪装 0", async () => {
+    invokeMock.mockResolvedValueOnce({ max_revision: 7 })
     await expect(getCanonRevision("P")).resolves.toBe(7)
     expect(invokeMock).toHaveBeenCalledWith("canon_get_revision", { projectId: "P" })
-    invokeMock.mockRejectedValue(new Error("db down"))
-    await expect(getCanonRevision("P")).resolves.toBe(0)
+    invokeMock.mockRejectedValueOnce(new Error("db down"))
+    await expect(getCanonRevision("P")).rejects.toThrow("db down")
   })
 
-  it("warm：rev>0 回调预热；rev=0 不回调（零写入记录）", async () => {
-    invokeMock.mockResolvedValue({ max_revision: 5 })
+  it("DEF-W2-046: warm rev>0 回调预热；rev=0 或 IPC 失败不回调且不写入 0", async () => {
+    invokeMock.mockResolvedValueOnce({ max_revision: 5 })
     const cb = vi.fn()
     await warmCanonCacheFromRevision("P", cb)
     expect(cb).toHaveBeenCalledWith(5)
-    invokeMock.mockRejectedValue(new Error("db down"))
+
+    invokeMock.mockResolvedValueOnce({ max_revision: 0 })
+    const cbZero = vi.fn()
+    await warmCanonCacheFromRevision("P", cbZero)
+    expect(cbZero).not.toHaveBeenCalled()
+
+    invokeMock.mockRejectedValueOnce(new Error("db down"))
     const cb2 = vi.fn()
-    await warmCanonCacheFromRevision("P", cb2)
+    await expect(warmCanonCacheFromRevision("P", cb2)).resolves.toBeUndefined()
     expect(cb2).not.toHaveBeenCalled()
   })
 })

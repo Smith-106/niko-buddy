@@ -19,8 +19,12 @@ vi.mock("@/lib/novel/tools", async (importOriginal) => ({
 
 vi.mock("@/lib/novel/context", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/novel/context")>()),
-  loadSegmentSummaries: defaultDepMocks.loadSegmentSummaries,
   saveSegmentSummariesChecked: defaultDepMocks.saveSegmentSummariesChecked,
+}))
+
+vi.mock("@/lib/novel/segment-summary", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/novel/segment-summary")>()),
+  loadSegmentSummariesStrict: defaultDepMocks.loadSegmentSummaries,
 }))
 
 vi.mock("@/lib/novel/control-plane", async (importOriginal) => ({

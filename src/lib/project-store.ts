@@ -17,7 +17,7 @@ import {
 import { normalizeSourceWatchConfig } from "@/lib/source-watch-config"
 import { normalizeMcpConfig, type McpConfig } from "@/lib/mcp/config"
 import { normalizePath } from "@/lib/path-utils"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 // Leaf import on purpose: this module is loaded through a deferred
 // `await import("@/lib/project-store")` from UI; routing it through domain
@@ -372,18 +372,33 @@ export async function saveSourceWatchConfig(config: SourceWatchConfig, projectId
   }
 }
 
-export async function loadSourceWatchConfig(projectId?: string, projectPath?: string): Promise<SourceWatchConfig> {
-  if (projectPath) {
-    try {
-      const filePath = sourceWatchConfigFilePath(projectPath)
-      if (await fileExists(filePath)) {
-        const raw = await readFile(filePath)
-        const config = JSON.parse(raw)
-        return normalizeSourceWatchConfig(config)
-      }
-    } catch (err) {
-      logger.warn("ProjectStore", "loadSourceWatchConfig file read failed, falling back to store", { error: toErrorMessage(err) })
+async function readProjectConfigFile(
+  filePath: string,
+  logLabel: string,
+): Promise<{ found: true; parsed: unknown } | { found: false; existedOnDisk: boolean }> {
+  let existedOnDisk = false
+  try {
+    if (await fileExists(filePath)) {
+      existedOnDisk = true
+      const raw = await readFile(filePath)
+      return { found: true, parsed: JSON.parse(raw) }
     }
+    return { found: false, existedOnDisk: false }
+  } catch (err) {
+    existedOnDisk = !isFileNotFoundError(err)
+    logger.warn("ProjectStore", `${logLabel} file read failed, falling back to store`, { error: toErrorMessage(err) })
+    return { found: false, existedOnDisk }
+  }
+}
+
+export async function loadSourceWatchConfig(projectId?: string, projectPath?: string): Promise<SourceWatchConfig> {
+  let existedOnDisk = false
+  if (projectPath) {
+    const disk = await readProjectConfigFile(sourceWatchConfigFilePath(projectPath), "loadSourceWatchConfig")
+    if (disk.found) {
+      return normalizeSourceWatchConfig(disk.parsed as Partial<SourceWatchConfig>)
+    }
+    existedOnDisk = disk.existedOnDisk
   }
   const store = await getStore()
   const settings = await store.get<Record<string, SourceWatchConfig>>(SOURCE_WATCH_CONFIG_KEY)
@@ -398,9 +413,9 @@ export async function loadSourceWatchConfig(projectId?: string, projectPath?: st
     const legacyEnabled = await loadProjectFileSyncEnabled(projectId)
     config = normalizeSourceWatchConfig({ enabled: legacyEnabled })
   }
-  if (config && projectPath) {
+  if (config && projectPath && !existedOnDisk) {
     try {
-      await writeFile(sourceWatchConfigFilePath(projectPath), JSON.stringify(config, null, 2))
+      await writeFileAtomic(sourceWatchConfigFilePath(projectPath), JSON.stringify(config, null, 2))
     } catch (err) {
       logger.warn("ProjectStore", "loadSourceWatchConfig migration write failed", { error: toErrorMessage(err) })
     }
@@ -498,17 +513,16 @@ export async function loadRevisionFeedbackWindowConfig(
   projectId?: string,
   projectPath?: string,
 ): Promise<RevisionFeedbackWindowConfig> {
+  let existedOnDisk = false
   if (projectPath) {
-    try {
-      const filePath = revisionFeedbackConfigFilePath(projectPath)
-      if (await fileExists(filePath)) {
-        const raw = await readFile(filePath)
-        const config = JSON.parse(raw)
-        return normalizeRevisionFeedbackWindowConfig(config)
-      }
-    } catch (err) {
-      logger.warn("ProjectStore", "loadRevisionFeedbackWindowConfig file read failed, falling back to store", { error: toErrorMessage(err) })
+    const disk = await readProjectConfigFile(
+      revisionFeedbackConfigFilePath(projectPath),
+      "loadRevisionFeedbackWindowConfig",
+    )
+    if (disk.found) {
+      return normalizeRevisionFeedbackWindowConfig(disk.parsed as Partial<RevisionFeedbackWindowConfig>)
     }
+    existedOnDisk = disk.existedOnDisk
   }
   const store = await getStore()
   let config: RevisionFeedbackWindowConfig | null = null
@@ -522,9 +536,9 @@ export async function loadRevisionFeedbackWindowConfig(
     const globalConfig = await store.get<RevisionFeedbackWindowConfig>(REVISION_FEEDBACK_WINDOW_CONFIG_KEY)
     config = normalizeRevisionFeedbackWindowConfig(globalConfig)
   }
-  if (config && projectPath) {
+  if (config && projectPath && !existedOnDisk) {
     try {
-      await writeFile(revisionFeedbackConfigFilePath(projectPath), JSON.stringify(config, null, 2))
+      await writeFileAtomic(revisionFeedbackConfigFilePath(projectPath), JSON.stringify(config, null, 2))
     } catch (err) {
       logger.warn("ProjectStore", "loadRevisionFeedbackWindowConfig migration write failed", { error: toErrorMessage(err) })
     }
@@ -581,17 +595,15 @@ export async function saveNovelConfig(
 }
 
 export async function loadNovelConfig(projectId?: string, projectPath?: string): Promise<NovelConfig | null> {
+  let existedOnDisk = false
   if (projectPath) {
-    try {
-      const filePath = novelConfigFilePath(projectPath)
-      if (await fileExists(filePath)) {
-        const raw = await readFile(filePath)
-        const config = JSON.parse(raw)
-        return normalizeNovelConfig(config, `项目文件 ${filePath}`, projectPath)
-      }
-    } catch (err) {
-      logger.warn("ProjectStore", "loadNovelConfig file read failed, falling back to store", { error: toErrorMessage(err) })
+    const filePath = novelConfigFilePath(projectPath)
+    const disk = await readProjectConfigFile(filePath, "loadNovelConfig")
+    if (disk.found) {
+      // GOV-OBS-05: 置于读盘 try/catch 之外，禁用安全不变量必须 fail-loud 向上抛出。
+      return normalizeNovelConfig(disk.parsed as Partial<NovelConfig>, `项目文件 ${filePath}`, projectPath)
     }
+    existedOnDisk = disk.existedOnDisk
   }
   const store = await getStore()
   let config: NovelConfig | null = null
@@ -608,9 +620,9 @@ export async function loadNovelConfig(projectId?: string, projectPath?: string):
       projectPath,
     )
   }
-  if (config && projectPath) {
+  if (config && projectPath && !existedOnDisk) {
     try {
-      await writeFile(novelConfigFilePath(projectPath), JSON.stringify(config, null, 2))
+      await writeFileAtomic(novelConfigFilePath(projectPath), JSON.stringify(config, null, 2))
     } catch (err) {
       logger.warn("ProjectStore", "loadNovelConfig migration write failed", { error: toErrorMessage(err) })
     }
@@ -741,11 +753,13 @@ export async function saveRerankConfig(config: RerankConfig, projectId?: string,
 
 export async function loadRerankConfig(projectId?: string, projectPath?: string): Promise<RerankConfig | null> {
   const store = await getStore()
+  let existedOnDisk = false
 
   if (projectPath) {
     try {
       const filePath = rerankConfigFilePath(projectPath)
       if (await fileExists(filePath)) {
+        existedOnDisk = true
         const raw = await readFile(filePath)
         const parsed = JSON.parse(raw) as Record<string, unknown>
         const hasLegacySecretKey = Object.keys(parsed).some((k) => /api[_-]?key/i.test(k))
@@ -773,6 +787,7 @@ export async function loadRerankConfig(projectId?: string, projectPath?: string)
         })
       }
     } catch (err) {
+      existedOnDisk = !isFileNotFoundError(err)
       logger.warn("ProjectStore", "loadRerankConfig file read failed, falling back to store", { error: toErrorMessage(err) })
     }
   }
@@ -794,7 +809,7 @@ export async function loadRerankConfig(projectId?: string, projectPath?: string)
   if (!config) {
     config = normalizeRerankConfig(await resolveApiKeysInObject(await store.get<RerankConfig>(RERANK_CONFIG_KEY)))
   }
-  if (config && projectPath) {
+  if (config && projectPath && !existedOnDisk) {
     try {
       await writeRerankNonSecretFile(projectPath, config)
     } catch (err) {

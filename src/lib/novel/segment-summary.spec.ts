@@ -14,6 +14,7 @@ import {
   getLatestSegmentSummaryText,
   groupChapterNumbersBySegment,
   loadSegmentSummaries,
+  loadSegmentSummariesStrict,
   saveSegmentSummaries,
   saveSegmentSummariesChecked,
   segmentIndexForChapter,
@@ -184,6 +185,19 @@ describe("持久层", () => {
     fsMocks.readFile.mockResolvedValueOnce("{}")
     await loadSegmentSummaries("/proj")
     expect(fsMocks.readFile).toHaveBeenCalledWith(segmentSummariesFilePath("/proj"))
+  })
+
+  it("DEF-W2-071: loadSegmentSummariesStrict 仅 ENOENT/空文件返回 {}，非 ENOENT/损坏 JSON/非对象抛错", async () => {
+    fsMocks.readFile.mockRejectedValueOnce(Object.assign(new Error("ENOENT"), { code: "ENOENT" }))
+    await expect(loadSegmentSummariesStrict("/proj")).resolves.toEqual({})
+    fsMocks.readFile.mockResolvedValueOnce("   ")
+    await expect(loadSegmentSummariesStrict("/proj")).resolves.toEqual({})
+    fsMocks.readFile.mockRejectedValueOnce(new Error("EACCES: denied"))
+    await expect(loadSegmentSummariesStrict("/proj")).rejects.toThrow(/EACCES/)
+    fsMocks.readFile.mockResolvedValueOnce("{broken")
+    await expect(loadSegmentSummariesStrict("/proj")).rejects.toThrow(/段摘要文件损坏/)
+    fsMocks.readFile.mockResolvedValueOnce("[1,2]")
+    await expect(loadSegmentSummariesStrict("/proj")).rejects.toThrow(/段摘要文件格式非法/)
   })
 
   it("save：建目录 + 原子写 JSON；失败吞掉不抛", async () => {

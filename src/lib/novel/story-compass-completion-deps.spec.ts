@@ -27,7 +27,7 @@ vi.mock("./subplot-board", async (importOriginal) => {
   return { ...actual, loadSubplotBoard: loaderMocks.loadSubplotBoard }
 })
 
-import { collectCompletionChecklistInput } from "./story-compass"
+import { collectCompletionChecklistInput, evaluateCompletionChecklist } from "./story-compass"
 
 const SNAPSHOT_DEPS = () => ({ listSnapshots: async () => [1, 2, 3, -101] })
 
@@ -45,6 +45,15 @@ describe("collectCompletionChecklistInput 真源 loader 抛错降级（§GAP-89-
     expect(input.completedChapters).toBe(3)
     expect(input.activeForeshadowCount).toBe(0)
     expect(input.openThreads).toEqual([])
+    // DEF-W2-015: 非 ENOENT 失败必须记录 loadErrors 并让完结清单 fail-closed 阻断
+    expect(input.loadErrors).toHaveLength(2)
+    const evaluated = evaluateCompletionChecklist({
+      ...input,
+      endingAnswered: true,
+      characterFatesClear: true,
+    })
+    expect(evaluated.allPassed).toBe(false)
+    expect(evaluated.items.some((i) => i.id === "source_integrity" && i.blocking && !i.passed)).toBe(true)
     // 语义项保持调用方缺省，不因降级被污染。
     expect(input.endingAnswered).toBe(false)
     expect(input.scaleRange).toBeNull()

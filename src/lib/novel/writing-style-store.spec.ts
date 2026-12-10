@@ -5,6 +5,7 @@ const mem = new Map<string, string>()
 
 const fsHooks = vi.hoisted(() => ({
   readDelayMs: 0,
+  readError: null as Error | null,
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => {
@@ -15,6 +16,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
         if (fsHooks.readDelayMs > 0) {
           await new Promise((resolve) => setTimeout(resolve, fsHooks.readDelayMs))
         }
+        if (fsHooks.readError) throw fsHooks.readError
         if (!mem.has(path)) throw new Error("ENOENT")
         return mem.get(path)!
       }),
@@ -519,5 +521,28 @@ describe("writing-style-store", () => {
     expect(mem.has(`${PROJECT}/.niko-buddy/writing-style.json`)).toBe(true)
     const loaded = await loadWritingStyleStore(`  ${PROJECT}  `)
     expect(loaded.styles.map((s) => s.id)).toEqual([p1.id, p2.id])
+  })
+
+  it("DEF-W2-020: fail-closed on corrupt JSON, invalid root, or non-ENOENT read error before RMW writes", async () => {
+    const filePath = `${PROJECT}/.niko-buddy/writing-style.json`
+    mem.set(filePath, "{corrupt-json")
+    await expect(
+      upsertWritingStylePreset(PROJECT, { name: "新文风", sourceBook: "书", profile: makeProfile() }),
+    ).rejects.toThrow(/JSON 损坏/)
+    expect(mem.get(filePath)).toBe("{corrupt-json")
+
+    mem.set(filePath, JSON.stringify(["not-an-object"]))
+    await expect(createWritingStylePreset(PROJECT, { name: "新文风" })).rejects.toThrow(/根节点无效/)
+    expect(mem.get(filePath)).toBe(JSON.stringify(["not-an-object"]))
+
+    const validContent = JSON.stringify({ version: 1, enabledStyleId: null, styles: [] })
+    mem.set(filePath, validContent)
+    fsHooks.readError = new Error("EACCES: permission denied")
+    try {
+      await expect(setEnabledWritingStyle(PROJECT, null)).rejects.toThrow("EACCES")
+    } finally {
+      fsHooks.readError = null
+    }
+    expect(mem.get(filePath)).toBe(validContent)
   })
 })

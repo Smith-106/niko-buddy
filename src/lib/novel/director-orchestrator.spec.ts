@@ -334,6 +334,12 @@ describe("director-orchestrator 收尾补齐（战役收尾轮）", () => {
     expect(loaded.currentPhase).toBe("world")
     // 可观测行为：复原的状态可继续推进（非全新管线）
     expect(loaded.statuses).toBeDefined()
+
+    // DEF-W2-016: 非 ENOENT 或损坏 JSON 必须 fail-closed 抛错
+    mockRead.mockRejectedValueOnce(new Error("EACCES: denied"))
+    await expect(loadDirectorState("/proj")).rejects.toThrow(/EACCES/)
+    mockRead.mockResolvedValueOnce("{corrupt")
+    await expect(loadDirectorState("/proj")).rejects.toThrow(/导演状态文件损坏/)
   })
 
   it("tryAdvanceDirectorFromProject 未传 blueprint 且磁盘加载失败 → catch 回退 null 继续推进", async () => {

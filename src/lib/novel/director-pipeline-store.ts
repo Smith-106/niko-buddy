@@ -52,18 +52,19 @@ function normalizeIdeaInput(raw: unknown): DirectorIdeaInput | null {
   }
 }
 
-/** 加载持久化文件（缺文件/结构损坏 → 新管线 + 空立意输入；兼容旧扁平 DirectorPipelineState 自动迁移）。 */
+/** 加载持久化文件（缺文件 → 新管线 + 空立意输入；结构损坏 fail-closed 抛错，兼容旧扁平 DirectorPipelineState 自动迁移）。 */
 export async function loadDirectorPersisted(projectPath: string): Promise<DirectorPersistedFile> {
   const raw = await directorStore.load(projectPath)
+  const filePath = directorStatePath(projectPath)
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return emptyFile()
+    throw new Error(`导演管线文件结构损坏（${filePath}）：根节点必须为对象`)
   }
   const candidate = raw as unknown as Record<string, unknown>
-  // P3（R-glm review）：合法 JSON 但缺 state 字段的文件会让面板抛 TypeError —
-  // 结构校验不过关则降级 emptyFile；若为旧版扁平 DirectorPipelineState，无损包装为新格式。
   if (isDirectorStateValid(candidate.state)) {
     const ideaInput = normalizeIdeaInput(candidate.ideaInput)
-    if (!ideaInput) return emptyFile()
+    if (!ideaInput) {
+      throw new Error(`导演管线文件结构损坏（${filePath}）：ideaInput 必须为对象`)
+    }
     return {
       fileVersion: 1,
       state: candidate.state,
@@ -78,7 +79,7 @@ export async function loadDirectorPersisted(projectPath: string): Promise<Direct
       ideaInput: maybeIdea ?? EMPTY_IDEA_INPUT,
     }
   }
-  return emptyFile()
+  throw new Error(`导演管线文件结构损坏（${filePath}）：缺少有效的 state`)
 }
 
 /** 原子落盘（.novel/director-pipeline.json）。 */

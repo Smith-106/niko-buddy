@@ -124,11 +124,31 @@ describe("project-owner（54 号设计隐患 1 防御）", () => {
     expect(claim.tookOver).toBe(true)
   })
 
-  it("畸形 owner.json → 视为无记录，正常接管", async () => {
-    deps = makeDeps({ readFile: async () => "not-json{{{" })
-    const claim = await claimProjectOwnership("P", deps)
-    expect(claim.ok).toBe(true)
-    expect(claim.conflict).toBe(false)
+  it("DEF-W2-005: 畸形 owner.json → fail-closed 抛错，绝不静默覆盖接管", async () => {
+    const writeSpy = vi.fn()
+    deps = {
+      readFile: async () => "not-json{{{",
+      writeFileAtomic: writeSpy,
+      now: () => 1_000_000_000,
+      randomToken: () => "inst-test",
+    }
+    await expect(claimProjectOwnership("P", deps)).rejects.toThrow(/损坏|格式非法/)
+    expect(writeSpy).not.toHaveBeenCalled()
+  })
+
+  it("DEF-W2-005: 非 ENOENT 读错误 → claim 与 release 均 fail-closed 抛错且不覆写", async () => {
+    const writeSpy = vi.fn()
+    deps = {
+      readFile: async () => {
+        throw new Error("EACCES: permission denied")
+      },
+      writeFileAtomic: writeSpy,
+      now: () => 1_000_000_000,
+      randomToken: () => "inst-test",
+    }
+    await expect(claimProjectOwnership("P", deps)).rejects.toThrow(/EACCES/)
+    await expect(releaseProjectOwnership("P", deps)).rejects.toThrow(/EACCES/)
+    expect(writeSpy).not.toHaveBeenCalled()
   })
 
   it("release: 仅释放本应用记录，异主记录绝不删改", async () => {

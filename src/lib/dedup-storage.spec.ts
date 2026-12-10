@@ -113,4 +113,19 @@ describe("addNotDuplicate", () => {
     await addNotDuplicate(PROJECT, ["c", "d"])
     expect(JSON.parse(fsMocks.files.get(FILE) ?? "[]")).toEqual([["a", "b"], ["c", "d"]])
   })
+
+  it("DEF-W2-020: refuses to overwrite whitelist on corrupt JSON, non-array root, or non-ENOENT read error", async () => {
+    fsMocks.files.set(FILE, "{corrupt")
+    await expect(addNotDuplicate(PROJECT, ["a", "b"])).rejects.toThrow(/损坏/)
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    fsMocks.files.set(FILE, JSON.stringify({ bad: true }))
+    await expect(addNotDuplicate(PROJECT, ["a", "b"])).rejects.toThrow(/不是数组/)
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    fsMocks.files.set(FILE, JSON.stringify([["a", "b"]]))
+    fsMocks.readFile.mockRejectedValueOnce(new Error("EACCES: locked"))
+    await expect(addNotDuplicate(PROJECT, ["c", "d"])).rejects.toThrow("EACCES")
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
 })

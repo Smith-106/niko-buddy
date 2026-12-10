@@ -75,6 +75,11 @@ describe("outline-model-store 缺省 fs deps（不注入 deps 时的接线与降
     expect(result.error).toBeUndefined()
   })
 
+  it("DEF-W2-020: 缺省 readText 遇到非 ENOENT 错误时显式抛错，不伪装无侧车", async () => {
+    fsMocks.readFile.mockRejectedValue(new Error("EACCES: permission denied"))
+    await expect(loadOutlineModel("C:/novel/")).rejects.toThrow("EACCES")
+  })
+
   it("缺省 readText：读到内容 → 正常解析出模型（与注入路径同结果）", async () => {
     const model = buildModel()
     fsMocks.readFile.mockResolvedValue(JSON.stringify(model, null, 2))

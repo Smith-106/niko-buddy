@@ -458,12 +458,11 @@ describe("data-manager", () => {
     expect(mocks.deleteFile).not.toHaveBeenCalled()
   })
 
-  it("restoreDomainFromTrash tolerates an unlistable batch entry", async () => {
+  it("DEF-W2-060: restoreDomainFromTrash propagates listDirectory errors instead of silently succeeding with 0 files", async () => {
     const domain = DATA_DOMAINS.find((d) => d.id === "caches")!
     mocks.fileExists.mockImplementation(async (p: string) => p === `${BASE}/.trash-bin/s1/caches`)
     mocks.listDirectory.mockRejectedValue(new Error("permission denied"))
-    await restoreDomainFromTrash(PP, domain, "s1")
-    // 列不出内容就什么都不动，回收站里的数据原样保留可重试
+    await expect(restoreDomainFromTrash(PP, domain, "s1")).rejects.toThrow("permission denied")
     expect(mocks.copyDirectory).not.toHaveBeenCalled()
     expect(mocks.copyFile).not.toHaveBeenCalled()
     expect(mocks.deleteFile).not.toHaveBeenCalled()

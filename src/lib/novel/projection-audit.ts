@@ -6,7 +6,8 @@
  */
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
+import { withProjectLock } from "./novel-locks"
 
 export type ProjectionBackendKind = "markdown" | "sqlite_canon" | "lancedb"
 
@@ -326,16 +327,21 @@ export async function persistProjectionAuditLog(
   projectPath: string,
   log: MultiWayProjectionAuditLog,
 ): Promise<void> {
-  const pp = normalizePath(projectPath)
-  const path = `${pp}/.novel/${AUDIT_LOG_FILENAME}`
-  let prev = ""
-  try {
-    prev = await readFile(path)
-  } catch {
-    prev = ""
-  }
-  await createDirectory(`${pp}/.novel`)
-  await writeFileAtomic(path, `${prev}${JSON.stringify(log)}\n`)
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  await withProjectLock(`projection-audit:${pp}`, async () => {
+    const path = `${pp}/.novel/${AUDIT_LOG_FILENAME}`
+    let prev = ""
+    try {
+      prev = await readFile(path)
+    } catch (err) {
+      if (!isFileNotFoundError(err)) {
+        throw err
+      }
+      prev = ""
+    }
+    await createDirectory(`${pp}/.novel`)
+    await writeFileAtomic(path, `${prev}${JSON.stringify(log)}\n`)
+  })
 }
 
 export async function loadProjectionAuditLogs(projectPath: string): Promise<MultiWayProjectionAuditLog[]> {
@@ -353,7 +359,10 @@ export async function loadProjectionAuditLogs(projectPath: string): Promise<Mult
       }
     }
     return out
-  } catch {
+  } catch (err) {
+    if (!isFileNotFoundError(err)) {
+      logger.warn("projection-audit", "failed to load projection audit logs", { error: toErrorMessage(err) })
+    }
     return []
   }
 }

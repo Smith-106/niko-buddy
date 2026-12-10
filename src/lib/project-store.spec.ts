@@ -480,6 +480,7 @@ describe("source watch config", () => {
     mocks.readFile.mockRejectedValue(new Error("no file"))
     mocks.fileExists.mockResolvedValue(false)
     mocks.writeFile.mockResolvedValue(undefined)
+    mocks.writeFileAtomic.mockResolvedValue(undefined)
   })
 
   it("saves to the store and to a per-project file", async () => {
@@ -509,15 +510,30 @@ describe("source watch config", () => {
     expect(config.maxFileSizeMb).toBe(50)
   })
 
-  it("falls through to the store when the file is unreadable", async () => {
+  it("falls through to the store when the file is absent and migrates atomically", async () => {
     mocks.readFile.mockRejectedValue(new Error("boom"))
     await mocks.store.set("sourceWatchConfig", {
       p1: { enabled: true, autoIngest: true, maxFileSizeMb: 20 },
     })
     const config = await loadSourceWatchConfig("p1", "C:/p")
     expect(config.enabled).toBe(true)
-    // migration write happened
-    expect(mocks.writeFile).toHaveBeenCalled()
+    // migration write happened via writeFileAtomic when file did not exist on disk
+    expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
+      "C:/p/.niko-buddy/source-watch-config.json",
+      expect.any(String),
+    )
+  })
+
+  it("DEF-W2-004: does NOT overwrite an existing source-watch file when read/parse fails", async () => {
+    mocks.fileExists.mockResolvedValue(true)
+    mocks.readFile.mockResolvedValue("{corrupt")
+    await mocks.store.set("sourceWatchConfig", {
+      p1: { enabled: true, autoIngest: true, maxFileSizeMb: 20 },
+    })
+    const config = await loadSourceWatchConfig("p1", "C:/p")
+    expect(config.enabled).toBe(true)
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(mocks.writeFile).not.toHaveBeenCalled()
   })
 
   it("falls back to the default entry and legacy file-sync flag", async () => {
@@ -583,6 +599,7 @@ describe("revision feedback window config", () => {
     mocks.readFile.mockRejectedValue(new Error("no file"))
     mocks.fileExists.mockResolvedValue(false)
     mocks.writeFile.mockResolvedValue(undefined)
+    mocks.writeFileAtomic.mockResolvedValue(undefined)
   })
 
   it("round-trips with project/global keys and file persistence", async () => {
@@ -619,8 +636,19 @@ describe("revision feedback window config", () => {
 
   it("tolerates failed file writes on save and migration", async () => {
     mocks.writeFile.mockRejectedValue(new Error("disk"))
+    mocks.writeFileAtomic.mockRejectedValue(new Error("disk"))
     await expect(saveRevisionFeedbackWindowConfig({} as never, "p1", "C:/p")).resolves.toBeUndefined()
     await expect(loadRevisionFeedbackWindowConfig("p1", "C:/p")).resolves.toBeTruthy()
+  })
+
+  it("DEF-W2-004: does NOT overwrite an existing revision-feedback file when read/parse fails", async () => {
+    mocks.fileExists.mockResolvedValue(true)
+    mocks.readFile.mockRejectedValue(new Error("EACCES: denied"))
+    await mocks.store.set("revisionFeedbackWindowConfig", { lookbackChapterCount: 5 })
+    const config = await loadRevisionFeedbackWindowConfig("p1", "C:/p")
+    expect(config.lookbackChapterCount).toBe(5)
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(mocks.writeFile).not.toHaveBeenCalled()
   })
 
   it("saves globally when no project id or path is given", async () => {
@@ -674,10 +702,25 @@ describe("novel config", () => {
     mocks.readFile.mockResolvedValue(JSON.stringify({ searchTopK: 9 }))
     expect((await loadNovelConfig("p1", "C:/p"))?.searchTopK).toBe(9)
     expect(mocks.writeFile).not.toHaveBeenCalled()
-    // store 配置 + projectPath → 迁移写入文件
+    // store 配置 + projectPath → 迁移写入文件（writeFileAtomic）
     mocks.fileExists.mockResolvedValue(false)
     await expect(loadNovelConfig("p1", "C:/p")).resolves.toMatchObject({ searchTopK: 3 })
-    expect(mocks.writeFile).toHaveBeenCalledWith("C:/p/.niko-buddy/novel-config.json", expect.any(String))
+    expect(mocks.writeFileAtomic).toHaveBeenCalledWith("C:/p/.niko-buddy/novel-config.json", expect.any(String))
+  })
+
+  it("DEF-W2-004: disk novel-config disabling invariants ALWAYS fails loud even with clean global store, and corrupt disk file is NEVER overwritten", async () => {
+    // 1. clean global store + disk file disabling safety invariant -> MUST throw (never swallowed into fallback)
+    await saveNovelConfig({ searchTopK: 5 } as never)
+    mocks.fileExists.mockResolvedValue(true)
+    mocks.readFile.mockResolvedValue(JSON.stringify({ promotion_require_accept: false }))
+    await expect(loadNovelConfig("p1", "C:/p")).rejects.toThrow()
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    // 2. existing corrupt disk file -> falls back to store WITHOUT overwriting disk file
+    mocks.readFile.mockResolvedValue("{broken-json")
+    await expect(loadNovelConfig("p1", "C:/p")).resolves.toMatchObject({ searchTopK: 5 })
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(mocks.writeFile).not.toHaveBeenCalled()
   })
 
   it("rejects configs that try to disable safety invariants (P1-IMP-01)", async () => {
@@ -1274,5 +1317,29 @@ describe("saveMcpConfig / loadMcpConfig（归一化落盘）", () => {
     await saveMcpConfig({ servers: [{ id: "", name: "" }, { id: "ok", name: "可用" }] } as never)
     const loaded = await loadMcpConfig()
     expect(loaded?.servers.map((s) => s.id)).toEqual(["ok"])
+  })
+})
+
+describe("DEF-W2-004: loadRerankConfig fail-closed against corrupt file overwrite", () => {
+  beforeEach(() => {
+    mocks.clearStore()
+    vi.clearAllMocks()
+    mocks.writeFileAtomic.mockResolvedValue(undefined)
+    mocks.createDirectory.mockResolvedValue(undefined)
+  })
+
+  it("does NOT overwrite existing rerank-config.json when read/parse fails", async () => {
+    await mocks.store.set("rerankConfig", {
+      enabled: true,
+      provider: "cohere",
+      model: "rerank-v3",
+      baseUrl: "https://api.cohere.com/v2/rerank",
+      apiKey: "secret",
+    })
+    mocks.fileExists.mockResolvedValue(true)
+    mocks.readFile.mockResolvedValue("{corrupt-rerank")
+    const loaded = await loadRerankConfig("p1", "C:/p")
+    expect(loaded?.provider).toBe("cohere")
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 })

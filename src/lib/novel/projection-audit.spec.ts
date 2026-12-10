@@ -125,4 +125,31 @@ describe("projection-audit（MOD-16 多路投影对账与 evidenceSpan）", () =
     expect(loaded).toHaveLength(1)
     expect(loaded[0]?.timestamp).toBe(3000)
   })
+
+  it("DEF-W2-019: persistProjectionAuditLog 在非 ENOENT 读错误时 fail-closed 且并发写入由项目锁串行化", async () => {
+    const log1 = buildMultiWayProjectionAudit({ projectPath: "/proj", timestamp: 4000, outcomes: [] })
+    const log2 = buildMultiWayProjectionAudit({ projectPath: "/proj", timestamp: 5000, outcomes: [] })
+
+    fsMocks.readFile.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    await expect(persistProjectionAuditLog("/proj", log1)).rejects.toThrow("EACCES")
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    let disk = ""
+    fsMocks.readFile.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 10))
+      if (!disk) throw new Error("ENOENT")
+      return disk
+    })
+    fsMocks.writeFileAtomic.mockImplementation(async (_p: string, content: string) => {
+      disk = content
+    })
+
+    await Promise.all([
+      persistProjectionAuditLog("/proj", log1),
+      persistProjectionAuditLog("/proj", log2),
+    ])
+
+    const lines = disk.trim().split("\n").map((l) => JSON.parse(l) as { timestamp: number })
+    expect(lines.map((l) => l.timestamp)).toEqual([4000, 5000])
+  })
 })

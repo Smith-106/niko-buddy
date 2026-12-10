@@ -5,7 +5,7 @@
 import { z } from "zod"
 import { fileExists, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { loadCognitionState } from "./character-cognition"
 import { toConsistencyReviewResult, type ContinuityFinding } from "./deterministic-continuity-engine"
 import { computeJsonlEntryHash, readLatestArchiveEntryHash, writeJsonlWithRotation, type JsonlRotationOptions } from "./jsonl-rotation"
@@ -75,29 +75,55 @@ export async function appendAuditFindings(
       let prevHash = "GENESIS"
       let existing = new Set<string>()
       const existingBusinessKeys = new Set<string>()
+      let exists = false
       try {
-        if (await fileExists(filePath)) {
-          const content = await readFile(filePath)
-          const lines = content.split("\n").filter((l) => l.trim().length > 0)
-          existing = new Set(lines)
-          for (const l of lines) {
-            try {
-              const p = JSON.parse(l)
-              // 幂等判定用业务字段（type/severity/chapter/evidence/ref/message/subtype）
-              // —— timestamp/actor/prevHash/entryHash 不参与（审计链字段非业务重复判定）。
-              existingBusinessKeys.add(JSON.stringify({ t: p.type, s: p.severity, c: p.chapter, e: p.evidence, r: p.ref, m: p.message, st: p.subtype }))
-            } catch { /* 损坏行跳过 */ }
-          }
-          const last = lines[lines.length - 1]
-          if (last) {
-            try {
-              const parsed = JSON.parse(last)
-              if (parsed.entryHash) prevHash = parsed.entryHash
-            } catch { /* 末行损坏则沿用 GENESIS */ }
+        exists = await fileExists(filePath)
+      } catch (existsErr) {
+        if (!isFileNotFoundError(existsErr)) {
+          throw existsErr
+        }
+      }
+      if (exists) {
+        let content = ""
+        try {
+          content = await readFile(filePath)
+        } catch (readErr) {
+          if (!isFileNotFoundError(readErr)) {
+            throw readErr
           }
         }
-      } catch {
-        existing = new Set()
+        const lines = content.split("\n").filter((l) => l.trim().length > 0)
+        existing = new Set(lines)
+        for (const l of lines) {
+          try {
+            const p = JSON.parse(l) as Record<string, unknown>
+            // 幂等判定用业务字段（type/severity/chapter/evidence/ref/message/subtype）
+            // —— timestamp/actor/prevHash/entryHash 不参与（审计链字段非业务重复判定）。
+            existingBusinessKeys.add(JSON.stringify({ t: p.type, s: p.severity, c: p.chapter, e: p.evidence, r: p.ref, m: p.message, st: p.subtype }))
+          } catch (parseErr) {
+            logger.warn("continuity-engine", `skip malformed audit-findings line for dedup: ${toErrorMessage(parseErr)}`)
+          }
+        }
+        const last = lines[lines.length - 1]
+        if (last) {
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(last)
+          } catch (parseErr) {
+            throw new Error(
+              `audit-findings.jsonl 末行损坏，无法校验 prevHash，中止追加以避免破坏审计链：${toErrorMessage(parseErr)}`,
+            )
+          }
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new Error("audit-findings.jsonl 末行非 JSON 对象，无法校验 prevHash，中止追加")
+          }
+          const entryHash = (parsed as { entryHash?: unknown }).entryHash
+          if (typeof entryHash === "string" && entryHash.trim().length > 0) {
+            prevHash = entryHash
+          } else {
+            throw new Error("audit-findings.jsonl 末行缺少有效 entryHash，无法校验 prevHash，中止追加")
+          }
+        }
       }
       if (prevHash === "GENESIS") {
         prevHash = await readLatestArchiveEntryHash(`${dir}/archive`, "audit-findings")

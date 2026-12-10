@@ -16,7 +16,7 @@ import {
 import { getFileSyncStorePort, getWikiStorePort } from "@/lib/novel/host-port"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { safeUnlisten } from "@/lib/safe-unlisten"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { resolveDefaultModel } from "@/lib/novel"
 import type { WikiProject } from "@/types/wiki"
 import type { SourceWatchConfig } from "@/stores/wiki-store"
@@ -186,7 +186,7 @@ async function refreshTree(project: WikiProject, relativePaths: string[]): Promi
   if (!selected) return
 
   const rel = selected.startsWith(`${pp}/`) ? selected.slice(pp.length + 1) : selected
-  if (!relativePaths.includes(rel)) return
+  if (!matchesRelativePath(rel, relativePaths)) return
 
   try {
     const content = await readFile(selected)
@@ -198,9 +198,22 @@ async function refreshTree(project: WikiProject, relativePaths: string[]): Promi
       return
     }
     latest.setFileContent(content)
-  } catch {
+  } catch (err) {
+    logger.warn("file-sync", "failed to reload selected file", {
+      path: selected,
+      error: toErrorMessage(err),
+    })
+    if (!isFileNotFoundError(err)) {
+      return
+    }
     const latest = getWikiStorePort().getState()
     if (latest.project?.id !== project.id) return
+    if (latest.fileContent) {
+      logger.warn("file-sync", "selected file missing on disk, preserving unsaved editor content", {
+        path: selected,
+      })
+      return
+    }
     latest.setSelectedFile(null)
     latest.setFileContent("")
   }
@@ -266,9 +279,34 @@ function isRawSourceForCascade(relativePath: string): boolean {
   return Boolean(name && !name.startsWith("."))
 }
 
+/**
+ * 将物理内容根前缀 `QM/`（大小写不敏感）与虚拟前缀 `wiki/` 统一映射为规范虚拟路径，
+ * 使现代 `QM/` 项目与历史 `wiki/` 项目在文件变更匹配与删除级联清理中保持一致。
+ */
+function toVirtualWikiPath(relativePath: string): string {
+  const normalized = normalizePath(relativePath).replace(/^\/+/, "")
+  if (/^qm\//i.test(normalized)) {
+    return `wiki/${normalized.slice(3)}`
+  }
+  if (/^wiki\//i.test(normalized)) {
+    return `wiki/${normalized.slice(5)}`
+  }
+  return normalized
+}
+
+function matchesRelativePath(selectedRel: string, changedPaths: readonly string[]): boolean {
+  const targetNorm = normalizePath(selectedRel)
+  const targetVirtualLower = toVirtualWikiPath(targetNorm).toLowerCase()
+  return changedPaths.some((p) => {
+    const pNorm = normalizePath(p)
+    if (pNorm === targetNorm) return true
+    return toVirtualWikiPath(pNorm).toLowerCase() === targetVirtualLower
+  })
+}
+
 function isWikiPageForCascade(relativePath: string): boolean {
-  const path = normalizePath(relativePath)
-  const lc = path.toLowerCase()
+  const virtualPath = toVirtualWikiPath(relativePath)
+  const lc = virtualPath.toLowerCase()
   if (!lc.startsWith("wiki/") || !lc.endsWith(".md")) return false
   const name = lc.split("/").pop()
   if (name === "index.md" || name === "log.md" || name === "overview.md") return false

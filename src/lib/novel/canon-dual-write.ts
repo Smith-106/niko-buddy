@@ -78,20 +78,17 @@ export {
 /**
  * 从 canon_store 持久化存储获取当前项目 canon revision。
  * 进程重启后调用，使 TS 侧缓存从持久化 revision 预热，避免缓存击穿。
- * 返回 `max_revision`（0 = 新库/无写入记录）。
+ * 返回 `max_revision`（0 = 新库/无写入记录）；IPC/LanceDB 错误原样上抛，不伪装为 0。
  */
 export async function getCanonRevision(projectPath: string): Promise<number> {
-  try {
-    const res = await canonGetRevision(projectPath)
-    return res.max_revision
-  } catch {
-    return 0
-  }
+  const res = await canonGetRevision(projectPath)
+  return res.max_revision
 }
 
 /**
  * TS 侧缓存预热：从持久化 revision 初始化缓存。
- * 在应用启动/项目打开时调用，确保缓存 revision 与持久化状态一致。
+ * 在应用启动/项目打开时调用，确保缓存 revision 与持久化状态一致；
+ * 查询失败时记录告警且不写入过时 0 值。
  *
  * @param projectPath 项目路径
  * @param setCacheRevision 设置缓存 revision 的回调（由缓存层实现）
@@ -100,9 +97,16 @@ export async function warmCanonCacheFromRevision(
   projectPath: string,
   setCacheRevision: (rev: number) => void,
 ): Promise<void> {
-  const rev = await getCanonRevision(projectPath)
-  if (rev > 0) {
-    setCacheRevision(rev)
+  try {
+    const rev = await getCanonRevision(projectPath)
+    if (rev > 0) {
+      setCacheRevision(rev)
+    }
+  } catch (err) {
+    logger.warn("canon-dual-write", "warmCanonCacheFromRevision failed; skipping cache warm-up", {
+      projectPath,
+      error: toErrorMessage(err),
+    })
   }
 }
 

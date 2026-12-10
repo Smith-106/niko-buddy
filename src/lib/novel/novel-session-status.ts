@@ -589,6 +589,19 @@ export async function loadNovelSessionStatus(projectPath: string): Promise<Novel
   return (await loadNovelSessionStatusDetailed(projectPath)).status
 }
 
+async function loadNovelSessionStatusForWrite(
+  projectPath: string,
+  action: string,
+): Promise<NovelSessionStatusLoadResult> {
+  const loaded = await loadNovelSessionStatusDetailed(projectPath, true)
+  if (loaded.corrupt || loaded.raw === undefined) {
+    throw new Error(
+      `[novel-session-status] 拒绝在损坏或不可读的 status.json 上执行 ${action}（${novelSessionStatusPath(projectPath)}）`,
+    )
+  }
+  return loaded
+}
+
 function sessionStatusLockKey(projectPath: string): string {
   return `session-status:${normalizePath(projectPath)}`
 }
@@ -630,8 +643,8 @@ export async function updateNovelSessionStatus(
   mutator: NovelSessionStatusMutator,
 ): Promise<NovelSessionStatus | null> {
   return withSessionStatusLock(projectPath, async () => {
-    const current = await loadNovelSessionStatus(projectPath)
-    const next = await mutator(current)
+    const loaded = await loadNovelSessionStatusForWrite(projectPath, "update")
+    const next = await mutator(loaded.status)
     if (!next) return null
     await writeNovelSessionStatusUnlocked(projectPath, next)
     return next
@@ -697,7 +710,8 @@ export async function persistDeepChapterCheckpoint(
 async function persistDeepChapterCheckpointWithinLock(
   input: PersistDeepChapterCheckpointInput,
 ): Promise<NovelSessionStatus> {
-  const existing = await loadNovelSessionStatus(input.projectPath)
+  const loaded = await loadNovelSessionStatusForWrite(input.projectPath, "persist checkpoint")
+  const existing = loaded.status
   const now = new Date().toISOString()
   const base = isSameSessionBase(existing, input.sessionId)
     ? existing
@@ -729,7 +743,8 @@ export async function completeDeepChapterSession(
 async function completeDeepChapterSessionWithinLock(
   input: CompleteDeepChapterSessionInput,
 ): Promise<NovelSessionStatus> {
-  const existing = await loadNovelSessionStatus(input.projectPath)
+  const loaded = await loadNovelSessionStatusForWrite(input.projectPath, "complete session")
+  const existing = loaded.status
   const now = new Date().toISOString()
   const base = isSameSessionBase(existing, input.sessionId)
     ? existing
@@ -814,7 +829,8 @@ async function pauseOrBlockDeepChapterSessionWithinLock(
   lifecycleStatus: "paused" | "blocked",
   input: PauseDeepChapterSessionInput,
 ): Promise<NovelSessionStatus> {
-  const existing = await loadNovelSessionStatus(input.projectPath)
+  const loaded = await loadNovelSessionStatusForWrite(input.projectPath, `${lifecycleStatus} session`)
+  const existing = loaded.status
   const now = new Date().toISOString()
   const base = isSameSessionBase(existing, input.sessionId)
     ? existing
@@ -949,7 +965,8 @@ export async function rejectDeepChapterDraft(
 async function rejectDeepChapterDraftWithinLock(
   input: DraftDecisionInput,
 ): Promise<NovelSessionStatus> {
-  const existing = await loadNovelSessionStatus(input.projectPath)
+  const loaded = await loadNovelSessionStatusForWrite(input.projectPath, "reject draft")
+  const existing = loaded.status
   const draft = await requireManagedDeepChapterDraft(input.projectPath, input.conversationId, "reject")
   const now = new Date().toISOString()
   const decisionInput = {

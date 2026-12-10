@@ -1,5 +1,6 @@
 import { readFile, writeFileAtomic, fileExists } from "@/commands/fs"
 import { normalizePath, isAbsolutePath } from "@/lib/path-utils"
+import { withProjectLock } from "@/lib/project-mutex"
 import { bytesToHex, isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 
 /**
@@ -30,18 +31,51 @@ function cachePath(projectPath: string): string {
   return `${normalizePath(projectPath)}/.niko-buddy/ingest-cache.json`
 }
 
-async function loadCache(projectPath: string): Promise<CacheData> {
+function cacheLockKey(projectPath: string): string {
+  return `ingest-cache:${normalizePath(projectPath).replace(/\/+$/, "")}`
+}
+
+async function loadCache(
+  projectPath: string,
+  options?: { strict?: boolean },
+): Promise<CacheData> {
+  const strict = options?.strict === true
+  let raw: string
   try {
-    const raw = await readFile(cachePath(projectPath))
-    return JSON.parse(raw) as CacheData
+    raw = await readFile(cachePath(projectPath))
   } catch (err) {
-    if (!isFileNotFoundError(err)) {
-      logger.warn("ingest-cache", "Failed to load ingest cache; treating as cold cache", {
-        error: toErrorMessage(err),
-      })
+    if (isFileNotFoundError(err)) {
+      return { entries: {} }
     }
+    if (strict) {
+      throw err
+    }
+    logger.warn("ingest-cache", "Failed to load ingest cache; treating as cold cache", {
+      error: toErrorMessage(err),
+    })
     return { entries: {} }
   }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    if (strict) {
+      throw new Error(`ingest-cache.json JSON 损坏，拒绝覆写：${toErrorMessage(err)}`)
+    }
+    logger.warn("ingest-cache", "Corrupt ingest cache JSON; treating as cold cache", {
+      error: toErrorMessage(err),
+    })
+    return { entries: {} }
+  }
+  const entries = (parsed as { entries?: unknown } | null)?.entries
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
+    if (strict) {
+      throw new Error("ingest-cache.json 缺少有效的 entries 对象，拒绝覆写")
+    }
+    logger.warn("ingest-cache", "Invalid ingest cache entries payload; treating as cold cache")
+    return { entries: {} }
+  }
+  return { entries: entries as Record<string, CacheEntry> }
 }
 
 async function saveCache(projectPath: string, cache: CacheData): Promise<void> {
@@ -51,6 +85,7 @@ async function saveCache(projectPath: string, cache: CacheData): Promise<void> {
     logger.warn("ingest-cache", "Failed to save ingest cache", {
       error: toErrorMessage(err),
     })
+    throw err
   }
 }
 
@@ -106,15 +141,17 @@ export async function saveIngestCache(
   sourceContent: string,
   filesWritten: string[],
 ): Promise<void> {
-  const cache = await loadCache(projectPath)
-  const hash = await sha256(sourceContent)
-  const newEntries = { ...cache.entries }
-  newEntries[sourceFileName] = {
-    hash,
-    timestamp: Date.now(),
-    filesWritten,
-  }
-  await saveCache(projectPath, { entries: newEntries })
+  await withProjectLock(cacheLockKey(projectPath), async () => {
+    const cache = await loadCache(projectPath, { strict: true })
+    const hash = await sha256(sourceContent)
+    const newEntries = { ...cache.entries }
+    newEntries[sourceFileName] = {
+      hash,
+      timestamp: Date.now(),
+      filesWritten,
+    }
+    await saveCache(projectPath, { entries: newEntries })
+  })
 }
 
 /**
@@ -124,8 +161,10 @@ export async function removeFromIngestCache(
   projectPath: string,
   sourceFileName: string,
 ): Promise<void> {
-  const cache = await loadCache(projectPath)
-  const newEntries = { ...cache.entries }
-  delete newEntries[sourceFileName]
-  await saveCache(projectPath, { entries: newEntries })
+  await withProjectLock(cacheLockKey(projectPath), async () => {
+    const cache = await loadCache(projectPath, { strict: true })
+    const newEntries = { ...cache.entries }
+    delete newEntries[sourceFileName]
+    await saveCache(projectPath, { entries: newEntries })
+  })
 }

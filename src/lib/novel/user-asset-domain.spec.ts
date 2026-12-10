@@ -146,20 +146,19 @@ describe("引用文件读写（容错读 + 原子写）", () => {
     expect(file).toEqual({ schemaVersion: USER_ASSET_REF_SCHEMA_VERSION, assets: [] })
   })
 
-  it("解析失败 / 结构不符 → 空引用集", async () => {
+  it("DEF-W2-020: 解析失败 / 结构不符 / 非 ENOENT 读取错误 → fail-closed 抛错，不降级为空引用集", async () => {
     fsMocks.readFile.mockResolvedValue("{not json")
-    expect((await loadUserAssetRefs("C:/proj")).assets).toEqual([])
+    await expect(loadUserAssetRefs("C:/proj")).rejects.toThrow(/损坏/)
     fsMocks.readFile.mockResolvedValue(JSON.stringify({ assets: "nope" }))
-    expect((await loadUserAssetRefs("C:/proj")).assets).toEqual([])
+    await expect(loadUserAssetRefs("C:/proj")).rejects.toThrow(/assets 数组/)
+    fsMocks.readFile.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    await expect(loadUserAssetRefs("C:/proj")).rejects.toThrow("EACCES")
   })
 
-  it("JSON 合法但不是对象（null / 数字 / 字符串）→ 空引用集，不抛属性访问错误", async () => {
-    // 磁盘上的引用文件被外部工具写成 "null" / "42" / "\"x\"" 时，
-    // JSON.parse 不会抛——必须由结构守卫兜住，否则 rawAssets 访问会崩。
-    for (const payload of ["null", "42", "\"assets\""]) {
+  it("DEF-W2-020: JSON 合法但不是对象（null / 数字 / 字符串 / 数组）→ fail-closed 抛错", async () => {
+    for (const payload of ["null", "42", "\"assets\"", "[]"]) {
       fsMocks.readFile.mockResolvedValue(payload)
-      const file = await loadUserAssetRefs("C:/proj")
-      expect(file).toEqual({ schemaVersion: USER_ASSET_REF_SCHEMA_VERSION, assets: [] })
+      await expect(loadUserAssetRefs("C:/proj")).rejects.toThrow(/根节点不是对象/)
     }
   })
 

@@ -40,7 +40,7 @@ async function sha256(content: string): Promise<string> {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.readFile.mockRejectedValue(new Error("no cache file"))
+  mocks.readFile.mockRejectedValue(new Error("ENOENT: no cache file"))
   mocks.writeFileAtomic.mockResolvedValue(undefined)
   mocks.fileExists.mockResolvedValue(true)
 })
@@ -53,8 +53,12 @@ describe("checkIngestCache", () => {
     expect(await checkIngestCache("/proj", "a.pdf", "content")).toBeNull()
   })
 
-  it("returns null when the cache file is corrupt", async () => {
-    mocks.readFile.mockResolvedValue("not json {{")
+  it("returns null when the cache file is corrupt or entries is not a plain object (DEF-W2-072)", async () => {
+    mocks.readFile.mockResolvedValueOnce("not json {{")
+    expect(await checkIngestCache("/proj", "a.pdf", "content")).toBeNull()
+    mocks.readFile.mockResolvedValueOnce(JSON.stringify({}))
+    expect(await checkIngestCache("/proj", "a.pdf", "content")).toBeNull()
+    mocks.readFile.mockResolvedValueOnce(JSON.stringify({ entries: [] }))
     expect(await checkIngestCache("/proj", "a.pdf", "content")).toBeNull()
   })
 
@@ -146,15 +150,46 @@ describe("saveIngestCache", () => {
     expect(saved.entries["a.pdf"].filesWritten).toEqual(["wiki/a.md"])
   })
 
-  it("survives a failed save (non-critical)", async () => {
-    mocks.writeFileAtomic.mockRejectedValue(new Error("disk full"))
-    await expect(saveIngestCache("/proj", "a.pdf", "content", ["wiki/a.md"])).resolves.toBeUndefined()
+  it("DEF-W2-072: logs and surfaces writeFileAtomic failures instead of swallowing", async () => {
+    mocks.writeFileAtomic.mockRejectedValueOnce(new Error("disk full"))
+    await expect(saveIngestCache("/proj", "a.pdf", "content", ["wiki/a.md"])).rejects.toThrow("disk full")
   })
 
-  it("still writes when the cache file is missing or corrupt", async () => {
-    mocks.readFile.mockRejectedValue(new Error("ENOENT"))
+  it("DEF-W2-072: writes when cache file is missing (ENOENT) but fails closed on corrupt JSON, invalid entries, or non-ENOENT error", async () => {
+    mocks.readFile.mockRejectedValueOnce(new Error("ENOENT"))
     await saveIngestCache("/proj", "a.pdf", "content", ["wiki/a.md"])
-    expect(mocks.writeFileAtomic).toHaveBeenCalled()
+    expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+
+    mocks.writeFileAtomic.mockClear()
+    mocks.readFile.mockResolvedValueOnce("{corrupt-json")
+    await expect(saveIngestCache("/proj", "a.pdf", "content", ["wiki/a.md"])).rejects.toThrow(/JSON 损坏/)
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    mocks.readFile.mockResolvedValueOnce(JSON.stringify({ entries: [] }))
+    await expect(saveIngestCache("/proj", "a.pdf", "content", ["wiki/a.md"])).rejects.toThrow(/entries/)
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    mocks.readFile.mockRejectedValueOnce(new Error("EACCES: locked"))
+    await expect(saveIngestCache("/proj", "a.pdf", "content", ["wiki/a.md"])).rejects.toThrow("EACCES")
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
+
+  it("DEF-W2-072: serializes concurrent saveIngestCache calls via withProjectLock without losing entries", async () => {
+    let disk: string | null = null
+    mocks.readFile.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 10))
+      if (disk === null) throw new Error("ENOENT")
+      return disk
+    })
+    mocks.writeFileAtomic.mockImplementation(async (_p: string, content: string) => {
+      disk = content
+    })
+    await Promise.all([
+      saveIngestCache("/proj", "a.pdf", "A", ["wiki/a.md"]),
+      saveIngestCache("/proj", "b.pdf", "B", ["wiki/b.md"]),
+    ])
+    const saved = JSON.parse(disk ?? "{}") as { entries: Record<string, unknown> }
+    expect(Object.keys(saved.entries).sort()).toEqual(["a.pdf", "b.pdf"])
   })
 })
 
@@ -187,5 +222,15 @@ describe("removeFromIngestCache", () => {
     mocks.readFile.mockRejectedValue(new Error("ENOENT"))
     await expect(removeFromIngestCache("/proj", "a.pdf")).resolves.toBeUndefined()
     expect(mocks.writeFileAtomic).toHaveBeenCalled()
+  })
+
+  it("DEF-W2-072: refuses to overwrite corrupt or unreadable ingest-cache.json", async () => {
+    mocks.readFile.mockResolvedValueOnce("{corrupt")
+    await expect(removeFromIngestCache("/proj", "a.pdf")).rejects.toThrow(/JSON 损坏/)
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    mocks.readFile.mockRejectedValueOnce(new Error("EACCES: denied"))
+    await expect(removeFromIngestCache("/proj", "a.pdf")).rejects.toThrow("EACCES")
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 })

@@ -908,9 +908,9 @@ describe("开书导演自动推进 · 游标/存档/连续推进边角", () => {
     expect(recoveryCursor(createDirectorPipeline()).lastError).toBeUndefined()
   })
 
-  it("loadStageArtifacts 容错：损坏/缺 stages/往返", async () => {
+  it("DEF-W2-016: loadStageArtifacts 缺失/缺 stages 返回 {}，损坏 JSON/非 ENOENT 抛错", async () => {
     files.set(artifactsPathReal(PROJECT), "not json{{{")
-    expect(await loadArtifactsReal(PROJECT)).toEqual({})
+    await expect(loadArtifactsReal(PROJECT)).rejects.toThrow(/导演阶段产物文件损坏/)
     files.set(artifactsPathReal(PROJECT), JSON.stringify({ version: "1.0" }))
     expect(await loadArtifactsReal(PROJECT)).toEqual({})
     await saveArtifactsReal(PROJECT, { idea: { title: "t" } })

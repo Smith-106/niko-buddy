@@ -453,6 +453,48 @@ describe("refreshTree", () => {
     await rescanProjectFileSync(project)
     expect(mocks.readFile).toHaveBeenCalledWith("/elsewhere/selected.md")
   })
+
+  it("DEF-W2-044: preserves selectedFile and fileContent on transient non-ENOENT read errors", async () => {
+    wikiStore.selectedFile = "/proj/wiki/selected.md"
+    wikiStore.fileContent = ""
+    const changed = [task({ id: "c1", path: "wiki/selected.md", kind: "modified" })]
+    mocks.rescanProjectFiles.mockResolvedValue({
+      queue: { version: 1, tasks: changed },
+      changedTasks: changed,
+    })
+    mocks.readFile.mockRejectedValueOnce(new Error("EBUSY: resource busy or locked"))
+    await rescanProjectFileSync(project)
+    expect(wikiStore.setSelectedFile).not.toHaveBeenCalled()
+    expect(wikiStore.setFileContent).not.toHaveBeenCalled()
+  })
+
+  it("DEF-W2-044: preserves unsaved editor fileContent even when selected file is deleted on disk (ENOENT)", async () => {
+    wikiStore.selectedFile = "/proj/wiki/gone.md"
+    wikiStore.fileContent = "编辑器中尚未保存的草稿"
+    const changed = [task({ id: "c1", path: "wiki/gone.md", kind: "deleted" })]
+    mocks.rescanProjectFiles.mockResolvedValue({
+      queue: { version: 1, tasks: changed },
+      changedTasks: changed,
+    })
+    mocks.readFile.mockRejectedValueOnce(new Error("ENOENT: no such file"))
+    await rescanProjectFileSync(project)
+    expect(wikiStore.setSelectedFile).not.toHaveBeenCalled()
+    expect(wikiStore.setFileContent).not.toHaveBeenCalled()
+  })
+
+  it("DEF-W2-017: matches modern QM/ paths against virtual wiki/ selectedFile during live refresh", async () => {
+    wikiStore.selectedFile = "/proj/wiki/chapters/ch01.md"
+    wikiStore.fileContent = ""
+    mocks.readFile.mockResolvedValue("updated chapter body")
+    const changed = [task({ id: "c1", path: "QM/chapters/ch01.md", kind: "modified" })]
+    mocks.rescanProjectFiles.mockResolvedValue({
+      queue: { version: 1, tasks: changed },
+      changedTasks: changed,
+    })
+    await rescanProjectFileSync(project)
+    expect(mocks.readFile).toHaveBeenCalledWith("/proj/wiki/chapters/ch01.md")
+    expect(wikiStore.setFileContent).toHaveBeenCalledWith("updated chapter body")
+  })
 })
 
 // ── enqueueRawChanges gating ─────────────────────────────────────────────────
@@ -614,6 +656,23 @@ describe("cleanupDeleted", () => {
     mocks.rescanProjectFiles.mockResolvedValue({ queue: { version: 1, tasks: changed }, changedTasks: changed })
     await rescanProjectFileSync(project)
     expect(mocks.cleanupDeletedWikiPages).toHaveBeenCalledWith("/proj", ["WIKI/UPPER.MD"])
+  })
+
+  it("DEF-W2-017: cascades deletion cleanup for modern QM/ chapters and excludes QM/ structural/media files", async () => {
+    const changed = [
+      task({ id: "d1", path: "QM/chapters/ch01.md", kind: "deleted" }),
+      task({ id: "d2", path: "qm/entities/hero.md", kind: "deleted" }),
+      task({ id: "d3", path: "QM/index.md", kind: "deleted" }),
+      task({ id: "d4", path: "QM/log.md", kind: "deleted" }),
+      task({ id: "d5", path: "QM/overview.md", kind: "deleted" }),
+      task({ id: "d6", path: "QM/media/cover.png", kind: "deleted" }),
+    ]
+    mocks.rescanProjectFiles.mockResolvedValue({ queue: { version: 1, tasks: changed }, changedTasks: changed })
+    await rescanProjectFileSync(project)
+    expect(mocks.cleanupDeletedWikiPages).toHaveBeenCalledWith("/proj", [
+      "QM/chapters/ch01.md",
+      "qm/entities/hero.md",
+    ])
   })
 })
 

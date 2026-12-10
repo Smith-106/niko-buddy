@@ -140,14 +140,14 @@ describe("world-blueprint · 持久化与推导（MIG-001/MIG-002 增补）", ()
     await expect(loadWorldBlueprint("empty-proj")).resolves.toBeNull()
   })
 
-  it("load 损坏 JSON → null（截断/撕裂降级为空 store）", async () => {
+  it("load 损坏 JSON → fail-closed 抛错（DEF-W2-003，阻止 RMW 覆写擦除）", async () => {
     mem.files.set("proj/.novel/world-blueprint.json", "{截断")
-    await expect(loadWorldBlueprint("proj")).resolves.toBeNull()
+    await expect(loadWorldBlueprint("proj")).rejects.toThrow(/Failed to parse world-blueprint\.json/)
   })
 
-  it("load 未知新版本 fail-loud → 捕获后返回 null", async () => {
+  it("load 未知新版本 → fail-closed 抛错（DEF-W2-003）", async () => {
     mem.files.set("proj/.novel/world-blueprint.json", JSON.stringify({ fileVersion: 999, layers: {} }))
-    await expect(loadWorldBlueprint("proj")).resolves.toBeNull()
+    await expect(loadWorldBlueprint("proj")).rejects.toThrow(/fileVersion 999/)
   })
 
   it("derive 按子目录聚类并排序；未知子目录/顶层散装跳过", async () => {

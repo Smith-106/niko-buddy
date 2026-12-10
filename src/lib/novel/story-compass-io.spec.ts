@@ -18,7 +18,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-import { collectCompletionChecklistInput, loadStoryCompass, saveStoryCompass } from "./story-compass"
+import { collectCompletionChecklistInput, evaluateCompletionChecklist, loadStoryCompass, saveStoryCompass } from "./story-compass"
 
 function dirEntries(names: string[]) {
   return names.map((name) => ({ name, path: `C:/novel/.novel/snapshots/${name}`, is_dir: false }))
@@ -111,13 +111,30 @@ describe("collectCompletionChecklistInput 机械项采集（§GAP-89-01）", () 
     expect(input.scaleRange).toEqual({ min: 30, max: 40 })
   })
 
-  it("全源失败降级零值不抛错", async () => {
-    fsMocks.listDirectory.mockRejectedValue(new Error("no dir"))
+  it("文件缺失降级零值无 loadErrors；真源损坏/I/O 错误记录 loadErrors 并阻断完结清单（DEF-W2-015）", async () => {
+    fsMocks.listDirectory.mockRejectedValueOnce(new Error("ENOENT: no such file or directory"))
     fsMocks.readFile.mockRejectedValue(new Error("ENOENT"))
-    const input = await collectCompletionChecklistInput("C:/novel", 5, {}, DEPS())
-    expect(input.completedChapters).toBe(0)
-    expect(input.activeForeshadowCount).toBe(0)
-    expect(input.openThreads).toEqual([])
+    const missing = await collectCompletionChecklistInput("C:/novel", 5, {
+      endingAnswered: true,
+      characterFatesClear: true,
+    }, DEPS())
+    expect(missing.completedChapters).toBe(0)
+    expect(missing.activeForeshadowCount).toBe(0)
+    expect(missing.openThreads).toEqual([])
+    expect(missing.loadErrors).toBeUndefined()
+    expect(evaluateCompletionChecklist(missing).allPassed).toBe(true)
+
+    // 损坏 JSON 或权限错误 -> 记录 loadErrors，evaluateCompletionChecklist 产出 blocking 阻断项
+    fsMocks.listDirectory.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    fsMocks.readFile.mockResolvedValue("{corrupt-json")
+    const corrupt = await collectCompletionChecklistInput("C:/novel", 5, {
+      endingAnswered: true,
+      characterFatesClear: true,
+    }, DEPS())
+    expect(corrupt.loadErrors?.length).toBeGreaterThanOrEqual(2)
+    const evaluated = evaluateCompletionChecklist(corrupt)
+    expect(evaluated.allPassed).toBe(false)
+    expect(evaluated.items.some((i) => i.id === "source_integrity" && i.blocking && !i.passed)).toBe(true)
   })
 })
 

@@ -9,7 +9,8 @@
  * 绝不修改正式章节。提交 `bookCompleted=true` 前强制校验 StoryCompass 与完结六项清单（GAP-06）。
  */
 
-import { loadSegmentSummaries, saveSegmentSummariesChecked, type SegmentSummaries } from "@/lib/novel/context"
+import { saveSegmentSummariesChecked, type SegmentSummaries } from "@/lib/novel/context"
+import { loadSegmentSummariesStrict } from "@/lib/novel/segment-summary"
 import { recordArcSettlement, withProjectLock, type NovelSessionStatus } from "@/lib/novel/control-plane"
 import { checkCompleteBookAllowed, collectCompletionChecklistInput, evaluateCompletionChecklist, getChapterVolumes, loadOutlineModel, loadStoryCompass, type CompleteBookVerdict, type CompletionChecklistItem, type CompletionChecklistResult, type OutlineModelLoadResult, type StoryCompass, type VolumeMeta } from "@/lib/novel/director"
 import { listScopeFiles } from "@/lib/novel/tools"
@@ -203,11 +204,7 @@ async function persistSettlementSummaries(
   }
   let updated = false
   await withProjectLock(`segment-summaries:${normalizePath(projectPath)}`, async () => {
-    const existingSummaries = await readOptionalSettleDep(
-      "loadSegmentSummaries",
-      deps.loadSegmentSummaries(projectPath),
-      {} as SegmentSummaries,
-    )
+    const existingSummaries = await deps.loadSegmentSummaries(projectPath)
     const nextSummaries: SegmentSummaries = { ...existingSummaries }
     let wroteSummaryKey = false
     if (arcSummaryText !== undefined) {
@@ -291,16 +288,44 @@ async function evaluateBookCompletionGate(
   }
 
   const compassVerdict = checkCompleteBookAllowed(compass)
-  const collected = await deps.collectCompletionChecklistInput(
-    projectPath,
-    resolvedChapter ?? 0,
-    {
+  let collected: Awaited<ReturnType<typeof collectCompletionChecklistInput>>
+  try {
+    collected = await deps.collectCompletionChecklistInput(
+      projectPath,
+      resolvedChapter ?? 0,
+      {
+        scaleRange: parseEstimatedScaleRange(compass.estimatedScale),
+        endingAnswered: effectiveEndingAnswered,
+        characterFatesClear: effectiveCharacterFatesClear,
+        userExpectationMet: effectiveUserExpectationMet,
+      },
+    )
+  } catch (err) {
+    const detail = `完结清单采集失败，完本门控 fail-closed 拒绝：${toErrorMessage(err)}`
+    const checklist = evaluateCompletionChecklist({
+      completedChapters: 0,
       scaleRange: parseEstimatedScaleRange(compass.estimatedScale),
       endingAnswered: effectiveEndingAnswered,
+      openThreads: compass.openThreads,
+      activeForeshadowCount: 0,
       characterFatesClear: effectiveCharacterFatesClear,
       userExpectationMet: effectiveUserExpectationMet,
-    },
-  )
+      loadErrors: [detail],
+    })
+    const failedItems = checklist.items.filter((item) => item.blocking && !item.passed)
+    const refusalReasons = [
+      ...(!compassVerdict.allowed && compassVerdict.reason ? [compassVerdict.reason] : []),
+      ...failedItems.map((item) => `[${item.id}] ${item.detail}`),
+    ]
+    return {
+      checked: true,
+      allowed: false,
+      compassVerdict,
+      checklist,
+      failedItems,
+      refusalReasons,
+    }
+  }
   const mergedOpenThreads =
     compass.openThreads.length > 0
       ? [...new Set([...compass.openThreads, ...collected.openThreads])]
@@ -437,7 +462,7 @@ export async function runWorkflowSettleArc(
     listChapters: depsOverrides?.listChapters ?? ((pp) => listScopeFiles(pp, "chapters")),
     loadOutlineModel: depsOverrides?.loadOutlineModel ?? loadOutlineModel,
     getChapterVolumes: depsOverrides?.getChapterVolumes ?? getChapterVolumes,
-    loadSegmentSummaries: depsOverrides?.loadSegmentSummaries ?? loadSegmentSummaries,
+    loadSegmentSummaries: depsOverrides?.loadSegmentSummaries ?? loadSegmentSummariesStrict,
     saveSegmentSummaries: depsOverrides?.saveSegmentSummaries ?? saveSegmentSummariesChecked,
     recordArcSettlement: depsOverrides?.recordArcSettlement ?? recordArcSettlement,
     loadStoryCompass: depsOverrides?.loadStoryCompass ?? loadStoryCompass,

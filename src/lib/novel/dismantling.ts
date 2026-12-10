@@ -1,5 +1,6 @@
 import { createDirectory, fileExists, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { isFileNotFoundError, toErrorMessage } from "@/lib/utils"
 
 export type DismantlingChapterStatus = "pending" | "running" | "done" | "failed"
 
@@ -62,12 +63,23 @@ export function getDismantlingLibraryDir(projectPath: string): string {
 export async function loadDismantlingLibrary(projectPath: string): Promise<DismantlingLibrary> {
   const path = getDismantlingLibraryPath(projectPath)
   if (!(await fileExists(path))) return { ...DEFAULT_LIBRARY }
+  let raw: string
   try {
-    const parsed = JSON.parse(await readFile(path)) as Partial<DismantlingLibrary>
-    return normalizeDismantlingLibrary(parsed)
-  } catch {
-    return { ...DEFAULT_LIBRARY }
+    raw = await readFile(path)
+  } catch (err) {
+    if (isFileNotFoundError(err)) return { ...DEFAULT_LIBRARY }
+    throw err
   }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    throw new Error(`拆文库文件损坏，拒绝降级为空库：${toErrorMessage(err)}`)
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("拆文库文件结构无效（根节点不是对象），拒绝降级为空库")
+  }
+  return normalizeDismantlingLibrary(parsed as Partial<DismantlingLibrary>)
 }
 
 export async function saveDismantlingLibrary(projectPath: string, library: DismantlingLibrary): Promise<void> {

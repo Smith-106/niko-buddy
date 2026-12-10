@@ -328,10 +328,10 @@ describe("TASK-002: book-rules 规范化与 .novel/book-rules.json 原子持久�
     })
   })
 
-  it("loadBookRules 未写过或 JSON 损坏时优雅降级返回 null", async () => {
+  it("loadBookRules 未写过返回 null，JSON 损坏时 fail-closed 抛错（DEF-W2-003）", async () => {
     await expect(loadBookRules("missing-proj")).resolves.toBeNull()
     mem.files.set("proj/.novel/book-rules.json", "{broken")
-    await expect(loadBookRules("proj")).resolves.toBeNull()
+    await expect(loadBookRules("proj")).rejects.toThrow(/Failed to parse book-rules\.json/)
   })
 
   it("支持 v1.1 同人字段（canonLockNames / auDeviations / oocMarkers / pairing）规范化、path 解析与 cp 校验", async () => {

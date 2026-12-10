@@ -1,6 +1,8 @@
 import { writeFileAtomic, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { getBookAnalysisStorePort } from "../host-port"
+import { isDefaultMissingFileError } from "../projection-store"
 import type { BookAnalysisTask } from "@/lib/novel/book-analysis/types"
 
 const TASKS_FILE = ".niko-buddy/book-analysis-tasks.json"
@@ -43,15 +45,31 @@ function toSummary(task: BookAnalysisTask): TaskSummary {
   }
 }
 
-/** Loads persisted task summaries for a project. Returns [] when the file is absent or unreadable. */
+/**
+ * Loads persisted task summaries for a project.
+ * Returns [] ONLY when the file does not exist; throws on non-ENOENT IO errors,
+ * corrupt JSON, or non-array payloads so callers do not attach persistence and wipe disk state.
+ */
 export async function loadTaskSummaries(projectPath: string): Promise<BookAnalysisTask[]> {
+  let raw: string
   try {
-    const raw = await readFile(tasksFilePath(projectPath))
-    const parsed = JSON.parse(raw) as TaskSummary[]
-    return parsed as BookAnalysisTask[]
-  } catch {
-    return []
+    raw = await readFile(tasksFilePath(projectPath))
+  } catch (err) {
+    if (isDefaultMissingFileError(err)) {
+      return []
+    }
+    throw err
   }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    throw new Error(`book-analysis-tasks.json JSON 损坏，拒绝降级为空任务列表：${toErrorMessage(err)}`)
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error("book-analysis-tasks.json 根节点不是数组，拒绝降级为空任务列表")
+  }
+  return parsed as BookAnalysisTask[]
 }
 
 /** Subscribes to store changes and persists task summaries (debounced). Returns an unsubscribe function. */
@@ -70,8 +88,11 @@ export function attachTaskPersistence(projectPath: string): () => void {
     if (timer) clearTimeout(timer)
     timer = setTimeout(() => {
       const summaries = state.tasks.map(toSummary)
-      void writeFileAtomic(tasksFilePath(projectPath), JSON.stringify(summaries, null, 2)).catch(() => {
-        // non-critical: persistence is best-effort
+      void writeFileAtomic(tasksFilePath(projectPath), JSON.stringify(summaries, null, 2)).catch((err) => {
+        logger.warn("book-analysis-task-persistence", "failed to persist task summaries", {
+          path: tasksFilePath(projectPath),
+          error: toErrorMessage(err),
+        })
       })
     }, 500)
   })

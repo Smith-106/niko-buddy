@@ -209,14 +209,19 @@ describe("dismantling library persistence", () => {
     fsMocks.writeFileAtomic.mockResolvedValue(undefined)
   })
 
-  it("loadDismantlingLibrary returns the default when the file is missing or corrupt", async () => {
+  it("DEF-W2-020: loadDismantlingLibrary returns default only when missing, and rejects when existing file is unreadable or corrupt", async () => {
     const lib = await loadDismantlingLibrary("/p")
     expect(lib).toEqual({ version: 1, projects: [], selectedProjectId: null })
 
     fsMocks.fileExists.mockResolvedValue(true)
-    fsMocks.readFile.mockRejectedValue(new Error("corrupt"))
-    const lib2 = await loadDismantlingLibrary("/p")
-    expect(lib2).toEqual({ version: 1, projects: [], selectedProjectId: null })
+    fsMocks.readFile.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    await expect(loadDismantlingLibrary("/p")).rejects.toThrow("EACCES")
+
+    fsMocks.readFile.mockResolvedValueOnce("{corrupt-json")
+    await expect(loadDismantlingLibrary("/p")).rejects.toThrow(/损坏/)
+
+    fsMocks.readFile.mockResolvedValueOnce(JSON.stringify(["bad-root"]))
+    await expect(loadDismantlingLibrary("/p")).rejects.toThrow(/根节点不是对象/)
   })
 
   it("loadDismantlingLibrary parses and normalizes a persisted library", async () => {

@@ -356,4 +356,73 @@ describe("workflow.settle_arc — GAP-06 bookCompleted 指南针与完结清单�
       }),
     ).rejects.toThrow("chapterNumber 或 volumeNumber")
   })
+
+  it("DEF-W2-015: collectCompletionChecklistInput 返回 loadErrors 或抛错时拒绝 bookCompleted=true", async () => {
+    const recordSpy = vi.fn(async () => makeStatus({ book_completed: true }))
+    const resLoadErrors = await runWorkflowSettleArc(
+      "/proj",
+      {
+        chapterNumber: 10,
+        volumeNumber: 1,
+        bookCompleted: true,
+        endingAnswered: true,
+        characterFatesClear: true,
+      },
+      {
+        ...createDeps({ recordArcSettlement: recordSpy }),
+        collectCompletionChecklistInput: async () => ({
+          completedChapters: 10,
+          scaleRange: null,
+          endingAnswered: true,
+          openThreads: [],
+          activeForeshadowCount: 0,
+          characterFatesClear: true,
+          userExpectationMet: null,
+          loadErrors: ["foreshadowing-tracker 读取失败：corrupt"],
+        }),
+      },
+    )
+    expect(resLoadErrors.refused).toBe(true)
+    expect(resLoadErrors.completionGate?.allowed).toBe(false)
+    expect(recordSpy).not.toHaveBeenCalled()
+
+    const resThrown = await runWorkflowSettleArc(
+      "/proj",
+      {
+        chapterNumber: 10,
+        volumeNumber: 1,
+        bookCompleted: true,
+        endingAnswered: true,
+        characterFatesClear: true,
+      },
+      {
+        ...createDeps({ recordArcSettlement: recordSpy }),
+        collectCompletionChecklistInput: async () => {
+          throw new Error("EIO: disk failure")
+        },
+      },
+    )
+    expect(resThrown.refused).toBe(true)
+    expect(resThrown.completionGate?.allowed).toBe(false)
+    expect(recordSpy).not.toHaveBeenCalled()
+  })
+
+  it("DEF-W2-071: persistSettlementSummaries 在 loadSegmentSummaries 失败时 fail-closed，绝不以空表覆写", async () => {
+    const saveSpy = vi.fn(async () => true)
+    const recordSpy = vi.fn(async () => makeStatus())
+    await expect(
+      runWorkflowSettleArc(
+        "/proj",
+        { chapterNumber: 5, volumeNumber: 1, arcSummary: "新弧摘要" },
+        {
+          ...createDeps({ saveSegmentSummaries: saveSpy, recordArcSettlement: recordSpy }),
+          loadSegmentSummaries: async () => {
+            throw new Error("段摘要文件损坏")
+          },
+        },
+      ),
+    ).rejects.toThrow(/段摘要文件损坏/)
+    expect(saveSpy).not.toHaveBeenCalled()
+    expect(recordSpy).not.toHaveBeenCalled()
+  })
 })

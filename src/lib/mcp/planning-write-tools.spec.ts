@@ -383,6 +383,40 @@ describe("planning-write-tools — 3. rules.upsert_book_rules", () => {
       runRulesUpsertBookRules("/proj", { fanficMode: "bad" }),
     ).rejects.toThrow("fanficMode")
   })
+
+  it("DEF-W2-003: world-blueprint / book-rules 读取失败时 upsert 工具 fail-closed 绝不覆盖落盘", async () => {
+    const saveBp = vi.fn()
+    await expect(
+      runDirectorUpsertWorld(
+        "/proj",
+        { layers: { geography: ["长安"] } },
+        {
+          withLock: passThroughLock,
+          loadWorldBlueprint: async () => {
+            throw new Error("Failed to parse world-blueprint.json: Unexpected end")
+          },
+          saveWorldBlueprint: saveBp,
+        },
+      ),
+    ).rejects.toThrow(/Failed to parse world-blueprint\.json/)
+    expect(saveBp).not.toHaveBeenCalled()
+
+    const saveRules = vi.fn()
+    await expect(
+      runRulesUpsertBookRules(
+        "/proj",
+        { prohibitions: ["禁项"] },
+        {
+          withLock: passThroughLock,
+          loadBookRules: async () => {
+            throw new Error("Failed to parse book-rules.json: Unexpected end")
+          },
+          saveBookRules: saveRules,
+        },
+      ),
+    ).rejects.toThrow(/Failed to parse book-rules\.json/)
+    expect(saveRules).not.toHaveBeenCalled()
+  })
 })
 
 describe("planning-write-tools — 4. compass.update", () => {

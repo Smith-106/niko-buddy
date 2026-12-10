@@ -624,17 +624,12 @@ export async function saveBookRules(projectPath: string, rules: BookRules): Prom
   await bookRulesStore.save(projectPath, normalized)
 }
 
-/** 读取持久化书籍治理规则；未写过或损坏返回 null，发现未知/错拼/非法字段时默认抛 BookRulesSchemaError。 */
+/** 读取持久化书籍治理规则；未写过返回 null，JSON 损坏/I/O 错误向上抛出，发现未知/错拼/非法字段时默认抛 BookRulesSchemaError。 */
 export async function loadBookRules(
   projectPath: string,
   options: { strictSchema?: boolean } = {},
 ): Promise<BookRules | null> {
-  let raw: BookRules | null = null
-  try {
-    raw = await bookRulesStore.load(projectPath)
-  } catch {
-    return null
-  }
+  const raw = await bookRulesStore.load(projectPath)
   if (raw === null) return null
   if (options.strictSchema ?? true) {
     const schema = validateBookRulesSchema(raw)

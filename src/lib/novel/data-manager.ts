@@ -168,7 +168,7 @@ export async function restoreDomainFromTrash(
   const base = buddyDir(projectPath)
   const trashTarget = `${base}/${TRASH_BIN_DIR}/${stamp}/${domain.id}`
   if (!(await fileExists(trashTarget))) return
-  const children = await listDirectory(trashTarget).catch((err) => { logger.warn("data-manager", "listDirectory trashTarget failed in restore, fallback empty", { trashTarget, error: toErrorMessage(err) }); return [] as FileNode[] })
+  const children = await listDirectory(trashTarget)
   for (const child of children) {
     const name = child.name
     if (!name) continue

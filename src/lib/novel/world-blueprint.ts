@@ -130,13 +130,9 @@ export async function saveWorldBlueprint(projectPath: string, bp: WorldBlueprint
   await worldBlueprintStore.save(projectPath, bp)
 }
 
-/** 读取持久化世界观骨架；未写过返回 null（调用方按需 createEmpty）。 */
+/** 读取持久化世界观骨架；未写过返回 null，文件损坏或 I/O 异常按 fail-closed 向上抛出。 */
 export async function loadWorldBlueprint(projectPath: string): Promise<WorldBlueprint | null> {
-  try {
-    return await worldBlueprintStore.load(projectPath)
-  } catch {
-    return null
-  }
+  return worldBlueprintStore.load(projectPath)
 }
 
 // ── 生成器（MIG-002：从实体推导骨架层，接线产物生产管线）──────────────

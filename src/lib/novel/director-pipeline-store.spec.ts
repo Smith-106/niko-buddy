@@ -95,14 +95,14 @@ describe("director-pipeline-store（60 号设计 D3/D4 持久化补件）", () =
     expect(file.ideaInput).toEqual(EMPTY_IDEA_INPUT)
   })
 
-  it("结构损坏（合法 JSON 缺 state）→ 降级 emptyFile（P3）", async () => {
+  it("DEF-W2-016: 结构损坏（合法 JSON 缺 state）→ fail-closed 抛错且 saveDirectorIdeaInput 拒绝覆写", async () => {
     mocks.readFile.mockResolvedValue(JSON.stringify({ fileVersion: 1, ideaInput: { title: "x" } }))
-    const file = await loadDirectorPersisted("/proj")
-    expect(file.state.statuses.idea).toBe("running")
-    expect(file.ideaInput).toEqual(EMPTY_IDEA_INPUT)
+    await expect(loadDirectorPersisted("/proj")).rejects.toThrow(/结构损坏/)
+    await expect(saveDirectorIdeaInput("/proj", { title: "新", genre: "悬疑", coreConflict: "冲突" })).rejects.toThrow(/结构损坏/)
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 
-  it("兼容迁移旧版扁平 DirectorPipelineState JSON，且隔离 null ideaInput（TASK-003）", async () => {
+  it("兼容迁移旧版扁平 DirectorPipelineState JSON，且 null ideaInput 按结构损坏 fail-closed（DEF-W2-016）", async () => {
     const legacyState = {
       ...createDirectorPipeline(),
       currentPhase: "world" as const,
@@ -122,9 +122,7 @@ describe("director-pipeline-store（60 号设计 D3/D4 持久化补件）", () =
     mocks.readFile.mockResolvedValueOnce(
       JSON.stringify({ fileVersion: 1, state: legacyState, ideaInput: null }),
     )
-    const nullIdeaFallback = await loadDirectorPersisted("/proj")
-    expect(nullIdeaFallback.state.currentPhase).toBe("idea")
-    expect(nullIdeaFallback.ideaInput).toEqual(EMPTY_IDEA_INPUT)
+    await expect(loadDirectorPersisted("/proj")).rejects.toThrow(/结构损坏/)
 
     mocks.readFile.mockResolvedValueOnce(JSON.stringify(legacyState))
     await saveDirectorIdeaInput("/proj", { title: "迁移书名", genre: "奇幻", coreConflict: "破局" })

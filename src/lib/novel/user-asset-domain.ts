@@ -1,5 +1,6 @@
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { isFileNotFoundError, toErrorMessage } from "@/lib/utils"
 
 /**
  * 用户资产域 — USER ASSET DOMAIN（C-007 / C-010）
@@ -187,19 +188,32 @@ function emptyUserAssetRefFile(): UserAssetRefFile {
 }
 
 /**
- * 读项目侧引用文件。缺失 / 解析失败 / 结构不符 → 返回空引用集（读路径绝不抛，
- * 与 projection-status-ledger 的容错读语义一致：损坏不阻断项目打开）。
+ * 读项目侧引用文件。仅文件缺失（ENOENT）时返回空引用集；
+ * 非 ENOENT 读错误、JSON 损坏或根结构非法一律 fail-closed 抛错，防止 RMW 写路径覆写丢失既有引用。
  */
 export async function loadUserAssetRefs(projectPath: string): Promise<UserAssetRefFile> {
+  let raw: string
+  try {
+    raw = await readFile(userAssetRefsPath(projectPath))
+  } catch (err) {
+    if (isFileNotFoundError(err)) {
+      return emptyUserAssetRefFile()
+    }
+    throw err
+  }
   let parsed: unknown
   try {
-    parsed = JSON.parse(await readFile(userAssetRefsPath(projectPath)))
-  } catch {
-    return emptyUserAssetRefFile()
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    throw new Error(`[user-asset-domain] user-asset-refs.json 损坏，拒绝降级为空引用集：${toErrorMessage(err)}`)
   }
-  if (!parsed || typeof parsed !== "object") return emptyUserAssetRefFile()
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("[user-asset-domain] user-asset-refs.json 根节点不是对象，拒绝降级为空引用集")
+  }
   const rawAssets = (parsed as { assets?: unknown }).assets
-  if (!Array.isArray(rawAssets)) return emptyUserAssetRefFile()
+  if (!Array.isArray(rawAssets)) {
+    throw new Error("[user-asset-domain] user-asset-refs.json 缺少有效的 assets 数组，拒绝降级为空引用集")
+  }
   const assets: UserAssetRef[] = []
   for (const item of rawAssets) {
     const normalized = normalizeUserAssetRef(item)

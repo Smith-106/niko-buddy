@@ -5,6 +5,7 @@
 import { create } from "zustand"
 import { readFile, writeFileAtomic, createDirectory } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 
 /** A single message within an outline conversation. */
@@ -55,6 +56,9 @@ interface OutlineChatState {
   streamingContent: string
   isStreaming: boolean
   loaded: boolean
+  loadedProjectPath: string | null
+  loadError: string | null
+  saveError: string | null
 
   createConversation: () => string
   setActiveConversation: (id: string | null) => void
@@ -72,10 +76,16 @@ interface OutlineChatState {
  * Resolves the on-disk storage path for outline chats from the currently
  * loaded wiki project. Returns `null` when no project is open.
  */
-function resolveStoragePath(): string | null {
+function resolveProjectPath(): string | null {
   const project = useWikiStore.getState().project
   if (!project?.path) return null
-  return `${normalizePath(project.path)}/.niko-buddy/outline-chats.json`
+  return normalizePath(project.path).replace(/\/+$/, "")
+}
+
+function resolveStoragePath(): string | null {
+  const projectPath = resolveProjectPath()
+  if (!projectPath) return null
+  return `${projectPath}/.niko-buddy/outline-chats.json`
 }
 
 /**
@@ -102,6 +112,9 @@ export const useOutlineChatStore = create<OutlineChatState>((set, get) => ({
   streamingContent: "",
   isStreaming: false,
   loaded: false,
+  loadedProjectPath: null,
+  loadError: null,
+  saveError: null,
 
   createConversation: () => {
     const id = crypto.randomUUID()
@@ -186,38 +199,171 @@ export const useOutlineChatStore = create<OutlineChatState>((set, get) => ({
   setIsStreaming: (active) => set({ isStreaming: active }),
 
   loadFromDisk: async () => {
+    const projectPath = resolveProjectPath()
     const diskPath = getStoragePath()
-    if (!diskPath) return
-    try {
-      const raw = await readFile(diskPath)
-      const parsed = JSON.parse(raw) as {
-        conversations: OutlineChatConversation[]
-        activeConversationId: string | null
+    if (!diskPath || !projectPath) {
+      if (get().loadedProjectPath !== null) {
+        set({
+          conversations: [],
+          activeConversationId: null,
+          loaded: false,
+          loadedProjectPath: null,
+          loadError: null,
+          saveError: null,
+        })
       }
-      set({
-        conversations: parsed.conversations ?? [],
-        activeConversationId: parsed.activeConversationId ?? null,
-        loaded: true,
-      })
-    } catch {
-      // Corrupt or missing file — mark loaded with empty state.
-      set({ loaded: true })
+      return
     }
+    const prevProjectPath = get().loadedProjectPath
+    if (prevProjectPath !== null && prevProjectPath !== projectPath) {
+      set({
+        conversations: [],
+        activeConversationId: null,
+        loaded: false,
+        loadedProjectPath: projectPath,
+        loadError: null,
+        saveError: null,
+      })
+    }
+    let raw: string
+    try {
+      raw = await readFile(diskPath)
+    } catch (err) {
+      if (resolveProjectPath() !== projectPath) return
+      if (isFileNotFoundError(err)) {
+        set({
+          conversations: [],
+          activeConversationId: null,
+          loaded: true,
+          loadedProjectPath: projectPath,
+          loadError: null,
+        })
+        return
+      }
+      const errMsg = toErrorMessage(err)
+      logger.warn("outline-chat-store", "failed to load outline chats from disk", {
+        path: diskPath,
+        error: errMsg,
+      })
+      set({
+        conversations: [],
+        activeConversationId: null,
+        loaded: true,
+        loadedProjectPath: projectPath,
+        loadError: errMsg,
+      })
+      return
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch (err) {
+      if (resolveProjectPath() !== projectPath) return
+      const errMsg = `outline-chats.json 解析失败：${toErrorMessage(err)}`
+      logger.warn("outline-chat-store", "corrupt outline chats json, blocking overwrite", {
+        path: diskPath,
+        error: errMsg,
+      })
+      set({
+        conversations: [],
+        activeConversationId: null,
+        loaded: true,
+        loadedProjectPath: projectPath,
+        loadError: errMsg,
+      })
+      return
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      if (resolveProjectPath() !== projectPath) return
+      const errMsg = "outline-chats.json 根节点不是对象，拒绝覆写"
+      logger.warn("outline-chat-store", errMsg, { path: diskPath })
+      set({
+        conversations: [],
+        activeConversationId: null,
+        loaded: true,
+        loadedProjectPath: projectPath,
+        loadError: errMsg,
+      })
+      return
+    }
+    const data = parsed as {
+      conversations?: unknown
+      activeConversationId?: unknown
+    }
+    if (data.conversations !== undefined && !Array.isArray(data.conversations)) {
+      if (resolveProjectPath() !== projectPath) return
+      const errMsg = "outline-chats.json conversations 字段无效，拒绝覆写"
+      logger.warn("outline-chat-store", errMsg, { path: diskPath })
+      set({
+        conversations: [],
+        activeConversationId: null,
+        loaded: true,
+        loadedProjectPath: projectPath,
+        loadError: errMsg,
+      })
+      return
+    }
+    if (resolveProjectPath() !== projectPath) return
+    set({
+      conversations: (data.conversations as OutlineChatConversation[] | undefined) ?? [],
+      activeConversationId: typeof data.activeConversationId === "string" ? data.activeConversationId : null,
+      loaded: true,
+      loadedProjectPath: projectPath,
+      loadError: null,
+    })
   },
 
   saveToDisk: async () => {
+    const projectPath = resolveProjectPath()
     const diskPath = getStoragePath()
-    if (!diskPath) return
-    const { conversations, activeConversationId } = get()
+    if (!diskPath || !projectPath) return
+    const { conversations, activeConversationId, loadedProjectPath, loadError } = get()
+    if (loadError) {
+      logger.warn("outline-chat-store", "refusing to overwrite outline-chats.json while loadError is active", {
+        path: diskPath,
+        loadError,
+      })
+      return
+    }
+    if (loadedProjectPath !== null && loadedProjectPath !== projectPath) {
+      logger.warn("outline-chat-store", "skipping saveToDisk because active project changed", {
+        loadedProjectPath,
+        projectPath,
+      })
+      return
+    }
     try {
       const parentDir = diskPath.replace(/[/\\][^/\\]+$/, "")
       await createDirectory(parentDir)
       await writeFileAtomic(diskPath, JSON.stringify({ conversations, activeConversationId }, null, 2))
-    } catch {
-      // Persistence errors are swallowed — chat remains in memory.
+      set({ saveError: null, loadedProjectPath: projectPath })
+    } catch (err) {
+      const errMsg = toErrorMessage(err)
+      logger.warn("outline-chat-store", "failed to save outline chats to disk", {
+        path: diskPath,
+        error: errMsg,
+      })
+      set({ saveError: errMsg })
     }
   },
 }))
+
+if (typeof useWikiStore.subscribe === "function") {
+  useWikiStore.subscribe((state, prevState) => {
+    const nextPath = state.project?.path ? normalizePath(state.project.path).replace(/\/+$/, "") : null
+    const prevPath = prevState.project?.path ? normalizePath(prevState.project.path).replace(/\/+$/, "") : null
+    if (nextPath !== prevPath) {
+      useOutlineChatStore.setState({
+        conversations: [],
+        activeConversationId: null,
+        loaded: false,
+        loadedProjectPath: null,
+        loadError: null,
+        saveError: null,
+      })
+    }
+  })
+}
 
 /** Alias kept for backward-compatibility with the original helper name. */
 function getStoragePath(): string | null {

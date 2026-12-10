@@ -432,4 +432,38 @@ describe("P1-04 整本导出历史（manuscriptExports）与单章历史共存�
     expect(ipcMocks.exportPdf).toHaveBeenCalledTimes(1)
     expect(entry.target).toBe("D:/backups/chapter-001.pdf")
   })
+
+  it("DEF-W2-042: 导出历史 JSON 损坏或非 ENOENT 读取失败时，所有 RMW 写路径 fail-closed 且不覆写 .novel/export-history.json", async () => {
+    const histPath = exportHistoryPath(PROJECT)
+    await fsState.writeFileAtomic(CHAPTER_ABS, FINAL_MD)
+    fsState.fileMap.set(histPath, "{corrupt-history-json")
+    fsState.writeFileAtomic.mockClear()
+
+    await expect(
+      appendManuscriptExportHistory(PROJECT, sampleManuscriptEntry("m-bad", "TXT")),
+    ).rejects.toThrow(/JSON 损坏/)
+    await expect(
+      markExportHistorySourceMissing({ projectPath: PROJECT, chapterPath: CHAPTER }),
+    ).rejects.toThrow(/JSON 损坏/)
+    await expect(
+      exportConfirmedChapterPdf({
+        projectPath: PROJECT,
+        chapterPath: CHAPTER,
+        chapterTitle: "第1章",
+        target: "exports/chapter-001.pdf",
+        paragraphs: PARAGRAPHS,
+        readChapterContent: readChapter,
+      }),
+    ).rejects.toThrow(/JSON 损坏/)
+    expect(ipcMocks.exportPdf).not.toHaveBeenCalled()
+    expect(fsState.writeFileAtomic).not.toHaveBeenCalled()
+    expect(fsState.fileMap.get(histPath)).toBe("{corrupt-history-json")
+
+    // 非 ENOENT 读错误同样 fail-closed
+    fsState.readFile.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    await expect(
+      appendManuscriptExportHistory(PROJECT, sampleManuscriptEntry("m-eacces", "TXT")),
+    ).rejects.toThrow("EACCES")
+    expect(fsState.writeFileAtomic).not.toHaveBeenCalled()
+  })
 })

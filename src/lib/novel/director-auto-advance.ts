@@ -43,6 +43,7 @@ import { validateWorldBlueprint, type WorldBlueprintSeed } from "./world-bluepri
 import type { StageJournalRuntime } from "./stage-output-journal"
 import { recordModuleHit } from "./module-heat"
 import { upsertCanonEntities, type CanonEntityUpsertInput } from "./canon-dual-write"
+import { isDefaultMissingFileError } from "./projection-store"
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import type { EmbeddingConfig, LlmConfig } from "@/types/app-config"
 import { getWikiStorePort } from "./host-port"
@@ -59,14 +60,30 @@ export function directorArtifactsPath(projectPath: string): string {
 export type DirectorStageArtifacts = Partial<Record<DirectorStageKey, unknown>>
 
 export async function loadStageArtifacts(projectPath: string): Promise<DirectorStageArtifacts> {
+  const filePath = directorArtifactsPath(projectPath)
+  let raw: string
   try {
-    const raw = await readFile(directorArtifactsPath(projectPath))
-    const parsed = JSON.parse(raw) as { stages?: DirectorStageArtifacts }
-    return parsed.stages ?? {}
+    raw = await readFile(filePath)
   } catch (err) {
-    logger.warn("director-auto-advance", "loadStageArtifacts failed, fallback empty", { projectPath, error: toErrorMessage(err) })
-    return {}
+    if (isDefaultMissingFileError(err)) return {}
+    throw err
   }
+  if (!raw || raw.trim().length === 0) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    throw new Error(`导演阶段产物文件损坏（${filePath}）：${toErrorMessage(err)}`)
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`导演阶段产物文件格式非法（${filePath}）：根节点必须为对象`)
+  }
+  const stages = (parsed as { stages?: unknown }).stages
+  if (stages === undefined) return {}
+  if (!stages || typeof stages !== "object" || Array.isArray(stages)) {
+    throw new Error(`导演阶段产物文件格式非法（${filePath}）：stages 字段必须为对象`)
+  }
+  return stages as DirectorStageArtifacts
 }
 
 export async function saveStageArtifacts(projectPath: string, stages: DirectorStageArtifacts): Promise<void> {
@@ -317,7 +334,7 @@ export async function persistDirectorState(
   state: DirectorPipelineState,
   ideaInput?: DirectorIdeaInput,
 ): Promise<void> {
-  const existing = await loadDirectorPersisted(projectPath).catch((err) => { logger.warn("director-auto-advance", "loadDirectorPersisted failed before save, fallback null", { projectPath, error: toErrorMessage(err) }); return null })
+  const existing = await loadDirectorPersisted(projectPath)
   const resolvedIdeaInput: DirectorIdeaInput = {
     title: ideaInput?.title?.trim()
       ? ideaInput.title
@@ -398,8 +415,7 @@ export async function advanceDirectorAutomatically(
     return { state, advanced: false, completed: true, generated: false, recovery: undefined }
   }
 
-  /* v8 ignore next -- 台账 director-auto-advance.ts L297：loadStageArtifacts（同文件 L53-60）自带 try/catch 恒返回对象，永不 reject；此处是第二道防线 */
-  const artifacts = await loadStageArtifacts(projectPath).catch((err) => { logger.warn("director-auto-advance", "loadStageArtifacts unexpected reject, fallback empty", { projectPath, error: toErrorMessage(err) }); return {} as DirectorStageArtifacts })
+  const artifacts = await loadStageArtifacts(projectPath)
   const drafts: DirectorDraftReceipt[] = []
   let effectiveIdea = { ...idea }
   let generated = false

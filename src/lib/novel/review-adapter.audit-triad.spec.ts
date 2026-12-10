@@ -235,6 +235,25 @@ describe("E-04 appendAuditFindings（JSONL sink）", () => {
     expect(chain.valid).toBe(true)
     expect(chain.verifiedCount).toBe(3)
   })
+
+  it("DEF-W2-019: 非 ENOENT 读错误或末行损坏时中止写入，绝不覆写 .novel/audit-findings.jsonl", async () => {
+    fsMocks.fileExists.mockReset()
+    fsMocks.readFile.mockReset()
+    fsMocks.writeFileAtomic.mockReset()
+
+    fsMocks.fileExists.mockResolvedValue(true)
+    fsMocks.readFile.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    await expect(appendAuditFindings("/P", [finding()])).resolves.toBeUndefined()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    fsMocks.readFile.mockResolvedValueOnce("{corrupt-last-line\n")
+    await expect(appendAuditFindings("/P", [finding()])).resolves.toBeUndefined()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    fsMocks.readFile.mockResolvedValueOnce(`${JSON.stringify({ type: "knowledge_boundary", severity: "critical", chapter: 1 })}\n`)
+    await expect(appendAuditFindings("/P", [finding()])).resolves.toBeUndefined()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
 })
 
 describe("E-04 runAuditTriadPreflight（审查侧接线）", () => {
