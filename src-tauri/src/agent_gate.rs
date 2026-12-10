@@ -306,11 +306,41 @@ fn hydrate_halt_from_disk(g: &mut GateState) {
     }
     let Some(root) = g.root.clone() else { return };
     let path = halt_path(&root);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return;
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            log::error!(
+                "[agent_gate] failed to read gate-halt.json at {} (fail-closed halt): {e}",
+                path.display()
+            );
+            g.halt = Some(HaltRecord {
+                fingerprint: "halt-file-unreadable".to_string(),
+                request_id: "halt-disk-corrupt".to_string(),
+                count: LOOP_THRESHOLD,
+                ts: 0,
+                reason: format!("gate-halt.json unreadable (fail-closed): {e}"),
+            });
+            return;
+        }
     };
-    if let Ok(rec) = serde_json::from_str::<HaltRecord>(raw.trim()) {
-        g.halt = Some(rec);
+    match serde_json::from_str::<HaltRecord>(raw.trim()) {
+        Ok(rec) => {
+            g.halt = Some(rec);
+        }
+        Err(e) => {
+            log::error!(
+                "[agent_gate] corrupt gate-halt.json at {} (fail-closed halt): {e}",
+                path.display()
+            );
+            g.halt = Some(HaltRecord {
+                fingerprint: "halt-file-corrupt".to_string(),
+                request_id: "halt-disk-corrupt".to_string(),
+                count: LOOP_THRESHOLD,
+                ts: 0,
+                reason: format!("gate-halt.json corrupt JSON (fail-closed): {e}"),
+            });
+        }
     }
 }
 
@@ -334,9 +364,18 @@ fn record_event(g: &mut GateState, key: &str, now: u64) -> bool {
             ),
         };
         if let Some(root) = g.root.clone() {
-            let _ = std::fs::create_dir_all(audit_dir_path(&root));
-            if let Ok(body) = serde_json::to_string(&rec) {
-                let _ = std::fs::write(halt_path(&root), body);
+            if let Err(e) = std::fs::create_dir_all(audit_dir_path(&root)) {
+                log::error!("[agent_gate] failed to create audit dir for halt file: {e}");
+            } else if let Ok(body) = serde_json::to_string(&rec) {
+                let target = halt_path(&root);
+                if let Err(e) =
+                    crate::commands::fs::write_atomic_physical_bytes(&target, body.as_bytes())
+                {
+                    log::error!(
+                        "[agent_gate] failed to atomically persist gate-halt.json at {}: {e}",
+                        target.display()
+                    );
+                }
             }
         }
         g.halt = Some(rec);

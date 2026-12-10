@@ -201,10 +201,7 @@ fn unix_proxy_cmdline(
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(dir) = workspace {
-        parts.push(format!(
-            "cd {} 2>/dev/null;",
-            shell_quote(&dir.to_string_lossy())
-        ));
+        parts.push(format!("cd {} &&", shell_quote(&dir.to_string_lossy())));
     }
     parts.push("exec env".to_string());
     parts.push(shell_quote("CURSOR_BRIDGE_HOST=127.0.0.1"));
@@ -603,9 +600,8 @@ async fn spawn_proxy_process(port: u16) -> Result<Child, String> {
     let (launcher, extra_args) = find_proxy_launcher().await?;
     let path_env = child_path_env().await;
     // The proxy's cwd is its default `CURSOR_BRIDGE_WORKSPACE`: use the dedicated
-    // app-owned directory, not the app's inherited cwd. Best effort, because
-    // chat-only mode already runs the Cursor agent in its own temp dir.
-    let workspace = ensure_cli_workspace_dir().ok();
+    // app-owned directory, fail-closed instead of inheriting the app's cwd.
+    let workspace = ensure_cli_workspace_dir()?;
 
     #[cfg(unix)]
     {
@@ -614,7 +610,7 @@ async fn spawn_proxy_process(port: u16) -> Result<Child, String> {
             &launcher.to_string_lossy(),
             &extra_args,
             port,
-            workspace.as_deref(),
+            Some(workspace.as_path()),
         );
 
         let mut cmd = Command::new(&shell);
@@ -627,9 +623,7 @@ async fn spawn_proxy_process(port: u16) -> Result<Child, String> {
         cmd.env("CURSOR_BRIDGE_HOST", "127.0.0.1");
         cmd.env("CURSOR_BRIDGE_PORT", port.to_string());
         apply_cursor_proxy_chat_only_env(&mut cmd);
-        if let Some(dir) = workspace.as_deref() {
-            cmd.current_dir(dir);
-        }
+        cmd.current_dir(&workspace);
         cmd.args(["-l", "-c", &cmdline]);
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -653,9 +647,7 @@ async fn spawn_proxy_process(port: u16) -> Result<Child, String> {
         cmd.env("CURSOR_BRIDGE_HOST", "127.0.0.1");
         cmd.env("CURSOR_BRIDGE_PORT", port.to_string());
         apply_cursor_proxy_chat_only_env(&mut cmd);
-        if let Some(dir) = workspace.as_deref() {
-            cmd.current_dir(dir);
-        }
+        cmd.current_dir(&workspace);
         cmd.args(&extra_args);
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -921,7 +913,7 @@ mod tests {
         let ws = std::path::Path::new("/home/u/it's cache/cli-workspace");
         let line = unix_proxy_cmdline("/usr/bin/npx", &cursor_proxy_npx_args(), 8765, Some(ws));
         assert!(
-            line.starts_with("cd '/home/u/it'\"'\"'s cache/cli-workspace' 2>/dev/null; exec env "),
+            line.starts_with("cd '/home/u/it'\"'\"'s cache/cli-workspace' && exec env "),
             "{line}"
         );
         let env_at = line.find("exec env ").unwrap();

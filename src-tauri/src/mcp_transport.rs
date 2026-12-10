@@ -163,13 +163,32 @@ pub fn transport_config_path(project_root: &Path) -> PathBuf {
     project_root.join(TRANSPORT_CONFIG_FILE.replace('/', std::path::MAIN_SEPARATOR_STR))
 }
 
-/// 读取配置；不存在或损坏时回落到默认（stdio + 未 opt-in）。
-pub fn load_config(project_root: &Path) -> TransportConfig {
+/// 严格读取配置：仅文件确认不存在（NotFound）时返回默认，其余 I/O 或 JSON 损坏均 fail-closed 报错。
+pub fn load_config_strict(project_root: &Path) -> Result<TransportConfig, String> {
     let path = transport_config_path(project_root);
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return TransportConfig::default();
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(TransportConfig::default()),
+        Err(e) => {
+            return Err(format!(
+                "[mcp_transport] read config '{}' failed: {e}",
+                path.display()
+            ))
+        }
     };
-    serde_json::from_str::<TransportConfig>(&raw).unwrap_or_default()
+    serde_json::from_str::<TransportConfig>(&raw)
+        .map_err(|e| format!("[mcp_transport] parse config '{}' failed: {e}", path.display()))
+}
+
+/// 读取配置（只读容错视图）；不存在或损坏时回落到默认（stdio + 未 opt-in），并在出错时记录警告。
+pub fn load_config(project_root: &Path) -> TransportConfig {
+    match load_config_strict(project_root) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            log::warn!("{err}; falling back to default transport config");
+            TransportConfig::default()
+        }
+    }
 }
 
 pub fn save_config(project_root: &Path, config: &TransportConfig) -> Result<(), String> {
@@ -180,7 +199,8 @@ pub fn save_config(project_root: &Path, config: &TransportConfig) -> Result<(), 
     }
     let body = serde_json::to_string_pretty(config)
         .map_err(|e| format!("[mcp_transport] serialize config failed: {}", e))?;
-    std::fs::write(&path, format!("{body}\n"))
+    let payload = format!("{body}\n");
+    crate::commands::fs::write_atomic_physical_bytes(&path, payload.as_bytes())
         .map_err(|e| format!("[mcp_transport] write config failed: {}", e))
 }
 
@@ -208,7 +228,7 @@ pub fn set_mode_with_policy(
             normalized, ALLOW_HTTP_FLAG
         ));
     }
-    let existing = load_config(project_root);
+    let existing = load_config_strict(project_root)?;
     let remote = is_remote_transport(&normalized);
     let config = TransportConfig {
         transport: normalized,
@@ -231,7 +251,7 @@ pub fn set_server_override(
     if key.is_empty() {
         return Err("[mcp_transport] server_id must not be empty".to_string());
     }
-    let mut config = load_config(project_root);
+    let mut config = load_config_strict(project_root)?;
     match override_cfg {
         Some(mut ov) => {
             ov.transport = ov

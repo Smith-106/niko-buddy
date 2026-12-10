@@ -117,14 +117,34 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         log::warn!("[proxy] could not resolve app_data_dir");
     }
     // G1 / TASK-002：在 setup 阶段一次性初始化进程级 FsScope 应用目录边界。
-    let fs_scope_app_data_dir = app.path().app_data_dir().ok();
+    let fs_scope_app_data_dir = match app.path().app_data_dir() {
+        Ok(dir) => Some(dir),
+        Err(err) => {
+            log::error!("[fs_scope] failed to resolve app_data_dir during setup: {err}");
+            None
+        }
+    };
+    let fs_scope_app_config_dir = match app.path().app_config_dir() {
+        Ok(dir) => Some(dir),
+        Err(err) => {
+            log::error!("[fs_scope] failed to resolve app_config_dir during setup: {err}");
+            None
+        }
+    };
+    let fs_scope_app_local_data_dir = match app.path().app_local_data_dir() {
+        Ok(dir) => Some(dir),
+        Err(err) => {
+            log::error!("[fs_scope] failed to resolve app_local_data_dir during setup: {err}");
+            None
+        }
+    };
     let fs_scope_user_assets_root = fs_scope_app_data_dir
         .as_ref()
         .map(|d| d.join(".niko-buddy").join("user-assets"));
     crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs {
         app_data_dir: fs_scope_app_data_dir,
-        app_config_dir: app.path().app_config_dir().ok(),
-        app_local_data_dir: app.path().app_local_data_dir().ok(),
+        app_config_dir: fs_scope_app_config_dir,
+        app_local_data_dir: fs_scope_app_local_data_dir,
         resource_dir: app.path().resource_dir().ok(),
         executable_dir: std::env::current_exe()
             .ok()

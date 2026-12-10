@@ -330,12 +330,20 @@ pub(crate) fn check(path: &Path, access: Access, cfg: &ScopeConfig) -> Result<()
         }
     }
 
-    // Step 4: deny_roots（高于一切项目根与对话框授权）。
+    // Step 4: deny_roots（高于一切项目根与对话框授权；非空项若无法规范化必须 fail-closed）。
     for deny_root in &cfg.deny_roots {
-        if let Some(deny_comps) = normalize_scope_entry(deny_root) {
-            if is_components_prefix(&deny_comps, &target_comps) {
-                return denied();
-            }
+        if deny_root.as_os_str().is_empty() {
+            continue;
+        }
+        let Some(deny_comps) = normalize_scope_entry(deny_root) else {
+            log::error!(
+                "[fs_scope] failed to normalize deny_root '{}' (fail-closed)",
+                deny_root.display()
+            );
+            return denied();
+        };
+        if is_components_prefix(&deny_comps, &target_comps) {
+            return denied();
         }
     }
 
@@ -493,6 +501,13 @@ pub(crate) fn init_app_dirs(dirs: AppDirs) {
 /// 按当前运行时作用域状态校验路径访问权限。
 pub(crate) fn assert_path(path: &Path, access: Access) -> Result<(), String> {
     crate::app_lock::require_unlocked()?;
+    #[cfg(not(test))]
+    if APP_DIRS.get().is_none() {
+        return Err(format!(
+            "FS_SCOPE_DENIED: app directory boundaries not initialized for '{}'",
+            path.display()
+        ));
+    }
     let cfg = effective_scope_config();
     check(path, access, &cfg)
 }
@@ -778,16 +793,23 @@ fn assert_no_app_dirs_conflict(
         dirs.user_assets_root.as_deref(),
     ];
     for protected in protected_dirs.into_iter().flatten() {
-        if let Some(protected_comps) = normalize_scope_entry(protected) {
-            if is_components_prefix(&protected_comps, comps)
-                || is_components_prefix(comps, &protected_comps)
-            {
-                return Err(format!(
-                    "FS_SCOPE_DENIED: project root '{}' conflicts with protected application directory '{}'",
-                    raw_root.display(),
-                    protected.display()
-                ));
-            }
+        if protected.as_os_str().is_empty() {
+            continue;
+        }
+        let Some(protected_comps) = normalize_scope_entry(protected) else {
+            return Err(format!(
+                "FS_SCOPE_DENIED: failed to normalize protected application directory '{}'",
+                protected.display()
+            ));
+        };
+        if is_components_prefix(&protected_comps, comps)
+            || is_components_prefix(comps, &protected_comps)
+        {
+            return Err(format!(
+                "FS_SCOPE_DENIED: project root '{}' conflicts with protected application directory '{}'",
+                raw_root.display(),
+                protected.display()
+            ));
         }
     }
     Ok(())
@@ -924,16 +946,23 @@ pub(crate) fn assert_safe_workspace_root_candidate(path: &Path) -> Result<(), St
     }
     let cfg = effective_scope_config();
     for deny in &cfg.deny_roots {
-        if let Some(deny_comps) = normalize_scope_entry(deny) {
-            if is_components_prefix(&deny_comps, &comps)
-                || is_components_prefix(&comps, &deny_comps)
-            {
-                return Err(format!(
-                    "FS_SCOPE_DENIED: workspace root '{}' conflicts with protected directory '{}'",
-                    path.display(),
-                    deny.display()
-                ));
-            }
+        if deny.as_os_str().is_empty() {
+            continue;
+        }
+        let Some(deny_comps) = normalize_scope_entry(deny) else {
+            return Err(format!(
+                "FS_SCOPE_DENIED: failed to normalize protected directory '{}'",
+                deny.display()
+            ));
+        };
+        if is_components_prefix(&deny_comps, &comps)
+            || is_components_prefix(&comps, &deny_comps)
+        {
+            return Err(format!(
+                "FS_SCOPE_DENIED: workspace root '{}' conflicts with protected directory '{}'",
+                path.display(),
+                deny.display()
+            ));
         }
     }
     Ok(())

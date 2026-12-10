@@ -276,16 +276,35 @@ fn compute_lockout_secs(lockout_count: u32) -> u64 {
         .min(VERIFY_LOCKOUT_MAX_SECS)
 }
 
-fn load_rate_limit_into(guard: &mut VerifyRateLimit) {
+fn load_rate_limit_into(guard: &mut VerifyRateLimit) -> Result<(), String> {
     if guard.loaded {
-        return;
+        return Ok(());
     }
-    guard.loaded = true;
-    if let Ok(Some(raw)) = vault_get_secret(APP_LOCK_RATE_LIMIT_KEY.to_string()) {
-        if let Ok(parsed) = serde_json::from_str::<PersistedRateLimit>(&raw) {
-            guard.consecutive_failures = parsed.consecutive_failures;
-            guard.lockout_count = parsed.lockout_count;
-            guard.locked_until_unix_secs = parsed.locked_until_unix_secs;
+    match vault_get_secret(APP_LOCK_RATE_LIMIT_KEY.to_string()) {
+        Ok(None) => {
+            guard.loaded = true;
+            Ok(())
+        }
+        Ok(Some(raw)) => match serde_json::from_str::<PersistedRateLimit>(&raw) {
+            Ok(parsed) => {
+                guard.consecutive_failures = parsed.consecutive_failures;
+                guard.lockout_count = parsed.lockout_count;
+                guard.locked_until_unix_secs = parsed.locked_until_unix_secs;
+                guard.loaded = true;
+                Ok(())
+            }
+            Err(err) => {
+                log::error!("[app_lock] corrupt rate-limit state in vault (fail-closed): {err}");
+                Err(format!(
+                    "[app_lock] persisted rate-limit state is corrupt (fail-closed): {err}"
+                ))
+            }
+        },
+        Err(err) => {
+            log::error!("[app_lock] failed to read rate-limit state from vault (fail-closed): {err}");
+            Err(format!(
+                "[app_lock] unable to read persisted rate-limit state (fail-closed): {err}"
+            ))
         }
     }
 }
@@ -311,7 +330,7 @@ fn clear_persisted_rate_limit() {
 
 fn check_verify_rate_limit() -> Result<(), String> {
     let mut guard = APP_LOCK_RATE.lock().unwrap_or_else(|e| e.into_inner());
-    load_rate_limit_into(&mut guard);
+    load_rate_limit_into(&mut guard)?;
     if let Some(until) = guard.locked_until_unix_secs {
         let now = now_unix_secs();
         if now < until {
@@ -329,11 +348,12 @@ fn check_verify_rate_limit() -> Result<(), String> {
 
 fn record_verify_outcome(ok: bool) {
     let mut guard = APP_LOCK_RATE.lock().unwrap_or_else(|e| e.into_inner());
-    load_rate_limit_into(&mut guard);
+    let loaded_ok = load_rate_limit_into(&mut guard).is_ok();
     if ok {
         guard.consecutive_failures = 0;
         guard.lockout_count = 0;
         guard.locked_until_unix_secs = None;
+        guard.loaded = true;
         clear_persisted_rate_limit();
     } else {
         guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
@@ -342,7 +362,10 @@ fn record_verify_outcome(ok: bool) {
             let secs = compute_lockout_secs(guard.lockout_count);
             guard.locked_until_unix_secs = Some(now_unix_secs().saturating_add(secs));
         }
-        persist_rate_limit(&guard);
+        // 仅在确认已从凭据库完整装载历史限流态时写回，避免瞬时读取失败把更高锁定状态覆写回 1。
+        if loaded_ok {
+            persist_rate_limit(&guard);
+        }
     }
 }
 
@@ -619,7 +642,7 @@ pub fn app_lock_set_passphrase(
         }
     }
 
-    if passphrase.trim().len() < MIN_PASSPHRASE_LEN {
+    if passphrase.trim().chars().count() < MIN_PASSPHRASE_LEN {
         return Err(format!(
             "[app_lock] passphrase must be at least {} characters",
             MIN_PASSPHRASE_LEN

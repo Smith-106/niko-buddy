@@ -523,10 +523,25 @@ pub struct SnapshotEntry {
 pub fn list_snapshots(project: &Path) -> Result<Vec<SnapshotEntry>, String> {
     let root = canonical_project(project)?;
     let dir = anchored_state_path(&root, &snapshots_dir(&root))?;
-    list_snapshot_entries(&root, &dir)
+    Ok(list_snapshot_entries_with_validity(&root, &dir)?
+        .into_iter()
+        .map(|(entry, _)| entry)
+        .collect())
 }
 
-fn list_snapshot_entries(root: &Path, dir: &Path) -> Result<Vec<SnapshotEntry>, String> {
+fn file_mtime_ms(path: &Path) -> u64 {
+    fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn list_snapshot_entries_with_validity(
+    root: &Path,
+    dir: &Path,
+) -> Result<Vec<(SnapshotEntry, bool)>, String> {
     let read = match fs::read_dir(dir) {
         Ok(read) => read,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -545,29 +560,48 @@ fn list_snapshot_entries(root: &Path, dir: &Path) -> Result<Vec<SnapshotEntry>, 
         let meta_path = state_file(root, &entry.path())?;
         let text = fs::read_to_string(&meta_path)
             .map_err(|e| format!("无法读取快照元数据 {}: {e}", meta_path.display()))?;
-        let ts_ms = serde_json::from_str::<serde_json::Value>(&text)
+        let parsed_ts = serde_json::from_str::<serde_json::Value>(&text)
             .ok()
-            .and_then(|meta| meta.get("ts_ms").and_then(|v| v.as_u64()))
-            .unwrap_or(0);
-        out.push(SnapshotEntry {
-            id: id.to_string(),
-            ts_ms,
-        });
+            .and_then(|meta| meta.get("ts_ms").and_then(|v| v.as_u64()));
+        let (ts_ms, meta_valid) = match parsed_ts {
+            Some(ts) => (ts, true),
+            None => {
+                log::warn!(
+                    "[mcp_server::writes] snapshot meta {} missing valid ts_ms; skipping auto-prune (fail-closed)",
+                    meta_path.display()
+                );
+                (file_mtime_ms(&meta_path), false)
+            }
+        };
+        out.push((
+            SnapshotEntry {
+                id: id.to_string(),
+                ts_ms,
+            },
+            meta_valid,
+        ));
     }
-    out.sort_by(|a, b| b.ts_ms.cmp(&a.ts_ms).then_with(|| b.id.cmp(&a.id)));
+    out.sort_by(|a, b| b.0.ts_ms.cmp(&a.0.ts_ms).then_with(|| b.0.id.cmp(&a.0.id)));
     Ok(out)
 }
 
 /// 按保留策略裁剪快照，返回被删掉的 id。
 ///
 /// 规则：最多 [`MAX_SNAPSHOTS`] 个、最多 [`MAX_AGE_SECS`] 秒，先到者为准；
-/// **索引 0（最新）永不删除**。
+/// **索引 0（最新有效快照）永不删除**，且元数据损坏的快照跳过自动裁剪（fail-closed）。
 pub fn prune_snapshots(project: &Path, now_ms: u64) -> Result<Vec<String>, String> {
     let root = canonical_project(project)?;
     let dir = anchored_state_path(&root, &snapshots_dir(&root))?;
-    let entries = list_snapshot_entries(&root, &dir)?;
+    let entries = list_snapshot_entries_with_validity(&root, &dir)?;
     let mut removed = Vec::new();
-    for (rank, entry) in entries.iter().enumerate() {
+    let mut valid_rank = 0usize;
+    for (entry, meta_valid) in entries.iter() {
+        if !meta_valid {
+            // 元数据损坏时不能凭 0/回退时间判断其新旧，禁止自动误删。
+            continue;
+        }
+        let rank = valid_rank;
+        valid_rank += 1;
         if rank == 0 {
             // 「不得自动删到无法回滚最近一次」——最新那份无论多旧都留着。
             continue;
