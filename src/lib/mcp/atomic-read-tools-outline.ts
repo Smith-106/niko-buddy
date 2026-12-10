@@ -120,20 +120,18 @@ function toOutlineChapterSummary(ch: OutlineModelChapter): OutlineChapterSummary
   }
 }
 
-async function readOutlineFileMode(
+function readOutlineFileMode(
   ctx: OutlineModelContext,
   filename: string,
   offset: number,
   limit: number,
-  deps: OutlineReadDeps,
-): Promise<OutlineReadResult> {
+  prefetchedFile: { ok: true; content: string } | { ok: false },
+): OutlineReadResult {
   const targetPath = `${ctx.root}/wiki/outlines/${filename}`
-  let content: string
-  try {
-    content = await deps.readFileText(targetPath)
-  } catch {
+  if (!prefetchedFile.ok) {
     throw new Error(`找不到大纲文件：${filename}`)
   }
+  const content = prefetchedFile.content
   const start = Math.min(offset, content.length)
   const slice = content.slice(start, start + limit)
   const hasMore = start + slice.length < content.length
@@ -156,7 +154,7 @@ async function readOutlineFileMode(
   }
 }
 
-async function readOutlineChapterWindowMode(
+function readOutlineChapterWindowMode(
   ctx: OutlineModelContext,
   allChapters: OutlineModelChapter[],
   volumesSummary: Array<{ number: number; title: string; arc: string; chapterCount: number }>,
@@ -168,8 +166,8 @@ async function readOutlineChapterWindowMode(
     offset: number
     limit: number
   },
-  deps: OutlineReadDeps,
-): Promise<OutlineReadResult> {
+  directMarkdown: string | null,
+): OutlineReadResult {
   const start = Math.max(1, opts.chapterNumber - opts.windowSize)
   const end = opts.chapterNumber + opts.windowSize
   let matched = allChapters.filter((ch) => ch.chapter >= start && ch.chapter <= end)
@@ -178,15 +176,6 @@ async function readOutlineChapterWindowMode(
   }
   const paged = matched.slice(opts.offset, opts.offset + opts.limit)
   const hasMore = opts.offset + paged.length < matched.length
-  const directMarkdown = opts.includeSummaryOnly
-    ? null
-    : (await deps.readChapterOutlineDirect(ctx.root, opts.chapterNumber).catch((err) => {
-        logger.warn("mcp:outline.read", "readChapterOutlineDirect fallback to null", {
-          chapterNumber: opts.chapterNumber,
-          error: toErrorMessage(err),
-        })
-        return ""
-      })) || null
 
   return {
     projectPath: ctx.projectPath,
@@ -307,6 +296,16 @@ export async function runOutlineRead(
   const includeSummaryOnly = readOptionalBoolean(params, "includeSummaryOnly", toolName) ?? false
   const offset = readOptionalIntInRange(params, "offset", 0, OUTLINE_READ_MAX_OFFSET, toolName) ?? 0
 
+  const fileLimit =
+    filename !== undefined
+      ? readOptionalIntInRange(params, "limit", 1, MAX_OUTLINE_FILE_LIMIT, toolName)
+        ?? DEFAULT_OUTLINE_FILE_LIMIT
+      : undefined
+  const pageLimit =
+    filename === undefined
+      ? readOptionalIntInRange(params, "limit", 1, MAX_PAGE_LIMIT, toolName) ?? DEFAULT_PAGE_LIMIT
+      : DEFAULT_PAGE_LIMIT
+
   const deps: OutlineReadDeps = {
     loadOutlineModel,
     readChapterOutlineDirect: (pp, chNum) => readChapterOutlineDirect(pp, chNum),
@@ -315,8 +314,8 @@ export async function runOutlineRead(
     ...depsOverrides,
   }
 
-  // 绝不调用 searchWiki（零外网保证）：只读本地 outline-model.json 与 wiki/outlines 目录。
-  const [modelResult, outlineTree] = await Promise.all([
+  // 绝不调用 searchWiki（零外网保证）：只读本地 outline-model.json、wiki/outlines 目录及当前模式独立目标文件。
+  const [modelResult, outlineTree, prefetchedFile, prefetchedDirectMarkdown] = await Promise.all([
     deps.loadOutlineModel(projectPath).catch((err) => {
       logger.warn("mcp:outline.read", "loadOutlineModel fallback to null", {
         error: toErrorMessage(err),
@@ -333,6 +332,30 @@ export async function runOutlineRead(
       })
       return [] as FileNode[]
     }),
+    filename !== undefined
+      ? deps
+          .readFileText(`${root}/wiki/outlines/${filename}`)
+          .then((content) => ({ ok: true as const, content }))
+          .catch((err) => {
+            logger.warn("mcp:outline.read", "read target outline file failed", {
+              filename,
+              error: toErrorMessage(err),
+            })
+            return { ok: false as const }
+          })
+      : Promise.resolve<{ ok: true; content: string } | { ok: false }>({ ok: false }),
+    filename === undefined && chapterNumber !== undefined && !includeSummaryOnly
+      ? deps
+          .readChapterOutlineDirect(root, chapterNumber)
+          .then((text) => text || null)
+          .catch((err) => {
+            logger.warn("mcp:outline.read", "readChapterOutlineDirect fallback to null", {
+              chapterNumber,
+              error: toErrorMessage(err),
+            })
+            return null
+          })
+      : Promise.resolve<string | null>(null),
   ])
 
   const outlineFiles = selectOutlineSources(flattenOutlineMarkdownFiles(outlineTree)).map((f) => ({
@@ -350,14 +373,9 @@ export async function runOutlineRead(
   }
 
   if (filename !== undefined) {
-    const fileLimit =
-      readOptionalIntInRange(params, "limit", 1, MAX_OUTLINE_FILE_LIMIT, toolName)
-      ?? DEFAULT_OUTLINE_FILE_LIMIT
-    return readOutlineFileMode(ctx, filename, offset, fileLimit, deps)
+    return readOutlineFileMode(ctx, filename, offset, fileLimit!, prefetchedFile)
   }
 
-  const limit =
-    readOptionalIntInRange(params, "limit", 1, MAX_PAGE_LIMIT, toolName) ?? DEFAULT_PAGE_LIMIT
   const allChapters = ctx.model ? flattenOutlineChapters(ctx.model) : []
   const volumesSummary = (ctx.model?.volumes ?? []).map((v) => ({
     number: v.number,
@@ -371,8 +389,8 @@ export async function runOutlineRead(
       ctx,
       allChapters,
       volumesSummary,
-      { chapterNumber, windowSize, volume, includeSummaryOnly, offset, limit },
-      deps,
+      { chapterNumber, windowSize, volume, includeSummaryOnly, offset, limit: pageLimit },
+      prefetchedDirectMarkdown,
     )
   }
 
@@ -380,7 +398,7 @@ export async function runOutlineRead(
     ctx,
     allChapters,
     volumesSummary,
-    { volume, includeSummaryOnly, offset, limit },
+    { volume, includeSummaryOnly, offset, limit: pageLimit },
     deps,
   )
 }

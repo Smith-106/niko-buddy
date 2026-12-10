@@ -169,17 +169,21 @@ export async function runDirectorUpsertWorld(
   const loadDirector = deps?.loadDirectorPersisted ?? loadDirectorPersisted
 
   return runLocked(root, deps?.withLock, async () => {
-    const existing = await loadBp(root)
-    const effectiveWorldType = worldType ?? existing?.worldType ?? "fantasy"
-    const idea =
-      deriveFromEntities || fillMissingRequired
-        ? (await loadDirector(root).catch((err) => {
+    const needsDirector = deriveFromEntities || fillMissingRequired
+    // 锁内并行读取既有蓝图与导演立意（loadDirector 自带降级，保持 loadBp 错误优先级不变）
+    const [existing, persistedDirector] = await Promise.all([
+      loadBp(root),
+      needsDirector
+        ? loadDirector(root).catch((err) => {
             logger.warn("mcp:planning-write", "loadDirectorPersisted fallback to null", {
               error: toErrorMessage(err),
             })
             return null
-          }))?.ideaInput
-        : undefined
+          })
+        : Promise.resolve(null),
+    ])
+    const effectiveWorldType = worldType ?? existing?.worldType ?? "fantasy"
+    const idea = persistedDirector?.ideaInput
 
     const base = deriveFromEntities
       ? await deriveBp(root, effectiveWorldType, {
@@ -290,13 +294,16 @@ export async function runDirectorCommitPhase(
       || mergedIdea.genre !== persisted.ideaInput.genre
       || mergedIdea.coreConflict !== persisted.ideaInput.coreConflict
 
-    const snapshot = await collectSnap(root, mergedIdea)
-    const blueprint = await loadBp(root).catch((err) => {
-      logger.warn("mcp:planning-write", "loadWorldBlueprint fallback to null", {
-        error: toErrorMessage(err),
-      })
-      return null
-    })
+    // 锁内并行采集项目快照与世界蓝图（loadBp 自带降级，保持 collectSnap 错误优先级不变）
+    const [snapshot, blueprint] = await Promise.all([
+      collectSnap(root, mergedIdea),
+      loadBp(root).catch((err) => {
+        logger.warn("mcp:planning-write", "loadWorldBlueprint fallback to null", {
+          error: toErrorMessage(err),
+        })
+        return null
+      }),
+    ])
 
     if (isPipelineCompleted(persisted.state)) {
       if (ideaChanged) {

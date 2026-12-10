@@ -29,16 +29,26 @@ const mocked = vi.hoisted(() => ({
   getState: vi.fn(),
 }))
 
-vi.mock("@/lib/novel", async () => {
+vi.mock("@/lib/novel/chapter", () => ({
+  runDeepChapterGeneration: mocked.runDeepChapterGeneration,
+  decideDraftAdoptionGate: mocked.decideDraftAdoptionGate,
+}))
+
+vi.mock("@/lib/novel/pipeline", async () => {
   const wf = await import("@/lib/novel/workflow-config-store")
   return {
-    runDeepChapterGeneration: mocked.runDeepChapterGeneration,
     loadWorkflowConfig: mocked.loadWorkflowConfig,
     resolveEffectiveWorkflowNovelConfig: wf.resolveEffectiveWorkflowNovelConfig,
-    decideDraftAdoptionGate: mocked.decideDraftAdoptionGate,
+    buildStageJournalRuntime: mocked.buildStageJournalRuntime,
+  }
+})
+
+vi.mock("@/lib/novel/director", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/director")>()
+  return {
+    ...actual,
     loadDirectorPersisted: mocked.loadDirectorPersisted,
     saveDirectorPersisted: mocked.saveDirectorPersisted,
-    buildStageJournalRuntime: mocked.buildStageJournalRuntime,
     advanceDirectorToStall: mocked.advanceDirectorToStall,
     generateOutlineFile: mocked.generateOutlineFile,
     generateOutlineFileMultiAgent: mocked.generateOutlineFileMultiAgent,

@@ -36,6 +36,20 @@ export interface StructuredJsonSegment {
   value: unknown
 }
 
+function isJsonLiteralAt(text: string, index: number, literal: string): boolean {
+  if (!text.startsWith(literal, index)) return false
+  const after = text[index + literal.length]
+  return (
+    after === undefined
+    || after === " "
+    || after === "\t"
+    || after === "\r"
+    || after === "\n"
+    || after === ","
+    || after === "]"
+  )
+}
+
 function isPlausibleJsonStart(text: string, openIndex: number): boolean {
   const ch = text[openIndex]
   if (ch === "{") return true
@@ -48,9 +62,9 @@ function isPlausibleJsonStart(text: string, openIndex: number): boolean {
       next === "{" ||
       next === "[" ||
       next === '"' ||
-      next === "t" ||
-      next === "f" ||
-      next === "n" ||
+      isJsonLiteralAt(text, i, "true") ||
+      isJsonLiteralAt(text, i, "false") ||
+      isJsonLiteralAt(text, i, "null") ||
       next === "-" ||
       (next >= "0" && next <= "9")
     )
@@ -216,6 +230,9 @@ function collectObjectsForK11(node: unknown, out: Record<string, unknown>[]): vo
 /** 检查 stdio MCP 返回载荷是否违反 K-11（含词法兜底、大小写/blocked 归一及畸形敏感 JSON fail-closed）。 */
 export function assertStdioJsonNoTechLeak(text: string): void {
   assertRawTextNoK11Leak(text)
+  if (!SENSITIVE_K11_JSON_KEY_RE.test(text) && !text.includes("\\u")) {
+    return
+  }
   const { segments, malformedSensitiveJsonReason } = scanStructuredJsonSegments(text)
   if (segments.length > 0) {
     const objects: Record<string, unknown>[] = []

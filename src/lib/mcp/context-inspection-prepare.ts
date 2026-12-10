@@ -4,7 +4,12 @@
  * 支持 0 章新书首章准备、第 N+1 章续写上下文、以及待审草稿 `draftId` 审读（含 5 分钟短期内存批次复用）。
  */
 
-import { listChapterDrafts, readDraftChapterNumber, resolveReviewChapterMaxChars } from "@/lib/novel/chapter"
+import {
+  listChapterDrafts,
+  readChapterDraftById,
+  readDraftChapterNumber,
+  resolveReviewChapterMaxChars,
+} from "@/lib/novel/chapter"
 import {
   buildChapterPlan as buildChapterPlanProduction,
   contextPackToPrompt,
@@ -25,6 +30,7 @@ import { listScopeFiles } from "@/lib/novel/tools"
 import {
   DISCARD_TELEMETRY_SINK,
   buildPackMetadata,
+  cloneSnapshotValue,
   copySerializable,
   defaultInspectionRuntimeDeps,
   loadInspectionGold,
@@ -74,11 +80,24 @@ const defaultPrepareDeps: PrepareWriteContextDeps = {
   readRuntimeConfig: defaultInspectionRuntimeDeps.readRuntimeConfig,
   listChapters: (projectPath) => listScopeFiles(projectPath, "chapters"),
   listDrafts: (projectPath) => listChapterDrafts(projectPath),
+  readDraft: (projectPath, draftId) => readChapterDraftById(projectPath, draftId),
   buildContextPack: defaultInspectionRuntimeDeps.buildContextPack,
   buildChapterPlan: (projectPath, chapterNumber) => buildChapterPlanProduction(projectPath, chapterNumber),
   loadGoldMaterials: defaultInspectionRuntimeDeps.loadGoldMaterials,
   assessGoldReadiness: assessGoldScaleReadiness,
   runWithLocalOnlyRetrieval,
+}
+
+async function readPrepareDraftById(
+  projectPath: string,
+  draftId: string,
+  deps: PrepareWriteContextDeps,
+): Promise<ChapterDraft | undefined> {
+  if (deps.readDraft) {
+    return (await deps.readDraft(projectPath, draftId)) ?? undefined
+  }
+  const drafts = await deps.listDrafts(projectPath)
+  return drafts.find((d) => d.id === draftId)
 }
 
 function getFrozenPrepareDimensionPrompt(
@@ -153,9 +172,35 @@ async function resolvePrepareCachedHit(input: {
   let matchedDraftSha256: string | undefined
   const effectiveDraftId = normalized.draftId ?? cached.initialDraftId
   if (cached.initialDraftId !== undefined || effectiveDraftId !== undefined) {
-    const drafts = await deps.listDrafts(projectPath)
+    let initialDraft: ChapterDraft | undefined
+    let requestedDraft: ChapterDraft | undefined
+    if (deps.readDraft) {
+      const needDistinctRequested =
+        effectiveDraftId !== undefined && effectiveDraftId !== cached.initialDraftId
+      const [loadedInitial, loadedRequested] = await Promise.all([
+        cached.initialDraftId !== undefined
+          ? deps.readDraft(projectPath, cached.initialDraftId)
+          : Promise.resolve(null),
+        needDistinctRequested
+          ? deps.readDraft(projectPath, effectiveDraftId)
+          : Promise.resolve(null),
+      ])
+      initialDraft = loadedInitial ?? undefined
+      requestedDraft = needDistinctRequested ? (loadedRequested ?? undefined) : initialDraft
+    } else {
+      const drafts = await deps.listDrafts(projectPath)
+      if (cached.initialDraftId !== undefined) {
+        initialDraft = drafts.find((d) => d.id === cached.initialDraftId)
+      }
+      if (effectiveDraftId !== undefined) {
+        requestedDraft =
+          effectiveDraftId === cached.initialDraftId
+            ? initialDraft
+            : drafts.find((d) => d.id === effectiveDraftId)
+      }
+    }
+
     if (cached.initialDraftId !== undefined) {
-      const initialDraft = drafts.find((d) => d.id === cached.initialDraftId)
       if (!initialDraft) rejectPrepareDrift("prepareId 绑定的初始草稿")
       const initialSha = await computeCheckpointDigest(initialDraft.content)
       if (initialSha !== cached.initialDraftSha256) {
@@ -167,7 +212,6 @@ async function resolvePrepareCachedHit(input: {
       }
     }
     if (effectiveDraftId !== undefined && !matchedDraft) {
-      const requestedDraft = drafts.find((d) => d.id === effectiveDraftId)
       if (!requestedDraft) {
         throw new Error(`找不到草稿：${effectiveDraftId}`)
       }
@@ -193,7 +237,7 @@ async function resolveCachedPlanningView(input: {
   const { snapshot, projectPath, deps, localOnlyRunner, warnings } = input
   if (snapshot.planningViewLoaded) {
     if (snapshot.planningViewWarning) warnings.push(snapshot.planningViewWarning)
-    return snapshot.planningView ? copySerializable(snapshot.planningView) : null
+    return snapshot.planningView ? cloneSnapshotValue(snapshot.planningView) : null
   }
   const loadPlan = async (): Promise<ChapterPlanView | null> => {
     try {
@@ -210,7 +254,7 @@ async function resolveCachedPlanningView(input: {
       : await loadPlan()
   snapshot.planningView = builtPlan
   snapshot.planningViewLoaded = true
-  return builtPlan ? copySerializable(builtPlan) : null
+  return builtPlan ? cloneSnapshotValue(builtPlan) : null
 }
 
 async function resolveFreshPrepareTargets(input: {
@@ -250,7 +294,12 @@ async function resolveFreshPrepareTargets(input: {
         : "local_only"
   const retrievalNetworkAllowed = resolvedRetrievalMode === "configured_network"
 
-  const chapters = await deps.listChapters(projectPath)
+  const [chapters, loadedDraft] = await Promise.all([
+    deps.listChapters(projectPath),
+    normalized.draftId !== undefined
+      ? readPrepareDraftById(projectPath, normalized.draftId, deps)
+      : Promise.resolve(undefined),
+  ])
   const existingChapterCount = chapters.length
   const isNewBook = existingChapterCount === 0
   let maxChapterNumber = 0
@@ -263,8 +312,7 @@ async function resolveFreshPrepareTargets(input: {
   let matchedDraft: ChapterDraft | undefined
   let matchedDraftSha256: string | undefined
   if (normalized.draftId !== undefined) {
-    const drafts = await deps.listDrafts(projectPath)
-    matchedDraft = drafts.find((d) => d.id === normalized.draftId)
+    matchedDraft = loadedDraft
     if (!matchedDraft) {
       throw new Error(`找不到草稿：${normalized.draftId}`)
     }
@@ -351,31 +399,25 @@ async function buildFreshPrepareSnapshot(input: {
     pack: ContextPack
     planningView: ChapterPlanView | null | undefined
   }> => {
-    const builtPack = copySerializable(
-      await deps.buildContextPack(projectPath, task, targetChapter, buildOptions),
-    )
-    let builtPlanningView: ChapterPlanView | null | undefined
-    if (normalized.includePlanningView) {
-      try {
-        builtPlanningView = copySerializable(await deps.buildChapterPlan(projectPath, targetChapter))
-      } catch {
-        builtPlanningView = null
-        planningViewWarning = "规划视图装载失败，已优雅降级为 null。"
-        warnings.push(planningViewWarning)
-      }
-    }
-    return { pack: builtPack, planningView: builtPlanningView }
+    const [rawPack, builtPlanningView] = await Promise.all([
+      deps.buildContextPack(projectPath, task, targetChapter, buildOptions),
+      normalized.includePlanningView
+        ? deps.buildChapterPlan(projectPath, targetChapter)
+            .then((plan) => copySerializable(plan))
+            .catch(() => {
+              planningViewWarning = "规划视图装载失败，已优雅降级为 null。"
+              warnings.push(planningViewWarning)
+              return null
+            })
+        : Promise.resolve(undefined),
+    ])
+    return { pack: copySerializable(rawPack), planningView: builtPlanningView }
   }
 
   const built =
     resolvedRetrievalMode === "local_only"
       ? await localOnlyRunner(executeBuilds)
       : await executeBuilds()
-  const packMetadata = await buildPackMetadata(built.pack, {
-    maxContextSize: configAtStart.llmConfig.maxContextSize,
-    contextTokenBudget: configAtStart.novelConfig.contextTokenBudget,
-    chapterNumber: targetChapter,
-  })
   const fullWritingPrompt = contextPackToPrompt(
     built.pack,
     configAtStart.novelConfig.contextTokenBudget,
@@ -384,6 +426,23 @@ async function buildFreshPrepareSnapshot(input: {
       hardInjectEnabled: configAtStart.novelConfig.hardInjectEnabled === true,
     },
   )
+  const shouldPreloadGold =
+    normalized.dimension !== undefined && matchedDraft !== undefined && matchedDraftSha256 !== undefined
+  const [packMetadata, fullWritingPromptSha256, effectiveConfig, preloadedGold] = await Promise.all([
+    buildPackMetadata(built.pack, {
+      maxContextSize: configAtStart.llmConfig.maxContextSize,
+      contextTokenBudget: configAtStart.novelConfig.contextTokenBudget,
+      chapterNumber: targetChapter,
+    }),
+    computeCheckpointDigest(fullWritingPrompt),
+    projectEffectiveConfig(configAtStart),
+    shouldPreloadGold
+      ? loadInspectionGold(projectPath, {
+          loadGoldMaterials: deps.loadGoldMaterials,
+          assessGoldReadiness: deps.assessGoldReadiness ?? assessGoldScaleReadiness,
+        })
+      : Promise.resolve(undefined),
+  ])
 
   const createdAt = now()
   const prepareId = `prep_${crypto.randomUUID().replace(/-/g, "")}`
@@ -402,16 +461,19 @@ async function buildFreshPrepareSnapshot(input: {
     pack: built.pack,
     packMetadata,
     fullWritingPrompt,
+    fullWritingPromptSha256,
+    effectiveConfig,
     planningView: built.planningView,
     planningViewLoaded: normalized.includePlanningView,
     planningViewWarning,
+    ...(preloadedGold ? { gold: preloadedGold } : {}),
     initialDraftId: matchedDraft?.id,
     initialDraftSha256: matchedDraftSha256,
     dimensionPrompts: new Map(),
     createdAt,
     expiresAt: createdAt + PREPARE_CACHE_TTL_MS,
   }
-  const planningView = built.planningView ? copySerializable(built.planningView) : built.planningView
+  const planningView = built.planningView ? cloneSnapshotValue(built.planningView) : built.planningView
   return { snapshot, planningView, matchedDraft, matchedDraftSha256 }
 }
 
@@ -433,6 +495,7 @@ async function resolvePreparePromptAndDimension(input: {
       normalized.offset,
       normalized.limit,
       "context.prepare_write",
+      snapshot.fullWritingPromptSha256,
     )
     return { promptSlice }
   }
@@ -453,12 +516,23 @@ async function resolvePreparePromptAndDimension(input: {
       normalized.dimension,
       gold,
     )
-    const reviewPage = await slicePaginatedText(
-      frozenPrompt.prompt,
-      normalized.offset,
-      normalized.limit,
-      "context.prepare_write(dimension)",
-    )
+    const [reviewPage, promptSlice] = await Promise.all([
+      slicePaginatedText(
+        frozenPrompt.prompt,
+        normalized.offset,
+        normalized.limit,
+        "context.prepare_write(dimension)",
+        frozenPrompt.promptSha256,
+      ),
+      // dimension 分页时以 0 起点安全截断写作上下文，避免被更长的审查 prompt offset 误伤。
+      slicePaginatedText(
+        snapshot.fullWritingPrompt,
+        0,
+        normalized.limit,
+        "context.prepare_write",
+        snapshot.fullWritingPromptSha256,
+      ),
+    ])
     const maxChars = resolveReviewChapterMaxChars()
     const dimensionSection: PrepareWriteContextResult["dimension"] = {
       key: definition.key,
@@ -483,13 +557,6 @@ async function resolvePreparePromptAndDimension(input: {
       pageSha256: reviewPage.pageSha256,
       offsetDomain: "utf16-code-units",
     }
-    // dimension 分页时以 0 起点安全截断写作上下文，避免被更长的审查 prompt offset 误伤。
-    const promptSlice = await slicePaginatedText(
-      snapshot.fullWritingPrompt,
-      0,
-      normalized.limit,
-      "context.prepare_write",
-    )
     return { dimensionSection, promptSlice }
   }
 
@@ -507,6 +574,7 @@ async function resolvePreparePromptAndDimension(input: {
     normalized.offset,
     normalized.limit,
     "context.prepare_write",
+    snapshot.fullWritingPromptSha256,
   )
   return { dimensionSection, promptSlice }
 }
@@ -635,7 +703,7 @@ function buildPrepareWriteContextResult(input: {
       diskWrites: 0,
     },
     contextPackBuilt: true,
-    packMetadata: copySerializable(snapshot.packMetadata),
+    packMetadata: cloneSnapshotValue(snapshot.packMetadata),
     prompt: {
       ...promptSlice,
       offsetDomain: "utf16-code-units",
@@ -647,7 +715,7 @@ function buildPrepareWriteContextResult(input: {
     },
   }
 
-  if (normalized.includePack) result.contextPack = copySerializable(snapshot.pack)
+  if (normalized.includePack) result.contextPack = cloneSnapshotValue(snapshot.pack)
   if (normalized.includePlanningView) result.planningView = planningView ?? null
   if (matchedDraft && matchedDraftSha256 !== undefined) {
     result.draft = {
@@ -679,7 +747,13 @@ export async function runPrepareWriteContext(
     throw new Error("context.prepare_write 需要已打开的项目")
   }
   const normalized = normalizePrepareWriteContextParams(params)
-  const deps: PrepareWriteContextDeps = { ...defaultPrepareDeps, ...depsOverrides }
+  const deps: PrepareWriteContextDeps = {
+    ...defaultPrepareDeps,
+    ...(depsOverrides?.listDrafts !== undefined && depsOverrides?.readDraft === undefined
+      ? { readDraft: undefined }
+      : {}),
+    ...depsOverrides,
+  }
   const cache = deps.prepareCache ?? defaultPrepareCache
   const now = deps.now ?? Date.now
   const localOnlyRunner = deps.runWithLocalOnlyRetrieval ?? runWithLocalOnlyRetrieval
@@ -755,7 +829,7 @@ export async function runPrepareWriteContext(
     matchedDraft,
     matchedDraftSha256,
   })
-  const effectiveConfig = await projectEffectiveConfig(configAtStart)
+  const effectiveConfig = cloneSnapshotValue(snapshot.effectiveConfig)
 
   assertPrepareEndIntegrityAndUpdateCache({
     projectPath,

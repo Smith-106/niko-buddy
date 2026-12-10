@@ -1,6 +1,7 @@
 import { writeFile, writeFileAtomic, writeFilesAtomic, fileExists, createDirectory, readFile, readFileAsBase64, listDirectory } from "@/commands/fs"
 import { parseFrontmatter, type FrontmatterParseResult } from "@/lib/frontmatter"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
 import i18n from "@/i18n"
 import { findChapterFileByNumber } from "./chapter-utils"
@@ -296,6 +297,52 @@ export function externalDraftTargetKey(projectPath: string, chapterName: string)
   return `path:${relative.toLowerCase()}`
 }
 
+const DRAFT_LIST_CONCURRENCY = 16
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workerCount = Math.min(Math.max(1, concurrency), items.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex
+        nextIndex += 1
+        results[index] = await worker(items[index]!)
+      }
+    }),
+  )
+  return results
+}
+
+export async function readChapterDraftById(
+  projectPath: string,
+  draftId: string,
+  deps: DraftManagerDeps = defaultDeps,
+): Promise<ChapterDraft | null> {
+  if (!DRAFT_ID.test(draftId)) return null
+  const path = `${draftsDir(projectPath)}/${draftId}.md`
+  if (!await deps.fileExists(path)) return null
+  try {
+    return await readStoredDraft(path, draftId, deps)
+  } catch (err) {
+    if (err instanceof Error && err.message === "Draft storage requires byte-exact reads") {
+      throw err
+    }
+    logger.warn("draft-manager", "readChapterDraftById failed to read draft", {
+      draftId,
+      path,
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
 export async function listChapterDrafts(
   projectPath: string,
   deps: DraftManagerDeps = defaultDeps,
@@ -303,16 +350,19 @@ export async function listChapterDrafts(
   const dir = draftsDir(projectPath)
   if (!await deps.fileExists(dir)) return []
   const nodes = await deps.listDirectory(dir)
-  const drafts: ChapterDraft[] = []
+  const candidates: Array<{ id: string; path: string }> = []
   for (const node of nodes) {
     if (node.is_dir !== false || !node.name.endsWith(".md")) continue
     const id = node.name.slice(0, -3)
     const path = `${dir}/${node.name}`
     if (!DRAFT_ID.test(id) || (node.path && normalizePath(node.path) !== path)) continue
-    const draft = await readStoredDraft(path, id, deps)
-    if (draft) drafts.push(draft)
+    candidates.push({ id, path })
   }
-  return drafts
+  if (candidates.length === 0) return []
+  const loaded = await mapWithConcurrency(candidates, DRAFT_LIST_CONCURRENCY, ({ id, path }) =>
+    readStoredDraft(path, id, deps),
+  )
+  return loaded.filter((draft): draft is ChapterDraft => draft !== null)
 }
 
 /**

@@ -20,13 +20,8 @@ const fsMocks = vi.hoisted(() => ({
   fileExists: vi.fn(async () => true),
 }))
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/chapter", () => ({
   writeDraft,
-  loadNovelSessionStatus,
-  syncExternalDraftToSessionStatus,
-  HARD_FUSE_LIMIT: 5,
-  // 故意给一个和 `.novel/drafts` 不同的值：如果实现里手拼路径，下面就会挂。
-  DRAFTS_DIR: ".qm-drafts",
   // 这里只验"是否委托给了应用自己的正式章路径规则"，规则本身由
   // draft-manager 的 spec 负责。所以 mock 出一个能区分委托与否的实现即可。
   formalChapterPathForDraft: (pp: string, name: string) => `${pp}/wiki/chapters/${name}.md`,
@@ -47,6 +42,14 @@ vi.mock("@/lib/novel", () => ({
     if (raw) return `chapter:${Number(raw)}`
     return `path:wiki/chapters/${name.replace(/[\\/]/g, "").trim().toLowerCase()}.md`
   },
+}))
+
+vi.mock("@/lib/novel/control-plane", () => ({
+  loadNovelSessionStatus,
+  syncExternalDraftToSessionStatus,
+  HARD_FUSE_LIMIT: 5,
+  // 故意给一个和 `.novel/drafts` 不同的值：如果实现里手拼路径，下面就会挂。
+  DRAFTS_DIR: ".qm-drafts",
   getExternalDraftRevisionCount: (
     status: { external_draft_revisions?: Record<string, number> } | null,
     key: string,

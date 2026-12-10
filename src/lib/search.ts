@@ -50,6 +50,10 @@ export interface SearchWikiOptions {
   rerankConfig?: RerankConfig
   /** 显式 LLM 配置；缺省回退全局 store。 */
   llmConfig?: LlmConfig
+  /** 可选路径前缀过滤（如 `"wiki/chapters/"` 或绝对路径），命中前跳过无关目录的磁盘读取。 */
+  pathPrefix?: string
+  /** 可选检索范围过滤：`"chapters"` 仅扫 `wiki/chapters/`，跳过 entities/outlines/memory。 */
+  scope?: "chapters" | "all"
   /** DEF-048: 向量检索或重排发生异常/局部降级时的可观测回调。 */
   onDegraded?: (info: { stage: "vector" | "rerank"; reason: string }) => void
 }
@@ -266,6 +270,45 @@ export function invalidateWikiSearchCache(projectPath?: string): void {
   wikiTreeInFlight.delete(pp)
 }
 
+function syncWikiCacheDataVersion(): void {
+  const dataVersion = getOptionalWikiState()?.dataVersion ?? 0
+  if (dataVersion !== wikiCacheDataVersion) {
+    wikiContentCache.clear()
+    wikiTreeCache.clear()
+    wikiContentInFlight.clear()
+    wikiTreeInFlight.clear()
+    wikiCacheEpoch += 1
+    wikiCacheDataVersion = dataVersion
+  }
+}
+
+export function readWikiFileCached(path: string): Promise<string> {
+  syncWikiCacheDataVersion()
+  return readFileCached(path)
+}
+
+function resolveSearchWikiPrefix(pp: string, options: SearchWikiOptions): string | null {
+  const rawPrefix = typeof options.pathPrefix === "string" ? options.pathPrefix.trim() : ""
+  if (rawPrefix) {
+    const normalized = normalizePath(rawPrefix)
+    const full = normalized.startsWith(`${pp}/`)
+      ? normalized
+      : `${pp}/${normalized.replace(/^\/+/, "")}`
+    return full.endsWith("/") ? full : `${full}/`
+  }
+  if (options.scope === "chapters") {
+    return `${pp}/wiki/chapters/`
+  }
+  return null
+}
+
+function matchesSearchWikiPrefix(filePath: string, requiredPrefix: string | null): boolean {
+  if (!requiredPrefix) return true
+  const norm = normalizePath(filePath)
+  const trimmedPrefix = requiredPrefix.endsWith("/") ? requiredPrefix.slice(0, -1) : requiredPrefix
+  return norm === trimmedPrefix || norm.startsWith(requiredPrefix)
+}
+
 function readFileCached(path: string): Promise<string> {
   const hit = wikiContentCache.get(path)
   if (hit && Date.now() - hit.cachedAt < WIKI_CACHE_TTL_MS) {
@@ -453,19 +496,15 @@ export async function searchWiki(
   // never been ingested (and thus had no wiki summary), which is
   // not a workflow we want to optimize at the cost of every other
   // search call.
+  const requiredPrefix = resolveSearchWikiPrefix(pp, options)
   let wikiFiles: FileNode[] = []
   try {
     // G8 (39 号修复): dataVersion 变化 (应用内写 wiki) → 整体失效
-    const dataVersion = getOptionalWikiState()?.dataVersion ?? 0
-    if (dataVersion !== wikiCacheDataVersion) {
-      wikiContentCache.clear()
-      wikiTreeCache.clear()
-      wikiContentInFlight.clear()
-      wikiTreeInFlight.clear()
-      wikiCacheEpoch += 1
-      wikiCacheDataVersion = dataVersion
-    }
-    wikiFiles = await listWikiFiles(pp)
+    syncWikiCacheDataVersion()
+    const allWikiFiles = await listWikiFiles(pp)
+    wikiFiles = requiredPrefix
+      ? allWikiFiles.filter((file) => matchesSearchWikiPrefix(file.path, requiredPrefix))
+      : allWikiFiles
     await searchFiles(wikiFiles, effectiveTokens, query, results)
   } catch (err) {
     logger.warn("search", "listWikiFiles/searchFiles failed (no wiki directory)", { projectPath: pp, error: toErrorMessage(err) })
@@ -548,7 +587,7 @@ export async function searchWiki(
             ...VECTOR_WIKI_DIRS.map((dir) => `${pp}/wiki/${dir}/${safeId}.md`),
             ...(legacyChapterKey ? [`${pp}/wiki/chapters/${legacyChapterKey}.md`] : []),
             `${pp}/wiki/${safeId}.md`,
-          ].filter((p) => !isDraftChapterFile(p))
+          ].filter((p) => !isDraftChapterFile(p) && matchesSearchWikiPrefix(p, requiredPrefix))
           for (const tryPath of fallbackPaths) {
             try {
               const content = await readFileCached(tryPath)

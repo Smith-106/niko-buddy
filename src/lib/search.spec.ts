@@ -3,6 +3,7 @@ import {
   searchWiki,
   tokenizeQuery,
   invalidateWikiSearchCache,
+  readWikiFileCached,
 } from "./search"
 import type { FileNode } from "@/types/wiki"
 
@@ -642,5 +643,46 @@ describe("searchWiki — 按项目失效缓存（残留行）", () => {
     const after = await searchWiki(PP, "needle", { includeVector: false })
     expect(after).toHaveLength(1)
     expect(mocks.readFile).toHaveBeenCalledTimes(2)
+  })
+
+  it("TC-011: readWikiFileCached 按 dataVersion 复用并在版本推进后失效", async () => {
+    let version = 1
+    mocks.wikiGetState.mockImplementation(() => ({
+      dataVersion: version,
+      embeddingConfig: { enabled: false, model: "text-embedding" },
+    }))
+    mocks.readFile
+      .mockResolvedValueOnce("v1 正文")
+      .mockResolvedValueOnce("v2 正文")
+
+    const target = `${PP}/wiki/chapters/chapter-001.md`
+    expect(await readWikiFileCached(target)).toBe("v1 正文")
+    expect(await readWikiFileCached(target)).toBe("v1 正文")
+    expect(mocks.readFile).toHaveBeenCalledTimes(1)
+
+    version = 2
+    expect(await readWikiFileCached(target)).toBe("v2 正文")
+    expect(mocks.readFile).toHaveBeenCalledTimes(2)
+  })
+
+  it("TC-011: searchWiki scope=chapters 仅读取 wiki/chapters 跳过实体与大纲", async () => {
+    mocks.listDirectory.mockResolvedValue([
+      dirNode(`${PP}/wiki/chapters`, "chapters", [
+        mdFile(`${PP}/wiki/chapters/chapter-001.md`, "chapter-001.md"),
+      ]),
+      dirNode(`${PP}/wiki/entities`, "entities", [
+        mdFile(`${PP}/wiki/entities/hero.md`, "hero.md"),
+      ]),
+      dirNode(`${PP}/wiki/outlines`, "outlines", [
+        mdFile(`${PP}/wiki/outlines/master.md`, "master.md"),
+      ]),
+    ])
+    mocks.readFile.mockImplementation(async (p: string) => `玄铁剑出现在 ${p}`)
+
+    const hits = await searchWiki(PP, "玄铁剑", { includeVector: false, scope: "chapters" })
+    expect(hits).toHaveLength(1)
+    expect(hits[0]?.path).toBe(`${PP}/wiki/chapters/chapter-001.md`)
+    expect(mocks.readFile).toHaveBeenCalledTimes(1)
+    expect(mocks.readFile).toHaveBeenCalledWith(`${PP}/wiki/chapters/chapter-001.md`)
   })
 })

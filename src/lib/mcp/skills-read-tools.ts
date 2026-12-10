@@ -420,23 +420,30 @@ async function loadJsonSkillConfigWithFallbacks<T, S extends string>(
   label: string,
   buildConfig: (parsed: unknown) => T,
 ): Promise<{ config: T; source: S | "built_in_default"; corrupt: boolean } | null> {
-  for (const [relPath, source] of candidates) {
-    const filePath = `${root}/${relPath}`
-    let raw: string
-    try {
-      raw = await readFileText(filePath)
-    } catch (err) {
+  // 并发探测候选配置文件，结果严格按 candidates 优先级（project_v2 > legacy_json）裁决且对损坏 JSON fail-closed。
+  const attempts = await Promise.all(
+    candidates.map(async ([relPath, source]) => {
+      const filePath = `${root}/${relPath}`
+      try {
+        return { filePath, source, ok: true as const, raw: await readFileText(filePath) }
+      } catch (err) {
+        return { filePath, source, ok: false as const, err }
+      }
+    }),
+  )
+  for (const attempt of attempts) {
+    if (!attempt.ok) {
       logger.warn("mcp:skills-read", `${label} unreadable, trying fallback`, {
-        path: filePath,
-        error: toErrorMessage(err),
+        path: attempt.filePath,
+        error: toErrorMessage(attempt.err),
       })
       continue
     }
     try {
-      return { config: buildConfig(JSON.parse(raw)), source, corrupt: false }
+      return { config: buildConfig(JSON.parse(attempt.raw)), source: attempt.source, corrupt: false }
     } catch (err) {
       logger.warn("mcp:skills-read", `${label} invalid JSON/config, falling back to defaults`, {
-        path: filePath,
+        path: attempt.filePath,
         error: toErrorMessage(err),
       })
       return { config: buildConfig(null), source: "built_in_default", corrupt: true }
@@ -899,6 +906,98 @@ function findByNameSelector(
   return resolveSkillReference(candidates, { name })
 }
 
+const LINKED_SKILL_READ_BATCH_SIZE = 8
+
+async function hydrateSelectedSkillsWithBudget(
+  selected: readonly UnifiedSkillRecord[],
+  options: {
+    root: string
+    reader: (path: string) => Promise<string>
+    stripFrontmatter: boolean
+    maxCharsPerSkill: number
+    maxTotalChars: number
+  },
+): Promise<{
+  skills: SkillsGetItem[]
+  omittedDueToBudget: string[]
+  totalReturnedChars: number
+  totalTruncated: boolean
+}> {
+  const { root, reader, stripFrontmatter, maxCharsPerSkill, maxTotalChars } = options
+  const skills: SkillsGetItem[] = []
+  const omittedDueToBudget: string[] = []
+  let remainingBudget = maxTotalChars
+  let totalReturnedChars = 0
+  let totalTruncated = false
+
+  for (let start = 0; start < selected.length; start += LINKED_SKILL_READ_BATCH_SIZE) {
+    const batch = selected.slice(start, start + LINKED_SKILL_READ_BATCH_SIZE)
+    if (remainingBudget <= 0) {
+      for (const record of batch) {
+        omittedDueToBudget.push(record.id)
+        totalTruncated = true
+      }
+      continue
+    }
+
+    const rawContents = await Promise.all(
+      batch.map((record) => readLinkedSkillSingleFileReadOnly(record, root, reader)),
+    )
+
+    for (let i = 0; i < batch.length; i += 1) {
+      const record = batch[i]
+      if (remainingBudget <= 0) {
+        omittedDueToBudget.push(record.id)
+        totalTruncated = true
+        continue
+      }
+
+      const rawContent = rawContents[i]
+      let body = rawContent.trim()
+      let frontmatterStripped = false
+      if (stripFrontmatter) {
+        const parsed = parseFrontmatter(rawContent)
+        body = (parsed?.body ?? rawContent).trim()
+        frontmatterStripped = Boolean(parsed?.rawBlock)
+      }
+
+      const originalChars = body.length
+      const effectiveCap = Math.min(maxCharsPerSkill, remainingBudget)
+      const { text: content, truncated } = truncateSkillContent(body, effectiveCap)
+      const returnedChars = content.length
+
+      if (truncated) totalTruncated = true
+      remainingBudget -= returnedChars
+      totalReturnedChars += returnedChars
+
+      skills.push({
+        id: record.id,
+        name: record.name,
+        description: record.description,
+        library: record.library,
+        source: record.source,
+        builtin: record.builtin,
+        enabled: record.enabled,
+        skillKinds: record.skillKinds,
+        stages: record.stages,
+        modes: record.modes,
+        priority: record.priority,
+        tags: record.tags,
+        categoryId: record.categoryId,
+        configuredTaskKeys: record.configuredTaskKeys,
+        configuredForStage: record.configuredForStage,
+        content,
+        frontmatterStripped,
+        originalChars,
+        returnedChars,
+        truncated,
+      })
+    }
+  }
+
+  return { skills, omittedDueToBudget, totalReturnedChars, totalTruncated }
+}
+
 /**
  * 零 LLM / 零写盘技能正文按需水合（对应 MCP `skills.get` / `skills-get`）。
  * 强制提供 `ids` / `names` / `stage` 至少一项；默认剥离 YAML frontmatter 并严守单条与总量字符预算。
@@ -1019,62 +1118,14 @@ export async function runSkillsGet(
     }
   }
 
-  const skills: SkillsGetItem[] = []
-  const omittedDueToBudget: string[] = []
-  let remainingBudget = maxTotalChars
-  let totalReturnedChars = 0
-  let totalTruncated = false
-
-  for (const record of selected) {
-    if (remainingBudget <= 0) {
-      omittedDueToBudget.push(record.id)
-      totalTruncated = true
-      continue
-    }
-
-    const rawContent = await readLinkedSkillSingleFileReadOnly(record, root, reader)
-    let body = rawContent.trim()
-    let frontmatterStripped = false
-    if (stripFrontmatter) {
-      const parsed = parseFrontmatter(rawContent)
-      body = (parsed?.body ?? rawContent).trim()
-      frontmatterStripped = Boolean(parsed?.rawBlock)
-    }
-
-    const originalChars = body.length
-    const effectiveCap = Math.min(maxCharsPerSkill, remainingBudget)
-    const { text: content, truncated } = truncateSkillContent(body, effectiveCap)
-    const returnedChars = content.length
-
-    if (truncated) {
-      totalTruncated = true
-    }
-    remainingBudget -= returnedChars
-    totalReturnedChars += returnedChars
-
-    skills.push({
-      id: record.id,
-      name: record.name,
-      description: record.description,
-      library: record.library,
-      source: record.source,
-      builtin: record.builtin,
-      enabled: record.enabled,
-      skillKinds: record.skillKinds,
-      stages: record.stages,
-      modes: record.modes,
-      priority: record.priority,
-      tags: record.tags,
-      categoryId: record.categoryId,
-      configuredTaskKeys: record.configuredTaskKeys,
-      configuredForStage: record.configuredForStage,
-      content,
-      frontmatterStripped,
-      originalChars,
-      returnedChars,
-      truncated,
+  const { skills, omittedDueToBudget, totalReturnedChars, totalTruncated } =
+    await hydrateSelectedSkillsWithBudget(selected, {
+      root,
+      reader,
+      stripFrontmatter,
+      maxCharsPerSkill,
+      maxTotalChars,
     })
-  }
 
   return {
     projectPath: root,

@@ -121,9 +121,23 @@ export const defaultInspectionRuntimeDeps: InspectionRuntimeBaseDeps = {
   loadGoldMaterials: (projectPath) => loadGoldScaleMaterials(projectPath),
 }
 
+const UTF8_ENCODER = new TextEncoder()
+
 /** 保留完整 JSON 可序列化字段；不冻结或向外返回生产共享对象。 */
 export function copySerializable<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
+}
+
+/** 对已 JSON 归一化的内部快照做快速结构化浅/深拷贝，避免重复 JSON 序列化往返。 */
+export function cloneSnapshotValue<T>(value: T): T {
+  try {
+    return structuredClone(value)
+  } catch (err) {
+    logger.warn("mcp:context-inspection", "cloneSnapshotValue fallback to JSON clone", {
+      error: toErrorMessage(err),
+    })
+    return JSON.parse(JSON.stringify(value)) as T
+  }
 }
 
 export async function loadInspectionGold(
@@ -318,11 +332,13 @@ function projectRerankConfig(rerank: RerankConfig): PublicConfigProjection["rera
  */
 export async function projectEffectiveConfig(config: ContextRuntimeConfig): Promise<Record<string, unknown>> {
   const novelConfig = projectNovelConfig(config.novelConfig)
-  const taskPrompts: Record<string, { sha256: string; chars: number }> = {}
-  for (const key of TASK_PROMPT_KEYS) {
-    const extra = config.novelConfig.taskPrompts?.[key]?.extra ?? ""
-    taskPrompts[key] = { sha256: await computeCheckpointDigest(extra), chars: extra.length }
-  }
+  const taskPromptEntries = await Promise.all(
+    TASK_PROMPT_KEYS.map(async (key) => {
+      const extra = config.novelConfig.taskPrompts?.[key]?.extra ?? ""
+      return [key, { sha256: await computeCheckpointDigest(extra), chars: extra.length }] as const
+    }),
+  )
+  const taskPrompts: Record<string, { sha256: string; chars: number }> = Object.fromEntries(taskPromptEntries)
   const consensusReviewModelCounts: Record<string, number> = {}
   for (const [key, models] of Object.entries(config.novelConfig.consensusReviewModels ?? {})) {
     consensusReviewModelCounts[key] = Array.isArray(models) ? models.length : 0
@@ -474,8 +490,8 @@ export async function buildPackMetadata(
     fields: Object.keys(pack).sort(),
     packChars: serializedPack.length,
     canonicalChars: canonical.length,
-    packUtf8Bytes: new TextEncoder().encode(serializedPack).length,
-    canonicalUtf8Bytes: new TextEncoder().encode(canonical).length,
+    packUtf8Bytes: UTF8_ENCODER.encode(serializedPack).length,
+    canonicalUtf8Bytes: UTF8_ENCODER.encode(canonical).length,
     lengthDomains: {
       packChars: "utf16-code-units of JSON.stringify(full ContextPack)",
       canonicalChars: "utf16-code-units of canonicalizeContextPackForHash(pack)",

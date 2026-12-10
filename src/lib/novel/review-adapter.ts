@@ -178,23 +178,52 @@ export interface ReviewChapterOptions extends NovelReviewCallbacks {
 
 // 审计三口诀与 stage runner 主体分别位于 ./review-audit-triad 和 ./review-stage-runner
 
+export interface ContinuityPreflightPrefetchedSources {
+  foreshadowing?:
+    | Awaited<ReturnType<typeof loadForeshadowingTracker>>
+    | Promise<Awaited<ReturnType<typeof loadForeshadowingTracker>>>
+  subplotBoard?:
+    | Awaited<ReturnType<typeof loadSubplotBoard>>
+    | Promise<Awaited<ReturnType<typeof loadSubplotBoard>>>
+  characterStates?:
+    | Awaited<ReturnType<typeof loadCharacterStates>>
+    | Promise<Awaited<ReturnType<typeof loadCharacterStates>>>
+}
+
 async function collectContinuityPreflightInput(
   projectPath: string,
   chapterNumber: number,
   chapterText?: string,
+  prefetchedSources?: ContinuityPreflightPrefetchedSources,
 ): Promise<{
   foreshadowingStore: Awaited<ReturnType<typeof loadForeshadowingTracker>>
   characterStateStore: Awaited<ReturnType<typeof loadCharacterStates>>
   continuityInput: ContinuityInput
   overrideStore: ContinuityOverrideStore | undefined
 }> {
-  // 并发 load 4 路 store (idempotent, loader 内 catch 降级返空 store)
-  const [foreshadowingStore, subplotBoard, characterStateStore, snapshotNumbers] =
+  // 并发 load 4 路 store 与 overrideStore（支持外部预取复用以消除双读，idempotent 降级返空 store）
+  const [foreshadowingStore, subplotBoard, characterStateStore, snapshotNumbers, overrideStore] =
     await Promise.all([
-      Promise.resolve().then(() => loadForeshadowingTracker(projectPath)),
-      Promise.resolve().then(() => loadSubplotBoard(projectPath)),
-      Promise.resolve().then(() => loadCharacterStates(projectPath)),
+      prefetchedSources?.foreshadowing !== undefined
+        ? Promise.resolve(prefetchedSources.foreshadowing)
+        : Promise.resolve().then(() => loadForeshadowingTracker(projectPath)),
+      prefetchedSources?.subplotBoard !== undefined
+        ? Promise.resolve(prefetchedSources.subplotBoard)
+        : Promise.resolve().then(() => loadSubplotBoard(projectPath)),
+      prefetchedSources?.characterStates !== undefined
+        ? Promise.resolve(prefetchedSources.characterStates)
+        : Promise.resolve().then(() => loadCharacterStates(projectPath)),
       Promise.resolve().then(() => listSnapshots(projectPath)),
+      Promise.resolve()
+        .then(() => loadContinuityOverrides(projectPath))
+        .then((store) => (!store || store.overrides.length === 0 ? undefined : store))
+        .catch((err) => {
+          logger.warn(
+            "continuity-engine",
+            `override store load degraded: ${toErrorMessage(err)}`,
+          )
+          return undefined
+        }),
     ])
   const validSnapshotNumbers = snapshotNumbers.filter(
     (n) => Number.isSafeInteger(n) && n > 0 && n <= chapterNumber,
@@ -228,17 +257,6 @@ async function collectContinuityPreflightInput(
         ...(mergedSlices.characterClaims.length > 0 ? { characterClaims: mergedSlices.characterClaims } : {}),
       }
     : baseInput
-  let overrideStore: ContinuityOverrideStore | undefined
-  try {
-    overrideStore = await loadContinuityOverrides(projectPath)
-    if (overrideStore.overrides.length === 0) overrideStore = undefined
-  } catch (err) {
-    logger.warn(
-      "continuity-engine",
-      `override store load degraded: ${toErrorMessage(err)}`,
-    )
-    overrideStore = undefined
-  }
   return { foreshadowingStore, characterStateStore, continuityInput, overrideStore }
 }
 
@@ -314,6 +332,8 @@ export async function runContinuityMechanicalPreflight(
     readOnly?: boolean
     /** 透传至 runAuditTriadPreflight.includeNonBlocking，返回非阻断过程库发现。 */
     includeNonBlockingAudit?: boolean
+    /** 可选预取结构化 store，避免上游已读盘的 tracker/board/character-states 二次读盘。 */
+    prefetchedSources?: ContinuityPreflightPrefetchedSources
   },
 ): Promise<NovelReviewResult[]> {
   // chapterNumber 缺失无法算 gap, 跳过引擎 (不阻断)
@@ -321,7 +341,12 @@ export async function runContinuityMechanicalPreflight(
   const startMs = Date.now()
   try {
     const { foreshadowingStore, characterStateStore, continuityInput, overrideStore } =
-      await collectContinuityPreflightInput(projectPath, chapterNumber, options?.chapterText)
+      await collectContinuityPreflightInput(
+        projectPath,
+        chapterNumber,
+        options?.chapterText,
+        options?.prefetchedSources,
+      )
     // 审查层双跑 (Decision 5): raw 跑拿降级前 findings, override 跑拿降级后 findings。
     const store = buildReadonlyStoreFromInput(continuityInput)
     const rawFindings = checkContinuity(store, DEFAULT_CONTINUITY_CONFIG)
@@ -429,12 +454,13 @@ async function runMechanicalReviewPreflightBundle(
   preEval: RuleStackReviewEvaluation
 }> {
   let behaviorCharacterNames: readonly string[]
+  let loadedCharStore: Awaited<ReturnType<typeof loadCharacterStates>> | undefined
   if (options.characterNames !== undefined) {
     behaviorCharacterNames = options.characterNames
   } else {
     try {
-      const charStore = await loadCharacterStates(projectPath)
-      behaviorCharacterNames = (charStore.characters ?? [])
+      loadedCharStore = await loadCharacterStates(projectPath)
+      behaviorCharacterNames = (loadedCharStore.characters ?? [])
         .map((c) => c.characterName)
         .filter((name) => name.trim().length > 0)
     } catch (err) {
@@ -446,7 +472,10 @@ async function runMechanicalReviewPreflightBundle(
   const [continuityResults, bookRulesResults] = await Promise.all([
     options.injectedContinuityResults !== undefined
       ? Promise.resolve(options.injectedContinuityResults)
-      : runContinuityMechanicalPreflight(projectPath, chapterNumber, { chapterText: chapterContent }).finally(() => (typeof flushContinuityMetrics === "function" ? flushContinuityMetrics() : undefined)),
+      : runContinuityMechanicalPreflight(projectPath, chapterNumber, {
+          chapterText: chapterContent,
+          ...(loadedCharStore ? { prefetchedSources: { characterStates: loadedCharStore } } : {}),
+        }).finally(() => (typeof flushContinuityMetrics === "function" ? flushContinuityMetrics() : undefined)),
     options.injectedBookRulesResults !== undefined
       ? Promise.resolve(options.injectedBookRulesResults)
       : runBookRulesMechanicalPreflight(projectPath, {

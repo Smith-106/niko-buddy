@@ -24,6 +24,7 @@ import {
   MAX_PROMPT_PAGE_CHARS,
   SIX_DIMENSION_KEYS,
   buildPackMetadata,
+  cloneSnapshotValue,
   copySerializable,
   defaultInspectionRuntimeDeps,
   isSixReviewDimensionKey,
@@ -120,6 +121,7 @@ interface ContextInspectionSnapshot {
   hardInjectEnabled: boolean
   pack: ContextPack
   packMetadata: PackMetadata
+  effectiveConfig: Record<string, unknown>
   gold: InspectionGoldSnapshot
   prompts: Map<SixReviewDimensionKey, Promise<FrozenDimensionPrompt>>
   createdAt: number
@@ -398,7 +400,10 @@ async function buildDimensionPage(input: {
     responseTruncated: nextOffset !== null,
     chapterWindowOmitted: input.chapterWindowOmitted,
     promptSha256,
-    pageSha256: await computeCheckpointDigest(page),
+    pageSha256:
+      input.promptOffset === 0 && page.length === totalChars
+        ? promptSha256
+        : await computeCheckpointDigest(page),
     algorithms: {
       promptSha256: "sha256-utf8 of full base production user analysis prompt",
       pageSha256: "sha256-utf8 of this page",
@@ -465,13 +470,17 @@ async function buildFreshInspectionSnapshot(input: {
     revisionFeedbackWindowConfig: configAtStart.revisionFeedbackWindowConfig,
     telemetrySink: DISCARD_TELEMETRY_SINK,
   }
-  const pack = copySerializable(await deps.buildContextPack(projectPath, params.task, chapter.number, options))
+  const [rawPack, gold, effectiveConfig] = await Promise.all([
+    deps.buildContextPack(projectPath, params.task, chapter.number, options),
+    loadInspectionGold(projectPath, deps),
+    projectEffectiveConfig(configAtStart),
+  ])
+  const pack = copySerializable(rawPack)
   const packMetadata = await buildPackMetadata(pack, {
     maxContextSize: configAtStart.llmConfig.maxContextSize,
     contextTokenBudget: configAtStart.novelConfig.contextTokenBudget,
     chapterNumber: chapter.number,
   })
-  const gold = await loadInspectionGold(projectPath, deps)
   const createdAt = now()
   const inspectionId = crypto.randomUUID()
   return {
@@ -487,6 +496,7 @@ async function buildFreshInspectionSnapshot(input: {
       hardInjectEnabled: configAtStart.novelConfig.hardInjectEnabled === true,
       pack,
       packMetadata,
+      effectiveConfig,
       gold,
       prompts: new Map(),
       createdAt,
@@ -527,7 +537,7 @@ async function populateSnapshotInspectionResult(input: {
     goldMaterialsSoftFailed: snapshot.gold.softFailed,
     goldMaterialsDiagnostic: snapshot.gold.diagnostic,
   }
-  result.packMetadata = copySerializable(snapshot.packMetadata)
+  result.packMetadata = cloneSnapshotValue(snapshot.packMetadata)
   result.buildPolicy = {
     telemetryDiscarded: true,
     retrievalNetworkAllowed: params.allowRetrievalNetwork,
@@ -536,7 +546,7 @@ async function populateSnapshotInspectionResult(input: {
     buildTriggered: needsBuild,
   }
   if (params.includePack) {
-    result.contextPack = copySerializable(snapshot.pack)
+    result.contextPack = cloneSnapshotValue(snapshot.pack)
   }
   if (params.dimension !== undefined) {
     result.dimension = await buildDimensionPage({
@@ -706,7 +716,10 @@ export async function inspectContext(
     snapshot = fresh.snapshot
   }
 
-  const effectiveConfig = await projectEffectiveConfig(configAtStart)
+  const effectiveConfig =
+    snapshot !== undefined
+      ? cloneSnapshotValue(snapshot.effectiveConfig)
+      : await projectEffectiveConfig(configAtStart)
   const result: ContextInspectionResult = {
     projectPath,
     chapter: {

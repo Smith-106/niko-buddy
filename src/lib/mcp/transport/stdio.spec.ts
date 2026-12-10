@@ -236,4 +236,51 @@ describe("TauriStdioTransport 登记制与至多一次重试", () => {
     expect(cancelIdx).toBeGreaterThan(-1)
     expect(killIdx).toBeGreaterThan(cancelIdx)
   })
+
+  it("Contract D: request() 调用 mcp_stdio_request 并在 signal.abort 时触发 mcp_stdio_cancel_request", async () => {
+    vi.mocked(invoke).mockReset()
+    let resolveReq!: (v: string) => void
+    const calls: Array<[string, unknown]> = []
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      calls.push([String(cmd), args])
+      if (cmd === "mcp_stdio_spawn") return 7788
+      if (cmd === "mcp_stdio_request") {
+        return await new Promise<string>((resolve) => {
+          resolveReq = resolve
+        })
+      }
+      if (cmd === "mcp_stdio_cancel_request") return true
+      return undefined
+    })
+
+    const transport = new TauriStdioTransport({ command: "node", args: ["srv.js"] })
+
+    // 1. 正常完成：调用 mcp_stdio_spawn + mcp_stdio_request 并返回响应
+    const okPending = transport.request("41", '{"jsonrpc":"2.0","id":41,"method":"ping"}', 3000)
+    await vi.waitFor(() => expect(resolveReq).toBeTypeOf("function"))
+    resolveReq('{"jsonrpc":"2.0","id":41,"result":{"ok":true}}')
+    await expect(okPending).resolves.toBe('{"jsonrpc":"2.0","id":41,"result":{"ok":true}}')
+
+    // 2. 在途取消：signal.abort() 触发 mcp_stdio_cancel_request 并立即以 AbortError 拒绝
+    const controller = new AbortController()
+    const pending = transport.request("42", '{"jsonrpc":"2.0","id":42,"method":"ping"}', 3000, controller.signal)
+    await vi.waitFor(() =>
+      expect(calls).toContainEqual([
+        "mcp_stdio_request",
+        {
+          pid: 7788,
+          requestId: "42",
+          data: '{"jsonrpc":"2.0","id":42,"method":"ping"}',
+          timeoutMs: 3000,
+        },
+      ]),
+    )
+
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    await vi.waitFor(() =>
+      expect(calls).toContainEqual(["mcp_stdio_cancel_request", { pid: 7788, requestId: "42" }]),
+    )
+    resolveReq('{"jsonrpc":"2.0","id":42,"result":{"late":true}}')
+  })
 })

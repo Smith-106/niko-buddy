@@ -370,6 +370,23 @@ function isLowSurrogate(code: number): boolean {
   return code >= 0xdc00 && code <= 0xdfff
 }
 
+/** 零分配统计非空白 Unicode 码点数（与 `[...text.replace(/\s+/g, "")].length` 逐码点等价）。 */
+function countNonWhitespaceCodePoints(text: string): number {
+  let count = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i)
+    if (
+      c === 32 || (c >= 9 && c <= 13) || c === 0x00a0 || c === 0x1680 || c === 0x3000 || c === 0xfeff
+      || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f
+    ) {
+      continue
+    }
+    if (isHighSurrogate(c) && i + 1 < text.length && isLowSurrogate(text.charCodeAt(i + 1))) i += 1
+    count += 1
+  }
+  return count
+}
+
 /** 截取单行上下文片段（UTF-16 代理对安全，绝不在边界截断 emoji / CJK 扩展 B 字符）。 */
 export function buildPinpointSnippet(text: string, startIndex: number, endIndex: number): string {
   let from = Math.max(0, Math.min(text.length, startIndex - PINPOINT_SNIPPET_RADIUS))
@@ -660,20 +677,38 @@ async function loadMechanicalGateInputs(
   body: string,
   chapterNumber: number | undefined,
   deps: MechanicalGateDeps,
+  shareDefaultCharStore: boolean,
 ) {
   const loadFailures: NovelReviewResult[] = []
+  // 默认路径共享单次 character-states.json 读盘，仍保留 DEF-W2-012 fail-closed 语义。
+  const sharedCharStorePromise =
+    shareDefaultCharStore && input.characterNames === undefined
+      ? loadCharacterStates(input.projectPath)
+      : undefined
   // 并发执行所有只读 I/O（零磁盘写）；非 ENOENT/损坏错误一律记为 P0 阻断项（DEF-W2-012）。
   const [continuityResults, bookRulesLoad, characterNames, userMemoryStore, statReport, tieredDeAiLoad] =
     await Promise.all([
-      deps.runContinuityPreflight(input.projectPath, chapterNumber, {
-        chapterText: body,
-        readOnly: true,
-        includeNonBlockingAudit: true,
-      }),
+      sharedCharStorePromise
+        ? runContinuityMechanicalPreflight(input.projectPath, chapterNumber, {
+            chapterText: body,
+            readOnly: true,
+            includeNonBlockingAudit: true,
+            prefetchedSources: { characterStates: sharedCharStorePromise },
+          })
+        : deps.runContinuityPreflight(input.projectPath, chapterNumber, {
+            chapterText: body,
+            readOnly: true,
+            includeNonBlockingAudit: true,
+          }),
       loadBookRulesReadOnly(input.projectPath, deps.readFileText, { failOnCorrupt: true }),
       input.characterNames !== undefined
         ? Promise.resolve([...input.characterNames].map((n) => n.trim()).filter((n) => n.length > 0))
-        : deps.loadCharacterNames(input.projectPath).catch((err) => {
+        : (sharedCharStorePromise
+            ? sharedCharStorePromise.then((store) =>
+                (store.characters ?? []).map((c) => c.characterName.trim()).filter((n) => n.length > 0),
+              )
+            : deps.loadCharacterNames(input.projectPath)
+          ).catch((err) => {
             if (!isStrictMissingFileError(err)) {
               const detail = toErrorMessage(err)
               logger.warn("mcp:mechanical-gate", "loadCharacterNames failed (fail-closed)", { error: detail })
@@ -811,14 +846,9 @@ function collectSlopAndPinpointSignals(
   })
 
   return {
-    slopReport,
-    slopClass,
-    slopSummary,
-    cavityPatterns,
-    deAiDetection,
-    pinpointHits,
-    pinpointTotalCount,
-    pinpointTruncated,
+    slopReport, slopClass, slopSummary, cavityPatterns, deAiDetection,
+    pinpointHits, pinpointTotalCount, pinpointTruncated,
+    lineCount: body.length === 0 ? 0 : lineStarts.length,
   }
 }
 
@@ -905,6 +935,7 @@ function collectMechanicalAvoidAndLengthSignals(
   userMemoryStore: UserMemoryStore,
   lengthSpec: ChapterLengthSpec,
   p1ReviewResults: NovelReviewResult[],
+  lineCount: number,
 ) {
   // 8) 用户自定义避用词
   const avoidWords = getAvoidWords(userMemoryStore)
@@ -924,9 +955,8 @@ function collectMechanicalAvoidAndLengthSignals(
     })
   }
 
-  // 9) 章节字数规格边界（Unicode 码点口径，与 deep-chapter-prompts 一致）
-  const nonWhitespaceChars = [...body.replace(/\s+/g, "")].length
-  const lineCount = body.length === 0 ? 0 : body.split(/\r?\n/).length
+  // 9) 章节字数规格边界（零分配 Unicode 码点口径，复用 lineStarts 行数）
+  const nonWhitespaceChars = countNonWhitespaceCodePoints(body)
   let lengthStatus: "ok" | "under_min" | "over_draft_max" = "ok"
   if (nonWhitespaceChars < lengthSpec.minChars) {
     lengthStatus = "under_min"
@@ -1012,19 +1042,12 @@ function summarizeMechanicalBuckets(
     pinpointTotalCount,
   })
   return {
-    consistencyBucket,
-    antiAiBucket,
-    qualityGate,
-    blockingGate,
-    verdict,
-    dedupedIssues,
-    summary,
-    workflowHint,
-    p1Issues,
+    consistencyBucket, antiAiBucket, qualityGate, blockingGate,
+    verdict, dedupedIssues, summary, workflowHint, p1Issues,
   }
 }
 
-function buildMechanicalCompactReport(params: {
+interface MechanicalReportBaseContext {
   options: ReturnType<typeof resolveMechanicalGateOptions>
   buckets: ReturnType<typeof summarizeMechanicalBuckets>
   bodyStats: MechanicalGateReport["bodyStats"]
@@ -1034,57 +1057,36 @@ function buildMechanicalCompactReport(params: {
   statReport: AntiAiAnalysisReport | null
   avoidWordHits: Array<{ word: string; count: number }>
   bookRulesMetric: BookRulesMetricResult
-}): MechanicalGateCompactReport {
+}
+
+function buildMechanicalCompactReport(params: MechanicalReportBaseContext): MechanicalGateCompactReport {
   const { options, buckets, bodyStats, meta, slopSignals, styleSignals, statReport, avoidWordHits, bookRulesMetric } = params
   const metricsSummary: MechanicalGateMetricsSummary = {
-    slopPenalty: slopSignals.slopReport.slopPenalty,
-    slopClassification: slopSignals.slopClass,
+    slopPenalty: slopSignals.slopReport.slopPenalty, slopClassification: slopSignals.slopClass,
     cavityPatternPenalty: slopSignals.cavityPatterns.penalty,
     humanizerCavityScore: styleSignals.overCorrection.humanizerCavityScore,
     overCorrectionFlagCount: styleSignals.overCorrection.flags.length,
     repeatedActionCount: styleSignals.repeatedActions.length,
-    chorusHitCount: styleSignals.chorusHits.length,
-    silentStretchCount: styleSignals.silentStretches.length,
-    statisticalWarningCount: statReport?.warningCount ?? 0,
-    avoidWordHitCount: avoidWordHits.length,
-    bookRulesLoaded: bookRulesMetric.loaded,
-    bookRulesVerdict: bookRulesMetric.verdict,
+    chorusHitCount: styleSignals.chorusHits.length, silentStretchCount: styleSignals.silentStretches.length,
+    statisticalWarningCount: statReport?.warningCount ?? 0, avoidWordHitCount: avoidWordHits.length,
+    bookRulesLoaded: bookRulesMetric.loaded, bookRulesVerdict: bookRulesMetric.verdict,
     bookRulesFindingCount: bookRulesMetric.findings.length,
     ...buildDeAiSummaryFields(slopSignals.deAiDetection),
   }
   return {
-    detailLevel: "compact",
-    mechanicalOnly: true,
-    semanticReviewCompleted: false,
-    verdict: buckets.verdict,
-    blockingGate: buckets.blockingGate,
-    chapterNumber: options.chapterNumber ?? null,
-    genre: options.effectiveGenre ?? null,
-    bodyStats,
-    summary: buckets.summary,
-    issues: buckets.dedupedIssues,
-    pinpointHits: slopSignals.pinpointHits,
-    pinpointTotalCount: slopSignals.pinpointTotalCount,
-    pinpointTruncated: slopSignals.pinpointTruncated,
-    metricsSummary,
-    workflowHint: buckets.workflowHint,
-    meta,
+    detailLevel: "compact", mechanicalOnly: true, semanticReviewCompleted: false,
+    verdict: buckets.verdict, blockingGate: buckets.blockingGate,
+    chapterNumber: options.chapterNumber ?? null, genre: options.effectiveGenre ?? null,
+    bodyStats, summary: buckets.summary, issues: buckets.dedupedIssues,
+    pinpointHits: slopSignals.pinpointHits, pinpointTotalCount: slopSignals.pinpointTotalCount,
+    pinpointTruncated: slopSignals.pinpointTruncated, metricsSummary,
+    workflowHint: buckets.workflowHint, meta,
   }
 }
 
-function buildMechanicalFullReport(params: {
-  options: ReturnType<typeof resolveMechanicalGateOptions>
-  buckets: ReturnType<typeof summarizeMechanicalBuckets>
-  bodyStats: MechanicalGateReport["bodyStats"]
-  meta: MechanicalGateReport["meta"]
-  p0ReviewResults: NovelReviewResult[]
-  p1ReviewResults: NovelReviewResult[]
-  slopSignals: ReturnType<typeof collectSlopAndPinpointSignals>
-  styleSignals: ReturnType<typeof collectMechanicalStyleSignals>
-  statReport: AntiAiAnalysisReport | null
-  avoidWordHits: Array<{ word: string; count: number }>
-  bookRulesMetric: BookRulesMetricResult
-}): MechanicalGateReport {
+function buildMechanicalFullReport(
+  params: MechanicalReportBaseContext & { p0ReviewResults: NovelReviewResult[]; p1ReviewResults: NovelReviewResult[] },
+): MechanicalGateReport {
   const { options, buckets, bodyStats, meta, p0ReviewResults, p1ReviewResults, slopSignals, styleSignals, statReport, avoidWordHits, bookRulesMetric } = params
   // ── 生产三门归并（仅 full 模式需要；semanticReviewCompleted = false，严禁冒充语义通过）──
   const allReviewResults: NovelReviewResult[] = [...p0ReviewResults, ...p1ReviewResults]
@@ -1153,7 +1155,9 @@ export async function runMechanicalGateForMcp(
 ): Promise<MechanicalGateReport | MechanicalGateCompactReport> {
   const deps: MechanicalGateDeps = { ...defaultDeps, ...depsOverrides }
   const options = resolveMechanicalGateOptions(input, deps)
-  const inputs = await loadMechanicalGateInputs(input, options.body, options.chapterNumber, deps)
+  const shareDefaultCharStore =
+    depsOverrides?.runContinuityPreflight === undefined && depsOverrides?.loadCharacterNames === undefined
+  const inputs = await loadMechanicalGateInputs(input, options.body, options.chapterNumber, deps, shareDefaultCharStore)
   const { p0ReviewResults, p0Issues, bookRulesMetric } = collectMechanicalP0Issues(
     inputs.continuityResults, inputs.bookRulesLoad, options.body, inputs.characterNames, inputs.loadFailures,
   )
@@ -1162,7 +1166,9 @@ export async function runMechanicalGateForMcp(
   const slopSignals = collectSlopAndPinpointSignals(options.body, options.detailLevel, inputs.tieredDeAiTable, p1ReviewResults)
   const styleSignals = collectMechanicalStyleSignals(options.body, inputs.characterNames, inputs.statReport, p1ReviewResults)
   const { avoidWordHits, nonWhitespaceChars, lineCount, lengthStatus } =
-    collectMechanicalAvoidAndLengthSignals(options.body, inputs.userMemoryStore, options.lengthSpec, p1ReviewResults)
+    collectMechanicalAvoidAndLengthSignals(
+      options.body, inputs.userMemoryStore, options.lengthSpec, p1ReviewResults, slopSignals.lineCount,
+    )
   const buckets = summarizeMechanicalBuckets(p0Issues, p1ReviewResults, options.detailLevel, slopSignals.pinpointTruncated, slopSignals.pinpointTotalCount)
   const bodyStats: MechanicalGateReport["bodyStats"] = {
     rawChars: options.rawText.length, bodyChars: options.body.length, nonWhitespaceChars, lineCount,

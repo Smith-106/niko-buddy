@@ -372,20 +372,35 @@ async function hydrateMatchedEntityMarkdown(
   deps: CharacterReadDeps,
   warnings: string[],
 ): Promise<void> {
-  // 单角色精确查询时顺带读回其实体页 Markdown（只读、上限截断，不影响列表查询性能）
-  for (const item of paged) {
-    if (!item.entityPath) {
-      item.entityMarkdown = null
-      continue
-    }
-    try {
-      const md = await deps.readFileText(item.entityPath)
-      item.entityMarkdown =
-        md.length > MAX_ENTITY_MARKDOWN_CHARS ? md.slice(0, MAX_ENTITY_MARKDOWN_CHARS) : md
-    } catch {
-      warnings.push(`角色实体文件读取失败：${item.name}`)
-      item.entityMarkdown = null
-    }
+  // 单角色精确查询时并发读回其实体页 Markdown（只读、上限截断，并保持 warnings 确定性顺序）
+  const hydrated = await Promise.all(
+    paged.map(async (item) => {
+      if (!item.entityPath) {
+        return { item, markdown: null as string | null, warning: null as string | null }
+      }
+      try {
+        const md = await deps.readFileText(item.entityPath)
+        return {
+          item,
+          markdown: md.length > MAX_ENTITY_MARKDOWN_CHARS ? md.slice(0, MAX_ENTITY_MARKDOWN_CHARS) : md,
+          warning: null as string | null,
+        }
+      } catch (err) {
+        logger.warn("mcp:character.read", "hydrateMatchedEntityMarkdown read failed", {
+          name: item.name,
+          error: toErrorMessage(err),
+        })
+        return {
+          item,
+          markdown: null as string | null,
+          warning: `角色实体文件读取失败：${item.name}`,
+        }
+      }
+    }),
+  )
+  for (const entry of hydrated) {
+    entry.item.entityMarkdown = entry.markdown
+    if (entry.warning) warnings.push(entry.warning)
   }
 }
 

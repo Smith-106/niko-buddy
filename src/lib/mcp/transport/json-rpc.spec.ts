@@ -380,4 +380,49 @@ describe("JsonRpcClient 覆盖补齐", () => {
     expect(close).not.toHaveBeenCalled()
     releaseRead(null)
   })
+
+  it("Contract D: transport.request 存在时并发 call 绕过 runExclusive 实现 N 路管线化与乱序返回", async () => {
+    const started: string[] = []
+    const resolvers = new Map<string, (value: string) => void>()
+    const requestFn = vi.fn(
+      (requestId: string, _data: string) =>
+        new Promise<string>((resolve) => {
+          started.push(requestId)
+          resolvers.set(requestId, resolve)
+        }),
+    )
+    const transport: StdioTransport = {
+      send: vi.fn(async () => {}),
+      receive: vi.fn(async () => null),
+      request: requestFn,
+      close: vi.fn(async () => {}),
+    }
+
+    const client = new JsonRpcClient(transport)
+    const p1 = client.call("slow_tool", { n: 1 }, 5000)
+    const p2 = client.call("fast_tool", { n: 2 }, 5000)
+
+    await Promise.resolve()
+    // 两个请求同时进入 transport.request（未被 runExclusive 串行阻塞）
+    expect(started).toEqual(["1", "2"])
+    expect(transport.send).not.toHaveBeenCalled()
+
+    // 乱序返回：id=2 先于 id=1 完成
+    resolvers.get("2")?.(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { order: "second-first" } }))
+    resolvers.get("1")?.(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { order: "first-second" } }))
+
+    await expect(Promise.all([p1, p2])).resolves.toEqual([
+      { order: "first-second" },
+      { order: "second-first" },
+    ])
+
+    // 保留 JsonRpcServerError 与 JsonRpcTransportError 语义区分
+    requestFn.mockResolvedValueOnce(
+      JSON.stringify({ jsonrpc: "2.0", id: 3, error: { code: -32602, message: "bad arg" } }),
+    )
+    await expect(client.call("err_server")).rejects.toBeInstanceOf(JsonRpcServerError)
+
+    requestFn.mockRejectedValueOnce(new Error("pipe broken"))
+    await expect(client.call("err_transport")).rejects.toBeInstanceOf(JsonRpcTransportError)
+  })
 })

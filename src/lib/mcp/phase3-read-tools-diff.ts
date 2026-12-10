@@ -12,6 +12,7 @@ import {
   formalChapterPathForDraft,
   isDraftChapterFile,
   listChapterDrafts,
+  readChapterDraftById,
   readDraftChapterNumber,
 } from "@/lib/novel/chapter"
 import { DRAFTS_DIR, type ChapterDraft } from "@/lib/novel/control-plane"
@@ -114,6 +115,7 @@ export interface DraftDiffResult {
 
 export interface DraftDiffDeps {
   listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
+  readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
   listChapters: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
   readFileText: (path: string) => Promise<string>
   /** 可选注入矩阵单元格阈值（单测验证 fallback 路径用，默认 2,500,000）。 */
@@ -480,7 +482,6 @@ async function resolveDraftDiffSides(
   baseMetaInput: Omit<DraftDiffSideMeta, "sha256" | "lineCount" | "charCount">
   targetMetaInput: Omit<DraftDiffSideMeta, "sha256" | "lineCount" | "charCount">
 }> {
-  const drafts = await deps.listDrafts(projectPath)
   const buildDraftSideMeta = (draft: ChapterDraft): Omit<DraftDiffSideMeta, "sha256" | "lineCount" | "charCount"> => ({
     kind: "draft",
     exists: true,
@@ -493,9 +494,19 @@ async function resolveDraftDiffSides(
   })
 
   if (parsed.mode === "draft_vs_draft") {
-    const baseDraft = drafts.find((d) => d.id === parsed.baseDraftId)
+    let baseDraft: ChapterDraft | null
+    let targetDraft: ChapterDraft | null
+    if (deps.readDraft) {
+      ;[baseDraft, targetDraft] = await Promise.all([
+        deps.readDraft(projectPath, parsed.baseDraftId!),
+        deps.readDraft(projectPath, parsed.targetDraftId!),
+      ])
+    } else {
+      const drafts = await deps.listDrafts(projectPath)
+      baseDraft = drafts.find((d) => d.id === parsed.baseDraftId) ?? null
+      targetDraft = drafts.find((d) => d.id === parsed.targetDraftId) ?? null
+    }
     if (!baseDraft) throw new Error(`找不到基准草稿：${parsed.baseDraftId}`)
-    const targetDraft = drafts.find((d) => d.id === parsed.targetDraftId)
     if (!targetDraft) throw new Error(`找不到目标草稿：${parsed.targetDraftId}`)
     return {
       baseText: baseDraft.content,
@@ -505,7 +516,9 @@ async function resolveDraftDiffSides(
     }
   }
 
-  const targetDraft = drafts.find((d) => d.id === parsed.draftId)
+  const targetDraft = deps.readDraft
+    ? await deps.readDraft(projectPath, parsed.draftId!)
+    : (await deps.listDrafts(projectPath)).find((d) => d.id === parsed.draftId) ?? null
   if (!targetDraft) throw new Error(`找不到草稿：${parsed.draftId}`)
   const inferredChapter = readDraftChapterNumber(targetDraft.chapterName)
   const formalChapterNumber = parsed.chapterNumber ?? inferredChapter
@@ -569,11 +582,15 @@ export async function runDraftDiff(
   const root = assertProjectPath(projectPath, toolName)
   const parsed = parseDraftDiffParams(params, toolName)
 
+  const resolvedReadDraft =
+    depsOverrides?.readDraft
+    ?? (depsOverrides?.listDrafts === undefined ? readChapterDraftById : undefined)
   const deps: DraftDiffDeps = {
     listDrafts: listChapterDrafts,
     listChapters: (pp) => listScopeFiles(pp, "chapters"),
     readFileText: readFile,
     ...depsOverrides,
+    ...(resolvedReadDraft ? { readDraft: resolvedReadDraft } : {}),
   }
   const myersCellLimit = deps.myersCellLimit ?? DRAFT_DIFF_MYERS_CELL_LIMIT
   const { baseText, targetText, baseMetaInput, targetMetaInput } =

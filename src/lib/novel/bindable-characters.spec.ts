@@ -16,6 +16,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 })
 
 import { listBindableNovelCharacters } from "./bindable-characters"
+import { registerNovelHostPorts, resetNovelHostPortsForTest } from "./host-port"
 
 function mdNode(name: string, path: string) {
   return { name, path, is_dir: false }
@@ -363,5 +364,42 @@ describe("bindable-characters listBindableNovelCharacters", () => {
     const names = await listBindableNovelCharacters("/novel")
     // path/title don't match 人物|角色 and no outline_category -> skipped
     expect(names).toEqual([])
+  })
+
+  it("TC-014: 活跃项目同 dataVersion 命中只读缓存，版本推进后重新扫描", async () => {
+    let dataVersion = 1
+    registerNovelHostPorts({
+      wikiStore: {
+        getState: () => ({
+          project: { path: "/novel" },
+          dataVersion,
+        }),
+        setState: vi.fn(),
+      } as never,
+    })
+    try {
+      fsMocks.listDirectory.mockImplementation(async (p: string) => {
+        if (p.endsWith("/wiki/entities")) {
+          return [mdNode("白砚.md", "/novel/wiki/entities/白砚.md")]
+        }
+        return []
+      })
+      fsMocks.readFile.mockResolvedValue("---\ntype: entity\ntags: [character]\ntitle: 白砚\n---\n正文")
+
+      expect(await listBindableNovelCharacters("/novel")).toEqual(["白砚"])
+      expect(fsMocks.readFile).toHaveBeenCalledTimes(1)
+
+      // 同 dataVersion 第二次读取命中缓存，不产生额外文件 I/O
+      expect(await listBindableNovelCharacters("/novel")).toEqual(["白砚"])
+      expect(fsMocks.readFile).toHaveBeenCalledTimes(1)
+
+      // dataVersion 推进后自动失效并重新扫描
+      dataVersion = 2
+      fsMocks.readFile.mockResolvedValue("---\ntype: entity\ntags: [character]\ntitle: 苏晚\n---\n正文")
+      expect(await listBindableNovelCharacters("/novel")).toEqual(["苏晚"])
+      expect(fsMocks.readFile).toHaveBeenCalledTimes(2)
+    } finally {
+      resetNovelHostPortsForTest()
+    }
   })
 })

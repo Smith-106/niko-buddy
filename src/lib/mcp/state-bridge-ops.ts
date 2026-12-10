@@ -101,18 +101,16 @@ function chapterOrderKey(name: string): number {
   return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER
 }
 
+const CHAPTER_NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
+
 /** 章节名排序：先按文件名里的章号，同号再按名称。 */
 export function compareChapterName(a: string, b: string): number {
   const diff = chapterOrderKey(a) - chapterOrderKey(b)
   if (diff !== 0) return diff
-  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })
+  return CHAPTER_NAME_COLLATOR.compare(a, b)
 }
 
-/** 把章节标识解析成文件。 */
-export function resolveChapter(
-  chapters: { name: string; path: string }[],
-  selector: string,
-): { name: string; path: string } {
+function normalizeChapterSelector(selector: string): string {
   const trimmed = selector.trim()
   if (trimmed === "") {
     throw new Error("chapter.read 需要章节序号或文件名")
@@ -120,7 +118,15 @@ export function resolveChapter(
   if (trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes("..") || trimmed.includes("\0")) {
     throw new Error(`非法章节选择器（禁止路径分隔符或上级目录引用）：${trimmed}`)
   }
-  const sorted = [...chapters].sort((a, b) => compareChapterName(a.name, b.name))
+  return trimmed
+}
+
+/** 在已按 `compareChapterName` 排好序的章节列表中解析选择器（避免二次排序）。 */
+export function resolveChapterFromSorted(
+  sorted: readonly { name: string; path: string }[],
+  selector: string,
+): { name: string; path: string } {
+  const trimmed = normalizeChapterSelector(selector)
   if (/^\d+$/.test(trimmed)) {
     const index = Number(trimmed)
     if (index < 1 || index > sorted.length) {
@@ -135,6 +141,16 @@ export function resolveChapter(
   return byName
 }
 
+/** 把章节标识解析成文件。 */
+export function resolveChapter(
+  chapters: { name: string; path: string }[],
+  selector: string,
+): { name: string; path: string } {
+  const trimmed = normalizeChapterSelector(selector)
+  const sorted = [...chapters].sort((a, b) => compareChapterName(a.name, b.name))
+  return resolveChapterFromSorted(sorted, trimmed)
+}
+
 /**
  * 把章节标识解析成**精确条目**（`context-inspect` 用）。
  */
@@ -142,8 +158,9 @@ export function selectChapter(
   chapters: { name: string; path: string }[],
   selector: string,
 ): InspectedChapter {
+  const trimmed = normalizeChapterSelector(selector)
   const sorted = [...chapters].sort((a, b) => compareChapterName(a.name, b.name))
-  const entry = resolveChapter(sorted, selector)
+  const entry = resolveChapterFromSorted(sorted, trimmed)
   const index = sorted.findIndex((c) => c.path === entry.path && c.name === entry.name)
   const ordinal = index >= 0 ? index + 1 : 1
   const number = chapterOrderKey(entry.name)

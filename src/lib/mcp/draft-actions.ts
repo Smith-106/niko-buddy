@@ -23,17 +23,20 @@
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import {
-  DRAFTS_DIR,
-  HARD_FUSE_LIMIT,
   externalDraftTargetKey,
   formalChapterPathForDraft,
+  readDraftChapterNumber,
+  writeDraft,
+} from "@/lib/novel/chapter"
+import {
+  DRAFTS_DIR,
+  HARD_FUSE_LIMIT,
   getExternalDraftRevisionCount,
   loadNovelSessionStatus,
-  readDraftChapterNumber,
   syncExternalDraftToSessionStatus,
-  writeDraft,
-} from "@/lib/novel"
-import type { ChapterDraft, DraftGateStatus } from "@/lib/novel/control-plane"
+  type ChapterDraft,
+  type DraftGateStatus,
+} from "@/lib/novel/control-plane"
 
 export interface ChapterDraftResult {
   draftId: string

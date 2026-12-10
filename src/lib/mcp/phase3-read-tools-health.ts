@@ -224,7 +224,14 @@ export interface AuditLongformHealthDeps {
   runContinuityPreflight: (
     projectPath: string,
     chapterNumber?: number,
-    options?: { readOnly?: boolean; includeNonBlockingAudit?: boolean },
+    options?: {
+      readOnly?: boolean
+      includeNonBlockingAudit?: boolean
+      prefetchedSources?: {
+        foreshadowing?: ForeshadowingStore | Promise<ForeshadowingStore>
+        subplotBoard?: SubplotBoardStore | Promise<SubplotBoardStore>
+      }
+    },
   ) => Promise<NovelReviewResult[]>
 }
 
@@ -326,15 +333,21 @@ export async function loadHealthSources(
   volume: number | undefined,
   deps: AuditLongformHealthDeps,
   degradedSignals: LongformDegradedSignal[],
+  sharedPromises?: {
+    foreshadowing?: Promise<ForeshadowingStore>
+    subplotBoard?: Promise<SubplotBoardStore>
+  },
 ) {
-  const safeLoad = <T>(
+  const slotDegraded: LongformDegradedSignal[][] = [[], [], [], [], [], [], [], []]
+  const safeLoadSlot = <T>(
+    slot: number,
     source: string,
     section: LongformHealthSection | "scope",
     fn: () => Promise<T>,
     fallback: T,
-  ) => safeLoadHealthSource(source, section, fn, fallback, degradedSignals)
+  ) => safeLoadHealthSource(source, section, fn, fallback, slotDegraded[slot]!)
 
-  // 解析卷范围（若指定 volume）与基线章号所需只读数据
+  // 解析卷范围（若指定 volume）与基线章号所需只读数据；各源错误按固定声明顺序合并，消除微任务竞态
   const [
     chapters,
     outlineLoaded,
@@ -346,32 +359,35 @@ export async function loadHealthSources(
     drafts,
   ] = await Promise.all([
     explicitCurrentChapter === undefined
-      ? safeLoad("chapters", "scope", () => deps.listChapters(projectPath), [] as Array<{ name: string; path: string }>)
+      ? safeLoadSlot(0, "chapters", "scope", () => deps.listChapters(projectPath), [] as Array<{ name: string; path: string }>)
       : Promise.resolve([] as Array<{ name: string; path: string }>),
     volume !== undefined
-      ? safeLoad("outlineModel", "scope", () => deps.loadOutlineModel(projectPath), { model: null })
+      ? safeLoadSlot(1, "outlineModel", "scope", () => deps.loadOutlineModel(projectPath), { model: null })
       : Promise.resolve({ model: null as OutlineModel | null }),
     wanted.has("foreshadowing") || explicitCurrentChapter === undefined
-      ? safeLoad<ForeshadowingStore>(
+      ? safeLoadSlot<ForeshadowingStore>(
+          2,
           "foreshadowingTracker",
           "foreshadowing",
-          () => deps.loadForeshadowing(projectPath),
+          () => sharedPromises?.foreshadowing ?? deps.loadForeshadowing(projectPath),
           { items: [], lastUpdated: "" },
         )
       : Promise.resolve<ForeshadowingStore>({ items: [], lastUpdated: "" }),
     wanted.has("chaseDebt") || explicitCurrentChapter === undefined
-      ? safeLoad<NovelSessionStatus | null>("sessionStatus", "chaseDebt", () => deps.loadStatus(projectPath), null)
+      ? safeLoadSlot<NovelSessionStatus | null>(3, "sessionStatus", "chaseDebt", () => deps.loadStatus(projectPath), null)
       : Promise.resolve<NovelSessionStatus | null>(null),
     wanted.has("chaseDebt")
-      ? safeLoad<SubplotBoardStore>(
+      ? safeLoadSlot<SubplotBoardStore>(
+          4,
           "subplotBoard",
           "chaseDebt",
-          () => deps.loadSubplotBoard(projectPath),
+          () => sharedPromises?.subplotBoard ?? deps.loadSubplotBoard(projectPath),
           { items: [], lastUpdated: "" },
         )
       : Promise.resolve<SubplotBoardStore>({ items: [], lastUpdated: "" }),
     wanted.has("emotion")
-      ? safeLoad<EmotionLedgerStore>(
+      ? safeLoadSlot<EmotionLedgerStore>(
+          5,
           "emotionLedger",
           "emotion",
           () => deps.loadEmotionLedger(projectPath),
@@ -379,7 +395,8 @@ export async function loadHealthSources(
         )
       : Promise.resolve<EmotionLedgerStore>({ entries: [], lastUpdated: "" }),
     wanted.has("emotion")
-      ? safeLoad<EmotionalArcStore>(
+      ? safeLoadSlot<EmotionalArcStore>(
+          6,
           "emotionalArcs",
           "emotion",
           () => deps.loadEmotionalArcs(projectPath),
@@ -387,16 +404,24 @@ export async function loadHealthSources(
         )
       : Promise.resolve<EmotionalArcStore>({ beats: [], lastUpdated: "" }),
     wanted.has("drafts") || explicitCurrentChapter === undefined
-      ? safeLoad<ChapterDraft[]>("chapterDrafts", "drafts", () => deps.listDrafts(projectPath), [])
+      ? safeLoadSlot<ChapterDraft[]>(7, "chapterDrafts", "drafts", () => deps.listDrafts(projectPath), [])
       : Promise.resolve<ChapterDraft[]>([]),
   ])
+  for (const list of slotDegraded) {
+    if (list.length > 0) degradedSignals.push(...list)
+  }
+  const foreshadowingLoadedOk =
+    (wanted.has("foreshadowing") || explicitCurrentChapter === undefined) && slotDegraded[2]!.length === 0
+  const subplotBoardLoadedOk = wanted.has("chaseDebt") && slotDegraded[4]!.length === 0
 
   return {
     chapters,
     outlineLoaded,
     foreshadowingStore,
+    foreshadowingLoadedOk,
     sessionStatus,
     subplotBoard,
+    subplotBoardLoadedOk,
     emotionLedger,
     emotionalArcs,
     drafts,
@@ -776,20 +801,41 @@ export async function collectCanonRiskHealth(
   includeDetails: boolean,
   deps: AuditLongformHealthDeps,
   buckets: HealthTriggerBuckets,
+  prefetched?: {
+    rawFindings?: NovelReviewResult[]
+    prefetchedSources?: {
+      foreshadowing?: ForeshadowingStore | Promise<ForeshadowingStore>
+      subplotBoard?: SubplotBoardStore | Promise<SubplotBoardStore>
+    }
+  },
 ): Promise<CanonRiskHealthSummary> {
   const checkedChapter = effectiveCurrentChapter >= 1 ? effectiveCurrentChapter : null
-  const rawFindings: NovelReviewResult[] = checkedChapter !== null
-    ? await safeLoadHealthSource(
-        "continuityPreflight",
-        "canonRisk",
-        () => deps.runContinuityPreflight(projectPath, checkedChapter, {
-          readOnly: true,
-          includeNonBlockingAudit: true,
-        }),
-        [],
-        buckets.degradedSignals,
-      )
-    : []
+  const rawFindings: NovelReviewResult[] =
+    prefetched?.rawFindings !== undefined
+      ? prefetched.rawFindings
+      : checkedChapter !== null
+        ? await safeLoadHealthSource(
+            "continuityPreflight",
+            "canonRisk",
+            () =>
+              deps.runContinuityPreflight(
+                projectPath,
+                checkedChapter,
+                prefetched?.prefetchedSources
+                  ? {
+                      readOnly: true,
+                      includeNonBlockingAudit: true,
+                      prefetchedSources: prefetched.prefetchedSources,
+                    }
+                  : {
+                      readOnly: true,
+                      includeNonBlockingAudit: true,
+                    },
+              ),
+            [],
+            buckets.degradedSignals,
+          )
+        : []
 
   const filteredFindings: NovelReviewResult[] = []
   for (const f of rawFindings) {

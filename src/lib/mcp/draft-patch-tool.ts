@@ -10,7 +10,7 @@
  * 永不直写正式章、永不绕过采纳门。
  */
 
-import { externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, writeDraft } from "@/lib/novel/chapter"
+import { externalDraftTargetKey, listChapterDrafts, readChapterDraftById, readDraftChapterNumber, writeDraft } from "@/lib/novel/chapter"
 import { DRAFTS_DIR, HARD_FUSE_LIMIT, getExternalDraftRevisionCount, loadNovelSessionStatus, syncExternalDraftToSessionStatus, withProjectLock, type ChapterDraft, type NovelSessionStatus } from "@/lib/novel/control-plane"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
@@ -35,6 +35,7 @@ export type DraftPatchEdit =
 
 export interface DraftPatchDeps {
   listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
+  readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
   writeDraft: typeof writeDraft
   loadStatus?: (projectPath: string) => Promise<NovelSessionStatus | null>
   syncExternalDraft?: typeof syncExternalDraftToSessionStatus
@@ -317,6 +318,48 @@ async function loadStatusStrictForPatchFuse(
   }
 }
 
+async function loadPatchParentAndFuse(
+  projectPath: string,
+  draftId: string,
+  expectedSha256: string,
+  deps: {
+    listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
+    readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
+    loadStatus: (projectPath: string) => Promise<NovelSessionStatus | null>
+  },
+) {
+  const [parentOutcome, existingStatusOutcome] = await Promise.allSettled([
+    deps.readDraft
+      ? deps.readDraft(projectPath, draftId)
+      : deps.listDrafts(projectPath).then((drafts) => drafts.find((d) => d.id === draftId) ?? null),
+    loadStatusStrictForPatchFuse(projectPath, deps.loadStatus),
+  ])
+  if (parentOutcome.status === "rejected") throw parentOutcome.reason
+  const parent = parentOutcome.value
+  if (!parent) throw new Error(`找不到草稿：${draftId}`)
+  if (parent.status !== "draft") {
+    throw new Error(
+      `draft.patch 拒绝：草稿 ${draftId} 当前状态为 ${parent.status}，仅允许对 status="draft" 的草稿执行局部修订`,
+    )
+  }
+  if (existingStatusOutcome.status === "rejected") throw existingStatusOutcome.reason
+  const targetKey = externalDraftTargetKey(projectPath, parent.chapterName)
+  const persistedRound = getExternalDraftRevisionCount(existingStatusOutcome.value, targetKey)
+  const prevRound = Math.max(parent.revisionRound ?? 0, persistedRound)
+  if (prevRound >= HARD_FUSE_LIMIT) {
+    throw new Error(
+      `HARD_FUSE_LIMIT_EXCEEDED: 草稿 ${draftId}（${targetKey}）已达最大修订轮次（${prevRound}/${HARD_FUSE_LIMIT}），必须暂停自动修订并交由人工仲裁`,
+    )
+  }
+  const parentBodySha256 = await computeCheckpointDigest(parent.content)
+  if (parentBodySha256 !== expectedSha256) {
+    throw new Error(
+      `DRAFT_SHA256_MISMATCH: 草稿 ${draftId} 正文校验和不匹配（期望 ${expectedSha256}，实际 ${parentBodySha256}），请重新调用 draft.read`,
+    )
+  }
+  return { parent, targetKey, prevRound, parentBodySha256 }
+}
+
 export async function runDraftPatch(
   projectPath: string,
   params: Record<string, unknown> = {},
@@ -351,8 +394,14 @@ export async function runDraftPatch(
     note = params.note.trim() || null
   }
 
-  const deps: Required<DraftPatchDeps> = {
+  const resolvedReadDraft =
+    depsOverrides?.readDraft
+    ?? (depsOverrides?.listDrafts === undefined ? readChapterDraftById : undefined)
+  const deps: Omit<Required<DraftPatchDeps>, "readDraft"> & {
+    readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
+  } = {
     listDrafts: depsOverrides?.listDrafts ?? listChapterDrafts,
+    ...(resolvedReadDraft ? { readDraft: resolvedReadDraft } : {}),
     writeDraft: depsOverrides?.writeDraft ?? writeDraft,
     loadStatus: depsOverrides?.loadStatus ?? loadNovelSessionStatus,
     syncExternalDraft: depsOverrides?.syncExternalDraft ?? syncExternalDraftToSessionStatus,
@@ -361,36 +410,14 @@ export async function runDraftPatch(
   // 与 draft-manager（acceptChapterDraft / discardChapterDraft / recordDraftAdoptionGate）共用同一草稿锁键，
   // 确保草稿局部修订与采纳/丢弃/门控落盘严格串行，消除并发竞态。
   return withProjectLock(`draft:${pp}/${DRAFTS_DIR}/${draftId}.md`, async () => {
-    const drafts = await deps.listDrafts(projectPath)
-    const parent = drafts.find((d) => d.id === draftId)
-    if (!parent) {
-      throw new Error(`找不到草稿：${draftId}`)
-    }
-    if (parent.status !== "draft") {
-      throw new Error(
-        `draft.patch 拒绝：草稿 ${draftId} 当前状态为 ${parent.status}，仅允许对 status="draft" 的草稿执行局部修订`,
-      )
-    }
-
     // 门控草稿允许通过 draft.patch 派生新草稿；新草稿重置门控为 unassessed 并继承修订轮次，绝不绕过采纳门。
-    // 章节级持久硬熔断保护（HARD_FUSE_LIMIT = 5）：取草稿自身轮次与 status.json 持久计数最大值，
-    // 防止回退旧 draftId 或重调 chapter.write 绕过硬熔断。
-    const targetKey = externalDraftTargetKey(projectPath, parent.chapterName)
-    const existingStatus = await loadStatusStrictForPatchFuse(projectPath, deps.loadStatus)
-    const persistedRound = getExternalDraftRevisionCount(existingStatus, targetKey)
-    const prevRound = Math.max(parent.revisionRound ?? 0, persistedRound)
-    if (prevRound >= HARD_FUSE_LIMIT) {
-      throw new Error(
-        `HARD_FUSE_LIMIT_EXCEEDED: 草稿 ${draftId}（${targetKey}）已达最大修订轮次（${prevRound}/${HARD_FUSE_LIMIT}），必须暂停自动修订并交由人工仲裁`,
-      )
-    }
-
-    const parentBodySha256 = await computeCheckpointDigest(parent.content)
-    if (parentBodySha256 !== expectedSha256) {
-      throw new Error(
-        `DRAFT_SHA256_MISMATCH: 草稿 ${draftId} 正文校验和不匹配（期望 ${expectedSha256}，实际 ${parentBodySha256}），请重新调用 draft.read`,
-      )
-    }
+    // 章节级持久硬熔断保护（HARD_FUSE_LIMIT = 5）：取草稿自身轮次与 status.json 持久计数最大值。
+    const { parent, targetKey, prevRound, parentBodySha256 } = await loadPatchParentAndFuse(
+      projectPath,
+      draftId,
+      expectedSha256,
+      deps,
+    )
 
     const nextContent = applyDeterministicDraftPatch(parent.content, edits)
     const nextRound = prevRound + 1

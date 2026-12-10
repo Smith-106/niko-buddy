@@ -364,6 +364,94 @@ function resolveContainedSimulationFile(
   }
 }
 
+const SYMLINK_CHECK_CONCURRENCY = 16
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let cursor = 0
+  const workerCount = Math.min(concurrency, items.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const index = cursor
+        cursor += 1
+        if (index >= items.length) break
+        results[index] = await worker(items[index]!)
+      }
+    }),
+  )
+  return results
+}
+
+type PrunedSimulationCandidate =
+  | { kind: "dir"; node: FileNode }
+  | { kind: "file"; node: FileNode; entry: DeductionSimulationEntry }
+
+function pruneLexicalSimulationNode(
+  simRoot: string,
+  node: FileNode,
+): PrunedSimulationCandidate | null {
+  const normalizedNode = normalizeLexicalPath(node.path)
+  if (
+    !normalizedNode ||
+    normalizedNode === simRoot ||
+    !isPathInside(normalizedNode, simRoot)
+  ) {
+    return null
+  }
+  const rel = normalizedNode.slice(simRoot.length + 1)
+  if (!rel) {
+    return null
+  }
+  const segments = rel.split("/")
+  if (
+    segments.some(
+      (seg) =>
+        seg.length === 0 ||
+        seg === "." ||
+        seg === ".." ||
+        seg.startsWith(".") ||
+        WINDOWS_RESERVED_NAME_RE.test(seg),
+    )
+  ) {
+    return null
+  }
+
+  if (node.is_dir) {
+    return { kind: "dir", node }
+  }
+
+  try {
+    const validated = validateSafeSimulationRelativePath(rel)
+    return {
+      kind: "file",
+      node,
+      entry: {
+        relativePath: validated.relativePath,
+        category: validated.category,
+        name: node.name,
+        ext: validated.ext,
+        mtimeMs:
+          typeof node.mtime_ms === "number" && Number.isFinite(node.mtime_ms)
+            ? node.mtime_ms
+            : null,
+      },
+    }
+  } catch (err) {
+    // 跳过非白名单扩展名或非法命名条目
+    logger.warn("mcp:deduction-read", "skip unsafe simulation path entry", {
+      relativePath: rel,
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
 async function assertNoSymlinkInPrefixes(
   simRoot: string,
   relativePath: string,
@@ -372,15 +460,26 @@ async function assertNoSymlinkInPrefixes(
   if (!isSymlinkOrReparse) {
     return
   }
-  if (await isSymlinkOrReparse(simRoot)) {
-    throw new Error("Symlink or reparse point is forbidden at simulation root")
-  }
+  const prefixes: string[] = [simRoot]
   let current = simRoot
   for (const seg of relativePath.split("/")) {
     current = `${current}/${seg}`
-    if (await isSymlinkOrReparse(current)) {
+    prefixes.push(current)
+  }
+  // 并行校验所有路径前缀，但严格按由浅入深（shallowest-first）顺序抛错
+  const outcomes = await Promise.allSettled(
+    prefixes.map((target) => isSymlinkOrReparse(target)),
+  )
+  for (let i = 0; i < outcomes.length; i += 1) {
+    const outcome = outcomes[i]!
+    if (outcome.status === "rejected") {
+      throw outcome.reason
+    }
+    if (outcome.value) {
       throw new Error(
-        `Symlink or reparse point is forbidden inside .niko-buddy/simulations: ${relativePath}`,
+        i === 0
+          ? "Symlink or reparse point is forbidden at simulation root"
+          : `Symlink or reparse point is forbidden inside .niko-buddy/simulations: ${relativePath}`,
       )
     }
   }
@@ -392,70 +491,39 @@ async function collectSafeEntries(
   isSymlinkOrReparse?: (path: string) => Promise<boolean>,
 ): Promise<DeductionSimulationEntry[]> {
   const entries: DeductionSimulationEntry[] = []
-  const stack: FileNode[] = [...nodes]
+  let frontier: FileNode[] = [...nodes]
 
-  while (stack.length > 0) {
-    const node = stack.pop()
-    if (!node) {
-      continue
+  while (frontier.length > 0) {
+    // 先执行零 I/O 词法、dotfile、沙箱与白名单扩展名剪枝，再对存活节点做有界并行 symlink 校验
+    const candidates: PrunedSimulationCandidate[] = []
+    for (const node of frontier) {
+      if (!node) continue
+      const pruned = pruneLexicalSimulationNode(simRoot, node)
+      if (pruned) candidates.push(pruned)
     }
-    if (isSymlinkOrReparse && (await isSymlinkOrReparse(node.path))) {
-      continue
-    }
-    const normalizedNode = normalizeLexicalPath(node.path)
-    if (
-      !normalizedNode ||
-      normalizedNode === simRoot ||
-      !isPathInside(normalizedNode, simRoot)
-    ) {
-      continue
-    }
-    const rel = normalizedNode.slice(simRoot.length + 1)
-    if (!rel) {
-      continue
-    }
-    const segments = rel.split("/")
-    if (
-      segments.some(
-        (seg) =>
-          seg.length === 0 ||
-          seg === "." ||
-          seg === ".." ||
-          seg.startsWith(".") ||
-          WINDOWS_RESERVED_NAME_RE.test(seg),
-      )
-    ) {
-      continue
-    }
+    if (candidates.length === 0) break
 
-    if (node.is_dir) {
-      if (Array.isArray(node.children)) {
-        for (const child of node.children) {
-          stack.push(child)
+    const symlinkFlags = isSymlinkOrReparse
+      ? await mapWithConcurrency(candidates, SYMLINK_CHECK_CONCURRENCY, (item) =>
+          isSymlinkOrReparse(item.node.path),
+        )
+      : null
+
+    const nextFrontier: FileNode[] = []
+    for (let i = 0; i < candidates.length; i += 1) {
+      if (symlinkFlags?.[i]) continue
+      const candidate = candidates[i]!
+      if (candidate.kind === "dir") {
+        if (Array.isArray(candidate.node.children)) {
+          for (const child of candidate.node.children) {
+            nextFrontier.push(child)
+          }
         }
+      } else {
+        entries.push(candidate.entry)
       }
-      continue
     }
-
-    try {
-      const validated = validateSafeSimulationRelativePath(rel)
-      entries.push({
-        relativePath: validated.relativePath,
-        category: validated.category,
-        name: node.name,
-        ext: validated.ext,
-        mtimeMs:
-          typeof node.mtime_ms === "number" && Number.isFinite(node.mtime_ms)
-            ? node.mtime_ms
-            : null,
-      })
-    } catch (err) {
-      // 跳过非白名单扩展名或非法命名条目
-      logger.warn("mcp:deduction-read", "skip unsafe simulation path entry", {
-        relativePath: rel,
-        error: toErrorMessage(err),
-      })
-    }
+    frontier = nextFrontier
   }
 
   entries.sort((a, b) => a.relativePath.localeCompare(b.relativePath, "en"))

@@ -6,7 +6,6 @@
  * atomic-read-tools-search.ts — `style.exemplars` 与 `chapter.search` 只读 MCP 工具实现。
  */
 
-import { readFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import {
   isDraftChapterFile,
@@ -26,7 +25,7 @@ import {
 import { listScopeFiles } from "@/lib/novel/tools"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
-import { searchWiki, tokenizeQuery, type SearchResult } from "@/lib/search"
+import { readWikiFileCached, searchWiki, tokenizeQuery, type SearchResult } from "@/lib/search"
 import {
   ATOMIC_READ_MAX_CHAPTER,
   ATOMIC_READ_MAX_OFFSET,
@@ -457,8 +456,31 @@ async function searchDraftChapterHits(
   return hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
 }
 
+const LOCAL_CHAPTER_READ_CONCURRENCY = 16
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workerCount = Math.min(Math.max(1, concurrency), items.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex
+        nextIndex += 1
+        results[index] = await worker(items[index]!)
+      }
+    }),
+  )
+  return results
+}
+
 async function mergeLocalChapterHits(
-  projectPath: string,
+  chapters: ReadonlyArray<{ name: string; path: string }>,
   query: string,
   tokens: readonly string[],
   chapterStart: number | undefined,
@@ -466,15 +488,10 @@ async function mergeLocalChapterHits(
   contextChars: number,
   deps: ChapterSearchDeps,
   hitsByPath: Map<string, ChapterSearchHit>,
+  skipUnmatchedWikiChapters: boolean,
 ): Promise<void> {
   // scope === "chapters" 时以本地章节文件扫描补全，避免 searchWiki 的全库 topK 截断导致指定章号范围漏召回，
   // 并在应用 limit 前按 chapterStart..=chapterEnd 与 contextChars 精确裁剪。
-  const chapters = await deps.listChapters(projectPath).catch((err) => {
-    logger.warn("mcp:chapter.search", "listChapters fallback to empty", {
-      error: toErrorMessage(err),
-    })
-    return []
-  })
   const scopedChapters = chapters
     .filter((ch) => !isDraftChapterFile(ch.name))
     .map((ch) => ({
@@ -485,8 +502,16 @@ async function mergeLocalChapterHits(
     .filter((ch) => inChapterRange(ch.chapterNumber, chapterStart, chapterEnd))
     .slice(0, MAX_LOCAL_CHAPTER_SCAN)
 
-  const reads = await Promise.all(
-    scopedChapters.map(async (ch) => {
+  const chaptersToRead = skipUnmatchedWikiChapters
+    ? scopedChapters.filter(
+        (ch) => hitsByPath.has(ch.normPath) || !ch.normPath.includes("/wiki/chapters/"),
+      )
+    : scopedChapters
+
+  const reads = await mapWithConcurrency(
+    chaptersToRead,
+    LOCAL_CHAPTER_READ_CONCURRENCY,
+    async (ch) => {
       try {
         const content = await deps.readFileText(ch.path)
         return { ch, content }
@@ -497,7 +522,7 @@ async function mergeLocalChapterHits(
         })
         return null
       }
-    }),
+    },
   )
 
   for (const item of reads) {
@@ -538,17 +563,30 @@ async function searchWikiChapterHits(
   limit: number,
   contextChars: number,
   deps: ChapterSearchDeps,
+  hasCustomSearchWiki: boolean,
 ): Promise<ChapterSearchHit[]> {
   // 严格零出网：强制 includeVector: false, rerank: false。
   const wikiTopK = Math.max(limit * 4, 100)
-  const wikiResults = await deps
+  let wikiFailed = false
+  const wikiPromise = deps
     .searchWiki(projectPath, query, { includeVector: false, rerank: false, topK: wikiTopK })
     .catch((err) => {
+      wikiFailed = true
       logger.warn("mcp:chapter.search", "searchWiki fallback to empty", {
         error: toErrorMessage(err),
       })
       return [] as SearchResult[]
     })
+  const chaptersPromise = scope === "chapters"
+    ? deps.listChapters(projectPath).catch((err) => {
+        logger.warn("mcp:chapter.search", "listChapters fallback to empty", {
+          error: toErrorMessage(err),
+        })
+        return [] as Array<{ name: string; path: string }>
+      })
+    : Promise.resolve([] as Array<{ name: string; path: string }>)
+
+  const [wikiResults, chapters] = await Promise.all([wikiPromise, chaptersPromise])
 
   const hitsByPath = new Map<string, ChapterSearchHit>()
   for (const result of wikiResults) {
@@ -575,8 +613,14 @@ async function searchWikiChapterHits(
   }
 
   if (scope === "chapters") {
+    const skipUnmatchedWikiChapters =
+      !hasCustomSearchWiki
+      && !wikiFailed
+      && chapterStart === undefined
+      && chapterEnd === undefined
+      && wikiResults.length < wikiTopK
     await mergeLocalChapterHits(
-      projectPath,
+      chapters,
       query,
       tokens,
       chapterStart,
@@ -584,6 +628,7 @@ async function searchWikiChapterHits(
       contextChars,
       deps,
       hitsByPath,
+      skipUnmatchedWikiChapters,
     )
   }
 
@@ -631,11 +676,24 @@ export async function runChapterSearch(
     readOptionalIntInRange(params, "contextChars", MIN_CONTEXT_CHARS, MAX_CONTEXT_CHARS, toolName)
     ?? DEFAULT_CONTEXT_CHARS
 
+  const hasCustomSearchWiki = depsOverrides?.searchWiki !== undefined
+  const wikiScopeOpt =
+    scope === "chapters"
+      ? { scope: "chapters" as const }
+      : scope === "entities"
+        ? { pathPrefix: "wiki/entities/" }
+        : scope === "outlines"
+          ? { pathPrefix: "wiki/outlines/" }
+          : scope === "memory"
+            ? { pathPrefix: "wiki/memory/" }
+            : undefined
+
   const deps: ChapterSearchDeps = {
-    searchWiki: (pp, q, opts) => searchWiki(pp, q, opts),
+    searchWiki: (pp, q, opts) =>
+      searchWiki(pp, q, wikiScopeOpt ? { ...opts, ...wikiScopeOpt } : opts),
     listChapters: (pp) => listScopeFiles(pp, "chapters"),
     listDrafts: (pp) => listChapterDrafts(pp),
-    readFileText: readFile,
+    readFileText: readWikiFileCached,
     ...depsOverrides,
   }
 
@@ -662,6 +720,7 @@ export async function runChapterSearch(
         limit,
         contextChars,
         deps,
+        hasCustomSearchWiki,
       )
 
   const sliced = hits.slice(0, limit)

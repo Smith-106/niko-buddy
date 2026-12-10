@@ -8,13 +8,15 @@
  * 严格零 LLM / 零磁盘写，纯调用 `@/lib/novel` 中的 `routeControlState` + `firstFailedGate`。
  */
 
+import { readFile } from "@/commands/fs"
 import { loadWorldBlueprint, type WorldBlueprint } from "@/lib/novel/canon"
 import { externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, type DeepChapterDecisionGate, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import { loadSegmentSummaries, segmentIndexForChapter, type SegmentSummaries } from "@/lib/novel/context"
 import { ARBITER_CONSULT_LIMIT, GATE_PRIORITY, HARD_FUSE_LIMIT, firstFailedGate, getExternalDraftRevisionCount, loadNovelSessionStatus, routeControlState, type ArcBoundary, type ChapterDraft, type ExternalDraftStatusEntry, type GateVerdict, type KernelAntiAiMode, type KernelRouteShellMode, type NovelDraftStatus, type NovelSessionStatus, type RouteControlState, type RouteGates, type RouteInstruction } from "@/lib/novel/control-plane"
 import { checkFinaleAutoComplete, collectProjectSnapshot, getChapterVolumes, hasPersistedDirectorState, loadDirectorPersisted, loadOutlineModel, loadStoryCompass, type DirectorPersistedFile, type DirectorSnapshot, type OutlineModel, type OutlineModelLoadResult, type StoryCompass, type VolumeMeta } from "@/lib/novel/director"
 import { listScopeFiles } from "@/lib/novel/tools"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { normalizePath } from "@/lib/path-utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import {
   DRAFT_ID_PATTERN,
   assertObjectParams,
@@ -483,6 +485,115 @@ async function readOptionalWorkflowDep<T, F = T>(
   })
 }
 
+const EMPTY_DIRECTOR_IDEA = { title: "", genre: "", coreConflict: "" }
+
+function isMissingDirectorFileError(err: unknown): boolean {
+  if (isFileNotFoundError(err)) return true
+  return /ENOENT|not found|no such file|does not exist|os error 2|系统找不到/i.test(toErrorMessage(err))
+}
+
+/** 单次读盘合并探测 `.novel/director-pipeline.json` 存在性与 ideaInput，消除双读。 */
+async function loadDirectorPresenceAndIdeaSingleRead(
+  projectPath: string,
+): Promise<{ hasDirector: boolean; ideaInput: { title: string; genre: string; coreConflict: string } }> {
+  const filePath = `${normalizePath(projectPath).replace(/\/+$/, "")}/.novel/director-pipeline.json`
+  let raw: string
+  try {
+    raw = await readFile(filePath)
+  } catch (err) {
+    if (!isMissingDirectorFileError(err)) {
+      logger.warn("mcp:workflow.next", "director-pipeline.json read fallback", {
+        error: toErrorMessage(err),
+      })
+    }
+    return { hasDirector: false, ideaInput: { ...EMPTY_DIRECTOR_IDEA } }
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const ideaRaw = (parsed as Record<string, unknown>).ideaInput
+      if (ideaRaw && typeof ideaRaw === "object" && !Array.isArray(ideaRaw)) {
+        const rec = ideaRaw as Record<string, unknown>
+        return {
+          hasDirector: true,
+          ideaInput: {
+            title: typeof rec.title === "string" ? rec.title : "",
+            genre: typeof rec.genre === "string" ? rec.genre : "",
+            coreConflict: typeof rec.coreConflict === "string" ? rec.coreConflict : "",
+          },
+        }
+      }
+    }
+    return { hasDirector: true, ideaInput: { ...EMPTY_DIRECTOR_IDEA } }
+  } catch (err) {
+    logger.warn("mcp:workflow.next", "director-pipeline.json parse fallback", {
+      error: toErrorMessage(err),
+    })
+    return { hasDirector: true, ideaInput: { ...EMPTY_DIRECTOR_IDEA } }
+  }
+}
+
+async function loadWorkflowNextStage2State(
+  projectPath: string,
+  completedChapters: number,
+  lastCompletedChapter: number,
+  deps: Required<WorkflowNextDeps>,
+  depsOverrides?: Partial<WorkflowNextDeps>,
+) {
+  // 规划期（0 章无草稿）：仅加载导演态、世界蓝图、大纲模型与项目快照（跳过弧末摘要/指南针/卷元数据）。
+  if (completedChapters === 0) {
+    const hasCustomDirectorLoader =
+      depsOverrides?.hasPersistedDirectorState !== undefined
+      || depsOverrides?.loadDirectorPersisted !== undefined
+    const [directorInfo, worldBlueprint, outlineModelLoad] = await Promise.all([
+      hasCustomDirectorLoader
+        ? Promise.all([
+            readOptionalWorkflowDep("hasPersistedDirectorState", deps.hasPersistedDirectorState(projectPath), false),
+            readOptionalWorkflowDep("loadDirectorPersisted", deps.loadDirectorPersisted(projectPath), null),
+          ]).then(([hasDirector, persisted]) => ({
+            hasDirector,
+            ideaInput: persisted?.ideaInput ?? { ...EMPTY_DIRECTOR_IDEA },
+          }))
+        : loadDirectorPresenceAndIdeaSingleRead(projectPath),
+      readOptionalWorkflowDep("loadWorldBlueprint", deps.loadWorldBlueprint(projectPath), null),
+      readOptionalWorkflowDep("loadOutlineModel", deps.loadOutlineModel(projectPath), { model: null, migratedFrom: null } as OutlineModelLoadResult),
+    ])
+    const directorSnapshot = await readOptionalWorkflowDep(
+      "collectProjectSnapshot",
+      deps.collectProjectSnapshot(projectPath, directorInfo.ideaInput),
+      null,
+    )
+    return {
+      hasDirector: directorInfo.hasDirector,
+      worldBlueprint,
+      outlineModel: outlineModelLoad?.model ?? null,
+      segmentSummaries: {} as SegmentSummaries,
+      storyCompass: null as StoryCompass | null,
+      directorSnapshot,
+      chapterVolumes: [] as VolumeMeta[],
+    }
+  }
+
+  // 成章后写作推进（>0 章无在途草稿）：单轮并发加载弧末/卷末/终局判定所需 4 路文件，跳过规划期 3 文件。
+  const [outlineModelLoad, segmentSummaries, storyCompass, chapterVolumes] = await Promise.all([
+    readOptionalWorkflowDep("loadOutlineModel", deps.loadOutlineModel(projectPath), { model: null, migratedFrom: null } as OutlineModelLoadResult),
+    readOptionalWorkflowDep("loadSegmentSummaries", deps.loadSegmentSummaries(projectPath), {} as SegmentSummaries),
+    readOptionalWorkflowDep("loadStoryCompass", deps.loadStoryCompass(projectPath), null),
+    lastCompletedChapter > 0
+      ? readOptionalWorkflowDep("getChapterVolumes", deps.getChapterVolumes(projectPath, lastCompletedChapter), [] as VolumeMeta[])
+      : Promise.resolve([] as VolumeMeta[]),
+  ])
+  return {
+    hasDirector: false,
+    worldBlueprint: null as WorldBlueprint | null,
+    outlineModel: outlineModelLoad?.model ?? null,
+    segmentSummaries,
+    storyCompass,
+    directorSnapshot: null as DirectorSnapshot | null,
+    chapterVolumes,
+  }
+}
+
 async function loadWorkflowNextProjectState(
   projectPath: string,
   parsed: { explicitTargetChapter?: number; explicitDraftId?: string },
@@ -502,26 +613,11 @@ async function loadWorkflowNextProjectState(
     getChapterVolumes: depsOverrides?.getChapterVolumes ?? getChapterVolumes,
   }
 
-  const [
-    status,
-    chapters,
-    drafts,
-    hasDirector,
-    persistedDirector,
-    worldBlueprint,
-    outlineModelLoad,
-    segmentSummaries,
-    storyCompass,
-  ] = await Promise.all([
+  // Stage 1：仅加载 3 路热路径必需数据（状态、正式章、草稿）；若存在在途草稿直接跳过全部 6 路冷文件。
+  const [status, chapters, drafts] = await Promise.all([
     readOptionalWorkflowDep("loadStatus", deps.loadStatus(projectPath), null),
     readOptionalWorkflowDep("listChapters", deps.listChapters(projectPath), [] as Array<{ name: string; path: string }>),
     readOptionalWorkflowDep("listDrafts", deps.listDrafts(projectPath), [] as ChapterDraft[]),
-    readOptionalWorkflowDep("hasPersistedDirectorState", deps.hasPersistedDirectorState(projectPath), false),
-    readOptionalWorkflowDep("loadDirectorPersisted", deps.loadDirectorPersisted(projectPath), null),
-    readOptionalWorkflowDep("loadWorldBlueprint", deps.loadWorldBlueprint(projectPath), null),
-    readOptionalWorkflowDep("loadOutlineModel", deps.loadOutlineModel(projectPath), { model: null, migratedFrom: null } as OutlineModelLoadResult),
-    readOptionalWorkflowDep("loadSegmentSummaries", deps.loadSegmentSummaries(projectPath), {} as SegmentSummaries),
-    readOptionalWorkflowDep("loadStoryCompass", deps.loadStoryCompass(projectPath), null),
   ])
 
   let maxFormalChapter = 0
@@ -551,41 +647,34 @@ async function loadWorkflowNextProjectState(
     activeDraft = activeDrafts[0]
   }
 
-  let directorSnapshot: DirectorSnapshot | null = null
-  if (completedChapters === 0 && !activeDraft) {
-    const ideaInput = persistedDirector?.ideaInput ?? { title: "", genre: "", coreConflict: "" }
-    directorSnapshot = await readOptionalWorkflowDep(
-      "collectProjectSnapshot",
-      deps.collectProjectSnapshot(projectPath, ideaInput),
-      null,
-    )
-  }
-
-  const chapterVolumes =
-    completedChapters > 0 && !activeDraft && lastCompletedChapter > 0
-      ? await readOptionalWorkflowDep(
-          "getChapterVolumes",
-          deps.getChapterVolumes(projectPath, lastCompletedChapter),
-          [] as VolumeMeta[],
-        )
-      : ([] as VolumeMeta[])
+  const stage2 = activeDraft
+    ? {
+        hasDirector: false,
+        worldBlueprint: null as WorldBlueprint | null,
+        outlineModel: null as OutlineModel | null,
+        segmentSummaries: {} as SegmentSummaries,
+        storyCompass: null as StoryCompass | null,
+        directorSnapshot: null as DirectorSnapshot | null,
+        chapterVolumes: [] as VolumeMeta[],
+      }
+    : await loadWorkflowNextStage2State(
+        projectPath,
+        completedChapters,
+        lastCompletedChapter,
+        deps,
+        depsOverrides,
+      )
 
   const draftChapterNum = activeDraft ? readDraftChapterNumber(activeDraft.chapterName) : undefined
   const targetChapter = parsed.explicitTargetChapter ?? draftChapterNum ?? defaultNextChapter
 
   return {
     status,
-    hasDirector,
-    worldBlueprint,
-    outlineModel: outlineModelLoad?.model ?? null,
-    segmentSummaries,
-    storyCompass,
+    ...stage2,
     completedChapters,
     lastCompletedChapter,
     activeDrafts,
     activeDraft,
-    directorSnapshot,
-    chapterVolumes,
     targetChapter,
   }
 }

@@ -44,6 +44,8 @@ export interface PrepareWriteSnapshot {
   pack: ContextPack
   packMetadata: PackMetadata
   fullWritingPrompt: string
+  fullWritingPromptSha256: string
+  effectiveConfig: Record<string, unknown>
   planningView?: ChapterPlanView | null
   planningViewLoaded: boolean
   planningViewWarning: string | null
@@ -123,6 +125,8 @@ export interface PrepareWriteContextDeps {
   readRuntimeConfig: () => ContextRuntimeConfig
   listChapters: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
   listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
+  /** 可选 O(1) 单草稿直读（缺省时若未覆盖 `listDrafts` 则默认 `readChapterDraftById`，否则回退 `listDrafts`）。 */
+  readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
   buildContextPack: (
     projectPath: string,
     task: string,
@@ -454,6 +458,7 @@ export async function slicePaginatedText(
   offset: number,
   limit: number,
   label: string,
+  precomputedFullSha256?: string,
 ): Promise<{
   text: string
   offset: number
@@ -473,10 +478,21 @@ export async function slicePaginatedText(
   const consumed = offset + text.length
   const hasMore = consumed < totalChars
   const nextOffset = hasMore ? consumed : null
-  const [promptSha256, pageSha256] = await Promise.all([
-    computeCheckpointDigest(fullText),
-    computeCheckpointDigest(text),
-  ])
+  const isFullPage = offset === 0 && text.length === totalChars
+  let promptSha256: string
+  let pageSha256: string
+  if (precomputedFullSha256 !== undefined) {
+    promptSha256 = precomputedFullSha256
+    pageSha256 = isFullPage ? precomputedFullSha256 : await computeCheckpointDigest(text)
+  } else if (isFullPage) {
+    promptSha256 = await computeCheckpointDigest(fullText)
+    pageSha256 = promptSha256
+  } else {
+    ;[promptSha256, pageSha256] = await Promise.all([
+      computeCheckpointDigest(fullText),
+      computeCheckpointDigest(text),
+    ])
+  }
   return {
     text,
     offset,

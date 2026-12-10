@@ -13,15 +13,64 @@
 import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 
-import { STATE_REQUEST_EVENT, type StateRequestPayload } from "./state-bridge-types"
+import { getWikiStorePort } from "@/lib/novel/host-port"
+
+import {
+  PROJECT_DRIFT_ERROR_PREFIX,
+  PROJECT_DRIFT_EXEMPT_OPS,
+  STATE_REQUEST_EVENT,
+  type StateRequestPayload,
+  type StateResponse,
+} from "./state-bridge-types"
 
 let stateBridgeModulePromise: Promise<typeof import("./state-bridge")> | null = null
 
 function loadStateBridgeModule(): Promise<typeof import("./state-bridge")> {
   if (!stateBridgeModulePromise) {
-    stateBridgeModulePromise = import("./state-bridge")
+    stateBridgeModulePromise = import("./state-bridge").catch((error) => {
+      // 清除失败缓存，避免瞬时导入异常永久锁死状态桥。
+      stateBridgeModulePromise = null
+      throw error
+    })
   }
   return stateBridgeModulePromise
+}
+
+function formatBootstrapError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function tryHandleFastPath(payload: StateRequestPayload): StateResponse | null {
+  if (!payload || typeof payload.id !== "string" || payload.id.length === 0) {
+    return { ok: false, error: "请求缺少 id" }
+  }
+  if (payload.op === "project") {
+    try {
+      const projectPath = getWikiStorePort().getState().project?.path ?? ""
+      if (!projectPath || projectPath.trim() === "") {
+        return { ok: false, error: "未打开项目：请先在应用中打开一个项目" }
+      }
+      return { ok: true, value: { projectPath } }
+    } catch (error) {
+      return { ok: false, error: formatBootstrapError(error) }
+    }
+  }
+  const expectedProjectPath =
+    typeof payload.expectedProjectPath === "string" ? payload.expectedProjectPath.trim() : ""
+  if (expectedProjectPath.length > 0 && !PROJECT_DRIFT_EXEMPT_OPS.has(payload.op)) {
+    try {
+      const activeProjectPath = (getWikiStorePort().getState().project?.path ?? "").trim()
+      if (!activeProjectPath) {
+        return { ok: false, error: "当前未打开项目" }
+      }
+      if (activeProjectPath !== expectedProjectPath) {
+        return { ok: false, error: `${PROJECT_DRIFT_ERROR_PREFIX}${activeProjectPath}` }
+      }
+    } catch (error) {
+      return { ok: false, error: formatBootstrapError(error) }
+    }
+  }
+  return null
 }
 
 /**
@@ -30,8 +79,18 @@ function loadStateBridgeModule(): Promise<typeof import("./state-bridge")> {
 export async function installStateBridge(): Promise<UnlistenFn> {
   return listen<StateRequestPayload>(STATE_REQUEST_EVENT, async (event) => {
     const payload = event.payload
-    const { handleStateRequest } = await loadStateBridgeModule()
-    const response = await handleStateRequest(payload)
+    let response: StateResponse
+    const fastResponse = tryHandleFastPath(payload)
+    if (fastResponse !== null) {
+      response = fastResponse
+    } else {
+      try {
+        const { handleStateRequest } = await loadStateBridgeModule()
+        response = await handleStateRequest(payload)
+      } catch (error) {
+        response = { ok: false, error: formatBootstrapError(error) }
+      }
+    }
     try {
       // 命令名写成字面量，不抽常量：`ipc-surface-contract.spec.ts` 对账只认调用点字面量。
       await invoke("mcp_state_respond", {

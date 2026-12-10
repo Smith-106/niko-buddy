@@ -5,7 +5,7 @@ import type { FileNode } from "@/types/wiki"
 import { acceptDraftAndIngest } from "./accept-draft-with-ingest"
 import { ingestChapter } from "./chapter-ingest"
 import { computeCheckpointDigest } from "./checkpoint-digest"
-import { acceptChapterDraft, discardChapterDraft, draftNeedsGateReview, formalChapterPathForDraft, getDraftGateStatus, listChapterDrafts, markChapterDraftSaved, recordDraftAdoptionGate, writeDraft, type DraftManagerDeps } from "./draft-manager"
+import { acceptChapterDraft, discardChapterDraft, draftNeedsGateReview, formalChapterPathForDraft, getDraftGateStatus, listChapterDrafts, markChapterDraftSaved, readChapterDraftById, recordDraftAdoptionGate, writeDraft, type DraftManagerDeps } from "./draft-manager"
 
 vi.mock("./chapter-ingest", () => ({ ingestChapter: vi.fn() }))
 
@@ -1343,5 +1343,130 @@ describe("draft revision chain metadata (P2-B1)", () => {
     // 缺失草稿与非法 ID 拒绝
     await expect(markChapterDraftSaved("C:/book", "missing_draft", deps)).rejects.toThrow("找不到草稿")
     await expect(markChapterDraftSaved("C:/book", "../evil", deps)).rejects.toThrow("Invalid draft identifier")
+  })
+
+  it("Contract A: readChapterDraftById O(1) 单读与非法 ID / 缺失 / 损坏 / SHA 篡改降级", async () => {
+    const files = new Map<string, string>()
+    const dirs = new Set<string>(["C:/book/.qm-drafts"])
+    const listDirectory = vi.fn(async () => [])
+    const readFileAsBase64 = vi.fn(async (p: string) => {
+      const val = files.get(p)
+      if (val === undefined) throw new Error(`ENOENT: ${p}`)
+      return { base64: Buffer.from(val, "utf8").toString("base64"), mimeType: "text/markdown" }
+    })
+    const deps: DraftManagerDeps = {
+      fileExists: async (p) => files.has(p) || dirs.has(p),
+      createDirectory: async (p) => { dirs.add(p) },
+      writeFile: async (p, c) => { files.set(p, c) },
+      writeFileAtomic: async (p, c) => { files.set(p, c) },
+      readFile: async (p) => {
+        const val = files.get(p)
+        if (val === undefined) throw new Error(`ENOENT: ${p}`)
+        return val
+      },
+      listDirectory,
+      readFileAsBase64,
+      writeFilesAtomic: async (batch) => {
+        for (const [p, c] of batch) files.set(p, c)
+      },
+    }
+
+    const draftId = "draft_contract_a_1"
+    const draftPath = `C:/book/.qm-drafts/${draftId}.md`
+    files.set(
+      draftPath,
+      [
+        "---",
+        `draft_id: ${draftId}`,
+        'chapter_name: "第01章"',
+        "status: draft",
+        "created_at: 100",
+        "adoption_gate: unassessed",
+        "---",
+        "",
+        "第一段正文\n第二段正文",
+      ].join("\n"),
+    )
+    const initial = await readChapterDraftById("C:/book", draftId, deps)
+    expect(initial?.id).toBe(draftId)
+    expect(listDirectory).not.toHaveBeenCalled()
+
+    await recordDraftAdoptionGate("C:/book", initial!, "passed", deps)
+
+    // O(1) 单读命中且不扫描目录，通过 SHA-256 校验保留 passed
+    const loaded = await readChapterDraftById("C:/book", draftId, deps)
+    expect(loaded?.id).toBe(draftId)
+    expect(loaded?.content).toBe("第一段正文\n第二段正文")
+    expect(loaded?.adoptionGate?.status).toBe("passed")
+    expect(listDirectory).not.toHaveBeenCalled()
+
+    // 篡改正文导致 SHA-256 失配，adoptionGate 自动降级为 unassessed
+    files.set(draftPath, files.get(draftPath)!.replace("第一段正文", "被篡改正文"))
+    const tampered = await readChapterDraftById("C:/book", draftId, deps)
+    expect(tampered?.adoptionGate).toEqual({ status: "unassessed" })
+
+    // 缺失文件返回 null
+    await expect(readChapterDraftById("C:/book", "draft_missing_999", deps)).resolves.toBeNull()
+
+    // 损坏 frontmatter 返回 null
+    files.set("C:/book/.qm-drafts/draft_corrupt.md", "not a frontmatter file")
+    await expect(readChapterDraftById("C:/book", "draft_corrupt", deps)).resolves.toBeNull()
+
+    // 非法 draftId 直接拒绝且不触盘
+    readFileAsBase64.mockClear()
+    await expect(readChapterDraftById("C:/book", "../escape", deps)).resolves.toBeNull()
+    await expect(readChapterDraftById("C:/book", "bad/id", deps)).resolves.toBeNull()
+    expect(readFileAsBase64).not.toHaveBeenCalled()
+  })
+
+  it("TC-010: listChapterDrafts 超过 16 份草稿时受控并发读取并保持目录顺序", async () => {
+    const files = new Map<string, string>()
+    const nodes: FileNode[] = []
+    for (let i = 0; i < 20; i++) {
+      const id = `draft_ord_${String(i).padStart(2, "0")}`
+      const path = `C:/book/.qm-drafts/${id}.md`
+      nodes.push({ name: `${id}.md`, path, is_dir: false })
+      files.set(
+        path,
+        [
+          "---",
+          `draft_id: ${id}`,
+          `chapter_name: "第${String(i + 1).padStart(2, "0")}章"`,
+          "status: draft",
+          `created_at: ${1000 + i}`,
+          "---",
+          "",
+          `正文_${i}`,
+        ].join("\n"),
+      )
+    }
+    let inFlight = 0
+    let maxInFlight = 0
+    const deps: DraftManagerDeps = {
+      fileExists: async (p) => p === "C:/book/.qm-drafts" || files.has(p),
+      createDirectory: async () => undefined,
+      writeFile: async () => undefined,
+      writeFileAtomic: async () => undefined,
+      readFile: async (p) => files.get(p) ?? "",
+      listDirectory: async () => nodes,
+      readFileAsBase64: async (p) => {
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        // 越靠前的草稿多让出几次微任务，验证乱序完成仍保持原目录顺序
+        const num = Number(/draft_ord_(\d+)/.exec(p)?.[1] ?? "0")
+        for (let t = 0; t < (20 - num) % 5; t++) {
+          await Promise.resolve()
+        }
+        inFlight -= 1
+        return { base64: Buffer.from(files.get(p)!, "utf8").toString("base64"), mimeType: "text/markdown" }
+      },
+    }
+
+    const drafts = await listChapterDrafts("C:/book", deps)
+    expect(drafts.map((d) => d.id)).toEqual(
+      Array.from({ length: 20 }, (_, i) => `draft_ord_${String(i).padStart(2, "0")}`),
+    )
+    expect(maxInFlight).toBeGreaterThan(1)
+    expect(maxInFlight).toBeLessThanOrEqual(16)
   })
 })

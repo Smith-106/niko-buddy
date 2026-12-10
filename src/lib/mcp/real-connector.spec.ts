@@ -1,5 +1,9 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
-import { RealMcpConnector } from "./real-connector"
+import {
+  RealMcpConnector,
+  acquirePooledMcpConnector,
+  closeAllPooledMcpConnectors,
+} from "./real-connector"
 import type { McpConfig } from "./config"
 
 const transportMocks = vi.hoisted(() => ({
@@ -1003,5 +1007,97 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
     expect(result.toolCount).toBe(0)
     expect(result.message).toContain("unauthorized tools/list")
     expect(clientMocks.close).toHaveBeenCalled()
+  })
+
+  it("Contract B: acquirePooledMcpConnector 复用连接器、按项目关闭并支持 skipToolsListOnConnect 与 TTL/通知失效", async () => {
+    try {
+      const lease1 = acquirePooledMcpConnector(config, {
+        projectPath: "D:/ProjA",
+        idleTtlMs: 60_000,
+        skipToolsListOnConnect: true,
+      })
+      const lease2 = acquirePooledMcpConnector(config, {
+        projectPath: "D:/ProjA",
+        idleTtlMs: 60_000,
+        skipToolsListOnConnect: true,
+      })
+      const leaseOther = acquirePooledMcpConnector(config, {
+        projectPath: "D:/ProjB",
+        idleTtlMs: 60_000,
+        skipToolsListOnConnect: true,
+      })
+
+      expect(lease1.connector).toBe(lease2.connector)
+      expect(leaseOther.connector).not.toBe(lease1.connector)
+
+      // skipToolsListOnConnect=true：call() 建连时跳过 tools/list
+      clientMocks.call.mockImplementation(async (method: string) => {
+        if (method === "initialize") return {}
+        if (method === "tools/call") return { content: [{ type: "text", text: "ok" }] }
+        if (method === "tools/list") return { tools: [{ name: "query_graph" }] }
+        return {}
+      })
+      const callRes = await lease1.connector.call(
+        { serverId: "graph", serverName: "图谱 MCP", toolName: "query_graph", nikoBuddyToolName: "mcp_graph_query_graph" },
+        {},
+      )
+      expect(callRes.status).toBe("ok")
+      expect(clientMocks.call.mock.calls.map(([m]) => m)).toEqual(["initialize", "tools/call"])
+
+      // 释放 lease1 不立即关闭仍在使用的连接器
+      lease1.release()
+      expect(clientMocks.close).not.toHaveBeenCalled()
+
+      // 显式按项目关闭 ProjA：仅关闭 ProjA 实例，不影响 ProjB
+      await leaseOther.connector.ensureConnected("graph")
+      await closeAllPooledMcpConnectors("D:/ProjA")
+      expect(clientMocks.close).toHaveBeenCalledTimes(1)
+
+      const leaseFreshA = acquirePooledMcpConnector(config, {
+        projectPath: "D:/ProjA",
+        idleTtlMs: 60_000,
+        skipToolsListOnConnect: true,
+      })
+      expect(leaseFreshA.connector).not.toBe(lease1.connector)
+      lease2.release()
+      leaseOther.release()
+      leaseFreshA.release()
+    } finally {
+      await closeAllPooledMcpConnectors()
+    }
+  })
+
+  it("Contract B: listRemoteTools 命中 TTL 缓存，notifications/tools/list_changed 主动失效并刷新", async () => {
+    let onNotify: ((n: { method: string; params?: unknown }) => void) | undefined
+    clientMocks.JsonRpcClient.mockImplementation(function (
+      this: { call: unknown; notify: unknown; close: unknown },
+      _t: unknown,
+      opts?: { onNotification?: (n: { method: string; params?: unknown }) => void },
+    ) {
+      onNotify = opts?.onNotification
+      this.call = clientMocks.call
+      this.notify = clientMocks.notify
+      this.close = clientMocks.close
+    })
+    let listRound = 0
+    clientMocks.call.mockImplementation(async (method: string) => {
+      if (method === "initialize") return {}
+      if (method === "tools/list") {
+        listRound += 1
+        return { tools: [{ name: listRound === 1 ? "tool_v1" : "tool_v2" }] }
+      }
+      return {}
+    })
+
+    const connector = new RealMcpConnector(config, { toolsListTtlMs: 60_000 })
+    expect((await connector.listRemoteTools("graph")).map((t) => t.name)).toEqual(["tool_v1"])
+    // TTL 内第二次读取命中缓存，不再发 tools/list
+    expect((await connector.listRemoteTools("graph")).map((t) => t.name)).toEqual(["tool_v1"])
+    expect(listRound).toBe(1)
+
+    // 收到 tools/list_changed 后立即失效并刷新为 tool_v2
+    onNotify?.({ method: "notifications/tools/list_changed" })
+    await vi.waitFor(() => expect(listRound).toBe(2))
+    expect((await connector.listRemoteTools("graph")).map((t) => t.name)).toEqual(["tool_v2"])
   })
 })

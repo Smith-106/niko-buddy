@@ -36,9 +36,11 @@ import {
   loadHealthSources,
   parseAuditHealthParams,
   resolveHealthChapterWindow,
+  safeLoadHealthSource,
   type AuditLongformHealthDeps,
   type AuditLongformHealthResult,
   type HealthTriggerBuckets,
+  type LongformDegradedSignal,
   type LongformHealthOverallStatus,
 } from "./phase3-read-tools-health"
 
@@ -70,56 +72,86 @@ export type {
   LongformHealthOverallStatus,
 } from "./phase3-read-tools-health"
 
-export async function runAuditLongformHealth(
+async function loadHealthSourcesAndOptionalPreflight(
   projectPath: string,
-  params: Record<string, unknown> = {},
-  depsOverrides?: Partial<AuditLongformHealthDeps>,
-): Promise<AuditLongformHealthResult> {
-  const toolName = "audit.longform_health"
-  assertProjectPath(projectPath, toolName)
-  const parsed = parseAuditHealthParams(params, toolName)
+  wanted: ReadonlySet<LongformHealthSection>,
+  explicitCurrentChapter: number | undefined,
+  volume: number | undefined,
+  deps: AuditLongformHealthDeps,
+  hasCustomPreflight: boolean,
+  degradedSignals: LongformDegradedSignal[],
+) {
+  const canParallelPreflight =
+    wanted.has("canonRisk")
+    && explicitCurrentChapter !== undefined
+    && explicitCurrentChapter >= 1
 
-  const deps: AuditLongformHealthDeps = {
-    loadForeshadowing: loadForeshadowingTracker,
-    loadStatus: loadNovelSessionStatus,
-    loadSubplotBoard,
-    loadEmotionLedger,
-    loadEmotionalArcs,
-    listDrafts: listChapterDrafts,
-    listChapters: (pp) => listScopeFiles(pp, "chapters"),
-    loadOutlineModel: async (pp) => {
-      const loaded = await loadOutlineModel(pp)
-      return { model: loaded.model }
-    },
-    runContinuityPreflight: (pp, ch, opts) => runContinuityMechanicalPreflight(pp, ch, opts),
-    ...depsOverrides,
-  }
+  // 当 explicitCurrentChapter 已知且使用默认 preflight 时，共享 foreshadowing / subplotBoard
+  // 读取 Promise，在并发跑 preflight 与 loadHealthSources 的同时消除文件双读。
+  const sharedPromises =
+    canParallelPreflight && !hasCustomPreflight
+      ? {
+          ...(wanted.has("foreshadowing") ? { foreshadowing: deps.loadForeshadowing(projectPath) } : {}),
+          ...(wanted.has("chaseDebt") ? { subplotBoard: deps.loadSubplotBoard(projectPath) } : {}),
+        }
+      : undefined
+  const hasSharedSources = Boolean(sharedPromises?.foreshadowing || sharedPromises?.subplotBoard)
+  const preflightDegraded: LongformDegradedSignal[] = []
 
-  const wanted = new Set<LongformHealthSection>(parsed.sectionsRequested)
-  const buckets: HealthTriggerBuckets = {
-    p0Triggers: [],
-    p1Triggers: [],
-    p2Triggers: [],
-    degradedSignals: [],
-  }
+  const [loaded, prefetchedCanonFindings] = await Promise.all([
+    loadHealthSources(
+      projectPath,
+      wanted,
+      explicitCurrentChapter,
+      volume,
+      deps,
+      degradedSignals,
+      sharedPromises,
+    ),
+    canParallelPreflight
+      ? safeLoadHealthSource(
+          "continuityPreflight",
+          "canonRisk",
+          () =>
+            deps.runContinuityPreflight(
+              projectPath,
+              explicitCurrentChapter,
+              hasSharedSources
+                ? { readOnly: true, includeNonBlockingAudit: true, prefetchedSources: sharedPromises }
+                : { readOnly: true, includeNonBlockingAudit: true },
+            ),
+          [],
+          preflightDegraded,
+        )
+      : Promise.resolve(null),
+  ])
+  return { loaded, prefetchedCanonFindings, preflightDegraded }
+}
 
-  const loaded = await loadHealthSources(
+async function collectAuditLongformSections(params: {
+  projectPath: string
+  wanted: ReadonlySet<LongformHealthSection>
+  parsed: ReturnType<typeof parseAuditHealthParams>
+  loaded: Awaited<ReturnType<typeof loadHealthSources>>
+  windowCtx: ReturnType<typeof resolveHealthChapterWindow>
+  deps: AuditLongformHealthDeps
+  buckets: HealthTriggerBuckets
+  hasCustomPreflight: boolean
+  prefetchedCanonFindings: Awaited<ReturnType<typeof runContinuityMechanicalPreflight>> | null
+  preflightDegraded: LongformDegradedSignal[]
+}): Promise<AuditLongformHealthResult["sections"]> {
+  const {
     projectPath,
     wanted,
-    parsed.explicitCurrentChapter,
-    parsed.volume,
-    deps,
-    buckets.degradedSignals,
-  )
-  const windowCtx = resolveHealthChapterWindow(
+    parsed,
     loaded,
-    parsed.volume,
-    parsed.chapterStart,
-    parsed.chapterEnd,
-    parsed.explicitCurrentChapter,
-    buckets.degradedSignals,
-  )
-
+    windowCtx,
+    deps,
+    buckets,
+    hasCustomPreflight,
+    prefetchedCanonFindings,
+    preflightDegraded,
+  } = params
   const sections: AuditLongformHealthResult["sections"] = {}
   if (wanted.has("foreshadowing")) {
     sections.foreshadowing = collectForeshadowingHealth(
@@ -168,6 +200,18 @@ export async function runAuditLongformHealth(
   }
   // ── 5. canonRisk（强制 readOnly: true，绝不落盘）──────────────────────────
   if (wanted.has("canonRisk")) {
+    if (preflightDegraded.length > 0) {
+      buckets.degradedSignals.push(...preflightDegraded)
+    }
+    const postPrefetchedSources =
+      prefetchedCanonFindings === null
+      && !hasCustomPreflight
+      && (loaded.foreshadowingLoadedOk || loaded.subplotBoardLoadedOk)
+        ? {
+            ...(loaded.foreshadowingLoadedOk ? { foreshadowing: loaded.foreshadowingStore } : {}),
+            ...(loaded.subplotBoardLoadedOk ? { subplotBoard: loaded.subplotBoard } : {}),
+          }
+        : undefined
     sections.canonRisk = await collectCanonRiskHealth(
       projectPath,
       windowCtx.effectiveCurrentChapter,
@@ -177,8 +221,81 @@ export async function runAuditLongformHealth(
       parsed.includeDetails,
       deps,
       buckets,
+      prefetchedCanonFindings !== null
+        ? { rawFindings: prefetchedCanonFindings }
+        : postPrefetchedSources
+          ? { prefetchedSources: postPrefetchedSources }
+          : undefined,
     )
   }
+  return sections
+}
+
+export async function runAuditLongformHealth(
+  projectPath: string,
+  params: Record<string, unknown> = {},
+  depsOverrides?: Partial<AuditLongformHealthDeps>,
+): Promise<AuditLongformHealthResult> {
+  const toolName = "audit.longform_health"
+  assertProjectPath(projectPath, toolName)
+  const parsed = parseAuditHealthParams(params, toolName)
+
+  const deps: AuditLongformHealthDeps = {
+    loadForeshadowing: loadForeshadowingTracker,
+    loadStatus: loadNovelSessionStatus,
+    loadSubplotBoard,
+    loadEmotionLedger,
+    loadEmotionalArcs,
+    listDrafts: listChapterDrafts,
+    listChapters: (pp) => listScopeFiles(pp, "chapters"),
+    loadOutlineModel: async (pp) => {
+      const loaded = await loadOutlineModel(pp)
+      return { model: loaded.model }
+    },
+    runContinuityPreflight: (pp, ch, opts) => runContinuityMechanicalPreflight(pp, ch, opts),
+    ...depsOverrides,
+  }
+
+  const wanted = new Set<LongformHealthSection>(parsed.sectionsRequested)
+  const buckets: HealthTriggerBuckets = {
+    p0Triggers: [],
+    p1Triggers: [],
+    p2Triggers: [],
+    degradedSignals: [],
+  }
+
+  const hasCustomPreflight = depsOverrides?.runContinuityPreflight !== undefined
+  const { loaded, prefetchedCanonFindings, preflightDegraded } =
+    await loadHealthSourcesAndOptionalPreflight(
+      projectPath,
+      wanted,
+      parsed.explicitCurrentChapter,
+      parsed.volume,
+      deps,
+      hasCustomPreflight,
+      buckets.degradedSignals,
+    )
+  const windowCtx = resolveHealthChapterWindow(
+    loaded,
+    parsed.volume,
+    parsed.chapterStart,
+    parsed.chapterEnd,
+    parsed.explicitCurrentChapter,
+    buckets.degradedSignals,
+  )
+
+  const sections = await collectAuditLongformSections({
+    projectPath,
+    wanted,
+    parsed,
+    loaded,
+    windowCtx,
+    deps,
+    buckets,
+    hasCustomPreflight,
+    prefetchedCanonFindings,
+    preflightDegraded,
+  })
 
   const degradedTriggers = buckets.degradedSignals.length > 0
     ? [`degraded_sources(${buckets.degradedSignals.length})`]

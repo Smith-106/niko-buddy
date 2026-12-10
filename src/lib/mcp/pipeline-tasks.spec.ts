@@ -21,12 +21,15 @@ const writeChapterDraft = vi.hoisted(() => vi.fn())
 
 let realDecideDraftAdoptionGate: typeof DecideDraftAdoptionGateFn
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/chapter", () => ({
   runDeepChapterGeneration,
-  loadWorkflowConfig,
-  resolveEffectiveWorkflowNovelConfig: realResolveEffectiveWorkflowNovelConfig,
   decideDraftAdoptionGate: (...args: Parameters<typeof DecideDraftAdoptionGateFn>) =>
     realDecideDraftAdoptionGate(...args),
+}))
+
+vi.mock("@/lib/novel/pipeline", () => ({
+  loadWorkflowConfig,
+  resolveEffectiveWorkflowNovelConfig: realResolveEffectiveWorkflowNovelConfig,
 }))
 
 vi.mock("./draft-actions", () => ({ writeChapterDraft }))
@@ -37,7 +40,7 @@ beforeAll(async () => {
   ;({ decideDraftAdoptionGate: realDecideDraftAdoptionGate } = await import(
     "@/lib/novel/deep-chapter-decision-gates"
   ))
-})
+}, 60_000)
 
 /** 草稿序号：每次落盘递增，用来让相邻用例拿到不同的 draftId/path。 */
 let draftSeq = 0

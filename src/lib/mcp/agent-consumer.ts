@@ -18,7 +18,8 @@ import { createManagedStreamChat } from "@/lib/llm-stream"
 import type { ChatMessage } from "@/lib/llm-providers"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { buildMcpRuntime } from "./runtime"
-import { RealMcpConnector } from "./real-connector"
+import * as realConnectorModule from "./real-connector"
+import type { PooledMcpConnectorLease, RealMcpConnector } from "./real-connector"
 import { normalizeMcpServerConfig, type McpConfig, type McpServerConfig } from "./config"
 import type { ToolCategory, ToolPermission } from "./types"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -124,9 +125,17 @@ export async function loadEffectiveMcpConfig(
  * 工具声明缺失时返回空集 + 警告（不阻断生成主链）。
  * 调用方在多智能体会话结束后必须调用 `dispose()` 关闭底层 stdio 子进程。
  */
+export interface BuildMcpAgentToolsOptions {
+  projectPath?: string
+  pooled?: boolean
+  idleTtlMs?: number
+  skipToolsListOnConnect?: boolean
+  connectorFactory?: (config: McpConfig, options?: { projectPath?: string }) => RealMcpConnector
+}
+
 export function buildMcpAgentTools(
   mcpConfig: McpConfig | null | undefined,
-  options?: { projectPath?: string },
+  options?: BuildMcpAgentToolsOptions,
 ): McpAgentTools {
   if (!mcpConfig || (mcpConfig.servers ?? []).length === 0) {
     return {
@@ -137,11 +146,37 @@ export function buildMcpAgentTools(
     }
   }
   let connector: RealMcpConnector | null = null
+  let pooledLease: PooledMcpConnectorLease | null = null
+  const hasPooledExport = Object.keys(realConnectorModule).includes("acquirePooledMcpConnector")
+  const acquirePooled = hasPooledExport
+    ? realConnectorModule.acquirePooledMcpConnector
+    : undefined
+  const shouldUsePool =
+    !options?.connectorFactory
+    && options?.pooled !== false
+    && typeof acquirePooled === "function"
   try {
-    connector = new RealMcpConnector(mcpConfig, options)
+    if (shouldUsePool && acquirePooled) {
+      pooledLease = acquirePooled(mcpConfig, {
+        ...(options?.projectPath !== undefined ? { projectPath: options.projectPath } : {}),
+        ...(options?.idleTtlMs !== undefined ? { idleTtlMs: options.idleTtlMs } : {}),
+        ...(options?.skipToolsListOnConnect !== undefined
+          ? { skipToolsListOnConnect: options.skipToolsListOnConnect }
+          : {}),
+      })
+      connector = pooledLease.connector
+    } else if (options?.connectorFactory) {
+      connector = options.connectorFactory(
+        mcpConfig,
+        options.projectPath !== undefined ? { projectPath: options.projectPath } : undefined,
+      )
+    } else {
+      connector = new realConnectorModule.RealMcpConnector(mcpConfig, options)
+    }
   } catch (err) {
     logger.warn("MCP", "RealMcpConnector init failed (fallback to static)", { error: toErrorMessage(err) })
     connector = null
+    pooledLease = null
   }
   const { mcpTools, warnings } = buildMcpRuntime(
     mcpConfig,
@@ -149,6 +184,10 @@ export function buildMcpAgentTools(
     connector ?? undefined,
   )
   const dispose = async () => {
+    if (pooledLease) {
+      pooledLease.release()
+      return
+    }
     if (!connector) return
     await connector.closeAll().catch((err) => { logger.warn("MCP", "connector.closeAll failed", { error: toErrorMessage(err) }) })
   }

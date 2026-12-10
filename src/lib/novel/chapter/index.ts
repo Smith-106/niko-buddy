@@ -31,7 +31,7 @@ export { DEFAULT_DEEP_CHAPTER_DEPS, runDeepChapterGeneration } from "../deep-cha
 export type { DeepChapterDecisionGateKey, DeepChapterGateVerdict, DeepChapterDecisionGates, DeepChapterGenerationCallbacks, DeepChapterGenerationDeps, DeepChapterGenerationInput, DeepChapterGenerationResult, DeepChapterGenerationResumeCheckpoint } from "../deep-chapter-generation"
 export { resolveChapterLengthSpec } from "../deep-chapter-prompts"
 export type { ChapterLengthSpec } from "../deep-chapter-prompts"
-export { acceptChapterDraft, discardChapterDraft, draftNeedsGateReview, externalDraftTargetKey, formalChapterPathForDraft, getDraftGateStatus, isExplicitManualSource, listChapterDrafts, markChapterDraftSaved, readDraftChapterNumber, recordDraftAdoptionGate, resolveChapterDraftAdoptionTarget, writeDraft } from "../draft-manager"
+export { acceptChapterDraft, discardChapterDraft, draftNeedsGateReview, externalDraftTargetKey, formalChapterPathForDraft, getDraftGateStatus, isExplicitManualSource, listChapterDrafts, markChapterDraftSaved, readChapterDraftById, readDraftChapterNumber, recordDraftAdoptionGate, resolveChapterDraftAdoptionTarget, writeDraft } from "../draft-manager"
 export type { DraftManagerDeps } from "../draft-manager"
 export { commitAcceptedDeepChapterDraft, buildManagedChapterDocument, finalizeAcceptedChapter, readManagedChapterForWrite } from "../formal-writeback"
 export type { CommitAcceptedDeepChapterDraftInput, FinalizeAcceptedChapterInput } from "../formal-writeback"

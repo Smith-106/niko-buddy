@@ -14,6 +14,49 @@ import { listDirectory, readFile } from "@/commands/fs"
 import { parseFrontmatter, type FrontmatterValue } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { getOptionalWikiState } from "./host-port"
+
+const BINDABLE_CHARACTERS_SCAN_CONCURRENCY = 16
+const BINDABLE_CHARACTERS_CACHE_TTL_MS = 30_000
+
+interface BindableCharactersCacheEntry {
+  dataVersion: number
+  expiresAt: number
+  names: string[]
+}
+
+const bindableCharactersCache = new Map<string, BindableCharactersCacheEntry>()
+
+/** 主动失效可绑定角色列表缓存（供写操作或测试调用）。 */
+export function invalidateBindableCharactersCache(projectPath?: string): void {
+  if (!projectPath) {
+    bindableCharactersCache.clear()
+    return
+  }
+  bindableCharactersCache.delete(normalizePath(projectPath).replace(/\/+$/, ""))
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  const workerCount = Math.min(concurrency, items.length)
+  let nextIndex = 0
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const current = nextIndex
+        nextIndex += 1
+        if (current >= items.length) return
+        results[current] = await mapper(items[current], current)
+      }
+    }),
+  )
+  return results
+}
 
 function extractEntityTags(fm: Record<string, FrontmatterValue> | null): string[] {
   /* v8 ignore next */
@@ -156,9 +199,24 @@ function extractCharacterNamesFromOutline(content: string): string[] {
 }
 
 export async function listBindableNovelCharacters(projectPath: string): Promise<string[]> {
-  const pp = normalizePath(projectPath)
-  const names = new Set<string>()
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const wikiState = getOptionalWikiState()
+  const activeProjectPath = wikiState?.project?.path
+    ? normalizePath(wikiState.project.path).replace(/\/+$/, "")
+    : null
+  const dataVersion =
+    activeProjectPath === pp && typeof wikiState?.dataVersion === "number"
+      ? wikiState.dataVersion
+      : null
+  const now = Date.now()
+  if (dataVersion !== null) {
+    const cached = bindableCharactersCache.get(pp)
+    if (cached && cached.dataVersion === dataVersion && cached.expiresAt > now) {
+      return [...cached.names]
+    }
+  }
 
+  const names = new Set<string>()
   const addName = (value: string | null | undefined) => {
     const trimmed = value?.trim()
     if (!trimmed || trimmed.length > 40) return
@@ -166,71 +224,80 @@ export async function listBindableNovelCharacters(projectPath: string): Promise<
     names.add(trimmed)
   }
 
-  try {
-    const entityTree = await listDirectory(`${pp}/wiki/entities`)
-    // ISS-20260724-004 (ROOT-D / PERF-02): parallel independent entity reads
-    const entityFiles = flattenMarkdownNodes(entityTree)
-    const entityContents = await Promise.all(
-      entityFiles.map(async (file) => {
-        try {
-          return { file, content: await readFile(file.path) }
-        } catch (err) {
-          logger.warn("bindable-characters", "failed to read entity page, skipping", {
-            path: file.path,
-            error: toErrorMessage(err),
-          })
-          return null
-        }
+  const [entityContents, outlineContents] = await Promise.all([
+    listDirectory(`${pp}/wiki/entities`)
+      .then((entityTree) => {
+        const entityFiles = flattenMarkdownNodes(entityTree)
+        return mapWithConcurrency(entityFiles, BINDABLE_CHARACTERS_SCAN_CONCURRENCY, async (file) => {
+          try {
+            return { file, content: await readFile(file.path) }
+          } catch (err) {
+            logger.warn("bindable-characters", "failed to read entity page, skipping", {
+              path: file.path,
+              error: toErrorMessage(err),
+            })
+            return null
+          }
+        })
+      })
+      .catch((err) => {
+        // Projects may not have entity pages yet.
+        logger.warn("bindable-characters", "failed to list entity pages directory, skipping", {
+          error: toErrorMessage(err),
+        })
+        return [] as Array<{ file: { name: string; path: string }; content: string } | null>
       }),
-    )
-    for (const item of entityContents) {
-      if (!item) continue
-      if (!isCharacterEntityContent(item.content)) continue
-      addName(extractPrimaryTitle(item.content, item.file.name))
-    }
-  } catch (err) {
-    // Projects may not have entity pages yet.
-    logger.warn("bindable-characters", "failed to list entity pages directory, skipping", {
-      error: toErrorMessage(err),
-    })
+    listDirectory(`${pp}/wiki/outlines`)
+      .then((outlineTree) => {
+        const outlineFiles = flattenMarkdownNodes(outlineTree)
+        return mapWithConcurrency(outlineFiles, BINDABLE_CHARACTERS_SCAN_CONCURRENCY, async (file) => {
+          try {
+            return { file, content: await readFile(file.path) }
+          } catch (err) {
+            logger.warn("bindable-characters", "failed to read outline page, skipping", {
+              path: file.path,
+              error: toErrorMessage(err),
+            })
+            return null
+          }
+        })
+      })
+      .catch((err) => {
+        // Projects may not have outline pages yet.
+        logger.warn("bindable-characters", "failed to list outline pages directory, skipping", {
+          error: toErrorMessage(err),
+        })
+        return [] as Array<{ file: { name: string; path: string }; content: string } | null>
+      }),
+  ])
+
+  for (const item of entityContents) {
+    if (!item) continue
+    if (!isCharacterEntityContent(item.content)) continue
+    addName(extractPrimaryTitle(item.content, item.file.name))
   }
 
-  try {
-    const outlineTree = await listDirectory(`${pp}/wiki/outlines`)
-    // ISS-20260724-004 (ROOT-D / PERF-02): parallel independent outline reads
-    const outlineFiles = flattenMarkdownNodes(outlineTree)
-    const outlineContents = await Promise.all(
-      outlineFiles.map(async (file) => {
-        try {
-          return { file, content: await readFile(file.path) }
-        } catch (err) {
-          logger.warn("bindable-characters", "failed to read outline page, skipping", {
-            path: file.path,
-            error: toErrorMessage(err),
-          })
-          return null
-        }
-      }),
-    )
-    for (const item of outlineContents) {
-      if (!item) continue
-      const pageTitle = extractPrimaryTitle(item.content, item.file.name)
-      if (!isCharacterOutlineFile(item.file.path, pageTitle, item.content)) continue
-      const extractedNames = extractCharacterNamesFromOutline(item.content)
-      if (extractedNames.length === 0) {
-        addName(pageTitle)
-        continue
-      }
-      for (const characterName of extractedNames) {
-        addName(characterName)
-      }
+  for (const item of outlineContents) {
+    if (!item) continue
+    const pageTitle = extractPrimaryTitle(item.content, item.file.name)
+    if (!isCharacterOutlineFile(item.file.path, pageTitle, item.content)) continue
+    const extractedNames = extractCharacterNamesFromOutline(item.content)
+    if (extractedNames.length === 0) {
+      addName(pageTitle)
+      continue
     }
-  } catch (err) {
-    // Projects may not have outline pages yet.
-    logger.warn("bindable-characters", "failed to list outline pages directory, skipping", {
-      error: toErrorMessage(err),
-    })
+    for (const characterName of extractedNames) {
+      addName(characterName)
+    }
   }
 
-  return [...names].sort((left, right) => left.localeCompare(right, "zh-CN"))
+  const sorted = [...names].sort((left, right) => left.localeCompare(right, "zh-CN"))
+  if (dataVersion !== null) {
+    bindableCharactersCache.set(pp, {
+      dataVersion,
+      expiresAt: Date.now() + BINDABLE_CHARACTERS_CACHE_TTL_MS,
+      names: sorted,
+    })
+  }
+  return [...sorted]
 }

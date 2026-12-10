@@ -81,7 +81,23 @@ export interface StateRequestPayload {
   value?: unknown
   /** 项目动作用：原样透传的参数对象（各 op 自行校验，桥不解释）。 */
   params?: Record<string, unknown>
+  /** 单次往返项目漂移校验：非豁免 op 若与当前活跃项目路径不一致则 fail-closed 拒绝执行。 */
+  expectedProjectPath?: string
 }
+
+/** 项目漂移拒绝前缀（与 Rust 侧单次往返校验约定严格一致）。 */
+export const PROJECT_DRIFT_ERROR_PREFIX = "__MCP_BRIDGE_PROJECT_DRIFT__:"
+
+/** 免除 `expectedProjectPath` 项目漂移校验的操作集合（与 Rust `shared.rs` 一致）。 */
+export const PROJECT_DRIFT_EXEMPT_OPS: ReadonlySet<StateOp> = new Set<StateOp>([
+  "schema",
+  "list",
+  "get",
+  "set",
+  "project",
+  "project-activate",
+  "pipeline-status",
+])
 
 export interface StateResponse {
   ok: boolean
@@ -164,6 +180,8 @@ export interface StateBridgeDeps {
   onDraftWritten?: () => void
   /** 只读列出项目草稿（默认 `listChapterDrafts`）。 */
   listDrafts?: (projectPath: string) => Promise<ChapterDraft[]>
+  /** O(1) 按 ID 单读草稿（默认 `readChapterDraftById`；测试仅注入 `listDrafts` 时自动回退）。 */
+  readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
   /** 读取公开只读规则快照（未注入时默认走纯 `deps.readFileText` 零写盘聚合）。 */
   readRulesSnapshot?: (
     projectPath: string,

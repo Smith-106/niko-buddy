@@ -613,6 +613,7 @@ describe("skills-read-tools（零 LLM / 零写盘只读技能桥）", () => {
     const nonConfigReads = fs.reads.filter(
       (p) =>
         p !== `${PROJECT}/${USER_SKILL_CONFIG_FILE}` &&
+        p !== `${PROJECT}/writing-skills.json` &&
         p !== `${PROJECT}/.niko-buddy/de-ai-skills.json` &&
         p !== `${PROJECT}/de-ai-skills.json` &&
         p !== `${PROJECT}/de-ai-skill.txt`,

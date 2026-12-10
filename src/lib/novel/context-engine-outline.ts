@@ -177,13 +177,22 @@ export async function readChapterOutlineDirect(
     // 回退到项目根目录 FILLED 大纲（M1）
     logger.warn("context-engine-outline", "listDirectory wiki/outlines failed, falling back to root outlines", { projectPath: pp, error: toErrorMessage(err) })
   }
-  const rootFilled = await readProjectRootFilledOutline(pp, chapterNumber, session)
+  const [rootFilled, chapterFilePath] = await Promise.all([
+    readProjectRootFilledOutline(pp, chapterNumber, session),
+    findChapterFileByNumber(pp, chapterNumber).catch((err) => {
+      logger.warn("context-engine-outline", "probe skeleton chapter path failed", {
+        projectPath: pp,
+        chapterNumber,
+        error: toErrorMessage(err),
+      })
+      return null
+    }),
+  ])
   if (rootFilled.trim()) return rootFilled
 
   // 探测骨架章节（大纲解构分发生成物：chapter_status: "planned" 或正文大纲梗概）
-  try {
-    const chapterFilePath = await findChapterFileByNumber(pp, chapterNumber)
-    if (chapterFilePath) {
+  if (chapterFilePath) {
+    try {
       const content = await readFile(chapterFilePath)
       const { frontmatter, body } = parseFrontmatter(content)
       const status = frontmatter?.chapter_status
@@ -204,10 +213,10 @@ export async function readChapterOutlineDirect(
           )
         }
       }
+    } catch (err) {
+      // 降级忽略
+      logger.warn("context-engine-outline", "probe skeleton chapter outline failed", { projectPath: pp, chapterNumber, error: toErrorMessage(err) })
     }
-  } catch (err) {
-    // 降级忽略
-    logger.warn("context-engine-outline", "probe skeleton chapter outline failed", { projectPath: pp, chapterNumber, error: toErrorMessage(err) })
   }
 
   return ""
@@ -228,21 +237,26 @@ export async function readProjectRootFilledOutline(
     `chapter-${chapterNumber}-outline-filled.md`,
     `chapter-${chapterNumber}-outline.md`,
   ]
-  for (const name of names) {
-    try {
-      const content = await readFile(`${pp}/${name}`)
-      if (content.trim()) {
-        return tieredSlice(
-          content,
-          "protected",
-          resolveChapterOutlineProtectedCap(session),
-          `chapter-outline:${chapterNumber}:project-root-filled`,
-          session,
-        )
+  const results = await Promise.all(
+    names.map(async (name) => {
+      try {
+        return await readFile(`${pp}/${name}`)
+      } catch (err) {
+        // 尝试下一个候选文件名
+        logger.warn("context-engine-outline", "root outline candidate read failed", { path: `${pp}/${name}`, error: toErrorMessage(err) })
+        return ""
       }
-    } catch (err) {
-      // 尝试下一个候选文件名
-      logger.warn("context-engine-outline", "root outline candidate read failed", { path: `${pp}/${name}`, error: toErrorMessage(err) })
+    }),
+  )
+  for (const content of results) {
+    if (content.trim()) {
+      return tieredSlice(
+        content,
+        "protected",
+        resolveChapterOutlineProtectedCap(session),
+        `chapter-outline:${chapterNumber}:project-root-filled`,
+        session,
+      )
     }
   }
   return ""

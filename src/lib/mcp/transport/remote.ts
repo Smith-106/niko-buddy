@@ -28,6 +28,12 @@ function hasJsonRpcId(payload: string): boolean {
   }
 }
 
+function createRemoteAbortError(): Error {
+  const err = new Error("MCP 远程请求已取消")
+  err.name = "AbortError"
+  return err
+}
+
 /**
  * HTTP / SSE 远程 MCP 传输适配器：实现 `StdioTransport` 接口，复用 `JsonRpcClient` 串口队列与握手链。
  * 通过 `connectRemote` / `requestRemote` / `closeRemote` 委托 Rust 远程层（opt-in 门禁由 Rust 与设置层共同执行）。
@@ -123,6 +129,61 @@ export class TauriRemoteMcpTransport implements StdioTransport {
     if (expectsResponse && response.body.trim().length > 0) {
       this.enqueueResponse(response.body)
     }
+  }
+
+  async request(
+    _requestId: string,
+    data: string,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (signal?.aborted) {
+      throw createRemoteAbortError()
+    }
+    await this.ensureConnected()
+    if (this.closed) {
+      throw new Error("MCP 远程传输已关闭")
+    }
+    if (signal?.aborted) {
+      throw createRemoteAbortError()
+    }
+    const effectiveTimeoutMs = timeoutMs ?? this.options.timeoutMs
+    const reqPromise = requestRemote(
+      this.options.projectPath,
+      this.options.serverId,
+      data,
+      effectiveTimeoutMs,
+    )
+    let response: Awaited<typeof reqPromise>
+    if (!signal) {
+      response = await reqPromise
+    } else {
+      let abortListener: (() => void) | undefined
+      try {
+        response = await new Promise<Awaited<typeof reqPromise>>((resolve, reject) => {
+          if (signal.aborted) {
+            reject(createRemoteAbortError())
+            return
+          }
+          abortListener = () => {
+            reject(createRemoteAbortError())
+          }
+          signal.addEventListener("abort", abortListener, { once: true })
+          reqPromise.then(resolve, reject)
+        })
+      } finally {
+        if (abortListener) {
+          signal.removeEventListener("abort", abortListener)
+        }
+      }
+    }
+    if (this.closed) {
+      throw new Error("MCP 远程传输已关闭")
+    }
+    if (response.origin?.trim()) {
+      this.lastOrigin = response.origin.trim()
+    }
+    return response.body
   }
 
   async receive(timeoutMs?: number): Promise<string | null> {

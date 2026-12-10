@@ -10,7 +10,7 @@
  * 绝不在 `status.json` 未初始化时另建第二份状态文件。
  */
 
-import { externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, recordDraftAdoptionGate, type DeepChapterDecisionGates, type DeepChapterGateVerdict } from "@/lib/novel/chapter"
+import { externalDraftTargetKey, listChapterDrafts, readChapterDraftById, readDraftChapterNumber, recordDraftAdoptionGate, type DeepChapterDecisionGates, type DeepChapterGateVerdict } from "@/lib/novel/chapter"
 import { DRAFTS_DIR, buildNextStatus, createNovelSessionId, isActiveChatDeepChapterSession, updateNovelSessionStatus, type ChapterDraft, type ExternalDraftStatusEntry, type NovelDraftStatus, type NovelSessionStatus, type NovelSessionStatusMutator } from "@/lib/novel/control-plane"
 import { evaluateDraftAutoArm } from "@/lib/novel/director"
 import { applyDraftAutoArmPatch, assertAutoArmPatchNeverAccepts, buildDraftAutoArmPatch, buildDraftAutoArmRecord, type DraftAutoArmStatus } from "@/lib/novel/governance"
@@ -137,13 +137,11 @@ async function readTargetDraftForReview(
   draftId: string,
   expectedSha256: string,
   deps: DraftRecordReviewDeps,
-  depsOverrides?: Partial<DraftRecordReviewDeps>,
+  _depsOverrides?: Partial<DraftRecordReviewDeps>,
 ): Promise<{ draft: ChapterDraft; actualSha256: string }> {
-  const overriddenReadDraft = depsOverrides?.readDraft
-  const draft =
-    overriddenReadDraft && depsOverrides?.listDrafts === undefined
-      ? await overriddenReadDraft(projectPath, draftId)
-      : (await deps.listDrafts(projectPath)).find((d) => d.id === draftId) ?? null
+  const draft = deps.readDraft
+    ? await deps.readDraft(projectPath, draftId)
+    : (await deps.listDrafts(projectPath)).find((d) => d.id === draftId) ?? null
   if (!draft) {
     throw new Error(`找不到草稿：${draftId}`)
   }
@@ -696,12 +694,16 @@ export async function runDraftRecordReview(
   depsOverrides?: Partial<DraftRecordReviewDeps>,
 ): Promise<DraftRecordReviewResult> {
   const parsed = parseDraftRecordReviewInput(projectPath, params, depsOverrides?.callerProfile)
+  const resolvedReadDraft =
+    depsOverrides?.readDraft
+    ?? (depsOverrides?.listDrafts === undefined ? readChapterDraftById : undefined)
   const deps: DraftRecordReviewDeps = {
     listDrafts: listChapterDrafts,
     updateSessionStatus: updateNovelSessionStatus,
     runMechanicalGate: (input) => runMechanicalGateForMcp(input),
     nowIso: () => new Date().toISOString(),
     ...depsOverrides,
+    ...(resolvedReadDraft ? { readDraft: resolvedReadDraft } : {}),
   }
 
   const { draft, actualSha256 } = await readTargetDraftForReview(

@@ -13,13 +13,12 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 
 import { readFile } from "@/commands/fs"
-import { listChapterDrafts } from "@/lib/novel/chapter"
+import { listChapterDrafts, readChapterDraftById } from "@/lib/novel/chapter"
 import { listScopeFiles } from "@/lib/novel/tools"
 import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { toErrorMessage } from "@/lib/utils"
 import { getWikiStorePort } from "@/lib/novel/host-port"
 
-import { inspectContext } from "./context-inspection"
 import { resolveFormalPath, writeChapterDraft } from "./draft-actions"
 import {
   getPipelineTask,
@@ -41,6 +40,8 @@ import {
   MAX_CHAPTER_LIMIT,
   MAX_MECHANICAL_GATE_TEXT_CHARS,
   MAX_OUTLINE_WRITE_CHARS,
+  PROJECT_DRIFT_ERROR_PREFIX,
+  PROJECT_DRIFT_EXEMPT_OPS,
   RULES_SECTIONS,
   STATE_REQUEST_EVENT,
   type RulesSection,
@@ -55,6 +56,8 @@ export {
   MAX_CHAPTER_LIMIT,
   MAX_MECHANICAL_GATE_TEXT_CHARS,
   MAX_OUTLINE_WRITE_CHARS,
+  PROJECT_DRIFT_ERROR_PREFIX,
+  PROJECT_DRIFT_EXEMPT_OPS,
   RULES_SECTIONS,
   STATE_REQUEST_EVENT,
   selectChapter,
@@ -85,8 +88,9 @@ const defaultDeps: StateBridgeDeps = {
   writeChapterDraft: (projectPath, params) => writeChapterDraft(projectPath, params),
   onDraftWritten: () => getWikiStorePort().getState().bumpDataVersion(),
   listDrafts: (projectPath) => listChapterDrafts(projectPath),
+  readDraft: (projectPath, draftId) => readChapterDraftById(projectPath, draftId),
   resolveFormalPath: (projectPath, params) => resolveFormalPath(projectPath, params),
-  inspectContext: (request) => inspectContext(request),
+  inspectContext: async (request) => (await import("./context-inspection")).inspectContext(request),
   writeSetting: (key, value) => {
     const writer = getWriter(key)
     if (!writer) {
@@ -108,6 +112,17 @@ export async function handleStateRequest(
   try {
     if (!payload || typeof payload.id !== "string" || payload.id.length === 0) {
       return { ok: false, error: "请求缺少 id" }
+    }
+    const expectedProjectPath =
+      typeof payload.expectedProjectPath === "string" ? payload.expectedProjectPath.trim() : ""
+    if (expectedProjectPath.length > 0 && !PROJECT_DRIFT_EXEMPT_OPS.has(payload.op)) {
+      const activeProjectPath = (deps.readProjectPath() ?? "").trim()
+      if (!activeProjectPath) {
+        return { ok: false, error: "当前未打开项目" }
+      }
+      if (activeProjectPath !== expectedProjectPath) {
+        return { ok: false, error: `${PROJECT_DRIFT_ERROR_PREFIX}${activeProjectPath}` }
+      }
     }
     return await dispatchStateRequest(payload, deps, defaultDeps.listDrafts!)
   } catch (error) {

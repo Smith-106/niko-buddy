@@ -14,15 +14,27 @@ import {
 } from "./transport/json-rpc"
 import { TauriRemoteMcpTransport } from "./transport/remote"
 import { TauriStdioTransport } from "./transport/stdio"
+import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 export const DEFAULT_MCP_CALL_TIMEOUT_MS =
   typeof DEFAULT_JSON_RPC_TIMEOUT_MS === "number" ? DEFAULT_JSON_RPC_TIMEOUT_MS : 90_000
 
+const DEFAULT_TOOLS_LIST_TTL_MS = 5 * 60_000
+const DEFAULT_POOL_IDLE_TTL_MS = 5 * 60_000
+
+export interface RealMcpConnectorOptions {
+  projectPath?: string
+  skipToolsListOnConnect?: boolean
+  toolsListTtlMs?: number
+}
+
 interface ConnectedMcpServer {
   client: JsonRpcClient
   remoteTools: RemoteToolInfo[]
   remoteToolsError?: string
+  toolsLoaded: boolean
+  toolsFetchedAt: number
   remoteTransport?: TauriRemoteMcpTransport
 }
 
@@ -52,23 +64,40 @@ export class RealMcpConnector {
   private refreshingTools = new Map<string, Promise<void>>()
   private generation = 0
 
+  private readonly toolsListTtlMs: number
+
   constructor(
     private readonly config: McpConfig,
-    private readonly options?: { projectPath?: string },
-  ) {}
+    private readonly options?: RealMcpConnectorOptions,
+  ) {
+    this.toolsListTtlMs =
+      typeof options?.toolsListTtlMs === "number" && Number.isFinite(options.toolsListTtlMs) && options.toolsListTtlMs >= 0
+        ? options.toolsListTtlMs
+        : DEFAULT_TOOLS_LIST_TTL_MS
+  }
 
   get caller(): McpToolCaller {
     return this.call.bind(this)
   }
 
-  async ensureConnected(serverId: string, signal?: AbortSignal): Promise<JsonRpcClient> {
+  async ensureConnected(
+    serverId: string,
+    signal?: AbortSignal,
+    opts?: { fetchTools?: boolean },
+  ): Promise<JsonRpcClient> {
     if (signal?.aborted) {
       const err = new Error(`MCP 服务“${serverId}”连接已取消`)
       err.name = "AbortError"
       throw err
     }
+    const shouldFetchTools = opts?.fetchTools ?? !this.options?.skipToolsListOnConnect
     const existing = this.clients.get(serverId)
-    if (existing) return existing.client
+    if (existing) {
+      if (shouldFetchTools && !existing.toolsLoaded) {
+        await this.ensureEntryToolsLoaded(serverId, existing, signal)
+      }
+      return existing.client
+    }
 
     const inflight = this.connecting.get(serverId)
     if (inflight) {
@@ -78,11 +107,15 @@ export class RealMcpConnector {
         err.name = "AbortError"
         throw err
       }
+      const connected = this.clients.get(serverId)
+      if (shouldFetchTools && connected && !connected.toolsLoaded) {
+        await this.ensureEntryToolsLoaded(serverId, connected, signal)
+      }
       return client
     }
 
     const expectedGeneration = this.generation
-    const promise = this.connectServer(serverId, expectedGeneration, signal).finally(() => {
+    const promise = this.connectServer(serverId, expectedGeneration, signal, shouldFetchTools).finally(() => {
       if (this.connecting.get(serverId) === promise) {
         this.connecting.delete(serverId)
       }
@@ -91,10 +124,31 @@ export class RealMcpConnector {
     return promise
   }
 
+  private async ensureEntryToolsLoaded(
+    serverId: string,
+    entry: ConnectedMcpServer,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const server = this.findServer(serverId)
+    const callTimeoutMs = server ? resolveServerTimeoutMs(server) : undefined
+    const expectedGeneration = this.generation
+    const fetched = await (signal !== undefined
+      ? this.fetchTools(entry.client, callTimeoutMs, signal)
+      : this.fetchTools(entry.client, callTimeoutMs))
+    const current = this.clients.get(serverId)
+    if (this.generation === expectedGeneration && current && current.client === entry.client) {
+      current.remoteTools = fetched.tools
+      current.remoteToolsError = fetched.error
+      current.toolsLoaded = true
+      current.toolsFetchedAt = Date.now()
+    }
+  }
+
   private async connectServer(
     serverId: string,
     expectedGeneration: number,
     signal?: AbortSignal,
+    shouldFetchTools = true,
   ): Promise<JsonRpcClient> {
     const server = this.findServer(serverId)
     if (!server) {
@@ -163,18 +217,22 @@ export class RealMcpConnector {
         err.name = "AbortError"
         throw err
       }
-      // 握手后立即拉取远端工具列表，用于校验/回填本地 descriptor（见 listRemoteTools）。
-      const fetched = await (signal !== undefined
-        ? this.fetchTools(client, callTimeoutMs, signal)
-        : this.fetchTools(client, callTimeoutMs))
+      // 握手后按需拉取远端工具列表，用于校验/回填本地 descriptor（见 listRemoteTools）。
+      const fetched = shouldFetchTools
+        ? await (signal !== undefined
+            ? this.fetchTools(client, callTimeoutMs, signal)
+            : this.fetchTools(client, callTimeoutMs))
+        : null
       if (expectedGeneration !== this.generation) {
         throw new Error(`MCP 服务“${server.name}”连接已在握手期间关闭`)
       }
 
       this.clients.set(serverId, {
         client,
-        remoteTools: fetched.tools,
-        ...(fetched.error ? { remoteToolsError: fetched.error } : {}),
+        remoteTools: fetched?.tools ?? [],
+        ...(fetched?.error ? { remoteToolsError: fetched.error } : {}),
+        toolsLoaded: shouldFetchTools,
+        toolsFetchedAt: shouldFetchTools ? Date.now() : 0,
         remoteTransport,
       })
       return client
@@ -193,10 +251,26 @@ export class RealMcpConnector {
    * 返回指定服务握手时拉取的远端工具列表。若尚未连接会先触发 ensureConnected。
    * 设置页“测试连接”按钮复用此能力，避免重复进程握手。
    */
-  async listRemoteTools(serverId: string): Promise<RemoteToolInfo[]> {
-    const entry = this.clients.get(serverId)
-    if (entry) return entry.remoteTools
-    await this.ensureConnected(serverId)
+  async listRemoteTools(
+    serverId: string,
+    opts?: { forceRefresh?: boolean },
+  ): Promise<RemoteToolInfo[]> {
+    const existing = this.clients.get(serverId)
+    if (!existing) {
+      await this.ensureConnected(serverId, undefined, { fetchTools: true })
+      return this.clients.get(serverId)?.remoteTools ?? []
+    }
+    if (!existing.toolsLoaded) {
+      await this.ensureEntryToolsLoaded(serverId, existing)
+      return this.clients.get(serverId)?.remoteTools ?? []
+    }
+    const ttlExpired =
+      this.toolsListTtlMs > 0
+      && existing.toolsFetchedAt > 0
+      && Date.now() - existing.toolsFetchedAt >= this.toolsListTtlMs
+    if (opts?.forceRefresh || ttlExpired) {
+      await this.refreshToolsOnNotification(serverId)
+    }
     return this.clients.get(serverId)?.remoteTools ?? []
   }
 
@@ -208,7 +282,7 @@ export class RealMcpConnector {
     const server = this.findServer(serverId)
     const serverName = server?.name ?? serverId
     try {
-      await this.ensureConnected(serverId)
+      await this.ensureConnected(serverId, undefined, { fetchTools: true })
       const entry = this.clients.get(serverId)
       // DEF-060: tools/list 失败时绝不能在“测试连接”中报假绿 ok/0 工具，必须驱逐故障连接并返回 error。
       if (entry?.remoteToolsError) {
@@ -291,9 +365,10 @@ export class RealMcpConnector {
     const server = this.findServer(request.serverId)
     let client: JsonRpcClient | undefined
     try {
+      const fetchToolsOnConnect = !this.options?.skipToolsListOnConnect
       client = await (signal !== undefined
-        ? this.ensureConnected(request.serverId, signal)
-        : this.ensureConnected(request.serverId))
+        ? this.ensureConnected(request.serverId, signal, { fetchTools: fetchToolsOnConnect })
+        : this.ensureConnected(request.serverId, undefined, { fetchTools: fetchToolsOnConnect }))
       const callTimeoutMs = server ? resolveServerTimeoutMs(server) : undefined
       const rpcParams = {
         name: request.toolName,
@@ -368,12 +443,20 @@ export class RealMcpConnector {
     // 异步通知（progress / tools/list_changed 等）不代表连接故障，绝不驱逐已握手客户端。
     console.debug(`[MCP] 收到服务“${serverId}”通知：${notification.method}`)
     if (notification.method === "notifications/tools/list_changed") {
+      const entry = this.clients.get(serverId)
+      if (entry) {
+        entry.toolsFetchedAt = 0
+      }
       void this.refreshToolsOnNotification(serverId)
     }
   }
 
   private async refreshToolsOnNotification(serverId: string): Promise<void> {
-    if (this.refreshingTools.has(serverId)) return
+    const inflight = this.refreshingTools.get(serverId)
+    if (inflight) {
+      await inflight
+      return
+    }
     const entry = this.clients.get(serverId)
     if (!entry) return
     const gen = this.generation
@@ -391,6 +474,8 @@ export class RealMcpConnector {
         if (refreshed && this.generation === gen && current && current.client === entry.client) {
           current.remoteTools = refreshed
           current.remoteToolsError = undefined
+          current.toolsLoaded = true
+          current.toolsFetchedAt = Date.now()
         }
       } catch (err) {
         // 后台刷新失败不驱逐已握手客户端，并保留现有工具缓存。
@@ -508,4 +593,159 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** 把远端 inputSchema 规整成 McpJsonSchema，不合法时返回 null（由调用方回退到本地）。 */
 function normalizeRemoteSchema(schema: unknown): McpJsonSchema | null {
   return normalizeMcpJsonSchema(schema)
+}
+
+export interface PooledMcpConnectorLease {
+  connector: RealMcpConnector
+  release(): void
+}
+
+interface PooledConnectorEntry {
+  key: string
+  projectPath: string
+  connector: RealMcpConnector
+  refCount: number
+  idleTtlMs: number
+  idleTimer: ReturnType<typeof setTimeout> | null
+  disposed: boolean
+}
+
+const pooledConnectors = new Map<string, PooledConnectorEntry>()
+
+function normalizePoolProjectPath(projectPath?: string): string {
+  const trimmed = projectPath?.trim() ?? ""
+  return trimmed ? normalizePath(trimmed).replace(/\/+$/, "") : ""
+}
+
+function buildConnectorPoolKey(
+  config: McpConfig,
+  projectPath: string,
+  skipToolsListOnConnect: boolean,
+): string {
+  const servers = (config.servers ?? [])
+    .filter((server) => server.enabled)
+    .map((server) => ({
+      id: server.id,
+      name: server.name,
+      transport: server.transport ?? "stdio",
+      command: server.command ?? "",
+      args: server.args ?? [],
+      cwd: server.cwd ?? "",
+      env: server.env
+        ? Object.keys(server.env)
+            .sort()
+            .map((k) => [k, server.env![k]])
+        : [],
+      endpoint: server.endpoint ?? "",
+      license: server.license ?? "",
+      timeoutMs: server.timeoutMs ?? null,
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id))
+  return JSON.stringify({ projectPath, skipToolsListOnConnect, servers })
+}
+
+export function acquirePooledMcpConnector(
+  config: McpConfig,
+  options?: { projectPath?: string; idleTtlMs?: number; skipToolsListOnConnect?: boolean },
+): PooledMcpConnectorLease {
+  const projectPath = normalizePoolProjectPath(options?.projectPath)
+  const skipToolsListOnConnect = options?.skipToolsListOnConnect ?? true
+  const idleTtlMs =
+    typeof options?.idleTtlMs === "number" && Number.isFinite(options.idleTtlMs) && options.idleTtlMs >= 0
+      ? options.idleTtlMs
+      : DEFAULT_POOL_IDLE_TTL_MS
+  const key = buildConnectorPoolKey(config, projectPath, skipToolsListOnConnect)
+
+  let entry = pooledConnectors.get(key)
+  if (!entry || entry.disposed) {
+    const connector = new RealMcpConnector(config, {
+      ...(projectPath ? { projectPath } : {}),
+      skipToolsListOnConnect,
+    })
+    entry = {
+      key,
+      projectPath,
+      connector,
+      refCount: 0,
+      idleTtlMs,
+      idleTimer: null,
+      disposed: false,
+    }
+    pooledConnectors.set(key, entry)
+  } else {
+    if (entry.idleTimer !== null) {
+      clearTimeout(entry.idleTimer)
+      entry.idleTimer = null
+    }
+    if (options?.idleTtlMs !== undefined) {
+      entry.idleTtlMs = idleTtlMs
+    }
+  }
+
+  entry.refCount += 1
+  const leasedEntry = entry
+  let released = false
+
+  return {
+    connector: leasedEntry.connector,
+    release(): void {
+      if (released) return
+      released = true
+      leasedEntry.refCount = Math.max(0, leasedEntry.refCount - 1)
+      if (leasedEntry.refCount > 0 || leasedEntry.disposed) return
+
+      const evict = () => {
+        if (leasedEntry.disposed || leasedEntry.refCount > 0) return
+        leasedEntry.disposed = true
+        leasedEntry.idleTimer = null
+        if (pooledConnectors.get(leasedEntry.key) === leasedEntry) {
+          pooledConnectors.delete(leasedEntry.key)
+        }
+        void leasedEntry.connector.closeAll().catch((err) => {
+          logger.warn("MCP", "pooled connector idle closeAll failed", {
+            projectPath: leasedEntry.projectPath,
+            error: toErrorMessage(err),
+          })
+        })
+      }
+
+      if (leasedEntry.idleTtlMs <= 0) {
+        evict()
+      } else {
+        leasedEntry.idleTimer = setTimeout(evict, leasedEntry.idleTtlMs)
+        if (
+          typeof leasedEntry.idleTimer === "object"
+          && "unref" in leasedEntry.idleTimer
+          && typeof leasedEntry.idleTimer.unref === "function"
+        ) {
+          leasedEntry.idleTimer.unref()
+        }
+      }
+    },
+  }
+}
+
+export async function closeAllPooledMcpConnectors(projectPath?: string): Promise<void> {
+  const filterProject = projectPath !== undefined ? normalizePoolProjectPath(projectPath) : undefined
+  const targets: PooledConnectorEntry[] = []
+  for (const [key, entry] of pooledConnectors.entries()) {
+    if (filterProject !== undefined && entry.projectPath !== filterProject) continue
+    if (entry.idleTimer !== null) {
+      clearTimeout(entry.idleTimer)
+      entry.idleTimer = null
+    }
+    entry.disposed = true
+    pooledConnectors.delete(key)
+    targets.push(entry)
+  }
+  await Promise.all(
+    targets.map((entry) =>
+      entry.connector.closeAll().catch((err) => {
+        logger.warn("MCP", "closeAllPooledMcpConnectors entry close failed", {
+          projectPath: entry.projectPath,
+          error: toErrorMessage(err),
+        })
+      }),
+    ),
+  )
 }

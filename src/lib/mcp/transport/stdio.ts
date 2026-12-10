@@ -31,6 +31,12 @@ function isNotRegisteredError(error: unknown): boolean {
   return message.includes("MCP_STDIO_NOT_REGISTERED")
 }
 
+function createStdioAbortError(): Error {
+  const err = new Error("MCP stdio 请求已取消")
+  err.name = "AbortError"
+  return err
+}
+
 export class TauriStdioTransport implements StdioTransport {
   private pid: number | null = null
   private startPromise: Promise<number> | null = null
@@ -106,6 +112,50 @@ export class TauriStdioTransport implements StdioTransport {
   async cancelRead(): Promise<boolean> {
     if (this.pid === null || this.activeReads <= 0) return false
     return await invoke<boolean>("mcp_stdio_cancel_read", { pid: this.pid })
+  }
+
+  async request(
+    requestId: string,
+    data: string,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (signal?.aborted) {
+      throw createStdioAbortError()
+    }
+    const pid = await this.start()
+    if (signal?.aborted) {
+      throw createStdioAbortError()
+    }
+    const reqPromise = invoke<string>("mcp_stdio_request", { pid, requestId, data, timeoutMs })
+    if (!signal) {
+      return await reqPromise
+    }
+    let abortListener: (() => void) | undefined
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(createStdioAbortError())
+          return
+        }
+        abortListener = () => {
+          void invoke<boolean>("mcp_stdio_cancel_request", { pid, requestId }).catch((err) => {
+            logger.warn("MCP/Stdio", "mcp_stdio_cancel_request failed during abort", {
+              pid,
+              requestId,
+              error: toErrorMessage(err),
+            })
+          })
+          reject(createStdioAbortError())
+        }
+        signal.addEventListener("abort", abortListener, { once: true })
+        reqPromise.then(resolve, reject)
+      })
+    } finally {
+      if (abortListener) {
+        signal.removeEventListener("abort", abortListener)
+      }
+    }
   }
 
   async close(): Promise<void> {

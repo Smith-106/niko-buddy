@@ -163,21 +163,40 @@ function createBuiltInAura(id: string, category: string, name: string, corpus: s
   }
 }
 
+const pendingAuraStoreLoads = new Map<string, Promise<CharacterAuraStore>>()
+
 export async function loadCharacterAuraStore(projectPath: string): Promise<CharacterAuraStore> {
-  try {
-    const raw = await readFile(storePath(projectPath))
-    const parsed = JSON.parse(raw) as Partial<CharacterAuraStore>
-    return {
-      customAuras: Array.isArray(parsed.customAuras) ? parsed.customAuras : [],
-      bindings: Array.isArray(parsed.bindings) ? parsed.bindings : [],
-    }
-  } catch (err) {
-    logger.warn("character-aura", "loadCharacterAuraStore failed, fallback empty", { projectPath, error: toErrorMessage(err) })
-    return { customAuras: [], bindings: [] }
+  const key = storePath(projectPath)
+  let inFlight = pendingAuraStoreLoads.get(key)
+  if (!inFlight) {
+    inFlight = (async (): Promise<CharacterAuraStore> => {
+      try {
+        const raw = await readFile(key)
+        const parsed = JSON.parse(raw) as Partial<CharacterAuraStore>
+        return {
+          customAuras: Array.isArray(parsed.customAuras) ? parsed.customAuras : [],
+          bindings: Array.isArray(parsed.bindings) ? parsed.bindings : [],
+        }
+      } catch (err) {
+        logger.warn("character-aura", "loadCharacterAuraStore failed, fallback empty", { projectPath, error: toErrorMessage(err) })
+        return { customAuras: [], bindings: [] }
+      }
+    })().finally(() => {
+      if (pendingAuraStoreLoads.get(key) === inFlight) {
+        pendingAuraStoreLoads.delete(key)
+      }
+    })
+    pendingAuraStoreLoads.set(key, inFlight)
+  }
+  const store = await inFlight
+  return {
+    customAuras: [...store.customAuras],
+    bindings: [...store.bindings],
   }
 }
 
 export async function saveCharacterAuraStore(projectPath: string, store: CharacterAuraStore): Promise<void> {
+  pendingAuraStoreLoads.delete(storePath(projectPath))
   await writeFileAtomic(storePath(projectPath), JSON.stringify(store, null, 2))
 }
 
@@ -277,29 +296,42 @@ async function buildCompressedSkillSummary(
 ): Promise<string[]> {
   if (!aura.skillFolder) return []
   const lines: string[] = []
-  let skillReadFailed = false
-  let researchReadFailed = false
-  try {
-    const skill = await loadCharacterAuraSkillDocument(aura, projectPath)
-    const summary = compressMarkdownForAuraContext(skill, budget.maxSkillChars)
-    if (summary) lines.push(`  - 灵魂文档压缩摘要：${summary}`)
-  } catch (err) {
-    logger.warn("character-aura", "loadCharacterAuraSkillDocument failed, degrading summary", { auraId: aura.id, error: toErrorMessage(err) })
-    skillReadFailed = true
+  const [skillResult, researchResults] = await Promise.all([
+    loadCharacterAuraSkillDocument(aura, projectPath)
+      .then((skill) => ({ ok: true as const, summary: compressMarkdownForAuraContext(skill, budget.maxSkillChars) }))
+      .catch((err) => {
+        logger.warn("character-aura", "loadCharacterAuraSkillDocument failed, degrading summary", { auraId: aura.id, error: toErrorMessage(err) })
+        return { ok: false as const, summary: "" }
+      }),
+    Promise.all(
+      CHARACTER_AURA_RESEARCH_FILES.map((file) =>
+        loadCharacterAuraResearchDocument(aura, file.fileName, projectPath)
+          .then((document) => ({
+            ok: true as const,
+            summary: compressMarkdownForAuraContext(document, budget.maxResearchChars),
+            label: file.label,
+          }))
+          .catch((err) => {
+            logger.warn("character-aura", "loadCharacterAuraResearchDocument failed, degrading summary", { auraId: aura.id, fileName: file.fileName, error: toErrorMessage(err) })
+            return { ok: false as const, summary: "", label: file.label }
+          }),
+      ),
+    ),
+  ])
+  if (skillResult.ok && skillResult.summary) {
+    lines.push(`  - 灵魂文档压缩摘要：${skillResult.summary}`)
   }
   const researchSummaries: string[] = []
-  for (const file of CHARACTER_AURA_RESEARCH_FILES) {
-    try {
-      const document = await loadCharacterAuraResearchDocument(aura, file.fileName, projectPath)
-      const summary = compressMarkdownForAuraContext(document, budget.maxResearchChars)
-      if (summary) researchSummaries.push(`${file.label}：${summary}`)
-    } catch (err) {
-      logger.warn("character-aura", "loadCharacterAuraResearchDocument failed, degrading summary", { auraId: aura.id, fileName: file.fileName, error: toErrorMessage(err) })
+  let researchReadFailed = false
+  for (const item of researchResults) {
+    if (!item.ok) {
       researchReadFailed = true
+    } else if (item.summary) {
+      researchSummaries.push(`${item.label}：${item.summary}`)
     }
   }
   if (researchSummaries.length > 0) lines.push(`  - 研究文件压缩摘要：${researchSummaries.join("；")}`)
-  if (skillReadFailed || researchReadFailed) lines.push("  - 灵魂文档读取失败，已降级使用结构化灵魂字段。")
+  if (!skillResult.ok || researchReadFailed) lines.push("  - 灵魂文档读取失败，已降级使用结构化灵魂字段。")
   return lines
 }
 
@@ -369,29 +401,32 @@ export async function buildCharacterAuraContext(
       ? { maxSkillChars: 450, maxResearchChars: 150 }
       : { maxSkillChars: 300, maxResearchChars: 100 }
 
-  const sections: string[] = []
-  for (const binding of selectedBindings) {
-    const aura = allAuras.find((item) => item.id === binding.auraId)
-    if (!aura) continue
-    const expressionText = aura.expressionDna ?? aura.corpus
-    const styleText = aura.styleDescription?.trim() ?? ""
-    const lines: string[] = [
-      `- ${binding.characterName}：${aura.name}`,
-      `  - 人物分类：${aura.category ?? "自定义灵魂"}`,
-    ]
-    if (styleText && styleText !== expressionText.trim()) {
-      lines.push(`  - 灵魂摘要：${aura.styleDescription}`)
-    }
-    lines.push(
-      `  - 怎么说话 / 表达特征：${expressionText}`,
-      `  - 怎么想 / 心智模型：${aura.mentalModel ?? aura.styleDescription}`,
-      `  - 怎么判断 / 决策启发式：${aura.decisionHeuristics ?? aura.behaviorRules}`,
-      `  - 什么不做 / 价值观反模式：${aura.valueAntiPatterns ?? aura.notes}`,
-      `  - 知道局限 / 诚实边界：${aura.honestyBoundaries ?? aura.boundaries}`,
-      ...(await buildCompressedSkillSummary(aura, projectPath, summaryBudget)),
+  const sections = (
+    await Promise.all(
+      selectedBindings.map(async (binding) => {
+        const aura = allAuras.find((item) => item.id === binding.auraId)
+        if (!aura) return null
+        const expressionText = aura.expressionDna ?? aura.corpus
+        const styleText = aura.styleDescription?.trim() ?? ""
+        const lines: string[] = [
+          `- ${binding.characterName}：${aura.name}`,
+          `  - 人物分类：${aura.category ?? "自定义灵魂"}`,
+        ]
+        if (styleText && styleText !== expressionText.trim()) {
+          lines.push(`  - 灵魂摘要：${aura.styleDescription}`)
+        }
+        lines.push(
+          `  - 怎么说话 / 表达特征：${expressionText}`,
+          `  - 怎么想 / 心智模型：${aura.mentalModel ?? aura.styleDescription}`,
+          `  - 怎么判断 / 决策启发式：${aura.decisionHeuristics ?? aura.behaviorRules}`,
+          `  - 什么不做 / 价值观反模式：${aura.valueAntiPatterns ?? aura.notes}`,
+          `  - 知道局限 / 诚实边界：${aura.honestyBoundaries ?? aura.boundaries}`,
+          ...(await buildCompressedSkillSummary(aura, projectPath, summaryBudget)),
+        )
+        return lines.join("\n")
+      }),
     )
-    sections.push(lines.join("\n"))
-  }
+  ).filter((section): section is string => section !== null)
   if (sections.length === 0) return ""
   const omittedCount = effectiveMatched.length - selectedBindings.length
   const omissionLine = omittedCount > 0
@@ -589,14 +624,20 @@ async function loadExistingResearchFiles(
   skillFolder: string,
 ): Promise<Partial<Record<CharacterAuraResearchFileName, string>>> {
   const files: Partial<Record<CharacterAuraResearchFileName, string>> = {}
-  for (const file of CHARACTER_AURA_RESEARCH_FILES) {
-    try {
-      const content = await readFile(joinPath(skillFolder, "references", "research", file.fileName))
-      if (content.trim()) files[file.fileName] = content
-    } catch (err) {
-      // 缺失部分研究文件时保持编辑流程可用
-      logger.warn("character-aura", "loadExistingResearchFiles skipped missing/unreadable file", { fileName: file.fileName, error: toErrorMessage(err) })
-    }
+  const loaded = await Promise.all(
+    CHARACTER_AURA_RESEARCH_FILES.map(async (file) => {
+      try {
+        const content = await readFile(joinPath(skillFolder, "references", "research", file.fileName))
+        return { fileName: file.fileName, content: content.trim() ? content : null }
+      } catch (err) {
+        // 缺失部分研究文件时保持编辑流程可用
+        logger.warn("character-aura", "loadExistingResearchFiles skipped missing/unreadable file", { fileName: file.fileName, error: toErrorMessage(err) })
+        return { fileName: file.fileName, content: null }
+      }
+    }),
+  )
+  for (const item of loaded) {
+    if (item.content) files[item.fileName] = item.content
   }
   return files
 }

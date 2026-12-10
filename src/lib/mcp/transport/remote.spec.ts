@@ -221,4 +221,31 @@ describe("TauriRemoteMcpTransport", () => {
     await expect(lateSend).rejects.toThrow("已关闭")
     await expect(lateClose).resolves.toBeUndefined()
   })
+
+  it("Contract D: request() 直返 requestRemote body 且不写入 receive 响应队列", async () => {
+    remoteMocks.requestRemote.mockResolvedValueOnce({
+      server_id: "srv-direct",
+      transport: "http",
+      body: '{"jsonrpc":"2.0","id":5,"result":{"fast":true}}',
+      audit_pending: false,
+      origin: "https://direct.example.com/mcp",
+    })
+    const transport = new TauriRemoteMcpTransport({
+      projectPath: "D:/Book",
+      serverId: "srv-direct",
+      transport: "http",
+    })
+
+    const raw = await transport.request("5", '{"jsonrpc":"2.0","id":5,"method":"tools/call"}', 2500)
+    expect(raw).toBe('{"jsonrpc":"2.0","id":5,"result":{"fast":true}}')
+    expect(transport.getLastOrigin()).toBe("https://direct.example.com/mcp")
+    expect(remoteMocks.requestRemote).toHaveBeenCalledWith(
+      "D:/Book",
+      "srv-direct",
+      '{"jsonrpc":"2.0","id":5,"method":"tools/call"}',
+      2500,
+    )
+    // 不经过 responseQueue，后续 receive 应为空超时
+    await expect(transport.receive(10)).resolves.toBeNull()
+  })
 })

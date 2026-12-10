@@ -9,8 +9,7 @@
  * 绝不修改正式章节。提交 `bookCompleted=true` 前强制校验 StoryCompass 与完结六项清单（GAP-06）。
  */
 
-import { saveSegmentSummariesChecked, type SegmentSummaries } from "@/lib/novel/context"
-import { loadSegmentSummariesStrict } from "@/lib/novel/segment-summary"
+import { loadSegmentSummariesStrict, saveSegmentSummariesChecked, type SegmentSummaries } from "@/lib/novel/context"
 import { recordArcSettlement, withProjectLock, type NovelSessionStatus } from "@/lib/novel/control-plane"
 import { checkCompleteBookAllowed, collectCompletionChecklistInput, evaluateCompletionChecklist, getChapterVolumes, loadOutlineModel, loadStoryCompass, type CompleteBookVerdict, type CompletionChecklistItem, type CompletionChecklistResult, type OutlineModelLoadResult, type StoryCompass, type VolumeMeta } from "@/lib/novel/director"
 import { listScopeFiles } from "@/lib/novel/tools"
@@ -124,13 +123,29 @@ async function resolveArcBoundaryMeta(
   resolvedVolume: number | undefined
   resolvedArcLabel: string
 }> {
+  const needsChapters = explicitChapter === undefined
+  const needsOutline = explicitVolume === undefined || (explicitArcLabel ?? "") === ""
+
+  // 并行加载首轮独立的 chapters 与 outlineModel，消除串行等待
+  const [chapters, outlineLoad] = await Promise.all([
+    needsChapters
+      ? readOptionalSettleDep(
+          "listChapters",
+          deps.listChapters(projectPath),
+          [] as Array<{ name: string; path: string }>,
+        )
+      : Promise.resolve([] as Array<{ name: string; path: string }>),
+    needsOutline
+      ? readOptionalSettleDep(
+          "loadOutlineModel",
+          deps.loadOutlineModel(projectPath),
+          { model: null, migratedFrom: null } as OutlineModelLoadResult,
+        )
+      : Promise.resolve({ model: null, migratedFrom: null } as OutlineModelLoadResult),
+  ])
+
   let resolvedChapter = explicitChapter
-  if (resolvedChapter === undefined) {
-    const chapters = await readOptionalSettleDep(
-      "listChapters",
-      deps.listChapters(projectPath),
-      [] as Array<{ name: string; path: string }>,
-    )
+  if (needsChapters) {
     let maxCh = 0
     for (const ch of chapters) {
       const n = resolveChapterFileNumber(ch.name)
@@ -145,12 +160,7 @@ async function resolveArcBoundaryMeta(
 
   let resolvedVolume = explicitVolume
   let resolvedArcLabel = explicitArcLabel ?? ""
-  if (resolvedVolume === undefined || resolvedArcLabel === "") {
-    const outlineLoad = await readOptionalSettleDep(
-      "loadOutlineModel",
-      deps.loadOutlineModel(projectPath),
-      { model: null, migratedFrom: null } as OutlineModelLoadResult,
-    )
+  if (needsOutline) {
     const model = outlineLoad?.model ?? null
     if (model && resolvedChapter !== undefined) {
       for (const vol of model.volumes) {

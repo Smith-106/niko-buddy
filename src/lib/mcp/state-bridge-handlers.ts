@@ -7,32 +7,7 @@ import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { logger, toErrorMessage } from "@/lib/utils"
 
-import {
-  runChapterSearch,
-  runCharacterRead,
-  runForeshadowingList,
-  runOutlineRead,
-  runStyleExemplars,
-} from "./atomic-read-tools"
-import {
-  normalizePrepareWriteContextParams,
-  runPrepareWriteContext,
-} from "./context-inspection"
-import { listSimulations, readSimulation } from "./deduction-read-tools"
-import {
-  runMechanicalGateForMcp,
-  type MechanicalGateDetailLevel,
-  type MechanicalGateInput,
-} from "./mechanical-gate"
-import { runAuditLongformHealth, runDraftDiff } from "./phase3-read-tools"
-import {
-  runCompassUpdate,
-  runDirectorCommitPhase,
-  runDirectorUpsertWorld,
-  runForeshadowingUpsert,
-  runRulesUpsertBookRules,
-  runSubplotUpsert,
-} from "./planning-write-tools"
+import type { MechanicalGateDetailLevel, MechanicalGateInput } from "./mechanical-gate"
 import {
   SECRET_REF_CATEGORIES,
   SETTINGS_BY_KEY,
@@ -40,7 +15,6 @@ import {
   isBridgeAllowedKey,
 } from "./settings-catalog"
 import { SettingsValidationError, validateValue } from "./settings-writers"
-import { runSkillsGet, runSkillsList } from "./skills-read-tools"
 import {
   compareChapterName,
   defaultActivateProject,
@@ -58,7 +32,6 @@ import {
   sliceLines,
   summarizeDraftMetadata,
 } from "./state-bridge-ops"
-import { collectRulesSnapshotReadOnly, parseRulesSections } from "./state-bridge-rules"
 import {
   DEFAULT_CHAPTER_LIMIT,
   DRAFT_ID_PATTERN,
@@ -68,14 +41,22 @@ import {
   type StateRequestPayload,
   type StateResponse,
 } from "./state-bridge-types"
-import {
-  runDraftPatch,
-  runDraftRecordReview,
-  runWorkflowNext,
-  runWorkflowSettleArc,
-} from "./workflow-draft-tools"
 
 type DraftLister = (projectPath: string) => Promise<ChapterDraft[]>
+
+/** 优先走 O(1) `deps.readDraft`，测试仅注入 `listDrafts` 时无损回退全量列表查找。 */
+async function readDraftById(
+  projectPath: string,
+  draftId: string,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+): Promise<ChapterDraft | null> {
+  if (deps.readDraft) {
+    return deps.readDraft(projectPath, draftId)
+  }
+  const drafts = await (deps.listDrafts ?? fallbackListDrafts)(projectPath)
+  return drafts.find((d) => d.id === draftId) ?? null
+}
 
 async function handleSettingsOp(
   payload: StateRequestPayload,
@@ -389,9 +370,7 @@ async function handleDraftOp(
       const offset = Math.max(0, Math.floor(rawOffset))
       const limit = Math.max(1, Math.min(MAX_CHAPTER_LIMIT, Math.floor(rawLimit)))
 
-      const listFn = deps.listDrafts ?? fallbackListDrafts
-      const drafts = await listFn(projectPath)
-      const matched = drafts.find((d) => d.id === draftId)
+      const matched = await readDraftById(projectPath, draftId, deps, fallbackListDrafts)
       if (!matched) return { ok: false, error: `找不到草稿：${draftId}` }
 
       const sliced = sliceLines(matched.content, offset, limit)
@@ -434,8 +413,7 @@ async function resolveMechanicalGateTarget(input: {
       return { ok: false, error: `gate-check-mechanical 的 draftId 非法：${String(params.draftId)}` }
     }
     const draftId = params.draftId.trim()
-    const drafts = await (deps.listDrafts ?? fallbackListDrafts)(projectPath)
-    const matched = drafts.find((d) => d.id === draftId)
+    const matched = await readDraftById(projectPath, draftId, deps, fallbackListDrafts)
     if (!matched) return { ok: false, error: `找不到草稿：${draftId}` }
     const text = matched.content
     if (text.length > MAX_MECHANICAL_GATE_TEXT_CHARS) {
@@ -539,7 +517,10 @@ async function handleMechanicalGateOp(
 
   const gateRunner =
     deps.runMechanicalGate
-    ?? ((input: MechanicalGateInput) => runMechanicalGateForMcp(input, { readFileText: deps.readFileText }))
+    ?? (async (input: MechanicalGateInput) => {
+      const { runMechanicalGateForMcp } = await import("./mechanical-gate")
+      return runMechanicalGateForMcp(input, { readFileText: deps.readFileText })
+    })
   const report = await gateRunner({
     projectPath,
     text: resolved.text,
@@ -607,6 +588,7 @@ async function handleInspectionOp(
     case "context-prepare-start": {
       const projectPath = requireProjectPath(deps)
       const params = payload.params ?? {}
+      const { normalizePrepareWriteContextParams, runPrepareWriteContext } = await import("./context-inspection")
       normalizePrepareWriteContextParams(params)
       if ([...inspectJobs.values()].filter((job) => job.status === "running").length >= MAX_INSPECT_JOBS) {
         return { ok: false, error: "在途 context.prepare_write 任务已达上限，请稍后重试" }
@@ -622,6 +604,7 @@ async function handleInspectionOp(
             readProjectPath: deps.readProjectPath,
             listChapters: deps.listChapters,
             listDrafts: deps.listDrafts ?? fallbackListDrafts,
+            ...(deps.readDraft ? { readDraft: deps.readDraft } : {}),
           }))
       void (async () => prepareFn(projectPath, params))()
         .then((value) => {
@@ -649,6 +632,7 @@ async function handleAtomicReadOp(
   const params = payload.params ?? {}
   switch (payload.op) {
     case "rules-get": {
+      const { collectRulesSnapshotReadOnly, parseRulesSections } = await import("./state-bridge-rules")
       const sections = parseRulesSections(params.sections)
       if (params.compact !== undefined && typeof params.compact !== "boolean") {
         return { ok: false, error: "rules-get 的 params.compact 必须是 boolean" }
@@ -669,48 +653,112 @@ async function handleAtomicReadOp(
       return { ok: true, value: deps.resolveFormalPath(projectPath, payload.params ?? {}) }
     }
     case "foreshadowing-list":
-      return { ok: true, value: await (deps.foreshadowingList ?? ((pp, p) => runForeshadowingList(pp, p)))(projectPath, params) }
+      return {
+        ok: true,
+        value: await (
+          deps.foreshadowingList
+          ?? (async (pp, p) => (await import("./atomic-read-tools")).runForeshadowingList(pp, p))
+        )(projectPath, params),
+      }
     case "character-read":
-      return { ok: true, value: await (deps.characterRead ?? ((pp, p) => runCharacterRead(pp, p, { readFileText: deps.readFileText })))(projectPath, params) }
+      return {
+        ok: true,
+        value: await (
+          deps.characterRead
+          ?? (async (pp, p) => (await import("./atomic-read-tools")).runCharacterRead(pp, p, { readFileText: deps.readFileText }))
+        )(projectPath, params),
+      }
     case "outline-read":
-      return { ok: true, value: await (deps.outlineRead ?? ((pp, p) => runOutlineRead(pp, p, { readFileText: deps.readFileText })))(projectPath, params) }
+      return {
+        ok: true,
+        value: await (
+          deps.outlineRead
+          ?? (async (pp, p) => (await import("./atomic-read-tools")).runOutlineRead(pp, p, { readFileText: deps.readFileText }))
+        )(projectPath, params),
+      }
     case "style-exemplars":
-      return { ok: true, value: await (deps.styleExemplars ?? ((pp, p) => runStyleExemplars(pp, p)))(projectPath, params) }
+      return {
+        ok: true,
+        value: await (
+          deps.styleExemplars
+          ?? (async (pp, p) => (await import("./atomic-read-tools")).runStyleExemplars(pp, p))
+        )(projectPath, params),
+      }
     case "chapter-search":
       return {
         ok: true,
-        value: await (deps.chapterSearch ?? ((pp, p) => runChapterSearch(pp, p, {
-          listChapters: deps.listChapters,
-          listDrafts: deps.listDrafts ?? fallbackListDrafts,
-          readFileText: deps.readFileText,
-        })))(projectPath, params),
+        value: await (
+          deps.chapterSearch
+          ?? (async (pp, p) => (await import("./atomic-read-tools")).runChapterSearch(pp, p, {
+            listChapters: deps.listChapters,
+            listDrafts: deps.listDrafts ?? fallbackListDrafts,
+            readFileText: deps.readFileText,
+          }))
+        )(projectPath, params),
       }
     case "draft-diff":
       return {
         ok: true,
-        value: await (deps.draftDiff ?? ((pp, p) => runDraftDiff(pp, p, {
-          listDrafts: deps.listDrafts ?? fallbackListDrafts,
-          listChapters: deps.listChapters,
-          readFileText: deps.readFileText,
-        })))(projectPath, params),
+        value: await (
+          deps.draftDiff
+          ?? (async (pp, p) => (await import("./phase3-read-tools")).runDraftDiff(pp, p, {
+            listDrafts: deps.listDrafts ?? fallbackListDrafts,
+            ...(deps.readDraft ? { readDraft: deps.readDraft } : {}),
+            listChapters: deps.listChapters,
+            readFileText: deps.readFileText,
+          }))
+        )(projectPath, params),
       }
     case "audit-longform-health":
       return {
         ok: true,
-        value: await (deps.auditLongformHealth ?? ((pp, p) => runAuditLongformHealth(pp, p, {
-          loadStatus: async (path) => (await deps.loadStatus(path)) as NovelSessionStatus | null,
-          listDrafts: deps.listDrafts ?? fallbackListDrafts,
-          listChapters: deps.listChapters,
-        })))(projectPath, params),
+        value: await (
+          deps.auditLongformHealth
+          ?? (async (pp, p) => (await import("./phase3-read-tools")).runAuditLongformHealth(pp, p, {
+            loadStatus: async (path) => (await deps.loadStatus(path)) as NovelSessionStatus | null,
+            listDrafts: deps.listDrafts ?? fallbackListDrafts,
+            listChapters: deps.listChapters,
+          }))
+        )(projectPath, params),
       }
     case "skills-list":
-      return { ok: true, value: await (deps.skillsList ?? ((pp, p) => runSkillsList(pp, p, { readFileText: deps.readFileText })))(projectPath, params) }
+      return {
+        ok: true,
+        value: await (
+          deps.skillsList
+          ?? (async (pp, p) => (await import("./skills-read-tools")).runSkillsList(pp, p, { readFileText: deps.readFileText }))
+        )(projectPath, params),
+      }
     case "skills-get":
-      return { ok: true, value: await (deps.skillsGet ?? ((pp, p) => runSkillsGet(pp, p, { readFileText: deps.readFileText })))(projectPath, params) }
+      return {
+        ok: true,
+        value: await (
+          deps.skillsGet
+          ?? (async (pp, p) => (await import("./skills-read-tools")).runSkillsGet(pp, p, { readFileText: deps.readFileText }))
+        )(projectPath, params),
+      }
     case "deduction-list":
-      return { ok: true, value: await (deps.deductionList ?? ((pp, p) => listSimulations(pp, p, { readFileText: deps.readFileText, listDirectory: deps.listDirectory })))(projectPath, params) }
+      return {
+        ok: true,
+        value: await (
+          deps.deductionList
+          ?? (async (pp, p) => (await import("./deduction-read-tools")).listSimulations(pp, p, {
+            readFileText: deps.readFileText,
+            listDirectory: deps.listDirectory,
+          }))
+        )(projectPath, params),
+      }
     case "deduction-read":
-      return { ok: true, value: await (deps.deductionRead ?? ((pp, p) => readSimulation(pp, p, { readFileText: deps.readFileText, listDirectory: deps.listDirectory })))(projectPath, params) }
+      return {
+        ok: true,
+        value: await (
+          deps.deductionRead
+          ?? (async (pp, p) => (await import("./deduction-read-tools")).readSimulation(pp, p, {
+            readFileText: deps.readFileText,
+            listDirectory: deps.listDirectory,
+          }))
+        )(projectPath, params),
+      }
     default:
       return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
   }
@@ -727,8 +775,8 @@ async function handleWorkflowAndDraftOp(
     case "workflow-next": {
       const runner =
         deps.workflowNext
-        ?? ((pp: string, p: Record<string, unknown>) =>
-          runWorkflowNext(pp, p, {
+        ?? (async (pp: string, p: Record<string, unknown>) =>
+          (await import("./workflow-draft-tools")).runWorkflowNext(pp, p, {
             loadStatus: async (path) => (await deps.loadStatus(path)) as NovelSessionStatus | null,
             listChapters: deps.listChapters,
             listDrafts: deps.listDrafts ?? fallbackListDrafts,
@@ -750,8 +798,11 @@ async function handleWorkflowAndDraftOp(
     case "draft-patch": {
       const runner =
         deps.draftPatch
-        ?? ((pp: string, p: Record<string, unknown>) =>
-          runDraftPatch(pp, p, { listDrafts: deps.listDrafts ?? fallbackListDrafts }))
+        ?? (async (pp: string, p: Record<string, unknown>) =>
+          (await import("./workflow-draft-tools")).runDraftPatch(pp, p, {
+            listDrafts: deps.listDrafts ?? fallbackListDrafts,
+            ...(deps.readDraft ? { readDraft: deps.readDraft } : {}),
+          }))
       const value = await runner(projectPath, params)
       deps.onDraftWritten?.()
       return { ok: true, value }
@@ -763,9 +814,10 @@ async function handleWorkflowAndDraftOp(
       delete cleanParams._trustedCallerProfile
       const runner =
         deps.draftRecordReview
-        ?? ((pp: string, p: Record<string, unknown>) =>
-          runDraftRecordReview(pp, p, {
+        ?? (async (pp: string, p: Record<string, unknown>) =>
+          (await import("./workflow-draft-tools")).runDraftRecordReview(pp, p, {
             listDrafts: deps.listDrafts ?? fallbackListDrafts,
+            ...(deps.readDraft ? { readDraft: deps.readDraft } : {}),
             ...(callerProfile !== undefined ? { callerProfile } : {}),
             recordAdoptionGate: recordDraftAdoptionGate,
           }))
@@ -796,14 +848,18 @@ async function handlePlanningWriteOp(
   const params = payload.params ?? {}
   switch (payload.op) {
     case "director-upsert-world":
-      return runProjectWriteOp(deps, params, deps.directorUpsertWorld ?? ((pp, p) => runDirectorUpsertWorld(pp, p)))
+      return runProjectWriteOp(
+        deps,
+        params,
+        deps.directorUpsertWorld ?? (async (pp, p) => (await import("./planning-write-tools")).runDirectorUpsertWorld(pp, p)),
+      )
     case "director-commit-phase":
       return runProjectWriteOp(
         deps,
         params,
         deps.directorCommitPhase
-          ?? ((pp, p) =>
-            runDirectorCommitPhase(pp, p, {
+          ?? (async (pp, p) =>
+            (await import("./planning-write-tools")).runDirectorCommitPhase(pp, p, {
               ...(deps.directorCheckDeps?.loadDirectorPersisted
                 ? { loadDirectorPersisted: deps.directorCheckDeps.loadDirectorPersisted }
                 : {}),
@@ -816,15 +872,35 @@ async function handlePlanningWriteOp(
             })),
       )
     case "rules-upsert-book-rules":
-      return runProjectWriteOp(deps, params, deps.rulesUpsertBookRules ?? ((pp, p) => runRulesUpsertBookRules(pp, p)))
+      return runProjectWriteOp(
+        deps,
+        params,
+        deps.rulesUpsertBookRules ?? (async (pp, p) => (await import("./planning-write-tools")).runRulesUpsertBookRules(pp, p)),
+      )
     case "compass-update":
-      return runProjectWriteOp(deps, params, deps.compassUpdate ?? ((pp, p) => runCompassUpdate(pp, p)))
+      return runProjectWriteOp(
+        deps,
+        params,
+        deps.compassUpdate ?? (async (pp, p) => (await import("./planning-write-tools")).runCompassUpdate(pp, p)),
+      )
     case "foreshadowing-upsert":
-      return runProjectWriteOp(deps, params, deps.foreshadowingUpsert ?? ((pp, p) => runForeshadowingUpsert(pp, p)))
+      return runProjectWriteOp(
+        deps,
+        params,
+        deps.foreshadowingUpsert ?? (async (pp, p) => (await import("./planning-write-tools")).runForeshadowingUpsert(pp, p)),
+      )
     case "subplot-upsert":
-      return runProjectWriteOp(deps, params, deps.subplotUpsert ?? ((pp, p) => runSubplotUpsert(pp, p)))
+      return runProjectWriteOp(
+        deps,
+        params,
+        deps.subplotUpsert ?? (async (pp, p) => (await import("./planning-write-tools")).runSubplotUpsert(pp, p)),
+      )
     case "workflow-settle-arc":
-      return runProjectWriteOp(deps, params, deps.workflowSettleArc ?? ((pp, p) => runWorkflowSettleArc(pp, p)))
+      return runProjectWriteOp(
+        deps,
+        params,
+        deps.workflowSettleArc ?? (async (pp, p) => (await import("./workflow-draft-tools")).runWorkflowSettleArc(pp, p)),
+      )
     default:
       return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
   }

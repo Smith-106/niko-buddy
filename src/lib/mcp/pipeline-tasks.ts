@@ -21,24 +21,57 @@
  * （Draft-first）。快照本身仍不含正文——正文只能经草稿读取/章节读取工具取。
  */
 
-import {
-  advanceDirectorToStall,
-  buildStageJournalRuntime,
-  decideDraftAdoptionGate,
-  generateOutlineFile,
-  generateOutlineFileMultiAgent,
-  loadDirectorPersisted,
-  loadWorkflowConfig,
-  resolveEffectiveWorkflowNovelConfig,
-  runDeepChapterGeneration,
-  saveDirectorPersisted,
-} from "@/lib/novel"
 import type { DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import type { DraftGateStatus } from "@/lib/novel/control-plane"
-import { refreshProjectState } from "@/lib/project-refresh"
 import { writeChapterDraft } from "./draft-actions"
 import { getWikiStorePort, type NovelWikiStatePort } from "@/lib/novel/host-port"
 import { logger, toErrorMessage } from "@/lib/utils"
+
+// 缓存懒加载子模块 Promise，避免同 tick 并发启动多任务时重复触发动态 import 解析（并兼容 Vitest 模块缓存）
+let pipelineModulePromise: Promise<typeof import("@/lib/novel/pipeline")> | null = null
+let chapterModulePromise: Promise<typeof import("@/lib/novel/chapter")> | null = null
+let directorModulePromise: Promise<typeof import("@/lib/novel/director")> | null = null
+let projectRefreshModulePromise: Promise<typeof import("@/lib/project-refresh")> | null = null
+
+function loadPipelineModule() {
+  if (!pipelineModulePromise) {
+    pipelineModulePromise = import("@/lib/novel/pipeline").catch((err) => {
+      pipelineModulePromise = null
+      throw err
+    })
+  }
+  return pipelineModulePromise
+}
+
+function loadChapterModule() {
+  if (!chapterModulePromise) {
+    chapterModulePromise = import("@/lib/novel/chapter").catch((err) => {
+      chapterModulePromise = null
+      throw err
+    })
+  }
+  return chapterModulePromise
+}
+
+function loadDirectorModule() {
+  if (!directorModulePromise) {
+    directorModulePromise = import("@/lib/novel/director").catch((err) => {
+      directorModulePromise = null
+      throw err
+    })
+  }
+  return directorModulePromise
+}
+
+function loadProjectRefreshModule() {
+  if (!projectRefreshModulePromise) {
+    projectRefreshModulePromise = import("@/lib/project-refresh").catch((err) => {
+      projectRefreshModulePromise = null
+      throw err
+    })
+  }
+  return projectRefreshModulePromise
+}
 
 export type PipelineTaskStatus = "running" | "done" | "failed"
 
@@ -260,6 +293,13 @@ export function startPipelineTask(
 
   if (!hasRunningTaskCapacity()) return { ok: false, error: TASK_CAPACITY_ERROR }
   const { taskId, stage } = registerTask("chapter", "queued", async (record) => {
+    const [
+      { loadWorkflowConfig, resolveEffectiveWorkflowNovelConfig },
+      { decideDraftAdoptionGate, runDeepChapterGeneration },
+    ] = await Promise.all([
+      loadPipelineModule(),
+      loadChapterModule(),
+    ])
     const workflowConfig = await loadWorkflowConfig(projectPath).catch((err) => {
       logger.warn("mcp:pipeline-tasks", "loadWorkflowConfig fallback to null", {
         error: toErrorMessage(err),
@@ -415,6 +455,13 @@ export function startDirectorAdvanceTask(
 
   if (!hasRunningTaskCapacity()) return { ok: false, error: TASK_CAPACITY_ERROR }
   const { taskId, stage } = registerTask("director", "loading", async (record) => {
+    const [
+      { buildStageJournalRuntime },
+      { advanceDirectorToStall, loadDirectorPersisted, saveDirectorPersisted },
+    ] = await Promise.all([
+      loadPipelineModule(),
+      loadDirectorModule(),
+    ])
     const persisted = await loadDirectorPersisted(projectPath)
     const journal = buildStageJournalRuntime(projectPath, true)
     const { state, steps } = await advanceDirectorToStall(
@@ -469,6 +516,13 @@ export function startOutlineGenerationTask(
 
   if (!hasRunningTaskCapacity()) return { ok: false, error: TASK_CAPACITY_ERROR }
   const { taskId, stage } = registerTask("outline", "generating", async () => {
+    const [
+      { generateOutlineFile, generateOutlineFileMultiAgent },
+      { refreshProjectState },
+    ] = await Promise.all([
+      loadDirectorModule(),
+      loadProjectRefreshModule(),
+    ])
     const generated = params.multiAgent
       ? await generateOutlineFileMultiAgent(projectPath, llmConfig, prompt, new AbortController().signal)
       : await generateOutlineFile(projectPath, llmConfig, prompt, new AbortController().signal)

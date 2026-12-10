@@ -3317,4 +3317,52 @@ describe("W6 split coverage — state-bridge-rules planning snapshot", () => {
       resetNovelHostPortsForTest()
     }
   })
+
+  it("Contract C: expectedProjectPath 单次往返项目漂移校验（匹配放行 / 漂移拒绝 / 未开项目拒绝 / 豁免 op 放行）", async () => {
+    const loadStatus = vi.fn(async () => ({ phase: "writing" }))
+    const base = deps({
+      readProjectPath: () => "/proj-active",
+      loadStatus,
+    })
+
+    // 1. 匹配当前项目：同一次往返直接派发目标 op
+    const okRes = await handleStateRequest(
+      request({ op: "project-state", expectedProjectPath: "/proj-active" }),
+      base,
+    )
+    expect(okRes.ok).toBe(true)
+    expect(loadStatus).toHaveBeenCalledTimes(1)
+
+    // 2. 漂移不匹配：fail-closed 拒绝且不执行目标 op
+    loadStatus.mockClear()
+    const driftRes = await handleStateRequest(
+      request({ op: "project-state", expectedProjectPath: "/proj-stale" }),
+      base,
+    )
+    expect(driftRes).toEqual({
+      ok: false,
+      error: "__MCP_BRIDGE_PROJECT_DRIFT__:/proj-active",
+    })
+    expect(loadStatus).not.toHaveBeenCalled()
+
+    // 3. 当前未打开项目：拒绝执行
+    const emptyRes = await handleStateRequest(
+      request({ op: "project-state", expectedProjectPath: "/proj-stale" }),
+      deps({ readProjectPath: () => "   ", loadStatus }),
+    )
+    expect(emptyRes).toEqual({ ok: false, error: "当前未打开项目" })
+    expect(loadStatus).not.toHaveBeenCalled()
+
+    // 4. 豁免 op（schema / project）不被 expectedProjectPath 拦截
+    const schemaRes = await handleStateRequest(
+      request({ op: "schema", expectedProjectPath: "/proj-stale" }),
+      base,
+    )
+    expect(schemaRes.ok).toBe(true)
+    const projectRes = await handleStateRequest(
+      request({ op: "project", expectedProjectPath: "/proj-stale" }),
+      base,
+    )
+    expect(projectRes).toEqual({ ok: true, value: { projectPath: "/proj-active" } })
+  })
 })

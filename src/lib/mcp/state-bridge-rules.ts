@@ -148,7 +148,6 @@ async function collectWritingStyleSection(input: {
   compact: boolean
 }): Promise<Record<string, unknown>> {
   const { root, projectPath, readFileText, publicNovelConfig, genre, chapterLengthSpec, compact } = input
-  const enabledWritingSkills = await readEnabledWritingSkillsReadOnly(projectPath, readFileText, { compact })
   const typography = {
     dialoguePunctuationStyle: publicNovelConfig.dialoguePunctuationStyle ?? null,
     paragraphIndent: publicNovelConfig.paragraphIndent ?? null,
@@ -156,6 +155,7 @@ async function collectWritingStyleSection(input: {
   }
   const genreBaseline = genre ? (getGenreBaseline(genre) ?? null) : null
   if (compact) {
+    const enabledWritingSkills = await readEnabledWritingSkillsReadOnly(projectPath, readFileText, { compact })
     return {
       omittedAsProvidedByPrepareWrite: ["soulDoc", "enabledPreset"],
       genre,
@@ -166,28 +166,28 @@ async function collectWritingStyleSection(input: {
     }
   }
 
-  let soulDoc = ""
-  try {
-    soulDoc = await readFileText(`${root}/soul.md`)
-  } catch (err) {
-    logger.warn("mcp:state-bridge-rules", "soul.md unreadable, fallback to empty", {
-      error: toErrorMessage(err),
-    })
-    soulDoc = ""
-  }
-  let enabledPreset: WritingStylePreset | null = null
-  try {
-    const rawStyle = await readFileText(`${root}/.niko-buddy/writing-style.json`)
-    const parsedStyle = JSON.parse(rawStyle) as Partial<WritingStyleStore>
-    const enabledId = typeof parsedStyle.enabledStyleId === "string" ? parsedStyle.enabledStyleId : null
-    const styles = Array.isArray(parsedStyle.styles) ? parsedStyle.styles : []
-    enabledPreset = enabledId ? (styles.find((s) => s.id === enabledId) ?? null) : null
-  } catch (err) {
-    logger.warn("mcp:state-bridge-rules", "writing-style.json unreadable, fallback to null", {
-      error: toErrorMessage(err),
-    })
-    enabledPreset = null
-  }
+  const [enabledWritingSkills, soulDoc, enabledPreset] = await Promise.all([
+    readEnabledWritingSkillsReadOnly(projectPath, readFileText, { compact }),
+    readFileText(`${root}/soul.md`).catch((err) => {
+      logger.warn("mcp:state-bridge-rules", "soul.md unreadable, fallback to empty", {
+        error: toErrorMessage(err),
+      })
+      return ""
+    }),
+    readFileText(`${root}/.niko-buddy/writing-style.json`)
+      .then((rawStyle): WritingStylePreset | null => {
+        const parsedStyle = JSON.parse(rawStyle) as Partial<WritingStyleStore>
+        const enabledId = typeof parsedStyle.enabledStyleId === "string" ? parsedStyle.enabledStyleId : null
+        const styles = Array.isArray(parsedStyle.styles) ? parsedStyle.styles : []
+        return enabledId ? (styles.find((s) => s.id === enabledId) ?? null) : null
+      })
+      .catch((err): WritingStylePreset | null => {
+        logger.warn("mcp:state-bridge-rules", "writing-style.json unreadable, fallback to null", {
+          error: toErrorMessage(err),
+        })
+        return null
+      }),
+  ])
   return {
     soulDoc,
     enabledPreset,
@@ -272,53 +272,56 @@ async function collectPlanningSection(
   novelMode: boolean,
   chapterLengthSpec: ReturnType<typeof resolveChapterLengthSpec>,
 ): Promise<Record<string, unknown>> {
-  let storyCompass: StoryCompass = createEmptyStoryCompass("")
-  try {
-    const rawCompass = await readFileText(`${root}/.novel/story-compass.json`)
-    const parsedCompass = JSON.parse(rawCompass) as Partial<StoryCompass>
-    if (parsedCompass && typeof parsedCompass === "object") {
-      storyCompass = {
-        endingDirection: typeof parsedCompass.endingDirection === "string" ? parsedCompass.endingDirection : "",
-        openThreads: Array.isArray(parsedCompass.openThreads)
-          ? parsedCompass.openThreads.filter((t): t is string => typeof t === "string")
-          : [],
-        estimatedScale: typeof parsedCompass.estimatedScale === "string" ? parsedCompass.estimatedScale : "",
-        finalVolumeDeclared: Boolean(parsedCompass.finalVolumeDeclared),
-        ...(typeof parsedCompass.finalVolumeNumber === "number"
-          ? { finalVolumeNumber: parsedCompass.finalVolumeNumber }
-          : {}),
-        lastUpdated: typeof parsedCompass.lastUpdated === "string" ? parsedCompass.lastUpdated : "",
-      }
-    }
-  } catch (err) {
-    logger.warn("mcp:state-bridge-rules", "story-compass.json unreadable, fallback to empty", {
-      error: toErrorMessage(err),
-    })
-    storyCompass = createEmptyStoryCompass("")
-  }
-
-  let activeForeshadowings: Array<{ id: string; name: string; status: string; plantedChapter: number }> = []
-  try {
-    const rawFs = await readFileText(`${root}/.novel/foreshadowing-tracker.json`)
-    const parsedFs = JSON.parse(rawFs) as Partial<ForeshadowingStore>
-    if (parsedFs && Array.isArray(parsedFs.items)) {
-      const fsStore: ForeshadowingStore = {
-        items: parsedFs.items,
-        lastUpdated: typeof parsedFs.lastUpdated === "string" ? parsedFs.lastUpdated : "",
-      }
-      activeForeshadowings = getActiveForeshadowings(fsStore).map((item) => ({
-        id: item.id,
-        name: item.name,
-        status: item.status,
-        plantedChapter: item.plantedChapter,
-      }))
-    }
-  } catch (err) {
-    logger.warn("mcp:state-bridge-rules", "foreshadowing-tracker.json unreadable, fallback to empty", {
-      error: toErrorMessage(err),
-    })
-    activeForeshadowings = []
-  }
+  const [storyCompass, activeForeshadowings] = await Promise.all([
+    readFileText(`${root}/.novel/story-compass.json`)
+      .then((rawCompass): StoryCompass => {
+        const parsedCompass = JSON.parse(rawCompass) as Partial<StoryCompass>
+        if (parsedCompass && typeof parsedCompass === "object") {
+          return {
+            endingDirection: typeof parsedCompass.endingDirection === "string" ? parsedCompass.endingDirection : "",
+            openThreads: Array.isArray(parsedCompass.openThreads)
+              ? parsedCompass.openThreads.filter((t): t is string => typeof t === "string")
+              : [],
+            estimatedScale: typeof parsedCompass.estimatedScale === "string" ? parsedCompass.estimatedScale : "",
+            finalVolumeDeclared: Boolean(parsedCompass.finalVolumeDeclared),
+            ...(typeof parsedCompass.finalVolumeNumber === "number"
+              ? { finalVolumeNumber: parsedCompass.finalVolumeNumber }
+              : {}),
+            lastUpdated: typeof parsedCompass.lastUpdated === "string" ? parsedCompass.lastUpdated : "",
+          }
+        }
+        return createEmptyStoryCompass("")
+      })
+      .catch((err): StoryCompass => {
+        logger.warn("mcp:state-bridge-rules", "story-compass.json unreadable, fallback to empty", {
+          error: toErrorMessage(err),
+        })
+        return createEmptyStoryCompass("")
+      }),
+    readFileText(`${root}/.novel/foreshadowing-tracker.json`)
+      .then((rawFs) => {
+        const parsedFs = JSON.parse(rawFs) as Partial<ForeshadowingStore>
+        if (parsedFs && Array.isArray(parsedFs.items)) {
+          const fsStore: ForeshadowingStore = {
+            items: parsedFs.items,
+            lastUpdated: typeof parsedFs.lastUpdated === "string" ? parsedFs.lastUpdated : "",
+          }
+          return getActiveForeshadowings(fsStore).map((item) => ({
+            id: item.id,
+            name: item.name,
+            status: item.status,
+            plantedChapter: item.plantedChapter,
+          }))
+        }
+        return [] as Array<{ id: string; name: string; status: string; plantedChapter: number }>
+      })
+      .catch((err) => {
+        logger.warn("mcp:state-bridge-rules", "foreshadowing-tracker.json unreadable, fallback to empty", {
+          error: toErrorMessage(err),
+        })
+        return [] as Array<{ id: string; name: string; status: string; plantedChapter: number }>
+      }),
+  ])
 
   return {
     novelMode: Boolean(novelMode),
@@ -360,26 +363,33 @@ export async function collectRulesSnapshotReadOnly(
       : []
   }
 
-  if (wanted.has("writingStyle")) {
-    out.writingStyle = await collectWritingStyleSection({
-      root,
-      projectPath,
-      readFileText,
-      publicNovelConfig,
-      genre,
-      chapterLengthSpec,
-      compact,
-    })
-  }
-  if (wanted.has("antiAi")) {
-    out.antiAi = await collectAntiAiSection(projectPath, readFileText, compact)
-  }
-  if (wanted.has("bookRules")) {
-    out.bookRules = await collectBookRulesSection(root, readFileText)
-  }
-  if (wanted.has("planning")) {
-    out.planning = await collectPlanningSection(root, readFileText, state?.novelMode ?? false, chapterLengthSpec)
-  }
+  const [writingStyle, antiAi, bookRules, planning] = await Promise.all([
+    wanted.has("writingStyle")
+      ? collectWritingStyleSection({
+          root,
+          projectPath,
+          readFileText,
+          publicNovelConfig,
+          genre,
+          chapterLengthSpec,
+          compact,
+        })
+      : Promise.resolve(undefined),
+    wanted.has("antiAi")
+      ? collectAntiAiSection(projectPath, readFileText, compact)
+      : Promise.resolve(undefined),
+    wanted.has("bookRules")
+      ? collectBookRulesSection(root, readFileText)
+      : Promise.resolve(undefined),
+    wanted.has("planning")
+      ? collectPlanningSection(root, readFileText, state?.novelMode ?? false, chapterLengthSpec)
+      : Promise.resolve(undefined),
+  ])
+
+  if (writingStyle !== undefined) out.writingStyle = writingStyle
+  if (antiAi !== undefined) out.antiAi = antiAi
+  if (bookRules !== undefined) out.bookRules = bookRules
+  if (planning !== undefined) out.planning = planning
 
   return out
 }

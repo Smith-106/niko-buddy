@@ -4,6 +4,7 @@ import mcpContracts from "../mcp-contracts.json"
 export interface StdioTransport {
   send(data: string): Promise<void>
   receive(timeoutMs?: number): Promise<string | null>
+  request?(requestId: string, data: string, timeoutMs?: number, signal?: AbortSignal): Promise<string>
   cancelRead?: () => Promise<boolean | void>
   close(): Promise<void>
 }
@@ -113,6 +114,62 @@ export class JsonRpcClient {
     return err
   }
 
+  private async callPipelined<T>(
+    method: string,
+    params: Record<string, unknown> | undefined,
+    timeoutMs: number,
+    signal: AbortSignal | undefined,
+  ): Promise<T> {
+    const id = this.nextId++
+    const request = params === undefined
+      ? { jsonrpc: "2.0", id, method }
+      : { jsonrpc: "2.0", id, method, params }
+    const payload = JSON.stringify(request)
+
+    let line: string
+    try {
+      line = await this.transport.request!(String(id), payload, timeoutMs, signal)
+    } catch (err) {
+      if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        throw this.createAbortError(method)
+      }
+      if (err instanceof JsonRpcTransportError) throw err
+      throw new JsonRpcTransportError(toErrorMessage(err))
+    }
+
+    if (!line) {
+      throw new JsonRpcTransportError(`MCP 调用超时：${method}`)
+    }
+
+    let parsed: Record<string, unknown>
+    try {
+      const raw: unknown = JSON.parse(line)
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+        throw new Error("non-object jsonrpc payload")
+      }
+      parsed = raw as Record<string, unknown>
+    } catch {
+      throw new JsonRpcTransportError(`MCP 返回格式无法解析：${method}`)
+    }
+
+    if (parsed.id !== id) {
+      throw new JsonRpcTransportError(
+        `MCP 响应 ID 不匹配（method=${method}, expected=${id}, actual=${String(parsed.id)}）`,
+      )
+    }
+
+    if ("error" in parsed && typeof parsed.error === "object" && parsed.error !== null) {
+      const rpcErr = (parsed as unknown as JsonRpcFailure).error
+      throw new JsonRpcServerError(
+        rpcErr.message || `MCP 调用失败：${method}`,
+        rpcErr.code,
+        rpcErr.data,
+      )
+    }
+
+    return (parsed as unknown as JsonRpcResponse<T> & JsonRpcSuccess<T>).result
+  }
+
   async call<T = unknown>(
     method: string,
     params?: Record<string, unknown>,
@@ -121,6 +178,9 @@ export class JsonRpcClient {
   ): Promise<T> {
     if (signal?.aborted) {
       throw this.createAbortError(method)
+    }
+    if (typeof this.transport.request === "function") {
+      return this.callPipelined<T>(method, params, timeoutMs, signal)
     }
     return this.runExclusive(async () => {
       if (signal?.aborted) {
