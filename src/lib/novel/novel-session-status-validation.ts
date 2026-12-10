@@ -8,6 +8,7 @@
 import { toErrorMessage, logger } from "@/lib/utils"
 import { z } from "zod"
 import { DRAFT_AUTO_ARM_SCHEMA } from "./auto-arm-status"
+import type { BOOK_OPTIMIZATION_SCHEMA } from "./book-optimization/types"
 import { computeCheckpointDigest } from "./checkpoint-digest"
 import { decideDraftAdoptionGate } from "./deep-chapter-decision-gates"
 import type { DeepChapterDecisionGates, DeepChapterGenerationResumeCheckpoint } from "./deep-chapter-generation"
@@ -237,6 +238,9 @@ export function computeNextStatusFields(
   const deAiBatch = "de_ai_batch" in overrides
     ? overrides.de_ai_batch
     : base.de_ai_batch
+  const bookOptimization = "book_optimization" in overrides
+    ? overrides.book_optimization
+    : base.book_optimization
   const stepDigest = "step_digest" in overrides
     ? overrides.step_digest
     : base.step_digest
@@ -292,6 +296,7 @@ export function computeNextStatusFields(
     review_job: reviewJob,
     chase_debt: chaseDebt,
     de_ai_batch: deAiBatch,
+    ...(bookOptimization !== undefined ? { book_optimization: bookOptimization } : {}),
     step_digest: stepDigest,
     route_shell_mode: routeShellMode,
     canon_migration: canonMigration,
@@ -402,6 +407,110 @@ export function assertManagedDeepChapterDraft(
   return draft
 }
 
+const BOOK_OPTIMIZATION_SCHEMA_LITERAL: typeof BOOK_OPTIMIZATION_SCHEMA = "book-optimization/1.0"
+const BOOK_OPTIMIZATION_PHASES = ["idle", "running", "paused", "completed", "failed"] as const
+const BOOK_OPTIMIZATION_CHAPTER_STATUSES = [
+  "pending",
+  "running",
+  "passed",
+  "ready",
+  "manual_review",
+  "accepted",
+  "rejected",
+  "failed",
+  "skipped",
+] as const
+const BOOK_OPTIMIZATION_INGEST_STATUSES = ["ok", "partial", "failed", "skipped"] as const
+
+const bookOptimizationGateSnapshotLoadSchema = z
+  .object({
+    p0Passed: z.boolean(),
+    p0ErrorCount: z.number().finite().nonnegative(),
+    p1Passed: z.boolean(),
+    p1ErrorCount: z.number().finite().nonnegative(),
+    slopPenalty: z.number().finite().nonnegative(),
+    slopPer1k: z.number().finite().nonnegative(),
+    slopHitCount: z.number().finite().nonnegative(),
+    p2Passed: z.boolean(),
+    p2Evaluated: z.boolean(),
+    sixDimScores: z.record(z.string(), z.number().finite().optional()).optional(),
+    sixDimMedian: z.number().finite().optional(),
+    minDimensionScore: z.number().finite().optional(),
+    overallPassed: z.boolean(),
+    failedReasons: z.array(z.string()),
+    weakestDimensions: z.array(z.string()),
+  })
+  .passthrough()
+
+const bookOptimizationPolicyLoadSchema = z
+  .object({
+    preset: z.enum(["legacy_polish", "serial_threshold_repair", "custom"]),
+    scope: z.enum(["all", "range", "flagged", "selected"]),
+    startChapter: z.number().int().positive().optional(),
+    endChapter: z.number().int().positive().optional(),
+    selectedChapters: z.array(z.number().int().positive()).optional(),
+    p0: z
+      .object({
+        requireZeroErrors: z.literal(true),
+        factLockMode: z.enum(["strict", "consistency_repair"]),
+      })
+      .passthrough(),
+    p1: z
+      .object({
+        mode: z.enum(["off", "warn", "block"]),
+        maxSlopPenalty: z.number().finite().nonnegative().optional(),
+        useDeAiSkill: z.boolean(),
+      })
+      .passthrough(),
+    p2: z
+      .object({
+        enabled: z.boolean(),
+        targetMedianScore: z.number().finite(),
+        minDimensionScore: z.number().finite(),
+        dimensionFloors: z.record(z.string(), z.number().finite().optional()).optional(),
+      })
+      .passthrough(),
+    maxRetriesPerChapter: z.number().int().nonnegative(),
+    minGain: z.number().finite().nonnegative(),
+    maxChaptersPerRun: z.number().int().positive(),
+    executionOrder: z.enum(["serial", "concurrent"]),
+    concurrency: z.number().int().positive(),
+    onGateFailure: z.enum(["mark_manual_review", "pause_batch"]),
+    ingestAfterAccept: z.boolean(),
+    extraInstruction: z.string().optional(),
+  })
+  .passthrough()
+
+const bookOptimizationChapterStateLoadSchema = z
+  .object({
+    status: z.enum(BOOK_OPTIMIZATION_CHAPTER_STATUSES),
+    attempts: z.number().int().nonnegative(),
+    retriesUsed: z.number().int().nonnegative(),
+    before: bookOptimizationGateSnapshotLoadSchema.optional(),
+    after: bookOptimizationGateSnapshotLoadSchema.optional(),
+    draftPath: z.string().optional(),
+    lastError: z.string().optional(),
+    degradedRollbackCount: z.number().int().nonnegative().optional(),
+    preserveMissing: z.array(z.string()).optional(),
+    ingestStatus: z.enum(BOOK_OPTIMIZATION_INGEST_STATUSES).optional(),
+    ingestMessage: z.string().optional(),
+    updatedAt: z.string().optional(),
+  })
+  .passthrough()
+
+const bookOptimizationStateLoadSchema = z
+  .object({
+    schemaVersion: z.literal(BOOK_OPTIMIZATION_SCHEMA_LITERAL),
+    batchId: z.string().min(1),
+    phase: z.enum(BOOK_OPTIMIZATION_PHASES),
+    policy: bookOptimizationPolicyLoadSchema,
+    startedAt: z.string().optional(),
+    updatedAt: z.string(),
+    queue: z.array(z.number().int().positive()),
+    perChapter: z.record(z.string().regex(/^[1-9]\d*$/), bookOptimizationChapterStateLoadSchema),
+  })
+  .passthrough()
+
 const novelSessionStatusLoadSchema = z
   .object({
     schema_version: z.literal("1"),
@@ -483,6 +592,7 @@ const novelSessionStatusLoadSchema = z
       })
       .passthrough()
       .optional(),
+    book_optimization: bookOptimizationStateLoadSchema.optional(),
     book_completed: z.boolean().optional(),
   })
   .passthrough()

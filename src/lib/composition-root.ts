@@ -16,6 +16,12 @@ import { registerNovelHostPortsFromStores } from "@/stores/register-novel-host"
 import { checkForAppUpdate } from "@/lib/app-updater"
 import { initAnalytics } from "@/lib/analytics"
 import { resetProjectState } from "@/lib/reset-project-state"
+import {
+  advanceProjectGeneration,
+  getProjectGeneration,
+  markProjectSubsystemActive,
+  registerProjectResetCallback,
+} from "@/lib/project-reset-registry"
 import { LLM_PRESETS } from "@/lib/llm-config/llm-presets"
 import { resolveConfig } from "@/lib/llm-config/preset-resolver"
 import { loadEnvLlmDefault } from "@/lib/env-llm-defaults"
@@ -31,6 +37,32 @@ import { logger, todayStamp, toErrorMessage } from "./utils"
 
 /** Holds the unsubscribe handle for the current project's task persistence subscription. */
 let detachTaskPersistence: (() => void) | null = null
+
+/** 单调递增的项目水合代际号，用于拦截项目切换/退回欢迎屏后才完成的后台任务。 */
+let currentHydrateGeneration = 0
+
+interface HydrateToken {
+  readonly hydrateGeneration: number
+  readonly projectGeneration: number
+}
+
+function beginHydrateToken(): HydrateToken {
+  const hydrateGeneration = ++currentHydrateGeneration
+  const projectGeneration = advanceProjectGeneration()
+  return { hydrateGeneration, projectGeneration }
+}
+
+function isHydrateTokenCurrent(token: HydrateToken): boolean {
+  return (
+    token.hydrateGeneration === currentHydrateGeneration &&
+    token.projectGeneration === getProjectGeneration()
+  )
+}
+
+registerProjectResetCallback("composition-root:task-persistence", () => {
+  detachTaskPersistence?.()
+  detachTaskPersistence = null
+})
 
 /**
  * Per-day date stamp (YYYY-MM-DD, UTC) for the LLM metrics JSONL filename so
@@ -238,13 +270,16 @@ export function initializeApp(): Promise<void> {
   return inFlightInit
 }
 
-function scheduleStartupVectorReconcile(projectPath: string): void {
+function scheduleStartupVectorReconcile(projectPath: string, token: HydrateToken): void {
   import("@/lib/embedding")
-    .then(({ reconcileStartupVectorsOnOpen }) => reconcileStartupVectorsOnOpen(projectPath))
+    .then(({ reconcileStartupVectorsOnOpen }) => {
+      if (!isHydrateTokenCurrent(token)) return
+      return reconcileStartupVectorsOnOpen(projectPath)
+    })
     .catch((err) => console.warn("[composition-root] 启动向量对账失败（非阻断）:", err))
 }
 
-async function configureProjectMetricsPaths(projectPath: string): Promise<void> {
+async function configureProjectMetricsPaths(projectPath: string, token: HydrateToken): Promise<void> {
   // R1: 确保 .novel/metrics 目录存在并按日落盘 LLM 指标，避免 flushMetrics 早退。
   const metricsDir = normalizePath(joinPath(projectPath, ".novel", "metrics"))
   try {
@@ -252,6 +287,7 @@ async function configureProjectMetricsPaths(projectPath: string): Promise<void> 
   } catch (err) {
     console.error("创建 LLM 指标目录失败:", err)
   }
+  if (!isHydrateTokenCurrent(token)) return
   setMetricsFilePath(
     normalizePath(joinPath(metricsDir, `llm-metrics-${llmMetricsDateStamp()}.jsonl`)),
   )
@@ -265,13 +301,14 @@ async function configureProjectMetricsPaths(projectPath: string): Promise<void> 
  * 抽取自 App.tsx 的 handleProjectOpened：阶段 1 重置旧状态并同步写入项目壳层基础态，
  * 阶段 2 将配置读取、遥测/指标路径、后台同步、文件树、审查项与聊天/拆书任务最大并发水合。
  */
-async function hydrateProjectCoreSettings(proj: WikiProject): Promise<void> {
+async function hydrateProjectCoreSettings(proj: WikiProject, token: HydrateToken): Promise<void> {
   const [projectNovelConfig, savedAiWorkflowMode, projectRevisionFeedbackWindowConfig] =
     await Promise.all([
       loadNovelConfig(proj.id, proj.path),
       loadAiWorkflowMode(),
       loadRevisionFeedbackWindowConfig(proj.id, proj.path),
     ])
+  if (!isHydrateTokenCurrent(token)) return
   if (projectNovelConfig) {
     useWikiStore.getState().setNovelConfig(projectNovelConfig)
   }
@@ -281,10 +318,14 @@ async function hydrateProjectCoreSettings(proj: WikiProject): Promise<void> {
   useWikiStore.getState().setRevisionFeedbackWindowConfig(projectRevisionFeedbackWindowConfig)
 }
 
-async function hydrateProjectBackgroundSync(proj: WikiProject): Promise<void> {
+async function hydrateProjectBackgroundSync(proj: WikiProject, token: HydrateToken): Promise<void> {
   const ingestPromise = isTauri()
     ? import("@/lib/ingest-queue")
-        .then(({ restoreQueue: restoreIngestQueue }) => restoreIngestQueue(proj.id, proj.path))
+        .then(({ restoreQueue: restoreIngestQueue }) => {
+          if (!isHydrateTokenCurrent(token)) return
+          markProjectSubsystemActive("ingest-queue")
+          return restoreIngestQueue(proj.id, proj.path)
+        })
         .catch((err) => {
           console.error("恢复摄取队列失败:", err)
         })
@@ -293,6 +334,8 @@ async function hydrateProjectBackgroundSync(proj: WikiProject): Promise<void> {
   if (isTauri()) {
     import("@/lib/dedup-queue")
       .then(({ restoreQueue }) => {
+        if (!isHydrateTokenCurrent(token)) return
+        markProjectSubsystemActive("dedup-queue")
         restoreQueue(proj.id, proj.path).catch((err) =>
           console.error("恢复去重队列失败:", err),
         )
@@ -304,8 +347,10 @@ async function hydrateProjectBackgroundSync(proj: WikiProject): Promise<void> {
     import("@/lib/project-file-sync")
       .then(async ({ startProjectFileSync, stopProjectFileSync }) => {
         const config = await loadSourceWatchConfig(proj.id, proj.path)
+        if (!isHydrateTokenCurrent(token)) return
         useWikiStore.getState().setSourceWatchConfig(config)
         if (config.enabled) {
+          markProjectSubsystemActive("project-file-sync")
           startProjectFileSync(proj, config).catch((err) =>
             console.error("启动项目文件同步失败:", err),
           )
@@ -318,12 +363,13 @@ async function hydrateProjectBackgroundSync(proj: WikiProject): Promise<void> {
         }
       })
       .catch((err) => console.error("配置项目文件同步失败:", err))
-    scheduleStartupVectorReconcile(proj.path)
+    scheduleStartupVectorReconcile(proj.path, token)
   }
 
   const scheduledImportPromise = (async () => {
     try {
       const savedScheduledImport = await loadScheduledImportConfig(proj.path)
+      if (!isHydrateTokenCurrent(token)) return
       if (savedScheduledImport) {
         let path = savedScheduledImport.path
         if (path && !path.startsWith("/") && !path.match(/^[a-zA-Z]:[/\\]/)) {
@@ -345,11 +391,14 @@ async function hydrateProjectBackgroundSync(proj: WikiProject): Promise<void> {
       console.error("加载定时导入配置失败:", err)
     }
 
+    if (!isHydrateTokenCurrent(token)) return
     if (isTauri()) {
       const scheduledImportConfig = useWikiStore.getState().scheduledImportConfig
       if (scheduledImportConfig.enabled && scheduledImportConfig.path && scheduledImportConfig.interval > 0) {
         import("@/lib/scheduled-import")
           .then(({ startScheduledImport }) => {
+            if (!isHydrateTokenCurrent(token)) return
+            markProjectSubsystemActive("scheduled-import")
             startScheduledImport(proj, scheduledImportConfig)
           })
           .catch((err) => console.error("启动定时导入失败:", err))
@@ -360,7 +409,7 @@ async function hydrateProjectBackgroundSync(proj: WikiProject): Promise<void> {
   await Promise.all([ingestPromise, scheduledImportPromise])
 }
 
-async function hydrateProjectChatHistory(proj: WikiProject): Promise<void> {
+async function hydrateProjectChatHistory(proj: WikiProject, token: HydrateToken): Promise<void> {
   try {
     const [
       savedChat,
@@ -371,12 +420,14 @@ async function hydrateProjectChatHistory(proj: WikiProject): Promise<void> {
       import("@/lib/novel/startup"),
       import("@/lib/chat/resume"),
     ])
+    if (!isHydrateTokenCurrent(token)) return
     const interruptedStatus = await loadNovelSessionStatus(proj.path).catch((err) => {
       logger.warn("composition-root", "loadNovelSessionStatus fallback null", {
         error: toErrorMessage(err),
       })
       return null
     })
+    if (!isHydrateTokenCurrent(token)) return
     // S2-PR3: 未显式配置 canon_migration 的小说项目打开时非阻断自动触发双写激活
     // 直接按需动态导入 @/lib/novel/canon，避免 startup 轻量入口静态关联重型 canon 图。
     if (
@@ -385,7 +436,10 @@ async function hydrateProjectChatHistory(proj: WikiProject): Promise<void> {
       interruptedStatus?.canon_migration === undefined
     ) {
       void import("@/lib/novel/canon")
-        .then(({ activateCanonDualMigration }) => activateCanonDualMigration(proj.path))
+        .then(({ activateCanonDualMigration }) => {
+          if (!isHydrateTokenCurrent(token)) return
+          return activateCanonDualMigration(proj.path)
+        })
         .catch((err) => {
           console.warn("[composition-root] 自动激活 Canon 双写迁移失败（非阻断）:", err)
         })
@@ -401,6 +455,7 @@ async function hydrateProjectChatHistory(proj: WikiProject): Promise<void> {
         return null
       })
     }
+    if (!isHydrateTokenCurrent(token)) return
     if (hydratedChat.conversations.length > 0) {
       useChatStore.getState().setConversations(hydratedChat.conversations)
       useChatStore.getState().setMessages(hydratedChat.messages)
@@ -418,19 +473,19 @@ async function hydrateProjectChatHistory(proj: WikiProject): Promise<void> {
   }
 }
 
-async function hydrateProjectTaskSummaries(proj: WikiProject): Promise<void> {
+async function hydrateProjectTaskSummaries(proj: WikiProject, token: HydrateToken): Promise<void> {
   try {
     const { loadTaskSummaries, attachTaskPersistence } = await import("@/lib/novel/startup")
     const persistedTasks = await loadTaskSummaries(proj.path)
-    if (persistedTasks.length > 0) {
-      // Restart recovery: running/paused tasks could not survive the process restart.
-      const restored = persistedTasks.map((t) =>
-        t.status === "running" || t.status === "paused"
-          ? { ...t, status: "error" as const, error: "应用重启，任务已中断" }
-          : t,
-      )
-      useBookAnalysisStore.getState().hydrateTasks(restored)
-    }
+    if (!isHydrateTokenCurrent(token)) return
+    // Restart recovery: running/paused tasks could not survive the process restart.
+    // 即使新项目无持久化拆书任务（[]），也必须显式 hydrateTasks([]) 覆盖旧项目残留态。
+    const restored = persistedTasks.map((t) =>
+      t.status === "running" || t.status === "paused"
+        ? { ...t, status: "error" as const, error: "应用重启，任务已中断" }
+        : t,
+    )
+    useBookAnalysisStore.getState().hydrateTasks(restored)
     detachTaskPersistence?.()
     detachTaskPersistence = attachTaskPersistence(proj.path)
   } catch (err) {
@@ -438,18 +493,20 @@ async function hydrateProjectTaskSummaries(proj: WikiProject): Promise<void> {
   }
 }
 
-async function hydrateProjectFileTree(proj: WikiProject): Promise<void> {
+async function hydrateProjectFileTree(proj: WikiProject, token: HydrateToken): Promise<void> {
   try {
     const tree = await listDirectory(proj.path)
+    if (!isHydrateTokenCurrent(token)) return
     useWikiStore.getState().setFileTree(tree)
   } catch (err) {
     console.error("加载文件树失败:", err)
   }
 }
 
-async function hydrateProjectReviews(proj: WikiProject): Promise<void> {
+async function hydrateProjectReviews(proj: WikiProject, token: HydrateToken): Promise<void> {
   try {
     const savedReview = await loadReviewItems(proj.path)
+    if (!isHydrateTokenCurrent(token)) return
     if (savedReview.length > 0) {
       useReviewStore.getState().setItems(savedReview)
     }
@@ -462,8 +519,10 @@ export async function hydrateProjectOnOpen(
   proj: WikiProject,
   opts?: { fromCreate?: boolean; landingView?: WikiState["activeView"] },
 ): Promise<void> {
+  const token = beginHydrateToken()
   // 阶段 1：清空旧项目态并同步建立新项目壳层视图状态，让后续全部 IO 并发展开
   await resetProjectState()
+  if (!isHydrateTokenCurrent(token)) return
 
   const wikiStore = useWikiStore.getState()
   wikiStore.setProject(proj)
@@ -482,16 +541,17 @@ export async function hydrateProjectOnOpen(
 
   // 阶段 2：核心配置、遥测/指标目录、最近项目持久化、后台同步、文件树、审查项与聊天/拆书并发水合
   await Promise.all([
-    hydrateProjectCoreSettings(proj),
-    import("@/lib/novel/startup").then(({ applyAntiAiTelemetryConsentOnProjectOpen }) =>
-      applyAntiAiTelemetryConsentOnProjectOpen(proj.path),
-    ),
-    configureProjectMetricsPaths(proj.path),
+    hydrateProjectCoreSettings(proj, token),
+    import("@/lib/novel/startup").then(({ applyAntiAiTelemetryConsentOnProjectOpen }) => {
+      if (!isHydrateTokenCurrent(token)) return
+      return applyAntiAiTelemetryConsentOnProjectOpen(proj.path)
+    }),
+    configureProjectMetricsPaths(proj.path, token),
     saveLastProject(proj),
-    hydrateProjectBackgroundSync(proj),
-    hydrateProjectFileTree(proj),
-    hydrateProjectReviews(proj),
-    hydrateProjectChatHistory(proj),
-    hydrateProjectTaskSummaries(proj),
+    hydrateProjectBackgroundSync(proj, token),
+    hydrateProjectFileTree(proj, token),
+    hydrateProjectReviews(proj, token),
+    hydrateProjectChatHistory(proj, token),
+    hydrateProjectTaskSummaries(proj, token),
   ])
 }

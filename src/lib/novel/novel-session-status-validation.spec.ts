@@ -9,7 +9,10 @@ import {
   digestManagedDraftBody,
   getManagedDraftAdoptionGate,
   preverifyBatchFiles,
+  validateAndBackfillNovelSessionStatus,
+  validateLoadedStatusStructure,
 } from "./novel-session-status-validation"
+import { createBookOptimizationPresetPolicy } from "./book-optimization/types"
 
 function makePassingGates(): DeepChapterDecisionGates {
   return {
@@ -233,6 +236,108 @@ describe("novel-session-status-validation", () => {
       expect(parsed.review_results).toEqual(reviewResults)
       expect(parsed.adoption_gate?.status).toBe("passed")
       expect(parsed.adoption_gate?.bodySha256).toBe(gate.bodySha256)
+    })
+  })
+
+  describe("REV-013: book_optimization Zod schema guard in novelSessionStatusLoadSchema", () => {
+    function makeBaseStatus(bookOptimization?: unknown): Record<string, unknown> {
+      return {
+        schema_version: "1",
+        session_id: "sess-bo",
+        source: "deep_chapter_generation",
+        created_at: "2026-12-10T00:00:00.000Z",
+        updated_at: "2026-12-10T00:00:00.000Z",
+        status: "completed",
+        active_step_index: null,
+        current_task: {
+          task_id: "t1",
+          conversation_id: "c1",
+          user_request: "optimize",
+          checkpoint_stage: "completed",
+          status: "completed",
+        },
+        draft: {
+          draft_id: "d1",
+          file_path: "",
+          draft_status: "accepted",
+          updated_at: "2026-12-10T00:00:00.000Z",
+        },
+        decision_gates: makePassingGates(),
+        evidence_refs: [],
+        ...(bookOptimization !== undefined ? { book_optimization: bookOptimization } : {}),
+      }
+    }
+
+    function makeValidBookOptimization(): Record<string, unknown> {
+      return {
+        schemaVersion: "book-optimization/1.0",
+        batchId: "book-opt-1",
+        phase: "running",
+        policy: createBookOptimizationPresetPolicy("serial_threshold_repair"),
+        startedAt: "2026-12-10T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:01:00.000Z",
+        queue: [1, 2],
+        perChapter: {
+          "1": {
+            status: "ready",
+            attempts: 1,
+            retriesUsed: 1,
+            ingestStatus: "ok",
+            updatedAt: "2026-12-10T00:01:00.000Z",
+          },
+        },
+      }
+    }
+
+    it("accepts valid BookOptimizationState and rejects malformed shapes", () => {
+      const valid = validateAndBackfillNovelSessionStatus(makeBaseStatus(makeValidBookOptimization()))
+      expect(valid).not.toBeNull()
+      expect(valid?.book_optimization?.batchId).toBe("book-opt-1")
+      expect(valid?.book_optimization?.queue).toEqual([1, 2])
+      expect(valid?.book_optimization?.perChapter[1]?.status).toBe("ready")
+
+      const malformedCases: unknown[] = [
+        null,
+        "corrupt",
+        { ...makeValidBookOptimization(), schemaVersion: "book-optimization/9.9" },
+        { ...makeValidBookOptimization(), batchId: "" },
+        { ...makeValidBookOptimization(), phase: "unknown_phase" },
+        { ...makeValidBookOptimization(), queue: "not-an-array" },
+        { ...makeValidBookOptimization(), queue: [0, -1] },
+        { ...makeValidBookOptimization(), perChapter: null },
+        { ...makeValidBookOptimization(), perChapter: { abc: { status: "ready", attempts: 1, retriesUsed: 0 } } },
+        { ...makeValidBookOptimization(), perChapter: { "1": { status: "bogus", attempts: 1, retriesUsed: 0 } } },
+        { ...makeValidBookOptimization(), policy: null },
+      ]
+      for (const bad of malformedCases) {
+        expect(validateAndBackfillNovelSessionStatus(makeBaseStatus(bad))).toBeNull()
+      }
+    })
+
+    it("REV-035: accepts honest idle bootstrap session status with superseded placeholder draft", () => {
+      const idleBootstrap = {
+        ...makeBaseStatus(makeValidBookOptimization()),
+        status: "idle",
+        current_task: {
+          task_id: "book-optimization-bootstrap",
+          conversation_id: "book-optimization-bootstrap",
+          user_request: "book-optimization",
+          checkpoint_stage: "started",
+          status: "idle",
+        },
+        draft: {
+          draft_id: "book-optimization-bootstrap",
+          file_path: "",
+          draft_status: "superseded",
+          updated_at: "2026-12-10T00:00:00.000Z",
+        },
+      }
+      const validated = validateLoadedStatusStructure(idleBootstrap as never)
+      expect(validated).not.toBeNull()
+      expect(validated?.status).toBe("idle")
+      expect(validated?.current_task.status).toBe("idle")
+      expect(validated?.draft.draft_status).toBe("superseded")
+      expect(validated?.draft.draft_status).not.toBe("accepted")
     })
   })
 })

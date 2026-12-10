@@ -17,7 +17,7 @@ import type { DeepChapterSessionInput } from "./novel-status-construction"
 import type { NovelSessionStatus } from "./novel-session-status"
 import type { NovelReviewResult } from "./review-adapter"
 
-export type NovelSessionLifecycleStatus = "running" | "completed" | "paused" | "blocked" | "interrupted"
+export type NovelSessionLifecycleStatus = "idle" | "running" | "completed" | "paused" | "blocked" | "interrupted"
 export type NovelDraftStatus = "pending" | "ready" | "accepted" | "rejected" | "superseded"
 export type NovelGateStatus = "pending" | "passed" | "failed"
 
@@ -26,6 +26,9 @@ export type NovelGateStatus = "pending" | "passed" | "failed"
 // corrupted file from being spread through and silently treated as a
 // "still running" session by downstream === checks.
 export const SESSION_LIFECYCLE_STATUSES: readonly NovelSessionLifecycleStatus[] = [
+  // REV-035: idle = 尚无章节写作运行时的空闲引导态（如旧书导入直接启动整书优化），
+  // 避免以伪造 completed + accepted 草稿污染 .novel/status.json。
+  "idle",
   "running",
   "completed",
   "paused",
@@ -44,7 +47,7 @@ export const DRAFT_STATUSES: readonly NovelDraftStatus[] = [
   "superseded",
 ]
 
-export const SESSION_STATUS_ENUM = ["running", "completed", "paused", "blocked", "interrupted"] as const
+export const SESSION_STATUS_ENUM = ["idle", "running", "completed", "paused", "blocked", "interrupted"] as const
 export const DRAFT_STATUS_ENUM = ["pending", "ready", "accepted", "rejected", "superseded"] as const
 
 export interface NovelDraftArtifact {
@@ -255,6 +258,7 @@ export interface BuildLifecycleStatusOverrides {
   review_job?: NovelSessionStatus["review_job"]
   chase_debt?: NovelSessionStatus["chase_debt"]
   de_ai_batch?: NovelSessionStatus["de_ai_batch"]
+  book_optimization?: NovelSessionStatus["book_optimization"]
   step_digest?: NovelSessionStatus["step_digest"]
   route_shell_mode?: NovelSessionStatus["route_shell_mode"]
   canon_migration?: NovelSessionStatus["canon_migration"]

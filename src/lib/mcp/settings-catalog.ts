@@ -230,7 +230,7 @@ export const SETTINGS_CATALOG: readonly SettingsEntry[] = [
     scope: "write",
     kind: "enum",
     defaultValue: "system",
-    enumValues: ["light", "dark", "deep-blue", "eye-care", "system"],
+    enumValues: ["light", "dark", "deep-blue", "eye-care", "paper-ink", "system"],
     label: "界面主题；写入后立即应用到当前窗口",
     verifiedAt: "project-store.ts THEME_KEY / composition-root.ts applyTheme",
   },

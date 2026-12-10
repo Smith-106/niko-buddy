@@ -4,12 +4,19 @@ const mocks = vi.hoisted(() => ({
   chatSetState: vi.fn(),
   reviewSetState: vi.fn(),
   activitySetState: vi.fn(),
+  bookAnalysisSetState: vi.fn(),
+  bookAnalysisGetState: vi.fn<() => { tasks: Array<{ abortController?: AbortController }> }>(() => ({ tasks: [] })),
   pauseIngestQueue: vi.fn(),
   dedupPauseQueue: vi.fn(),
   clearGraphCache: vi.fn(),
   stopProjectFileSync: vi.fn(),
   stopScheduledImport: vi.fn(),
   clearTemporalFactsCache: vi.fn(),
+  resetPipelineTasks: vi.fn(),
+  closeAllPooledMcpConnectors: vi.fn(),
+  clearOutlineFrontmatterCache: vi.fn(),
+  clearOpenKbLinterCache: vi.fn(),
+  flushClosureTelemetry: vi.fn(),
 }))
 
 vi.mock("@/stores/chat-store", () => ({
@@ -21,13 +28,20 @@ vi.mock("@/stores/review-store", () => ({
 vi.mock("@/stores/activity-store", () => ({
   useActivityStore: { setState: mocks.activitySetState },
 }))
+vi.mock("@/stores/book-analysis-store", () => ({
+  useBookAnalysisStore: {
+    getState: mocks.bookAnalysisGetState,
+    setState: mocks.bookAnalysisSetState,
+    subscribe: vi.fn(() => () => {}),
+  },
+}))
 vi.mock("@/lib/ingest-queue", () => ({
   pauseQueue: mocks.pauseIngestQueue,
 }))
 // 纯桩（#99b）：被测面只用 clearTemporalFactsCache。曾用 importOriginal 合并真
 // 模块，但真 context-engine 是巨型图——resetProjectState 执行时的动态 import
 // 在全量并发下冷 transform 可击穿 15s（2026-09-24 实证）。纯桩后执行路径零重型
-// 加载；"background modules fail to load" 用例 doMock 的是 dedup-queue 等四个
+// 加载；"background modules fail to load" 用例 doMock 的是 dedup-queue 等动态
 // 模块，与此桩无关。
 vi.mock("@/lib/novel/context-engine", () => ({
   clearTemporalFactsCache: mocks.clearTemporalFactsCache,
@@ -40,6 +54,10 @@ const DYNAMIC_MODULES = [
   "@/lib/graph-relevance",
   "@/lib/project-file-sync",
   "@/lib/scheduled-import",
+  "@/lib/mcp/pipeline-tasks",
+  "@/lib/mcp/real-connector",
+  "@/lib/agent/tools/outline-list-helpers",
+  "@/lib/novel/review",
 ]
 
 beforeEach(async () => {
@@ -48,12 +66,18 @@ beforeEach(async () => {
     vi.doUnmock(mod)
   }
   vi.resetModules()
+  mocks.bookAnalysisGetState.mockReturnValue({ tasks: [] })
   mocks.pauseIngestQueue.mockResolvedValue(undefined)
   mocks.dedupPauseQueue.mockResolvedValue(undefined)
   mocks.stopProjectFileSync.mockResolvedValue(undefined)
   mocks.stopScheduledImport.mockImplementation(() => undefined)
   mocks.clearGraphCache.mockImplementation(() => undefined)
   mocks.clearTemporalFactsCache.mockImplementation(() => undefined)
+  mocks.resetPipelineTasks.mockImplementation(() => undefined)
+  mocks.closeAllPooledMcpConnectors.mockResolvedValue(undefined)
+  mocks.clearOutlineFrontmatterCache.mockImplementation(() => undefined)
+  mocks.clearOpenKbLinterCache.mockImplementation(() => undefined)
+  mocks.flushClosureTelemetry.mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -65,44 +89,84 @@ function registerWorkingModules() {
   vi.doMock("@/lib/graph-relevance", () => ({ clearGraphCache: mocks.clearGraphCache }))
   vi.doMock("@/lib/project-file-sync", () => ({ stopProjectFileSync: mocks.stopProjectFileSync }))
   vi.doMock("@/lib/scheduled-import", () => ({ stopScheduledImport: mocks.stopScheduledImport }))
+  vi.doMock("@/lib/mcp/pipeline-tasks", () => ({ resetPipelineTasks: mocks.resetPipelineTasks }))
+  vi.doMock("@/lib/mcp/real-connector", () => ({
+    closeAllPooledMcpConnectors: mocks.closeAllPooledMcpConnectors,
+  }))
+  vi.doMock("@/lib/agent/tools/outline-list-helpers", () => ({
+    clearOutlineFrontmatterCache: mocks.clearOutlineFrontmatterCache,
+  }))
+  vi.doMock("@/lib/novel/review", () => ({
+    clearOpenKbLinterCache: mocks.clearOpenKbLinterCache,
+    flushClosureTelemetry: mocks.flushClosureTelemetry,
+  }))
 }
 
 describe("resetProjectStores", () => {
-  it("clears chat, review and activity stores", async () => {
+  it("clears chat, review, activity and book-analysis stores and aborts active tasks", async () => {
     registerWorkingModules()
+    const abortController = new AbortController()
+    mocks.bookAnalysisGetState.mockReturnValue({
+      tasks: [{ abortController }],
+    })
     const { resetProjectStores } = await import("./reset-project-state")
     resetProjectStores()
 
     expect(mocks.chatSetState).toHaveBeenCalledWith({
       conversations: [],
+      inputDraftsById: {},
       messages: [],
       activeConversationId: null,
       mode: "chat",
       ingestSource: null,
       streamingContents: {},
+      lastContextPack: null,
     })
     expect(mocks.reviewSetState).toHaveBeenCalledWith({ items: [] })
     expect(mocks.activitySetState).toHaveBeenCalledWith({ items: [] })
+    expect(abortController.signal.aborted).toBe(true)
+    expect(mocks.bookAnalysisSetState).toHaveBeenCalledWith({
+      tasks: [],
+      currentTaskId: null,
+      selectedResultPath: null,
+      currentResult: null,
+      showResultViewer: false,
+      selectedLibraryBookId: null,
+      recognitionStatus: "idle",
+      recognizedCharacters: [],
+      selectedCharacterIds: [],
+      recognitionError: undefined,
+      pendingRecognitionTaskId: null,
+    })
   }, 30000) // context-engine import 链长（frontmatter 收敛后加深），默认 15s 不够
 })
 
 describe("resetProjectState", () => {
   it("resets stores and stops every background subsystem on the happy path", async () => {
     registerWorkingModules()
+    const { hasActiveProjectSession, markProjectSessionActive } = await import("./project-reset-registry")
     const { resetProjectState } = await import("./reset-project-state")
+    markProjectSessionActive()
     await resetProjectState()
 
     expect(mocks.chatSetState).toHaveBeenCalled()
+    expect(mocks.bookAnalysisSetState).toHaveBeenCalled()
     expect(mocks.stopScheduledImport).toHaveBeenCalledTimes(1)
     expect(mocks.pauseIngestQueue).toHaveBeenCalledTimes(1)
     expect(mocks.dedupPauseQueue).toHaveBeenCalledTimes(1)
     expect(mocks.clearGraphCache).toHaveBeenCalledTimes(1)
     expect(mocks.clearTemporalFactsCache).toHaveBeenCalledTimes(1)
     expect(mocks.stopProjectFileSync).toHaveBeenCalledTimes(1)
+    expect(mocks.resetPipelineTasks).toHaveBeenCalledTimes(1)
+    expect(mocks.closeAllPooledMcpConnectors).toHaveBeenCalledTimes(1)
+    expect(mocks.clearOutlineFrontmatterCache).toHaveBeenCalledTimes(1)
+    expect(mocks.clearOpenKbLinterCache).toHaveBeenCalledTimes(1)
+    expect(mocks.flushClosureTelemetry).toHaveBeenCalledTimes(1)
+    expect(hasActiveProjectSession()).toBe(false)
     expect(warnSpy).not.toHaveBeenCalled()
   })
 
-  it("warns when a background subsystem function throws", async () => {
+  it("warns when a background subsystem function throws and keeps session active for retry", async () => {
     registerWorkingModules()
     mocks.stopScheduledImport.mockImplementation(() => {
       throw new Error("scheduled broke")
@@ -116,10 +180,24 @@ describe("resetProjectState", () => {
       throw new Error("facts broke")
     })
     mocks.stopProjectFileSync.mockRejectedValue(new Error("sync broke"))
+    mocks.resetPipelineTasks.mockImplementation(() => {
+      throw new Error("pipeline broke")
+    })
+    mocks.closeAllPooledMcpConnectors.mockRejectedValue(new Error("mcp broke"))
+    mocks.clearOutlineFrontmatterCache.mockImplementation(() => {
+      throw new Error("outline cache broke")
+    })
+    mocks.clearOpenKbLinterCache.mockImplementation(() => {
+      throw new Error("openkb cache broke")
+    })
+    mocks.flushClosureTelemetry.mockRejectedValue(new Error("telemetry broke"))
 
+    const { hasActiveProjectSession, markProjectSessionActive } = await import("./project-reset-registry")
     const { resetProjectState } = await import("./reset-project-state")
+    markProjectSessionActive()
     await resetProjectState()
 
+    expect(hasActiveProjectSession()).toBe(true)
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining("stopScheduledImport failed:"),
       expect.any(Error),
@@ -144,9 +222,29 @@ describe("resetProjectState", () => {
       expect.stringContaining("stopProjectFileSync failed:"),
       expect.any(Error),
     )
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("resetPipelineTasks failed:"),
+      expect.any(Error),
+    )
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("closeAllPooledMcpConnectors failed:"),
+      expect.any(Error),
+    )
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("clearOutlineFrontmatterCache failed:"),
+      expect.any(Error),
+    )
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("clearOpenKbLinterCache failed:"),
+      expect.any(Error),
+    )
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("flushClosureTelemetry failed:"),
+      expect.any(Error),
+    )
   })
 
-  it("warns when background modules fail to load", async () => {
+  it("warns when background modules fail to load and keeps session active for retry", async () => {
     vi.doMock("@/lib/dedup-queue", () => {
       throw new Error("dedup-queue load failed")
     })
@@ -159,10 +257,24 @@ describe("resetProjectState", () => {
     vi.doMock("@/lib/scheduled-import", () => {
       throw new Error("scheduled-import load failed")
     })
+    vi.doMock("@/lib/mcp/pipeline-tasks", () => {
+      throw new Error("pipeline-tasks load failed")
+    })
+    vi.doMock("@/lib/mcp/real-connector", () => {
+      throw new Error("real-connector load failed")
+    })
+    vi.doMock("@/lib/agent/tools/outline-list-helpers", () => {
+      throw new Error("outline-list-helpers load failed")
+    })
+    vi.doMock("@/lib/novel/review", () => {
+      throw new Error("novel-review load failed")
+    })
 
+    const { hasActiveProjectSession } = await import("./project-reset-registry")
     const { resetProjectState } = await import("./reset-project-state")
     await resetProjectState()
 
+    expect(hasActiveProjectSession()).toBe(true)
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining("Failed to load scheduled-import:"),
       expect.any(Error),
@@ -177,6 +289,22 @@ describe("resetProjectState", () => {
     )
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining("Failed to load project-file-sync:"),
+      expect.any(Error),
+    )
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("Failed to load pipeline-tasks:"),
+      expect.any(Error),
+    )
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("Failed to load real-connector:"),
+      expect.any(Error),
+    )
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("Failed to load outline-list-helpers:"),
+      expect.any(Error),
+    )
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("Failed to load novel-review:"),
       expect.any(Error),
     )
   })

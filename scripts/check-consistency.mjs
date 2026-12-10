@@ -1730,6 +1730,9 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/drafts/*.json": [
     "src/lib/novel/novel-session-status.ts",
   ],
+  ".novel/book-optimization-drafts/*.json": [
+    "src/lib/novel/book-optimization/drafts.ts",
+  ],
 
   // projection-store 通用原子写实现自身（调用方经 createAtomicJsonStore 参数单独归口校验）
   ".novel/*.json": ["src/lib/novel/projection-store.ts"],
@@ -1942,6 +1945,9 @@ export function normalizeNovelJsonTarget(rawTarget) {
   }
   if (/^\.novel\/de-ai-batch-drafts\/[^/]+\.json$/.test(relNovel)) {
     return ".novel/de-ai-batch-drafts/*.json"
+  }
+  if (/^\.novel\/book-optimization-drafts\/[^/]+\.json$/.test(relNovel)) {
+    return ".novel/book-optimization-drafts/*.json"
   }
   if (/^\.novel\/chapters\/[^/]+\/scenes[^/]*\.json$/.test(relNovel)) {
     return ".novel/chapters/*/scenes*.json"

@@ -45,6 +45,7 @@ import {
 import { recordModuleHit } from "./module-heat"
 import { flushContinuityMetrics } from "@/lib/llm-client"
 import { parseChapterContractSection } from "./deep-chapter-task-brief"
+import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
 import type { NovelReviewResult } from "./review-adapter"
 
 function finishGateEvalHit(
@@ -94,6 +95,8 @@ export interface EvaluateChapterGatesInput {
 export interface EvaluateChapterGatesResult {
   reviewResults: NovelReviewResult[]
   decisionGates: DeepChapterDecisionGates
+  /** 本次 runFullReviewWithSixDim 产出的六维审查结果（透出供上层复用，避免重复调用六维 LLM）。 */
+  dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
   reviewParseFailed?: boolean
   /** A01: 语义审查是否对输入正文实跑（回调标记），不含 6 维与机械门。 */
   semanticReviewCompleted?: boolean
@@ -191,6 +194,7 @@ export async function evaluateChapterGates(
   return finishGateEvalHit(startedAt, passed, `第${chapterNumber}章三门评估`, {
     reviewResults,
     decisionGates,
+    dimensionResults: stage.dimensionResults,
     reviewParseFailed: stage.reviewParseFailed,
     semanticReviewCompleted,
     llmMediated,

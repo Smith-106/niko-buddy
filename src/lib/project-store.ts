@@ -61,20 +61,29 @@ export async function getLastProject(): Promise<WikiProject | null> {
   return project ?? null
 }
 
+type StoreHandle = Awaited<ReturnType<typeof getStore>>
+
+async function addToRecentProjectsWithStore(
+  store: StoreHandle,
+  project: WikiProject,
+): Promise<void> {
+  const existing = (await store.get<WikiProject[]>(RECENT_PROJECTS_KEY)) ?? []
+  const filtered = existing.filter((p) => p.path !== project.path)
+  const updated = [project, ...filtered].slice(0, 10)
+  await store.set(RECENT_PROJECTS_KEY, updated)
+}
+
 export async function saveLastProject(project: WikiProject): Promise<void> {
   const store = await getStore()
   await store.set(LAST_PROJECT_KEY, project)
-  await addToRecentProjects(project)
+  await addToRecentProjectsWithStore(store, project)
 }
 
 export async function addToRecentProjects(
   project: WikiProject
 ): Promise<void> {
   const store = await getStore()
-  const existing = (await store.get<WikiProject[]>(RECENT_PROJECTS_KEY)) ?? []
-  const filtered = existing.filter((p) => p.path !== project.path)
-  const updated = [project, ...filtered].slice(0, 10)
-  await store.set(RECENT_PROJECTS_KEY, updated)
+  await addToRecentProjectsWithStore(store, project)
 }
 
 const LLM_CONFIG_KEY = "llmConfig"
@@ -336,8 +345,10 @@ export async function saveProjectFileSyncEnabled(enabled: boolean, projectId?: s
   await store.set(PROJECT_FILE_SYNC_KEY, { ...existing, default: enabled })
 }
 
-export async function loadProjectFileSyncEnabled(projectId?: string): Promise<boolean> {
-  const store = await getStore()
+async function readProjectFileSyncEnabledFromStore(
+  store: StoreHandle,
+  projectId?: string,
+): Promise<boolean> {
   const settings = await store.get<Record<string, boolean>>(PROJECT_FILE_SYNC_KEY)
   if (projectId && settings && typeof settings[projectId] === "boolean") {
     return settings[projectId]
@@ -346,6 +357,11 @@ export async function loadProjectFileSyncEnabled(projectId?: string): Promise<bo
     return settings.default
   }
   return true
+}
+
+export async function loadProjectFileSyncEnabled(projectId?: string): Promise<boolean> {
+  const store = await getStore()
+  return readProjectFileSyncEnabledFromStore(store, projectId)
 }
 
 const SOURCE_WATCH_CONFIG_FILE = ".niko-buddy/source-watch-config.json"
@@ -410,7 +426,7 @@ export async function loadSourceWatchConfig(projectId?: string, projectPath?: st
     config = normalizeSourceWatchConfig(settings.default)
   }
   if (!config) {
-    const legacyEnabled = await loadProjectFileSyncEnabled(projectId)
+    const legacyEnabled = await readProjectFileSyncEnabledFromStore(store, projectId)
     config = normalizeSourceWatchConfig({ enabled: legacyEnabled })
   }
   if (config && projectPath && !existedOnDisk) {
@@ -886,14 +902,14 @@ export async function migratePlaintextApiKeys(): Promise<void> {
 
 const THEME_KEY = "theme"
 
-export async function saveTheme(theme: "light" | "dark" | "deep-blue" | "eye-care" | "system"): Promise<void> {
+export async function saveTheme(theme: "light" | "dark" | "deep-blue" | "eye-care" | "paper-ink" | "system"): Promise<void> {
   const store = await getStore()
   await store.set(THEME_KEY, theme)
 }
 
-export async function loadTheme(): Promise<"light" | "dark" | "deep-blue" | "eye-care" | "system" | null> {
+export async function loadTheme(): Promise<"light" | "dark" | "deep-blue" | "eye-care" | "paper-ink" | "system" | null> {
   const store = await getStore()
-  const savedTheme = await store.get<"light" | "dark" | "deep-blue" | "eye-care" | "system">(THEME_KEY)
+  const savedTheme = await store.get<"light" | "dark" | "deep-blue" | "eye-care" | "paper-ink" | "system">(THEME_KEY)
   return savedTheme ?? null
 }
 
@@ -1122,9 +1138,17 @@ function normalizeRerankConfig(
 
 const MCP_CONFIG_KEY = "mcpConfig"
 
-export async function saveMcpConfig(config: McpConfig): Promise<void> {
+export async function saveMcpConfig(config: McpConfig, projectPath?: string): Promise<void> {
   const store = await getStore()
   await store.set(MCP_CONFIG_KEY, normalizeMcpConfig(config))
+  void import("@/lib/mcp/real-connector")
+    .then((mod) => mod.closeAllPooledMcpConnectors(projectPath))
+    .catch((err) => {
+      logger.warn("ProjectStore", "closeAllPooledMcpConnectors after saveMcpConfig failed", {
+        projectPath,
+        error: toErrorMessage(err),
+      })
+    })
 }
 
 export async function loadMcpConfig(): Promise<McpConfig | null> {

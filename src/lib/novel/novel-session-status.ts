@@ -151,6 +151,8 @@ export interface NovelSessionStatus {
   }
   /** Wave 4 (v2.5.0): 批量去AI味批次状态 (additive-optional)。 */
   de_ai_batch?: import("./de-ai-batch/types").DeAiBatchState
+  /** 整书质量门优化批次状态 (additive-optional)。 */
+  book_optimization?: import("./book-optimization/types").BookOptimizationState
   /** 当前步骤摘要（短哈希/文本）, additive-optional, 缺省 undefined。 */
   step_digest?: string
   /** route() 薄壳模式开关: legacy(默认) / route / 自定义。项目级隔离。 */

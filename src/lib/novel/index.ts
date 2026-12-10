@@ -537,6 +537,38 @@ export type {
   SafetyIssueCode, SafetyVerdict, BatchReplaceApplyReport, BatchReplaceRequest, ReplaceRule,
   FactCheckPreflightOptions, FactCheckPreflightResult, LoadedProjectChapter,
 } from "./review"
+export {
+  BOOK_OPTIMIZATION_CONCURRENCY_MAX, BOOK_OPTIMIZATION_CONCURRENCY_MIN,
+  BOOK_OPTIMIZATION_MAX_CHAPTERS_DEFAULT, BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP,
+  BOOK_OPTIMIZATION_MAX_RETRIES_DEFAULT, BOOK_OPTIMIZATION_MAX_RETRIES_HARD_CAP,
+  BOOK_OPTIMIZATION_MAX_RETRIES_MIN, BOOK_OPTIMIZATION_MIN_DIM_DEFAULT,
+  BOOK_OPTIMIZATION_MIN_DIM_MAX, BOOK_OPTIMIZATION_MIN_DIM_MIN,
+  BOOK_OPTIMIZATION_MIN_GAIN_DEFAULT, BOOK_OPTIMIZATION_SCHEMA,
+  BOOK_OPTIMIZATION_SLOP_PENALTY_WARN_DEFAULT, BOOK_OPTIMIZATION_TARGET_MEDIAN_DEFAULT,
+  BOOK_OPTIMIZATION_TARGET_MEDIAN_MAX, BOOK_OPTIMIZATION_TARGET_MEDIAN_MIN,
+  acceptBookOptimizationDrafts, bookOptimizationDraftPath, bookOptimizationDraftsDirPath,
+  buildOptimizationRevisionBrief, compareOptimizationSnapshots, computeMechanicalSlopMetrics,
+  computeSixDimMedian, createBookOptimizationPresetPolicy, createBookOptimizationState,
+  deleteBookOptimizationDraft, deriveRemainingOptimizationQueue, discardBookOptimizationBatch,
+  evaluateChapterAgainstPolicy, extractValidSixDimScores, listBookOptimizationDrafts,
+  loadBookOptimizationDraft, loadBookOptimizationState, normalizeBookOptimizationPolicy,
+  rejectBookOptimizationDraft, resumeBookOptimizationState, runBookOptimization,
+  runBookOptimizationPreflight, saveBookOptimizationDraft, saveBookOptimizationState,
+  selectOptimizationQueue,
+} from "./book-optimization"
+export type {
+  AcceptBookOptimizationOptions, BookOptimizationAcceptResult, BookOptimizationChapterScope,
+  BookOptimizationChapterState, BookOptimizationChapterStatus, BookOptimizationDeps,
+  BookOptimizationDraftArtifact, BookOptimizationExecutionOrder, BookOptimizationFactLockMode,
+  BookOptimizationFailure, BookOptimizationFailureAction, BookOptimizationGateSnapshot,
+  BookOptimizationIngestStatus, BookOptimizationPhase, BookOptimizationPolicy,
+  BookOptimizationPreflightChapterItem, BookOptimizationPreflightDeps,
+  BookOptimizationPreflightReport, BookOptimizationPreset, BookOptimizationProgress,
+  BookOptimizationRunOptions, BookOptimizationState, BookOptimizationSummary,
+  BuildRevisionBriefInput, ChapterEvaluationContext, ChapterEvaluationOutput,
+  ChapterRevisionContext, EvaluateChapterPolicyInput, MechanicalSlopMetrics,
+  OptimizationComparisonResult, OptimizationQueueSelection,
+} from "./book-optimization"
 
 export {
   DEFAULT_TIERED_SECTION_CHAR_BUDGETS, computeEffectiveContextTokenBudget,

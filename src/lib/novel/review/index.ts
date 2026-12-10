@@ -31,5 +31,16 @@ export { MAX_FILES_PER_BATCH, assessSafety, changedFilesOnly, diffLines, summari
 export type { DiffSummary, FileDiffModel, LineDiffEntry, SafetyIssue, SafetyIssueCode, SafetyVerdict } from "../batch-replace/diff-model"
 export { BATCH_REPLACE_OP, applyBatchReplace, buildEdgesFromPlan, isGateDenied, isGateRequireConfirm, isPlanBlockedByCanonGate, isTransactionRolledBack, preflightCanonEdgeGate, previewBatchReplace } from "../batch-replace/plan-client"
 export type { ApplyReport as BatchReplaceApplyReport, BatchReplaceRequest, ReplaceRule } from "../batch-replace/plan-client"
-export { loadProjectChaptersForFactCheck, numericFindingsToReviewResults, runFactCheckMechanicalPreflight, snapshotFactCheckToReviewResults } from "../fact-check-preflight"
-export type { FactCheckPreflightOptions, FactCheckPreflightResult, LoadedProjectChapter } from "../fact-check-preflight"
+export {
+  loadProjectChaptersForFactCheck,
+  numericFindingsToReviewResults,
+  runFactCheckMechanicalPreflight,
+  snapshotFactCheckToReviewResults,
+} from "../fact-check-preflight"
+export type {
+  FactCheckPreflightOptions,
+  FactCheckPreflightResult,
+  LoadedProjectChapter,
+} from "../fact-check-preflight"
+export { clearOpenKbLinterCache } from "../openkb-linter"
+export { flushClosureTelemetry } from "../main-control-closure-tools"

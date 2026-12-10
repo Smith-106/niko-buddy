@@ -18,6 +18,7 @@ import type {
 } from "@/types/app-config"
 import type { FileNode, WikiProject } from "@/types/wiki"
 import type { BookAnalysisTask } from "./book-analysis/types"
+import type { ContextPack } from "./context"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
 import type { MeasurementFingerprint } from "./measurement-fingerprint"
 import type { NovelReviewResult } from "./review-adapter"
@@ -51,7 +52,7 @@ export interface NovelWikiStatePort {
   dataVersion: number
   chatDockPosition: ChatDockPosition
   focusMode: boolean
-  theme: "light" | "dark" | "deep-blue" | "eye-care" | "system"
+  theme: "light" | "dark" | "deep-blue" | "eye-care" | "paper-ink" | "system"
   uiFontSizeScale: number
   aiChatModel: string
   defaultLlmModel: string
@@ -79,7 +80,7 @@ export interface NovelWikiStatePort {
   setFileContent: (content: string) => void
   setChatDockPosition: (position: ChatDockPosition) => void
   setFocusMode: (enabled: boolean) => void
-  setTheme: (theme: "light" | "dark" | "deep-blue" | "eye-care" | "system") => void
+  setTheme: (theme: "light" | "dark" | "deep-blue" | "eye-care" | "paper-ink" | "system") => void
   setUiFontSizeScale: (scale: number) => void
   setOfflineMode: (enabled: boolean) => void
   setDefaultLlmModel: (model: string) => void
@@ -305,6 +306,7 @@ export interface NovelChatStatePort {
   mode: "chat" | "ingest"
   ingestSource: string | null
   maxHistoryMessages: number
+  lastContextPack?: ContextPack | null
   setMode: (mode: "chat" | "ingest") => void
   setIngestSource: (path: string | null) => void
   clearMessages: () => void
