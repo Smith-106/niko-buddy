@@ -1,8 +1,7 @@
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type AnchorHTMLAttributes, type ImgHTMLAttributes, type RefObject } from "react"
+import { createContext, memo, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, type AnchorHTMLAttributes, type ImgHTMLAttributes, type RefObject } from "react"
 import ReactMarkdown, { type Components } from "react-markdown"
 import "katex/dist/katex.min.css"
 import { transformWikilinks } from "@/lib/wikilink-transform"
-import { resolveRelatedSlug } from "@/lib/wiki-page-resolver"
 import { loadPageHoverPreview } from "@/lib/wikilink-index"
 import { createDirectory, fileExists, listDirectory, writeFileAtomic } from "@/commands/fs"
 import { WikilinkHoverCard, type WikilinkHoverState } from "@/components/editor/wikilink-hover-card"
@@ -11,6 +10,7 @@ import { normalizePath } from "@/lib/path-utils"
 import { detectLanguage } from "@/lib/detect-language"
 import { getHtmlLang, getTextDirection } from "@/lib/language-metadata"
 import { useWikiStore } from "@/stores/wiki-store"
+import type { FileNode } from "@/types/wiki"
 import { MermaidDiagram } from "@/components/mermaid-diagram"
 import { isSafeExternalUrl, openExternalUrl } from "@/lib/open-external-url"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -21,15 +21,23 @@ interface WikiReaderProps {
 
 type AnchorClickHandler = (e: React.MouseEvent<HTMLAnchorElement>, href: string) => void
 type AnchorHoverHandler = (e: React.MouseEvent<HTMLAnchorElement>, href: string, label: string) => void
-type AnchorResolver = (href: string) => boolean
+
+interface WikiReaderHoverController {
+  triggerHover: AnchorHoverHandler
+  scheduleHide: () => void
+  dismiss: () => void
+}
 
 interface WikiReaderRenderContextValue {
   projectPath: string | null
+  wikiRoot: string | null
+  wikiSlugIndex: ReadonlyMap<string, string>
   onAnchorClickRef: RefObject<AnchorClickHandler>
   onAnchorHoverRef: RefObject<AnchorHoverHandler>
   onAnchorLeaveRef: RefObject<() => void>
-  isResolvedWikilinkRef: RefObject<AnchorResolver>
 }
+
+const EMPTY_WIKI_SLUG_INDEX: ReadonlyMap<string, string> = new Map()
 
 const DEFAULT_ANCHOR_CLICK_REF: RefObject<AnchorClickHandler> = {
   current: () => {},
@@ -40,25 +48,88 @@ const DEFAULT_ANCHOR_HOVER_REF: RefObject<AnchorHoverHandler> = {
 const DEFAULT_ANCHOR_LEAVE_REF: RefObject<() => void> = {
   current: () => {},
 }
-const DEFAULT_RESOLVED_REF: RefObject<AnchorResolver> = {
-  current: () => true,
-}
 
 const WikiReaderRenderContext = createContext<WikiReaderRenderContextValue>({
   projectPath: null,
+  wikiRoot: null,
+  wikiSlugIndex: EMPTY_WIKI_SLUG_INDEX,
   onAnchorClickRef: DEFAULT_ANCHOR_CLICK_REF,
   onAnchorHoverRef: DEFAULT_ANCHOR_HOVER_REF,
   onAnchorLeaveRef: DEFAULT_ANCHOR_LEAVE_REF,
-  isResolvedWikilinkRef: DEFAULT_RESOLVED_REF,
 })
 
+/**
+ * 将文件树一次性预索引为 O(1) 查找表，语义与 resolveRelatedSlug / findInTreeByName /
+ * findInTreeByPath 保持一致（DFS 先序首次命中优先，严格限定在 `${wikiRoot}/` 子树内）。
+ */
+function buildWikiSlugIndex(
+  fileTree: readonly FileNode[] | null | undefined,
+  wikiRoot: string | null,
+): Map<string, string> {
+  const index = new Map<string, string>()
+  if (!wikiRoot || !Array.isArray(fileTree) || fileTree.length === 0) return index
+  const normalizedWikiRoot = normalizePath(wikiRoot)
+  const wikiPrefix = `${normalizedWikiRoot}/`
+  const projectRootPrefix = `${normalizedWikiRoot.replace(/\/wiki$/, "")}/`
+
+  const walk = (nodes: readonly FileNode[] | null | undefined) => {
+    if (!Array.isArray(nodes)) return
+    for (const node of nodes) {
+      const normalizedNodePath = normalizePath(node.path)
+      const inWiki = normalizedNodePath.includes(wikiPrefix)
+      if (inWiki) {
+        if (!index.has(normalizedNodePath)) {
+          index.set(normalizedNodePath, node.path)
+        }
+        if (normalizedNodePath.startsWith(projectRootPrefix)) {
+          const relPath = normalizedNodePath.slice(projectRootPrefix.length)
+          if (relPath.includes("/") && !index.has(relPath)) {
+            index.set(relPath, node.path)
+          }
+        }
+      }
+      if (node.is_dir) {
+        if (node.children) walk(node.children)
+        continue
+      }
+      if (inWiki) {
+        if (!index.has(node.name)) {
+          index.set(node.name, node.path)
+        }
+        if (node.name.endsWith(".md")) {
+          const bareSlug = node.name.slice(0, -3)
+          if (bareSlug && !index.has(bareSlug)) {
+            index.set(bareSlug, node.path)
+          }
+        }
+      }
+    }
+  }
+  walk(fileTree)
+  return index
+}
+
+function resolveWikiSlugFromIndex(
+  index: ReadonlyMap<string, string>,
+  ref: string,
+  wikiRoot: string,
+): string | null {
+  if (ref.includes("/")) {
+    const projectRoot = normalizePath(wikiRoot).replace(/\/wiki$/, "")
+    const target = normalizePath(`${projectRoot}/${ref}`)
+    return index.get(target) ?? index.get(normalizePath(ref)) ?? null
+  }
+  const filename = ref.endsWith(".md") ? ref : `${ref}.md`
+  return index.get(filename) ?? null
+}
+
 function WikiMarkdownLink({ href, children, ...props }: AnchorHTMLAttributes<HTMLAnchorElement>) {
-  const { onAnchorClickRef, onAnchorHoverRef, onAnchorLeaveRef, isResolvedWikilinkRef } = useContext(WikiReaderRenderContext)
+  const { wikiRoot, wikiSlugIndex, onAnchorClickRef, onAnchorHoverRef, onAnchorLeaveRef } = useContext(WikiReaderRenderContext)
   /* v8 ignore next -- ReactMarkdown supplies link href values as strings. */
   const h = typeof href === "string" ? href.trim() : ""
   const isWikilink = h.startsWith("#")
   const safeExternal = !isWikilink && isSafeExternalUrl(h)
-  const resolved = !isWikilink || isResolvedWikilinkRef.current(h)
+  const resolved = !isWikilink || !wikiRoot || Boolean(resolveWikiSlugFromIndex(wikiSlugIndex, decodeWikilinkHref(h), wikiRoot))
   const labelText = typeof children === "string" ? children : Array.isArray(children) ? children.join("") : ""
   return (
     <a
@@ -242,9 +313,11 @@ function decodeWikilinkHref(href: string): string {
   }
 }
 
-function useWikiReaderHoverPreview(wikiRoot: string | null) {
+function useWikiReaderHoverPreview(
+  wikiRoot: string | null,
+  wikiSlugIndex: ReadonlyMap<string, string>,
+) {
   const project = useWikiStore((s) => s.project)
-  const fileTree = useWikiStore((s) => s.fileTree)
   const dataVersion = useWikiStore((s) => s?.dataVersion ?? 0)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const setFileTree = useWikiStore((s) => s?.setFileTree)
@@ -272,6 +345,12 @@ function useWikiReaderHoverPreview(wikiRoot: string | null) {
     }
   }, [clearTimers])
 
+  const dismiss = useCallback(() => {
+    reqSeqRef.current += 1
+    clearTimers()
+    setHoverState(null)
+  }, [clearTimers])
+
   const scheduleHide = useCallback(() => {
     if (showTimerRef.current) {
       clearTimeout(showTimerRef.current)
@@ -293,7 +372,7 @@ function useWikiReaderHoverPreview(wikiRoot: string | null) {
     clearTimers()
     const slug = decodeWikilinkHref(href)
     const rect = e.currentTarget.getBoundingClientRect()
-    const resolvedPath = resolveRelatedSlug(fileTree, slug, wikiRoot)
+    const resolvedPath = resolveWikiSlugFromIndex(wikiSlugIndex, slug, wikiRoot)
     const left = rect.left
     const top = Math.min(rect.bottom + 8, (typeof window !== "undefined" ? window.innerHeight : 800) - 180)
     showTimerRef.current = setTimeout(() => {
@@ -313,7 +392,7 @@ function useWikiReaderHoverPreview(wikiRoot: string | null) {
         setHoverState((prev) => (prev && prev.resolvedPath === resolvedPath ? { ...prev, loading: false, preview } : prev))
       })
     }, 220)
-  }, [clearTimers, dataVersion, fileTree, wikiRoot])
+  }, [clearTimers, dataVersion, wikiRoot, wikiSlugIndex])
 
   const handleCreateMissing = useCallback(async (slug: string, label: string) => {
     if (!wikiRoot) return
@@ -347,13 +426,64 @@ function useWikiReaderHoverPreview(wikiRoot: string | null) {
 
   return {
     hoverState,
-    setHoverState,
+    dismiss,
     triggerHover,
     scheduleHide,
     keepOpen,
     handleCreateMissing,
+    setSelectedFile,
   }
 }
+
+interface WikiReaderHoverLayerProps {
+  readonly wikiRoot: string | null
+  readonly wikiSlugIndex: ReadonlyMap<string, string>
+  readonly controllerRef: RefObject<WikiReaderHoverController | null>
+}
+
+/**
+ * 隔离悬浮预览状态与卡片渲染，确保鼠标划过双链时仅局部更新浮层而不触发
+ * WikiReader 与 ReactMarkdown 整篇正文重渲染。
+ */
+const WikiReaderHoverLayer = memo(function WikiReaderHoverLayer({
+  wikiRoot,
+  wikiSlugIndex,
+  controllerRef,
+}: WikiReaderHoverLayerProps) {
+  const {
+    hoverState,
+    dismiss,
+    triggerHover,
+    scheduleHide,
+    keepOpen,
+    handleCreateMissing,
+    setSelectedFile,
+  } = useWikiReaderHoverPreview(wikiRoot, wikiSlugIndex)
+
+  useImperativeHandle(
+    controllerRef,
+    () => ({
+      triggerHover,
+      scheduleHide,
+      dismiss,
+    }),
+    [dismiss, scheduleHide, triggerHover],
+  )
+
+  if (!hoverState) return null
+  return (
+    <WikilinkHoverCard
+      state={hoverState}
+      onMouseEnter={keepOpen}
+      onMouseLeave={scheduleHide}
+      onNavigate={(targetPath) => {
+        dismiss()
+        setSelectedFile(targetPath)
+      }}
+      onCreateMissing={(slug, label) => void handleCreateMissing(slug, label)}
+    />
+  )
+})
 
 export const WikiReader = memo(function WikiReader({ body }: WikiReaderProps) {
   const project = useWikiStore((s) => s.project)
@@ -370,7 +500,11 @@ export const WikiReader = memo(function WikiReader({ body }: WikiReaderProps) {
   }, [body])
   const projectPath = project ? normalizePath(project.path) : null
   const wikiRoot = projectPath ? `${projectPath}/wiki` : null
-  const hover = useWikiReaderHoverPreview(wikiRoot)
+  const wikiSlugIndex = useMemo(
+    () => buildWikiSlugIndex(fileTree, wikiRoot),
+    [fileTree, wikiRoot],
+  )
+  const hoverControllerRef = useRef<WikiReaderHoverController | null>(null)
 
   const onAnchorClickRef = useRef<AnchorClickHandler>(() => {})
   onAnchorClickRef.current = (e, href) => {
@@ -379,29 +513,31 @@ export const WikiReader = memo(function WikiReader({ body }: WikiReaderProps) {
     e.preventDefault()
     if (!wikiRoot) return
     const slug = decodeWikilinkHref(href)
-    const path = resolveRelatedSlug(fileTree, slug, wikiRoot)
+    const path = resolveWikiSlugFromIndex(wikiSlugIndex, slug, wikiRoot)
     if (path) {
-      hover.setHoverState(null)
+      hoverControllerRef.current?.dismiss()
       setSelectedFile(path)
     }
   }
 
-  const onAnchorHoverRef = useRef<AnchorHoverHandler>(() => {})
-  onAnchorHoverRef.current = hover.triggerHover
+  const onAnchorHoverRef = useRef<AnchorHoverHandler>((e, href, label) => {
+    hoverControllerRef.current?.triggerHover(e, href, label)
+  })
 
-  const onAnchorLeaveRef = useRef<() => void>(() => {})
-  onAnchorLeaveRef.current = hover.scheduleHide
-
-  const isResolvedWikilinkRef = useRef<AnchorResolver>(() => true)
-  isResolvedWikilinkRef.current = (href: string) => {
-    if (!wikiRoot) return true
-    const slug = decodeWikilinkHref(href)
-    return Boolean(resolveRelatedSlug(fileTree, slug, wikiRoot))
-  }
+  const onAnchorLeaveRef = useRef<() => void>(() => {
+    hoverControllerRef.current?.scheduleHide()
+  })
 
   const renderContextValue = useMemo<WikiReaderRenderContextValue>(
-    () => ({ projectPath, onAnchorClickRef, onAnchorHoverRef, onAnchorLeaveRef, isResolvedWikilinkRef }),
-    [projectPath],
+    () => ({
+      projectPath,
+      wikiRoot,
+      wikiSlugIndex,
+      onAnchorClickRef,
+      onAnchorHoverRef,
+      onAnchorLeaveRef,
+    }),
+    [projectPath, wikiRoot, wikiSlugIndex],
   )
 
   return (
@@ -420,18 +556,11 @@ export const WikiReader = memo(function WikiReader({ body }: WikiReaderProps) {
           {transformed}
         </ReactMarkdown>
       </div>
-      {hover.hoverState ? (
-        <WikilinkHoverCard
-          state={hover.hoverState}
-          onMouseEnter={hover.keepOpen}
-          onMouseLeave={hover.scheduleHide}
-          onNavigate={(targetPath) => {
-            hover.setHoverState(null)
-            setSelectedFile(targetPath)
-          }}
-          onCreateMissing={(slug, label) => void hover.handleCreateMissing(slug, label)}
-        />
-      ) : null}
+      <WikiReaderHoverLayer
+        wikiRoot={wikiRoot}
+        wikiSlugIndex={wikiSlugIndex}
+        controllerRef={hoverControllerRef}
+      />
     </WikiReaderRenderContext.Provider>
   )
 })

@@ -209,8 +209,9 @@ export async function runProjectDoctor(
   const statusPromise: Promise<boolean> =
     typeof extras.statusJsonExists === "boolean"
       ? Promise.resolve(extras.statusJsonExists)
-      : readFile(`${pp}/.novel/status.json`)
-          .then(() => true)
+      : Promise.resolve()
+          .then(() => readFile(`${pp}/.novel/status.json`))
+          .then((content) => typeof content === "string")
           .catch((err) => {
             if (!isFileNotFoundError(err)) {
               logger.warn("Doctor", "read status.json failed", { error: toErrorMessage(err) })
@@ -221,8 +222,9 @@ export async function runProjectDoctor(
   const backupsPromise: Promise<boolean> =
     typeof extras.backupsPresent === "boolean"
       ? Promise.resolve(extras.backupsPresent)
-      : listDirectory(`${pp}/.niko-buddy/chapter-backups`)
-          .then((tree) => tree.some((n) => !n.is_dir))
+      : Promise.resolve()
+          .then(() => listDirectory(`${pp}/.niko-buddy/chapter-backups`))
+          .then((tree) => Array.isArray(tree) && tree.some((n) => !n.is_dir))
           .catch((err) => {
             if (!isFileNotFoundError(err)) {
               logger.warn("Doctor", "list chapter-backups failed", { error: toErrorMessage(err) })

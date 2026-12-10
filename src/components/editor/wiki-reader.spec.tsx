@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup } from "@testing-library/react"
+import { act, cleanup } from "@testing-library/react"
 import {
   fireEvent,
   render,
@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => {
     fileTree: unknown[]
     setSelectedFile: (path: string | null) => void
     selectedFile: string | null
+    dataVersion: number
   } = {
     project: null,
     fileTree: [],
@@ -22,11 +23,41 @@ const mocks = vi.hoisted(() => {
       state.selectedFile = path
     }),
     selectedFile: null as string | null,
+    dataVersion: 0,
   }
   return {
     state,
+    reactMarkdownRenderCount: 0,
+    loadPageHoverPreview: vi.fn(async () => ({
+      title: "目标页面",
+      type: "entity",
+      tags: ["人物"],
+      summary: "这是预加载的词条摘要。",
+      path: "/p/wiki/目标页面.md",
+    })),
     resolveMarkdownImageSrc: vi.fn((src: string) => `resolved:${src}`),
     openExternalUrl: vi.fn(async () => {}),
+  }
+})
+
+vi.mock("react-markdown", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react-markdown")>()
+  const RealReactMarkdown = actual.default
+  const CountingReactMarkdown = (props: Parameters<typeof RealReactMarkdown>[0]) => {
+    mocks.reactMarkdownRenderCount += 1
+    return RealReactMarkdown(props)
+  }
+  return {
+    ...actual,
+    default: CountingReactMarkdown,
+  }
+})
+
+vi.mock("@/lib/wikilink-index", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/wikilink-index")>()
+  return {
+    ...actual,
+    loadPageHoverPreview: mocks.loadPageHoverPreview,
   }
 })
 
@@ -101,9 +132,11 @@ describe("WikiReader", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     setupDomGlobals()
+    mocks.reactMarkdownRenderCount = 0
     mocks.state.project = null
     mocks.state.fileTree = []
     mocks.state.selectedFile = null
+    mocks.state.dataVersion = 0
     mocks.resolveMarkdownImageSrc.mockImplementation((src: string) => `resolved:${src}`)
   })
 
@@ -235,5 +268,100 @@ describe("WikiReader", () => {
     const inline = screen.getByText("x")
     expect(inline.className).toContain("rounded")
     expect(inline.getAttribute("dir")).toBe("ltr")
+  })
+
+  it("REV-020: 预索引 O(1) 支持裸 slug/.md/相对路径并排除 raw/sources 同名文件", () => {
+    mocks.state.project = { id: "p1", name: "Book", path: "/p" }
+    mocks.state.fileTree = [
+      {
+        is_dir: true,
+        name: "raw",
+        path: "/p/raw",
+        children: [
+          {
+            is_dir: false,
+            name: "仅来源.md",
+            path: "/p/raw/sources/仅来源.md",
+          },
+        ],
+      },
+      {
+        is_dir: true,
+        name: "wiki",
+        path: "/p/wiki",
+        children: [
+          {
+            is_dir: true,
+            name: "entities",
+            path: "/p/wiki/entities",
+            children: [
+              {
+                is_dir: false,
+                name: "林砚.md",
+                path: "/p/wiki/entities/林砚.md",
+              },
+            ],
+          },
+        ],
+      },
+    ]
+
+    render(
+      <WikiReader body="[[林砚]] [[林砚.md|林砚全名]] [[wiki/entities/林砚.md|路径链接]] [[仅来源]]" />,
+    )
+
+    const bare = screen.getByText("林砚").closest("a") as HTMLAnchorElement
+    const withExt = screen.getByText("林砚全名").closest("a") as HTMLAnchorElement
+    const relPath = screen.getByText("路径链接").closest("a") as HTMLAnchorElement
+    const rawOnly = screen.getByText("仅来源").closest("a") as HTMLAnchorElement
+
+    expect(bare.getAttribute("data-wikilink-resolved")).toBe("true")
+    expect(withExt.getAttribute("data-wikilink-resolved")).toBe("true")
+    expect(relPath.getAttribute("data-wikilink-resolved")).toBe("true")
+    expect(rawOnly.getAttribute("data-wikilink-resolved")).toBe("false")
+
+    fireEvent.click(relPath)
+    expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("/p/wiki/entities/林砚.md")
+    fireEvent.click(rawOnly)
+    expect(mocks.state.setSelectedFile).toHaveBeenCalledTimes(1)
+  })
+
+  it("REV-020: 悬浮双链弹出并隐藏预览卡片时，绝不重渲染 ReactMarkdown", async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.state.project = { id: "p1", name: "Book", path: "/p" }
+      mocks.state.fileTree = [
+        {
+          is_dir: false,
+          name: "目标页面.md",
+          path: "/p/wiki/目标页面.md",
+        },
+      ]
+
+      render(<WikiReader body="[[目标页面]]" />)
+      const rendersAfterMount = mocks.reactMarkdownRenderCount
+      expect(rendersAfterMount).toBe(1)
+
+      const link = screen.getByText("目标页面").closest("a") as HTMLAnchorElement
+      fireEvent.mouseEnter(link)
+      await act(async () => {
+        vi.advanceTimersByTime(220)
+        await Promise.resolve()
+      })
+
+      expect(screen.getByTestId("wikilink-hover-card")).toBeInTheDocument()
+      expect(screen.getByText("这是预加载的词条摘要。")).toBeInTheDocument()
+      expect(mocks.reactMarkdownRenderCount).toBe(rendersAfterMount)
+
+      fireEvent.mouseLeave(link)
+      await act(async () => {
+        vi.advanceTimersByTime(180)
+      })
+
+      expect(screen.queryByTestId("wikilink-hover-card")).toBeNull()
+      expect(mocks.reactMarkdownRenderCount).toBe(rendersAfterMount)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

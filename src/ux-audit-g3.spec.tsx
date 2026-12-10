@@ -16,8 +16,8 @@ const novelMocks = vi.hoisted(() => ({
   rejectGate: vi.fn(),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/kernel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/kernel")>()
   return {
     ...actual,
     confirmGate: novelMocks.confirmGate,
