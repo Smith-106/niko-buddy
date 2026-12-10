@@ -17,25 +17,42 @@
  * @license MIT © Niko Buddy
  */
 
-import { useEffect, useState } from "react"
-import { CheckCircle2, AlertTriangle, Database, Loader2, Lock } from "lucide-react"
+import { useCallback, useEffect, useMemo, useState } from "react"
+import { CheckCircle2, AlertTriangle, ChevronDown, Database, Loader2, Lock, RefreshCw } from "lucide-react"
+import { toast } from "@/lib/toast"
 import { readFile } from "@/commands/fs"
 
 import { AssetExtractionGapPanel } from "./asset-extraction-gap-panel"
 import { AssetLinkagePanel } from "./asset-linkage-panel"
-import { LIBRARY_IDS, loadAllAssetLibrarySnapshots, chapterDraftPath, loadCharacterStates, loadNovelSessionStatus, listBindableNovelCharacters, migrateRelationshipLibrary } from "@/lib/novel"
+import {
+  LIBRARY_IDS,
+  auditAssetLinkage,
+  chapterDraftPath,
+  detectAssetExtractionGaps,
+  listBindableNovelCharacters,
+  loadAllAssetLibrarySnapshots,
+  loadCharacterStates,
+  loadNovelSessionStatus,
+  migrateRelationshipLibrary,
+} from "@/lib/novel"
 import type { CharacterState } from "@/lib/novel/character"
-import type { AssetLibrarySnapshot, AssetLibraryStoreDeps, LibraryId } from "@/lib/novel/skills"
+import type {
+  AssetLibrarySnapshot,
+  AssetLibraryStoreDeps,
+  AssetLinkageAuditInput,
+  ExtractionGapInput,
+  LibraryId,
+} from "@/lib/novel/skills"
 import { logger, toErrorMessage } from "@/lib/utils"
 
-/** 库中文名（与 asset-library 的 LIBRARY_IDS 一一对应）。 */
-const LIBRARY_LABEL: Record<LibraryId, string> = {
-  genre_base: "题材基线库",
-  pacing_pattern: "节奏模式库",
-  title_seed: "书名种子库",
-  world_sample: "世界样本库",
-  character_archetype: "人物原型库",
-  relationship_edge: "角色关系库",
+/** 库中文名与一句话说明（与 asset-library 的 LIBRARY_IDS 一一对应）。 */
+const LIBRARY_META: Record<LibraryId, { label: string; desc: string }> = {
+  genre_base: { label: "题材基线库", desc: "题材流派的核心预期、爽点与禁忌基线" },
+  pacing_pattern: { label: "节奏模式库", desc: "起承转合与章末钩子的节拍范式" },
+  title_seed: { label: "书名种子库", desc: "候选书名与高频吸睛意象组合" },
+  world_sample: { label: "世界样本库", desc: "可迁移的世界观硬规则与势力样本" },
+  character_archetype: { label: "人物原型库", desc: "核心角色定位、反差与成长弧原型" },
+  relationship_edge: { label: "角色关系库", desc: "角色状态派生的只读关系边快照" },
 }
 
 const MIGRATE_STATUS_LABEL = {
@@ -44,6 +61,150 @@ const MIGRATE_STATUS_LABEL = {
   conflict: "内容冲突",
   empty: "没有可迁移的关系",
 } as const
+
+interface AssetLibraryCardGridProps {
+  readonly rows: readonly AssetLibrarySnapshot[]
+}
+
+function AssetLibraryCardGrid({ rows }: AssetLibraryCardGridProps) {
+  return (
+    <ul className="grid grid-cols-1 gap-3 md:grid-cols-2" data-testid="asset-library-grid">
+      {LIBRARY_IDS.map((libraryId) => {
+        const row = rows.find((item) => item.libraryId === libraryId)
+        const present = row?.present ?? false
+        const conserved = row?.conserved ?? false
+        const violationList = row?.health?.violations ?? []
+        const error = row?.error
+        const meta = LIBRARY_META[libraryId]
+        return (
+          <li
+            key={libraryId}
+            data-testid={`asset-library-row-${libraryId}`}
+            className="soft-card flex flex-col gap-2 p-3.5"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                  {meta.label}
+                  <span className="sr-only">{libraryId}</span>
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground">{meta.desc}</p>
+              </div>
+              <span className="inline-flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                <Lock className="h-3 w-3" aria-hidden="true" />
+                只读
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {present ? (
+                <span
+                  data-testid={`asset-library-count-${libraryId}`}
+                  className="rounded-full bg-primary/10 px-2 py-0.5 font-medium text-primary"
+                >
+                  {row?.entryCount ?? 0} 条
+                </span>
+              ) : (
+                <span
+                  data-testid={`asset-library-empty-${libraryId}`}
+                  className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground"
+                >
+                  未生成
+                </span>
+              )}
+              {present && conserved ? (
+                <span
+                  data-testid={`asset-library-conserved-${libraryId}`}
+                  className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-success-foreground"
+                >
+                  <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                  守恒校验通过
+                </span>
+              ) : null}
+              {present && !conserved ? (
+                <span
+                  data-testid={`asset-library-drift-${libraryId}`}
+                  className="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5 text-destructive"
+                >
+                  <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                  守恒失配
+                </span>
+              ) : null}
+            </div>
+
+            {error ? (
+              <p
+                role="alert"
+                data-testid={`asset-library-error-${libraryId}`}
+                className="rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-xs text-destructive"
+              >
+                读取失败：{error}
+              </p>
+            ) : null}
+            {violationList.length > 0 ? (
+              <ul
+                data-testid={`asset-library-violations-${libraryId}`}
+                className="list-disc space-y-0.5 pl-5 text-xs text-warning-foreground"
+              >
+                {violationList.map((violation) => (
+                  <li key={violation}>{violation}</li>
+                ))}
+              </ul>
+            ) : null}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+interface AssetDiagnosticsAccordionProps {
+  readonly linkageInput: AssetLinkageAuditInput
+  readonly extractionInput: ExtractionGapInput
+}
+
+function AssetDiagnosticsAccordion({ linkageInput, extractionInput }: AssetDiagnosticsAccordionProps) {
+  const linkageResult = useMemo(() => auditAssetLinkage(linkageInput), [linkageInput])
+  const extractionProjection = useMemo(() => detectAssetExtractionGaps(extractionInput), [extractionInput])
+  const issueCount = linkageResult.conflicts.length + extractionProjection.gaps.length
+  const [open, setOpen] = useState(issueCount > 0)
+
+  useEffect(() => {
+    if (issueCount > 0) setOpen(true)
+  }, [issueCount])
+
+  return (
+    <details
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+      data-testid="asset-library-diagnostics"
+      className="soft-card overflow-hidden"
+    >
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/40">
+        <span className="flex items-center gap-2">
+          <span>联动一致性与提取缺口诊断（只读）</span>
+          {issueCount > 0 ? (
+            <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] text-warning-foreground">
+              发现 {issueCount} 项待关注
+            </span>
+          ) : (
+            <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-normal text-muted-foreground">
+              暂无待处理异常
+            </span>
+          )}
+        </span>
+        <ChevronDown
+          className={`h-4 w-4 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`}
+          aria-hidden="true"
+        />
+      </summary>
+      <div className="space-y-3 border-t border-border/60 p-3.5">
+        <AssetLinkagePanel result={linkageResult} />
+        <AssetExtractionGapPanel projection={extractionProjection} />
+      </div>
+    </details>
+  )
+}
 
 export interface AssetLibraryViewProps {
   readonly projectPath: string
@@ -61,27 +222,36 @@ export interface AssetLibraryViewProps {
 export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelationships }: AssetLibraryViewProps) {
   const [loaded, setLoaded] = useState<readonly AssetLibrarySnapshot[] | null>(snapshots ?? null)
   const [loading, setLoading] = useState(snapshots === undefined)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reloadTick, setReloadTick] = useState(0)
 
   useEffect(() => {
     if (snapshots !== undefined) {
       setLoaded(snapshots)
+      setLoadError(null)
       setLoading(false)
       return
     }
     if (!projectPath) {
       setLoaded([])
+      setLoadError(null)
       setLoading(false)
       return
     }
     let cancelled = false
     setLoading(true)
+    setLoadError(null)
     void (async () => {
       try {
         const result = await loadAllAssetLibrarySnapshots(projectPath, deps)
         if (!cancelled) setLoaded(result)
       } catch (err) {
-        // 装载失败：不臆造条目，落诚实空态（各库显示「未生成/不可读」）。
-        logger.warn("AssetLibraryView", "loadAllAssetLibrarySnapshots failed", { error: toErrorMessage(err) }); if (!cancelled) setLoaded([])
+        const message = toErrorMessage(err)
+        logger.warn("AssetLibraryView", "loadAllAssetLibrarySnapshots failed", { error: message })
+        if (!cancelled) {
+          setLoaded([])
+          setLoadError(message)
+        }
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -89,13 +259,12 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
     return () => {
       cancelled = true
     }
-  }, [projectPath, snapshots, deps])
+  }, [projectPath, snapshots, deps, reloadTick])
 
-  // 角色状态（联动比对左侧真源）：未装载前保持 null，让审计报 N/A 而不是判漂移。
+  // 角色状态（联动比对左侧真源）：未装载前保持 null，让审计报不适用而不是判漂移。
   const [characters, setCharacters] = useState<readonly CharacterState[] | null>(null)
   useEffect(() => {
     if (!projectPath) {
-      // 无项目 ≠ 已确认零角色：保持 null（面板走 N/A，不给绿态）。
       setCharacters(null)
       return
     }
@@ -105,7 +274,8 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
         if (!cancelled) setCharacters(store?.characters ?? [])
       })
       .catch((err) => {
-        logger.warn("AssetLibraryView", "loadCharacterStates failed", { error: toErrorMessage(err) }); if (!cancelled) setCharacters(null)
+        logger.warn("AssetLibraryView", "loadCharacterStates failed", { error: toErrorMessage(err) })
+        if (!cancelled) setCharacters(null)
       })
     return () => {
       cancelled = true
@@ -113,7 +283,6 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
   }, [projectPath])
 
   // 提取缺口（续写/拆书）：需要当前章正文 + wiki 人物实体名。
-  // 两者都单列「是否已装载」，读失败保持 false → 面板整段 N/A，不当作「没有缺口」。
   const [extraction, setExtraction] = useState<{
     chapterNumber: number | null
     chapterText: string
@@ -127,14 +296,23 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
     }
     let cancelled = false
     void (async () => {
-      const status = await loadNovelSessionStatus(projectPath).catch((err) => { logger.warn("AssetLibraryView", "loadNovelSessionStatus failed", { error: toErrorMessage(err) }); return null })
+      const status = await loadNovelSessionStatus(projectPath).catch((err) => {
+        logger.warn("AssetLibraryView", "loadNovelSessionStatus failed", { error: toErrorMessage(err) })
+        return null
+      })
       const raw = status?.current_task?.chapter_number
       const chapterNumber = typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : null
       const chapterText =
         chapterNumber === null
           ? ""
-          : await readFile(chapterDraftPath(projectPath, chapterNumber)).catch((err) => { logger.warn("AssetLibraryView", "read chapter draft failed", { chapterNumber, error: toErrorMessage(err) }); return "" })
-      const wikiCharacterNames = await listBindableNovelCharacters(projectPath).catch((err) => { logger.warn("AssetLibraryView", "listBindableNovelCharacters failed", { error: toErrorMessage(err) }); return null })
+          : await readFile(chapterDraftPath(projectPath, chapterNumber)).catch((err) => {
+              logger.warn("AssetLibraryView", "read chapter draft failed", { chapterNumber, error: toErrorMessage(err) })
+              return ""
+            })
+      const wikiCharacterNames = await listBindableNovelCharacters(projectPath).catch((err) => {
+        logger.warn("AssetLibraryView", "listBindableNovelCharacters failed", { error: toErrorMessage(err) })
+        return null
+      })
       if (cancelled) return
       setExtraction({
         chapterNumber,
@@ -152,21 +330,28 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
     status: "written" | "noop" | "conflict" | "empty"
     entryCount: number
   } | null>(null)
+  const [migrateError, setMigrateError] = useState<string | null>(null)
   const [migrating, setMigrating] = useState(false)
 
-  const runMigrate = () => {
+  const runMigrate = useCallback(() => {
     setMigrating(true)
+    setMigrateError(null)
     void (migrateRelationships ?? ((path: string) => migrateRelationshipLibrary(path)))(projectPath)
       .then((result) => {
         setMigrateState(result)
-        // 写成功后重新装载：否则状态行说 written，行内仍停在「未生成」
         if (result.status === "written") {
           void loadAllAssetLibrarySnapshots(projectPath, deps).then((next) => setLoaded(next))
         }
       })
-      .catch((err) => { logger.warn("AssetLibraryView", "migrateRelationshipLibrary failed", { error: toErrorMessage(err) }); setMigrateState(null) })
+      .catch((err) => {
+        const message = toErrorMessage(err)
+        logger.warn("AssetLibraryView", "migrateRelationshipLibrary failed", { error: message })
+        setMigrateState(null)
+        setMigrateError(message)
+        toast.error(`角色关系迁移失败：${message}`)
+      })
       .finally(() => setMigrating(false))
-  }
+  }, [deps, migrateRelationships, projectPath])
 
   const rows = loaded ?? []
   const generated = rows.filter((row) => row.present)
@@ -178,54 +363,101 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
       : null
 
   return (
-    <section data-testid="asset-library-view" className="flex flex-col gap-3 p-4">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-lg font-semibold text-foreground">
-          <Database className="h-4 w-4" />
-          资产库（全部库 · 生成器产物 · 只读）
-        </h2>
-        <span data-testid="asset-library-summary" className="text-xs text-muted-foreground">
-          已生成 {generated.length}/{LIBRARY_IDS.length} · 违规 {violations}
-        </span>
-      </div>
-      <p className="text-sm font-medium text-foreground">先看哪些库还没生成。只有迁移角色关系会写盘。</p>
-      <p className="text-xs text-muted-foreground">
-        产物来自生成器，写入须过守恒校验（手工篡改会被检出并标红）。本页不提供手改入口；唯一的写操作是下方的迁移按钮（点击才写，且必须过守恒校验）。
-        <span className="sr-only">.novel/asset-library</span>
-      </p>
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          data-testid="asset-library-migrate-relationships"
-          onClick={runMigrate}
-          disabled={migrating}
-          className="rounded border border-border px-2 py-1 text-xs"
-        >
-          {migrating ? "迁移中…" : "迁移角色关系"}
-          <span className="sr-only">relationship_edge</span>
-        </button>
-        {migrateState ? (
-          <span data-testid="asset-library-migrate-status" className="text-xs text-muted-foreground">
-            {`迁移结果：${MIGRATE_STATUS_LABEL[migrateState.status]}（${migrateState.entryCount} 条边）`}
-            <span className="sr-only">{migrateState.status}</span>
-            {migrateState.status === "conflict" ? " · 已存在不同内容，未覆盖" : ""}
+    <section data-testid="asset-library-view" className="mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 sm:p-5">
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border/60 pb-3">
+        <div className="space-y-1">
+          <h1 className="flex items-center gap-2 text-lg font-semibold text-foreground">
+            <Database className="h-4 w-4 text-primary" aria-hidden="true" />
+            资产库（只读产物总览）
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            优先查看下方 6 类资产库的生成状态与守恒校验结果；本页仅在手动点击「迁移角色关系」时写盘。
+            <span className="sr-only">.novel/asset-library</span>
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            data-testid="asset-library-summary"
+            className="rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground"
+          >
+            已生成 {generated.length}/{LIBRARY_IDS.length} · 违规 {violations}
           </span>
-        ) : null}
-      </div>
-      {/* 联动一致性：只读比对「角色状态 ↔ 关系产物」，不自动修复。
-          快照事实面在本页不加载 → 由审计自己报 N/A，不假装「已检查」。 */}
-      <AssetLinkagePanel
-        input={{
+          <button
+            type="button"
+            data-testid="asset-library-migrate-relationships"
+            onClick={runMigrate}
+            disabled={migrating}
+            aria-busy={migrating}
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+          >
+            {migrating ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
+            {migrating ? "迁移中…" : "迁移角色关系"}
+            <span className="sr-only">relationship_edge</span>
+          </button>
+        </div>
+      </header>
+
+      {migrateState ? (
+        <div
+          role="status"
+          data-testid="asset-library-migrate-status"
+          className="rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+        >
+          {`迁移结果：${MIGRATE_STATUS_LABEL[migrateState.status]}（${migrateState.entryCount} 条边）`}
+          <span className="sr-only">{migrateState.status}</span>
+          {migrateState.status === "conflict" ? " · 已存在不同内容，未覆盖" : ""}
+        </div>
+      ) : null}
+
+      {migrateError ? (
+        <div
+          role="alert"
+          data-testid="asset-library-migrate-error"
+          className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>迁移角色关系失败：{migrateError}</span>
+        </div>
+      ) : null}
+
+      {loadError ? (
+        <div
+          role="alert"
+          data-testid="asset-library-load-error"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+        >
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>资产库快照读取失败：{loadError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setReloadTick((n) => n + 1)}
+            className="inline-flex items-center gap-1 rounded border border-destructive/40 px-2 py-0.5 text-[11px] font-medium hover:bg-destructive/15"
+          >
+            <RefreshCw className="h-3 w-3" aria-hidden="true" />
+            重新加载
+          </button>
+        </div>
+      ) : null}
+
+      {loading ? (
+        <p data-testid="asset-library-loading" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          正在读取资产库…
+        </p>
+      ) : (
+        <AssetLibraryCardGrid rows={rows} />
+      )}
+
+      <AssetDiagnosticsAccordion
+        linkageInput={{
           characters: characters ?? [],
           charactersLoaded: characters !== null,
           relationshipArtifact: relationshipArtifactDigest,
-          // 本页不装载快照：不传该字段 = 「未检查」；传 [] 会被当成「已装载且零条关系变更」。
           snapshotRelationLines: undefined,
         }}
-      />
-      {/* 提取缺口：正文出现但资产没接的人物/关系 → 只列清单 + 草稿建议，不写盘。 */}
-      <AssetExtractionGapPanel
-        input={{
+        extractionInput={{
           chapterNumber: extraction.chapterNumber,
           chapterText: extraction.chapterText,
           characters: characters ?? [],
@@ -234,91 +466,6 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
           wikiLoaded: extraction.wikiLoaded,
         }}
       />
-      {loading ? (
-        <p data-testid="asset-library-loading" className="flex items-center gap-1 text-xs text-muted-foreground">
-          <Loader2 className="h-3 w-3 animate-spin" />
-          正在读取资产库…
-        </p>
-      ) : (
-        <ul className="flex flex-col gap-2">
-          {LIBRARY_IDS.map((libraryId, index) => {
-            const row = rows.find((item) => item.libraryId === libraryId)
-            const present = row?.present ?? false
-            const conserved = row?.conserved ?? false
-            const violationList = row?.health?.violations ?? []
-            const error = row?.error
-            void index
-            return (
-              <li
-                key={libraryId}
-                data-testid={`asset-library-row-${libraryId}`}
-                className="rounded-md border border-border bg-background px-3 py-2"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-                    {LIBRARY_LABEL[libraryId]}
-                    <span className="sr-only">{libraryId}</span>
-                  </span>
-                  <span className="flex items-center gap-2 text-xs">
-                    {present ? (
-                      <span
-                        data-testid={`asset-library-count-${libraryId}`}
-                        className="rounded bg-muted px-1.5 py-0.5 text-muted-foreground"
-                      >
-                        {row?.entryCount ?? 0} 条
-                      </span>
-                    ) : (
-                      <span
-                        data-testid={`asset-library-empty-${libraryId}`}
-                        className="rounded bg-muted px-1.5 py-0.5 text-muted-foreground"
-                      >
-                        未生成
-                      </span>
-                    )}
-                    {present && conserved ? (
-                      <span
-                        data-testid={`asset-library-conserved-${libraryId}`}
-                        className="flex items-center gap-1 rounded bg-success/10 px-1.5 py-0.5 text-success-foreground"
-                      >
-                        <CheckCircle2 className="h-3 w-3" />
-                        守恒校验通过
-                      </span>
-                    ) : null}
-                    {present && !conserved ? (
-                      <span
-                        data-testid={`asset-library-drift-${libraryId}`}
-                        className="flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-destructive"
-                      >
-                        <AlertTriangle className="h-3 w-3" />
-                        守恒失配
-                      </span>
-                    ) : null}
-                    <span className="flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
-                      <Lock className="h-3 w-3" />
-                      只读
-                    </span>
-                  </span>
-                </div>
-                {error ? (
-                  <p data-testid={`asset-library-error-${libraryId}`} className="mt-1 text-xs text-destructive">
-                    读取失败：{error}
-                  </p>
-                ) : null}
-                {violationList.length > 0 ? (
-                  <ul
-                    data-testid={`asset-library-violations-${libraryId}`}
-                    className="mt-1 list-disc pl-5 text-xs text-warning-foreground"
-                  >
-                    {violationList.map((violation) => (
-                      <li key={violation}>{violation}</li>
-                    ))}
-                  </ul>
-                ) : null}
-              </li>
-            )
-          })}
-        </ul>
-      )}
     </section>
   )
 }

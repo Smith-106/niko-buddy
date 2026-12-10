@@ -5,14 +5,17 @@ import type { Dispatch, RefObject, SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import {
   AlertTriangle,
+  Bot,
   Check,
   Copy,
   Database,
   FilePlus2,
   Loader2,
+  PlugZap,
   RefreshCw,
   Send,
   ShieldCheck,
+  SlidersHorizontal,
   Square,
   Terminal,
   Wrench,
@@ -587,8 +590,70 @@ export function AcpTranscriptMessageItem({
   )
 }
 
+interface AcpDisconnectedOnboardingCardProps {
+  busy: boolean
+  canConnect: boolean
+  onConnectAndStart: () => void
+  onToggleOpsExpanded: () => void
+  prompting: boolean
+  t: TFunction
+  workspacePath: string
+}
+
+/** 渲染未连接状态下的简洁渐进引导卡，聚焦主连接 CTA。 */
+export function AcpDisconnectedOnboardingCard({
+  busy,
+  canConnect,
+  onConnectAndStart,
+  onToggleOpsExpanded,
+  prompting,
+  t,
+  workspacePath,
+}: AcpDisconnectedOnboardingCardProps) {
+  const hasWorkspace = Boolean(workspacePath.trim())
+  return (
+    <div
+      data-testid="acp-onboarding-card"
+      className="soft-card mx-auto my-auto flex max-w-lg flex-col items-center gap-4 p-6 text-center"
+    >
+      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
+        <Bot className="h-5 w-5" aria-hidden="true" />
+      </div>
+      <div className="space-y-1.5">
+        <h2 className="text-sm font-semibold text-foreground">{t("antigravityAcp.onboarding.title")}</h2>
+        <p className="text-xs leading-relaxed text-muted-foreground">{t("antigravityAcp.onboarding.desc")}</p>
+      </div>
+      <div className="flex flex-wrap justify-center gap-2 text-[11px] text-muted-foreground">
+        <span className="rounded-full bg-muted/60 px-2.5 py-1">{t("antigravityAcp.onboarding.step1")}</span>
+        <span className="rounded-full bg-muted/60 px-2.5 py-1">{t("antigravityAcp.onboarding.step2")}</span>
+        <span className="rounded-full bg-muted/60 px-2.5 py-1">{t("antigravityAcp.onboarding.step3")}</span>
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+        <Button
+          type="button"
+          size="sm"
+          disabled={!canConnect || prompting || !hasWorkspace}
+          onClick={onConnectAndStart}
+          data-testid="acp-onboarding-connect-btn"
+        >
+          {busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <PlugZap className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />}
+          {t("antigravityAcp.connectAndStart")}
+        </Button>
+        <Button type="button" variant="ghost" size="sm" onClick={onToggleOpsExpanded}>
+          <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+          {t("antigravityAcp.statusCapsule.showDetails")}
+        </Button>
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        {hasWorkspace ? t("antigravityAcp.emptyDisconnected") : t("antigravityAcp.onboarding.workspaceHint")}
+      </p>
+    </div>
+  )
+}
+
 interface AcpStderrDiagnosticsDrawerProps {
   clearStderr: () => void
+  hidden?: boolean
   stderrLogs: string[]
   t: TFunction
 }
@@ -596,13 +661,15 @@ interface AcpStderrDiagnosticsDrawerProps {
 /** 渲染可折叠的 stderr 诊断日志抽屉。 */
 export function AcpStderrDiagnosticsDrawer({
   clearStderr,
+  hidden = false,
   stderrLogs,
   t,
 }: AcpStderrDiagnosticsDrawerProps) {
   return (
     <details
       data-testid="acp-stderr-drawer"
-      className="rounded-md border border-border/60 bg-muted/15 px-3 py-1.5 text-xs"
+      hidden={hidden}
+      className={hidden ? "hidden" : "rounded-md border border-border/60 bg-muted/15 px-3 py-1.5 text-xs"}
     >
       <summary className="flex cursor-pointer select-none items-center justify-between gap-2 text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
@@ -650,6 +717,7 @@ interface AcpPromptComposerProps {
   handleCancel: () => Promise<void>
   handleSelectQuickActionPrompt: (prompt: string) => void
   handleSend: () => Promise<void>
+  hidden?: boolean
   pendingDraftCount: number | null
   promptInputRef: RefObject<HTMLTextAreaElement | null>
   prompting: boolean
@@ -672,6 +740,7 @@ export function AcpPromptComposer({
   handleCancel,
   handleSelectQuickActionPrompt,
   handleSend,
+  hidden = false,
   pendingDraftCount,
   promptInputRef,
   prompting,
@@ -682,7 +751,7 @@ export function AcpPromptComposer({
   t,
 }: AcpPromptComposerProps) {
   return (
-    <div className="space-y-2 border-t border-border/60 pt-2">
+    <div hidden={hidden} className={hidden ? "hidden" : "space-y-2 border-t border-border/60 pt-2"}>
       <AntigravityAcpQuickActions
         chapterContext={chapterContext}
         disabled={!activeSessionId || prompting}

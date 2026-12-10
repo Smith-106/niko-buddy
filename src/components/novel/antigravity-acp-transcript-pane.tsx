@@ -19,6 +19,7 @@ import { AntigravityAcpDraftDrawer } from "./antigravity-acp-draft-drawer"
 import type { InferredChapterContext } from "./antigravity-acp-quick-actions"
 import type { SnapshotJsonCandidate } from "./antigravity-acp-snapshot-helpers"
 import {
+  AcpDisconnectedOnboardingCard,
   AcpDraftHandoffStrip,
   AcpPermissionApprovalList,
   AcpPromptComposer,
@@ -36,6 +37,7 @@ export interface AntigravityAcpTranscriptPaneProps {
   authMethods: AcpAuthMethod[]
   authRequired: boolean
   busy: boolean
+  canConnect: boolean
   chapterContext: InferredChapterContext
   clearStderr: () => void
   composerText: string
@@ -60,9 +62,13 @@ export interface AntigravityAcpTranscriptPaneProps {
   handleTranscriptScroll: () => void
   hasRecentDraftWrite: boolean
   inFlight: boolean
+  isCalmDisconnected: boolean
   isProfileLockedSlot: boolean
   jumpToLatest: () => void
   localMcpProfile: McpToolProfile | null
+  onConnectAndStart: () => void
+  onToggleOpsExpanded: () => void
+  opsExpanded: boolean
   openMainControlDrafts: () => void
   openMainControlGateRerun: () => void
   openManualSnapshotIngest: () => void
@@ -100,17 +106,10 @@ export interface AntigravityAcpTranscriptPaneProps {
 export function AntigravityAcpTranscriptPane(props: AntigravityAcpTranscriptPaneProps) {
   const { t } = props
   const hasProjectPath = Boolean(props.project?.path?.trim())
-  const activeProfile = props.isProfileLockedSlot
-    ? props.displayedMcpProfile
-    : (props.localMcpProfile ?? props.displayedMcpProfile)
-
+  const activeProfile = props.isProfileLockedSlot ? props.displayedMcpProfile : (props.localMcpProfile ?? props.displayedMcpProfile)
+  const hideStderrDrawer = props.stderrLogs.length === 0 && !props.opsExpanded
   return (
-    <div
-      id="acp-slot-tabpanel"
-      role="tabpanel"
-      aria-labelledby={`acp-slot-tab-${props.activeSlot}`}
-      className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
-    >
+    <div id="acp-slot-tabpanel" role="tabpanel" aria-labelledby={`acp-slot-tab-${props.activeSlot}`} className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
       <AcpSessionHeaderBanners
         activeSessionId={props.activeSessionId}
         authMethods={props.authMethods}
@@ -164,13 +163,19 @@ export function AntigravityAcpTranscriptPane(props: AntigravityAcpTranscriptPane
             data-testid="acp-transcript"
           >
             {props.transcript.length === 0 ? (
-              <div className="flex h-full items-center justify-center text-center text-xs text-muted-foreground">
-                {props.connected
-                  ? props.activeSessionId
-                    ? t("antigravityAcp.emptyReady")
-                    : t("antigravityAcp.emptyCreateSession")
-                  : t("antigravityAcp.emptyDisconnected")}
-              </div>
+              props.connected ? (
+                <div className="flex h-full items-center justify-center text-center text-xs text-muted-foreground">
+                  {props.activeSessionId ? t("antigravityAcp.emptyReady") : t("antigravityAcp.emptyCreateSession")}
+                </div>
+              ) : (
+                <div className="flex h-full items-center justify-center p-2">
+                  <AcpDisconnectedOnboardingCard
+                    busy={props.busy} canConnect={props.canConnect} prompting={props.prompting}
+                    workspacePath={props.workspacePath} onConnectAndStart={props.onConnectAndStart}
+                    onToggleOpsExpanded={props.onToggleOpsExpanded} t={t}
+                  />
+                </div>
+              )
             ) : (
               props.transcript.map((item) => (
                 <AcpTranscriptMessageItem
@@ -219,27 +224,15 @@ export function AntigravityAcpTranscriptPane(props: AntigravityAcpTranscriptPane
         />
       </div>
 
-      <AcpStderrDiagnosticsDrawer clearStderr={props.clearStderr} stderrLogs={props.stderrLogs} t={t} />
-
+      <AcpStderrDiagnosticsDrawer clearStderr={props.clearStderr} hidden={hideStderrDrawer} stderrLogs={props.stderrLogs} t={t} />
       <AcpPromptComposer
-        activeProfile={activeProfile}
-        activeSessionId={props.activeSessionId}
-        attachContext={props.attachContext}
-        attachedSnippet={props.attachedSnippet}
-        chapterContext={props.chapterContext}
-        composerText={props.composerText}
-        fileContent={props.fileContent}
-        handleCancel={props.handleCancel}
-        handleSelectQuickActionPrompt={props.handleSelectQuickActionPrompt}
-        handleSend={props.handleSend}
-        pendingDraftCount={props.pendingDraftCount}
-        promptInputRef={props.promptInputRef}
-        prompting={props.prompting}
-        selectedFile={props.selectedFile}
-        selectedFileDisplayName={props.selectedFileDisplayName}
-        setAttachContext={props.setAttachContext}
-        setComposerText={props.setComposerText}
-        t={t}
+        activeProfile={activeProfile} activeSessionId={props.activeSessionId} attachContext={props.attachContext}
+        attachedSnippet={props.attachedSnippet} chapterContext={props.chapterContext} composerText={props.composerText}
+        fileContent={props.fileContent} handleCancel={props.handleCancel} handleSelectQuickActionPrompt={props.handleSelectQuickActionPrompt}
+        handleSend={props.handleSend} hidden={props.isCalmDisconnected} pendingDraftCount={props.pendingDraftCount}
+        promptInputRef={props.promptInputRef} prompting={props.prompting} selectedFile={props.selectedFile}
+        selectedFileDisplayName={props.selectedFileDisplayName} setAttachContext={props.setAttachContext}
+        setComposerText={props.setComposerText} t={t}
       />
     </div>
   )

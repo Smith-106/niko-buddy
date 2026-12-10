@@ -82,7 +82,7 @@ export function AntigravityAcpOpsPanel(props: AntigravityAcpOpsPanelProps) {
       aria-label={t("antigravityAcp.statusCapsule.showDetails")}
       data-testid="acp-ops-panel"
       hidden={!props.opsExpanded}
-      className="space-y-3"
+      className={props.opsExpanded ? "space-y-3" : "hidden"}
     >
       <AcpCliConnectionCard
         acpUnsupported={props.acpUnsupported}

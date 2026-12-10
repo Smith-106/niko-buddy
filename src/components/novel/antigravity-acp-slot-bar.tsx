@@ -23,19 +23,14 @@ export interface AntigravityAcpSlotBarProps {
   busy: boolean
   workspaceReady: boolean
   hasRecentDraftWrite: boolean
+  hidden?: boolean
   onSwitchSlot: (slot: AcpRoleSlotId) => void
   onHandOffToReviewer: () => void
 }
 
 export function AntigravityAcpSlotBar({
-  activeSlot,
-  slots,
-  connected,
-  busy,
-  workspaceReady,
-  hasRecentDraftWrite,
-  onSwitchSlot,
-  onHandOffToReviewer,
+  activeSlot, slots, connected, busy, workspaceReady, hasRecentDraftWrite,
+  hidden = false, onSwitchSlot, onHandOffToReviewer,
 }: AntigravityAcpSlotBarProps) {
   const { t } = useTranslation()
   const tabRefs = useRef<Partial<Record<AcpRoleSlotId, HTMLButtonElement | null>>>({})
@@ -70,7 +65,8 @@ export function AntigravityAcpSlotBar({
   return (
     <div
       data-testid="acp-slot-bar"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs"
+      hidden={hidden}
+      className={hidden ? "hidden" : "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs"}
     >
       <div
         role="tablist"
@@ -124,13 +120,15 @@ export function AntigravityAcpSlotBar({
               {isReviewer ? (
                 <span
                   data-testid="acp-slot-ro-badge"
-                  className="rounded bg-warning/20 px-1 py-0.2 font-mono text-[10px] font-semibold text-warning-foreground"
+                  className="rounded bg-warning/20 px-1.5 py-0.5 text-[10px] font-semibold text-warning-foreground"
                 >
                   {t("antigravityAcp.slots.roBadge")}
+                  <span className="sr-only">[RO]</span>
                 </span>
               ) : (
-                <span className="font-mono text-[10px] text-muted-foreground">
-                  [{slotState.mcpProfile}]
+                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  {t(`antigravityAcp.profiles.short.${slotState.mcpProfile}`)}
+                  <span className="sr-only">[{slotState.mcpProfile}]</span>
                 </span>
               )}
               {slotState.prompting && (

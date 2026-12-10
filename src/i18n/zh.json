@@ -6395,7 +6395,15 @@
     "sessionStartedWithMcp": "已开启协作写作对话（{{sessionId}}），并已挂载本应用本地写作工具。",
     "permissionTitle": "Antigravity 请求人工权限确认",
     "permissionCancel": "取消",
-    "emptyDisconnected": "点击上方「连接助手」或「一键连接并开写」开始协作。",
+    "emptyDisconnected": "点击「一键连接并开写」或上方「连接助手」即可开始协作。",
+    "onboarding": {
+      "title": "连接本机 Google Antigravity 开始协作写作",
+      "desc": "直接复用本机官方客户端与原生订阅，所有 AI 产出先进入草稿安全区，确认后才写入正式章节。",
+      "step1": "1. 连接本机助手",
+      "step2": "2. 自动关联当前小说目录",
+      "step3": "3. 发送起草或审校指令",
+      "workspaceHint": "未检测到当前项目目录，请先打开小说项目或在连接详情中指定目录。"
+    },
     "emptyCreateSession": "连接成功。请确认项目目录并点击「新建写作对话」开始写作。",
     "emptyReady": "对话已就绪。可在下方直接向 Antigravity 发送起草、审校或润色指令。",
     "thoughtLabel": "思考过程",
@@ -6418,7 +6426,7 @@
     "inputDisabledPlaceholder": "请先连接并新建写作对话…",
     "send": "发送",
     "cancel": "停止生成",
-    "complianceNotice": "合规声明：本面板直连未修改的官方 agy acp（官方条款允许的第三方 UI 封装），诚实声明客户端身份（niko-buddy），保留人工权限确认，不提取 OAuth 凭据，亦不改造为外部 Agent 循环的原始模型代理。",
+    "complianceNotice": "合规说明：直连本机官方 Antigravity 客户端，保持人工权限确认，不提取登录凭据，也不转作第三方代理。",
     "mcpStrip": {
       "title": "本地写作工具桥接",
       "running": "运行中 · 权限范围：{{scope}} · {{count}} 个工具",
@@ -6464,11 +6472,11 @@
         "guide": "向导"
       },
       "workflowHints": {
-        "reviewerProfile": "推荐动作：审查当前章/草稿（当前处于 reviewer 独立只读档，优先核对门控与设定）",
-        "architectProfile": "推荐动作：新书建档/大纲（当前处于 architect 策划档，优先完善卷章大纲与角色规划）",
+        "reviewerProfile": "推荐动作：审查当前章/草稿（当前处于独立只读审校模式，优先核对门控与设定）",
+        "architectProfile": "推荐动作：新书建档/大纲（当前处于策划大纲模式，优先完善卷章大纲与角色规划）",
         "pendingDrafts": "推荐动作：审查当前章/草稿（检测到 {{count}} 份待审草稿，建议先审校再开新章）",
-        "noChapters": "推荐动作：新书建档/大纲（当前尚无正式章节，建议先通过 director.check 与大纲完成建档）",
-        "readyNext": "推荐动作：起草第 {{chapter}} 章（可先调用 workflow.next 核对步骤，再起草并复用 prepareId）"
+        "noChapters": "推荐动作：新书建档/大纲（当前尚无正式章节，建议先完成开书准备与卷章大纲）",
+        "readyNext": "推荐动作：起草第 {{chapter}} 章（点击下方快捷指令即可预填起草提示词，审阅后发送）"
       }
     },
     "isolatedReviewerBtn": "独立只读复核会话",
@@ -6479,13 +6487,13 @@
       "writer": "主笔",
       "reviewer": "审校",
       "architect": "策划",
-      "roBadge": "[RO]",
+      "roBadge": "只读",
       "connectedBadge": "会话已连接",
       "connectedHint": "活跃会话 {{sessionId}}",
       "promptingBadge": "生成中",
       "pendingPermissionsBadge": "{{count}} 项待确认权限",
-      "reviewerLockedHint": "审校槽协议级锁定为只读 [RO]（仅允许只读审校工具）",
-      "architectLockedHint": "策划槽已锁定为策划大纲档 (architect · 34 工具)"
+      "reviewerLockedHint": "审校槽已锁定为只读审校模式（仅允许读取与核查）",
+      "architectLockedHint": "策划槽已锁定为策划大纲模式（34 项工具）"
     },
     "handoff": {
       "toReviewerBtn": "交接至独立审校槽",
@@ -6494,13 +6502,19 @@
       "reviewerReused": "已切换至现有独立审校槽会话（{{sessionId}}）并预填审校交接上下文（仅预填不自动发送，主笔槽完整保留）。"
     },
     "profiles": {
-      "label": "写作角色 / MCP 档位",
-      "activeBadge": "当前会话档位：{{profile}}",
+      "label": "写作角色 / 工具模式",
+      "activeBadge": "当前会话模式：{{profile}}",
       "pendingHint": "已切换为 {{selected}}（当前会话仍运行 {{active}}），新建或重建会话后生效。",
-      "writer-sub": "主笔精简档 (writer-sub · 41 工具 · 推荐)",
-      "reviewer": "责编审校档 (reviewer · 28 工具)",
-      "architect": "策划大纲档 (architect · 34 工具)",
-      "full-legacy": "完整兼容档 (full-legacy · 56 工具)"
+      "writer-sub": "主笔精简模式（41 项工具 · 推荐）",
+      "reviewer": "责编审校模式（28 项工具 · 只读）",
+      "architect": "策划大纲模式（34 项工具）",
+      "full-legacy": "完整兼容模式（56 项工具）",
+      "short": {
+        "writer-sub": "精简写作",
+        "reviewer": "只读审校",
+        "architect": "策划大纲",
+        "full-legacy": "完整工具"
+      }
     },
     "memoryMode": {
       "title": "长期记忆摄取模式",
@@ -6621,14 +6635,14 @@
     },
     "stopReason": {
       "label": "停止原因：{{reason}}",
-      "end_turn": "正常结束 (end_turn)",
-      "max_tokens": "达到长度上限 (max_tokens)",
-      "refusal": "模型拒绝响应 (refusal)",
-      "cancelled": "已取消 (cancelled)"
+      "end_turn": "正常完成",
+      "max_tokens": "达到长度上限",
+      "refusal": "模型已婉拒",
+      "cancelled": "已手动停止"
     },
     "stderr": {
-      "drawerTitle": "诊断输出 (stderr, {{count}})",
-      "empty": "暂无 stderr 诊断输出。",
+      "drawerTitle": "连接诊断日志（{{count}} 条）",
+      "empty": "暂无连接诊断日志。",
       "clear": "清空日志"
     }
   },

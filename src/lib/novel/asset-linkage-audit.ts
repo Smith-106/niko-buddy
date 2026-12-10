@@ -214,7 +214,7 @@ export function auditAssetLinkage(input: AssetLinkageAuditInput): AssetLinkageAu
   if (input.relationshipArtifact === null) {
     artifactEdgeCount = null
     na.push(
-      "relationship 产物：尚未迁移到资产库（属提取缺口，不是漂移；不在这里报 consistency 失败）",
+      "角色关系产物：尚未迁移到资产库（属提取缺口，并非漂移；不在此报一致性失败）",
     )
   } else {
     artifactEdgeCount = input.relationshipArtifact.entryCount
@@ -272,9 +272,9 @@ export function auditAssetLinkage(input: AssetLinkageAuditInput): AssetLinkageAu
     )
   }
   if (input.snapshotRelationLines === undefined) {
-    na.push("快照关系事实：本页未装载快照，这一面**未检查**（不是「没有关系变更」）")
+    na.push("快照关系事实：本页未装载快照，这一面暂未检查（不是「没有关系变更」）")
   } else if (snapshotLines.length === 0) {
-    na.push("快照关系事实：已装载快照，但没有任何 relationshipChanges 条目，本面 N/A")
+    na.push("快照关系事实：已装载快照，但暂无关系变更记录，本面不适用")
   }
 
   // ── 3. 图谱边对账（可选面）────────────────────────────────────────────
@@ -315,10 +315,10 @@ export function auditAssetLinkage(input: AssetLinkageAuditInput): AssetLinkageAu
 
   // ── 4. 永远不报的面 ──────────────────────────────────────────────────
   na.push(
-    "关系语义（kind）：既有条目一律 `unknown`，自由文本不构成冲突；不猜语义种类。",
+    "关系语义：既有条目统一标记为未分类（unknown），自由文本不构成冲突，不自动猜测语义种类。",
   )
   na.push(
-    "角色状态字段（status/存活）与设定投影：由既有 fold drift / 设定投影负责，本诊断不重复第二套结论。",
+    "角色状态字段与设定投影：由既有设定投影与状态校验负责，本诊断不重复输出第二套结论。",
   )
   if (uncovered === 0 && snapshotLines.length > 0) {
     na.push("没有发现「快照有关系、状态没回填」的条目。")

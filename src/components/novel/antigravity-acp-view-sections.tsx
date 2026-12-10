@@ -127,7 +127,9 @@ export function computeAcpOpsStatusMeta(params: {
 export function AntigravityAcpHeader({
   t,
   connected,
+  isCalmDisconnected,
   status,
+  lastStopReason,
   stopReasonLabel,
   stopReasonIsHighlighted,
   pendingDraftCount,
@@ -150,7 +152,9 @@ export function AntigravityAcpHeader({
 }: {
   t: AcpTranslate
   connected: boolean
+  isCalmDisconnected: boolean
   status: AcpTranscriptProps["status"]
+  lastStopReason: string | null
   stopReasonLabel: string | null
   stopReasonIsHighlighted: boolean
   pendingDraftCount: number | null
@@ -171,6 +175,7 @@ export function AntigravityAcpHeader({
   onConnect: () => void
   onConnectAndStart: () => void
 }) {
+  const hideDraftDrawerToggle = isCalmDisconnected && !draftDrawerOpen && !(pendingDraftCount && pendingDraftCount > 0)
   return (
     <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/60 pb-3">
       <div>
@@ -190,6 +195,7 @@ export function AntigravityAcpHeader({
               className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${stopReasonIsHighlighted ? "border border-warning/50 bg-warning/15 text-warning-foreground" : "bg-muted text-muted-foreground"}`}
             >
               {stopReasonLabel}
+              {lastStopReason ? <span className="sr-only">{lastStopReason}</span> : null}
             </span>
           )}
         </div>
@@ -202,14 +208,33 @@ export function AntigravityAcpHeader({
             {t("antigravityAcp.pendingDraftsBadge", { count: pendingDraftCount })}
           </Button>
         )}
-        <Button type="button" variant={draftDrawerOpen ? "secondary" : "outline"} size="sm" disabled={!projectHasPath} aria-pressed={draftDrawerOpen} onClick={onToggleDraftDrawer} data-testid="acp-toggle-draft-drawer-btn">
+        <Button
+          type="button"
+          variant={draftDrawerOpen ? "secondary" : "outline"}
+          size="sm"
+          disabled={!projectHasPath}
+          aria-pressed={draftDrawerOpen}
+          hidden={hideDraftDrawerToggle}
+          className={hideDraftDrawerToggle ? "hidden" : undefined}
+          onClick={onToggleDraftDrawer}
+          data-testid="acp-toggle-draft-drawer-btn"
+        >
           <FileText className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
           {draftDrawerOpen ? t("antigravityAcp.draftDrawer.hideBtn") : pendingDraftCount !== null && pendingDraftCount > 0 ? t("antigravityAcp.draftDrawer.showBtnWithCount", { count: pendingDraftCount }) : t("antigravityAcp.draftDrawer.showBtn")}
         </Button>
         <Button type="button" variant="outline" size="sm" onClick={onOpenExternalSettings} data-testid="acp-open-mcp-settings">
           {t("antigravityAcp.openMcpSettings")}
         </Button>
-        <Button type="button" variant="outline" size="sm" onClick={onClearTranscript} disabled={transcriptEmpty || prompting} data-testid="acp-clear-transcript-btn">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          hidden={isCalmDisconnected}
+          className={isCalmDisconnected ? "hidden" : undefined}
+          onClick={onClearTranscript}
+          disabled={transcriptEmpty || prompting}
+          data-testid="acp-clear-transcript-btn"
+        >
           <Trash2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
           {t("antigravityAcp.clearTranscript")}
         </Button>

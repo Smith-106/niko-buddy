@@ -6395,7 +6395,15 @@
     "sessionStartedWithMcp": "Writing session started ({{sessionId}}) with local writing tools attached.",
     "permissionTitle": "Antigravity requests manual permission",
     "permissionCancel": "Cancel",
-    "emptyDisconnected": "Click Connect Assistant or Connect & Start Session above to begin.",
+    "emptyDisconnected": "Click Connect & Start Session or Connect Assistant above to begin.",
+    "onboarding": {
+      "title": "Connect Your Local Google Antigravity Assistant",
+      "desc": "Reuses your official local client and native sign-in. All AI output lands in the Draft-first safe zone until you approve it.",
+      "step1": "1. Connect local assistant",
+      "step2": "2. Bind current novel workspace",
+      "step3": "3. Draft or review chapters",
+      "workspaceHint": "No project directory selected yet. Open a novel project or pick a folder in Setup Details."
+    },
     "emptyCreateSession": "Connected. Confirm the workspace directory and click New Session to begin.",
     "emptyReady": "Session ready. Send writing, review, or refactoring instructions below.",
     "thoughtLabel": "Thinking",
@@ -6418,7 +6426,7 @@
     "inputDisabledPlaceholder": "Connect and create a session first...",
     "send": "Send",
     "cancel": "Stop",
-    "complianceNotice": "Compliance notice: This panel wraps the unmodified official agy acp server as a permitted third-party UI, advertises honest client identity (niko-buddy), requires manual permission approval, never extracts OAuth tokens, and never acts as a raw model proxy for an external agent loop.",
+    "complianceNotice": "Compliance notice: Connects directly to your official local Antigravity client with manual permission approval — never extracts credentials or proxies third-party agent loops.",
     "mcpStrip": {
       "title": "Local Writing Tools Bridge",
       "running": "Running · Scope: {{scope}} · {{count}} tools",
@@ -6464,11 +6472,11 @@
         "guide": "Guide"
       },
       "workflowHints": {
-        "reviewerProfile": "Recommended: Review Current (active reviewer read-only profile — audit gates and canon first)",
-        "architectProfile": "Recommended: Book Setup / Outline (active architect profile — refine arcs and dossier first)",
+        "reviewerProfile": "Recommended: Review Current (isolated read-only review mode — audit gates and canon first)",
+        "architectProfile": "Recommended: Book Setup / Outline (planning mode — refine arcs and dossier first)",
         "pendingDrafts": "Recommended: Review Current ({{count}} pending draft(s) detected — review before drafting next)",
         "noChapters": "Recommended: Book Setup / Outline (no formal chapters yet — verify readiness and outline first)",
-        "readyNext": "Recommended: Draft Ch. {{chapter}} (run workflow.next if needed, then draft and reuse prepareId)"
+        "readyNext": "Recommended: Draft Ch. {{chapter}} (pick a quick action below to pre-fill the prompt before sending)"
       }
     },
     "isolatedReviewerBtn": "Isolated Read-Only Review",
@@ -6479,13 +6487,13 @@
       "writer": "Writer",
       "reviewer": "Reviewer",
       "architect": "Architect",
-      "roBadge": "[RO]",
+      "roBadge": "Read-Only",
       "connectedBadge": "Session connected",
       "connectedHint": "Active session {{sessionId}}",
       "promptingBadge": "Generating",
       "pendingPermissionsBadge": "{{count}} pending permission(s)",
-      "reviewerLockedHint": "Reviewer slot is protocol-locked to read-only [RO] (read-only review tools only)",
-      "architectLockedHint": "Architect slot is locked to Architect / Outline (architect · 34 tools)"
+      "reviewerLockedHint": "Reviewer slot is locked to read-only review mode (read and audit tools only)",
+      "architectLockedHint": "Architect slot is locked to Architect / Outline mode (34 tools)"
     },
     "handoff": {
       "toReviewerBtn": "Hand off to Reviewer Slot",
@@ -6494,13 +6502,19 @@
       "reviewerReused": "Switched to existing Reviewer [RO] slot session ({{sessionId}}) and pre-filled review handoff context (pre-fill only, never auto-sent; Writer slot remains intact)."
     },
     "profiles": {
-      "label": "Writer Role / MCP Profile",
-      "activeBadge": "Active session profile: {{profile}}",
+      "label": "Writer Role / Tool Profile",
+      "activeBadge": "Active profile: {{profile}}",
       "pendingHint": "Switched to {{selected}} (active session still uses {{active}}). Start or rebuild a session to apply.",
-      "writer-sub": "Writer Compact (writer-sub · 41 tools · Recommended)",
-      "reviewer": "Reviewer (reviewer · 28 tools)",
-      "architect": "Architect / Outline (architect · 34 tools)",
-      "full-legacy": "Full Legacy (full-legacy · 56 tools)"
+      "writer-sub": "Writer Compact (41 tools · Recommended)",
+      "reviewer": "Reviewer (28 tools · Read-Only)",
+      "architect": "Architect / Outline (34 tools)",
+      "full-legacy": "Full Compatibility (56 tools)",
+      "short": {
+        "writer-sub": "Writer",
+        "reviewer": "Read-Only",
+        "architect": "Outline",
+        "full-legacy": "Full"
+      }
     },
     "memoryMode": {
       "title": "Long-Term Memory Ingest Mode",
@@ -6621,14 +6635,14 @@
     },
     "stopReason": {
       "label": "Stop reason: {{reason}}",
-      "end_turn": "Completed (end_turn)",
-      "max_tokens": "Token limit reached (max_tokens)",
-      "refusal": "Refused (refusal)",
-      "cancelled": "Cancelled (cancelled)"
+      "end_turn": "Completed",
+      "max_tokens": "Token limit reached",
+      "refusal": "Refused",
+      "cancelled": "Cancelled"
     },
     "stderr": {
-      "drawerTitle": "Diagnostics (stderr, {{count}})",
-      "empty": "No stderr diagnostics recorded.",
+      "drawerTitle": "Connection Diagnostics ({{count}})",
+      "empty": "No connection diagnostics recorded.",
       "clear": "Clear"
     }
   },

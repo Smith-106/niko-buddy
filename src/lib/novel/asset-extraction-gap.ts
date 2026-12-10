@@ -202,7 +202,7 @@ function collectCooccurrenceRelationGaps(
       `关系候选共 ${allPairs.length} 条，按句内距离只列前 ${MAX_RELATION_GAPS} 条（共现不等于有关系，本面不做语义判断）。`,
     )
   }
-  na.push("关系缺口是「同句共现且双方无该关系」的**候选**，含语义无关的同框：请按证据自行取舍。")
+  na.push("关系缺口是「同句共现且双方无该关系」的候选提示，可能包含无关同框，请结合原文证据自行取舍。")
   for (const [key, sentence] of pairEntries) {
     const [left, right] = key.split("\u0000") as [string, string]
     gaps.push({
@@ -269,10 +269,10 @@ export function detectAssetExtractionGaps(input: ExtractionGapInput): Extraction
   }
   const text = input.chapterText ?? ""
   if (text.trim().length === 0) {
-    na.push("没有可检查的正文（当前章无 draft.md 或内容为空）：本面 N/A")
+    na.push("没有可检查的正文（当前章尚未创建草稿或内容为空）：本面不适用")
   }
-  // 世界构建 / 场景没有结构化真源：显式 N/A，禁止用关键词猜实体。
-  na.push("世界构建与场景：仓库暂无结构化抽取真源，本面 N/A（不猜实体，避免污染资产库）")
+  // 世界构建 / 场景没有结构化真源：显式不适用，禁止用关键词猜实体。
+  na.push("世界构建与场景：暂未建立结构化抽取源，本面不适用（不猜测实体，避免污染资产库）")
 
   const canCheck = input.charactersLoaded && text.trim().length > 0
   if (!canCheck) {

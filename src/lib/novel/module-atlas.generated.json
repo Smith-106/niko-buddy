@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6524,
-  "loc": 382071
+  "edges": 6525,
+  "loc": 382343
  },
  "modules": [
   {
@@ -3130,7 +3130,7 @@
   {
    "p": "src/components/novel/antigravity-acp-ops-sections.tsx",
    "s": 16,
-   "l": 754,
+   "l": 760,
    "r": true,
    "o": false,
    "x": false,
@@ -3190,7 +3190,7 @@
   {
    "p": "src/components/novel/antigravity-acp-slot-bar.tsx",
    "s": 16,
-   "l": 179,
+   "l": 177,
    "r": true,
    "o": false,
    "x": false,
@@ -3219,7 +3219,7 @@
   {
    "p": "src/components/novel/antigravity-acp-transcript-pane.tsx",
    "s": 16,
-   "l": 247,
+   "l": 240,
    "r": true,
    "o": false,
    "x": false,
@@ -3243,7 +3243,7 @@
   {
    "p": "src/components/novel/antigravity-acp-transcript-sections.tsx",
    "s": 16,
-   "l": 765,
+   "l": 834,
    "r": true,
    "o": false,
    "x": false,
@@ -3280,7 +3280,7 @@
   {
    "p": "src/components/novel/antigravity-acp-view-sections.tsx",
    "s": 16,
-   "l": 321,
+   "l": 346,
    "r": true,
    "o": false,
    "x": false,
@@ -3302,7 +3302,7 @@
   {
    "p": "src/components/novel/antigravity-acp-view.tsx",
    "s": 16,
-   "l": 509,
+   "l": 522,
    "r": true,
    "o": false,
    "x": false,
@@ -3371,7 +3371,7 @@
   {
    "p": "src/components/novel/asset-extraction-gap-panel.tsx",
    "s": 16,
-   "l": 121,
+   "l": 134,
    "r": true,
    "o": false,
    "x": false,
@@ -3388,7 +3388,7 @@
   {
    "p": "src/components/novel/asset-library-view.tsx",
    "s": 16,
-   "l": 325,
+   "l": 472,
    "r": true,
    "o": false,
    "x": false,
@@ -3400,6 +3400,7 @@
     734,
     878,
     1059,
+    1201,
     1214
    ],
    "e": [
@@ -3410,7 +3411,7 @@
   {
    "p": "src/components/novel/asset-linkage-panel.tsx",
    "s": 16,
-   "l": 109,
+   "l": 117,
    "r": true,
    "o": false,
    "x": false,

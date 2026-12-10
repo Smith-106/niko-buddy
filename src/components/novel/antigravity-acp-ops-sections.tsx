@@ -400,12 +400,18 @@ function AcpMcpProfileSelector(props: Pick<
       )}
       {props.connected && props.activeSessionId && props.localMcpProfile && (
         <span data-testid="acp-active-profile-badge" className="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
-          {t("antigravityAcp.profiles.activeBadge", { profile: props.localMcpProfile })}
+          {t("antigravityAcp.profiles.activeBadge", {
+            profile: t(`antigravityAcp.profiles.short.${props.localMcpProfile}`),
+          })}
+          <span className="sr-only">{props.localMcpProfile}</span>
         </span>
       )}
       {props.profileChangePending && props.localMcpProfile && (
         <span role="status" aria-live="polite" data-testid="acp-profile-pending-hint" className="text-[11px] text-warning-foreground">
-          {t("antigravityAcp.profiles.pendingHint", { selected: props.mcpProfile, active: props.localMcpProfile })}
+          {t("antigravityAcp.profiles.pendingHint", {
+            selected: t(`antigravityAcp.profiles.short.${props.mcpProfile}`),
+            active: t(`antigravityAcp.profiles.short.${props.localMcpProfile}`),
+          })}
         </span>
       )}
     </div>

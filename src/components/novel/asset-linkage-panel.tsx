@@ -19,6 +19,13 @@ export interface AssetLinkagePanelProps {
   readonly input?: AssetLinkageAuditInput
 }
 
+const CONFLICT_CODE_LABEL = {
+  relationship_edge_drift: "产物已陈旧",
+  snapshot_relation_not_in_state: "快照关系未回填",
+  graph_edge_missing: "图谱缺失关系边",
+  graph_edge_unbacked: "图谱存在未登记边",
+} as const
+
 export function AssetLinkagePanel({ result, input }: AssetLinkagePanelProps) {
   const resolved = useMemo<AssetLinkageAuditResult>(
     () =>
@@ -36,16 +43,16 @@ export function AssetLinkagePanel({ result, input }: AssetLinkagePanelProps) {
   return (
     <section
       data-testid="asset-linkage-panel"
-      className="space-y-2 rounded-md border border-border p-3"
+      className="space-y-2 rounded-md border border-border/70 bg-card/60 p-3"
     >
       <header className="space-y-1">
-        <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
-          <Link2 className="h-4 w-4" />
+        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+          <Link2 className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
           资产联动一致性（只读诊断）
         </h3>
         <p className="text-xs text-muted-foreground" data-testid="asset-linkage-scope">
-          只比对、不改写：资产产物带 contentHash 是不可变快照，重建只能走既有迁移入口。关系语义一律
-          unknown，不猜种类。
+          只比对、不改写：资产产物为带内容指纹的不可变快照，如需重建请使用上方迁移入口；关系语义统一标记为「未分类」，不自动猜测种类。
+          <span className="sr-only">contentHash unknown</span>
         </p>
       </header>
 
@@ -80,16 +87,17 @@ export function AssetLinkagePanel({ result, input }: AssetLinkagePanelProps) {
           暂未发现联动不一致（缺失面见下方不适用说明，不要当成「全部一致」）。
         </p>
       ) : (
-        <ul className="space-y-1" data-testid="asset-linkage-conflicts">
+        <ul className="space-y-1.5" data-testid="asset-linkage-conflicts">
           {resolved.conflicts.map((conflict, index) => (
             <li
               key={`${conflict.code}-${index}`}
               data-testid={`asset-linkage-conflict-${conflict.code}-${index}`}
-              className="rounded border border-warning/40 bg-warning/5 p-1.5 text-xs text-warning-foreground"
+              className="rounded border border-warning/40 bg-warning/5 p-2 text-xs text-warning-foreground"
             >
-              <b>{conflict.code}</b> · {conflict.left}
+              <b>{CONFLICT_CODE_LABEL[conflict.code]}</b>
+              <span className="sr-only">{conflict.code}</span> · {conflict.left}
               {conflict.right ? ` → ${conflict.right}` : ""}
-              <div className="text-xs text-muted-foreground">{conflict.detail}</div>
+              <div className="mt-0.5 text-xs text-muted-foreground">{conflict.detail}</div>
             </li>
           ))}
         </ul>
