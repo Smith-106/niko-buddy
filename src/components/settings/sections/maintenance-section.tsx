@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Wrench,
@@ -82,6 +82,81 @@ function findTaskForGroup(
   return tasks.find((t) => groupKey(t.group.slugs) === key)
 }
 
+interface DedupQueuePollState {
+  tasks: readonly DedupTask[]
+  signature: string
+}
+
+function computeDedupQueueSignature(tasks: readonly DedupTask[]): string {
+  let sig = String(tasks.length)
+  for (let i = 0; i < tasks.length; i += 1) {
+    const task = tasks[i]
+    sig += `;${task.id}|${task.status}|${task.canonicalSlug}|${task.retryCount}|${task.error ?? ""}|${groupKey(task.group.slugs)}`
+  }
+  return sig
+}
+
+function readInitialDedupQueueState(): DedupQueuePollState {
+  const raw = getQueue()
+  return {
+    tasks: raw.length > 0 ? [...raw] : [],
+    signature: computeDedupQueueSignature(raw),
+  }
+}
+
+/** 仅当去重队列签名真正变化时才更新状态，页面隐藏时暂停 1 Hz 轮询。 */
+function usePolledDedupQueue(): { tasks: readonly DedupTask[]; syncQueue: () => void } {
+  const [state, setState] = useState<DedupQueuePollState>(readInitialDedupQueueState)
+
+  const syncQueue = useCallback(() => {
+    const raw = getQueue()
+    const nextSignature = computeDedupQueueSignature(raw)
+    setState((prev) => (prev.signature === nextSignature ? prev : { tasks: [...raw], signature: nextSignature }))
+  }, [])
+
+  useEffect(() => {
+    let intervalId: ReturnType<typeof setInterval> | null = null
+
+    const stopPolling = () => {
+      if (intervalId !== null) {
+        clearInterval(intervalId)
+        intervalId = null
+      }
+    }
+
+    const startPolling = () => {
+      if (intervalId !== null) return
+      intervalId = setInterval(syncQueue, 1000)
+    }
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        stopPolling()
+      } else {
+        syncQueue()
+        startPolling()
+      }
+    }
+
+    syncQueue()
+    if (typeof document === "undefined" || !document.hidden) {
+      startPolling()
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange)
+    }
+
+    return () => {
+      stopPolling()
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange)
+      }
+    }
+  }, [syncQueue])
+
+  return { tasks: state.tasks, syncQueue }
+}
+
 export function MaintenanceSection() {
   const { t } = useTranslation()
   const llmConfig = useWikiStore((s) => s.llmConfig)
@@ -91,16 +166,7 @@ export function MaintenanceSection() {
 
   useEffect(() => subscribeScanState(setScanState), [])
 
-  // Poll the queue at 1Hz so the UI reflects pending → processing →
-  // failed transitions and cross-window queue activity (e.g. a merge
-  // that completed while the user was on a different settings tab).
-  // Same pattern activity-panel uses for ingest-queue.
-  const [tasks, setTasks] = useState<readonly DedupTask[]>([])
-  useEffect(() => {
-    setTasks([...getQueue()])
-    const id = setInterval(() => setTasks([...getQueue()]), 1000)
-    return () => clearInterval(id)
-  }, [])
+  const { tasks, syncQueue } = usePolledDedupQueue()
 
   const llmReady = hasUsableLlm(llmConfig)
   const projectReady = !!project
@@ -147,39 +213,41 @@ export function MaintenanceSection() {
     [],
   )
 
-  const handleEnqueue = useCallback(
-    async (entry: GroupUiEntry) => {
-      /* v8 ignore next */
-      if (!project) return
+  const handleEnqueueClick = useCallback((entry: GroupUiEntry) => {
+    /* v8 ignore next */
+    if (!project) return
+    void (async () => {
       try {
         await enqueueMerge(project.id, entry.group, entry.canonicalSlug)
-        // Refresh immediately so the card flips to "queued" without
-        // waiting for the next 1s poll tick.
-        setTasks([...getQueue()])
+        // Refresh immediately so the card flips to "queued" without waiting for the next 1s poll tick.
+        syncQueue()
       } catch (err) {
         console.error("[Maintenance] enqueue failed:", err)
       }
-    },
-    [project],
-  )
+    })()
+  }, [project, syncQueue])
 
-  const handleCancel = useCallback(async (taskId: string) => {
-    await cancelTask(taskId)
-    setTasks([...getQueue()])
-  }, [])
+  const handleCancelClick = useCallback((taskId: string) => {
+    void (async () => {
+      await cancelTask(taskId)
+      syncQueue()
+    })()
+  }, [syncQueue])
 
-  const handleRetry = useCallback(async (taskId: string) => {
-    await retryTask(taskId)
-    setTasks([...getQueue()])
-  }, [])
+  const handleRetryClick = useCallback((taskId: string) => {
+    void (async () => {
+      await retryTask(taskId)
+      syncQueue()
+    })()
+  }, [syncQueue])
 
-  const handleNotDuplicate = useCallback(
-    async (idx: number) => {
-      /* v8 ignore next */
-      if (!project) return
-      const entry = groups[idx]
-      /* v8 ignore next */
-      if (!entry) return
+  const handleNotDuplicateClick = useCallback((idx: number) => {
+    /* v8 ignore next */
+    if (!project) return
+    const entry = sharedScanState.groups[idx]
+    /* v8 ignore next */
+    if (!entry) return
+    void (async () => {
       try {
         await addNotDuplicate(project.path, entry.group.slugs)
         setSharedScanState({
@@ -188,9 +256,8 @@ export function MaintenanceSection() {
       } catch (err) {
         console.error("[Maintenance] addNotDuplicate failed:", err)
       }
-    },
-    [project, groups],
-  )
+    })()
+  }, [project])
 
   // Drive each card's status from the queue.
   // - Card not in queue + not skipped → idle, can merge / dismiss
@@ -338,8 +405,8 @@ export function MaintenanceSection() {
       <QueueOrphanList
         tasks={tasks}
         groups={groups}
-        onCancel={(id) => void handleCancel(id)}
-        onRetry={(id) => void handleRetry(id)}
+        onCancel={handleCancelClick}
+        onRetry={handleRetryClick}
         pendingPositionByTaskId={pendingPositionByTaskId}
       />
 
@@ -353,15 +420,16 @@ export function MaintenanceSection() {
         return (
           <DuplicateGroupCard
             key={entry.group.slugs.join(",")}
+            index={idx}
             entry={entry}
             task={task}
             merged={merged}
             pendingPosition={pendingPosition}
-            onCanonicalChange={(slug) => handleCanonicalChange(idx, slug)}
-            onEnqueue={() => void handleEnqueue(entry)}
-            onCancel={() => task && void handleCancel(task.id)}
-            onRetry={() => task && void handleRetry(task.id)}
-            onNotDuplicate={() => void handleNotDuplicate(idx)}
+            onCanonicalChange={handleCanonicalChange}
+            onEnqueue={handleEnqueueClick}
+            onCancel={handleCancelClick}
+            onRetry={handleRetryClick}
+            onNotDuplicate={handleNotDuplicateClick}
           />
         )
       })}
@@ -386,7 +454,7 @@ interface QueueOrphanListProps {
  * but the user hasn't re-scanned, so without this list they'd be
  * invisible.
  */
-function QueueOrphanList({
+const QueueOrphanList = memo(function QueueOrphanList({
   tasks,
   groups,
   onCancel,
@@ -394,8 +462,10 @@ function QueueOrphanList({
   pendingPositionByTaskId,
 }: QueueOrphanListProps) {
   const { t } = useTranslation()
-  const groupKeys = new Set(groups.map((g) => groupKey(g.group.slugs)))
-  const orphans = tasks.filter((t) => !groupKeys.has(groupKey(t.group.slugs)))
+  const orphans = useMemo(() => {
+    const groupKeys = new Set(groups.map((g) => groupKey(g.group.slugs)))
+    return tasks.filter((t) => !groupKeys.has(groupKey(t.group.slugs)))
+  }, [groups, tasks])
 
   if (orphans.length === 0) return null
 
@@ -458,14 +528,14 @@ function QueueOrphanList({
       ))}
     </div>
   )
-}
+})
 
 interface ChipProps {
   task: DedupTask
   pendingPosition: number
 }
 
-function TaskStatusChip({ task, pendingPosition }: ChipProps) {
+const TaskStatusChip = memo(function TaskStatusChip({ task, pendingPosition }: ChipProps) {
   const { t } = useTranslation()
   if (task.status === "processing") {
     return (
@@ -508,21 +578,23 @@ function TaskStatusChip({ task, pendingPosition }: ChipProps) {
     )
   }
   return null
-}
+})
 
 interface CardProps {
+  index: number
   entry: GroupUiEntry
   task: DedupTask | undefined
   merged: boolean
   pendingPosition: number
-  onCanonicalChange: (slug: string) => void
-  onEnqueue: () => void
-  onCancel: () => void
-  onRetry: () => void
-  onNotDuplicate: () => void
+  onCanonicalChange: (index: number, slug: string) => void
+  onEnqueue: (entry: GroupUiEntry) => void
+  onCancel: (taskId: string) => void
+  onRetry: (taskId: string) => void
+  onNotDuplicate: (index: number) => void
 }
 
-function DuplicateGroupCard({
+const DuplicateGroupCard = memo(function DuplicateGroupCard({
+  index,
   entry,
   task,
   merged,
@@ -603,7 +675,7 @@ function DuplicateGroupCard({
                   type="radio"
                   name={`canonical-${group.slugs.join(",")}`}
                   checked={canonicalSlug === slug}
-                  onChange={() => onCanonicalChange(slug)}
+                  onChange={() => onCanonicalChange(index, slug)}
                   disabled={inFlight}
                 />
                 <code className="font-mono text-xs">{slug}</code>
@@ -614,36 +686,36 @@ function DuplicateGroupCard({
           <div className="flex flex-wrap gap-2">
             {!task && (
               <>
-                <Button size="sm" onClick={onEnqueue}>
+                <Button size="sm" onClick={() => onEnqueue(entry)}>
                   {t("settings.sections.maintenance.dedup.mergeButton", {
                     defaultValue: "合并到 {{slug}}",
                     slug: canonicalSlug,
                   })}
                 </Button>
-                <Button size="sm" variant="ghost" onClick={onNotDuplicate}>
+                <Button size="sm" variant="ghost" onClick={() => onNotDuplicate(index)}>
                   {t("settings.sections.maintenance.dedup.notDuplicates", {
                     defaultValue: "不是重复",
                   })}
                 </Button>
               </>
             )}
-            {inFlight && (
-              <Button size="sm" variant="ghost" onClick={onCancel}>
+            {inFlight && task && (
+              <Button size="sm" variant="ghost" onClick={() => onCancel(task.id)}>
                 <Trash2 className="h-3.5 w-3.5 shrink-0" />
                 {t("settings.sections.maintenance.dedup.cancel", {
                   defaultValue: "取消",
                 })}
               </Button>
             )}
-            {failed && (
+            {failed && task && (
               <>
-                <Button size="sm" onClick={onRetry}>
+                <Button size="sm" onClick={() => onRetry(task.id)}>
                   <RotateCcw className="h-3.5 w-3.5 shrink-0" />
                   {t("settings.sections.maintenance.dedup.retry", {
                     defaultValue: "重试",
                   })}
                 </Button>
-                <Button size="sm" variant="ghost" onClick={onCancel}>
+                <Button size="sm" variant="ghost" onClick={() => onCancel(task.id)}>
                   <Trash2 className="h-3.5 w-3.5 shrink-0" />
                   {t("settings.sections.maintenance.dedup.delete", {
                     defaultValue: "删除",
@@ -663,11 +735,11 @@ function DuplicateGroupCard({
       )}
     </div>
   )
-}
+})
 
 // ─── 55 号设计 W2-2 (54⑤ 收尾): divergence trace 审计读视图 ───────────────────
 
-function DivergenceTraceViewer() {
+const DivergenceTraceViewer = memo(function DivergenceTraceViewer() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const [open, setOpen] = useState(false)
@@ -729,11 +801,11 @@ function DivergenceTraceViewer() {
       )}
     </div>
   )
-}
+})
 
 // ─── 小说写作场景详细说明 ───────────────────────────────────────────────────────
 
-function NovelScenarioHelp() {
+const NovelScenarioHelp = memo(function NovelScenarioHelp() {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
 
@@ -840,4 +912,4 @@ function NovelScenarioHelp() {
       )}
     </div>
   )
-}
+})

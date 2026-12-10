@@ -1,3 +1,4 @@
+import { memo, useMemo } from "react"
 import {
   AlertTriangle,
   Copy,
@@ -59,7 +60,7 @@ export function detectPageType(action: string, itemType: string): "query" | "ent
  * 复用 emotion-ledger getCircuitBreakerStatus, 机械层零 LLM。
  * tripped(红) / armed(黄) / open(绿), status=null 时不渲染。
  */
-export function BreakerStatusBadge({ status }: { status: { status: "tripped" | "armed" | "open"; reason: string } | null }) {
+export const BreakerStatusBadge = memo(function BreakerStatusBadge({ status }: { status: { status: "tripped" | "armed" | "open"; reason: string } | null }) {
   if (!status) return null
   const labelKey = `review.breakerStatus.${status.status}`
   const label = i18n.exists(labelKey) ? i18n.t(labelKey) : status.status
@@ -79,9 +80,9 @@ export function BreakerStatusBadge({ status }: { status: { status: "tripped" | "
       {label}
     </span>
   )
-}
+})
 
-export function ReviewCard({
+export const ReviewCard = memo(function ReviewCard({
   item,
   onResolve,
   onDismiss,
@@ -147,7 +148,7 @@ export function ReviewCard({
       )}
     </div>
   )
-}
+})
 
 const CONSISTENCY_GATE_TYPES = new Set([
   "timeline_consistency",
@@ -240,7 +241,7 @@ const SEVERITY_RANK: Record<string, number> = { error: 0, warning: 1, info: 2 }
  * 严格按门控优先级 Consistency(P0) > Anti-AI(P1) > Quality(P2) 排序，
  * 并提供「打开本章」与「标记已处理」（消除侧边栏幽灵红点）。
  */
-export function NovelReviewEntryCard({
+export const NovelReviewEntryCard = memo(function NovelReviewEntryCard({
   entry,
   onOpenChapter,
   onDismiss,
@@ -250,12 +251,16 @@ export function NovelReviewEntryCard({
   onDismiss: (id: string) => void
 }) {
   const { t } = useTranslation()
-  const sortedResults = [...entry.results].sort((a: NovelReviewResult, b: NovelReviewResult) => {
-    const tierDiff =
-      TIER_RANK[classifyNovelReviewTier(a.type)] - TIER_RANK[classifyNovelReviewTier(b.type)]
-    if (tierDiff !== 0) return tierDiff
-    return (SEVERITY_RANK[a.severity] ?? 3) - (SEVERITY_RANK[b.severity] ?? 3)
-  })
+  const sortedResults = useMemo(
+    () =>
+      [...entry.results].sort((a: NovelReviewResult, b: NovelReviewResult) => {
+        const tierDiff =
+          TIER_RANK[classifyNovelReviewTier(a.type)] - TIER_RANK[classifyNovelReviewTier(b.type)]
+        if (tierDiff !== 0) return tierDiff
+        return (SEVERITY_RANK[a.severity] ?? 3) - (SEVERITY_RANK[b.severity] ?? 3)
+      }),
+    [entry.results],
+  )
 
   return (
     <div
@@ -340,9 +345,9 @@ export function NovelReviewEntryCard({
       </ul>
     </div>
   )
-}
+})
 
-export function ReviewRewritePreviewDialog({
+export const ReviewRewritePreviewDialog = memo(function ReviewRewritePreviewDialog({
   open,
   edits,
   error,
@@ -469,4 +474,4 @@ export function ReviewRewritePreviewDialog({
       </DialogContent>
     </Dialog>
   )
-}
+})

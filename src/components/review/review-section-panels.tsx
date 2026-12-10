@@ -1,6 +1,8 @@
+import { memo, useCallback, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import i18n from "@/i18n"
 import { WikiReader } from "@/components/editor/wiki-reader"
+import { useWikiStore } from "@/stores/wiki-store"
 import type { CognitionState } from "@/lib/novel/character"
 import { formatMeasurementFingerprintSummary } from "@/lib/novel/pipeline"
 import type { ContinuityOverrideReasonCode, GenerationHistoryEntry, NovelReviewResult, SixReviewDimensionKey } from "@/lib/novel/review"
@@ -16,7 +18,7 @@ import { MeterBar } from "@/components/ui/status-visuals"
 import { Pagination } from "@/components/ui/pagination"
 import { ReviewJobStatusStrip } from "@/components/novel/review-job-status-strip"
 
-export function ReviewViewHeader(props: {
+export const ReviewViewHeader = memo(function ReviewViewHeader(props: {
   novelMode: boolean
   isReviewing: boolean
   breakerStatus: { status: "tripped" | "armed" | "open"; reason: string } | null
@@ -98,9 +100,36 @@ export function ReviewViewHeader(props: {
       )}
     </>
   )
-}
+})
 
-export function ReviewTopStatusBlocks(props: {
+const ReviewThinkingStreamBox = memo(function ReviewThinkingStreamBox({
+  dimensionKey,
+  explicitContent,
+  title,
+}: {
+  dimensionKey?: SixReviewDimensionKey
+  explicitContent?: string
+  title: string
+}) {
+  // 仅订阅当前维度（或单维）的流式思考字符串，彻底隔离其他维度推流与父组件重渲染
+  const subscribedContent = useWikiStore((s) =>
+    explicitContent !== undefined
+      ? undefined
+      : (dimensionKey ? s.reviewRun?.dimensionThinking?.[dimensionKey] : s.reviewRun?.thinking),
+  )
+  const content = explicitContent ?? subscribedContent
+  if (!content) return null
+  return (
+    <div className="m-3 rounded-md border bg-muted/40 p-3 text-xs">
+      <div className="mb-2 font-medium text-foreground">{title}</div>
+      <div className="max-h-52 overflow-auto">
+        <WikiReader body={content} />
+      </div>
+    </div>
+  )
+})
+
+export const ReviewTopStatusBlocks = memo(function ReviewTopStatusBlocks(props: {
   reviewActionError: string | null
   reviewError?: string
   dimensionKey?: SixReviewDimensionKey
@@ -182,19 +211,18 @@ export function ReviewTopStatusBlocks(props: {
           ))}
         </div>
       )}
-      {props.isReviewing && props.reviewThinkingContent && (
-        <div className="m-3 rounded-md border bg-muted/40 p-3 text-xs">
-          <div className="mb-2 font-medium text-foreground">{props.reviewThinkingTitle}</div>
-          <div className="max-h-52 overflow-auto">
-            <WikiReader body={props.reviewThinkingContent} />
-          </div>
-        </div>
+      {props.isReviewing && (
+        <ReviewThinkingStreamBox
+          dimensionKey={props.dimensionKey}
+          explicitContent={props.reviewThinkingContent}
+          title={props.reviewThinkingTitle}
+        />
       )}
     </>
   )
-}
+})
 
-export function ReviewEmptyState(props: {
+export const ReviewEmptyState = memo(function ReviewEmptyState(props: {
   novelMode: boolean
   emptyMessage?: string
   onContinueWriting: () => void
@@ -217,9 +245,9 @@ export function ReviewEmptyState(props: {
       </Button>
     </div>
   )
-}
+})
 
-export function ReviewItemsQueueSection(props: {
+export const ReviewItemsQueueSection = memo(function ReviewItemsQueueSection(props: {
   novelMode: boolean
   pending: ReviewStoreState["items"]
   resolved: ReviewStoreState["items"]
@@ -288,24 +316,34 @@ export function ReviewItemsQueueSection(props: {
       ))}
     </>
   )
-}
+})
 
-function ReviewHistoryEntryCard(props: {
+const ReviewHistoryEntryCard = memo(function ReviewHistoryEntryCard(props: {
   entry: GenerationHistoryEntry
   expanded: boolean
   entryResultsPage: number
   pageSize: number
-  onToggleExpand: () => void
-  onDelete: () => void
-  onPrevResultsPage: (pageCount: number) => void
+  onToggleExpand: (entryId: string, expanded: boolean) => void
+  onDelete: (entry: GenerationHistoryEntry) => void
+  onPrevResultsPage: () => void
   onNextResultsPage: (pageCount: number) => void
 }) {
   const { t } = useTranslation()
-  const { entry, expanded, entryResultsPage, pageSize } = props
+  const { entry, expanded, entryResultsPage, pageSize, onToggleExpand, onDelete, onPrevResultsPage, onNextResultsPage } = props
   const entryResults = entry.results as NovelReviewResult[]
-  const errors = entryResults.filter((result) => result.severity === "error").length
-  const warnings = entryResults.filter((result) => result.severity === "warning").length
-  const entryPageCount = Math.max(1, Math.ceil(entryResults.length / pageSize))
+  const { errors, warnings, entryPageCount } = useMemo(() => {
+    let errCount = 0
+    let warnCount = 0
+    for (const result of entryResults) {
+      if (result.severity === "error") errCount += 1
+      else if (result.severity === "warning") warnCount += 1
+    }
+    return {
+      errors: errCount,
+      warnings: warnCount,
+      entryPageCount: Math.max(1, Math.ceil(entryResults.length / pageSize)),
+    }
+  }, [entryResults, pageSize])
 
   return (
     <div className="rounded-md border p-2 text-xs">
@@ -313,7 +351,7 @@ function ReviewHistoryEntryCard(props: {
         <button
           type="button"
           className="min-w-0 flex-1 text-left font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={props.onToggleExpand}
+          onClick={() => onToggleExpand(entry.id, expanded)}
           aria-expanded={expanded}
           aria-controls={`review-history-${entry.id}`}
         >
@@ -324,7 +362,7 @@ function ReviewHistoryEntryCard(props: {
         </button>
         <button
           type="button"
-          onClick={props.onDelete}
+          onClick={() => onDelete(entry)}
           className="shrink-0 text-xs text-muted-foreground hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label={t("novel.history.delete")}
         >
@@ -355,17 +393,17 @@ function ReviewHistoryEntryCard(props: {
               page={entryResultsPage + 1}
               pageCount={entryPageCount}
               total={entryResults.length}
-              onPrev={() => props.onPrevResultsPage(entryPageCount)}
-              onNext={() => props.onNextResultsPage(entryPageCount)}
+              onPrev={onPrevResultsPage}
+              onNext={() => onNextResultsPage(entryPageCount)}
             />
           </div>
         </div>
       </div>
     </div>
   )
-}
+})
 
-export function ReviewHistorySection(props: {
+export const ReviewHistorySection = memo(function ReviewHistorySection(props: {
   reviewHistory: GenerationHistoryEntry[]
   expandedHistoryId: string | null
   reviewHistoryPage: number
@@ -377,8 +415,32 @@ export function ReviewHistorySection(props: {
   onEntryResultsPageChange: (updater: (prev: number) => number) => void
 }) {
   const { t } = useTranslation()
-  const { reviewHistory, reviewHistoryPage, pageSize } = props
+  const {
+    reviewHistory,
+    reviewHistoryPage,
+    pageSize,
+    onToggleExpand,
+    onDeleteEntry,
+    onHistoryPageChange,
+    onEntryResultsPageChange,
+  } = props
   const totalPages = Math.max(1, Math.ceil(reviewHistory.length / pageSize))
+  const handlePrevResultsPage = useCallback(
+    () => onEntryResultsPageChange((p) => Math.max(0, p - 1)),
+    [onEntryResultsPageChange],
+  )
+  const handleNextResultsPage = useCallback(
+    (pc: number) => onEntryResultsPageChange((p) => Math.min(pc - 1, p + 1)),
+    [onEntryResultsPageChange],
+  )
+  const handlePrevHistoryPage = useCallback(
+    () => onHistoryPageChange((p) => Math.max(0, p - 1)),
+    [onHistoryPageChange],
+  )
+  const handleNextHistoryPage = useCallback(
+    () => onHistoryPageChange((p) => Math.min(totalPages - 1, p + 1)),
+    [onHistoryPageChange, totalPages],
+  )
 
   return (
     <div className="mt-4 space-y-2">
@@ -394,12 +456,12 @@ export function ReviewHistorySection(props: {
               key={entry.id}
               entry={entry}
               expanded={expanded}
-              entryResultsPage={props.reviewEntryResultsPage}
+              entryResultsPage={expanded ? props.reviewEntryResultsPage : 0}
               pageSize={pageSize}
-              onToggleExpand={() => props.onToggleExpand(entry.id, expanded)}
-              onDelete={() => props.onDeleteEntry(entry)}
-              onPrevResultsPage={() => props.onEntryResultsPageChange((p) => Math.max(0, p - 1))}
-              onNextResultsPage={(pc) => props.onEntryResultsPageChange((p) => Math.min(pc - 1, p + 1))}
+              onToggleExpand={onToggleExpand}
+              onDelete={onDeleteEntry}
+              onPrevResultsPage={handlePrevResultsPage}
+              onNextResultsPage={handleNextResultsPage}
             />
           )
         })}
@@ -407,12 +469,12 @@ export function ReviewHistorySection(props: {
         page={reviewHistoryPage + 1}
         pageCount={totalPages}
         total={reviewHistory.length}
-        onPrev={() => props.onHistoryPageChange((p) => Math.max(0, p - 1))}
-        onNext={() => props.onHistoryPageChange((p) => Math.min(totalPages - 1, p + 1))}
+        onPrev={handlePrevHistoryPage}
+        onNext={handleNextHistoryPage}
       />
     </div>
   )
-}
+})
 
 function FactPillList({ facts }: { facts: string[] }) {
   return (
@@ -429,7 +491,7 @@ function FactPillList({ facts }: { facts: string[] }) {
   )
 }
 
-export function ReviewCognitionPanel(props: {
+export const ReviewCognitionPanel = memo(function ReviewCognitionPanel(props: {
   cognitionState: CognitionState
   cognitionExpanded: boolean
   onToggle: () => void
@@ -498,7 +560,7 @@ export function ReviewCognitionPanel(props: {
       </div>
     </div>
   )
-}
+})
 
 export interface ReviewScrollContentProps {
   reviewActionError: string | null
@@ -562,7 +624,7 @@ export interface ReviewScrollContentProps {
   onToggleCognition: () => void
 }
 
-export function ReviewScrollContent(props: ReviewScrollContentProps) {
+export const ReviewScrollContent = memo(function ReviewScrollContent(props: ReviewScrollContentProps) {
   return (
     <div className="flex-1 overflow-y-auto">
       <ReviewTopStatusBlocks
@@ -646,4 +708,4 @@ export function ReviewScrollContent(props: ReviewScrollContentProps) {
       )}
     </div>
   )
-}
+})

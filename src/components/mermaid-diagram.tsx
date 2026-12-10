@@ -1,4 +1,4 @@
-import { Children, isValidElement, useEffect, useRef, useState, type ReactNode } from "react"
+import { Children, isValidElement, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { X, ZoomIn } from "lucide-react"
 import { formatOperationError } from "@/lib/format-operation-error"
@@ -434,8 +434,12 @@ export function sanitizeMermaidSvg(rawSvg: string): string {
   return new XMLSerializer().serializeToString(root)
 }
 
-export function MermaidDiagram({ code }: MermaidDiagramProps) {
+const MERMAID_STREAM_DEBOUNCE_MS = 260
+
+export const MermaidDiagram = memo(function MermaidDiagram({ code }: MermaidDiagramProps) {
   const { t } = useTranslation()
+  const tRef = useRef(t)
+  tRef.current = t
   const containerRef = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<string | null>(null)
   const [svg, setSvg] = useState<string | null>(null)
@@ -443,6 +447,9 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
   const [expanded, setExpanded] = useState(false)
   const lastFocusedRef = useRef<HTMLElement | null>(null)
   const overlayRef = useRef<HTMLDivElement | null>(null)
+  const hasRenderedOnceRef = useRef(false)
+  const lastRenderedCodeRef = useRef<string | null>(null)
+  const hasError = error !== null
   useFocusTrap(overlayRef, {
     active: Boolean(expanded && svg),
     autoFocus: true,
@@ -460,8 +467,9 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
   }, [expanded])
   const [scale, setScale] = useState(1)
 
-  // Only render when the diagram scrolls into view
+  // Only render when the diagram scrolls into view; decoupled from streaming `code` updates
   useEffect(() => {
+    if (visible || hasError) return
     const el = containerRef.current
     if (!el) return
 
@@ -471,12 +479,14 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
     )
     observer.observe(el)
     return () => observer.disconnect()
-  }, [code])
+  }, [visible, hasError])
 
-  // Render mermaid SVG once visible
+  // Render mermaid SVG once visible; debounce subsequent streaming `code` updates
   useEffect(() => {
     if (!visible) return
+    if (lastRenderedCodeRef.current === code) return
     let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
 
     async function render() {
       try {
@@ -492,8 +502,9 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
         const { svg: rendered } = await mermaid.render(id, code)
         const sanitized = sanitizeMermaidSvg(rendered)
         if (!cancelled) {
+          lastRenderedCodeRef.current = code
           if (!sanitized) {
-            setError(formatOperationError(t, new Error("Invalid Mermaid SVG output")))
+            setError(formatOperationError(tRef.current, new Error("Invalid Mermaid SVG output")))
             setSvg(null)
           } else {
             setSvg(sanitized)
@@ -502,18 +513,30 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
         }
       } catch (err) {
         if (!cancelled) {
-          setError(formatOperationError(t, err))
+          lastRenderedCodeRef.current = code
+          setError(formatOperationError(tRef.current, err))
           setSvg(null)
         }
       }
     }
 
-    render()
-    return () => { cancelled = true }
-  }, [visible, code, t])
+    if (!hasRenderedOnceRef.current) {
+      hasRenderedOnceRef.current = true
+      void render()
+    } else {
+      timer = setTimeout(() => {
+        timer = null
+        if (!cancelled) void render()
+      }, MERMAID_STREAM_DEBOUNCE_MS)
+    }
+    return () => {
+      cancelled = true
+      if (timer !== null) clearTimeout(timer)
+    }
+  }, [visible, code])
 
   // Prevent layout shift: compute a stable min-height from code line count
-  const estimatedHeight = Math.max(80, code.split("\n").length * 20)
+  const estimatedHeight = useMemo(() => Math.max(80, code.split("\n").length * 20), [code])
 
   if (error) {
     return (
@@ -616,7 +639,7 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
       )}
     </>
   )
-}
+})
 
 export function unwrapMermaidPre(children: ReactNode): ReactNode | null {
   const childNodes = Children.toArray(children)

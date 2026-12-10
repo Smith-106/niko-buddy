@@ -45,6 +45,7 @@ import {
 } from "./novel-skill-hooks"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import type { NovelReviewResult } from "./review-adapter"
+import { createReviewThinkingPublisher } from "./review-thinking-publisher"
 
 // M10-3 切片：结果解析 / 评分判定纯逻辑块已迁至 ./dimension-result-scoring（纯函数零 IO 零 LLM）。
 // 对外 export 的符号名与签名不变（下方 re-export 保 import 面）；本模块内部经同目录 import 回用。
@@ -857,12 +858,24 @@ async function runDimensionStage(
   const messages: ChatMessage[] = [{ role: "system", content: systemContent }, { role: "user", content: userPrompt }]
   let result = ""
   let streamError: Error | null = null
+  // 六维并行流式思考节流（200ms 窗口 + 12k 字符上限），消除 6 维并发 180-360 Hz 推流风暴。
+  const thinkingPublisher = callbacks.onThinking
+    ? createReviewThinkingPublisher({
+        minIntervalMs: 200,
+        publish: (thinking) => {
+          callbacks.onThinking?.(dimension.key, formatDimensionThinking(dimension, thinking))
+        },
+      })
+    : null
   const streamCallbacks: StreamCallbacks = {
     onToken: (token: string) => {
       result += token
-      callbacks.onThinking?.(dimension.key, formatDimensionThinking(dimension, result))
+      thinkingPublisher?.publish(result)
     },
-    onDone: () => {}, onStatus: (msg: string) => logger.info("Dimension Review", msg),
+    onDone: () => {
+      thinkingPublisher?.flush()
+    },
+    onStatus: (msg: string) => logger.info("Dimension Review", msg),
     onError: (error: Error) => {
       const errorMessage = toErrorMessage(error)
       streamError = error instanceof Error ? error : new Error(errorMessage)
@@ -880,14 +893,18 @@ async function runDimensionStage(
   // (start-six-dimension-review-run.ts manual UI trigger, no external signal)
   // are unaffected.
   const roleKey = isCanonAuditDimension(dimension.key) ? "canon_audit" : "review"
-  await (llmConfig.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === "function" ? streamChatWithFailover : streamChat)(llmConfig, messages, streamCallbacks, combineAbortSignals(signal, AbortSignal.timeout(120000)), {
-    temperature: getNovelRoleTemperature(roleKey),
-    reasoning: { mode: (novelConfig ?? getWikiStorePort().getState().novelConfig).reviewReasoningEffort ?? "high" },
-    utilityRole: "review",
-    jsonSchema: DIMENSION_REVIEW_JSON_SCHEMA,
-    ...(promptCacheKey ? { promptCacheKey } : {}),
-    ...(traceRunId ? { traceRunId } : {}),
-  })
+  try {
+    await (llmConfig.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === "function" ? streamChatWithFailover : streamChat)(llmConfig, messages, streamCallbacks, combineAbortSignals(signal, AbortSignal.timeout(120000)), {
+      temperature: getNovelRoleTemperature(roleKey),
+      reasoning: { mode: (novelConfig ?? getWikiStorePort().getState().novelConfig).reviewReasoningEffort ?? "high" },
+      utilityRole: "review",
+      jsonSchema: DIMENSION_REVIEW_JSON_SCHEMA,
+      ...(promptCacheKey ? { promptCacheKey } : {}),
+      ...(traceRunId ? { traceRunId } : {}),
+    })
+  } finally {
+    thinkingPublisher?.flush()
+  }
   // R2-W04：流式回调上报错误时必须显式抛出，禁止用截断残片继续解析或掩盖真实流错。
   if (streamError) throw streamError
   return result.trim()

@@ -39,31 +39,101 @@ export function syncMovedFts(projectPath: string | null | undefined, fromPath: s
   if (normalizePath(fromPath) !== normalizePath(toPath)) void syncWikiFtsAfterDelete(projectPath, [fromPath])
 }
 
+const WIKI_TREE_READ_CONCURRENCY = 12
+const WIKI_PAGE_CACHE_LIMIT = 2000
+
+interface CachedWikiPageEntry {
+  mtimeMs: number
+  info: WikiPageInfo | null
+}
+
+const wikiPageInfoCache = new Map<string, CachedWikiPageEntry>()
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workerCount = Math.min(Math.max(1, limit), items.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const currentIndex = nextIndex
+        nextIndex += 1
+        results[currentIndex] = await worker(items[currentIndex], currentIndex)
+      }
+    }),
+  )
+  return results
+}
+
+function setWikiPageCacheEntry(key: string, entry: CachedWikiPageEntry) {
+  if (wikiPageInfoCache.has(key)) wikiPageInfoCache.delete(key)
+  else if (wikiPageInfoCache.size >= WIKI_PAGE_CACHE_LIMIT) {
+    const oldestKey = wikiPageInfoCache.keys().next().value
+    if (oldestKey !== undefined) wikiPageInfoCache.delete(oldestKey)
+  }
+  wikiPageInfoCache.set(key, entry)
+}
+
 export async function loadWikiTreePages(projectPath: string): Promise<WikiPageInfo[]> {
   const normalizedProject = normalizePath(projectPath)
+  const wikiPrefix = `${normalizedProject}/wiki/`
   try {
     const wikiTree = await listDirectory(`${normalizedProject}/wiki`)
-    // PAT-IM: 独立项并行 —— 并发 readFile（Promise.all 保序回填），再按过滤后原序串行解析/push。
+    // 受控并发读取 + mtime 缓存复用：避免 200+ 章瞬间打爆 IPC，同时严格保序回填。
     const pageFiles = flattenMdFiles(wikiTree).filter(
       (file) => file.name !== "index.md" && file.name !== "log.md",
     )
-    const pageContents = await Promise.all(
-      pageFiles.map((file) => readFile(file.path).then(
-        (content) => ({ ok: true as const, content }),
-        () => ({ ok: false as const, content: "" }),
-      )),
+    const activePaths = new Set<string>()
+    const resolvedPages = await mapWithConcurrency(
+      pageFiles,
+      WIKI_TREE_READ_CONCURRENCY,
+      async (file): Promise<WikiPageInfo | null> => {
+        const normalizedFilePath = normalizePath(file.path)
+        activePaths.add(normalizedFilePath)
+        const validMtimeMs = typeof file.mtime_ms === "number" && Number.isFinite(file.mtime_ms) && file.mtime_ms > 0
+          ? file.mtime_ms
+          : null
+        if (validMtimeMs !== null) {
+          const cached = wikiPageInfoCache.get(normalizedFilePath)
+          if (cached && cached.mtimeMs === validMtimeMs) {
+            return cached.info
+          }
+        }
+        const read = await readFile(file.path).then(
+          (content) => ({ ok: true as const, content }),
+          (readError) => {
+            console.warn("[KnowledgeTree] skip unreadable wiki page:", file.path, toErrorMessage(readError))
+            wikiPageInfoCache.delete(normalizedFilePath)
+            return { ok: false as const, content: "" }
+          },
+        )
+        if (!read.ok) return null
+        try {
+          const info = parsePageInfo(file.path, file.name, read.content)
+          if (validMtimeMs !== null) {
+            setWikiPageCacheEntry(normalizedFilePath, { mtimeMs: validMtimeMs, info })
+          }
+          return info
+        } catch (parseError) {
+          console.warn("[KnowledgeTree] skip unparseable wiki page:", file.path, toErrorMessage(parseError))
+          wikiPageInfoCache.delete(normalizedFilePath)
+          return null
+        }
+      },
     )
-    const nextPages: WikiPageInfo[] = []
-    for (let pageIndex = 0; pageIndex < pageFiles.length; pageIndex += 1) {
-      const file = pageFiles[pageIndex]
-      const read = pageContents[pageIndex]
-      if (!read.ok) continue
-      try {
-        const info = parsePageInfo(file.path, file.name, read.content)
-        if (info) nextPages.push(info)
-      } catch {
-        // Ignore unreadable pages in the navigator.
+    for (const cachedKey of wikiPageInfoCache.keys()) {
+      if (cachedKey.startsWith(wikiPrefix) && !activePaths.has(cachedKey)) {
+        wikiPageInfoCache.delete(cachedKey)
       }
+    }
+    const nextPages: WikiPageInfo[] = []
+    for (const info of resolvedPages) {
+      if (info) nextPages.push(info)
     }
     return nextPages
   } catch (error) {

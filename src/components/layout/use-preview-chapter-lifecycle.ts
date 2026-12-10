@@ -3,18 +3,15 @@ import type { TFunction } from "i18next"
 import i18n from "@/i18n"
 import { useWikiStore, type WikiState } from "@/stores/wiki-store"
 import { writeFileAtomic } from "@/commands/fs"
-import { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
 import { getFileCategory } from "@/lib/file-types"
 import { normalizePath } from "@/lib/path-utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import {
   ChapterAdoptionUnavailableError,
-  extractChapterNumberFromMarkdown,
   getCanonicalChapterPath,
   getChapterTitleFromPath,
   getChapterWriteCoordinator,
   isChapterPath,
-  normalizeChapterWriting,
   settleChapterRecoveryBodyWrite,
   type ChapterAdoptionLease,
   type ChapterTargetRelocation,
@@ -26,6 +23,9 @@ import {
   buildPreviewPanelWriteGate,
   clearPendingSaveTimer,
   executeChapterRelocation,
+  getCachedChapterEditorHeader,
+  getCachedChapterNumberFromMarkdown,
+  getCachedNormalizedChapterWriting,
   syncTitleInputWithRecovery,
   useChapterCoordinatorSubscription,
   useChapterDebouncedSave,
@@ -173,8 +173,8 @@ function useCommitChapter(
     if (selectedFileRef.current === null || normalizePath(selectedFileRef.current) === normalizePath(path)) {
       clearPendingSaveTimer(saveTimerRef)
     }
-    const normalized = normalizeChapterWriting(markdown)
-    const targetPath = await getCanonicalChapterPath(path, normalized, extractChapterNumberFromMarkdown(normalized))
+    const normalized = getCachedNormalizedChapterWriting(markdown)
+    const targetPath = await getCanonicalChapterPath(path, normalized, getCachedChapterNumberFromMarkdown(normalized))
     let deleteIssued = false
     const admission = writeCoordinator.admitMutation(intent, [path, targetPath], async () => {
       await writeFileAtomic(targetPath, normalized)
@@ -280,11 +280,11 @@ function useChapterSaveCallbacks(
       clearPendingSaveTimer(saveTimerRef)
       return
     }
-    const persistedMarkdown = isChapterPath(selectedFile) ? normalizeChapterWriting(markdown) : markdown
+    const persistedMarkdown = isChapterPath(selectedFile) ? getCachedNormalizedChapterWriting(markdown) : markdown
     const recovery = writeCoordinator.peekRecovery(selectedFile)
     const recoveredBuffer = recovery?.buffer ?? recoveredInputRef.current?.buffer
     if (recovery && recoveredBuffer !== undefined && !explicitSave
-      && persistedMarkdown === normalizeChapterWriting(recoveredBuffer)) return
+      && persistedMarkdown === getCachedNormalizedChapterWriting(recoveredBuffer)) return
     setFileContent(markdown)
     fileContentRef.current = markdown
     for (const [lease, record] of adoptionStartsRef.current) {
@@ -374,7 +374,9 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
     const current = useWikiStore.getState().selectedFile
     if (!mountedRef.current || current === null || normalizePath(current) !== normalizePath(entry.path)) return
     const buffer = entry.buffer ?? fileContentRef.current
-    const restoredHeader = isChapterPath(current) && getFileCategory(current) === "markdown" ? buildChapterEditorHeader(buffer) : null
+    const restoredHeader = isChapterPath(current) && getFileCategory(current) === "markdown"
+      ? getCachedChapterEditorHeader(buffer, i18n?.language ?? "zh-CN")
+      : null
     const restoredDisplayTitle = restoredHeader ? restoredHeader.heading || getChapterTitleFromPath(current) : ""
     fileContentRef.current = buffer
     recoveredInputRef.current = { ...entry, buffer }

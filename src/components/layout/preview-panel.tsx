@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useCallback, useMemo, useRef, useState, useLayoutEffect } from "react"
+import { Suspense, lazy, memo, useEffect, useCallback, useMemo, useRef, useState, useLayoutEffect } from "react"
 import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
@@ -14,8 +14,8 @@ import { getFileCategory } from "@/lib/file-types"
 import { WikiEditor } from "@/components/editor/wiki-editor"
 import { FilePreview } from "@/components/editor/file-preview"
 import { TrashPreview } from "@/components/layout/trash-preview"
-import { parseFrontmatter } from "@/lib/frontmatter"
-import { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
+import type { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
+import { getCachedChapterEditorHeader, getCachedFrontmatter } from "./preview-chapter-lifecycle-helpers"
 import { PreviewCognitionOverlays } from "./preview-cognition-overlays"
 import {
   inferEditorMode, isChapterPath, isOutlinePath,
@@ -318,7 +318,7 @@ interface PreviewWiringContext {
 function useChapterFrontmatter(selectedFile: string | null, fileContent: string) {
   const chapterFrontmatter = useMemo(() => {
     if (!selectedFile || getFileCategory(selectedFile) !== "markdown") return null
-    const parsed = parseFrontmatter(fileContent)
+    const parsed = getCachedFrontmatter(fileContent)
     const fm = parsed.frontmatter as Record<string, unknown> | null
     if (!fm || !isChapterPage(fm)) return null
     return fm
@@ -385,6 +385,7 @@ function useOutlineIngestionState(
 function useChapterHeaderLayout({
   selectedFile,
   fileContent,
+  language,
   loadedFilePath,
   chapterTitleDraft,
   chapterTitleEditing,
@@ -398,6 +399,7 @@ function useChapterHeaderLayout({
 }: {
   selectedFile: string | null
   fileContent: string
+  language: string
   loadedFilePath: string | null
   chapterTitleDraft: string
   chapterTitleEditing: boolean
@@ -411,8 +413,8 @@ function useChapterHeaderLayout({
 }) {
   const chapterHeader = useMemo(() => {
     if (!selectedFile || !isChapterPath(selectedFile) || getFileCategory(selectedFile) !== "markdown") return null
-    return buildChapterEditorHeader(fileContent)
-  }, [fileContent, selectedFile])
+    return getCachedChapterEditorHeader(fileContent, language)
+  }, [fileContent, language, selectedFile])
 
   const chapterDisplayTitle = chapterHeader
     ? chapterHeader.heading || (selectedFile ? getChapterTitleFromPath(selectedFile) : "")
@@ -702,7 +704,7 @@ function useFinalSaveReceipt(
   return { currentFinalChapterSave, reingestReceipt, handleCopyReingestReceipt }
 }
 
-function ChapterStatusMeta({ chapterHeader }: { chapterHeader: ReturnType<typeof buildChapterEditorHeader> | null }) {
+const ChapterStatusMeta = memo(function ChapterStatusMeta({ chapterHeader }: { chapterHeader: ReturnType<typeof buildChapterEditorHeader> | null }) {
   const { t } = useTranslation()
   if (!chapterHeader) return null
 
@@ -743,9 +745,9 @@ function ChapterStatusMeta({ chapterHeader }: { chapterHeader: ReturnType<typeof
       <span className="shrink-0 text-sm leading-5 text-muted-foreground">{chapterHeader.wordCountLabel}</span>
     </div>
   )
-}
+})
 
-function PreviewEditorBody({
+const PreviewEditorBody = memo(function PreviewEditorBody({
   selectedFile,
   fileContent,
   isSelectedChapter,
@@ -798,9 +800,9 @@ function PreviewEditorBody({
       )}
     </div>
   )
-}
+})
 
-function PreviewDialogs({
+const PreviewDialogs = memo(function PreviewDialogs({
   ctx,
   chapterNumber,
   deAiHandlers,
@@ -886,7 +888,7 @@ function PreviewDialogs({
       />
     </>
   )
-}
+})
 
 function buildToolbarHeaderProps({
   ctx,
@@ -993,7 +995,7 @@ function buildToolbarHeaderProps({
 }
 
 export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "", writeGateRef }: PreviewPanelProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const tRef = useRef(t)
   tRef.current = t
   const store = usePreviewStoreBindings()
@@ -1017,6 +1019,7 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
   const { chapterHeader, chapterDisplayTitle, chapterTitleMeasureText } = useChapterHeaderLayout({
     selectedFile: store.selectedFile,
     fileContent: store.fileContent,
+    language: i18n?.language ?? "zh-CN",
     loadedFilePath: core.loadedFilePath,
     chapterTitleDraft: ui.chapterTitleDraft,
     chapterTitleEditing: ui.chapterTitleEditing,
@@ -1041,17 +1044,26 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
   const recentChapterFiles = useMemo(() => collectRecentChapterFiles(store.fileTree ?? []), [store.fileTree])
   const { currentFinalChapterSave, reingestReceipt, handleCopyReingestReceipt } = useFinalSaveReceipt(store, ui.saveStatus, t)
   const handleRestoreTrash = useTrashRestoreHandler(store, ui)
+  const trashPreviewCategory = store.selectedTrashItem ? getFileCategory(store.selectedTrashItem.originalPath) : null
+  const trashPreviewBody = useMemo(() => {
+    if (!store.selectedTrashItem) return ""
+    return trashPreviewCategory === "markdown" ? getCachedFrontmatter(store.fileContent).body : store.fileContent
+  }, [store.fileContent, store.selectedTrashItem, trashPreviewCategory])
+  const activeHighlightRequest = store.pendingEditorHighlight?.path === store.selectedFile ? store.pendingEditorHighlight : null
+  const { setPendingEditorHighlight, setSelectedFile } = store
+  const handleHighlightHandled = useCallback(() => {
+    if (activeHighlightRequest) setPendingEditorHighlight(null)
+  }, [activeHighlightRequest, setPendingEditorHighlight])
+  const handleSelectChapter = useCallback((path: string) => setSelectedFile(path), [setSelectedFile])
 
   // Check if we're showing a trash item
-  if (store.selectedTrashItem) {
-    const category = getFileCategory(store.selectedTrashItem.originalPath)
-    const trashPreviewBody = category === "markdown" ? parseFrontmatter(store.fileContent).body : store.fileContent
+  if (store.selectedTrashItem && trashPreviewCategory) {
     return (
       <TrashPreview
         item={store.selectedTrashItem}
         body={trashPreviewBody}
         fileContent={store.fileContent}
-        category={category}
+        category={trashPreviewCategory}
         restoring={ui.restoringTrash}
         canRestore={Boolean(store.project)}
         onRestore={() => void handleRestoreTrash()}
@@ -1062,7 +1074,7 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
   }
 
   if (!store.selectedFile || store.activeView === "trash") {
-    return <ChapterEmptyState recentChapters={recentChapterFiles} onSelectChapter={(path) => store.setSelectedFile(path)} />
+    return <ChapterEmptyState recentChapters={recentChapterFiles} onSelectChapter={handleSelectChapter} />
   }
 
   if (core.loadedFilePath !== store.selectedFile || (store.selectedFile !== null && writeCoordinator.isFenced(store.selectedFile))) {
@@ -1070,7 +1082,6 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
   }
 
   const isSelectedChapter = isChapterPath(store.selectedFile)
-  const activeHighlightRequest = store.pendingEditorHighlight?.path === store.selectedFile ? store.pendingEditorHighlight : null
   const toolbarProps = buildToolbarHeaderProps({
     ctx, lifecycle, actions, deAiHandlers, selectionHandlers,
     chapterHeader, chapterDisplayTitle, chapterTitleMeasureText,
@@ -1095,7 +1106,7 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
         handleSelectionAction={selectionHandlers.handleSelectionAction}
         selectionActionPending={deAi.selectionActionPending}
         activeHighlightRequest={activeHighlightRequest}
-        onHighlightHandled={() => { if (activeHighlightRequest) store.setPendingEditorHighlight(null) }}
+        onHighlightHandled={handleHighlightHandled}
       />
       <PreviewDialogs ctx={ctx} chapterNumber={chapterNumber} deAiHandlers={deAiHandlers} selectionHandlers={selectionHandlers} />
     </div>

@@ -2,15 +2,19 @@ import { useCallback, useEffect, type Dispatch, type RefObject, type SetStateAct
 import type { TFunction } from "i18next"
 import { useWikiStore, type WikiState } from "@/stores/wiki-store"
 import { deleteFile, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
 import { getFileCategory, isBinary } from "@/lib/file-types"
 import { formatOperationError } from "@/lib/format-operation-error"
+import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { syncWikiFtsAfterDelete, syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import {
   ChapterAdoptionUnavailableError,
+  extractChapterNumberFromMarkdown,
   getChapterWriteCoordinator,
   isChapterPath,
+  normalizeChapterWriting,
   settleChapterAdoptionRecoveryAfterRead,
   settleChapterRecoveryBodyWrite,
   type ChapterAdoptionLease,
@@ -40,6 +44,51 @@ export interface ChapterLocalRefs {
 }
 
 type WriteCoordinator = ReturnType<typeof getChapterWriteCoordinator>
+
+const CHAPTER_TEXT_CACHE_LIMIT = 32
+const frontmatterCache = new Map<string, ReturnType<typeof parseFrontmatter>>()
+const chapterHeaderCache = new Map<string, ReturnType<typeof buildChapterEditorHeader>>()
+const normalizedWritingCache = new Map<string, string>()
+const chapterNumberCache = new Map<string, number | null>()
+
+function getOrComputeBounded<V>(cache: Map<string, V>, key: string, compute: () => V): V {
+  const hit = cache.get(key)
+  if (hit !== undefined) {
+    cache.delete(key)
+    cache.set(key, hit)
+    return hit
+  }
+  const value = compute()
+  if (cache.size >= CHAPTER_TEXT_CACHE_LIMIT) {
+    const oldestKey = cache.keys().next().value
+    if (oldestKey !== undefined) cache.delete(oldestKey)
+  }
+  cache.set(key, value)
+  return value
+}
+
+/** 复用同一章节文本的 frontmatter 解析结果（有界 LRU，避免编辑/头部/保存多路重复解析）。 */
+export function getCachedFrontmatter(content: string): ReturnType<typeof parseFrontmatter> {
+  return getOrComputeBounded(frontmatterCache, content, () => parseFrontmatter(content))
+}
+
+/** 按文本与当前界面语言缓存章节头部元信息，消除 render 与恢复路径重复解析。 */
+export function getCachedChapterEditorHeader(
+  content: string,
+  language: string,
+): ReturnType<typeof buildChapterEditorHeader> {
+  return getOrComputeBounded(chapterHeaderCache, `${language}\0${content}`, () => buildChapterEditorHeader(content))
+}
+
+/** 复用同一章节文本的排版归一化产物，避免 handleSave / recovery 比对 / commitChapter 重复格式化。 */
+export function getCachedNormalizedChapterWriting(content: string): string {
+  return getOrComputeBounded(normalizedWritingCache, content, () => normalizeChapterWriting(content))
+}
+
+/** 复用归一化后正文的章节号提取结果。 */
+export function getCachedChapterNumberFromMarkdown(content: string): number | null {
+  return getOrComputeBounded(chapterNumberCache, content, () => extractChapterNumberFromMarkdown(content))
+}
 
 /** 清理待派发的防抖写盘定时器。 */
 export function clearPendingSaveTimer(saveTimerRef: RefObject<ReturnType<typeof setTimeout> | null>) {
@@ -613,6 +662,7 @@ export function useChapterDebouncedSave(
       saveTimerRef.current = null
       if (writeCoordinator.wasRelocatedSince(path, effectiveObservedSeq)) return
       const admission = writeCoordinator.admitMutation(intent, [path], async () => {
+        const contentChanged = persistedMarkdown !== lastLoadedRef.current
         await writeFileAtomic(path, persistedMarkdown)
         void syncWikiFtsAfterWrite(project?.path, [path])
         clearFinalChapterSaveForPath?.(path)
@@ -621,7 +671,7 @@ export function useChapterDebouncedSave(
           setSaveStatus("")
         }
         settleChapterRecoveryBodyWrite(writeCoordinator, intent, path, persistedMarkdown)
-        bumpDataVersion()
+        if (contentChanged) bumpDataVersion()
       })
       if (admission.kind === "fenced") return
       void admission.result.catch((err: unknown) => {

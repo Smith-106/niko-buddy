@@ -3,7 +3,7 @@
 // M11-1 增量切片：从 knowledge-tree.tsx 剥离树节点渲染层（纯组件）。
 // knowledge-tree.tsx 保留数据 hook / 变异回调 / 菜单浮层，仅透传 props。
 
-import { useId, useMemo, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react"
+import { memo, useId, useMemo, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react"
 import { ChevronDown, ChevronRight, FileText, Folder, Globe } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { FileNode } from "@/types/wiki"
@@ -54,7 +54,7 @@ interface FolderRowProps {
   onOpenCreateMenu: (event: ReactMouseEvent, parentDir?: string, targetFolderName?: string) => void
 }
 
-function FolderRow({
+const FolderRow = memo(function FolderRow({
   node,
   normalizedPath,
   depth,
@@ -62,6 +62,7 @@ function FolderRow({
   onToggleFolder,
   onOpenCreateMenu,
 }: FolderRowProps) {
+  const descendantCount = useMemo(() => countMarkdownDescendants(node), [node])
   return (
     <div
       data-knowledge-interactive="true"
@@ -82,11 +83,11 @@ function FolderRow({
         )}
         <Folder className="h-4 w-4 shrink-0 text-warning" />
         <span className="truncate font-medium">{node.name}</span>
-        <span className="ml-auto shrink-0 tabular-nums text-xs text-muted-foreground">{countMarkdownDescendants(node)}</span>
+        <span className="ml-auto shrink-0 tabular-nums text-xs text-muted-foreground">{descendantCount}</span>
       </button>
     </div>
   )
-}
+})
 
 interface PageRowProps {
   normalizedPath: string
@@ -98,7 +99,7 @@ interface PageRowProps {
   isDeleting: boolean
   isDragSource: boolean
   isInsertTarget: boolean
-  renamingPath: string | null
+  isRenaming: boolean
   renameValue: string
   renameError?: string | null
   renamingBusy: boolean
@@ -111,7 +112,7 @@ interface PageRowProps {
   onCancelRename: () => void
 }
 
-function PageRow({
+const PageRow = memo(function PageRow({
   normalizedPath,
   page,
   depth,
@@ -121,7 +122,7 @@ function PageRow({
   isDeleting,
   isDragSource,
   isInsertTarget,
-  renamingPath,
+  isRenaming,
   renameValue,
   renameError,
   renamingBusy,
@@ -135,7 +136,6 @@ function PageRow({
 }: PageRowProps) {
   const { t } = useTranslation()
   const renameErrorId = useId()
-  const isRenaming = renamingPath === normalizedPath
   const icon = page.origin === "web-clip"
     ? <Globe className="h-3 w-3 shrink-0 text-info" />
     : <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -242,13 +242,13 @@ function PageRow({
       />
     </div>
   )
-}
+})
 
 /**
  * 知识树节点渲染层（纯组件，无 store / FS 副作用）。
  * 与 knowledge-tree.tsx 的 renderNodes 逐行同构：目录行 + 文件行 + 拖拽高亮 + 重命名输入。
  */
-export function KnowledgeTreeNodes({
+export const KnowledgeTreeNodes = memo(function KnowledgeTreeNodes({
   nodes,
   depth = 0,
   filterType,
@@ -284,6 +284,22 @@ export function KnowledgeTreeNodes({
     () => sortFileNodes(nodes, pageInfoByPath, filterType),
     [nodes, pageInfoByPath, filterType],
   )
+  const fallbackPageByPath = useMemo(() => {
+    const map = new Map<string, WikiPageInfo>()
+    for (const node of sortedNodes) {
+      if (node.is_dir || !node.name.endsWith(".md")) continue
+      const normalized = normalizePath(node.path)
+      if (!pageInfoByPath.has(normalized)) {
+        map.set(normalized, {
+          path: normalized,
+          title: node.name.replace(/\.md$/, "").replace(/-/g, " "),
+          type: filterType,
+          tags: [],
+        })
+      }
+    }
+    return map
+  }, [sortedNodes, pageInfoByPath, filterType])
 
   return (
     <>
@@ -342,7 +358,7 @@ export function KnowledgeTreeNodes({
         }
 
         if (!node.name.endsWith(".md")) return []
-        const page = pageInfoByPath.get(normalizedPath) ?? {
+        const page = pageInfoByPath.get(normalizedPath) ?? fallbackPageByPath.get(normalizedPath) ?? {
           path: normalizedPath,
           title: node.name.replace(/\.md$/, "").replace(/-/g, " "),
           type: filterType,
@@ -352,6 +368,7 @@ export function KnowledgeTreeNodes({
         const isArmed = armedPath === normalizedPath
         const isDeleting = deletingPath === normalizedPath
         const isDragSource = dragSource === normalizedPath
+        const isRenaming = renamingPath === normalizedPath
         const chapterIndex = chapterIndexMap.get(normalizedPath)
         const isInsertTarget = isDragging && dragInsertIndex !== null && chapterIndex !== undefined && chapterIndex === dragInsertIndex && !isDragSource
         return [
@@ -366,10 +383,10 @@ export function KnowledgeTreeNodes({
             isDeleting={isDeleting}
             isDragSource={isDragSource}
             isInsertTarget={isInsertTarget}
-            renamingPath={renamingPath}
-            renameValue={renameValue}
-            renameError={renameError}
-            renamingBusy={renamingBusy}
+            isRenaming={isRenaming}
+            renameValue={isRenaming ? renameValue : ""}
+            renameError={isRenaming ? renameError : null}
+            renamingBusy={isRenaming ? renamingBusy : false}
             onPageClick={onPageClick}
             onPageContextMenu={onPageContextMenu}
             onItemPointerDown={onItemPointerDown}
@@ -382,4 +399,4 @@ export function KnowledgeTreeNodes({
       })}
     </>
   )
-}
+})

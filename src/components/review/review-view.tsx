@@ -58,32 +58,35 @@ interface ReviewViewProps {
   characterOnly?: boolean
 }
 
+const EMPTY_REVIEW_RESULTS: NovelReviewResult[] = []
+
 function computeNovelReviewActionItems(params: {
   dimensionKey?: SixReviewDimensionKey
   dimensionScoped: boolean
-  reviewRun: ReviewWikiState["reviewRun"]
+  reviewFilePath?: string
+  dimensionResults?: NonNullable<ReviewWikiState["reviewRun"]>["dimensionResults"]
   novelReviewResults: NovelReviewResult[]
   ignored: DashboardIssueState["ignored"]
   resultScoreDimensionKeys?: string[]
   projectPath?: string
 }): NovelReviewActionItem[] {
-  const { dimensionKey, dimensionScoped, reviewRun, novelReviewResults, ignored, resultScoreDimensionKeys, projectPath } = params
+  const { dimensionKey, dimensionScoped, reviewFilePath, dimensionResults, novelReviewResults, ignored, resultScoreDimensionKeys, projectPath } = params
   return dimensionKey
     ? buildVisibleNovelReviewActionItemsForDimensionResults(
-        reviewRun?.filePath,
-        reviewRun?.dimensionResults,
+        reviewFilePath,
+        dimensionResults,
         ignored,
         dimensionKey,
       )
     : dimensionScoped
     ? buildVisibleNovelReviewActionItemsForScoreDimensions(
-        reviewRun?.filePath,
+        reviewFilePath,
         novelReviewResults,
         ignored,
         resultScoreDimensionKeys ?? [],
         projectPath ? getUserMemoryStore(projectPath) ?? undefined : undefined,
       )
-    : buildVisibleNovelReviewActionItems(reviewRun?.filePath, novelReviewResults, ignored)
+    : buildVisibleNovelReviewActionItems(reviewFilePath, novelReviewResults, ignored)
 }
 
 async function fetchReviewHistoryForProject(params: {
@@ -285,29 +288,92 @@ async function resolveReviewItemAction(params: {
   }
 }
 
+function useStableReviewCallbacks(params: {
+  allReviewResults: NovelReviewResult[]
+  project: ReviewWikiState["project"]
+  selectedReviewFilePath: string
+  selectedFile: string | null
+  fileContent: string
+  dimensionKey?: SixReviewDimensionKey
+  t: TFunction
+  loadReviewHistory: () => Promise<void>
+  setReviewActionError: (msg: string | null) => void
+  setAlertMessage: (msg: string | null) => void
+  setActiveView: ReviewWikiState["setActiveView"]
+  setSelectedFile: ReviewWikiState["setSelectedFile"]
+  setFileContent: ReviewWikiState["setFileContent"]
+  dismissNovelReviewEntry: ReviewStoreState["dismissNovelReviewEntry"]
+  openItem: (item: NovelReviewActionItem, highlight?: boolean) => Promise<unknown>
+  ignoreItem: (item: NovelReviewActionItem) => Promise<void>
+  dismissReason: ContinuityOverrideReasonCode
+  dismissNote: string
+  resetDismissState: () => void
+  setExpandedHistoryId: (updater: string | null | ((current: string | null) => string | null)) => void
+  setRewriteError: (msg: string | null) => void
+  setCognitionExpanded: (updater: boolean | ((prev: boolean) => boolean)) => void
+}) {
+  const {
+    allReviewResults, project, selectedReviewFilePath, selectedFile, fileContent, dimensionKey, t,
+    loadReviewHistory, setReviewActionError, setAlertMessage, setActiveView, setSelectedFile,
+    setFileContent, dismissNovelReviewEntry, openItem, ignoreItem, dismissReason, dismissNote,
+    resetDismissState, setExpandedHistoryId, setRewriteError, setCognitionExpanded,
+  } = params
+  const handleExportEvidence = useCallback(() => exportReviewEvidenceChain(allReviewResults), [allReviewResults])
+  const handleNovelReview = useCallback(
+    () => void runNovelReviewAction({ project, selectedReviewFilePath, selectedFile, fileContent, dimensionKey, t, loadReviewHistory, setReviewActionError }),
+    [project, selectedReviewFilePath, selectedFile, fileContent, dimensionKey, t, loadReviewHistory, setReviewActionError],
+  )
+  const handleDismissAlert = useCallback(() => setAlertMessage(null), [setAlertMessage])
+  const handleContinueWriting = useCallback(() => setActiveView("wiki"), [setActiveView])
+  const handleOpenChapter = useCallback(
+    (chapterNumber: number) => void openNovelReviewChapterAction({ project, chapterNumber, t, setReviewActionError, setSelectedFile, setFileContent, setActiveView }),
+    [project, t, setReviewActionError, setSelectedFile, setFileContent, setActiveView],
+  )
+  const handleDismissNovelEntry = useCallback((id: string) => dismissNovelReviewEntry?.(id), [dismissNovelReviewEntry])
+  const handleOpenItem = useCallback((item: NovelReviewActionItem) => void openItem(item), [openItem])
+  const handleOpenHighlight = useCallback((item: NovelReviewActionItem) => void openItem(item, true), [openItem])
+  const handleIgnoreItem = useCallback((item: NovelReviewActionItem) => void ignoreItem(item), [ignoreItem])
+  const handleConfirmDismiss = useCallback(
+    (item: NovelReviewActionItem) => void dismissContinuityFindingAction({ item, reasonCode: dismissReason, note: dismissNote, projectPath: project?.path, t, setAlertMessage, resetDismissState }),
+    [dismissReason, dismissNote, project?.path, t, setAlertMessage, resetDismissState],
+  )
+  const handleToggleExpand = useCallback((id: string, expanded: boolean) => setExpandedHistoryId(expanded ? null : id), [setExpandedHistoryId])
+  const handleDeleteEntry = useCallback(
+    (entry: GenerationHistoryEntry) => void deleteReviewHistoryItem({ project, entry, t, setRewriteError, setExpandedHistoryId, loadReviewHistory }),
+    [project, t, setRewriteError, setExpandedHistoryId, loadReviewHistory],
+  )
+  const handleToggleCognition = useCallback(() => setCognitionExpanded((prev) => !prev), [setCognitionExpanded])
+
+  return {
+    handleExportEvidence, handleNovelReview, handleDismissAlert, handleContinueWriting,
+    handleOpenChapter, handleDismissNovelEntry, handleOpenItem, handleOpenHighlight,
+    handleIgnoreItem, handleConfirmDismiss, handleToggleExpand, handleDeleteEntry,
+    handleToggleCognition,
+  }
+}
+
 export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dimensionKey, characterOnly = false }: ReviewViewProps = {}) {
   const { t } = useTranslation()
   const {
     novelMode, items, resolveItem, setItems, dismissItem, clearResolved, novelReviewEntries,
     dismissNovelReviewEntry, project, selectedFile, selectedReviewFilePath, fileContent,
     setSelectedFile, setFileContent, setActiveView, setFileTree, setPendingEditorHighlight,
-    bumpDataVersion, dataVersion, reviewRun,
-  } = useReviewViewStores()
+    bumpDataVersion, dataVersion, reviewRunId, reviewFilePath, isReviewing, reviewError,
+    reviewResults, dimensionResults, selectedDimensionResult, measurementFingerprint, dimensionProgress,
+  } = useReviewViewStores(dimensionKey)
   const ui = useReviewUiState()
-  const allReviewResults = useMemo(() => reviewRun?.results ?? [], [reviewRun?.results])
+  const allReviewResults = reviewResults ?? EMPTY_REVIEW_RESULTS
   const novelReviewResults = useMemo(
     () => characterOnly ? allReviewResults.filter((item) => item.type === "character_consistency") : allReviewResults,
     [allReviewResults, characterOnly],
   )
-  const isReviewing = reviewRun?.running ?? false
 
   const { cognitionState, breakerStatus, issueState, setIssueState } = useReviewProjectEffects({ novelMode, project, dataVersion, novelReviewResults })
   const dimensionScoped = Boolean(dimensionKey) || resultScoreDimensionKeys !== undefined
-  const selectedDimensionResult = dimensionKey ? reviewRun?.dimensionResults?.[dimensionKey] : undefined
-  const dimensionMeters = useMemo(() => computeReviewDimensionMeters(reviewRun?.dimensionResults), [reviewRun?.dimensionResults])
+  const dimensionMeters = useMemo(() => computeReviewDimensionMeters(dimensionResults), [dimensionResults])
   const novelReviewActionItems = useMemo(
-    () => computeNovelReviewActionItems({ dimensionKey, dimensionScoped, reviewRun, novelReviewResults, ignored: issueState.ignored, resultScoreDimensionKeys, projectPath: project?.path }),
-    [dimensionKey, dimensionScoped, issueState.ignored, novelReviewResults, resultScoreDimensionKeys, reviewRun, project?.path],
+    () => computeNovelReviewActionItems({ dimensionKey, dimensionScoped, reviewFilePath, dimensionResults, novelReviewResults, ignored: issueState.ignored, resultScoreDimensionKeys, projectPath: project?.path }),
+    [dimensionKey, dimensionScoped, reviewFilePath, dimensionResults, issueState.ignored, novelReviewResults, resultScoreDimensionKeys, project?.path],
   )
   const filteredActionItems = useMemo(
     () => ui.severityFilter === "all" ? novelReviewActionItems : novelReviewActionItems.filter((item) => (item.reviewSeverity ?? "info") === ui.severityFilter),
@@ -330,7 +396,7 @@ export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dime
     (nextState: DashboardIssueState) => persistDashboardIssueState(project?.path, nextState, setIssueState),
     [project?.path, setIssueState],
   )
-  const { setAlertMessage, setFindingCompareTarget, resetDismissState, setReviewActionError } = ui
+  const { setAlertMessage, setFindingCompareTarget, resetDismissState, setReviewActionError, setCognitionExpanded } = ui
   const showAiRewriteAlert = useCallback((msg: string) => setAlertMessage(msg), [setAlertMessage])
   const rewrite = useReviewRewrite({ project, issueState, persistIssueState, showAiRewriteAlert, t, bumpDataVersion, selectedFile, setFileContent, setPendingEditorHighlight, setSelectedFile, setActiveView })
   setRewriteErrorRef.current = rewrite.setRewriteError
@@ -348,14 +414,25 @@ export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dime
   )
   const { lastBatchIds, handleBatchAccept, handleBatchUndo } = useReviewBatchControls({ items, setItems, resolveItem, t })
 
-  const pending = dimensionScoped ? [] : items.filter((i) => !i.resolved)
-  const resolved = dimensionScoped ? [] : items.filter((i) => i.resolved)
-  const pendingNovelEntries = dimensionScoped ? [] : novelReviewEntries.filter((entry) => !entry.resolved)
+  const { pending, resolved, pendingNovelEntries } = useMemo(
+    () => dimensionScoped
+      ? { pending: [] as ReviewStoreState["items"], resolved: [] as ReviewStoreState["items"], pendingNovelEntries: [] as ReviewStoreState["novelReviewEntries"] }
+      : { pending: items.filter((i) => !i.resolved), resolved: items.filter((i) => i.resolved), pendingNovelEntries: novelReviewEntries.filter((entry) => !entry.resolved) },
+    [dimensionScoped, items, novelReviewEntries],
+  )
   const headerCount = dimensionScoped ? novelReviewActionItems.length : pending.length + pendingNovelEntries.length
   const showReviewHistory = !dimensionScoped && historyUi.reviewHistory.length > 0
   const reviewButtonLabel = isReviewing
-    ? (dimensionKey ? reviewRun?.dimensionProgress || t("review.reviewingDimension") : t("novel.review.reviewing"))
+    ? (dimensionKey ? dimensionProgress || t("review.reviewingDimension") : t("novel.review.reviewing"))
     : (dimensionKey ? t("review.rereviewDimension") : t("novel.review.startReview"))
+
+  const handlers = useStableReviewCallbacks({
+    allReviewResults, project, selectedReviewFilePath, selectedFile, fileContent, dimensionKey, t,
+    loadReviewHistory, setReviewActionError, setAlertMessage, setActiveView, setSelectedFile,
+    setFileContent, dismissNovelReviewEntry, openItem, ignoreItem, dismissReason: ui.dismissReason,
+    dismissNote: ui.dismissNote, resetDismissState, setExpandedHistoryId: historyUi.setExpandedHistoryId,
+    setRewriteError: rewrite.setRewriteError, setCognitionExpanded,
+  })
 
   return (
     <div className="flex h-full flex-col">
@@ -363,57 +440,48 @@ export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dime
         novelMode={novelMode} isReviewing={isReviewing} breakerStatus={breakerStatus} title={title}
         headerCount={headerCount} allReviewResults={allReviewResults} hasTargetFile={Boolean(selectedReviewFilePath || selectedFile)}
         reviewButtonLabel={reviewButtonLabel} resolvedCount={resolved.length} alertMessage={ui.alertMessage}
-        onExportEvidence={() => exportReviewEvidenceChain(allReviewResults)}
-        onNovelReview={() => void runNovelReviewAction({ project, selectedReviewFilePath, selectedFile, fileContent, dimensionKey, t, loadReviewHistory, setReviewActionError })}
-        onClearResolved={clearResolved} onDismissAlert={() => setAlertMessage(null)}
+        onExportEvidence={handlers.handleExportEvidence} onNovelReview={handlers.handleNovelReview}
+        onClearResolved={clearResolved} onDismissAlert={handlers.handleDismissAlert}
       />
       <ReviewScrollContent
-        reviewActionError={ui.reviewActionError} reviewError={reviewRun?.error} dimensionKey={dimensionKey}
-        selectedDimensionResult={selectedDimensionResult} measurementFingerprint={reviewRun?.measurementFingerprint}
+        reviewActionError={ui.reviewActionError} reviewError={reviewError} dimensionKey={dimensionKey}
+        selectedDimensionResult={selectedDimensionResult} measurementFingerprint={measurementFingerprint}
         dimensionMeters={dimensionMeters} isReviewing={isReviewing}
-        reviewThinkingContent={dimensionKey ? reviewRun?.dimensionThinking?.[dimensionKey] : reviewRun?.thinking}
         reviewThinkingTitle={dimensionKey ? t("review.sixDimensionTitle") : t("review.stagedDeepTitle")}
         isEmpty={pending.length === 0 && resolved.length === 0 && pendingNovelEntries.length === 0 && novelReviewActionItems.length === 0 && !showReviewHistory}
-        novelMode={novelMode} emptyMessage={emptyMessage} onContinueWriting={() => setActiveView("wiki")}
+        novelMode={novelMode} emptyMessage={emptyMessage} onContinueWriting={handlers.handleContinueWriting}
         pending={pending} resolved={resolved} pendingNovelEntries={pendingNovelEntries} lastBatchIds={lastBatchIds}
-        onOpenChapter={(chapterNumber) => void openNovelReviewChapterAction({ project, chapterNumber, t, setReviewActionError, setSelectedFile, setFileContent, setActiveView })}
-        onDismissNovelEntry={(id) => dismissNovelReviewEntry?.(id)} onBatchAccept={handleBatchAccept} onBatchUndo={handleBatchUndo}
+        onOpenChapter={handlers.handleOpenChapter} onDismissNovelEntry={handlers.handleDismissNovelEntry} onBatchAccept={handleBatchAccept} onBatchUndo={handleBatchUndo}
         onResolve={handleResolve} onDismissItem={dismissItem} dimensionScoped={dimensionScoped}
         novelReviewActionItemsCount={novelReviewActionItems.length} filteredActionItems={filteredActionItems}
         severityFilter={ui.severityFilter} rewrites={issueState.rewrites} rewriteBusyId={rewrite.rewriteBusyId}
         dismissTarget={ui.dismissTarget} dismissPanelId={ui.dismissPanelId} dismissReason={ui.dismissReason}
         dismissNote={ui.dismissNote} onSeverityFilterChange={ui.setSeverityFilter}
-        onOpenItem={(item) => void openItem(item)} onOpenHighlight={(item) => void openItem(item, true)}
-        onRunAiRewrite={(item) => void rewrite.runNovelReviewAiRewrite(item)} onSetFindingCompareTarget={setFindingCompareTarget}
-        onViewRewrite={(item) => void rewrite.handleViewRewrite(item)} onRestoreRewrite={(item) => void rewrite.handleRestoreRewrite(item)}
-        onIgnoreItem={(item) => void ignoreItem(item)} onToggleDismissTarget={ui.toggleDismissTarget}
+        onOpenItem={handlers.handleOpenItem} onOpenHighlight={handlers.handleOpenHighlight}
+        onRunAiRewrite={rewrite.runNovelReviewAiRewrite} onSetFindingCompareTarget={setFindingCompareTarget}
+        onViewRewrite={rewrite.handleViewRewrite} onRestoreRewrite={rewrite.handleRestoreRewrite}
+        onIgnoreItem={handlers.handleIgnoreItem} onToggleDismissTarget={ui.toggleDismissTarget}
         onDismissReasonChange={ui.setDismissReason} onDismissNoteChange={ui.setDismissNote}
-        onConfirmDismiss={(item) => void dismissContinuityFindingAction({ item, reasonCode: ui.dismissReason, note: ui.dismissNote, projectPath: project?.path, t, setAlertMessage, resetDismissState })}
-        onCancelDismiss={resetDismissState} showReviewHistory={showReviewHistory}
+        onConfirmDismiss={handlers.handleConfirmDismiss} onCancelDismiss={resetDismissState} showReviewHistory={showReviewHistory}
         reviewHistory={historyUi.reviewHistory} expandedHistoryId={historyUi.expandedHistoryId}
         reviewHistoryPage={historyUi.reviewHistoryPage} reviewEntryResultsPage={historyUi.reviewEntryResultsPage}
-        pageSize={historyUi.pageSize} onToggleExpand={(id, expanded) => historyUi.setExpandedHistoryId(expanded ? null : id)}
-        onDeleteEntry={(entry) => void deleteReviewHistoryItem({ project, entry, t, setRewriteError: rewrite.setRewriteError, setExpandedHistoryId: historyUi.setExpandedHistoryId, loadReviewHistory })}
-        onHistoryPageChange={historyUi.setReviewHistoryPage} onEntryResultsPageChange={historyUi.setReviewEntryResultsPage}
+        pageSize={historyUi.pageSize} onToggleExpand={handlers.handleToggleExpand}
+        onDeleteEntry={handlers.handleDeleteEntry} onHistoryPageChange={historyUi.setReviewHistoryPage} onEntryResultsPageChange={historyUi.setReviewEntryResultsPage}
         cognitionState={!dimensionScoped && novelMode ? cognitionState : null} cognitionExpanded={ui.cognitionExpanded}
-        onToggleCognition={() => ui.setCognitionExpanded(!ui.cognitionExpanded)}
+        onToggleCognition={handlers.handleToggleCognition}
       />
       <ReviewRewritePreviewDialog
         open={Boolean(rewrite.rewriteDialog)} edits={rewrite.rewriteDialog?.edits ?? []} error={rewrite.rewriteError}
         busy={Boolean(rewrite.rewriteBusyId)} busyId={rewrite.rewriteBusyId}
         onReplacementChange={rewrite.handleRewriteEditReplacementChange} onIgnoredChange={rewrite.handleRewriteEditIgnoredChange}
-        onRegenerateOne={(editId) => void rewrite.handleRegenerateOneRewrite(editId)} onRegenerateAll={() => void rewrite.handleRegenerateAllRewrite()}
-        onIgnoreAll={rewrite.handleIgnoreAllRewriteEdits} onEditAll={rewrite.handleEditAllRewriteEdits} onApply={() => void rewrite.handleApplyRewrite()}
-        onClose={() => {
-          if (rewrite.rewriteBusyId === rewrite.rewriteDialog?.item.id) return
-          rewrite.setRewriteError(null)
-          rewrite.setRewriteDialog(null)
-        }}
+        onRegenerateOne={rewrite.handleRegenerateOneRewrite} onRegenerateAll={rewrite.handleRegenerateAllRewrite}
+        onIgnoreAll={rewrite.handleIgnoreAllRewriteEdits} onEditAll={rewrite.handleEditAllRewriteEdits} onApply={rewrite.handleApplyRewrite}
+        onClose={() => { if (rewrite.rewriteBusyId !== rewrite.rewriteDialog?.item.id) { rewrite.setRewriteError(null); rewrite.setRewriteDialog(null) } }}
       />
       {ui.findingCompareTarget ? (
         <FindingCompareDialog
           open finding={ui.findingCompareTarget} chapterContent={fileContent}
-          llmConfig={resolveDefaultModel(useWikiStore.getState().llmConfig)} projectPath={project?.path ?? ""} sessionId={reviewRun?.runId ?? ""}
+          llmConfig={resolveDefaultModel(useWikiStore.getState().llmConfig)} projectPath={project?.path ?? ""} sessionId={reviewRunId ?? ""}
           onClose={() => setFindingCompareTarget(null)} onAccept={() => setFindingCompareTarget(null)} onReject={() => setFindingCompareTarget(null)}
         />
       ) : null}

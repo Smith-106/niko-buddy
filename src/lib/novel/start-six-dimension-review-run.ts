@@ -20,6 +20,75 @@ import { runContinuityMechanicalPreflight } from "@/lib/novel/review-adapter"
 import { flushContinuityMetrics } from "@/lib/llm-client"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { getWikiStorePort, type NovelWikiStatePort } from "./host-port"
+import { truncateReviewThinking } from "./review-thinking-publisher"
+
+const SIX_DIM_THINKING_BATCH_MS = 180
+
+interface SixDimThinkingBatcher {
+  publish: (dimensionKey: SixReviewDimensionKey, thinking: string) => void
+  flush: () => void
+  dispose: () => void
+}
+
+/**
+ * 跨六维合并高频思考推流（leading-edge 首次立发 + 180ms 窗口批量合并 + 字符上限保护），
+ * 将 6 维并发写 store 风暴收敛到 <= 5.5 Hz，结束或结果到达时立即 flush 保持 100% 完整。
+ */
+function createSixDimensionThinkingBatcher(
+  runId: string,
+  getReviewRun: () => NovelWikiStatePort["reviewRun"],
+  finishReviewRun: NovelWikiStatePort["finishReviewRun"],
+): SixDimThinkingBatcher {
+  let pending: Partial<Record<SixReviewDimensionKey, string>> = {}
+  let hasPending = false
+  let lastActiveDimension: SixReviewDimensionKey | undefined
+  let lastFlushedAt: number | null = null
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+
+  const flush = () => {
+    clearTimer()
+    if (!hasPending) return
+    const batch = pending
+    const activeDimension = lastActiveDimension
+    pending = {}
+    hasPending = false
+    lastFlushedAt = Date.now()
+    const current = getReviewRun()
+    finishReviewRun(runId, {
+      running: true,
+      activeDimension,
+      dimensionThinking: {
+        ...(current?.dimensionThinking ?? {}),
+        ...batch,
+      },
+    })
+  }
+
+  return {
+    publish: (dimensionKey, thinking) => {
+      pending[dimensionKey] = truncateReviewThinking(thinking)
+      lastActiveDimension = dimensionKey
+      hasPending = true
+      const now = Date.now()
+      if (lastFlushedAt === null || now - lastFlushedAt >= SIX_DIM_THINKING_BATCH_MS) {
+        flush()
+        return
+      }
+      if (timer === null) {
+        timer = setTimeout(flush, Math.max(0, SIX_DIM_THINKING_BATCH_MS - (now - lastFlushedAt)))
+      }
+    },
+    flush,
+    dispose: clearTimer,
+  }
+}
 
 interface StartSixDimensionReviewRunArgs {
   fileContent: string
@@ -78,6 +147,8 @@ export async function startSixDimensionReviewRun({
     dimensionThinking: {},
   })
 
+  const thinkingBatcher = createSixDimensionThinkingBatcher(runId, getReviewRun, finishReviewRun)
+
   try {
     // U2: advance status.review_job (non-blocking; no-op if no Niko Buddy session status)
     void advanceReviewJobRunning(projectPath, meta?.chapterNumber).catch((err) => { logger.warn("six-dim-review", "advanceReviewJobRunning failed (non-blocking)", { error: toErrorMessage(err) }) })
@@ -96,42 +167,26 @@ export async function startSixDimensionReviewRun({
       priorReviewResults,
       callbacks: {
         onDimensionProgress: (activeDimension, dimensionProgress) => {
-          finishReviewRun(runId, {
-            running: true,
-            activeDimension,
-            dimensionProgress,
-          })
+          finishReviewRun(runId, { running: true, activeDimension, dimensionProgress })
         },
-        onDimensionThinking: (dimensionKey, thinking) => {
+        onDimensionThinking: (dimKey, thinking) => {
+          thinkingBatcher.publish(dimKey, thinking)
+        },
+        onDimensionResult: (dimKey, result) => {
+          thinkingBatcher.flush()
           const current = getReviewRun()
           finishReviewRun(runId, {
             running: true,
-            activeDimension: dimensionKey,
-            dimensionThinking: {
-              ...(current?.dimensionThinking ?? {}),
-              [dimensionKey]: thinking,
-            },
-          })
-        },
-        onDimensionResult: (dimensionKey, result) => {
-          const current = getReviewRun()
-          finishReviewRun(runId, {
-            running: true,
-            activeDimension: dimensionKey,
-            dimensionResults: {
-              ...(current?.dimensionResults ?? {}),
-              [dimensionKey]: result,
-            },
+            activeDimension: dimKey,
+            dimensionResults: { ...(current?.dimensionResults ?? {}), [dimKey]: result },
           })
         },
         onMeasurementFingerprint: (fp) => {
-          finishReviewRun(runId, {
-            running: true,
-            measurementFingerprint: fp,
-          })
+          finishReviewRun(runId, { running: true, measurementFingerprint: fp })
         },
       },
     })
+    thinkingBatcher.flush()
 
     const nextDimensionResults = {
       ...preservedDimensionResults,
@@ -169,12 +224,15 @@ export async function startSixDimensionReviewRun({
   } catch (error) {
     // F-16 (CWE-532): message-only to avoid leaking provider request details.
     // ISS-20260709-009：经公共 runner 收敛（保持 advanceReviewJobFailed 副作用顺序）。
+    thinkingBatcher.flush()
     failReviewRun("Six-Dim Review", "六维审查失败", error, finishReviewRun, runId, t("novel.review.runFailed"))
     void advanceReviewJobFailed(
       projectPath,
       toErrorMessage(error),
     ).catch((err) => { logger.warn("six-dim-review", "advanceReviewJobFailed failed (non-blocking)", { error: toErrorMessage(err) }) })
   } finally {
+    thinkingBatcher.flush()
+    thinkingBatcher.dispose()
     getWikiStorePort().setState({ reviewRunAbortController: null })
     // ISS-20260709-009：经公共 runner 收口（仅本 run 才覆盖，防跨 run）。
     const current = getReviewRun()

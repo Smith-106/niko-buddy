@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback, type ReactNode } from "react"
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { Send, Square, Octagon } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -38,7 +38,54 @@ function resolveResizePanelHeight(root: HTMLDivElement | null): number {
   return panelHeight
 }
 
-function ChatInputActionButtons({
+function getInitialMaxHeight(): number {
+  const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 0
+  return resolveResizableInputMaxHeight({ panelHeight: 0, viewportHeight })
+}
+
+/**
+ * 缓存拖拽上限高度，彻底消除 render 期同步调用 getBoundingClientRect() 触发的强制回流。
+ * 仅在挂载/容器尺寸变化/窗口 resize 或拖拽/键盘/自动增高交互时按需重新测量。
+ */
+function useCachedResizeBounds(rootRef: React.RefObject<HTMLDivElement | null>) {
+  const [cachedMaxHeight, setCachedMaxHeight] = useState<number>(getInitialMaxHeight)
+  const cachedMaxHeightRef = useRef(cachedMaxHeight)
+
+  const measureResizeBounds = useCallback(() => {
+    const panelHeight = resolveResizePanelHeight(rootRef.current)
+    const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 0
+    const maxHeight = resolveResizableInputMaxHeight({ panelHeight, viewportHeight })
+    if (maxHeight !== cachedMaxHeightRef.current) {
+      cachedMaxHeightRef.current = maxHeight
+      setCachedMaxHeight(maxHeight)
+    }
+    return {
+      minHeight: DEFAULT_RESIZABLE_INPUT_HEIGHT,
+      maxHeight,
+    }
+  }, [rootRef])
+
+  useLayoutEffect(() => {
+    measureResizeBounds()
+    const parent = rootRef.current?.parentElement
+    let observer: ResizeObserver | null = null
+    if (parent && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => {
+        measureResizeBounds()
+      })
+      observer.observe(parent)
+    }
+    window.addEventListener("resize", measureResizeBounds)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener("resize", measureResizeBounds)
+    }
+  }, [measureResizeBounds, rootRef])
+
+  return { cachedMaxHeight, measureResizeBounds }
+}
+
+const ChatInputActionButtons = memo(function ChatInputActionButtons({
   isStreaming,
   canSend,
   onSend,
@@ -93,27 +140,29 @@ function ChatInputActionButtons({
       <Send className="h-4 w-4 shrink-0" />
     </Button>
   )
-}
+})
 
 export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholder, leadingControls, footerControls, inlineSendButton = true, value: controlledValue, onChange, mentionEnabled = false }: ChatInputProps) {
   const { t } = useTranslation()
   const activeConversationId = useChatStore((state) => state.activeConversationId)
   const setConversationInputDraft = useChatStore((state) => state.setConversationInputDraft)
-  const conversation = useChatStore((state) =>
+  const storeValue = useChatStore((state) =>
     activeConversationId
-      ? state.conversations.find((c) => c.id === activeConversationId)
-      : undefined
+      ? state.conversations.find((c) => c.id === activeConversationId)?.inputDraft ?? ""
+      : "",
   )
   const isControlled = controlledValue !== undefined
   const [fallbackDraft, setFallbackDraft] = useState("")
-  const storeValue = conversation?.inputDraft ?? ""
   const value = isControlled ? controlledValue : activeConversationId ? storeValue : fallbackDraft
+  const valueRef = useRef(value)
+  valueRef.current = value
   const mentionRef = useRef<ReferenceMentionHandle>(null)
 
   const [inputHeight, setInputHeight] = useState(DEFAULT_RESIZABLE_INPUT_HEIGHT)
   const rootRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
+  const { cachedMaxHeight, measureResizeBounds } = useCachedResizeBounds(rootRef)
 
   useEffect(() => {
     return () => {
@@ -146,17 +195,6 @@ export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholde
     [isControlled, onChange, activeConversationId, setConversationInputDraft]
   )
 
-  const getResizeBounds = useCallback(() => {
-    const panelHeight = resolveResizePanelHeight(rootRef.current)
-    return {
-      minHeight: DEFAULT_RESIZABLE_INPUT_HEIGHT,
-      maxHeight: resolveResizableInputMaxHeight({
-        panelHeight,
-        viewportHeight: window.innerHeight,
-      }),
-    }
-  }, [])
-
   // A11Y-006 (odyssey-ui): keyboard-operable resize. role="separator" alone is
   // not keyboard-reachable without tabIndex; WCAG 2.1.1 (Level A) requires every
   // operable element be usable from the keyboard. Arrow keys nudge by a step,
@@ -164,7 +202,8 @@ export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholde
   // matching the WAI-ARIA separator pattern for resizable regions.
   const handleResizeKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
-      const { minHeight, maxHeight } = getResizeBounds()
+      const bounds = measureResizeBounds()
+      const { minHeight, maxHeight } = bounds
       const step = Math.max(16, Math.round((maxHeight - minHeight) / 20))
       const bigStep = step * 5
       let next = inputHeight
@@ -191,18 +230,18 @@ export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholde
           return
       }
       e.preventDefault()
-      setInputHeight(clampResizableInputHeight(next, getResizeBounds()))
+      setInputHeight(clampResizableInputHeight(next, bounds))
     },
-    [getResizeBounds, inputHeight],
+    [measureResizeBounds, inputHeight],
   )
 
   const handleInput = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setValue(e.target.value)
     const ta = e.target
     if (ta.scrollHeight > inputHeight) {
-      setInputHeight(clampResizableInputHeight(ta.scrollHeight, getResizeBounds()))
+      setInputHeight(clampResizableInputHeight(ta.scrollHeight, measureResizeBounds()))
     }
-  }, [getResizeBounds, inputHeight, setValue])
+  }, [measureResizeBounds, inputHeight, setValue])
 
   const handleResizePointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
@@ -213,6 +252,7 @@ export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholde
     const pointerId = event.pointerId
     const startY = event.clientY
     const startHeight = inputHeight
+    const dragBounds = measureResizeBounds()
     const previousCursor = document.body.style.cursor
     document.body.style.cursor = "ns-resize"
     try {
@@ -223,7 +263,7 @@ export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholde
 
     const handlePointerMove = (pointerEvent: PointerEvent) => {
       const nextHeight = startHeight + (startY - pointerEvent.clientY)
-      setInputHeight(clampResizableInputHeight(nextHeight, getResizeBounds()))
+      setInputHeight(clampResizableInputHeight(nextHeight, dragBounds))
     }
     const handlePointerUp = () => {
       try {
@@ -246,7 +286,16 @@ export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholde
     window.addEventListener("pointerup", handlePointerUp)
     window.addEventListener("pointercancel", handlePointerUp)
     window.addEventListener("blur", handlePointerUp)
-  }, [getResizeBounds, inputHeight])
+  }, [measureResizeBounds, inputHeight])
+
+  const handleSelectMention = useCallback((nextValue: string) => {
+    setValue(nextValue)
+    textareaRef.current?.focus()
+  }, [setValue])
+
+  const handleRemoveMentionToken = useCallback((full: string) => {
+    setValue(valueRef.current.replace(full, ""))
+  }, [setValue])
 
   const handleSend = useCallback(() => {
     const trimmed = value.trim()
@@ -280,7 +329,7 @@ export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholde
         aria-label={t("chat.resizeHandle")}
         aria-valuenow={Math.round(inputHeight)}
         aria-valuemin={DEFAULT_RESIZABLE_INPUT_HEIGHT}
-        aria-valuemax={getResizeBounds().maxHeight}
+        aria-valuemax={cachedMaxHeight}
         tabIndex={0}
         title={t("chat.resizeHandleHint")}
         // IS-011/MI-005 (odyssey-ui): the grip bar was a static bg-border line
@@ -324,8 +373,8 @@ export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholde
         <ReferenceMention
           ref={mentionRef}
           value={value}
-          onSelectMention={(nextValue) => { setValue(nextValue); textareaRef.current?.focus() }}
-          onRemoveToken={(full) => setValue(value.replace(full, ""))}
+          onSelectMention={handleSelectMention}
+          onRemoveToken={handleRemoveMentionToken}
         />
       ) : null}
     </div>

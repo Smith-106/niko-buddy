@@ -1,7 +1,7 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { useState, useEffect, useRef, useCallback, useId } from "react"
+import { memo, useState, useEffect, useMemo, useRef, useCallback, useId } from "react"
 import {
   ChevronUp, ChevronDown, Loader2, CheckCircle2, AlertCircle,
   FileText, Users, Lightbulb, BookOpen, GitMerge, BarChart3, HelpCircle, Layout,
@@ -84,6 +84,163 @@ function runFileSyncAction(
     })
 }
 
+interface IngestQueuePollState {
+  tasks: IngestTask[]
+  signature: string
+}
+
+function computeIngestQueueSignature(
+  tasks: readonly IngestTask[],
+  summary: ReturnType<typeof getQueueSummary>,
+): string {
+  let sig = `${summary.pending}|${summary.processing}|${summary.failed}|${summary.total}#${tasks.length}`
+  for (let i = 0; i < tasks.length; i += 1) {
+    const task = tasks[i]
+    sig += `;${task.id}|${task.status}|${task.sourcePath}|${task.folderContext ?? ""}|${task.error ?? ""}`
+  }
+  return sig
+}
+
+function readInitialIngestQueueState(): IngestQueuePollState {
+  const raw = getQueue()
+  return {
+    tasks: raw.length > 0 ? [...raw] : [],
+    signature: computeIngestQueueSignature(raw, getQueueSummary()),
+  }
+}
+
+/** 仅当队列条目或统计签名真正变化时才更新状态，页面隐藏时自动暂停 1 Hz 轮询。 */
+function usePolledIngestQueue(): IngestTask[] {
+  const [state, setState] = useState<IngestQueuePollState>(readInitialIngestQueueState)
+
+  useEffect(() => {
+    let intervalId: ReturnType<typeof setInterval> | null = null
+
+    const syncQueue = () => {
+      const raw = getQueue()
+      const nextSignature = computeIngestQueueSignature(raw, getQueueSummary())
+      setState((prev) => (prev.signature === nextSignature ? prev : { tasks: [...raw], signature: nextSignature }))
+    }
+
+    const stopPolling = () => {
+      if (intervalId !== null) {
+        clearInterval(intervalId)
+        intervalId = null
+      }
+    }
+
+    const startPolling = () => {
+      if (intervalId !== null) return
+      intervalId = setInterval(syncQueue, 1000)
+    }
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        stopPolling()
+      } else {
+        syncQueue()
+        startPolling()
+      }
+    }
+
+    if (typeof document === "undefined" || !document.hidden) {
+      startPolling()
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange)
+    }
+
+    return () => {
+      stopPolling()
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange)
+      }
+    }
+  }, [])
+
+  return state.tasks
+}
+
+function useActivityPanelDerived(
+  items: readonly ActivityItem[],
+  queueTasks: readonly IngestTask[],
+  fileSyncTasks: readonly FileChangeTask[],
+  fsKindFilter: FileChangeKind | "all",
+  fsStatusFilter: FileChangeStatus | "all",
+  fsPage: number,
+) {
+  const { runningCount, hasCompletedItems } = useMemo(() => {
+    let running = 0
+    let completed = false
+    for (const item of items) {
+      if (item.status === "running") running += 1
+      else completed = true
+    }
+    return { runningCount: running, hasCompletedItems: completed }
+  }, [items])
+
+  const { fileSyncPending, fileSyncProcessing, fileSyncFailed } = useMemo(() => {
+    let pending = 0
+    let processing = 0
+    let failed = 0
+    for (const task of fileSyncTasks) {
+      if (task.status === "pending") pending += 1
+      else if (task.status === "processing") processing += 1
+      else if (task.status === "failed") failed += 1
+    }
+    return { fileSyncPending: pending, fileSyncProcessing: processing, fileSyncFailed: failed }
+  }, [fileSyncTasks])
+
+  const { processingTasks, pendingTasks, failedTasks, processingTaskIdByFileName } = useMemo(() => {
+    const processing: IngestTask[] = []
+    const pending: IngestTask[] = []
+    const failed: IngestTask[] = []
+    const byName = new Map<string, string>()
+    for (const task of queueTasks) {
+      if (task.status === "processing") {
+        processing.push(task)
+        const name = getFileName(task.sourcePath)
+        if (!byName.has(name)) byName.set(name, task.id)
+      } else if (task.status === "pending") {
+        pending.push(task)
+      } else if (task.status === "failed") {
+        failed.push(task)
+      }
+    }
+    return { processingTasks: processing, pendingTasks: pending, failedTasks: failed, processingTaskIdByFileName: byName }
+  }, [queueTasks])
+
+  const { pageTasks, pageCount, safePage } = useMemo(() => {
+    const filtered = fileSyncTasks.filter(
+      (task) =>
+        (fsKindFilter === "all" || task.kind === fsKindFilter) &&
+        (fsStatusFilter === "all" || task.status === fsStatusFilter),
+    )
+    const pages = Math.max(1, Math.ceil(filtered.length / FS_PAGE_SIZE))
+    const clampedPage = Math.min(fsPage, pages - 1)
+    return {
+      pageTasks: filtered.slice(clampedPage * FS_PAGE_SIZE, clampedPage * FS_PAGE_SIZE + FS_PAGE_SIZE),
+      pageCount: pages,
+      safePage: clampedPage,
+    }
+  }, [fileSyncTasks, fsKindFilter, fsStatusFilter, fsPage])
+
+  return {
+    runningCount,
+    hasCompletedItems,
+    fileSyncPending,
+    fileSyncProcessing,
+    fileSyncFailed,
+    processingTasks,
+    pendingTasks,
+    failedTasks,
+    processingTaskIdByFileName,
+    pageTasks,
+    pageCount,
+    safePage,
+  }
+}
+
 export function ActivityPanel() {
   const { t } = useTranslation()
   const items = useActivityStore((s) => s.items)
@@ -94,30 +251,31 @@ export function ActivityPanel() {
   const fileSyncError = useFileSyncStore((s) => s.lastError)
   const [expanded, setExpanded] = useState(false)
   const panelId = useId()
-  const [queueTasks, setQueueTasks] = useState<IngestTask[]>([])
+  const queueTasks = usePolledIngestQueue()
   const [fsKindFilter, setFsKindFilter] = useState<FileChangeKind | "all">("all")
   const [fsStatusFilter, setFsStatusFilter] = useState<FileChangeStatus | "all">("all")
   const [fsPage, setFsPage] = useState(0)
   const prevRunningRef = useRef(0)
   const prevHasActivityRef = useRef(false)
 
-  const runningCount = items.filter((i) => i.status === "running").length
   const hasItems = items.length > 0
-
-  // Poll queue state
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setQueueTasks([...getQueue()])
-    }, 1000)
-    return () => clearInterval(interval)
-  }, [])
-
   const queueSummary = getQueueSummary()
   const hasQueue = queueSummary.total > 0
   const hasFileSync = fileSyncTasks.length > 0 || Boolean(fileSyncError)
-  const fileSyncPending = fileSyncTasks.filter((t) => t.status === "pending").length
-  const fileSyncProcessing = fileSyncTasks.filter((t) => t.status === "processing").length
-  const fileSyncFailed = fileSyncTasks.filter((t) => t.status === "failed").length
+  const {
+    runningCount,
+    hasCompletedItems,
+    fileSyncPending,
+    fileSyncProcessing,
+    fileSyncFailed,
+    processingTasks,
+    pendingTasks,
+    failedTasks,
+    processingTaskIdByFileName,
+    pageTasks,
+    pageCount,
+    safePage,
+  } = useActivityPanelDerived(items, queueTasks, fileSyncTasks, fsKindFilter, fsStatusFilter, fsPage)
 
   // All hooks must be before any conditional return.
   // retryTask / cancelTask / cancelAllTasks all operate on the currently
@@ -270,49 +428,35 @@ export function ActivityPanel() {
               {fileSyncError && (
                 <div className="mb-1 truncate text-xs text-destructive">{mapFileSyncError(fileSyncError, t)}</div>
               )}
-              {(() => {
-                const filtered = fileSyncTasks.filter(
-                  (task) =>
-                    (fsKindFilter === "all" || task.kind === fsKindFilter) &&
-                    (fsStatusFilter === "all" || task.status === fsStatusFilter),
-                )
-                const pageCount = Math.max(1, Math.ceil(filtered.length / FS_PAGE_SIZE))
-                const safePage = Math.min(fsPage, pageCount - 1)
-                const pageTasks = filtered.slice(safePage * FS_PAGE_SIZE, safePage * FS_PAGE_SIZE + FS_PAGE_SIZE)
-                return (
-                  <>
-                    {pageTasks.map((task) => (
-                      <FileSyncRow
-                        key={task.id}
-                        task={task}
-                        onRetry={handleFileSyncRetry}
-                        onIgnore={handleFileSyncIgnore}
-                      />
-                    ))}
-                    {pageCount > 1 && (
-                      <div className="mt-1 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-                        <button
-                          type="button"
-                          onClick={() => setFsPage(Math.max(0, safePage - 1))}
-                          disabled={safePage <= 0}
-                          className="min-h-6 rounded px-2 py-0.5 hover:bg-accent disabled:opacity-40"
-                        >
-                          {t("activity.prevPage")}
-                        </button>
-                        <span>{t("activity.pageInfo", { page: safePage + 1, total: pageCount })}</span>
-                        <button
-                          type="button"
-                          onClick={() => setFsPage(Math.min(pageCount - 1, safePage + 1))}
-                          disabled={safePage >= pageCount - 1}
-                          className="min-h-6 rounded px-2 py-0.5 hover:bg-accent disabled:opacity-40"
-                        >
-                          {t("activity.nextPage")}
-                        </button>
-                      </div>
-                    )}
-                  </>
-                )
-              })()}
+              {pageTasks.map((task) => (
+                <FileSyncRow
+                  key={task.id}
+                  task={task}
+                  onRetry={handleFileSyncRetry}
+                  onIgnore={handleFileSyncIgnore}
+                />
+              ))}
+              {pageCount > 1 && (
+                <div className="mt-1 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                  <button
+                    type="button"
+                    onClick={() => setFsPage(Math.max(0, safePage - 1))}
+                    disabled={safePage <= 0}
+                    className="min-h-6 rounded px-2 py-0.5 hover:bg-accent disabled:opacity-40"
+                  >
+                    {t("activity.prevPage")}
+                  </button>
+                  <span>{t("activity.pageInfo", { page: safePage + 1, total: pageCount })}</span>
+                  <button
+                    type="button"
+                    onClick={() => setFsPage(Math.min(pageCount - 1, safePage + 1))}
+                    disabled={safePage >= pageCount - 1}
+                    className="min-h-6 rounded px-2 py-0.5 hover:bg-accent disabled:opacity-40"
+                  >
+                    {t("activity.nextPage")}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -355,31 +499,31 @@ export function ActivityPanel() {
           )}
 
           {/* Queue tasks */}
-          {queueTasks.filter((t) => t.status === "processing").map((task) => (
+          {processingTasks.map((task) => (
             <QueueRow key={task.id} task={task} onRetry={handleIngestRetry} onCancel={handleIngestCancel} />
           ))}
-          {queueTasks.filter((t) => t.status === "pending").map((task) => (
+          {pendingTasks.map((task) => (
             <QueueRow key={task.id} task={task} onRetry={handleIngestRetry} onCancel={handleIngestCancel} />
           ))}
-          {queueTasks.filter((t) => t.status === "failed").map((task) => (
+          {failedTasks.map((task) => (
             <QueueRow key={task.id} task={task} onRetry={handleIngestRetry} onCancel={handleIngestCancel} />
           ))}
 
           {/* Activity items */}
           {items.map((item) => {
-            // Find matching queue task for cancel button
-            const matchingTask = item.status === "running"
-              ? queueTasks.find((t) => t.status === "processing" && getFileName(t.sourcePath) === item.title)
+            const matchingTaskId = item.status === "running"
+              ? processingTaskIdByFileName.get(item.title)
               : undefined
             return (
               <ActivityRow
                 key={item.id}
                 item={item}
-                onCancel={matchingTask ? () => handleIngestCancel(matchingTask.id) : undefined}
+                cancelTaskId={matchingTaskId}
+                onCancelTask={handleIngestCancel}
               />
             )
           })}
-          {items.some((i) => i.status !== "running") && (
+          {hasCompletedItems && (
             <button
               type="button"
               onClick={clearDone}
@@ -394,7 +538,7 @@ export function ActivityPanel() {
   )
 }
 
-function QueueRow({ task, onRetry, onCancel }: { task: IngestTask; onRetry: (id: string) => void; onCancel: (id: string) => void }) {
+const QueueRow = memo(function QueueRow({ task, onRetry, onCancel }: { task: IngestTask; onRetry: (id: string) => void; onCancel: (id: string) => void }) {
   const { t } = useTranslation()
   const fileName = getFileName(task.sourcePath)
 
@@ -442,9 +586,9 @@ function QueueRow({ task, onRetry, onCancel }: { task: IngestTask; onRetry: (id:
       </div>
     </div>
   )
-}
+})
 
-function FileSyncRow({ task, onRetry, onIgnore }: { task: FileChangeTask; onRetry: (id: string) => void; onIgnore: (id: string) => void }) {
+const FileSyncRow = memo(function FileSyncRow({ task, onRetry, onIgnore }: { task: FileChangeTask; onRetry: (id: string) => void; onIgnore: (id: string) => void }) {
   const { t } = useTranslation()
   const fileName = getFileName(task.path)
   const kindLabel = t(`activity.fsKind.${task.kind}`)
@@ -499,21 +643,21 @@ function FileSyncRow({ task, onRetry, onIgnore }: { task: FileChangeTask; onRetr
       </div>
     </div>
   )
-}
+})
 
-function ActivityRow({ item, onCancel }: { item: ActivityItem; onCancel?: () => void }) {
+const ActivityRow = memo(function ActivityRow({ item, cancelTaskId, onCancelTask }: { item: ActivityItem; cancelTaskId?: string; onCancelTask: (id: string) => void }) {
   const { t } = useTranslation()
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const project = useWikiStore((s) => s.project)
 
-  function handleFileClick(filePath: string) {
+  const handleFileClick = useCallback((filePath: string) => {
     if (!project) return
     const pp = normalizePath(project.path)
     const fullPath = isAbsolutePath(filePath)
       ? normalizePath(filePath)
       : `${pp}/${filePath}`
     setSelectedFile(fullPath)
-  }
+  }, [project, setSelectedFile])
 
   return (
     <div className="px-3 py-2 text-xs border-b border-border/50 last:border-b-0">
@@ -527,10 +671,10 @@ function ActivityRow({ item, onCancel }: { item: ActivityItem; onCancel?: () => 
           <div className="font-medium">{item.title}</div>
           <div className="text-muted-foreground mt-0.5 break-words">{item.detail}</div>
         </div>
-        {item.status === "running" && onCancel && (
+        {item.status === "running" && cancelTaskId && (
           <button
             type="button"
-            onClick={onCancel}
+            onClick={() => onCancelTask(cancelTaskId)}
             className="shrink-0 p-0.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive"
             title={t("activity.cancel")}
             aria-label={t("activity.cancel")}
@@ -563,4 +707,4 @@ function ActivityRow({ item, onCancel }: { item: ActivityItem; onCancel?: () => 
       )}
     </div>
   )
-}
+})

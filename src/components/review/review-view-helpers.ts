@@ -31,6 +31,8 @@ export type ReviewWikiState = ReturnType<typeof useWikiStore.getState>
 export type ReviewStoreState = ReturnType<typeof useReviewStore.getState>
 export type ReviewSeverityFilter = "all" | "error" | "warning" | "info"
 
+const EMPTY_NOVEL_REVIEW_ENTRIES: ReviewStoreState["novelReviewEntries"] = []
+
 export const DISMISS_REASON_CODES = [
   "intentional_death",
   "intentional_absence",
@@ -58,15 +60,15 @@ export function computeReviewDimensionMeters(
   })
 }
 
-export function useReviewViewStores() {
+export function useReviewViewStores(dimensionKey?: SixReviewDimensionKey) {
   const novelMode = useWikiStore((s) => s.novelMode)
   const items = useReviewStore((s) => s.items)
   const resolveItem = useReviewStore((s) => s.resolveItem)
   const setItems = useReviewStore((s) => s.setItems)
   const dismissItem = useReviewStore((s) => s.dismissItem)
   const clearResolved = useReviewStore((s) => s.clearResolved)
-  // BLOCKING-7 防御读取：既有测试 mock 若未补全该字段则安全回退空数组
-  const novelReviewEntries = useReviewStore((s) => s.novelReviewEntries) ?? []
+  // BLOCKING-7 防御读取：既有测试 mock 若未补全该字段则安全回退稳定空数组
+  const novelReviewEntries = useReviewStore((s) => s.novelReviewEntries) ?? EMPTY_NOVEL_REVIEW_ENTRIES
   const dismissNovelReviewEntry = useReviewStore((s) => s.dismissNovelReviewEntry)
   const project = useWikiStore((s) => s.project)
   const selectedFile = useWikiStore((s) => s.selectedFile)
@@ -79,7 +81,20 @@ export function useReviewViewStores() {
   const setPendingEditorHighlight = useWikiStore((s) => s.setPendingEditorHighlight)
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
   const dataVersion = useWikiStore((s) => s.dataVersion)
-  const reviewRun = useWikiStore((s) => s.reviewRun)
+  // 精确拆分 reviewRun 字段订阅：排除高频流式 thinking / dimensionThinking，隔离流式卡片重渲染
+  const reviewRunId = useWikiStore((s) => s.reviewRun?.runId)
+  const reviewFilePath = useWikiStore((s) => s.reviewRun?.filePath)
+  const isReviewing = useWikiStore((s) => s.reviewRun?.running ?? false)
+  const reviewError = useWikiStore((s) => s.reviewRun?.error)
+  const reviewResults = useWikiStore((s) => s.reviewRun?.results)
+  const dimensionResults = useWikiStore((s) => s.reviewRun?.dimensionResults)
+  const selectedDimensionResult = useWikiStore((s) =>
+    dimensionKey ? s.reviewRun?.dimensionResults?.[dimensionKey] : undefined,
+  )
+  const measurementFingerprint = useWikiStore((s) => s.reviewRun?.measurementFingerprint)
+  const dimensionProgress = useWikiStore((s) =>
+    dimensionKey ? s.reviewRun?.dimensionProgress : undefined,
+  )
 
   return {
     novelMode,
@@ -101,7 +116,15 @@ export function useReviewViewStores() {
     setPendingEditorHighlight,
     bumpDataVersion,
     dataVersion,
-    reviewRun,
+    reviewRunId,
+    reviewFilePath,
+    isReviewing,
+    reviewError,
+    reviewResults,
+    dimensionResults,
+    selectedDimensionResult,
+    measurementFingerprint,
+    dimensionProgress,
   }
 }
 

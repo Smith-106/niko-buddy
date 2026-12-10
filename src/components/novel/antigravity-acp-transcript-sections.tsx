@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Niko Buddy Contributors. MIT License.
 // SPDX-License-Identifier: MIT
 
-import type { Dispatch, RefObject, SetStateAction } from "react"
+import { memo, type Dispatch, type RefObject, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import {
   AlertTriangle,
@@ -30,7 +30,7 @@ import type {
   AcpStatusSnapshot,
   McpToolProfile,
 } from "@/lib/antigravity-acp-client"
-import type { AcpTranscriptItem } from "@/stores/antigravity-acp-store"
+import { useAntigravityAcpStore, type AcpTranscriptItem } from "@/stores/antigravity-acp-store"
 import { AntigravityAcpQuickActions, type InferredChapterContext } from "./antigravity-acp-quick-actions"
 import type { SnapshotJsonCandidate } from "./antigravity-acp-snapshot-helpers"
 import { SafeMarkdownProse } from "./safe-markdown-prose"
@@ -56,7 +56,7 @@ interface AcpSessionHeaderBannersProps {
 }
 
 /** 渲染认证提示、模型/思考配置选择器、可恢复会话横幅与错误横幅。 */
-export function AcpSessionHeaderBanners({
+export const AcpSessionHeaderBanners = memo(function AcpSessionHeaderBanners({
   activeSessionId,
   authMethods,
   authRequired,
@@ -186,7 +186,7 @@ export function AcpSessionHeaderBanners({
       )}
     </>
   )
-}
+})
 
 interface AcpDraftHandoffStripProps {
   activeSlot: AcpRoleSlotId
@@ -200,7 +200,7 @@ interface AcpDraftHandoffStripProps {
 }
 
 /** 渲染 `chapter.write` 完成后的草稿交接条。 */
-export function AcpDraftHandoffStrip({
+export const AcpDraftHandoffStrip = memo(function AcpDraftHandoffStrip({
   activeSlot,
   dismissDraftWriteBanner,
   hasProjectPath,
@@ -271,7 +271,7 @@ export function AcpDraftHandoffStrip({
       </div>
     </div>
   )
-}
+})
 
 interface AcpPermissionCardProps {
   handlePermissionDecision: (requestId: string, optionId: string | null) => Promise<void>
@@ -281,7 +281,7 @@ interface AcpPermissionCardProps {
 }
 
 /** 渲染单条待人工知情确认的权限审批卡片。 */
-function AcpPermissionCard({
+const AcpPermissionCard = memo(function AcpPermissionCard({
   handlePermissionDecision,
   perm,
   submittingChoice,
@@ -410,7 +410,7 @@ function AcpPermissionCard({
       </div>
     </div>
   )
-}
+})
 
 interface AcpPermissionApprovalListProps {
   handlePermissionDecision: (requestId: string, optionId: string | null) => Promise<void>
@@ -420,7 +420,7 @@ interface AcpPermissionApprovalListProps {
 }
 
 /** 渲染待审批权限卡片列表。 */
-export function AcpPermissionApprovalList({
+export const AcpPermissionApprovalList = memo(function AcpPermissionApprovalList({
   handlePermissionDecision,
   pendingPermissions,
   submittingPermIds,
@@ -439,10 +439,11 @@ export function AcpPermissionApprovalList({
       ))}
     </div>
   )
-}
+})
 
 interface AcpTranscriptMessageItemProps {
-  copiedMsgId: string | null
+  copiedMsgId?: string | null
+  isCopied?: boolean
   handleCopyMessage: (msgId: string, text: string) => Promise<void>
   handleSaveMessageAsDraft: (msgId: string, text: string) => Promise<void>
   hasProjectPath: boolean
@@ -450,14 +451,16 @@ interface AcpTranscriptMessageItemProps {
   item: AcpTranscriptItem
   openMessageSnapshotPreview: (rawJson: string, chapterNumber: number | null) => void
   savedDraftChapter: string | undefined
-  savingDraftMsgId: string | null
+  savingDraftMsgId?: string | null
+  isSavingDraft?: boolean
   snapshotCandidate: SnapshotJsonCandidate | null
   t: TFunction
 }
 
 /** 渲染单条 ACP 对话记录（含助手操作按钮、思考过程与工具调用状态）。 */
-export function AcpTranscriptMessageItem({
+export const AcpTranscriptMessageItem = memo(function AcpTranscriptMessageItem({
   copiedMsgId,
+  isCopied,
   handleCopyMessage,
   handleSaveMessageAsDraft,
   hasProjectPath,
@@ -466,6 +469,7 @@ export function AcpTranscriptMessageItem({
   openMessageSnapshotPreview,
   savedDraftChapter,
   savingDraftMsgId,
+  isSavingDraft,
   snapshotCandidate,
   t,
 }: AcpTranscriptMessageItemProps) {
@@ -474,7 +478,8 @@ export function AcpTranscriptMessageItem({
     item.role === "assistant" &&
     item.text.trim().length > 0 &&
     !isStreamingMessage
-  const isSavingThisDraft = savingDraftMsgId === item.id
+  const isSavingThisDraft = isSavingDraft ?? savingDraftMsgId === item.id
+  const isCopiedThisMessage = isCopied ?? copiedMsgId === item.id
 
   return (
     <div
@@ -547,7 +552,7 @@ export function AcpTranscriptMessageItem({
             onClick={() => void handleCopyMessage(item.id, item.text)}
             data-testid={`acp-copy-msg-${item.id}`}
           >
-            {copiedMsgId === item.id ? (
+            {isCopiedThisMessage ? (
               <>
                 <Check className="mr-1 h-3 w-3" aria-hidden="true" />
                 {t("antigravityAcp.copiedMessage")}
@@ -589,7 +594,7 @@ export function AcpTranscriptMessageItem({
       )}
     </div>
   )
-}
+})
 
 interface AcpDisconnectedOnboardingCardProps {
   busy: boolean
@@ -602,7 +607,7 @@ interface AcpDisconnectedOnboardingCardProps {
 }
 
 /** 渲染未连接状态下的简洁渐进引导卡，聚焦主连接 CTA。 */
-export function AcpDisconnectedOnboardingCard({
+export const AcpDisconnectedOnboardingCard = memo(function AcpDisconnectedOnboardingCard({
   busy,
   canConnect,
   onConnectAndStart,
@@ -650,7 +655,7 @@ export function AcpDisconnectedOnboardingCard({
       </p>
     </div>
   )
-}
+})
 
 interface AcpStderrDiagnosticsDrawerProps {
   clearStderr: () => void
@@ -660,7 +665,7 @@ interface AcpStderrDiagnosticsDrawerProps {
 }
 
 /** 渲染可折叠的 stderr 诊断日志抽屉。 */
-export function AcpStderrDiagnosticsDrawer({
+export const AcpStderrDiagnosticsDrawer = memo(function AcpStderrDiagnosticsDrawer({
   clearStderr,
   hidden = false,
   stderrLogs,
@@ -705,7 +710,7 @@ export function AcpStderrDiagnosticsDrawer({
       </div>
     </details>
   )
-}
+})
 
 interface AcpPromptComposerProps {
   activeProfile: McpToolProfile
@@ -713,11 +718,11 @@ interface AcpPromptComposerProps {
   attachContext: boolean
   attachedSnippet: { text: string; truncated: boolean } | null
   chapterContext: InferredChapterContext
-  composerText: string
+  composerText?: string
   fileContent: string
   handleCancel: () => Promise<void>
   handleSelectQuickActionPrompt: (prompt: string) => void
-  handleSend: () => Promise<void>
+  handleSend: (textOverride?: string) => Promise<void>
   hidden?: boolean
   pendingDraftCount: number | null
   promptInputRef: RefObject<HTMLTextAreaElement | null>
@@ -729,14 +734,14 @@ interface AcpPromptComposerProps {
   t: TFunction
 }
 
-/** 渲染写手快捷指令栏、当前文档挂载开关与提示词输入框。 */
-export function AcpPromptComposer({
+/** 渲染写手快捷指令栏、当前文档挂载开关与提示词输入框（下沉 composerText 订阅，打字零父级重渲染）。 */
+export const AcpPromptComposer = memo(function AcpPromptComposer({
   activeProfile,
   activeSessionId,
   attachContext,
   attachedSnippet,
   chapterContext,
-  composerText,
+  composerText: composerTextProp,
   fileContent,
   handleCancel,
   handleSelectQuickActionPrompt,
@@ -751,6 +756,10 @@ export function AcpPromptComposer({
   setComposerText,
   t,
 }: AcpPromptComposerProps) {
+  const subscribedComposerText = useAntigravityAcpStore((s) =>
+    composerTextProp !== undefined ? "" : s.composerText,
+  )
+  const composerText = composerTextProp ?? subscribedComposerText
   return (
     <div hidden={hidden} className={hidden ? "hidden" : "space-y-2 border-t border-border/60 pt-2"}>
       <AntigravityAcpQuickActions
@@ -793,7 +802,7 @@ export function AcpPromptComposer({
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
               e.preventDefault()
-              void handleSend()
+              void handleSend(composerText)
             }
           }}
           disabled={!activeSessionId || prompting}
@@ -820,7 +829,7 @@ export function AcpPromptComposer({
         ) : (
           <Button
             type="button"
-            onClick={() => void handleSend()}
+            onClick={() => void handleSend(composerText)}
             disabled={!activeSessionId || !composerText.trim()}
             data-testid="acp-send-btn"
           >
@@ -831,4 +840,4 @@ export function AcpPromptComposer({
       </div>
     </div>
   )
-}
+})

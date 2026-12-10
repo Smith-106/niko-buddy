@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { memo, useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { BookText, CircleAlert, Loader2 } from "lucide-react"
 import { fileExists, readFile } from "@/commands/fs"
@@ -66,17 +66,41 @@ export interface ChapterDirectoryData {
 
 export type ChapterDirectoryLoader = (projectPath: string) => Promise<ChapterDirectoryData>
 
+const CHAPTER_DIRECTORY_CONCURRENCY = 12
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workerCount = Math.min(Math.max(1, limit), items.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const currentIndex = nextIndex
+        nextIndex += 1
+        results[currentIndex] = await worker(items[currentIndex], currentIndex)
+      }
+    }),
+  )
+  return results
+}
+
 /** 一次搜索捞取全部分卷页（失败 → 空数组降级为未分组平铺）。 */
 async function loadVolumeMetas(projectPath: string): Promise<VolumeMeta[]> {
   try {
     const hits = await searchWiki(projectPath, "volume 第 卷 chapter_range")
-    // PAT-IM: 独立项并行 —— 并发 readFile（Promise.all 保序回填），再按 hits 切片原序串行解析/排序。
     const volumeSlice = hits.slice(0, 24)
-    const volumeContents = await Promise.all(
-      volumeSlice.map((h) => readFile(h.path).then(
+    const volumeContents = await mapWithConcurrency(
+      volumeSlice,
+      CHAPTER_DIRECTORY_CONCURRENCY,
+      (h) => readFile(h.path).then(
         (content) => ({ ok: true as const, content }),
         (err) => { logger.warn("ChapterDirectory", "read volume file failed", { path: h.path, error: toErrorMessage(err) }); return { ok: false as const, content: "" } },
-      )),
+      ),
     )
     const metas: VolumeMeta[] = []
     for (let volumeIndex = 0; volumeIndex < volumeSlice.length; volumeIndex += 1) {
@@ -118,27 +142,27 @@ export function groupRowsByVolume(rows: ChapterDirectoryRow[], volumes: VolumeMe
   return { outlines, volumes: volumesOut }
 }
 
-/** 默认装载：快照目录 + 正文文件 + 卷元数据，全部只读，逐行容错。 */
+/** 默认装载：快照目录 + 正文文件 + 卷元数据，全部只读，受控并发且逐行容错。 */
 export const loadChapterDirectory: ChapterDirectoryLoader = async (projectPath) => {
   // failLoud：目录不存在 → 空态；权限/IO 失败必须进错误态，不得伪装成「暂无章节」。
   const numbers = await listSnapshots(projectPath, { failLoud: true })
-  const rows = await Promise.all(
-    numbers.map(async (chapterNumber): Promise<ChapterDirectoryRow> => {
+  const rows = await mapWithConcurrency(
+    numbers,
+    CHAPTER_DIRECTORY_CONCURRENCY,
+    async (chapterNumber): Promise<ChapterDirectoryRow> => {
       const isOutline = chapterNumber < 0
-      let snapshot: ChapterSnapshot | null = null
-      try {
-        snapshot = await loadSnapshot(projectPath, chapterNumber)
-      } catch (err) {
-        logger.warn("ChapterDirectory", "loadSnapshot failed", { chapterNumber, error: toErrorMessage(err) }); snapshot = null
-      }
+      const [snapshot, filePath] = await Promise.all([
+        loadSnapshot(projectPath, chapterNumber).catch((err) => {
+          logger.warn("ChapterDirectory", "loadSnapshot failed", { chapterNumber, error: toErrorMessage(err) })
+          return null as ChapterSnapshot | null
+        }),
+        findChapterFileByNumber(projectPath, chapterNumber).catch((err) => {
+          logger.warn("ChapterDirectory", "findChapterFileByNumber failed", { chapterNumber, error: toErrorMessage(err) })
+          return null as string | null
+        }),
+      ])
       let wordCount: number | null = null
-      let filePath: string | null = null
       let fileContent: string | null = null
-      try {
-        filePath = await findChapterFileByNumber(projectPath, chapterNumber)
-      } catch (err) {
-        logger.warn("ChapterDirectory", "findChapterFileByNumber failed", { chapterNumber, error: toErrorMessage(err) }); filePath = null
-      }
       if (filePath) {
         try {
           const exists = await fileExists(filePath)
@@ -152,7 +176,7 @@ export const loadChapterDirectory: ChapterDirectoryLoader = async (projectPath) 
       }
       const title = chapterDirectoryTitle(snapshot?.chapterTitle, fileContent, filePath)
       return { chapterNumber, isOutline, title, wordCount, filePath }
-    }),
+    },
   )
   const metas = await loadVolumeMetas(projectPath)
   return groupRowsByVolume(rows, metas)
@@ -165,7 +189,39 @@ export interface ChapterDirectoryProps {
 
 type DirectoryTranslate = ReturnType<typeof useTranslation>["t"]
 
-function ChapterDirectorySection({
+const ChapterDirectoryRowItem = memo(function ChapterDirectoryRowItem({
+  row,
+  onOpen,
+  t,
+}: {
+  row: ChapterDirectoryRow
+  onOpen: (filePath: string | null) => void
+  t: DirectoryTranslate
+}) {
+  return (
+    <tr
+      data-testid={`chapter-directory-row-${row.chapterNumber}`}
+      className={cn("border-t border-border/50", row.filePath ? "hover:bg-muted/40" : "opacity-60")}
+      onClick={() => onOpen(row.filePath)}
+    >
+      <td className="py-1 pr-2 tabular-nums">
+        {row.isOutline ? t("novel.chapterDirectory.outline") : Math.abs(row.chapterNumber)}
+      </td>
+      <td
+        className="max-w-40 truncate py-1 pr-2"
+        title={row.title ?? undefined}
+        data-testid={`chapter-directory-title-${row.chapterNumber}`}
+      >
+        {row.title ?? t("novel.chapterDirectory.na")}
+      </td>
+      <td className="py-1 pr-2 tabular-nums" data-testid={`chapter-directory-words-${row.chapterNumber}`}>
+        {row.wordCount === null ? t("novel.chapterDirectory.na") : row.wordCount}
+      </td>
+    </tr>
+  )
+})
+
+const ChapterDirectorySection = memo(function ChapterDirectorySection({
   testId,
   summary,
   rows,
@@ -193,32 +249,18 @@ function ChapterDirectorySection({
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr
+            <ChapterDirectoryRowItem
               key={`${row.isOutline ? "outline" : "chapter"}-${row.chapterNumber}`}
-              data-testid={`chapter-directory-row-${row.chapterNumber}`}
-              className={cn("border-t border-border/50", row.filePath ? "hover:bg-muted/40" : "opacity-60")}
-              onClick={() => onOpen(row.filePath)}
-            >
-              <td className="py-1 pr-2 tabular-nums">
-                {row.isOutline ? t("novel.chapterDirectory.outline") : Math.abs(row.chapterNumber)}
-              </td>
-              <td
-                className="max-w-40 truncate py-1 pr-2"
-                title={row.title ?? undefined}
-                data-testid={`chapter-directory-title-${row.chapterNumber}`}
-              >
-                {row.title ?? t("novel.chapterDirectory.na")}
-              </td>
-              <td className="py-1 pr-2 tabular-nums" data-testid={`chapter-directory-words-${row.chapterNumber}`}>
-                {row.wordCount === null ? t("novel.chapterDirectory.na") : row.wordCount}
-              </td>
-            </tr>
+              row={row}
+              onOpen={onOpen}
+              t={t}
+            />
           ))}
         </tbody>
       </table>
     </details>
   )
-}
+})
 
 export function ChapterDirectory({ loader = loadChapterDirectory }: ChapterDirectoryProps) {
   const { t } = useTranslation()
@@ -231,7 +273,11 @@ export function ChapterDirectory({ loader = loadChapterDirectory }: ChapterDirec
   const [error, setError] = useState<string | null>(null)
 
   const projectPath = project ? normalizePath(project.path) : null
-  const total = data ? data.outlines.length + data.volumes.reduce((n, g) => n + g.rows.length, 0) : 0
+  const total = useMemo(
+    () => (data ? data.outlines.length + data.volumes.reduce((n, g) => n + g.rows.length, 0) : 0),
+    [data],
+  )
+  const handleRetry = useCallback(() => bumpDataVersion(), [bumpDataVersion])
 
   useEffect(() => {
     if (!projectPath) {
@@ -296,7 +342,7 @@ export function ChapterDirectory({ loader = loadChapterDirectory }: ChapterDirec
           <button
             type="button"
             data-testid="chapter-directory-retry"
-            onClick={() => bumpDataVersion()}
+            onClick={handleRetry}
             className="shrink-0 rounded border border-destructive/40 px-2 py-0.5 text-xs hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {t("common.retry", { defaultValue: "重试" })}

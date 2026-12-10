@@ -28,6 +28,68 @@ let unregisterLifecycleFlush: (() => void) | null = null
 let pagehideHandler: (() => void) | null = null
 let dirtyWhileStreaming = false
 let autoSaveSuspendedDepth = 0
+let lastObservedReviewItems: readonly unknown[] | null = null
+let lastSavedReviewFingerprint: string | null = null
+let lastSavedChatFingerprint: string | null = null
+let pendingChatFingerprint: string | null = null
+
+function hashText(input: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return `${input.length}:${(h >>> 0).toString(36)}`
+}
+
+function serializePersistedRecordWithoutDraft(item: unknown): string {
+  if (!item || typeof item !== "object") return String(item)
+  const record = item as Record<string, unknown>
+  const keys = Object.keys(record).filter((key) => key !== "inputDraft").sort()
+  const normalized: Record<string, unknown> = {}
+  for (const key of keys) {
+    normalized[key] = record[key]
+  }
+  return JSON.stringify(normalized)
+}
+
+function arePersistedConversationsEqual(
+  prev: readonly unknown[] | undefined,
+  next: readonly unknown[],
+): boolean {
+  if (!prev) return false
+  if (prev === next) return true
+  if (prev.length !== next.length) return false
+  for (let i = 0; i < prev.length; i += 1) {
+    if (prev[i] === next[i]) continue
+    if (serializePersistedRecordWithoutDraft(prev[i]) !== serializePersistedRecordWithoutDraft(next[i])) {
+      return false
+    }
+  }
+  return true
+}
+
+function computeReviewFingerprint(projectPath: string, items: readonly unknown[]): string {
+  return `${projectPath}::${hashText(JSON.stringify(items))}`
+}
+
+function computeChatFingerprint(
+  projectPath: string,
+  conversations: readonly unknown[],
+  messages: readonly unknown[],
+  maxHistoryMessages: number | undefined,
+): string {
+  const convSig = conversations.map(serializePersistedRecordWithoutDraft).join("\u001f")
+  const msgSig = JSON.stringify(messages)
+  return `${projectPath}::${maxHistoryMessages ?? ""}::${hashText(convSig)}::${hashText(msgSig)}`
+}
+
+function resetAutoSaveFingerprints(): void {
+  lastObservedReviewItems = null
+  lastSavedReviewFingerprint = null
+  lastSavedChatFingerprint = null
+  pendingChatFingerprint = null
+}
 
 /**
  * ISS-20260709-033: 项目路径解析注入点。默认回退直读 UI store
@@ -55,8 +117,11 @@ export async function flushAutoSave(
   if (!projectPath || !isTauri()) return
   let firstErr: unknown = null
   try {
-    await saveReviewItems(projectPath, getReviewStorePort().getState().items)
+    const items = getReviewStorePort().getState().items
+    await saveReviewItems(projectPath, items)
+    lastSavedReviewFingerprint = computeReviewFingerprint(projectPath, items)
   } catch (err) {
+    lastSavedReviewFingerprint = null
     reportError(err)
     firstErr ??= err
   }
@@ -73,10 +138,17 @@ export async function flushAutoSave(
       chatState.messages,
       chatState.maxHistoryMessages,
     )
+    lastSavedChatFingerprint = computeChatFingerprint(
+      projectPath,
+      chatState.conversations,
+      chatState.messages,
+      chatState.maxHistoryMessages,
+    )
     if (!isStreaming) {
       dirtyWhileStreaming = false
     }
   } catch (err) {
+    lastSavedChatFingerprint = null
     reportError(err)
     firstErr ??= err
   }
@@ -103,6 +175,7 @@ function cancelPendingAutoSaveTimers(): void {
   }
   clearStreamingCheckpoint()
   dirtyWhileStreaming = false
+  pendingChatFingerprint = null
 }
 
 /**
@@ -112,6 +185,7 @@ function cancelPendingAutoSaveTimers(): void {
 export function runWithAutoSaveSuspended<T>(fn: () => T): T {
   autoSaveSuspendedDepth += 1
   cancelPendingAutoSaveTimers()
+  resetAutoSaveFingerprints()
   try {
     return fn()
   } finally {
@@ -121,6 +195,7 @@ export function runWithAutoSaveSuspended<T>(fn: () => T): T {
 
 function clearAutoSaveState(): void {
   cancelPendingAutoSaveTimers()
+  resetAutoSaveFingerprints()
   autoSaveSuspendedDepth = 0
   reviewUnsub?.()
   reviewUnsub = null
@@ -142,9 +217,17 @@ function clearAutoSaveState(): void {
 export function setupAutoSave(deps?: AutoSaveDeps): () => void {
   clearAutoSaveState()
   const getProjectPath = deps?.getProjectPath ?? defaultGetProjectPath
-  const maybeReviewUnsub = getReviewStorePort().subscribe((state) => {
+  const maybeReviewUnsub = getReviewStorePort().subscribe((state, prevState) => {
     if (autoSaveSuspendedDepth > 0) return
+    if (prevState && state.items === prevState.items) return
+    if (lastObservedReviewItems !== null && state.items === lastObservedReviewItems) return
     const projectPath = getProjectPath()
+    const nextFingerprint = projectPath ? computeReviewFingerprint(projectPath, state.items) : null
+    if (nextFingerprint !== null && nextFingerprint === lastSavedReviewFingerprint) {
+      lastObservedReviewItems = state.items
+      return
+    }
+    lastObservedReviewItems = state.items
     if (reviewTimer) clearTimeout(reviewTimer)
     reviewTimer = setTimeout(() => {
       reviewTimer = null
@@ -152,16 +235,26 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
       if (projectPath && getProjectPath() === projectPath && isTauri()) {
         const liveItems = getReviewStorePort().getState().items
         const itemsToSave = liveItems.length > 0 || state.items.length === 0 ? liveItems : state.items
-        saveReviewItems(projectPath, itemsToSave).catch((err) => reportError(err))
+        const savedFingerprint = computeReviewFingerprint(projectPath, itemsToSave)
+        if (savedFingerprint === lastSavedReviewFingerprint) return
+        saveReviewItems(projectPath, itemsToSave)
+          .then(() => {
+            lastSavedReviewFingerprint = savedFingerprint
+          })
+          .catch((err) => {
+            lastSavedReviewFingerprint = null
+            reportError(err)
+          })
       }
     }, 1000)
   }) as unknown
   reviewUnsub = typeof maybeReviewUnsub === "function" ? (maybeReviewUnsub as () => void) : null
 
-  const maybeChatUnsub = getChatStorePort().subscribe((state) => {
+  const maybeChatUnsub = getChatStorePort().subscribe((state, prevState) => {
     if (autoSaveSuspendedDepth > 0) return
     if (Object.keys(state.streamingContents).length > 0) {
       dirtyWhileStreaming = true
+      pendingChatFingerprint = null
       if (chatTimer) {
         clearTimeout(chatTimer)
         chatTimer = null
@@ -188,10 +281,32 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
     }
     clearStreamingCheckpoint()
     const projectPath = getProjectPath()
+    if (!dirtyWhileStreaming) {
+      if (
+        prevState
+        && state.messages === prevState.messages
+        && state.maxHistoryMessages === prevState.maxHistoryMessages
+        && arePersistedConversationsEqual(prevState.conversations, state.conversations)
+      ) {
+        return
+      }
+      if (projectPath) {
+        const currentFingerprint = computeChatFingerprint(
+          projectPath,
+          state.conversations,
+          state.messages,
+          state.maxHistoryMessages,
+        )
+        if (currentFingerprint === lastSavedChatFingerprint) return
+        if (chatTimer && currentFingerprint === pendingChatFingerprint) return
+        pendingChatFingerprint = currentFingerprint
+      }
+    }
     if (chatTimer) clearTimeout(chatTimer)
     const debounceMs = dirtyWhileStreaming ? 500 : 2000
     chatTimer = setTimeout(() => {
       chatTimer = null
+      pendingChatFingerprint = null
       if (autoSaveSuspendedDepth > 0) return
       if (projectPath && getProjectPath() === projectPath && isTauri()) {
         const latestChat = getChatStorePort().getState()
@@ -201,6 +316,13 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
         const messages = latestChat.messages.length > 0 || state.messages.length === 0
           ? latestChat.messages
           : state.messages
+        const savedFingerprint = computeChatFingerprint(
+          projectPath,
+          conversations,
+          messages,
+          latestChat.maxHistoryMessages,
+        )
+        if (!dirtyWhileStreaming && savedFingerprint === lastSavedChatFingerprint) return
         saveChatHistory(
           projectPath,
           conversations,
@@ -208,9 +330,11 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
           latestChat.maxHistoryMessages,
         )
           .then(() => {
+            lastSavedChatFingerprint = savedFingerprint
             dirtyWhileStreaming = false
           })
           .catch((err) => {
+            lastSavedChatFingerprint = null
             dirtyWhileStreaming = true
             reportError(err)
           })

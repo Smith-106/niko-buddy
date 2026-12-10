@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
+import { Suspense, lazy, memo, useCallback, useEffect, useRef, useState } from "react"
 import { Root as DialogRoot, Content as DialogContent, Title as DialogTitle } from "@radix-ui/react-dialog"
 import { useTranslation } from "react-i18next"
 import {
@@ -73,7 +73,7 @@ function snapshotNumberFromMarkdownPath(path: string): number | null {
   return null
 }
 
-function SnapshotCard({
+const SnapshotCard = memo(function SnapshotCard({
   card,
   buttonId,
   onOpen,
@@ -168,9 +168,9 @@ function SnapshotCard({
       ) : null}
     </div>
   )
-}
+})
 
-function SnapshotList({
+const SnapshotList = memo(function SnapshotList({
   title,
   items,
   hasMore,
@@ -191,7 +191,7 @@ function SnapshotList({
       </ul>
     </div>
   )
-}
+})
 
 function restoreMemoryCenterPosition(
   container: HTMLDivElement | null,
@@ -271,6 +271,8 @@ export function MemoryCenterView() {
   const [deleting, setDeleting] = useState(false)
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
+  const detailViewRef = useRef<MemoryCenterDetailView | null>(null)
+  detailViewRef.current = detailView
   const restoreScrollTop = useRef(0)
   const restoreFocusId = useRef<string | null>(null)
   const shouldRestorePosition = useRef(false)
@@ -366,7 +368,8 @@ export function MemoryCenterView() {
   ) => {
     const token = ++detailTokenRef.current
     const isActive = () => mountedRef.current && detailTokenRef.current === token
-    const parentView = detailView?.kind === "snapshotList" ? detailView : null
+    const currentDetail = detailViewRef.current
+    const parentView = currentDetail?.kind === "snapshotList" ? currentDetail : null
     rememberOpenLocation(focusId)
     setError(null)
     try {
@@ -389,7 +392,7 @@ export function MemoryCenterView() {
     } catch (err) {
       if (isActive()) setError(toErrorMessage(err))
     }
-  }, [detailTokenRef, detailView, mountedRef, rememberOpenLocation, scheduleRaf])
+  }, [detailTokenRef, mountedRef, rememberOpenLocation, scheduleRaf])
 
   const openSnapshotDetail = useCallback((path: string, title: string, focusId: string) => {
     void openMarkdownDetail(
@@ -401,14 +404,15 @@ export function MemoryCenterView() {
   }, [openMarkdownDetail, t])
 
   const closeDetail = useCallback(() => {
-    if (detailView?.parentView) {
-      setDetailView(detailView.parentView)
+    const currentDetail = detailViewRef.current
+    if (currentDetail?.parentView) {
+      setDetailView(currentDetail.parentView)
       return
     }
     shouldRestorePosition.current = true
     setDetailView(null)
     setSelectedMemoryCenterEntry(null)
-  }, [detailView, setSelectedMemoryCenterEntry])
+  }, [setSelectedMemoryCenterEntry])
 
   const handleSaveMarkdown = useCallback(async (
     detail: Extract<MemoryCenterDetailView, { kind: "markdown" }>,
@@ -466,6 +470,11 @@ export function MemoryCenterView() {
     }
   }, [bumpDataVersion, deleting, pendingDelete, project?.path, refresh, setSelectedMemoryCenterEntry, t])
 
+  const handleGoToWriting = useCallback(() => useWikiStore.getState().setActiveView("wiki"), [])
+  const handleCloseDelete = useCallback(() => setPendingDelete(null), [])
+  const handleConfirmDelete = useCallback(() => { void confirmDelete() }, [confirmDelete])
+  const handleCloseSnapshotEditor = useCallback(() => { setSnapshotEditorNumber(null); void refresh() }, [refresh])
+
   if (loading && selectedMemoryCenterEntry && !detailView) {
     return (
       <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
@@ -479,20 +488,11 @@ export function MemoryCenterView() {
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between border-b px-4 py-3">
         <div className="min-w-0">
-          <h1 className="text-sm font-semibold">
-            {detailView?.title ?? t("novel.memoryCenter.title")}
-          </h1>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {detailView?.description ?? t("novel.memoryCenter.nextStepEmpty")}
-          </p>
+          <h1 className="text-sm font-semibold">{detailView?.title ?? t("novel.memoryCenter.title")}</h1>
+          <p className="mt-1 text-xs text-muted-foreground">{detailView?.description ?? t("novel.memoryCenter.nextStepEmpty")}</p>
         </div>
         {detailView ? (
-          <Button
-            id="memory-center-close-detail"
-            size="sm"
-            variant="outline"
-            onClick={closeDetail}
-          >
+          <Button id="memory-center-close-detail" size="sm" variant="outline" onClick={closeDetail}>
             <X className="mr-1.5 h-3.5 w-3.5" />
             {t("novel.memoryCenter.closeDetail")}
           </Button>
@@ -506,18 +506,14 @@ export function MemoryCenterView() {
 
       <div ref={scrollContainerRef} className="subtle-scroll flex-1 overflow-y-auto px-4 py-4">
         {error ? (
-          <div className="mb-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            {error}
-          </div>
+          <div className="mb-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div>
         ) : null}
         {statusMessage ? (
-          <div className="mb-4 rounded-md border border-success/30 bg-success/10 px-3 py-2 text-sm text-success-foreground">
-            {statusMessage}
-          </div>
+          <div className="mb-4 rounded-md border border-success/30 bg-success/10 px-3 py-2 text-sm text-success-foreground">{statusMessage}</div>
         ) : null}
 
         {!selectedMemoryCenterEntry ? (
-          <MemoryCenterEmptyState t={t} onGoToWriting={() => useWikiStore.getState().setActiveView("wiki")} />
+          <MemoryCenterEmptyState t={t} onGoToWriting={handleGoToWriting} />
         ) : detailView ? (
           <MemoryCenterDetailPanel
             detailView={detailView}
@@ -537,29 +533,22 @@ export function MemoryCenterView() {
       </div>
       {snapshotEditorNumber !== null && project ? (
         <Suspense fallback={<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 text-sm text-white">{t("novel.snapshot.loading")}</div>}>
-          <SnapshotViewer
-            projectPath={project.path}
-            chapterNumber={snapshotEditorNumber}
-            onClose={() => {
-              setSnapshotEditorNumber(null)
-              void refresh()
-            }}
-          />
+          <SnapshotViewer projectPath={project.path} chapterNumber={snapshotEditorNumber} onClose={handleCloseSnapshotEditor} />
         </Suspense>
       ) : null}
       <DeleteMemoryConfirmDialog
         open={pendingDelete !== null}
         title={pendingDelete?.title ?? ""}
         deleting={deleting}
-        onCancel={() => setPendingDelete(null)}
-        onConfirm={() => void confirmDelete()}
+        onCancel={handleCloseDelete}
+        onConfirm={handleConfirmDelete}
         t={t}
       />
     </div>
   )
 }
 
-function MemoryCenterEmptyState({
+const MemoryCenterEmptyState = memo(function MemoryCenterEmptyState({
   t,
   onGoToWriting,
 }: {
@@ -582,9 +571,9 @@ function MemoryCenterEmptyState({
       </Button>
     </div>
   )
-}
+})
 
-function MemoryCenterDetailPanel({
+const MemoryCenterDetailPanel = memo(function MemoryCenterDetailPanel({
   detailView,
   onOpenSnapshot,
   onEditSnapshot,
@@ -622,22 +611,22 @@ function MemoryCenterDetailPanel({
   return (
     <EditableMarkdownMemory
       detailView={detailView}
-      onSave={(nextContent) => onSaveMarkdown(detailView, nextContent)}
-      onDelete={() => onDeleteMarkdown(detailView)}
+      onSave={onSaveMarkdown}
+      onDelete={onDeleteMarkdown}
       t={t}
     />
   )
-}
+})
 
-function EditableMarkdownMemory({
+const EditableMarkdownMemory = memo(function EditableMarkdownMemory({
   detailView,
   onSave,
   onDelete,
   t,
 }: {
   detailView: Extract<MemoryCenterDetailView, { kind: "markdown" }>
-  onSave: (content: string) => Promise<void>
-  onDelete: () => void
+  onSave: (detail: Extract<MemoryCenterDetailView, { kind: "markdown" }>, content: string) => Promise<void>
+  onDelete: (detail: Extract<MemoryCenterDetailView, { kind: "markdown" }>) => void
   t: (key: string, opts?: Record<string, unknown>) => string
 }) {
   const [editing, setEditing] = useState(false)
@@ -655,7 +644,7 @@ function EditableMarkdownMemory({
     if (saving) return
     setSaving(true)
     try {
-      await onSave(draft)
+      await onSave(detailView, draft)
       setEditing(false)
     } finally {
       setSaving(false)
@@ -692,7 +681,7 @@ function EditableMarkdownMemory({
             size="sm"
             variant="outline"
             className="border-destructive/50 text-destructive hover:bg-destructive/10"
-            onClick={onDelete}
+            onClick={() => onDelete(detailView)}
           >
             <Trash2 className="mr-1.5 h-3.5 w-3.5" />
             {t("novel.memoryCenter.delete")}
@@ -711,9 +700,9 @@ function EditableMarkdownMemory({
       )}
     </div>
   )
-}
+})
 
-function DeleteMemoryConfirmDialog({
+const DeleteMemoryConfirmDialog = memo(function DeleteMemoryConfirmDialog({
   open,
   title,
   deleting,
@@ -807,4 +796,4 @@ function DeleteMemoryConfirmDialog({
     </div>
     </DialogRoot>
   )
-}
+})

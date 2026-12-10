@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Niko Buddy Contributors. MIT License.
 // SPDX-License-Identifier: MIT
 
-import type { ComponentProps } from "react"
+import { memo, type ComponentProps } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Bot,
@@ -25,20 +25,26 @@ type AcpTranslate = ReturnType<typeof useTranslation>["t"]
 type AcpOpsProps = ComponentProps<typeof AntigravityAcpOpsPanel>
 type AcpTranscriptProps = ComponentProps<typeof AntigravityAcpTranscriptPane>
 
+const snapshotCandidateCache = new WeakMap<object, SnapshotJsonCandidate | null>()
+
 export function collectSnapshotCandidates(
   projectPath: string | undefined,
-  transcript: AcpTranscriptProps["transcript"],
+  transcript: AcpTranscriptProps["transcript"] | undefined,
   prompting: boolean,
   activeAssistantId: string | null,
 ): Map<string, SnapshotJsonCandidate> {
   const map = new Map<string, SnapshotJsonCandidate>()
-  if (!projectPath?.trim()) return map
+  if (!projectPath?.trim() || !transcript || transcript.length === 0) return map
   for (const item of transcript) {
     const isStreamingMessage = prompting && activeAssistantId === item.id
     if (item.role !== "assistant" || isStreamingMessage || item.text.trim().length === 0) {
       continue
     }
-    const candidate = extractSnapshotJsonCandidate(item.text)
+    let candidate = snapshotCandidateCache.get(item)
+    if (candidate === undefined) {
+      candidate = extractSnapshotJsonCandidate(item.text)
+      snapshotCandidateCache.set(item, candidate)
+    }
     if (candidate) {
       map.set(item.id, candidate)
     }
@@ -124,7 +130,7 @@ export function computeAcpOpsStatusMeta(params: {
   }
 }
 
-export function AntigravityAcpHeader({
+export const AntigravityAcpHeader = memo(function AntigravityAcpHeader({
   t,
   connected,
   isCalmDisconnected,
@@ -262,9 +268,9 @@ export function AntigravityAcpHeader({
       </div>
     </div>
   )
-}
+})
 
-export function AntigravityAcpStatusCapsule({
+export const AntigravityAcpStatusCapsule = memo(function AntigravityAcpStatusCapsule({
   t,
   connected,
   opsAttentionCount,
@@ -340,6 +346,6 @@ export function AntigravityAcpStatusCapsule({
       </div>
     </div>
   )
-}
+})
 
 export type { AcpOpsProps, AcpTranscriptProps }

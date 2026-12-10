@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Niko Buddy Contributors. MIT License.
 // SPDX-License-Identifier: MIT
 
-import type { Dispatch, RefObject, SetStateAction } from "react"
+import { memo, useCallback, useEffect, useMemo, type Dispatch, type RefObject, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import { ArrowDown } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -13,11 +13,12 @@ import type {
   AcpStatusSnapshot,
   McpToolProfile,
 } from "@/lib/antigravity-acp-client"
-import type { AcpTranscriptItem } from "@/stores/antigravity-acp-store"
+import { useAntigravityAcpStore, type AcpTranscriptItem } from "@/stores/antigravity-acp-store"
 import type { WikiState } from "@/stores/wiki-store"
 import { AntigravityAcpDraftDrawer } from "./antigravity-acp-draft-drawer"
 import type { InferredChapterContext } from "./antigravity-acp-quick-actions"
 import type { SnapshotJsonCandidate } from "./antigravity-acp-snapshot-helpers"
+import { collectSnapshotCandidates } from "./antigravity-acp-view-sections"
 import {
   AcpDisconnectedOnboardingCard,
   AcpDraftHandoffStrip,
@@ -40,7 +41,7 @@ export interface AntigravityAcpTranscriptPaneProps {
   canConnect: boolean
   chapterContext: InferredChapterContext
   clearStderr: () => void
-  composerText: string
+  composerText?: string
   configOptions: AcpConfigOption[]
   connected: boolean
   copiedMsgId: string | null
@@ -58,11 +59,12 @@ export interface AntigravityAcpTranscriptPaneProps {
   handleResumeSession: () => Promise<void>
   handleSaveMessageAsDraft: (msgId: string, text: string) => Promise<void>
   handleSelectQuickActionPrompt: (prompt: string) => void
-  handleSend: () => Promise<void>
+  handleSend: (textOverride?: string) => Promise<void>
   handleTranscriptScroll: () => void
   hasRecentDraftWrite: boolean
   inFlight: boolean
   isCalmDisconnected: boolean
+  isNearBottomRef: RefObject<boolean>
   isProfileLockedSlot: boolean
   jumpToLatest: () => void
   localMcpProfile: McpToolProfile | null
@@ -92,22 +94,149 @@ export interface AntigravityAcpTranscriptPaneProps {
   setComposerText: (text: string) => void
   setDraftDrawerOpen: Dispatch<SetStateAction<boolean>>
   showJumpToLatest: boolean
-  snapshotCandidateByItemId: Map<string, SnapshotJsonCandidate>
+  snapshotCandidateByItemId?: Map<string, SnapshotJsonCandidate>
   status: AcpStatusSnapshot | null
   stderrLogs: string[]
   submittingPermIds: Record<string, string>
   t: TFunction
-  transcript: AcpTranscriptItem[]
+  transcript?: AcpTranscriptItem[]
   transcriptRef: RefObject<HTMLDivElement | null>
   workspacePath: string
 }
 
+const EMPTY_TRANSCRIPT: AcpTranscriptItem[] = []
+
+/** 独立订阅 transcript 的流式对话列表，隔离流式 token 对顶层视图与输入区的重渲染。 */
+const AcpTranscriptList = memo(function AcpTranscriptList({
+  activeAssistantId: activeAssistantIdProp,
+  activeSessionId,
+  busy,
+  canConnect,
+  connected,
+  copiedMsgId,
+  handleCopyMessage,
+  handleSaveMessageAsDraft,
+  handleTranscriptScroll,
+  inFlight,
+  isNearBottomRef,
+  onConnectAndStart,
+  onToggleOpsExpanded,
+  openMessageSnapshotPreview,
+  projectPath,
+  prompting: promptingProp,
+  savedDraftMsgMap,
+  savingDraftMsgId,
+  snapshotCandidateByItemId: snapshotCandidatesProp,
+  t,
+  transcript: transcriptProp,
+  transcriptRef,
+  workspacePath,
+}: {
+  activeAssistantId: string | null
+  activeSessionId: string | null
+  busy: boolean
+  canConnect: boolean
+  connected: boolean
+  copiedMsgId: string | null
+  handleCopyMessage: (msgId: string, text: string) => Promise<void>
+  handleSaveMessageAsDraft: (msgId: string, text: string) => Promise<void>
+  handleTranscriptScroll: () => void
+  inFlight: boolean
+  isNearBottomRef: RefObject<boolean>
+  onConnectAndStart: () => void
+  onToggleOpsExpanded: () => void
+  openMessageSnapshotPreview: (rawJson: string, chapterNumber: number | null) => void
+  projectPath: string | undefined
+  prompting: boolean
+  savedDraftMsgMap: Record<string, string>
+  savingDraftMsgId: string | null
+  snapshotCandidateByItemId?: Map<string, SnapshotJsonCandidate>
+  t: TFunction
+  transcript?: AcpTranscriptItem[]
+  transcriptRef: RefObject<HTMLDivElement | null>
+  workspacePath: string
+}) {
+  const subscribedTranscript = useAntigravityAcpStore((s) =>
+    transcriptProp !== undefined ? undefined : s.transcript,
+  )
+  const subscribedActiveAssistantId = useAntigravityAcpStore((s) =>
+    transcriptProp !== undefined ? undefined : s.activeAssistantId,
+  )
+  const subscribedPrompting = useAntigravityAcpStore((s) =>
+    transcriptProp !== undefined ? undefined : s.prompting,
+  )
+  const transcript = transcriptProp ?? subscribedTranscript ?? EMPTY_TRANSCRIPT
+  const activeAssistantId =
+    transcriptProp !== undefined ? activeAssistantIdProp : (subscribedActiveAssistantId ?? activeAssistantIdProp)
+  const prompting =
+    transcriptProp !== undefined ? promptingProp : (subscribedPrompting ?? promptingProp)
+
+  const computedSnapshotCandidates = useMemo(
+    () =>
+      snapshotCandidatesProp
+        ? snapshotCandidatesProp
+        : collectSnapshotCandidates(projectPath, transcript, prompting, activeAssistantId),
+    [activeAssistantId, projectPath, prompting, snapshotCandidatesProp, transcript],
+  )
+
+  useEffect(() => {
+    const el = transcriptRef.current
+    if (el && isNearBottomRef.current) el.scrollTop = el.scrollHeight
+  }, [isNearBottomRef, transcript, transcriptRef])
+
+  return (
+    <div
+      ref={transcriptRef}
+      role="log"
+      aria-live="polite"
+      aria-busy={inFlight}
+      onScroll={handleTranscriptScroll}
+      className="flex-1 space-y-3 overflow-y-auto rounded-lg border border-border/60 bg-background/60 p-3"
+      data-testid="acp-transcript"
+    >
+      {transcript.length === 0 ? (
+        connected ? (
+          <div className="flex h-full items-center justify-center text-center text-xs text-muted-foreground">
+            {activeSessionId ? t("antigravityAcp.emptyReady") : t("antigravityAcp.emptyCreateSession")}
+          </div>
+        ) : (
+          <div className="flex h-full items-center justify-center p-2">
+            <AcpDisconnectedOnboardingCard
+              busy={busy} canConnect={canConnect} prompting={prompting}
+              workspacePath={workspacePath} onConnectAndStart={onConnectAndStart}
+              onToggleOpsExpanded={onToggleOpsExpanded} t={t}
+            />
+          </div>
+        )
+      ) : (
+        transcript.map((item) => (
+          <AcpTranscriptMessageItem
+            key={item.id}
+            item={item}
+            isCopied={copiedMsgId === item.id}
+            hasProjectPath={Boolean(projectPath)}
+            isStreamingMessage={prompting && activeAssistantId === item.id}
+            snapshotCandidate={computedSnapshotCandidates.get(item.id) ?? null}
+            isSavingDraft={savingDraftMsgId === item.id}
+            savedDraftChapter={savedDraftMsgMap[item.id]}
+            openMessageSnapshotPreview={openMessageSnapshotPreview}
+            handleSaveMessageAsDraft={handleSaveMessageAsDraft}
+            handleCopyMessage={handleCopyMessage}
+            t={t}
+          />
+        ))
+      )}
+    </div>
+  )
+})
+
 /** ACP 会话槽位主面板：组合状态横幅、审批卡、对话流、草稿抽屉、stderr 诊断与输入区。 */
-export function AntigravityAcpTranscriptPane(props: AntigravityAcpTranscriptPaneProps) {
-  const { t } = props
+export const AntigravityAcpTranscriptPane = memo(function AntigravityAcpTranscriptPane(props: AntigravityAcpTranscriptPaneProps) {
+  const { t, setDraftDrawerOpen } = props
   const hasProjectPath = Boolean(props.project?.path?.trim())
   const activeProfile = props.isProfileLockedSlot ? props.displayedMcpProfile : (props.localMcpProfile ?? props.displayedMcpProfile)
   const hideStderrDrawer = props.stderrLogs.length === 0 && !props.opsExpanded
+  const handleCloseDraftDrawer = useCallback(() => setDraftDrawerOpen(false), [setDraftDrawerOpen])
   return (
     <div id="acp-slot-tabpanel" role="tabpanel" aria-labelledby={`acp-slot-tab-${props.activeSlot}`} className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
       <AcpSessionHeaderBanners
@@ -153,48 +282,31 @@ export function AntigravityAcpTranscriptPane(props: AntigravityAcpTranscriptPane
 
       <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          <div
-            ref={props.transcriptRef}
-            role="log"
-            aria-live="polite"
-            aria-busy={props.inFlight}
-            onScroll={props.handleTranscriptScroll}
-            className="flex-1 space-y-3 overflow-y-auto rounded-lg border border-border/60 bg-background/60 p-3"
-            data-testid="acp-transcript"
-          >
-            {props.transcript.length === 0 ? (
-              props.connected ? (
-                <div className="flex h-full items-center justify-center text-center text-xs text-muted-foreground">
-                  {props.activeSessionId ? t("antigravityAcp.emptyReady") : t("antigravityAcp.emptyCreateSession")}
-                </div>
-              ) : (
-                <div className="flex h-full items-center justify-center p-2">
-                  <AcpDisconnectedOnboardingCard
-                    busy={props.busy} canConnect={props.canConnect} prompting={props.prompting}
-                    workspacePath={props.workspacePath} onConnectAndStart={props.onConnectAndStart}
-                    onToggleOpsExpanded={props.onToggleOpsExpanded} t={t}
-                  />
-                </div>
-              )
-            ) : (
-              props.transcript.map((item) => (
-                <AcpTranscriptMessageItem
-                  key={item.id}
-                  item={item}
-                  copiedMsgId={props.copiedMsgId}
-                  hasProjectPath={Boolean(props.project?.path)}
-                  isStreamingMessage={props.prompting && props.activeAssistantId === item.id}
-                  snapshotCandidate={props.snapshotCandidateByItemId.get(item.id) ?? null}
-                  savingDraftMsgId={props.savingDraftMsgId}
-                  savedDraftChapter={props.savedDraftMsgMap[item.id]}
-                  openMessageSnapshotPreview={props.openMessageSnapshotPreview}
-                  handleSaveMessageAsDraft={props.handleSaveMessageAsDraft}
-                  handleCopyMessage={props.handleCopyMessage}
-                  t={t}
-                />
-              ))
-            )}
-          </div>
+          <AcpTranscriptList
+            activeAssistantId={props.activeAssistantId}
+            activeSessionId={props.activeSessionId}
+            busy={props.busy}
+            canConnect={props.canConnect}
+            connected={props.connected}
+            copiedMsgId={props.copiedMsgId}
+            handleCopyMessage={props.handleCopyMessage}
+            handleSaveMessageAsDraft={props.handleSaveMessageAsDraft}
+            handleTranscriptScroll={props.handleTranscriptScroll}
+            inFlight={props.inFlight}
+            isNearBottomRef={props.isNearBottomRef}
+            onConnectAndStart={props.onConnectAndStart}
+            onToggleOpsExpanded={props.onToggleOpsExpanded}
+            openMessageSnapshotPreview={props.openMessageSnapshotPreview}
+            projectPath={props.project?.path}
+            prompting={props.prompting}
+            savedDraftMsgMap={props.savedDraftMsgMap}
+            savingDraftMsgId={props.savingDraftMsgId}
+            snapshotCandidateByItemId={props.snapshotCandidateByItemId}
+            t={t}
+            transcript={props.transcript}
+            transcriptRef={props.transcriptRef}
+            workspacePath={props.workspacePath}
+          />
 
           {props.showJumpToLatest && (
             <Button
@@ -212,7 +324,7 @@ export function AntigravityAcpTranscriptPane(props: AntigravityAcpTranscriptPane
         </div>
         <AntigravityAcpDraftDrawer
           open={props.draftDrawerOpen && hasProjectPath}
-          onClose={() => props.setDraftDrawerOpen(false)}
+          onClose={handleCloseDraftDrawer}
           projectPath={props.project?.path ?? ""}
           selectedFile={props.selectedFile}
           onOpenMainControlDrafts={props.openMainControlDrafts}
@@ -236,4 +348,4 @@ export function AntigravityAcpTranscriptPane(props: AntigravityAcpTranscriptPane
       />
     </div>
   )
-}
+})

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { memo, useCallback, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Plus, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -40,12 +40,89 @@ export async function loadEnabledDismantlingDirective(projectPath: string): Prom
   }
 }
 
-export function ConversationTabs({ onAbortStream }: { onAbortStream: (convId: string) => void }) {
+interface ConversationTabMeta {
+  id: string
+  title: string
+  updatedAt: number
+}
+
+const EMPTY_MESSAGE_COUNTS = new Map<string, number>()
+const messageCountCache = new WeakMap<DisplayMessage[], Map<string, number>>()
+
+function getMessageCountsByConversation(messages: DisplayMessage[]): Map<string, number> {
+  if (messages.length === 0) return EMPTY_MESSAGE_COUNTS
+  const cached = messageCountCache.get(messages)
+  if (cached) return cached
+  const counts = new Map<string, number>()
+  for (const msg of messages) {
+    counts.set(msg.conversationId, (counts.get(msg.conversationId) ?? 0) + 1)
+  }
+  messageCountCache.set(messages, counts)
+  return counts
+}
+
+function areMessageCountMapsEqual(a: Map<string, number>, b: Map<string, number>): boolean {
+  if (a === b) return true
+  if (a.size !== b.size) return false
+  for (const [key, value] of a) {
+    if (b.get(key) !== value) return false
+  }
+  return true
+}
+
+/**
+ * 仅订阅标签渲染所需的 { id, title, updatedAt }，屏蔽 inputDraft 等高频草稿变更；
+ * 同时复用未变化会话的对象引用，避免打字期间 ConversationTabs 与子标签重渲染。
+ */
+function useStableConversationTabMetas(): ConversationTabMeta[] {
+  const prevRef = useRef<ConversationTabMeta[]>([])
+  return useChatStore((s) => {
+    const convs = s.conversations
+    const prev = prevRef.current
+    if (convs.length === prev.length) {
+      let unchanged = true
+      for (let i = 0; i < convs.length; i += 1) {
+        const cur = convs[i]
+        const old = prev[i]
+        if (cur.id !== old.id || cur.title !== old.title || cur.updatedAt !== old.updatedAt) {
+          unchanged = false
+          break
+        }
+      }
+      if (unchanged) return prev
+    }
+    const prevById = new Map<string, ConversationTabMeta>()
+    for (const item of prev) prevById.set(item.id, item)
+    const next: ConversationTabMeta[] = convs.map((c) => {
+      const existing = prevById.get(c.id)
+      if (existing && existing.title === c.title && existing.updatedAt === c.updatedAt) {
+        return existing
+      }
+      return { id: c.id, title: c.title, updatedAt: c.updatedAt }
+    })
+    prevRef.current = next
+    return next
+  })
+}
+
+function useStableConversationMessageCounts(): Map<string, number> {
+  const prevRef = useRef<Map<string, number>>(EMPTY_MESSAGE_COUNTS)
+  return useChatStore((s) => {
+    const next = getMessageCountsByConversation(s.messages)
+    if (areMessageCountMapsEqual(prevRef.current, next)) {
+      return prevRef.current
+    }
+    prevRef.current = next
+    return next
+  })
+}
+
+export const ConversationTabs = memo(function ConversationTabs({ onAbortStream }: { onAbortStream: (convId: string) => void }) {
   const { t } = useTranslation()
   const novelMode = useWikiStore((s) => s.novelMode)
-  const conversations = useChatStore((s) => s.conversations)
+  const conversations = useStableConversationTabMetas()
   const activeConversationId = useChatStore((s) => s.activeConversationId)
-  const messages = useChatStore((s) => s.messages)
+  const messageCounts = useStableConversationMessageCounts()
   // AUD-P03：仅订阅流式会话 ID 集合的稳定键值，避免单会话吐字时整栏标签随 token 重渲染。
   const streamingIdsKey = useChatStore((s) => Object.keys(s.streamingContents).sort().join("\0"))
   const streamingIdSet = useMemo(
@@ -65,13 +142,9 @@ export function ConversationTabs({ onAbortStream }: { onAbortStream: (convId: st
   // conversation. Single shared state keyed by conv id keeps the map flat.
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
 
-  const sorted = sortConversationsByUpdatedAt(conversations)
+  const sorted = useMemo(() => sortConversationsByUpdatedAt(conversations), [conversations])
 
-  function getMessageCount(convId: string): number {
-    return messages.filter((m) => m.conversationId === convId).length
-  }
-
-  function handleDeleteConversation(convId: string, onAbortStream: (convId: string) => void) {
+  const handleDeleteConversation = useCallback((convId: string) => {
     onAbortStream(convId)
     deleteConversation(convId)
     const proj = useWikiStore.getState().project
@@ -82,7 +155,31 @@ export function ConversationTabs({ onAbortStream }: { onAbortStream: (convId: st
       })
     }
     setConfirmDeleteId(null)
-  }
+  }, [deleteConversation, onAbortStream, t])
+
+  const handleSelect = useCallback((convId: string) => {
+    setActiveConversation(convId)
+  }, [setActiveConversation])
+
+  const handleMouseEnter = useCallback((convId: string) => {
+    setHoveredId(convId)
+  }, [])
+
+  const handleMouseLeave = useCallback(() => {
+    setHoveredId(null)
+  }, [])
+
+  const handleArmDelete = useCallback((convId: string) => {
+    setConfirmDeleteId(convId)
+  }, [])
+
+  const handleBlurDelete = useCallback((convId: string) => {
+    setConfirmDeleteId((cur) => (cur === convId ? null : cur))
+  }, [])
+
+  const handleCreate = useCallback(() => {
+    createConversation()
+  }, [createConversation])
 
   return (
     <div className="@container shrink-0 border-b bg-muted/20 px-2 py-2">
@@ -91,7 +188,7 @@ export function ConversationTabs({ onAbortStream }: { onAbortStream: (convId: st
           variant="outline"
           size="sm"
           className="shrink-0 gap-2 rounded-full"
-          onClick={() => createConversation()}
+          onClick={handleCreate}
           aria-label={t(novelMode ? "novel.chat.newChat" : "chat.newChat")}
         >
           <Plus className="h-3.5 w-3.5 shrink-0" />
@@ -110,16 +207,16 @@ export function ConversationTabs({ onAbortStream }: { onAbortStream: (convId: st
                 conv={conv}
                 isActive={conv.id === activeConversationId}
                 isThisStreaming={streamingIdSet.has(conv.id)}
-                msgCount={getMessageCount(conv.id)}
+                msgCount={messageCounts.get(conv.id) ?? 0}
                 isHovered={hoveredId === conv.id}
                 armed={confirmDeleteId === conv.id}
                 confirmLabel={t("chat.confirmShort")}
-                onSelect={() => setActiveConversation(conv.id)}
-                onMouseEnter={() => setHoveredId(conv.id)}
-                onMouseLeave={() => setHoveredId(null)}
-                onDeleteClick={() => handleDeleteConversation(conv.id, onAbortStream)}
-                onArmDelete={() => setConfirmDeleteId(conv.id)}
-                onBlurDelete={() => setConfirmDeleteId((cur) => (cur === conv.id ? null : cur))}
+                onSelect={handleSelect}
+                onMouseEnter={handleMouseEnter}
+                onMouseLeave={handleMouseLeave}
+                onDeleteClick={handleDeleteConversation}
+                onArmDelete={handleArmDelete}
+                onBlurDelete={handleBlurDelete}
               />
             ))}
           </div>
@@ -132,25 +229,25 @@ export function ConversationTabs({ onAbortStream }: { onAbortStream: (convId: st
       ) : null}
     </div>
   )
-}
+})
 
 interface ConversationTabItemProps {
-  conv: { id: string; title: string; updatedAt: number }
+  conv: ConversationTabMeta
   isActive: boolean
   isThisStreaming: boolean
   msgCount: number
   isHovered: boolean
   armed: boolean
   confirmLabel: string
-  onSelect: () => void
-  onMouseEnter: () => void
+  onSelect: (convId: string) => void
+  onMouseEnter: (convId: string) => void
   onMouseLeave: () => void
-  onDeleteClick: () => void
-  onArmDelete: () => void
-  onBlurDelete: () => void
+  onDeleteClick: (convId: string) => void
+  onArmDelete: (convId: string) => void
+  onBlurDelete: (convId: string) => void
 }
 
-function ConversationTabItem({
+const ConversationTabItem = memo(function ConversationTabItem({
   conv,
   isActive,
   isThisStreaming,
@@ -182,15 +279,15 @@ function ConversationTabItem({
           ? "border-primary/40 bg-background text-foreground elevation-1"
           : "border-border bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground"
       }`}
-      onClick={onSelect}
+      onClick={() => onSelect(conv.id)}
       onKeyDown={(e) => {
         /* v8 ignore next */
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault()
-          onSelect()
+          onSelect(conv.id)
         }
       }}
-      onMouseEnter={onMouseEnter}
+      onMouseEnter={() => onMouseEnter(conv.id)}
       onMouseLeave={onMouseLeave}
       title={conv.title}
     >
@@ -211,10 +308,10 @@ function ConversationTabItem({
         }`}
         onClick={(e) => {
           e.stopPropagation()
-          if (armed) onDeleteClick()
-          else onArmDelete()
+          if (armed) onDeleteClick(conv.id)
+          else onArmDelete(conv.id)
         }}
-        onBlur={onBlurDelete}
+        onBlur={() => onBlurDelete(conv.id)}
       >
         {armed ? (
           <span className="text-xs font-medium">{confirmLabel}</span>
@@ -224,4 +321,4 @@ function ConversationTabItem({
       </button>
     </div>
   )
-}
+})

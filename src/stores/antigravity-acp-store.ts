@@ -56,11 +56,119 @@ export {
   type AntigravityAcpStoreState,
 } from "./antigravity-acp-store-helpers"
 
-export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => ({
+const ACP_STREAM_BATCH_MS = 24
+
+interface PendingSlotTextDelta {
+  text: string
+  thought: string
+}
+
+let pendingTextDeltas: Partial<Record<AcpRoleSlotId, PendingSlotTextDelta>> = {}
+let hasPendingTextDeltas = false
+let lastDeltaFlushedAt: number | null = null
+let deltaFlushTimer: ReturnType<typeof setTimeout> | null = null
+let deltaFlushRafId: number | null = null
+
+function cancelScheduledDeltaFlush(): void {
+  if (deltaFlushTimer !== null) {
+    clearTimeout(deltaFlushTimer)
+    deltaFlushTimer = null
+  }
+  if (deltaFlushRafId !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(deltaFlushRafId)
+    deltaFlushRafId = null
+  }
+}
+
+function clearPendingTextDeltas(): void {
+  cancelScheduledDeltaFlush()
+  pendingTextDeltas = {}
+  hasPendingTextDeltas = false
+  lastDeltaFlushedAt = null
+}
+
+/** O(1) 尾部优先定位并浅拷单条 transcript，避免每 token 全量 findIndex + .map。 */
+function upsertTranscriptItem(
+  transcript: AcpTranscriptItem[],
+  targetId: string,
+  updater: (base: AcpTranscriptItem) => AcpTranscriptItem,
+): AcpTranscriptItem[] {
+  const lastIdx = transcript.length - 1
+  const idx =
+    lastIdx >= 0 && transcript[lastIdx]!.id === targetId
+      ? lastIdx
+      : transcript.findIndex((item) => item.id === targetId)
+  const base: AcpTranscriptItem =
+    idx >= 0 ? transcript[idx]! : { id: targetId, role: "assistant", text: "" }
+  const nextItem = updater(base)
+  if (idx >= 0) {
+    const nextTranscript = transcript.slice()
+    nextTranscript[idx] = nextItem
+    return nextTranscript
+  }
+  return [...transcript, nextItem]
+}
+
+function applyPendingTextDeltasToState(
+  state: AntigravityAcpStoreState,
+  batch: Partial<Record<AcpRoleSlotId, PendingSlotTextDelta>>,
+): Partial<AntigravityAcpStoreState> | AntigravityAcpStoreState {
+  if (isStoreDisconnected(state)) return state
+  let changed = false
+  const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = { ...state.slots }
+  for (const slot of ACP_ROLE_SLOTS) {
+    const delta = batch[slot]
+    if (!delta || (!delta.text && !delta.thought)) continue
+    const prevSlot = state.slots[slot]
+    const targetId = prevSlot.activeAssistantId ?? makeItemId("asst")
+    const nextTranscript = upsertTranscriptItem(prevSlot.transcript, targetId, (base) => ({
+      ...base,
+      text: delta.text ? base.text + delta.text : base.text,
+      ...(delta.thought ? { thought: (base.thought ?? "") + delta.thought } : {}),
+    }))
+    nextSlots[slot] = {
+      ...prevSlot,
+      activeAssistantId: targetId,
+      transcript: nextTranscript,
+    }
+    changed = true
+  }
+  if (!changed) return state
+  return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+}
+
+/** 立即将已缓冲的流式文本 delta 合并写入 store（供控制事件、状态切换及测试调用）。 */
+export function flushAcpPendingTextDeltas(): void {
+  cancelScheduledDeltaFlush()
+  if (!hasPendingTextDeltas) return
+  const batch = pendingTextDeltas
+  pendingTextDeltas = {}
+  hasPendingTextDeltas = false
+  lastDeltaFlushedAt = Date.now()
+  useAntigravityAcpStore.setState((state) => applyPendingTextDeltasToState(state, batch))
+}
+
+function scheduleDeltaFlush(delayMs: number): void {
+  if (deltaFlushTimer !== null || deltaFlushRafId !== null) return
+  if (delayMs <= 16 && typeof requestAnimationFrame === "function") {
+    deltaFlushRafId = requestAnimationFrame(() => {
+      deltaFlushRafId = null
+      flushAcpPendingTextDeltas()
+    })
+    return
+  }
+  deltaFlushTimer = setTimeout(() => {
+    deltaFlushTimer = null
+    flushAcpPendingTextDeltas()
+  }, Math.max(0, delayMs))
+}
+
+export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get) => ({
   ...createInitialDataState(),
 
   handleAcpEvent: (evt) => {
     if (evt.kind === "disconnected") {
+      flushAcpPendingTextDeltas()
       set((state) => {
         const isExplicitClose = evt.reason === "closed" || evt.reason === "user_disconnect"
 
@@ -169,6 +277,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
     }
 
     if (evt.kind === "local_mcp_stale") {
+      flushAcpPendingTextDeltas()
       set((state) => {
         if (isStoreDisconnected(state)) return state
         const hintSlot = isAcpRoleSlotId(evt.slot) ? evt.slot : null
@@ -193,6 +302,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
     }
 
     if (evt.kind === "stderr") {
+      flushAcpPendingTextDeltas()
       const cleaned = evt.message.replace(/\r?\n$/, "")
       if (!cleaned.trim()) return
       set((state) => ({
@@ -202,6 +312,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
     }
 
     if (evt.kind === "protocol_warning") {
+      flushAcpPendingTextDeltas()
       const preview = evt.preview?.trim()
       const previewSuffix = preview ? ` | preview: ${preview}` : ""
       const formatted = `[protocol_warning:${evt.code}] ${evt.message} (${evt.bytes}/${evt.limitBytes} bytes)${previewSuffix}`
@@ -212,6 +323,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
     }
 
     if (evt.kind === "permission_request") {
+      flushAcpPendingTextDeltas()
       set((state) => {
         if (isStoreDisconnected(state)) return state
         const permSid = evt.permission.sessionId?.trim() || null
@@ -238,6 +350,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
     }
 
     if (evt.kind === "permission_resolved") {
+      flushAcpPendingTextDeltas()
       set((state) => {
         if (isStoreDisconnected(state)) return state
         let changed = false
@@ -261,43 +374,61 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
     }
 
     if (evt.kind === "session_update") {
+      const currentState = get()
+      if (isStoreDisconnected(currentState)) return
+      const rawSid = evt.params.sessionId
+      const evtSid = typeof rawSid === "string" && rawSid.trim() ? rawSid.trim() : null
+      const hintSlot = isAcpRoleSlotId(evt.slot) ? evt.slot : null
+      const targetSlot = resolveEventTargetSlot(currentState, hintSlot, evtSid)
+      if (!targetSlot) return
+
+      const parsed = parseAcpSessionUpdate(evt.params)
+      if (!parsed || parsed.type === "other") return
+
+      if (parsed.type === "agent_message_chunk" || parsed.type === "agent_thought_chunk") {
+        const bucket = pendingTextDeltas[targetSlot] ?? { text: "", thought: "" }
+        if (parsed.type === "agent_message_chunk") bucket.text += parsed.text
+        else bucket.thought += parsed.text
+        pendingTextDeltas[targetSlot] = bucket
+        hasPendingTextDeltas = true
+
+        const now = Date.now()
+        const isFirstAssistantChunk = currentState.slots[targetSlot].activeAssistantId === null
+        if (
+          isFirstAssistantChunk ||
+          lastDeltaFlushedAt === null ||
+          now - lastDeltaFlushedAt >= ACP_STREAM_BATCH_MS
+        ) {
+          flushAcpPendingTextDeltas()
+        } else {
+          scheduleDeltaFlush(ACP_STREAM_BATCH_MS - (now - lastDeltaFlushedAt))
+        }
+        return
+      }
+
+      // 非文本控制事件（config_option_update / tool_call）立即 flush 已缓冲文本以保持严格时序。
+      flushAcpPendingTextDeltas()
       set((state) => {
         if (isStoreDisconnected(state)) return state
-        const rawSid = evt.params.sessionId
-        const evtSid = typeof rawSid === "string" && rawSid.trim() ? rawSid.trim() : null
-        const hintSlot = isAcpRoleSlotId(evt.slot) ? evt.slot : null
-        const targetSlot = resolveEventTargetSlot(state, hintSlot, evtSid)
-        if (!targetSlot) return state
-
-        const parsed = parseAcpSessionUpdate(evt.params)
-        if (!parsed) return state
-        const prevSlot = state.slots[targetSlot]
+        const resolvedSlot = resolveEventTargetSlot(state, hintSlot, evtSid)
+        if (!resolvedSlot) return state
+        const prevSlot = state.slots[resolvedSlot]
 
         if (parsed.type === "config_option_update") {
           const nextSlots = {
             ...state.slots,
-            [targetSlot]: {
+            [resolvedSlot]: {
               ...prevSlot,
               configOptions: parsed.configOptions,
             },
           }
           return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
         }
-        if (parsed.type === "other") return state
 
         const targetId = prevSlot.activeAssistantId ?? makeItemId("asst")
-        const idx = prevSlot.transcript.findIndex((item) => item.id === targetId)
-        const base: AcpTranscriptItem =
-          idx >= 0 ? prevSlot.transcript[idx]! : { id: targetId, role: "assistant", text: "" }
-        let nextItem: AcpTranscriptItem = base
         let nextHasRecentDraftWrite = prevSlot.hasRecentDraftWrite
         let nextRecentDraftWriteSummary = prevSlot.recentDraftWriteSummary
-
-        if (parsed.type === "agent_message_chunk") {
-          nextItem = { ...base, text: base.text + parsed.text }
-        } else if (parsed.type === "agent_thought_chunk") {
-          nextItem = { ...base, thought: (base.thought ?? "") + parsed.text }
-        } else if (parsed.type === "tool_call") {
+        const nextTranscript = upsertTranscriptItem(prevSlot.transcript, targetId, (base) => {
           const tools = [...(base.tools ?? [])]
           const tIdx = tools.findIndex((item) => item.id === parsed.toolCallId)
           // Merge existing tool title BEFORE inspecting completion, since ACP
@@ -311,7 +442,6 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
           }
           if (tIdx >= 0) tools[tIdx] = entry
           else tools.push(entry)
-          nextItem = { ...base, tools }
           if (
             parsed.status.toLowerCase() === "completed" &&
             isDraftChapterWriteTool(resolvedTitle)
@@ -319,16 +449,12 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
             nextHasRecentDraftWrite = true
             nextRecentDraftWriteSummary = null
           }
-        }
-
-        const nextTranscript =
-          idx >= 0
-            ? prevSlot.transcript.map((item, i) => (i === idx ? nextItem : item))
-            : [...prevSlot.transcript, nextItem]
+          return { ...base, tools }
+        })
 
         const nextSlots = {
           ...state.slots,
-          [targetSlot]: {
+          [resolvedSlot]: {
             ...prevSlot,
             activeAssistantId: targetId,
             transcript: nextTranscript,
@@ -342,6 +468,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
   },
 
   applyStatusSnapshot: (st) => {
+    flushAcpPendingTextDeltas()
     set((state) => {
       const nextActiveSlot: AcpRoleSlotId = isAcpRoleSlotId(st.activeSlot)
         ? st.activeSlot
@@ -503,6 +630,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
   },
 
   applySessionCreated: (res, systemMessage, slotOverride, options) => {
+    flushAcpPendingTextDeltas()
     set((state) => {
       const targetSlot: AcpRoleSlotId =
         slotOverride ?? (isAcpRoleSlotId(res.slot) ? res.slot : state.activeSlot)
@@ -609,6 +737,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
   },
 
   beginPromptTurn: (userText, slotOverride) => {
+    flushAcpPendingTextDeltas()
     set((state) => {
       const targetSlot = slotOverride ?? state.activeSlot
       const prev = state.slots[targetSlot]
@@ -633,6 +762,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
   },
 
   finishPromptTurn: (stopReason, slotOverride) => {
+    flushAcpPendingTextDeltas()
     set((state) => {
       const targetSlot = slotOverride ?? state.activeSlot
       const prev = state.slots[targetSlot]
@@ -650,6 +780,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
   },
 
   setActiveSlot: (slot) => {
+    flushAcpPendingTextDeltas()
     set((state) => projectActiveSlot(state.slots, slot, state.status, true))
   },
 
@@ -724,6 +855,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
   },
 
   clearTranscript: (slotOverride) => {
+    flushAcpPendingTextDeltas()
     set((state) => {
       const targetSlot = slotOverride ?? state.activeSlot
       const prev = state.slots[targetSlot]
@@ -779,6 +911,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
   },
 
   appendSystemMessage: (text, slotOverride) => {
+    flushAcpPendingTextDeltas()
     set((state) => {
       const targetSlot = slotOverride ?? state.activeSlot
       const prev = state.slots[targetSlot]
@@ -806,6 +939,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
   },
 
   reset: () => {
+    clearPendingTextDeltas()
     set(createInitialDataState())
   },
 }))
@@ -850,6 +984,7 @@ export function ensureAcpEventListener(): Promise<void> {
 
 /** Tear down the singleton listener (intended for unit tests and clean resets). */
 export function disposeAcpEventListener(): void {
+  clearPendingTextDeltas()
   listenerGeneration += 1
   listenerPromise = null
   const fn = activeUnlisten
