@@ -5,6 +5,9 @@ use std::net::SocketAddr;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
+use serde::Deserialize;
+
 use crate::mcp_remote::{
     credential_key, parse_remote_host, redact_endpoint, validate_remote_endpoint_with_policy,
     McpError, RemoteHost, RemoteRequestPlan, RemoteSession, MCP_PROTOCOL_VERSION,
@@ -13,14 +16,104 @@ use crate::mcp_remote::{
 const PINNED_CLIENT_CACHE_TTL: Duration = Duration::from_secs(45);
 const PINNED_CLIENT_CACHE_MAX_ENTRIES: usize = 32;
 const PINNED_CLIENT_PROXY_SIGNATURE: &str = "no_proxy";
+const REMOTE_CREDENTIAL_CACHE_MAX_ENTRIES: usize = 64;
+
+/// 内存凭据安全包装：释放时以 `write_volatile` 清零明文字节并插入内存屏障。
+struct ZeroizingString(String);
+
+impl ZeroizingString {
+    fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Clone for ZeroizingString {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl std::fmt::Debug for ZeroizingString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ZeroizingString([REDACTED])")
+    }
+}
+
+impl Drop for ZeroizingString {
+    fn drop(&mut self) {
+        // SAFETY: 仅覆写本实例独占的 Vec<u8> 缓冲区，随后清空长度保证 Drop 后不残留明文。
+        unsafe {
+            let bytes = self.0.as_mut_vec();
+            for byte in bytes.iter_mut() {
+                std::ptr::write_volatile(byte, 0);
+            }
+            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+            bytes.clear();
+        }
+    }
+}
+
+static REMOTE_CREDENTIAL_CACHE: OnceLock<Mutex<HashMap<String, Option<ZeroizingString>>>> =
+    OnceLock::new();
+
+fn remote_credential_cache() -> &'static Mutex<HashMap<String, Option<ZeroizingString>>> {
+    REMOTE_CREDENTIAL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_cached_remote_credential(server_id: &str) -> Option<Option<ZeroizingString>> {
+    let key = server_id.trim();
+    let guard = remote_credential_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard.get(key).cloned()
+}
+
+pub(crate) fn update_cached_remote_credential(server_id: &str, token: Option<String>) {
+    let key = server_id.trim().to_string();
+    if key.is_empty() {
+        return;
+    }
+    let mut guard = remote_credential_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if guard.len() >= REMOTE_CREDENTIAL_CACHE_MAX_ENTRIES && !guard.contains_key(&key) {
+        if let Some(victim) = guard.keys().next().cloned() {
+            guard.remove(&victim);
+        }
+    }
+    guard.insert(key, token.map(ZeroizingString::new));
+}
+
+pub(crate) fn evict_cached_remote_credential(server_id: &str) {
+    let key = server_id.trim();
+    if key.is_empty() {
+        return;
+    }
+    let mut guard = remote_credential_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard.remove(key);
+}
+
+pub(crate) fn clear_remote_credential_cache() {
+    let mut guard = remote_credential_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard.clear();
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct PinnedClientCacheKey {
     host: String,
     raw_host: String,
     port: u16,
+    allow_loopback: bool,
+    allow_plaintext_http: bool,
     proxy_signature: &'static str,
-    resolved_addrs: Vec<SocketAddr>,
     timeout_ms: Option<u64>,
 }
 
@@ -107,66 +200,74 @@ async fn build_pinned_client_with_timeout(
         .unwrap_or_default()
         .to_ascii_lowercase();
 
-    let (cache_host, raw_host, pinned_addrs) = match parse_remote_host(&validated_url)? {
+    let (cache_host, raw_host, domain_to_resolve) = match parse_remote_host(&validated_url)? {
         RemoteHost::Domain(domain) => {
-            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((domain.as_str(), port))
-                .await
-                .map_err(|e| {
-                    McpError::Transport(format!(
-                        "DNS lookup failed for {}: {e}",
-                        redact_endpoint(endpoint)
-                    ))
-                })?
-                .collect();
-            if resolved.is_empty() {
-                return Err(McpError::Transport(format!(
-                    "DNS lookup returned empty addresses for {}",
-                    redact_endpoint(endpoint)
-                )));
-            }
-            for addr in &resolved {
-                if crate::commands::web_fetch::is_blocked_ip(addr.ip())
-                    && !(allow_loopback && addr.ip().is_loopback())
-                {
-                    return Err(McpError::Transport(format!(
-                        "DNS resolved {} to blocked IP {} (SSRF prevention)",
-                        redact_endpoint(endpoint),
-                        addr.ip()
-                    )));
-                }
-            }
-            let mut pinned: Vec<SocketAddr> = resolved
-                .into_iter()
-                .map(|addr| {
-                    if addr.port() == 0 {
-                        SocketAddr::new(addr.ip(), port)
-                    } else {
-                        addr
-                    }
-                })
-                .collect();
-            pinned.sort_unstable();
-            pinned.dedup();
             let raw_host = validated_url
                 .host_str()
                 .unwrap_or(&domain)
                 .to_ascii_lowercase();
-            (domain, raw_host, Some(pinned))
+            (domain.clone(), raw_host, Some(domain))
         }
         RemoteHost::Ip(_) => (raw_host_default.clone(), raw_host_default, None),
     };
 
+    // 先查缓存再执行 DNS 解析：命中 45s TTL 缓存时跳过 lookup_host，复用已按 is_blocked_ip 钉扎的 Client。
     let cache_key = PinnedClientCacheKey {
         host: cache_host.clone(),
         raw_host: raw_host.clone(),
         port,
+        allow_loopback,
+        allow_plaintext_http,
         proxy_signature: PINNED_CLIENT_PROXY_SIGNATURE,
-        resolved_addrs: pinned_addrs.clone().unwrap_or_default(),
         timeout_ms,
     };
     if let Some(cached) = get_cached_pinned_client(&cache_key) {
         return Ok((cached, cache_key));
     }
+
+    let pinned_addrs = if let Some(domain) = domain_to_resolve {
+        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((domain.as_str(), port))
+            .await
+            .map_err(|e| {
+                McpError::Transport(format!(
+                    "DNS lookup failed for {}: {e}",
+                    redact_endpoint(endpoint)
+                ))
+            })?
+            .collect();
+        if resolved.is_empty() {
+            return Err(McpError::Transport(format!(
+                "DNS lookup returned empty addresses for {}",
+                redact_endpoint(endpoint)
+            )));
+        }
+        for addr in &resolved {
+            if crate::commands::web_fetch::is_blocked_ip(addr.ip())
+                && !(allow_loopback && addr.ip().is_loopback())
+            {
+                return Err(McpError::Transport(format!(
+                    "DNS resolved {} to blocked IP {} (SSRF prevention)",
+                    redact_endpoint(endpoint),
+                    addr.ip()
+                )));
+            }
+        }
+        let mut pinned: Vec<SocketAddr> = resolved
+            .into_iter()
+            .map(|addr| {
+                if addr.port() == 0 {
+                    SocketAddr::new(addr.ip(), port)
+                } else {
+                    addr
+                }
+            })
+            .collect();
+        pinned.sort_unstable();
+        pinned.dedup();
+        Some(pinned)
+    } else {
+        None
+    };
 
     let mut builder = reqwest::Client::builder()
         .no_proxy()
@@ -211,12 +312,33 @@ async fn build_pinned_sse_client(
     build_pinned_client_with_timeout(endpoint, allow_loopback, allow_plaintext_http, None).await
 }
 
-async fn read_vault_token(server_id: &str) -> Result<Option<String>, McpError> {
+async fn read_vault_token(server_id: &str) -> Result<Option<ZeroizingString>, McpError> {
+    if let Some(cached) = get_cached_remote_credential(server_id) {
+        return Ok(cached);
+    }
     let cred_key = credential_key(server_id);
-    tokio::task::spawn_blocking(move || crate::credential_vault::vault_get_secret(cred_key))
-        .await
-        .map_err(|e| McpError::Vault(format!("vault read task join error: {e}")))?
-        .map_err(McpError::Vault)
+    let fetched =
+        tokio::task::spawn_blocking(move || crate::credential_vault::vault_get_secret(cred_key))
+            .await
+            .map_err(|e| McpError::Vault(format!("vault read task join error: {e}")))?
+            .map_err(McpError::Vault)?;
+    update_cached_remote_credential(server_id, fetched.clone());
+    Ok(fetched.map(ZeroizingString::new))
+}
+
+async fn read_vault_token_no_populate(
+    server_id: &str,
+) -> Result<Option<ZeroizingString>, McpError> {
+    if let Some(cached) = get_cached_remote_credential(server_id) {
+        return Ok(cached);
+    }
+    let cred_key = credential_key(server_id);
+    let fetched =
+        tokio::task::spawn_blocking(move || crate::credential_vault::vault_get_secret(cred_key))
+            .await
+            .map_err(|e| McpError::Vault(format!("vault read task join error: {e}")))?
+            .map_err(McpError::Vault)?;
+    Ok(fetched.map(ZeroizingString::new))
 }
 
 fn extract_header_session_id(headers: &reqwest::header::HeaderMap) -> Option<String> {
@@ -227,21 +349,233 @@ fn extract_header_session_id(headers: &reqwest::header::HeaderMap) -> Option<Str
     Some(val.to_string())
 }
 
-fn extract_request_protocol_version(body: &str, fallback: &str) -> String {
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
-        if val.get("method").and_then(|m| m.as_str()) == Some("initialize") {
-            if let Some(pv) = val
-                .get("params")
-                .and_then(|p| p.get("protocolVersion"))
-                .and_then(|v| v.as_str())
+struct MaybeString(Option<String>);
+
+impl<'de> Deserialize<'de> for MaybeString {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MaybeString;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(MaybeString(Some(v.to_string())))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(MaybeString(Some(v)))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(MaybeString(None))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(MaybeString(None))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(MaybeString(None))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(MaybeString(None))
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MaybeString(None))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MaybeString(None))
+            }
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(MaybeString(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(MaybeString(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+enum InitParamKey {
+    ProtocolVersion,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for InitParamKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = InitParamKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON-RPC params key")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(if v == "protocolVersion" {
+                    InitParamKey::ProtocolVersion
+                } else {
+                    InitParamKey::Other
+                })
+            }
+        }
+        deserializer.deserialize_identifier(V)
+    }
+}
+
+#[derive(Default)]
+struct MinimalInitParams {
+    protocol_version: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for MinimalInitParams {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MinimalInitParams;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON-RPC params")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut protocol_version = None;
+                while let Some(key) = map.next_key::<InitParamKey>()? {
+                    match key {
+                        InitParamKey::ProtocolVersion => {
+                            protocol_version = map.next_value::<MaybeString>()?.0;
+                        }
+                        InitParamKey::Other => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(MinimalInitParams { protocol_version })
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(MinimalInitParams::default())
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(MinimalInitParams::default())
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(MinimalInitParams::default())
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(MinimalInitParams::default())
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(MinimalInitParams::default())
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MinimalInitParams::default())
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MinimalInitParams::default())
+            }
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(MinimalInitParams::default())
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+enum RpcReqKey {
+    Method,
+    Id,
+    Params,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for RpcReqKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = RpcReqKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON-RPC request key")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(match v {
+                    "method" => RpcReqKey::Method,
+                    "id" => RpcReqKey::Id,
+                    "params" => RpcReqKey::Params,
+                    _ => RpcReqKey::Other,
+                })
+            }
+        }
+        deserializer.deserialize_identifier(V)
+    }
+}
+
+#[derive(Default)]
+struct MinimalRpcRequestMeta {
+    is_initialize: bool,
+    id: Option<serde_json::Value>,
+    protocol_version: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for MinimalRpcRequestMeta {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MinimalRpcRequestMeta;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON-RPC request object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut is_initialize = false;
+                let mut id = None;
+                let mut protocol_version = None;
+                while let Some(key) = map.next_key::<RpcReqKey>()? {
+                    match key {
+                        RpcReqKey::Method => {
+                            if map.next_value::<MaybeString>()?.0.as_deref() == Some("initialize") {
+                                is_initialize = true;
+                            }
+                        }
+                        RpcReqKey::Id => {
+                            let val = map.next_value::<serde_json::Value>()?;
+                            if !val.is_null() {
+                                id = Some(val);
+                            }
+                        }
+                        RpcReqKey::Params => {
+                            protocol_version =
+                                map.next_value::<MinimalInitParams>()?.protocol_version;
+                        }
+                        RpcReqKey::Other => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(MinimalRpcRequestMeta {
+                    is_initialize,
+                    id,
+                    protocol_version,
+                })
+            }
+        }
+        deserializer.deserialize_map(V)
+    }
+}
+
+impl MinimalRpcRequestMeta {
+    fn request_protocol_version<'a>(&'a self, fallback: &'a str) -> &'a str {
+        if self.is_initialize {
+            if let Some(pv) = self
+                .protocol_version
+                .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && s.len() <= 64)
             {
-                return pv.to_string();
+                return pv;
             }
         }
+        fallback
     }
-    fallback.to_string()
+}
+
+fn parse_minimal_rpc_request(body: &str) -> MinimalRpcRequestMeta {
+    serde_json::from_str::<MinimalRpcRequestMeta>(body).unwrap_or_default()
 }
 
 pub(crate) async fn send_session_delete(session: &RemoteSession, session_id: &str) {
@@ -259,7 +593,10 @@ pub(crate) async fn send_session_delete(session: &RemoteSession, session_id: &st
     else {
         return;
     };
-    let token_opt = read_vault_token(&session.server_id).await.ok().flatten();
+    let token_opt = read_vault_token_no_populate(&session.server_id)
+        .await
+        .ok()
+        .flatten();
     let mut req = client
         .delete(target)
         .header("mcp-session-id", session_id)
@@ -270,8 +607,8 @@ pub(crate) async fn send_session_delete(session: &RemoteSession, session_id: &st
                 .as_deref()
                 .unwrap_or(MCP_PROTOCOL_VERSION),
         );
-    if let Some(token) = token_opt {
-        req = req.header("authorization", format!("Bearer {token}"));
+    if let Some(ref token) = token_opt {
+        req = req.header("authorization", format!("Bearer {}", token.as_str()));
     }
     if req.send().await.is_err() {
         evict_cached_pinned_client(&cache_key);
@@ -393,11 +730,14 @@ async fn discover_and_retry_legacy_sse(
     Ok((retry_resp, discovered))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn resolve_accepted_response(
     status: reqwest::StatusCode,
     response: reqwest::Response,
     stream_key: &str,
     plan: &RemoteRequestPlan,
+    expected_id: Option<&serde_json::Value>,
+    is_initialize: bool,
     new_session_id: Option<String>,
     discovered_message_endpoint: Option<String>,
 ) -> Result<RemoteSendOutcome, McpError> {
@@ -408,7 +748,7 @@ async fn resolve_accepted_response(
         read_http_response_body(response, plan.max_response_bytes).await?
     };
     if body.trim().is_empty() && plan.transport == "sse" {
-        if let Some(expected_id) = crate::mcp_remote_sse::extract_jsonrpc_id(&plan.body) {
+        if let Some(expected_id) = expected_id {
             if !crate::mcp_remote_sse::has_legacy_sse_entry(stream_key) {
                 return Err(McpError::Transport(
                     "legacy SSE POST accepted (202/204) with empty body but no active GET SSE stream"
@@ -417,11 +757,15 @@ async fn resolve_accepted_response(
             }
             let sse_body = crate::mcp_remote_sse::wait_legacy_sse_response(
                 stream_key,
-                &expected_id,
+                expected_id,
                 plan.timeout_ms,
             )
             .await?;
-            let negotiated = crate::mcp_remote_sse::extract_negotiated_protocol_version(&sse_body);
+            let negotiated = if is_initialize {
+                crate::mcp_remote_sse::extract_negotiated_protocol_version(&sse_body)
+            } else {
+                None
+            };
             return Ok(RemoteSendOutcome {
                 body: sse_body,
                 new_session_id,
@@ -430,7 +774,11 @@ async fn resolve_accepted_response(
             });
         }
     }
-    let negotiated = crate::mcp_remote_sse::extract_negotiated_protocol_version(&body);
+    let negotiated = if is_initialize {
+        crate::mcp_remote_sse::extract_negotiated_protocol_version(&body)
+    } else {
+        None
+    };
     Ok(RemoteSendOutcome {
         body,
         new_session_id,
@@ -454,13 +802,15 @@ pub(crate) async fn send_plan_outcome(
     }
     let stream_key = crate::mcp_remote_sse::legacy_stream_key(plan);
     let token_opt = read_vault_token(&plan.server_id).await?;
-    let req_version = extract_request_protocol_version(&plan.body, &plan.protocol_version);
+    let token_str = token_opt.as_ref().map(ZeroizingString::as_str);
+    let req_meta = parse_minimal_rpc_request(&plan.body);
+    let req_version = req_meta.request_protocol_version(&plan.protocol_version);
 
     let reconnected_endpoint = ensure_legacy_sse_before_post(
         &stream_key,
         plan,
-        token_opt.as_deref(),
-        &req_version,
+        token_str,
+        req_version,
         allow_loopback,
         allow_plaintext_http,
     )
@@ -482,8 +832,8 @@ pub(crate) async fn send_plan_outcome(
         &client_cache_key,
         primary_target,
         plan,
-        &req_version,
-        token_opt.as_deref(),
+        req_version,
+        token_str,
     )
     .await?;
     let mut discovered_message_endpoint: Option<String> = reconnected_endpoint;
@@ -498,8 +848,8 @@ pub(crate) async fn send_plan_outcome(
         let (retry_resp, discovered) = discover_and_retry_legacy_sse(
             &stream_key,
             plan,
-            token_opt.as_deref(),
-            &req_version,
+            token_str,
+            req_version,
             allow_loopback,
             allow_plaintext_http,
         )
@@ -543,6 +893,8 @@ pub(crate) async fn send_plan_outcome(
             response,
             &stream_key,
             plan,
+            req_meta.id.as_ref(),
+            req_meta.is_initialize,
             new_session_id,
             discovered_message_endpoint,
         )
@@ -551,18 +903,20 @@ pub(crate) async fn send_plan_outcome(
     let is_sse = content_type.contains("text/event-stream")
         || (plan.transport == "sse" && !content_type.contains("application/json"));
     let body = if is_sse {
-        let expected_id = crate::mcp_remote_sse::extract_jsonrpc_id(&plan.body);
         crate::mcp_remote_sse::read_sse_response_body(
             response,
-            expected_id,
+            req_meta.id,
             plan.max_response_bytes,
         )
         .await?
     } else {
         read_http_response_body(response, plan.max_response_bytes).await?
     };
-    let negotiated_protocol_version =
-        crate::mcp_remote_sse::extract_negotiated_protocol_version(&body);
+    let negotiated_protocol_version = if req_meta.is_initialize {
+        crate::mcp_remote_sse::extract_negotiated_protocol_version(&body)
+    } else {
+        None
+    };
     Ok(RemoteSendOutcome {
         body,
         new_session_id,
@@ -593,4 +947,67 @@ async fn read_http_response_body(
         buf.extend_from_slice(&chunk);
     }
     String::from_utf8(buf).map_err(|e| McpError::Transport(format!("response is not utf-8: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimal_rpc_request_parses_metadata_without_full_dom() {
+        let big_arg = "a".repeat(64 * 1024);
+        let tool_call = format!(
+            r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"write","arguments":{{"content":"{big_arg}"}}}}}}"#
+        );
+        let meta = parse_minimal_rpc_request(&tool_call);
+        assert!(!meta.is_initialize);
+        assert_eq!(meta.id, Some(serde_json::json!(7)));
+        assert_eq!(meta.request_protocol_version("2025-06-18"), "2025-06-18");
+
+        let init_req = r#"{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}}"#;
+        let init_meta = parse_minimal_rpc_request(init_req);
+        assert!(init_meta.is_initialize);
+        assert_eq!(init_meta.id, Some(serde_json::json!("init-1")));
+        assert_eq!(
+            init_meta.request_protocol_version("2025-06-18"),
+            "2025-03-26"
+        );
+
+        // 非对象 params（如数组）也应安全容错。
+        let array_params = r#"{"jsonrpc":"2.0","id":9,"method":"ping","params":[1,2,3]}"#;
+        let array_meta = parse_minimal_rpc_request(array_params);
+        assert_eq!(array_meta.id, Some(serde_json::json!(9)));
+    }
+
+    #[test]
+    fn remote_credential_cache_supports_update_evict_clear_and_redacted_debug() {
+        let _serial = crate::credential_vault::vault_test_serial();
+        let server_id = format!("test-cred-{}", uuid::Uuid::new_v4().simple());
+        let z = ZeroizingString::new("super-secret-token".to_string());
+        assert!(!format!("{z:?}").contains("super-secret-token"));
+        drop(z);
+
+        update_cached_remote_credential(&server_id, Some("tok-1".to_string()));
+        assert_eq!(
+            get_cached_remote_credential(&server_id)
+                .flatten()
+                .map(|v| v.as_str().to_string())
+                .as_deref(),
+            Some("tok-1")
+        );
+
+        // 缓存 None（缺失凭据）同样命中，避免重复访问 OS 凭据库。
+        update_cached_remote_credential(&server_id, None);
+        assert!(matches!(
+            get_cached_remote_credential(&server_id),
+            Some(None)
+        ));
+
+        evict_cached_remote_credential(&server_id);
+        assert!(get_cached_remote_credential(&server_id).is_none());
+
+        update_cached_remote_credential(&server_id, Some("tok-2".to_string()));
+        clear_remote_credential_cache();
+        assert!(get_cached_remote_credential(&server_id).is_none());
+    }
 }

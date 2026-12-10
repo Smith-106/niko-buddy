@@ -20,7 +20,7 @@
 //! capabilities JSON.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -36,7 +36,7 @@ use tokio::process::{Child, Command};
 use super::process_tree::{self, ProcessTree};
 use tokio::sync::Mutex;
 
-use super::cli_emit::EmitBatcher;
+use super::cli_emit::{next_line_with_flush, EmitBatcher};
 use super::cli_resolver::find_cli_command;
 #[cfg(test)]
 use super::local_cli_config::LocalCliConfigInfo;
@@ -336,6 +336,31 @@ fn configure_piped_isolated_cmd(cmd: &mut Command) {
     process_tree::configure_isolated_process_group(cmd.as_std_mut());
 }
 
+struct ClaudeLaunchDebugSpec<'a> {
+    claude: &'a Path,
+    args: &'a [String],
+    input_mode: &'a ClaudeCliInputMode,
+    isolate_local_config: bool,
+    working_dir: &'a Path,
+}
+
+impl ClaudeLaunchDebugSpec<'_> {
+    /// 仅在启动或 stdin 写入失败时才延迟读取本地 Claude 配置文件，避免健康请求付出磁盘与线程池开销。
+    async fn build_lazy(&self) -> String {
+        let local_config = tokio::task::spawn_blocking(read_current_claude_local_config)
+            .await
+            .unwrap_or_default();
+        format_launch_debug_context(
+            self.claude,
+            self.args,
+            self.input_mode,
+            self.isolate_local_config,
+            Some(self.working_dir),
+            &local_config,
+        )
+    }
+}
+
 /// Spawn `claude -p --output-format stream-json --verbose --model <model>`
 /// and pipe either `text` or `stream-json` input via stdin, depending on the
 /// conversation shape. Emits a final done event with `{ code }` when the
@@ -355,66 +380,74 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
         json_schema,
         retry_attempt,
     } = params;
+    // Build the turn list first (pure CPU): fast-fails empty/system-only requests before
+    // binary lookup or blocking filesystem work, and folds system prompts into the first
+    // user turn for compatibility across claude CLI versions.
+    let (turns, input_mode) = build_claude_cli_turns(&messages)?;
+    let claude = find_claude_command().await?;
+
     // F-001：CLI 是外部进程，其逐次写入不在本进程可见范围内；可强制的人工边界是
     // 不得被指向受保护区，且重复执行触发循环熔断。
-    // 门控目标 = spawn 的专用工作目录 + 本次请求摘要（cli_gate_target）：
-    // 只有完全相同的请求重复触发才计入循环熔断，不同请求互不累计。
-    let working_dir = resolve_claude_cli_working_dir()?;
-    let cli_target = claude_gate_target(
-        &model,
-        &messages,
-        isolate_local_config,
-        json_schema.as_ref(),
-        retry_attempt,
-    );
-    let gate = crate::agent_gate::gate_authorize(
-        "runCommand",
-        &cli_target,
-        crate::agent_gate::GateActor::Cli,
-    );
-    if !gate.may_proceed() {
-        return Err(crate::agent_gate::gate_error(&gate));
-    }
-    // Build the turn list: fold any system messages into a preamble on
-    // the first user turn rather than using a CLI flag, because
-    // --system-prompt / --append-system-prompt availability varies
-    // across claude CLI versions. Inlining works on every version.
-    let (turns, input_mode) = build_claude_cli_turns(&messages)?;
-
-    let claude = find_claude_command().await?;
-    let launch_config = prepare_claude_cli_launch(
-        &model,
-        isolate_local_config,
-        json_schema.as_ref(),
-        &input_mode,
-    )?;
-    let local_config = tokio::task::spawn_blocking(read_current_claude_local_config)
+    // 将工作目录创建、gate 授权、临时 MCP/schema 文件写入与 shim 解析合并为单次 spawn_blocking。
+    let claude_for_blocking = claude.clone();
+    let (working_dir, launch_config, mut cmd, input_mode) =
+        tokio::task::spawn_blocking(move || {
+            let working_dir = resolve_claude_cli_working_dir()?;
+            let cli_target = claude_gate_target(
+                &model,
+                &messages,
+                isolate_local_config,
+                json_schema.as_ref(),
+                retry_attempt,
+            );
+            let gate = crate::agent_gate::gate_authorize(
+                "runCommand",
+                &cli_target,
+                crate::agent_gate::GateActor::Cli,
+            );
+            if !gate.may_proceed() {
+                return Err(crate::agent_gate::gate_error(&gate));
+            }
+            let launch_config = prepare_claude_cli_launch(
+                &model,
+                isolate_local_config,
+                json_schema.as_ref(),
+                &input_mode,
+            )?;
+            let mut cmd = super::cli_resolver::build_safe_cli_command(
+                &claude_for_blocking,
+                &launch_config.args,
+                Some(working_dir.as_path()),
+            )?;
+            suppress_windows_console(&mut cmd);
+            apply_local_cli_environment(&mut cmd);
+            cmd.current_dir(&working_dir);
+            configure_piped_isolated_cmd(&mut cmd);
+            Ok::<_, String>((working_dir, launch_config, cmd, input_mode))
+        })
         .await
-        .unwrap_or_default();
-    let launch_debug = format_launch_debug_context(
-        &claude,
-        &launch_config.args,
-        &input_mode,
+        .map_err(|e| format!("Failed to prepare claude CLI launch: {e}"))??;
+
+    let debug_spec = ClaudeLaunchDebugSpec {
+        claude: claude.as_path(),
+        args: &launch_config.args,
+        input_mode: &input_mode,
         isolate_local_config,
-        Some(working_dir.as_path()),
-        &local_config,
-    );
-    let mut cmd = super::cli_resolver::build_safe_cli_command(
-        &claude,
-        &launch_config.args,
-        Some(working_dir.as_path()),
-    )?;
-    suppress_windows_console(&mut cmd);
-    apply_local_cli_environment(&mut cmd);
-    cmd.current_dir(&working_dir);
+        working_dir: working_dir.as_path(),
+    };
 
-    configure_piped_isolated_cmd(&mut cmd);
+    let child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let launch_debug = debug_spec.build_lazy().await;
+            return Err(append_launch_debug_context(
+                format!("Failed to spawn claude: {e}"),
+                &launch_debug,
+            ));
+        }
+    };
 
-    let child = cmd.spawn().map_err(|e| {
-        append_launch_debug_context(format!("Failed to spawn claude: {e}"), &launch_debug)
-    })?;
-
-    let mut child = write_claude_cli_stdin(child, &input_mode, &turns, &launch_debug).await?;
+    let mut child = write_claude_cli_stdin(child, &input_mode, &turns, &debug_spec).await?;
 
     let stdout = child
         .stdout
@@ -500,7 +533,7 @@ async fn write_claude_cli_stdin(
     mut child: Child,
     input_mode: &ClaudeCliInputMode,
     turns: &[(String, Vec<serde_json::Value>)],
-    launch_debug: &str,
+    debug_spec: &ClaudeLaunchDebugSpec<'_>,
 ) -> Result<Child, String> {
     let mut stdin = child
         .stdin
@@ -508,9 +541,8 @@ async fn write_claude_cli_stdin(
         .ok_or_else(|| "Missing stdin handle".to_string())?;
     match input_mode {
         ClaudeCliInputMode::StreamJson => {
-            // Serialize turns to stdin then close. stream-json input format
-            // expects one JSON event per line. Conversation history is laid out
-            // in order; the final user turn triggers claude's response.
+            // Serialize all turns into one contiguous buffer so stdin takes a single write_all
+            // syscall instead of N unbuffered pipe writes.
             //
             // `content` MUST be an array of blocks, not a plain string. The CLI
             // iterates content blocks looking for `tool_use_id` and crashes with
@@ -518,6 +550,7 @@ async fn write_claude_cli_stdin(
             // encounters a raw string. User turns silently tolerated a string
             // in light testing, but assistant turns reject it immediately, so
             // we normalize both roles to the block-array form.
+            let mut payload = Vec::with_capacity(turns.len().saturating_mul(256));
             for (role, content) in turns {
                 let event = serde_json::json!({
                     "type": role,
@@ -526,33 +559,38 @@ async fn write_claude_cli_stdin(
                         "content": content,
                     }
                 });
-                let line = format!("{}\n", event);
-                if let Err(error) = stdin.write_all(line.as_bytes()).await {
-                    return Err(collect_startup_io_failure(
-                        child,
-                        "write to claude stdin",
-                        error,
-                        launch_debug,
-                    )
-                    .await);
-                }
+                serde_json::to_writer(&mut payload, &event)
+                    .map_err(|e| format!("Failed to serialize claude stream-json turn: {e}"))?;
+                payload.push(b'\n');
             }
-        }
-        ClaudeCliInputMode::TextStdin(prompt) => {
-            if let Err(error) = stdin.write_all(prompt.as_bytes()).await {
+            if let Err(error) = stdin.write_all(&payload).await {
+                let launch_debug = debug_spec.build_lazy().await;
                 return Err(collect_startup_io_failure(
                     child,
                     "write to claude stdin",
                     error,
-                    launch_debug,
+                    &launch_debug,
+                )
+                .await);
+            }
+        }
+        ClaudeCliInputMode::TextStdin(prompt) => {
+            if let Err(error) = stdin.write_all(prompt.as_bytes()).await {
+                let launch_debug = debug_spec.build_lazy().await;
+                return Err(collect_startup_io_failure(
+                    child,
+                    "write to claude stdin",
+                    error,
+                    &launch_debug,
                 )
                 .await);
             }
         }
     }
     if let Err(error) = stdin.flush().await {
+        let launch_debug = debug_spec.build_lazy().await;
         return Err(
-            collect_startup_io_failure(child, "flush claude stdin", error, launch_debug).await,
+            collect_startup_io_failure(child, "flush claude stdin", error, &launch_debug).await,
         );
     }
     drop(stdin);
@@ -694,7 +732,11 @@ fn spawn_claude_output_task<E, R1, R2>(
 
         let mut stdout_read_error: Option<String> = None;
         loop {
-            match reader.next_line().await {
+            let next_res = next_line_with_flush(&mut reader, &mut batcher, |flushed| {
+                emitter_task.emit_data(&stream_id_task, flushed);
+            })
+            .await;
+            match next_res {
                 Ok(Some(line)) => {
                     saw_startup_output.store(true, Ordering::SeqCst);
                     if !stdout_overflowed {

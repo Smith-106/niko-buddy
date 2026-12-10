@@ -20,7 +20,7 @@ use tokio::process::{Child, Command};
 use super::process_tree::{self, ProcessTree};
 use tokio::sync::Mutex;
 
-use super::cli_emit::EmitBatcher;
+use super::cli_emit::{next_line_with_flush, EmitBatcher};
 use super::cli_resolver::{child_path_env, find_cli_command};
 use super::local_cli_config::{
     apply_local_cli_environment, cli_gate_target, ensure_cli_workspace_dir,
@@ -260,42 +260,48 @@ pub async fn do_codex_cli_spawn<E: CodexEmitter>(
     isolate_local_config: bool,
     timeout_minutes: Option<u64>,
 ) -> Result<(), String> {
-    // F-001：与 claude CLI 同一条外部进程边界。
-    // 门控目标 = spawn 的专用工作目录 + 本次请求摘要（cli_gate_target），见 claude_cli。
-    let working_dir = ensure_cli_workspace_dir()?;
-    let cli_target = codex_gate_target(&model, &prompt, isolate_local_config);
-    let gate = crate::agent_gate::gate_authorize(
-        "runCommand",
-        &cli_target,
-        crate::agent_gate::GateActor::Cli,
-    );
-    if !gate.may_proceed() {
-        return Err(crate::agent_gate::gate_error(&gate));
-    }
     if prompt.trim().is_empty() {
         return Err("No prompt to send to codex CLI".to_string());
     }
 
     let codex = find_codex_command().await?;
-    let codex_args = build_codex_cli_args(&model, isolate_local_config)?;
-    let mut cmd = super::cli_resolver::build_safe_cli_command(
-        &codex,
-        &codex_args,
-        Some(working_dir.as_path()),
-    )?;
-    suppress_windows_console(&mut cmd);
-    apply_local_cli_environment(&mut cmd);
-    // Dedicated app-owned cwd instead of the app's inherited one (install dir, `/`,
-    // or the repo in dev), which the CLI would otherwise treat as its workspace.
-    cmd.current_dir(&working_dir);
-    if let Some(path_env) = child_path_env().await {
-        cmd.env("PATH", path_env);
-    }
-    if isolate_local_config {
-        isolate_llm_api_key_env(&mut cmd);
-    }
+    let path_env = child_path_env().await;
 
-    configure_piped_isolated_cmd(&mut cmd);
+    // F-001：与 claude CLI 同一条外部进程边界。
+    // 将工作目录创建、gate 授权、参数构造与 shim 解析合并进单次 spawn_blocking，避免阻塞 Tokio Worker。
+    let (mut cmd, prompt) = tokio::task::spawn_blocking(move || {
+        let working_dir = ensure_cli_workspace_dir()?;
+        let cli_target = codex_gate_target(&model, &prompt, isolate_local_config);
+        let gate = crate::agent_gate::gate_authorize(
+            "runCommand",
+            &cli_target,
+            crate::agent_gate::GateActor::Cli,
+        );
+        if !gate.may_proceed() {
+            return Err(crate::agent_gate::gate_error(&gate));
+        }
+        let codex_args = build_codex_cli_args(&model, isolate_local_config)?;
+        let mut cmd = super::cli_resolver::build_safe_cli_command(
+            &codex,
+            &codex_args,
+            Some(working_dir.as_path()),
+        )?;
+        suppress_windows_console(&mut cmd);
+        apply_local_cli_environment(&mut cmd);
+        // Dedicated app-owned cwd instead of the app's inherited one (install dir, `/`,
+        // or the repo in dev), which the CLI would otherwise treat as its workspace.
+        cmd.current_dir(&working_dir);
+        if let Some(path_env) = path_env {
+            cmd.env("PATH", path_env);
+        }
+        if isolate_local_config {
+            isolate_llm_api_key_env(&mut cmd);
+        }
+        configure_piped_isolated_cmd(&mut cmd);
+        Ok::<_, String>((cmd, prompt))
+    })
+    .await
+    .map_err(|e| format!("Failed to prepare codex CLI launch: {e}"))??;
 
     let mut child = cmd
         .spawn()
@@ -405,7 +411,11 @@ fn spawn_codex_output_task<E, R1, R2>(
         let mut batcher = EmitBatcher::new();
         let mut stdout_read_error: Option<String> = None;
         loop {
-            match reader.next_line().await {
+            let next_res = next_line_with_flush(&mut reader, &mut batcher, |flushed| {
+                emitter_task.emit_data(&stream_id_task, flushed);
+            })
+            .await;
+            match next_res {
                 Ok(Some(line)) => {
                     append_capped_line(&mut stdout_text, &line, STDOUT_LIMIT_BYTES);
                     batcher.push(&line);

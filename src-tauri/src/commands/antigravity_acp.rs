@@ -119,10 +119,37 @@ pub async fn antigravity_acp_connect(
         crate::app_lock::require_unlocked_async().await?;
         let target_slot = resolve_acp_slot(slot.as_deref(), AcpRoleSlot::Writer)?;
         let http_mcp = enable_http_mcp.unwrap_or(false);
-        if let Some(trimmed_cwd) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            crate::fs_scope::assert_path(Path::new(trimmed_cwd), crate::fs_scope::Access::Read)?;
-        }
-        let effective_cwd = resolve_spawn_cwd(cwd.as_deref())?;
+        let effective_cwd = {
+            #[cfg(test)]
+            {
+                if let Some(trimmed_cwd) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    crate::fs_scope::assert_path(
+                        Path::new(trimmed_cwd),
+                        crate::fs_scope::Access::Read,
+                    )?;
+                }
+                resolve_spawn_cwd(cwd.as_deref())?
+            }
+            #[cfg(not(test))]
+            {
+                let cwd_owned = cwd.clone();
+                tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
+                    if let Some(trimmed_cwd) = cwd_owned
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        crate::fs_scope::assert_path(
+                            Path::new(trimmed_cwd),
+                            crate::fs_scope::Access::Read,
+                        )?;
+                    }
+                    resolve_spawn_cwd(cwd_owned.as_deref())
+                })
+                .await
+                .map_err(|e| format!("Failed to validate ACP connect cwd: {e}"))??
+            }
+        };
 
         let (effective_cwd_str, parent_code_repo_warning) = spawn_and_initialize_slot_connection(
             &app,
@@ -247,13 +274,30 @@ pub async fn antigravity_acp_new_session(
             resolve_explicit_writer_slot(slot.as_deref())?.unwrap_or_else(|| state.active_slot());
         let resolved_profile = resolve_slot_mcp_profile(target_slot, mcp_profile.as_deref())?;
 
-        let trimmed_cwd = validate_session_workspace_cwd(&cwd)?;
-        let warning_cwd = PathBuf::from(&trimmed_cwd);
-        let parent_code_repo_warning = tokio::task::spawn_blocking(move || {
-            proto_detect_parent_code_repo_warning(&warning_cwd)
-        })
-        .await
-        .unwrap_or(None);
+        let (trimmed_cwd, parent_code_repo_warning) = {
+            #[cfg(test)]
+            {
+                let trimmed_cwd = validate_session_workspace_cwd(&cwd)?;
+                let warning_cwd = PathBuf::from(&trimmed_cwd);
+                let warning = tokio::task::spawn_blocking(move || {
+                    proto_detect_parent_code_repo_warning(&warning_cwd)
+                })
+                .await
+                .unwrap_or(None);
+                (trimmed_cwd, warning)
+            }
+            #[cfg(not(test))]
+            {
+                let cwd_owned = cwd.clone();
+                tokio::task::spawn_blocking(move || -> Result<(String, Option<String>), String> {
+                    let trimmed_cwd = validate_session_workspace_cwd(&cwd_owned)?;
+                    let warning = proto_detect_parent_code_repo_warning(Path::new(&trimmed_cwd));
+                    Ok((trimmed_cwd, warning))
+                })
+                .await
+                .map_err(|e| format!("Failed to validate ACP session workspace: {e}"))??
+            }
+        };
 
         ensure_slot_connected_for_session(&app, &state, target_slot, &trimmed_cwd).await?;
         let container = state.slot_container(target_slot);
@@ -295,7 +339,19 @@ pub async fn antigravity_acp_load_session(
         if trimmed_sid.is_empty() {
             return Err("ACP sessionId cannot be empty".to_string());
         }
-        let trimmed_cwd = validate_session_workspace_cwd(&cwd)?;
+        let trimmed_cwd = {
+            #[cfg(test)]
+            {
+                validate_session_workspace_cwd(&cwd)?
+            }
+            #[cfg(not(test))]
+            {
+                let cwd_owned = cwd.clone();
+                tokio::task::spawn_blocking(move || validate_session_workspace_cwd(&cwd_owned))
+                    .await
+                    .map_err(|e| format!("Failed to validate ACP session workspace: {e}"))??
+            }
+        };
 
         ensure_slot_connected_for_session(&app, &state, target_slot, &trimmed_cwd).await?;
         let container = state.slot_container(target_slot);
@@ -812,6 +868,11 @@ mod tests {
             redact_bearer_tokens("认证失败 Bearer 秘钥_abc 结束"),
             "认证失败 Bearer [REDACTED] 结束"
         );
+        // 零分配快速路径：普通正文不应分配新 String。
+        assert!(matches!(
+            redact_sensitive_text_cow("第一章 晨雾散去，普通对话正文不含任何凭据或 URL。"),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 
     #[tokio::test]

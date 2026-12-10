@@ -4,10 +4,52 @@
 //! （`http` / `sse`）必须显式 `allow_http = true`——这就是 opt-in 的机械门。
 //! 配置持久化到既有项目配置目录（`.niko-buddy`）下的 `mcp-transport.json`。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
+
+const TRANSPORT_CONFIG_CACHE_MAX_ENTRIES: usize = 64;
+
+#[derive(Clone)]
+struct CachedTransportConfig {
+    mtime: Option<SystemTime>,
+    len: u64,
+    config: TransportConfig,
+}
+
+static TRANSPORT_CONFIG_CACHE: OnceLock<Mutex<HashMap<String, CachedTransportConfig>>> =
+    OnceLock::new();
+
+fn transport_config_cache() -> &'static Mutex<HashMap<String, CachedTransportConfig>> {
+    TRANSPORT_CONFIG_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn evict_cached_transport_config(cache_key: &str) {
+    let mut guard = transport_config_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard.remove(cache_key);
+}
+
+fn store_cached_transport_config(
+    cache_key: String,
+    mtime: Option<SystemTime>,
+    len: u64,
+    config: TransportConfig,
+) {
+    let mut guard = transport_config_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if guard.len() >= TRANSPORT_CONFIG_CACHE_MAX_ENTRIES && !guard.contains_key(&cache_key) {
+        if let Some(victim) = guard.keys().next().cloned() {
+            guard.remove(&victim);
+        }
+    }
+    guard.insert(cache_key, CachedTransportConfig { mtime, len, config });
+}
 
 /// 传输配置文件名（相对项目根的 `.niko-buddy` 目录）。
 pub const TRANSPORT_CONFIG_FILE: &str = ".niko-buddy/mcp-transport.json";
@@ -163,36 +205,88 @@ pub fn transport_config_path(project_root: &Path) -> PathBuf {
     project_root.join(TRANSPORT_CONFIG_FILE.replace('/', std::path::MAIN_SEPARATOR_STR))
 }
 
-/// 严格读取配置：仅文件确认不存在（NotFound）时返回默认，其余 I/O 或 JSON 损坏均 fail-closed 报错。
-pub fn load_config_strict(project_root: &Path) -> Result<TransportConfig, String> {
+/// 严格读取配置（可复用调用方已计算的规范项目键，避免重复 `canonicalize`；命中 `(mtime, len)` 缓存时跳过磁盘读与 JSON 解析）。
+pub fn load_config_strict_with_key(
+    project_root: &Path,
+    canonical_project_key: Option<&str>,
+) -> Result<TransportConfig, String> {
     let path = transport_config_path(project_root);
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(TransportConfig::default()),
+    let cache_key = canonical_project_key
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::mcp_remote::canonical_project_key(project_root));
+    let meta = match std::fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            evict_cached_transport_config(&cache_key);
+            return Ok(TransportConfig::default());
+        }
         Err(e) => {
+            evict_cached_transport_config(&cache_key);
             return Err(format!(
                 "[mcp_transport] read config '{}' failed: {e}",
                 path.display()
-            ))
+            ));
         }
     };
-    serde_json::from_str::<TransportConfig>(&raw).map_err(|e| {
+    let mtime = meta.modified().ok();
+    let len = meta.len();
+    if mtime.is_some() {
+        let guard = transport_config_cache()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = guard.get(&cache_key) {
+            if entry.mtime == mtime && entry.len == len {
+                return Ok(entry.config.clone());
+            }
+        }
+    }
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            evict_cached_transport_config(&cache_key);
+            return Ok(TransportConfig::default());
+        }
+        Err(e) => {
+            evict_cached_transport_config(&cache_key);
+            return Err(format!(
+                "[mcp_transport] read config '{}' failed: {e}",
+                path.display()
+            ));
+        }
+    };
+    let cfg = serde_json::from_str::<TransportConfig>(&raw).map_err(|e| {
+        evict_cached_transport_config(&cache_key);
         format!(
             "[mcp_transport] parse config '{}' failed: {e}",
             path.display()
         )
-    })
+    })?;
+    store_cached_transport_config(cache_key, mtime, len, cfg.clone());
+    Ok(cfg)
 }
 
-/// 读取配置（只读容错视图）；不存在或损坏时回落到默认（stdio + 未 opt-in），并在出错时记录警告。
-pub fn load_config(project_root: &Path) -> TransportConfig {
-    match load_config_strict(project_root) {
+/// 严格读取配置：仅文件确认不存在（NotFound）时返回默认，其余 I/O 或 JSON 损坏均 fail-closed 报错。
+pub fn load_config_strict(project_root: &Path) -> Result<TransportConfig, String> {
+    load_config_strict_with_key(project_root, None)
+}
+
+/// 读取配置（只读容错视图，可复用已计算的规范项目键）。
+pub fn load_config_with_key(
+    project_root: &Path,
+    canonical_project_key: Option<&str>,
+) -> TransportConfig {
+    match load_config_strict_with_key(project_root, canonical_project_key) {
         Ok(cfg) => cfg,
         Err(err) => {
             log::warn!("{err}; falling back to default transport config");
             TransportConfig::default()
         }
     }
+}
+
+/// 读取配置（只读容错视图）；不存在或损坏时回落到默认（stdio + 未 opt-in），并在出错时记录警告。
+pub fn load_config(project_root: &Path) -> TransportConfig {
+    load_config_with_key(project_root, None)
 }
 
 pub fn save_config(project_root: &Path, config: &TransportConfig) -> Result<(), String> {
@@ -205,7 +299,22 @@ pub fn save_config(project_root: &Path, config: &TransportConfig) -> Result<(), 
         .map_err(|e| format!("[mcp_transport] serialize config failed: {}", e))?;
     let payload = format!("{body}\n");
     crate::commands::fs::write_atomic_physical_bytes(&path, payload.as_bytes())
-        .map_err(|e| format!("[mcp_transport] write config failed: {}", e))
+        .map_err(|e| format!("[mcp_transport] write config failed: {}", e))?;
+    let cache_key = crate::mcp_remote::canonical_project_key(project_root);
+    match std::fs::metadata(&path) {
+        Ok(meta) => {
+            store_cached_transport_config(
+                cache_key,
+                meta.modified().ok(),
+                meta.len(),
+                config.clone(),
+            );
+        }
+        Err(_) => {
+            evict_cached_transport_config(&cache_key);
+        }
+    }
+    Ok(())
 }
 
 /// 设置传输模式。切到 http/sse 必须显式 `allow_http = true`。

@@ -6,9 +6,12 @@
 //! * 旧版 HTTP+SSE (`2024-11-05`) 回落仅允许从 `event: endpoint` 解析**同源**且通过 SSRF 门禁的消息端点。
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
+use serde::Deserialize;
 
 use crate::mcp_remote::McpError;
 
@@ -17,31 +20,271 @@ const MAX_LEGACY_DISCOVERY_BYTES: usize = 64 * 1024;
 const LEGACY_DISCOVERY_TIMEOUT_MS: u64 = 5_000;
 const MAX_LEGACY_QUEUE_LEN: usize = 256;
 
+static NEXT_LEGACY_WAITER_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+enum MinimalIdKey {
+    Id,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for MinimalIdKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MinimalIdKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON-RPC field key")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(if v == "id" {
+                    MinimalIdKey::Id
+                } else {
+                    MinimalIdKey::Other
+                })
+            }
+        }
+        deserializer.deserialize_identifier(V)
+    }
+}
+
+struct MinimalJsonRpcId(Option<serde_json::Value>);
+
+impl<'de> Deserialize<'de> for MinimalJsonRpcId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MinimalJsonRpcId;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON-RPC object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut id = None;
+                while let Some(key) = map.next_key::<MinimalIdKey>()? {
+                    match key {
+                        MinimalIdKey::Id => {
+                            let val = map.next_value::<serde_json::Value>()?;
+                            if !val.is_null() {
+                                id = Some(val);
+                            }
+                        }
+                        MinimalIdKey::Other => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(MinimalJsonRpcId(id))
+            }
+        }
+        deserializer.deserialize_map(V)
+    }
+}
+
 pub(crate) fn extract_jsonrpc_id(body: &str) -> Option<serde_json::Value> {
-    serde_json::from_str::<serde_json::Value>(body)
+    serde_json::from_str::<MinimalJsonRpcId>(body)
         .ok()
-        .and_then(|v| v.get("id").cloned())
-        .filter(|id| !id.is_null())
+        .and_then(|parsed| parsed.0)
+}
+
+fn jsonrpc_id_key(id: &serde_json::Value) -> Option<String> {
+    match id {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(s) => Some(format!("s:{s}")),
+        serde_json::Value::Number(n) => Some(format!("n:{n}")),
+        serde_json::Value::Bool(b) => Some(format!("b:{b}")),
+        other => serde_json::to_string(other).ok().map(|s| format!("j:{s}")),
+    }
+}
+
+enum MinimalRespKey {
+    Result,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for MinimalRespKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MinimalRespKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON-RPC response key")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(if v == "result" {
+                    MinimalRespKey::Result
+                } else {
+                    MinimalRespKey::Other
+                })
+            }
+        }
+        deserializer.deserialize_identifier(V)
+    }
+}
+
+enum MinimalResultKey {
+    ProtocolVersion,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for MinimalResultKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MinimalResultKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON-RPC result key")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(if v == "protocolVersion" {
+                    MinimalResultKey::ProtocolVersion
+                } else {
+                    MinimalResultKey::Other
+                })
+            }
+        }
+        deserializer.deserialize_identifier(V)
+    }
+}
+
+struct MaybeProtocolStr(Option<String>);
+
+impl<'de> Deserialize<'de> for MaybeProtocolStr {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MaybeProtocolStr;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(MaybeProtocolStr(Some(v.to_string())))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(MaybeProtocolStr(Some(v)))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(MaybeProtocolStr(None))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(MaybeProtocolStr(None))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(MaybeProtocolStr(None))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(MaybeProtocolStr(None))
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MaybeProtocolStr(None))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MaybeProtocolStr(None))
+            }
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(MaybeProtocolStr(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(MaybeProtocolStr(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct MinimalInitResult(Option<String>);
+
+impl<'de> Deserialize<'de> for MinimalInitResult {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MinimalInitResult;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON-RPC result value")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut version = None;
+                while let Some(key) = map.next_key::<MinimalResultKey>()? {
+                    match key {
+                        MinimalResultKey::ProtocolVersion => {
+                            version = map.next_value::<MaybeProtocolStr>()?.0;
+                        }
+                        MinimalResultKey::Other => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(MinimalInitResult(version))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(MinimalInitResult(None))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(MinimalInitResult(None))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(MinimalInitResult(None))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(MinimalInitResult(None))
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(MinimalInitResult(None))
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MinimalInitResult(None))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MinimalInitResult(None))
+            }
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(MinimalInitResult(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct MinimalNegotiatedVersion(Option<String>);
+
+impl<'de> Deserialize<'de> for MinimalNegotiatedVersion {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MinimalNegotiatedVersion;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON-RPC response object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut version = None;
+                while let Some(key) = map.next_key::<MinimalRespKey>()? {
+                    match key {
+                        MinimalRespKey::Result => {
+                            version = map.next_value::<MinimalInitResult>()?.0;
+                        }
+                        MinimalRespKey::Other => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(MinimalNegotiatedVersion(version))
+            }
+        }
+        deserializer.deserialize_map(V)
+    }
 }
 
 pub(crate) fn extract_negotiated_protocol_version(body: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(body)
+    serde_json::from_str::<MinimalNegotiatedVersion>(body)
         .ok()
-        .and_then(|v| {
-            v.get("result")?
-                .get("protocolVersion")?
-                .as_str()
-                .map(str::trim)
-                .map(str::to_string)
-        })
+        .and_then(|parsed| parsed.0)
+        .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| (0x21..=0x7e).contains(&b)))
 }
 
 fn sse_payload_matches_id(payload: &str, expected_id: &serde_json::Value) -> bool {
-    serde_json::from_str::<serde_json::Value>(payload)
-        .ok()
-        .and_then(|v| v.get("id").cloned())
-        .is_some_and(|actual| actual == *expected_id)
+    extract_jsonrpc_id(payload).is_some_and(|actual| actual == *expected_id)
 }
 
 pub(crate) struct SseStreamParser {
@@ -441,14 +684,16 @@ impl ContinuousSseDecoder {
     }
 }
 
+type LegacyWaiterTx = tokio::sync::oneshot::Sender<Result<String, String>>;
+
 struct LegacySseState {
-    messages: VecDeque<String>,
+    pending: HashMap<String, (u64, LegacyWaiterTx)>,
+    unmatched: VecDeque<(Option<String>, String)>,
     closed: Option<String>,
 }
 
 struct LegacySseEntry {
     state: Arc<Mutex<LegacySseState>>,
-    notify_rx: tokio::sync::watch::Receiver<u64>,
     alive: Arc<AtomicBool>,
     long_lived: Arc<AtomicBool>,
     abort_handle: Option<tokio::task::AbortHandle>,
@@ -468,6 +713,24 @@ fn legacy_streams() -> std::sync::MutexGuard<'static, Option<HashMap<String, Leg
     LEGACY_SSE_STREAMS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn close_legacy_state(state: &Arc<Mutex<LegacySseState>>, reason: String) {
+    let (close_reason, waiters) = {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.closed.is_none() {
+            guard.closed = Some(reason);
+        }
+        let close_reason = guard
+            .closed
+            .clone()
+            .unwrap_or_else(|| "legacy SSE stream closed".to_string());
+        let waiters: Vec<LegacyWaiterTx> = guard.pending.drain().map(|(_, (_, tx))| tx).collect();
+        (close_reason, waiters)
+    };
+    for tx in waiters {
+        let _ = tx.send(Err(close_reason.clone()));
+    }
+}
+
 pub(crate) fn legacy_stream_key(plan: &crate::mcp_remote::RemoteRequestPlan) -> String {
     let proj = plan.project_key.as_deref().unwrap_or("__anon__");
     crate::mcp_remote::session_key(proj, &plan.server_id)
@@ -480,11 +743,7 @@ pub(crate) fn close_legacy_sse_stream(stream_key: &str) {
     };
     if let Some(entry) = removed {
         entry.alive.store(false, Ordering::Release);
-        if let Ok(mut s) = entry.state.lock() {
-            if s.closed.is_none() {
-                s.closed = Some("session closed".to_string());
-            }
-        }
+        close_legacy_state(&entry.state, "session closed".to_string());
     }
 }
 
@@ -504,11 +763,7 @@ pub(crate) fn close_legacy_sse_streams_for_server(server_id: &str) {
     };
     for entry in removed {
         entry.alive.store(false, Ordering::Release);
-        if let Ok(mut s) = entry.state.lock() {
-            if s.closed.is_none() {
-                s.closed = Some("session closed".to_string());
-            }
-        }
+        close_legacy_state(&entry.state, "session closed".to_string());
     }
 }
 
@@ -530,38 +785,42 @@ pub(crate) fn should_reconnect_legacy_sse_stream(stream_key: &str) -> bool {
 }
 
 fn push_legacy_message(state: &Arc<Mutex<LegacySseState>>, payload: String) -> bool {
-    if extract_jsonrpc_id(&payload).is_none() {
+    let Some(id_val) = extract_jsonrpc_id(&payload) else {
         return false;
+    };
+    let Some(id_key) = jsonrpc_id_key(&id_val) else {
+        return false;
+    };
+    let waiter = {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, tx)) = guard.pending.remove(&id_key) {
+            Some(tx)
+        } else {
+            if guard.unmatched.len() >= MAX_LEGACY_QUEUE_LEN {
+                guard.unmatched.pop_front();
+            }
+            guard.unmatched.push_back((Some(id_key), payload));
+            return true;
+        }
+    };
+    if let Some(tx) = waiter {
+        let _ = tx.send(Ok(payload));
     }
-    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.messages.len() >= MAX_LEGACY_QUEUE_LEN {
-        guard.messages.pop_front();
-    }
-    guard.messages.push_back(payload);
     true
 }
 
 fn finish_legacy_reader(
     state: &Arc<Mutex<LegacySseState>>,
     alive: &Arc<AtomicBool>,
-    tx: &tokio::sync::watch::Sender<u64>,
     reason: String,
 ) {
     alive.store(false, Ordering::Release);
-    {
-        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.closed.is_none() {
-            guard.closed = Some(reason);
-        }
-    }
-    let next = (*tx.borrow()).wrapping_add(1);
-    let _ = tx.send(next);
+    close_legacy_state(state, reason);
 }
 
 struct LegacyReaderDropGuard {
     state: Arc<Mutex<LegacySseState>>,
     alive: Arc<AtomicBool>,
-    tx: tokio::sync::watch::Sender<u64>,
     completed: bool,
 }
 
@@ -571,7 +830,6 @@ impl Drop for LegacyReaderDropGuard {
             finish_legacy_reader(
                 &self.state,
                 &self.alive,
-                &self.tx,
                 "legacy SSE background reader cancelled".to_string(),
             );
         }
@@ -582,7 +840,6 @@ fn spawn_legacy_sse_reader(
     mut response: reqwest::Response,
     mut decoder: ContinuousSseDecoder,
     state: Arc<Mutex<LegacySseState>>,
-    tx: tokio::sync::watch::Sender<u64>,
     alive: Arc<AtomicBool>,
     long_lived: Arc<AtomicBool>,
 ) -> tokio::task::AbortHandle {
@@ -591,7 +848,6 @@ fn spawn_legacy_sse_reader(
         let mut drop_guard = LegacyReaderDropGuard {
             state: Arc::clone(&state),
             alive: Arc::clone(&alive),
-            tx: tx.clone(),
             completed: false,
         };
         let mut exit_reason = "legacy SSE stream closed by server (EOF)".to_string();
@@ -603,17 +859,10 @@ fn spawn_legacy_sse_reader(
                     }
                     match decoder.feed_chunk(&chunk) {
                         Ok(events) => {
-                            let mut pushed_any = false;
                             for (ev_type, data) in events {
-                                if ev_type.as_deref() != Some("endpoint")
-                                    && push_legacy_message(&state, data)
-                                {
-                                    pushed_any = true;
+                                if ev_type.as_deref() != Some("endpoint") {
+                                    push_legacy_message(&state, data);
                                 }
-                            }
-                            if pushed_any {
-                                let next = (*tx.borrow()).wrapping_add(1);
-                                let _ = tx.send(next);
                             }
                         }
                         Err(err) => {
@@ -640,7 +889,7 @@ fn spawn_legacy_sse_reader(
             }
         }
         drop_guard.completed = true;
-        finish_legacy_reader(&state, &alive, &tx, exit_reason);
+        finish_legacy_reader(&state, &alive, exit_reason);
     });
     join.abort_handle()
 }
@@ -750,7 +999,8 @@ pub(crate) async fn open_legacy_sse_session(
     })?;
 
     let state = Arc::new(Mutex::new(LegacySseState {
-        messages: VecDeque::new(),
+        pending: HashMap::new(),
+        unmatched: VecDeque::new(),
         closed: if hit_eof {
             Some("legacy SSE stream ended with endpoint event".to_string())
         } else {
@@ -761,7 +1011,6 @@ pub(crate) async fn open_legacy_sse_session(
         push_legacy_message(&state, msg);
     }
 
-    let (tx, rx) = tokio::sync::watch::channel(0u64);
     let alive = Arc::new(AtomicBool::new(!hit_eof));
     let long_lived = Arc::new(AtomicBool::new(false));
     let abort_handle = if hit_eof {
@@ -771,7 +1020,6 @@ pub(crate) async fn open_legacy_sse_session(
             response,
             decoder,
             Arc::clone(&state),
-            tx,
             Arc::clone(&alive),
             Arc::clone(&long_lived),
         ))
@@ -782,7 +1030,6 @@ pub(crate) async fn open_legacy_sse_session(
         stream_key.to_string(),
         LegacySseEntry {
             state,
-            notify_rx: rx,
             alive,
             long_lived,
             abort_handle,
@@ -792,68 +1039,114 @@ pub(crate) async fn open_legacy_sse_session(
     Ok(endpoint)
 }
 
-/// 从旧版 `GET` SSE 后台流等待匹配 `expected_id` 的 JSON-RPC 响应。
+struct PendingLegacyWaiterGuard {
+    state: Arc<Mutex<LegacySseState>>,
+    id_key: Option<String>,
+    token: u64,
+}
+
+impl PendingLegacyWaiterGuard {
+    fn disarm(&mut self) {
+        self.id_key = None;
+    }
+}
+
+impl Drop for PendingLegacyWaiterGuard {
+    fn drop(&mut self) {
+        if let Some(ref key) = self.id_key {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard
+                .pending
+                .get(key)
+                .is_some_and(|(tok, _)| *tok == self.token)
+            {
+                guard.pending.remove(key);
+            }
+        }
+    }
+}
+
+/// 从旧版 `GET` SSE 后台流 O(1) 路由等待匹配 `expected_id` 的 JSON-RPC 响应。
 pub(crate) async fn wait_legacy_sse_response(
     stream_key: &str,
     expected_id: &serde_json::Value,
     timeout_ms: u64,
 ) -> Result<String, McpError> {
-    let (state, mut rx) = {
+    let state = {
         let guard = legacy_streams();
         guard
             .as_ref()
             .and_then(|map| map.get(stream_key))
-            .map(|entry| (Arc::clone(&entry.state), entry.notify_rx.clone()))
+            .map(|entry| Arc::clone(&entry.state))
     }
     .ok_or_else(|| McpError::Transport("legacy SSE stream not active for server".into()))?;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
-    loop {
-        let _ = rx.borrow_and_update();
+    let id_key = jsonrpc_id_key(expected_id).ok_or_else(|| {
+        McpError::Transport(format!("invalid json-rpc id for legacy SSE: {expected_id}"))
+    })?;
+
+    let (rx, token) = {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = guard
+            .unmatched
+            .iter()
+            .position(|(k, _)| k.as_deref() == Some(id_key.as_str()))
         {
+            if let Some((_, matched)) = guard.unmatched.remove(pos) {
+                return Ok(matched);
+            }
+        }
+        if let Some(ref reason) = guard.closed {
+            return Err(McpError::Transport(format!(
+                "legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}"
+            )));
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let token = NEXT_LEGACY_WAITER_TOKEN.fetch_add(1, Ordering::Relaxed);
+        guard.pending.insert(id_key.clone(), (token, tx));
+        (rx, token)
+    };
+
+    let mut waiter_guard = PendingLegacyWaiterGuard {
+        state: Arc::clone(&state),
+        id_key: Some(id_key.clone()),
+        token,
+    };
+
+    match tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await {
+        Ok(Ok(Ok(payload))) => {
+            waiter_guard.disarm();
+            Ok(payload)
+        }
+        Ok(Ok(Err(reason))) => {
+            waiter_guard.disarm();
+            Err(McpError::Transport(format!(
+                "legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}"
+            )))
+        }
+        Ok(Err(_)) => {
+            waiter_guard.disarm();
             let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(pos) = guard
-                .messages
+                .unmatched
                 .iter()
-                .position(|payload| sse_payload_matches_id(payload, expected_id))
+                .position(|(k, _)| k.as_deref() == Some(id_key.as_str()))
             {
-                if let Some(matched) = guard.messages.remove(pos) {
+                if let Some((_, matched)) = guard.unmatched.remove(pos) {
                     return Ok(matched);
                 }
             }
-            if let Some(ref reason) = guard.closed {
-                return Err(McpError::Transport(format!(
-                    "legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}"
-                )));
-            }
+            let reason = guard
+                .closed
+                .as_deref()
+                .unwrap_or("legacy SSE stream closed unexpectedly");
+            Err(McpError::Transport(format!(
+                "legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}"
+            )))
         }
-        match tokio::time::timeout_at(deadline, rx.changed()).await {
-            Ok(Ok(())) => continue,
-            Ok(Err(_)) => {
-                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(pos) = guard
-                    .messages
-                    .iter()
-                    .position(|payload| sse_payload_matches_id(payload, expected_id))
-                {
-                    if let Some(matched) = guard.messages.remove(pos) {
-                        return Ok(matched);
-                    }
-                }
-                let reason = guard
-                    .closed
-                    .as_deref()
-                    .unwrap_or("legacy SSE stream closed unexpectedly");
-                return Err(McpError::Transport(format!(
-                    "legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}"
-                )));
-            }
-            Err(_) => {
-                return Err(McpError::Transport(format!(
-                    "timed out waiting for legacy SSE response matching json-rpc id {expected_id}"
-                )));
-            }
-        }
+        Err(_) => Err(McpError::Transport(format!(
+            "timed out waiting for legacy SSE response matching json-rpc id {expected_id}"
+        ))),
     }
 }
 
@@ -909,5 +1202,64 @@ mod tests {
             format!("http://127.0.0.1:{port}/messages?sessionId=multi-chunk")
         );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn legacy_sse_o1_routing_handles_out_of_order_and_close_drain() {
+        let stream_key = format!("test-sse-o1-{}", uuid::Uuid::new_v4().simple());
+        let state = Arc::new(Mutex::new(LegacySseState {
+            pending: HashMap::new(),
+            unmatched: VecDeque::new(),
+            closed: None,
+        }));
+        {
+            let mut guard = legacy_streams();
+            guard.get_or_insert_with(HashMap::new).insert(
+                stream_key.clone(),
+                LegacySseEntry {
+                    state: Arc::clone(&state),
+                    alive: Arc::new(AtomicBool::new(true)),
+                    long_lived: Arc::new(AtomicBool::new(true)),
+                    abort_handle: None,
+                },
+            );
+        }
+
+        // 先到后等（unmatched 缓冲直接 O(1) 命中）
+        assert!(push_legacy_message(
+            &state,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}"#.to_string()
+        ));
+        let early = wait_legacy_sse_response(&stream_key, &serde_json::json!(1), 1_000)
+            .await
+            .expect("early message matched");
+        assert_eq!(
+            extract_negotiated_protocol_version(&early).as_deref(),
+            Some("2025-06-18")
+        );
+
+        // 先等后到（pending oneshot 精确唤醒）+ 关闭排空失败
+        let k2 = stream_key.clone();
+        let wait_id2 = tokio::spawn(async move {
+            wait_legacy_sse_response(&k2, &serde_json::json!("req-2"), 2_000).await
+        });
+        let k3 = stream_key.clone();
+        let wait_id3 = tokio::spawn(async move {
+            wait_legacy_sse_response(&k3, &serde_json::json!(3), 2_000).await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(push_legacy_message(
+            &state,
+            r#"{"jsonrpc":"2.0","id":"req-2","result":{"ok":true}}"#.to_string()
+        ));
+        let resp2 = wait_id2.await.unwrap().expect("req-2 matched");
+        assert!(resp2.contains("\"req-2\""));
+
+        close_legacy_sse_stream(&stream_key);
+        let err3 = wait_id3
+            .await
+            .unwrap()
+            .expect_err("closed stream fails waiter");
+        assert!(err3.to_string().contains("session closed"), "{err3}");
     }
 }

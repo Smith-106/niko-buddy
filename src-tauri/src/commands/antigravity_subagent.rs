@@ -850,7 +850,7 @@ pub struct AntigravitySubagentRunInput<'a> {
     pub timeout_secs: Option<u64>,
     pub run_id: Option<String>,
     pub state: &'a AntigravitySubagentState,
-    pub trusted_workspaces: Option<&'a TrustedWorkspacesStore>,
+    pub trusted_workspaces: Option<Arc<TrustedWorkspacesStore>>,
     pub active_project_root: Option<&'a Path>,
 }
 
@@ -869,11 +869,21 @@ pub async fn do_antigravity_subagent_run(
         .map(|id| input.state.register(id))
         .transpose()?;
 
-    let effective_cwd = resolve_subagent_cwd(
-        input.workspace_path.as_deref(),
-        input.trusted_workspaces,
-        input.active_project_root,
-    )?;
+    let ws_path_owned = input.workspace_path.clone();
+    let tw_arc = input.trusted_workspaces.clone();
+    let active_root_owned = input.active_project_root.map(Path::to_path_buf);
+    let effective_cwd = run_cancellable(
+        tokio::task::spawn_blocking(move || {
+            resolve_subagent_cwd(
+                ws_path_owned.as_deref(),
+                tw_arc.as_deref(),
+                active_root_owned.as_deref(),
+            )
+        }),
+        registration.as_mut(),
+    )
+    .await?
+    .map_err(|e| format!("resolve_subagent_cwd blocking task join error: {e}"))??;
     if let Some(reg) = registration.as_ref().filter(|r| r.is_cancelled()) {
         return Err(cancelled_error(Some(&reg.run_id)));
     }
@@ -945,17 +955,6 @@ pub async fn antigravity_subagent_run(
 ) -> Result<AntigravitySubagentResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_subagent_run", async move {
         crate::app_lock::require_unlocked_async().await?;
-        if let Some(trimmed) = workspace_path
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let candidate = Path::new(trimmed);
-            let tw = trusted_workspaces.inner();
-            if !tw.is_path_trusted_or_child(candidate).unwrap_or(false) {
-                crate::fs_scope::assert_path(candidate, crate::fs_scope::Access::Read)?;
-            }
-        }
         let active_root = active_gate_project_root();
         do_antigravity_subagent_run(AntigravitySubagentRunInput {
             task,
@@ -968,7 +967,7 @@ pub async fn antigravity_subagent_run(
             timeout_secs,
             run_id,
             state: state.inner(),
-            trusted_workspaces: Some(trusted_workspaces.inner().as_ref()),
+            trusted_workspaces: Some(Arc::clone(trusted_workspaces.inner())),
             active_project_root: active_root.as_deref(),
         })
         .await
@@ -1499,7 +1498,7 @@ mod tests {
     #[tokio::test]
     async fn do_antigravity_subagent_run_rejects_untrusted_workspace_before_spawn() {
         let state = AntigravitySubagentState::default();
-        let store = TrustedWorkspacesStore::in_memory();
+        let store = Arc::new(TrustedWorkspacesStore::in_memory());
         let untrusted = TempTestDir::new("run-untrusted");
 
         let err = do_antigravity_subagent_run(AntigravitySubagentRunInput {
@@ -1513,7 +1512,7 @@ mod tests {
             timeout_secs: Some(30),
             run_id: Some("run-untrusted-1".to_string()),
             state: &state,
-            trusted_workspaces: Some(&store),
+            trusted_workspaces: Some(Arc::clone(&store)),
             active_project_root: None,
         })
         .await
@@ -1591,7 +1590,7 @@ mod tests {
     #[tokio::test]
     async fn antigravity_subagent_cancel_before_register_prevents_spawn_and_consumes_tombstone() {
         let state = AntigravitySubagentState::default();
-        let store = TrustedWorkspacesStore::in_memory();
+        let store = Arc::new(TrustedWorkspacesStore::in_memory());
         let trusted_dir = TempTestDir::new("early-cancel");
         store
             .add_root(&trusted_dir.path().to_string_lossy())
@@ -1613,7 +1612,7 @@ mod tests {
             timeout_secs: Some(30),
             run_id: Some("run-early-cancel".to_string()),
             state: &state,
-            trusted_workspaces: Some(&store),
+            trusted_workspaces: Some(Arc::clone(&store)),
             active_project_root: Some(trusted_dir.path()),
         })
         .await

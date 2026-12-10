@@ -531,7 +531,8 @@ pub fn mcp_remote_connect_with_overrides(
     if server.is_empty() {
         return Err(McpError::NotConnected("server_id must not be empty".into()));
     }
-    let config = mcp_transport::load_config(project_root);
+    let proj_key = canonical_project_key(project_root);
+    let config = mcp_transport::load_config_with_key(project_root, Some(&proj_key));
     let mut policy = config
         .resolve_for_server(server)
         .map_err(McpError::TransportUnsupported)?;
@@ -557,11 +558,10 @@ pub fn mcp_remote_connect_with_overrides(
         policy.allow_loopback,
         policy.allow_plaintext_http,
     )?;
-    let credential_present = vault_get_secret(credential_key(server))
-        .map_err(McpError::Vault)?
-        .is_some();
+    let token_opt = vault_get_secret(credential_key(server)).map_err(McpError::Vault)?;
+    crate::mcp_remote_http::update_cached_remote_credential(server, token_opt.clone());
+    let credential_present = token_opt.is_some();
 
-    let proj_key = canonical_project_key(project_root);
     let map_key = session_key(&proj_key, server);
     crate::mcp_remote_sse::close_legacy_sse_stream(&map_key);
     let session = RemoteSession {
@@ -612,7 +612,7 @@ pub fn mcp_remote_request_with_timeout(
     }
     .ok_or_else(|| McpError::NotConnected(format!("no open session for '{server}'")))?;
 
-    let config = mcp_transport::load_config(project_root);
+    let config = mcp_transport::load_config_with_key(project_root, Some(&proj_key));
     let policy = config
         .resolve_for_server(server)
         .map_err(McpError::TransportUnsupported)?;
@@ -684,6 +684,7 @@ pub fn mcp_remote_close_in_project(
     }
     let map_key = session_key(&canonical_project_key(project_root), server);
     crate::mcp_remote_sse::close_legacy_sse_stream(&map_key);
+    crate::mcp_remote_http::evict_cached_remote_credential(server);
     Ok(sessions()
         .get_or_insert_with(HashMap::new)
         .remove(&map_key)
@@ -696,6 +697,7 @@ fn close_matching_sessions(server_id: &str) -> Result<Vec<RemoteSession>, McpErr
         return Err(McpError::NotConnected("server_id must not be empty".into()));
     }
     crate::mcp_remote_sse::close_legacy_sse_streams_for_server(server);
+    crate::mcp_remote_http::evict_cached_remote_credential(server);
     let mut guard = sessions();
     let map = guard.get_or_insert_with(HashMap::new);
     let keys: Vec<String> = map
@@ -1025,9 +1027,16 @@ pub mod api {
     ) -> Result<RemotePayload, String> {
         crate::panic_guard::run_guarded_async("mcp_remote_request", async move {
             crate::app_lock::require_unlocked_async().await?;
+            // 单测中 `fs_scope::with_test_scope_override` 基于 thread_local!，须在当前线程执行。
+            #[cfg(test)]
             crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
             let plan = tauri::async_runtime::spawn_blocking(move || {
                 crate::panic_guard::run_guarded("mcp_remote_request", || {
+                    #[cfg(not(test))]
+                    crate::fs_scope::assert_path(
+                        Path::new(&project_path),
+                        crate::fs_scope::Access::Read,
+                    )?;
                     super::mcp_remote_request_with_timeout(
                         Path::new(&project_path),
                         &server_id,
@@ -1087,6 +1096,9 @@ pub mod api {
                     send_session_delete(session, sid).await;
                 }
             }
+            for session in &removed {
+                crate::mcp_remote_http::evict_cached_remote_credential(&session.server_id);
+            }
             Ok(!removed.is_empty())
         })
         .await
@@ -1118,6 +1130,7 @@ pub mod api {
                 crate::panic_guard::run_guarded("mcp_remote_set_credential", || {
                     let key = super::credential_key(&trimmed_server);
                     crate::credential_vault::vault_put_secret(key, trimmed_token)?;
+                    crate::mcp_remote_http::evict_cached_remote_credential(&trimmed_server);
                     update_session_credential_presence(&trimmed_server, true);
                     Ok(true)
                 })
@@ -1162,6 +1175,7 @@ pub mod api {
                 crate::panic_guard::run_guarded("mcp_remote_delete_credential", || {
                     let key = super::credential_key(&trimmed_server);
                     let deleted = crate::credential_vault::vault_delete_secret(key)?;
+                    crate::mcp_remote_http::evict_cached_remote_credential(&trimmed_server);
                     update_session_credential_presence(&trimmed_server, false);
                     Ok(deleted)
                 })
@@ -1270,6 +1284,7 @@ mod mcp {
 
     impl VaultBackendScope {
         fn install(backend: std::sync::Arc<dyn crate::credential_vault::VaultBackend>) -> Self {
+            crate::mcp_remote_http::clear_remote_credential_cache();
             crate::credential_vault::__set_test_backend(Some(backend));
             Self
         }
@@ -1277,6 +1292,7 @@ mod mcp {
 
     impl Drop for VaultBackendScope {
         fn drop(&mut self) {
+            crate::mcp_remote_http::clear_remote_credential_cache();
             crate::credential_vault::__set_test_backend(None);
         }
     }

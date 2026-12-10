@@ -17,15 +17,23 @@ pub(crate) struct McpStderrCapture {
 }
 
 impl McpStderrCapture {
-    pub(crate) async fn tail(&self) -> Option<String> {
-        let join_opt = self.task.lock().await.take();
-        if let Some(join) = join_opt {
-            let _ = tokio::time::timeout(Duration::from_millis(100), join).await;
+    /// 读取最近 stderr 尾部；仅当确认进程已退出（`wait_for_exit = true`）时才等待后台采集任务最多 100ms 刷清，
+    /// 存活进程错误路径直接读取内存环形快照（0ms 阻塞且不摘除后台采集任务）。
+    pub(crate) async fn tail_snapshot(&self, wait_for_exit: bool) -> Option<String> {
+        if wait_for_exit {
+            let join_opt = self.task.lock().await.take();
+            if let Some(join) = join_opt {
+                let _ = tokio::time::timeout(Duration::from_millis(100), join).await;
+            }
         }
         self.buffer
             .lock()
             .await
             .render_tail(MCP_STDIO_STDERR_TAIL_LINES)
+    }
+
+    pub(crate) async fn tail(&self) -> Option<String> {
+        self.tail_snapshot(true).await
     }
 }
 

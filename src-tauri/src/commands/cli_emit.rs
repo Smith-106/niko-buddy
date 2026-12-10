@@ -40,6 +40,17 @@ impl EmitBatcher {
                 || self.last_flush.elapsed() >= EMIT_FLUSH_INTERVAL)
     }
 
+    /// 返回当前非空缓冲区的下一次刷出截止时间；缓冲为空时返回 `None`（无定时器开销）。
+    pub fn next_flush_deadline(&self) -> Option<tokio::time::Instant> {
+        if self.buf.is_empty() {
+            None
+        } else {
+            Some(tokio::time::Instant::from_std(
+                self.last_flush + EMIT_FLUSH_INTERVAL,
+            ))
+        }
+    }
+
     /// 取走缓冲（含末尾 `\n`，前端按行拆分时尾空行被 parse 判空跳过）。
     /// 取后重置窗口计时。
     pub fn take(&mut self) -> String {
@@ -54,6 +65,40 @@ impl Default for EmitBatcher {
     }
 }
 
+/// 等待下一行 stdout；缓冲区非空时若静默超过 `EMIT_FLUSH_INTERVAL`（24ms）即定时刷出，
+/// 缓冲区为空时直接等待 `lines.next_line()`，零定时器开销。
+pub async fn next_line_with_flush<R, F>(
+    lines: &mut tokio::io::Lines<R>,
+    batcher: &mut EmitBatcher,
+    mut on_flush: F,
+) -> std::io::Result<Option<String>>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+    F: FnMut(String),
+{
+    if batcher.next_flush_deadline().is_none() {
+        return lines.next_line().await;
+    }
+    let read_fut = lines.next_line();
+    tokio::pin!(read_fut);
+    loop {
+        if let Some(deadline) = batcher.next_flush_deadline() {
+            tokio::select! {
+                biased;
+                res = &mut read_fut => return res,
+                _ = tokio::time::sleep_until(deadline) => {
+                    let flushed = batcher.take();
+                    if !flushed.is_empty() {
+                        on_flush(flushed);
+                    }
+                }
+            }
+        } else {
+            return read_fut.await;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,6 +107,16 @@ mod tests {
     fn empty_never_flushes() {
         let batcher = EmitBatcher::new();
         assert!(!batcher.should_flush());
+        assert!(batcher.next_flush_deadline().is_none());
+    }
+
+    #[test]
+    fn non_empty_exposes_flush_deadline_until_taken() {
+        let mut batcher = EmitBatcher::new();
+        batcher.push("tool_use");
+        assert!(batcher.next_flush_deadline().is_some());
+        let _ = batcher.take();
+        assert!(batcher.next_flush_deadline().is_none());
     }
 
     #[test]
@@ -83,5 +138,29 @@ mod tests {
         let second = batcher.take();
         assert_eq!(first, "a\n");
         assert_eq!(second, "b\n");
+    }
+
+    #[tokio::test]
+    async fn silent_pause_flushes_buffered_line_within_interval() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (mut tx, rx) = tokio::io::duplex(256);
+        let mut lines = BufReader::new(rx).lines();
+        let mut batcher = EmitBatcher::new();
+        batcher.push("{\"type\":\"tool_use\"}");
+
+        let writer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            tx.write_all(b"second-line\n").await.unwrap();
+        });
+
+        let mut flushed = Vec::new();
+        let next = next_line_with_flush(&mut lines, &mut batcher, |chunk| flushed.push(chunk))
+            .await
+            .unwrap();
+        writer.await.unwrap();
+
+        assert_eq!(flushed, vec!["{\"type\":\"tool_use\"}\n".to_string()]);
+        assert_eq!(next.as_deref(), Some("second-line"));
     }
 }

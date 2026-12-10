@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use tauri::State;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 
 use super::mcp_stdio_registry::{
     canonical_sorted_env, collect_safe_inherited_env_from, compute_mcp_tuple_sha256,
@@ -33,6 +33,17 @@ const MAX_MCP_STDIO_CHILDREN: usize = 16;
 pub(crate) const DEFAULT_MCP_STDIO_TIMEOUT_MS: u64 = 90_000;
 pub(crate) const MAX_MCP_STDIO_TIMEOUT_MS: u64 = 300_000;
 const MAX_MCP_STDIO_WRITE_BYTES: usize = 4 * 1024 * 1024;
+const MCP_STDIO_LEGACY_CHANNEL_CAPACITY: usize = 1024;
+
+static NEXT_STDIO_REQUEST_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+type PendingResponseTx = oneshot::Sender<Result<String, String>>;
+
+#[derive(Default)]
+struct PendingStdioState {
+    waiters: HashMap<String, (u64, PendingResponseTx)>,
+    closed_error: Option<String>,
+}
 
 #[derive(Default)]
 pub struct McpStdioState {
@@ -42,24 +53,243 @@ pub struct McpStdioState {
 
 struct McpChildHandle {
     stdin: Mutex<ChildStdin>,
-    stdout: Mutex<McpStdoutReader>,
-    stderr: McpStderrCapture,
+    pending: Arc<std::sync::Mutex<PendingStdioState>>,
+    legacy_rx: Arc<Mutex<mpsc::Receiver<Result<String, String>>>>,
+    stderr: Arc<McpStderrCapture>,
     process: Mutex<McpChildProcess>,
     cancel_read: Arc<Notify>,
     killed: Arc<AtomicBool>,
+    reader_abort: tokio::task::AbortHandle,
 }
 
-struct McpStdoutReader {
-    reader: BufReader<ChildStdout>,
-    /// 超时取消时保留尚未遇到 `\n` 的半行字节，避免 JSON-RPC 帧被截断丢失。
-    partial: Vec<u8>,
-    /// 单行超限后排空至下一个 `\n` 的状态标记，避免跨 chunk 超长行残片污染后续 JSON-RPC 帧。
-    discarding_overflow: bool,
+impl Drop for McpChildHandle {
+    fn drop(&mut self) {
+        self.reader_abort.abort();
+    }
 }
 
 struct McpChildProcess {
     child: Child,
     tree: Option<ProcessTree>,
+}
+
+enum StdioIdKey {
+    Id,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for StdioIdKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = StdioIdKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON-RPC field key")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(if v == "id" {
+                    StdioIdKey::Id
+                } else {
+                    StdioIdKey::Other
+                })
+            }
+        }
+        deserializer.deserialize_identifier(V)
+    }
+}
+
+struct StdioIdValue(Option<String>);
+
+impl<'de> Deserialize<'de> for StdioIdValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = StdioIdValue;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON-RPC id")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                let trimmed = v.trim();
+                Ok(StdioIdValue(if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(StdioIdValue(Some(v.to_string())))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(StdioIdValue(Some(v.to_string())))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(StdioIdValue(Some(v.to_string())))
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(StdioIdValue(None))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(StdioIdValue(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(StdioIdValue(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(StdioIdValue(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(StdioIdValue(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct MinimalStdioId(Option<String>);
+
+impl<'de> Deserialize<'de> for MinimalStdioId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = MinimalStdioId;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON-RPC object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut id = None;
+                while let Some(key) = map.next_key::<StdioIdKey>()? {
+                    match key {
+                        StdioIdKey::Id => {
+                            id = map.next_value::<StdioIdValue>()?.0;
+                        }
+                        StdioIdKey::Other => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(MinimalStdioId(id))
+            }
+        }
+        deserializer.deserialize_map(V)
+    }
+}
+
+fn extract_stdio_jsonrpc_id(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with('{') || !trimmed.contains("\"id\"") {
+        return None;
+    }
+    serde_json::from_str::<MinimalStdioId>(trimmed)
+        .ok()
+        .and_then(|parsed| parsed.0)
+}
+
+fn fail_all_pending(pending: &Arc<std::sync::Mutex<PendingStdioState>>, err_msg: String) {
+    let (reason, waiters) = {
+        let mut guard = pending.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.closed_error.is_none() {
+            guard.closed_error = Some(err_msg.clone());
+        }
+        let reason = guard.closed_error.clone().unwrap_or(err_msg);
+        let drained: Vec<PendingResponseTx> =
+            guard.waiters.drain().map(|(_, (_, tx))| tx).collect();
+        (reason, drained)
+    };
+    for tx in waiters {
+        let _ = tx.send(Err(reason.clone()));
+    }
+}
+
+fn spawn_stdout_reader_pump(
+    stdout: ChildStdout,
+    pending: Arc<std::sync::Mutex<PendingStdioState>>,
+    legacy_tx: mpsc::Sender<Result<String, String>>,
+    stderr: Arc<McpStderrCapture>,
+) -> tokio::task::AbortHandle {
+    let join = tokio::spawn(async move {
+        let mut reader = BufReader::new(stdout);
+        let mut partial = Vec::new();
+        let mut discarding_overflow = false;
+        loop {
+            match read_line_bounded(
+                &mut reader,
+                &mut partial,
+                &mut discarding_overflow,
+                MAX_MCP_STDIO_LINE_BYTES,
+            )
+            .await
+            {
+                Ok(Some(line)) => {
+                    let matched_waiter = extract_stdio_jsonrpc_id(&line).and_then(|id_key| {
+                        let mut guard = pending.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.waiters.remove(&id_key).map(|(_, tx)| tx)
+                    });
+                    if let Some(tx) = matched_waiter {
+                        let _ = tx.send(Ok(line));
+                    } else {
+                        let _ = legacy_tx.try_send(Ok(line));
+                    }
+                }
+                Ok(None) => {
+                    let stderr_tail = stderr.tail().await;
+                    let err_msg = format_mcp_error_with_stderr(
+                        "MCP 读取失败：进程已结束",
+                        stderr_tail.as_deref(),
+                    );
+                    fail_all_pending(&pending, err_msg);
+                    break;
+                }
+                Err(e) => {
+                    let stderr_tail = stderr.tail_snapshot(false).await;
+                    let err_msg = format_mcp_error_with_stderr(&e, stderr_tail.as_deref());
+                    fail_all_pending(&pending, err_msg.clone());
+                    let _ = legacy_tx.try_send(Err(err_msg));
+                    break;
+                }
+            }
+        }
+    });
+    join.abort_handle()
+}
+
+impl McpChildHandle {
+    fn new(
+        stdin: ChildStdin,
+        stdout: ChildStdout,
+        stderr: McpStderrCapture,
+        child: Child,
+        tree: Option<ProcessTree>,
+    ) -> Arc<Self> {
+        let pending = Arc::new(std::sync::Mutex::new(PendingStdioState::default()));
+        let (legacy_tx, legacy_rx) = mpsc::channel(MCP_STDIO_LEGACY_CHANNEL_CAPACITY);
+        let stderr = Arc::new(stderr);
+        let reader_abort =
+            spawn_stdout_reader_pump(stdout, Arc::clone(&pending), legacy_tx, Arc::clone(&stderr));
+        Arc::new(Self {
+            stdin: Mutex::new(stdin),
+            pending,
+            legacy_rx: Arc::new(Mutex::new(legacy_rx)),
+            stderr,
+            process: Mutex::new(McpChildProcess { child, tree }),
+            cancel_read: Arc::new(Notify::new()),
+            killed: Arc::new(AtomicBool::new(false)),
+            reader_abort,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -140,6 +370,8 @@ async fn reap_exited_children(state: &McpStdioState) -> usize {
 async fn terminate_child_process(handle: &Arc<McpChildHandle>) -> Result<(), String> {
     handle.killed.store(true, Ordering::SeqCst);
     handle.cancel_read.notify_waiters();
+    handle.reader_abort.abort();
+    fail_all_pending(&handle.pending, "MCP 读取失败：进程已终止".to_string());
     let tree = {
         let mut proc_guard = handle.process.lock().await;
         proc_guard.tree.take()
@@ -299,18 +531,7 @@ async fn spawn_mcp_stdio_process_with_registry(
     let stdout = child.stdout.take().ok_or("MCP 启动失败：无法打开 stdout")?;
     let stderr = spawn_stderr_capture(child.stderr.take().ok_or("MCP 启动失败：无法打开 stderr")?);
 
-    let handle = Arc::new(McpChildHandle {
-        stdin: Mutex::new(stdin),
-        stdout: Mutex::new(McpStdoutReader {
-            reader: BufReader::new(stdout),
-            partial: Vec::new(),
-            discarding_overflow: false,
-        }),
-        stderr,
-        process: Mutex::new(McpChildProcess { child, tree }),
-        cancel_read: Arc::new(Notify::new()),
-        killed: Arc::new(AtomicBool::new(false)),
-    });
+    let handle = McpChildHandle::new(stdin, stdout, stderr, child, tree);
 
     let inserted = {
         let mut children = state.children.lock().await;
@@ -330,6 +551,30 @@ async fn spawn_mcp_stdio_process_with_registry(
     Ok(pid)
 }
 
+async fn write_handle_stdin(handle: &Arc<McpChildHandle>, data: &str) -> Result<(), String> {
+    let write_res: std::io::Result<()> = async {
+        let mut stdin = handle.stdin.lock().await;
+        if data.ends_with('\n') {
+            stdin.write_all(data.as_bytes()).await?;
+        } else {
+            let mut buf = Vec::with_capacity(data.len() + 1);
+            buf.extend_from_slice(data.as_bytes());
+            buf.push(b'\n');
+            stdin.write_all(&buf).await?;
+        }
+        stdin.flush().await
+    }
+    .await;
+    if let Err(e) = write_res {
+        let stderr_tail = handle.stderr.tail_snapshot(false).await;
+        return Err(format_mcp_error_with_stderr(
+            &format!("MCP 写入失败：{e}"),
+            stderr_tail.as_deref(),
+        ));
+    }
+    Ok(())
+}
+
 async fn write_mcp_stdio_payload(
     state: &McpStdioState,
     pid: u32,
@@ -347,23 +592,131 @@ async fn write_mcp_stdio_payload(
             .cloned()
             .ok_or_else(|| format!("MCP 写入失败：未找到进程 {pid}"))?
     };
-    let write_res: std::io::Result<()> = async {
-        let mut stdin = handle.stdin.lock().await;
-        stdin.write_all(data.as_bytes()).await?;
-        if !data.ends_with('\n') {
-            stdin.write_all(b"\n").await?;
-        }
-        stdin.flush().await
+    write_handle_stdin(&handle, data).await
+}
+
+struct PendingStdioWaiterGuard {
+    pending: Arc<std::sync::Mutex<PendingStdioState>>,
+    request_id: Option<String>,
+    token: u64,
+}
+
+impl PendingStdioWaiterGuard {
+    fn disarm(&mut self) {
+        self.request_id = None;
     }
-    .await;
-    if let Err(e) = write_res {
-        let stderr_tail = handle.stderr.tail().await;
-        return Err(format_mcp_error_with_stderr(
-            &format!("MCP 写入失败：{e}"),
-            stderr_tail.as_deref(),
+}
+
+impl Drop for PendingStdioWaiterGuard {
+    fn drop(&mut self) {
+        if let Some(ref key) = self.request_id {
+            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if guard
+                .waiters
+                .get(key)
+                .is_some_and(|(tok, _)| *tok == self.token)
+            {
+                guard.waiters.remove(key);
+            }
+        }
+    }
+}
+
+async fn request_mcp_stdio_payload(
+    state: &McpStdioState,
+    pid: u32,
+    request_id: &str,
+    data: &str,
+    timeout_ms: Option<u64>,
+) -> Result<String, String> {
+    let req_key = request_id.trim();
+    if req_key.is_empty() {
+        return Err("MCP 请求失败：request_id 不能为空".to_string());
+    }
+    if data.len() > MAX_MCP_STDIO_WRITE_BYTES {
+        return Err(format!(
+            "MCP 写入失败：载荷体积超过上限（{MAX_MCP_STDIO_WRITE_BYTES} 字节）"
         ));
     }
-    Ok(())
+    let effective_timeout_ms = clamp_mcp_read_timeout_ms(timeout_ms);
+    let timeout = Duration::from_millis(effective_timeout_ms);
+    let handle = {
+        let children = state.children.lock().await;
+        children
+            .get(&pid)
+            .cloned()
+            .ok_or_else(|| format!("MCP 请求失败：未找到进程 {pid}"))?
+    };
+    if handle.killed.load(Ordering::SeqCst) {
+        return Err("MCP 请求失败：进程已终止".to_string());
+    }
+
+    // 先在 pending 表中注册 oneshot 再写 stdin，杜绝极快响应导致的唤醒丢失竞态。
+    let (rx, token) = {
+        let mut guard = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref closed_err) = guard.closed_error {
+            return Err(closed_err.clone());
+        }
+        let (tx, rx) = oneshot::channel();
+        let token = NEXT_STDIO_REQUEST_TOKEN.fetch_add(1, Ordering::Relaxed);
+        guard.waiters.insert(req_key.to_string(), (token, tx));
+        (rx, token)
+    };
+    let mut waiter_guard = PendingStdioWaiterGuard {
+        pending: Arc::clone(&handle.pending),
+        request_id: Some(req_key.to_string()),
+        token,
+    };
+
+    write_handle_stdin(&handle, data).await?;
+
+    match tokio::time::timeout(timeout, rx).await {
+        Ok(Ok(Ok(line))) => {
+            waiter_guard.disarm();
+            Ok(line)
+        }
+        Ok(Ok(Err(err))) => {
+            waiter_guard.disarm();
+            if err.contains("进程已结束") {
+                cleanup_dead_handle(state, pid, &handle).await;
+            }
+            Err(err)
+        }
+        Ok(Err(_)) => {
+            waiter_guard.disarm();
+            let closed_err = {
+                let guard = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
+                guard.closed_error.clone()
+            };
+            Err(closed_err.unwrap_or_else(|| format!("MCP 请求已取消（id={req_key}）")))
+        }
+        Err(_) => Err(format!(
+            "MCP 请求超时（id={req_key}，{effective_timeout_ms}ms）"
+        )),
+    }
+}
+
+async fn cancel_mcp_stdio_request(
+    state: &McpStdioState,
+    pid: u32,
+    request_id: &str,
+) -> Result<bool, String> {
+    let req_key = request_id.trim();
+    if req_key.is_empty() {
+        return Ok(false);
+    }
+    let handle = {
+        let children = state.children.lock().await;
+        children.get(&pid).cloned()
+    };
+    let Some(handle) = handle else {
+        return Ok(false);
+    };
+    let removed = {
+        let mut guard = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
+        guard.waiters.remove(req_key)
+    };
+    Ok(removed.is_some())
 }
 
 #[tauri::command]
@@ -462,6 +815,34 @@ pub async fn mcp_stdio_write(
 }
 
 #[tauri::command]
+pub async fn mcp_stdio_request(
+    state: State<'_, McpStdioState>,
+    pid: u32,
+    request_id: String,
+    data: String,
+    timeout_ms: Option<u64>,
+) -> Result<String, String> {
+    crate::panic_guard::run_guarded_async("mcp_stdio_request", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        request_mcp_stdio_payload(&state, pid, &request_id, &data, timeout_ms).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn mcp_stdio_cancel_request(
+    state: State<'_, McpStdioState>,
+    pid: u32,
+    request_id: String,
+) -> Result<bool, String> {
+    crate::panic_guard::run_guarded_async("mcp_stdio_cancel_request", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        cancel_mcp_stdio_request(&state, pid, &request_id).await
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn mcp_stdio_read(
     state: State<'_, McpStdioState>,
     pid: u32,
@@ -489,38 +870,33 @@ pub async fn mcp_stdio_read(
             biased;
             _ = &mut cancel_fut => return Ok(None),
             res = async {
-                let mut stdout = handle.stdout.lock().await;
-                let McpStdoutReader {
-                    reader,
-                    partial,
-                    discarding_overflow,
-                } = &mut *stdout;
-                tokio::time::timeout(
-                    timeout,
-                    read_line_bounded(
-                        reader,
-                        partial,
-                        discarding_overflow,
-                        MAX_MCP_STDIO_LINE_BYTES,
-                    ),
-                )
-                .await
+                let mut rx = handle.legacy_rx.lock().await;
+                tokio::time::timeout(timeout, rx.recv()).await
             } => res,
         };
 
         match read_result {
-            Ok(Ok(Some(line))) => Ok(Some(line)),
-            Ok(Ok(None)) => {
+            Ok(Some(Ok(line))) => Ok(Some(line)),
+            Ok(Some(Err(err))) => Err(err),
+            Ok(None) => {
+                if handle.killed.load(Ordering::SeqCst) {
+                    return Ok(None);
+                }
                 cleanup_dead_handle(&state, pid, &handle).await;
-                let stderr_tail = handle.stderr.tail().await;
-                Err(format_mcp_error_with_stderr(
-                    "MCP 读取失败：进程已结束",
-                    stderr_tail.as_deref(),
-                ))
-            }
-            Ok(Err(e)) => {
-                let stderr_tail = handle.stderr.tail().await;
-                Err(format_mcp_error_with_stderr(&e, stderr_tail.as_deref()))
+                let closed_err = {
+                    let guard = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.closed_error.clone()
+                };
+                match closed_err {
+                    Some(msg) => Err(msg),
+                    None => {
+                        let stderr_tail = handle.stderr.tail().await;
+                        Err(format_mcp_error_with_stderr(
+                            "MCP 读取失败：进程已结束",
+                            stderr_tail.as_deref(),
+                        ))
+                    }
+                }
             }
             Err(_) => Ok(None),
         }
@@ -556,6 +932,19 @@ impl McpStdioState {
             for (_, handle) in children.drain() {
                 handle.killed.store(true, Ordering::SeqCst);
                 handle.cancel_read.notify_waiters();
+                handle.reader_abort.abort();
+                if let Ok(mut pending) = handle.pending.try_lock() {
+                    if pending.closed_error.is_none() {
+                        pending.closed_error = Some("MCP 读取失败：进程已终止".to_string());
+                    }
+                    let reason = pending
+                        .closed_error
+                        .clone()
+                        .unwrap_or_else(|| "MCP 读取失败：进程已终止".to_string());
+                    for (_, (_, tx)) in pending.waiters.drain() {
+                        let _ = tx.send(Err(reason.clone()));
+                    }
+                }
                 if let Ok(mut proc_guard) = handle.process.try_lock() {
                     if let Some(mut tree) = proc_guard.tree.take() {
                         tree.terminate();
@@ -1861,18 +2250,7 @@ mod w30_coverage_tests {
         let stdin = child.stdin.take().expect("stdin");
         let stdout = child.stdout.take().expect("stdout");
         let stderr = spawn_stderr_capture(child.stderr.take().expect("stderr"));
-        let handle = Arc::new(McpChildHandle {
-            stdin: Mutex::new(stdin),
-            stdout: Mutex::new(McpStdoutReader {
-                reader: BufReader::new(stdout),
-                partial: Vec::new(),
-                discarding_overflow: false,
-            }),
-            stderr,
-            process: Mutex::new(McpChildProcess { child, tree }),
-            cancel_read: Arc::new(Notify::new()),
-            killed: Arc::new(AtomicBool::new(false)),
-        });
+        let handle = McpChildHandle::new(stdin, stdout, stderr, child, tree);
         (pid, handle)
     }
 
@@ -2050,5 +2428,66 @@ mod w30_coverage_tests {
         if let Some(h) = removed {
             let _ = terminate_child_process(&h).await;
         }
+    }
+
+    #[tokio::test]
+    async fn stdio_jsonrpc_id_extraction_and_request_cancel_lifecycle() {
+        assert_eq!(
+            extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","id":42,"result":{"ok":true}}"#)
+                .as_deref(),
+            Some("42")
+        );
+        assert_eq!(
+            extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","id":"req-9","result":{}}"#).as_deref(),
+            Some("req-9")
+        );
+        assert_eq!(
+            extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","id":null,"method":"notify"}"#),
+            None
+        );
+        assert_eq!(
+            extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","method":"notifications/progress"}"#),
+            None
+        );
+
+        let state = Arc::new(McpStdioState::default());
+        let (pid, handle) = spawn_handle("ping -n 6 127.0.0.1 >NUL", "sleep 5", false);
+        state.children.lock().await.insert(pid, Arc::clone(&handle));
+
+        let state_req = Arc::clone(&state);
+        let req_task = tokio::spawn(async move {
+            request_mcp_stdio_payload(
+                &state_req,
+                pid,
+                "42",
+                r#"{"jsonrpc":"2.0","id":42,"method":"tools/list"}"#,
+                Some(5_000),
+            )
+            .await
+        });
+
+        for _ in 0..200 {
+            if handle
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .waiters
+                .contains_key("42")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(cancel_mcp_stdio_request(&state, pid, "42").await.unwrap());
+        assert!(!cancel_mcp_stdio_request(&state, pid, "42").await.unwrap());
+
+        let err = req_task
+            .await
+            .unwrap()
+            .expect_err("cancelled request fails");
+        assert!(err.contains("已取消"), "{err}");
+
+        state.children.lock().await.remove(&pid);
+        terminate_child_process(&handle).await.unwrap();
     }
 }

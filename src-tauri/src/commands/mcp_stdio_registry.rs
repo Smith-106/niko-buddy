@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,7 +20,47 @@ pub(super) const MCP_STDIO_REGISTRY_VERSION: u32 = 1;
 pub(super) const MCP_STDIO_INTERNAL_DIR: &str = ".rust-internal";
 pub(super) const MCP_STDIO_REGISTRY_FILE: &str = "mcp-stdio-registry.json";
 
-static REGISTRY_FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+const REGISTRY_CACHE_MAX_ENTRIES: usize = 16;
+
+struct CachedRegistryEntries {
+    mtime: Option<SystemTime>,
+    len: u64,
+    entries: Vec<McpStdioRegisteredEntry>,
+}
+
+static REGISTRY_FILE_LOCK: Mutex<()> = Mutex::new(());
+static REGISTRY_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedRegistryEntries>>> = OnceLock::new();
+
+fn registry_cache() -> &'static Mutex<HashMap<PathBuf, CachedRegistryEntries>> {
+    REGISTRY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn evict_registry_cache(registry_path: &Path) {
+    let mut guard = registry_cache().lock().unwrap_or_else(|p| p.into_inner());
+    guard.remove(registry_path);
+}
+
+fn store_registry_cache(
+    registry_path: &Path,
+    mtime: Option<SystemTime>,
+    len: u64,
+    entries: Vec<McpStdioRegisteredEntry>,
+) {
+    let mut guard = registry_cache().lock().unwrap_or_else(|p| p.into_inner());
+    if guard.len() >= REGISTRY_CACHE_MAX_ENTRIES && !guard.contains_key(registry_path) {
+        if let Some(victim) = guard.keys().next().cloned() {
+            guard.remove(&victim);
+        }
+    }
+    guard.insert(
+        registry_path.to_path_buf(),
+        CachedRegistryEntries {
+            mtime,
+            len,
+            entries,
+        },
+    );
+}
 
 fn default_registry_version() -> u32 {
     MCP_STDIO_REGISTRY_VERSION
@@ -207,35 +249,62 @@ pub(super) fn load_registry_entries_locked(
     registry_path: &Path,
 ) -> Result<Vec<McpStdioRegisteredEntry>, String> {
     crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(registry_path, None)?;
-    match std::fs::symlink_metadata(registry_path) {
+    let meta = match std::fs::symlink_metadata(registry_path) {
         Ok(meta) => {
             if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                evict_registry_cache(registry_path);
                 return Err(format!(
                     "MCP 登记表路径禁止使用符号链接或重解析点：{}",
                     registry_path.display()
                 ));
             }
+            meta
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            evict_registry_cache(registry_path);
+            return Ok(Vec::new());
+        }
         Err(e) => {
+            evict_registry_cache(registry_path);
             return Err(format!("MCP 登记表元数据读取失败：{e}"));
+        }
+    };
+
+    let mtime = meta.modified().ok();
+    let len = meta.len();
+    if mtime.is_some() {
+        let guard = registry_cache().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(cached) = guard.get(registry_path) {
+            if cached.mtime == mtime && cached.len == len {
+                return Ok(cached.entries.clone());
+            }
         }
     }
 
     let raw = match std::fs::read_to_string(registry_path) {
         Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("MCP 登记表读取失败：{e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            evict_registry_cache(registry_path);
+            return Ok(Vec::new());
+        }
+        Err(e) => {
+            evict_registry_cache(registry_path);
+            return Err(format!("MCP 登记表读取失败：{e}"));
+        }
     };
     if raw.trim().is_empty() {
+        store_registry_cache(registry_path, mtime, len, Vec::new());
         return Ok(Vec::new());
     }
-    let parsed: PersistedMcpStdioRegistry =
-        serde_json::from_str(&raw).map_err(|e| format!("MCP 登记表解析失败：{e}"))?;
+    let parsed: PersistedMcpStdioRegistry = serde_json::from_str(&raw).map_err(|e| {
+        evict_registry_cache(registry_path);
+        format!("MCP 登记表解析失败：{e}")
+    })?;
     let entries = match parsed {
         PersistedMcpStdioRegistry::Versioned(file) => file.entries,
         PersistedMcpStdioRegistry::LegacyList(entries) => entries,
     };
+    store_registry_cache(registry_path, mtime, len, entries.clone());
     Ok(entries)
 }
 
@@ -252,6 +321,7 @@ fn save_registry_entries_locked(
     crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(registry_path, None)?;
     if let Ok(meta) = std::fs::symlink_metadata(registry_path) {
         if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+            evict_registry_cache(registry_path);
             return Err(format!(
                 "MCP 登记表路径禁止使用符号链接或重解析点：{}",
                 registry_path.display()
@@ -265,7 +335,21 @@ fn save_registry_entries_locked(
     let mut serialized =
         serde_json::to_string_pretty(&payload).map_err(|e| format!("MCP 登记表序列化失败：{e}"))?;
     serialized.push('\n');
-    crate::commands::fs::write_atomic_physical_bytes(registry_path, serialized.as_bytes())
+    crate::commands::fs::write_atomic_physical_bytes(registry_path, serialized.as_bytes())?;
+    match std::fs::symlink_metadata(registry_path) {
+        Ok(meta) => {
+            store_registry_cache(
+                registry_path,
+                meta.modified().ok(),
+                meta.len(),
+                entries.to_vec(),
+            );
+        }
+        Err(_) => {
+            evict_registry_cache(registry_path);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn list_registered_mcp_stdio(
@@ -377,7 +461,9 @@ where
     F: FnOnce(&PreparedMcpRegistration) -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
-    let prepared = prepare_mcp_registration(&options)?;
+    let prepared = tokio::task::spawn_blocking(move || prepare_mcp_registration(&options))
+        .await
+        .map_err(|e| format!("MCP 登记前置校验任务失败：{e}"))??;
     if !confirm(&prepared).await {
         return Err("MCP_STDIO_REGISTER_DECLINED: 用户取消了 MCP 子进程登记授权".to_string());
     }
@@ -390,7 +476,10 @@ where
         env_keys: prepared.env_keys,
         registered_at: chrono::Utc::now().to_rfc3339(),
     };
-    upsert_registry_entry(registry_path, entry)
+    let registry_path_owned = registry_path.to_path_buf();
+    tokio::task::spawn_blocking(move || upsert_registry_entry(&registry_path_owned, entry))
+        .await
+        .map_err(|e| format!("MCP 登记写入任务失败：{e}"))?
 }
 
 struct OptionsUnregisterMatcher {

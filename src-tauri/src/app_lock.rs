@@ -213,6 +213,7 @@ impl TestLockedAppGuard {
             StubLockedVault::default(),
         )));
         UNLOCKED.store(false, Ordering::SeqCst);
+        crate::mcp_remote_http::clear_remote_credential_cache();
         let _ = crate::credential_vault::vault_put_secret(
             APP_LOCK_KEY.to_string(),
             "stub-verifier".to_string(),
@@ -237,6 +238,7 @@ impl TestLockedAppGuard {
 impl Drop for TestLockedAppGuard {
     fn drop(&mut self) {
         UNLOCKED.store(false, Ordering::SeqCst);
+        crate::mcp_remote_http::clear_remote_credential_cache();
         crate::credential_vault::__set_test_backend(None);
     }
 }
@@ -693,6 +695,7 @@ pub fn app_lock_state() -> LockState {
             if UNLOCKED.load(Ordering::SeqCst) {
                 LockState::Unlocked
             } else {
+                crate::mcp_remote_http::clear_remote_credential_cache();
                 LockState::Locked
             }
         }
@@ -700,6 +703,7 @@ pub fn app_lock_state() -> LockState {
         Err(_) => {
             #[cfg(not(test))]
             prod_cache::set(prod_cache::UNKNOWN);
+            crate::mcp_remote_http::clear_remote_credential_cache();
             LockState::Locked
         }
     }
@@ -713,12 +717,18 @@ pub fn require_unlocked() -> Result<(), String> {
     #[cfg(not(test))]
     match prod_cache::get() {
         prod_cache::NOT_CONFIGURED => return Ok(()),
-        prod_cache::CONFIGURED => return Err(APP_LOCK_LOCKED_ERR.to_string()),
+        prod_cache::CONFIGURED => {
+            crate::mcp_remote_http::clear_remote_credential_cache();
+            return Err(APP_LOCK_LOCKED_ERR.to_string());
+        }
         _ => {}
     }
     match app_lock_state() {
         LockState::NotConfigured | LockState::Unlocked => Ok(()),
-        LockState::Locked => Err(APP_LOCK_LOCKED_ERR.to_string()),
+        LockState::Locked => {
+            crate::mcp_remote_http::clear_remote_credential_cache();
+            Err(APP_LOCK_LOCKED_ERR.to_string())
+        }
     }
 }
 
@@ -735,7 +745,10 @@ pub async fn require_unlocked_async() -> Result<(), String> {
     {
         match prod_cache::get() {
             prod_cache::NOT_CONFIGURED => return Ok(()),
-            prod_cache::CONFIGURED => return Err(APP_LOCK_LOCKED_ERR.to_string()),
+            prod_cache::CONFIGURED => {
+                crate::mcp_remote_http::clear_remote_credential_cache();
+                return Err(APP_LOCK_LOCKED_ERR.to_string());
+            }
             _ => {}
         }
         tauri::async_runtime::spawn_blocking(require_unlocked)
@@ -748,6 +761,9 @@ pub async fn require_unlocked_async() -> Result<(), String> {
 #[cfg(test)]
 pub fn __set_unlocked_for_test(unlocked: bool) {
     UNLOCKED.store(unlocked, Ordering::SeqCst);
+    if !unlocked {
+        crate::mcp_remote_http::clear_remote_credential_cache();
+    }
 }
 
 // ── Tauri 命令 ──────────────────────────────────────────────────────────────

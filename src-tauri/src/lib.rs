@@ -626,6 +626,8 @@ macro_rules! register_app_commands {
             commands::mcp_stdio::mcp_stdio_write,
             commands::mcp_stdio::mcp_stdio_read,
             commands::mcp_stdio::mcp_stdio_cancel_read,
+            commands::mcp_stdio::mcp_stdio_request,
+            commands::mcp_stdio::mcp_stdio_cancel_request,
             commands::mcp_stdio::mcp_stdio_kill,
             commands::cursor_cli::cursor_cli_detect,
             commands::cursor_cli::cursor_proxy_ensure,

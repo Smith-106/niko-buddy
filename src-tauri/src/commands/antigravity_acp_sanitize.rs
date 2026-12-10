@@ -4,6 +4,8 @@
 //! Log redaction, bounded stdio line readers, and payload sanitization helpers
 //! for `antigravity_acp` (extracted cleanly from `antigravity_acp.rs` in Wave 4 Phase B).
 
+use std::borrow::Cow;
+
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
@@ -11,13 +13,39 @@ use super::antigravity_acp_types::{
     StderrRing, MAX_CONTEXT_TITLE_CHARS, MAX_OVERSIZED_LINE_PREVIEW_BYTES,
 };
 
-/// Redact case-insensitive `Bearer <token>` values to `Bearer [REDACTED]` while preserving
-/// surrounding punctuation and JSON delimiters. Idempotent on already-redacted text.
-pub(crate) fn redact_bearer_tokens(input: &str) -> String {
+fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    let nlen = needle_lower.len();
+    if nlen == 0 {
+        return true;
+    }
+    if haystack.len() < nlen {
+        return false;
+    }
+    let first = needle_lower[0];
+    let limit = haystack.len() - nlen;
+    let mut i = 0;
+    while i <= limit {
+        if haystack[i].to_ascii_lowercase() == first
+            && haystack[i..i + nlen].eq_ignore_ascii_case(needle_lower)
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Zero-alloc fast-path Bearer token redaction returning `Cow::Borrowed` when clean.
+pub(crate) fn redact_bearer_tokens_cow(input: &str) -> Cow<'_, str> {
     let bytes = input.as_bytes();
     let len = bytes.len();
-    let mut out = String::with_capacity(len);
-    let mut i = 0;
+    if len < 8 || !contains_ascii_ignore_case(bytes, b"bearer") {
+        return Cow::Borrowed(input);
+    }
+
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
+    let mut i = 0usize;
 
     while i < len {
         if i + 6 <= len && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer") {
@@ -32,8 +60,14 @@ pub(crate) fn redact_bearer_tokens(input: &str) -> String {
                 }
                 if ws_end > i + 6 && ws_end < len {
                     if input[ws_end..].starts_with("[REDACTED]") {
-                        out.push_str("Bearer [REDACTED]");
-                        i = ws_end + "[REDACTED]".len();
+                        let end = ws_end + "[REDACTED]".len();
+                        if &input[i..end] != "Bearer [REDACTED]" {
+                            let buf = out.get_or_insert_with(|| String::with_capacity(len));
+                            buf.push_str(&input[last_copied..i]);
+                            buf.push_str("Bearer [REDACTED]");
+                            last_copied = end;
+                        }
+                        i = end;
                         continue;
                     }
                     let rest = &input[ws_end..];
@@ -51,8 +85,11 @@ pub(crate) fn redact_bearer_tokens(input: &str) -> String {
                         tok_len += ch.len_utf8();
                     }
                     if tok_len > 0 {
-                        out.push_str("Bearer [REDACTED]");
+                        let buf = out.get_or_insert_with(|| String::with_capacity(len));
+                        buf.push_str(&input[last_copied..i]);
+                        buf.push_str("Bearer [REDACTED]");
                         i = ws_end + tok_len;
+                        last_copied = i;
                         continue;
                     }
                 }
@@ -62,19 +99,36 @@ pub(crate) fn redact_bearer_tokens(input: &str) -> String {
         let Some(ch) = input[i..].chars().next() else {
             break;
         };
-        out.push(ch);
         i += ch.len_utf8();
     }
 
-    out
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&input[last_copied..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(input),
+    }
 }
 
-/// Redact `Authorization: Basic <token>` / `authorization=Basic <token>` patterns (case-insensitive, idempotent).
-pub(crate) fn redact_basic_auth_tokens(input: &str) -> String {
+/// Redact case-insensitive `Bearer <token>` values to `Bearer [REDACTED]` while preserving
+/// surrounding punctuation and JSON delimiters. Idempotent on already-redacted text.
+#[cfg(test)]
+pub(crate) fn redact_bearer_tokens(input: &str) -> String {
+    redact_bearer_tokens_cow(input).into_owned()
+}
+
+/// Zero-alloc fast-path Basic auth redaction returning `Cow::Borrowed` when clean.
+pub(crate) fn redact_basic_auth_tokens_cow(input: &str) -> Cow<'_, str> {
     let bytes = input.as_bytes();
     let len = bytes.len();
-    let mut out = String::with_capacity(len);
-    let mut i = 0;
+    if len < 21 || !contains_ascii_ignore_case(bytes, b"authorization") {
+        return Cow::Borrowed(input);
+    }
+
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
+    let mut i = 0usize;
 
     while i < len {
         if i + 13 <= len && bytes[i..i + 13].eq_ignore_ascii_case(b"authorization") {
@@ -99,9 +153,14 @@ pub(crate) fn redact_basic_auth_tokens(input: &str) -> String {
                         }
                         if ws_end > p + 5 && ws_end < len {
                             if input[ws_end..].starts_with("[REDACTED]") {
-                                out.push_str(&input[i..p]);
-                                out.push_str("Basic [REDACTED]");
-                                i = ws_end + "[REDACTED]".len();
+                                let end = ws_end + "[REDACTED]".len();
+                                if &input[p..end] != "Basic [REDACTED]" {
+                                    let buf = out.get_or_insert_with(|| String::with_capacity(len));
+                                    buf.push_str(&input[last_copied..p]);
+                                    buf.push_str("Basic [REDACTED]");
+                                    last_copied = end;
+                                }
+                                i = end;
                                 continue;
                             }
                             let rest = &input[ws_end..];
@@ -128,9 +187,11 @@ pub(crate) fn redact_basic_auth_tokens(input: &str) -> String {
                                 tok_len += ch.len_utf8();
                             }
                             if tok_len > 0 {
-                                out.push_str(&input[i..p]);
-                                out.push_str("Basic [REDACTED]");
+                                let buf = out.get_or_insert_with(|| String::with_capacity(len));
+                                buf.push_str(&input[last_copied..p]);
+                                buf.push_str("Basic [REDACTED]");
                                 i = ws_end + tok_len;
+                                last_copied = i;
                                 continue;
                             }
                         }
@@ -142,18 +203,28 @@ pub(crate) fn redact_basic_auth_tokens(input: &str) -> String {
         let Some(ch) = input[i..].chars().next() else {
             break;
         };
-        out.push(ch);
         i += ch.len_utf8();
     }
 
-    out
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&input[last_copied..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(input),
+    }
 }
 
 fn is_api_key_body_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
 }
 
-fn redact_provider_api_keys(input: &str) -> String {
+fn redact_provider_api_keys_cow(input: &str) -> Cow<'_, str> {
+    if input.len() < 11
+        || !(input.contains("sk-") || input.contains("AIza") || input.contains("gh"))
+    {
+        return Cow::Borrowed(input);
+    }
     const PREFIXES: &[(&str, usize)] = &[
         ("sk-ant-", 8),
         ("sk-", 8),
@@ -165,7 +236,8 @@ fn redact_provider_api_keys(input: &str) -> String {
         ("ghr_", 16),
     ];
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
         let prev_boundary = i == 0 || !is_api_key_body_byte(bytes[i - 1]);
@@ -185,22 +257,35 @@ fn redact_provider_api_keys(input: &str) -> String {
             }
         }
         if let Some(end) = matched_end {
-            out.push_str("[REDACTED]");
+            let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
+            buf.push_str(&input[last_copied..i]);
+            buf.push_str("[REDACTED]");
             i = end;
+            last_copied = end;
         } else {
             let ch = input[i..].chars().next().unwrap();
-            out.push(ch);
             i += ch.len_utf8();
         }
     }
-    out
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&input[last_copied..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(input),
+    }
 }
 
-fn redact_embedded_url_userinfo(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(pos) = rest.find("://") {
-        let after_scheme = &rest[pos + 3..];
+fn redact_embedded_url_userinfo_cow(input: &str) -> Cow<'_, str> {
+    if !input.contains("://") || !input.contains('@') {
+        return Cow::Borrowed(input);
+    }
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
+    let mut scan_pos = 0usize;
+    while let Some(rel_pos) = input[scan_pos..].find("://") {
+        let scheme_end = scan_pos + rel_pos + 3;
+        let after_scheme = &input[scheme_end..];
         let end = after_scheme
             .find(|c: char| {
                 c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')' | ']')
@@ -208,26 +293,55 @@ fn redact_embedded_url_userinfo(input: &str) -> String {
             .unwrap_or(after_scheme.len());
         let authority = &after_scheme[..end];
         if let Some(at_pos) = authority.rfind('@') {
-            out.push_str(&rest[..pos + 3]);
-            out.push_str("***@");
-            out.push_str(&authority[at_pos + 1..]);
-            rest = &after_scheme[end..];
-        } else {
-            out.push_str(&rest[..pos + 3 + end]);
-            rest = &after_scheme[end..];
+            let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
+            buf.push_str(&input[last_copied..scheme_end]);
+            buf.push_str("***@");
+            buf.push_str(&authority[at_pos + 1..]);
+            last_copied = scheme_end + end;
         }
+        scan_pos = scheme_end + end;
     }
-    out.push_str(rest);
-    out
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&input[last_copied..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(input),
+    }
+}
+
+/// Zero-alloc fast-path sensitive text redaction across Bearer, Basic auth, provider API keys,
+/// and embedded URL userinfo credentials.
+pub(crate) fn redact_sensitive_text_cow(input: &str) -> Cow<'_, str> {
+    let mut current = redact_bearer_tokens_cow(input);
+    let next = match redact_basic_auth_tokens_cow(current.as_ref()) {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(o) => Some(o),
+    };
+    if let Some(o) = next {
+        current = Cow::Owned(o);
+    }
+    let next = match redact_provider_api_keys_cow(current.as_ref()) {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(o) => Some(o),
+    };
+    if let Some(o) = next {
+        current = Cow::Owned(o);
+    }
+    let next = match redact_embedded_url_userinfo_cow(current.as_ref()) {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(o) => Some(o),
+    };
+    if let Some(o) = next {
+        current = Cow::Owned(o);
+    }
+    current
 }
 
 /// Redact sensitive credential patterns (`Bearer <token>`, `Authorization: Basic <token>`,
 /// provider API key prefixes, and embedded URL userinfo credentials).
 pub(crate) fn redact_sensitive_text(input: &str) -> String {
-    let bearer_redacted = redact_bearer_tokens(input);
-    let basic_redacted = redact_basic_auth_tokens(&bearer_redacted);
-    let key_redacted = redact_provider_api_keys(&basic_redacted);
-    redact_embedded_url_userinfo(&key_redacted)
+    redact_sensitive_text_cow(input).into_owned()
 }
 
 /// UTF-8 char-safe truncation guaranteed to return `<= max_chars` Unicode scalar values.
@@ -544,7 +658,10 @@ pub(crate) fn sanitize_rpc_payload(value: Value) -> Value {
             Value::Object(out)
         }
         Value::Array(arr) => Value::Array(arr.into_iter().map(sanitize_rpc_payload).collect()),
-        Value::String(s) => Value::String(redact_sensitive_text(&s)),
+        Value::String(s) => match redact_sensitive_text_cow(&s) {
+            Cow::Borrowed(_) => Value::String(s),
+            Cow::Owned(redacted) => Value::String(redacted),
+        },
         other => other,
     }
 }
