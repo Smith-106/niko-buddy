@@ -8,7 +8,7 @@ import { useState, useCallback, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { Check, X, FileText, AlertCircle, Pencil, ChevronDown, ChevronRight, Loader2, RotateCcw, Undo2 } from "lucide-react"
 import type { FileEditAction, FileEditResult } from "@/lib/novel/tools"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 interface FileEditPreviewProps {
   edits: FileEditAction[]
@@ -457,7 +457,8 @@ export function FileEditPreview({ edits, onApply, onDismiss, onUndo, applied }: 
         next[index] = { ...next[index], undoing: false, undone: ok ? true : next[index]?.undone }
         return next
       })
-    } catch {
+    } catch (err) {
+      logger.warn("file-edit-preview", "undo failed", { error: toErrorMessage(err) })
       setItemStates((prev) => {
         const next = [...prev]
         next[index] = { ...next[index], undoing: false }

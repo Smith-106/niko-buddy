@@ -37,7 +37,7 @@ export function ReportPage({
       <div className="flex w-full min-w-0 flex-col gap-4 px-6 py-5">
         <header className="flex items-start justify-between gap-4 border-b border-border pb-3">
           <div className="min-w-0 space-y-1">
-            <h2 className="text-lg font-semibold tracking-tight text-foreground">{title}</h2>
+            <h1 className="text-lg font-semibold tracking-tight text-foreground">{title}</h1>
             {description ? (
               <div className="text-sm leading-6 text-muted-foreground">{description}</div>
             ) : null}
@@ -64,7 +64,7 @@ export function ReportSection({
   return (
     <section data-testid={testId} className={cn("rounded-md border border-border bg-card", className)}>
       {title ? (
-        <h3 className="border-b border-border px-4 py-2 text-sm font-medium text-foreground">{title}</h3>
+        <h2 className="border-b border-border px-4 py-2 text-sm font-medium text-foreground">{title}</h2>
       ) : null}
       <div className="space-y-2 px-4 py-3 text-sm leading-6">{children}</div>
     </section>

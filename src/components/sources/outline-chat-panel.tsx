@@ -376,7 +376,6 @@ function useOutlineAutoScroll(activeMessages: OutlineChatMessage[], streamingCon
 
   useEffect(() => {
     const container = scrollRef.current
-    /* v8 ignore next */
     if (!container) return
     lastScrollTopRef.current = container.scrollTop
     const handleScroll = () => {

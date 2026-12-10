@@ -14,6 +14,7 @@ import { Pencil, Eye } from "lucide-react"
 import { formatChapterWriting } from "@/lib/chapter-formatting"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { isImeComposing } from "@/lib/keyboard-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { FrontmatterPanel } from "@/components/editor/frontmatter-panel"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import { ChapterGatingProgress } from "./wiki-gating-progress"
@@ -229,7 +230,8 @@ function insertIndentedNewlineOnEnter(params: {
       typeof document.execCommand === "function"
       && document.execCommand("insertText", false, "\n　　")
       && target.value !== before
-  } catch {
+  } catch (err) {
+    logger.warn("wiki-editor", "execCommand insertText failed", { error: toErrorMessage(err) })
     insertedByExecCommand = false
   }
   if (insertedByExecCommand) {

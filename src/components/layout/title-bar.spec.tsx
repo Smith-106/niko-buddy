@@ -133,9 +133,9 @@ describe("TitleBar", () => {
 describe("TitleBar — 主题图标与非 Tauri 守卫", () => {
   const cases: Array<{ theme: string; icon: string }> = [
     { theme: "dark", icon: "lucide-moon" },
-    { theme: "deep-blue", icon: "lucide-monitor" },
+    { theme: "deep-blue", icon: "lucide-palette" },
     { theme: "eye-care", icon: "lucide-eye" },
-    { theme: "system", icon: "lucide-arrow-left-right" },
+    { theme: "system", icon: "lucide-monitor" },
   ]
 
   for (const { theme, icon } of cases) {

@@ -7,7 +7,9 @@ import { BookOpen, ExternalLink, FileText, X } from "lucide-react"
 import { readFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { getFileName, normalizePath } from "@/lib/path-utils"
-import { useWikiStore, type FileNode } from "@/stores/wiki-store"
+import { useWikiStore } from "@/stores/wiki-store"
+import type { FileNode } from "@/types/wiki"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import { isOutlinePath } from "./preview-panel-helpers"
 
@@ -73,7 +75,8 @@ export function WorkspaceOutlineDock({ onOpenSourcesView, onClose }: WorkspaceOu
           setLoading(false)
         }
       },
-      () => {
+      (err) => {
+        logger.warn("workspace-outline-dock", "readFile failed", { error: toErrorMessage(err) })
         if (!cancelled) {
           setContent("")
           setError(t("workspace.outlineDock.loadFailed"))

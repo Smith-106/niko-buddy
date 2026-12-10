@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6529,
-  "loc": 382731
+  "edges": 6532,
+  "loc": 382738
  },
  "modules": [
   {
@@ -908,7 +908,7 @@
   {
    "p": "src/components/chat/file-edit-preview.tsx",
    "s": 16,
-   "l": 551,
+   "l": 552,
    "r": true,
    "o": false,
    "x": false,
@@ -1246,7 +1246,7 @@
   {
    "p": "src/components/editor/wiki-editor.tsx",
    "s": 16,
-   "l": 812,
+   "l": 814,
    "r": true,
    "o": false,
    "x": false,
@@ -1263,6 +1263,7 @@
     464,
     506,
     529,
+    1214,
     1248
    ],
    "e": [
@@ -2871,7 +2872,7 @@
   {
    "p": "src/components/layout/workspace-outline-dock.tsx",
    "s": 16,
-   "l": 168,
+   "l": 171,
    "r": true,
    "o": false,
    "x": false,
@@ -2882,7 +2883,9 @@
     106,
     506,
     1153,
-    1248
+    1214,
+    1248,
+    1251
    ],
    "e": [
     "lucide-react",
@@ -7572,7 +7575,7 @@
   {
    "p": "src/components/settings/sections/novel-section.tsx",
    "s": 16,
-   "l": 1036,
+   "l": 1035,
    "r": true,
    "o": false,
    "x": false,
@@ -7587,7 +7590,6 @@
     366,
     369,
     390,
-    393,
     394,
     400,
     772,
@@ -8244,7 +8246,7 @@
   {
    "p": "src/components/sources/outline-chat-panel.tsx",
    "s": 16,
-   "l": 805,
+   "l": 804,
    "r": true,
    "o": false,
    "x": false,
@@ -21148,12 +21150,14 @@
   {
    "p": "src/lib/safe-unlisten.ts",
    "s": 18,
-   "l": 17,
+   "l": 20,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
-   "i": []
+   "i": [
+    1214
+   ]
   },
   {
    "p": "src/lib/scheduled-import.ts",

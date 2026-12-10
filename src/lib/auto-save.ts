@@ -10,7 +10,7 @@ const STREAMING_CHECKPOINT_INTERVAL_MS = 10_000
 const AUTO_SAVE_TOAST_COOLDOWN_MS = 10_000
 let lastAutoSaveErrorToastAt = 0
 
-function reportAutoSaveError(err: unknown): void {
+function reportError(err: unknown): void {
   console.error("自动保存失败:", err)
   const now = Date.now()
   if (now - lastAutoSaveErrorToastAt < AUTO_SAVE_TOAST_COOLDOWN_MS) return
@@ -56,7 +56,7 @@ export async function flushAutoSave(
   try {
     await saveReviewItems(projectPath, getReviewStorePort().getState().items)
   } catch (err) {
-    reportAutoSaveError(err)
+    reportError(err)
   }
   const chatState = getChatStorePort().getState()
   const isStreaming = Object.keys(chatState.streamingContents).length > 0
@@ -72,7 +72,7 @@ export async function flushAutoSave(
       dirtyWhileStreaming = false
     }
   } catch (err) {
-    reportAutoSaveError(err)
+    reportError(err)
   }
 }
 
@@ -143,7 +143,7 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
       if (projectPath && getProjectPath() === projectPath && isTauri()) {
         const liveItems = getReviewStorePort().getState().items
         const itemsToSave = liveItems.length > 0 || state.items.length === 0 ? liveItems : state.items
-        saveReviewItems(projectPath, itemsToSave).catch((err) => reportAutoSaveError(err))
+        saveReviewItems(projectPath, itemsToSave).catch((err) => reportError(err))
       }
     }, 1000)
   }) as unknown
@@ -172,7 +172,7 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
             currentChat.conversations,
             currentChat.messages,
             currentChat.maxHistoryMessages,
-          ).catch((err) => reportAutoSaveError(err))
+          ).catch((err) => reportError(err))
         }, STREAMING_CHECKPOINT_INTERVAL_MS)
       }
       return
@@ -203,7 +203,7 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
           })
           .catch((err) => {
             dirtyWhileStreaming = true
-            reportAutoSaveError(err)
+            reportError(err)
           })
       }
     }, debounceMs)

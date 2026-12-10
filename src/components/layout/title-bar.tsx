@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useTranslation } from "react-i18next"
-import { Sun, Moon, Monitor, Eye, ArrowLeftRight, Minus, Square, X, Type, Search, Expand, Shrink, Menu } from "lucide-react"
+import { Sun, Moon, Monitor, Palette, Eye, Minus, Square, X, Type, Search, Expand, Shrink, Menu } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
 import { saveTheme } from "@/lib/project-store"
 import { applyTheme, type ThemeMode } from "@/lib/theme-utils"
@@ -15,9 +15,9 @@ function renderThemeIcon(theme: ThemeMode) {
   switch (theme) {
     case "light": return <Sun className="h-4 w-4" />
     case "dark": return <Moon className="h-4 w-4" />
-    case "deep-blue": return <Monitor className="h-4 w-4" />
+    case "deep-blue": return <Palette className="h-4 w-4" />
     case "eye-care": return <Eye className="h-4 w-4" />
-    default: return <ArrowLeftRight className="h-4 w-4" />
+    default: return <Monitor className="h-4 w-4" />
   }
 }
 
@@ -183,8 +183,8 @@ export function TitleBar({
       // "deep" 让整个子树可拖；BUTTON/A/INPUT 等可点元素会自动阻断拖拽，
       // 双击该区域由 Tauri 内置处理为最大化/还原。
       data-tauri-drag-region="deep"
-      className={`flex h-10 shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b bg-muted/40 px-2 transition-opacity duration-200 sm:gap-2 sm:px-3 ${
-        focusMode ? "opacity-65 hover:opacity-100 focus-within:opacity-100" : ""
+      className={`flex h-10 shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b px-2 transition-colors duration-200 sm:gap-2 sm:px-3 ${
+        focusMode ? "border-border/40 bg-background/85" : "bg-muted/40"
       }`}
     >
       {/* 左：窄屏导航按钮 + 应用名 + 项目名 */}
