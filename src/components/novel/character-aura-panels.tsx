@@ -206,21 +206,23 @@ export function AuraDetails({
         </div>
       </div>
 
-      <Detail label={t("novel.soul.personCategory")} value={aura.category ?? "自定义灵魂"} />
-      <Detail label={t("novel.soul.folder")} value={aura.skillFolder ?? "未关联灵魂文件夹"} />
-      {!aura.builtIn && (
-        <>
-          <Detail label={t("novel.soul.generatePrompt")} value={aura.generationPrompt ?? ""} />
-          <Detail label={t("novel.soul.aiSearch")} value={aura.webSearchEnabled ? "已开启" : "未开启"} />
-        </>
-      )}
-      <Detail label={t("novel.soul.auraNote")} value={aura.sourceNote} />
-      <Detail label={t("novel.soul.soulSummary")} value={aura.styleDescription} />
-      <Detail label={t("novel.soul.howSpeak")} value={aura.expressionDna ?? aura.styleDescription} />
-      <Detail label={t("novel.soul.howThink")} value={aura.mentalModel ?? aura.corpus} />
-      <Detail label={t("novel.soul.howDecide")} value={aura.decisionHeuristics ?? aura.behaviorRules} />
-      <Detail label={t("novel.soul.howRefuse")} value={aura.valueAntiPatterns ?? aura.notes} />
-      <Detail label={t("novel.soul.howLimit")} value={aura.honestyBoundaries ?? aura.boundaries} />
+      <div className="grid gap-x-6 gap-y-1 md:grid-cols-2">
+        <Detail label={t("novel.soul.personCategory")} value={aura.category ?? "自定义灵魂"} />
+        <Detail label={t("novel.soul.folder")} value={aura.skillFolder ?? "未关联灵魂文件夹"} />
+        {!aura.builtIn && (
+          <>
+            <Detail label={t("novel.soul.aiSearch")} value={aura.webSearchEnabled ? "已开启" : "未开启"} />
+            <Detail label={t("novel.soul.generatePrompt")} value={aura.generationPrompt ?? ""} />
+          </>
+        )}
+        <Detail label={t("novel.soul.auraNote")} value={aura.sourceNote} />
+        <Detail label={t("novel.soul.soulSummary")} value={aura.styleDescription} />
+        <Detail label={t("novel.soul.howSpeak")} value={aura.expressionDna ?? aura.styleDescription} />
+        <Detail label={t("novel.soul.howThink")} value={aura.mentalModel ?? aura.corpus} />
+        <Detail label={t("novel.soul.howDecide")} value={aura.decisionHeuristics ?? aura.behaviorRules} />
+        <Detail label={t("novel.soul.howRefuse")} value={aura.valueAntiPatterns ?? aura.notes} />
+        <Detail label={t("novel.soul.howLimit")} value={aura.honestyBoundaries ?? aura.boundaries} />
+      </div>
 
       <AuraSkillDocPreview t={t} skillLoading={skillLoading} skillError={skillError} skillDocument={skillDocument} />
       <AuraResearchFilesPreview
@@ -457,7 +459,7 @@ function AuraEditContentSections({
       <section className="rounded-md border bg-muted/10 p-4">
         <h3 className="mb-2 text-sm font-medium">{t("novel.soul.currentInfo")}</h3>
         <p className="mb-3 text-xs text-muted-foreground">{t("novel.soul.editHint")}</p>
-        <div className="grid gap-4">
+        <div className="grid gap-4 md:grid-cols-2">
           <TextField label={t("novel.soul.auraNote")} value={form.sourceNote} onChange={(value) => setField("sourceNote", value)} />
           <TextField label={t("novel.soul.soulSummary")} value={form.styleDescription} onChange={(value) => setField("styleDescription", value)} />
           <TextField label={t("novel.soul.howSpeak")} value={form.expressionDna} onChange={(value) => setField("expressionDna", value)} />
@@ -472,7 +474,7 @@ function AuraEditContentSections({
       <section className="rounded-md border bg-muted/10 p-4">
         <h3 className="mb-2 text-sm font-medium">{t("novel.soul.sourceIndex")}</h3>
         <p className="mb-3 text-xs text-muted-foreground">{t("novel.soul.sourceMaintainHint")}</p>
-        <div className="grid gap-4">
+        <div className="grid gap-4 md:grid-cols-2">
           <TextField label={t("novel.soul.webSourceUrl")} helper="一行一个网页地址" value={form.sourceUrls} onChange={(value) => setField("sourceUrls", value)} />
           <TextField label={t("novel.soul.localDocPath")} helper="一行一个本地文档路径" value={form.localDocumentPaths} onChange={(value) => setField("localDocumentPaths", value)} />
         </div>
@@ -494,8 +496,10 @@ function AuraCreateImportSection({
     <section className="rounded-md border bg-muted/10 p-4">
       <h3 className="mb-2 text-sm font-medium">{t("novel.soul.importSettings")}</h3>
       <p className="mb-3 text-xs text-muted-foreground">{t("novel.soul.importHint")}</p>
-      <div className="grid gap-4">
-        <TextField label={t("novel.soul.sourceText")} value={form.corpus} onChange={(value) => setField("corpus", value)} />
+      <div className="grid gap-4 md:grid-cols-2">
+        <div className="md:col-span-2">
+          <TextField label={t("novel.soul.sourceText")} value={form.corpus} onChange={(value) => setField("corpus", value)} />
+        </div>
         <TextField label={t("novel.soul.webSourceUrl")} helper="一行一个网页地址" value={form.sourceUrls} onChange={(value) => setField("sourceUrls", value)} />
         <TextField label={t("novel.soul.localDocPath")} helper="一行一个本地文档路径" value={form.localDocumentPaths} onChange={(value) => setField("localDocumentPaths", value)} />
       </div>

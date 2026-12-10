@@ -130,57 +130,55 @@ export function ReportPhaseCenter({
           <>
             {currentReport && currentReport.characterAnalyses.length > 0 && (
               <div className="shrink-0 border-b px-3 py-2" data-testid="sim-score-overview">
-                <div className="mb-1 text-xs font-medium">人设一致性评分</div>
-                <div className="space-y-1">
-                  {currentReport.characterAnalyses.map((ca) => (
-                    <div key={ca.characterId} className="flex items-center gap-2 text-xs">
-                      <span className="w-16 shrink-0 truncate">{ca.name}</span>
-                      <div className="h-2 min-w-0 flex-1 rounded bg-muted">
-                        <div
-                          className="h-2 rounded bg-primary"
-                          data-testid={`sim-score-bar-${ca.characterId}`}
-                          style={{ width: `${scoreBarWidth(ca.consistencyScore)}%` }}
-                        />
-                      </div>
-                      <span className="w-8 shrink-0 text-right tabular-nums">{ca.consistencyScore}</span>
-                    </div>
-                  ))}
-                </div>
-                {currentReport.branches.length > 0 && (
-                  <div className="mt-2">
-                    <div className="mb-1 text-xs font-medium">分支走向概率</div>
+                <div className={currentReport.branches.length > 0 ? "grid gap-4 md:grid-cols-2" : "max-w-3xl"}>
+                  <div>
+                    <div className="mb-1 text-xs font-medium">人设一致性评分</div>
                     <div className="space-y-1">
-                      {currentReport.branches.map((b, i) => (
-                        <div key={`${b.title.slice(0, 32)}-${i}`} className="flex items-center gap-2 text-xs">
-                          <span className="w-16 shrink-0 truncate">{b.title}</span>
+                      {currentReport.characterAnalyses.map((ca) => (
+                        <div key={ca.characterId} className="flex items-center gap-2 text-xs">
+                          <span className="w-16 shrink-0 truncate">{ca.name}</span>
                           <div className="h-2 min-w-0 flex-1 rounded bg-muted">
                             <div
                               className="h-2 rounded bg-primary"
-                              data-testid={`sim-branch-bar-${i}`}
-                              style={{ width: `${branchProbabilityWidth(b.probability)}%` }}
+                              data-testid={`sim-score-bar-${ca.characterId}`}
+                              style={{ width: `${scoreBarWidth(ca.consistencyScore)}%` }}
                             />
                           </div>
-                          <span className="w-8 shrink-0 text-right tabular-nums">{b.probability}</span>
+                          <span className="w-8 shrink-0 text-right tabular-nums">{ca.consistencyScore}</span>
                         </div>
                       ))}
                     </div>
                   </div>
-                )}
+                  {currentReport.branches.length > 0 && (
+                    <div>
+                      <div className="mb-1 text-xs font-medium">分支走向概率</div>
+                      <div className="space-y-1">
+                        {currentReport.branches.map((b, i) => (
+                          <div key={`${b.title.slice(0, 32)}-${i}`} className="flex items-center gap-2 text-xs">
+                            <span className="w-16 shrink-0 truncate">{b.title}</span>
+                            <div className="h-2 min-w-0 flex-1 rounded bg-muted">
+                              <div
+                                className="h-2 rounded bg-primary"
+                                data-testid={`sim-branch-bar-${i}`}
+                                style={{ width: `${branchProbabilityWidth(b.probability)}%` }}
+                              />
+                            </div>
+                            <span className="w-8 shrink-0 text-right tabular-nums">{b.probability}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
             <div className="min-h-0 flex-1 overflow-hidden">
-            <SimulationReportView
-            onResimulate={onResimulate}
-            onGenerateDraft={(branch) =>
-              void onGenerateDraft(branch)
-            }
-            onInterviewAgent={(id, name) =>
-              onInterviewAgent(id, name)
-            }
-            onViewDraft={onViewDraft}
-            hasDraft={hasDraft}
-            onViewInterviewHistory={onViewInterviewHistory}
-            />
+              <SimulationReportView
+                onResimulate={onResimulate}
+                onGenerateDraft={(branch) => void onGenerateDraft(branch)}
+                onInterviewAgent={(id, name) => onInterviewAgent(id, name)}
+                onViewDraft={onViewDraft} hasDraft={hasDraft} onViewInterviewHistory={onViewInterviewHistory}
+              />
             </div>
           </>
         ) : tab === "timeline" ? (

@@ -60,13 +60,13 @@ export function DirectorPanel({ state, gap, busy = false, progress, onAdvance, o
   const summaries = summarizeStageArtifacts(progress?.artifacts)
 
   return (
-    <div className="flex flex-col gap-3 rounded-lg border p-4" data-testid="director-panel">
-      <div className="flex items-center justify-between">
+    <div className="editorial-paper-sheet flex flex-col gap-3.5 p-4" data-testid="director-panel">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">{t("directorPanel.title")}</h3>
         <span className="text-xs text-muted-foreground">{t("directorPanel.subtitle")}</span>
       </div>
 
-      <ol className="flex flex-col gap-2" data-testid="director-phases">
+      <ol className="flex flex-wrap gap-2" data-testid="director-phases">
         {DIRECTOR_PHASES.map((phase) => {
           const status = state.statuses[phase]
           const isCurrent = phase === state.currentPhase
@@ -76,25 +76,31 @@ export function DirectorPanel({ state, gap, busy = false, progress, onAdvance, o
               data-testid={`director-phase-${phase}`}
               data-status={status}
               className={cn(
-                "flex items-center gap-2 rounded-md px-2 py-1.5 text-sm",
-                isCurrent && "bg-muted",
+                "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium",
+                isCurrent
+                  ? "border-primary/45 bg-primary/10 text-foreground"
+                  : status === "done"
+                    ? "border-success/35 bg-success/10 text-foreground"
+                    : status === "failed"
+                      ? "border-destructive/40 bg-destructive/10 text-destructive"
+                      : "border-border/80 bg-background/60 text-muted-foreground",
               )}
             >
               {status === "done" ? (
-                <CircleCheck className="h-4 w-4 text-success" data-testid={`phase-icon-${phase}`} />
+                <CircleCheck className="h-3.5 w-3.5 shrink-0 text-success" data-testid={`phase-icon-${phase}`} />
               ) : status === "failed" ? (
-                <CircleX className="h-4 w-4 text-destructive" data-testid={`phase-icon-${phase}`} />
+                <CircleX className="h-3.5 w-3.5 shrink-0 text-destructive" data-testid={`phase-icon-${phase}`} />
               ) : status === "running" ? (
                 <Loader2
-                  className="h-4 w-4 animate-spin text-primary"
+                  className="h-3.5 w-3.5 shrink-0 animate-spin text-primary"
                   data-testid={`phase-icon-${phase}`}
                 />
               ) : (
-                <Circle className="h-4 w-4 text-muted-foreground" data-testid={`phase-icon-${phase}`} />
+                <Circle className="h-3.5 w-3.5 shrink-0 text-muted-foreground" data-testid={`phase-icon-${phase}`} />
               )}
               <span>{t(PHASE_LABEL_KEYS[phase])}</span>
               {state.retryCount[phase] ? (
-                <span className="ml-auto text-xs text-muted-foreground">
+                <span className="rounded-full bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
                   {t("directorPanel.retryCount", { count: state.retryCount[phase] })}
                 </span>
               ) : null}
@@ -103,11 +109,13 @@ export function DirectorPanel({ state, gap, busy = false, progress, onAdvance, o
         })}
       </ol>
 
-      {(
+      <div className="flex flex-wrap items-center gap-2">
         <div
           className={cn(
-            "flex items-center gap-2 rounded-md px-2 py-1.5 text-xs",
-            progressStatus === "failed" ? "bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground",
+            "inline-flex w-fit items-center gap-1.5 rounded-full border px-3 py-1 text-xs",
+            progressStatus === "failed"
+              ? "border-destructive/40 bg-destructive/10 text-destructive"
+              : "border-border/80 bg-secondary/70 text-muted-foreground",
           )}
           data-testid="director-phase-status"
           data-status={progressStatus}
@@ -117,7 +125,17 @@ export function DirectorPanel({ state, gap, busy = false, progress, onAdvance, o
           ) : null}
           <span>{busy ? t("directorPanel.statusGenerating", { phase: t(PHASE_LABEL_KEYS[state.currentPhase]) }) : t(PROGRESS_LABEL_KEYS[progressStatus], { phase: t(PHASE_LABEL_KEYS[state.currentPhase]) })}</span>
         </div>
-      )}
+
+        {allDone ? (
+          <div
+            className="inline-flex w-fit items-center gap-1.5 rounded-full border border-success/40 bg-success/10 px-3 py-1 text-xs font-medium text-success-foreground"
+            data-testid="director-completed"
+          >
+            <PartyPopper className="h-3.5 w-3.5 text-success" />
+            <span>{t("directorPanel.completed")}</span>
+          </div>
+        ) : null}
+      </div>
 
       {progress?.error ? (
         <p className="text-xs text-destructive" data-testid="director-last-error">
@@ -132,15 +150,17 @@ export function DirectorPanel({ state, gap, busy = false, progress, onAdvance, o
             {t("directorPanel.artifactsEmpty")}
           </span>
         ) : (
-          summaries.map((summary) => (
-            <span
-              key={summary.stage}
-              className="text-xs text-muted-foreground"
-              data-testid={`director-artifact-${summary.stage}`}
-            >
-              {t(summary.key, summary.params)}
-            </span>
-          ))
+          <div className="flex flex-wrap gap-1.5">
+            {summaries.map((summary) => (
+              <span
+                key={summary.stage}
+                className="rounded-md border border-border/75 bg-background/60 px-2 py-0.5 text-xs text-muted-foreground"
+                data-testid={`director-artifact-${summary.stage}`}
+              >
+                {t(summary.key, summary.params)}
+              </span>
+            ))}
+          </div>
         )}
         {(progress?.drafts ?? []).map((draft) => (
           <span key={draft.id} className="text-xs text-primary" data-testid="director-draft-receipt">
@@ -155,16 +175,8 @@ export function DirectorPanel({ state, gap, busy = false, progress, onAdvance, o
         </p>
       ) : null}
 
-      {allDone ? (
-        <div
-          className="flex items-center gap-2 rounded-md bg-success/10 px-3 py-2 text-sm"
-          data-testid="director-completed"
-        >
-          <PartyPopper className="h-4 w-4 text-success" />
-          <span>{t("directorPanel.completed")}</span>
-        </div>
-      ) : (
-        <div className="flex gap-2">
+      {!allDone ? (
+        <div className="flex flex-wrap gap-2">
           {currentFailed ? (
             <Button size="sm" variant="outline" onClick={onRetry} disabled={busy} data-testid="director-retry">
               <RotateCcw className="mr-1 h-3.5 w-3.5" />
@@ -186,7 +198,7 @@ export function DirectorPanel({ state, gap, busy = false, progress, onAdvance, o
             </Button>
           ) : null}
         </div>
-      )}
+      ) : null}
     </div>
   )
 }

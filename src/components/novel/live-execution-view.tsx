@@ -87,9 +87,9 @@ function LiveExecutionBody({
       </ReportSection>
       {running.length > 0 ? (
         <ReportSection testId="live-running" title="运行中活动">
-          <ul className="space-y-1">
+          <ul className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
             {running.map((item) => (
-              <li key={item.id} data-testid="live-running-item" className="text-sm">
+              <li key={item.id} data-testid="live-running-item" className="rounded border border-border/60 bg-muted/20 px-2.5 py-1.5 text-sm">
                 <span className="font-medium">{item.title}</span>
                 <span className="text-muted-foreground">（{item.type}）</span>
                 {item.detail ? <span className="text-muted-foreground">：{item.detail}</span> : null}
@@ -100,9 +100,9 @@ function LiveExecutionBody({
       ) : null}
       {recentEvents.length > 0 ? (
         <ReportSection testId="live-events" title="最近事件">
-          <ul className="space-y-1">
+          <ul className="grid grid-cols-1 gap-1.5 md:grid-cols-2 xl:grid-cols-3">
             {recentEvents.map((event) => (
-              <li key={event.eventId} data-testid="live-event-item" className="text-sm">
+              <li key={event.eventId} data-testid="live-event-item" className="rounded border border-border/60 bg-muted/20 px-2.5 py-1.5 text-sm">
                 <span className="font-medium">{event.kind}</span>
                 <span className="text-muted-foreground"> / {event.actor} / {event.ts}</span>
               </li>
@@ -112,9 +112,9 @@ function LiveExecutionBody({
       ) : null}
       {loadedEntries.length > 0 ? (
         <ReportSection testId="live-trace" title="轨迹">
-          <ul className="space-y-1">
+          <ul className="grid grid-cols-1 gap-1.5 md:grid-cols-2 xl:grid-cols-3">
             {loadedEntries.map((entry) => (
-              <li key={entry.callId} data-testid="live-trace-item" className="text-sm">
+              <li key={entry.callId} data-testid="live-trace-item" className="rounded border border-border/60 bg-muted/20 px-2.5 py-1.5 text-sm">
                 <span className="font-medium">{entry.name}</span>
                 <span className="text-muted-foreground">
                   {" "}/ {entry.status}

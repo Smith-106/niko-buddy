@@ -79,7 +79,7 @@ export function MainControlSettingsBlock() {
       <h3 className="mb-1 text-xs font-semibold">{t("mainControl.settingsTitle")}</h3>
       <p className="mb-2 text-xs text-muted-foreground">{t("mainControl.settingsHint")}</p>
 
-      <div className="flex flex-col gap-2">
+      <div className="grid gap-3 md:grid-cols-2">
         {/* 目标字数 */}
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-medium">{t("mainControl.settingsChapterTargetChars")}</span>
@@ -130,27 +130,28 @@ export function MainControlSettingsBlock() {
         </div>
 
         {/* 工作流强度（全局单键，D1=A） */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium">{t("mainControl.settingsAiWorkflowMode")}</span>
-          <div role="group" className="flex flex-wrap gap-1.5">
-            {WORKFLOW_MODES.map(({ mode, labelKey }) => (
-              <button
-                key={mode}
-                type="button"
-                data-testid={`main-control-ai-workflow-mode-${mode}`}
-                aria-pressed={view.aiWorkflowMode === mode}
-                onClick={() => void writeAiWorkflowMode(mode)}
-                className={choiceClass(view.aiWorkflowMode === mode)}
-              >
-                {t(labelKey)}
-              </button>
-            ))}
+        <div className="flex flex-col gap-1 md:col-span-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium">{t("mainControl.settingsAiWorkflowMode")}</span>
+            <div role="group" className="flex flex-wrap gap-1.5">
+              {WORKFLOW_MODES.map(({ mode, labelKey }) => (
+                <button
+                  key={mode}
+                  type="button"
+                  data-testid={`main-control-ai-workflow-mode-${mode}`}
+                  aria-pressed={view.aiWorkflowMode === mode}
+                  onClick={() => void writeAiWorkflowMode(mode)}
+                  className={choiceClass(view.aiWorkflowMode === mode)}
+                >
+                  {t(labelKey)}
+                </button>
+              ))}
+            </div>
           </div>
+          <p className="text-xs text-muted-foreground">{t("mainControl.settingsAiWorkflowModeHint")}</p>
+          {/* D2=C（TASK-009 已落地）：writingModel 字段已删除，仅保留只读说明，无可编辑控件 */}
+          <p className="text-xs text-muted-foreground">{t("mainControl.settingsWritingModelRemoved")}</p>
         </div>
-        <p className="text-xs text-muted-foreground">{t("mainControl.settingsAiWorkflowModeHint")}</p>
-
-        {/* D2=C（TASK-009 已落地）：writingModel 字段已删除，仅保留只读说明，无可编辑控件 */}
-        <p className="text-xs text-muted-foreground">{t("mainControl.settingsWritingModelRemoved")}</p>
       </div>
     </div>
   )
@@ -188,26 +189,28 @@ function MainControlPreWriteAndToggles({
         <p className="text-xs text-muted-foreground">{t("mainControl.settingsPreWriteGateModeHint")}</p>
       </div>
 
-      <label className="flex items-center gap-2 text-xs">
-        <input
-          type="checkbox"
-          data-testid="main-control-settings-scene-breakdown"
-          checked={view.sceneBreakdownEnabled}
-          onChange={(e) => void writeNovelConfig({ sceneBreakdownEnabled: e.target.checked })}
-          className="h-4 w-4"
-        />
-        <span>{t("mainControl.settingsSceneBreakdown")}</span>
-      </label>
-      <label className="flex items-center gap-2 text-xs">
-        <input
-          type="checkbox"
-          data-testid="main-control-settings-literary-polish"
-          checked={view.literaryPolishAfterGate}
-          onChange={(e) => void writeNovelConfig({ literaryPolishAfterGate: e.target.checked })}
-          className="h-4 w-4"
-        />
-        <span>{t("mainControl.settingsLiteraryPolish")}</span>
-      </label>
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 md:col-span-2">
+        <label className="flex items-center gap-2 text-xs">
+          <input
+            type="checkbox"
+            data-testid="main-control-settings-scene-breakdown"
+            checked={view.sceneBreakdownEnabled}
+            onChange={(e) => void writeNovelConfig({ sceneBreakdownEnabled: e.target.checked })}
+            className="h-4 w-4"
+          />
+          <span>{t("mainControl.settingsSceneBreakdown")}</span>
+        </label>
+        <label className="flex items-center gap-2 text-xs">
+          <input
+            type="checkbox"
+            data-testid="main-control-settings-literary-polish"
+            checked={view.literaryPolishAfterGate}
+            onChange={(e) => void writeNovelConfig({ literaryPolishAfterGate: e.target.checked })}
+            className="h-4 w-4"
+          />
+          <span>{t("mainControl.settingsLiteraryPolish")}</span>
+        </label>
+      </div>
     </>
   )
 }

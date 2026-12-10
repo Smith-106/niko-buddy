@@ -87,9 +87,9 @@ export function CanonRevisionDiffView({ diff, revA, revB }: CanonRevisionDiffVie
           <h3 className="mb-1 text-xs font-semibold text-muted-foreground">
             {t("canon.revisionDiff.superseded")} ({diff.superseded.length})
           </h3>
-          <ul className="divide-y rounded-md border bg-muted/20 text-sm">
+          <ul className="grid grid-cols-1 gap-2 md:grid-cols-2 text-sm">
             {diff.superseded.map((pair) => (
-              <li key={`${pair.before.id}:${pair.after.id}`} data-testid="diff-superseded-item">
+              <li key={`${pair.before.id}:${pair.after.id}`} data-testid="diff-superseded-item" className="rounded-md border bg-muted/20">
                 <FactLine fact={pair.before} />
                 <div className="border-t px-3 py-1 text-xs text-muted-foreground">
                   {t("canon.revisionDiff.pairArrow", {
@@ -109,9 +109,9 @@ export function CanonRevisionDiffView({ diff, revA, revB }: CanonRevisionDiffVie
           <h3 className="mb-1 text-xs font-semibold text-muted-foreground">
             {t("canon.revisionDiff.added")} ({diff.added.length})
           </h3>
-          <ul className="divide-y rounded-md border bg-muted/20 text-sm">
+          <ul className="grid grid-cols-1 gap-2 md:grid-cols-2 text-sm">
             {diff.added.map((fact) => (
-              <li key={fact.id} data-testid="diff-added-item">
+              <li key={fact.id} data-testid="diff-added-item" className="rounded-md border bg-muted/20">
                 <FactLine fact={fact} />
               </li>
             ))}
@@ -124,9 +124,9 @@ export function CanonRevisionDiffView({ diff, revA, revB }: CanonRevisionDiffVie
           <h3 className="mb-1 text-xs font-semibold text-muted-foreground">
             {t("canon.revisionDiff.invalidated")} ({diff.invalidated.length})
           </h3>
-          <ul className="divide-y rounded-md border bg-muted/20 text-sm">
+          <ul className="grid grid-cols-1 gap-2 md:grid-cols-2 text-sm">
             {diff.invalidated.map((fact) => (
-              <li key={fact.id} data-testid="diff-invalidated-item">
+              <li key={fact.id} data-testid="diff-invalidated-item" className="rounded-md border bg-muted/20">
                 <FactLine fact={fact} />
               </li>
             ))}
@@ -139,9 +139,9 @@ export function CanonRevisionDiffView({ diff, revA, revB }: CanonRevisionDiffVie
           <h3 className="mb-1 text-xs font-semibold text-muted-foreground">
             {t("canon.revisionDiff.removed")} ({diff.removed.length})
           </h3>
-          <ul className="divide-y rounded-md border bg-muted/20 text-sm">
+          <ul className="grid grid-cols-1 gap-2 md:grid-cols-2 text-sm">
             {diff.removed.map((fact) => (
-              <li key={fact.id} data-testid="diff-removed-item">
+              <li key={fact.id} data-testid="diff-removed-item" className="rounded-md border bg-muted/20">
                 <FactLine fact={fact} />
               </li>
             ))}

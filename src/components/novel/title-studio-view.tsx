@@ -146,9 +146,9 @@ export function TitleStudioView({ projectPath }: TitleStudioViewProps) {
                         {`种子 ${seedRow.seedEntryId}：模式${seedRow.patternMatched ? "命中" : "未命中"} · 约束 ${seedRow.matchedCount}/${seedRow.totalCount}`}
                       </span>
                       {seedRow.constraintChecks.length > 0 ? (
-                        <ul className="list-disc pl-5">
+                        <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
                           {seedRow.constraintChecks.map((check) => (
-                            <li key={`${seedRow.seedEntryId}:${check.constraint}`}>
+                            <li key={`${seedRow.seedEntryId}:${check.constraint}`} className="rounded border border-border/60 bg-muted/30 px-1.5 py-0.5">
                               {`${check.hit ? "命中" : "缺失"}约束锚「${check.constraint}」`}
                             </li>
                           ))}
@@ -196,7 +196,7 @@ export function TitleStudioView({ projectPath }: TitleStudioViewProps) {
           <span className="sr-only">title_seed 库未生成或为空</span>
         </p>
       ) : null}
-      <div className="flex flex-col gap-1">
+      <div className="flex max-w-3xl flex-col gap-1">
         <label htmlFor="title-studio-input" className="text-sm font-medium text-foreground">
           候选标题（每行一个）
         </label>
@@ -224,7 +224,7 @@ export function TitleStudioView({ projectPath }: TitleStudioViewProps) {
       {!loading && hasSeeds ? (
         <ReportSection title="种子">
           <p className="text-xs text-muted-foreground">筛选依据。正常时收在这里，不挡输入。</p>
-          <ul data-testid="title-seeds" className="flex flex-col gap-2">
+          <ul data-testid="title-seeds" className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
             {seedList.map((seed) => (
               <li
                 key={seed.entryId}
@@ -252,8 +252,7 @@ export function TitleStudioView({ projectPath }: TitleStudioViewProps) {
           <p className="text-xs text-muted-foreground">
             {`共 ${report.rows.length} 个候选：通过 ${report.admitted.length} · 淘汰 ${report.rejected.length}（机械判据，可按约束逐条对账）`}
           </p>
-          {renderGroup(true)}
-          {renderGroup(false)}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">{renderGroup(true)}{renderGroup(false)}</div>
         </div>
       ) : null}
     </ReportPage>

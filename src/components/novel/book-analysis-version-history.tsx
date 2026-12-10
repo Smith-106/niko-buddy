@@ -22,6 +22,12 @@ interface VersionItem {
   path: string
 }
 
+function formatVersionDate(ts: number): string {
+  if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return "—"
+  const d = new Date(ts)
+  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleDateString()
+}
+
 export function BookAnalysisVersionHistory({ projectPath }: { projectPath: string }) {
   const { t } = useTranslation()
   const [versions, setVersions] = useState<VersionItem[]>([])
@@ -56,7 +62,12 @@ export function BookAnalysisVersionHistory({ projectPath }: { projectPath: strin
           if (!read.ok) continue
           try {
             const meta = JSON.parse(read.metaRaw) as BookAnalysisMetadata
-            books.push({ id: item.name, title: meta.title, createdAt: meta.createdAt, path: item.path })
+            books.push({
+              id: item.name,
+              title: meta.title,
+              createdAt: typeof meta.createdAt === "number" && Number.isFinite(meta.createdAt) ? meta.createdAt : 0,
+              path: item.path,
+            })
           } catch (err) {
             logger.warn("BookAnalysisVersionHistory", "parse metadata.json failed", { id: item.name, error: toErrorMessage(err) })
           }
@@ -110,7 +121,7 @@ export function BookAnalysisVersionHistory({ projectPath }: { projectPath: strin
       ) : versions.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t("bookAnalysis.versionHistory.empty")}</p>
       ) : (
-        <ul className="space-y-1">
+        <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {visible.map((v) => (
             <li key={v.id}>
               <button
@@ -120,7 +131,7 @@ export function BookAnalysisVersionHistory({ projectPath }: { projectPath: strin
               >
                 <span className="truncate font-medium">{v.title}</span>
                 <span className="shrink-0 text-xs text-muted-foreground">
-                  {new Date(v.createdAt).toLocaleDateString()}
+                  {formatVersionDate(v.createdAt)}
                 </span>
               </button>
             </li>

@@ -33,7 +33,7 @@ export function HeatmapHeaderAndStats({ totals, nowStep }: HeatmapHeaderAndStats
         </div>
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           <span className="flex items-center gap-1">
-            <span className="h-2 w-2 rounded-sm bg-accent" /> {t("heatmap.legendCurrent")}
+            <span className="h-2 w-2 rounded-sm bg-info" /> {t("heatmap.legendCurrent")}
           </span>
           <span className="flex items-center gap-1">
             <span className="h-2 w-2 rounded-sm bg-warning" /> {t("heatmap.legendExternal")}
@@ -66,9 +66,9 @@ export function HeatmapHeaderAndStats({ totals, nowStep }: HeatmapHeaderAndStats
       {nowStep ? (
         <div
           data-testid="heatmap-now"
-          className="flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/5 px-3 py-1.5 text-xs"
+          className="flex w-fit max-w-full items-center gap-2 rounded-lg border border-info/40 bg-info/10 px-3 py-1.5 text-xs"
         >
-          <span aria-hidden className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-accent" />
+          <span aria-hidden className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-info" />
           <span>
             {nowStep.mainIdx >= 0
               ? t("heatmap.nowStep", {
@@ -139,7 +139,7 @@ export function HeatmapFilterToolbar({
             className={cn(
               "h-7 rounded-md border px-2 text-xs transition-colors",
               statusFilter === chip.id
-                ? "border-accent bg-accent/15 text-foreground"
+                ? "border-primary/60 bg-primary/10 text-foreground"
                 : "border-border text-muted-foreground hover:bg-muted",
             )}
           >
@@ -191,7 +191,7 @@ export function HeatmapSessionLog({ log }: { log: readonly HeatLogEntry[] }) {
             type="button"
             data-testid="heatmap-lightup"
             onClick={() => useWikiStore.getState().setActiveView("mainControl")}
-            className="h-6 rounded-md border border-accent/50 bg-accent/10 px-2 text-xs text-foreground transition-colors hover:bg-accent/20"
+            className="h-6 rounded-md border border-info/50 bg-info/10 px-2 text-xs text-foreground transition-colors hover:bg-info/20"
           >
             {t("heatmap.lightUp")}
           </button>

@@ -240,7 +240,7 @@ export function InterviewHistoryView() {
                     size="sm"
                     onClick={() => handleDelete(viewingInterview)}
                     disabled={deleting === viewingInterview.id}
-                    className="text-destructive hover:bg-destructive hover:text-destructive dark:hover:bg-destructive/30"
+                    className="text-destructive hover:bg-destructive/15 hover:text-destructive dark:hover:bg-destructive/25"
                   >
                     <Trash2 className="mr-1 h-3.5 w-3.5" />
                     {deleting === viewingInterview.id ? t("storySimulation.deleting") : t("storySimulation.delete")}
@@ -342,7 +342,7 @@ export function InterviewHistoryView() {
                             <Button
                               variant="ghost"
                               size="sm"
-                              className="h-7 w-7 p-0 text-destructive hover:bg-destructive hover:text-destructive dark:hover:bg-destructive/30"
+                              className="h-7 w-7 p-0 text-destructive hover:bg-destructive/15 hover:text-destructive dark:hover:bg-destructive/25"
                               onClick={(e) => {
                                 e.stopPropagation()
                                 handleDelete(interview)

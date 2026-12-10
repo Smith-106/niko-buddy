@@ -162,8 +162,8 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
 
   const getCharHighlightClass = (name: string): string => {
     if (!characterDiff) return ""
-    if (characterDiff.onlyInA.has(name)) return "bg-success-success/40"
-    if (characterDiff.scoreDiff.has(name)) return "bg-warning dark:bg-warning/40"
+    if (characterDiff.onlyInA.has(name)) return "bg-success/15 dark:bg-success/25"
+    if (characterDiff.scoreDiff.has(name)) return "bg-warning/20 dark:bg-warning/30"
     return ""
   }
 
@@ -185,8 +185,8 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
 
   const getBranchHighlightClass = (title: string): string => {
     if (!branchDiff) return ""
-    if (branchDiff.onlyInA.has(title)) return "bg-success-success/40"
-    if (branchDiff.probDiff.has(title)) return "bg-warning dark:bg-warning/40"
+    if (branchDiff.onlyInA.has(title)) return "bg-success/15 dark:bg-success/25"
+    if (branchDiff.probDiff.has(title)) return "bg-warning/20 dark:bg-warning/30"
     return ""
   }
 
@@ -312,7 +312,7 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
                   <div key={char.characterId} className={cn("rounded-lg border p-3", getCharHighlightClass(char.name))}>
                     <div className="flex items-center justify-between">
                       <span className="font-medium">{char.name}</span>
-                      <span className="rounded px-1.5 py-0.5 text-xs bg-info/15 text-info dark:bg-info/20 dark:text-info">
+                      <span className="rounded bg-info/15 px-1.5 py-0.5 text-xs text-info-foreground dark:bg-info/20">
                         {t("storySimulation.consistency", { score: char.consistencyScore })}
                         {characterDiff?.scoreDiff.has(char.name) && (
                           <span className="ml-1 text-warning-foreground">
@@ -386,15 +386,15 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
                       </div>
                     )}
 
-                    <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                    <div className={branch.pros && branch.cons ? "mt-2 grid gap-2 sm:grid-cols-2" : "mt-2"}>
                       {branch.pros && (
-                        <div className="rounded-md bg-success p-2 text-sm dark:bg-success/30">
+                        <div className="rounded-md border border-success/35 bg-success/12 p-2.5 text-sm text-foreground dark:bg-success/20">
                           <span className="font-medium text-success-foreground">{t("storySimulation.pros")}</span>
                           {branch.pros}
                         </div>
                       )}
                       {branch.cons && (
-                        <div className="rounded-md bg-destructive p-2 text-sm dark:bg-destructive/30">
+                        <div className="rounded-md border border-destructive/35 bg-destructive/10 p-2.5 text-sm text-foreground dark:bg-destructive/20">
                           <span className="font-medium text-destructive">{t("storySimulation.cons")}</span>
                           {branch.cons}
                         </div>
@@ -445,7 +445,7 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
                     {recommendationDiff.segments.map((seg, i) => (
                       <span
                         key={`seg-${seg.text.slice(0, 24)}-${i}`}
-                        className={seg.isDifferent ? "rounded bg-warning px-1 dark:bg-warning/40" : ""}
+                        className={seg.isDifferent ? "rounded bg-warning/25 px-1 text-foreground dark:bg-warning/35" : ""}
                       >
                         {seg.text}。
                       </span>

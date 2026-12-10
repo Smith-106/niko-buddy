@@ -7,6 +7,7 @@ import { BookAnalysisActiveContext } from "./book-analysis-active-context"
 import { BookAnalysisBookshelfSwitcher } from "./book-analysis-bookshelf-switcher"
 import { BookAnalysisCharacterPanel } from "./book-analysis-character-panel"
 import { BookAnalysisStyleCard } from "./book-analysis-style-card"
+import { BookAnalysisVisualOverview } from "./book-analysis-visual-charts"
 import { useTranslation } from "react-i18next"
 
 const EMPTY_DISMANTLING_LIBRARY: DismantlingLibrary = {
@@ -501,6 +502,16 @@ export function BookAnalysisLibraryLayout({
   const { t } = useTranslation()
   const [bookshelfOpen, setBookshelfOpen] = useState(false)
   const selectedBook = state.books.find((book) => book.id === selectedBookId) ?? state.books[0] ?? null
+  const selectedBookTitleKey = selectedBook ? normalizeDismantlingProjectTitle(selectedBook.metadata.title) : ""
+  const activeDismantlingProject =
+    (selectedBookTitleKey
+      ? dismantlingLibrary.projects.find(
+          (item) => normalizeDismantlingProjectTitle(item.title) === selectedBookTitleKey,
+        )
+      : undefined) ??
+    dismantlingLibrary.projects.find((item) => item.id === dismantlingLibrary.selectedProjectId) ??
+    dismantlingLibrary.projects[0] ??
+    null
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-muted/20 lg:flex-row">
@@ -566,6 +577,13 @@ export function BookAnalysisLibraryLayout({
                 extracting={extractingStyle}
                 onExtractStyle={onExtractStyle}
                 onToggleStyle={onToggleStyle}
+              />
+              <BookAnalysisVisualOverview
+                characters={selectedBook.characters}
+                dismantlingChapters={activeDismantlingProject?.chapters}
+                dismantlingProjectTitle={activeDismantlingProject?.title}
+                selectedCharacterId={selectedCharacterId}
+                onSelectCharacter={onSelectCharacter}
               />
               <BookAnalysisCharacterPanel
                 book={selectedBook}

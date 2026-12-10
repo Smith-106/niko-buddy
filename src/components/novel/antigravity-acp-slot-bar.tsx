@@ -143,7 +143,7 @@ export function AntigravityAcpSlotBar({
               {pendingCount > 0 && (
                 <span
                   data-testid={`acp-slot-perm-badge-${slot}`}
-                  className="inline-flex min-w-[1.1rem] items-center justify-center rounded-full bg-warning px-1 text-[10px] font-semibold text-warning-foreground"
+                  className="inline-flex min-w-[1.1rem] items-center justify-center rounded-full border border-warning/50 bg-warning/20 px-1 text-[10px] font-semibold text-warning-foreground"
                   aria-label={t("antigravityAcp.slots.pendingPermissionsBadge", {
                     count: pendingCount,
                   })}

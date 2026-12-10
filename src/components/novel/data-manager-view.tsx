@@ -242,9 +242,9 @@ export function DataManagerView() {
       </div>
 
       {/* 确认输入：用户域需输入 id，整项目重置需输入 RESET */}
-      <div className="flex flex-wrap items-center gap-2 rounded-md border border-dashed p-3">
-        <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
-        <p className="min-w-0 flex-1 text-xs text-muted-foreground">{t("dataManager.confirmHint")}</p>
+      <div className="flex w-fit max-w-full flex-wrap items-center gap-3 rounded-md border border-dashed p-3">
+        <AlertTriangle className="h-4 w-4 shrink-0 text-warning-foreground" />
+        <p className="text-xs text-muted-foreground">{t("dataManager.confirmHint")}</p>
         <Input
           value={confirmText}
           onChange={(e) => setConfirmText(e.target.value)}
@@ -256,7 +256,7 @@ export function DataManagerView() {
       </div>
 
       {/* 数据域列表 */}
-      <div className="grid gap-3">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
         {DATA_DOMAINS.map((domain) => {
           const s = stats[domain.id]
           const busy = busyId === domain.id
@@ -293,7 +293,7 @@ export function DataManagerView() {
         {trash.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t("dataManager.trash.empty")}</p>
         ) : (
-          <div className="grid gap-2">
+          <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
             {trash.map((entry) => (
               <div key={entry.stamp} className="rounded-lg border border-dashed p-3">
                 <div className="flex items-center justify-between">

@@ -230,13 +230,13 @@ export function MainControlGateRerunBlock({ projectPath, ledger, deps }: MainCon
           <p className="flex items-center gap-1 text-xs font-medium" data-testid="main-control-gate-rerun-result-label">
             {t("mainControl.draftGateRerunCurrent")}
           </p>
-          <ul className="flex flex-col gap-0.5">
+          <ul className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {result.rows.map((row) => {
               const hasDetails =
                 (row.findingDetails?.length ?? 0) > 0 || (row.repairSuggestions?.length ?? 0) > 0
               const isExpanded = Boolean(expandedGates[row.key])
               return (
-                <li key={row.key} className="text-xs" data-testid={`main-control-gate-row-${row.key}`}>
+                <li key={row.key} className="rounded border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs" data-testid={`main-control-gate-row-${row.key}`}>
                   <div className="flex flex-wrap items-center gap-1">
                     <span className="font-medium">{t(GATE_LABEL_KEYS[row.key])}</span>
                     <span className={row.status === "pass" ? "text-success" : row.status === "fail" ? "text-destructive" : "text-muted-foreground"}>
@@ -336,11 +336,11 @@ export function MainControlGateRerunBlock({ projectPath, ledger, deps }: MainCon
               </span>
             ) : null}
           </p>
-          <ul className="flex flex-col gap-0.5">
+          <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
             {history.rows.map((row) => (
               <li
                 key={row.gate}
-                className="text-xs"
+                className="rounded border border-border/50 bg-muted/20 px-2 py-1 text-xs"
                 data-testid={`main-control-gate-history-row-${row.gate}`}
               >
                 <span className="mr-1 font-medium">{t(GATE_LABEL_KEYS[row.gate])}</span>

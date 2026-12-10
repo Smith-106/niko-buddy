@@ -231,7 +231,7 @@ function ExemplarFormCard({
   onSaveExemplar: () => void
 }) {
   return (
-    <div data-testid="exemplar-form" className="mb-4 space-y-3 rounded-lg border p-4">
+    <div data-testid="exemplar-form" className="mb-4 max-w-3xl space-y-3 rounded-lg border p-4">
       <div className="text-sm font-semibold">
         {exemplarForm.editingId ? t("novel.styleEngine.editExemplarTitle") : t("novel.styleEngine.createExemplarTitle")}
       </div>
@@ -308,7 +308,7 @@ export function StyleEngineExemplarsPanel({
           {t("novel.styleEngine.emptyExemplars")}
         </div>
       ) : (
-        <ul data-testid="exemplar-list" className="space-y-2">
+        <ul data-testid="exemplar-list" className="grid grid-cols-1 gap-2.5 xl:grid-cols-2">
           {exemplars.map((ex) => (
             <li key={ex.exemplarId} data-testid="exemplar-item" className="rounded-md border bg-muted/10 p-3 text-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">

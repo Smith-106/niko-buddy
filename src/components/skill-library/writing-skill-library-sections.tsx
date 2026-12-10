@@ -120,7 +120,7 @@ function WritingSkillEditorHeader({
           <h2 className="text-xl font-semibold">{selectedSkill.name}</h2>
         </div>
         {isLinkedSkill ? (
-          <span className="rounded bg-info/15 px-2 py-0.5 text-xs text-info">{labels.linkedBadge}</span>
+          <span className="rounded bg-info/15 px-2 py-0.5 text-xs text-info-foreground">{labels.linkedBadge}</span>
         ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-3">
@@ -209,7 +209,7 @@ function WritingSkillRuleBodyField({
             {labels.reloadLinkedBtn}
           </button>
         </div>
-        <div className="rounded-md border bg-info px-3 py-2 text-xs text-info">
+        <div className="rounded-md border border-info/40 bg-info/12 px-3 py-2 text-xs text-info-foreground">
           {labels.linkedRealtimeNotice}
         </div>
         <textarea
@@ -280,41 +280,43 @@ function WritingSkillMetaFields({
   const { draftName, draftDescription, draftContent, draftKind, draftStages, draftModes, draftPriority, draftTags, draftCategoryId, updateDraftDirty } = draft
   return (
     <>
-      <label className="grid gap-1.5 text-sm">
-        <span className="font-medium">{t("skillLibrary.skillNameLabel")}</span>
-        <input
-          data-testid="writing-skill-name-input"
-          value={draftName}
-          onChange={(event) => { const next = event.target.value; draft.setDraftName(next); updateDraftDirty(next) }}
-          className="rounded-md border bg-background px-3 py-2 outline-none focus:ring-2 focus:ring-ring"
-        />
-      </label>
+      <div className="grid max-w-4xl gap-3 md:grid-cols-2">
+        <label className="grid gap-1.5 text-sm">
+          <span className="font-medium">{t("skillLibrary.skillNameLabel")}</span>
+          <input
+            data-testid="writing-skill-name-input"
+            value={draftName}
+            onChange={(event) => { const next = event.target.value; draft.setDraftName(next); updateDraftDirty(next) }}
+            className="rounded-md border bg-background px-3 py-2 outline-none focus:ring-2 focus:ring-ring"
+          />
+        </label>
 
-      <label className="grid gap-1.5 text-sm">
-        <span className="font-medium">{t("skillLibrary.description")}</span>
-        <input
-          data-testid="writing-skill-description-input"
-          value={draftDescription}
-          onChange={(event) => { const next = event.target.value; draft.setDraftDescription(next); updateDraftDirty(draftName, next) }}
-          className="rounded-md border bg-background px-3 py-2 outline-none focus:ring-2 focus:ring-ring"
-        />
-      </label>
+        <label className="grid gap-1.5 text-sm">
+          <span className="font-medium">{categoryLabel}</span>
+          <select
+            value={draftCategoryId}
+            onChange={(event) => {
+              const next = event.target.value
+              draft.setDraftCategoryId(next)
+              updateDraftDirty(draftName, draftDescription, draftContent, draftKind, draftStages, draftModes, draftPriority, draftTags, next)
+            }}
+            className="rounded-md border bg-background px-3 py-2 outline-none focus:ring-2 focus:ring-ring"
+          >
+            <option value="">{t("skillLibrary.uncategorized")}</option>
+            {config?.categories.map((cat) => <option key={cat.id} value={cat.id}>{cat.name}</option>)}
+          </select>
+        </label>
 
-      <label className="grid gap-1.5 text-sm">
-        <span className="font-medium">{categoryLabel}</span>
-        <select
-          value={draftCategoryId}
-          onChange={(event) => {
-            const next = event.target.value
-            draft.setDraftCategoryId(next)
-            updateDraftDirty(draftName, draftDescription, draftContent, draftKind, draftStages, draftModes, draftPriority, draftTags, next)
-          }}
-          className="rounded-md border bg-background px-3 py-2 outline-none focus:ring-2 focus:ring-ring"
-        >
-          <option value="">{t("skillLibrary.uncategorized")}</option>
-          {config?.categories.map((cat) => <option key={cat.id} value={cat.id}>{cat.name}</option>)}
-        </select>
-      </label>
+        <label className="grid gap-1.5 text-sm md:col-span-2">
+          <span className="font-medium">{t("skillLibrary.description")}</span>
+          <input
+            data-testid="writing-skill-description-input"
+            value={draftDescription}
+            onChange={(event) => { const next = event.target.value; draft.setDraftDescription(next); updateDraftDirty(draftName, next) }}
+            className="rounded-md border bg-background px-3 py-2 outline-none focus:ring-2 focus:ring-ring"
+          />
+        </label>
+      </div>
 
       <SkillClassificationFields
         draftKind={draftKind}

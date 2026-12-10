@@ -74,12 +74,14 @@ export function BookAnalysisStyleCard({ book, extracting, onExtractStyle, onTogg
           {expanded && (
             <div id={panelId} role="region" aria-label={t("bookAnalysis.workStyle")} className="mt-3 space-y-4">
               {/* 剩余维度 */}
-              {STYLE_DIMENSIONS.slice(4).map((d) => (
-                <div key={d.key} className="rounded-md bg-muted/40 p-3 text-xs">
-                  <div className="font-medium">{d.label}</div>
-                  <div className="mt-1 text-muted-foreground leading-5">{(profile[d.key] as string) || "\u2014"}</div>
-                </div>
-              ))}
+              <div className="grid gap-2 sm:grid-cols-2">
+                {STYLE_DIMENSIONS.slice(4).map((d) => (
+                  <div key={d.key} className="rounded-md bg-muted/40 p-3 text-xs">
+                    <div className="font-medium">{d.label}</div>
+                    <div className="mt-1 text-muted-foreground leading-5">{(profile[d.key] as string) || "\u2014"}</div>
+                  </div>
+                ))}
+              </div>
               {/* 风格宪法 */}
               {profile.constitution && (
                 <div className="rounded-md bg-muted/40 p-3 text-xs">

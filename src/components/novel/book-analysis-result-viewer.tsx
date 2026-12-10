@@ -19,6 +19,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { bindCharacterAura, listBindableNovelCharacters, importBookAnalysisSkillsAsAuras, extractSingleCharacter, analyzeWritingStyle, STYLE_DIMENSIONS, upsertWritingStylePreset, setEnabledWritingStyle, getEnabledWritingStyle, resolveModelConfig, loadDepthPreference } from "@/lib/novel"
 import type { ImportedBookAnalysisAura, BookAnalysisResult, BookAnalysisMetadata, ExtractedCharacter, CharacterSkill, BookStyleProfile } from "@/lib/novel/character"
 import { SimpleProfileCard } from "./book-analysis-simple-profile-card"
+import { BookAnalysisVisualOverview } from "./book-analysis-visual-charts"
 import { joinPath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
 import { refreshProjectState } from "@/lib/project-refresh"
@@ -763,6 +764,45 @@ function CharacterDetailPanel(props: {
   )
 }
 
+function BookAnalysisErrorDialog({
+  t,
+  error,
+  onClose,
+}: {
+  t: TFunction
+  error: string
+  onClose: () => void
+}) {
+  return (
+    <DialogRoot open onOpenChange={(open) => { if (!open) onClose() }}>
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+        <DialogContent
+          asChild
+          aria-modal={true}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault()
+            ;(event.currentTarget as HTMLElement | null)?.focus()
+          }}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="book-analysis-error-title"
+            tabIndex={-1}
+            className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-lg bg-background p-6 outline-none elevation-3"
+          >
+            <h2 id="book-analysis-error-title" className="mb-2 text-center text-sm font-semibold text-foreground">
+              {t("bookAnalysis.resultLoadFailed")}
+            </h2>
+            <div className="min-h-0 flex-1 overflow-y-auto text-center text-sm text-destructive">{error}</div>
+            <Button onClick={onClose} className="mt-4 w-full shrink-0">{t("common.close")}</Button>
+          </div>
+        </DialogContent>
+      </div>
+    </DialogRoot>
+  )
+}
+
 export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookAnalysisResultViewerProps) {
   const { t } = useTranslation()
   const [error, setError] = useState<string>("")
@@ -797,34 +837,7 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
     : characters
 
   if (error) {
-    return (
-      <DialogRoot open onOpenChange={(open) => { if (!open) onClose() }}>
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-          <DialogContent
-            asChild
-            aria-modal={true}
-            onOpenAutoFocus={(event) => {
-              event.preventDefault()
-              ;(event.currentTarget as HTMLElement | null)?.focus()
-            }}
-          >
-            <div
-              role="alertdialog"
-              aria-modal="true"
-              aria-labelledby="book-analysis-error-title"
-              tabIndex={-1}
-              className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-lg bg-background p-6 outline-none elevation-3"
-            >
-              <h2 id="book-analysis-error-title" className="mb-2 text-center text-sm font-semibold text-foreground">
-                {t("bookAnalysis.resultLoadFailed")}
-              </h2>
-              <div className="min-h-0 flex-1 overflow-y-auto text-center text-sm text-destructive">{error}</div>
-              <Button onClick={onClose} className="mt-4 w-full shrink-0">{t("common.close")}</Button>
-            </div>
-          </DialogContent>
-        </div>
-      </DialogRoot>
-    )
+    return <BookAnalysisErrorDialog t={t} error={error} onClose={onClose} />
   }
 
   return (
@@ -866,6 +879,19 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
                   t, projectPath: currentProject?.path, styleExtracting, taskId: task?.id, bookId: task?.bookId, setStyleExtracting,
                 })}
               />
+              {sortedCharacters.length > 0 ? (
+                <div className="shrink-0 border-b px-6 py-3">
+                  <BookAnalysisVisualOverview
+                    compact
+                    characters={sortedCharacters}
+                    selectedCharacterId={selectedCharacter?.id ?? null}
+                    onSelectCharacter={(id) => {
+                      const found = sortedCharacters.find((item) => item.id === id)
+                      if (found) setSelectedCharacter(found)
+                    }}
+                  />
+                </div>
+              ) : null}
               <div className="flex-1 flex min-h-0">
                 <CharacterListPanel
                   t={t}

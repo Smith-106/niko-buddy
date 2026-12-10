@@ -15,10 +15,22 @@ import { cn } from "@/lib/utils"
 import type { EvidenceSnapshot } from "@/lib/novel/memory"
 import { useTranslation } from "react-i18next"
 
-const DISPLAY_STYLES: Record<string, { dot: string; text: string }> = {
-  pass: { dot: "bg-success", text: "text-success-foreground" },
-  fail: { dot: "bg-destructive", text: "text-destructive" },
-  not_evaluated: { dot: "bg-muted-foreground", text: "text-muted-foreground dark:text-muted-foreground" },
+const DISPLAY_STYLES: Record<string, { dot: string; text: string; card: string }> = {
+  pass: {
+    dot: "bg-success",
+    text: "text-success-foreground",
+    card: "border-success/35 bg-background/70",
+  },
+  fail: {
+    dot: "bg-destructive",
+    text: "text-destructive",
+    card: "border-destructive/40 bg-destructive/5",
+  },
+  not_evaluated: {
+    dot: "bg-muted-foreground",
+    text: "text-muted-foreground",
+    card: "border-border/80 bg-background/55",
+  },
 }
 
 function displayClass(display: string): string {
@@ -29,6 +41,10 @@ function textClass(display: string): string {
   return DISPLAY_STYLES[display]?.text ?? DISPLAY_STYLES.not_evaluated.text
 }
 
+function cardClass(display: string): string {
+  return DISPLAY_STYLES[display]?.card ?? DISPLAY_STYLES.not_evaluated.card
+}
+
 /**
  * 三门证据卡组（P0 > P1 > P2）。blocked（任一门 fail）时渲染阻塞条：
  * 「被 P0 阻塞」而非通过率高分——未通过的门优先可见。
@@ -37,56 +53,68 @@ export function EvidenceGateCards({ snapshot }: { snapshot: EvidenceSnapshot | n
   const { t } = useTranslation()
   if (!snapshot) return null
   return (
-    <div className="space-y-2" data-testid="evidence-gate-cards">
+    <div className="space-y-2.5" data-testid="evidence-gate-cards">
       {snapshot.blocked ? (
         <div
-          className="rounded-md border border-destructive bg-destructive px-3 py-2 text-xs text-destructive dark:border-destructive dark:bg-destructive/30 dark:text-destructive"
+          className="inline-flex w-fit items-center gap-1.5 rounded-full border border-destructive/45 bg-destructive/12 px-3 py-1 text-xs font-medium text-destructive"
           data-testid="evidence-blocked-banner"
         >
-          {t("novel.evidenceGate.blockedBanner", {
-            gate: snapshot.blockingGate === "consistency" ? "P0" : snapshot.blockingGate === "anti_ai" ? "P1" : "P2",
-          })}
+          <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive" />
+          <span>
+            {t("novel.evidenceGate.blockedBanner", {
+              gate: snapshot.blockingGate === "consistency" ? "P0" : snapshot.blockingGate === "anti_ai" ? "P1" : "P2",
+            })}
+          </span>
         </div>
       ) : null}
-      <ul className="grid gap-2">
+      <ul className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         {snapshot.cards.map((card) => (
           <li
             key={card.gate}
             data-testid={`evidence-card-${card.gate}`}
-            className="flex items-center gap-2 rounded-md border px-3 py-2 text-xs"
+            className={cn(
+              "flex min-w-0 flex-col justify-between gap-1.5 rounded-lg border px-3 py-2.5 text-xs",
+              cardClass(card.display),
+            )}
           >
-            <span
-              aria-hidden="true"
-              className={cn("h-2 w-2 shrink-0 rounded-full", displayClass(card.display))}
-            />
-            <span className={cn("font-medium", textClass(card.display))}>{card.label}</span>
-            <span className="text-muted-foreground dark:text-muted-foreground">
-              {card.gate === "consistency"
-                ? t("novel.evidenceGate.gateConsistency")
-                : card.gate === "anti_ai"
-                  ? t("novel.evidenceGate.gateAntiAi")
-                  : t("novel.evidenceGate.gateQuality")}
-            </span>
-            {card.score !== null ? <span className="tabular-nums">{card.score}</span> : null}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className={cn("h-2 w-2 shrink-0 rounded-full", displayClass(card.display))}
+                />
+                <span className={cn("shrink-0 font-medium", textClass(card.display))}>{card.label}</span>
+              </div>
+              {card.evidenceCount > 0 ? (
+                <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground">
+                  {t("novel.evidenceGate.evidenceCount", { count: card.evidenceCount })}
+                </span>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground">
+              <span className="font-medium text-foreground">
+                {card.gate === "consistency"
+                  ? t("novel.evidenceGate.gateConsistency")
+                  : card.gate === "anti_ai"
+                    ? t("novel.evidenceGate.gateAntiAi")
+                    : t("novel.evidenceGate.gateQuality")}
+              </span>
+              {card.score !== null ? <span className="tabular-nums">{card.score}</span> : null}
+              {card.replayId ? (
+                <span className="rounded bg-secondary px-1 py-0.5 text-[10px]" title={t("novel.replayable")}>
+                  replay
+                </span>
+              ) : null}
+            </div>
             {card.promptArtifact ? (
-              <span className="text-xs text-muted-foreground" title={card.promptArtifact}>
+              <span className="truncate text-[11px] text-muted-foreground" title={card.promptArtifact}>
                 {card.promptArtifact}
-              </span>
-            ) : null}
-            {card.evidenceCount > 0 ? (
-              <span className="ml-auto text-muted-foreground">
-                {t("novel.evidenceGate.evidenceCount", { count: card.evidenceCount })}
-              </span>
-            ) : null}
-            {card.replayId ? (
-              <span className="text-xs text-muted-foreground" title={t("novel.replayable")}>
-                replay
               </span>
             ) : null}
           </li>
         ))}
       </ul>
-      <div className="flex items-center gap-3 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
         <span>
           {t("novel.evidenceGate.eventCoverage", { percent: Math.round(snapshot.gateEventCoverage * 100) })}
         </span>
@@ -95,7 +123,7 @@ export function EvidenceGateCards({ snapshot }: { snapshot: EvidenceSnapshot | n
             {t("novel.evidenceGate.promptLineage", { percent: Math.round(snapshot.promptLineageRate * 100) })}
           </span>
         ) : null}
-        {snapshot.budgetCost.tokens > 0 ? <span>token {snapshot.budgetCost.tokens}</span> : null}
+        {snapshot.budgetCost.tokens > 0 ? <span className="tabular-nums">token {snapshot.budgetCost.tokens}</span> : null}
       </div>
     </div>
   )

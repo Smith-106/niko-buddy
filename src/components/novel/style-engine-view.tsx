@@ -20,6 +20,7 @@ import {
   type ExemplarFormState,
   type PresetFormState,
 } from "./style-engine-sections"
+import { StyleEngineRadarCard } from "./style-engine-radar-card"
 
 export interface StyleEngineViewProps {
   projectPath: string
@@ -287,10 +288,11 @@ function StyleEngineHeader({
 }
 
 function StyleEnginePresetSplitView({
-  t, presets, selected, enabledId, saving, setSelectedId, setPresetForm,
+  t, projectPath, presets, selected, enabledId, saving, setSelectedId, setPresetForm,
   onToggle, onDuplicatePreset, onDeletePreset,
 }: {
   t: StyleEngineTranslate
+  projectPath: string
   presets: WritingStylePreset[]
   selected: WritingStylePreset
   enabledId: string | null
@@ -346,15 +348,18 @@ function StyleEnginePresetSplitView({
               <Button type="button" size="sm" variant="outline" data-testid="preset-delete-btn" disabled={saving} onClick={() => onDeletePreset(selected)}>{t("novel.styleEngine.deleteAction")}</Button>
             </div>
           </div>
+          <StyleEngineRadarCard projectPath={projectPath} targetStyle={selected.profile} />
           <div className="whitespace-pre-wrap rounded-md border bg-muted/20 p-3 text-xs leading-5 text-muted-foreground">
             <WikiReader body={renderStyleProfileSidecar({ styleProfile: selected.profile, sourceBook: selected.sourceBook || undefined })} />
           </div>
           {selectedVoiceGuide ? (
-            <div data-testid="style-voice-guide-preview" className="space-y-1 rounded-md border bg-muted/10 p-3 text-xs leading-5 text-muted-foreground">
+            <div data-testid="style-voice-guide-preview" className="space-y-2 rounded-md border bg-muted/10 p-3 text-xs leading-5 text-muted-foreground">
               <div className="font-medium text-foreground">{t("novel.styleEngine.voiceGuideHeading")}</div>
-              {selectedVoiceGuide.punctuationStyle ? <div>{t("novel.styleEngine.voiceGuidePunctuation")}：{selectedVoiceGuide.punctuationStyle}</div> : null}
-              {selectedVoiceGuide.paragraphStyle ? <div>{t("novel.styleEngine.voiceGuideParagraph")}：{selectedVoiceGuide.paragraphStyle}</div> : null}
-              {selectedVoiceGuide.dialogueTagStyle ? <div>{t("novel.styleEngine.voiceGuideDialogueTag")}：{selectedVoiceGuide.dialogueTagStyle}</div> : null}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {selectedVoiceGuide.punctuationStyle ? <div className="rounded border border-border/60 bg-background/60 px-2.5 py-1.5">{t("novel.styleEngine.voiceGuidePunctuation")}：{selectedVoiceGuide.punctuationStyle}</div> : null}
+                {selectedVoiceGuide.paragraphStyle ? <div className="rounded border border-border/60 bg-background/60 px-2.5 py-1.5">{t("novel.styleEngine.voiceGuideParagraph")}：{selectedVoiceGuide.paragraphStyle}</div> : null}
+                {selectedVoiceGuide.dialogueTagStyle ? <div className="rounded border border-border/60 bg-background/60 px-2.5 py-1.5">{t("novel.styleEngine.voiceGuideDialogueTag")}：{selectedVoiceGuide.dialogueTagStyle}</div> : null}
+              </div>
             </div>
           ) : null}
         </div>
@@ -399,17 +404,20 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
         ) : state.presetForm.open ? (
           <StyleEnginePresetFormPanel t={t} presetForm={state.presetForm} saving={state.saving} setPresetForm={state.setPresetForm} onSavePreset={presetMut.handleSavePreset} />
         ) : !selected ? (
-          <div data-testid="style-empty" className="m-6 rounded-lg border border-dashed p-6 text-sm leading-6 text-muted-foreground">
-            <p>{t("novel.styleEngine.emptyPresets")}</p>
-            <span className="sr-only">writing-style.json</span>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button type="button" className="rounded border border-border px-2 py-1 text-xs text-foreground" onClick={() => setActiveView("bookAnalysis")}>{t("novel.styleEngine.goBookAnalysis")}</button>
-              <Button type="button" size="sm" variant="outline" data-testid="preset-empty-new-btn" disabled={!trimmedProjectPath} onClick={() => state.setPresetForm(presetFormForCreate())}>{t("novel.styleEngine.newPreset")}</Button>
+          <div className="subtle-scroll flex-1 space-y-4 overflow-y-auto p-6">
+            <div data-testid="style-empty" className="rounded-lg border border-dashed p-6 text-sm leading-6 text-muted-foreground">
+              <p>{t("novel.styleEngine.emptyPresets")}</p>
+              <span className="sr-only">writing-style.json</span>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button type="button" className="rounded border border-border px-2 py-1 text-xs text-foreground" onClick={() => setActiveView("bookAnalysis")}>{t("novel.styleEngine.goBookAnalysis")}</button>
+                <Button type="button" size="sm" variant="outline" data-testid="preset-empty-new-btn" disabled={!trimmedProjectPath} onClick={() => state.setPresetForm(presetFormForCreate())}>{t("novel.styleEngine.newPreset")}</Button>
+              </div>
             </div>
+            <StyleEngineRadarCard projectPath={trimmedProjectPath} targetStyle={null} />
           </div>
         ) : (
           <StyleEnginePresetSplitView
-            t={t} presets={state.presets} selected={selected} enabledId={state.enabledId} saving={state.saving}
+            t={t} projectPath={trimmedProjectPath} presets={state.presets} selected={selected} enabledId={state.enabledId} saving={state.saving}
             setSelectedId={state.setSelectedId} setPresetForm={state.setPresetForm}
             onToggle={presetMut.handleToggle} onDuplicatePreset={presetMut.handleDuplicatePreset} onDeletePreset={presetMut.handleDeletePreset}
           />

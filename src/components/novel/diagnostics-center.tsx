@@ -49,6 +49,8 @@ import { loadNovelSessionStatus } from "@/lib/novel"
 import { KbHealthView } from "./kb-health-view"
 import { collectKbMetricsLive } from "@/lib/novel"
 import type { KbMetrics } from "@/lib/novel/governance"
+import type { RunEventLedger } from "@/lib/novel/pipeline"
+import { DiagnosticsVisualCockpit } from "./diagnostics-visual-cockpit"
 import type { RedactedDiagnosticBundle } from "@/lib/novel/tools"
 import { toErrorMessage } from "@/lib/utils"
 import { normalizePath } from "@/lib/path-utils"
@@ -114,6 +116,8 @@ export interface DiagnosticsCenterProps {
   onExportBundle: () => void
   /** KB/记忆健康 6 指标快照（缺源项 value=null 显式 N/A）；缺省不渲染该面板。 */
   kbMetrics?: KbMetrics | null
+  /** 可选运行事件账本（缺省由 DiagnosticsVisualCockpit 在 Tauri 环境只读加载 .novel/run-events.jsonl）。 */
+  ledger?: RunEventLedger | null
 }
 
 function HealthItemRow({
@@ -418,6 +422,7 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
         总体{HEALTH_STATUS_ZH[report.overall]} · {report.items.length} 项 ·{" "}
         <time dateTime={report.checkedAt} title={report.checkedAt}>{formatLocalTimestamp(report.checkedAt)}</time>
       </p>
+      <DiagnosticsVisualCockpit report={report} ledger={props.ledger} />
       {props.recheckError ? (
         <div
           role="alert"

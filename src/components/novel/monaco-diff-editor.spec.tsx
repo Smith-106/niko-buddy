@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { StrictMode } from "react"
-import { cleanup } from "@testing-library/react"
+import { cleanup, waitFor } from "@testing-library/react"
 import { render } from "@/test-helpers/component-test-utils"
 import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -35,7 +35,10 @@ describe("MonacoDiffEditor (RPC-2 / TASK-004)", () => {
     deps.configureMonaco.mockClear()
   })
 
-  afterEach(() => cleanup())
+  afterEach(() => {
+    cleanup()
+    document.documentElement.className = ""
+  })
 
   it("render 不抛错，且 original/modified 透传给 DiffEditor（默认 markdown 语言）", () => {
     expect(() =>
@@ -102,5 +105,30 @@ describe("MonacoDiffEditor (RPC-2 / TASK-004)", () => {
     onMount({ getModifiedEditor: () => modifiedEditor })
     unmount()
     expect(dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it("6-theme parity: maps dark and deep-blue to vs-dark and reacts to root class mutations", async () => {
+    const lastTheme = () => {
+      const lastCall = mockDiffEditor.mock.calls[mockDiffEditor.mock.calls.length - 1]
+      return (lastCall?.[0] as Record<string, unknown> | undefined)?.theme
+    }
+    document.documentElement.className = "paper-ink"
+    render(<MonacoDiffEditor original="a" modified="b" />)
+    expect(lastTheme()).toBe("vs")
+
+    document.documentElement.className = "deep-blue"
+    await waitFor(() => {
+      expect(lastTheme()).toBe("vs-dark")
+    })
+
+    document.documentElement.className = "eye-care"
+    await waitFor(() => {
+      expect(lastTheme()).toBe("vs")
+    })
+
+    document.documentElement.className = "dark"
+    await waitFor(() => {
+      expect(lastTheme()).toBe("vs-dark")
+    })
   })
 })

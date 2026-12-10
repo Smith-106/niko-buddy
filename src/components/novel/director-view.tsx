@@ -322,7 +322,7 @@ function DirectorIdeaCard({
   const ideaComplete =
     ideaInput.title.trim() !== "" && ideaInput.genre.trim() !== "" && ideaInput.coreConflict.trim() !== ""
   return (
-    <div className="flex flex-col gap-2 rounded-lg border p-4">
+    <div className="editorial-paper-sheet flex flex-col gap-2 p-4">
       <h3 className="text-sm font-semibold">{t("directorPanel.ideaTitle")}</h3>
       <label htmlFor="director-idea-title" className="text-xs text-muted-foreground">{t("directorPanel.ideaTitleField")}</label>
       <Input
@@ -369,21 +369,35 @@ function DirectorMarksCard({
 }) {
   const { t } = useTranslation()
   return (
-    <div className="flex flex-col gap-2 rounded-lg border p-4">
-      <h3 className="text-sm font-semibold">{t("directorPanel.marksTitle")}</h3>
-      <p className="text-xs text-muted-foreground">{t("directorPanel.autoCollectHint")}</p>
-      {AUTO_MARK_ITEMS.map(([key, labelKey]) => {
-        const ok = snapshot ? Boolean(snapshot[key]) : false
-        return (
-          <div key={key} className="flex items-center gap-2 text-sm" data-testid={`director-auto-${key}`}>
-            <span className={ok ? "text-success-foreground" : "text-muted-foreground"}>{ok ? "✓" : "○"}</span>
-            {t(labelKey)}
-          </div>
-        )
-      })}
-      <Button size="sm" variant="outline" data-testid="director-generate-blueprint" disabled={busy} onClick={onGenerateBlueprint}>
-        {t("directorPanel.generateBlueprint")}
-      </Button>
+    <div className="editorial-paper-sheet flex flex-col gap-3 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="space-y-0.5">
+          <h3 className="text-sm font-semibold">{t("directorPanel.marksTitle")}</h3>
+          <p className="text-xs text-muted-foreground">{t("directorPanel.autoCollectHint")}</p>
+        </div>
+        <Button size="sm" variant="outline" className="w-fit shrink-0" data-testid="director-generate-blueprint" disabled={busy} onClick={onGenerateBlueprint}>
+          {t("directorPanel.generateBlueprint")}
+        </Button>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {AUTO_MARK_ITEMS.map(([key, labelKey]) => {
+          const ok = snapshot ? Boolean(snapshot[key]) : false
+          return (
+            <div
+              key={key}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
+                ok
+                  ? "border-success/35 bg-success/10 text-foreground"
+                  : "border-border/80 bg-background/60 text-muted-foreground"
+              }`}
+              data-testid={`director-auto-${key}`}
+            >
+              <span className={ok ? "text-success-foreground" : "text-muted-foreground"}>{ok ? "✓" : "○"}</span>
+              <span>{t(labelKey)}</span>
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }
@@ -398,7 +412,7 @@ function DirectorRunLogSection({ runLog }: { runLog: RunLogEntry[] }) {
   const title = t("directorPanel.runlogTitle", { defaultValue: "调度运行记录" })
 
   return (
-    <div className="flex flex-col gap-2 rounded-lg border p-3" data-testid="director-runlog">
+    <div className="editorial-paper-sheet flex flex-col gap-2 p-4" data-testid="director-runlog">
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -488,7 +502,7 @@ function DirectorLlmBlockedBanner({
 function DirectorNextStepBar({ onGotoWriting, onGotoMainControl }: { onGotoWriting: () => void; onGotoMainControl: () => void }) {
   const { t } = useTranslation()
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
+    <div className="editorial-paper-sheet flex flex-wrap items-center justify-between gap-2 p-3.5">
       <span className="text-xs text-muted-foreground">{t("directorPanel.nextStep")}</span>
       <div className="flex items-center gap-2">
         <Button size="sm" variant="default" data-testid="director-goto-writing" onClick={onGotoWriting}>
@@ -626,7 +640,7 @@ export function DirectorView({ projectId }: DirectorViewProps) {
           onConfigureLlm={() => setActiveView("settings")}
         />
       )}
-      <div className="grid grid-cols-1 gap-4 @[780px]:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 @[860px]:grid-cols-2">
         <DirectorIdeaCard ideaInput={ideaInput} onUpdateIdea={updateIdea} />
         <DirectorPanel
           state={persisted.state}
@@ -637,11 +651,15 @@ export function DirectorView({ projectId }: DirectorViewProps) {
           onRetry={() => void handleRetry()}
           onTerminate={advanceCtl ? handleTerminate : undefined}
         />
-        <DirectorMarksCard snapshot={snapshot} busy={busy} onGenerateBlueprint={() => void handleGenerateBlueprint()} />
       </div>
-      <EvidenceDashboardSection projectId={projectId} />
-      <SubgateAlertsSection projectId={projectId} />
-      <DirectorRunLogSection runLog={runLog} />
+      <div className="grid grid-cols-1 gap-4 @[860px]:grid-cols-2">
+        <DirectorMarksCard snapshot={snapshot} busy={busy} onGenerateBlueprint={() => void handleGenerateBlueprint()} />
+        <EvidenceDashboardSection projectId={projectId} />
+      </div>
+      <div className="grid grid-cols-1 gap-4 @[860px]:grid-cols-2">
+        <SubgateAlertsSection projectId={projectId} />
+        <DirectorRunLogSection runLog={runLog} />
+      </div>
       <DirectorNextStepBar
         onGotoWriting={() => setActiveView("wiki")}
         onGotoMainControl={() => setActiveView("mainControl")}

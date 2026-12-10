@@ -206,10 +206,10 @@ export function DeAiPreviewDialog({
               </span>
               <span
                 className={cn(
-                  "rounded-full px-2 py-0.5 text-[11px] font-semibold uppercase",
-                  slopClass === "clean" && "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300",
-                  slopClass === "warn" && "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300",
-                  slopClass === "block" && "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300",
+                  "rounded-full px-2 py-0.5 text-xs font-semibold",
+                  slopClass === "clean" && "border border-success/30 bg-success/10 text-success-foreground",
+                  slopClass === "warn" && "border border-warning/35 bg-warning/10 text-warning-foreground",
+                  slopClass === "block" && "border border-destructive/35 bg-destructive/10 text-destructive",
                 )}
               >
                 {slopClassKey ? t(slopClassKey) : slopClass}
@@ -228,17 +228,17 @@ export function DeAiPreviewDialog({
                     return (
                       <div key={hit.id} className="flex items-center justify-between px-2.5 py-1.5">
                         <div className="flex items-center gap-2">
-                          <span className="font-medium text-rose-600 dark:text-rose-400">「{hit.term}」</span>
-                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                          <span className="font-semibold text-destructive">「{hit.term}」</span>
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
                             {categoryKey ? t(categoryKey) : hit.category}
                           </span>
-                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
                             {hit.tier === "slop"
                               ? t(DE_AI_TIER_MECHANICAL_KEY)
                               : t(DE_AI_TIER_LABEL_KEY, { tier: hit.tier })}
                           </span>
                         </div>
-                        <span className="text-muted-foreground text-[11px]">
+                        <span className="text-xs text-muted-foreground">
                           {suggestionKey ? t(suggestionKey) : hit.suggestion}
                         </span>
                       </div>
@@ -268,8 +268,8 @@ export function DeAiPreviewDialog({
                 className={cn(
                   "flex items-center justify-between rounded-lg border px-3 py-2 text-xs",
                   hasFailed || hasParseError
-                    ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
-                    : "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300",
+                    ? "border-destructive/35 bg-destructive/10 text-destructive"
+                    : "border-success/35 bg-success/10 text-success-foreground",
                 )}
               >
                 <span className="font-medium">

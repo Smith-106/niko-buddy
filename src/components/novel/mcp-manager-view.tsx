@@ -195,7 +195,7 @@ function McpServerListSection({
   t: (key: string, opts?: Record<string, unknown>) => string
 }) {
   return (
-    <ul data-testid="mcp-server-list" className="flex flex-col gap-2">
+    <ul data-testid="mcp-server-list" className="grid grid-cols-1 gap-2.5 lg:grid-cols-2 xl:grid-cols-3">
       {servers.map((server) => (
         <li
           key={server.id}

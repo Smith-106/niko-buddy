@@ -131,9 +131,9 @@ export function ClueTimelinePanel({ agents, rumors, events }: ClueTimelinePanelP
 
   const typeInfo = (type: ClueType) => {
     if (type === "event") {
-      return { label: t("storySimulation.eventType"), icon: Zap, color: "text-info bg-info dark:bg-info/40 dark:text-info" }
+      return { label: t("storySimulation.eventType"), icon: Zap, color: "border border-info/40 bg-info/15 text-info-foreground" }
     }
-    return { label: t("storySimulation.rumor"), icon: MessageSquare, color: "text-warning-foreground bg-warning dark:bg-warning/40 dark:text-warning-foreground" }
+    return { label: t("storySimulation.rumor"), icon: MessageSquare, color: "border border-warning/45 bg-warning/15 text-warning-foreground" }
   }
 
   if (clues.length === 0) {

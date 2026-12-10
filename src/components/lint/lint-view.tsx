@@ -374,46 +374,42 @@ export function LintView() {
               })}
             </div>
             {warnings.length > 0 && (
-              <SectionHeader icon={AlertTriangle} label={t("lint.warnings")} count={warnings.length} color="text-warning-foreground" t={t} />
+              <>
+                <SectionHeader icon={AlertTriangle} label={t("lint.warnings")} count={warnings.length} color="text-warning-foreground" t={t} />
+                <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2 2xl:grid-cols-3">
+                  {warnings.map((result, i) => (
+                    <LintCard
+                      key={`warn-${i}`} result={result} index={i} fixing={fixingId === `${result.type}-${i}`}
+                      onOpenPage={handleOpenPage} onFix={handleFix}
+                      onDelete={result.type === "orphan" ? handleDeleteOrphan : undefined} typeConfig={typeConfig} t={t}
+                    />
+                  ))}
+                </div>
+              </>
             )}
-            {warnings.map((result, i) => (
-              <LintCard
-                key={`warn-${i}`}
-                result={result}
-                index={i}
-                fixing={fixingId === `${result.type}-${i}`}
-                onOpenPage={handleOpenPage}
-                onFix={handleFix}
-                onDelete={result.type === "orphan" ? handleDeleteOrphan : undefined}
-                typeConfig={typeConfig}
-                t={t}
-              />
-            ))}
             {infos.length > 0 && (
-              <SectionHeader icon={Info} label={t("lint.info")} count={infos.length} color="text-info" t={t} />
+              <>
+                <SectionHeader icon={Info} label={t("lint.info")} count={infos.length} color="text-info-foreground" t={t} />
+                <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2 2xl:grid-cols-3">
+                  {infos.map((result, i) => {
+                    const realIndex = warnings.length + i
+                    return (
+                      <LintCard
+                        key={`info-${i}`} result={result} index={realIndex} fixing={fixingId === `${result.type}-${realIndex}`}
+                        onOpenPage={handleOpenPage} onFix={handleFix}
+                        onDelete={result.type === "orphan" ? handleDeleteOrphan : undefined} typeConfig={typeConfig} t={t}
+                      />
+                    )
+                  })}
+                </div>
+              </>
             )}
-            {infos.map((result, i) => {
-              const realIndex = warnings.length + i
-              return (
-                <LintCard
-                  key={`info-${i}`}
-                  result={result}
-                  index={realIndex}
-                  fixing={fixingId === `${result.type}-${realIndex}`}
-                  onOpenPage={handleOpenPage}
-                  onFix={handleFix}
-                  onDelete={result.type === "orphan" ? handleDeleteOrphan : undefined}
-                  typeConfig={typeConfig}
-                  t={t}
-                />
-              )
-            })}
           </div>
         )}
         {novelMode && history.length > 0 && (
           <div className="border-t p-3">
             <div className="mb-2 text-xs font-semibold text-muted-foreground">{t("novel.lint.historyTitle")}</div>
-            <div className="space-y-2">
+            <div className="grid grid-cols-1 gap-2 lg:grid-cols-2 2xl:grid-cols-3">
               {visibleHistory.map((entry) => {
                 const entryResults = entry.results as LintResult[]
                 const warningCount = entryResults.filter((result) => result.severity === "warning").length
@@ -516,7 +512,7 @@ function LintCard({
       <div className="mb-1.5 flex items-start gap-2">
         <Icon
           className={`mt-0.5 h-4 w-4 shrink-0 ${
-            result.severity === "warning" ? "text-warning-foreground" : "text-info"
+            result.severity === "warning" ? "text-warning-foreground" : "text-info-foreground"
           }`}
         />
         <div className="flex-1 min-w-0">

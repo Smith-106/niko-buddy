@@ -383,7 +383,7 @@ describe("DeAiPreviewDialog (RPC-2 / TASK-005)", () => {
 
     const statusBanner = screen.getByTestId("de-ai-edit-status")
     expect(statusBanner).toHaveTextContent("无法解析")
-    expect(statusBanner.className).toContain("rose")
+    expect(statusBanner.className).toContain("destructive")
   })
 
   it("RV-002: edit 模式 0 处应用 → 无可应用提示 + 禁用写回", () => {

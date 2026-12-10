@@ -34,6 +34,7 @@ import {
   resolveNextStepActionTarget,
 } from "./creative-hub-actions"
 import { ReportCallout, ReportPage, ReportSection, reportToneClass, type ReportTone } from "./report-page"
+import { CreativeHubVisualCockpit } from "./governance-visual-widgets"
 
 export interface CreativeHubViewProps {
   readonly projectPath: string
@@ -144,6 +145,61 @@ export function deriveCreativeNext(input: {
   return items
 }
 
+function CreativeFindingsSection({
+  problems,
+  okCount,
+  totalFindings,
+  onSelectView,
+}: {
+  readonly problems: DoctorReport["findings"]
+  readonly okCount: number
+  readonly totalFindings: number
+  readonly onSelectView: (view: ReturnType<typeof resolveFindingActionTarget>["view"]) => void
+}) {
+  return (
+    <ReportSection title="需要处理">
+      {problems.length === 0 ? (
+        <p className="text-muted-foreground">没有需要立刻处理的诊断</p>
+      ) : (
+        <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+          {problems.map((finding) => {
+            const findingAction = resolveFindingActionTarget(finding.id)
+            return (
+              <li
+                key={finding.id}
+                className={cn(
+                  "flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2",
+                  reportToneClass(findingTone(finding.severity)),
+                )}
+              >
+                <div className="min-w-0 flex-1">
+                  <span className="font-medium">{FINDING_PLAIN[finding.id]?.title ?? finding.name}</span>
+                  <span className="sr-only">{finding.name}（{finding.severity}）</span>
+                  <span className="mt-0.5 block">{FINDING_PLAIN[finding.id]?.body ?? finding.message}</span>
+                  <span className="sr-only">{finding.message}</span>
+                </div>
+                <button
+                  type="button"
+                  data-testid={`creative-finding-action-${finding.id}`}
+                  onClick={() => onSelectView(findingAction.view)}
+                  className="shrink-0 rounded-md border bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {findingAction.label}
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {okCount > 0 ? (
+        <p className="text-xs text-muted-foreground">{okCount} 项正常，已收起</p>
+      ) : totalFindings === 0 ? (
+        <p className="text-muted-foreground">暂无诊断发现</p>
+      ) : null}
+    </ReportSection>
+  )
+}
+
 export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const [meta, setMeta] = useState<NovelMeta | undefined>(undefined)
@@ -235,7 +291,7 @@ export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
       ) : (
         <>
           <ReportSection title="下一步">
-            <ul className="space-y-2">
+            <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2">
               {next.map((item, index) => {
                 const action = resolveNextStepActionTarget(item.code)
                 return (
@@ -274,23 +330,33 @@ export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
               暂无项目数据：项目资料未填写，也还没跑过检查。
             </ReportCallout>
           ) : null}
+          <CreativeHubVisualCockpit
+            report={report}
+            snapshot={snapshot}
+            findingPlainLabels={FINDING_PLAIN}
+            onOpenView={setActiveView}
+            resolveFindingView={resolveFindingActionTarget}
+            resolveGateView={resolveBlockingGateActionTarget}
+          />
           <div className="grid gap-3 md:grid-cols-2">
             <ReportSection testId="creative-diagnosis" title="诊断">
-              <p className={cn("rounded-md border px-3 py-2 text-base font-medium", reportToneClass(verdictTone(report.verdict)))}>
-                {VERDICT_LABEL[report.verdict]}
-                <span className="sr-only">（{report.verdict}）</span>
-              </p>
-              <p
-                className={cn(
-                  "rounded-md border px-3 py-2",
-                  reportToneClass(snapshot.blocked ? "error" : "ok"),
-                )}
-              >
-                门控：
-                {snapshot.blocked && snapshot.blockingGate !== null
-                  ? `被${GATE_LABEL[snapshot.blockingGate] ?? snapshot.blockingGate}阻塞`
-                  : "无阻塞"}
-              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <p className={cn("rounded-md border px-3 py-2 text-base font-medium", reportToneClass(verdictTone(report.verdict)))}>
+                  {VERDICT_LABEL[report.verdict]}
+                  <span className="sr-only">（{report.verdict}）</span>
+                </p>
+                <p
+                  className={cn(
+                    "rounded-md border px-3 py-2",
+                    reportToneClass(snapshot.blocked ? "error" : "ok"),
+                  )}
+                >
+                  门控：
+                  {snapshot.blocked && snapshot.blockingGate !== null
+                    ? `被${GATE_LABEL[snapshot.blockingGate] ?? snapshot.blockingGate}阻塞`
+                    : "无阻塞"}
+                </p>
+              </div>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {(() => {
                   const diagnosisAction = resolveDiagnosisActionTarget(report.verdict)
@@ -382,46 +448,12 @@ export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
               })()}
             </ReportSection>
           </div>
-          <ReportSection title="需要处理">
-            {problems.length === 0 ? (
-              <p className="text-muted-foreground">没有需要立刻处理的诊断</p>
-            ) : (
-              <ul className="space-y-2">
-                {problems.map((finding) => {
-                  const findingAction = resolveFindingActionTarget(finding.id)
-                  return (
-                    <li
-                      key={finding.id}
-                      className={cn(
-                        "flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2",
-                        reportToneClass(findingTone(finding.severity)),
-                      )}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <span className="font-medium">{FINDING_PLAIN[finding.id]?.title ?? finding.name}</span>
-                        <span className="sr-only">{finding.name}（{finding.severity}）</span>
-                        <span className="mt-0.5 block">{FINDING_PLAIN[finding.id]?.body ?? finding.message}</span>
-                        <span className="sr-only">{finding.message}</span>
-                      </div>
-                      <button
-                        type="button"
-                        data-testid={`creative-finding-action-${finding.id}`}
-                        onClick={() => setActiveView(findingAction.view)}
-                        className="shrink-0 rounded-md border bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        {findingAction.label}
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-            {okCount > 0 ? (
-              <p className="text-xs text-muted-foreground">{okCount} 项正常，已收起</p>
-            ) : report.findings.length === 0 ? (
-              <p className="text-muted-foreground">暂无诊断发现</p>
-            ) : null}
-          </ReportSection>
+          <CreativeFindingsSection
+            problems={problems}
+            okCount={okCount}
+            totalFindings={report.findings.length}
+            onSelectView={setActiveView}
+          />
         </>
       )}
     </ReportPage>

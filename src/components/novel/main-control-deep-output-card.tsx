@@ -42,7 +42,7 @@ function DeepGateDetailsPanel({
       role="region"
       aria-label={t("mainControl.deepChapterViewGateDetails")}
       data-testid="main-control-deep-gates-panel"
-      className="my-2 space-y-1.5 rounded-md border border-border/70 bg-muted/30 p-2 text-xs"
+      className="my-2 grid grid-cols-1 gap-2 rounded-md border border-border/70 bg-muted/30 p-2 text-xs md:grid-cols-3"
     >
       {DEEP_GATE_ORDER.map((gateKey) => {
         const gate = decisionGates[gateKey]
@@ -50,14 +50,14 @@ function DeepGateDetailsPanel({
           <div
             key={gateKey}
             data-testid={`main-control-deep-gate-detail-${gateKey}`}
-            className="rounded border border-border/50 bg-background/80 p-1.5"
+            className="rounded border border-border/50 bg-background/80 p-2"
           >
             <div className="flex items-center gap-2 font-medium">
               <span>{t(DEEP_GATE_LABEL_KEYS[gateKey])}</span>
               <span
                 className={
                   gate.status === "passed"
-                    ? "text-success"
+                    ? "text-success-foreground"
                     : gate.status === "failed"
                       ? "text-destructive"
                       : "text-muted-foreground"

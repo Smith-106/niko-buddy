@@ -26,8 +26,8 @@ export function HeatmapStat({ label, value, icon: Icon, tone }: HeatmapStatProps
           tone === "destructive"
             ? "text-destructive"
             : tone === "warning"
-              ? "text-warning"
-              : "text-accent",
+              ? "text-warning-foreground"
+              : "text-info-foreground",
         )}
       />
       <div className="min-w-0">
@@ -120,7 +120,7 @@ export function ModuleHeatmapLane({
     <div
       className={cn(
         "flex flex-col gap-1.5 rounded-lg border px-2.5 py-2 transition-colors",
-        isActive ? "border-accent/60 bg-accent/5" : "border-border/60",
+        isActive ? "border-info/60 bg-info/10" : "border-border/60",
         isFocused ? "ring-1 ring-primary" : "",
       )}
       data-testid={`heatmap-lane-${stageId}`}
@@ -203,7 +203,7 @@ export function ModuleHeatmapLane({
                 "flex max-w-[240px] items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs transition-colors",
                 unwiredFlag ? "border-dashed border-muted-foreground/40 text-muted-foreground" : "border-border",
                 moduleHeat ? "text-foreground" : "text-muted-foreground",
-                selectedPath === entry.p ? "ring-1 ring-accent" : "",
+                selectedPath === entry.p ? "ring-1 ring-primary" : "",
               )}
               style={heatBackgroundStyle(level, Boolean(moduleHeat))}
             >

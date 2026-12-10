@@ -188,10 +188,10 @@ export function StyleRadarPanel({ projection, input, loader }: StyleRadarPanelPr
     .filter((index) => index >= 0)
 
   return (
-    <section data-testid="style-radar-panel" className="space-y-3 rounded-md border border-border p-3">
-      <header className="space-y-1">
-        <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
-          <Radar className="h-4 w-4" />
+    <section data-testid="style-radar-panel" className="editorial-paper-sheet space-y-3 p-4">
+      <header className="space-y-1 border-b border-border/60 pb-2.5">
+        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+          <Radar className="h-4 w-4 text-primary" aria-hidden="true" />
           风格 / 节奏雷达（只读）
         </h3>
         <p className="text-xs text-muted-foreground" data-testid="style-radar-scope">
@@ -207,23 +207,35 @@ export function StyleRadarPanel({ projection, input, loader }: StyleRadarPanelPr
       ) : null}
 
       {drawable ? (
-        <div className="flex flex-wrap items-start gap-4">
-          <StyleRadarChart
-            axes={resolved.axes}
-            plottedAxes={plottedAxes}
-            plottedIndexes={plottedIndexes}
-            polygon={polygon}
-          />
+        <div className="flex flex-wrap items-center gap-5">
+          <div className="rounded-xl border border-border/60 bg-background/60 p-2">
+            <StyleRadarChart
+              axes={resolved.axes}
+              plottedAxes={plottedAxes}
+              plottedIndexes={plottedIndexes}
+              polygon={polygon}
+            />
+          </div>
 
-          <ul className="space-y-0.5 text-xs text-muted-foreground" data-testid="style-radar-axes">
+          <ul className="grid min-w-[240px] flex-1 grid-cols-1 gap-x-4 gap-y-2 text-xs text-muted-foreground sm:grid-cols-2" data-testid="style-radar-axes">
             {resolved.axes.map((axis) => (
-              <li key={axis.key} data-testid={`style-radar-axis-${axis.key}`}>
-                {axis.label}：
-                <b className="text-foreground">{axis.value === null ? "暂无" : axis.value.toFixed(1)}</b>
+              <li key={axis.key} data-testid={`style-radar-axis-${axis.key}`} className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span>
+                    {axis.label}：
+                    <b className="tabular-nums text-foreground">{axis.value === null ? "暂无" : axis.value.toFixed(1)}</b>
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted/65">
+                  <div
+                    className="h-full rounded-full bg-success/80"
+                    style={{ width: `${axis.value === null ? 0 : Math.max(4, Math.min(100, Math.round(axis.value)))}%` }}
+                  />
+                </div>
               </li>
             ))}
-            <li className="pt-1">
-              机械层均分：<b className="text-foreground">{resolved.overall === null ? "暂无" : resolved.overall.toFixed(1)}</b>
+            <li className="border-t border-border/60 pt-2 sm:col-span-2">
+              机械层均分：<b className="tabular-nums text-foreground">{resolved.overall === null ? "暂无" : resolved.overall.toFixed(1)}</b>
             </li>
           </ul>
         </div>

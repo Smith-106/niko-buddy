@@ -227,7 +227,7 @@ export function PipelineMotionInspector({
                 data-active={active ? "true" : "false"}
                 className={
                   active
-                    ? "rounded border border-info/40 bg-info/10 px-1 text-info"
+                    ? "rounded border border-info/40 bg-info/12 px-1 text-info-foreground"
                     : "rounded border border-border px-1 text-muted-foreground"
                 }
               >

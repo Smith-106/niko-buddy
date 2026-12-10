@@ -71,8 +71,8 @@ export function SubgateAlertsSection({ projectId, ledger, deps }: SubgateAlertsS
   const items: readonly SubGateAlertItem[] = loaded === null ? [] : deriveSubGateAlerts(loaded)
 
   return (
-    <section className="rounded-lg border p-4" data-testid="subgate-alerts-section">
-      <h3 className="mb-2 text-sm font-semibold">{t("novel.subgates")}</h3>
+    <section className="editorial-paper-sheet flex flex-col gap-2.5 p-4" data-testid="subgate-alerts-section">
+      <h3 className="text-sm font-semibold">{t("novel.subgates")}</h3>
       {loadedDeps ? (
         failed ? (
           <p className="text-xs text-muted-foreground" data-testid="subgate-alerts-failed">

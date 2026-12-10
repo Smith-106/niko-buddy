@@ -81,7 +81,7 @@ export function AssetExtractionGapPanel({ projection, input }: AssetExtractionGa
           资产已齐）。
         </p>
       ) : (
-        <ul className="space-y-1.5" data-testid="asset-extraction-gap-list">
+        <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2" data-testid="asset-extraction-gap-list">
           {resolved.gaps.map((gap, index) => (
             <li
               key={`${gap.code}-${index}`}
@@ -89,7 +89,7 @@ export function AssetExtractionGapPanel({ projection, input }: AssetExtractionGa
               data-testid={`asset-extraction-gap-${gap.code}-${
                 resolved.gaps.slice(0, index).filter((item) => item.code === gap.code).length
               }`}
-              className="rounded border border-info/40 bg-info/5 p-2 text-xs text-info"
+              className="rounded border border-info/40 bg-info/10 p-2.5 text-xs text-info-foreground"
             >
               <b>{GAP_CODE_LABEL[gap.code]}</b>
               <span className="sr-only">{gap.code}</span> · {gap.subject}

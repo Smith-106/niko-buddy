@@ -372,16 +372,16 @@ export function MarketRadarView({ projectPath }: MarketRadarViewProps) {
         {snapshot.health ? (
           <div
             data-testid="market-radar-health"
-            className="flex items-center gap-2 rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs"
+            className="flex w-fit max-w-full items-center gap-2 rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs"
           >
             {snapshot.health.conserved ? (
               <>
-                <CheckCircle2 className="size-4 text-emerald-600" />
+                <CheckCircle2 className="size-4 text-success-foreground" />
                 <span>{t("novel.marketRadar.healthOk", { count: snapshot.health.totalSignals })}</span>
               </>
             ) : (
               <>
-                <AlertTriangle className="size-4 text-amber-600" />
+                <AlertTriangle className="size-4 text-warning-foreground" />
                 <span>
                   {t("novel.marketRadar.healthViolation", {
                     missing: snapshot.health.missingProvenance.length,
@@ -396,12 +396,12 @@ export function MarketRadarView({ projectPath }: MarketRadarViewProps) {
         {loading ? (
           <div className="h-24 rounded-md border border-border/60 bg-muted/30" data-testid="market-radar-skeleton" />
         ) : snapshot.signals.length > 0 ? (
-          <ul className="divide-y divide-border/60" data-testid="market-radar-list">
+          <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2" data-testid="market-radar-list">
             {snapshot.signals.map((signal) => (
               <li
                 key={signal.id}
                 data-testid={`market-radar-signal-${signal.id}`}
-                className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-background px-3 py-2 text-sm"
               >
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                   <span className="font-medium text-foreground">#{signal.rank}</span>

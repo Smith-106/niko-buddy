@@ -130,36 +130,47 @@ function separateThinking(text: string): { thinking: string | null; answer: stri
 
 const OutlineThinkingBlock = React.memo(function OutlineThinkingBlock({ content, open }: { content: string; open: boolean }) {
   return (
-    <div className="mb-2 rounded-md border border-dashed border-warning/30 bg-warning/50 px-3 py-2 text-xs dark:bg-warning/20 min-h-[3rem]">
-      <div className="mb-1.5 flex items-center gap-1.5 text-warning">
+    <div className="mb-2 rounded-md border border-dashed border-warning/40 bg-warning/10 px-3 py-2 text-xs dark:bg-warning/15 min-h-[3rem]">
+      <div className="mb-1.5 flex items-center gap-1.5 text-warning-foreground">
         <span className={open ? "animate-pulse" : undefined}>💭</span>
         <span className="font-medium">{open ? "思考中..." : "思考过程"}</span>
       </div>
-      <div className="max-h-72 overflow-y-auto border-t border-warning/20 pt-2 pr-1 whitespace-pre-wrap break-words font-mono leading-5 text-warning/80 dark:text-warning/70">
+      <div className="max-h-72 overflow-y-auto border-t border-warning/25 pt-2 pr-1 whitespace-pre-wrap break-words font-mono leading-5 text-foreground/85">
         {content}
       </div>
     </div>
   )
 })
 
-function OutlineAssistantMessage({ msg, index, isStreaming, streamingContent, activeMessagesLength, copied, projectPath, onSaveAsOutline, onUnpackOutline, onCopy, onRegenerate }: {
-  msg: import("@/stores/outline-chat-store").OutlineChatMessage
+interface OutlineAssistantMessageProps {
+  msg: OutlineChatMessage
   index: number
   isStreaming: boolean
-  streamingContent: string
-  activeMessagesLength: number
-  copied: string | null
+  displayContent: string
+  isCopied: boolean
   projectPath: string | null
   onSaveAsOutline: (content: string) => Promise<void>
   onUnpackOutline: (content: string) => void
   onCopy: (content: string, id: string) => void
   onRegenerate: (index: number) => Promise<void>
-}) {
+}
+
+const OutlineAssistantMessage = React.memo(function OutlineAssistantMessage({
+  msg,
+  index,
+  isStreaming,
+  displayContent,
+  isCopied,
+  projectPath,
+  onSaveAsOutline,
+  onUnpackOutline,
+  onCopy,
+  onRegenerate,
+}: OutlineAssistantMessageProps) {
   const [editApplied, setEditApplied] = useState(false)
   const [editResults, setEditResults] = useState<import("@/lib/novel/agent-tools").FileEditResult[]>([])
   const [editDismissed, setEditDismissed] = useState(false)
 
-  const displayContent = msg.content || (isStreaming && index === activeMessagesLength - 1 ? streamingContent : "")
   const { thinking, answer } = useMemo(() => separateThinking(displayContent), [displayContent])
   const actionContent = answer || displayContent
 
@@ -192,7 +203,7 @@ function OutlineAssistantMessage({ msg, index, isStreaming, streamingContent, ac
   return (
     <>
       {thinking ? <OutlineThinkingBlock content={thinking} open={isStreaming} /> : null}
-      <div className="prose prose-sm dark:prose-invert max-w-none">
+      <div className="editorial-prose editorial-prose-sm max-w-none">
         <ReactMarkdown>{parsed.textContent || answer}</ReactMarkdown>
       </div>
       {/* File edit preview */}
@@ -228,7 +239,7 @@ function OutlineAssistantMessage({ msg, index, isStreaming, streamingContent, ac
             <Layers className="h-3 w-3 shrink-0" /> 解构铺排章节
           </button>
           <button onClick={() => onCopy(actionContent, msg.id)} className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs hover:bg-accent">
-            <Copy className="h-3 w-3 shrink-0" /> {copied === msg.id ? "已复制" : "复制"}
+            <Copy className="h-3 w-3 shrink-0" /> {isCopied ? "已复制" : "复制"}
           </button>
           <button onClick={() => void onRegenerate(index)} disabled={isStreaming} className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs hover:bg-accent disabled:opacity-50">
             <RefreshCw className="h-3 w-3 shrink-0" /> 重新生成
@@ -237,7 +248,34 @@ function OutlineAssistantMessage({ msg, index, isStreaming, streamingContent, ac
       ) : null}
     </>
   )
-}
+})
+
+const OutlineStreamingAssistantTail = React.memo(function OutlineStreamingAssistantTail(
+  props: Omit<OutlineAssistantMessageProps, "displayContent" | "isStreaming">,
+) {
+  const streamingContent = useOutlineChatStore((s) => s.streamingContent)
+  return (
+    <OutlineAssistantMessage
+      {...props}
+      displayContent={streamingContent}
+      isStreaming={true}
+    />
+  )
+})
+
+const OutlineFloatingStreamBubble = React.memo(function OutlineFloatingStreamBubble() {
+  const streamingContent = useOutlineChatStore((s) => s.streamingContent)
+  if (!streamingContent) return null
+  return (
+    <div className="flex justify-start">
+      <div className="max-w-[85%] rounded-lg bg-muted px-3 py-2 text-sm text-foreground">
+        <div className="editorial-prose editorial-prose-sm max-w-none">
+          <ReactMarkdown>{streamingContent}</ReactMarkdown>
+        </div>
+      </div>
+    </div>
+  )
+})
 
 const NO_USABLE_LLM_NOTICE =
   "请先在设置中配置可用的AI模型（API Key 和模型名称），或在AI会话中选择一个模型。"
@@ -362,7 +400,7 @@ async function saveOutlineContentToDisk(projectPath: string, content: string): P
   return fileName
 }
 
-function useOutlineAutoScroll(activeMessages: OutlineChatMessage[], streamingContent: string) {
+function useOutlineAutoScroll(activeMessages: OutlineChatMessage[]) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const userScrolledUpRef = useRef(false)
   const lastScrollTopRef = useRef(0)
@@ -372,7 +410,7 @@ function useOutlineAutoScroll(activeMessages: OutlineChatMessage[], streamingCon
     if (!container || userScrolledUpRef.current) return
     container.scrollTop = container.scrollHeight
     lastScrollTopRef.current = container.scrollTop
-  }, [activeMessages, streamingContent])
+  }, [activeMessages])
 
   useEffect(() => {
     const container = scrollRef.current
@@ -392,7 +430,26 @@ function useOutlineAutoScroll(activeMessages: OutlineChatMessage[], streamingCon
     return () => container.removeEventListener("scroll", handleScroll)
   }, [])
 
-  return { scrollRef, userScrolledUpRef }
+  return { scrollRef, userScrolledUpRef, lastScrollTopRef }
+}
+
+function OutlineStreamAutoScroller({
+  scrollRef,
+  userScrolledUpRef,
+  lastScrollTopRef,
+}: {
+  scrollRef: React.RefObject<HTMLDivElement | null>
+  userScrolledUpRef: React.MutableRefObject<boolean>
+  lastScrollTopRef: React.MutableRefObject<number>
+}) {
+  const streamingContent = useOutlineChatStore((s) => s.streamingContent)
+  useEffect(() => {
+    const container = scrollRef.current
+    if (!container || userScrolledUpRef.current) return
+    container.scrollTop = container.scrollHeight
+    lastScrollTopRef.current = container.scrollTop
+  }, [streamingContent, scrollRef, userScrolledUpRef, lastScrollTopRef])
+  return null
 }
 
 interface OutlineStreamDeps {
@@ -504,7 +561,7 @@ async function runOutlineRegenerateFlow(convId: string, msgIndex: number, deps: 
   }
 }
 
-function OutlineChatHeader(props: {
+const OutlineChatHeader = React.memo(function OutlineChatHeader(props: {
   conversations: ReturnType<typeof useOutlineChatStore.getState>["conversations"]
   activeConversationId: string | null
   saveStatus: string
@@ -559,13 +616,12 @@ function OutlineChatHeader(props: {
       </div>
     </div>
   )
-}
+})
 
-function OutlineChatMessageList(props: {
+const OutlineChatMessageList = React.memo(function OutlineChatMessageList(props: {
   scrollRef: React.RefObject<HTMLDivElement | null>
   activeMessages: OutlineChatMessage[]
   isStreaming: boolean
-  streamingContent: string
   copied: string | null
   projectPath: string | null
   onSaveAsOutline: (content: string) => Promise<void>
@@ -574,14 +630,14 @@ function OutlineChatMessageList(props: {
   onRegenerate: (index: number) => Promise<void>
 }) {
   const {
-    scrollRef, activeMessages, isStreaming, streamingContent, copied, projectPath,
+    scrollRef, activeMessages, isStreaming, copied, projectPath,
     onSaveAsOutline, onUnpackOutline, onCopy, onRegenerate,
   } = props
-  const showFloatingStream =
+  const lastIndex = activeMessages.length - 1
+  const showFloatingStreamSlot =
     isStreaming &&
-    Boolean(streamingContent) &&
-    !(activeMessages.length > 0 && activeMessages[activeMessages.length - 1]?.content === "") &&
-    activeMessages[activeMessages.length - 1]?.role !== "assistant"
+    !(activeMessages.length > 0 && activeMessages[lastIndex]?.content === "") &&
+    activeMessages[lastIndex]?.role !== "assistant"
 
   return (
     <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-2 space-y-3">
@@ -590,45 +646,53 @@ function OutlineChatMessageList(props: {
           输入关于大纲的问题或指令，AI 会基于当前大纲和章节内容进行回答和创作。
         </p>
       ) : null}
-      {activeMessages.map((msg, i) => (
-        <div key={msg.id} className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
-          <div className={`max-w-[85%] min-w-0 break-words rounded-lg px-3 py-2 text-sm ${
-            msg.role === "user" ? "bg-primary text-primary-foreground" : "bg-muted text-foreground"
-          }`}>
-            {msg.role === "assistant" ? (
-              <OutlineAssistantMessage
-                msg={msg}
-                index={i}
-                isStreaming={isStreaming}
-                streamingContent={streamingContent}
-                activeMessagesLength={activeMessages.length}
-                copied={copied}
-                projectPath={projectPath}
-                onSaveAsOutline={onSaveAsOutline}
-                onUnpackOutline={onUnpackOutline}
-                onCopy={onCopy}
-                onRegenerate={onRegenerate}
-              />
-            ) : (
-              <span className="break-words">{msg.content}</span>
-            )}
-          </div>
-        </div>
-      ))}
-      {showFloatingStream ? (
-        <div className="flex justify-start">
-          <div className="max-w-[85%] rounded-lg bg-muted px-3 py-2 text-sm text-foreground">
-            <div className="prose prose-sm dark:prose-invert max-w-none">
-              <ReactMarkdown>{streamingContent}</ReactMarkdown>
+      {activeMessages.map((msg, i) => {
+        const isStreamingTailPlaceholder =
+          msg.role === "assistant" && isStreaming && i === lastIndex && !msg.content
+        return (
+          <div key={msg.id} className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
+            <div className={`max-w-[85%] min-w-0 break-words rounded-lg px-3 py-2 text-sm ${
+              msg.role === "user" ? "bg-primary text-primary-foreground" : "bg-muted text-foreground"
+            }`}>
+              {msg.role === "assistant" ? (
+                isStreamingTailPlaceholder ? (
+                  <OutlineStreamingAssistantTail
+                    msg={msg}
+                    index={i}
+                    isCopied={copied === msg.id}
+                    projectPath={projectPath}
+                    onSaveAsOutline={onSaveAsOutline}
+                    onUnpackOutline={onUnpackOutline}
+                    onCopy={onCopy}
+                    onRegenerate={onRegenerate}
+                  />
+                ) : (
+                  <OutlineAssistantMessage
+                    msg={msg}
+                    index={i}
+                    isStreaming={isStreaming}
+                    displayContent={msg.content}
+                    isCopied={copied === msg.id}
+                    projectPath={projectPath}
+                    onSaveAsOutline={onSaveAsOutline}
+                    onUnpackOutline={onUnpackOutline}
+                    onCopy={onCopy}
+                    onRegenerate={onRegenerate}
+                  />
+                )
+              ) : (
+                <span className="break-words">{msg.content}</span>
+              )}
             </div>
           </div>
-        </div>
-      ) : null}
+        )
+      })}
+      {showFloatingStreamSlot ? <OutlineFloatingStreamBubble /> : null}
     </div>
   )
-}
+})
 
-function OutlineSectionQuickButtons({
+const OutlineSectionQuickButtons = React.memo(function OutlineSectionQuickButtons({
   isStreaming,
   onGenerateSection,
 }: {
@@ -652,7 +716,43 @@ function OutlineSectionQuickButtons({
       </div>
     </div>
   )
-}
+})
+
+const OutlineChatComposer = React.memo(function OutlineChatComposer({
+  isStreaming,
+  placeholder,
+  onSend,
+  onStop,
+}: {
+  isStreaming: boolean
+  placeholder: string
+  onSend: (text: string) => void
+  onStop: () => void
+}) {
+  const [inputValue, setInputValue] = useState("")
+  const footerControls = useMemo(
+    () => (
+      <TooltipProvider delay={200}>
+        <div className="flex items-center gap-2 flex-nowrap overflow-x-auto">
+          <ChatDockControls />
+        </div>
+      </TooltipProvider>
+    ),
+    [],
+  )
+
+  return (
+    <ChatInput
+      onSend={onSend}
+      onStop={onStop}
+      isStreaming={isStreaming}
+      placeholder={placeholder}
+      value={inputValue}
+      onChange={setInputValue}
+      footerControls={footerControls}
+    />
+  )
+})
 
 export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation()
@@ -661,7 +761,6 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
   const novelConfig = useWikiStore((s) => s.novelConfig)
   const conversations = useOutlineChatStore((s) => s.conversations)
   const activeConversationId = useOutlineChatStore((s) => s.activeConversationId)
-  const streamingContent = useOutlineChatStore((s) => s.streamingContent)
   const isStreaming = useOutlineChatStore((s) => s.isStreaming)
   const loaded = useOutlineChatStore((s) => s.loaded)
   const createConversation = useOutlineChatStore((s) => s.createConversation)
@@ -674,7 +773,6 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
   const setIsStreaming = useOutlineChatStore((s) => s.setIsStreaming)
   const loadFromDisk = useOutlineChatStore((s) => s.loadFromDisk)
 
-  const [inputValue, setInputValue] = useState("")
   const [saveStatus, setSaveStatus] = useState("")
   const [copied, setCopied] = useState<string | null>(null)
   const [unpackOutlineContent, setUnpackOutlineContent] = useState<string | null>(null)
@@ -686,7 +784,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
 
   const activeConv = conversations.find((c) => c.id === activeConversationId)
   const activeMessages = useMemo(() => activeConv?.messages ?? [], [activeConv?.messages])
-  const { scrollRef, userScrolledUpRef } = useOutlineAutoScroll(activeMessages, streamingContent)
+  const { scrollRef, userScrolledUpRef, lastScrollTopRef } = useOutlineAutoScroll(activeMessages)
 
   const handleSend = useCallback(async (inputText: string) => {
     const prompt = inputText.trim()
@@ -707,6 +805,14 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
   const handleGenerateSection = useCallback((title: string, requestHint: string) => {
     void handleSend(`请继续生成「${title}」。${requestHint} 请基于已有大纲、章节内容和项目记忆直接输出该分项内容，结构清晰，可保存为大纲。`)
   }, [handleSend])
+
+  const handleSendFromComposer = useCallback((text: string) => {
+    void handleSend(text)
+  }, [handleSend])
+
+  const handleCreateConversation = useCallback(() => {
+    createConversation()
+  }, [createConversation])
 
   const handleStop = useCallback(() => {
     abortRef.current?.abort()
@@ -753,12 +859,17 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="flex h-full flex-col border-border bg-background">
+      <OutlineStreamAutoScroller
+        scrollRef={scrollRef}
+        userScrolledUpRef={userScrolledUpRef}
+        lastScrollTopRef={lastScrollTopRef}
+      />
       <OutlineChatHeader
         conversations={conversations}
         activeConversationId={activeConversationId}
         saveStatus={saveStatus}
         newChatTitle={t("novel.outlineNewChat")}
-        onCreateConversation={() => { createConversation() }}
+        onCreateConversation={handleCreateConversation}
         onSelectConversation={setActiveConversation}
         onDeleteConversation={deleteConversation}
         onClose={onClose}
@@ -768,7 +879,6 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
         scrollRef={scrollRef}
         activeMessages={activeMessages}
         isStreaming={isStreaming}
-        streamingContent={streamingContent}
         copied={copied}
         projectPath={project?.path ?? null}
         onSaveAsOutline={handleSaveAsOutline}
@@ -778,20 +888,11 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
       />
 
       <OutlineSectionQuickButtons isStreaming={isStreaming} onGenerateSection={handleGenerateSection} />
-      <ChatInput
-        onSend={(text) => void handleSend(text)}
+      <OutlineChatComposer
+        onSend={handleSendFromComposer}
         onStop={handleStop}
         isStreaming={isStreaming}
         placeholder={t("novel.outlineAskPlaceholder")}
-        value={inputValue}
-        onChange={setInputValue}
-        footerControls={
-          <TooltipProvider delay={200}>
-            <div className="flex items-center gap-2 flex-nowrap overflow-x-auto">
-              <ChatDockControls />
-            </div>
-          </TooltipProvider>
-        }
       />
       <UnpackOutlineDialog
         open={Boolean(unpackOutlineContent)}

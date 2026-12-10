@@ -136,7 +136,12 @@ function PlotgridMatrixTable({
   )
 }
 
-export function PlotgridView() {
+export interface PlotgridViewProps {
+  readonly defaultViewMode?: "matrix" | "subway"
+  readonly onChapterOpened?: (path: string) => void
+}
+
+export function PlotgridView({ defaultViewMode = "matrix", onChapterOpened }: PlotgridViewProps = {}) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const dataVersion = useWikiStore((s) => s.dataVersion)
@@ -146,7 +151,7 @@ export function PlotgridView() {
   const [loading, setLoading] = useState(true)
   const [rangeFrom, setRangeFrom] = useState("")
   const [rangeTo, setRangeTo] = useState("")
-  const [viewMode, setViewMode] = useState<"matrix" | "subway">("matrix")
+  const [viewMode, setViewMode] = useState<"matrix" | "subway">(defaultViewMode)
 
   useEffect(() => {
     if (!project) return
@@ -181,8 +186,11 @@ export function PlotgridView() {
     /* v8 ignore next -- 守卫：!project 已提前返回 */
     if (!project) return
     const path = await findChapterFileByNumber(project.path, chapterNumber)
-    if (path) setSelectedFile(path)
-  }, [project, setSelectedFile])
+    if (path) {
+      setSelectedFile(path)
+      onChapterOpened?.(path)
+    }
+  }, [onChapterOpened, project, setSelectedFile])
 
   if (!project) return null
 

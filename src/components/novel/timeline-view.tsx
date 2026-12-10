@@ -6,7 +6,11 @@ import { getTimelineEvents, findChapterFileByNumber } from "@/lib/novel"
 import type { TimelineEntry } from "@/lib/novel/memory"
 import { TimelineBoard } from "./timeline-board"
 
-export function TimelineView() {
+export interface TimelineViewProps {
+  readonly onChapterOpened?: (path: string) => void
+}
+
+export function TimelineView({ onChapterOpened }: TimelineViewProps = {}) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const dataVersion = useWikiStore((s) => s.dataVersion)
@@ -45,8 +49,11 @@ export function TimelineView() {
     /* v8 ignore next -- 台账 timeline-view.tsx L45：组件在 L50 `if (!project) return null` 整体不渲染，章节行不存在即不可点 */
     if (!project) return
     const path = await findChapterFileByNumber(project.path, chapterNumber)
-    if (path) setSelectedFile(path)
-  }, [project, setSelectedFile])
+    if (path) {
+      setSelectedFile(path)
+      onChapterOpened?.(path)
+    }
+  }, [onChapterOpened, project, setSelectedFile])
 
   if (!project) return null
 

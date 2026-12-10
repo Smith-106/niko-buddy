@@ -684,7 +684,7 @@ export function SkillPackPanel({
         ))}
       </div>
 
-      <ul className="flex-1 space-y-0.5 overflow-auto text-xs" data-testid="skillpack-skills">
+      <ul className="grid flex-1 grid-cols-1 gap-1.5 overflow-auto text-xs sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" data-testid="skillpack-skills">
         {skills.map((skill) => {
           const checked = exportScope === "all"
             ? true

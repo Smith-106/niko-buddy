@@ -342,9 +342,9 @@ export function CanonRevisionViewer({
                   {t("canon.revisionViewer.factCount", { count: group.facts.length })}
                 </span>
               </div>
-              <ul className="divide-y rounded-md border bg-muted/20 text-sm">
+              <ul className="grid grid-cols-1 gap-2 md:grid-cols-2 text-sm">
                 {group.facts.map((fact) => (
-                  <li key={fact.id} className="px-3 py-2">
+                  <li key={fact.id} className="rounded-md border bg-muted/20 px-3 py-2">
                     <div className="flex items-baseline gap-2">
                       <span className="font-medium">{fact.predicate}</span>
                       <span className="text-muted-foreground">

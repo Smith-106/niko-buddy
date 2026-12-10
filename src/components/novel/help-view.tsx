@@ -142,7 +142,7 @@ export function HelpView({ projectPath }: HelpViewProps) {
           无匹配的帮助条目（关键词：{keyword.trim()}），请换个关键词再试。
         </ReportCallout>
       ) : (
-        <div data-testid="help-sections" className="flex flex-col gap-3">
+        <div data-testid="help-sections" className="grid grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3">
           {visible.map((section) => (
             <div
               key={section.id}

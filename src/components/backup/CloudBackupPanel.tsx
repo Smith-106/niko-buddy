@@ -815,23 +815,27 @@ function CloudBackupManualTransferSection({
   const [manifestId, setManifestId] = useState("")
 
   return (
-    <div className="flex flex-col gap-2 border-t pt-4">
-      <label className="flex flex-col gap-1 text-sm">
-        {t("backup.cloud.artifactPath")}
-        <Input value={artifactPath} onChange={(event) => setArtifactPath(event.target.value)} />
-      </label>
-      <Button disabled={busy || artifactPath.length === 0 || !enabled} onClick={() => onPush(artifactPath)}>
-        {t("backup.cloud.push")}
-      </Button>
+    <div className="grid gap-4 border-t pt-4 md:grid-cols-2">
+      <div className="flex flex-col gap-2">
+        <label className="flex flex-col gap-1 text-sm">
+          {t("backup.cloud.artifactPath")}
+          <Input value={artifactPath} onChange={(event) => setArtifactPath(event.target.value)} />
+        </label>
+        <Button className="self-start" disabled={busy || artifactPath.length === 0 || !enabled} onClick={() => onPush(artifactPath)}>
+          {t("backup.cloud.push")}
+        </Button>
+      </div>
 
-      <label className="flex flex-col gap-1 text-sm">
-        {t("backup.cloud.manifestId")}
-        <Input value={manifestId} onChange={(event) => setManifestId(event.target.value)} />
-      </label>
-      <Button variant="outline" disabled={busy || manifestId.length === 0 || !enabled} onClick={() => onPull(manifestId)}>
-        {t("backup.cloud.pull")}
-      </Button>
-      <span className="text-xs text-muted-foreground">{t("backup.cloud.pullHint")}</span>
+      <div className="flex flex-col gap-2">
+        <label className="flex flex-col gap-1 text-sm">
+          {t("backup.cloud.manifestId")}
+          <Input value={manifestId} onChange={(event) => setManifestId(event.target.value)} />
+        </label>
+        <Button className="self-start" variant="outline" disabled={busy || manifestId.length === 0 || !enabled} onClick={() => onPull(manifestId)}>
+          {t("backup.cloud.pull")}
+        </Button>
+        <span className="text-xs text-muted-foreground">{t("backup.cloud.pullHint")}</span>
+      </div>
     </div>
   )
 }
@@ -982,7 +986,7 @@ function CloudBackupBatchRow({
           </ul>
           <p className="text-xs text-muted-foreground">{t("sync.resolve.hint")}</p>
           <p className="text-xs text-muted-foreground">{t("sync.resolve.output")}</p>
-          <Button variant="outline" disabled={busy || pickable.length === 0} onClick={() => onApplyPicks(batch)}>
+          <Button className="self-start" variant="outline" disabled={busy || pickable.length === 0} onClick={() => onApplyPicks(batch)}>
             {t("sync.batch.apply")}
           </Button>
         </div>

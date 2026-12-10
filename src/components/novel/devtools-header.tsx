@@ -35,11 +35,11 @@ export function DevToolsHeader({ active, isLivePolling = false }: DevToolsHeader
           className={cn(
             "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors",
             active === "moduleHeatmap"
-              ? "border-accent bg-accent/15 text-foreground"
+              ? "border-primary/40 bg-primary/10 text-foreground"
               : "border-transparent text-muted-foreground hover:border-border hover:bg-muted hover:text-foreground",
           )}
         >
-          <Flame className="h-3.5 w-3.5 text-accent" />
+          <Flame className="h-3.5 w-3.5 text-primary" />
           <span>{t("devtools.tabHeatmap")}</span>
         </button>
 
@@ -51,11 +51,11 @@ export function DevToolsHeader({ active, isLivePolling = false }: DevToolsHeader
           className={cn(
             "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors",
             active === "pipelineMotion"
-              ? "border-accent bg-accent/15 text-foreground"
+              ? "border-primary/40 bg-primary/10 text-foreground"
               : "border-transparent text-muted-foreground hover:border-border hover:bg-muted hover:text-foreground",
           )}
         >
-          <Activity className="h-3.5 w-3.5 text-info" />
+          <Activity className="h-3.5 w-3.5 text-info-foreground" />
           <span>{t("devtools.tabPipeline")}</span>
         </button>
       </div>

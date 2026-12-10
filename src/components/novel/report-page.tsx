@@ -81,7 +81,7 @@ export function ReportCallout({
   readonly children: ReactNode
 }) {
   return (
-    <p data-testid={testId} className={cn("rounded-md border px-3 py-2 text-sm leading-6", TONE_CLASS[tone])}>
+    <p data-testid={testId} className={cn("w-fit max-w-full rounded-md border px-3 py-2 text-sm leading-6", TONE_CLASS[tone])}>
       {children}
     </p>
   )

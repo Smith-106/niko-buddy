@@ -356,7 +356,7 @@ export function MainControlOptInToggles(props: {
     t,
   } = props
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
       <label
         className="flex min-h-6 cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
         data-testid="main-control-project-lifecycle-optin"

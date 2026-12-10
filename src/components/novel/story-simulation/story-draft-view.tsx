@@ -238,7 +238,7 @@ function StoryDraftChapterList({ draft, onEditChapter }: { draft: StoryDraft; on
             </h3>
             <p className="whitespace-pre-wrap text-sm leading-relaxed">{chapter.content}</p>
             {chapter.rawContent && chapter.rawContent !== chapter.content && (
-              <div className="mt-2 rounded bg-warning px-2 py-1 text-xs text-warning-foreground dark:bg-warning/30 dark:text-warning-foreground">
+              <div className="mt-2 inline-flex w-fit items-center rounded-full border border-warning/45 bg-warning/15 px-2.5 py-0.5 text-xs text-warning-foreground">
                 {t("storySimulation.editedBadge")}
               </div>
             )}
@@ -253,7 +253,7 @@ function ImportResultSummary({ result }: { result: ImportResult }) {
   const { t } = useTranslation()
   return (
     <div className="space-y-3 py-2">
-      <div className="rounded-lg bg-success p-3 text-sm text-success-foreground dark:bg-success dark:text-success-foreground">
+      <div className="rounded-lg border border-success/40 bg-success/12 p-3 text-sm text-success-foreground">
         <div className="font-medium">{t("storySimulation.importSuccessCount", { count: result.count })}</div>
         <div className="mt-1 text-xs opacity-80">
           {t("storySimulation.chapterRange", {

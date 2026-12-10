@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
+import { ProseDiffViewer } from "@/components/ui/prose-diff-viewer"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import { diffLines } from "@/lib/novel"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
@@ -67,7 +68,7 @@ export function DraftPreviewDiffDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="flex max-h-[85vh] max-w-3xl flex-col"
+        className="flex max-h-[85vh] sm:max-w-4xl flex-col"
         data-testid="draft-preview-diff-dialog"
       >
         <DialogHeader>
@@ -119,33 +120,17 @@ export function DraftPreviewDiffDialog({
               {t("mainControl.draftDiffNoChanges")}
             </p>
           ) : (
-            <div className="space-y-2" data-testid="draft-diff-body">
+            <div className="flex min-h-0 flex-1 flex-col space-y-2" data-testid="draft-diff-body">
               <p className="font-medium text-muted-foreground" data-testid="draft-diff-count">
                 {t("mainControl.draftDiffChangedLines", { count: diffEntries.length })}
               </p>
-              <ul className="space-y-1.5 font-mono text-xs">
-                {diffEntries.map((entry) => (
-                  <li
-                    key={entry.line}
-                    data-testid={`draft-diff-line-${entry.line}`}
-                    className="overflow-hidden rounded border border-border/70 bg-background"
-                  >
-                    <div className="border-b border-border/50 bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground">
-                      L{entry.line}
-                    </div>
-                    {entry.before !== "" ? (
-                      <div className="whitespace-pre-wrap break-words bg-destructive/10 px-2 py-1 text-destructive">
-                        - {entry.before}
-                      </div>
-                    ) : null}
-                    {entry.after !== "" ? (
-                      <div className="whitespace-pre-wrap break-words bg-success/10 px-2 py-1 text-success-foreground">
-                        + {entry.after}
-                      </div>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
+              <ProseDiffViewer
+                original={existingContent}
+                modified={draft.content}
+                defaultLayout="unified"
+                itemTestIdPrefix="draft-diff-line"
+                className="min-h-0 flex-1"
+              />
             </div>
           )}
         </div>

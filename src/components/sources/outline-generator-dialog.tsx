@@ -625,7 +625,7 @@ function OutlineCreateSection(props: {
       )}
       {/* ingest 横幅与下方任务正文同文且正文可见时只保留一处，避免重复朗读/断言歧义；正文不可见时横幅仍是唯一出口。 */}
       {ingestResult && !(hasGeneratedOutline && ingestResult === latestTask?.message) && (
-        <div className="rounded-md border border-success bg-success px-3 py-2 text-xs text-success-foreground">
+        <div className="rounded-md border border-success/40 bg-success/12 px-3 py-2 text-xs text-success-foreground">
           {ingestResult}
         </div>
       )}
@@ -759,7 +759,7 @@ function OutlineRefineStatusAlerts({
         </div>
       ) : null}
       {!checkingOutline && !canRefine && (
-        <div className="rounded-md border border-warning bg-warning px-3 py-2 text-xs text-warning-foreground">
+        <div className="rounded-md border border-warning/45 bg-warning/15 px-3 py-2 text-xs text-warning-foreground">
           <div className="font-medium">{t("novel.outlineGenerator.refineMissingOutline")}</div>
           <div className="mt-1">{t("novel.outlineGenerator.refineMissingOutlineHint")}</div>
         </div>
@@ -848,7 +848,7 @@ function OutlineRefineSection(props: {
           disabled={taskGenerating}
         />
         {refineResult && (
-          <div className="whitespace-pre-wrap rounded-md border border-success bg-success px-3 py-2 text-xs text-success-foreground">
+          <div className="whitespace-pre-wrap rounded-md border border-success/40 bg-success/12 px-3 py-2 text-xs text-success-foreground">
             {refineResult}
           </div>
         )}

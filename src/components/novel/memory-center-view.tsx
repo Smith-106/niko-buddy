@@ -137,7 +137,7 @@ const SnapshotCard = memo(function SnapshotCard({
         {card.summary || t("novel.memoryCenter.snapshots.summaryFallback")}
       </p>
 
-      <div className="mt-3 grid gap-3 md:grid-cols-2">
+      <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-3">
         <SnapshotList
           title={t("novel.snapshot.characterStateChanges")}
           items={card.characterStateChanges}
@@ -592,7 +592,7 @@ const MemoryCenterDetailPanel = memo(function MemoryCenterDetailPanel({
 }) {
   if (detailView.kind === "snapshotList") {
     return (
-      <div className="space-y-3">
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
         {detailView.cards.map((card) => (
           <SnapshotCard
             key={card.chapterNumber}

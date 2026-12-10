@@ -328,7 +328,7 @@ export function BranchManagerPanel({
       </div>
 
       {sortedBranches.length >= 2 && (
-        <div className="border-t p-3">
+        <div className="flex flex-col items-start border-t p-3">
           <Button
             type="button"
             size="sm"
@@ -336,7 +336,7 @@ export function BranchManagerPanel({
             disabled={
               compareBranchIds.length < 2 || compareBranchIds.length > 3
             }
-            className="w-full"
+            className="w-full sm:w-fit"
           >
             <GitCompare className="h-3.5 w-3.5 mr-1.5" />
             {t("storySimulation.compareSelectedBranches")}

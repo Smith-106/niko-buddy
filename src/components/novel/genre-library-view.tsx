@@ -201,7 +201,7 @@ function GenreSnapshotSection({
   projectPath: string
 }) {
   return (
-    <div data-testid="genre-snapshot" className="rounded-md border border-border bg-background px-3 py-2">
+    <div data-testid="genre-snapshot" className="w-fit max-w-full rounded-md border border-border bg-background px-3 py-2">
       <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
         <Database className="h-3.5 w-3.5" />
         本项目题材文件

@@ -197,7 +197,54 @@ function buildPositionsMap(cards: readonly CorkboardCard[], prev?: Readonly<Reco
   return out
 }
 
-export function CorkboardView() {
+function CorkboardToolbarHeader({
+  viewMode,
+  busyChapter,
+  notice,
+  onSetViewMode,
+  onCreateScene,
+}: {
+  viewMode: CorkboardViewMode
+  busyChapter: number | null
+  notice: string | null
+  onSetViewMode: (mode: CorkboardViewMode) => void
+  onCreateScene: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="border-b px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <LayoutGrid className="h-4 w-4 text-muted-foreground" />
+          <h2 className="text-sm font-semibold">{t("novel.corkboard.title")}</h2>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center rounded border bg-muted/40 p-0.5 text-xs">
+            <button type="button" data-testid="corkboard-mode-grid" onClick={() => onSetViewMode("grid")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "grid" ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground"}`}>
+              <LayoutGrid className="h-3 w-3" />
+              {t("novel.corkboard.modeGrid", { defaultValue: "排序网格" })}
+            </button>
+            <button type="button" data-testid="corkboard-mode-canvas" onClick={() => onSetViewMode("canvas")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "canvas" ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground"}`}>
+              <Move className="h-3 w-3" />
+              {t("novel.corkboard.modeCanvas", { defaultValue: "自由 2D 画布" })}
+            </button>
+          </div>
+          <button type="button" onClick={onCreateScene} disabled={busyChapter === -1} title={t("novel.corkboard.createScene", { defaultValue: "新建场景卡片" })} className="flex items-center gap-1 rounded border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50">
+            <Plus className="h-3 w-3" />
+            {t("novel.corkboard.createScene", { defaultValue: "新建场景卡片" })}
+          </button>
+        </div>
+      </div>
+      {notice && <div className="mt-1.5 truncate text-xs text-muted-foreground">{notice}</div>}
+    </div>
+  )
+}
+
+export interface CorkboardViewProps {
+  readonly onChapterOpened?: (path: string) => void
+}
+
+export function CorkboardView({ onChapterOpened }: CorkboardViewProps = {}) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const dataVersion = useWikiStore((s) => s.dataVersion)
@@ -240,8 +287,11 @@ export function CorkboardView() {
     /* v8 ignore next -- 守卫：!project 已提前返回 */
     if (!project) return
     const path = await findChapterFileByNumber(project.path, chapterNumber)
-    if (path) setSelectedFile(path)
-  }, [project, setSelectedFile])
+    if (path) {
+      setSelectedFile(path)
+      onChapterOpened?.(path)
+    }
+  }, [onChapterOpened, project, setSelectedFile])
 
   const handleCreateScene = useCallback(async () => {
     /* v8 ignore next -- 守卫：!project 已提前返回 */
@@ -337,31 +387,13 @@ export function CorkboardView() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="border-b px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <LayoutGrid className="h-4 w-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold">{t("novel.corkboard.title")}</h2>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <div className="flex items-center rounded border bg-muted/40 p-0.5 text-xs">
-              <button type="button" data-testid="corkboard-mode-grid" onClick={() => setViewMode("grid")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "grid" ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground"}`}>
-                <LayoutGrid className="h-3 w-3" />
-                {t("novel.corkboard.modeGrid", { defaultValue: "排序网格" })}
-              </button>
-              <button type="button" data-testid="corkboard-mode-canvas" onClick={() => setViewMode("canvas")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "canvas" ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground"}`}>
-                <Move className="h-3 w-3" />
-                {t("novel.corkboard.modeCanvas", { defaultValue: "自由 2D 画布" })}
-              </button>
-            </div>
-            <button type="button" onClick={() => void handleCreateScene()} disabled={busyChapter === -1} title={t("novel.corkboard.createScene", { defaultValue: "新建场景卡片" })} className="flex items-center gap-1 rounded border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50">
-              <Plus className="h-3 w-3" />
-              {t("novel.corkboard.createScene", { defaultValue: "新建场景卡片" })}
-            </button>
-          </div>
-        </div>
-        {notice && <div className="mt-1.5 truncate text-xs text-muted-foreground">{notice}</div>}
-      </div>
+      <CorkboardToolbarHeader
+        viewMode={viewMode}
+        busyChapter={busyChapter}
+        notice={notice}
+        onSetViewMode={setViewMode}
+        onCreateScene={() => void handleCreateScene()}
+      />
       <div className="flex-1 overflow-y-auto scroll-fade-y p-3">
         {loading ? (
           <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3" role="status" aria-label={t("novel.corkboard.loading")}>

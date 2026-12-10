@@ -245,22 +245,18 @@ export function MainControlRunPanels(props: MainControlRunPanelsProps) {
       )}
 
       {tab === "context" && (
-        <div className="rounded-lg border p-2" data-testid="main-control-chapter-directory">
-        <ChapterDirectory />
-      </div>
-      )}
-
-      {tab === "context" && (
-      <div className="rounded-lg border p-2" data-testid="main-control-foreshadowing">
-        <ForeshadowingPanel />
-      </div>
-      )}
-
-      {tab === "context" && (
-      <div className="rounded-lg border p-2" data-testid="main-control-work-heatmap">
-        {/* 动态工作热力图：实时看「跑到哪个阶段 / 卡在哪 / 每阶段烧了多少」，真源是 status.json 的 stage_metrics；不再多开一页。 */}
-        <WorkHeatmapPanel />
-      </div>
+        <div className="grid gap-3 lg:grid-cols-2">
+          <div className="rounded-lg border p-2" data-testid="main-control-chapter-directory">
+            <ChapterDirectory />
+          </div>
+          <div className="rounded-lg border p-2" data-testid="main-control-foreshadowing">
+            <ForeshadowingPanel />
+          </div>
+          <div className="rounded-lg border p-2 lg:col-span-2" data-testid="main-control-work-heatmap">
+            {/* 动态工作热力图：实时看「跑到哪个阶段 / 卡在哪 / 每阶段烧了多少」，真源是 status.json 的 stage_metrics；不再多开一页。 */}
+            <WorkHeatmapPanel />
+          </div>
+        </div>
       )}
 
       {tab === "live" && projectPath ? (

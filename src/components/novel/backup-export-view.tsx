@@ -429,7 +429,7 @@ function BackupPassphraseCard({
           </span>
         ) : null}
       </div>
-      <div className="relative">
+      <div className="relative max-w-xl">
         <Input
           id="backup-passphrase"
           type={showPassphrase ? "text" : "password"}
@@ -899,9 +899,9 @@ function BackupHistoryCard({
         </p>
       ) : (
         <>
-          <ul className="space-y-1">
+          <ul className="grid grid-cols-1 gap-2 md:grid-cols-2">
             {visible.map((entry) => (
-              <li key={entry.path} className="flex items-center gap-2 text-xs text-muted-foreground min-w-0">
+              <li key={entry.path} className="flex items-center gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs text-muted-foreground min-w-0">
                 <FileSearch className="h-3 w-3 shrink-0" />
                 <span className="truncate select-all min-w-0">{entry.name}</span>
                 <Button
@@ -956,6 +956,7 @@ function BackupCloudSection({
           onChange={(e) => onDeviceIdChange(setDeviceId(e.target.value))}
           placeholder="dev-..."
           disabled={disabled}
+          className="max-w-xl"
         />
         <p className="text-xs text-muted-foreground">
           {tOr(
@@ -1008,7 +1009,7 @@ export function BackupExportView() {
     // 实测 1962px > 720px 视口，缺 overflow-y-auto 时整块被裁剪且鼠标滚轮会去滚
     // document（落到外壳泄露出来的 200px 上），用户观感『不能滚动』。
     <div className="subtle-scroll h-full overflow-y-auto p-6" data-testid="backup-export-view">
-      <div className="mx-auto max-w-5xl space-y-6">
+      <div className="mx-auto max-w-6xl space-y-6">
       <div>
         <h1 className="text-xl font-semibold">
           {tOr("novel.backupExport.title", "项目备份与恢复")}
@@ -1051,29 +1052,31 @@ export function BackupExportView() {
         tOr={tOr}
       />
 
-      <VerifyBackupCard
-        projectPath={projectPath}
-        isBusy={lifecycle.isBusy}
-        verifyResult={lifecycle.verifyResult}
-        onVerify={() => void runBackupVerify({ ...actionCtx, setVerifyResult: lifecycle.setVerifyResult })}
-        tOr={tOr}
-      />
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <VerifyBackupCard
+          projectPath={projectPath}
+          isBusy={lifecycle.isBusy}
+          verifyResult={lifecycle.verifyResult}
+          onVerify={() => void runBackupVerify({ ...actionCtx, setVerifyResult: lifecycle.setVerifyResult })}
+          tOr={tOr}
+        />
 
-      <RestoreBackupCard
-        projectPath={projectPath}
-        isBusy={lifecycle.isBusy}
-        restoreResult={lifecycle.restoreResult}
-        onRestore={() => void runBackupRestore({ ...actionCtx, setRestoreResult: lifecycle.setRestoreResult })}
-        tOr={tOr}
-      />
+        <RestoreBackupCard
+          projectPath={projectPath}
+          isBusy={lifecycle.isBusy}
+          restoreResult={lifecycle.restoreResult}
+          onRestore={() => void runBackupRestore({ ...actionCtx, setRestoreResult: lifecycle.setRestoreResult })}
+          tOr={tOr}
+        />
 
-      <AutoBackupCard
-        projectPath={projectPath}
-        isBusy={lifecycle.isBusy}
-        autoResult={lifecycle.autoResult}
-        onAutoBackup={() => void runBackupAuto({ ...actionCtx, setAutoResult: lifecycle.setAutoResult })}
-        tOr={tOr}
-      />
+        <AutoBackupCard
+          projectPath={projectPath}
+          isBusy={lifecycle.isBusy}
+          autoResult={lifecycle.autoResult}
+          onAutoBackup={() => void runBackupAuto({ ...actionCtx, setAutoResult: lifecycle.setAutoResult })}
+          tOr={tOr}
+        />
+      </div>
 
       <BackupHistoryCard
         projectPath={projectPath}

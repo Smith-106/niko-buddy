@@ -154,7 +154,7 @@ export function BookshelfView({ projectPath }: BookshelfViewProps) {
         <ReportSection title="下一步">
           <p className="text-base font-medium">点一本，打开拆书分析。</p>
         </ReportSection>
-        <ul data-testid="bookshelf-list" className="flex flex-col gap-2">
+        <ul data-testid="bookshelf-list" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {entries.map((entry) => {
             const selected = entry.bookId === selectedBookId
             return (

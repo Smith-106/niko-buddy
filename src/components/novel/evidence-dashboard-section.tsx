@@ -77,8 +77,8 @@ export function EvidenceDashboardSection({ projectId, ledger, deps }: EvidenceDa
       : buildDashboardEvidenceSnapshot(loaded)
 
   return (
-    <section className="rounded-lg border p-4" data-testid="evidence-dashboard-section">
-      <h3 className="mb-2 text-sm font-semibold">{t("novel.gateEvidence")}</h3>
+    <section className="editorial-paper-sheet flex flex-col gap-3 p-4" data-testid="evidence-dashboard-section">
+      <h3 className="text-sm font-semibold">{t("novel.gateEvidence")}</h3>
       {loadedDeps ? (
         failed ? (
           <>

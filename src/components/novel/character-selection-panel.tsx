@@ -207,8 +207,8 @@ export function CharacterSelectionPanel(props: CharacterSelectionPanelProps) {
           <Button
             disabled={!canExtract}
             onClick={onSimpleExtract}
-            variant="default"
-            className="bg-warning hover:bg-warning"
+            variant="outline"
+            className="border-warning/50 bg-warning/15 text-warning-foreground hover:bg-warning/25"
           >
             ⚡ 简单提取 {selectedCount} 个角色
           </Button>

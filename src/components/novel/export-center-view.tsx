@@ -611,7 +611,7 @@ function ExportStatusSummary({
   t: TFunction
 }) {
   return (
-    <div data-testid="export-center-status" className="rounded-md border border-border bg-background px-3 py-2">
+    <div data-testid="export-center-status" className="w-fit max-w-full rounded-md border border-border bg-background px-3 py-2">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
         <span>
           {t("novel.exportCenter.finalCountLabel", { defaultValue: "已定稿章节：" })}
@@ -825,7 +825,7 @@ function ExportScopeAndTxtOptions(props: {
         <div
           role="alert"
           data-testid="export-include-drafts-alert"
-          className="flex items-center gap-1.5 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground"
+          className="flex w-fit max-w-full items-center gap-1.5 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground"
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>
@@ -953,7 +953,7 @@ function ExportSinglePdfCard({
   return (
     <div
       data-testid="export-single-pdf-card"
-      className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs"
+      className="flex w-fit max-w-full flex-wrap items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs"
     >
       <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
       <Label htmlFor="export-single-chapter-select" className="text-xs font-medium text-foreground">
@@ -1007,12 +1007,12 @@ function ExportHistorySection({
           {t("novel.exportCenter.historyEmpty", { defaultValue: "暂无导出记录" })}
         </p>
       ) : (
-        <ul data-testid="export-history-list" className="mt-1.5 flex flex-col gap-1.5">
+        <ul data-testid="export-history-list" className="mt-2 grid grid-cols-1 gap-2 xl:grid-cols-2">
           {records.map((record) => (
             <li
               key={record.id}
               data-testid={`export-record-${record.success ? "success" : "failure"}`}
-              className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs text-muted-foreground"
             >
               <span className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground">{record.format}</span>
               <span className="font-mono text-foreground">{record.path}</span>

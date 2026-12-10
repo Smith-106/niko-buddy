@@ -87,7 +87,7 @@ function StoryModeSnapshotBanner({
   return (
     <div
       data-testid="story-mode-snapshot"
-      className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs"
+      className="flex w-fit max-w-full flex-wrap items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs"
     >
       <span className="flex items-center gap-1 text-muted-foreground">
         <Lock className="h-3 w-3" />
@@ -138,7 +138,7 @@ function StoryModeListSection({
 }) {
   return (
     <>
-      <ul data-testid="story-mode-list" className="flex flex-col gap-2">
+      <ul data-testid="story-mode-list" className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
         {modes.map((mode) => (
           <li
             key={mode.modeId}

@@ -476,11 +476,11 @@ function WorkflowStageHooksFields({
         <p className="text-xs font-medium text-foreground">
           {t("novel.workflowEditor.disabledStagesLabel")}
         </p>
-        <div className="grid gap-1.5 sm:grid-cols-2">
+        <div className="flex flex-wrap gap-2">
           {WORKFLOW_SKILL_STAGES.map((stage) => (
             <label
               key={stage}
-              className="flex items-center gap-2 rounded border border-border/60 px-2.5 py-1.5 text-xs"
+              className="flex w-fit items-center gap-2 rounded border border-border/60 px-2.5 py-1.5 text-xs"
             >
               <input
                 type="checkbox"
@@ -503,11 +503,11 @@ function WorkflowStageHooksFields({
         <p className="text-xs font-medium text-foreground">
           {t("novel.workflowEditor.disabledHooksLabel")}
         </p>
-        <div className="grid gap-1.5 sm:grid-cols-2">
+        <div className="flex flex-wrap gap-2">
           {BUILTIN_WORKFLOW_HOOK_IDS.map((hookId) => (
             <label
               key={hookId}
-              className="flex items-center gap-2 rounded border border-border/60 px-2.5 py-1.5 font-mono text-xs"
+              className="flex w-fit items-center gap-2 rounded border border-border/60 px-2.5 py-1.5 font-mono text-xs"
             >
               <input
                 type="checkbox"
@@ -691,12 +691,12 @@ function WorkflowReadOnlyLedgerSection({ snapshot }: { readonly snapshot: Workfl
             <p data-testid="workflow-ledger-count" className="mt-1 text-xs text-muted-foreground">
               共 {snapshot.ledgerEventCount} 条记录（仅展示最近 {snapshot.recentEvents.length} 条）
             </p>
-            <ul className="mt-1 flex flex-col gap-1">
+            <ul className="mt-1.5 grid grid-cols-1 gap-1.5 md:grid-cols-2 xl:grid-cols-3">
               {snapshot.recentEvents.map((event) => (
                 <li
                   key={event.eventId}
                   data-testid={`workflow-event-${event.seq}`}
-                  className="flex flex-wrap gap-x-2 font-mono text-xs text-muted-foreground"
+                  className="flex flex-wrap gap-x-2 rounded border border-border/60 bg-muted/20 px-2.5 py-1 font-mono text-xs text-muted-foreground"
                 >
                   <span>#{event.seq}</span>
                   <span>{EVENT_KIND_LABEL[event.kind] ?? "事件"}</span>

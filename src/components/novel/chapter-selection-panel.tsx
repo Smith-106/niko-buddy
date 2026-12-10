@@ -10,7 +10,7 @@
  *   - 增加"已提取角色"按钮，加载以前提取过的角色
  */
 
-import { useState, useEffect, useRef, type MutableRefObject } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { Root as DialogRoot, Content as DialogContent, Title as DialogTitle, Overlay as DialogOverlay } from "@radix-ui/react-dialog"
@@ -217,7 +217,7 @@ function useChapterListSelection(chapters: ChapterItem[]) {
     setSelectAll(true)
   }, [chapters])
 
-  const handleToggleChapter = (chapterId: string) => {
+  const handleToggleChapter = useCallback((chapterId: string) => {
     setSelectedChapters((prev) => {
       const next = new Set(prev)
       if (next.has(chapterId)) {
@@ -228,9 +228,9 @@ function useChapterListSelection(chapters: ChapterItem[]) {
       return next
     })
     setSelectAll(false)
-  }
+  }, [])
 
-  const handleSelectAll = () => {
+  const handleSelectAll = useCallback(() => {
     if (selectAll) {
       setSelectedChapters(new Set())
       setSelectAll(false)
@@ -239,20 +239,25 @@ function useChapterListSelection(chapters: ChapterItem[]) {
       setSelectedChapters(allIds)
       setSelectAll(true)
     }
-  }
+  }, [chapters, selectAll])
 
-  const handleSelectRange = (start: number, end: number) => {
+  const handleSelectRange = useCallback((start: number, end: number) => {
     const rangeIds = chapters
       .filter((ch) => ch.order >= start && ch.order <= end)
       .map((ch) => ch.id)
     setSelectedChapters(new Set(rangeIds))
     setSelectAll(false)
-  }
+  }, [chapters])
 
   const selectedCount = selectedChapters.size
-  const totalWords = chapters
-    .filter((ch) => selectedChapters.has(ch.id))
-    .reduce((sum, ch) => sum + ch.wordCount, 0)
+  const totalWords = useMemo(
+    () =>
+      chapters.reduce(
+        (sum, ch) => (selectedChapters.has(ch.id) ? sum + ch.wordCount : sum),
+        0,
+      ),
+    [chapters, selectedChapters],
+  )
 
   return {
     selectedChapters,
@@ -820,6 +825,49 @@ function ChapterPanelToolbar({
   )
 }
 
+const NOOP_CHECKBOX_CHANGE = () => {}
+
+const ChapterSelectionListItem = memo(function ChapterSelectionListItem({
+  chapter,
+  isSelected,
+  onToggleChapter,
+}: {
+  chapter: ChapterItem
+  isSelected: boolean
+  onToggleChapter: (chapterId: string) => void
+}) {
+  const handleClick = useCallback(() => {
+    onToggleChapter(chapter.id)
+  }, [onToggleChapter, chapter.id])
+
+  return (
+    <label
+      className={`flex items-center gap-3 p-3 rounded-md border cursor-pointer transition-colors ${
+        isSelected
+          ? "border-primary bg-primary/5"
+          : "border-border hover:bg-muted"
+      }`}
+      onClick={handleClick}
+    >
+      <input
+        type="checkbox"
+        checked={isSelected}
+        onChange={NOOP_CHECKBOX_CHANGE}
+        className="h-4 w-4 shrink-0"
+      />
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-mono text-muted-foreground">#{chapter.order}</span>
+          <span className="font-medium truncate">{chapter.title}</span>
+        </div>
+        <div className="text-xs text-muted-foreground mt-1">
+          {chapter.wordCount.toLocaleString()} 字
+        </div>
+      </div>
+    </label>
+  )
+})
+
 function ChapterPanelListSection({
   chapters,
   selectedChapters,
@@ -860,36 +908,14 @@ function ChapterPanelListSection({
           <div className="py-8 text-center text-xs text-muted-foreground">{t("novel.noChaptersToAnalyze")}</div>
         ) : (
           <div className="py-4 space-y-2">
-            {chapters.map((chapter) => {
-              const isSelected = selectedChapters.has(chapter.id)
-              return (
-                <label
-                  key={chapter.id}
-                  className={`flex items-center gap-3 p-3 rounded-md border cursor-pointer transition-colors ${
-                    isSelected
-                      ? "border-primary bg-primary/5"
-                      : "border-border hover:bg-muted"
-                  }`}
-                  onClick={() => onToggleChapter(chapter.id)}
-                >
-                  <input
-                    type="checkbox"
-                    checked={isSelected}
-                    onChange={() => {}}
-                    className="h-4 w-4 shrink-0"
-                  />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-mono text-muted-foreground">#{chapter.order}</span>
-                      <span className="font-medium truncate">{chapter.title}</span>
-                    </div>
-                    <div className="text-xs text-muted-foreground mt-1">
-                      {chapter.wordCount.toLocaleString()} 字
-                    </div>
-                  </div>
-                </label>
-              )
-            })}
+            {chapters.map((chapter) => (
+              <ChapterSelectionListItem
+                key={chapter.id}
+                chapter={chapter}
+                isSelected={selectedChapters.has(chapter.id)}
+                onToggleChapter={onToggleChapter}
+              />
+            ))}
           </div>
         )}
       </div>
@@ -1050,6 +1076,10 @@ function CharacterWorkstationOverlay({
               committingId={committingId}
               commitNotice={commitNotice}
               commitError={commitError}
+              onOpenInStudio={() => {
+                onClose()
+                useWikiStore.getState().navigateWithReturn?.("soul", { soulTab: "workstation" })
+              }}
             />
           </div>
         </div>

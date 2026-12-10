@@ -156,14 +156,14 @@ export function AntiAiRulesView({ projectPath }: AntiAiRulesViewProps) {
       <div className="flex flex-col gap-4">
       <div data-testid="anti-ai-categories" className="order-2 flex flex-col gap-2">
         <h3 className="text-sm font-medium text-foreground">规则分类（{categories.length} 类 · 只读）</h3>
-        <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3">
+        <ul className="columns-1 gap-3 md:columns-2 xl:columns-3">
             {categories.map((category) => {
               const rules = rulesByCategory.get(category) ?? []
               return (
                 <li
                   key={category}
                   data-testid={`anti-ai-category-${category}`}
-                  className="rounded-md border border-border bg-card px-4 py-3"
+                  className="mb-3 break-inside-avoid rounded-md border border-border bg-card px-4 py-3"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-medium text-foreground">{category}</span>
@@ -196,7 +196,7 @@ export function AntiAiRulesView({ projectPath }: AntiAiRulesViewProps) {
             暂无可用技能（当前版本未内置可切换项）
           </p>
         ) : (
-          <ul className="flex flex-col gap-2">
+          <ul className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
             {skills.map((skill) => {
               const enabled = !disabledIds.has(skill.id)
               const saving = savingId === skill.id

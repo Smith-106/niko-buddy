@@ -192,7 +192,11 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
       </ol>
 
       {chain && hasNextPage(chain) ? (
-        <button type="button" onClick={() => void load(nextOffset(chain))}>
+        <button
+          type="button"
+          className="self-start rounded-md border border-border px-3 py-1.5 text-xs hover:bg-accent"
+          onClick={() => void load(nextOffset(chain))}
+        >
           {t("timemachine.loadMore")}
         </button>
       ) : null}

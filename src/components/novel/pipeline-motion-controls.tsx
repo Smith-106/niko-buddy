@@ -36,11 +36,11 @@ function KpiCard({
 function ModeBadge({ mode }: { mode: PipelineMotionMode }) {
   const badgeClass =
     mode === "LIVE"
-      ? "border-info/50 bg-info/10 text-info"
+      ? "border-info/50 bg-info/12 text-info-foreground"
       : mode === "DEMO"
         ? "border-warning/50 bg-warning/10 text-warning-foreground"
         : mode === "REPLAY"
-          ? "border-accent/50 bg-accent/15 text-foreground"
+          ? "border-primary/40 bg-primary/10 text-foreground"
           : "border-border bg-muted/60 text-muted-foreground"
   return (
     <span
@@ -135,7 +135,7 @@ export function PipelineMotionControls({
               className={cn(
                 "h-7 rounded border px-2 text-xs transition-colors",
                 authoritativeOnly
-                  ? "border-info/60 bg-info/10 text-info"
+                  ? "border-info/60 bg-info/12 text-info-foreground"
                   : "border-border text-muted-foreground hover:bg-muted",
               )}
             >
@@ -242,7 +242,7 @@ function RouteAndMorphSelectors({
               onClick={() => onRouteChange(id)}
               className={
                 route === id
-                  ? "rounded border border-info/60 bg-info/10 px-2 py-0.5 text-xs text-info"
+                  ? "rounded border border-info/60 bg-info/12 px-2 py-0.5 text-xs text-info-foreground"
                   : "rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-muted"
               }
             >
@@ -272,7 +272,7 @@ function RouteAndMorphSelectors({
               onClick={() => onMorphChange(branch.id)}
               className={
                 morph === branch.id
-                  ? "rounded border border-info/60 bg-info/10 px-2 py-0.5 text-xs text-info"
+                  ? "rounded border border-info/60 bg-info/12 px-2 py-0.5 text-xs text-info-foreground"
                   : "rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-muted"
               }
             >

@@ -116,7 +116,7 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
 
             <div className="mb-2">
               <p className="mb-1.5 text-xs font-medium text-muted-foreground">{t("storySimulation.modeFeatures")}</p>
-              <ul className="space-y-1">
+              <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                 {selectedModeInfo.features.map((feature, i) => (
                   <li key={`feature-${feature.slice(0, 32)}-${i}`} className="flex items-start gap-1.5 text-xs">
                     <span className="text-primary">•</span>
@@ -133,7 +133,6 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
           </div>
         )}
       </section>
-
       {/* 2. 用户思路 */}
       <section className="flex flex-col gap-3">
         <h3 id="sim-idea-heading" className="text-sm font-medium">{t("storySimulation.yourIdea")}</h3>
@@ -144,7 +143,6 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
           rows={4}
         />
       </section>
-
       {/* 3. 目标字数 */}
       <section className="flex flex-col gap-3">
         <h3 className="text-sm font-medium">{t("storySimulation.targetWords")}</h3>
@@ -174,65 +172,66 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
           />
         </div>
       </section>
-
-      {/* 4. 提取章节数量 */}
-      <section className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium">{t("storySimulation.sourceChapters")}</h3>
-        <select
-          aria-label={t("storySimulation.sourceChapters")} value={sourceChapters}
-          onChange={(e) => setSourceChapters(Number(e.target.value))}
-          className="h-8 w-40 rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring"
-        >
-          {CHAPTER_OPTIONS.map((n) => (
-            <option key={n} value={n}>
-              {t("storySimulation.recentChapters")} {n} {t("storySimulation.chapters")}
-            </option>
-          ))}
-        </select>
-      </section>
-
-      {/* 5. 仿真轮次 */}
-      <section className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium">{t("storySimulation.simulationDepth")}</h3>
-        <div className="flex flex-wrap items-center gap-2">
-          {ROUND_OPTIONS.map((opt) => (
-            <Button
-              key={opt.value}
-              variant={simulationRounds === opt.value ? "default" : "outline"}
-              size="sm"
-              onClick={() => setSimulationRounds(opt.value)}
-            >
-              {t(opt.label)}
-            </Button>
-          ))}
-        </div>
-        <p className="text-xs text-muted-foreground">
-          {t("storySimulation.roundsHint")}
-        </p>
-      </section>
-
-      {/* 6. 高级设置 */}
-      <section className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium">{t("storySimulation.advancedSettings")}</h3>
-        <div className="flex min-h-6 items-center gap-2">
-          <input
-            type="checkbox"
-            id="director-enabled"
-            checked={directorEnabled}
-            onChange={(e) => setDirectorEnabled(e.target.checked)}
-            className="h-4 w-4 cursor-pointer rounded border-input"
-          />
-          <label
-            htmlFor="director-enabled"
-            className="inline-flex min-h-6 cursor-pointer items-center text-sm font-medium"
+      <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+        {/* 4. 提取章节数量 */}
+        <section className="flex flex-col gap-3">
+          <h3 className="text-sm font-medium">{t("storySimulation.sourceChapters")}</h3>
+          <select
+            aria-label={t("storySimulation.sourceChapters")} value={sourceChapters}
+            onChange={(e) => setSourceChapters(Number(e.target.value))}
+            className="h-8 w-40 rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring"
           >
-            {t("storySimulation.directorEnabled")}
-          </label>
-        </div>
-        <p className="text-xs text-muted-foreground pl-6">
-          {t("storySimulation.directorHint")}
-        </p>
-      </section>
+            {CHAPTER_OPTIONS.map((n) => (
+              <option key={n} value={n}>
+                {t("storySimulation.recentChapters")} {n} {t("storySimulation.chapters")}
+              </option>
+            ))}
+          </select>
+        </section>
+
+        {/* 5. 仿真轮次 */}
+        <section className="flex flex-col gap-3">
+          <h3 className="text-sm font-medium">{t("storySimulation.simulationDepth")}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            {ROUND_OPTIONS.map((opt) => (
+              <Button
+                key={opt.value}
+                variant={simulationRounds === opt.value ? "default" : "outline"}
+                size="sm"
+                onClick={() => setSimulationRounds(opt.value)}
+              >
+                {t(opt.label)}
+              </Button>
+            ))}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t("storySimulation.roundsHint")}
+          </p>
+        </section>
+
+        {/* 6. 高级设置 */}
+        <section className="flex flex-col gap-3">
+          <h3 className="text-sm font-medium">{t("storySimulation.advancedSettings")}</h3>
+          <div className="flex min-h-6 items-center gap-2">
+            <input
+              type="checkbox"
+              id="director-enabled"
+              checked={directorEnabled}
+              onChange={(e) => setDirectorEnabled(e.target.checked)}
+              className="h-4 w-4 cursor-pointer rounded border-input"
+            />
+            <label
+              htmlFor="director-enabled"
+              className="inline-flex min-h-6 cursor-pointer items-center text-sm font-medium"
+            >
+              {t("storySimulation.directorEnabled")}
+            </label>
+          </div>
+          <p className="text-xs text-muted-foreground pl-6">
+            {t("storySimulation.directorHint")}
+          </p>
+        </section>
+      </div>
 
       {/* 7. 开始按钮（粘底可见） */}
       <div className="sticky bottom-0 -mx-6 flex justify-end border-t bg-background px-6 py-3 elevation-1">

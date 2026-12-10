@@ -92,7 +92,7 @@ export function FavoriteListView() {
 
       {/* 收藏列表 */}
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        <div className="grid gap-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
           {filteredFavorites.map((entry) => (
             <FavoriteCard
               key={entry.favoriteId}

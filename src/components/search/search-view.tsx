@@ -568,7 +568,7 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
             />
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-2 pb-3">
-            <div className="flex flex-col gap-1">
+            <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
               {pageResults.map((result) => (
                 <SearchResultCard
                   key={result.path}
@@ -870,7 +870,7 @@ function HighlightedText({ text, query }: { text: string; query: string }) {
     <>
       {parts.map((part, i) =>
         i % 2 !== 0 ? (
-          <mark key={`hl-${part.slice(0, 24)}-${i}`} className="bg-warning rounded px-0.5">
+          <mark key={`hl-${part.slice(0, 24)}-${i}`} className="rounded bg-warning/30 px-0.5 text-foreground">
             {part}
           </mark>
         ) : (
