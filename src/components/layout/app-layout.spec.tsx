@@ -610,6 +610,33 @@ describe("命令面板与专注模式热键", () => {
       view.unmount()
     }
   })
+
+  it("阻塞型模态浮层（应用锁/确认门/AlertDialog）打开时，捕获阶段 Ctrl+K 与 Ctrl+\\ 被拦截", () => {
+    const view = render(<AppLayout onSwitchProject={() => {}} />)
+    const modalCases = [
+      { attr: "data-testid", value: "app-lock-overlay" },
+      { attr: "role", value: "alertdialog" },
+      { attr: "data-slot", value: "dialog-content" },
+    ]
+    for (const { attr, value } of modalCases) {
+      const overlay = document.createElement("div")
+      overlay.setAttribute(attr, value)
+      if (attr === "data-testid" && value === "app-lock-overlay") {
+        overlay.setAttribute("role", "dialog")
+        overlay.setAttribute("aria-modal", "true")
+      }
+      document.body.appendChild(overlay)
+      try {
+        fireEvent.keyDown(window, { key: "k", ctrlKey: true })
+        expect(screen.queryByTestId("command-palette")).toBeNull()
+        fireEvent.keyDown(window, { key: "\\", ctrlKey: true })
+        expect(mocks.wikiState.setFocusMode).not.toHaveBeenCalled()
+      } finally {
+        overlay.remove()
+      }
+    }
+    view.unmount()
+  })
 })
 
 describe("窗口退出防丢保护集成", () => {

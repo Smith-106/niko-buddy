@@ -188,3 +188,22 @@ describe("ChapterToolbarHeader — 保存前审稿阻断横幅（BLOCKING-8）",
     expect(screen.queryByTestId("chapter-review-blocked-banner")).toBeNull()
   })
 })
+
+describe("ChapterToolbarHeader — 章节标题 IME 组合态防护", () => {
+  it("IME 组合中按 Enter 不提前提交章节标题，普通 Enter 正常提交", () => {
+    const props = makeProps()
+    render(<ChapterToolbarHeader {...props} />)
+    const titleInput = screen.getByLabelText("preview.chapterTitle")
+
+    fireEvent.keyDown(titleInput, { key: "Enter", keyCode: 229 })
+    expect(props.onTitleCommit).not.toHaveBeenCalled()
+
+    const composing = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+    Object.defineProperty(composing, "isComposing", { value: true })
+    fireEvent(titleInput, composing)
+    expect(props.onTitleCommit).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(titleInput, { key: "Enter" })
+    expect(props.onTitleCommit).toHaveBeenCalledTimes(1)
+  })
+})

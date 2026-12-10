@@ -359,8 +359,44 @@ describe("ChatInput", () => {
     const { onSend } = renderChatInput({ mentionEnabled: true, value: "让@林" })
     const textarea = screen.getByRole("textbox") as HTMLTextAreaElement
     // 等 300ms debounce + 候选装载 → 下拉打开（候选项渲染）
-    await waitFor(() => expect(screen.getAllByText(/林墨/).length).toBeGreaterThanOrEqual(1))
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeInTheDocument())
     fireEvent.keyDown(textarea, { key: "ArrowDown" })
     expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it("mentionEnabled：选中 @ 候选精确替换 @query 且绝不清空整段 Prompt", async () => {
+    const onChange = vi.fn()
+    const { rerender } = renderChatInput({ mentionEnabled: true, value: "请分析 @林 的动机", onChange })
+    // 场景 1：非受控/受控后缀前缀选词替换
+    rerender(
+      <ChatInput
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        isStreaming={false}
+        mentionEnabled
+        value="请分析 @林"
+        onChange={onChange}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole("option", { name: /林墨/ })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole("option", { name: /林墨/ }))
+    expect(onChange).toHaveBeenCalledWith("请分析 @林墨")
+
+    // 场景 2：精确匹配 @林墨 再次点击候选，保留完整 Prompt 不被清空为 ""
+    onChange.mockClear()
+    rerender(
+      <ChatInput
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        isStreaming={false}
+        mentionEnabled
+        value="继续描写 @林墨"
+        onChange={onChange}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole("option", { name: /林墨/ })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole("option", { name: /林墨/ }))
+    expect(onChange).toHaveBeenCalledWith("继续描写 @林墨")
+    expect(onChange).not.toHaveBeenCalledWith("")
   })
 })

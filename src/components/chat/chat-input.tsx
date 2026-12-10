@@ -224,11 +224,7 @@ export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholde
       >
         <span className="h-0.5 w-10 rounded-full bg-border transition-colors group-hover:bg-foreground/30 group-active:bg-foreground/40 group-focus-visible:bg-foreground/30" />
       </div>
-      {leadingControls ? (
-        <div className="px-3 pb-2">
-          {leadingControls}
-        </div>
-      ) : null}
+      {leadingControls ? <div className="px-3 pb-2">{leadingControls}</div> : null}
       <div className="flex items-end gap-2 px-3 pb-3">
         <textarea
           ref={textareaRef}
@@ -280,15 +276,12 @@ export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholde
           </Button>
         ))}
       </div>
-      {footerControls ? (
-        <div className="px-3 pb-2">
-          {footerControls}
-        </div>
-      ) : null}
+      {footerControls ? <div className="px-3 pb-2">{footerControls}</div> : null}
       {mentionEnabled ? (
         <ReferenceMention
           ref={mentionRef}
           value={value}
+          onSelectMention={(nextValue) => { setValue(nextValue); textareaRef.current?.focus() }}
           onRemoveToken={(full) => setValue(value.replace(full, ""))}
         />
       ) : null}

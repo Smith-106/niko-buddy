@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useMemo, useRef, useState, forwardRef, useImperativeHandle } from "react"
+import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 import { X } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -36,15 +37,20 @@ export interface ReferenceMentionHandle {
  */
 export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
   value: string
+  /** 选中候选后写入精确替换当前 @query 的完整输入值（与删除 token 解耦，防止清光 Prompt）。 */
+  onSelectMention?: (nextValue: string) => void
   onRemoveToken: (full: string) => void
-}>(function ReferenceMention({ value, onRemoveToken }, ref) {
+}>(function ReferenceMention({ value, onSelectMention, onRemoveToken }, ref) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const [candidates, setCandidates] = useState<ReferenceCandidate[]>([])
   const [activeIndex, setActiveIndex] = useState(0)
   const [open, setOpen] = useState(false)
   const [, setExpanded] = useState<Record<string, boolean>>({})
+  const [dropdownStyle, setDropdownStyle] = useState<React.CSSProperties | null>(null)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const anchorRef = useRef<HTMLDivElement | null>(null)
+  const suppressedValueRef = useRef<string | null>(null)
 
   const projectPath = project?.path ? normalizePath(project.path) : ""
 
@@ -57,8 +63,13 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
     return { index: lastAt, query: after }
   }, [value])
 
-  // 防抖装载候选（300ms）
+  // 防抖装载候选（300ms）；刚刚选中补全的值不重复回弹
   useEffect(() => {
+    if (suppressedValueRef.current !== null && suppressedValueRef.current === value) {
+      setOpen(false)
+      return
+    }
+    suppressedValueRef.current = null
     if (!trigger || !projectPath) {
       setOpen(false)
       return
@@ -80,7 +91,49 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
       /* v8 ignore next -- early-return 分支不注册 cleanup，ref 恒非空 */
       if (debounceRef.current) clearTimeout(debounceRef.current)
     }
-  }, [trigger, projectPath])
+  }, [trigger, projectPath, value])
+
+  // 计算 Portal 浮层位置，脱离 ChatPanel 的 overflow-hidden 裁切
+  useEffect(() => {
+    if (!open || candidates.length === 0) {
+      setDropdownStyle(null)
+      return
+    }
+    const updatePosition = () => {
+      const rect = anchorRef.current?.getBoundingClientRect()
+      if (!rect || (rect.width === 0 && rect.height === 0)) {
+        setDropdownStyle(null)
+        return
+      }
+      const width = Math.max(220, Math.min(rect.width - 24, window.innerWidth - 16))
+      const left = Math.max(8, Math.min(rect.left + 12, window.innerWidth - width - 8))
+      const placeAbove = rect.top >= 180
+      setDropdownStyle(
+        placeAbove
+          ? {
+              position: "fixed",
+              left,
+              bottom: Math.max(8, window.innerHeight - rect.top + 4),
+              width,
+              zIndex: 70,
+            }
+          : {
+              position: "fixed",
+              left,
+              top: Math.max(8, rect.bottom + 4),
+              width,
+              zIndex: 70,
+            },
+      )
+    }
+    updatePosition()
+    window.addEventListener("resize", updatePosition)
+    window.addEventListener("scroll", updatePosition, true)
+    return () => {
+      window.removeEventListener("resize", updatePosition)
+      window.removeEventListener("scroll", updatePosition, true)
+    }
+  }, [open, candidates.length])
 
   // 已解析引用（chip 条数据源）
   const resolved = useMemo(() => {
@@ -104,9 +157,14 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
     const before = value.slice(0, trigger.index)
     const after = value.slice(trigger.index + 1 + trigger.query.length)
     const next = `${before}@${candidate.name}${after}`
-    onRemoveToken(next) // 复用同一 setter 通道（语义：更新文本）
+    suppressedValueRef.current = next
+    if (onSelectMention) {
+      onSelectMention(next)
+    } else {
+      onRemoveToken(next)
+    }
     setOpen(false)
-  }, [onRemoveToken, trigger, value])
+  }, [onRemoveToken, onSelectMention, trigger, value])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent): boolean => {
     if (!open || candidates.length === 0) return false
@@ -134,8 +192,38 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
 
   if (resolved.length === 0 && !open) return null
 
+  const dropdownList = open && candidates.length > 0 ? (
+    <ul
+      role="listbox"
+      aria-label={t("chat.reference.candidatesLabel", { defaultValue: "引用候选列表" })}
+      data-testid="reference-mention-listbox"
+      style={dropdownStyle ?? undefined}
+      className="max-h-48 overflow-y-auto rounded-md border bg-background shadow-md elevation-2"
+    >
+      {candidates.map((c, i) => (
+        <li key={c.id} role="presentation">
+          <button
+            type="button"
+            role="option"
+            aria-selected={i === activeIndex}
+            className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-accent ${i === activeIndex ? "bg-accent" : ""}`}
+            onMouseDown={(e) => e.preventDefault()}
+            onMouseEnter={() => setActiveIndex(i)}
+            onClick={() => selectCandidate(c)}
+          >
+            <span className={`rounded px-1 text-xs ${KIND_STYLES[c.kind]}`}>
+              {t(KIND_LABEL_KEYS[c.kind] ?? "chat.reference.kind.fallback")}
+            </span>
+            <span>{c.name}</span>
+            <span className="ml-auto text-xs text-muted-foreground">{c.score}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  ) : null
+
   return (
-    <div className="px-3 pb-2">
+    <div ref={anchorRef} className="px-3 pb-2">
       {resolved.length > 0 && (
         <div className="mb-1.5 flex flex-wrap gap-1.5">
           {resolved.map((ref) => {
@@ -170,35 +258,18 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
           })}
         </div>
       )}
-      {open && candidates.length > 0 && (
-        <ul className="max-h-48 overflow-y-auto rounded-md border bg-background elevation-2">
-          {candidates.map((c, i) => (
-            <li key={c.id}>
-              <button
-                type="button"
-                className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-accent ${i === activeIndex ? "bg-accent" : ""}`}
-                onMouseEnter={() => setActiveIndex(i)}
-                onClick={() => selectCandidate(c)}
-              >
-                <span className={`rounded px-1 text-xs ${KIND_STYLES[c.kind]}`}>
-                  {t(KIND_LABEL_KEYS[c.kind] ?? "chat.reference.kind.fallback")}
-                </span>
-                <span>{c.name}</span>
-                <span className="ml-auto text-xs text-muted-foreground">{c.score}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+      {dropdownList && typeof document !== "undefined" ? createPortal(dropdownList, document.body) : dropdownList}
     </div>
   )
 })
 
 function scoreForQuery(candidate: ReferenceCandidate, query: string): number {
   const q = query.trim()
-  if (!q) return 0
+  // 空 @ 直接展示项目常用角色/章节/设定候选，降低输入发现成本
+  if (!q) return 10
   if (candidate.name === q) return 100
   if (candidate.aliases?.includes(q)) return 90
-  if (candidate.name.startsWith(q) && q.length >= 1) return 70
+  if (candidate.name.startsWith(q)) return 70
+  if (candidate.aliases?.some((alias) => alias.startsWith(q)) || candidate.name.includes(q)) return 50
   return 0
 }

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { CornerDownLeft, FileText, Search } from "lucide-react"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { isImeComposing } from "@/lib/keyboard-utils"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
@@ -243,6 +244,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   )
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposing(event)) return
     if (event.key === "ArrowDown") {
       event.preventDefault()
       setActiveIndex((prev) => (filtered.length === 0 ? 0 : (prev + 1) % filtered.length))
@@ -255,9 +257,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     }
   }
 
-  useEffect(() => {
-    setActiveIndex(0)
-  }, [query])
+  useEffect(() => { setActiveIndex(0) }, [query])
 
   useEffect(() => {
     const container = listRef.current

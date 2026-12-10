@@ -31,6 +31,30 @@ import {
 
 const USAGE_GUIDE_PROMPT_DISMISSED_KEY = "niko-buddy-usage-guide-prompt-dismissed"
 
+/**
+ * 检测是否存在阻塞型模态浮层（应用锁、确认门、通用 Dialog/AlertDialog）。
+ * 显式排除命令面板自身（data-testid="command-palette"），确保 Ctrl/⌘+K 仍可关闭自身，
+ * 同时阻止全局捕获快捷键穿透应用锁与不可逆确认弹窗。
+ */
+function hasBlockingModalOverlay(): boolean {
+  const nodes = document.querySelectorAll(
+    '[data-testid="app-lock-overlay"], [role="alertdialog"], [role="dialog"][aria-modal="true"], [data-slot="dialog-content"]',
+  )
+  for (const node of nodes) {
+    if (node.getAttribute("data-testid") === "command-palette") continue
+    if (node.closest('[data-testid="command-palette"]')) continue
+    if (
+      node.hasAttribute("hidden") ||
+      node.hasAttribute("data-closed") ||
+      node.getAttribute("aria-hidden") === "true"
+    ) {
+      continue
+    }
+    return true
+  }
+  return false
+}
+
 interface AppLayoutProps {
   onSwitchProject: () => void
   /** 可选外部注入未保存变更标记（与 store/编辑器实时脏态合并）。 */
@@ -624,7 +648,8 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
   // Ctrl/⌘+\ 切换写作专注模式（与 Ctrl+K 不冲突；状态走 store，刷新后保持）。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      if (event.isComposing || event.keyCode === 229 || !(event.ctrlKey || event.metaKey) || event.altKey) return
+      if (hasBlockingModalOverlay()) return
       const key = event.key.toLowerCase()
       if (key === "k") {
         event.preventDefault()
@@ -645,11 +670,7 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
     localStorage.setItem(USAGE_GUIDE_PROMPT_DISMISSED_KEY, "1")
   }, [])
 
-  const {
-    title: bookAnalysisTitle,
-    description: bookAnalysisDescription,
-    dismissLabel: bookAnalysisDismissLabel,
-  } = resolveBookAnalysisCopy(latestBookAnalysisTask, t)
+  const bookAnalysisCopy = resolveBookAnalysisCopy(latestBookAnalysisTask, t)
 
   return (
     <div
@@ -664,9 +685,9 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
       <AppLayoutFloatingNotifications
         latestOutlineTask={latestOutlineTask}
         latestBookAnalysisTask={latestBookAnalysisTask}
-        bookAnalysisTitle={bookAnalysisTitle}
-        bookAnalysisDescription={bookAnalysisDescription}
-        bookAnalysisDismissLabel={bookAnalysisDismissLabel}
+        bookAnalysisTitle={bookAnalysisCopy.title}
+        bookAnalysisDescription={bookAnalysisCopy.description}
+        bookAnalysisDismissLabel={bookAnalysisCopy.dismissLabel}
         onOpenOutline={openGeneratedOutline}
         onRunOutlineIngest={runOutlineIngestTask}
         onRemoveOutline={removeOutlineTask}

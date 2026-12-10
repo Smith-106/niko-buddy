@@ -106,7 +106,20 @@ describe("ReferenceMention", () => {
     expect(mocks.loadAllReferenceCandidates).toHaveBeenCalledWith("/p1")
   })
 
-  it("selects candidate and updates text via onRemoveToken channel", async () => {
+  it("selects candidate via dedicated onSelectMention without invoking onRemoveToken", async () => {
+    const onSelectMention = vi.fn()
+    const onRemoveToken = vi.fn()
+    render(<ReferenceMention value="让@林" onSelectMention={onSelectMention} onRemoveToken={onRemoveToken} />)
+    await waitDebounce()
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeInTheDocument())
+    const option = screen.getByRole("option", { name: /林墨/ })
+    expect(option).toHaveAttribute("aria-selected", "true")
+    fireEvent.click(option)
+    expect(onSelectMention).toHaveBeenCalledWith("让@林墨")
+    expect(onRemoveToken).not.toHaveBeenCalled()
+  })
+
+  it("selects candidate and falls back to onRemoveToken when onSelectMention is omitted", async () => {
     const onRemoveToken = vi.fn()
     renderMention("让@林", onRemoveToken)
     await waitDebounce()
@@ -226,10 +239,28 @@ describe("ReferenceMention", () => {
     await waitFor(() => expect(screen.getByText("林墨")).toBeInTheDocument())
   })
 
-  it("空查询（仅 @）→ 全部 0 分，下拉不弹", async () => {
+  it("空查询（仅 @）→ 展示项目常用候选，支持浏览选择", async () => {
     renderMention("让@")
     await waitDebounce()
-    expect(screen.queryByText("林墨")).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByRole("listbox")).toBeInTheDocument()
+      expect(screen.getByRole("option", { name: /林墨/ })).toBeInTheDocument()
+      expect(screen.getByRole("option", { name: /北境/ })).toBeInTheDocument()
+    })
+  })
+
+  it("选中候选后同值重渲染不回弹下拉", async () => {
+    const onSelectMention = vi.fn()
+    const { rerender } = render(
+      <ReferenceMention value="让@林" onSelectMention={onSelectMention} onRemoveToken={vi.fn()} />,
+    )
+    await waitDebounce()
+    await waitFor(() => expect(screen.getByRole("option", { name: /林墨/ })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole("option", { name: /林墨/ }))
+    expect(onSelectMention).toHaveBeenCalledWith("让@林墨")
+    rerender(<ReferenceMention value="让@林墨" onSelectMention={onSelectMention} onRemoveToken={vi.fn()} />)
+    await waitDebounce()
+    expect(screen.queryByRole("listbox")).toBeNull()
   })
 
   it("候选装载失败 → 下拉不弹（fail-open）", async () => {

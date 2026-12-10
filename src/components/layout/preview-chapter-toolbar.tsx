@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 import { AlertTriangle, MoreHorizontal, X } from "lucide-react"
 import { InspectorPanel } from "@/components/inspector/inspector-panel"
 import type { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
+import { isImeComposing } from "@/lib/keyboard-utils"
 import { normalizePath } from "@/lib/path-utils"
 import { useWikiStore } from "@/stores/wiki-store"
 
@@ -126,6 +127,7 @@ function ChapterTitleInput({ p }: { p: ChapterToolbarHeaderProps }) {
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation()
+              if (isImeComposing(e)) return
               if (e.key === "Enter") {
                 e.preventDefault()
                 skipNextBlurCommitRef.current = true

@@ -373,4 +373,23 @@ describe("CommandPalette", () => {
     expect(localStorage.getItem("niko-buddy-nav-mode")).toBe("writer")
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
+
+  it("IME 组合态按 Enter 不误执行高亮命令（isComposing / keyCode 229）", () => {
+    const { onOpenChange } = renderPalette()
+    fireEvent.change(input(), { target: { value: "chapter-001" } })
+
+    // legacy Chromium keyCode 229
+    fireEvent.keyDown(input(), { key: "Enter", keyCode: 229 })
+    expect(mocks.state.setActiveView).not.toHaveBeenCalled()
+    expect(mocks.state.setSelectedFile).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    // W3C standard isComposing = true
+    const composing = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+    Object.defineProperty(composing, "isComposing", { value: true })
+    fireEvent(input(), composing)
+    expect(mocks.state.setActiveView).not.toHaveBeenCalled()
+    expect(mocks.state.setSelectedFile).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+  })
 })

@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6497,
-  "loc": 380361
+  "edges": 6499,
+  "loc": 380447
  },
  "modules": [
   {
@@ -464,7 +464,7 @@
   {
    "p": "src/components/chat/chat-input.tsx",
    "s": 16,
-   "l": 298,
+   "l": 291,
    "r": true,
    "o": false,
    "x": false,
@@ -939,7 +939,7 @@
   {
    "p": "src/components/chat/reference-mention.tsx",
    "s": 16,
-   "l": 205,
+   "l": 276,
    "r": true,
    "o": false,
    "x": false,
@@ -953,6 +953,7 @@
    "e": [
     "lucide-react",
     "react",
+    "react-dom",
     "react-i18next"
    ]
   },
@@ -1239,7 +1240,7 @@
   {
    "p": "src/components/editor/wiki-editor.tsx",
    "s": 16,
-   "l": 744,
+   "l": 743,
    "r": true,
    "o": false,
    "x": false,
@@ -1756,7 +1757,7 @@
   {
    "p": "src/components/layout/app-layout.tsx",
    "s": 16,
-   "l": 757,
+   "l": 778,
    "r": true,
    "o": false,
    "x": false,
@@ -1923,6 +1924,7 @@
    "i": [
     98,
     391,
+    528,
     1237,
     1246,
     1249
@@ -2265,7 +2267,7 @@
   {
    "p": "src/components/layout/preview-chapter-toolbar.tsx",
    "s": 16,
-   "l": 464,
+   "l": 466,
    "r": true,
    "o": false,
    "x": false,
@@ -2273,6 +2275,7 @@
    "i": [
     79,
     461,
+    528,
     1152,
     1246
    ],

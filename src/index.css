@@ -1,3 +1,5 @@
+@layer milkdown-theme, theme, base, components, utilities;
+@import "@milkdown/theme-nord/style.css" layer(milkdown-theme);
 @import "tailwindcss";
 @import "tw-animate-css";
 
