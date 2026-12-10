@@ -199,7 +199,16 @@ export function useUnsavedCloseGuard({
               flushedForCloseRef.current = false
               return
             }
-            await runLifecycleFlushes()
+            const flushResult = await runLifecycleFlushes()
+            if (!allowCloseRef.current && (flushResult.failed > 0 || flushResult.timedOut)) {
+              logger.warn("UnsavedCloseGuard", "lifecycle flush incomplete on close; blocking window close", {
+                failed: flushResult.failed,
+                timedOut: flushResult.timedOut,
+              })
+              event.preventDefault()
+              setCloseConfirmOpen(true)
+              return
+            }
             return
           }
           event.preventDefault()

@@ -308,4 +308,34 @@ describe("useUnsavedCloseGuard", () => {
     expect(win.close).toHaveBeenCalledTimes(1)
     expect(flushSpy).toHaveBeenCalledTimes(1)
   })
+
+  it("DEF-039: 清洁关闭路径若 lifecycle flush 失败则阻止静默关闭并打开确认弹窗", async () => {
+    let cleanHandler: ((event: CloseRequestedEventLike) => void | Promise<void>) | null = null
+    const cleanWin: ClosableWindowHandle = {
+      onCloseRequested: vi.fn(async (handler) => {
+        cleanHandler = handler
+        return () => undefined
+      }),
+      close: vi.fn(async () => undefined),
+    }
+    registerLifecycleFlush("failing-autosave", async () => {
+      throw new Error("disk full")
+    })
+    const { result } = renderHook(() =>
+      useUnsavedCloseGuard({
+        hasUnsavedChanges: false,
+        isTauriEnv: () => true,
+        getWindow: () => cleanWin,
+      }),
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const cleanEvent = { preventDefault: vi.fn() }
+    await act(async () => {
+      await cleanHandler!(cleanEvent)
+    })
+    expect(cleanEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(result.current.closeConfirmOpen).toBe(true)
+  })
 })

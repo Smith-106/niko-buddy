@@ -36,7 +36,7 @@ function collectLocalStorage(): Record<string, string> {
 }
 
 async function collectProjects(): Promise<ProjectBackupInfo[]> {
-  const registry = await loadRegistry()
+  const registry = await loadRegistry({ strict: true })
   return Object.values(registry).map((entry) => ({
     id: entry.id,
     path: entry.path,

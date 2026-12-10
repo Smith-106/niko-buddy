@@ -208,6 +208,23 @@ describe("moveFileToTrash", () => {
     fsState.deleteFile.mockRejectedValueOnce(new Error("permission denied"))
     const item = await moveFileToTrash("/P", "/P/wiki/old.md", "chapter", NOW)
     expect(item).toMatchObject({ name: "old.md", kind: "chapter" })
+    // DEF-024: 原文件删除失败时不得从 FTS 剔除仍存在的原文档
+    expect(ftsState.syncWikiFtsAfterDelete).not.toHaveBeenCalled()
+  })
+
+  it("DEF-024: aborts without overwriting corrupt items.json when backupCorrupt write fails", async () => {
+    resolveRead({
+      "/P/wiki/old.md": "hello",
+      [INDEX]: "{corrupted-json",
+    })
+    fsState.writeFileAtomic.mockImplementation(async (p: string) => {
+      if (p.includes("items.corrupt-")) {
+        throw new Error("ENOSPC: disk full")
+      }
+    })
+    await expect(moveFileToTrash("/P", "/P/wiki/old.md", "chapter", NOW)).rejects.toThrow("ENOSPC")
+    const indexCalls = fsState.writeFileAtomic.mock.calls.filter((c) => c[0] === INDEX)
+    expect(indexCalls).toHaveLength(0)
   })
 
   it("handles dotfiles (extension at position 0) and extensionless names", async () => {

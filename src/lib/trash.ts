@@ -180,10 +180,11 @@ async function readItems(
         await createDirectory(trashRoot(pp))
         await writeFileAtomic(backupPath, raw)
       } catch (backupErr) {
-        logger.warn("trash", "backup corrupt trash index failed", {
+        logger.error("trash", "backup corrupt trash index failed; aborting overwrite", {
           backupPath,
           error: toErrorMessage(backupErr),
         })
+        throw backupErr
       }
     }
     return []
@@ -265,8 +266,19 @@ export async function moveFileToTrash(
     const items = await readItems(pp, { backupCorrupt: true, failOnReadError: true, now })
     await writeItems(pp, [item, ...items])
 
-    try { await deleteFile(fullPath) } catch (err) { logger.warn("trash", "deleteFile original after trashing failed (ghost entry)", { fullPath, error: toErrorMessage(err) }) }
-    await syncWikiFtsAfterDelete(pp, [fullPath])
+    let deletedOriginal = false
+    try {
+      await deleteFile(fullPath)
+      deletedOriginal = true
+    } catch (err) {
+      logger.warn("trash", "deleteFile original after trashing failed (ghost entry)", {
+        fullPath,
+        error: toErrorMessage(err),
+      })
+    }
+    if (deletedOriginal) {
+      await syncWikiFtsAfterDelete(pp, [fullPath])
+    }
     return item
   })
 }

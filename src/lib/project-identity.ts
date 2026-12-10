@@ -36,23 +36,51 @@ function identityPath(projectPath: string): string {
   return `${identityDirPath(projectPath)}/project.json`
 }
 
+function isMissingIdentityError(err: unknown): boolean {
+  const msg = toErrorMessage(err).toLowerCase()
+  return (
+    msg.includes("enoent") ||
+    msg.includes("not found") ||
+    msg.includes("no such file") ||
+    msg.includes("cannot find") ||
+    msg.includes("missing") ||
+    msg.includes("系统找不到")
+  )
+}
+
 export async function ensureProjectId(projectPath: string): Promise<string> {
   if (!isTauri()) {
     return `web-${normalizePath(projectPath).replace(/[^a-zA-Z0-9]/g, "_")}`
   }
   const path = identityPath(projectPath)
+  let raw: string | null = null
   try {
-    const raw = await readFile(path)
-    const parsed = JSON.parse(raw) as ProjectIdentity
-    if (parsed?.id && typeof parsed.id === "string") {
-      return parsed.id
-    }
+    raw = await readFile(path)
   } catch (err) {
-    // missing or corrupt — fall through to create
-    logger.warn("project-identity", "failed to read identity file, regenerating", {
+    if (!isMissingIdentityError(err)) {
+      logger.error("project-identity", "failed to read identity file (non-ENOENT); refusing to mint new UUID", {
+        path,
+        error: toErrorMessage(err),
+      })
+      throw err
+    }
+    logger.warn("project-identity", "identity file missing, generating new project id", {
       path,
       error: toErrorMessage(err),
     })
+  }
+  if (raw !== null) {
+    try {
+      const parsed = JSON.parse(raw) as ProjectIdentity
+      if (parsed?.id && typeof parsed.id === "string") {
+        return parsed.id
+      }
+    } catch (err) {
+      logger.warn("project-identity", "corrupt identity JSON, regenerating", {
+        path,
+        error: toErrorMessage(err),
+      })
+    }
   }
   const identity: ProjectIdentity = {
     id: crypto.randomUUID(),
@@ -72,12 +100,18 @@ export async function ensureProjectId(projectPath: string): Promise<string> {
   return identity.id
 }
 
-export async function loadRegistry(): Promise<ProjectRegistry> {
+export async function loadRegistry(options?: { strict?: boolean }): Promise<ProjectRegistry> {
   try {
     const store = await getStore()
     const registry = await store.get<ProjectRegistry>(REGISTRY_KEY)
     return registry ?? {}
   } catch (err) {
+    if (options?.strict) {
+      logger.error("project-identity", "failed to load project registry in strict mode", {
+        error: toErrorMessage(err),
+      })
+      throw err
+    }
     logger.warn("project-identity", "failed to load project registry, fallback empty", {
       error: toErrorMessage(err),
     })
@@ -97,7 +131,7 @@ export async function upsertProjectInfo(
 ): Promise<void> {
   const normalized = normalizePath(path)
   const canonical = canonicalProjectPath(path)
-  const registry = await loadRegistry()
+  const registry = await loadRegistry({ strict: true })
   for (const [existingId, entry] of Object.entries(registry)) {
     if (existingId !== id && canonicalProjectPath(entry.path) === canonical) {
       delete registry[existingId]
@@ -130,7 +164,7 @@ export async function getProjectIdByPath(path: string): Promise<string | null> {
 export async function removeProjectFromRegistry(
   target: string | { id?: string; path?: string },
 ): Promise<ProjectRegistryEntry[]> {
-  const registry = await loadRegistry()
+  const registry = await loadRegistry({ strict: true })
   const targetId = typeof target === "string" ? target : target.id
   const rawPath = typeof target === "string" ? target : target.path
   const targetPath = rawPath ? canonicalProjectPath(rawPath) : ""
@@ -169,7 +203,7 @@ export async function pruneStaleProjects(
     }
   })
 
-  const registry = await loadRegistry()
+  const registry = await loadRegistry({ strict: true })
   const entries = Object.entries(registry)
   if (entries.length === 0) return []
 

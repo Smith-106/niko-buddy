@@ -197,4 +197,15 @@ describe("lookups", () => {
     await expect(getProjectIdByPath("C:\\Beta")).resolves.toBe("b")
     await expect(getProjectIdByPath("/nope")).resolves.toBeNull()
   })
+
+  it("DEF-010: ensureProjectId fails closed on non-ENOENT read errors and upsertProjectInfo refuses overwrite on store failure", async () => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.readFile.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    await expect(ensureProjectId("/P")).rejects.toThrow("EACCES")
+    expect(mocks.writeFile).not.toHaveBeenCalled()
+
+    mocks.storeGet.mockRejectedValueOnce(new Error("store IO failure"))
+    await expect(upsertProjectInfo("p1", "/P", "P")).rejects.toThrow("store IO failure")
+    expect(mocks.storeSet).not.toHaveBeenCalled()
+  })
 })

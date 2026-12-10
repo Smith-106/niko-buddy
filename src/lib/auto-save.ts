@@ -48,19 +48,24 @@ function defaultGetProjectPath(): string | undefined {
  */
 export async function flushAutoSave(
   deps?: AutoSaveDeps,
-  options?: { skipChatWhileStreaming?: boolean },
+  options?: { skipChatWhileStreaming?: boolean; throwOnError?: boolean },
 ): Promise<void> {
   const getProjectPath = deps?.getProjectPath ?? defaultGetProjectPath
   const projectPath = getProjectPath()
   if (!projectPath || !isTauri()) return
+  let firstErr: unknown = null
   try {
     await saveReviewItems(projectPath, getReviewStorePort().getState().items)
   } catch (err) {
     reportError(err)
+    firstErr ??= err
   }
   const chatState = getChatStorePort().getState()
   const isStreaming = Object.keys(chatState.streamingContents).length > 0
-  if (isStreaming && options?.skipChatWhileStreaming) return
+  if (isStreaming && options?.skipChatWhileStreaming) {
+    if (options?.throwOnError && firstErr !== null) throw firstErr
+    return
+  }
   try {
     await saveChatHistory(
       projectPath,
@@ -73,6 +78,10 @@ export async function flushAutoSave(
     }
   } catch (err) {
     reportError(err)
+    firstErr ??= err
+  }
+  if (options?.throwOnError && firstErr !== null) {
+    throw firstErr
   }
 }
 
@@ -210,7 +219,9 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
   }) as unknown
   chatUnsub = typeof maybeChatUnsub === "function" ? (maybeChatUnsub as () => void) : null
 
-  unregisterLifecycleFlush = registerLifecycleFlush("auto-save", () => flushAutoSave(deps))
+  unregisterLifecycleFlush = registerLifecycleFlush("auto-save", () =>
+    flushAutoSave(deps, { throwOnError: true }),
+  )
 
   if (
     typeof window !== "undefined" &&
