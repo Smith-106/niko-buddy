@@ -397,6 +397,7 @@ fn spawn_codex_output_task<E, R1, R2>(
         let mut stdout_text = String::new();
         // P1-10：24ms/8KB 聚合刷，多行并一次 emit（前端按行拆分）。
         let mut batcher = EmitBatcher::new();
+        let mut stdout_read_error: Option<String> = None;
         loop {
             match reader.next_line().await {
                 Ok(Some(line)) => {
@@ -409,6 +410,7 @@ fn spawn_codex_output_task<E, R1, R2>(
                 Ok(None) => break,
                 Err(e) => {
                     log::error!("[codex-cli stdout] read error: {e}");
+                    stdout_read_error = Some(format!("stdout-read-error: {e}"));
                     break;
                 }
             }
@@ -422,10 +424,15 @@ fn spawn_codex_output_task<E, R1, R2>(
         // R5：子进程正常退出后释放 job 句柄（job 已空，drop 无副作用）。
         drop(jobs.lock().await.remove(&stream_id_task));
         let child_opt = children.lock().await.remove(&stream_id_task);
+        let mut wait_error: Option<String> = None;
         let exit_code = if let Some(mut child) = child_opt {
             match child.wait().await {
                 Ok(status) => status.code(),
-                Err(_) => None,
+                Err(e) => {
+                    log::error!("[codex-cli wait] error: {e}");
+                    wait_error = Some(format!("process-wait-error: {e}"));
+                    None
+                }
             }
         } else {
             None
@@ -446,8 +453,27 @@ fn spawn_codex_output_task<E, R1, R2>(
             stdout_text.push_str("\n[stdout truncated]");
         }
 
+        // DEF-046: 显式上报 stdout 读取失败或 wait() 失败，避免前端把截断输出当成正常完成。
+        let io_error = match (stdout_read_error, wait_error) {
+            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        if let Some(ref err_msg) = io_error {
+            if !stderr_text.is_empty() {
+                stderr_text.push('\n');
+            }
+            stderr_text.push_str(err_msg);
+        }
+
         let code = if timed_out.load(Ordering::SeqCst) {
             Some(-1)
+        } else if io_error.is_some() {
+            match exit_code {
+                Some(c) if c != 0 => Some(c),
+                _ => Some(-1),
+            }
         } else {
             exit_code
         };

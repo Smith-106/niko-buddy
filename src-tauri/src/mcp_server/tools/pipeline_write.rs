@@ -634,7 +634,7 @@ impl crate::mcp_server::registry::McpTool for DraftPatchTool {
 
 const DRAFT_REVIEW_HARD_GATE_ENUM: [&str; 3] = ["pass", "fail", "not_evaluated"];
 const DRAFT_REVIEW_QUALITY_GATE_ENUM: [&str; 4] = ["pass", "fail", "warning", "not_evaluated"];
-const DRAFT_REVIEW_MAX_DIMENSIONS: usize = 12;
+const DRAFT_REVIEW_MAX_DIMENSIONS: usize = DRAFT_REVIEW_DIMENSION_KEYS.len();
 const DRAFT_REVIEW_MAX_DIMENSION_KEY_CHARS: usize = 64;
 const DRAFT_REVIEW_MAX_SUMMARY_CHARS: usize = 4_000;
 const DRAFT_REVIEW_MAX_BLOCKING_ISSUES: usize = 50;
@@ -695,9 +695,21 @@ pub(super) fn build_draft_record_review_query(args: &Value) -> Result<StateQuery
         let raw = v.as_str().ok_or_else(|| {
             ToolError::invalid_params(format!("{tool}: `summary` 必须是字符串，收到 {v}"))
         })?;
-        let summary =
-            validate_multiline_no_nul(raw, tool, "summary", 1, DRAFT_REVIEW_MAX_SUMMARY_CHARS)?;
-        params["summary"] = json!(summary);
+        if raw.contains('\0') {
+            return Err(ToolError::invalid_params(format!(
+                "{tool}: `summary` 不得包含 NUL 字节"
+            )));
+        }
+        let char_len = raw.chars().count();
+        if char_len > DRAFT_REVIEW_MAX_SUMMARY_CHARS {
+            return Err(ToolError::invalid_params(format!(
+                "{tool}: `summary` 长度不能超过 {DRAFT_REVIEW_MAX_SUMMARY_CHARS} 字符，收到 {char_len}"
+            )));
+        }
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            params["summary"] = json!(trimmed);
+        }
     }
 
     if let Some(v) = normalized.get("blockingIssues") {
@@ -781,6 +793,12 @@ fn parse_review_dimension_scores(tool: &str, v: &Value) -> Result<Value, ToolErr
             1,
             DRAFT_REVIEW_MAX_DIMENSION_KEY_CHARS,
         )?;
+        if !DRAFT_REVIEW_DIMENSION_KEYS.contains(&key) {
+            return Err(ToolError::invalid_params(format!(
+                "{tool}: `dimensionScores` 仅接受六维键 {}，收到 `{key}`",
+                DRAFT_REVIEW_DIMENSION_KEYS.join(" / ")
+            )));
+        }
         let n = score_val.as_f64().ok_or_else(|| {
             ToolError::invalid_params(format!(
                 "{tool}: `dimensionScores[{key}]` 必须是 0.0..=10.0 的有限数字，收到 {score_val}"
@@ -889,14 +907,15 @@ impl crate::mcp_server::registry::McpTool for DraftRecordReviewTool {
                 "dimensionScores": {
                     "type": "object",
                     "maxProperties": DRAFT_REVIEW_MAX_DIMENSIONS,
+                    "propertyNames": { "type": "string", "enum": DRAFT_REVIEW_DIMENSION_KEYS },
                     "additionalProperties": { "type": "number", "minimum": 0.0, "maximum": 10.0 },
-                    "description": "Optional per-dimension score map (<= 12 entries, each 0.0..=10.0; canonical six keys: thrill, consistency, pacing, character, continuity, pull)"
+                    "description": "Optional per-dimension score map (<= 6 entries, each 0.0..=10.0; canonical six keys: thrill, consistency, pacing, character, continuity, pull)"
                 },
                 "summary": {
                     "type": "string",
-                    "minLength": 1,
+                    "minLength": 0,
                     "maxLength": DRAFT_REVIEW_MAX_SUMMARY_CHARS,
-                    "description": "Optional concise review summary (1..=4000 chars, no NUL bytes)"
+                    "description": "Optional concise review summary (0..=4000 chars, whitespace-only treated as omitted, no NUL bytes)"
                 },
                 "blockingIssues": {
                     "type": "array",

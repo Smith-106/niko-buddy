@@ -84,8 +84,8 @@ impl crate::mcp_server::registry::McpTool for ChapterReadTool {
                     "type": "string",
                     "description": "1-based chapter index (e.g. \"3\") or filename (e.g. \"chapter-003.md\")"
                 },
-                "offset": { "type": "integer", "minimum": 0, "description": "0-based first line (default 0)" },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "Max lines to return (default 200)" }
+                "offset": { "type": "integer", "minimum": 0, "maximum": JS_MAX_SAFE_INTEGER, "description": "0-based first line (default 0)" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": DRAFT_READ_MAX_LIMIT, "description": "Max lines to return (default 200)" }
             },
             "required": ["chapter"],
             "additionalProperties": false
@@ -107,8 +107,10 @@ impl crate::mcp_server::registry::McpTool for ChapterReadTool {
             if chapter.trim().is_empty() {
                 return Err(ToolError::invalid_params("`chapter` must not be empty"));
             }
-            let offset = args.get("offset").and_then(|v| v.as_u64());
-            let limit = args.get("limit").and_then(|v| v.as_u64());
+            let offset =
+                optional_int_in_range(args, "chapter.read", "offset", 0, JS_MAX_SAFE_INTEGER)?;
+            let limit =
+                optional_int_in_range(args, "chapter.read", "limit", 1, DRAFT_READ_MAX_LIMIT)?;
             ctx.bridge_query(
                 StateQuery::with_path("chapter-read", chapter).with_window(offset, limit),
             )
@@ -177,6 +179,7 @@ impl crate::mcp_server::registry::McpTool for ContextInspectTool {
                 "promptOffset": {
                     "type": "integer",
                     "minimum": 0,
+                    "maximum": JS_MAX_SAFE_INTEGER,
                     "description": "0-based UTF-16 code-unit offset into the frozen base production prompt (default 0)"
                 },
                 "promptLimit": {
@@ -258,7 +261,7 @@ impl crate::mcp_server::registry::McpTool for ContextInspectTool {
                 }
             }
             if let Some(offset) =
-                optional_int_in_range(&normalized, tool, "promptOffset", 0, u64::MAX)?
+                optional_int_in_range(&normalized, tool, "promptOffset", 0, JS_MAX_SAFE_INTEGER)?
             {
                 params["promptOffset"] = json!(offset);
             }

@@ -842,7 +842,7 @@ async fn foreshadowing_list_and_character_read_validate_strictly() {
         json!({ "includeDebt": "yes" }),
         json!({ "debtLevel": "high" }),
         json!({ "limit": 0 }),
-        json!({ "limit": 101 }),
+        json!({ "limit": 201 }),
         json!({ "extra": 1 }),
     ] {
         let err = ForeshadowingListTool.call(&ctx, &bad).await.unwrap_err();
@@ -878,9 +878,10 @@ async fn foreshadowing_list_and_character_read_validate_strictly() {
         json!({ "name": "a\0b" }),
         json!({ "name": "  " }),
         json!({ "query": "a\nb" }),
+        json!({ "query": "x".repeat(201) }),
         json!({ "aliveOnly": 1 }),
         json!({ "offset": 100_001 }),
-        json!({ "limit": 101 }),
+        json!({ "limit": 201 }),
         json!({ "extra": null }),
     ] {
         let err = CharacterReadTool.call(&ctx, &bad).await.unwrap_err();

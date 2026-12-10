@@ -565,7 +565,7 @@ pub(super) fn build_character_read_query(args: &Value) -> Result<StateQuery, Too
         let raw = v.as_str().ok_or_else(|| {
             ToolError::invalid_params(format!("{tool}: `query` 必须是字符串，收到 {v}"))
         })?;
-        let q = validate_single_line_str(raw, tool, "query", 1, 128)?;
+        let q = validate_single_line_str(raw, tool, "query", 1, CHARACTER_READ_MAX_QUERY_CHARS)?;
         params["query"] = json!(q);
     }
     for field in [
@@ -616,7 +616,7 @@ impl crate::mcp_server::registry::McpTool for CharacterReadTool {
                 "query": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 128,
+                    "maxLength": CHARACTER_READ_MAX_QUERY_CHARS,
                     "description": "Optional keyword filter across character names and summaries"
                 },
                 "aliveOnly": {

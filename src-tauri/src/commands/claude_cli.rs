@@ -588,6 +588,7 @@ fn emit_claude_cli_done<E: CliEmitter>(
     timeout_hit: &AtomicBool,
     stdout_overflowed: bool,
     exit_code: Option<i32>,
+    io_error: Option<&str>,
 ) {
     if timeout_hit.load(Ordering::SeqCst) {
         if !stderr_text.is_empty() {
@@ -611,8 +612,22 @@ fn emit_claude_cli_done<E: CliEmitter>(
         stderr_text.push_str("stdout-buffer-overflow: stdout exceeded CLAUDE_STDOUT_LIMIT_BYTES, stream truncated. The CLI transport will retry with backoff; if this persists, switch provider in Settings.");
     }
 
+    // DEF-046: 显式上报 stdout 读取失败或 child.wait() 异常，并确保非零退出码，
+    // 禁止前端把截断流误判为正常完成。
+    if let Some(err_msg) = io_error {
+        if !stderr_text.is_empty() {
+            stderr_text.push('\n');
+        }
+        stderr_text.push_str(err_msg);
+    }
+
     let code = if timeout_hit.load(Ordering::SeqCst) {
         Some(-1)
+    } else if io_error.is_some() {
+        match exit_code {
+            Some(c) if c != 0 => Some(c),
+            _ => Some(-1),
+        }
     } else {
         exit_code
     };
@@ -669,6 +684,7 @@ fn spawn_claude_output_task<E, R1, R2>(
         // P1-10：24ms/8KB 聚合刷（控制标记行仍即时 emit，不经 batcher）。
         let mut batcher = EmitBatcher::new();
 
+        let mut stdout_read_error: Option<String> = None;
         loop {
             match reader.next_line().await {
                 Ok(Some(line)) => {
@@ -691,6 +707,7 @@ fn spawn_claude_output_task<E, R1, R2>(
                 Ok(None) => break,
                 Err(e) => {
                     log::error!("[claude-cli stdout] read error: {e}");
+                    stdout_read_error = Some(format!("stdout-read-error: {e}"));
                     break;
                 }
             }
@@ -706,14 +723,26 @@ fn spawn_claude_output_task<E, R1, R2>(
         // R5: release job handle after normal exit (job is empty, drop is a no-op).
         drop(jobs.lock().await.remove(&stream_id_task));
         let child_opt = children.lock().await.remove(&stream_id_task);
+        let mut wait_error: Option<String> = None;
         let exit_code = if let Some(mut running) = child_opt {
             match running.child.wait().await {
                 Ok(status) => status.code(),
-                Err(_) => None,
+                Err(e) => {
+                    log::error!("[claude-cli wait] error: {e}");
+                    wait_error = Some(format!("process-wait-error: {e}"));
+                    None
+                }
             }
         } else {
             // Already removed by claude_cli_kill — leave code as None.
             None
+        };
+
+        let io_error = match (stdout_read_error, wait_error) {
+            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
         };
 
         let stderr_text = stderr_task.await.unwrap_or_default();
@@ -724,6 +753,7 @@ fn spawn_claude_output_task<E, R1, R2>(
             &startup_timed_out,
             stdout_overflowed,
             exit_code,
+            io_error.as_deref(),
         );
     });
 }
@@ -1455,6 +1485,7 @@ mod w28_coverage_tests {
             &AtomicBool::new(false),
             false,
             Some(0),
+            None,
         );
         // 2) Timeout with empty stderr -> code -1, no leading newline.
         emit_claude_cli_done(
@@ -1464,6 +1495,7 @@ mod w28_coverage_tests {
             &AtomicBool::new(true),
             false,
             Some(0),
+            None,
         );
         // 3) Timeout with existing stderr + stdout overflow -> both notices separated by newline.
         emit_claude_cli_done(
@@ -1473,6 +1505,7 @@ mod w28_coverage_tests {
             &AtomicBool::new(true),
             true,
             Some(0),
+            None,
         );
         // 4) Non-timeout stderr at limit -> [stderr truncated].
         let full_stderr = "e".repeat(CLAUDE_STDERR_LIMIT_BYTES);
@@ -1483,6 +1516,7 @@ mod w28_coverage_tests {
             &AtomicBool::new(false),
             false,
             Some(2),
+            None,
         );
         // 5) Stdout overflow with empty stderr.
         emit_claude_cli_done(
@@ -1492,10 +1526,21 @@ mod w28_coverage_tests {
             &AtomicBool::new(false),
             true,
             None,
+            None,
+        );
+        // 6) DEF-046: stdout read error overrides exit_code=Some(0) to Some(-1) with stderr notice.
+        emit_claude_cli_done(
+            &em,
+            "s-io-err",
+            String::new(),
+            &AtomicBool::new(false),
+            false,
+            Some(0),
+            Some("stdout-read-error: broken pipe"),
         );
 
         let done = em.done.lock().expect("done lock").clone();
-        assert_eq!(done.len(), 5);
+        assert_eq!(done.len(), 6);
         assert_eq!(done[0], ("s-ok".into(), Some(0), String::new()));
         assert_eq!(done[1].1, Some(-1));
         assert!(!done[1].2.starts_with('\n'));
@@ -1507,6 +1552,8 @@ mod w28_coverage_tests {
         assert!(done[3].2.ends_with("\n[stderr truncated]"));
         assert_eq!(done[4].1, None);
         assert!(done[4].2.starts_with("stdout-buffer-overflow"));
+        assert_eq!(done[5].1, Some(-1));
+        assert!(done[5].2.contains("stdout-read-error: broken pipe"));
     }
 
     #[tokio::test]

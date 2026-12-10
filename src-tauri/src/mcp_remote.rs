@@ -25,10 +25,18 @@ use crate::mcp_transport::{self, EffectiveTransportPolicy, TransportConfig};
 
 /// MCP Streamable HTTP 协议版本头默认值（MCP 2025-06-18）。
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
-/// 远程请求超时（毫秒）。
-pub const REMOTE_TIMEOUT_MS: u64 = 30_000;
+/// 远程请求默认超时（毫秒，与 TS `DEFAULT_JSON_RPC_TIMEOUT_MS` / Rust stdio 统一为 90_000；DEF-053/054）。
+pub const REMOTE_TIMEOUT_MS: u64 = 90_000;
+/// 远程请求最大超时（毫秒，与 Rust stdio 与 TS `MAX_MCP_TIMEOUT_MS` 统一为 300_000；DEF-053）。
+pub const MAX_REMOTE_TIMEOUT_MS: u64 = 300_000;
 /// 单次远程响应体上限（字节）——超过即拒绝，避免把巨量内容当上下文。
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+pub fn clamp_remote_timeout_ms(timeout_ms: Option<u64>) -> u64 {
+    timeout_ms
+        .unwrap_or(REMOTE_TIMEOUT_MS)
+        .clamp(1, MAX_REMOTE_TIMEOUT_MS)
+}
 
 fn default_protocol_version() -> String {
     MCP_PROTOCOL_VERSION.to_string()
@@ -583,6 +591,16 @@ pub fn mcp_remote_request(
     server_id: &str,
     payload: &str,
 ) -> Result<RemoteRequestPlan, McpError> {
+    mcp_remote_request_with_timeout(project_root, server_id, payload, None)
+}
+
+/// 生成远程请求计划（支持调用方透传配置好的 `timeout_ms`，经 `[1, MAX_REMOTE_TIMEOUT_MS]` 统一约束；DEF-053）。
+pub fn mcp_remote_request_with_timeout(
+    project_root: &Path,
+    server_id: &str,
+    payload: &str,
+    timeout_ms: Option<u64>,
+) -> Result<RemoteRequestPlan, McpError> {
     let server = server_id.trim();
     let proj_key = canonical_project_key(project_root);
     let map_key = session_key(&proj_key, server);
@@ -640,7 +658,7 @@ pub fn mcp_remote_request(
         server_id: session.server_id.clone(),
         transport: session.transport.clone(),
         endpoint: session.endpoint.clone(),
-        timeout_ms: REMOTE_TIMEOUT_MS,
+        timeout_ms: clamp_remote_timeout_ms(timeout_ms),
         max_response_bytes: MAX_RESPONSE_BYTES,
         body: payload.to_string(),
         project_key: Some(proj_key),
@@ -1003,14 +1021,20 @@ pub mod api {
         project_path: String,
         server_id: String,
         payload: String,
+        timeout_ms: Option<u64>,
     ) -> Result<RemotePayload, String> {
         crate::panic_guard::run_guarded_async("mcp_remote_request", async move {
             crate::app_lock::require_unlocked_async().await?;
             crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
             let plan = tauri::async_runtime::spawn_blocking(move || {
                 crate::panic_guard::run_guarded("mcp_remote_request", || {
-                    super::mcp_remote_request(Path::new(&project_path), &server_id, &payload)
-                        .map_err(|e| e.to_string())
+                    super::mcp_remote_request_with_timeout(
+                        Path::new(&project_path),
+                        &server_id,
+                        &payload,
+                        timeout_ms,
+                    )
+                    .map_err(|e| e.to_string())
                 })
             })
             .await
@@ -1942,6 +1966,7 @@ mod mcp {
                 root_str,
                 "srv".to_string(),
                 "{}".to_string(),
+                None,
             ))
         })
         .expect_err("unregistered mcp_remote_request must fail fs_scope");
@@ -2216,6 +2241,7 @@ mod mcp {
             root_str.clone(),
             "srv-2025".into(),
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#.into(),
+            None,
         )
         .await
         .expect("initialize ok");
@@ -2226,6 +2252,7 @@ mod mcp {
             root_str.clone(),
             "srv-2025".into(),
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.into(),
+            None,
         )
         .await
         .expect("202 Accepted empty ok");
@@ -2339,6 +2366,7 @@ mod mcp {
             root_str.clone(),
             "srv-legacy".into(),
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.into(),
+            None,
         )
         .await
         .expect("legacy SSE fallback POST succeeds");
@@ -2348,6 +2376,7 @@ mod mcp {
             root_str.clone(),
             "srv-legacy".into(),
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.into(),
+            None,
         )
         .await
         .expect_err("404 with session_id must evict stale session");
@@ -2635,6 +2664,7 @@ mod mcp {
             root_str.clone(),
             "srv-2024".into(),
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#.into(),
+            None,
         )
         .await
         .expect("legacy 202 + GET SSE initialize must succeed");
@@ -2644,6 +2674,7 @@ mod mcp {
             root_str.clone(),
             "srv-2024".into(),
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.into(),
+            None,
         )
         .await
         .expect("notification 202 must return immediately");
@@ -2653,6 +2684,7 @@ mod mcp {
             root_str.clone(),
             "srv-2024".into(),
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.into(),
+            None,
         )
         .await
         .expect("second request reuses open GET SSE stream");
@@ -2664,6 +2696,7 @@ mod mcp {
             root_str.clone(),
             "srv-2024".into(),
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call"}"#.into(),
+            None,
         )
         .await
         .expect("dropped long-lived GET stream must auto-reconnect before POST");
@@ -2680,5 +2713,13 @@ mod mcp {
 
         server.abort();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clamp_remote_timeout_ms_bounds_and_default() {
+        assert_eq!(clamp_remote_timeout_ms(None), 90_000);
+        assert_eq!(clamp_remote_timeout_ms(Some(0)), 1);
+        assert_eq!(clamp_remote_timeout_ms(Some(45_000)), 45_000);
+        assert_eq!(clamp_remote_timeout_ms(Some(999_999)), 300_000);
     }
 }

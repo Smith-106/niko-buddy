@@ -1,0 +1,32 @@
+{
+  "atomicReadMaxChapter": 100000,
+  "atomicReadMaxOffset": 100000,
+  "outlineReadMaxOffset": 10000000,
+  "foreshadowingListMaxLimit": 200,
+  "characterReadMaxLimit": 200,
+  "characterReadMaxQueryChars": 200,
+  "outlineReadMaxWindow": 10,
+  "outlineReadMaxVolume": 10000,
+  "outlineReadFileMaxLimit": 50000,
+  "outlineReadChapterMaxLimit": 200,
+  "styleExemplarsMaxTopK": 100,
+  "styleExemplarsMinCharsPerItem": 50,
+  "styleExemplarsMaxCharsPerItem": 10000,
+  "styleExemplarsMaxLimit": 200,
+  "chapterSearchMaxQueryChars": 500,
+  "chapterSearchMaxLimit": 100,
+  "chapterSearchMinContextChars": 20,
+  "chapterSearchMaxContextChars": 1000,
+  "draftReadMaxLimit": 2000,
+  "mcpRpcDefaultTimeoutMs": 90000,
+  "mcpRpcMinTimeoutMs": 1,
+  "mcpRpcMaxTimeoutMs": 300000,
+  "draftReviewDimensionKeys": [
+    "thrill",
+    "consistency",
+    "pacing",
+    "character",
+    "continuity",
+    "pull"
+  ]
+}

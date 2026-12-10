@@ -30,7 +30,8 @@ use super::process_tree::{self, ProcessTree};
 
 const MAX_MCP_STDIO_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MCP_STDIO_CHILDREN: usize = 16;
-const MAX_MCP_STDIO_TIMEOUT_MS: u64 = 300_000;
+pub(crate) const DEFAULT_MCP_STDIO_TIMEOUT_MS: u64 = 90_000;
+pub(crate) const MAX_MCP_STDIO_TIMEOUT_MS: u64 = 300_000;
 const MAX_MCP_STDIO_WRITE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
@@ -96,7 +97,7 @@ fn suppress_windows_console(_cmd: &mut Command) {
 
 fn clamp_mcp_read_timeout_ms(timeout_ms: Option<u64>) -> u64 {
     timeout_ms
-        .unwrap_or(30_000)
+        .unwrap_or(DEFAULT_MCP_STDIO_TIMEOUT_MS)
         .clamp(1, MAX_MCP_STDIO_TIMEOUT_MS)
 }
 
@@ -862,7 +863,7 @@ mod tests {
         assert!(ensure_child_capacity(MAX_MCP_STDIO_CHILDREN - 1).is_ok());
         assert!(ensure_child_capacity(MAX_MCP_STDIO_CHILDREN).is_err());
 
-        assert_eq!(clamp_mcp_read_timeout_ms(None), 30_000);
+        assert_eq!(clamp_mcp_read_timeout_ms(None), DEFAULT_MCP_STDIO_TIMEOUT_MS);
         assert_eq!(clamp_mcp_read_timeout_ms(Some(0)), 1);
         assert_eq!(
             clamp_mcp_read_timeout_ms(Some(999_999)),

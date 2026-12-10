@@ -567,25 +567,35 @@ pub(super) const FORESHADOWING_DEBT_LEVEL_ENUM: [&str; 3] = ["critical", "warnin
 pub(super) const ATOMIC_READ_MAX_CHAPTER: u64 = 100_000;
 pub(super) const ATOMIC_READ_MAX_OFFSET: u64 = 100_000;
 pub(super) const OUTLINE_READ_MAX_OFFSET: u64 = 10_000_000;
-pub(super) const FORESHADOWING_LIST_MAX_LIMIT: u64 = 100;
-pub(super) const CHARACTER_READ_MAX_LIMIT: u64 = 100;
+pub(super) const FORESHADOWING_LIST_MAX_LIMIT: u64 = 200;
+pub(super) const CHARACTER_READ_MAX_LIMIT: u64 = 200;
+pub(super) const CHARACTER_READ_MAX_QUERY_CHARS: usize = 200;
 pub(super) const OUTLINE_READ_MAX_WINDOW: u64 = 10;
-pub(super) const OUTLINE_READ_MAX_VOLUME: u64 = 1_000;
+pub(super) const OUTLINE_READ_MAX_VOLUME: u64 = 10_000;
 pub(super) const OUTLINE_READ_FILE_MAX_LIMIT: u64 = 50_000;
 pub(super) const OUTLINE_READ_CHAPTER_MAX_LIMIT: u64 = 200;
 pub(super) const STYLE_EXEMPLARS_MARK_TYPES: [&str; 6] =
     ["style", "voice", "pacing", "thrill", "pull", "consistency"];
-pub(super) const STYLE_EXEMPLARS_MAX_TOP_K: u64 = 50;
-pub(super) const STYLE_EXEMPLARS_MIN_CHARS_PER_ITEM: u64 = 100;
-pub(super) const STYLE_EXEMPLARS_MAX_CHARS_PER_ITEM: u64 = 4_000;
-pub(super) const STYLE_EXEMPLARS_MAX_LIMIT: u64 = 50;
+pub(super) const STYLE_EXEMPLARS_MAX_TOP_K: u64 = 100;
+pub(super) const STYLE_EXEMPLARS_MIN_CHARS_PER_ITEM: u64 = 50;
+pub(super) const STYLE_EXEMPLARS_MAX_CHARS_PER_ITEM: u64 = 10_000;
+pub(super) const STYLE_EXEMPLARS_MAX_LIMIT: u64 = 200;
 pub(super) const CHAPTER_SEARCH_SCOPE_ENUM: [&str; 6] = [
     "chapters", "all", "entities", "outlines", "memory", "drafts",
 ];
-pub(super) const CHAPTER_SEARCH_MAX_QUERY_CHARS: usize = 256;
-pub(super) const CHAPTER_SEARCH_MAX_LIMIT: u64 = 50;
-pub(super) const CHAPTER_SEARCH_MIN_CONTEXT_CHARS: u64 = 40;
-pub(super) const CHAPTER_SEARCH_MAX_CONTEXT_CHARS: u64 = 400;
+pub(super) const CHAPTER_SEARCH_MAX_QUERY_CHARS: usize = 500;
+pub(super) const CHAPTER_SEARCH_MAX_LIMIT: u64 = 100;
+pub(super) const CHAPTER_SEARCH_MIN_CONTEXT_CHARS: u64 = 20;
+pub(super) const CHAPTER_SEARCH_MAX_CONTEXT_CHARS: u64 = 1_000;
+/// 权威六维评分键（与 `src/lib/mcp/mcp-contracts.json` 及前端 `SIX_REVIEW_DIMENSION_ORDER` 对齐；DEF-057）。
+pub(super) const DRAFT_REVIEW_DIMENSION_KEYS: [&str; 6] = [
+    "thrill",
+    "consistency",
+    "pacing",
+    "character",
+    "continuity",
+    "pull",
+];
 pub(super) const DRAFT_DIFF_MAX_CONTEXT_LINES: u64 = 10;
 pub(super) const DRAFT_DIFF_MAX_HUNKS: u64 = 200;
 pub(super) const DRAFT_DIFF_MIN_MAX_CHARS: u64 = 500;

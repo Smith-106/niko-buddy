@@ -345,26 +345,36 @@ pub(crate) async fn local_test(
     .map_err(|e| format!("[sync_target] local_test blocking task join error: {e}"))??;
 
     let target = LocalFolderTarget::at_root(root.clone());
-    let object_count = if exists {
-        target
-            .list("")
-            .await
-            .map(|objects| objects.len())
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    let (ok, message) = if exists {
-        (true, "[sync_target] local folder reachable".to_string())
+    // DEF-061: 目录存在但 target.list("") 读取失败时 fail-closed 返回 ok=false / reachable=false，
+    // 禁止把权限/I/O 错误吞成 object_count=0 的“健康空目录”。
+    let (ok, reachable, object_count, message) = if exists {
+        match target.list("").await {
+            Ok(objects) => (
+                true,
+                true,
+                objects.len(),
+                "[sync_target] local folder reachable".to_string(),
+            ),
+            Err(err) => (
+                false,
+                false,
+                0,
+                format!("[sync_target] local folder unreadable: {err}"),
+            ),
+        }
     } else if creatable {
         (
             true,
+            false,
+            0,
             "[sync_target] local folder does not exist yet; it will be created on the first push"
                 .to_string(),
         )
     } else {
         (
             false,
+            false,
+            0,
             format!(
                 "[sync_target] local folder parent does not exist: {}",
                 root.display()
@@ -376,7 +386,7 @@ pub(crate) async fn local_test(
         endpoint: LOCAL_ENDPOINT.to_string(),
         root: root.to_string_lossy().replace('\\', "/"),
         credential_available: true,
-        reachable: exists,
+        reachable,
         object_count,
         message,
     })

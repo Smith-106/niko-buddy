@@ -25,7 +25,8 @@ pub(super) fn build_draft_read_query(args: &Value) -> Result<StateQuery, ToolErr
         .and_then(Value::as_str)
         .ok_or_else(|| ToolError::invalid_params(format!("{tool}: 缺少字符串参数 `draftId`")))?;
     let draft_id = validate_draft_id(draft_id, tool)?;
-    let offset = optional_int_in_range(&normalized, tool, "offset", 0, u64::MAX)?.unwrap_or(0);
+    let offset =
+        optional_int_in_range(&normalized, tool, "offset", 0, JS_MAX_SAFE_INTEGER)?.unwrap_or(0);
     let limit = optional_int_in_range(&normalized, tool, "limit", 1, DRAFT_READ_MAX_LIMIT)?
         .unwrap_or(DRAFT_READ_DEFAULT_LIMIT);
     Ok(StateQuery::new("draft-read").with_params(json!({
@@ -156,7 +157,7 @@ pub(super) fn build_gate_check_mechanical_query(args: &Value) -> Result<StateQue
 
     let normalized = Value::Object(object);
     if let Some(chapter_number) =
-        optional_int_in_range(&normalized, tool, "chapterNumber", 1, u64::MAX)?
+        optional_int_in_range(&normalized, tool, "chapterNumber", 1, JS_MAX_SAFE_INTEGER)?
     {
         params["chapterNumber"] = json!(chapter_number);
     }
@@ -218,6 +219,7 @@ impl crate::mcp_server::registry::McpTool for DraftReadTool {
                 "offset": {
                     "type": "integer",
                     "minimum": 0,
+                    "maximum": JS_MAX_SAFE_INTEGER,
                     "description": "0-based first line (default 0)"
                 },
                 "limit": {
@@ -329,6 +331,7 @@ impl crate::mcp_server::registry::McpTool for GateCheckMechanicalTool {
                 "chapterNumber": {
                     "type": "integer",
                     "minimum": 1,
+                    "maximum": JS_MAX_SAFE_INTEGER,
                     "description": "Optional 1-based chapter number; strongly recommended when passing raw `text` to activate P0 Continuity preflight"
                 },
                 "detailLevel": {

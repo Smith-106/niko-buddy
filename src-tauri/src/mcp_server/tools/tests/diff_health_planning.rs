@@ -110,7 +110,7 @@ async fn outline_read_style_exemplars_and_chapter_search_validate_strictly() {
         json!({ "filename": "CON.md" }),
         json!({ "chapterNumber": 1, "window": 11 }),
         json!({ "volume": 0 }),
-        json!({ "volume": 1001 }),
+        json!({ "volume": 10_001 }),
     ] {
         let err = OutlineReadTool.call(&ctx, &bad).await.unwrap_err();
         assert_eq!(
@@ -148,11 +148,11 @@ async fn outline_read_style_exemplars_and_chapter_search_validate_strictly() {
         json!({ "category": "a\nb" }),
         json!({ "chapterId": "   " }),
         json!({ "topK": 0 }),
-        json!({ "topK": 51 }),
-        json!({ "maxCharsPerItem": 99 }),
-        json!({ "maxCharsPerItem": 4001 }),
+        json!({ "topK": 101 }),
+        json!({ "maxCharsPerItem": 49 }),
+        json!({ "maxCharsPerItem": 10_001 }),
         json!({ "offset": 100_001 }),
-        json!({ "limit": 51 }),
+        json!({ "limit": 201 }),
     ] {
         let err = StyleExemplarsTool.call(&ctx, &bad).await.unwrap_err();
         assert_eq!(
@@ -198,15 +198,15 @@ async fn outline_read_style_exemplars_and_chapter_search_validate_strictly() {
         json!({ "query": null }),
         json!({ "query": "   " }),
         json!({ "query": "a\nb" }),
-        json!({ "query": "字".repeat(257) }),
+        json!({ "query": "字".repeat(501) }),
         json!({ "query": "ok", "scope": "invalid" }),
         json!({ "query": "ok", "chapterStart": 10, "chapterEnd": 9 }),
         json!({ "query": "ok", "chapterStart": 0 }),
         json!({ "query": "ok", "chapterStart": 100_001 }),
         json!({ "query": "ok", "chapterEnd": 100_001 }),
-        json!({ "query": "ok", "limit": 51 }),
-        json!({ "query": "ok", "contextChars": 39 }),
-        json!({ "query": "ok", "contextChars": 401 }),
+        json!({ "query": "ok", "limit": 101 }),
+        json!({ "query": "ok", "contextChars": 19 }),
+        json!({ "query": "ok", "contextChars": 1_001 }),
     ] {
         let err = ChapterSearchTool.call(&ctx, &bad).await.unwrap_err();
         assert_eq!(
@@ -225,6 +225,112 @@ async fn outline_read_style_exemplars_and_chapter_search_validate_strictly() {
         dim_desc.contains("thrill, consistency, pacing, character, continuity, pull"),
         "dimensionScores description missing canonical six keys: {dim_desc}"
     );
+}
+
+#[tokio::test]
+async fn rust_ts_mcp_contracts_json_parity_and_def057_boundaries() {
+    use crate::commands::mcp_stdio::{DEFAULT_MCP_STDIO_TIMEOUT_MS, MAX_MCP_STDIO_TIMEOUT_MS};
+    use crate::mcp_remote::{MAX_REMOTE_TIMEOUT_MS, REMOTE_TIMEOUT_MS};
+    use crate::mcp_server::tools::drafts::{
+        build_draft_read_query, build_gate_check_mechanical_query,
+    };
+    use crate::mcp_server::tools::pipeline_write::build_draft_record_review_query;
+    use crate::mcp_server::tools::shared::{
+        CHAPTER_SEARCH_MAX_CONTEXT_CHARS, CHAPTER_SEARCH_MAX_LIMIT, CHAPTER_SEARCH_MAX_QUERY_CHARS,
+        CHAPTER_SEARCH_MIN_CONTEXT_CHARS, CHARACTER_READ_MAX_LIMIT, CHARACTER_READ_MAX_QUERY_CHARS,
+        DRAFT_READ_MAX_LIMIT, DRAFT_REVIEW_DIMENSION_KEYS, FORESHADOWING_LIST_MAX_LIMIT,
+        JS_MAX_SAFE_INTEGER, OUTLINE_READ_CHAPTER_MAX_LIMIT, OUTLINE_READ_MAX_VOLUME,
+        OUTLINE_READ_MAX_WINDOW, STYLE_EXEMPLARS_MAX_CHARS_PER_ITEM, STYLE_EXEMPLARS_MAX_LIMIT,
+        STYLE_EXEMPLARS_MAX_TOP_K, STYLE_EXEMPLARS_MIN_CHARS_PER_ITEM,
+    };
+
+    let contracts: Value = serde_json::from_str(include_str!(
+        "../../../../../src/lib/mcp/mcp-contracts.json"
+    ))
+    .expect("mcp-contracts.json must be valid JSON");
+
+    assert_eq!(contracts["atomicReadMaxChapter"], json!(ATOMIC_READ_MAX_CHAPTER));
+    assert_eq!(contracts["atomicReadMaxOffset"], json!(ATOMIC_READ_MAX_OFFSET));
+    assert_eq!(contracts["outlineReadMaxOffset"], json!(OUTLINE_READ_MAX_OFFSET));
+    assert_eq!(contracts["foreshadowingListMaxLimit"], json!(FORESHADOWING_LIST_MAX_LIMIT));
+    assert_eq!(contracts["characterReadMaxLimit"], json!(CHARACTER_READ_MAX_LIMIT));
+    assert_eq!(contracts["characterReadMaxQueryChars"], json!(CHARACTER_READ_MAX_QUERY_CHARS));
+    assert_eq!(contracts["outlineReadMaxWindow"], json!(OUTLINE_READ_MAX_WINDOW));
+    assert_eq!(contracts["outlineReadMaxVolume"], json!(OUTLINE_READ_MAX_VOLUME));
+    assert_eq!(contracts["outlineReadFileMaxLimit"], json!(OUTLINE_READ_FILE_MAX_LIMIT));
+    assert_eq!(contracts["outlineReadChapterMaxLimit"], json!(OUTLINE_READ_CHAPTER_MAX_LIMIT));
+    assert_eq!(contracts["styleExemplarsMaxTopK"], json!(STYLE_EXEMPLARS_MAX_TOP_K));
+    assert_eq!(contracts["styleExemplarsMinCharsPerItem"], json!(STYLE_EXEMPLARS_MIN_CHARS_PER_ITEM));
+    assert_eq!(contracts["styleExemplarsMaxCharsPerItem"], json!(STYLE_EXEMPLARS_MAX_CHARS_PER_ITEM));
+    assert_eq!(contracts["styleExemplarsMaxLimit"], json!(STYLE_EXEMPLARS_MAX_LIMIT));
+    assert_eq!(contracts["chapterSearchMaxQueryChars"], json!(CHAPTER_SEARCH_MAX_QUERY_CHARS));
+    assert_eq!(contracts["chapterSearchMaxLimit"], json!(CHAPTER_SEARCH_MAX_LIMIT));
+    assert_eq!(contracts["chapterSearchMinContextChars"], json!(CHAPTER_SEARCH_MIN_CONTEXT_CHARS));
+    assert_eq!(contracts["chapterSearchMaxContextChars"], json!(CHAPTER_SEARCH_MAX_CONTEXT_CHARS));
+    assert_eq!(contracts["draftReadMaxLimit"], json!(DRAFT_READ_MAX_LIMIT));
+    assert_eq!(contracts["mcpRpcDefaultTimeoutMs"], json!(DEFAULT_MCP_STDIO_TIMEOUT_MS));
+    assert_eq!(contracts["mcpRpcDefaultTimeoutMs"], json!(REMOTE_TIMEOUT_MS));
+    assert_eq!(contracts["mcpRpcMaxTimeoutMs"], json!(MAX_MCP_STDIO_TIMEOUT_MS));
+    assert_eq!(contracts["mcpRpcMaxTimeoutMs"], json!(MAX_REMOTE_TIMEOUT_MS));
+    assert_eq!(contracts["draftReviewDimensionKeys"], json!(DRAFT_REVIEW_DIMENSION_KEYS));
+
+    // DEF-057: chapter.read strictly validates offset & limit instead of silently dropping bad args
+    let ctx = ToolContext::for_test();
+    let over_safe = JS_MAX_SAFE_INTEGER + 1;
+    for bad in [
+        json!({ "chapter": "1", "limit": 0 }),
+        json!({ "chapter": "1", "limit": DRAFT_READ_MAX_LIMIT + 1 }),
+        json!({ "chapter": "1", "limit": "200" }),
+        json!({ "chapter": "1", "offset": -1 }),
+        json!({ "chapter": "1", "offset": over_safe }),
+    ] {
+        let err = ChapterReadTool.call(&ctx, &bad).await.unwrap_err();
+        assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "{bad}");
+    }
+
+    // DEF-057: u64::MAX replaced by JS_MAX_SAFE_INTEGER across draft.read, gate.check_mechanical, context.inspect
+    assert_eq!(
+        build_draft_read_query(&json!({ "draftId": "d1", "offset": over_safe }))
+            .unwrap_err()
+            .code,
+        crate::mcp_server::protocol::INVALID_PARAMS
+    );
+    assert_eq!(
+        build_gate_check_mechanical_query(&json!({ "text": "正文", "chapterNumber": over_safe }))
+            .unwrap_err()
+            .code,
+        crate::mcp_server::protocol::INVALID_PARAMS
+    );
+    assert_eq!(
+        ContextInspectTool
+            .call(&ctx, &json!({ "chapter": "1", "promptOffset": over_safe }))
+            .await
+            .unwrap_err()
+            .code,
+        crate::mcp_server::protocol::INVALID_PARAMS
+    );
+
+    // DEF-057: draft.record_review rejects unknown dimension keys & normalizes whitespace-only summary
+    let sha = "0123456789abcdef".repeat(4);
+    assert_eq!(
+        build_draft_record_review_query(&json!({
+            "draftId": "d1",
+            "expectedSha256": sha,
+            "gates": { "consistency": "pass", "anti_ai": "pass" },
+            "dimensionScores": { "unknown_dim": 8.0 }
+        }))
+        .unwrap_err()
+        .code,
+        crate::mcp_server::protocol::INVALID_PARAMS
+    );
+    let q_blank_summary = build_draft_record_review_query(&json!({
+        "draftId": "d1",
+        "expectedSha256": sha,
+        "gates": { "consistency": "pass", "anti_ai": "pass" },
+        "summary": "   \n\t  "
+    }))
+    .expect("whitespace-only summary should normalize to omitted");
+    assert!(q_blank_summary.params.unwrap().get("summary").is_none());
 }
 
 #[tokio::test]
@@ -400,7 +506,7 @@ async fn audit_longform_health_validates_bounds_sections_and_exclusivity_strictl
 
     let schema = AuditLongformHealthTool.input_schema();
     assert_eq!(schema["additionalProperties"], json!(false));
-    assert_eq!(schema["properties"]["volume"]["maximum"], json!(1000));
+    assert_eq!(schema["properties"]["volume"]["maximum"], json!(10_000));
     assert_eq!(schema["properties"]["topK"]["maximum"], json!(50));
     assert_eq!(
         schema["properties"]["emotionBreakerThreshold"]["minimum"],
@@ -421,7 +527,7 @@ async fn audit_longform_health_validates_bounds_sections_and_exclusivity_strictl
         json!({ "chapterEnd": 100_001 }),
         json!({ "chapterStart": 12, "chapterEnd": 11 }),
         json!({ "volume": 0 }),
-        json!({ "volume": 1001 }),
+        json!({ "volume": 10_001 }),
         json!({ "volume": 1, "chapterStart": 1 }),
         json!({ "volume": 1, "chapterEnd": 10 }),
         json!({ "volume": 1, "chapterStart": 1, "chapterEnd": 10 }),
