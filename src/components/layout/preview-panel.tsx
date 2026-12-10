@@ -253,6 +253,7 @@ function usePreviewDeAiAndSelectionState() {
   const [selectionTransformSelection, setSelectionTransformSelection] = useState<ChapterBodySelection | null>(null)
   const [selectionTransformSourceContent, setSelectionTransformSourceContent] = useState("")
   const [selectionTransformCandidateContent, setSelectionTransformCandidateContent] = useState("")
+  const [selectionTransformConflict, setSelectionTransformConflict] = useState<string | null>(null)
 
   return {
     deAiProcessing, setDeAiProcessing, deAiPreviewOpen, setDeAiPreviewOpen,
@@ -271,6 +272,7 @@ function usePreviewDeAiAndSelectionState() {
     selectionTransformSelection, setSelectionTransformSelection,
     selectionTransformSourceContent, setSelectionTransformSourceContent,
     selectionTransformCandidateContent, setSelectionTransformCandidateContent,
+    selectionTransformConflict, setSelectionTransformConflict,
   }
 }
 
@@ -637,6 +639,7 @@ function usePreviewSelectionWiring(
     setSelectionActionPending: deAi.setSelectionActionPending,
     setSelectionTransformAction: deAi.setSelectionTransformAction,
     setSelectionTransformCandidateContent: deAi.setSelectionTransformCandidateContent,
+    setSelectionTransformConflict: deAi.setSelectionTransformConflict,
     setSelectionTransformOpen: deAi.setSelectionTransformOpen,
     setSelectionTransformSelection: deAi.setSelectionTransformSelection,
     setSelectionTransformSourceContent: deAi.setSelectionTransformSourceContent,
@@ -869,11 +872,15 @@ function PreviewDialogs({
         open={deAi.selectionTransformOpen}
         title={deAi.selectionTransformAction === "polish" ? t("preview.aiPolishPreview") : t("preview.deAiPreview")}
         description={t("preview.transformDesc")}
+        warningMessage={deAi.selectionTransformConflict}
         sourceLabel={t("preview.sourceFragment")}
         candidateLabel={deAi.selectionTransformAction === "polish" ? t("preview.polishResult") : t("preview.deAiResult")}
         sourceContent={deAi.selectionTransformSourceContent}
         candidateContent={deAi.selectionTransformCandidateContent}
+        onCandidateContentChange={deAi.setSelectionTransformCandidateContent}
         applyLabel={t("preview.replaceSelection")}
+        secondaryActionLabel={t("preview.copyTransformResult")}
+        onSecondaryAction={() => void selectionHandlers.handleCopySelectionTransform?.()}
         onApply={selectionHandlers.handleApplySelectionTransform}
         onClose={selectionHandlers.handleCloseSelectionTransform}
       />

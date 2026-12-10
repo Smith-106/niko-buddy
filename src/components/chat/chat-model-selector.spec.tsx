@@ -118,14 +118,15 @@ beforeEach(() => {
 })
 
 describe("ChatModelSelector", () => {
-  it("没有任何启用分组时返回 null", () => {
+  it("没有任何启用分组时显示配置模型引导按钮", () => {
     mocks.state.providerConfigs = {
       openai: { enabled: false, savedModels: [model("x", "X", "x")] },
       "custom-1": { enabled: false },
     }
-    const { container } = renderSelector({ value: "gpt-4o" })
-    expect(container.querySelector("button")).toBeNull()
-    expect(screen.queryByRole("button")).not.toBeInTheDocument()
+    renderSelector({ value: "gpt-4o" })
+    const cta = screen.getByRole("button")
+    expect(cta).toBeInTheDocument()
+    expect(cta.textContent).toContain("chat.configureModelShort")
   })
 
   it("分组构建：内置预设 label / config.label / key 回退，自定义卡片 label 回退，过滤停用与空列表", async () => {
@@ -233,7 +234,7 @@ describe("ChatModelSelector", () => {
     expect(dropdown()).toBeNull()
   })
 
-  it("定位：下方空间不足且上方足够 → 显示在上方", async () => {
+  it("定位：下方空间不足且上方足够 → 使用 bottom 紧贴触发按钮上方", async () => {
     mocks.state.providerConfigs = GROUPS
     const spy = vi
       .spyOn(Element.prototype, "getBoundingClientRect")
@@ -254,7 +255,7 @@ describe("ChatModelSelector", () => {
       expect(dropdown()).not.toBeNull()
     })
     const panel = dropdown() as HTMLElement
-    expect(panel.style.top).toBe("594px")
+    expect(panel.style.bottom).toBe(`${Math.max(4, window.innerHeight - 1000 + 6)}px`)
     expect(panel.style.left).toBe("10px")
     expect(panel.style.width).toBe("300px")
     spy.mockRestore()
@@ -306,7 +307,7 @@ describe("ChatModelSelector", () => {
     fireEvent(window, new Event("resize"))
     const panel = dropdown() as HTMLElement
     await waitFor(() => {
-      expect(panel.style.top).toBe("94px")
+      expect(panel.style.bottom).toBe(`${Math.max(4, window.innerHeight - 500 + 6)}px`)
       expect(panel.style.left).toBe("20px")
     })
     spy.mockRestore()
@@ -339,14 +340,26 @@ describe("ChatModelSelector", () => {
     spy.mockRestore()
   })
 
-  it("打开下拉后按 Escape 关闭（window keydown 监听）", async () => {
+  it("打开下拉后支持键盘导航（ArrowDown / Enter）与 Escape 关闭回焦", async () => {
+    const onChange = vi.fn()
     mocks.state.providerConfigs = GROUPS
-    renderSelector({ value: "" })
+    renderSelector({ value: "", onChange })
     openDropdown()
     await waitFor(() => {
       expect(dropdown()).not.toBeNull()
     })
+    expect(screen.getByRole("listbox")).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: "ArrowDown" })
+    fireEvent.keyDown(window, { key: "Enter" })
+    expect(onChange).toHaveBeenCalledWith("nolabel/claude-3")
+    await waitFor(() => {
+      expect(dropdown()).toBeNull()
+    })
 
+    openDropdown()
+    await waitFor(() => {
+      expect(dropdown()).not.toBeNull()
+    })
     fireEvent.keyDown(window, { key: "Escape" })
 
     await waitFor(() => {

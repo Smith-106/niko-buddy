@@ -172,6 +172,7 @@ export function TitleBar({
 } = {}) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
+  const focusMode = useWikiStore((s) => Boolean(s?.focusMode))
   const isMac = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "")
 
   return (
@@ -182,7 +183,9 @@ export function TitleBar({
       // "deep" 让整个子树可拖；BUTTON/A/INPUT 等可点元素会自动阻断拖拽，
       // 双击该区域由 Tauri 内置处理为最大化/还原。
       data-tauri-drag-region="deep"
-      className="flex h-10 shrink-0 items-center justify-between gap-2 overflow-hidden border-b bg-muted/40 px-3"
+      className={`flex h-10 shrink-0 items-center justify-between gap-2 overflow-hidden border-b bg-muted/40 px-3 transition-opacity duration-200 ${
+        focusMode ? "opacity-65 hover:opacity-100 focus-within:opacity-100" : ""
+      }`}
     >
       {/* 左：窄屏导航按钮 + 应用名 + 项目名 */}
       <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">

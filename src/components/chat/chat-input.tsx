@@ -38,6 +38,63 @@ function resolveResizePanelHeight(root: HTMLDivElement | null): number {
   return panelHeight
 }
 
+function ChatInputActionButtons({
+  isStreaming,
+  canSend,
+  onSend,
+  onStop,
+  onForceStop,
+  t,
+}: {
+  isStreaming: boolean
+  canSend: boolean
+  onSend: () => void
+  onStop: () => void
+  onForceStop?: () => void
+  t: (key: string) => string
+}) {
+  if (isStreaming) {
+    return (
+      <div className="flex shrink-0 items-center gap-1">
+        <Button
+          variant="secondary"
+          size="icon"
+          onClick={onStop}
+          className="shrink-0"
+          title={t("chat.stopGraceful")}
+          aria-label={t("chat.stopGracefulShort")}
+        >
+          <Square className="h-4 w-4 shrink-0" />
+        </Button>
+        {onForceStop ? (
+          <Button
+            variant="destructive"
+            size="icon"
+            onClick={onForceStop}
+            className="shrink-0"
+            title={t("chat.killForce")}
+            aria-label={t("chat.killForceShort")}
+          >
+            <Octagon className="h-4 w-4 shrink-0" />
+          </Button>
+        ) : null}
+      </div>
+    )
+  }
+  return (
+    <Button
+      size="icon"
+      onClick={onSend}
+      disabled={!canSend}
+      className="shrink-0"
+      title={t("chat.sendMessage")}
+      aria-label={t("chat.sendMessage")}
+    >
+      <Send className="h-4 w-4 shrink-0" />
+    </Button>
+  )
+}
+
 export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholder, leadingControls, footerControls, inlineSendButton = true, value: controlledValue, onChange, mentionEnabled = false }: ChatInputProps) {
   const { t } = useTranslation()
   const activeConversationId = useChatStore((state) => state.activeConversationId)
@@ -63,6 +120,18 @@ export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholde
       dragCleanupRef.current?.()
     }
   }, [])
+
+  useEffect(() => {
+    if (!isStreaming) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="listbox"]')) return
+      event.preventDefault()
+      onStop()
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [isStreaming, onStop])
 
   const setValue = useCallback(
     (draft: string) => {
@@ -228,6 +297,7 @@ export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholde
       <div className="flex items-end gap-2 px-3 pb-3">
         <textarea
           ref={textareaRef}
+          data-testid="chat-input-textarea"
           value={value}
           dir="auto"
           onChange={handleInput}
@@ -238,43 +308,16 @@ export function ChatInput({ onSend, onStop, onForceStop, isStreaming, placeholde
           className="flex-1 resize-none rounded-md border bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
           style={{ height: inputHeight, maxHeight: inputHeight, overflowY: "auto" }}
         />
-        {inlineSendButton && (isStreaming ? (
-          <div className="flex shrink-0 items-center gap-1">
-            <Button
-              variant="destructive"
-              size="icon"
-              onClick={onStop}
-              className="shrink-0"
-              title={t("chat.stopGraceful")}
-              aria-label={t("chat.stopGracefulShort")}
-            >
-              <Square className="h-4 w-4 shrink-0" />
-            </Button>
-            {onForceStop ? (
-              <Button
-                variant="destructive"
-                size="icon"
-                onClick={onForceStop}
-                className="shrink-0"
-                title={t("chat.killForce")}
-                aria-label={t("chat.killForceShort")}
-              >
-                <Octagon className="h-4 w-4 shrink-0" />
-              </Button>
-            ) : null}
-          </div>
-        ) : (
-          <Button
-            size="icon"
-            onClick={handleSend}
-            disabled={!value.trim()}
-            className="shrink-0"
-            title={t("chat.sendMessage")}
-            aria-label={t("chat.sendMessage")}
-          >
-            <Send className="h-4 w-4 shrink-0" />
-          </Button>
-        ))}
+        {inlineSendButton ? (
+          <ChatInputActionButtons
+            isStreaming={isStreaming}
+            canSend={Boolean(value.trim())}
+            onSend={handleSend}
+            onStop={onStop}
+            onForceStop={onForceStop}
+            t={t}
+          />
+        ) : null}
       </div>
       {footerControls ? <div className="px-3 pb-2">{footerControls}</div> : null}
       {mentionEnabled ? (

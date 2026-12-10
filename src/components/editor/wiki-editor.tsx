@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
 import { useTranslation } from "react-i18next"
+import { preferredScrollBehavior } from "@/hooks/use-prefers-reduced-motion"
 import { Editor, rootCtx, defaultValueCtx } from "@milkdown/kit/core"
 import { commonmark } from "@milkdown/kit/preset/commonmark"
 import { gfm } from "@milkdown/kit/preset/gfm"
@@ -155,6 +156,39 @@ function focusWritingTextareaAtEnd(
   }
 }
 
+function scrollWritingTextareaToLine(
+  textarea: HTMLTextAreaElement,
+  start: number,
+  end: number,
+  zeroBasedLine: number,
+  refreshSelection: () => void,
+  onHighlightHandled?: () => void,
+): void {
+  textarea.focus({ preventScroll: true })
+  textarea.setSelectionRange(start, end)
+  const lineHeight = Number.parseFloat(window.getComputedStyle(textarea).lineHeight || "32") || 32
+  const scrollContainer = resolveScrollContainer(textarea)
+  if (scrollContainer) {
+    const textareaTopInContainer =
+      textarea.getBoundingClientRect().top
+      - scrollContainer.getBoundingClientRect().top
+      + scrollContainer.scrollTop
+    const targetTop = Math.max(
+      0,
+      textareaTopInContainer + zeroBasedLine * lineHeight - scrollContainer.clientHeight / 3,
+    )
+    if (typeof scrollContainer.scrollTo === "function") {
+      scrollContainer.scrollTo({ top: targetTop, behavior: preferredScrollBehavior() })
+    } else {
+      scrollContainer.scrollTop = targetTop
+    }
+  } else {
+    textarea.scrollTop = Math.max(0, zeroBasedLine * lineHeight - textarea.clientHeight / 3)
+  }
+  refreshSelection()
+  onHighlightHandled?.()
+}
+
 function scrollWritingTextareaToRange(
   textarea: HTMLTextAreaElement,
   value: string,
@@ -163,16 +197,62 @@ function scrollWritingTextareaToRange(
   refreshSelection: () => void,
   onHighlightHandled?: () => void,
 ): void {
-  textarea.focus()
-  textarea.setSelectionRange(start, end)
-  const lineHeight = Number.parseFloat(window.getComputedStyle(textarea).lineHeight || "32") || 32
-  const scrollTop = Math.max(
-    0,
-    value.slice(0, start).split("\n").length * lineHeight - textarea.clientHeight / 3,
-  )
-  textarea.scrollTop = scrollTop
-  refreshSelection()
-  onHighlightHandled?.()
+  const lineIndex = Math.max(0, value.slice(0, start).split("\n").length - 1)
+  scrollWritingTextareaToLine(textarea, start, end, lineIndex, refreshSelection, onHighlightHandled)
+}
+
+function insertIndentedNewlineOnEnter(params: {
+  event: ReactKeyboardEvent<HTMLTextAreaElement>
+  value: string
+  heading: string
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>
+  setValue: (next: string) => void
+  markDirty: () => void
+  rebuild: (h: string, b: string) => void
+  scheduleRaf: (key: WritingRafKey, task: () => void) => () => void
+  resize: (forceFullReflow?: boolean) => void
+}): void {
+  const { event, value, heading, textareaRef, setValue, markDirty, rebuild, scheduleRaf, resize } = params
+  // Don't treat the Enter that commits an IME candidate as a newline —
+  // the user is still mid-composition (Chinese / Japanese / Korean)
+  // and would get a spurious "\n　　" inserted into the body.
+  if (isImeComposing(event)) return
+  if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
+  event.preventDefault()
+  const target = event.currentTarget
+  const start = target.selectionStart
+  const end = target.selectionEnd
+  const before = target.value
+  let insertedByExecCommand = false
+  try {
+    insertedByExecCommand =
+      typeof document.execCommand === "function"
+      && document.execCommand("insertText", false, "\n　　")
+      && target.value !== before
+  } catch {
+    insertedByExecCommand = false
+  }
+  if (insertedByExecCommand) {
+    const next = target.value
+    setValue(next)
+    markDirty()
+    rebuild(heading, next)
+    scheduleRaf("enter", () => {
+      resize()
+    })
+    return
+  }
+  const next = `${value.slice(0, start)}\n　　${value.slice(end)}`
+  setValue(next)
+  markDirty()
+  rebuild(heading, next)
+  scheduleRaf("enter", () => {
+    if (!textareaRef.current) return
+    const caret = start + 3
+    target.selectionStart = caret
+    target.selectionEnd = caret
+    resize()
+  })
 }
 
 type WritingRafKey = "autoFocus" | "highlight" | "enter" | "valueResize"
@@ -429,11 +509,7 @@ function WritingTextarea({
     if (!textarea) return
     const start = Math.max(0, Math.min(hint.startOffset, textarea.value.length))
     const end = Math.max(start, Math.min(hint.endOffset, textarea.value.length))
-    textarea.focus()
-    textarea.setSelectionRange(start, end)
-    const lineHeight = Number.parseFloat(window.getComputedStyle(textarea).lineHeight || "32") || 32
-    textarea.scrollTop = Math.max(0, (hint.line - 1) * lineHeight - textarea.clientHeight / 3)
-    refreshSelection()
+    scrollWritingTextareaToLine(textarea, start, end, Math.max(0, hint.line - 1), refreshSelection)
   }, [refreshSelection])
 
   return (
@@ -471,6 +547,7 @@ function WritingTextarea({
       ) : null}
       <textarea
         ref={textareaRef}
+        aria-label={t("editor.writingBodyAria")}
         value={value}
         onChange={(e) => {
           const next = e.target.value
@@ -493,29 +570,20 @@ function WritingTextarea({
             setToolbarPosition(null)
           })
         }}
-        onKeyDown={(e) => {
-          // Don't treat the Enter that commits an IME candidate as a newline —
-          // the user is still mid-composition (Chinese / Japanese / Korean)
-          // and would get a spurious "\n　　" inserted into the body.
-          if (isImeComposing(e)) return
-          if (e.key !== "Enter") return
-          e.preventDefault()
-          const target = e.currentTarget
-          const start = target.selectionStart
-          const end = target.selectionEnd
-          const next = `${value.slice(0, start)}\n　　${value.slice(end)}`
-          setValue(next)
-          markDirty()
-          rebuild(heading, next)
-          scheduleRaf("enter", () => {
-            if (!textareaRef.current) return
-            const caret = start + 3
-            target.selectionStart = caret
-            target.selectionEnd = caret
-            resize()
+        onKeyDown={(event) => {
+          insertIndentedNewlineOnEnter({
+            event,
+            value,
+            heading,
+            textareaRef,
+            setValue,
+            markDirty,
+            rebuild,
+            scheduleRaf,
+            resize,
           })
         }}
-        className="w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-lg leading-8 text-foreground outline-none focus-visible:shadow-none"
+        className="w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[1.0625rem] leading-[1.95] tracking-[0.015em] text-foreground outline-none focus-visible:shadow-none"
         style={{ 
           fontFamily: "inherit",
           minHeight: "100%",
@@ -599,6 +667,7 @@ export function WikiEditor({
   //      them; the toggle makes editing a deliberate action
   //      rather than the default state.
   const [mode, setMode] = useState<"read" | "edit">(defaultMode)
+  const focusMode = useWikiStore((s) => Boolean(s?.focusMode))
 
   // Split frontmatter from body. Both modes consume `body`;
   // Milkdown additionally rebuilds the full file via `rawBlock`
@@ -623,7 +692,7 @@ export function WikiEditor({
 
   return (
     <div className={immersiveWriting ? "relative flex h-full min-h-0 flex-col overflow-hidden" : "relative flex h-full min-h-0 flex-col overflow-auto"}>
-      <ChapterGatingProgress />
+      {!focusMode && <ChapterGatingProgress />}
       {!immersiveWriting && (
         <button
           type="button"
@@ -644,8 +713,8 @@ export function WikiEditor({
       ) : (
         immersiveWriting ? (
           <div className="immersive-scroll-container subtle-scroll flex min-h-0 w-full flex-1 flex-col overflow-auto bg-muted/20">
-            <div className="mx-auto w-full min-w-0 max-w-[46rem] px-6 py-6 sm:px-8">
-              <div className="soft-card rounded-2xl border bg-background px-7 py-6 pb-[24vh] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/20">
+            <div className={focusMode ? "mx-auto w-full min-w-0 max-w-[42rem] px-5 py-3 sm:px-8" : "mx-auto w-full min-w-0 max-w-[44rem] px-6 py-5 sm:px-8"}>
+              <div className="soft-card rounded-2xl border border-border/70 bg-background px-7 py-6 pb-[24vh] transition-colors focus-within:border-border">
                 <WritingTextarea
                   content={body}
                   onSave={handleSave}

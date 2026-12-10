@@ -38,9 +38,9 @@ const ForeshadowingPanel = lazy(async () => {
   const mod = await import("@/components/novel/foreshadowing-panel")
   return { default: mod.ForeshadowingPanel }
 })
-const SourcesView = lazy(async () => {
-  const mod = await import("@/components/sources/sources-view")
-  return { default: mod.SourcesView }
+const WorkspaceOutlineDock = lazy(async () => {
+  const mod = await import("./workspace-outline-dock")
+  return { default: mod.WorkspaceOutlineDock }
 })
 const SearchView = lazy(async () => {
   const mod = await import("@/components/search/search-view")
@@ -116,6 +116,7 @@ function useWorkspaceProjectTelemetry(projectPath: string, selectedFile: string 
 function useWorkspaceChatSizing(containerRef: RefObject<HTMLDivElement | null>) {
   const [chatHeight, setChatHeight] = useState(260)
   const [chatWidth, setChatWidth] = useState(360)
+  const [containerBounds, setContainerBounds] = useState({ width: 0, height: 0 })
 
   useEffect(() => {
     const saved = Number(localStorage.getItem("lk-chat-height") ?? "260")
@@ -125,6 +126,27 @@ function useWorkspaceChatSizing(containerRef: RefObject<HTMLDivElement | null>) 
   }, [])
 
   useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const update = () => {
+      const rect = el.getBoundingClientRect()
+      setContainerBounds((curr) =>
+        curr.width === Math.round(rect.width) && curr.height === Math.round(rect.height)
+          ? curr
+          : { width: Math.round(rect.width), height: Math.round(rect.height) },
+      )
+    }
+    update()
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", update)
+      return () => window.removeEventListener("resize", update)
+    }
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [containerRef])
+
+  useEffect(() => {
     localStorage.setItem("lk-chat-height", String(chatHeight))
   }, [chatHeight])
 
@@ -132,9 +154,17 @@ function useWorkspaceChatSizing(containerRef: RefObject<HTMLDivElement | null>) 
     localStorage.setItem("lk-chat-right-width", String(chatWidth))
   }, [chatWidth])
 
+  const effectiveChatHeight = containerBounds.height > 0
+    ? clampChatHeight(chatHeight, containerBounds.height)
+    : chatHeight
+  const effectiveChatMaxHeight = containerBounds.height > 0
+    ? Math.min(520, Math.max(180, Math.floor(containerBounds.height - 240)))
+    : 520
+
   const resolveBottomChatHeight = useCallback(({ clientY }: { clientY: number }) => {
     if (!containerRef.current) return null
-    return clampChatHeight(containerRef.current.getBoundingClientRect().bottom - clientY)
+    const rect = containerRef.current.getBoundingClientRect()
+    return clampChatHeight(rect.bottom - clientY, rect.height > 0 ? rect.height : undefined)
   }, [containerRef])
 
   const resolveRightChatWidth = useCallback(({ clientX }: { clientX: number }) => {
@@ -142,7 +172,17 @@ function useWorkspaceChatSizing(containerRef: RefObject<HTMLDivElement | null>) 
     return clampChatWidth(containerRef.current.getBoundingClientRect().right - clientX)
   }, [containerRef])
 
-  return { chatHeight, setChatHeight, chatWidth, setChatWidth, resolveBottomChatHeight, resolveRightChatWidth }
+  return {
+    chatHeight,
+    effectiveChatHeight,
+    effectiveChatMaxHeight,
+    containerWidth: containerBounds.width,
+    setChatHeight,
+    chatWidth,
+    setChatWidth,
+    resolveBottomChatHeight,
+    resolveRightChatWidth,
+  }
 }
 
 async function runWorkspaceInlineGenerateDraft(params: {
@@ -544,17 +584,17 @@ function WorkspaceToolsBar(props: {
         ) : null}
       </div>
       {!focusMode && toolsPanel === "pdf" ? (
-        <div className="max-h-[40%] overflow-auto border-t" data-testid="pdf-export-section">
+        <div className="max-h-[40dvh] overflow-auto border-t" data-testid="pdf-export-section">
           <PdfExportDialog projectPath={projectPath} title={chapterTitle} paragraphs={props.paragraphs} chapterPath={selectedFile ? getRelativePath(selectedFile, projectPath) : undefined} />
         </div>
       ) : null}
       {!focusMode && toolsPanel === "batch" ? (
-        <div className="max-h-[40%] overflow-auto border-t" data-testid="batch-replace-section">
+        <div className="max-h-[40dvh] overflow-auto border-t" data-testid="batch-replace-section">
           <BatchReplacePanel projectPath={projectPath} targets={props.batchTargets} />
         </div>
       ) : null}
       {!focusMode && toolsPanel === "manuscript" ? (
-        <div className="max-h-[40%] overflow-auto border-t" data-testid="manuscript-export-section">
+        <div className="max-h-[40dvh] overflow-auto border-t" data-testid="manuscript-export-section">
           <Suspense fallback={<div className="p-2 text-xs text-muted-foreground">加载中...</div>}>
             <ExportCenterView projectPath={projectPath} />
           </Suspense>
@@ -567,11 +607,12 @@ function WorkspaceToolsBar(props: {
 function WorkspaceChapterDock(props: {
   deskTab: WorkspaceDeskTab
   setDeskTab: (tab: WorkspaceDeskTab) => void
+  overlayMode?: boolean
   projectPath: string
   selectedFile: string | null
   foreshadowOverdue: { critical: number; warning: number } | null
   setSelectedFile: (path: string | null) => void
-  setActiveView: (view: "wiki" | "lint" | "mainControl" | "settings" | "antigravityAcp") => void
+  setActiveView: (view: "wiki" | "sources" | "lint" | "mainControl" | "settings" | "antigravityAcp") => void
   onAdoptedPath: (path: string) => void
   onGenerateDraft: () => void
   onOpenGateRerun: () => void
@@ -585,34 +626,58 @@ function WorkspaceChapterDock(props: {
   onRejectPendingWrite: (step: MainControlStep) => Promise<{ ok: boolean; message: string }>
   adoptAndIngest: ChapterDraftDockAdoptAndIngest
 }) {
-  const { deskTab, foreshadowOverdue } = props
+  const { deskTab, foreshadowOverdue, overlayMode = false } = props
   if (!deskTab) return null
   return (
-    <aside className="h-full w-80 shrink-0 overflow-auto border-l bg-background" data-testid="workspace-chapter-dock">
-      {foreshadowOverdue && foreshadowOverdue.critical + foreshadowOverdue.warning > 0 ? (
-        <div className="flex items-center gap-2 border-b px-2 py-1.5 text-xs" data-testid="workspace-dock-continuity-dot" data-severity={foreshadowOverdue.critical > 0 ? "critical" : "warning"}>
-          <span aria-hidden="true" className={foreshadowOverdue.critical > 0 ? "h-2 w-2 shrink-0 animate-pulse rounded-full bg-destructive" : "h-2 w-2 shrink-0 rounded-full bg-warning"} />
-          <span className="min-w-0 truncate text-muted-foreground">{`连续性告警 严重${foreshadowOverdue.critical} · 提示${foreshadowOverdue.warning}`}</span>
-        </div>
+    <>
+      {overlayMode ? (
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 z-20 bg-black/25"
+          onClick={() => props.setDeskTab(null)}
+        />
       ) : null}
-      <Suspense fallback={<div className="p-2 text-xs text-muted-foreground">加载中...</div>}>
-        {deskTab === "outline" ? <SourcesView /> : null}
-        {deskTab === "search" ? (
-          <SearchView onClose={() => props.setDeskTab(null)} onOpenFile={(payload) => { props.setSelectedFile(payload.path); props.setActiveView("wiki") }} />
+      <aside
+        className={
+          overlayMode
+            ? "absolute inset-y-0 right-0 z-30 h-full w-80 max-w-[85vw] overflow-auto border-l bg-background elevation-3"
+            : "h-full w-80 shrink-0 overflow-auto border-l bg-background"
+        }
+        data-testid="workspace-chapter-dock"
+      >
+        {foreshadowOverdue && foreshadowOverdue.critical + foreshadowOverdue.warning > 0 ? (
+          <div className="flex items-center gap-2 border-b px-2 py-1.5 text-xs" data-testid="workspace-dock-continuity-dot" data-severity={foreshadowOverdue.critical > 0 ? "critical" : "warning"}>
+            <span aria-hidden="true" className={foreshadowOverdue.critical > 0 ? "h-2 w-2 shrink-0 animate-pulse rounded-full bg-destructive" : "h-2 w-2 shrink-0 rounded-full bg-warning"} />
+            <span className="min-w-0 truncate text-muted-foreground">{`连续性告警 严重${foreshadowOverdue.critical} · 提示${foreshadowOverdue.warning}`}</span>
+          </div>
         ) : null}
-        {deskTab === "foreshadow" ? <ForeshadowingPanel /> : null}
-        {deskTab === "drafts" ? (
-          <ChapterDraftDock
-            projectPath={props.projectPath} selectedFile={props.selectedFile} alerts={foreshadowOverdue}
-            onAdopted={props.onAdoptedPath} onGenerateDraft={props.onGenerateDraft} onOpenMemory={() => props.setActiveView("lint")}
-            onOpenGateRerun={props.onOpenGateRerun} onOpenExtractSettings={props.onOpenExtractSettings} onOpenSnapshotIngest={props.onOpenSnapshotIngest}
-            onRunInlineGenerate={props.onRunInlineGenerate} onRunInlineGateReview={props.onRunInlineGateReview}
-            pendingApprovals={props.pendingApprovals} busyApprovalCallId={props.busyApprovalCallId}
-            onApprovePendingWrite={props.onApprovePendingWrite} onRejectPendingWrite={props.onRejectPendingWrite} adoptAndIngest={props.adoptAndIngest}
-          />
-        ) : null}
-      </Suspense>
-    </aside>
+        <Suspense fallback={<div className="p-2 text-xs text-muted-foreground">加载中...</div>}>
+          {deskTab === "outline" ? (
+            <WorkspaceOutlineDock
+              onOpenSourcesView={() => {
+                props.setDeskTab(null)
+                props.setActiveView("sources")
+              }}
+              onClose={() => props.setDeskTab(null)}
+            />
+          ) : null}
+          {deskTab === "search" ? (
+            <SearchView onClose={() => props.setDeskTab(null)} onOpenFile={(payload) => { props.setSelectedFile(payload.path); props.setActiveView("wiki") }} />
+          ) : null}
+          {deskTab === "foreshadow" ? <ForeshadowingPanel /> : null}
+          {deskTab === "drafts" ? (
+            <ChapterDraftDock
+              projectPath={props.projectPath} selectedFile={props.selectedFile} alerts={foreshadowOverdue}
+              onAdopted={props.onAdoptedPath} onGenerateDraft={props.onGenerateDraft} onOpenMemory={() => props.setActiveView("lint")}
+              onOpenGateRerun={props.onOpenGateRerun} onOpenExtractSettings={props.onOpenExtractSettings} onOpenSnapshotIngest={props.onOpenSnapshotIngest}
+              onRunInlineGenerate={props.onRunInlineGenerate} onRunInlineGateReview={props.onRunInlineGateReview}
+              pendingApprovals={props.pendingApprovals} busyApprovalCallId={props.busyApprovalCallId}
+              onApprovePendingWrite={props.onApprovePendingWrite} onRejectPendingWrite={props.onRejectPendingWrite} adoptAndIngest={props.adoptAndIngest}
+            />
+          ) : null}
+        </Suspense>
+      </aside>
+    </>
   )
 }
 
@@ -649,23 +714,60 @@ function WorkspaceFocusAiStrip({
   focusAiOpen,
   selectedFile,
   chapterTitle,
+  wordCountLabel,
+  saveLabel,
+  isSaving,
   statusText,
   toggleText,
+  exitFocusText,
+  onExitFocus,
   onToggle,
 }: {
   focusAiOpen: boolean
   selectedFile: string | null
   chapterTitle: string
+  wordCountLabel?: string
+  saveLabel?: string
+  isSaving?: boolean
   statusText: string
   toggleText: string
+  exitFocusText: string
+  onExitFocus: () => void
   onToggle: () => void
 }) {
   return (
-    <div data-testid="focus-ai-strip" className="flex h-8 shrink-0 items-center justify-between gap-2 border-t px-3 text-xs">
-      <span className="truncate text-muted-foreground">
-        {statusText}{selectedFile ? ` · ${chapterTitle}` : ""}
-      </span>
-      <button type="button" data-testid="focus-ai-toggle" className="shrink-0 rounded px-2 py-0.5 text-foreground hover:bg-accent" aria-pressed={focusAiOpen} onClick={onToggle}>
+    <div data-testid="focus-ai-strip" className="flex h-8 shrink-0 items-center justify-between gap-2 border-t border-border/60 bg-background/95 px-3 text-xs">
+      <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
+        <button
+          type="button"
+          data-testid="workspace-zen-toggle"
+          aria-pressed={true}
+          onClick={onExitFocus}
+          className="shrink-0 rounded-full border border-primary/40 bg-accent/80 px-2.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {exitFocusText}
+        </button>
+        <span className="min-w-0 truncate tabular-nums">
+          {selectedFile ? chapterTitle : statusText}
+          {selectedFile && wordCountLabel ? ` · ${wordCountLabel}` : ""}
+        </span>
+        {selectedFile && saveLabel ? (
+          <span className="hidden shrink-0 items-center gap-1 text-muted-foreground sm:inline-flex">
+            <span
+              aria-hidden="true"
+              className={isSaving ? "h-1.5 w-1.5 animate-pulse rounded-full bg-warning" : "h-1.5 w-1.5 rounded-full bg-success"}
+            />
+            <span>{saveLabel}</span>
+          </span>
+        ) : null}
+      </div>
+      <button
+        type="button"
+        data-testid="focus-ai-toggle"
+        className="shrink-0 rounded px-2 py-0.5 text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-pressed={focusAiOpen}
+        onClick={onToggle}
+      >
         {toggleText}
       </button>
     </div>
@@ -690,29 +792,40 @@ function useWorkspaceAdoptionRefs(projectPath: string) {
   return { previewWriteGateRef, adoptionOwnerRef, adoptionCoordinator, mountedRef, activeProjectPathRef }
 }
 
-export function WritingWorkspace() {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const { t } = useTranslation()
+function useWorkspaceFocusAiState(focusMode: boolean) {
+  const [focusAiOpen, setFocusAiOpen] = useState(false)
+  useEffect(() => {
+    if (!focusMode) setFocusAiOpen(false)
+  }, [focusMode])
+  useEffect(() => {
+    const onToggleAiChat = () => {
+      if (!useWikiStore.getState().focusMode) return
+      setFocusAiOpen((open) => {
+        const next = !open
+        if (next) {
+          requestAnimationFrame(() => {
+            document.querySelector<HTMLTextAreaElement>('[data-testid="chat-input-textarea"]')?.focus()
+          })
+        }
+        return next
+      })
+    }
+    window.addEventListener("niko-toggle-ai-chat", onToggleAiChat)
+    return () => window.removeEventListener("niko-toggle-ai-chat", onToggleAiChat)
+  }, [])
+  return { focusAiOpen, setFocusAiOpen }
+}
+
+function useWorkspaceStoreState() {
   const activeView = useWikiStore((s) => s.activeView)
-  const isTrashView = activeView === "trash"
   const chatExpanded = useWikiStore((s) => s.chatExpanded)
   const chatDockPosition = useWikiStore((s) => s.chatDockPosition)
   const focusMode = useWikiStore((s) => s.focusMode)
   const setFocusMode = useWikiStore((s) => s.setFocusMode)
-  const [focusAiOpen, setFocusAiOpen] = useState(false)
   const projectPath = useWikiStore((s) => s.project)?.path ?? ""
   const dataVersion = useWikiStore((s) => s.dataVersion)
   const selectedFile = useWikiStore((s) => s.selectedFile)
   const fileContent = useWikiStore((s) => s.fileContent)
-  const [toolsPanel, setToolsPanel] = useState<WorkspaceToolsPanel>(null)
-  const [deskTab, setDeskTab] = useState<WorkspaceDeskTab>(null)
-  const [campaignOpen, setCampaignOpen] = useState(false)
-  const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
-
-  useEffect(() => {
-    if (!focusMode) setFocusAiOpen(false)
-  }, [focusMode])
-
   const fileTree = useWikiStore((s) => s.fileTree ?? [])
   const setFileTree = useWikiStore((s) => s.setFileTree)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
@@ -725,6 +838,26 @@ export function WritingWorkspace() {
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const novelConfig = useWikiStore((s) => s.novelConfig)
   const offlineMode = useWikiStore((s) => s.offlineMode ?? false)
+  return {
+    activeView, isTrashView: activeView === "trash", chatExpanded, chatDockPosition, focusMode, setFocusMode,
+    projectPath, dataVersion, selectedFile, fileContent, fileTree, setFileTree, setSelectedFile, setActiveView,
+    setActiveSettingsCategory, bumpDataVersion, novelMode, aiWorkflowMode, finalChapterSave, llmConfig, novelConfig, offlineMode,
+  }
+}
+
+export function WritingWorkspace() {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const { t } = useTranslation()
+  const {
+    isTrashView, chatExpanded, chatDockPosition, focusMode, setFocusMode, projectPath, dataVersion, selectedFile,
+    fileContent, fileTree, setFileTree, setSelectedFile, setActiveView, setActiveSettingsCategory, bumpDataVersion,
+    novelMode, aiWorkflowMode, finalChapterSave, llmConfig, novelConfig, offlineMode,
+  } = useWorkspaceStoreState()
+  const { focusAiOpen, setFocusAiOpen } = useWorkspaceFocusAiState(focusMode)
+  const [toolsPanel, setToolsPanel] = useState<WorkspaceToolsPanel>(null)
+  const [deskTab, setDeskTab] = useState<WorkspaceDeskTab>(null)
+  const [campaignOpen, setCampaignOpen] = useState(false)
+  const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
 
   const chapter = useMemo(() => splitChapterHeading(fileContent), [fileContent])
   const paragraphs = useMemo(() => chapter.body.split(/\n\s*\n/).map((part) => part.trim()).filter((part) => part.length > 0), [chapter.body])
@@ -733,7 +866,16 @@ export function WritingWorkspace() {
   const chapterHeader = useMemo(() => (selectedFile && fileContent ? buildChapterEditorHeader(fileContent) : null), [fileContent, selectedFile])
   const matchedSave = finalChapterSave && selectedFile !== null && normalizePath(finalChapterSave.filePath) === normalizePath(selectedFile) && normalizePath(finalChapterSave.projectPath) === normalizePath(projectPath) ? finalChapterSave : null
   const { foreshadowOverdue, snapshotMtime } = useWorkspaceProjectTelemetry(projectPath, selectedFile, dataVersion)
-  const { chatHeight, setChatHeight, chatWidth, setChatWidth, resolveBottomChatHeight, resolveRightChatWidth } = useWorkspaceChatSizing(containerRef)
+  const {
+    effectiveChatHeight,
+    effectiveChatMaxHeight,
+    containerWidth,
+    setChatHeight,
+    chatWidth,
+    setChatWidth,
+    resolveBottomChatHeight,
+    resolveRightChatWidth,
+  } = useWorkspaceChatSizing(containerRef)
 
   const [draftReloadKey, setDraftReloadKey] = useState(0)
   const [chapterAdoptionRefresh, setChapterAdoptionRefresh] = useState({ token: 0, path: "" })
@@ -765,21 +907,23 @@ export function WritingWorkspace() {
 
   const saveLabel = matchedSave?.saving ? t("novel.chapter.savingAsFinal") : (matchedSave?.phase === "saved" || matchedSave?.phase === "ingested") && chapterHeader?.status === "final" ? t("novel.chapter.savedAsFinal") : chapterHeader?.statusLabel
   const batchTargets = useMemo(() => (selectedFile ? [getRelativePath(selectedFile, projectPath)] : []), [selectedFile, projectPath])
+  const isNarrowWorkspace = containerWidth > 0 && containerWidth < 1280
+  const isOverlayDock = containerWidth > 0 && containerWidth < 1024
   const showBottomChat = !isTrashView && (focusMode ? focusAiOpen : shouldShowWritingChat(chatExpanded, chatDockPosition))
-  const showRightChat = !isTrashView && !focusMode && shouldShowRightDockChat(chatExpanded, chatDockPosition)
+  const showRightChat = !isTrashView && !focusMode && shouldShowRightDockChat(chatExpanded, chatDockPosition) && !(isNarrowWorkspace && deskTab !== null)
   const chatLoadingText = t("common.loading", { defaultValue: "加载中..." })
 
   return (
     <div ref={containerRef} className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className={focusMode && !isTrashView ? "flex min-w-0 flex-1 justify-center overflow-auto bg-muted/20" : "min-w-0 flex-1 overflow-hidden"}>
-          <div className={focusMode && !isTrashView ? "w-full max-w-4xl px-6 py-4" : "h-full w-full"}>
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <div className={focusMode && !isTrashView ? "flex min-w-0 flex-1 justify-center overflow-hidden bg-muted/20" : "min-w-0 flex-1 overflow-hidden"}>
+          <div className={focusMode && !isTrashView ? "h-full w-full max-w-4xl" : "h-full w-full"}>
             <PreviewPanel adoptionRefreshToken={chapterAdoptionRefresh.token} adoptionRefreshPath={chapterAdoptionRefresh.path} writeGateRef={previewWriteGateRef} />
           </div>
         </div>
         {!focusMode && !isTrashView && (
           <WorkspaceChapterDock
-            deskTab={deskTab} setDeskTab={setDeskTab} projectPath={projectPath} selectedFile={selectedFile}
+            deskTab={deskTab} setDeskTab={setDeskTab} overlayMode={isOverlayDock} projectPath={projectPath} selectedFile={selectedFile}
             foreshadowOverdue={foreshadowOverdue} setSelectedFile={setSelectedFile} setActiveView={setActiveView}
             onAdoptedPath={handleDockAdoptedPath} onGenerateDraft={openMainControlForDraft} onOpenGateRerun={openMainControlGateRerun}
             onOpenExtractSettings={openNovelExtractSettings} onOpenSnapshotIngest={openManualSnapshotIngest}
@@ -797,7 +941,7 @@ export function WritingWorkspace() {
           />
         )}
       </div>
-      {!isTrashView && (
+      {!isTrashView && !focusMode && (
         <WorkspaceToolsBar
           t={t} projectPath={projectPath} selectedFile={selectedFile} chapterTitle={chapterTitle} fileName={fileName}
           paragraphs={paragraphs} batchTargets={batchTargets} wordCountLabel={chapterHeader?.wordCountLabel} saveLabel={saveLabel}
@@ -811,14 +955,19 @@ export function WritingWorkspace() {
           focusAiOpen={focusAiOpen}
           selectedFile={selectedFile}
           chapterTitle={chapterTitle}
+          wordCountLabel={chapterHeader?.wordCountLabel}
+          saveLabel={saveLabel}
+          isSaving={Boolean(matchedSave?.saving)}
           statusText={t("layout.focusMode.status", { defaultValue: "专注中，侧栏与工具已收起" })}
           toggleText={t(focusAiOpen ? "layout.focusMode.hideAi" : "layout.focusMode.showAi", { defaultValue: focusAiOpen ? "收起 AI" : "AI 上下文" })}
+          exitFocusText={t("layout.focusMode.exit", { defaultValue: "退出专注" })}
+          onExitFocus={() => setFocusMode?.(false)}
           onToggle={() => setFocusAiOpen((open) => !open)}
         />
       )}
       {showBottomChat && (
         <WorkspaceChatPane
-          orientation="horizontal" value={chatHeight} min={180} max={520}
+          orientation="horizontal" value={effectiveChatHeight} min={180} max={effectiveChatMaxHeight}
           ariaLabel={t("workspace.resizeBottomChat", { defaultValue: "调整底部对话区高度" })}
           resolveDragValue={resolveBottomChatHeight} onChange={setChatHeight} loadingText={chatLoadingText}
         />

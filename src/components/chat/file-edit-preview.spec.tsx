@@ -150,14 +150,14 @@ describe("FileEditPreview", () => {
     expect(screen.getByText("已处理 2 条修改")).toBeTruthy()
   })
 
-  it("已处理视图中可展开差异（应用失败的结果展示）", async () => {
+  it("已处理视图中可展开差异（应用失败的结果展示与重试按钮）", async () => {
     const { container } = renderPreview({
       edits: [editA],
       onApply: vi.fn(async () => [{ filePath: "src/a.ts", success: false, error: "boom" }]),
     })
     fireEvent.click(rowButtons(container, 0)[1])
-    await waitFor(() => expect(screen.getByText("已处理 1 条修改")).toBeTruthy())
-    // 已处理行的文本为 "✓ src/a.ts"
+    await waitFor(() => expect(screen.getByText("应用失败 1 条修改")).toBeTruthy())
+    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy()
     fireEvent.click(screen.getByText(/src\/a\.ts/))
     expect(screen.getByText("old line")).toBeTruthy()
     expect(screen.getByText("new line")).toBeTruthy()

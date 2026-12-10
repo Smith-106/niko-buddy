@@ -2353,14 +2353,14 @@ describe("PreviewPanel 选区变换（handleSelectionAction）", () => {
     view.unmount()
   })
 
-  it("应用时正文已变化（replace ok=false）→ 关闭并提示", async () => {
+  it("应用时正文已变化（replace ok=false）→ 保留弹窗不丢失改写结果并提示", async () => {
     chapterSetup()
     mocks.replaceChapterBodySelection.mockReturnValue({ ok: false, reason: "changed" })
     const { cleanup } = await renderPanel()
     await openTransformDialog()
     fireEvent.click(screen.getByTestId("tt-apply"))
     await waitFor(() => expect(screen.getByText("正文内容已变化，请重新选中文本后再试")).toBeInTheDocument())
-    expect(screen.getByTestId("tt-dialog").dataset.open).toBe("false")
+    expect(screen.getByTestId("tt-dialog").dataset.open).toBe("true")
     cleanup()
   })
 

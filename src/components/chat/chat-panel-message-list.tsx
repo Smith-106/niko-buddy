@@ -100,7 +100,7 @@ export function ChatPanelMessageList(props: ChatPanelMessageListProps) {
 
   return (
     <>
-            <div className="relative flex-1 overflow-hidden">
+            <div className="relative min-h-0 flex-1 overflow-hidden">
               <div
                 ref={scrollContainerRef}
                 className="@container h-full overflow-y-auto px-3 py-2"

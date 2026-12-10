@@ -566,6 +566,47 @@ function useResponsiveShellDrawers(focusMode: boolean, isSettings: boolean) {
   }
 }
 
+function useAppLayoutGlobalShortcuts(params: {
+  setCommandPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>
+  setFocusMode: (focus: boolean) => void
+}) {
+  const { setCommandPaletteOpen, setFocusMode } = params
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || !(event.ctrlKey || event.metaKey) || event.altKey) return
+      if (hasBlockingModalOverlay()) return
+      const key = event.key.toLowerCase()
+      if (key === "k") {
+        event.preventDefault()
+        setCommandPaletteOpen((prev) => !prev)
+        return
+      }
+      if (!event.shiftKey && event.key === "\\") {
+        event.preventDefault()
+        setFocusMode(!useWikiStore.getState().focusMode)
+        return
+      }
+      if (!event.shiftKey && key === "j") {
+        event.preventDefault()
+        const state = useWikiStore.getState()
+        if (state.focusMode) {
+          window.dispatchEvent(new CustomEvent("niko-toggle-ai-chat"))
+        } else {
+          const next = !state.chatExpanded
+          state.setChatExpanded?.(next)
+          if (next) {
+            requestAnimationFrame(() => {
+              document.querySelector<HTMLTextAreaElement>('[data-testid="chat-input-textarea"]')?.focus()
+            })
+          }
+        }
+      }
+    }
+    window.addEventListener("keydown", onKeyDown, true)
+    return () => window.removeEventListener("keydown", onKeyDown, true)
+  }, [setCommandPaletteOpen, setFocusMode])
+}
+
 export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOptions }: AppLayoutProps) {
   const { t } = useTranslation()
   const effectiveHasUnsavedChanges = useAggregatedUnsavedChanges(hasUnsavedChanges)
@@ -643,27 +684,7 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
     return clampSidebarWidth(clientX - rect.left)
   }, [])
 
-  // 命令面板热键：Ctrl/⌘+K（findings-1 F-12）。用捕获阶段监听，避免输入框里
-  // 未处理的按键被吞掉；Ctrl/⌘+Shift+K 同样命中，便于 macOS 上避开浏览器快捷键。
-  // Ctrl/⌘+\ 切换写作专注模式（与 Ctrl+K 不冲突；状态走 store，刷新后保持）。
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229 || !(event.ctrlKey || event.metaKey) || event.altKey) return
-      if (hasBlockingModalOverlay()) return
-      const key = event.key.toLowerCase()
-      if (key === "k") {
-        event.preventDefault()
-        setCommandPaletteOpen((prev) => !prev)
-        return
-      }
-      if (!event.shiftKey && event.key === "\\") {
-        event.preventDefault()
-        setFocusMode(!useWikiStore.getState().focusMode)
-      }
-    }
-    window.addEventListener("keydown", onKeyDown, true)
-    return () => window.removeEventListener("keydown", onKeyDown, true)
-  }, [setFocusMode])
+  useAppLayoutGlobalShortcuts({ setCommandPaletteOpen, setFocusMode })
 
   const dismissUsageGuidePrompt = useCallback(() => {
     setUsageGuidePromptDismissed(true)

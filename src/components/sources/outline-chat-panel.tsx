@@ -180,6 +180,15 @@ function OutlineAssistantMessage({ msg, index, isStreaming, streamingContent, ac
     return results
   }, [projectPath])
 
+  const handleUndoEdit = useCallback(async (result: import("@/lib/novel/agent-tools").FileEditResult) => {
+    /* v8 ignore next */
+    if (!projectPath) return false
+    const { undoFileEdit } = await import("@/lib/novel/agent-tools")
+    const ok = await undoFileEdit(result, projectPath)
+    if (ok) await refreshProjectState(projectPath)
+    return ok
+  }, [projectPath])
+
   return (
     <>
       {thinking ? <OutlineThinkingBlock content={thinking} open={isStreaming} /> : null}
@@ -191,6 +200,7 @@ function OutlineAssistantMessage({ msg, index, isStreaming, streamingContent, ac
         <FileEditPreview
           edits={parsed.edits}
           onApply={handleApplyEdits}
+          onUndo={handleUndoEdit}
           onDismiss={() => setEditDismissed(true)}
           applied={editApplied}
           results={editResults}

@@ -314,7 +314,7 @@ export function useGraphCanvasInterop(params: UseGraphCanvasInteropParams) {
     if (!targetPath) return
     try {
       await writeFileAtomic(targetPath, serialized)
-      toast.success(t("graph.exportCanvasSuccess", { path: targetPath, defaultValue: `已导出 .canvas：${targetPath}` }))
+      toast.success(t("graph.exportCanvasSuccess", { path: targetPath }))
     } catch (err) {
       toast.error(formatOperationError(t, err))
     }
@@ -338,7 +338,7 @@ export function useGraphCanvasInterop(params: UseGraphCanvasInteropParams) {
     setEdges(canvasImportPreview.mergedEdges)
     setSurprisingConns(findSurprisingConnections(canvasImportPreview.mergedNodes, canvasImportPreview.mergedEdges, communities))
     setKnowledgeGaps(detectKnowledgeGaps(canvasImportPreview.mergedNodes, canvasImportPreview.mergedEdges, communities))
-    toast.success(t("graph.importCanvasMerged", { defaultValue: "已合并 .canvas 预览到当前图谱视图" }))
+    toast.success(t("graph.importCanvasMerged"))
     setCanvasImportOpen(false)
     setCanvasImportPreview(null)
     setCanvasImportError(null)

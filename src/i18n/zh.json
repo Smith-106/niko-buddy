@@ -614,6 +614,8 @@
     "clickNewChatToBegin": "点击「新建对话」开始",
     "typeAMessage": "输入消息...",
     "selectModel": "选择模型",
+    "configureModelShort": "配置模型 →",
+    "configureModelCta": "前往配置 AI 模型 →",
     "searchModel": "搜索模型...",
     "noModelFound": "未找到匹配的模型",
     "title": "聊天",
@@ -633,6 +635,7 @@
     "saveAsDraft": "保存为草稿",
     "pageNotFound": "页面不存在: {{name}}",
     "reference": {
+      "candidatesLabel": "引用候选列表",
       "expand": "点击预览引用内容",
       "remove": "移除引用",
       "kind": {
@@ -645,10 +648,10 @@
     "writeToWikiDone": "已写入 Wiki",
     "resizeHandle": "拖动调整输入框高度",
     "resizeHandleHint": "拖动调整输入框高度（聚焦后可用方向键调节）",
-    "stopGraceful": "停止生成（优雅 SIGTERM）",
-    "stopGracefulShort": "停止生成（优雅）",
-    "killForce": "强制终止（SIGKILL）",
-    "killForceShort": "强制终止",
+    "stopGraceful": "停止生成",
+    "stopGracefulShort": "停止生成",
+    "killForce": "立即中止生成",
+    "killForceShort": "立即中止",
     "sendMessage": "发送消息",
     "deprecated": "已废弃",
     "continueFromThought": "基于已有思考过程继续生成，减少重复消耗",
@@ -1907,6 +1910,7 @@
     "aiPolishPreview": "AI润色预览",
     "deAiPreview": "去AI味预览",
     "replaceSelection": "替换选中文本",
+    "copyTransformResult": "复制改写结果",
     "transformDesc": "确认后会替换当前选中的正文片段。",
     "sourceFragment": "原文片段",
     "polishResult": "润色结果",
@@ -6228,6 +6232,14 @@
   "workspace": {
     "resizeRightChat": "调整右侧对话栏宽度",
     "resizeBottomChat": "调整底部对话区高度",
+    "outlineDock": {
+      "title": "大纲速查",
+      "openFull": "打开完整大纲页",
+      "openFullShort": "大纲页",
+      "empty": "当前项目尚未生成大纲文件。",
+      "goCreate": "前往大纲页创建",
+      "loadFailed": "读取大纲失败，请点击右上角打开大纲页查看。"
+    },
     "draftDock": {
       "loadFailed": "草稿读不出来。",
       "resolveTargetFailed": "不能确定正式章位置",
@@ -6634,7 +6646,8 @@
     "selectionToolbar": {
       "polish": "AI润色",
       "deAi": "去AI味"
-    }
+    },
+    "writingBodyAria": "章节正文编辑区"
   },
   "contextRing": {
     "ariaLabel": "上下文用量：{{summary}}",

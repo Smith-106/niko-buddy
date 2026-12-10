@@ -16,9 +16,12 @@ export function clampSidebarWidth(width: number): number {
   return Math.max(150, Math.min(400, width))
 }
 
-/** Constrain the chat panel height to the 180–520 px range. */
-export function clampChatHeight(height: number): number {
-  return Math.max(180, Math.min(520, height))
+/** Constrain the chat panel height to the 180–520 px range, respecting container headroom when provided. */
+export function clampChatHeight(height: number, containerHeight?: number): number {
+  const maxHeight = typeof containerHeight === "number" && Number.isFinite(containerHeight) && containerHeight > 0
+    ? Math.min(520, Math.max(180, Math.floor(containerHeight - 240)))
+    : 520
+  return Math.max(180, Math.min(maxHeight, height))
 }
 
 /** Constrain the chat panel width to the 280–520 px range. */

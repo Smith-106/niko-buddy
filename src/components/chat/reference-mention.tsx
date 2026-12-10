@@ -195,7 +195,7 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
   const dropdownList = open && candidates.length > 0 ? (
     <ul
       role="listbox"
-      aria-label={t("chat.reference.candidatesLabel", { defaultValue: "引用候选列表" })}
+      aria-label={t("chat.reference.candidatesLabel")}
       data-testid="reference-mention-listbox"
       style={dropdownStyle ?? undefined}
       className="max-h-48 overflow-y-auto rounded-md border bg-background shadow-md elevation-2"

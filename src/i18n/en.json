@@ -1021,10 +1021,13 @@
     "saveToWiki": "Save to wiki",
     "saveAsDraft": "Save as draft",
     "selectModel": "Select model",
+    "configureModelShort": "Configure model →",
+    "configureModelCta": "Configure AI model →",
     "searchModel": "Search models...",
     "noModelFound": "No matching model",
     "pageNotFound": "Page not found: {{name}}",
     "reference": {
+      "candidatesLabel": "Reference candidates",
       "expand": "Click to preview referenced content",
       "remove": "Remove reference",
       "kind": {
@@ -1037,10 +1040,10 @@
     "writeToWikiDone": "Written to wiki",
     "resizeHandle": "Drag to resize input height",
     "resizeHandleHint": "Drag to resize input height (arrow keys work when focused)",
-    "stopGraceful": "Stop generation (graceful SIGTERM)",
-    "stopGracefulShort": "Stop generation (graceful)",
-    "killForce": "Force kill (SIGKILL)",
-    "killForceShort": "Force kill",
+    "stopGraceful": "Stop generation",
+    "stopGracefulShort": "Stop generation",
+    "killForce": "Force stop generation",
+    "killForceShort": "Force stop",
     "sendMessage": "Send message",
     "deprecated": "Deprecated",
     "continueFromThought": "Continue from existing thinking to reduce redundant cost",
@@ -2552,6 +2555,7 @@
     "aiPolishPreview": "AI Polish Preview",
     "deAiPreview": "De-AI Preview",
     "replaceSelection": "Replace selection",
+    "copyTransformResult": "Copy rewrite result",
     "transformDesc": "The selected text will be replaced after confirmation.",
     "sourceFragment": "Source fragment",
     "polishResult": "Polished result",
@@ -6228,6 +6232,14 @@
   "workspace": {
     "resizeRightChat": "Resize right chat panel width",
     "resizeBottomChat": "Resize bottom chat panel height",
+    "outlineDock": {
+      "title": "Outline Reference",
+      "openFull": "Open full Outline view",
+      "openFullShort": "Outlines",
+      "empty": "No outline files have been created in this project yet.",
+      "goCreate": "Open Outline view to create",
+      "loadFailed": "Failed to load outline. Open the full Outline view from the top-right button."
+    },
     "draftDock": {
       "loadFailed": "Failed to load drafts.",
       "resolveTargetFailed": "Unable to resolve target chapter path",
@@ -6634,7 +6646,8 @@
     "selectionToolbar": {
       "polish": "AI Polish",
       "deAi": "De-AI"
-    }
+    },
+    "writingBodyAria": "Chapter body editor"
   },
   "contextRing": {
     "ariaLabel": "Context usage: {{summary}}",

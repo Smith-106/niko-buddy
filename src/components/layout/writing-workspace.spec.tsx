@@ -140,8 +140,8 @@ vi.mock("@/components/novel/foreshadowing-panel", () => ({
   ForeshadowingPanel: () => <div data-testid="foreshadowing-panel">foreshadow</div>,
 }))
 
-vi.mock("@/components/sources/sources-view", () => ({
-  SourcesView: () => <div data-testid="sources-view">sources</div>,
+vi.mock("./workspace-outline-dock", () => ({
+  WorkspaceOutlineDock: () => <div data-testid="workspace-outline-dock">outline</div>,
 }))
 
 vi.mock("@/components/search/search-view", () => ({
@@ -717,7 +717,7 @@ describe("WritingWorkspace — 写作工具抽屉接线", () => {
     expect(screen.getByTestId("batchreplace-preview")).toBeInTheDocument()
     expect(title).toContain("8字")
     expect(title).toContain("草稿")
-    expect(screen.getByTestId("batch-replace-section").className).toContain("max-h-[40%]")
+    expect(screen.getByTestId("batch-replace-section").className).toContain("max-h-[40dvh]")
   })
 
   it("选中文件时显示本地快照 mtime（时间机器指示）", async () => {
@@ -815,18 +815,18 @@ describe("WritingWorkspace — 写作工具抽屉接线", () => {
     mocks.wikiState.chatDockPosition = "right"
     render(<WritingWorkspace />)
     fireEvent.click(screen.getByTestId("workspace-desk-outline"))
-    expect(await screen.findByTestId("sources-view")).toBeTruthy()
+    expect(await screen.findByTestId("workspace-outline-dock")).toBeTruthy()
     expect(screen.getByTestId("workspace-chapter-dock")).toBeTruthy()
     expect(screen.getByTestId("preview-panel")).toBeTruthy()
     fireEvent.click(screen.getByTestId("workspace-desk-search"))
     expect(await screen.findByTestId("search-view")).toBeTruthy()
-    expect(screen.queryByTestId("sources-view")).toBeNull()
+    expect(screen.queryByTestId("workspace-outline-dock")).toBeNull()
     fireEvent.click(screen.getByTestId("workspace-desk-foreshadow"))
     expect(await screen.findByTestId("foreshadowing-panel")).toBeTruthy()
     expect(screen.getByTestId("workspace-desk-drafts")).toBeTruthy()
     fireEvent.click(screen.getByTestId("workspace-tools-toggle-manuscript"))
     expect(await screen.findByTestId("export-center-view")).toBeTruthy()
-    expect(screen.getByTestId("manuscript-export-section").className).toContain("max-h-[40%]")
+    expect(screen.getByTestId("manuscript-export-section").className).toContain("max-h-[40dvh]")
     expect(screen.getByTestId("chat-panel")).toBeTruthy()
   })
 
@@ -1252,7 +1252,7 @@ describe("WritingWorkspace — W4 剩余分支收敛（77-branch 冲刺）", () 
       expect(screen.queryByTestId("workspace-chapter-dock")).not.toBeInTheDocument()
     })
     fireEvent.click(screen.getByTestId("workspace-desk-outline"))
-    expect(await screen.findByTestId("sources-view")).toBeInTheDocument()
+    expect(await screen.findByTestId("workspace-outline-dock")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("workspace-desk-outline"))
     await waitFor(() => {
       expect(screen.queryByTestId("workspace-chapter-dock")).not.toBeInTheDocument()

@@ -891,6 +891,13 @@ function AgentAwareContent({ content, projectPath }: { content: string; projectP
     return editResults
   }, [])
 
+  const handleUndo = useCallback(async (targetProjectPath: string, result: import("@/lib/novel/agent-tools").FileEditResult) => {
+    const { undoFileEdit } = await import("@/lib/novel/agent-tools")
+    const ok = await undoFileEdit(result, targetProjectPath)
+    if (ok) await refreshProjectState(targetProjectPath)
+    return ok
+  }, [])
+
   return (
     <>
       <MarkdownContent content={parsed.textContent || content} />
@@ -898,6 +905,7 @@ function AgentAwareContent({ content, projectPath }: { content: string; projectP
         <FileEditPreview
           edits={parsed.edits}
           onApply={(edits) => handleApply(projectPath, edits)}
+          onUndo={(result) => handleUndo(projectPath, result)}
           onDismiss={() => setDismissed(true)}
           applied={applied}
           results={results}

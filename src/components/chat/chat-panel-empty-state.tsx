@@ -1,7 +1,9 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
 import { useTranslation } from "react-i18next"
-import { Sparkles } from "lucide-react"
+import { Settings2, Sparkles } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
+import { hasUsableLlm } from "@/lib/has-usable-llm"
+import { resolveEffectiveChatLlmConfig } from "./chat-panel-llm-config"
 
 export interface ChatPanelEmptyStateProps {
   onSuggest: (text: string) => void
@@ -20,20 +22,45 @@ export interface ChatPanelEmptyStateProps {
 export function ChatPanelEmptyState({ onSuggest }: ChatPanelEmptyStateProps) {
   const { t } = useTranslation()
   const novelMode = useWikiStore((s) => s.novelMode)
+  const llmConfig = useWikiStore((s) => s.llmConfig)
+  const providerConfigs = useWikiStore((s) => s.providerConfigs)
+  const aiChatModel = useWikiStore((s) => s.aiChatModel)
+  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
+  const effectiveLlm = llmConfig
+    ? resolveEffectiveChatLlmConfig({ aiChatModel: aiChatModel ?? "", llmConfig, providerConfigs: providerConfigs ?? {} })
+    : null
+  const modelReady = effectiveLlm ? hasUsableLlm(effectiveLlm) : true
 
   return (
-    <div className="flex flex-1 items-center justify-center bg-muted/20 p-6">
-      <div className="w-full max-w-md text-center">
-        <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
-          <Sparkles className="h-6 w-6 shrink-0" />
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-muted/20 p-4 sm:p-5 subtle-scroll">
+      <div className="mx-auto my-auto w-full max-w-md text-center">
+        <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-primary/10 text-primary">
+          <Sparkles className="h-5 w-5 shrink-0" />
         </div>
-        <h3 className="text-base font-medium text-foreground">
+        <h3 className="text-sm font-medium text-foreground sm:text-base">
           {t(novelMode ? "novel.chat.startNewConversation" : "chat.startNewConversation")}
         </h3>
-        <p className="mt-1.5 text-sm text-muted-foreground">
+        <p className="mt-1 text-xs text-muted-foreground sm:text-sm">
           {t(novelMode ? "novel.chat.clickNewChatToBegin" : "chat.clickNewChatToBegin")}
         </p>
-        <div className="mt-5 flex flex-wrap justify-center gap-2">
+        {!modelReady && setActiveView ? (
+          <div className="mt-3">
+            <button
+              type="button"
+              data-testid="chat-empty-configure-model"
+              onClick={() => {
+                setActiveSettingsCategory?.("llm")
+                setActiveView("settings")
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-primary/40 bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground elevation-1 transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Settings2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {t("chat.configureModelCta")}
+            </button>
+          </div>
+        ) : null}
+        <div className="mt-3.5 flex flex-wrap justify-center gap-1.5 sm:mt-4 sm:gap-2">
           {(novelMode
             ? [
                 t("novel.chat.suggestWorldview"),

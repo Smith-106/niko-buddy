@@ -1,3 +1,4 @@
+import { AlertTriangle } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import {
   Dialog,
@@ -20,6 +21,7 @@ interface TextTransformPreviewDialogProps {
   candidateContent: string
   applyLabel: string
   secondaryActionLabel?: string
+  warningMessage?: string | null
   applyDisabled?: boolean
   secondaryActionDisabled?: boolean
   onCandidateContentChange?: (content: string) => void
@@ -38,6 +40,7 @@ export function TextTransformPreviewDialog({
   candidateContent,
   applyLabel,
   secondaryActionLabel,
+  warningMessage,
   applyDisabled = false,
   secondaryActionDisabled = false,
   onCandidateContentChange,
@@ -53,6 +56,16 @@ export function TextTransformPreviewDialog({
           <DialogTitle>{title}</DialogTitle>
           {description ? <DialogDescription>{description}</DialogDescription> : null}
         </DialogHeader>
+        {warningMessage ? (
+          <div
+            role="alert"
+            data-testid="text-transform-conflict-banner"
+            className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs leading-5 text-warning-foreground"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{warningMessage}</span>
+          </div>
+        ) : null}
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div className="flex min-h-0 flex-col gap-2">
             <div className="text-xs font-medium text-muted-foreground">{sourceLabel}</div>

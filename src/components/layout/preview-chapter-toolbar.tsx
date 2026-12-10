@@ -92,17 +92,17 @@ function CompactMenuItem({ label, onSelect, disabled, ariaLabel }: CompactMenuIt
   )
 }
 
-function ChapterTitleInput({ p }: { p: ChapterToolbarHeaderProps }) {
+function ChapterTitleInput({ p, focusMode = false }: { p: ChapterToolbarHeaderProps; focusMode?: boolean }) {
   const skipNextBlurCommitRef = useRef(false)
   const { t } = useTranslation()
   return (
-    <div className="relative flex min-w-[16rem] max-w-full flex-1 items-center gap-1 overflow-hidden">
+    <div className="relative flex min-w-0 sm:min-w-[12rem] max-w-full flex-1 items-center gap-1 overflow-hidden">
       {p.chapterHeader ? (
         <>
           <span
             ref={p.titleMeasureRef}
             aria-hidden="true"
-            className="pointer-events-none absolute left-0 top-0 whitespace-pre border-0 p-0 text-2xl font-bold leading-10 opacity-0"
+            className={`pointer-events-none absolute left-0 top-0 whitespace-pre border-0 p-0 font-bold opacity-0 ${focusMode ? "text-lg leading-7" : "text-2xl leading-10"}`}
             style={{ fontFamily: "inherit" }}
           >
             {p.chapterTitleMeasureText}
@@ -142,7 +142,7 @@ function ChapterTitleInput({ p }: { p: ChapterToolbarHeaderProps }) {
                 e.currentTarget.blur()
               }
             }}
-            className="min-w-[4rem] shrink-0 truncate border-0 bg-transparent p-0 text-2xl font-bold leading-10 text-foreground outline-none"
+            className={`min-w-[4rem] shrink-0 truncate border-0 bg-transparent p-0 font-bold text-foreground outline-none ${focusMode ? "text-lg leading-7" : "text-2xl leading-10"}`}
             style={{
               width: `${p.chapterTitleWidthPx}px`,
               maxWidth: p.chapterToolbarCompact ? "12rem" : "min(28rem, 100%)",
@@ -151,7 +151,7 @@ function ChapterTitleInput({ p }: { p: ChapterToolbarHeaderProps }) {
             title={p.chapterDisplayTitle}
             spellCheck={false}
           />
-          {p.chapterMeta}
+          {!focusMode && p.chapterMeta}
         </>
       ) : null}
     </div>
@@ -399,6 +399,7 @@ export function ChapterToolbarHeader(props: ChapterToolbarHeaderProps) {
   const finalChapterSave = useWikiStore((s) => s.finalChapterSave)
   const selectedFile = useWikiStore((s) => s.selectedFile)
   const setActiveView = useWikiStore((s) => s.setActiveView)
+  const focusMode = useWikiStore((s) => Boolean(s?.focusMode))
   const isBlockedByReview = Boolean(
     finalChapterSave?.phase === "blocked_by_review" &&
       selectedFile &&
@@ -406,15 +407,14 @@ export function ChapterToolbarHeader(props: ChapterToolbarHeaderProps) {
   )
   const hasStatusRow = Boolean(props.visibleSaveStatus || props.selectionActionPending || props.onCopyReingestReceipt)
   return (
-    <div className="border-b px-3 py-1.5">
+    <div className={focusMode ? "border-b border-border/50 px-3 py-1" : "border-b px-3 py-1.5"}>
       <div ref={props.toolbarRef} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        {/* ui-audit-20261016：标题组下限提到 16rem 且输入框不自缩，空间不够时工具条换行 */}
-        <ChapterTitleInput p={props} />
+        <ChapterTitleInput p={props} focusMode={focusMode} />
         <div className="relative ml-auto flex shrink-0 items-center justify-end gap-1">
-          {props.chapterToolbarCompact && props.hasChapterToolbarActions ? (
+          {(focusMode || props.chapterToolbarCompact) && props.hasChapterToolbarActions ? (
             <ChapterToolbarCompactMenu p={props} />
           ) : null}
-          {!props.chapterToolbarCompact ? <ChapterToolbarExpandedActions p={props} /> : null}
+          {!focusMode && !props.chapterToolbarCompact ? <ChapterToolbarExpandedActions p={props} /> : null}
           <button
             type="button"
             aria-label={t("novel.preview.closePreview")}
@@ -453,7 +453,7 @@ export function ChapterToolbarHeader(props: ChapterToolbarHeaderProps) {
           </button>
         </div>
       ) : null}
-      {props.showInspector ? (
+      {props.showInspector && !focusMode ? (
         <InspectorPanel
           projectPath={props.inspectorProjectPath}
           chapterId={props.inspectorChapterId}
