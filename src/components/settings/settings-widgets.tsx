@@ -5,7 +5,7 @@
  * 设置页共享控件。各 section 的开关、数字框统一从这里取，
  * 保证 role/aria、点击区（≥24px）与提交时机一致。
  */
-import { useEffect, useRef, useState, type KeyboardEvent } from "react"
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react"
 import { Input } from "@/components/ui/input"
 import { exceedsMax, parseClampedNumber } from "./settings-number-helpers"
 
@@ -153,6 +153,279 @@ export function CommitNumberInput({
         commit()
       }}
       onKeyDown={onKeyDown}
+    />
+  )
+}
+
+interface CommitTextInputProps {
+  value: string
+  onCommit: (next: string) => void
+  debounceMs?: number
+  id?: string
+  className?: string
+  placeholder?: string
+  "aria-label"?: string
+  "data-testid"?: string
+}
+
+/**
+ * 本地缓冲文本输入框：输入过程保留草稿、支持短防抖与失焦/回车立即提交，
+ * 避免每击键触发并发落盘与标点回弹。
+ */
+export function CommitTextInput({
+  value,
+  onCommit,
+  debounceMs = 350,
+  id,
+  className,
+  placeholder,
+  "aria-label": ariaLabel,
+  "data-testid": testId,
+}: CommitTextInputProps) {
+  const [text, setText] = useState(value)
+  const focusedRef = useRef(false)
+  const lastCommittedRef = useRef(value)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const onCommitRef = useRef(onCommit)
+  onCommitRef.current = onCommit
+
+  useEffect(() => {
+    lastCommittedRef.current = value
+    if (!focusedRef.current) setText(value)
+  }, [value])
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => () => clearTimer(), [clearTimer])
+
+  const commitNow = useCallback((nextText: string) => {
+    clearTimer()
+    if (nextText !== lastCommittedRef.current) {
+      lastCommittedRef.current = nextText
+      onCommitRef.current(nextText)
+    }
+  }, [clearTimer])
+
+  return (
+    <Input
+      id={id}
+      type="text"
+      value={text}
+      placeholder={placeholder}
+      aria-label={ariaLabel}
+      data-testid={testId}
+      className={className}
+      onChange={(e) => {
+        const next = e.target.value
+        setText(next)
+        clearTimer()
+        if (debounceMs > 0) {
+          timerRef.current = setTimeout(() => {
+            timerRef.current = null
+            commitNow(next)
+          }, debounceMs)
+        }
+      }}
+      onFocus={() => { focusedRef.current = true }}
+      onBlur={() => {
+        focusedRef.current = false
+        commitNow(text)
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") commitNow(text)
+        if (e.key === "Escape") {
+          clearTimer()
+          setText(value)
+        }
+      }}
+    />
+  )
+}
+
+interface CommitCsvInputProps {
+  values: readonly string[]
+  onCommit: (next: string[]) => void
+  debounceMs?: number
+  id?: string
+  className?: string
+  placeholder?: string
+  "aria-label"?: string
+  "data-testid"?: string
+}
+
+function csvEqual(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i])
+}
+
+function parseCsvList(raw: string): string[] {
+  return raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean)
+}
+
+/**
+ * 逗号分隔列表输入框：聚焦编辑期间保留用户原样文本（如末尾 ", "），
+ * 仅在短防抖、失焦或回车时解析并提交数组。
+ */
+export function CommitCsvInput({
+  values,
+  onCommit,
+  debounceMs = 350,
+  id,
+  className,
+  placeholder,
+  "aria-label": ariaLabel,
+  "data-testid": testId,
+}: CommitCsvInputProps) {
+  const shown = values.join(", ")
+  const [text, setText] = useState(shown)
+  const focusedRef = useRef(false)
+  const lastCommittedRef = useRef<readonly string[]>(values)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const onCommitRef = useRef(onCommit)
+  onCommitRef.current = onCommit
+
+  useEffect(() => {
+    lastCommittedRef.current = values
+    if (!focusedRef.current) setText(values.join(", "))
+  }, [values])
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => () => clearTimer(), [clearTimer])
+
+  const commitNow = useCallback((rawText: string, normalizeDisplay: boolean) => {
+    clearTimer()
+    const parsed = parseCsvList(rawText)
+    if (normalizeDisplay) setText(parsed.join(", "))
+    if (!csvEqual(parsed, lastCommittedRef.current)) {
+      lastCommittedRef.current = parsed
+      onCommitRef.current(parsed)
+    }
+  }, [clearTimer])
+
+  return (
+    <input
+      id={id}
+      type="text"
+      value={text}
+      placeholder={placeholder}
+      aria-label={ariaLabel}
+      data-testid={testId}
+      className={className}
+      onChange={(e) => {
+        const next = e.target.value
+        setText(next)
+        clearTimer()
+        if (debounceMs > 0) {
+          timerRef.current = setTimeout(() => {
+            timerRef.current = null
+            commitNow(next, false)
+          }, debounceMs)
+        }
+      }}
+      onFocus={() => { focusedRef.current = true }}
+      onBlur={() => {
+        focusedRef.current = false
+        commitNow(text, true)
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") commitNow(text, true)
+        if (e.key === "Escape") {
+          clearTimer()
+          setText(shown)
+        }
+      }}
+    />
+  )
+}
+
+interface CommitTextareaProps {
+  value: string
+  onCommit: (next: string) => void
+  debounceMs?: number
+  rows?: number
+  id?: string
+  className?: string
+  placeholder?: string
+  "aria-label"?: string
+  "data-testid"?: string
+}
+
+/** 本地缓冲多行输入框：输入不抖动，防抖或失焦提交。 */
+export function CommitTextarea({
+  value,
+  onCommit,
+  debounceMs = 350,
+  rows = 2,
+  id,
+  className,
+  placeholder,
+  "aria-label": ariaLabel,
+  "data-testid": testId,
+}: CommitTextareaProps) {
+  const [text, setText] = useState(value)
+  const focusedRef = useRef(false)
+  const lastCommittedRef = useRef(value)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const onCommitRef = useRef(onCommit)
+  onCommitRef.current = onCommit
+
+  useEffect(() => {
+    lastCommittedRef.current = value
+    if (!focusedRef.current) setText(value)
+  }, [value])
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => () => clearTimer(), [clearTimer])
+
+  const commitNow = useCallback((nextText: string) => {
+    clearTimer()
+    if (nextText !== lastCommittedRef.current) {
+      lastCommittedRef.current = nextText
+      onCommitRef.current(nextText)
+    }
+  }, [clearTimer])
+
+  return (
+    <textarea
+      id={id}
+      rows={rows}
+      value={text}
+      placeholder={placeholder}
+      aria-label={ariaLabel}
+      data-testid={testId}
+      className={className}
+      onChange={(e) => {
+        const next = e.target.value
+        setText(next)
+        clearTimer()
+        if (debounceMs > 0) {
+          timerRef.current = setTimeout(() => {
+            timerRef.current = null
+            commitNow(next)
+          }, debounceMs)
+        }
+      }}
+      onFocus={() => { focusedRef.current = true }}
+      onBlur={() => {
+        focusedRef.current = false
+        commitNow(text)
+      }}
     />
   )
 }

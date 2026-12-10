@@ -222,8 +222,10 @@ async function hydrateProjectCoreSettings(
   await applyAntiAiTelemetryConsentOnProjectOpen(proj.path)
   await configureProjectMetricsPaths(proj.path)
   useWikiStore.getState().clearTransientTaskState()
-  // 默认开启小说模式
-  useWikiStore.getState().setNovelMode(true)
+  // 保留用户已持久化的 novelMode 偏好；仅在尚未初始化（undefined）时默认开启小说模式
+  if (useWikiStore.getState().novelMode === undefined) {
+    useWikiStore.getState().setNovelMode(true)
+  }
   const projectNovelConfig = await loadNovelConfig(proj.id, proj.path)
   if (projectNovelConfig) {
     useWikiStore.getState().setNovelConfig(projectNovelConfig)

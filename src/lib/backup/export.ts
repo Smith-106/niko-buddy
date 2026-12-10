@@ -4,6 +4,7 @@ import { fileExists, listDirectory, pickSave } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { loadRegistry } from "@/lib/project-identity"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { safeUnlisten } from "@/lib/safe-unlisten"
 import type { FileNode } from "@/types/wiki"
 import type {
   ExportParams,
@@ -85,7 +86,7 @@ export async function exportBackup(
     const result = await invoke<ExportResult>("export_backup", { params })
     return result
   } finally {
-    unlisten?.()
+    safeUnlisten(unlisten)
   }
 }
 

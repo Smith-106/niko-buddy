@@ -26,9 +26,10 @@ describe("settings-nav-config", () => {
     expect([...all].sort()).toEqual([...fields].sort())
   })
 
-  it("settings-view 中界面域/存储域/模型域的分类与 saveMode=draft 一致", () => {
+  it("settings-view 中界面域/存储域/模型域的分类与 saveMode 一致（llm 走即时自动保存）", () => {
+    expect(SETTINGS_SAVE_MODE.llm).toBe("auto")
     for (const [id, mode] of Object.entries(SETTINGS_SAVE_MODE)) {
-      if (["llm", "rerank", "embedding", "network", "interface", "novel"].includes(id)) expect(mode, id).toBe("draft")
+      if (["rerank", "embedding", "network", "interface", "novel"].includes(id)) expect(mode, id).toBe("draft")
     }
   })
 })

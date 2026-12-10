@@ -12,6 +12,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { getFileName, normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
 import { toast } from "@/lib/toast"
+import { safeUnlisten } from "@/lib/safe-unlisten"
 import { toErrorMessage } from "@/lib/utils"
 
 /** Mirrors `commands::extract_images::SavedImage` on the Rust side. */
@@ -107,7 +108,7 @@ export async function extractAndSaveSourceImages(
         )
       })
     } finally {
-      unlisten?.()
+      safeUnlisten(unlisten)
     }
   } catch (err) {
     // ③-11：错误从静默吞错改为 toast 提示（保留 console.warn 供诊断）

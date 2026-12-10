@@ -20,7 +20,8 @@ export type SettingsDomain = "model" | "storage" | "interface"
 export type SettingsSaveMode = "draft" | "auto" | "none"
 
 export const SETTINGS_SAVE_MODE: Record<SettingsCategoryId, SettingsSaveMode> = {
-  llm: "draft",
+  // 模型供应商卡片与内置预设均即时保存（persist），不走底部草稿保存栏。
+  llm: "auto",
   rerank: "draft",
   embedding: "draft",
   network: "draft",
@@ -55,6 +56,33 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
   { id: "data", labelKey: "settings.navGroups.data", categories: ["data-management", "maintenance"] },
   { id: "help", labelKey: "settings.navGroups.help", categories: ["usage-guide", "feedback", "contact-support", "changelog"] },
 ]
+
+export const SETTINGS_DOMAIN_FIRST_CATEGORY: Record<SettingsDomain, SettingsCategoryId> = {
+  model: "embedding",
+  storage: "novel",
+  interface: "interface",
+}
+
+export const SETTINGS_SEARCH_ALIASES: Record<SettingsCategoryId, string> = {
+  llm: "llm model api key openai claude gemini deepseek ollama provider custom",
+  rerank: "rerank sort rank retrieval",
+  embedding: "embedding vector semantic offline index chunk",
+  multimodal: "multimodal image vision ocr pdf",
+  "web-search": "web search tavily serp searxng internet",
+  mcp: "mcp tools server stdio http sse",
+  "external-control": "external control acp remote token",
+  novel: "novel writing chapter consensus craft skill prompt voice spelling telemetry",
+  output: "output language reply locale",
+  "skill-library": "skill library writing craft template",
+  interface: "interface theme font size language ui appearance",
+  network: "network proxy http socks bypass",
+  "data-management": "data backup export import sync lock password",
+  maintenance: "maintenance repair cache index logs diagnostic",
+  "usage-guide": "usage guide tutorial shortcuts help onboarding",
+  feedback: "feedback issue bug suggestion",
+  "contact-support": "contact support community email",
+  changelog: "changelog release version notes history",
+}
 
 /**
  * 每个域的保存函数实际写回的 draft 键。用于"未保存改动"提示，

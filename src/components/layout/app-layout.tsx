@@ -98,6 +98,7 @@ function resolveBookAnalysisCopy(
 function useAggregatedUnsavedChanges(explicitHasUnsavedChanges?: boolean): boolean {
   const skillDirty = useWikiStore((s) => Boolean(s?.skillLibraryDraftDirty))
   const writingSkillDirty = useWikiStore((s) => Boolean(s?.writingSkillLibraryDraftDirty))
+  const settingsDirty = useWikiStore((s) => Boolean(s?.settingsDraftDirty))
   const finalSaving = useWikiStore((s) => Boolean(s?.finalChapterSave?.saving))
   const acpDraftPending = useAntigravityAcpStore((s) => Boolean(s?.hasRecentDraftWrite))
   const editorDirty = useUnsavedRegistryDirty()
@@ -105,6 +106,7 @@ function useAggregatedUnsavedChanges(explicitHasUnsavedChanges?: boolean): boole
     explicitHasUnsavedChanges ||
     skillDirty ||
     writingSkillDirty ||
+    settingsDirty ||
     finalSaving ||
     acpDraftPending ||
     editorDirty,
@@ -763,9 +765,9 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
               style={drawers.isCompactViewport ? undefined : { width: leftWidth }}
             >
               <div className="min-h-0 flex-1 overflow-hidden">
-                <ErrorBoundary><SidebarPanel /></ErrorBoundary>
+                <ErrorBoundary key={`sidebar:${project?.id ?? "none"}:${activeView}`}><SidebarPanel /></ErrorBoundary>
               </div>
-              <ErrorBoundary><ActivityPanel /></ErrorBoundary>
+              <ErrorBoundary key={`activity:${project?.id ?? "none"}`}><ActivityPanel /></ErrorBoundary>
             </aside>
             {!drawers.isCompactViewport && (
               <ResizeSplitter
@@ -781,13 +783,13 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
           </>
         )}
         <main className="min-w-0 flex-1 overflow-hidden">
-          <ErrorBoundary>
+          <ErrorBoundary key={`main:${project?.id ?? "none"}:${activeView}`}>
             <ContentArea />
           </ErrorBoundary>
         </main>
         </div>
       </div>
-      <ErrorBoundary><CommandPalette open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen} /></ErrorBoundary>
+      <ErrorBoundary key={`palette:${project?.id ?? "none"}:${commandPaletteOpen ? "open" : "closed"}`}><CommandPalette open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen} /></ErrorBoundary>
       <UnsavedCloseConfirmDialog
         open={closeGuard.closeConfirmOpen}
         onStay={closeGuard.cancelClose}

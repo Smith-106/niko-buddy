@@ -15,6 +15,7 @@ import {
 } from "@/commands/file-sync"
 import { getFileSyncStorePort, getWikiStorePort } from "@/lib/novel/host-port"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
+import { safeUnlisten } from "@/lib/safe-unlisten"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { resolveDefaultModel } from "@/lib/novel"
 import type { WikiProject } from "@/types/wiki"
@@ -37,7 +38,7 @@ let pendingTasks = new Map<string, FileChangeTask>()
 let activeWatchConfig = normalizeSourceWatchConfig()
 
 async function teardownProjectFileSync(): Promise<void> {
-  unlistenQueue?.(); unlistenChanged?.()
+  safeUnlisten(unlistenQueue); safeUnlisten(unlistenChanged)
   unlistenQueue = null; unlistenChanged = null
   if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null }
   pendingPaths.clear(); pendingTasks.clear()
@@ -61,12 +62,12 @@ export async function startProjectFileSync(
   const releaseLocalListeners = () => {
     if (nextUnlistenQueue) {
       if (unlistenQueue === nextUnlistenQueue) unlistenQueue = null
-      nextUnlistenQueue()
+      safeUnlisten(nextUnlistenQueue)
       nextUnlistenQueue = null
     }
     if (nextUnlistenChanged) {
       if (unlistenChanged === nextUnlistenChanged) unlistenChanged = null
-      nextUnlistenChanged()
+      safeUnlisten(nextUnlistenChanged)
       nextUnlistenChanged = null
     }
   }
@@ -75,8 +76,8 @@ export async function startProjectFileSync(
 
   try {
     nextUnlistenQueue = await listen<FileSyncPayload>("file-sync://queue-updated", (event) => {
-      if (event.payload.projectId !== getWikiStorePort().getState().project?.id) return
-      getFileSyncStorePort().getState().setTasks(event.payload.tasks)
+      if (event.payload?.projectId !== getWikiStorePort().getState().project?.id) return
+      getFileSyncStorePort().getState().setTasks(Array.isArray(event.payload?.tasks) ? event.payload.tasks : [])
     })
     if (!isCurrentStart()) {
       releaseLocalListeners()
@@ -85,8 +86,8 @@ export async function startProjectFileSync(
 
     nextUnlistenChanged = await listen<FileSyncPayload>("file-sync://changed", (event) => {
       const current = getWikiStorePort().getState().project
-      if (!current || event.payload.projectId !== current.id) return
-      scheduleRefresh(event.payload.tasks)
+      if (!current || event.payload?.projectId !== current.id) return
+      scheduleRefresh(Array.isArray(event.payload?.tasks) ? event.payload.tasks : [])
     })
     if (!isCurrentStart()) {
       releaseLocalListeners()
@@ -107,7 +108,7 @@ export async function startProjectFileSync(
       }
       return
     }
-    getFileSyncStorePort().getState().setTasks(queue.tasks)
+    getFileSyncStorePort().getState().setTasks(Array.isArray(queue?.tasks) ? queue.tasks : [])
   } catch (err) {
     releaseLocalListeners()
     if (seq === startSeq) getFileSyncStorePort().getState().setLastError(String(err))
@@ -131,12 +132,13 @@ export async function rescanProjectFileSync(
 
   const result = await rescanProjectFiles(project.id, normalizePath(project.path), config)
   if (getWikiStorePort().getState().project?.id !== project.id) return
-  getFileSyncStorePort().getState().setTasks(result.queue.tasks)
+  getFileSyncStorePort().getState().setTasks(Array.isArray(result?.queue?.tasks) ? result.queue.tasks : [])
 
   if (getWikiStorePort().getState().project?.id !== project.id) return
-  if (result.changedTasks.length > 0) {
-    const paths = [...new Set(result.changedTasks.map((t) => t.path))]
-    await processBatch(project, paths, result.changedTasks)
+  const changedTasks = Array.isArray(result?.changedTasks) ? result.changedTasks : []
+  if (changedTasks.length > 0) {
+    const paths = [...new Set(changedTasks.map((t) => t.path))]
+    await processBatch(project, paths, changedTasks)
   } else {
     await refreshTree(project, [])
   }

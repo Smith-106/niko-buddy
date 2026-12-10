@@ -195,7 +195,12 @@ export type ReviewRunFinishState = Omit<Partial<ReviewRunState>, "runId" | "proj
 // ── WikiState interface ──────────────────────────────────────────────────────────
 
 const SKILL_LIBRARY_UNSAVED_CONFIRM = "当前技能还有未保存修改，确定放弃修改吗？"
+const SETTINGS_UNSAVED_CONFIRM = "当前设置页还有未保存的改动，确定离开并放弃这些改动吗？"
 
 export function confirmDiscardSkillLibraryDraft(): Promise<boolean> {
   return requestConfirm(SKILL_LIBRARY_UNSAVED_CONFIRM)
+}
+
+export function confirmDiscardSettingsDraft(): Promise<boolean> {
+  return requestConfirm(SETTINGS_UNSAVED_CONFIRM)
 }

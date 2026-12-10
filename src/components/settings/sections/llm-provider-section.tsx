@@ -5,11 +5,52 @@ import { useWikiStore, type ProviderOverride } from "@/stores/wiki-store"
 import { selectLlmSlice } from "@/stores/store-config-slices"
 import { LLM_PRESETS, type LlmPreset } from "@/lib/llm-config/llm-presets"
 import { resolveConfig } from "@/lib/llm-config/preset-resolver"
+import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { CliProbeStrip } from "./cli-probe-strip"
 import { ClaudeCliFailoverCard, PresetRow } from "./llm-provider-widgets"
 import { CustomProviderCards } from "./custom-provider-cards"
 import { LlmCacheStatsCard } from "../llm-cache-stats-card"
 import { toErrorMessage } from "@/lib/utils"
+
+function resolveNextActivePresetId(params: {
+  preset: LlmPreset
+  override: ProviderOverride
+  activePresetId: string | null
+  providerConfigs: ReturnType<typeof useWikiStore.getState>["providerConfigs"]
+  llmConfig: ReturnType<typeof selectLlmSlice>
+}): string | null {
+  const { preset, override, activePresetId, providerConfigs, llmConfig } = params
+  if (override.enabled === false) return activePresetId
+  const canAutoPromote =
+    !activePresetId ||
+    (activePresetId !== preset.id &&
+      Boolean(providerConfigs[activePresetId]) &&
+      !hasUsableLlm(llmConfig))
+  if (!canAutoPromote) return activePresetId
+  const resolved = resolveConfig(preset, override, llmConfig)
+  return hasUsableLlm(resolved) ? preset.id : activePresetId
+}
+
+function buildLegacyAntigravityClearPlan(params: {
+  providerConfigs: ReturnType<typeof useWikiStore.getState>["providerConfigs"]
+  activePresetId: string | null
+  llmConfig: ReturnType<typeof selectLlmSlice>
+  aiChatModel: string
+  defaultLlmModel: string
+}) {
+  const nextConfigs = { ...params.providerConfigs }
+  delete nextConfigs["antigravity-cli"]
+  const nextActive = params.activePresetId === "antigravity-cli" ? null : params.activePresetId
+  const hasValidActivePreset = nextActive !== null && LLM_PRESETS.some((preset) => preset.id === nextActive)
+  const shouldClearLlmConfig = params.llmConfig.provider === "antigravity-cli" && !hasValidActivePreset
+  return {
+    nextConfigs,
+    nextActive,
+    clearedLlm: shouldClearLlmConfig ? { ...params.llmConfig, provider: "openai" as const, apiKey: "", model: "" } : null,
+    shouldClearChatModel: typeof params.aiChatModel === "string" && params.aiChatModel.startsWith("antigravity-cli/"),
+    shouldClearDefaultModel: typeof params.defaultLlmModel === "string" && params.defaultLlmModel.startsWith("antigravity-cli/"),
+  }
+}
 
 export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolean } = {}) {
   const { t } = useTranslation()
@@ -37,40 +78,19 @@ export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolea
     (typeof defaultLlmModel === "string" && defaultLlmModel.startsWith("antigravity-cli/"))
 
   function dismissLegacyAntigravityConfig() {
-    const nextConfigs = { ...providerConfigs }
-    delete nextConfigs["antigravity-cli"]
-    const nextActive = activePresetId === "antigravity-cli" ? null : activePresetId
-    const hasValidActivePreset =
-      nextActive !== null && LLM_PRESETS.some((preset) => preset.id === nextActive)
-    const shouldClearLlmConfig = llmConfig.provider === "antigravity-cli" && !hasValidActivePreset
-    const clearedLlm = shouldClearLlmConfig
-      ? { ...llmConfig, provider: "openai" as const, apiKey: "", model: "" }
-      : null
-    const shouldClearChatModel =
-      typeof aiChatModel === "string" && aiChatModel.startsWith("antigravity-cli/")
-    const shouldClearDefaultModel =
-      typeof defaultLlmModel === "string" && defaultLlmModel.startsWith("antigravity-cli/")
-
-    setProviderConfigs(nextConfigs)
-    setActivePresetId(nextActive)
-    if (clearedLlm) {
-      setLlmConfig(clearedLlm)
-    }
-    if (shouldClearChatModel) {
-      setAiChatModel("")
-    }
-    if (shouldClearDefaultModel) {
-      setDefaultLlmModel("")
-    }
-    persist(nextConfigs, nextActive)
+    const plan = buildLegacyAntigravityClearPlan({ providerConfigs, activePresetId, llmConfig, aiChatModel, defaultLlmModel })
+    setProviderConfigs(plan.nextConfigs)
+    setActivePresetId(plan.nextActive)
+    if (plan.clearedLlm) setLlmConfig(plan.clearedLlm)
+    if (plan.shouldClearChatModel) setAiChatModel("")
+    if (plan.shouldClearDefaultModel) setDefaultLlmModel("")
+    persist(plan.nextConfigs, plan.nextActive)
       .then(async () => {
-        if (clearedLlm || shouldClearChatModel || shouldClearDefaultModel) {
-          const { saveLlmConfig, saveAiChatModel, saveDefaultLlmModel } = await import(
-            "@/lib/project-store"
-          )
-          if (clearedLlm) await saveLlmConfig(clearedLlm)
-          if (shouldClearChatModel) await saveAiChatModel("")
-          if (shouldClearDefaultModel) await saveDefaultLlmModel("")
+        if (plan.clearedLlm || plan.shouldClearChatModel || plan.shouldClearDefaultModel) {
+          const { saveLlmConfig, saveAiChatModel, saveDefaultLlmModel } = await import("@/lib/project-store")
+          if (plan.clearedLlm) await saveLlmConfig(plan.clearedLlm)
+          if (plan.shouldClearChatModel) await saveAiChatModel("")
+          if (plan.shouldClearDefaultModel) await saveDefaultLlmModel("")
         }
       })
       .catch((err) => {
@@ -107,12 +127,14 @@ export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolea
     const id = preset.id
     const merged: ProviderOverride = { ...(providerConfigs[id] ?? {}), ...patch }
     const next = { ...providerConfigs, [id]: merged }
+    const nextActive = resolveNextActivePresetId({ preset, override: merged, activePresetId, providerConfigs: next, llmConfig })
     setProviderConfigs(next)
-    persist(next, activePresetId).catch((err) => {
+    if (nextActive !== activePresetId) setActivePresetId(nextActive)
+    persist(next, nextActive).catch((err) => {
       toast.error(t("settings.sections.llm.saveFailed", { message: toErrorMessage(err) }))
     })
     // If this preset is active, refresh the resolved LlmConfig live.
-    if (id === activePresetId) {
+    if (id === nextActive) {
       setLlmConfig(resolveConfig(preset, merged, llmConfig))
     }
     setSavedId(id)
@@ -125,8 +147,16 @@ export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolea
     const currentEnabled = current?.enabled === true
     const merged: ProviderOverride = { ...(current ?? {}), enabled: !currentEnabled }
     const next = { ...providerConfigs, [id]: merged }
+    const preset = LLM_PRESETS.find((p) => p.id === id)
+    const nextActive = preset
+      ? resolveNextActivePresetId({ preset, override: merged, activePresetId, providerConfigs: next, llmConfig })
+      : activePresetId
     setProviderConfigs(next)
-    persist(next, activePresetId).catch((err) => {
+    if (nextActive !== activePresetId) setActivePresetId(nextActive)
+    if (preset && id === nextActive && !currentEnabled) {
+      setLlmConfig(resolveConfig(preset, merged, llmConfig))
+    }
+    persist(next, nextActive).catch((err) => {
       toast.error(t("settings.sections.llm.saveFailed", { message: toErrorMessage(err) }))
     })
   }

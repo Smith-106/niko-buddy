@@ -11,7 +11,8 @@ import { fetchLlmModelList } from "@/lib/settings-model-list"
 import { useBatchModelTest } from "../hooks/use-batch-model-test"
 import { useTranslation } from "react-i18next"
 import { HttpTimeoutControls, ReasoningControls } from "./llm-provider-widgets"
-import { saveActivePresetId, saveProviderConfigs } from "@/lib/project-store"
+import { saveActivePresetId, saveLlmConfig, saveProviderConfigs } from "@/lib/project-store"
+import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { SettingsSwitch } from "../settings-widgets"
 import { requestConfirm } from "@/lib/confirm-dialog"
@@ -38,6 +39,46 @@ const API_MODE_OPTIONS: { value: CustomProviderCard["apiMode"]; labelKey: string
   { value: "responses", labelKey: "settings.sections.llm.wireResponses" },
   { value: "anthropic_messages", labelKey: "settings.sections.llm.wireAnthropic" },
 ]
+
+function syncCustomCardActivation(
+  id: string,
+  updatedConfig: ProviderOverride,
+  enqueuePersist: (task: () => Promise<void>, label: string) => void,
+) {
+  if (updatedConfig.enabled === false) return
+  const state = useWikiStore.getState()
+  const effectiveModel = updatedConfig.savedModels?.[0]?.model || updatedConfig.model || ""
+  const resolved = resolveConfig(
+    {
+      id,
+      label: updatedConfig.label || id,
+      provider: "custom",
+      baseUrl: updatedConfig.baseUrl || "",
+      apiMode: updatedConfig.apiMode || "chat_completions",
+      defaultModel: effectiveModel,
+    },
+    { ...updatedConfig, model: effectiveModel },
+    state.llmConfig,
+  )
+  const isAlreadyActive = state.activePresetId === id
+  const shouldAutoPromote =
+    !state.activePresetId ||
+    (state.activePresetId !== id &&
+      Boolean(state.providerConfigs[state.activePresetId]) &&
+      !hasUsableLlm(state.llmConfig))
+  if (isAlreadyActive || (shouldAutoPromote && hasUsableLlm(resolved))) {
+    if (!isAlreadyActive) {
+      state.setActivePresetId?.(id)
+      if (typeof saveActivePresetId === "function") {
+        enqueuePersist(() => saveActivePresetId(id), "saveActivePresetId")
+      }
+    }
+    state.setLlmConfig?.(resolved)
+    if (typeof saveLlmConfig === "function") {
+      enqueuePersist(() => saveLlmConfig(resolved), "saveLlmConfig")
+    }
+  }
+}
 
 export function CustomProviderCards() {
   const { t } = useTranslation()
@@ -127,6 +168,7 @@ export function CustomProviderCards() {
     }
     setProviderConfigs(newConfigs)
     enqueuePersist(() => saveProviderConfigs(newConfigs), "saveProviderConfigs")
+    syncCustomCardActivation(id, updatedConfig, enqueuePersist)
   }
 
   async function deleteCard(id: string) {

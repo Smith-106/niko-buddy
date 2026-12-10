@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useId, useRef, useState } from "react"
-import { ChevronDown, ChevronRight } from "lucide-react"
+import { ChevronDown, ChevronRight, Loader2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -143,6 +143,9 @@ function useEmbeddingIndexStats(project: WikiProject, embeddingConfig: WikiEmbed
   /** 重索引尾部的对账结果（B4）；失败/跳过都要可见，不得静默。 */
   const [reconcileOutcome, setReconcileOutcome] = useState<EmbeddingReconcileOutcome | null>(null)
   const [legacyDropped, setLegacyDropped] = useState(false)
+  const [droppingLegacy, setDroppingLegacy] = useState(false)
+  const reindexingRef = useRef(false)
+  const droppingLegacyRef = useRef(false)
   const nextReindexSignal = useReindexAbortController()
 
   const refreshStats = useCallback(async () => {
@@ -166,25 +169,32 @@ function useEmbeddingIndexStats(project: WikiProject, embeddingConfig: WikiEmbed
 
   const handleReindex = useCallback(async () => {
     /* v8 ignore next */
-    if (!project) return
+    if (!project || reindexingRef.current) return
+    reindexingRef.current = true
     const signal = nextReindexSignal()
     setReindex({ kind: "running", done: 0, total: 0 })
     setReconcileOutcome(null)
-    const count = await embedAllPages(
-      project.path,
-      embeddingConfig,
-      (done, total) => setReindex({ kind: "running", done, total }),
-      { signal },
-    )
-    if (signal.aborted) return
-    setReindex({ kind: "done", count })
-    setReconcileOutcome(getLastReconcileOutcome())
-    await refreshStats()
+    try {
+      const count = await embedAllPages(
+        project.path,
+        embeddingConfig,
+        (done, total) => setReindex({ kind: "running", done, total }),
+        { signal },
+      )
+      if (signal.aborted) return
+      setReindex({ kind: "done", count })
+      setReconcileOutcome(getLastReconcileOutcome())
+      await refreshStats()
+    } finally {
+      reindexingRef.current = false
+    }
   }, [project, embeddingConfig, nextReindexSignal, refreshStats])
 
   const handleDropLegacy = useCallback(async () => {
     /* v8 ignore next */
-    if (!project) return
+    if (!project || droppingLegacyRef.current) return
+    droppingLegacyRef.current = true
+    setDroppingLegacy(true)
     try {
       await dropLegacyVectorTable(project.path)
       setLegacyCount(0)
@@ -192,10 +202,13 @@ function useEmbeddingIndexStats(project: WikiProject, embeddingConfig: WikiEmbed
     } catch (error) {
       // vector_drop_legacy 无本地 catch：此处承接，否则裸 await rejection 沿 onClick 冒泡为 unhandled rejection
       setLastError(toErrorMessage(error))
+    } finally {
+      droppingLegacyRef.current = false
+      setDroppingLegacy(false)
     }
   }, [project])
 
-  return { chunkCount, legacyCount, lastError, reindex, reconcileOutcome, legacyDropped, handleReindex, handleDropLegacy }
+  return { chunkCount, legacyCount, lastError, reindex, reconcileOutcome, legacyDropped, droppingLegacy, handleReindex, handleDropLegacy }
 }
 
 interface EmbeddingSectionHeaderProps {
@@ -297,7 +310,8 @@ function EmbeddingEndpointFields({
       </div>
 
       <div className="space-y-2">
-        <Button type="button" size="sm" variant="outline" onClick={onTestModel} disabled={isBusy}>
+        <Button type="button" size="sm" variant="outline" onClick={onTestModel} disabled={isBusy} aria-busy={isBusy || undefined}>
+          {isBusy ? <Loader2 aria-hidden="true" className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
           {isBusy ? t("settings.sections.shared.testing") : t("settings.sections.shared.testModel")}
         </Button>
         {testState?.message ? (
@@ -439,12 +453,13 @@ interface EmbeddingStatsCardProps {
   reindex: ReindexState
   reconcileOutcome: EmbeddingReconcileOutcome | null
   legacyDropped: boolean
+  droppingLegacy: boolean
   onReindex: () => void
   onDropLegacy: () => void
 }
 
 function EmbeddingStatsCard({
-  hasProject, chunkCount, legacyCount, lastError, reindex, reconcileOutcome, legacyDropped, onReindex, onDropLegacy,
+  hasProject, chunkCount, legacyCount, lastError, reindex, reconcileOutcome, legacyDropped, droppingLegacy, onReindex, onDropLegacy,
 }: EmbeddingStatsCardProps) {
   const { t } = useTranslation()
   const showLegacyMigration = legacyCount > 0 && (chunkCount === null || chunkCount === 0)
@@ -464,14 +479,16 @@ function EmbeddingStatsCard({
           {t("settings.sections.embedding.chunkCount", { count: chunkCount ?? 0 })}
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={onReindex} disabled={reindex.kind === "running" || !hasProject}>
+          <Button type="button" variant="outline" size="sm" onClick={onReindex} disabled={reindex.kind === "running" || !hasProject} aria-busy={reindex.kind === "running" || undefined}>
+            {reindex.kind === "running" ? <Loader2 aria-hidden="true" className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
             {reindex.kind === "running"
               ? t("settings.sections.embedding.reindexing", { done: reindex.done, total: reindex.total })
               : t("settings.sections.embedding.reindexAll")}
           </Button>
           {legacyCount > 0 && (
-            <Button variant="outline" size="sm" onClick={onDropLegacy} disabled={!hasProject}>
-              {t("settings.sections.embedding.dropLegacy")}
+            <Button type="button" variant="outline" size="sm" onClick={onDropLegacy} disabled={!hasProject || droppingLegacy} aria-busy={droppingLegacy || undefined}>
+              {droppingLegacy ? <Loader2 aria-hidden="true" className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
+              {droppingLegacy ? t("settings.sections.embedding.droppingLegacy") : t("settings.sections.embedding.dropLegacy")}
             </Button>
           )}
         </div>
@@ -520,7 +537,12 @@ export function EmbeddingSection({ draft, setDraft }: Props) {
       {/* G10 (39 号修复): 统一离线模式开关 — 短路 embedding/rerank 等可选网络依赖 */}
       <div className="flex items-center justify-between rounded-lg border px-3 py-2.5">
         <div className="flex flex-col gap-0.5">
-          <span className="text-sm font-medium">{t("settings.sections.embedding.offlineMode")}</span>
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-medium">{t("settings.sections.embedding.offlineMode")}</span>
+            <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+              {t("settings.sections.embedding.instantBadge")}
+            </span>
+          </div>
           <span id={`${ids}-offline-hint`} className="text-xs text-muted-foreground">
             {t("settings.sections.embedding.offlineModeHint")}
           </span>
@@ -566,6 +588,7 @@ export function EmbeddingSection({ draft, setDraft }: Props) {
               reindex={stats.reindex}
               reconcileOutcome={stats.reconcileOutcome}
               legacyDropped={stats.legacyDropped}
+              droppingLegacy={stats.droppingLegacy}
               onReindex={stats.handleReindex}
               onDropLegacy={stats.handleDropLegacy}
             />

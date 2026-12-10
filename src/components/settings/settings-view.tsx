@@ -23,6 +23,7 @@ import {
   Globe,
   Languages,
   Radio,
+  Search,
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import i18n from "@/i18n"
@@ -38,8 +39,10 @@ import type { SettingsDraft, DraftSetter } from "./settings-types"
 import { normalizeSourceWatchConfig } from "@/lib/source-watch-config"
 import {
   SETTINGS_DOMAIN_DRAFT_KEYS,
+  SETTINGS_DOMAIN_FIRST_CATEGORY,
   SETTINGS_NAV_GROUPS,
   SETTINGS_SAVE_MODE,
+  SETTINGS_SEARCH_ALIASES,
   type SettingsDomain,
 } from "./settings-nav-config"
 import { dirtySettingsDomains, mergeResyncedDraft } from "./settings-view-helpers"
@@ -522,57 +525,108 @@ function renderSettingsSectionBody(active: CategoryId, draft: SettingsDraft, set
   }
 }
 
-function SettingsNavSidebar({ active, onSelect }: { active: CategoryId; onSelect: (id: CategoryId) => void }) {
+function SettingsNavSidebar({
+  active,
+  dirtyDomains,
+  onSelect,
+}: {
+  active: CategoryId
+  dirtyDomains: ReadonlySet<SettingsDomain>
+  onSelect: (id: CategoryId) => void
+}) {
   const { t } = useTranslation()
+  const [query, setQuery] = useState("")
+  const normalizedQuery = query.trim().toLowerCase()
+
+  const filteredGroups = useMemo(() => {
+    if (!normalizedQuery) return SETTINGS_NAV_GROUPS
+    return SETTINGS_NAV_GROUPS.map((group) => ({
+      ...group,
+      categories: group.categories.filter((id) => {
+        const c = CATEGORIES.find((category) => category.id === id)
+        if (!c) return false
+        const label = t(c.labelKey).toLowerCase()
+        const aliases = SETTINGS_SEARCH_ALIASES[id].toLowerCase()
+        return label.includes(normalizedQuery) || id.includes(normalizedQuery) || aliases.includes(normalizedQuery)
+      }),
+    })).filter((group) => group.categories.length > 0)
+  }, [normalizedQuery, t])
+
   return (
-    <aside className="flex max-h-44 shrink-0 flex-col border-b bg-muted/30 lg:max-h-none lg:w-60 lg:border-b-0 lg:border-r">
-      <div className="flex items-center gap-1.5 px-4 pb-2 pt-3 text-xs font-semibold uppercase tracking-wider lg:pt-4">
+    <aside className="flex shrink-0 flex-col border-b bg-muted/30 md:w-60 md:border-b-0 md:border-r">
+      <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-3 text-xs font-semibold uppercase tracking-wider md:pt-4">
         <PanelHeaderWithHelp
           title={t("settings.title")}
           helpKey="settings"
           className="cursor-pointer text-muted-foreground transition-colors hover:text-primary"
         />
       </div>
-      <nav aria-label={t("settings.title")} className="subtle-scroll flex-1 overflow-y-auto px-2 pb-3">
-        {SETTINGS_NAV_GROUPS.map((group) => {
-          const headingId = `settings-nav-group-${group.id}`
-          return (
-            <div key={group.id} role="group" aria-labelledby={headingId} className="mb-2 last:mb-0">
-              <div id={headingId} className="px-2.5 pb-1 pt-2 text-xs font-medium text-muted-foreground">
-                {t(group.labelKey)}
-              </div>
-              {group.categories.map((id) => {
-                const c = CATEGORIES.find((category) => category.id === id)
-                /* v8 ignore next -- 台账 settings-view.tsx L680：侧栏分组是静态常量，其 categories 的每个 id 都存在于 CATEGORIES（当前零漂移），此分支只防未来表漂移 */
-                if (!c) return null
-                const Icon = c.icon
-                const isActive = c.id === active
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    data-settings-category={c.id}
-                    onClick={() => onSelect(c.id)}
-                    aria-current={isActive ? "page" : undefined}
-                    className={`group mb-0.5 flex min-h-8 w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                      isActive
-                        ? "bg-foreground/[0.08] font-medium text-foreground ring-1 ring-border/70"
-                        : "text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
-                    }`}
-                  >
-                    <Icon
-                      aria-hidden="true"
-                      className={`h-4 w-4 shrink-0 transition-colors ${
-                        isActive ? "text-primary" : "text-muted-foreground group-hover:text-accent-foreground"
+      <div className="px-3 pb-2">
+        <div className="relative">
+          <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t("settings.searchPlaceholder")}
+            aria-label={t("settings.searchPlaceholder")}
+            data-testid="settings-nav-search"
+            className="h-8 w-full rounded-md border border-border/70 bg-background/80 pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          />
+        </div>
+      </div>
+      <nav aria-label={t("settings.title")} className="subtle-scroll flex flex-nowrap items-center gap-1 overflow-x-auto px-2 pb-2 md:block md:flex-1 md:overflow-x-hidden md:overflow-y-auto md:pb-3">
+        {filteredGroups.length === 0 ? (
+          <p className="px-2.5 py-2 text-center text-xs text-muted-foreground md:py-4">{t("settings.searchNoMatches")}</p>
+        ) : (
+          filteredGroups.map((group) => {
+            const headingId = `settings-nav-group-${group.id}`
+            return (
+              <div key={group.id} role="group" aria-labelledby={headingId} className="flex shrink-0 items-center gap-1 md:mb-2 md:block md:last:mb-0">
+                <div id={headingId} className="hidden px-2.5 pb-1 pt-2 text-xs font-medium text-muted-foreground md:block">
+                  {t(group.labelKey)}
+                </div>
+                {group.categories.map((id) => {
+                  const c = CATEGORIES.find((category) => category.id === id)
+                  /* v8 ignore next -- 台账 settings-view.tsx L680：侧栏分组是静态常量，其 categories 的每个 id 都存在于 CATEGORIES（当前零漂移），此分支只防未来表漂移 */
+                  if (!c) return null
+                  const Icon = c.icon
+                  const isActive = c.id === active
+                  const isCategoryDirty = SETTINGS_SAVE_MODE[c.id] === "draft" && dirtyDomains.has(settingsDomainOf(c.id))
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      data-settings-category={c.id}
+                      onClick={() => onSelect(c.id)}
+                      aria-current={isActive ? "page" : undefined}
+                      className={`group flex min-h-8 shrink-0 items-center gap-2 rounded-md px-2.5 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:mb-0.5 md:w-full md:gap-2.5 ${
+                        isActive
+                          ? "bg-foreground/[0.08] font-medium text-foreground ring-1 ring-border/70"
+                          : "text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
                       }`}
-                    />
-                    <span className="truncate" title={t(c.labelKey)}>{t(c.labelKey)}</span>
-                  </button>
-                )
-              })}
-            </div>
-          )
-        })}
+                    >
+                      <Icon
+                        aria-hidden="true"
+                        className={`h-4 w-4 shrink-0 transition-colors ${
+                          isActive ? "text-primary" : "text-muted-foreground group-hover:text-accent-foreground"
+                        }`}
+                      />
+                      <span className="min-w-0 truncate text-left md:flex-1" title={t(c.labelKey)}>{t(c.labelKey)}</span>
+                      {isCategoryDirty ? (
+                        <span
+                          data-testid={`settings-dirty-dot-${c.id}`}
+                          aria-label={t("settings.dirtyDotAria")}
+                          className="h-2 w-2 shrink-0 rounded-full bg-warning"
+                        />
+                      ) : null}
+                    </button>
+                  )
+                })}
+              </div>
+            )
+          })
+        )}
       </nav>
     </aside>
   )
@@ -586,23 +640,40 @@ function SettingsSaveFooter(props: {
   saved: boolean
   saving: boolean
   onSave: () => void
+  onJumpDomain: (domain: SettingsDomain) => void
 }) {
   const { t } = useTranslation()
-  const { saveMode, activeDomain, activeDirty, otherDirty, saved, saving, onSave } = props
+  const { saveMode, activeDomain, activeDirty, otherDirty, saved, saving, onSave, onJumpDomain } = props
   if (saveMode === "auto") {
     return (
       <div className="shrink-0 border-t bg-background px-4 py-3 elevation-1 md:px-8">
-        <p className="text-xs text-muted-foreground" data-testid="settings-autosave-hint">
-          {t("settings.autoSaveHint")}
-        </p>
+        <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-muted-foreground" data-testid="settings-autosave-hint">
+            {t("settings.autoSaveHint")}
+          </p>
+          {otherDirty.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5" data-testid="settings-other-dirty">
+              {otherDirty.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => onJumpDomain(d)}
+                  className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs text-warning-foreground transition-colors hover:bg-warning/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {t("settings.jumpToDirtyDomain", { domain: t(`settings.domainName.${d}`) })}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     )
   }
   if (saveMode !== "draft") return null
   return (
     <div className="shrink-0 border-t bg-background px-4 py-3 elevation-1 md:px-8">
-      <div className="flex w-full min-w-0 items-center justify-between gap-4">
-        <div className="min-w-0 space-y-0.5" role="status" aria-live="polite">
+      <div className="mx-auto flex w-full max-w-3xl min-w-0 items-center justify-between gap-4">
+        <div className="min-w-0 space-y-1" role="status" aria-live="polite">
           <p className={`text-xs ${activeDirty && !saved ? "font-medium text-foreground" : "text-muted-foreground"}`}>
             {saved
               ? t("settings.savedTick")
@@ -614,16 +685,29 @@ function SettingsSaveFooter(props: {
             {t(`settings.saveScope.${activeDomain}`)}
           </p>
           {otherDirty.length > 0 && (
-            <p className="text-xs text-warning-foreground" data-testid="settings-other-dirty">
-              {t("settings.otherDomainsDirty", {
-                domains: otherDirty.map((d) => t(`settings.domainName.${d}`)).join(t("settings.listSeparator")),
-              })}
-            </p>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-warning-foreground" data-testid="settings-other-dirty">
+              <span>
+                {t("settings.otherDomainsDirty", {
+                  domains: otherDirty.map((d) => t(`settings.domainName.${d}`)).join(t("settings.listSeparator")),
+                })}
+              </span>
+              {otherDirty.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => onJumpDomain(d)}
+                  className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs text-warning-foreground transition-colors hover:bg-warning/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {t("settings.jumpToDirtyDomain", { domain: t(`settings.domainName.${d}`) })}
+                </button>
+              ))}
+            </div>
           )}
         </div>
         <Button
           onClick={onSave}
           data-testid="settings-save-domain"
+          disabled={saving}
           aria-disabled={saving || undefined}
           aria-busy={saving || undefined}
           variant={activeDirty ? "default" : "outline"}
@@ -636,12 +720,38 @@ function SettingsSaveFooter(props: {
   )
 }
 
+function useSettingsDraftPersistenceEffects(params: {
+  active: CategoryId
+  dirtyCount: number
+  onSave: () => Promise<void>
+}) {
+  const { active, dirtyCount, onSave } = params
+  useEffect(() => {
+    useWikiStore.getState().setSettingsDraftDirty?.(dirtyCount > 0)
+  }, [dirtyCount])
+  useEffect(() => () => {
+    useWikiStore.getState().setSettingsDraftDirty?.(false)
+  }, [])
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+      if (event.key.toLowerCase() !== "s") return
+      if (SETTINGS_SAVE_MODE[active] !== "draft") return
+      event.preventDefault()
+      void onSave()
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [active, onSave])
+}
+
 export function SettingsView() {
   const { t } = useTranslation()
   const slices = useSettingsStoreSlices()
   const { project, activeSettingsCategory, setActiveSettingsCategory } = slices
   const [active, setActive] = useState<CategoryId>("llm")
-  const [saved, setSaved] = useState(false)
+  const [savedDomain, setSavedDomain] = useState<SettingsDomain | null>(null)
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -724,9 +834,9 @@ export function SettingsView() {
       }
       const savedKeys = new Set<keyof SettingsDraft>(SETTINGS_DOMAIN_DRAFT_KEYS[domain])
       setTouched((prev) => new Set([...prev].filter((k) => !savedKeys.has(k))))
-      setSaved(true)
+      setSavedDomain(domain)
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
-      savedTimerRef.current = setTimeout(() => setSaved(false), 2000)
+      savedTimerRef.current = setTimeout(() => setSavedDomain((cur) => (cur === domain ? null : cur)), 2000)
     } catch (err) {
       console.error("[settings] save failed:", err)
       toast.error(t("settings.saveFailed", { error: toErrorMessage(err) }))
@@ -739,24 +849,28 @@ export function SettingsView() {
     }
   }, [active, draft, project, slices, t])
 
+  useSettingsDraftPersistenceEffects({ active, dirtyCount: dirtyDomains.size, onSave: handleSave })
+
   const activeDomain: SettingsDomain = settingsDomainOf(active)
   const body = useMemo(() => renderSettingsSectionBody(active, draft, setDraft), [active, draft, setDraft])
 
   return (
-    <div className="flex h-full flex-col overflow-hidden lg:flex-row">
-      <SettingsNavSidebar active={active} onSelect={setActive} />
+    <div className="flex h-full flex-col overflow-hidden md:flex-row">
+      <h1 className="sr-only">{t("settings.title")}</h1>
+      <SettingsNavSidebar active={active} dirtyDomains={dirtyDomains} onSelect={setActive} />
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div tabIndex={0} className="subtle-scroll flex-1 overflow-y-auto px-4 py-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring lg:px-8 lg:py-6">
-          <div className="w-full min-w-0">{body}</div>
+        <div tabIndex={0} className="subtle-scroll flex-1 overflow-y-auto px-4 py-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:px-8 md:py-6">
+          <div className="mx-auto w-full max-w-3xl min-w-0 pb-8">{body}</div>
         </div>
         <SettingsSaveFooter
           saveMode={SETTINGS_SAVE_MODE[active]}
           activeDomain={activeDomain}
           activeDirty={dirtyDomains.has(activeDomain)}
           otherDirty={[...dirtyDomains].filter((d) => d !== activeDomain)}
-          saved={saved}
+          saved={savedDomain === activeDomain}
           saving={saving}
           onSave={handleSave}
+          onJumpDomain={(domain) => setActive(SETTINGS_DOMAIN_FIRST_CATEGORY[domain])}
         />
       </div>
     </div>

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore }
 import { isTauri } from "@/lib/platform"
 import { runLifecycleFlushes } from "@/lib/lifecycle-flush"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { safeUnlisten } from "@/lib/safe-unlisten"
 
 export interface CloseRequestedEventLike {
   preventDefault: () => void
@@ -207,7 +208,7 @@ export function useUnsavedCloseGuard({
       )
       .then((stop) => {
         if (disposed) {
-          stop()
+          safeUnlisten(stop)
         } else {
           unlisten = stop
         }
@@ -221,7 +222,7 @@ export function useUnsavedCloseGuard({
 
     return () => {
       disposed = true
-      unlisten?.()
+      safeUnlisten(unlisten)
     }
   }, [hasCustomWindow])
 

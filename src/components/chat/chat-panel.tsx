@@ -4,6 +4,7 @@ import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { safeUnlisten } from "@/lib/safe-unlisten"
 import { Bookmark, Brain, FileEdit, ClipboardList } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -123,7 +124,7 @@ function useNovelStatusSync(projectPath: string | undefined) {
     })
     return () => {
       disposed = true
-      unlisten?.()
+      safeUnlisten(unlisten)
     }
   }, [projectPath])
 }
@@ -267,7 +268,8 @@ async function runChatSendFlow(params: ExecuteChatSendFlowParams): Promise<void>
     addMessage, createConversation, startStreaming, setStreamingContent,
     appendStreamToken, finalizeStream, requestSoulDialog, setReplayContextPack,
   } = params
-  if (novelMode && !hasUsableLlm(llmConfig)) {
+  const effectiveInitialLlm = resolveEffectiveChatLlmConfig({ aiChatModel, llmConfig, providerConfigs })
+  if (novelMode && !hasUsableLlm(effectiveInitialLlm)) {
     addMessage("user", text)
     addMessage(
       "assistant",

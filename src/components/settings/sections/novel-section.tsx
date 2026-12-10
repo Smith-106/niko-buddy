@@ -25,7 +25,7 @@ import {
 } from "./novel-craft-preset-panel"
 import type { UserSkill } from "@/lib/novel/skills"
 import { NOVEL_GROUP_HEADING_CLASS } from "./novel-section-style"
-import { CommitNumberInput } from "../settings-widgets"
+import { CommitCsvInput, CommitNumberInput, CommitTextarea, CommitTextInput } from "../settings-widgets"
 import type { SettingsDraft, DraftSetter } from "../settings-types"
 import type { LlmConfig, NovelConfig, RevisionFeedbackWindowConfig } from "@/stores/wiki-store"
 import { TASK_PROMPT_KEYS } from "@/stores/wiki-store"
@@ -133,31 +133,40 @@ function useNovelConfigUpdater({
   projectPath?: string
   setNovelConfigStore: (config: Partial<NovelConfig>) => void
 }) {
-  // 最新草稿：落盘失败回滚时以它为底，只撤销本次 patch 的键
+  // 最新草稿与串行队列：落盘失败回滚时以它为底，同时保证连续输入不会并发乱序覆盖
   const latestNovelConfigRef = useRef(novelConfig)
+  const persistQueueRef = useRef<Promise<void>>(Promise.resolve())
   useEffect(() => {
     latestNovelConfigRef.current = novelConfig
   }, [novelConfig])
 
-  return async (patch: Partial<NovelConfig>) => {
-    const prevConfig = novelConfig
+  return (patch: Partial<NovelConfig>) => {
+    const prevConfig = latestNovelConfigRef.current
     const newConfig = { ...prevConfig, ...patch }
+    latestNovelConfigRef.current = newConfig
     setDraft("novelConfig", newConfig)
-    try {
-      // store 内存态与落盘统一由共享函数负责（逐键回滚语义唯一实现）
-      await persistNovelConfigPatch({
-        patch,
-        prev: prevConfig,
-        projectId,
-        projectPath,
-        apply: setNovelConfigStore,
-      })
-    } catch (err) {
-      // 落盘失败：共享函数已按 patch 键集回滚 store，这里只同步 draft（UI 状态）
-      const rollback = err instanceof NovelConfigPersistError ? err.rollback : {}
-      setDraft("novelConfig", { ...latestNovelConfigRef.current, ...rollback })
-      toast.error(toErrorMessage(err))
+    const run = async () => {
+      try {
+        // store 内存态与落盘统一由共享函数负责（逐键回滚语义唯一实现）
+        await persistNovelConfigPatch({
+          patch,
+          prev: prevConfig,
+          projectId,
+          projectPath,
+          apply: setNovelConfigStore,
+        })
+      } catch (err) {
+        // 落盘失败：共享函数已按 patch 键集回滚 store，这里只同步 draft（UI 状态）
+        const rollback = err instanceof NovelConfigPersistError ? err.rollback : {}
+        const rolledBack = { ...latestNovelConfigRef.current, ...rollback }
+        latestNovelConfigRef.current = rolledBack
+        setDraft("novelConfig", rolledBack)
+        toast.error(toErrorMessage(err))
+      }
     }
+    const next = persistQueueRef.current.then(run, run)
+    persistQueueRef.current = next
+    return next
   }
 }
 
@@ -540,17 +549,12 @@ function NovelConsensusSection({
         <>
           <div className="space-y-2">
             <Label htmlFor={`${ids}-consensus-writing`} className="text-sm">{t("novel.settings.consensusWritingModels")}</Label>
-            <input
+            <CommitCsvInput
               id={`${ids}-consensus-writing`}
-              type="text"
               className="w-full rounded-md border bg-transparent px-3 py-2 text-sm"
               placeholder="providerId/modelId, providerId/modelId"
-              value={novelConfig.consensusWritingModels.join(", ")}
-              onChange={(e) =>
-                updateNovelConfig({
-                  consensusWritingModels: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
-                })
-              }
+              values={novelConfig.consensusWritingModels}
+              onCommit={(next) => updateNovelConfig({ consensusWritingModels: next })}
             />
             <p className="text-xs leading-5 text-muted-foreground">{t("novel.settings.consensusWritingModelsHint")}</p>
           </div>
@@ -578,17 +582,16 @@ function NovelConsensusSection({
                 >
                   {t(`reviewCenter.dimension.${key}`)}
                 </Label>
-                <input
+                <CommitCsvInput
                   id={`${ids}-consensus-review-${key}`}
-                  type="text"
                   className="w-full rounded-md border bg-transparent px-3 py-2 text-sm"
                   placeholder="providerId/modelId, ..."
-                  value={(novelConfig.consensusReviewModels[key] ?? []).join(", ")}
-                  onChange={(e) =>
+                  values={novelConfig.consensusReviewModels[key] ?? []}
+                  onCommit={(next) =>
                     updateNovelConfig({
                       consensusReviewModels: {
                         ...novelConfig.consensusReviewModels,
-                        [key]: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                        [key]: next,
                       },
                     })
                   }
@@ -628,17 +631,16 @@ function NovelTaskCustomSection({
           <Label htmlFor={`${ids}-task-skill-${key}`} className="text-sm">
             {t(`novel.settings.taskCustom_${key}`)}
           </Label>
-          <input
+          <CommitCsvInput
             id={`${ids}-task-skill-${key}`}
-            type="text"
             className="w-full rounded-md border bg-transparent px-3 py-2 text-sm"
             placeholder={t("novel.settings.taskCustomSkillPlaceholder")}
-            value={(novelConfig.taskSkillNames?.[key] ?? []).join(", ")}
-            onChange={(e) =>
+            values={novelConfig.taskSkillNames?.[key] ?? []}
+            onCommit={(next) =>
               updateNovelConfig({
                 taskSkillNames: {
                   ...novelConfig.taskSkillNames,
-                  [key]: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                  [key]: next,
                 },
               })
             }
@@ -657,7 +659,7 @@ function NovelTaskCustomSection({
               })
             }
           />
-          <textarea
+          <CommitTextarea
             rows={2}
             aria-label={t("novel.settings.taskCustomPromptAria", {
               task: t(`novel.settings.taskCustom_${key}`),
@@ -666,11 +668,11 @@ function NovelTaskCustomSection({
             className="w-full rounded-md border bg-transparent px-3 py-2 text-sm"
             placeholder={t("novel.settings.taskCustomPromptPlaceholder")}
             value={novelConfig.taskPrompts?.[key]?.extra ?? ""}
-            onChange={(e) =>
+            onCommit={(next) =>
               updateNovelConfig({
                 taskPrompts: {
                   ...novelConfig.taskPrompts,
-                  [key]: { extra: e.target.value },
+                  [key]: { extra: next },
                 },
               })
             }
@@ -790,10 +792,10 @@ function NovelSpellingConventionSection({
             </Label>
             <NovelSettingTooltip tipKey="spellingConventionDialoguePunctuationStyleHint" />
           </div>
-          <Input
+          <CommitTextInput
             id={`${ids}-spelling-dialoguePunctuationStyle`}
             value={novelConfig.dialoguePunctuationStyle}
-            onChange={(e) => updateNovelConfig({ dialoguePunctuationStyle: e.target.value })}
+            onCommit={(next) => updateNovelConfig({ dialoguePunctuationStyle: next })}
             placeholder={t("settings.sections.novel.spellingConvention.dialoguePunctuationPlaceholder", {
               defaultValue: "例如：使用中文引号「」、对话后不加破折号",
             })}
@@ -809,10 +811,10 @@ function NovelSpellingConventionSection({
             </Label>
             <NovelSettingTooltip tipKey="spellingConventionParagraphIndentHint" />
           </div>
-          <Input
+          <CommitTextInput
             id={`${ids}-spelling-paragraphIndent`}
             value={novelConfig.paragraphIndent}
-            onChange={(e) => updateNovelConfig({ paragraphIndent: e.target.value })}
+            onCommit={(next) => updateNovelConfig({ paragraphIndent: next })}
             placeholder={t("settings.sections.novel.spellingConvention.paragraphIndentPlaceholder", {
               defaultValue: "例如：每段首行缩进两字符",
             })}
@@ -828,10 +830,10 @@ function NovelSpellingConventionSection({
             </Label>
             <NovelSettingTooltip tipKey="spellingConventionQuoteConventionHint" />
           </div>
-          <Input
+          <CommitTextInput
             id={`${ids}-spelling-quoteConvention`}
             value={novelConfig.quoteConvention}
-            onChange={(e) => updateNovelConfig({ quoteConvention: e.target.value })}
+            onCommit={(next) => updateNovelConfig({ quoteConvention: next })}
             placeholder={t("settings.sections.novel.spellingConvention.quoteConventionPlaceholder", {
               defaultValue: "例如：对话用双引号，引用用单引号",
             })}

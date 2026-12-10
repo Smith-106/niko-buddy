@@ -25,7 +25,7 @@ import {
   DEFAULT_RERANK_CONFIG, DEFAULT_NOVEL_CONFIG,
   readStoredChatDockPosition, readStoredUiFontSizeScale, readStoredFocusMode, readStoredGraphLabelDisplayMode,
   readStoredGraphEdgeColorHex, readStoredGraphEdgeStrengthPercent, readStoredGraphEdgeStyle,
-  readStoredGraphEdgeLabelsAlways, confirmDiscardSkillLibraryDraft,
+  readStoredGraphEdgeLabelsAlways, confirmDiscardSkillLibraryDraft, confirmDiscardSettingsDraft,
 } from "./wiki-store-config"
 export type { AppActiveView }
 export type {
@@ -38,7 +38,7 @@ export type {
 } from "./wiki-store-config"
 export {
   DEFAULT_RERANK_CONFIG, TASK_PROMPT_KEYS, DEFAULT_NOVEL_CONFIG, confirmDiscardSkillLibraryDraft,
-  SEARCH_RECIPE_IDS, isSearchRecipeId,
+  confirmDiscardSettingsDraft, SEARCH_RECIPE_IDS, isSearchRecipeId,
 } from "./wiki-store-config"
 
 
@@ -139,10 +139,12 @@ export interface WikiState {
   skillLibraryDraftDirty: boolean
   selectedWritingSkillLibrarySkillId: string | null
   writingSkillLibraryDraftDirty: boolean
+  settingsDraftDirty: boolean
   setSelectedSkillLibrarySkillId: (id: string | null) => void
   setSkillLibraryDraftDirty: (dirty: boolean) => void
   setSelectedWritingSkillLibrarySkillId: (id: string | null) => void
   setWritingSkillLibraryDraftDirty: (dirty: boolean) => void
+  setSettingsDraftDirty: (dirty: boolean) => void
   bindingVersion: number
   bumpBindingVersion: () => void
   setMcpConfig: (mcpConfig: McpConfig) => void
@@ -236,6 +238,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   skillLibraryDraftDirty: false,
   selectedWritingSkillLibrarySkillId: null,
   writingSkillLibraryDraftDirty: false,
+  settingsDraftDirty: false,
   activeSettingsCategory: null,
   selectedSoulId: null,
   selectedSoulTab: "project",
@@ -368,7 +371,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   },
   setActiveView: (activeView) => {
     const current = get()
-    const needsConfirm = (
+    const leavingDirtySkill = (
       current.activeView === "skillLibrary"
       && activeView !== "skillLibrary"
       && current.skillLibraryDraftDirty
@@ -377,6 +380,11 @@ export const useWikiStore = create<WikiState>((set, get) => ({
       && activeView !== "writingSkillLibrary"
       && current.writingSkillLibraryDraftDirty
     )
+    const leavingDirtySettings =
+      current.activeView === "settings"
+      && activeView !== "settings"
+      && current.settingsDraftDirty
+    const needsConfirm = leavingDirtySkill || leavingDirtySettings
     const seq = ++activeViewConfirmSeq
     if (!needsConfirm) {
       set((state) => ({
@@ -385,10 +393,14 @@ export const useWikiStore = create<WikiState>((set, get) => ({
         writingSkillLibraryDraftDirty: activeView === "writingSkillLibrary"
           ? state.writingSkillLibraryDraftDirty
           : false,
+        settingsDraftDirty: activeView === "settings" ? state.settingsDraftDirty : false,
       }))
       return
     }
-    void confirmDiscardSkillLibraryDraft().then((confirmed) => {
+    const confirmPromise = leavingDirtySettings
+      ? confirmDiscardSettingsDraft()
+      : confirmDiscardSkillLibraryDraft()
+    void confirmPromise.then((confirmed) => {
       if (!confirmed || seq !== activeViewConfirmSeq) return
       set((state) => {
         if (state.activeView === activeView) return {}
@@ -398,6 +410,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
           writingSkillLibraryDraftDirty: activeView === "writingSkillLibrary"
             ? state.writingSkillLibraryDraftDirty
             : false,
+          settingsDraftDirty: activeView === "settings" ? state.settingsDraftDirty : false,
         }
       })
     })
@@ -452,6 +465,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
     })
   },
   setWritingSkillLibraryDraftDirty: (writingSkillLibraryDraftDirty) => set({ writingSkillLibraryDraftDirty }),
+  setSettingsDraftDirty: (settingsDraftDirty) => set({ settingsDraftDirty }),
   bumpBindingVersion: () => set((state) => ({ bindingVersion: state.bindingVersion + 1 })),
   setSelectedReviewDimension: (selectedReviewDimension) => set({ selectedReviewDimension }),
   setMcpConfig: (mcpConfig) => set({ mcpConfig }),

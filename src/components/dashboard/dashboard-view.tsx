@@ -43,6 +43,7 @@ import {
 } from "@/lib/dashboard-issue-actions"
 import type { DashboardIssueRewriteBackup, DashboardIssueState } from "@/lib/dashboard-issue-actions"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { safeUnlisten } from "@/lib/safe-unlisten"
 
 
 const SEVERITY_CONFIG: Record<DashSeverity, { icon: typeof AlertTriangle; labelKey: string; color: string; bgColor: string; dotClass: string }> = {
@@ -370,7 +371,7 @@ function useDashboardDataEffects(params: {
     })
     return () => {
       disposed = true
-      unlisten?.()
+      safeUnlisten(unlisten)
     }
   }, [projectPath, setChaseDebtEvents, setChaseDebts])
 }

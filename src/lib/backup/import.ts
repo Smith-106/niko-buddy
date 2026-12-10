@@ -5,6 +5,7 @@ import { loadRegistry, upsertProjectInfo } from "@/lib/project-identity"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { getOptionalWikiState } from "@/lib/novel/host-port"
 import { normalizePath } from "@/lib/path-utils"
+import { safeUnlisten } from "@/lib/safe-unlisten"
 import type {
   ImportParams,
   ImportResult,
@@ -106,6 +107,6 @@ export async function importBackup(
 
     return result
   } finally {
-    unlisten?.()
+    safeUnlisten(unlisten)
   }
 }

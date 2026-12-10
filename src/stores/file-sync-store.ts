@@ -25,7 +25,7 @@ export const useFileSyncStore = create<FileSyncState>((set) => ({
   tasks: [],
   running: false,
   lastError: null,
-  setTasks: (incoming) => set({ tasks: incoming }),
+  setTasks: (incoming) => set({ tasks: Array.isArray(incoming) ? incoming : [] }),
   setRunning: (isRunning) => set({ running: isRunning }),
   setLastError: (err) => set({ lastError: err }),
   clear: () => set({ tasks: [], running: false, lastError: null }),

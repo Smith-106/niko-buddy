@@ -31,6 +31,9 @@ function mapFileSyncError(raw: string | null | undefined, t: (key: string) => st
   /* v8 ignore next -- 台账 activity-panel.tsx L29：两处调用点都带前置守卫（L269 `{fileSyncError && ...}`、L463 `task.status === "failed" && task.error && ...`），raw 恒非空 */
   if (!raw) return ""
   if (/Permission denied|Access denied|EACCES/i.test(raw)) return t("activity.dirPermissionDenied")
+  if (/TypeError|Cannot read properties of undefined|__TAURI_INTERNALS__/i.test(raw)) {
+    return t("activity.fileSyncUnavailable")
+  }
   return raw
 }
 
@@ -96,6 +99,7 @@ export function ActivityPanel() {
   const [fsStatusFilter, setFsStatusFilter] = useState<FileChangeStatus | "all">("all")
   const [fsPage, setFsPage] = useState(0)
   const prevRunningRef = useRef(0)
+  const prevHasActivityRef = useRef(false)
 
   const runningCount = items.filter((i) => i.status === "running").length
   const hasItems = items.length > 0
@@ -144,32 +148,31 @@ export function ActivityPanel() {
 
   const handleFileSyncRescan = useCallback(() => {
     if (!project) return
-    const p = rescanProjectFiles(project.id, normalizePath(project.path), useWikiStore.getState().sourceWatchConfig).then((r) => r.queue.tasks)
+    const p = rescanProjectFiles(project.id, normalizePath(project.path), useWikiStore.getState().sourceWatchConfig).then((r) => (Array.isArray(r?.queue?.tasks) ? r.queue.tasks : []))
     runFileSyncAction(p, setFileSyncTasks, "file sync rescan failed", {})
   }, [project, setFileSyncTasks])
 
   const handleFileSyncRetry = useCallback((taskId: string) => {
     if (!project) return
-    const p = retryFileChangeTask(project.id, normalizePath(project.path), taskId).then((q) => q.tasks)
+    const p = retryFileChangeTask(project.id, normalizePath(project.path), taskId).then((q) => (Array.isArray(q?.tasks) ? q.tasks : []))
     runFileSyncAction(p, setFileSyncTasks, "file sync task retry failed", { taskId })
   }, [project, setFileSyncTasks])
 
   const handleFileSyncIgnore = useCallback((taskId: string) => {
     if (!project) return
-    const p = ignoreFileChangeTask(project.id, normalizePath(project.path), taskId).then((q) => q.tasks)
+    const p = ignoreFileChangeTask(project.id, normalizePath(project.path), taskId).then((q) => (Array.isArray(q?.tasks) ? q.tasks : []))
     runFileSyncAction(p, setFileSyncTasks, "file sync task ignore failed", { taskId })
   }, [project, setFileSyncTasks])
 
-  // Auto-expand when a new task starts running
+  // Auto-expand only on rising edge (0 -> active) so users can collapse freely
   useEffect(() => {
-    if (runningCount > 0 && prevRunningRef.current === 0) {
-      setExpanded(true)
-    }
-    if ((hasQueue || hasFileSync) && !expanded) {
+    const hasActivity = hasQueue || hasFileSync
+    if ((runningCount > 0 && prevRunningRef.current === 0) || (hasActivity && !prevHasActivityRef.current)) {
       setExpanded(true)
     }
     prevRunningRef.current = runningCount
-  }, [runningCount, hasQueue, hasFileSync, expanded])
+    prevHasActivityRef.current = hasActivity
+  }, [runningCount, hasQueue, hasFileSync])
 
   if (!hasItems && !hasQueue && !hasFileSync) return null
 
@@ -230,7 +233,7 @@ export function ActivityPanel() {
                 <button
                   type="button"
                   onClick={handleFileSyncRescan}
-                  className="rounded px-1.5 py-0.5 text-xs hover:bg-accent hover:text-foreground"
+                  className="min-h-6 rounded px-2 py-0.5 text-xs hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   title={t("activity.rescanTitle")}
                 >
                   {t("activity.rescan")}
@@ -292,7 +295,7 @@ export function ActivityPanel() {
                           type="button"
                           onClick={() => setFsPage(Math.max(0, safePage - 1))}
                           disabled={safePage <= 0}
-                          className="rounded px-1.5 py-0.5 hover:bg-accent disabled:opacity-40"
+                          className="min-h-6 rounded px-2 py-0.5 hover:bg-accent disabled:opacity-40"
                         >
                           {t("activity.prevPage")}
                         </button>
@@ -301,7 +304,7 @@ export function ActivityPanel() {
                           type="button"
                           onClick={() => setFsPage(Math.min(pageCount - 1, safePage + 1))}
                           disabled={safePage >= pageCount - 1}
-                          className="rounded px-1.5 py-0.5 hover:bg-accent disabled:opacity-40"
+                          className="min-h-6 rounded px-2 py-0.5 hover:bg-accent disabled:opacity-40"
                         >
                           {t("activity.nextPage")}
                         </button>

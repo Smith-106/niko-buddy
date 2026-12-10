@@ -2,8 +2,21 @@ import { getChatStorePort, getOptionalWikiState, getReviewStorePort } from "@/li
 import { saveReviewItems, saveChatHistory } from "./persist"
 import { isTauri } from "@/lib/platform"
 import { registerLifecycleFlush, runLifecycleFlushes } from "@/lib/lifecycle-flush"
+import { toast } from "@/lib/toast"
+import { toErrorMessage } from "@/lib/utils"
+import i18n from "@/i18n"
 
 const STREAMING_CHECKPOINT_INTERVAL_MS = 10_000
+const AUTO_SAVE_TOAST_COOLDOWN_MS = 10_000
+let lastAutoSaveErrorToastAt = 0
+
+function reportAutoSaveError(err: unknown): void {
+  console.error("自动保存失败:", err)
+  const now = Date.now()
+  if (now - lastAutoSaveErrorToastAt < AUTO_SAVE_TOAST_COOLDOWN_MS) return
+  lastAutoSaveErrorToastAt = now
+  toast.error(i18n.t("activity.autoSaveFailed", { error: toErrorMessage(err) }))
+}
 
 let reviewTimer: ReturnType<typeof setTimeout> | null = null
 let chatTimer: ReturnType<typeof setTimeout> | null = null
@@ -43,7 +56,7 @@ export async function flushAutoSave(
   try {
     await saveReviewItems(projectPath, getReviewStorePort().getState().items)
   } catch (err) {
-    console.error("自动保存失败:", err)
+    reportAutoSaveError(err)
   }
   const chatState = getChatStorePort().getState()
   const isStreaming = Object.keys(chatState.streamingContents).length > 0
@@ -59,7 +72,7 @@ export async function flushAutoSave(
       dirtyWhileStreaming = false
     }
   } catch (err) {
-    console.error("自动保存失败:", err)
+    reportAutoSaveError(err)
   }
 }
 
@@ -128,7 +141,9 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
       reviewTimer = null
       if (autoSaveSuspendedDepth > 0) return
       if (projectPath && getProjectPath() === projectPath && isTauri()) {
-        saveReviewItems(projectPath, state.items).catch((err) => console.error("自动保存失败:", err))
+        const liveItems = getReviewStorePort().getState().items
+        const itemsToSave = liveItems.length > 0 || state.items.length === 0 ? liveItems : state.items
+        saveReviewItems(projectPath, itemsToSave).catch((err) => reportAutoSaveError(err))
       }
     }, 1000)
   }) as unknown
@@ -157,7 +172,7 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
             currentChat.conversations,
             currentChat.messages,
             currentChat.maxHistoryMessages,
-          ).catch((err) => console.error("自动保存失败:", err))
+          ).catch((err) => reportAutoSaveError(err))
         }, STREAMING_CHECKPOINT_INTERVAL_MS)
       }
       return
@@ -168,10 +183,28 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
     const debounceMs = dirtyWhileStreaming ? 500 : 2000
     chatTimer = setTimeout(() => {
       chatTimer = null
-      dirtyWhileStreaming = false
       if (autoSaveSuspendedDepth > 0) return
       if (projectPath && getProjectPath() === projectPath && isTauri()) {
-        saveChatHistory(projectPath, state.conversations, state.messages, getChatStorePort().getState().maxHistoryMessages).catch((err) => console.error("自动保存失败:", err))
+        const latestChat = getChatStorePort().getState()
+        const conversations = latestChat.conversations.length > 0 || state.conversations.length === 0
+          ? latestChat.conversations
+          : state.conversations
+        const messages = latestChat.messages.length > 0 || state.messages.length === 0
+          ? latestChat.messages
+          : state.messages
+        saveChatHistory(
+          projectPath,
+          conversations,
+          messages,
+          latestChat.maxHistoryMessages,
+        )
+          .then(() => {
+            dirtyWhileStreaming = false
+          })
+          .catch((err) => {
+            dirtyWhileStreaming = true
+            reportAutoSaveError(err)
+          })
       }
     }, debounceMs)
   }) as unknown

@@ -494,7 +494,7 @@ export function ContentArea() {
   // 故事模拟/预览等）渲染崩溃时只降级内容区，不白屏整个应用；key 随视图切换重置。
   return (
     <div className="h-full w-full min-w-0">
-      <ErrorBoundary key={showWritingWorkspace ? "writing" : activeView}>
+      <ErrorBoundary key={`${projectId || "none"}:${showWritingWorkspace ? "writing" : activeView}`}>
         {content}
       </ErrorBoundary>
     </div>

@@ -530,8 +530,9 @@ describe("SettingsView 渲染覆盖", () => {
     expect(activeButton).toHaveAttribute("aria-current", "page")
     const inactiveButton = screen.getByText("settings.categories.novel").closest("button")
     expect(inactiveButton).not.toHaveAttribute("aria-current")
-    expect(screen.queryByText("settings.changeHint", { exact: false })).toBeTruthy()
-    expect(screen.getByText("settings.save")).toBeTruthy()
+    // llm 页卡片即时自动保存，展示自动保存说明而非草稿保存按钮
+    expect(screen.getByTestId("settings-autosave-hint")).toBeTruthy()
+    expect(screen.queryByTestId("settings-save-domain")).toBeNull()
   })
 
   it("切换 12 个分类：body 与 aria-current 跟随 active", () => {
@@ -734,7 +735,8 @@ describe("SettingsView 渲染覆盖", () => {
     render(<SettingsView />)
     await flushAsync()
 
-    // 默认 active=llm → 模型域
+    // 切到模型域草稿页（embedding）验证模型域分存
+    clickNav("embedding")
     clickSave()
     await waitFor(() => expect(mocks.saveLlmConfig).toHaveBeenCalled())
 
@@ -1158,10 +1160,13 @@ describe("SettingsView 渲染覆盖", () => {
       clickNav(id)
       expect(screen.queryByTestId("settings-save-domain"), id).toBeNull()
     }
-    for (const id of ["llm", "rerank", "embedding", "network", "interface", "novel", "multimodal", "output"]) {
+    for (const id of ["rerank", "embedding", "network", "interface", "novel", "multimodal", "output"]) {
       clickNav(id)
       expect(screen.getByTestId("settings-save-domain"), id).toBeTruthy()
     }
+    clickNav("llm")
+    expect(screen.getByTestId("settings-autosave-hint")).toBeTruthy()
+    expect(screen.queryByTestId("settings-save-domain")).toBeNull()
   })
 
   it("UX 审计批次四：图片描述 / 网页搜索 / AI 回复语言 三个分区可从侧栏进入", async () => {
@@ -1283,6 +1288,7 @@ describe("SettingsView 渲染覆盖", () => {
     }
     render(<SettingsView />)
     await flushAsync()
+    clickNav("embedding")
     clickSave()
     await waitFor(() => expect(mocks.saveLlmConfig).toHaveBeenCalled())
     const saved = mocks.saveLlmConfig.mock.calls[0]?.[0] as Record<string, unknown>

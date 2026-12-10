@@ -12,6 +12,7 @@
 
 import { create } from "zustand"
 import type { UnlistenFn } from "@tauri-apps/api/event"
+import { safeUnlisten } from "@/lib/safe-unlisten"
 import { isTauri } from "@/lib/platform"
 import {
   ACP_ROLE_SLOTS,
@@ -831,7 +832,7 @@ export function ensureAcpEventListener(): Promise<void> {
   })
     .then((unlisten) => {
       if (gen !== listenerGeneration) {
-        unlisten()
+        safeUnlisten(unlisten)
         return
       }
       activeUnlisten = unlisten
@@ -853,5 +854,5 @@ export function disposeAcpEventListener(): void {
   listenerPromise = null
   const fn = activeUnlisten
   activeUnlisten = null
-  if (fn) fn()
+  safeUnlisten(fn)
 }
