@@ -6692,6 +6692,13 @@
       "polish": "AI Polish",
       "deAi": "De-AI"
     },
+    "wikilink": {
+      "hoverPreviewAria": "Wikilink page preview",
+      "emptyPreview": "No excerpt available for this page.",
+      "openPage": "Open page",
+      "missingTargetHint": "Target page does not exist yet. Create an entity page with one click.",
+      "createMissingPage": "Create Entity Page"
+    },
     "writingBodyAria": "Chapter body editor"
   },
   "contextRing": {

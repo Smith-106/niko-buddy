@@ -6692,6 +6692,13 @@
       "polish": "AI润色",
       "deAi": "去AI味"
     },
+    "wikilink": {
+      "hoverPreviewAria": "双链页面预览",
+      "emptyPreview": "该页面暂无正文摘要。",
+      "openPage": "打开页面",
+      "missingTargetHint": "目标词条尚未创建，可一键新建设定页并自动跳转。",
+      "createMissingPage": "一键新建词条页"
+    },
     "writingBodyAria": "章节正文编辑区"
   },
   "contextRing": {

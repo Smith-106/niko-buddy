@@ -9,6 +9,7 @@
  */
 
 import { runWithAutoSaveSuspended } from "@/lib/auto-save"
+import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
 import {
   getActivityStorePort,
   getChatStorePort,
@@ -115,4 +116,6 @@ export async function resetProjectState(): Promise<void> {
   } else {
     console.warn("[Reset Project State] Failed to load project-file-sync:", fileSyncMod.reason)
   }
+
+  runRegisteredProjectResetCallbacks()
 }
