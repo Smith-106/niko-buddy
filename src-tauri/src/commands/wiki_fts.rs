@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
 use crate::agent_gate_policy::metadata_is_symlink_or_reparse_point;
@@ -202,7 +202,8 @@ fn delete_doc_in_tx(conn: &Connection, rel_path: &str) -> Result<bool, String> {
             params![rel_path],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .ok();
+        .optional()
+        .map_err(|e| format!("查询待删除文档失败: {e}"))?;
 
     let Some((doc_id, title_tok, content_tok)) = existing else {
         return Ok(false);
@@ -270,12 +271,23 @@ fn collect_wiki_markdown_files(wiki_root: &Path) -> CollectedWikiFiles {
     let mut files = Vec::new();
     let mut skipped_drafts = 0usize;
     let mut errors = Vec::new();
-    if !wiki_root.exists() {
-        return CollectedWikiFiles {
-            files,
-            skipped_drafts,
-            errors,
-        };
+    match fs::metadata(wiki_root) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return CollectedWikiFiles {
+                files,
+                skipped_drafts,
+                errors,
+            };
+        }
+        Err(e) => {
+            errors.push(format!("访问目录失败 {}: {e}", wiki_root.display()));
+            return CollectedWikiFiles {
+                files,
+                skipped_drafts,
+                errors,
+            };
+        }
     }
 
     let mut stack: Vec<(PathBuf, String)> = vec![(wiki_root.to_path_buf(), String::new())];
@@ -300,8 +312,12 @@ fn collect_wiki_markdown_files(wiki_root: &Path) -> CollectedWikiFiles {
             if name.starts_with('.') {
                 continue;
             }
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(e) => {
+                    errors.push(format!("读取元数据失败 {}: {e}", path.display()));
+                    continue;
+                }
             };
             if metadata_is_symlink_or_reparse_point(&meta) {
                 continue;
@@ -453,6 +469,30 @@ fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, Str
         mut errors,
     } = collect_wiki_markdown_files(&root.wiki_root);
 
+    let mut loaded_docs: Vec<(String, String, String, String)> = Vec::with_capacity(files.len());
+    for (rel_path, phys_path) in files {
+        match fs::read_to_string(&phys_path) {
+            Ok(content) => {
+                let title = extract_markdown_title(&rel_path, &content);
+                let vpath = normalize_to_virtual_wiki_path(
+                    &root.normalized_project,
+                    root.wiki_dir_name,
+                    &rel_path,
+                );
+                loaded_docs.push((rel_path, vpath, title, content));
+            }
+            Err(e) => errors.push(format!("读取失败 {}: {e}", phys_path.display())),
+        }
+    }
+
+    if loaded_docs.is_empty() && !errors.is_empty() {
+        return Err(format!(
+            "wiki-fts 重建中止（未清理既有索引）：未能读取任何有效文档，共 {} 项错误（首条：{}）",
+            errors.len(),
+            errors[0]
+        ));
+    }
+
     let write_lock = wiki_fts_write_lock(&db_path);
     let _write_guard = write_lock.lock().unwrap_or_else(|p| p.into_inner());
     let mut conn = init_write_connection(&db_path)?;
@@ -470,20 +510,9 @@ fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, Str
 
     let now = unix_timestamp_secs();
     let mut indexed = 0usize;
-    for (rel_path, phys_path) in files {
-        match fs::read_to_string(&phys_path) {
-            Ok(content) => {
-                let title = extract_markdown_title(&rel_path, &content);
-                let vpath = normalize_to_virtual_wiki_path(
-                    &root.normalized_project,
-                    root.wiki_dir_name,
-                    &rel_path,
-                );
-                upsert_doc_in_tx(&tx, &rel_path, &vpath, &title, &content, now)?;
-                indexed += 1;
-            }
-            Err(e) => errors.push(format!("读取失败 {}: {e}", phys_path.display())),
-        }
+    for (rel_path, vpath, title, content) in loaded_docs {
+        upsert_doc_in_tx(&tx, &rel_path, &vpath, &title, &content, now)?;
+        indexed += 1;
     }
 
     tx.execute(
@@ -670,7 +699,7 @@ fn wiki_fts_stats_sync(project_path: &str) -> Result<WikiFtsStats, String> {
 
     let doc_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM wiki_docs", [], |r| r.get(0))
-        .unwrap_or(0);
+        .map_err(|e| format!("统计 wiki_docs 失败: {e}"))?;
     let updated_at: i64 = conn
         .query_row("SELECT value FROM meta WHERE key = 'updated_at'", [], |r| {
             r.get::<_, String>(0)

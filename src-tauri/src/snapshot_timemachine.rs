@@ -363,19 +363,24 @@ fn flatten(value: &Value, prefix: &str, out: &mut BTreeMap<String, String>) {
     }
 }
 
-fn read_snapshot_json(path: &Path) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
+fn try_read_snapshot_json(path: &Path) -> Result<Option<BTreeMap<String, String>>, String> {
     if !is_safe_regular_file(path) {
-        return out;
+        return Ok(None);
     }
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return out;
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-        return out;
-    };
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("read snapshot json '{}' failed: {e}", path.display()))?;
+    let value = serde_json::from_str::<Value>(&raw)
+        .map_err(|e| format!("corrupt snapshot json '{}': {e}", path.display()))?;
+    let mut out = BTreeMap::new();
     flatten(&value, "", &mut out);
-    out
+    Ok(Some(out))
+}
+
+fn read_snapshot_json(path: &Path) -> BTreeMap<String, String> {
+    try_read_snapshot_json(path)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 fn diff_maps(
@@ -432,13 +437,32 @@ fn do_preview_point(root: &Path, snapshot_id: &str) -> SnapshotDiff {
         };
     };
 
+    let mut snapshot_corrupt = false;
+    let snap_status = match try_read_snapshot_json(&snap.join("status.json")) {
+        Ok(map) => map.unwrap_or_default(),
+        Err(err) => {
+            log::warn!("[snapshot_timemachine] preview rejected corrupt snapshot status: {err}");
+            snapshot_corrupt = true;
+            BTreeMap::new()
+        }
+    };
     let status_diff = diff_maps(
-        &read_snapshot_json(&snap.join("status.json")),
+        &snap_status,
         &read_snapshot_json(&abs(&canonical_root, STATUS_FILE)),
     );
 
+    let snap_proj = match try_read_snapshot_json(&snap.join("projection-status.json")) {
+        Ok(map) => map.unwrap_or_default(),
+        Err(err) => {
+            log::warn!(
+                "[snapshot_timemachine] preview rejected corrupt snapshot projection-status: {err}"
+            );
+            snapshot_corrupt = true;
+            BTreeMap::new()
+        }
+    };
     let projection_status_diff = diff_maps(
-        &read_snapshot_json(&snap.join("projection-status.json")),
+        &snap_proj,
         &read_snapshot_json(&abs(&canonical_root, PROJECTION_STATUS_FILE)),
     );
 
@@ -449,10 +473,23 @@ fn do_preview_point(root: &Path, snapshot_id: &str) -> SnapshotDiff {
             .map(|n| snap.join(n))
             .find(|p| is_safe_regular_file(p));
         let live_file = world_state_path(&canonical_root, candidates);
-        let (Some(sf), Some(lf)) = (snapshot_file, live_file) else {
+        let Some(sf) = snapshot_file else {
             continue;
         };
-        let before = read_snapshot_json(&sf);
+        let before = match try_read_snapshot_json(&sf) {
+            Ok(map) => map.unwrap_or_default(),
+            Err(err) => {
+                log::warn!(
+                    "[snapshot_timemachine] preview rejected corrupt snapshot world state '{}': {err}",
+                    state
+                );
+                snapshot_corrupt = true;
+                continue;
+            }
+        };
+        let Some(lf) = live_file else {
+            continue;
+        };
         let after = read_snapshot_json(&lf);
         world_state_diffs.push(StateDiff {
             state: (*state).to_string(),
@@ -462,7 +499,11 @@ fn do_preview_point(root: &Path, snapshot_id: &str) -> SnapshotDiff {
         });
     }
 
-    let confirm_token = Some(issue_restore_challenge(&canonical_root, snapshot_id));
+    let confirm_token = if snapshot_corrupt {
+        None
+    } else {
+        Some(issue_restore_challenge(&canonical_root, snapshot_id))
+    };
 
     SnapshotDiff {
         snapshot_id: snapshot_id.to_string(),
@@ -554,6 +595,14 @@ fn do_restore_atomic(
             "snapshot {} contains no restorable state file",
             snapshot_id
         ));
+    }
+    for (source, _) in &targets {
+        try_read_snapshot_json(source).map_err(|err| {
+            format!(
+                "refusing to restore corrupt snapshot {}: {}",
+                snapshot_id, err
+            )
+        })?;
     }
 
     static SNAP_TMP_SEQ: AtomicU64 = AtomicU64::new(0);

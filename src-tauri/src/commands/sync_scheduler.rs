@@ -286,10 +286,16 @@ pub fn latest_auto_artifact(project_path: &Path) -> Option<PathBuf> {
         if !is_zip {
             continue;
         }
-        let modified = entry
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .unwrap_or(std::time::UNIX_EPOCH);
+        let modified = match entry.metadata().and_then(|meta| meta.modified()) {
+            Ok(ts) => ts,
+            Err(err) => {
+                log::warn!(
+                    "[sync_scheduler] skipping auto artifact '{}' with unreadable mtime: {err}",
+                    path.display()
+                );
+                continue;
+            }
+        };
         if best
             .as_ref()
             .map(|(current, _)| modified > *current)
@@ -493,7 +499,18 @@ async fn scheduler_loop(
         let sleeping = elapsed > interval_secs + SLEEP_DRIFT_TOLERANCE_SECS;
         last_tick = now;
 
-        let file = load_config_file(&project_path).ok().flatten();
+        let file = match load_config_file(&project_path) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                log::warn!(
+                    "[sync_scheduler] transient config read error (keeping scheduler alive): {err}"
+                );
+                let mut inner = state.lock();
+                inner.last_outcome = Some(format!("error:config_read:{err}"));
+                inner.next_run_at = Some(now_plus_minutes(interval_minutes));
+                continue;
+            }
+        };
         let enabled = file.as_ref().map(|file| file.enabled).unwrap_or(false);
         let endpoint = file
             .as_ref()

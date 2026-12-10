@@ -392,9 +392,16 @@ fn batch_replace_apply_inner(
     let mut committed: Vec<(String, PathBuf)> = Vec::new();
     for (rel, canonical, rewritten) in &staged {
         if let Err(err) = commit_one(canonical, rewritten) {
-            let restored = rollback(&backup_root, &committed);
+            let (restored, failed_paths) = rollback(&backup_root, &committed);
+            if failed_paths.is_empty() {
+                return Err(BatchReplaceError::RolledBack(format!(
+                    "commit failed at {rel}: {err}; {restored} file(s) restored"
+                )));
+            }
             return Err(BatchReplaceError::RolledBack(format!(
-                "commit failed at {rel}: {err}; {restored} file(s) restored"
+                "commit failed at {rel}: {err}; PARTIAL ROLLBACK FAILURE ({restored} restored, failed: {}); backups preserved at {}",
+                failed_paths.join(", "),
+                rel_of(project_root, &backup_root)
             )));
         }
         committed.push((rel.clone(), canonical.clone()));
@@ -413,17 +420,28 @@ fn batch_replace_apply_inner(
     })
 }
 
-/// 从备份逆序恢复已提交的文件，返回恢复成功的文件数。
-fn rollback(backup_root: &Path, committed: &[(String, PathBuf)]) -> usize {
+/// 从备份逆序恢复已提交的文件，返回 (恢复成功数, 恢复失败的相对路径列表)。
+fn rollback(backup_root: &Path, committed: &[(String, PathBuf)]) -> (usize, Vec<String>) {
     let mut restored = 0usize;
+    let mut failed = Vec::new();
     for (rel, canonical) in committed.iter().rev() {
-        if let Ok(original) = std::fs::read(backup_root.join(rel)) {
-            if crate::commands::fs::write_atomic_physical_bytes(canonical, &original).is_ok() {
-                restored += 1;
+        match std::fs::read(backup_root.join(rel)) {
+            Ok(original) => {
+                match crate::commands::fs::write_atomic_physical_bytes(canonical, &original) {
+                    Ok(()) => restored += 1,
+                    Err(err) => {
+                        log::error!("[batch_replace] rollback write failed for {rel}: {err}");
+                        failed.push(format!("{rel} ({err})"));
+                    }
+                }
+            }
+            Err(err) => {
+                log::error!("[batch_replace] rollback backup read failed for {rel}: {err}");
+                failed.push(format!("{rel} (read backup: {err})"));
             }
         }
     }
-    restored
+    (restored, failed)
 }
 
 fn mark_projection_status(
@@ -443,12 +461,26 @@ fn mark_projection_status(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let mut value: serde_json::Value = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
+    let mut value: serde_json::Value = match std::fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|e| {
+            format!(
+                "corrupt projection status json '{}': {e}",
+                path.display()
+            )
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => {
+            return Err(format!(
+                "read projection status '{}' failed: {e}",
+                path.display()
+            ));
+        }
+    };
     if !value.is_object() {
-        value = serde_json::json!({});
+        return Err(format!(
+            "projection status '{}' root is not a JSON object",
+            path.display()
+        ));
     }
     value["batch_replace"] = serde_json::json!({
         "at": stamp as u64,

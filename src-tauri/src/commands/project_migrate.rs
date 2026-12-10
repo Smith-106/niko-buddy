@@ -142,11 +142,20 @@ pub fn migrate_project_dirs(root: &Path) -> Result<MigrationReport, String> {
             }
             Err(err) => {
                 merges.push(record);
-                let rolled_back_merges = rollback_merges(root, &merges);
-                let rolled_back = rollback_renames(root, &completed);
+                let (rolled_back_merges, failed_merges) = rollback_merges(root, &merges);
+                let (rolled_back, failed_renames) = rollback_renames(root, &completed);
+                let mut failed_all = failed_merges;
+                failed_all.extend(failed_renames);
+                if failed_all.is_empty() {
+                    return Err(format!(
+                        "{err}（已回滚 {rolled_back}/{} 步已完成迁移、{rolled_back_merges} 个已合并文件）",
+                        completed.len()
+                    ));
+                }
                 return Err(format!(
-                    "{err}（已回滚 {rolled_back}/{} 步已完成迁移、{rolled_back_merges} 个已合并文件）",
-                    completed.len()
+                    "{err}（部分回滚失败：已回滚 {rolled_back}/{} 步迁移、{rolled_back_merges} 个合并文件；未恢复路径：{}）",
+                    completed.len(),
+                    failed_all.join(", ")
                 ));
             }
         }
@@ -362,49 +371,99 @@ fn prune_empty_dirs(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// G4 回滚：把合并搬入/备份的文件逆序撤回旧目录。
-pub(super) fn rollback_merges(root: &Path, records: &[MergeRecord]) -> usize {
+/// G4 回滚：把合并搬入/备份的文件逆序撤回旧目录，返回 (成功数, 失败路径描述列表)。
+pub(super) fn rollback_merges(root: &Path, records: &[MergeRecord]) -> (usize, Vec<String>) {
     let mut rolled_back = 0usize;
+    let mut failed = Vec::new();
     for record in records.iter().rev() {
         for (src, backup) in record.backed_up.iter().rev() {
-            if backup.exists()
-                && !src.exists()
-                && ensure_parent_dir_safe(root, src).is_ok()
-                && fs::rename(backup, src).is_ok()
-            {
-                rolled_back += 1;
+            if backup.exists() {
+                if src.exists() {
+                    log::error!(
+                        "[migrate] 回滚备份冲突：原路径已重新出现 {} -> {}",
+                        backup.display(),
+                        src.display()
+                    );
+                    failed.push(format!("{} (target already exists)", src.display()));
+                } else if let Err(err) = ensure_parent_dir_safe(root, src)
+                    .and_then(|_| fs::rename(backup, src).map_err(|e| e.to_string()))
+                {
+                    log::error!(
+                        "[migrate] 回滚备份文件失败 {} -> {}: {err}",
+                        backup.display(),
+                        src.display()
+                    );
+                    failed.push(format!("{} ({err})", src.display()));
+                } else {
+                    rolled_back += 1;
+                }
             }
         }
         for (src, dst) in record.moved_in.iter().rev() {
-            if dst.exists()
-                && !src.exists()
-                && ensure_parent_dir_safe(root, src).is_ok()
-                && fs::rename(dst, src).is_ok()
-            {
-                rolled_back += 1;
+            if dst.exists() {
+                if src.exists() {
+                    log::error!(
+                        "[migrate] 回滚搬入冲突：原路径已重新出现 {} -> {}",
+                        dst.display(),
+                        src.display()
+                    );
+                    failed.push(format!("{} (target already exists)", src.display()));
+                } else if let Err(err) = ensure_parent_dir_safe(root, src)
+                    .and_then(|_| fs::rename(dst, src).map_err(|e| e.to_string()))
+                {
+                    log::error!(
+                        "[migrate] 回滚搬入文件失败 {} -> {}: {err}",
+                        dst.display(),
+                        src.display()
+                    );
+                    failed.push(format!("{} ({err})", src.display()));
+                } else {
+                    rolled_back += 1;
+                }
             }
         }
     }
-    if rolled_back > 0 {
-        log::warn!("[migrate] 合并失败，已回滚 {rolled_back} 个文件");
+    if rolled_back > 0 || !failed.is_empty() {
+        log::warn!(
+            "[migrate] 合并失败，已回滚 {rolled_back} 个文件，失败 {} 个",
+            failed.len()
+        );
     }
-    rolled_back
+    (rolled_back, failed)
 }
 
-/// G3 回滚：把本次已完成的 rename 逆序撤回（`to` → `from`）。
-pub(super) fn rollback_renames(root: &Path, completed: &[(&'static str, &'static str)]) -> usize {
+/// G3 回滚：把本次已完成的 rename 逆序撤回（`to` → `from`），返回 (成功数, 失败路径描述列表)。
+pub(super) fn rollback_renames(
+    root: &Path,
+    completed: &[(&'static str, &'static str)],
+) -> (usize, Vec<String>) {
     let mut rolled_back = 0usize;
+    let mut failed = Vec::new();
     for (from, to) in completed.iter().rev() {
         let current = root.join(to);
         let original = root.join(from);
-        if current.exists() && !original.exists() && fs::rename(&current, &original).is_ok() {
-            rolled_back += 1;
+        if current.exists() {
+            if original.exists() {
+                log::error!("[migrate] 回滚目录 rename 冲突：目标已存在 {to} -> {from}");
+                failed.push(format!("{to}->{from} (target already exists)"));
+            } else {
+                match fs::rename(&current, &original) {
+                    Ok(()) => rolled_back += 1,
+                    Err(err) => {
+                        log::error!("[migrate] 回滚目录 rename 失败 {to} -> {from}: {err}");
+                        failed.push(format!("{to}->{from} ({err})"));
+                    }
+                }
+            }
         }
     }
-    if rolled_back > 0 {
-        log::warn!("[migrate] 迁移失败，已回滚 {rolled_back} 步");
+    if rolled_back > 0 || !failed.is_empty() {
+        log::warn!(
+            "[migrate] 迁移失败，已回滚 {rolled_back} 步，失败 {} 步",
+            failed.len()
+        );
     }
-    rolled_back
+    (rolled_back, failed)
 }
 
 /// Dry-run：只计算三步各自会是什么动作，不触碰文件系统（G2）。

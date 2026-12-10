@@ -1065,9 +1065,10 @@ mod migration_tests {
             (LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR),
         ];
 
-        let rolled_back = rollback_renames(root.path(), &completed);
+        let (rolled_back, failed) = rollback_renames(root.path(), &completed);
 
         assert_eq!(rolled_back, 2, "两步均应撤回");
+        assert!(failed.is_empty(), "正常回滚不应有失败项");
         assert!(root.has(LEGACY_META_DIR), "旧 meta 目录应恢复");
         assert!(root.has(LEGACY_KNOWLEDGE_DIR), "旧 knowledge 目录应恢复");
         assert!(!root.has(META_DIR), "新 meta 目录应消失");
@@ -1085,9 +1086,10 @@ mod migration_tests {
         root.seed(LEGACY_META_DIR, "recreated");
         let completed: Vec<(&'static str, &'static str)> = vec![(LEGACY_META_DIR, META_DIR)];
 
-        let rolled_back = rollback_renames(root.path(), &completed);
+        let (rolled_back, failed) = rollback_renames(root.path(), &completed);
 
         assert_eq!(rolled_back, 0, "目标旧名已存在时不得覆盖");
+        assert_eq!(failed.len(), 1, "未撤回项应显式上报失败列表");
         assert_eq!(
             root.marker(LEGACY_META_DIR),
             "recreated",
@@ -1099,7 +1101,7 @@ mod migration_tests {
     #[test]
     fn rollback_is_noop_when_nothing_completed() {
         let root = TempRoot::new("rollback-empty");
-        assert_eq!(rollback_renames(root.path(), &[]), 0);
+        assert_eq!(rollback_renames(root.path(), &[]), (0, Vec::new()));
     }
 
     // ── F1 老书 fixture：真实旧版目录布局端到端演练 ────────────────────
@@ -1332,10 +1334,11 @@ mod migration_tests {
             "合并后旧侧文件应已搬走"
         );
 
-        let rolled_back = rollback_merges(root.path(), &[record]);
+        let (rolled_back, failed) = rollback_merges(root.path(), &[record]);
 
         // 搬入 1 个（sub/old.md）+ 备份 2 个（marker.txt、diff.json）均应撤回。
         assert_eq!(rolled_back, 3);
+        assert!(failed.is_empty(), "正常合并回滚不应有失败项");
         assert_eq!(
             fs::read_to_string(legacy.join("sub").join("old.md")).unwrap(),
             "old"
