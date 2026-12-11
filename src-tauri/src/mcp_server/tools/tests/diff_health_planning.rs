@@ -710,7 +710,14 @@ async fn six_planning_write_tools_enforce_strict_schemas_null_tolerance_and_proj
         "allowedDeviations": null,
         "protagonist": { "name": "林澈", "personalityLock": ["冷静"], "behavioralConstraints": null },
         "genreLock": { "primary": "刑侦", "forbidden": ["修仙"] },
-        "eraConstraints": { "enabled": true, "anachronismTerms": ["智能手机"], "period": "1990s", "region": null },
+        "eraConstraints": {
+            "enabled": true,
+            "anachronismTerms": ["智能手机"],
+            "period": "1990s",
+            "region": null,
+            "severity": "error",
+            "exemptContexts": ["前世梦境", "前世梦境"]
+        },
         "fanficMode": "canon"
     }))
     .expect("rules.upsert_book_rules valid");
@@ -719,6 +726,18 @@ async fn six_planning_write_tools_enforce_strict_schemas_null_tolerance_and_proj
         q_rules.params.as_ref().unwrap()["prohibitions"],
         json!(["主角死亡"])
     );
+    assert_eq!(
+        q_rules.params.as_ref().unwrap()["eraConstraints"]["severity"],
+        json!("error")
+    );
+    assert_eq!(
+        q_rules.params.as_ref().unwrap()["eraConstraints"]["exemptContexts"],
+        json!(["前世梦境"])
+    );
+    assert!(build_rules_upsert_book_rules_query(&json!({
+        "eraConstraints": { "enabled": true, "severity": "block" }
+    }))
+    .is_err());
 
     // replace mode with no rule fields allowed (resets to empty)
     let q_rules_reset = build_rules_upsert_book_rules_query(&json!({ "mode": "replace" }))

@@ -68,7 +68,14 @@ fn parse_book_rules_era_constraints(raw_era: &Value, tool: &str) -> Result<Value
     let sub = Value::Object(normalize_strict_object_args(
         raw_era,
         tool,
-        &["enabled", "anachronismTerms", "period", "region"],
+        &[
+            "enabled",
+            "anachronismTerms",
+            "period",
+            "region",
+            "severity",
+            "exemptContexts",
+        ],
         &["enabled"],
     )?);
     let enabled = optional_bool(&sub, tool, "enabled")?.ok_or_else(|| {
@@ -100,6 +107,30 @@ fn parse_book_rules_era_constraints(raw_era: &Value, tool: &str) -> Result<Value
         })?;
         validate_single_line_str(region, tool, "eraConstraints.region", 1, 128)?;
         e_out.insert("region".to_string(), json!(region.trim()));
+    }
+    if let Some(raw_severity) = sub.get("severity") {
+        let severity = raw_severity.as_str().ok_or_else(|| {
+            ToolError::invalid_params(format!(
+                "{tool}: `eraConstraints.severity` 必须为 \"error\" 或 \"warn\""
+            ))
+        })?;
+        if severity != "error" && severity != "warn" {
+            return Err(ToolError::invalid_params(format!(
+                "{tool}: `eraConstraints.severity` 必须为 \"error\" 或 \"warn\""
+            )));
+        }
+        e_out.insert("severity".to_string(), json!(severity));
+    }
+    if let Some(raw_exempt) = sub.get("exemptContexts") {
+        let items = validate_planning_string_array(
+            raw_exempt,
+            tool,
+            "eraConstraints.exemptContexts",
+            100,
+            200,
+            true,
+        )?;
+        e_out.insert("exemptContexts".to_string(), json!(items));
     }
     Ok(Value::Object(e_out))
 }
@@ -265,7 +296,13 @@ impl crate::mcp_server::registry::McpTool for RulesUpsertBookRulesTool {
                             "items": { "type": "string", "minLength": 1, "maxLength": 200 }
                         },
                         "period": { "type": "string", "minLength": 1, "maxLength": 128 },
-                        "region": { "type": "string", "minLength": 1, "maxLength": 128 }
+                        "region": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "severity": { "type": "string", "enum": ["error", "warn"] },
+                        "exemptContexts": {
+                            "type": "array",
+                            "maxItems": 100,
+                            "items": { "type": "string", "minLength": 1, "maxLength": 200 }
+                        }
                     },
                     "required": ["enabled"],
                     "additionalProperties": false
