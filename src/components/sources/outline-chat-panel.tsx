@@ -853,6 +853,10 @@ function useOutlineChatStreamLifecycle(params: {
 }) {
   const { replaceLastAssistant, removeLastMessage, setStreamingContent, setIsStreaming } = params
   const activeStreamRef = useRef<ActiveOutlineStream | null>(null)
+  const replaceLastAssistantRef = useRef(replaceLastAssistant)
+  replaceLastAssistantRef.current = replaceLastAssistant
+  const removeLastMessageRef = useRef(removeLastMessage)
+  removeLastMessageRef.current = removeLastMessage
   const setStreamingContentRef = useRef(setStreamingContent)
   setStreamingContentRef.current = setStreamingContent
   const setIsStreamingRef = useRef(setIsStreaming)
@@ -863,10 +867,23 @@ function useOutlineChatStreamLifecycle(params: {
       const stream = activeStreamRef.current
       if (!stream) return
       stream.abortedBy = "unmount"
-      stream.finalized = true
-      activeStreamRef.current = null
-      setStreamingContentRef.current("")
-      setIsStreamingRef.current(false)
+      const convStillExists = useOutlineChatStore
+        .getState()
+        .conversations.some((c) => c.id === stream.convId)
+      if (convStillExists) {
+        settleStoppedStream(stream, {
+          activeStreamRef,
+          replaceLastAssistant: replaceLastAssistantRef.current,
+          removeLastMessage: removeLastMessageRef.current,
+          setStreamingContent: setStreamingContentRef.current,
+          setIsStreaming: setIsStreamingRef.current,
+        })
+      } else {
+        stream.finalized = true
+        activeStreamRef.current = null
+        setStreamingContentRef.current("")
+        setIsStreamingRef.current(false)
+      }
       stream.controller.abort()
     }
   }, [])

@@ -1103,6 +1103,67 @@ describe("OutlineChatPanel — 停止 / 重新生成", () => {
     expect(mocks.setIsStreaming).not.toHaveBeenCalled()
   })
 
+  it("CONF-NEW-01：同项目流式输出期间卸载组件，有部分内容则保留，无内容则回滚空占位；跨项目切走后不误写新项目 store", async () => {
+    // 1. 同项目已有部分输出时卸载 → replaceLastAssistant 持久化部分正文
+    mocks.outlineState.conversations = [makeConv({ id: "conv-1" })]
+    mocks.outlineState.activeConversationId = "conv-1"
+    let sig1: AbortSignal | undefined
+    mocks.runDeepOutlineGeneration.mockImplementationOnce((_i, callbacks, _deps, signal) => {
+      sig1 = signal
+      callbacks?.onFinalContent?.("卸载前已生成的半截大纲")
+      return new Promise(() => {})
+    })
+    const view1 = renderPanel()
+    await sendText("请生成大纲")
+    await waitFor(() => expect(mocks.runDeepOutlineGeneration).toHaveBeenCalledTimes(1))
+    view1.unmount()
+    expect(sig1?.aborted).toBe(true)
+    expect(mocks.replaceLastAssistant).toHaveBeenCalledTimes(1)
+    expect(mocks.replaceLastAssistant).toHaveBeenCalledWith("conv-1", "卸载前已生成的半截大纲")
+    expect(mocks.removeLastMessage).not.toHaveBeenCalled()
+    expect(mocks.setStreamingContent).toHaveBeenLastCalledWith("")
+    expect(mocks.setIsStreaming).toHaveBeenLastCalledWith(false)
+
+    // 2. 同项目尚未产出任何内容时卸载 → removeLastMessage 回滚空助手占位
+    vi.clearAllMocks()
+    mocks.outlineState.conversations = [makeConv({ id: "conv-1" })]
+    mocks.outlineState.activeConversationId = "conv-1"
+    let sig2: AbortSignal | undefined
+    mocks.runDeepOutlineGeneration.mockImplementationOnce((_i, _callbacks, _deps, signal) => {
+      sig2 = signal
+      return new Promise(() => {})
+    })
+    const view2 = renderPanel()
+    await sendText("空白流卸载测试")
+    await waitFor(() => expect(mocks.runDeepOutlineGeneration).toHaveBeenCalledTimes(1))
+    view2.unmount()
+    expect(sig2?.aborted).toBe(true)
+    expect(mocks.removeLastMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.removeLastMessage).toHaveBeenCalledWith("conv-1")
+    expect(mocks.replaceLastAssistant).not.toHaveBeenCalled()
+
+    // 3. 跨项目切换导致原 convId 已从 store 清除后再卸载 → 不调用 replaceLastAssistant / removeLastMessage
+    vi.clearAllMocks()
+    mocks.outlineState.conversations = [makeConv({ id: "conv-1" })]
+    mocks.outlineState.activeConversationId = "conv-1"
+    let sig3: AbortSignal | undefined
+    mocks.runDeepOutlineGeneration.mockImplementationOnce((_i, callbacks, _deps, signal) => {
+      sig3 = signal
+      callbacks?.onFinalContent?.("旧项目半截内容")
+      return new Promise(() => {})
+    })
+    const view3 = renderPanel()
+    await sendText("跨项目切换卸载测试")
+    await waitFor(() => expect(mocks.runDeepOutlineGeneration).toHaveBeenCalledTimes(1))
+    mocks.outlineState.conversations = [makeConv({ id: "other-project-conv" })]
+    view3.unmount()
+    expect(sig3?.aborted).toBe(true)
+    expect(mocks.replaceLastAssistant).not.toHaveBeenCalled()
+    expect(mocks.removeLastMessage).not.toHaveBeenCalled()
+    expect(mocks.setStreamingContent).toHaveBeenLastCalledWith("")
+    expect(mocks.setIsStreaming).toHaveBeenLastCalledWith(false)
+  })
+
   it("重新生成失败但有部分内容 → 保留部分内容", async () => {
     renderWithAssistant()
     mocks.runDeepOutlineGeneration.mockImplementationOnce(async (_i, callbacks) => {

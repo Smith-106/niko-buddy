@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => {
       setActiveView: vi.fn(),
       setActiveSettingsCategory: vi.fn(),
       setFileTree: vi.fn(),
+      fileTree: [] as unknown[],
+      fileTreeProjectPath: null as string | null,
       // 命令面板/专注模式热键（Ctrl/⌘+\）读写的 store 字段
       focusMode: false as boolean,
       setFocusMode: vi.fn(),
@@ -185,6 +187,8 @@ beforeEach(() => {
   clearAllEditorUnsaved()
   useAntigravityAcpStore.setState({ hasRecentDraftWrite: false })
   mocks.wikiState.project = { id: "p1", name: "Novel", path: "/proj" }
+  mocks.wikiState.fileTree = []
+  mocks.wikiState.fileTreeProjectPath = null
   mocks.wikiState.activeView = "wiki"
   mocks.wikiState.novelMode = true
   mocks.wikiState.selectedReviewDimension = null
@@ -218,6 +222,16 @@ describe("AppLayout", () => {
     mocks.wikiState.project = null
     const view = render(<AppLayout onSwitchProject={() => {}} />)
     expect(mocks.listDirectory).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
+  it("REV2-041：空项目已由 composition-root 完成 setFileTree([]) 时跳过重复 listDirectory IPC", async () => {
+    mocks.wikiState.fileTreeProjectPath = "/proj"
+    mocks.wikiState.fileTree = []
+    const view = render(<AppLayout onSwitchProject={() => {}} />)
+    await flushAsync()
+    expect(mocks.listDirectory).not.toHaveBeenCalled()
+    expect(mocks.wikiState.setFileTree).not.toHaveBeenCalled()
     view.unmount()
   })
 

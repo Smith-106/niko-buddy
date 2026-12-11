@@ -601,12 +601,11 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
     void (async () => {
       if (!project) return
       const normalizedPath = normalizePath(project.path)
-      // composition-root 已为当前项目完成首次文件树加载时跳过重复 listDirectory IPC。
+      // composition-root 已为当前项目完成首次文件树加载（含空项目）时跳过重复 listDirectory IPC。
       const storeState = useWikiStore.getState?.()
       if (
         storeState?.fileTreeProjectPath === normalizedPath &&
-        Array.isArray(storeState.fileTree) &&
-        storeState.fileTree.length > 0
+        Array.isArray(storeState.fileTree)
       ) {
         return
       }

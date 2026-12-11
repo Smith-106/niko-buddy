@@ -619,6 +619,64 @@ async function resolveInitialBatchState(input: {
   return { state, canResume }
 }
 
+async function persistResumedBatchState(
+  projectPath: string,
+  state: BookOptimizationState,
+  forceFresh: boolean,
+  now: () => string,
+): Promise<BookOptimizationState> {
+  let blockedChapters: number[] = []
+  let discardedSnapshot: BookOptimizationState | null = null
+  let alreadyCompletedSnapshot: BookOptimizationState | null = null
+  let blockedByConcurrentRunning = false
+  const merged = await updateBookOptimizationState(projectPath, async (current) => {
+    if (!current || current.batchId !== state.batchId) {
+      if (!forceFresh) {
+        if (current && current.schemaVersion === BOOK_OPTIMIZATION_SCHEMA && current.phase === "running") {
+          blockedByConcurrentRunning = true
+          return null
+        }
+        const unaccepted = await detectUnacceptedDraftChapters(projectPath, current)
+        if (unaccepted.length > 0) {
+          blockedChapters = unaccepted
+          return null
+        }
+      }
+      return state
+    }
+    if (current.phase === "idle") {
+      discardedSnapshot = current
+      return null
+    }
+    const normalizedCurrent = sanitizeBookOptimizationBatchState(current)
+    if (deriveRemainingOptimizationQueue(normalizedCurrent).length === 0) {
+      if (normalizedCurrent.phase === "completed") {
+        alreadyCompletedSnapshot = normalizedCurrent
+        return null
+      }
+      return {
+        ...normalizedCurrent,
+        phase: "completed",
+        updatedAt: now(),
+      }
+    }
+    return resumeBookOptimizationState(current, now)
+  })
+  if (discardedSnapshot) {
+    return discardedSnapshot
+  }
+  if (alreadyCompletedSnapshot) {
+    return alreadyCompletedSnapshot
+  }
+  if (blockedByConcurrentRunning) {
+    throw new Error("整书优化已有运行中的并发批次，已中止本次恢复以避免覆盖状态。")
+  }
+  if (blockedChapters.length > 0) {
+    throw new BookOptimizationUnacceptedDraftsError(blockedChapters)
+  }
+  return merged ?? state
+}
+
 async function persistInitialBatchState(
   projectPath: string,
   state: BookOptimizationState,
@@ -627,24 +685,7 @@ async function persistInitialBatchState(
   now: () => string,
 ): Promise<BookOptimizationState> {
   if (canResume) {
-    let blockedChapters: number[] = []
-    const merged = await updateBookOptimizationState(projectPath, (current) => {
-      if (!current || current.batchId !== state.batchId) {
-        if (!forceFresh && current && current.schemaVersion === BOOK_OPTIMIZATION_SCHEMA && current.phase !== "idle") {
-          const unaccepted = collectUnacceptedChaptersFromState(current)
-          if (unaccepted.length > 0) {
-            blockedChapters = unaccepted
-            return null
-          }
-        }
-        return state
-      }
-      return resumeBookOptimizationState(current, now)
-    })
-    if (blockedChapters.length > 0) {
-      throw new BookOptimizationUnacceptedDraftsError(blockedChapters)
-    }
-    return merged ?? state
+    return persistResumedBatchState(projectPath, state, forceFresh, now)
   }
 
   // 防御性守卫：空队列批次绝不清理既有草稿，也绝不覆写 status.json。
@@ -881,6 +922,9 @@ export async function runBookOptimization(
   )
   const activePolicy = state.policy
   const effectiveRemaining = deriveRemainingOptimizationQueue(state)
+  if (state.phase === "idle" || effectiveRemaining.length === 0) {
+    return buildOptimizationSummary(state, skippedByBudget, startedAt, startedMs, now)
+  }
   const persister = createChapterStatePersister(projectPath, state.batchId, now)
 
   let pauseRequested = false

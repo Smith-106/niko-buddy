@@ -1584,4 +1584,122 @@ describe("book-optimization scheduler & draft-first accept", () => {
     memFs.set(statusPath, JSON.stringify(tamperedDisk))
     expect(await loadBookOptimizationState(PROJECT)).toBeNull()
   })
+
+  it("CONF-NEW-02: 续跑期间若批次被并发丢弃、并发替换为运行中批次或出现磁盘孤儿草稿，锁内必须 fail-closed 绝不复活或覆盖", async () => {
+    const ch1Path = seedChapter(1, "并发续跑第一章。")
+    const ch2Path = seedChapter(2, "并发续跑第二章。")
+    const basePolicy = createBookOptimizationPresetPolicy("serial_threshold_repair")
+
+    // 场景 1：resolveInitialBatchState 读到 paused 批次，在 loadBookRulesReadOnly 期间被并发 discard 为 phase="idle"
+    await saveBookOptimizationState(PROJECT, {
+      schemaVersion: "book-optimization/1.0",
+      batchId: "race-discard-batch",
+      phase: "paused",
+      policy: basePolicy,
+      startedAt: "2026-12-11T01:00:00.000Z",
+      updatedAt: "2026-12-11T01:01:00.000Z",
+      queue: [1, 2],
+      perChapter: {
+        1: { status: "passed", attempts: 1, retriesUsed: 0 },
+      },
+    })
+    const evalSpy = vi.fn(async () => ({ snapshot: makeSnapshot({ overallPassed: true }) }))
+    const discardedSummary = await runBookOptimization(PROJECT, {
+      policy: basePolicy,
+      llmConfig: LLM,
+      preflight: makePreflight([1, 2]),
+      deps: {
+        findChapterFileByNumber: async (_pp, n) => (n === 1 ? ch1Path : ch2Path),
+        loadBookRulesReadOnly: async () => {
+          await discardBookOptimizationBatch(PROJECT)
+          return { loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }
+        },
+        evaluateChapter: evalSpy,
+      },
+    })
+    expect(discardedSummary.phase).toBe("idle")
+    expect(evalSpy).not.toHaveBeenCalled()
+    const persistedAfterDiscard = await loadBookOptimizationState(PROJECT)
+    expect(persistedAfterDiscard?.phase).toBe("idle")
+    expect(persistedAfterDiscard?.perChapter).toEqual({})
+
+    // 场景 2：续跑加载规则期间，另一个并发批次已抢先启动（batchId 变化且 phase="running"）→ 抛出冲突错误且不覆盖新批次
+    await saveBookOptimizationState(PROJECT, {
+      schemaVersion: "book-optimization/1.0",
+      batchId: "race-old-batch",
+      phase: "paused",
+      policy: basePolicy,
+      startedAt: "2026-12-11T02:00:00.000Z",
+      updatedAt: "2026-12-11T02:01:00.000Z",
+      queue: [1, 2],
+      perChapter: { 1: { status: "passed", attempts: 1, retriesUsed: 0 } },
+    })
+    await expect(
+      runBookOptimization(PROJECT, {
+        policy: basePolicy,
+        llmConfig: LLM,
+        preflight: makePreflight([1, 2]),
+        deps: {
+          findChapterFileByNumber: async (_pp, n) => (n === 1 ? ch1Path : ch2Path),
+          loadBookRulesReadOnly: async () => {
+            await saveBookOptimizationState(PROJECT, {
+              schemaVersion: "book-optimization/1.0",
+              batchId: "race-concurrent-live-batch",
+              phase: "running",
+              policy: basePolicy,
+              startedAt: "2026-12-11T02:02:00.000Z",
+              updatedAt: "2026-12-11T02:02:00.000Z",
+              queue: [2],
+              perChapter: {},
+            })
+            return { loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }
+          },
+          evaluateChapter: evalSpy,
+        },
+      }),
+    ).rejects.toThrow("整书优化已有运行中的并发批次")
+    const afterConcurrentRun = await loadBookOptimizationState(PROJECT)
+    expect(afterConcurrentRun?.batchId).toBe("race-concurrent-live-batch")
+    expect(afterConcurrentRun?.phase).toBe("running")
+
+    // 场景 3：续跑加载规则期间，status.json 被替换为另一批次且存在未采纳草稿（batchId 变化且 phase="completed"）→ 抛出 BookOptimizationUnacceptedDraftsError
+    await saveBookOptimizationState(PROJECT, {
+      schemaVersion: "book-optimization/1.0",
+      batchId: "race-stale-batch",
+      phase: "paused",
+      policy: basePolicy,
+      startedAt: "2026-12-11T03:00:00.000Z",
+      updatedAt: "2026-12-11T03:01:00.000Z",
+      queue: [1, 2],
+      perChapter: { 1: { status: "passed", attempts: 1, retriesUsed: 0 } },
+    })
+    await expect(
+      runBookOptimization(PROJECT, {
+        policy: basePolicy,
+        llmConfig: LLM,
+        preflight: makePreflight([1, 2]),
+        deps: {
+          findChapterFileByNumber: async (_pp, n) => (n === 1 ? ch1Path : ch2Path),
+          loadBookRulesReadOnly: async () => {
+            await saveBookOptimizationState(PROJECT, {
+              schemaVersion: "book-optimization/1.0",
+              batchId: "race-other-completed-batch",
+              phase: "completed",
+              policy: basePolicy,
+              startedAt: "2026-12-11T03:02:00.000Z",
+              updatedAt: "2026-12-11T03:03:00.000Z",
+              queue: [2],
+              perChapter: { 2: { status: "ready", attempts: 1, retriesUsed: 1 } },
+            })
+            return { loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }
+          },
+          evaluateChapter: evalSpy,
+        },
+      }),
+    ).rejects.toBeInstanceOf(BookOptimizationUnacceptedDraftsError)
+    const afterUnacceptedBlock = await loadBookOptimizationState(PROJECT)
+    expect(afterUnacceptedBlock?.batchId).toBe("race-other-completed-batch")
+    expect(afterUnacceptedBlock?.perChapter[2]?.status).toBe("ready")
+    expect(evalSpy).not.toHaveBeenCalled()
+  })
 })
