@@ -42,6 +42,34 @@ const SixDimRadar = lazy(() =>
   import("@/components/novel/craft/thrill-echarts").then((m) => ({ default: m.SixDimRadarChart })),
 )
 
+export interface LazySixDimRadarChartProps {
+  readonly scores: Partial<Record<SixReviewDimensionKey, number>>
+  readonly fallbackLabel?: string
+  readonly fallbackClassName?: string
+}
+
+/** 共享懒加载六维雷达图包装器（审校总览卡片与技法抽屉共用同一 `React.lazy` 实例与 Suspense 占位）。 */
+export function LazySixDimRadarChart({
+  scores,
+  fallbackLabel,
+  fallbackClassName = "h-52",
+}: LazySixDimRadarChartProps) {
+  const { t } = useTranslation()
+  return (
+    <Suspense
+      fallback={
+        <div
+          className={`flex ${fallbackClassName} items-center justify-center text-xs text-muted-foreground`}
+        >
+          {fallbackLabel ?? t("reviewCenter.chartLoading")}
+        </div>
+      }
+    >
+      <SixDimRadar scores={scores} />
+    </Suspense>
+  )
+}
+
 function SixDimRadarBlock({ scores }: { scores: Partial<Record<SixReviewDimensionKey, number>> }) {
   const { t } = useTranslation()
   return (
@@ -54,15 +82,7 @@ function SixDimRadarBlock({ scores }: { scores: Partial<Record<SixReviewDimensio
         {t("reviewCenter.sixDimRadarTitle")}
       </div>
       <div className="mx-auto max-w-sm">
-        <Suspense
-          fallback={
-            <div className="flex h-52 items-center justify-center text-xs text-muted-foreground">
-              {t("reviewCenter.chartLoading")}
-            </div>
-          }
-        >
-          <SixDimRadar scores={scores} />
-        </Suspense>
+        <LazySixDimRadarChart scores={scores} />
       </div>
     </div>
   )

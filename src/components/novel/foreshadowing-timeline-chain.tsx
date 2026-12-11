@@ -504,6 +504,7 @@ function TimelinePaginationBar({
         {canCollapse ? (
           <button
             type="button"
+            data-testid="timeline-collapse-list"
             onClick={onCollapse}
             className="inline-flex items-center gap-1 rounded-md border border-border/75 bg-background px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
           >
@@ -534,12 +535,21 @@ export function ForeshadowingTimelineChain({
   showInlineDetail = false,
 }: ForeshadowingTimelineChainProps) {
   const { t } = useTranslation()
+  const rowsScopeKey = useMemo(() => rows.map((row) => row.item.id).join("\0"), [rows])
+  const paginationScopeKey = `${activeWindowId}\0${viewStartChapter}\0${viewEndChapter}\0${sortBy}\0${initialVisibleCount}\0${rowsScopeKey}`
+  const [prevScopeKey, setPrevScopeKey] = useState(paginationScopeKey)
   const [visibleLimit, setVisibleLimit] = useState(initialVisibleCount)
+  if (prevScopeKey !== paginationScopeKey) {
+    setPrevScopeKey(paginationScopeKey)
+    setVisibleLimit(initialVisibleCount)
+  }
+  const effectiveVisibleLimit =
+    prevScopeKey === paginationScopeKey ? visibleLimit : initialVisibleCount
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null)
 
   const effectiveSelectedId = selectedItemId ?? localSelectedId
   const ticks = useMemo(() => buildRulerTicks(viewStartChapter, viewEndChapter), [viewStartChapter, viewEndChapter])
-  const visibleRows = useMemo(() => rows.slice(0, visibleLimit), [rows, visibleLimit])
+  const visibleRows = useMemo(() => rows.slice(0, effectiveVisibleLimit), [rows, effectiveVisibleLimit])
   const remaining = Math.max(0, rows.length - visibleRows.length)
   const watermarkPct =
     watermark >= viewStartChapter && watermark <= viewEndChapter
@@ -618,7 +628,7 @@ export function ForeshadowingTimelineChain({
             shown={visibleRows.length}
             total={rows.length}
             remaining={remaining}
-            canCollapse={visibleLimit > initialVisibleCount}
+            canCollapse={rows.length > initialVisibleCount && effectiveVisibleLimit > initialVisibleCount}
             onLoadMore={() => setVisibleLimit((prev) => prev + 24)}
             onCollapse={() => setVisibleLimit(initialVisibleCount)}
             t={t}

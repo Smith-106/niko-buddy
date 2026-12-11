@@ -56,6 +56,58 @@ describe("readGateRunPayload / payload 形状守卫", () => {
     const payload = readGateRunPayload(ledger.events[0]!)
     expect(payload).toEqual({ gate: "anti_ai", status: "fail", findingsCount: 3 })
   })
+
+  it("REV2-058: gate 为原型键或非法标识符 → null（防 CWE-1321 原型属性污染）", () => {
+    const invalidGates = [
+      "constructor",
+      "toString",
+      "__proto__",
+      "valueOf",
+      "hasOwnProperty",
+      "prototype",
+      "",
+      "../status",
+      "bad\ngate",
+      "_leading",
+    ]
+    for (const gate of invalidGates) {
+      const ledger = appendRunEvents(createRunEventLedger(), [
+        baseEvent(0, { kind: "gate-run", payload: { gate, status: "pass" } }),
+      ])
+      expect(readGateRunPayload(ledger.events[0]!)).toBeNull()
+    }
+  })
+
+  it("REV2-058: status 为原型键或非允许枚举 → null", () => {
+    const invalidStatuses = ["toString", "constructor", "__proto__", "valueOf", "unknown", ""]
+    for (const status of invalidStatuses) {
+      const ledger = appendRunEvents(createRunEventLedger(), [
+        baseEvent(0, { kind: "gate-run", payload: { gate: "consistency", status } }),
+      ])
+      expect(readGateRunPayload(ledger.events[0]!)).toBeNull()
+    }
+  })
+
+  it("REV2-058: 仅从原型继承的 gate/status 不被采纳，合法自定义安全门名与合法状态正常放行", () => {
+    const inheritedPayload = Object.create({ gate: "consistency", status: "pass" }) as Record<string, unknown>
+    const inheritedLedger = appendRunEvents(createRunEventLedger(), [
+      baseEvent(0, { kind: "gate-run", payload: inheritedPayload }),
+    ])
+    expect(readGateRunPayload(inheritedLedger.events[0]!)).toBeNull()
+
+    const customLedger = appendRunEvents(createRunEventLedger(), [
+      baseEvent(0, { kind: "gate-run", payload: { gate: "draft-record-review", status: "skipped" } }),
+      baseEvent(1, { kind: "gate-run", payload: { gate: "graph_entity_pages", status: "pass" } }),
+    ])
+    expect(readGateRunPayload(customLedger.events[0]!)).toEqual({
+      gate: "draft-record-review",
+      status: "skipped",
+    })
+    expect(readGateRunPayload(customLedger.events[1]!)).toEqual({
+      gate: "graph_entity_pages",
+      status: "pass",
+    })
+  })
 })
 
 describe("checkGateEventCoverage / 形状不符 = 未落事件", () => {

@@ -15,6 +15,7 @@ import {
   waitFor,
 } from "@/test-helpers/component-test-utils"
 import { ReviewCenterView } from "./review-center-view"
+import { subscribeSidebarExpand } from "@/components/layout/sidebar-breakpoint"
 import type { ReactNode } from "react"
 import zhLocale from "@/i18n/zh.json"
 import enLocale from "@/i18n/en.json"
@@ -150,8 +151,11 @@ vi.mock("@/components/novel/craft/technique-panel", () => ({
 vi.mock("@/components/novel/wish-drive", () => ({
   WishDrive: () => <div data-craft-placeholder="wish-drive" />,
 }))
-vi.mock("@/components/canon-editor/canon-editor-client", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/canon-editor/canon-editor-client")>()
+vi.mock("@/components/novel/book-optimization-panel", () => ({
+  BookOptimizationPanel: () => <div data-testid="book-optimization-panel-placeholder" />,
+}))
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
   return {
     ...actual,
     queryCanonBatch: vi.fn(async () => ({ results: [[]], max_revision: 0 })),
@@ -668,7 +672,7 @@ describe("ReviewCenterView — TASK-036 增补缺口", () => {
   })
 
   it("wish-drive 数据源成功映射（165-171）", async () => {
-    const client = await import("@/components/canon-editor/canon-editor-client")
+    const client = await import("@/lib/novel/canon")
     vi.mocked(client.queryCanonBatch).mockResolvedValueOnce({
       results: [
         [
@@ -690,7 +694,7 @@ describe("ReviewCenterView — TASK-036 增补缺口", () => {
   })
 
   it("wish-drive 数据源失败 → 空数组兜底（175）", async () => {
-    const client = await import("@/components/canon-editor/canon-editor-client")
+    const client = await import("@/lib/novel/canon")
     vi.mocked(client.queryCanonBatch).mockRejectedValueOnce(new Error("canon-down"))
     render(<ReviewCenterView />)
     fireEvent.click(document.querySelector("[data-craft-toggle]") as HTMLElement)
@@ -735,7 +739,7 @@ describe("projectWishDriveProfile — 单边集合（TASK-036 变异锚点）", 
 
 describe("ReviewCenterView — F8 wish-drive 懒取竞态守卫", () => {
   it("面板关闭后才返回的 batch 结果被丢弃（wishEdges 不落地，重开面板重新懒取）", async () => {
-    const { queryCanonBatch } = await import("@/components/canon-editor/canon-editor-client")
+    const { queryCanonBatch } = await import("@/lib/novel/canon")
     const qb = vi.mocked(queryCanonBatch)
     type BatchRes = Awaited<ReturnType<typeof queryCanonBatch>>
     let resolveBatch!: (value: BatchRes) => void
@@ -764,5 +768,47 @@ describe("ReviewCenterView — F8 wish-drive 懒取竞态守卫", () => {
     fireEvent.click(document.querySelector('[data-craft-tab="wish-drive"]') as HTMLElement)
     await waitFor(() => expect(qb).toHaveBeenCalledTimes(2))
     expect(document.querySelector('[data-craft-placeholder="wish-drive"]')).toBeTruthy()
+  })
+})
+
+describe("ReviewCenterView — REV2-059 共享断点展开信号与共享懒加载雷达", () => {
+  it("窄屏整书优化模式点击展开侧栏按钮触发类型化 subscribeSidebarExpand 信号（不派发旧全局 DOM 事件）", async () => {
+    const prevInnerWidth = window.innerWidth
+    Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true, writable: true })
+    const onTypedExpand = vi.fn()
+    const onLegacyDomEvent = vi.fn()
+    const unsubscribe = subscribeSidebarExpand(onTypedExpand)
+    window.addEventListener("niko-expand-sidebar", onLegacyDomEvent)
+    try {
+      mocks.state.selectedReviewDimension = "book-optimization"
+      render(<ReviewCenterView />)
+      await screen.findByTestId("book-optimization-panel-placeholder")
+      const btn = screen.getByTestId("review-center-expand-sidebar")
+      fireEvent.click(btn)
+      expect(onTypedExpand).toHaveBeenCalledTimes(1)
+      expect(onLegacyDomEvent).not.toHaveBeenCalled()
+    } finally {
+      unsubscribe()
+      window.removeEventListener("niko-expand-sidebar", onLegacyDomEvent)
+      Object.defineProperty(window, "innerWidth", { value: prevInnerWidth, configurable: true, writable: true })
+    }
+  })
+
+  it("总览模式有有效六维分数时渲染共享 LazySixDimRadarChart", async () => {
+    mocks.state.selectedReviewDimension = null
+    mocks.state.reviewRun = {
+      running: false,
+      dimensionResults: {
+        thrill: { score: 8.5, issues: [] },
+        pacing: { score: 7.0, issues: [] },
+      },
+    }
+    render(<ReviewCenterView />)
+    const card = screen.getByTestId("review-center-dashboard-six-dim-radar")
+    expect(card.textContent).toContain("2 / 6")
+    await waitFor(() => {
+      expect(document.querySelector("[data-radar-chart]")).toBeTruthy()
+    })
+    expect(document.querySelector("[data-radar-chart]")?.getAttribute("data-radar-scores")).toContain("8.5")
   })
 })

@@ -1012,3 +1012,133 @@ describe("REV2-008 回到正文异常捕控、先查后切视图与过期请求�
     expect(state.novelReviewEntries.every((e) => e.resolved)).toBe(true)
   })
 })
+
+describe("REV2-058 原型键安全查找（CWE-1321）", () => {
+  it("账本含 gate=constructor / status=toString 等原型键事件时安全忽略，不渲染函数对象", () => {
+    const ledger = appendRunEvents(createRunEventLedger(), [
+      {
+        seq: 0,
+        eventId: "gate-run:0:proto",
+        ts: TS,
+        kind: "gate-run",
+        actor: "system",
+        payload: { gate: "constructor", status: "toString" },
+      },
+      {
+        seq: 1,
+        eventId: "gate-run:1:proto",
+        ts: TS,
+        kind: "gate-run",
+        actor: "system",
+        payload: { gate: "__proto__", status: "valueOf" },
+      },
+    ])
+    const { container } = render(<FollowupCenterView projectPath="test-proj" ledger={ledger} />)
+    expect(screen.getByTestId("followup-empty")).toBeTruthy()
+    expect(container.textContent).not.toContain("function ")
+    expect(container.textContent).not.toContain("[native code]")
+  })
+
+  it("即使上游返回 gate=constructor / blockedBy=valueOf / status=toString / item.type=toString 仍安全降级为字符串回退", () => {
+    type SnapshotResult = ReturnType<typeof buildDashboardEvidenceSnapshot>
+    type BlockingResult = ReturnType<typeof buildBlockingQueue>
+    type LoopStatsResult = ReturnType<typeof buildCorrectionLoopStats>
+    type RetryDiffResult = NonNullable<ReturnType<typeof diffLatestGateRetries>>
+
+    const protoGate = "constructor" as unknown as SnapshotResult["cards"][number]["gate"]
+    const protoBlocker = "valueOf" as unknown as NonNullable<BlockingResult[number]["blockedBy"]>
+
+    vi.mocked(buildDashboardEvidenceSnapshot).mockReturnValueOnce({
+      cards: [],
+      gateEventCoverage: 1,
+      promptLineageRate: null,
+      budgetCost: { tokens: 0, wallclockMs: 0, calls: 0, eventsCounted: 0 },
+      libraryHealth: [],
+      blocked: true,
+      blockingGate: protoGate,
+    })
+    vi.mocked(buildBlockingQueue).mockReturnValueOnce([
+      {
+        gate: protoGate,
+        priority: 0,
+        blockedBy: protoBlocker,
+        evidenceCount: 2,
+        replayId: null,
+        ts: TS,
+      },
+    ])
+    vi.mocked(buildCorrectionLoopStats).mockReturnValueOnce({
+      gates: [
+        {
+          gate: protoGate,
+          failRuns: 1,
+          corrections: 0,
+          falsePositives: 0,
+          openFailRuns: 1,
+          closureRate: 0,
+          fpRate: 0,
+        },
+      ],
+      totals: {
+        failRuns: 1,
+        corrections: 0,
+        falsePositives: 0,
+        openFailRuns: 1,
+        closureRate: 0,
+        fpRate: 0,
+      },
+    } satisfies LoopStatsResult)
+    vi.mocked(diffLatestGateRetries).mockReturnValueOnce({
+      gate: protoGate,
+      before: {
+        eventId: "gate-run:0:constructor",
+        replayId: "rp-0",
+        modelId: "m-1",
+        status: "toString",
+        score: null,
+        ts: TS,
+        evidenceCount: 1,
+        findingsCount: null,
+      },
+      after: {
+        eventId: "gate-run:1:constructor",
+        replayId: "rp-1",
+        modelId: "m-1",
+        status: "__proto__",
+        score: null,
+        ts: TS,
+        evidenceCount: 1,
+        findingsCount: null,
+      },
+      verdictChanged: true,
+      scoreDelta: null,
+      modelSwapped: false,
+      modelTrajectory: ["m-1", "m-1"],
+      evidenceDelta: 0,
+    } satisfies RetryDiffResult)
+
+    useReviewStore.setState({
+      items: [
+        {
+          ...makeItem("proto-pending", "待处理原型类型", false),
+          type: "toString" as unknown as ReviewItem["type"],
+        },
+        {
+          ...makeItem("proto-resolved", "已解决原型类型", true),
+          type: "constructor" as unknown as ReviewItem["type"],
+        },
+      ],
+    })
+
+    const { container } = render(<FollowupCenterView projectPath="test-proj" ledger={createRunEventLedger()} />)
+
+    expect(screen.getByTestId("followup-blocked-banner").textContent).toContain("稿件检查")
+    expect(screen.getByTestId("followup-blocking-item-constructor").textContent).toContain("稿件检查未通过")
+    expect(screen.getByTestId("followup-blocking-item-constructor").textContent).toContain("需先解决「稿件检查」")
+    expect(screen.getByTestId("followup-retry-diff-constructor").textContent).toContain("toString → __proto__")
+    expect(screen.getByTestId("followup-item-proto-pending").textContent).toContain("toString")
+    expect(screen.getByTestId("followup-item-proto-resolved").textContent).toContain("constructor")
+    expect(container.textContent).not.toContain("function ")
+    expect(container.textContent).not.toContain("[native code]")
+  })
+})

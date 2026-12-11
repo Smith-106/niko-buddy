@@ -67,48 +67,64 @@ interface GatePlainSpec {
 }
 
 interface GateSpecRegistry {
-  readonly byGate: Readonly<Record<string, GatePlainSpec>>
+  readonly byGate: ReadonlyMap<string, GatePlainSpec>
   readonly fallback: GatePlainSpec
 }
 
 function buildReviewTypeLabels(t: TranslateFn): Readonly<Record<ReviewItem["type"], string>> {
-  return {
+  return Object.assign(Object.create(null) as Record<ReviewItem["type"], string>, {
     contradiction: t("followupCenter.reviewTypes.contradiction"),
     duplicate: t("followupCenter.reviewTypes.duplicate"),
     "missing-page": t("followupCenter.reviewTypes.missingPage"),
     confirm: t("followupCenter.reviewTypes.confirm"),
     suggestion: t("followupCenter.reviewTypes.suggestion"),
-  }
+  })
+}
+
+function resolveReviewTypeLabel(
+  typeLabels: Readonly<Record<ReviewItem["type"], string>>,
+  type: ReviewItem["type"],
+): string {
+  return Object.prototype.hasOwnProperty.call(typeLabels, type) ? typeLabels[type] : String(type)
 }
 
 function buildGateSpecRegistry(t: TranslateFn): GateSpecRegistry {
   return {
-    byGate: {
-      consistency: {
-        shortLabel: t("followupCenter.gates.consistency.shortLabel"),
-        title: t("followupCenter.gates.consistency.title"),
-        stepLabel: t("followupCenter.gates.consistency.stepLabel"),
-        hint: t("followupCenter.gates.consistency.hint"),
-        actionView: "reviewCenter",
-        actionLabel: t("followupCenter.gates.consistency.actionLabel"),
-      },
-      anti_ai: {
-        shortLabel: t("followupCenter.gates.antiAi.shortLabel"),
-        title: t("followupCenter.gates.antiAi.title"),
-        stepLabel: t("followupCenter.gates.antiAi.stepLabel"),
-        hint: t("followupCenter.gates.antiAi.hint"),
-        actionView: "antiAiRules",
-        actionLabel: t("followupCenter.gates.antiAi.actionLabel"),
-      },
-      quality: {
-        shortLabel: t("followupCenter.gates.quality.shortLabel"),
-        title: t("followupCenter.gates.quality.title"),
-        stepLabel: t("followupCenter.gates.quality.stepLabel"),
-        hint: t("followupCenter.gates.quality.hint"),
-        actionView: "reviewCenter",
-        actionLabel: t("followupCenter.gates.quality.actionLabel"),
-      },
-    },
+    byGate: new Map<string, GatePlainSpec>([
+      [
+        "consistency",
+        {
+          shortLabel: t("followupCenter.gates.consistency.shortLabel"),
+          title: t("followupCenter.gates.consistency.title"),
+          stepLabel: t("followupCenter.gates.consistency.stepLabel"),
+          hint: t("followupCenter.gates.consistency.hint"),
+          actionView: "reviewCenter",
+          actionLabel: t("followupCenter.gates.consistency.actionLabel"),
+        },
+      ],
+      [
+        "anti_ai",
+        {
+          shortLabel: t("followupCenter.gates.antiAi.shortLabel"),
+          title: t("followupCenter.gates.antiAi.title"),
+          stepLabel: t("followupCenter.gates.antiAi.stepLabel"),
+          hint: t("followupCenter.gates.antiAi.hint"),
+          actionView: "antiAiRules",
+          actionLabel: t("followupCenter.gates.antiAi.actionLabel"),
+        },
+      ],
+      [
+        "quality",
+        {
+          shortLabel: t("followupCenter.gates.quality.shortLabel"),
+          title: t("followupCenter.gates.quality.title"),
+          stepLabel: t("followupCenter.gates.quality.stepLabel"),
+          hint: t("followupCenter.gates.quality.hint"),
+          actionView: "reviewCenter",
+          actionLabel: t("followupCenter.gates.quality.actionLabel"),
+        },
+      ],
+    ]),
     fallback: {
       shortLabel: t("followupCenter.gates.fallback.shortLabel"),
       title: t("followupCenter.gates.fallback.title"),
@@ -121,19 +137,19 @@ function buildGateSpecRegistry(t: TranslateFn): GateSpecRegistry {
 }
 
 function resolveGatePlain(registry: GateSpecRegistry, gate: string): GatePlainSpec {
-  return registry.byGate[gate] ?? registry.fallback
+  return registry.byGate.get(gate) ?? registry.fallback
 }
 
-function buildGateStatusMap(t: TranslateFn): Readonly<Record<string, string>> {
-  return {
-    pass: t("followupCenter.gateStatus.pass"),
-    fail: t("followupCenter.gateStatus.fail"),
-    skipped: t("followupCenter.gateStatus.skipped"),
-  }
+function buildGateStatusMap(t: TranslateFn): ReadonlyMap<string, string> {
+  return new Map<string, string>([
+    ["pass", t("followupCenter.gateStatus.pass")],
+    ["fail", t("followupCenter.gateStatus.fail")],
+    ["skipped", t("followupCenter.gateStatus.skipped")],
+  ])
 }
 
-function formatGateStatusPlain(statusMap: Readonly<Record<string, string>>, status: string | null): string {
-  return status === null ? "—" : (statusMap[status] ?? status)
+function formatGateStatusPlain(statusMap: ReadonlyMap<string, string>, status: string | null): string {
+  return status === null ? "—" : (statusMap.get(status) ?? status)
 }
 
 function deriveLedgerMetrics(ledger: RunEventLedger | null): {
@@ -374,7 +390,7 @@ function FollowupRetryDiffsBlock({
 }: {
   readonly retryDiffs: readonly GateRetryDiff[]
   readonly gateSpecs: GateSpecRegistry
-  readonly statusMap: Readonly<Record<string, string>>
+  readonly statusMap: ReadonlyMap<string, string>
   readonly t: TranslateFn
 }) {
   return (
@@ -448,7 +464,7 @@ function FollowupLedgerTelemetrySection({
   t,
 }: ReturnType<typeof deriveLedgerMetrics> & {
   readonly gateSpecs: GateSpecRegistry
-  readonly statusMap: Readonly<Record<string, string>>
+  readonly statusMap: ReadonlyMap<string, string>
   readonly t: TranslateFn
 }) {
   const hasLoopStats = loopStats !== null && loopStats.totals.failRuns > 0
@@ -636,7 +652,7 @@ function FollowupPendingItemsList({
             className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs"
           >
             <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-              {typeLabels[item.type]}
+              {resolveReviewTypeLabel(typeLabels, item.type)}
             </span>
             <span className="font-medium">{item.title}</span>
             <span className="text-muted-foreground">{item.description}</span>
@@ -769,7 +785,7 @@ function FollowupResolvedItemsList({
             className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs"
           >
             <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-              {typeLabels[item.type]}
+              {resolveReviewTypeLabel(typeLabels, item.type)}
             </span>
             <span className="font-medium">{item.title}</span>
             <span className="text-muted-foreground">

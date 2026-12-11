@@ -441,6 +441,86 @@ describe("Workstream B: 剧情图谱交互筛选面板", () => {
     fireEvent.click(surfacedChip)
     expect(currentFilters.hiddenRelations).toBeUndefined()
   })
+
+  it("REV2-060: 隐藏节点列表通过 Map O(H+N) 查表解析标签，不再执行 O(H×N) 的 nodes.find 扫描", () => {
+    const manyNodes: GraphNode[] = Array.from({ length: 400 }, (_, idx) => ({
+      id: `node-${idx}`,
+      label: `节点_${idx}`,
+      type: idx % 2 === 0 ? "character" : "location",
+      path: `/p/wiki/nodes/node-${idx}.md`,
+      linkCount: 2,
+      community: 0,
+    }))
+    // 附带一个同 id 尾节点，验证 Map 构造保持首个匹配语义
+    manyNodes.push({
+      id: "node-0",
+      label: "重复尾节点",
+      type: "character",
+      path: "/p/wiki/nodes/node-0-dup.md",
+      linkCount: 1,
+      community: 0,
+    })
+
+    const findSpy = vi.spyOn(manyNodes, "find")
+    const initialHidden = new Set<string>([
+      "node-0",
+      "node-199",
+      "node-399",
+      "missing-node-id",
+    ])
+    let currentFilters: GraphFilterState = {
+      ...DEFAULT_GRAPH_FILTERS,
+      hiddenTypes: new Set(),
+      hiddenNodeIds: initialHidden,
+    }
+    const setFilters = vi.fn((updater: GraphFilterState | ((prev: GraphFilterState) => GraphFilterState)) => {
+      currentFilters = typeof updater === "function" ? updater(currentFilters) : updater
+    })
+
+    const renderPanel = () => (
+      <GraphInteractiveFilterPanel
+        searchVisible={false}
+        graphMode="overview"
+        modeControlsStructural={false}
+        modeControlsIsolated={false}
+        filters={currentFilters}
+        effectiveFilters={currentFilters}
+        layoutPreset={DEFAULT_LAYOUT_PRESET}
+        nodeTypeLabels={{ character: "人物", location: "地点" }}
+        typeCounts={{ character: 201, location: 200 }}
+        nodes={manyNodes}
+        edges={sampleEdges}
+        displayNodeCount={397}
+        displayEdgeCount={3}
+        totalEdgeCount={3}
+        omittedEdgeCount={0}
+        onResetFilters={vi.fn()}
+        onChangeFilters={setFilters}
+        onChangeLayoutPreset={vi.fn()}
+        onClose={vi.fn()}
+      />
+    )
+
+    const { rerender } = render(renderPanel())
+
+    expect(findSpy).not.toHaveBeenCalled()
+    const hiddenSection = screen.getByTestId("graph-hidden-nodes-section")
+    expect(hiddenSection.textContent).toContain("节点_0")
+    expect(hiddenSection.textContent).not.toContain("重复尾节点")
+    expect(hiddenSection.textContent).toContain("节点_199")
+    expect(hiddenSection.textContent).toContain("节点_399")
+    expect(hiddenSection.textContent).toContain("missing-node-id")
+
+    // 恢复其中一个隐藏节点并重渲染：仍然零 nodes.find 调用，且对应 id 正确移除
+    fireEvent.click(screen.getByTestId("graph-restore-node-node-199"))
+    expect(currentFilters.hiddenNodeIds.has("node-199")).toBe(false)
+    expect(currentFilters.hiddenNodeIds.has("node-399")).toBe(true)
+
+    rerender(renderPanel())
+    expect(findSpy).not.toHaveBeenCalled()
+    expect(screen.getByTestId("graph-hidden-nodes-section").textContent).not.toContain("节点_199")
+    expect(screen.getByTestId("graph-hidden-nodes-section").textContent).toContain("节点_399")
+  })
 })
 
 describe("Workstream C: 诊断与预算归因成本漏斗图", () => {

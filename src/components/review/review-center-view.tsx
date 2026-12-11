@@ -8,34 +8,26 @@ import { ReviewView } from "./review-view"
 import { DashboardView } from "@/components/dashboard/dashboard-view"
 import { Button } from "@/components/ui/button"
 import type { WishDriveProfile } from "@/components/novel/wish-drive"
-import { queryCanonBatch } from "@/components/canon-editor/canon-editor-client"
-import { isArcStage } from "@/lib/novel/canon"
+import { isArcStage, queryCanonBatch } from "@/lib/novel/canon"
 import { readFile } from "@/commands/fs"
 import { startSixDimensionReviewRun, SIX_REVIEW_DIMENSION_ORDER } from "@/lib/novel/review"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "@/lib/novel/review"
 import { toErrorMessage } from "@/lib/utils"
 import { summarizeReviewRunDone } from "./review-center-helpers"
 import { ReviewCenterHeader, type ReviewCenterActiveDrawer } from "./review-center-header"
-import { ReviewCenterDrawers, type CraftTab, type StoryboardTab } from "./review-center-drawers"
-import { BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT } from "@/components/layout/view-chrome-policy"
+import {
+  LazySixDimRadarChart,
+  ReviewCenterDrawers,
+  type CraftTab,
+  type StoryboardTab,
+} from "./review-center-drawers"
+import {
+  requestSidebarExpand,
+  useIsBelowBookOptSidebarBreakpoint,
+} from "@/components/layout/sidebar-breakpoint"
 
 function isSixReviewDimensionKey(value: string | null): value is SixReviewDimensionKey {
   return SIX_REVIEW_DIMENSION_ORDER.includes(value as SixReviewDimensionKey)
-}
-
-function useIsNarrowBookOptimizationViewport(): boolean {
-  const [narrow, setNarrow] = useState(
-    () => typeof window !== "undefined" && window.innerWidth < BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT,
-  )
-  useEffect(() => {
-    if (typeof window === "undefined") return
-    const handleResize = () => {
-      setNarrow(window.innerWidth < BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT)
-    }
-    window.addEventListener("resize", handleResize)
-    return () => window.removeEventListener("resize", handleResize)
-  }, [])
-  return narrow
 }
 
 export interface WishDriveEdgeProjection {
@@ -64,9 +56,6 @@ const BookOptimizationPanel = lazy(() =>
 )
 const StoryboardStudioView = lazy(() =>
   import("@/components/novel/storyboard-studio-view").then((m) => ({ default: m.StoryboardStudioView })),
-)
-const DashboardSixDimRadar = lazy(() =>
-  import("@/components/novel/craft/thrill-echarts").then((m) => ({ default: m.SixDimRadarChart })),
 )
 
 function resolveReviewSectionLabel(
@@ -106,15 +95,11 @@ function ReviewDashboardRadarCard({
             {Object.values(scores).filter((v) => typeof v === "number").length} / 6
           </span>
         </div>
-        <Suspense
-          fallback={
-            <div className="flex h-48 items-center justify-center text-xs text-muted-foreground">
-              {t("common.loading")}
-            </div>
-          }
-        >
-          <DashboardSixDimRadar scores={scores} />
-        </Suspense>
+        <LazySixDimRadarChart
+          scores={scores}
+          fallbackLabel={t("common.loading")}
+          fallbackClassName="h-48"
+        />
       </section>
     </div>
   )
@@ -277,7 +262,7 @@ export function ReviewCenterView() {
     setSelectedReviewDimension?.("storyboard-studio")
   }, [setSelectedReviewDimension])
 
-  const isNarrowBookOptViewport = useIsNarrowBookOptimizationViewport()
+  const isNarrowBookOptViewport = useIsBelowBookOptSidebarBreakpoint()
   const sectionLabel = resolveReviewSectionLabel(selectedReviewDimension, t)
   const content = renderReviewCenterContent({
     selectedReviewDimension,
@@ -292,7 +277,7 @@ export function ReviewCenterView() {
     selectedReviewDimension === "book-optimization" && isNarrowBookOptViewport
 
   const handleExpandSidebar = useCallback(() => {
-    window.dispatchEvent(new CustomEvent("niko-expand-sidebar"))
+    requestSidebarExpand()
   }, [])
 
   return (

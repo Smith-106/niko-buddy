@@ -17,6 +17,7 @@ export { CANON_EDGE_KINDS, CANON_MODALITIES, normalizeEdgeKind, normalizeModalit
 export type { CanonArcClosureDto, CanonBeatHitDto, CanonClosureStateDto, CanonConflictCaliberDto, CanonEdgeFilter, CanonEdgeKind, CanonEntityUpsertDto, CanonEpisodeDto, CanonFactsKnownByResponse, CanonModality, CanonNarrativeModeDto, CanonQueryBatchResponse, CanonQueryResponse, CanonSupersedeRequestDto, CanonSupersedeResponse, CanonSupersedeResultDto, CanonUpsertEntitiesResponse, CanonWriteResponse, RawCanonEdge } from "../canon-wire-types"
 export { buildCanonEdgeFilter, getFactsKnownByPaged, queryCanonEdges, searchCanonHybrid } from "../canon-graph-client"
 export type { CanonFact, CanonQueryBatchResponseRaw, CanonSearchHit } from "../canon-graph-client"
+export { queryCanonBatch } from "./canon-query-client"
 export { asOfSnapshot, diffCanonRevisions, distinctRecordedRevisions } from "../canon-revision-diff"
 export type { CanonRevisionDiff } from "../canon-revision-diff"
 export { REQUIRED_WORLD_LAYERS, WORLD_LAYERS, deriveWorldBlueprint, deriveAndSaveWorldBlueprint, loadWorldBlueprint, mergeWorldBlueprintPatch, saveWorldBlueprint, validateWorldBlueprint, worldBlueprintToPromptFragment, createEmptyWorldBlueprint } from "../world-blueprint"

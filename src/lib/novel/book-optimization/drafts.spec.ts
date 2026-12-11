@@ -26,9 +26,12 @@ vi.mock("@/commands/fs", () => ({
 
 import { logger } from "@/lib/utils"
 import {
+  assertValidBookOptimizationChapterNumber,
   bookOptimizationDraftPath,
   clearBookOptimizationDrafts,
+  deleteBookOptimizationDraft,
   loadBookOptimizationDraftDetailed,
+  saveBookOptimizationDraft,
 } from "./drafts"
 import { BOOK_OPTIMIZATION_SCHEMA_LITERAL } from "./schema"
 
@@ -177,5 +180,82 @@ describe("book-optimization/drafts (REV2-051 & REV2-034)", () => {
     expect(badResult.artifact).toBeNull()
     expect(badResult.reason).toBe("schema_mismatch")
     expect(fsMocks.readFile).toHaveBeenLastCalledWith(bookOptimizationDraftPath("/book", 1))
+  })
+})
+
+describe("book-optimization/drafts (REV2-057: chapterNumber path-traversal guard)", () => {
+  const invalidChapterNumbers: readonly unknown[] = [
+    "../status",
+    "1",
+    "",
+    0,
+    -1,
+    1.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    Number.MAX_SAFE_INTEGER + 1,
+  ]
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    fsMocks.createDirectory.mockResolvedValue(undefined)
+    fsMocks.writeFileAtomic.mockResolvedValue(undefined)
+    fsMocks.fileExists.mockResolvedValue(true)
+    fsMocks.deleteFile.mockResolvedValue(undefined)
+  })
+
+  it("REV2-057: assertValidBookOptimizationChapterNumber & bookOptimizationDraftPath fail closed on invalid inputs", () => {
+    for (const invalid of invalidChapterNumbers) {
+      expect(() => assertValidBookOptimizationChapterNumber(invalid)).toThrow(/非法整书优化章节号/)
+      expect(() => bookOptimizationDraftPath("/book", invalid as number)).toThrow(/非法整书优化章节号/)
+    }
+    expect(bookOptimizationDraftPath("/book", 1)).toBe("/book/.novel/book-optimization-drafts/1.json")
+    expect(bookOptimizationDraftPath("/book", 42)).toBe("/book/.novel/book-optimization-drafts/42.json")
+  })
+
+  it("REV2-057: saveBookOptimizationDraft rejects invalid chapterNumber before touching filesystem", async () => {
+    for (const invalid of invalidChapterNumbers) {
+      const artifact = {
+        ...makeDraftArtifact(1),
+        chapterNumber: invalid as number,
+      }
+      await expect(saveBookOptimizationDraft("/book", artifact)).rejects.toThrow(/非法整书优化章节号/)
+    }
+    expect(fsMocks.createDirectory).not.toHaveBeenCalled()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    const savedPath = await saveBookOptimizationDraft("/book", makeDraftArtifact(3))
+    expect(savedPath).toBe("/book/.novel/book-optimization-drafts/3.json")
+    expect(fsMocks.createDirectory).toHaveBeenCalledWith("/book/.novel/book-optimization-drafts")
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+  })
+
+  it("REV2-057: deleteBookOptimizationDraft rejects invalid chapterNumber before touching filesystem", async () => {
+    for (const invalid of invalidChapterNumbers) {
+      await expect(deleteBookOptimizationDraft("/book", invalid as number)).rejects.toThrow(/非法整书优化章节号/)
+    }
+    expect(fsMocks.fileExists).not.toHaveBeenCalled()
+    expect(fsMocks.deleteFile).not.toHaveBeenCalled()
+
+    await expect(deleteBookOptimizationDraft("/book", 3)).resolves.toBe(true)
+    expect(fsMocks.fileExists).toHaveBeenCalledWith("/book/.novel/book-optimization-drafts/3.json")
+    expect(fsMocks.deleteFile).toHaveBeenCalledWith("/book/.novel/book-optimization-drafts/3.json")
+  })
+
+  it("REV2-057: loadBookOptimizationDraftDetailed degrades invalid chapterNumber without reading filesystem", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    try {
+      const traversalRes = await loadBookOptimizationDraftDetailed("/book", "../status" as unknown as number)
+      expect(traversalRes.artifact).toBeNull()
+      expect(traversalRes.reason).toBe("schema_mismatch")
+
+      const zeroRes = await loadBookOptimizationDraftDetailed("/book", 0)
+      expect(zeroRes.artifact).toBeNull()
+      expect(zeroRes.reason).toBe("schema_mismatch")
+      expect(fsMocks.readFile).not.toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

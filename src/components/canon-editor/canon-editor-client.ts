@@ -7,25 +7,13 @@
 // 嵌套 filter 字段保持 snake_case（与 Rust serde 结构体字段一致），
 // 仅顶层 invoke 参数名使用 camelCase（Tauri 自动转换为 Rust 的 project_id）。
 
-import { canonQueryBatch } from "@/commands/canon"
-import type { CanonEdgeFilter, CanonQueryBatchResponse, EdgeKind } from "./canon-types"
-import { buildCanonEdgeFilter } from "@/lib/novel/canon"
+import type { CanonEdgeFilter, EdgeKind } from "./canon-types"
+import { buildCanonEdgeFilter, queryCanonBatch } from "@/lib/novel/canon"
 
 /**
- * 调用 `canon_query_batch`（委托 `@/commands/canon` 的 `canonQueryBatch`）：一批 filter → 一批结果 + max_revision。
- *
- * 只读视图默认只发 1 个 filter（当前活动过滤），但仍走 batch 端点，
- * 以验证多查询单 invoke 的契约（与 T13 单测一致）。
- *
- * v2.8 P1-2：服务端分页随 filter 搭载（offset/limit，签名不变）；
- * 响应含 `totals`（与 results 下标对齐的过滤后全量计数）供分页器消费。
+ * 向后兼容重导出：只读批量查询客户端已下沉至 `@/lib/novel/canon`（REV2-059）。
  */
-export async function queryCanonBatch(
-  projectId: string,
-  filters: CanonEdgeFilter[],
-): Promise<CanonQueryBatchResponse> {
-  return canonQueryBatch(projectId, filters)
-}
+export { queryCanonBatch }
 
 
 /**

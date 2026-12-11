@@ -381,6 +381,159 @@ describe("ForeshadowingTimelineChain 与 ForeshadowingPlotTree 交互", () => {
     fireEvent.click(screen.getByText("道契司仲裁条款"))
     expect(onSelect).toHaveBeenCalledWith("f1")
   })
+
+  it("REV2-062: 筛选/滑窗/排序变更重置 visibleLimit（含 A→B→A），且 rows.length <= initialVisibleCount 时不渲染空操作收起按钮", () => {
+    const manyItems: Foreshadowing[] = Array.from({ length: 30 }, (_, idx) => ({
+      id: `bulk-${idx + 1}`,
+      name: `长线伏笔-${idx + 1}`,
+      description: `第 ${idx + 1} 条测试伏笔`,
+      status: idx < 3 ? "resolved" : "planted",
+      plantedChapter: idx + 1,
+      advancedChapters: [],
+      resolvedChapter: idx < 3 ? idx + 10 : undefined,
+      relatedCharacters: idx % 2 === 0 ? ["白瞳"] : ["周恒"],
+      relatedEvents: [],
+      notes: "",
+    }))
+
+    const fullModel = buildForeshadowingChainModel({
+      items: manyItems,
+      anchor: 100,
+      knownEntities: ["白瞳", "周恒"],
+      sortBy: "urgency",
+    })
+    const shortRows = fullModel.rows.slice(0, 3)
+    const plantedSortModel = buildForeshadowingChainModel({
+      items: manyItems,
+      anchor: 100,
+      knownEntities: ["白瞳", "周恒"],
+      sortBy: "planted",
+    })
+
+    const { rerender } = render(
+      <ForeshadowingTimelineChain
+        rows={fullModel.rows}
+        viewStartChapter={1}
+        viewEndChapter={100}
+        watermark={100}
+        presets={fullModel.presets}
+        activeWindowId="all"
+        onWindowChange={vi.fn()}
+        sortBy="urgency"
+        onSortChange={vi.fn()}
+        initialVisibleCount={4}
+      />,
+    )
+
+    // 初始仅展示 4 条，且未展开时不得渲染收起按钮
+    expect(screen.getAllByTestId(/^timeline-chain-row-/)).toHaveLength(4)
+    expect(screen.queryByTestId("timeline-collapse-list")).toBeNull()
+
+    // 展开一次：4 + 24 = 28 条，此时 rows.length(30) > 4 且 visibleLimit(28) > 4，显示收起按钮
+    fireEvent.click(screen.getByTestId("timeline-load-more"))
+    expect(screen.getAllByTestId(/^timeline-chain-row-/)).toHaveLength(28)
+    expect(screen.getByTestId("timeline-collapse-list")).toBeTruthy()
+
+    // 仅变更 selectedItemId（行集合/滑窗/排序未变）：不误重置 visibleLimit
+    rerender(
+      <ForeshadowingTimelineChain
+        rows={fullModel.rows}
+        viewStartChapter={1}
+        viewEndChapter={100}
+        watermark={100}
+        presets={fullModel.presets}
+        activeWindowId="all"
+        onWindowChange={vi.fn()}
+        sortBy="urgency"
+        onSortChange={vi.fn()}
+        selectedItemId="bulk-20"
+        initialVisibleCount={4}
+      />,
+    )
+    expect(screen.getAllByTestId(/^timeline-chain-row-/)).toHaveLength(28)
+
+    // 1) 筛选缩小至 3 条（<= initialVisibleCount=4）：重置 visibleLimit 且严禁渲染空操作收起按钮
+    rerender(
+      <ForeshadowingTimelineChain
+        rows={shortRows}
+        viewStartChapter={1}
+        viewEndChapter={100}
+        watermark={100}
+        presets={fullModel.presets}
+        activeWindowId="all"
+        onWindowChange={vi.fn()}
+        sortBy="urgency"
+        onSortChange={vi.fn()}
+        initialVisibleCount={4}
+      />,
+    )
+    expect(screen.getAllByTestId(/^timeline-chain-row-/)).toHaveLength(3)
+    expect(screen.queryByTestId("timeline-collapse-list")).toBeNull()
+    expect(screen.queryByTestId("timeline-load-more")).toBeNull()
+
+    // 2) 清空筛选切回完整 30 条（A -> B -> A）：不得复活旧 visibleLimit=28，必须回到 4 条
+    rerender(
+      <ForeshadowingTimelineChain
+        rows={fullModel.rows}
+        viewStartChapter={1}
+        viewEndChapter={100}
+        watermark={100}
+        presets={fullModel.presets}
+        activeWindowId="all"
+        onWindowChange={vi.fn()}
+        sortBy="urgency"
+        onSortChange={vi.fn()}
+        initialVisibleCount={4}
+      />,
+    )
+    expect(screen.getAllByTestId(/^timeline-chain-row-/)).toHaveLength(4)
+    expect(screen.queryByTestId("timeline-collapse-list")).toBeNull()
+
+    // 3) 展开后再切换滑窗 activeWindowId -> 重置回 4 条
+    fireEvent.click(screen.getByTestId("timeline-load-more"))
+    expect(screen.getAllByTestId(/^timeline-chain-row-/)).toHaveLength(28)
+    rerender(
+      <ForeshadowingTimelineChain
+        rows={fullModel.rows}
+        viewStartChapter={71}
+        viewEndChapter={100}
+        watermark={100}
+        presets={fullModel.presets}
+        activeWindowId="recent-30"
+        onWindowChange={vi.fn()}
+        sortBy="urgency"
+        onSortChange={vi.fn()}
+        initialVisibleCount={4}
+      />,
+    )
+    expect(screen.getAllByTestId(/^timeline-chain-row-/)).toHaveLength(4)
+    expect(screen.queryByTestId("timeline-collapse-list")).toBeNull()
+
+    // 4) 展开后再切换排序 sortBy -> 重置回 4 条；再展开点击收起按钮 -> 收回至 4 条并隐藏收起按钮
+    fireEvent.click(screen.getByTestId("timeline-load-more"))
+    expect(screen.getAllByTestId(/^timeline-chain-row-/)).toHaveLength(28)
+    rerender(
+      <ForeshadowingTimelineChain
+        rows={plantedSortModel.rows}
+        viewStartChapter={71}
+        viewEndChapter={100}
+        watermark={100}
+        presets={fullModel.presets}
+        activeWindowId="recent-30"
+        onWindowChange={vi.fn()}
+        sortBy="planted"
+        onSortChange={vi.fn()}
+        initialVisibleCount={4}
+      />,
+    )
+    expect(screen.getAllByTestId(/^timeline-chain-row-/)).toHaveLength(4)
+
+    fireEvent.click(screen.getByTestId("timeline-load-more"))
+    expect(screen.getAllByTestId(/^timeline-chain-row-/)).toHaveLength(28)
+    fireEvent.click(screen.getByTestId("timeline-collapse-list"))
+    expect(screen.getAllByTestId(/^timeline-chain-row-/)).toHaveLength(4)
+    expect(screen.queryByTestId("timeline-collapse-list")).toBeNull()
+  })
 })
 
 describe("ForeshadowingStudioView 全屏工作台", () => {

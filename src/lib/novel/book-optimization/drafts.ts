@@ -62,7 +62,20 @@ export function bookOptimizationDraftsDirPath(projectPath: string): string {
   return `${normalizePath(projectPath)}/.novel/${BOOK_OPTIMIZATION_DRAFTS_DIR}`
 }
 
+/**
+ * 校验章节号为正安全整数（fail-closed 路径穿越防护，REV2-057 / CWE-22）。
+ * 防止运行期传入 `"../status"`、`0`、`-1`、`1.5`、`NaN`、`Infinity` 等非法值逃逸草稿目录。
+ */
+export function assertValidBookOptimizationChapterNumber(
+  chapterNumber: unknown,
+): asserts chapterNumber is number {
+  if (typeof chapterNumber !== "number" || !Number.isSafeInteger(chapterNumber) || chapterNumber <= 0) {
+    throw new Error(`非法整书优化章节号：${String(chapterNumber)}（必须为正安全整数）`)
+  }
+}
+
 export function bookOptimizationDraftPath(projectPath: string, chapterNumber: number): string {
+  assertValidBookOptimizationChapterNumber(chapterNumber)
   return `${bookOptimizationDraftsDirPath(projectPath)}/${chapterNumber}.json`
 }
 

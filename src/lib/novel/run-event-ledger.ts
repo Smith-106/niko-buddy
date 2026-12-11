@@ -37,7 +37,7 @@
 
 import { z } from "zod"
 import type { GateKey } from "./audit-taxonomy"
-import type { GateRunStatus } from "./rule-stack"
+import { GATE_RUN_STATUSES, type GateRunStatus } from "./rule-stack"
 import { toErrorMessage } from "@/lib/utils"
 import { deepFreeze } from "./deep-freeze"
 
@@ -327,11 +327,33 @@ export function checkGateEventCoverage(
   }
 }
 
-/** 读取事件上的 gate-run payload（非 gate-run / 形状不符 → null）。 */
+const GATE_RUN_STATUS_SET: ReadonlySet<string> = new Set<string>(GATE_RUN_STATUSES)
+const GATE_IDENTIFIER_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
+
+function isSafeGateIdentifier(value: unknown): value is GateKey {
+  return (
+    typeof value === "string" &&
+    GATE_IDENTIFIER_RE.test(value) &&
+    value !== "prototype" &&
+    !Object.prototype.hasOwnProperty.call(Object.prototype, value)
+  )
+}
+
+function isGateRunStatus(value: unknown): value is GateRunStatus {
+  return typeof value === "string" && GATE_RUN_STATUS_SET.has(value)
+}
+
+/** 读取事件上的 gate-run payload（非 gate-run / 形状或字段值非法 → null）。 */
 export function readGateRunPayload(event: RunEvent): GateRunEventPayload | null {
   if (event.kind !== "gate-run" || !event.payload) return null
+  if (
+    !Object.prototype.hasOwnProperty.call(event.payload, "gate") ||
+    !Object.prototype.hasOwnProperty.call(event.payload, "status")
+  ) {
+    return null
+  }
   const p = event.payload as Partial<GateRunEventPayload>
-  if (typeof p.gate !== "string" || typeof p.status !== "string") return null
+  if (!isSafeGateIdentifier(p.gate) || !isGateRunStatus(p.status)) return null
   return p as GateRunEventPayload
 }
 

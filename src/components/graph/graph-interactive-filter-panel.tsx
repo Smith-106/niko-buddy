@@ -556,6 +556,59 @@ function GraphQuickFilterControls({
   )
 }
 
+function buildNodeByIdMap(nodes: readonly GraphNode[]): ReadonlyMap<string, GraphNode> {
+  const map = new Map<string, GraphNode>()
+  for (const node of nodes) {
+    if (!map.has(node.id)) {
+      map.set(node.id, node)
+    }
+  }
+  return map
+}
+
+function HiddenNodesSection({
+  hiddenNodeIds,
+  nodeById,
+  onChangeFilters,
+}: {
+  hiddenNodeIds: ReadonlySet<string>
+  nodeById: ReadonlyMap<string, GraphNode>
+  onChangeFilters: Dispatch<SetStateAction<GraphFilterState>>
+}) {
+  const { t } = useTranslation()
+  if (hiddenNodeIds.size === 0) return null
+
+  return (
+    <div className="space-y-1.5" data-testid="graph-hidden-nodes-section">
+      <div className="font-medium text-muted-foreground">{t("graph.hiddenNodes")}</div>
+      <div className="max-h-24 space-y-1 overflow-y-auto">
+        {[...hiddenNodeIds].map((nodeId) => {
+          const node = nodeById.get(nodeId)
+          return (
+            <div key={nodeId} className="flex min-w-0 items-center justify-between gap-2 rounded bg-muted/50 px-2 py-1">
+              <span className="min-w-0 truncate">{node?.label ?? nodeId}</span>
+              <button
+                type="button"
+                data-testid={`graph-restore-node-${nodeId}`}
+                className="shrink-0 text-muted-foreground hover:text-foreground"
+                onClick={() =>
+                  onChangeFilters((prev) => {
+                    const next = new Set(prev.hiddenNodeIds)
+                    next.delete(nodeId)
+                    return { ...prev, hiddenNodeIds: next }
+                  })
+                }
+              >
+                {t("graph.show")}
+              </button>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 export function GraphInteractiveFilterPanel(props: GraphInteractiveFilterPanelProps) {
   const { t } = useTranslation()
   const {
@@ -576,6 +629,8 @@ export function GraphInteractiveFilterPanel(props: GraphInteractiveFilterPanelPr
       }),
     [typeCounts, nodeTypeLabels, edges, t],
   )
+
+  const nodeById = useMemo(() => buildNodeByIdMap(nodes), [nodes])
 
   const activeCount = countInteractiveFilters(filters, { modeControlsIsolated })
 
@@ -667,34 +722,11 @@ export function GraphInteractiveFilterPanel(props: GraphInteractiveFilterPanelPr
           </div>
         </div>
 
-        {filters.hiddenNodeIds.size > 0 ? (
-          <div className="space-y-1.5">
-            <div className="font-medium text-muted-foreground">{t("graph.hiddenNodes")}</div>
-            <div className="max-h-24 space-y-1 overflow-y-auto">
-              {[...filters.hiddenNodeIds].map((nodeId) => {
-                const node = nodes.find((n) => n.id === nodeId)
-                return (
-                  <div key={nodeId} className="flex min-w-0 items-center justify-between gap-2 rounded bg-muted/50 px-2 py-1">
-                    <span className="min-w-0 truncate">{node?.label ?? nodeId}</span>
-                    <button
-                      type="button"
-                      className="shrink-0 text-muted-foreground hover:text-foreground"
-                      onClick={() =>
-                        onChangeFilters((prev) => {
-                          const next = new Set(prev.hiddenNodeIds)
-                          next.delete(nodeId)
-                          return { ...prev, hiddenNodeIds: next }
-                        })
-                      }
-                    >
-                      {t("graph.show")}
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        ) : null}
+        <HiddenNodesSection
+          hiddenNodeIds={filters.hiddenNodeIds}
+          nodeById={nodeById}
+          onChangeFilters={onChangeFilters}
+        />
       </div>
     </div>
   )

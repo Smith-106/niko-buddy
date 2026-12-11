@@ -8,6 +8,7 @@
  */
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
+import { useLayoutEffect } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { SettingProjection } from "@/lib/novel/control-plane"
@@ -271,5 +272,134 @@ describe("WorldLibraryView REV2-040 / REV2-027 regressions", () => {
     expect(Object.is(prev.relationEdges, next.relationEdges)).toBe(true)
     expect(Object.is(prev.structuredEntries, next.structuredEntries)).toBe(true)
     expect(Object.is(prev.onSelectCharacter, next.onSelectCharacter)).toBe(true)
+  })
+
+  it("REV2-063: 切换项目且新项目蓝图挂起时，渲染阶段立即清空旧项目 snapshot 统计（零首帧闪烁），同项目静默刷新不受影响", async () => {
+    let resolveProjectARefresh: ((v: WorldBlueprintSnapshot | null) => void) | null = null
+    let resolveProjectBBlueprint: ((v: WorldBlueprintSnapshot | null) => void) | null = null
+
+    const projectASnapshot: WorldBlueprintSnapshot = {
+      blueprint: baseBlueprint,
+      validation: {
+        findings: [{ code: "empty_layer", layer: "axioms", severity: "warn", message: "公理层偏薄" }],
+        verdict: "incomplete",
+      },
+    }
+    const projectBSnapshot: WorldBlueprintSnapshot = {
+      blueprint: {
+        version: "1.0",
+        worldType: "赛博",
+        layers: {
+          axioms: ["算力即权力"],
+          geography: ["霓虹下城"],
+          technology: ["神经义体"],
+          factions: ["巨企联盟"],
+        },
+        crossRefs: [],
+      },
+      validation: { findings: [], verdict: "complete" },
+    }
+
+    const loader = vi
+      .fn<(path: string) => Promise<WorldBlueprintSnapshot | null>>()
+      .mockResolvedValueOnce(projectASnapshot)
+      .mockImplementationOnce(() => new Promise((res) => { resolveProjectARefresh = res }))
+      .mockImplementationOnce(() => new Promise((res) => { resolveProjectBBlueprint = res }))
+    const settingLoader = vi
+      .fn<(path: string) => Promise<SettingProjection>>()
+      .mockResolvedValueOnce(settingProject1)
+      .mockResolvedValueOnce(settingProject1)
+      .mockImplementationOnce(() => new Promise(() => {}))
+    const relationshipLoader = vi
+      .fn<(path: string) => Promise<RelationshipLibrarySnapshotView | null>>()
+      .mockResolvedValueOnce(structuredProject1)
+      .mockResolvedValueOnce(structuredProject1)
+      .mockImplementationOnce(() => new Promise(() => {}))
+
+    interface CommitFrameCapture {
+      tag: string
+      hasLoading: boolean
+      hasSummary: boolean
+      statusCardText: string
+      relationsCardText: string
+      navOverviewText: string
+      hasRelationsCta: boolean
+    }
+    const layoutFrames: CommitFrameCapture[] = []
+
+    function LayoutCommitProbe({ tag }: { tag: string }) {
+      useLayoutEffect(() => {
+        layoutFrames.push({
+          tag,
+          hasLoading: document.querySelector('[data-testid="world-library-loading"]') !== null,
+          hasSummary: document.querySelector('[data-testid="world-library-summary"]') !== null,
+          statusCardText: document.querySelector('[data-testid="world-library-status-card"]')?.textContent ?? "",
+          relationsCardText: document.querySelector('[data-testid="world-library-relations-card"]')?.textContent ?? "",
+          navOverviewText: document.querySelector('[data-testid="world-library-nav-overview"]')?.textContent ?? "",
+          hasRelationsCta: document.querySelector('[data-testid="world-library-rail-relations-cta"]') !== null,
+        })
+      }, [tag])
+      return null
+    }
+
+    const renderHarness = (tag: string) => (
+      <>
+        <WorldLibraryView
+          loader={loader}
+          settingLoader={settingLoader}
+          relationshipLoader={relationshipLoader}
+        />
+        <LayoutCommitProbe tag={tag} />
+      </>
+    )
+
+    const { rerender } = render(renderHarness("project-a-init"))
+
+    await waitFor(() => expect(screen.getByTestId("world-library-summary")).toBeTruthy())
+    expect(screen.getByTestId("world-library-status-card").textContent).toContain('"filled":2')
+    expect(screen.getByTestId("world-library-relations-card").textContent).toContain('"crossRefs":1,"cast":1,"edges":1')
+    expect(screen.getByTestId("world-library-nav-overview").textContent).toContain("2/13")
+
+    // 1) 同项目外部 dataVersion 变更静默刷新：挂起期间首帧与稳态均保留项目 A 统计，不闪烁 loading
+    storeState.dataVersion = 2
+    rerender(renderHarness("project-a-silent-refresh"))
+
+    const silentFrame = layoutFrames.find((frame) => frame.tag === "project-a-silent-refresh")
+    expect(silentFrame?.hasLoading).toBe(false)
+    expect(silentFrame?.hasSummary).toBe(true)
+    expect(silentFrame?.statusCardText).toContain('"filled":2')
+    expect(silentFrame?.navOverviewText).toContain("2/13")
+
+    await act(async () => {
+      resolveProjectARefresh?.(projectASnapshot)
+    })
+
+    // 2) 切换至项目 B 且其蓝图加载保持挂起：必须在 useEffect 运行前的首帧 DOM 提交就清空项目 A 统计
+    storeState.project = { id: "p2", name: "projB", path: "C:/projB" }
+    rerender(renderHarness("project-b-pending"))
+
+    const switchFirstFrame = layoutFrames.find((frame) => frame.tag === "project-b-pending")
+    expect(switchFirstFrame).toBeDefined()
+    expect(switchFirstFrame?.hasLoading).toBe(true)
+    expect(switchFirstFrame?.hasSummary).toBe(false)
+    expect(switchFirstFrame?.statusCardText).not.toContain('"filled":2')
+    expect(switchFirstFrame?.statusCardText).toContain("novel.worldLibrary.editorial.statusCardEmptyDesc")
+    expect(switchFirstFrame?.relationsCardText).toContain('"crossRefs":0,"cast":0,"edges":0')
+    expect(switchFirstFrame?.navOverviewText).not.toContain("2/13")
+    expect(switchFirstFrame?.hasRelationsCta).toBe(false)
+
+    // 稳态挂起期间依然不得显示项目 A 统计
+    expect(screen.getByTestId("world-library-loading")).toBeTruthy()
+    expect(screen.queryByTestId("world-library-summary")).toBeNull()
+    expect(screen.getByTestId("world-library-status-card").textContent).not.toContain('"filled":2')
+    expect(screen.getByTestId("world-library-relations-card").textContent).toContain('"crossRefs":0,"cast":0,"edges":0')
+    expect(screen.getByTestId("world-library-nav-overview").textContent).not.toContain("2/13")
+
+    // 3) 项目 B 蓝图加载完成后正确呈现项目 B 统计
+    await act(async () => {
+      resolveProjectBBlueprint?.(projectBSnapshot)
+    })
+    await waitFor(() => expect(screen.getByTestId("world-library-world-type").textContent).toContain("赛博"))
+    expect(screen.getByTestId("world-library-nav-overview").textContent).toContain("4/13")
   })
 })

@@ -165,9 +165,17 @@ function useWorldBlueprintReadState(args: {
   onResetPending: () => void
 }) {
   const { projectPath, dataVersion, reloadNonce, selfSavedDataVersionRef, loader, onResetPending } = args
+  const [renderedProjectPath, setRenderedProjectPath] = useState<string | null>(projectPath)
   const [snapshot, setSnapshot] = useState<WorldBlueprintSnapshot | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(Boolean(projectPath))
   const [error, setError] = useState<string | null>(null)
+  const isProjectSwitching = renderedProjectPath !== projectPath
+  if (isProjectSwitching) {
+    setRenderedProjectPath(projectPath)
+    setSnapshot(null)
+    setLoading(Boolean(projectPath))
+    setError(null)
+  }
   const loadedRef = useRef<{ projectPath: string | null; reloadNonce: number; loader: WorldBlueprintLoader }>({
     projectPath: null,
     reloadNonce: -1,
@@ -222,7 +230,13 @@ function useWorldBlueprintReadState(args: {
     }
   }, [loader, projectPath, dataVersion, reloadNonce, onResetPending, selfSavedDataVersionRef])
 
-  return { snapshot, setSnapshot, loading, error, setError }
+  return {
+    snapshot: isProjectSwitching ? null : snapshot,
+    setSnapshot,
+    loading: isProjectSwitching ? Boolean(projectPath) : loading,
+    error: isProjectSwitching ? null : error,
+    setError,
+  }
 }
 
 function useWorldSettingReadState(args: {
@@ -232,9 +246,17 @@ function useWorldSettingReadState(args: {
   settingLoader: SettingProjectionLoader
 }) {
   const { projectPath, dataVersion, selfSavedDataVersionRef, settingLoader } = args
+  const [renderedProjectPath, setRenderedProjectPath] = useState<string | null>(projectPath)
   const [setting, setSetting] = useState<SettingProjection | null>(null)
   const [settingError, setSettingError] = useState<string | null>(null)
-  const [settingLoading, setSettingLoading] = useState(true)
+  const [settingLoading, setSettingLoading] = useState(Boolean(projectPath))
+  const isProjectSwitching = renderedProjectPath !== projectPath
+  if (isProjectSwitching) {
+    setRenderedProjectPath(projectPath)
+    setSetting(null)
+    setSettingError(null)
+    setSettingLoading(Boolean(projectPath))
+  }
   const loadedRef = useRef<{ projectPath: string | null; loader: SettingProjectionLoader }>({
     projectPath: null,
     loader: settingLoader,
@@ -282,7 +304,11 @@ function useWorldSettingReadState(args: {
     }
   }, [settingLoader, projectPath, dataVersion, selfSavedDataVersionRef])
 
-  return { setting, settingError, settingLoading }
+  return {
+    setting: isProjectSwitching ? null : setting,
+    settingError: isProjectSwitching ? null : settingError,
+    settingLoading: isProjectSwitching ? Boolean(projectPath) : settingLoading,
+  }
 }
 
 function useWorldStructuredReadState(args: {
@@ -292,7 +318,13 @@ function useWorldStructuredReadState(args: {
   relationshipLoader: RelationshipLibraryLoader
 }) {
   const { projectPath, dataVersion, selfSavedDataVersionRef, relationshipLoader } = args
+  const [renderedProjectPath, setRenderedProjectPath] = useState<string | null>(projectPath)
   const [structured, setStructured] = useState<RelationshipLibrarySnapshotView | null>(null)
+  const isProjectSwitching = renderedProjectPath !== projectPath
+  if (isProjectSwitching) {
+    setRenderedProjectPath(projectPath)
+    setStructured(null)
+  }
   const loadedRef = useRef<{ projectPath: string | null; loader: RelationshipLibraryLoader }>({
     projectPath: null,
     loader: relationshipLoader,
@@ -331,7 +363,7 @@ function useWorldStructuredReadState(args: {
     }
   }, [relationshipLoader, projectPath, dataVersion, selfSavedDataVersionRef])
 
-  return structured
+  return isProjectSwitching ? null : structured
 }
 
 function useWorldLibraryReadState(args: {

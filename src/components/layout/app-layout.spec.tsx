@@ -142,6 +142,7 @@ vi.mock("@/components/error-boundary", () => ({
 }))
 
 import { AppLayout } from "./app-layout"
+import { requestSidebarExpand } from "./sidebar-breakpoint"
 import { clearAllEditorUnsaved, markEditorUnsaved } from "./use-unsaved-close-guard"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 
@@ -567,6 +568,21 @@ describe("AppLayout", () => {
       expect(screen.getByTestId("sidebar-panel")).toBeInTheDocument()
       expect(localStorage.getItem("lk-sidebar-collapsed")).toBe("0")
       view2.unmount()
+
+      // REV2-059：类型化 requestSidebarExpand 信号展开侧栏，旧全局字符串事件不再耦合
+      localStorage.setItem("lk-sidebar-collapsed", "1")
+      const view3 = render(<AppLayout onSwitchProject={() => {}} />)
+      expect(screen.queryByTestId("sidebar-panel")).not.toBeInTheDocument()
+      act(() => {
+        window.dispatchEvent(new CustomEvent("niko-expand-sidebar"))
+      })
+      expect(screen.queryByTestId("sidebar-panel")).not.toBeInTheDocument()
+      act(() => {
+        requestSidebarExpand()
+      })
+      expect(screen.getByTestId("sidebar-panel")).toBeInTheDocument()
+      expect(localStorage.getItem("lk-sidebar-collapsed")).toBe("0")
+      view3.unmount()
     } finally {
       Object.defineProperty(window, "innerWidth", { value: prevInnerWidth, configurable: true, writable: true })
     }

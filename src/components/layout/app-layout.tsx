@@ -20,10 +20,14 @@ import { TitleBar } from "./title-bar"
 import { CommandPalette } from "./command-palette"
 import { AppLayoutFloatingNotifications } from "./notification-stack"
 import {
-  BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT,
   getViewChromePolicy,
   shouldAutoCollapseForBookOptimization,
 } from "./view-chrome-policy"
+import {
+  BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT,
+  subscribeSidebarExpand,
+  useIsBelowBookOptSidebarBreakpoint,
+} from "./sidebar-breakpoint"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, HelpCircle, X } from "lucide-react"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -373,10 +377,8 @@ function useResponsiveShellDrawers(
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readPersistedSidebarCollapsed)
   const lastPersistedCollapsedRef = useRef<boolean>(sidebarCollapsed)
   const [bookOptExpandedOverride, setBookOptExpandedOverride] = useState(false)
-  // 仅追踪是否跨过整书优化自动收起断点（1360px），避免窗口 resize 每像素重渲染整个壳层。
-  const [isBelowBookOptBreakpoint, setIsBelowBookOptBreakpoint] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth < BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT : false,
-  )
+  // 仅追踪是否跨过整书优化自动收起断点（1360px），复用共享订阅避免重复 resize 监听器。
+  const isBelowBookOptBreakpoint = useIsBelowBookOptSidebarBreakpoint()
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [compactSidebarOpen, setCompactSidebarOpen] = useState(false)
 
@@ -385,15 +387,6 @@ function useResponsiveShellDrawers(
     lastPersistedCollapsedRef.current = sidebarCollapsed
     persistSidebarCollapsed(sidebarCollapsed)
   }, [sidebarCollapsed])
-  useEffect(() => {
-    if (typeof window === "undefined") return
-    const onResize = () => {
-      const next = window.innerWidth < BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT
-      setIsBelowBookOptBreakpoint((prev) => (prev === next ? prev : next))
-    }
-    window.addEventListener("resize", onResize)
-    return () => window.removeEventListener("resize", onResize)
-  }, [])
   useEffect(() => {
     if (selectedReviewDimension !== "book-optimization") {
       setBookOptExpandedOverride(false)
@@ -470,11 +463,7 @@ function useResponsiveShellDrawers(
     setMobileNavOpen((v) => !v)
   }, [])
 
-  useEffect(() => {
-    const onExpandSidebar = () => handleOpenSidebar()
-    window.addEventListener("niko-expand-sidebar", onExpandSidebar)
-    return () => window.removeEventListener("niko-expand-sidebar", onExpandSidebar)
-  }, [handleOpenSidebar])
+  useEffect(() => subscribeSidebarExpand(handleOpenSidebar), [handleOpenSidebar])
 
   const showOverlayBackdrop =
     !focusMode && ((isMobile && mobileNavOpen) || (isCompactViewport && !isSettings && !isPolicyCollapsed && compactSidebarOpen))

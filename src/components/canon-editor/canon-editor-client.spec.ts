@@ -1,13 +1,15 @@
 /** C4 冒烟覆盖：src/components/canon-editor/canon-editor-client.ts（自动生成，核心行为由专项 spec 加深） */
 import { describe, expect, it } from "vitest"
+import { queryCanonBatch as domainQueryCanonBatch } from "@/lib/novel/canon"
 import {
   buildFilter,
   parseChapterInput,
   queryCanonBatch,
 } from "./canon-editor-client"
 describe("canon-editor-client.ts smoke", () => {
-  it("exports queryCanonBatch", () => {
+  it("re-exports queryCanonBatch from @/lib/novel/canon (REV2-059)", () => {
     expect(queryCanonBatch).toBeDefined()
+    expect(queryCanonBatch).toBe(domainQueryCanonBatch)
   })
 })
 

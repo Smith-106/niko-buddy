@@ -1,10 +1,10 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Check, ChevronDown, ChevronUp, Columns2, Copy, Rows3 } from "lucide-react"
-import { cn } from "@/lib/utils"
+import { cn, logger, toErrorMessage } from "@/lib/utils"
 import type { ProseDiffStatsData } from "./prose-diff-engine"
 
 export type ProseDiffLayout = "split" | "unified"
@@ -31,6 +31,64 @@ const BADGE_TONE_CLASS: Record<NonNullable<ProseDiffMetaBadge["tone"]>, string> 
   destructive: "border-destructive/35 bg-destructive/10 text-destructive",
 }
 
+function useClipboardCopyFeedback(
+  text: string,
+  resetDelayMs = 1600,
+): { copied: boolean; handleCopy: () => void } {
+  const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mountedRef = useRef(true)
+
+  const clearPendingTimer = () => {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = null
+    }
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearPendingTimer()
+    }
+  }, [])
+
+  const handleCopy = () => {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return
+    let copyPromise: Promise<void>
+    try {
+      copyPromise = Promise.resolve(navigator.clipboard.writeText(text))
+    } catch (err: unknown) {
+      logger.warn("ProseDiffStats", "Failed to copy modified text to clipboard", {
+        error: toErrorMessage(err),
+      })
+      clearPendingTimer()
+      if (mountedRef.current) setCopied(false)
+      return
+    }
+    void copyPromise
+      .then(() => {
+        if (!mountedRef.current) return
+        setCopied(true)
+        clearPendingTimer()
+        copyTimerRef.current = setTimeout(() => {
+          copyTimerRef.current = null
+          if (mountedRef.current) setCopied(false)
+        }, resetDelayMs)
+      })
+      .catch((err: unknown) => {
+        logger.warn("ProseDiffStats", "Failed to copy modified text to clipboard", {
+          error: toErrorMessage(err),
+        })
+        clearPendingTimer()
+        if (mountedRef.current) setCopied(false)
+      })
+  }
+
+  return { copied, handleCopy }
+}
+
 export function ProseDiffStats({
   stats,
   layout,
@@ -41,15 +99,7 @@ export function ProseDiffStats({
   onStepHunk,
 }: ProseDiffStatsProps) {
   const { t } = useTranslation()
-  const [copied, setCopied] = useState(false)
-
-  const handleCopy = () => {
-    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return
-    void navigator.clipboard.writeText(modifiedText).then(() => {
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1600)
-    })
-  }
+  const { copied, handleCopy } = useClipboardCopyFeedback(modifiedText)
 
   return (
     <div
