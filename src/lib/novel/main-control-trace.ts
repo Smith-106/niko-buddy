@@ -423,7 +423,9 @@ export interface TraceSnapshotLoad {
 function isNotFoundError(error: unknown): boolean {
   const text = (error instanceof Error ? error.message : String(error)).toLowerCase()
   return (
+    text.includes("enoent") ||
     text.includes("no such file") ||
+    text.includes("does not exist") ||
     text.includes("not found") ||
     text.includes("os error 2") ||
     text.includes("不存在")

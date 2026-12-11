@@ -938,6 +938,22 @@ pub async fn do_antigravity_subagent_run(
     }))
 }
 
+fn assert_subagent_workspace_fs_scope(
+    workspace_path: Option<&str>,
+    trusted_workspaces: &TrustedWorkspacesStore,
+) -> Result<(), String> {
+    if let Some(trimmed) = workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidate = Path::new(trimmed);
+        if !trusted_workspaces
+            .is_path_trusted_or_child(candidate)
+            .unwrap_or(false)
+        {
+            crate::fs_scope::assert_path(candidate, crate::fs_scope::Access::Read)?;
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn antigravity_subagent_run(
@@ -955,6 +971,15 @@ pub async fn antigravity_subagent_run(
 ) -> Result<AntigravitySubagentResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_subagent_run", async move {
         crate::app_lock::require_unlocked_async().await?;
+        let ws_for_scope = workspace_path.clone();
+        let tw_for_scope = Arc::clone(trusted_workspaces.inner());
+        tokio::task::spawn_blocking(move || {
+            assert_subagent_workspace_fs_scope(ws_for_scope.as_deref(), tw_for_scope.as_ref())
+        })
+        .await
+        .map_err(|e| {
+            format!("assert_subagent_workspace_fs_scope blocking task join error: {e}")
+        })??;
         let active_root = active_gate_project_root();
         do_antigravity_subagent_run(AntigravitySubagentRunInput {
             task,
@@ -1665,5 +1690,24 @@ mod tests {
         })
         .join();
         state.stop_sync();
+    }
+
+    #[test]
+    fn assert_subagent_workspace_fs_scope_enforces_boundary_and_allows_trusted_roots() {
+        let store = TrustedWorkspacesStore::in_memory();
+        assert!(assert_subagent_workspace_fs_scope(None, &store).is_ok());
+        assert!(assert_subagent_workspace_fs_scope(Some("   "), &store).is_ok());
+
+        let trusted_dir = TempTestDir::new("scope-trusted");
+        let trusted_str = trusted_dir.path().to_string_lossy().into_owned();
+        store.add_root(&trusted_str).expect("trust dir");
+        assert!(assert_subagent_workspace_fs_scope(Some(&trusted_str), &store).is_ok());
+
+        let rel_err = assert_subagent_workspace_fs_scope(Some("relative/smoke-workspace"), &store)
+            .expect_err("relative workspace must fail closed with FS_SCOPE_DENIED");
+        assert!(
+            rel_err.contains("FS_SCOPE_DENIED"),
+            "unexpected error: {rel_err}"
+        );
     }
 }

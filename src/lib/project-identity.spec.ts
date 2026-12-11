@@ -96,6 +96,19 @@ describe("ensureProjectId", () => {
     warn.mockRestore()
   })
 
+  it("creates a new identity when Rust read_file returns File does not exist", async () => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.readFile.mockRejectedValue(new Error("File does not exist: '/P/.niko-buddy/project.json'"))
+    mocks.createDirectory.mockResolvedValue(undefined)
+    mocks.writeFile.mockResolvedValue(undefined)
+    vi.spyOn(crypto, "randomUUID").mockReturnValue("uuid-rust-enoent" as ReturnType<typeof crypto.randomUUID>)
+    await expect(ensureProjectId("/P")).resolves.toBe("uuid-rust-enoent")
+    expect(mocks.writeFile).toHaveBeenCalledWith(
+      "/P/.niko-buddy/project.json",
+      expect.stringContaining('"id": "uuid-rust-enoent"'),
+    )
+  })
+
   it("creates a new identity when the file contains a non-string id", async () => {
     mocks.isTauri.mockReturnValue(true)
     mocks.readFile.mockResolvedValue(JSON.stringify({ id: 42, createdAt: 1 }))

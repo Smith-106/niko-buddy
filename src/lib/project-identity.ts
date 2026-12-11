@@ -2,7 +2,7 @@ import { getStore } from "@/lib/web-store"
 import { createDirectory, pathIsDirectory, readFile, writeFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 
 const REGISTRY_KEY = "projectRegistry"
 
@@ -37,15 +37,9 @@ function identityPath(projectPath: string): string {
 }
 
 function isMissingIdentityError(err: unknown): boolean {
+  if (isFileNotFoundError(err)) return true
   const msg = toErrorMessage(err).toLowerCase()
-  return (
-    msg.includes("enoent") ||
-    msg.includes("not found") ||
-    msg.includes("no such file") ||
-    msg.includes("cannot find") ||
-    msg.includes("missing") ||
-    msg.includes("系统找不到")
-  )
+  return msg.includes("missing") || msg.includes("cannot find") || msg.includes("系统找不到")
 }
 
 export async function ensureProjectId(projectPath: string): Promise<string> {

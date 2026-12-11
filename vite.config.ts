@@ -27,12 +27,9 @@ const MILKDOWN_VENDOR_RE = /[\\/]node_modules[\\/](?:@milkdown|prosemirror-[^\\/
 const KATEX_VENDOR_RE = /[\\/]node_modules[\\/](?:katex|remark-math|rehype-katex)[\\/]/
 const GRAPHOLOGY_VENDOR_RE = /[\\/]node_modules[\\/](?:@react-sigma|sigma|graphology(?:-[^\\/]+)?)[\\/]/
 const XYFLOW_VENDOR_RE = /[\\/]node_modules[\\/](?:@xyflow)[\\/]/
-const MONACO_VENDOR_RE = /[\\/]node_modules[\\/](?:@monaco-editor|monaco-editor)[\\/]/
+const MONACO_VENDOR_RE = /[\\/]node_modules[\\/](?:@monaco-editor|monaco-editor|state-local)[\\/]/
 const ECHARTS_VENDOR_RE = /[\\/]node_modules[\\/](?:echarts|zrender)[\\/]/
 const CYTOSCAPE_VENDOR_RE = /[\\/]node_modules[\\/](?:cytoscape(?:-[^\\/]+)?)[\\/]/
-// 启动热路径轻量 novel 模块独立成块，防止被 Rolldown 合并进 1.7MB canon 块
-const NOVEL_STARTUP_RE =
-  /[\\/]src[\\/]lib[\\/]novel[\\/](?:startup[\\/]|novel-session-status(?:-[^\\/]+)?\.ts|novel-status-construction\.ts|anti-ai-telemetry-(?:sink|wiring)\.ts|book-analysis[\\/]task-persistence\.ts)/
 
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
@@ -73,15 +70,13 @@ export default defineConfig(async () => ({
     },
     rolldownOptions: {
       output: {
-        // 使用 Rolldown 原生 codeSplitting + includeDependenciesRecursively: false，
-        // 避免 manualChunks 的递归归并把 react 误吸入 @react-sigma 所属的 graphology-vendor，
-        // 同时将启动期轻量 novel 模块独立于 1.7MB canon 主块之外。
+        // 使用 Rolldown 原生 codeSplitting + priority 优先级：
+        // 高优先级 react-vendor (100) / ui-core-vendor (90) 防止底层库被吸入业务/重型 vendor，
+        // 同时保持默认依赖归并避免跨 chunk 循环初始化（如 monaco-vendor <-> canon 导致 TDZ 崩溃）。
         codeSplitting: {
-          includeDependenciesRecursively: false,
           groups: [
             { name: "react-vendor", test: REACT_VENDOR_RE, priority: 100 },
             { name: "ui-core-vendor", test: UI_CORE_VENDOR_RE, priority: 90 },
-            { name: "novel-startup", test: NOVEL_STARTUP_RE, priority: 80 },
             { name: "milkdown-vendor", test: MILKDOWN_VENDOR_RE, priority: 50 },
             { name: "katex-vendor", test: KATEX_VENDOR_RE, priority: 50 },
             { name: "graphology-vendor", test: GRAPHOLOGY_VENDOR_RE, priority: 50 },
