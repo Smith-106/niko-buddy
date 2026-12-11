@@ -7,12 +7,16 @@
  * 100% 保持既有 `data-testid` 与统计口径契约，零写回。
  */
 
+import { useMemo, useState } from "react"
 import type { TFunction } from "i18next"
-import { BookOpenCheck, Compass, GitBranch, Lightbulb, Users } from "lucide-react"
+import { ArrowUpRight, BookOpenCheck, Compass, GitBranch, GitFork, LayoutList, Lightbulb, Route, Users } from "lucide-react"
 import { NOVEL_RELATION_LABELS } from "@/lib/novel"
 import type { CanonFact } from "@/lib/novel/canon"
 import type { CharacterState } from "@/lib/novel/character"
 import type { Foreshadowing } from "@/lib/novel/memory"
+import { buildForeshadowingChainModel } from "./foreshadowing-visual-model"
+import { ForeshadowingTimelineChain } from "./foreshadowing-timeline-chain"
+import { ForeshadowingPlotTree } from "./foreshadowing-plot-tree"
 
 /**
  * 人物状态展示行（与 character-state.ts characterStatesToContextText 同行格式）。
@@ -150,55 +154,227 @@ export interface StatusDashboardDetailCardsProps {
   readonly canonJoin: { readonly ruleCount: number; readonly timelineCount: number }
   readonly tauriHost: boolean
   readonly emptyText: string
+  readonly foreshadowingItems?: readonly Foreshadowing[]
+  readonly anchor?: number | null
+  readonly knownEntities?: readonly string[]
+  readonly onOpenForeshadowingStudio?: () => void
   readonly t: TFunction
+}
+
+type DashboardForeshadowingMode = "tree" | "timeline" | "list"
+
+function DashboardForeshadowingHeader({
+  foreshadowingView,
+  mode,
+  onModeChange,
+  onOpenForeshadowingStudio,
+  t,
+}: {
+  readonly foreshadowingView: StatusDashboardDetailCardsProps["foreshadowingView"]
+  readonly mode: DashboardForeshadowingMode
+  readonly onModeChange: (next: DashboardForeshadowingMode) => void
+  readonly onOpenForeshadowingStudio?: () => void
+  readonly t: TFunction
+}) {
+  return (
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2.5">
+      <div className="min-w-0">
+        <h2 id="dashboard-foreshadowing" className="text-sm font-semibold text-foreground">
+          {t("novel.statusDashboard.dims.foreshadowing")}
+        </h2>
+        {foreshadowingView && foreshadowingView.total > 0 ? (
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
+            <span className="font-medium text-foreground">
+              {t("visualStudio.statusDashboard.foreshadowingCounts", {
+                planted: foreshadowingView.statusCounts["planted"] ?? 0,
+                advanced: foreshadowingView.statusCounts["advanced"] ?? 0,
+                resolved: foreshadowingView.statusCounts["resolved"] ?? 0,
+              })}
+            </span>
+            <span className="text-muted-foreground">
+              {t("visualStudio.statusDashboard.debtSummary", {
+                score: foreshadowingView.debt.debtScore,
+                critical: foreshadowingView.debt.criticalCount,
+                warning: foreshadowingView.debt.warningCount,
+                unresolved: foreshadowingView.debt.totalUnresolved,
+              })}
+            </span>
+          </div>
+        ) : null}
+      </div>
+
+      {foreshadowingView && foreshadowingView.total > 0 ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label={t("visualStudio.foreshadowingStudio.viewSwitchAria")}
+            className="flex items-center gap-1 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[11px]"
+          >
+            <button
+              type="button"
+              aria-pressed={mode === "tree"}
+              data-testid="dashboard-foreshadowing-tab-tree"
+              onClick={() => onModeChange("tree")}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 transition-colors ${
+                mode === "tree" ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <GitFork className="h-3 w-3" aria-hidden="true" />
+              <span>{t("visualStudio.foreshadowingStudio.tabTree")}</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={mode === "timeline"}
+              data-testid="dashboard-foreshadowing-tab-timeline"
+              onClick={() => onModeChange("timeline")}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 transition-colors ${
+                mode === "timeline" ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Route className="h-3 w-3" aria-hidden="true" />
+              <span>{t("visualStudio.foreshadowingStudio.tabTimeline")}</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={mode === "list"}
+              data-testid="dashboard-foreshadowing-tab-list"
+              onClick={() => onModeChange("list")}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 transition-colors ${
+                mode === "list" ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <LayoutList className="h-3 w-3" aria-hidden="true" />
+              <span>{t("visualStudio.foreshadowingStudio.tabList")}</span>
+            </button>
+          </div>
+
+          {onOpenForeshadowingStudio ? (
+            <button
+              type="button"
+              data-testid="dashboard-open-foreshadowing-studio"
+              onClick={onOpenForeshadowingStudio}
+              className="inline-flex items-center gap-1 rounded-full border border-primary/45 bg-primary/10 px-2.5 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15"
+            >
+              <span>{t("visualStudio.foreshadowingStudio.openStudioBtn")}</span>
+              <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
 }
 
 function StatusDashboardForeshadowingCard({
   foreshadowingView,
+  foreshadowingItems,
+  anchor = null,
+  knownEntities = [],
+  onOpenForeshadowingStudio,
   emptyText,
   t,
-}: Pick<StatusDashboardDetailCardsProps, "foreshadowingView" | "emptyText" | "t">) {
+}: Pick<
+  StatusDashboardDetailCardsProps,
+  "foreshadowingView" | "foreshadowingItems" | "anchor" | "knownEntities" | "onOpenForeshadowingStudio" | "emptyText" | "t"
+>) {
+  const [mode, setMode] = useState<DashboardForeshadowingMode>("tree")
+  const [windowId, setWindowId] = useState("all")
+  const itemsForModel = useMemo(
+    () => foreshadowingItems ?? foreshadowingView?.visible ?? [],
+    [foreshadowingItems, foreshadowingView?.visible],
+  )
+  const stopWordsRaw = t("visualStudio.foreshadowingStudio.themeStopWords")
+  const themeStopWords = useMemo(
+    () => stopWordsRaw.split(/[,\s]+/).map((s) => s.trim()).filter((s) => s.length > 0),
+    [stopWordsRaw],
+  )
+  const chainModel = useMemo(
+    () =>
+      buildForeshadowingChainModel({
+        items: itemsForModel,
+        anchor,
+        knownEntities,
+        themeStopWords,
+        windowId,
+        sortBy: "urgency",
+      }),
+    [anchor, itemsForModel, knownEntities, themeStopWords, windowId],
+  )
+
   return (
     <section aria-labelledby="dashboard-foreshadowing" className="editorial-paper-sheet p-4">
-      <h2 id="dashboard-foreshadowing" className="mb-2.5 text-sm font-semibold text-foreground">
-        {t("novel.statusDashboard.dims.foreshadowing")}
-      </h2>
+      <DashboardForeshadowingHeader
+        foreshadowingView={foreshadowingView}
+        mode={mode}
+        onModeChange={setMode}
+        onOpenForeshadowingStudio={onOpenForeshadowingStudio}
+        t={t}
+      />
+
       {foreshadowingView && foreshadowingView.total > 0 ? (
-        <div data-testid="dashboard-card-foreshadowing" className="space-y-2 text-sm">
-          <p className="text-xs font-medium text-foreground">
+        <div data-testid="dashboard-card-foreshadowing" className="space-y-3 text-sm">
+          <span className="sr-only">
             {t("visualStudio.statusDashboard.foreshadowingCounts", {
               planted: foreshadowingView.statusCounts["planted"] ?? 0,
               advanced: foreshadowingView.statusCounts["advanced"] ?? 0,
               resolved: foreshadowingView.statusCounts["resolved"] ?? 0,
             })}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {t("visualStudio.statusDashboard.debtSummary", {
-              score: foreshadowingView.debt.debtScore,
-              critical: foreshadowingView.debt.criticalCount,
-              warning: foreshadowingView.debt.warningCount,
-              unresolved: foreshadowingView.debt.totalUnresolved,
-            })}
-          </p>
-          <ul className="flex flex-wrap gap-1.5 text-xs">
-            {foreshadowingView.visible.map((item) => (
-              <li
-                key={item.id}
-                className="rounded-md border border-border/70 bg-background/70 px-2 py-1 text-foreground"
-              >
-                {t("visualStudio.statusDashboard.foreshadowingItem", {
-                  name: item.name,
-                  chapter: item.plantedChapter,
-                })}
-              </li>
-            ))}
-          </ul>
+          </span>
+          {mode === "tree" ? (
+            <ForeshadowingPlotTree
+              rows={chainModel.rows}
+              maxChapter={chainModel.maxChapter}
+              totalOpen={chainModel.counts.open}
+              totalResolved={chainModel.counts.resolved}
+              totalCritical={chainModel.counts.critical}
+              defaultDisplayMode="outline"
+              showInlineDetail
+            />
+          ) : mode === "timeline" ? (
+            <ForeshadowingTimelineChain
+              rows={chainModel.rows}
+              viewStartChapter={chainModel.viewStartChapter}
+              viewEndChapter={chainModel.viewEndChapter}
+              watermark={chainModel.watermark}
+              presets={chainModel.presets}
+              activeWindowId={windowId}
+              onWindowChange={setWindowId}
+              initialVisibleCount={14}
+              showInlineDetail
+            />
+          ) : (
+            <ul className="flex flex-wrap gap-1.5 text-xs">
+              {foreshadowingView.visible.map((item) => (
+                <li
+                  key={item.id}
+                  className="rounded-md border border-border/70 bg-background/70 px-2 py-1 text-foreground"
+                >
+                  {t("visualStudio.statusDashboard.foreshadowingItem", {
+                    name: item.name,
+                    chapter: item.plantedChapter,
+                  })}
+                </li>
+              ))}
+            </ul>
+          )}
           {foreshadowingView.hiddenCount > 0 && (
-            <p data-testid="foreshadowing-truncated" className="text-xs text-muted-foreground">
-              {t("novel.statusDashboard.foreshadowingMore", {
-                count: foreshadowingView.hiddenCount,
-              })}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2">
+              <p data-testid="foreshadowing-truncated" className="text-xs text-muted-foreground">
+                {t("novel.statusDashboard.foreshadowingMore", {
+                  count: foreshadowingView.hiddenCount,
+                })}
+              </p>
+              {onOpenForeshadowingStudio ? (
+                <button
+                  type="button"
+                  onClick={onOpenForeshadowingStudio}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                >
+                  <span>{t("visualStudio.foreshadowingStudio.openStudioBtn")}</span>
+                  <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
           )}
         </div>
       ) : (
@@ -268,6 +444,10 @@ export function StatusDashboardDetailCards({
   canonJoin,
   tauriHost,
   emptyText,
+  foreshadowingItems,
+  anchor,
+  knownEntities,
+  onOpenForeshadowingStudio,
   t,
 }: StatusDashboardDetailCardsProps) {
   return (
@@ -336,7 +516,6 @@ export function StatusDashboardDetailCards({
       />
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
       <section aria-labelledby="dashboard-characters" className="editorial-paper-sheet p-4">
         <h2 id="dashboard-characters" className="mb-2.5 text-sm font-semibold text-foreground">
           {t("novel.statusDashboard.dims.characters")}
@@ -377,10 +556,13 @@ export function StatusDashboardDetailCards({
 
       <StatusDashboardForeshadowingCard
         foreshadowingView={foreshadowingView}
+        foreshadowingItems={foreshadowingItems}
+        anchor={anchor}
+        knownEntities={knownEntities}
+        onOpenForeshadowingStudio={onOpenForeshadowingStudio}
         emptyText={emptyText}
         t={t}
       />
-      </div>
     </div>
   )
 }

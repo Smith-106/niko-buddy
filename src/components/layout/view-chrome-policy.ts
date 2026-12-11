@@ -47,6 +47,7 @@ export const VIEW_CHROME_POLICY: Record<AppActiveView, ViewChromePolicy> = {
   followUpCenter: { sidebarMode: "collapsed", chromeProfile: "studio" },
   antiAiRules: { sidebarMode: "collapsed", chromeProfile: "utility" },
   statusDashboard: { sidebarMode: "collapsed", chromeProfile: "studio" },
+  foreshadowingMap: { sidebarMode: "collapsed", chromeProfile: "studio" },
   canonEditor: { sidebarMode: "collapsed", chromeProfile: "studio" },
   worldLibrary: { sidebarMode: "collapsed", chromeProfile: "studio" },
   knowledgeLibrary: { sidebarMode: "collapsed", chromeProfile: "studio" },

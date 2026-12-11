@@ -185,6 +185,11 @@ const MainControlView = lazy(async () => {
   return { default: mod.MainControlView }
 })
 
+const ForeshadowingStudioView = lazy(async () => {
+  const mod = await import("@/components/novel/foreshadowing-studio-view")
+  return { default: mod.ForeshadowingStudioView }
+})
+
 function LoadingView() {
   const { t } = useTranslation()
   return (
@@ -267,11 +272,10 @@ export function ContentArea() {
         )
         break
       case "statusDashboard":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <StatusDashboardView />
-          </Suspense>
-        )
+        content = <Suspense fallback={<LoadingView />}><StatusDashboardView /></Suspense>
+        break
+      case "foreshadowingMap":
+        content = <Suspense fallback={<LoadingView />}><ForeshadowingStudioView /></Suspense>
         break
       case "reviewCenter":
         content = (

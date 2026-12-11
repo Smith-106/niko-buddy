@@ -95,6 +95,10 @@ vi.mock("@/components/novel/status-dashboard-view", () => ({
   StatusDashboardView: () => <div>mock-status-dashboard</div>,
 }))
 
+vi.mock("@/components/novel/foreshadowing-studio-view", () => ({
+  ForeshadowingStudioView: () => <div>mock-foreshadowing-studio</div>,
+}))
+
 vi.mock("@/components/novel/backup-export-view", () => ({
   BackupExportView: () => <div>mock-backup-export</div>,
 }))
@@ -375,6 +379,7 @@ describe("ContentArea — W3 剩余视图全路由", () => {
     ["writingSkillLibrary", "mock-skill-library"],
     ["skillFavorites", "mock-skill-library"],
     ["statusDashboard", "mock-status-dashboard"],
+    ["foreshadowingMap", "mock-foreshadowing-studio"],
     ["backupExport", "mock-backup-export"],
     ["diagnosticsCenter", "mock-diagnostics"],
     ["canonEditor", "mock-canon-editor"],

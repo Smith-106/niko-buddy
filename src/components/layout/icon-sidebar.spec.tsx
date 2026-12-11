@@ -368,7 +368,7 @@ describe("IconSidebar", () => {
       expect(html.indexOf(groupKeys[i - 1])).toBeLessThan(html.indexOf(groupKeys[i]))
     }
     // 分层收纳：primary 首刷即见，secondary 需展开 More 后可达（bookshelf 已降级 secondary）。
-    const primaryViews = ["workbench", "wiki", "director", "storySimulation", "sources", "graph", "statusDashboard", "soul", "bookAnalysis", "canonEditor", "reviewCenter", "followUpCenter", "mainControl", "creativeHub", "backupExport"]
+    const primaryViews = ["workbench", "wiki", "director", "storySimulation", "sources", "graph", "statusDashboard", "foreshadowingMap", "soul", "bookAnalysis", "canonEditor", "reviewCenter", "followUpCenter", "mainControl", "creativeHub", "backupExport"]
     for (const v of primaryViews) {
       expect(document.querySelector(`[data-view="${v}"]`), v).toBeTruthy()
     }
@@ -383,7 +383,7 @@ describe("IconSidebar", () => {
       const moreBtn = document.querySelector(`[data-testid="nav-more-${g}"]`) as HTMLButtonElement | null
       if (moreBtn) fireEvent.click(moreBtn)
     }
-    const views = ["workbench", "wiki", "director", "sources", "graph", "statusDashboard", "worldLibrary", "knowledgeLibrary", "lint", "soul", "skillLibrary", "storySimulation", "bookAnalysis", "canonEditor", "backupExport", "diagnosticsCenter", "reviewCenter", "dataManager", "followUpCenter", "mainControl", "creativeHub", "bookshelf", "genreLibrary", "storyModeLibrary", "titleStudio", "antigravityAcp", "styleEngine", "antiAiRules", "workflowEditor", "modelRoutes", "mcpManager", "exportCenter", "help"]
+    const views = ["workbench", "wiki", "director", "sources", "graph", "statusDashboard", "foreshadowingMap", "worldLibrary", "knowledgeLibrary", "lint", "soul", "skillLibrary", "storySimulation", "bookAnalysis", "canonEditor", "backupExport", "diagnosticsCenter", "reviewCenter", "dataManager", "followUpCenter", "mainControl", "creativeHub", "bookshelf", "genreLibrary", "storyModeLibrary", "titleStudio", "antigravityAcp", "styleEngine", "antiAiRules", "workflowEditor", "modelRoutes", "mcpManager", "exportCenter", "help"]
     for (const v of views) {
       expect(document.querySelector(`[data-view="${v}"]`), v).toBeTruthy()
     }
@@ -406,7 +406,7 @@ describe("IconSidebar", () => {
     expect(document.querySelector('[data-view="liveExecution"]')).toBeNull()
     expect(document.querySelector('[data-nav-group="maint"] button[aria-expanded]')?.textContent).toContain("8")
     expect(document.querySelector('[data-nav-group="si"] button[aria-expanded]')?.textContent).toContain("7")
-    expect(document.querySelector('[data-nav-group="shen"] button[aria-expanded]')?.textContent).toContain("7")
+    expect(document.querySelector('[data-nav-group="shen"] button[aria-expanded]')?.textContent).toContain("8")
   })
 
   it("首刷构思组默认收起：点开展开再收起（含 localStorage 持久化）", () => {

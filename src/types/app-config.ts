@@ -442,3 +442,4 @@ export type AppActiveView =
   | "help"
   | "exportCenter"
   | "statusDashboard"
+  | "foreshadowingMap"

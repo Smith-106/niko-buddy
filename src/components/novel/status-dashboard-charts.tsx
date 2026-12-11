@@ -10,16 +10,15 @@
 
 import { lazy, Suspense, useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { BarChart3, GitCommitHorizontal } from "lucide-react"
+import { ArrowUpRight, BarChart3, GitCommitHorizontal } from "lucide-react"
 import { NOVEL_RELATION_LABELS } from "@/lib/novel/kernel"
 import type { Foreshadowing, ForeshadowingStatus } from "@/lib/novel/memory"
 import { canRenderCanvasCharts, useVisualThemePalette, type VisualThemePalette } from "@/lib/visual-theme-palette"
+import { buildForeshadowingChainModel } from "./foreshadowing-visual-model"
+import { ForeshadowingTimelineChain } from "./foreshadowing-timeline-chain"
 
 const LazyStatusEntityRelationBarCanvas = lazy(() =>
   import("./status-dashboard-echarts").then((m) => ({ default: m.StatusEntityRelationBarCanvas })),
-)
-const LazyStatusForeshadowingSwimlaneCanvas = lazy(() =>
-  import("./status-dashboard-echarts").then((m) => ({ default: m.StatusForeshadowingSwimlaneCanvas })),
 )
 
 export interface DashboardBarItem {
@@ -172,47 +171,6 @@ function FallbackBars({ items }: { readonly items: readonly DashboardBarItem[] }
   )
 }
 
-function FallbackSwimlane({
-  items,
-  minChapter,
-  maxChapter,
-}: {
-  readonly items: readonly ForeshadowingSwimlaneItem[]
-  readonly minChapter: number
-  readonly maxChapter: number
-}) {
-  const range = Math.max(1, maxChapter - minChapter + 1)
-  return (
-    <div data-testid="status-dashboard-swimlane-fallback" className="space-y-2 py-1">
-      {items.map((item) => {
-        const leftPct = Math.round(((item.plantedChapter - minChapter) / range) * 100)
-        const widthPct = Math.max(10, Math.round(((item.endChapter - item.plantedChapter + 1) / range) * 100))
-        const toneCls = item.resolved
-          ? "bg-success/80"
-          : item.overdue
-            ? "bg-destructive/80"
-            : item.status === "advanced"
-              ? "bg-primary/80"
-              : "bg-warning/80"
-        return (
-          <div key={item.id} className="flex items-center gap-2 text-xs">
-            <span className="w-24 shrink-0 truncate text-foreground">{item.name}</span>
-            <div className="relative h-3 flex-1 overflow-hidden rounded-full bg-muted/50">
-              <div
-                className={`absolute top-0 bottom-0 rounded-full ${toneCls}`}
-                style={{ left: `${leftPct}%`, width: `${Math.min(100 - leftPct, widthPct)}%` }}
-              />
-            </div>
-            <span className="w-20 shrink-0 text-right tabular-nums text-[11px] text-muted-foreground">
-              {item.resolved ? `Ch.${item.plantedChapter}→${item.endChapter}` : `Ch.${item.plantedChapter}+${item.span}`}
-            </span>
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-
 function EntityRelationChartCard({
   leftMode,
   onModeChange,
@@ -281,21 +239,38 @@ function EntityRelationChartCard({
 function ForeshadowingSwimlaneCard({
   swimlaneFilter,
   onFilterChange,
-  items,
-  minChapter,
-  maxChapter,
-  canUseECharts,
-  palette,
+  foreshadowingItems,
+  anchor,
+  knownEntities,
+  onOpenForeshadowingStudio,
 }: {
   readonly swimlaneFilter: "all" | "open" | "resolved"
   readonly onFilterChange: (filter: "all" | "open" | "resolved") => void
-  readonly items: readonly ForeshadowingSwimlaneItem[]
-  readonly minChapter: number
-  readonly maxChapter: number
-  readonly canUseECharts: boolean
-  readonly palette: VisualThemePalette
+  readonly foreshadowingItems: readonly Foreshadowing[]
+  readonly anchor: number | null
+  readonly knownEntities: readonly string[]
+  readonly onOpenForeshadowingStudio?: () => void
 }) {
   const { t } = useTranslation()
+  const [windowId, setWindowId] = useState("all")
+  const stopWordsRaw = t("visualStudio.foreshadowingStudio.themeStopWords")
+  const themeStopWords = useMemo(
+    () => stopWordsRaw.split(/[,\s]+/).map((s) => s.trim()).filter((s) => s.length > 0),
+    [stopWordsRaw],
+  )
+  const chainModel = useMemo(
+    () =>
+      buildForeshadowingChainModel({
+        items: foreshadowingItems,
+        anchor,
+        knownEntities,
+        themeStopWords,
+        statusFilter: swimlaneFilter,
+        windowId,
+        sortBy: "urgency",
+      }),
+    [anchor, foreshadowingItems, knownEntities, swimlaneFilter, themeStopWords, windowId],
+  )
   return (
     <div className="editorial-paper-sheet flex flex-col gap-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2.5">
@@ -305,44 +280,56 @@ function ForeshadowingSwimlaneCard({
             {t("novel.statusDashboard.visual.swimlaneTitle")}
           </h2>
         </div>
-        <div role="group" aria-label={t("visualStudio.statusDashboard.foreshadowFilterAria")} className="flex items-center gap-1 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[11px]">
-          {(
-            [
-              ["all", t("novel.statusDashboard.visual.filterAll")],
-              ["open", t("novel.statusDashboard.visual.filterOpen")],
-              ["resolved", t("novel.statusDashboard.visual.filterResolved")],
-            ] as const
-          ).map(([id, label]) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div role="group" aria-label={t("visualStudio.statusDashboard.foreshadowFilterAria")} className="flex items-center gap-1 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[11px]">
+            {(
+              [
+                ["all", t("novel.statusDashboard.visual.filterAll")],
+                ["open", t("novel.statusDashboard.visual.filterOpen")],
+                ["resolved", t("novel.statusDashboard.visual.filterResolved")],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={swimlaneFilter === id}
+                data-testid={`status-swimlane-filter-${id}`}
+                onClick={() => onFilterChange(id)}
+                className={`rounded-full px-2.5 py-0.5 transition-colors ${swimlaneFilter === id ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {onOpenForeshadowingStudio ? (
             <button
-              key={id}
               type="button"
-              aria-pressed={swimlaneFilter === id}
-              data-testid={`status-swimlane-filter-${id}`}
-              onClick={() => onFilterChange(id)}
-              className={`rounded-full px-2.5 py-0.5 transition-colors ${swimlaneFilter === id ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
+              onClick={onOpenForeshadowingStudio}
+              className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/8 px-2.5 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15"
             >
-              {label}
+              <span>{t("visualStudio.foreshadowingStudio.openStudioShort")}</span>
+              <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
             </button>
-          ))}
+          ) : null}
         </div>
       </div>
-      {items.length === 0 ? (
+      {foreshadowingItems.length === 0 ? (
         <p className="py-8 text-center text-xs text-muted-foreground">
           {t("novel.statusDashboard.visual.swimlaneEmpty")}
         </p>
-      ) : canUseECharts ? (
-        <Suspense
-          fallback={<FallbackSwimlane items={items} minChapter={minChapter} maxChapter={maxChapter} />}
-        >
-          <LazyStatusForeshadowingSwimlaneCanvas
-            items={items}
-            minChapter={minChapter}
-            maxChapter={maxChapter}
-            palette={palette}
-          />
-        </Suspense>
       ) : (
-        <FallbackSwimlane items={items} minChapter={minChapter} maxChapter={maxChapter} />
+        <ForeshadowingTimelineChain
+          rows={chainModel.rows}
+          viewStartChapter={chainModel.viewStartChapter}
+          viewEndChapter={chainModel.viewEndChapter}
+          watermark={chainModel.watermark}
+          presets={chainModel.presets}
+          activeWindowId={windowId}
+          onWindowChange={setWindowId}
+          initialVisibleCount={8}
+          compact
+          showInlineDetail
+        />
       )}
     </div>
   )
@@ -353,11 +340,15 @@ export function StatusDashboardVisualCharts({
   edgeGroups,
   foreshadowingItems,
   anchor,
+  knownEntities = [],
+  onOpenForeshadowingStudio,
 }: {
   readonly fullCounts: Readonly<Record<string, number>>
   readonly edgeGroups: Readonly<Record<string, number>>
   readonly foreshadowingItems: readonly Foreshadowing[]
   readonly anchor: number | null
+  readonly knownEntities?: readonly string[]
+  readonly onOpenForeshadowingStudio?: () => void
 }) {
   const { t } = useTranslation()
   const palette = useVisualThemePalette()
@@ -424,11 +415,10 @@ export function StatusDashboardVisualCharts({
       <ForeshadowingSwimlaneCard
         swimlaneFilter={swimlaneFilter}
         onFilterChange={setSwimlaneFilter}
-        items={series.swimlaneItems}
-        minChapter={series.minChapter}
-        maxChapter={series.maxChapter}
-        canUseECharts={canUseECharts}
-        palette={palette}
+        foreshadowingItems={foreshadowingItems}
+        anchor={anchor}
+        knownEntities={knownEntities}
+        onOpenForeshadowingStudio={onOpenForeshadowingStudio}
       />
     </section>
   )

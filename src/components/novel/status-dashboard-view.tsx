@@ -239,6 +239,7 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const dataVersion = useWikiStore((s) => s.dataVersion)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
 
   const loaders = useMemo<StatusDashboardLoaders>(
     () => ({ ...defaultLoaders, ...(props.loaders ?? {}) }),
@@ -322,6 +323,19 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
     () => buildDashboardDerivedMetrics(data, anchor),
     [data, anchor],
   )
+  const knownEntities = useMemo(() => {
+    if (!data) return []
+    return Array.from(
+      new Set(
+        data.nodes
+          .filter((n) => n.type === "character" || n.type === "organization")
+          .map((n) => n.label.trim())
+          .filter((n) => n.length >= 2),
+      ),
+    )
+  }, [data])
+  const openForeshadowingStudio =
+    typeof setActiveView === "function" ? () => setActiveView("foreshadowingMap") : undefined
 
   if (!project) {
     return (
@@ -394,6 +408,8 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
             edgeGroups={edgeGroups}
             foreshadowingItems={data.foreshadowing.items}
             anchor={anchor}
+            knownEntities={knownEntities}
+            onOpenForeshadowingStudio={openForeshadowingStudio}
           />
         </>
       ) : null}
@@ -404,6 +420,10 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
         edgeCount={data?.edges.length ?? 0}
         characterRows={characterRows}
         foreshadowingView={foreshadowingView}
+        foreshadowingItems={data?.foreshadowing.items}
+        anchor={anchor}
+        knownEntities={knownEntities}
+        onOpenForeshadowingStudio={openForeshadowingStudio}
         canonFacts={data?.canonFacts ?? []}
         canonCapped={Boolean(data?.canonCapped)}
         canonCap={CANON_TOTAL_CAP}
