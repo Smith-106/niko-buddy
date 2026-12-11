@@ -126,4 +126,13 @@ describe("WorkbenchView 工作台总览", () => {
     fireEvent.click(knowledgeCard)
     expect(setActiveView).toHaveBeenCalledWith("knowledgeLibrary")
   })
+
+  it("REV2-033：MODULE_CARDS 注册 foreshadowingMap 卡片并点击切至伏笔脉络视图", () => {
+    render(<WorkbenchView />)
+    const card = document.querySelector('[data-workbench-card="foreshadowingMap"]') as HTMLButtonElement | null
+    expect(card).toBeTruthy()
+    expect(card?.disabled).toBe(false)
+    fireEvent.click(card!)
+    expect(setActiveView).toHaveBeenCalledWith("foreshadowingMap")
+  })
 })

@@ -12,12 +12,15 @@ import { useTranslation } from "react-i18next"
 import { ArrowUpRight, BookOpen, Link2, Users, X } from "lucide-react"
 import { ContextPackReplayPanel } from "@/components/novel/context-pack-replay-panel"
 import { BacklinksPanel } from "@/components/editor/backlinks-panel"
+import { useStudioTabs } from "@/components/ui/studio-tabs"
 import { loadSettingProjection, type SettingProjection } from "@/lib/novel/control-plane"
 import { useChatStore } from "@/stores/chat-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 type PeekTab = "context" | "characters" | "links"
+
+const PEEK_TAB_IDS: readonly PeekTab[] = ["context", "characters", "links"]
 
 export interface FocusContextPeekDrawerProps {
   open: boolean
@@ -182,6 +185,11 @@ export function FocusContextPeekDrawer({
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const selectedFile = useWikiStore((s) => s?.selectedFile ?? null)
   const setSelectedFile = useWikiStore((s) => s?.setSelectedFile)
+  const peekTabs = useStudioTabs({
+    ids: PEEK_TAB_IDS,
+    activeId: activeTab,
+    onSelect: setActiveTab,
+  })
 
   useEffect(() => {
     if (!open) return
@@ -215,13 +223,13 @@ export function FocusContextPeekDrawer({
       className="absolute inset-y-0 right-0 z-30 flex w-full max-w-[23rem] flex-col border-l border-border/80 bg-card text-foreground elevation-3"
     >
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3.5 py-2.5">
-        <div className="flex items-center gap-1 rounded-lg bg-muted/50 p-0.5" role="tablist">
+        <div
+          {...peekTabs.getTabListProps(t("layout.focusMode.contextPeekTitle"))}
+          className="flex items-center gap-1 rounded-lg bg-muted/50 p-0.5"
+        >
           <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "context"}
+            {...peekTabs.getTabProps("context")}
             data-testid="focus-peek-tab-context"
-            onClick={() => setActiveTab("context")}
             className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
               activeTab === "context"
                 ? "bg-card font-semibold text-foreground shadow-xs"
@@ -232,11 +240,8 @@ export function FocusContextPeekDrawer({
             {t("layout.focusMode.tabContextPack")}
           </button>
           <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "characters"}
+            {...peekTabs.getTabProps("characters")}
             data-testid="focus-peek-tab-characters"
-            onClick={() => setActiveTab("characters")}
             className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
               activeTab === "characters"
                 ? "bg-card font-semibold text-foreground shadow-xs"
@@ -247,11 +252,8 @@ export function FocusContextPeekDrawer({
             {t("layout.focusMode.tabCharacters")}
           </button>
           <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "links"}
+            {...peekTabs.getTabProps("links")}
             data-testid="focus-peek-tab-links"
-            onClick={() => setActiveTab("links")}
             className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
               activeTab === "links"
                 ? "bg-card font-semibold text-foreground shadow-xs"
@@ -272,7 +274,10 @@ export function FocusContextPeekDrawer({
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </header>
-      <div className="subtle-scroll min-h-0 flex-1 overflow-y-auto p-3.5">
+      <div
+        {...peekTabs.getTabPanelProps(activeTab)}
+        className="subtle-scroll min-h-0 flex-1 overflow-y-auto p-3.5"
+      >
         {activeTab === "context" ? (
           <ContextPackReplayPanel pack={lastContextPack} />
         ) : activeTab === "characters" ? (

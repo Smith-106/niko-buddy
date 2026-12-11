@@ -230,4 +230,79 @@ describe("review store — NovelReviewEntry", () => {
     expect(state.items.map((item) => item.title)).toEqual(["待处理项"])
     expect(state.novelReviewEntries.map((entry) => entry.id)).toEqual(["open-entry"])
   })
+
+  it("REV2-036: resolveAllPending 单次原子更新解决全部非矛盾项与章节审查条目，并保留矛盾项", () => {
+    useReviewStore.getState().setItems([
+      {
+        id: "r-contra",
+        type: "contradiction",
+        title: "设定冲突",
+        description: "需人工判断",
+        options: [{ label: "修复", action: "fix" }],
+        resolved: false,
+        createdAt: 1,
+      },
+      {
+        id: "r-dup",
+        type: "duplicate",
+        title: "重复条目",
+        description: "可自动合并",
+        options: [{ label: "合并", action: "merge" }],
+        resolved: false,
+        createdAt: 2,
+      },
+      {
+        id: "r-noopt",
+        type: "suggestion",
+        title: "无选项建议",
+        description: "走默认 accept",
+        options: [],
+        resolved: false,
+        createdAt: 3,
+      },
+      {
+        id: "r-done",
+        type: "confirm",
+        title: "已解决项",
+        description: "保持原动作",
+        options: [{ label: "确认", action: "confirm" }],
+        resolved: true,
+        resolvedAction: "keep",
+        createdAt: 4,
+      },
+    ])
+    useReviewStore.getState().addNovelReviewEntry(makeEntry({ id: "e-1", resolved: false }))
+    useReviewStore.getState().addNovelReviewEntry(makeEntry({ id: "e-2", resolved: false }))
+    useReviewStore.getState().addNovelReviewEntry(makeEntry({ id: "e-done", resolved: true }))
+
+    let notifications = 0
+    const unsub = useReviewStore.subscribe(() => {
+      notifications += 1
+    })
+    try {
+      useReviewStore.getState().resolveAllPending()
+    } finally {
+      unsub()
+    }
+
+    expect(notifications).toBe(1)
+    const state = useReviewStore.getState()
+    expect(state.items.find((i) => i.id === "r-contra")?.resolved).toBe(false)
+    expect(state.items.find((i) => i.id === "r-dup")).toMatchObject({ resolved: true, resolvedAction: "merge" })
+    expect(state.items.find((i) => i.id === "r-noopt")).toMatchObject({ resolved: true, resolvedAction: "accept" })
+    expect(state.items.find((i) => i.id === "r-done")).toMatchObject({ resolved: true, resolvedAction: "keep" })
+    expect(state.novelReviewEntries.every((e) => e.resolved)).toBe(true)
+
+    // 再次调用（仅剩未解决矛盾项 + 已解决项）：零多余通知
+    let secondNotifications = 0
+    const unsub2 = useReviewStore.subscribe(() => {
+      secondNotifications += 1
+    })
+    try {
+      useReviewStore.getState().resolveAllPending()
+    } finally {
+      unsub2()
+    }
+    expect(secondNotifications).toBe(0)
+  })
 })

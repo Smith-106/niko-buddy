@@ -1,13 +1,19 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
+import { lazy, Suspense } from "react"
 import { useTranslation } from "react-i18next"
-import { MonacoDiffEditor } from "@/components/novel/monaco-diff-editor"
 import { ProseDiffViewer } from "@/components/ui/prose-diff-viewer"
 import type { ReviewRewriteEdit } from "@/lib/review-rewrite-plan"
 import type { NovelReviewResult } from "@/lib/novel/review"
 import { cn } from "@/lib/utils"
 import type { FindingCompareMode } from "./use-finding-rewrite-controller"
+
+const LazyMonacoDiffEditor = lazy(() =>
+  import("@/components/novel/monaco-diff-editor").then((m) => ({
+    default: m.MonacoDiffEditor,
+  })),
+)
 
 export interface FindingCompareBodyProps {
   loading: boolean
@@ -89,12 +95,23 @@ export function FindingCompareBody({
               className="max-h-[480px]"
             />
           ) : (
-            <MonacoDiffEditor
-              original={originalText}
-              modified={modifiedText}
-              height={480}
-              onModifiedChange={onModifiedChange}
-            />
+            <Suspense
+              fallback={
+                <div
+                  data-testid="finding-diff-monaco-loading"
+                  className="flex h-[480px] items-center justify-center rounded-md border border-border/70 bg-muted/20 text-sm text-muted-foreground"
+                >
+                  {t("common.loading")}
+                </div>
+              }
+            >
+              <LazyMonacoDiffEditor
+                original={originalText}
+                modified={modifiedText}
+                height={480}
+                onModifiedChange={onModifiedChange}
+              />
+            </Suspense>
           )}
         </div>
       )}

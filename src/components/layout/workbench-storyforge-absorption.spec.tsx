@@ -302,8 +302,8 @@ describe("WorkbenchView 三模式切换、创作者工具箱与诚实空态", ()
     fireEvent.click(screen.getByTestId("workbench-step-outline"))
     expect(setActiveView).toHaveBeenCalledWith("sources")
 
-    fireEvent.click(screen.getByTestId("workbench-craft-statusDashboard"))
-    expect(setActiveView).toHaveBeenCalledWith("statusDashboard")
+    fireEvent.click(screen.getByTestId("workbench-craft-foreshadowingMap"))
+    expect(setActiveView).toHaveBeenCalledWith("foreshadowingMap")
 
     fireEvent.click(screen.getByTestId("workbench-craft-styleEngine"))
     expect(setActiveView).toHaveBeenCalledWith("styleEngine")

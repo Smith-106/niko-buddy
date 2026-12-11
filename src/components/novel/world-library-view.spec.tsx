@@ -36,14 +36,21 @@ vi.mock("react-i18next", () => ({
   }),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
+  return {
+    ...actual,
+    loadWorldBlueprint: vi.fn(async () => null),
+    saveWorldBlueprint: vi.fn(async () => undefined),
+  }
+})
+
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
   return {
     ...actual,
     loadAssetLibrarySnapshot: vi.fn(async () => ({ libraryId: "relationship_edge", present: false, entryCount: 0, contentHash: null, schemaVersion: null, conserved: false, health: null })),
     loadAssetLibraryArtifact: vi.fn(async () => null),
-    loadWorldBlueprint: vi.fn(async () => null),
-    saveWorldBlueprint: vi.fn(async () => undefined),
   }
 })
 
@@ -55,7 +62,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { fireEvent } from "@testing-library/react"
-import { loadAssetLibraryArtifact, loadAssetLibrarySnapshot, loadWorldBlueprint, saveWorldBlueprint } from "@/lib/novel"
+import { loadWorldBlueprint, saveWorldBlueprint } from "@/lib/novel/canon"
+import { loadAssetLibraryArtifact, loadAssetLibrarySnapshot } from "@/lib/novel/skills"
 import { fileExists } from "@/commands/fs"
 import {
   createSeedWorldBlueprint,
@@ -182,9 +190,9 @@ describe("世界蓝图：文件存在但解析失败 ≠ 还没生成", () => {
   it("默认装载器在文件存在却读不出时抛错（进错误态，不伪装成空态）", async () => {
     const mod = await import("./world-library-view")
     const fsMod = await import("@/commands/fs")
-    const novel = await import("@/lib/novel")
+    const canon = await import("@/lib/novel/canon")
     const existsSpy = vi.spyOn(fsMod, "fileExists").mockResolvedValue(true)
-    const loadSpy = vi.spyOn(novel, "loadWorldBlueprint").mockResolvedValue(null)
+    const loadSpy = vi.spyOn(canon, "loadWorldBlueprint").mockResolvedValue(null)
     await expect(mod.loadWorldBlueprintSnapshot("C:/p")).rejects.toThrow(/世界蓝图存在，但无法解析/)
     existsSpy.mockRestore()
     loadSpy.mockRestore()

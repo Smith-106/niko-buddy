@@ -9,7 +9,7 @@
  * 2. 拆书章节字数节奏柱线图（含均线参考与拆解状态着色）
  */
 
-import { useEffect, useMemo, useRef } from "react"
+import { useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import * as echarts from "echarts/core"
 import type { ComposeOption } from "echarts/core"
@@ -23,6 +23,7 @@ import {
   type TooltipComponentOption,
 } from "echarts/components"
 import { CanvasRenderer } from "echarts/renderers"
+import { useResponsiveEChart } from "@/components/ui/use-responsive-echart"
 import { escapeHtml, type VisualThemePalette } from "@/lib/visual-theme-palette"
 import type { CharacterWeightBar, ChapterRhythmBar } from "./book-analysis-visual-charts"
 
@@ -144,54 +145,16 @@ export function BookAnalysisCharacterWeightCanvas({
     }
   }, [palette, reversed, selectedCharacterId, t])
 
-  const chartRef = useRef<echarts.ECharts | null>(null)
-  const reversedRef = useRef(reversed)
-  reversedRef.current = reversed
-  const onSelectRef = useRef(onSelectCharacter)
-  onSelectRef.current = onSelectCharacter
-
   const heightPx = compact
     ? Math.min(188, Math.max(120, items.length * 24 + 34))
     : Math.min(276, Math.max(156, items.length * 26 + 38))
 
-  useEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const chart = echarts.init(el, undefined, { renderer: "canvas" })
-    chartRef.current = chart
-    const handleClick = (params: { dataIndex?: number }) => {
-      if (typeof params.dataIndex !== "number") return
-      const picked = reversedRef.current[params.dataIndex]
-      if (picked) onSelectRef.current?.(picked.id)
-    }
-    chart.on("click", handleClick)
-    let ro: ResizeObserver | null = null
-    if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => {
-        if (el.clientWidth > 0 && el.clientHeight > 0) chart.resize()
-      })
-      ro.observe(el)
-    }
-    const handleWindowResize = () => {
-      if (el.clientWidth > 0 && el.clientHeight > 0) chart.resize()
-    }
-    window.addEventListener("resize", handleWindowResize)
-    return () => {
-      chart.off("click", handleClick)
-      ro?.disconnect()
-      window.removeEventListener("resize", handleWindowResize)
-      chart.dispose()
-      chartRef.current = null
-    }
-  }, [])
-
-  useEffect(() => {
-    const chart = chartRef.current
-    if (!chart || !option) return
-    chart.setOption(option, { notMerge: true })
-    const el = ref.current
-    if (el && el.clientWidth > 0 && el.clientHeight > 0) chart.resize()
-  }, [heightPx, option])
+  useResponsiveEChart(ref, option, {
+    onDataIndexClick: (idx) => {
+      const picked = reversed[idx]
+      if (picked) onSelectCharacter?.(picked.id)
+    },
+  })
 
   return (
     <div
@@ -281,39 +244,7 @@ export function BookAnalysisChapterRhythmCanvas({
     }
   }, [avgCharCount, items, palette, t])
 
-  const chartRef = useRef<echarts.ECharts | null>(null)
-
-  useEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const chart = echarts.init(el, undefined, { renderer: "canvas" })
-    chartRef.current = chart
-    let ro: ResizeObserver | null = null
-    if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => {
-        if (el.clientWidth > 0 && el.clientHeight > 0) chart.resize()
-      })
-      ro.observe(el)
-    }
-    const handleWindowResize = () => {
-      if (el.clientWidth > 0 && el.clientHeight > 0) chart.resize()
-    }
-    window.addEventListener("resize", handleWindowResize)
-    return () => {
-      ro?.disconnect()
-      window.removeEventListener("resize", handleWindowResize)
-      chart.dispose()
-      chartRef.current = null
-    }
-  }, [])
-
-  useEffect(() => {
-    const chart = chartRef.current
-    if (!chart || !option) return
-    chart.setOption(option, { notMerge: true })
-    const el = ref.current
-    if (el && el.clientWidth > 0 && el.clientHeight > 0) chart.resize()
-  }, [option])
+  useResponsiveEChart(ref, option)
 
   return (
     <div

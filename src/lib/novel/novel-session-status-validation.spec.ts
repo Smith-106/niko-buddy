@@ -504,5 +504,48 @@ describe("novel-session-status-validation", () => {
         ).toBeNull()
       }
     })
+
+    it("REV2-034: validates perChapter before/after snapshots via shared bookOptimizationGateSnapshotSchema", () => {
+      const validSnap = {
+        p0Passed: true,
+        p0ErrorCount: 0,
+        p1Passed: true,
+        p1ErrorCount: 0,
+        slopPenalty: 1.2,
+        slopPer1k: 0.5,
+        slopHitCount: 1,
+        p2Passed: true,
+        p2Evaluated: true,
+        overallPassed: true,
+        failedReasons: [],
+        weakestDimensions: [],
+      }
+      const validWithSnaps = {
+        ...makeValidBookOptimization(),
+        perChapter: {
+          "1": {
+            status: "ready",
+            attempts: 1,
+            retriesUsed: 1,
+            before: { ...validSnap, overallPassed: false },
+            after: validSnap,
+          },
+        },
+      }
+      expect(validateAndBackfillNovelSessionStatus(makeBaseStatus(validWithSnaps))).not.toBeNull()
+
+      const invalidWithBadSnap = {
+        ...makeValidBookOptimization(),
+        perChapter: {
+          "1": {
+            status: "ready",
+            attempts: 1,
+            retriesUsed: 1,
+            after: { ...validSnap, p0ErrorCount: -2 },
+          },
+        },
+      }
+      expect(validateAndBackfillNovelSessionStatus(makeBaseStatus(invalidWithBadSnap))).toBeNull()
+    })
   })
 })

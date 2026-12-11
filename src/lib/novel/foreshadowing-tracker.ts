@@ -2,6 +2,9 @@ import { createAtomicJsonStore } from "./projection-store"
 
 export type ForeshadowingStatus = "planted" | "advanced" | "resolved" | "abandoned"
 
+/** 章节号安全上限：防止恶意或损坏快照的超大章号（如 1e9）拖垮下游时间链/滑窗计算。 */
+export const FORESHADOWING_MAX_CHAPTER = 100_000
+
 /** 状态转移合法性：markAbandoned 仅允许 planted/advanced → abandoned。 */
 export const ABANDONABLE_STATUSES: readonly ForeshadowingStatus[] = ["planted", "advanced"]
 
@@ -27,13 +30,60 @@ export function createEmptyForeshadowingStore(): ForeshadowingStore {
   return { items: [], lastUpdated: new Date().toISOString() }
 }
 
+function clampPositiveChapter(value: unknown, fallback = 1): number {
+  const num = typeof value === "number" ? Math.floor(value) : Number.NaN
+  if (!Number.isFinite(num) || num < 1) {
+    return Math.min(Math.max(1, Math.floor(fallback)), FORESHADOWING_MAX_CHAPTER)
+  }
+  return Math.min(num, FORESHADOWING_MAX_CHAPTER)
+}
+
+function sanitizeForeshadowingItem(item: Foreshadowing): Foreshadowing {
+  const plantedChapter = clampPositiveChapter(item.plantedChapter, 1)
+  const rawAdvanced = Array.isArray(item.advancedChapters) ? item.advancedChapters : []
+  const seenAdvanced = new Set<number>()
+  for (const ch of rawAdvanced) {
+    if (typeof ch === "number" && Number.isFinite(ch) && ch >= 1) {
+      seenAdvanced.add(Math.min(Math.floor(ch), FORESHADOWING_MAX_CHAPTER))
+    }
+  }
+  const advancedChapters = Array.from(seenAdvanced).sort((a, b) => a - b)
+  const hasValidResolved =
+    typeof item.resolvedChapter === "number" &&
+    Number.isFinite(item.resolvedChapter) &&
+    item.resolvedChapter >= 1
+  const sanitized: Foreshadowing = {
+    ...item,
+    plantedChapter,
+    advancedChapters,
+  }
+  if (hasValidResolved) {
+    sanitized.resolvedChapter = Math.min(
+      Math.floor(item.resolvedChapter as number),
+      FORESHADOWING_MAX_CHAPTER,
+    )
+  } else if ("resolvedChapter" in sanitized) {
+    delete sanitized.resolvedChapter
+  }
+  return sanitized
+}
+
 function foreshadowingLastActivityChapter(item: Foreshadowing): number {
-  let latest = Number.isFinite(item.plantedChapter) ? item.plantedChapter : 0
-  if (typeof item.resolvedChapter === "number" && Number.isFinite(item.resolvedChapter)) {
-    latest = Math.max(latest, item.resolvedChapter)
+  let latest =
+    typeof item.plantedChapter === "number" && Number.isFinite(item.plantedChapter) && item.plantedChapter >= 1
+      ? Math.min(Math.floor(item.plantedChapter), FORESHADOWING_MAX_CHAPTER)
+      : 0
+  if (
+    typeof item.resolvedChapter === "number" &&
+    Number.isFinite(item.resolvedChapter) &&
+    item.resolvedChapter >= 1
+  ) {
+    latest = Math.max(latest, Math.min(Math.floor(item.resolvedChapter), FORESHADOWING_MAX_CHAPTER))
   }
   for (const ch of item.advancedChapters ?? []) {
-    if (Number.isFinite(ch)) latest = Math.max(latest, ch)
+    if (typeof ch === "number" && Number.isFinite(ch) && ch >= 1) {
+      latest = Math.max(latest, Math.min(Math.floor(ch), FORESHADOWING_MAX_CHAPTER))
+    }
   }
   return latest
 }
@@ -109,7 +159,12 @@ export async function saveForeshadowingTracker(
 export async function loadForeshadowingTracker(
   projectPath: string,
 ): Promise<ForeshadowingStore> {
-  return store.load(projectPath)
+  const loaded = await store.load(projectPath)
+  const rawItems = Array.isArray(loaded.items) ? loaded.items : []
+  return {
+    ...loaded,
+    items: rawItems.map(sanitizeForeshadowingItem),
+  }
 }
 
 /**
@@ -128,12 +183,16 @@ export function getActiveForeshadowings(store: ForeshadowingStore): Foreshadowin
 export function getForeshadowingWatermark(items: readonly Foreshadowing[]): number {
   let max = 1
   for (const f of items) {
-    if (Number.isFinite(f.plantedChapter)) max = Math.max(max, f.plantedChapter)
-    if (typeof f.resolvedChapter === "number" && Number.isFinite(f.resolvedChapter)) {
-      max = Math.max(max, f.resolvedChapter)
+    if (typeof f.plantedChapter === "number" && Number.isFinite(f.plantedChapter) && f.plantedChapter >= 1) {
+      max = Math.max(max, Math.min(Math.floor(f.plantedChapter), FORESHADOWING_MAX_CHAPTER))
+    }
+    if (typeof f.resolvedChapter === "number" && Number.isFinite(f.resolvedChapter) && f.resolvedChapter >= 1) {
+      max = Math.max(max, Math.min(Math.floor(f.resolvedChapter), FORESHADOWING_MAX_CHAPTER))
     }
     for (const a of f.advancedChapters ?? []) {
-      if (Number.isFinite(a)) max = Math.max(max, a)
+      if (typeof a === "number" && Number.isFinite(a) && a >= 1) {
+        max = Math.max(max, Math.min(Math.floor(a), FORESHADOWING_MAX_CHAPTER))
+      }
     }
   }
   return max

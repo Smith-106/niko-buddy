@@ -16,6 +16,7 @@ import { useTranslation } from "react-i18next"
 import { BookOpenCheck, Loader2, Play, RotateCcw, ScanSearch, ShieldCheck, Square } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { EditorialRailCard, EditorialStudioShell } from "@/components/ui/editorial-studio-shell"
+import { useStudioTabs } from "@/components/ui/studio-tabs"
 import {
   BookOptimizationDraftList,
   type BookOptimizationStageFilter,
@@ -23,6 +24,14 @@ import {
 import { BookOptimizationPolicyCard } from "./book-optimization-policy-card"
 import { BookQualityCharts } from "./book-quality-charts"
 import { useBookOptimization, type UseBookOptimizationResult } from "./use-book-optimization"
+
+const STAGE_FILTER_IDS: readonly BookOptimizationStageFilter[] = [
+  "all",
+  "policy",
+  "ready",
+  "manual",
+  "conflicts",
+]
 
 function BookOptimizationActionRail({
   model,
@@ -179,6 +188,11 @@ export function BookOptimizationPanel() {
   const model = useBookOptimization()
   const busy = model.busyAction !== null
   const [stage, setStage] = useState<BookOptimizationStageFilter>("all")
+  const stageTabs = useStudioTabs({
+    ids: STAGE_FILTER_IDS,
+    activeId: stage,
+    onSelect: setStage,
+  })
   const {
     drafts,
     setPreviewDraft,
@@ -245,8 +259,7 @@ export function BookOptimizationPanel() {
           </div>
           <div
             data-testid="book-opt-stage-pills"
-            role="tablist"
-            aria-label={t("reviewCenter.bookOptimization.title")}
+            {...stageTabs.getTabListProps(t("reviewCenter.bookOptimization.title"))}
             className="flex flex-wrap items-center gap-1 rounded-lg border border-border/70 bg-muted/35 p-0.5 text-xs"
           >
             {stageItems.map((item) => {
@@ -254,11 +267,8 @@ export function BookOptimizationPanel() {
               return (
                 <button
                   key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
+                  {...stageTabs.getTabProps(item.id)}
                   data-testid={`book-opt-stage-${item.id}`}
-                  onClick={() => setStage(item.id)}
                   className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     active
                       ? "bg-card font-semibold text-foreground shadow-xs"
@@ -273,7 +283,7 @@ export function BookOptimizationPanel() {
         </div>
       }
       main={
-        <div className="space-y-5 pb-8">
+        <div {...stageTabs.getTabPanelProps(stage)} className="space-y-5 pb-8">
           {(stage === "all" || stage === "policy") && (
             <BookOptimizationPolicyCard
               policy={model.policy}

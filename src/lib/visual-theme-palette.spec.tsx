@@ -329,4 +329,17 @@ describe("visual-theme-palette (REV2-020 caching & singleton observer)", () => {
     expect(palette.isDark).toBe(false)
     expect(palette.primary).toBe("#a84432")
   })
+
+  it("REV2-032: ignores phantom data-theme='midnight' while recognizing dark and deep-blue via theme-utils SSOT", () => {
+    resetVisualThemePaletteCache()
+    document.documentElement.setAttribute("data-theme", "midnight")
+    expect(readVisualThemePalette().isDark).toBe(false)
+
+    document.documentElement.setAttribute("data-theme", "deep-blue")
+    expect(readVisualThemePalette().isDark).toBe(true)
+
+    document.documentElement.removeAttribute("data-theme")
+    document.documentElement.classList.add("dark")
+    expect(readVisualThemePalette().isDark).toBe(true)
+  })
 })

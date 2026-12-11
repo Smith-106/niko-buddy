@@ -16,6 +16,7 @@ import type {
   SearchApiConfig,
   SourceWatchConfig,
 } from "@/types/app-config"
+import type { AppTheme } from "@/lib/theme-utils"
 import type { FileNode, WikiProject } from "@/types/wiki"
 import type { BookAnalysisTask } from "./book-analysis/types"
 import type { ContextPack } from "./context"
@@ -52,7 +53,7 @@ export interface NovelWikiStatePort {
   dataVersion: number
   chatDockPosition: ChatDockPosition
   focusMode: boolean
-  theme: "light" | "dark" | "deep-blue" | "eye-care" | "paper-ink" | "system"
+  theme: AppTheme
   uiFontSizeScale: number
   aiChatModel: string
   defaultLlmModel: string
@@ -80,7 +81,7 @@ export interface NovelWikiStatePort {
   setFileContent: (content: string) => void
   setChatDockPosition: (position: ChatDockPosition) => void
   setFocusMode: (enabled: boolean) => void
-  setTheme: (theme: "light" | "dark" | "deep-blue" | "eye-care" | "paper-ink" | "system") => void
+  setTheme: (theme: AppTheme) => void
   setUiFontSizeScale: (scale: number) => void
   setOfflineMode: (enabled: boolean) => void
   setDefaultLlmModel: (model: string) => void

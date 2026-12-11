@@ -14,6 +14,7 @@
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowLeft, Clapperboard, Clock, GitFork, LayoutGrid } from "lucide-react"
+import { useStudioTabs } from "@/components/ui/studio-tabs"
 import { CorkboardView } from "./corkboard-view"
 import { PlotgridView } from "./plotgrid-view"
 import { TimelineView } from "./timeline-view"
@@ -37,6 +38,8 @@ const STUDIO_TABS: ReadonlyArray<{
   { id: "timeline", labelKey: "reviewCenter.storyboard.timeline", icon: Clock },
 ]
 
+const STUDIO_TAB_IDS: readonly StoryboardStudioTab[] = STUDIO_TABS.map((tab) => tab.id)
+
 export function StoryboardStudioView({
   initialTab = "corkboard",
   onTabChange,
@@ -53,6 +56,12 @@ export function StoryboardStudioView({
     setActiveTab(next)
     onTabChange?.(next)
   }
+
+  const tabs = useStudioTabs({
+    ids: STUDIO_TAB_IDS,
+    activeId: activeTab,
+    onSelect: handleSelectTab,
+  })
 
   return (
     <section
@@ -85,8 +94,7 @@ export function StoryboardStudioView({
         </div>
 
         <div
-          role="tablist"
-          aria-label={t("novel.storyboardStudio.modeTabs")}
+          {...tabs.getTabListProps(t("novel.storyboardStudio.modeTabs"))}
           className="flex flex-wrap items-center gap-1 rounded-full border border-border/75 bg-muted/40 p-0.5 text-xs"
         >
           {STUDIO_TABS.map((tab) => {
@@ -95,11 +103,8 @@ export function StoryboardStudioView({
             return (
               <button
                 key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
+                {...tabs.getTabProps(tab.id)}
                 data-testid={`storyboard-studio-tab-${tab.id}`}
-                onClick={() => handleSelectTab(tab.id)}
                 className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                   active
                     ? "bg-card font-semibold text-foreground shadow-xs"
@@ -115,7 +120,10 @@ export function StoryboardStudioView({
       </header>
 
       <div className="min-h-0 flex-1 overflow-hidden p-3 sm:p-4">
-        <div className="editorial-paper-sheet flex h-full min-h-0 flex-col overflow-hidden">
+        <div
+          {...tabs.getTabPanelProps(activeTab)}
+          className="editorial-paper-sheet flex h-full min-h-0 flex-col overflow-hidden"
+        >
           {activeTab === "corkboard" ? (
             <CorkboardView onChapterOpened={onChapterOpened} />
           ) : activeTab === "plotgrid" ? (

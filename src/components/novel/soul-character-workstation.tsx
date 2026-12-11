@@ -20,7 +20,7 @@ import {
 } from "@/lib/novel/character"
 import { loadSettingProjection } from "@/lib/novel/control-plane"
 import type { SettingProjection } from "@/lib/novel/control-plane"
-import { loadAssetLibraryArtifact, loadAssetLibrarySnapshot } from "@/lib/novel"
+import { loadAssetLibraryArtifact, loadAssetLibrarySnapshot } from "@/lib/novel/skills"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import {

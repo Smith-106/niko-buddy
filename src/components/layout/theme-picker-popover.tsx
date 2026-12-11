@@ -11,6 +11,7 @@ import { Popover } from "@base-ui/react/popover"
 import { Check, Eye, Feather, Monitor, Moon, Palette, Sun } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
 import { saveTheme } from "@/lib/project-store"
+import { THEME_CATALOG, commitThemeChange } from "@/lib/theme-catalog"
 import { applyTheme, type ThemeMode } from "@/lib/theme-utils"
 
 interface ThemeOptionSpec {
@@ -20,14 +21,12 @@ interface ThemeOptionSpec {
   readonly swatchAccent: string
 }
 
-export const THEME_OPTIONS: readonly ThemeOptionSpec[] = [
-  { id: "system", labelKey: "theme.option.system", swatchBg: "oklch(0.955 0.014 78)", swatchAccent: "oklch(0.26 0.012 65)" },
-  { id: "paper-ink", labelKey: "theme.option.paperInk", swatchBg: "oklch(0.955 0.014 78)", swatchAccent: "oklch(0.49 0.125 27)" },
-  { id: "light", labelKey: "theme.option.light", swatchBg: "oklch(0.99 0.002 90)", swatchAccent: "oklch(0.28 0.015 250)" },
-  { id: "dark", labelKey: "theme.option.dark", swatchBg: "oklch(0.18 0.008 260)", swatchAccent: "oklch(0.68 0.14 250)" },
-  { id: "deep-blue", labelKey: "theme.option.deepBlue", swatchBg: "oklch(0.20 0.032 250)", swatchAccent: "oklch(0.72 0.12 220)" },
-  { id: "eye-care", labelKey: "theme.option.eyeCare", swatchBg: "oklch(0.94 0.025 92)", swatchAccent: "oklch(0.48 0.09 145)" },
-]
+export const THEME_OPTIONS: readonly ThemeOptionSpec[] = THEME_CATALOG.map((entry) => ({
+  id: entry.id,
+  labelKey: entry.pickerLabelKey,
+  swatchBg: entry.canvas,
+  swatchAccent: entry.accent,
+}))
 
 export function renderThemeGlyph(theme: string, sizeClass = "h-4 w-4") {
   switch (theme) {
@@ -59,9 +58,12 @@ export function ThemePickerPopover({
   const currentSpec = THEME_OPTIONS.find((item) => item.id === theme) ?? THEME_OPTIONS[0]
 
   const handleSelect = (next: ThemeMode) => {
-    setTheme(next)
-    void saveTheme(next)
-    applyTheme(next)
+    commitThemeChange(next, {
+      setTheme,
+      applyTheme,
+      saveTheme,
+      source: "ThemePickerPopover",
+    })
     setOpen(false)
   }
 

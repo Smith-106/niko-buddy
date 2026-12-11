@@ -169,6 +169,7 @@ export default tseslint.config(
       //   novel  = 领域本体（src/lib/novel）
       //   shared = 共享基础层（src/lib 其余部分）
       //   stores = Zustand 状态层（src/stores）
+      //   ui     = 通用 UI 原语层（src/components/ui）：禁止逆向依赖 novel 业务域。
       //   app    = UI/编排层（src 其余）：仅可经 barrel / deferred 进入 novel。
       'boundaries/elements': [
         {
@@ -199,6 +200,11 @@ export default tseslint.config(
         {
           type: 'stores',
           pattern: 'src/stores',
+          capture: ['element'],
+        },
+        {
+          type: 'ui',
+          pattern: 'src/components/ui',
           capture: ['element'],
         },
         {
@@ -338,6 +344,17 @@ export default tseslint.config(
                 },
               ],
             },
+            // 通用 UI 原语层（src/components/ui）：严禁逆向依赖 novel 领域（含公开 barrel / deferred / host-port），
+            // 仅允许依赖 types / i18n / shared 与同层 ui。
+            {
+              from: { element: { type: 'ui' } },
+              allow: [
+                { to: { element: { type: 'types' } } },
+                { to: { element: { type: 'i18n' } } },
+                { to: { element: { type: 'shared' } } },
+                { to: { element: { type: 'ui' } } },
+              ],
+            },
             // app 层只能经 novel-barrel 或 novel-deferred 进入 novel，不允许直连 host-port。
             {
               from: { element: { type: 'app' } },
@@ -347,6 +364,7 @@ export default tseslint.config(
                 { to: { element: { type: 'infra' } } },
                 { to: { element: { type: 'shared' } } },
                 { to: { element: { type: 'stores' } } },
+                { to: { element: { type: 'ui' } } },
                 { to: { element: { type: 'app' } } },
                 {
                   to: {

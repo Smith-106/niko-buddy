@@ -483,6 +483,19 @@ export function BookOptimizationDraftList({
     [conflictSet, stageFilter, state],
   )
 
+  const handleExecuteConfirm = () => {
+    if (!pendingConfirm) return
+    if (pendingConfirm === "accept_ready") onAcceptChapters(undefined, false)
+    else if (pendingConfirm === "accept_with_manual") onAcceptChapters(undefined, true)
+    else if (pendingConfirm === "discard") onDiscardBatch()
+    else if (pendingConfirm.kind === "accept_single") {
+      onAcceptChapters([pendingConfirm.chapterNumber], pendingConfirm.allowManualReview)
+    } else {
+      onRequestConfirm(null)
+      onRejectChapter(pendingConfirm.chapterNumber)
+    }
+  }
+
   return (
     <div className="space-y-4">
       {preflight && stageFilter === "all" && <PreflightDiagnosticSection preflight={preflight} />}
@@ -493,6 +506,16 @@ export function BookOptimizationDraftList({
             chapters: lastAcceptResult.conflicts.map((c) => `#${c.chapterNumber}`).join(", "),
           })}
         </div>
+      )}
+
+      {pendingConfirm && (
+        <BookOptimizationConfirmBar
+          pendingConfirm={pendingConfirm}
+          readyCount={readyCount}
+          manualReviewCount={manualReviewCount}
+          onCancel={() => onRequestConfirm(null)}
+          onExecute={handleExecuteConfirm}
+        />
       )}
 
       {state && chapterNumbers.length > 0 && (
@@ -540,26 +563,6 @@ export function BookOptimizationDraftList({
               </Button>
             </div>
           </div>
-
-          {pendingConfirm && (
-            <BookOptimizationConfirmBar
-              pendingConfirm={pendingConfirm}
-              readyCount={readyCount}
-              manualReviewCount={manualReviewCount}
-              onCancel={() => onRequestConfirm(null)}
-              onExecute={() => {
-                if (pendingConfirm === "accept_ready") onAcceptChapters(undefined, false)
-                else if (pendingConfirm === "accept_with_manual") onAcceptChapters(undefined, true)
-                else if (pendingConfirm === "discard") onDiscardBatch()
-                else if (pendingConfirm.kind === "accept_single") {
-                  onAcceptChapters([pendingConfirm.chapterNumber], pendingConfirm.allowManualReview)
-                } else {
-                  onRequestConfirm(null)
-                  onRejectChapter(pendingConfirm.chapterNumber)
-                }
-              }}
-            />
-          )}
 
           <div className="divide-y divide-border/60 border-t border-border/65">
             {chapterNumbers.map((chapterNumber) => (

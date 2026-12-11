@@ -6,11 +6,12 @@
  * 仅引入树摇后的 echarts/core + BarChart + LineChart + Grid + Tooltip + MarkLine + CanvasRenderer。
  */
 
-import { useEffect, useMemo, useRef } from "react"
+import { useMemo, useRef } from "react"
 import * as echarts from "echarts/core"
 import { BarChart, LineChart } from "echarts/charts"
 import { GridComponent, MarkLineComponent, TooltipComponent } from "echarts/components"
 import { CanvasRenderer } from "echarts/renderers"
+import { useResponsiveEChart } from "@/components/ui/use-responsive-echart"
 import { escapeHtml, type VisualThemePalette } from "@/lib/visual-theme-palette"
 
 echarts.use([BarChart, LineChart, GridComponent, TooltipComponent, MarkLineComponent, CanvasRenderer])
@@ -141,50 +142,15 @@ function buildRhythmOption(props: WorkbenchRhythmEChartsProps): echarts.EChartsC
 export function WorkbenchRhythmECharts(props: WorkbenchRhythmEChartsProps) {
   const { points, averageWords, palette, unitLabel, avgLabel, scoreLabel, ariaLabel, onSelectIndex } = props
   const containerRef = useRef<HTMLDivElement>(null)
-  const chartRef = useRef<echarts.ECharts | null>(null)
-  const onSelectRef = useRef(onSelectIndex)
-  onSelectRef.current = onSelectIndex
 
   const option = useMemo(
     () => buildRhythmOption({ points, averageWords, palette, unitLabel, avgLabel, scoreLabel }),
     [points, averageWords, palette, unitLabel, avgLabel, scoreLabel],
   )
 
-  useEffect(() => {
-    const el = containerRef.current
-    if (!el) return
-    const chart = echarts.init(el)
-    chartRef.current = chart
-
-    const handleClick = (params: { dataIndex?: number }) => {
-      if (typeof params.dataIndex === "number") {
-        onSelectRef.current?.(params.dataIndex)
-      }
-    }
-    chart.on("click", handleClick)
-
-    const onResize = () => {
-      if (el.clientWidth > 0 && el.clientHeight > 0) chart.resize()
-    }
-    let observer: ResizeObserver | null = null
-    if (typeof ResizeObserver !== "undefined") {
-      observer = new ResizeObserver(onResize)
-      observer.observe(el)
-    }
-    window.addEventListener("resize", onResize)
-
-    return () => {
-      chart.off("click", handleClick)
-      observer?.disconnect()
-      window.removeEventListener("resize", onResize)
-      chart.dispose()
-      chartRef.current = null
-    }
-  }, [])
-
-  useEffect(() => {
-    chartRef.current?.setOption(option, { notMerge: true })
-  }, [option])
+  useResponsiveEChart(containerRef, option, {
+    onDataIndexClick: onSelectIndex,
+  })
 
   return (
     <div

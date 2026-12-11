@@ -9,7 +9,7 @@
  * 同时延迟 `useVisualThemePalette` 与 `buildForeshadowingFlowGraph` 计算。
  */
 
-import { memo, useMemo } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Background,
@@ -19,8 +19,13 @@ import {
   MiniMap,
   Position,
   ReactFlow,
+  useReactFlow,
+  type Edge,
+  type FitViewOptions,
+  type NodeMouseHandler,
   type NodeProps,
   type NodeTypes,
+  type ProOptions,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import {
@@ -32,14 +37,18 @@ import {
   Sparkles,
   X,
 } from "lucide-react"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { useVisualThemePalette } from "@/lib/visual-theme-palette"
 import {
-  buildForeshadowingFlowGraph,
+  applyForeshadowingFlowSelection,
+  buildForeshadowingFlowGraphBase,
+  resolveOverflowPinnedItemId,
   type BranchTreeNodeData,
   type ForeshadowingDebtLevel,
   type ForeshadowingTreeModel,
   type LeafTreeNodeData,
   type MilestoneTreeNodeData,
+  type OverflowTreeNodeData,
   type RootTreeNodeData,
 } from "./foreshadowing-visual-model"
 
@@ -116,9 +125,19 @@ const BranchTreeNode = memo(function BranchTreeNode({ data }: NodeProps) {
             {d.label}
           </span>
         </div>
-        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-foreground">
-          {d.count}
-        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-foreground">
+            {d.count}
+          </span>
+          {d.hiddenCount > 0 ? (
+            <span
+              data-testid={`branch-overflow-badge-${d.branchId}`}
+              className="rounded-full border border-warning/50 bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-warning-foreground"
+            >
+              +{d.hiddenCount}
+            </span>
+          ) : null}
+        </div>
       </div>
       <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-muted-foreground tabular-nums">
         <span>{d.chapterRange}</span>
@@ -202,11 +221,68 @@ const MilestoneTreeNode = memo(function MilestoneTreeNode({ data }: NodeProps) {
   )
 })
 
+const OverflowTreeNode = memo(function OverflowTreeNode({ data }: NodeProps) {
+  const { t } = useTranslation()
+  const d = data as OverflowTreeNodeData
+  return (
+    <div
+      data-testid={`overflow-node-${d.branchId}`}
+      className="flex w-64 items-center justify-between gap-2 rounded-lg border border-dashed border-warning/55 bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning-foreground shadow-xs"
+    >
+      <Handle type="target" position={Position.Left} className="!h-1.5 !w-1.5 !bg-warning" />
+      <span className="font-semibold tabular-nums">+{d.hiddenCount}</span>
+      <span className="truncate text-[10px] tabular-nums opacity-90">
+        {t("visualStudio.foreshadowingStudio.showingCount", {
+          shown: d.visibleCount,
+          total: d.totalCount,
+        })}
+      </span>
+    </div>
+  )
+})
+
 const TREE_NODE_TYPES: NodeTypes = {
   rootNode: RootTreeNode,
   branchNode: BranchTreeNode,
   leafNode: LeafTreeNode,
+  overflowNode: OverflowTreeNode,
   milestoneNode: MilestoneTreeNode,
+}
+
+const FIT_VIEW_OPTIONS: FitViewOptions = { padding: 0.18 }
+const PRO_OPTIONS: ProOptions = { hideAttribution: true }
+
+function styleFlowEdges(edges: readonly Edge[], primaryColor: string, borderColor: string): Edge[] {
+  return edges.map((edge) => ({
+    ...edge,
+    markerEnd: { type: MarkerType.ArrowClosed, width: 11, height: 11, color: primaryColor },
+    style: { stroke: borderColor, strokeWidth: 1.5 },
+  }))
+}
+
+function FlowViewportAutoFit({ fitKey }: { readonly fitKey: string }) {
+  const { fitView } = useReactFlow()
+  const prevKeyRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (prevKeyRef.current === null) {
+      prevKeyRef.current = fitKey
+      return
+    }
+    if (prevKeyRef.current === fitKey) return
+    prevKeyRef.current = fitKey
+    const rafId = window.requestAnimationFrame(() => {
+      void fitView(FIT_VIEW_OPTIONS).catch((err: unknown) => {
+        logger.warn("ForeshadowingPlotTreeCanvas", "fitView failed after layout change", {
+          fitKey,
+          error: toErrorMessage(err),
+        })
+      })
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [fitKey, fitView])
+
+  return null
 }
 
 export function ForeshadowingPlotTreeCanvas({
@@ -223,29 +299,64 @@ export function ForeshadowingPlotTreeCanvas({
 }: ForeshadowingPlotTreeCanvasProps) {
   const { t } = useTranslation()
   const palette = useVisualThemePalette()
+  const rootTitle = t("visualStudio.foreshadowingStudio.treeRootTitle")
 
-  const flowGraph = useMemo(
+  const overflowPinnedId = useMemo(
+    () => resolveOverflowPinnedItemId(tree, expandedBranchIds, selectedItemId),
+    [expandedBranchIds, selectedItemId, tree],
+  )
+
+  const baseGraph = useMemo(
     () =>
-      buildForeshadowingFlowGraph({
+      buildForeshadowingFlowGraphBase({
         tree,
         expandedBranchIds,
-        selectedItemId,
-        rootTitle: t("visualStudio.foreshadowingStudio.treeRootTitle"),
+        pinnedItemId: overflowPinnedId,
+        rootTitle,
         totalOpen,
         totalResolved,
         totalCritical,
       }),
-    [expandedBranchIds, selectedItemId, t, totalCritical, totalOpen, totalResolved, tree],
+    [expandedBranchIds, overflowPinnedId, rootTitle, totalCritical, totalOpen, totalResolved, tree],
   )
 
-  const styledEdges = useMemo(
-    () =>
-      flowGraph.edges.map((edge) => ({
-        ...edge,
-        markerEnd: { type: MarkerType.ArrowClosed, width: 11, height: 11, color: palette.primary },
-        style: { stroke: palette.border, strokeWidth: 1.5 },
-      })),
-    [flowGraph.edges, palette.border, palette.primary],
+  const flowSelection = useMemo(
+    () => applyForeshadowingFlowSelection(baseGraph, selectedItemId),
+    [baseGraph, selectedItemId],
+  )
+
+  const styledBaseEdges = useMemo(
+    () => styleFlowEdges(baseGraph.edges, palette.primary, palette.border),
+    [baseGraph.edges, palette.border, palette.primary],
+  )
+
+  const styledEdges = useMemo(() => {
+    if (flowSelection.milestoneEdges.length === 0) return styledBaseEdges
+    return [
+      ...styledBaseEdges,
+      ...styleFlowEdges(flowSelection.milestoneEdges, palette.primary, palette.border),
+    ]
+  }, [flowSelection.milestoneEdges, palette.border, palette.primary, styledBaseEdges])
+
+  const fitKey = useMemo(() => {
+    const expandedKey = Array.from(expandedBranchIds).sort().join(",")
+    const milestoneKey =
+      flowSelection.milestoneCount > 0 ? `${selectedItemId ?? ""}:${flowSelection.milestoneCount}` : ""
+    return `${tree.groupBy}|${expandedKey}|${milestoneKey}`
+  }, [expandedBranchIds, flowSelection.milestoneCount, selectedItemId, tree.groupBy])
+
+  const handleNodeClick = useCallback<NodeMouseHandler>(
+    (_evt, node) => {
+      if (node.type === "branchNode") {
+        onToggleBranch((node.data as BranchTreeNodeData).branchId)
+      } else if (node.type === "leafNode") {
+        onSelectItem((node.data as LeafTreeNodeData).itemId)
+      } else if (node.type === "milestoneNode") {
+        const d = node.data as MilestoneTreeNodeData
+        if (d.kind !== "overdue") onJumpToChapter?.(d.chapter)
+      }
+    },
+    [onJumpToChapter, onSelectItem, onToggleBranch],
   )
 
   return (
@@ -256,26 +367,18 @@ export function ForeshadowingPlotTreeCanvas({
         className={`w-full overflow-hidden rounded-xl border border-border/75 bg-background/80 ${tall ? "h-[540px]" : "h-[380px]"}`}
       >
         <ReactFlow
-          nodes={flowGraph.nodes}
+          nodes={flowSelection.nodes}
           edges={styledEdges}
           nodeTypes={TREE_NODE_TYPES}
           fitView
-          fitViewOptions={{ padding: 0.18 }}
+          fitViewOptions={FIT_VIEW_OPTIONS}
           minZoom={0.28}
           maxZoom={1.6}
-          proOptions={{ hideAttribution: true }}
+          proOptions={PRO_OPTIONS}
           className={palette.isDark ? "dark" : "light"}
-          onNodeClick={(_evt, node) => {
-            if (node.type === "branchNode") {
-              onToggleBranch((node.data as BranchTreeNodeData).branchId)
-            } else if (node.type === "leafNode") {
-              onSelectItem((node.data as LeafTreeNodeData).itemId)
-            } else if (node.type === "milestoneNode") {
-              const d = node.data as MilestoneTreeNodeData
-              if (d.kind !== "overdue") onJumpToChapter?.(d.chapter)
-            }
-          }}
+          onNodeClick={handleNodeClick}
         >
+          <FlowViewportAutoFit fitKey={fitKey} />
           <Background color={palette.border} gap={20} size={1} />
           <Controls showInteractive={false} />
           <MiniMap

@@ -245,6 +245,29 @@ const CASES = [
     filePath: path.join(root, 'src', 'lib', '__boundaries_probe__', 'probe.ts'),
     code: "import { loadFtsIndex } from '@/lib/novel/fts-index'",
   },
+  {
+    name: 'C20 ui 通用组件层允许导入 shared 基础工具（@/lib/myers-diff）',
+    expectation: 'allow',
+    filePath: path.join(root, 'src', 'components', 'ui', '__boundaries_probe__', 'probe.ts'),
+    code: "import { computeMyersDiff } from '@/lib/myers-diff'\n\nexport const probe = computeMyersDiff\n",
+  },
+  {
+    name: 'C21 ui 通用组件层不得逆向依赖 novel 领域子入口（@/lib/novel/tools）',
+    expectation: 'disallow',
+    filePath: path.join(root, 'src', 'components', 'ui', '__boundaries_probe__', 'probe.ts'),
+    code: "import { computeMyersDiff } from '@/lib/novel/tools'\n\nexport const probe = computeMyersDiff\n",
+  },
+  {
+    name: 'C22 ui 通用组件层不得逆向依赖 novel 顶层入口（@/lib/novel）',
+    expectation: 'disallow',
+    filePath: path.join(root, 'src', 'components', 'ui', '__boundaries_probe__', 'probe.ts'),
+    code: "import { applyFileEdits } from '@/lib/novel'\n\nexport const probe = applyFileEdits\n",
+  },
+  {
+    name: 'C23 app 视图层允许导入 ui 通用组件（@/components/ui/button）',
+    expectation: 'allow',
+    code: "import { Button } from '@/components/ui/button'\n\nexport const probe = Button\n",
+  },
 ]
 
 export async function runBoundariesCheck() {

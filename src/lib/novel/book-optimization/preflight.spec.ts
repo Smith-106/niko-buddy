@@ -314,4 +314,118 @@ describe("book-optimization preflight (zero-LLM)", () => {
     })
     expect(degraded).toEqual(["Canon 正史库检测到 1 项一致性错误"])
   })
+
+  it("REV2-050: 同时扫描 wiki/chapters 与 QM/chapters，按章号去重且确定性优先 wiki/chapters", async () => {
+    const policy = createBookOptimizationPresetPolicy("serial_threshold_repair")
+    const wikiFiles: Record<string, string> = {
+      "/book/wiki/chapters/001.md": "---\ntitle: 第一章主目录版\nchapter: 1\n---\n\n# 第一章主目录版\n\n雨落在青石阶上。",
+      "/book/wiki/chapters/003.md": "---\ntitle: 第三章主目录版\nchapter: 3\n---\n\n# 第三章主目录版\n\n他推门而入。",
+    }
+    const qmFiles: Record<string, string> = {
+      "/book/QM/chapters/001.md": "---\ntitle: 第一章QM旧版\nchapter: 1\n---\n\n# 第一章QM旧版\n\n旧版正文。",
+      "/book/QM/chapters/002.md": "---\ntitle: 第二章仅在QM\nchapter: 2\n---\n\n# 第二章仅在QM\n\n夜风穿过长廊。",
+    }
+    const allFiles: Record<string, string> = { ...wikiFiles, ...qmFiles }
+    const listedDirs: string[] = []
+
+    const report = await runBookOptimizationPreflight("/book", policy, {
+      listDirectory: async (dirPath: string) => {
+        listedDirs.push(dirPath)
+        if (dirPath.endsWith("/wiki/chapters")) {
+          return [
+            { name: "001.md", path: "/book/wiki/chapters/001.md", is_dir: false },
+            { name: "003.md", path: "/book/wiki/chapters/003.md", is_dir: false },
+          ]
+        }
+        if (dirPath.endsWith("/QM/chapters")) {
+          return [
+            { name: "001.md", path: "/book/QM/chapters/001.md", is_dir: false },
+            { name: "002.md", path: "/book/QM/chapters/002.md", is_dir: false },
+          ]
+        }
+        return []
+      },
+      readFile: async (p) => allFiles[p] ?? "",
+      listSnapshots: async () => [1, 2, 3],
+      loadBookRulesReadOnly: async () => ({ loaded: false, rules: EMPTY_BOOK_RULES }),
+      lintProjectOpenKbWiki: async () => ({
+        scannedPages: 0,
+        issueCount: 0,
+        errorCount: 0,
+        warnCount: 0,
+        byDimension: {
+          broken_wikilink: 0,
+          orphan_entry: 0,
+          missing_frontmatter: 0,
+          alias_collision: 0,
+          contradictory_metadata: 0,
+          read_error: 0,
+        },
+        issues: [],
+      }),
+      runAuditLongformHealth: async () => [],
+    })
+
+    expect(listedDirs).toContain("/book/wiki/chapters")
+    expect(listedDirs).toContain("/book/QM/chapters")
+    expect(report.totalChapters).toBe(3)
+    expect(report.items.map((item) => item.chapterNumber)).toEqual([1, 2, 3])
+    // 即使字典序 "QM" < "wiki"，第 1 章仍确定性优先采用 wiki/chapters
+    expect(report.items[0]!.filePath).toBe("/book/wiki/chapters/001.md")
+    expect(report.items[0]!.title).toBe("第一章主目录版")
+    // 仅存在于 QM/chapters 的第 2 章必须合入结果
+    expect(report.items[1]!.filePath).toBe("/book/QM/chapters/002.md")
+    expect(report.items[1]!.title).toBe("第二章仅在QM")
+    expect(report.items[2]!.filePath).toBe("/book/wiki/chapters/003.md")
+  })
+
+  it("REV2-050: wiki/chapters 缺失（ENOENT）时兜底扫描 QM/chapters，QM/chapters 非 ENOENT 时 fail-closed", async () => {
+    const policy = createBookOptimizationPresetPolicy("serial_threshold_repair")
+    const baseDeps = {
+      listSnapshots: async () => [1],
+      loadBookRulesReadOnly: async () => ({ loaded: false, rules: EMPTY_BOOK_RULES }),
+      lintProjectOpenKbWiki: async () => ({
+        scannedPages: 0,
+        issueCount: 0,
+        errorCount: 0,
+        warnCount: 0,
+        byDimension: {
+          broken_wikilink: 0,
+          orphan_entry: 0,
+          missing_frontmatter: 0,
+          alias_collision: 0,
+          contradictory_metadata: 0,
+          read_error: 0,
+        },
+        issues: [],
+      }),
+      runAuditLongformHealth: async () => [],
+    }
+
+    const qmOnlyReport = await runBookOptimizationPreflight("/book", policy, {
+      ...baseDeps,
+      listDirectory: async (dirPath: string) => {
+        if (dirPath.endsWith("/wiki/chapters")) {
+          throw new Error("ENOENT: wiki/chapters missing")
+        }
+        return [{ name: "001.md", path: "/book/QM/chapters/001.md", is_dir: false }]
+      },
+      readFile: async () => "# 第一章 QM 章节\n\n长夜未央。",
+    })
+    expect(qmOnlyReport.totalChapters).toBe(1)
+    expect(qmOnlyReport.items[0]!.filePath).toBe("/book/QM/chapters/001.md")
+
+    await expect(
+      runBookOptimizationPreflight("/book", policy, {
+        ...baseDeps,
+        listDirectory: async (dirPath: string) => {
+          if (dirPath.endsWith("/QM/chapters")) {
+            throw new Error("EACCES: QM/chapters unreadable")
+          }
+          return []
+        },
+        readFile: async () => "",
+      }),
+    ).rejects.toThrow("EACCES")
+  })
 })

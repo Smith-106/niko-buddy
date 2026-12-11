@@ -2,9 +2,12 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
+import fs from "node:fs"
+import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { renderToStaticMarkup } from "react-dom/server"
+import { useTranslation } from "react-i18next"
 import type { BookStyleProfile, DismantlingChapter, ExtractedCharacter } from "@/lib/novel/character"
 import type { DoctorReport } from "@/lib/novel/governance"
 import type { EvidenceSnapshot, Foreshadowing } from "@/lib/novel/memory"
@@ -12,8 +15,20 @@ import type { NovelReviewEntry, ReviewItem } from "@/stores/review-store"
 import { canRenderCanvasCharts, escapeHtml } from "@/lib/visual-theme-palette"
 import {
   deriveStatusDashboardVisualSeries,
+  filterDashboardForeshadowingChainView,
+  getSharedDashboardForeshadowingChainModel,
   StatusDashboardVisualCharts,
 } from "./status-dashboard-charts"
+import { StatusDashboardDetailCards } from "./status-dashboard-visuals"
+import { buildForeshadowingChainModel, type ForeshadowingChainModel } from "./foreshadowing-visual-model"
+
+vi.mock("./foreshadowing-visual-model", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./foreshadowing-visual-model")>()
+  return {
+    ...actual,
+    buildForeshadowingChainModel: vi.fn(actual.buildForeshadowingChainModel),
+  }
+})
 import {
   extractStyleTraitBadges,
   pickLatestChapterFile,
@@ -142,7 +157,7 @@ const sampleChapters: DismantlingChapter[] = [
 describe("Visual Batch 2 Modules", () => {
   afterEach(cleanup)
 
-  it("derives status dashboard entity/relation bars and foreshadowing swimlane with overdue priority", () => {
+  it("derives status dashboard entity/relation bars decoupled from foreshadowing and renders live ForeshadowingTimelineChain", () => {
     const foreshadowings: Foreshadowing[] = [
       { id: "f1", name: "已回收旧约", description: "", status: "resolved", plantedChapter: 1, advancedChapters: [], resolvedChapter: 4, relatedCharacters: [], relatedEvents: [], notes: "" },
       { id: "f2", name: "悬置玉佩", description: "", status: "planted", plantedChapter: 1, advancedChapters: [], relatedCharacters: [], relatedEvents: [], notes: "" },
@@ -151,15 +166,11 @@ describe("Visual Batch 2 Modules", () => {
     const series = deriveStatusDashboardVisualSeries({
       fullCounts: { character: 6, location: 3, chapter: 10 },
       edgeGroups: { APPEARS_IN: 12, KNOWS: 5 },
-      foreshadowingItems: foreshadowings,
-      anchor: 10,
     })
 
+    expect(Object.keys(series).sort()).toEqual(["entityBars", "relationBars"])
     expect(series.entityBars[0]?.key).toBe("chapter")
     expect(series.relationBars[0]?.count).toBe(12)
-    expect(series.swimlaneItems[0]?.id).toBe("f2")
-    expect(series.swimlaneItems[0]?.overdue).toBe(true)
-    expect(series.swimlaneItems[2]?.resolved).toBe(true)
 
     render(
       <StatusDashboardVisualCharts
@@ -170,10 +181,19 @@ describe("Visual Batch 2 Modules", () => {
       />,
     )
     expect(screen.getByTestId("status-dashboard-visual-charts")).toBeTruthy()
+    expect(screen.getByTestId("foreshadowing-timeline-chain")).toBeTruthy()
+    // 逾期伏笔 f2 排在时间链条首位
+    const timelineRows = Array.from(document.querySelectorAll("[data-testid^='timeline-chain-row-']")).map((el) =>
+      el.getAttribute("data-testid"),
+    )
+    expect(timelineRows[0]).toBe("timeline-chain-row-f2")
+
     fireEvent.click(screen.getByTestId("status-chart-tab-relations"))
     expect(screen.getByTestId("status-chart-tab-relations").getAttribute("aria-pressed")).toBe("true")
     fireEvent.click(screen.getByTestId("status-swimlane-filter-resolved"))
     expect(screen.getByTestId("status-swimlane-filter-resolved").getAttribute("aria-pressed")).toBe("true")
+    expect(screen.getByTestId("timeline-chain-row-f1")).toBeTruthy()
+    expect(screen.queryByTestId("timeline-chain-row-f2")).toBeNull()
   })
 
   it("extracts 9-dim style trait badges, picks latest chapter, and mounts StyleRadarPanel", () => {
@@ -305,7 +325,7 @@ describe("Visual Batch 2 Modules", () => {
     )
     expect(canRenderCanvasCharts()).toBe(false)
 
-    // 13 open + 1 resolved: filtering resolved must NOT return empty due to prior 12-item slice
+    // 13 open + 1 resolved: filtering resolved in live ForeshadowingTimelineChain must NOT return empty
     const manyForeshadowings: Foreshadowing[] = [
       ...Array.from({ length: 13 }, (_, idx) => ({
         id: `open-${idx + 1}`,
@@ -331,15 +351,27 @@ describe("Visual Batch 2 Modules", () => {
         notes: "",
       },
     ]
-    const resolvedOnly = deriveStatusDashboardVisualSeries({
-      fullCounts: {},
-      edgeGroups: {},
-      foreshadowingItems: manyForeshadowings,
+    const baseModel = getSharedDashboardForeshadowingChainModel({
+      items: manyForeshadowings,
       anchor: 12,
-      swimlaneFilter: "resolved",
+      stopWordsRaw: "",
     })
-    expect(resolvedOnly.swimlaneItems).toHaveLength(1)
-    expect(resolvedOnly.swimlaneItems[0]?.id).toBe("resolved-1")
+    const resolvedOnly = filterDashboardForeshadowingChainView(baseModel, "resolved", "all")
+    expect(resolvedOnly.rows).toHaveLength(1)
+    expect(resolvedOnly.rows[0]?.item.id).toBe("resolved-1")
+
+    render(
+      <StatusDashboardVisualCharts
+        fullCounts={{ character: 2 }}
+        edgeGroups={{}}
+        foreshadowingItems={manyForeshadowings}
+        anchor={12}
+      />,
+    )
+    fireEvent.click(screen.getByTestId("status-swimlane-filter-resolved"))
+    expect(screen.getByTestId("timeline-chain-row-resolved-1")).toBeTruthy()
+    expect(screen.queryByTestId("timeline-chain-row-open-1")).toBeNull()
+    cleanup()
 
     // Volume-prefixed chapter filenames: vol1-ch05.md must outrank vol2-ch01.md
     const latestVol = pickLatestChapterFile([
@@ -369,7 +401,16 @@ describe("Visual Batch 2 Modules", () => {
     expect(screen.getByTestId("gate-pipeline-node-quality").className).not.toContain("border-success")
   })
 
-  it("REV2-005: deriveStatusDashboardVisualSeries delegates overdue & watermark to analyzeForeshadowingDebt SSOT", () => {
+  it("REV2-005 & REV2-029: live chain model delegates overdue & watermark to SSOT, removes dead swimlane canvas, and deduplicates sibling cards", async () => {
+    // 1. 死代码 StatusForeshadowingSwimlaneCanvas 与 swimlaneColor 已彻底移除
+    const echartsSource = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/novel/status-dashboard-echarts.tsx"),
+      "utf-8",
+    )
+    expect(echartsSource).not.toContain("StatusForeshadowingSwimlaneCanvas")
+    expect(echartsSource).not.toContain("swimlaneColor")
+    expect(echartsSource).toContain("useResponsiveEChart")
+
     const items: Foreshadowing[] = [
       {
         id: "adv-fresh",
@@ -417,50 +458,138 @@ describe("Visual Batch 2 Modules", () => {
       },
     ]
 
-    // anchor 为 20：adv-fresh 距最近推进仅 2 章不应 overdue；adv-stale 距最近推进 15 章应 overdue；adv-empty 保持 normal
-    const series = deriveStatusDashboardVisualSeries({
-      fullCounts: {},
-      edgeGroups: {},
-      foreshadowingItems: items,
+    // 2. anchor=20：adv-fresh 保持 normal；adv-stale 与 planted-by-adv-watermark 逾期；adv-empty 保持 normal
+    const model = getSharedDashboardForeshadowingChainModel({
+      items,
       anchor: 20,
+      stopWordsRaw: "",
     })
-    const byId = new Map(series.swimlaneItems.map((i) => [i.id, i]))
-    expect(byId.get("adv-fresh")?.overdue).toBe(false)
-    expect(byId.get("adv-stale")?.overdue).toBe(true)
-    expect(byId.get("adv-empty")?.overdue).toBe(false)
-    expect(byId.get("planted-by-adv-watermark")?.overdue).toBe(true)
+    const byId = new Map(model.allRows.map((row) => [row.item.id, row]))
+    expect(byId.get("adv-fresh")?.debtLevel).toBe("normal")
+    expect(byId.get("adv-stale")?.debtLevel === "critical" || byId.get("adv-stale")?.debtLevel === "warning").toBe(true)
+    expect(byId.get("adv-empty")?.debtLevel).toBe("normal")
+    expect(
+      byId.get("planted-by-adv-watermark")?.debtLevel === "critical" ||
+        byId.get("planted-by-adv-watermark")?.debtLevel === "warning",
+    ).toBe(true)
 
-    // anchor 低于 advancedChapters 时，水位仍需计入 advancedChapters
-    const lowAnchorSeries = deriveStatusDashboardVisualSeries({
-      fullCounts: {},
-      edgeGroups: {},
-      foreshadowingItems: [
-        {
-          id: "adv-high",
-          name: "高章推进",
-          description: "",
-          status: "advanced",
-          plantedChapter: 2,
-          advancedChapters: [14],
-          relatedCharacters: [],
-          relatedEvents: [],
-          notes: "",
-        },
-        {
-          id: "planted-early",
-          name: "早埋未推进",
-          description: "",
-          status: "planted",
-          plantedChapter: 1,
-          advancedChapters: [],
-          relatedCharacters: [],
-          relatedEvents: [],
-          notes: "",
-        },
-      ],
+    // anchor 低于 advancedChapters 时，水位仍计入 advancedChapters (=14)
+    const lowAnchorItems: Foreshadowing[] = [
+      {
+        id: "adv-high",
+        name: "高章推进",
+        description: "",
+        status: "advanced",
+        plantedChapter: 2,
+        advancedChapters: [14],
+        relatedCharacters: [],
+        relatedEvents: [],
+        notes: "",
+      },
+      {
+        id: "planted-early",
+        name: "早埋未推进",
+        description: "",
+        status: "planted",
+        plantedChapter: 1,
+        advancedChapters: [],
+        relatedCharacters: [],
+        relatedEvents: [],
+        notes: "",
+      },
+    ]
+    const lowAnchorModel = getSharedDashboardForeshadowingChainModel({
+      items: lowAnchorItems,
       anchor: 5,
+      stopWordsRaw: "",
     })
-    expect(lowAnchorSeries.maxChapter).toBe(14)
-    expect(lowAnchorSeries.swimlaneItems.find((i) => i.id === "planted-early")?.overdue).toBe(true)
+    expect(lowAnchorModel.maxChapter).toBe(14)
+    const plantedEarly = lowAnchorModel.allRows.find((r) => r.item.id === "planted-early")
+    expect(plantedEarly?.debtLevel === "critical" || plantedEarly?.debtLevel === "warning").toBe(true)
+
+    // 3. 兄弟卡片去重：StatusDashboardVisualCharts + StatusDashboardDetailCards 共享同一份 buildForeshadowingChainModel 调用（仅 1 次）
+    const siblingItems: Foreshadowing[] = [
+      { id: "sib-1", name: "寒玉佩", description: "沈听寒贴身信物", status: "planted", plantedChapter: 1, advancedChapters: [], relatedCharacters: [], relatedEvents: [], notes: "" },
+      { id: "sib-2", name: "密信旧约", description: "", status: "resolved", plantedChapter: 2, advancedChapters: [5], resolvedChapter: 9, relatedCharacters: [], relatedEvents: [], notes: "" },
+    ]
+    const knownEntities = ["沈听寒", "苏晚晴"]
+    const mockedBuild = vi.mocked(buildForeshadowingChainModel)
+    mockedBuild.mockClear()
+
+    function SiblingDashboardHarness({ injectedModel }: { readonly injectedModel?: ForeshadowingChainModel }) {
+      const { t } = useTranslation()
+      return (
+        <>
+          <StatusDashboardVisualCharts
+            fullCounts={{ character: 4, chapter: 12 }}
+            edgeGroups={{ KNOWS: 3 }}
+            foreshadowingItems={siblingItems}
+            anchor={12}
+            knownEntities={knownEntities}
+            chainModel={injectedModel}
+          />
+          <StatusDashboardDetailCards
+            fullCounts={{ character: 4, chapter: 12 }}
+            edgeGroups={{ KNOWS: 3 }}
+            edgeCount={3}
+            characterRows={{ matched: [], unmodeledCount: 0 }}
+            foreshadowingView={{
+              statusCounts: { planted: 1, resolved: 1 },
+              debt: { debtScore: 85, criticalCount: 1, warningCount: 0, totalUnresolved: 1 },
+              visible: siblingItems,
+              hiddenCount: 0,
+              total: siblingItems.length,
+            }}
+            foreshadowingItems={siblingItems}
+            anchor={12}
+            knownEntities={knownEntities}
+            chainModel={injectedModel}
+            canonFacts={[]}
+            canonCapped={false}
+            canonCap={500}
+            canonJoin={{ ruleCount: 0, timelineCount: 0 }}
+            tauriHost={false}
+            emptyText="暂无数据"
+            t={t}
+          />
+        </>
+      )
+    }
+
+    render(<SiblingDashboardHarness />)
+    expect(mockedBuild).toHaveBeenCalledTimes(1)
+
+    // 切换伏笔筛选与明细卡时间线页签均不重复调用 buildForeshadowingChainModel
+    fireEvent.click(screen.getByTestId("status-swimlane-filter-open"))
+    fireEvent.click(screen.getByTestId("status-swimlane-filter-resolved"))
+    fireEvent.click(screen.getByTestId("status-swimlane-filter-all"))
+    fireEvent.click(screen.getByTestId("dashboard-foreshadowing-tab-timeline"))
+    expect(mockedBuild).toHaveBeenCalledTimes(1)
+    cleanup()
+
+    // 显式透传预计算 chainModel 时 0 次额外调用
+    const precomputed = buildForeshadowingChainModel({ items: siblingItems, anchor: 12, knownEntities })
+    mockedBuild.mockClear()
+    render(<SiblingDashboardHarness injectedModel={precomputed} />)
+    expect(mockedBuild).not.toHaveBeenCalled()
+    cleanup()
+
+    // 4. 章节滑窗切片委托 SSOT filterForeshadowingChainModel，不触发重复建索引
+    const wideItems: Foreshadowing[] = [
+      { id: "early-closed", name: "早期已结", description: "", status: "resolved", plantedChapter: 1, advancedChapters: [], resolvedChapter: 5, relatedCharacters: [], relatedEvents: [], notes: "" },
+      { id: "late-open", name: "近章新线", description: "", status: "planted", plantedChapter: 45, advancedChapters: [], relatedCharacters: [], relatedEvents: [], notes: "" },
+    ]
+    mockedBuild.mockClear()
+    const wideModel = getSharedDashboardForeshadowingChainModel({
+      items: wideItems,
+      anchor: 50,
+      stopWordsRaw: "",
+    })
+    expect(mockedBuild).toHaveBeenCalledTimes(1)
+    const recentSlice = filterDashboardForeshadowingChainView(wideModel, "all", "recent-30")
+    expect(recentSlice.rows.map((r) => r.item.id)).toEqual(["late-open"])
+    expect(recentSlice.viewStartChapter).toBe(21)
+    expect(recentSlice.viewEndChapter).toBe(50)
+    expect(mockedBuild).toHaveBeenCalledTimes(1)
   })
 })

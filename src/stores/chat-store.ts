@@ -5,6 +5,7 @@
 import { create } from "zustand"
 import type { ChatMessage } from "@/lib/llm-client"
 import type { ContextPack } from "@/lib/novel/context"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import i18n from "@/i18n"
 
 /** A persisted conversation record with metadata and UI state. */
@@ -195,6 +196,28 @@ function scheduleStreamFlush(): void {
     flushStreamTokens()
   }, STREAM_FLUSH_MS)
 }
+
+/**
+ * 同步取消 32ms 流式批刷定时器并清空全部模块级待刷缓冲。
+ * 项目切换时经 project-reset-registry 触发，防止旧项目在途 LLM 输出延迟刷入新项目（REV2-024）。
+ */
+export function resetPendingStreamBuffers(): void {
+  if (streamFlushTimer !== null) {
+    clearTimeout(streamFlushTimer)
+    streamFlushTimer = null
+  }
+  for (const id of Object.keys(pendingStreamTokens)) {
+    delete pendingStreamTokens[id]
+  }
+  for (const id of Object.keys(pendingStreamReplaces)) {
+    delete pendingStreamReplaces[id]
+  }
+  for (const id of Object.keys(pendingStreamReplaceDeltas)) {
+    delete pendingStreamReplaceDeltas[id]
+  }
+}
+
+registerProjectResetCallback("stores:chat-stream-buffers", resetPendingStreamBuffers)
 
 /**
  * Core chat Zustand store. Manages multi-conversation state,

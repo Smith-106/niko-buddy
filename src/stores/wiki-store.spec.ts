@@ -316,3 +316,125 @@ describe("finalChapterSave 清理与切项目复位（R2-U04）", () => {
     expect(state().finalChapterSave?.phase).toBe("saving")
   })
 })
+
+describe("REV2-041 & REV2-042: setFileTree 空项目守卫与导航/优化预设草稿原子守卫", () => {
+  it("REV2-041: setFileTree([]) 在已打开项目时保留归一化 fileTreeProjectPath，无项目时置 null", () => {
+    reset({ project: { id: "p1", name: "空书", path: "C:\\novels\\empty-book" } as never })
+    state().setFileTree([])
+    expect(state().fileTree).toEqual([])
+    expect(state().fileTreeProjectPath).toBe("C:/novels/empty-book")
+
+    reset({ project: null })
+    state().setFileTree([])
+    expect(state().fileTreeProjectPath).toBeNull()
+  })
+
+  it("REV2-042: setActiveView 直接切换时清理陈旧 returnContext 与未消费的 pendingBookOptimizationPreset", () => {
+    reset({
+      activeView: "soul",
+      returnContext: { view: "wiki", filePath: "/book/ch1.md", label: "返回正文" },
+      pendingBookOptimizationPreset: "legacy_polish",
+    })
+    state().setActiveView("graph")
+    expect(state().activeView).toBe("graph")
+    expect(state().returnContext).toBeNull()
+    expect(state().pendingBookOptimizationPreset).toBeNull()
+  })
+
+  it("REV2-042: navigateWithReturn 在草稿守卫被取消时零状态变更，确认后原子提交", async () => {
+    reset({
+      activeView: "settings",
+      settingsDraftDirty: true,
+      selectedFile: "/book/ch1.md",
+      returnContext: null,
+      worldLibraryTarget: null,
+      selectedSoulTab: "project",
+    })
+    setConfirmDialogHandler(() => false)
+    state().navigateWithReturn("worldLibrary", {
+      label: "返回设置",
+      worldLibraryTarget: { sectionId: "validation" },
+      soulTab: "workstation",
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // 取消后零字段被提前污染
+    expect(state().activeView).toBe("settings")
+    expect(state().settingsDraftDirty).toBe(true)
+    expect(state().returnContext).toBeNull()
+    expect(state().worldLibraryTarget).toBeNull()
+    expect(state().selectedSoulTab).toBe("project")
+
+    // 用户确认后原子切换并写入全部上下文
+    setConfirmDialogHandler(() => true)
+    state().navigateWithReturn("worldLibrary", {
+      label: "返回设置",
+      worldLibraryTarget: { sectionId: "validation" },
+      soulTab: "workstation",
+    })
+    await vi.waitFor(() => expect(state().activeView).toBe("worldLibrary"))
+    expect(state().settingsDraftDirty).toBe(false)
+    expect(state().returnContext).toEqual({
+      view: "settings",
+      filePath: "/book/ch1.md",
+      label: "返回设置",
+    })
+    expect(state().worldLibraryTarget).toEqual({ sectionId: "validation" })
+    expect(state().selectedSoulTab).toBe("workstation")
+  })
+
+  it("REV2-042: returnToOrigin 尊重草稿守卫（取消保留上下文，确认恢复并清空）", async () => {
+    reset({
+      activeView: "settings",
+      settingsDraftDirty: true,
+      selectedFile: "/book/ch2.md",
+      returnContext: { view: "wiki", filePath: "/book/ch1.md", label: "返回正文" },
+    })
+    setConfirmDialogHandler(() => false)
+    state().returnToOrigin()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(state().activeView).toBe("settings")
+    expect(state().selectedFile).toBe("/book/ch2.md")
+    expect(state().returnContext?.view).toBe("wiki")
+
+    setConfirmDialogHandler(() => true)
+    state().returnToOrigin()
+    await vi.waitFor(() => expect(state().activeView).toBe("wiki"))
+    expect(state().selectedFile).toBe("/book/ch1.md")
+    expect(state().returnContext).toBeNull()
+    expect(state().settingsDraftDirty).toBe(false)
+  })
+
+  it("REV2-042: openBookOptimization 尊重草稿守卫，取消时清未消费 preset 且不跳转，确认后原子生效", async () => {
+    reset({
+      activeView: "skillLibrary",
+      skillLibraryDraftDirty: true,
+      selectedReviewDimension: "thrill",
+      pendingBookOptimizationPreset: "legacy_polish",
+      returnContext: { view: "wiki", filePath: null },
+    })
+    setConfirmDialogHandler(() => false)
+    state().openBookOptimization("serial_threshold_repair")
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(state().activeView).toBe("skillLibrary")
+    expect(state().skillLibraryDraftDirty).toBe(true)
+    expect(state().selectedReviewDimension).toBe("thrill")
+    expect(state().pendingBookOptimizationPreset).toBeNull()
+
+    setConfirmDialogHandler(() => true)
+    state().openBookOptimization("serial_threshold_repair")
+    await vi.waitFor(() => expect(state().activeView).toBe("reviewCenter"))
+    expect(state().skillLibraryDraftDirty).toBe(false)
+    expect(state().selectedReviewDimension).toBe("book-optimization")
+    expect(state().pendingBookOptimizationPreset).toBe("serial_threshold_repair")
+    expect(state().returnContext).toBeNull()
+
+    // 在 reviewCenter 切到其他维度或视图时清空未消费 preset
+    state().setSelectedReviewDimension("consistency")
+    expect(state().pendingBookOptimizationPreset).toBeNull()
+  })
+})

@@ -374,4 +374,42 @@ describe("受控 drafts 与 Draft-first 写入正式角色设定", () => {
     fireEvent.click(screen.getByTestId("workstation-jump-review-btn"))
     expect(onJumpReview).toHaveBeenCalledTimes(1)
   })
+
+  it("REV2-030 & REV2-028: station/split 模式配对 aria-labelledby，graph 模式不残留悬空 aria-controls 且视图模式标签走 i18n", () => {
+    render(
+      <CharacterWorkstationView
+        layout="studio"
+        characters={characters}
+      />,
+    )
+
+    const linTab = screen.getByTestId("workstation-tab-char-linjing")
+    const suTab = screen.getByTestId("workstation-tab-char-su")
+    const stationPanel = document.getElementById("character-station-panel")
+    expect(stationPanel).not.toBeNull()
+    expect(stationPanel).toHaveAttribute("role", "tabpanel")
+    expect(stationPanel).toHaveAttribute("aria-labelledby", linTab.id)
+    expect(linTab).toHaveAttribute("aria-controls", "character-station-panel")
+
+    // 切换角色后 aria-labelledby 同步指向新激活 tab
+    fireEvent.click(suTab)
+    const updatedPanel = document.getElementById("character-station-panel")
+    expect(updatedPanel).toHaveAttribute("aria-labelledby", suTab.id)
+
+    // 切到全屏关系网模式：CharacterStation 卸载，所有角色 tab 不得带有悬空 aria-controls
+    const modeSwitcher = screen.getByTestId("workstation-studio-mode-switcher")
+    expect(modeSwitcher.getAttribute("aria-label")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("workstation-studio-mode-graph"))
+    expect(document.getElementById("character-station-panel")).toBeNull()
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(tab).not.toHaveAttribute("aria-controls")
+    }
+
+    // 切回工位模式后重新建立 tabpanel 与 aria-controls / aria-labelledby 配对
+    fireEvent.click(screen.getByTestId("workstation-studio-mode-station"))
+    const restoredPanel = document.getElementById("character-station-panel")
+    expect(restoredPanel).not.toBeNull()
+    expect(restoredPanel).toHaveAttribute("aria-labelledby", suTab.id)
+    expect(suTab).toHaveAttribute("aria-controls", "character-station-panel")
+  })
 })

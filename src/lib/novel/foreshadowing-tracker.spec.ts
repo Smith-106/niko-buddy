@@ -18,6 +18,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 })
 
 import {
+  FORESHADOWING_MAX_CHAPTER,
   createEmptyForeshadowingStore,
   foreshadowingToContextText,
   getActiveForeshadowings,
@@ -226,6 +227,44 @@ describe("foreshadowing-tracker", () => {
 
       const replayed = applyStoreArrayFieldCaps("foreshadowing-tracker.json", input)
       expect(replayed.items.map((f) => f.id)).toEqual(saved.items.map((f) => f.id))
+    })
+  })
+
+  describe("REV2-026: 章号上界钳位（CWE-400）", () => {
+    it("loadForeshadowingTracker 与 getForeshadowingWatermark 将异常超大章号钳位至 FORESHADOWING_MAX_CHAPTER", async () => {
+      fsMocks.readFile.mockResolvedValue(
+        JSON.stringify({
+          items: [
+            shadow({
+              id: "huge-planted",
+              status: "advanced",
+              plantedChapter: 1e9,
+              advancedChapters: [1e9, -5, 0, Number.NaN, 12, 12, 500_000],
+            }),
+            shadow({
+              id: "huge-resolved",
+              status: "resolved",
+              plantedChapter: 0,
+              advancedChapters: [Number.POSITIVE_INFINITY],
+              resolvedChapter: 9e9,
+            }),
+          ],
+          lastUpdated: "2026-12-11T00:00:00Z",
+        }),
+      )
+
+      const loaded = await loadForeshadowingTracker("C:/novel")
+      expect(loaded.items[0].plantedChapter).toBe(FORESHADOWING_MAX_CHAPTER)
+      expect(loaded.items[0].advancedChapters).toEqual([12, FORESHADOWING_MAX_CHAPTER])
+      expect(loaded.items[1].plantedChapter).toBe(1)
+      expect(loaded.items[1].advancedChapters).toEqual([])
+      expect(loaded.items[1].resolvedChapter).toBe(FORESHADOWING_MAX_CHAPTER)
+
+      expect(
+        getForeshadowingWatermark([
+          shadow({ plantedChapter: 1e9, advancedChapters: [2e9], resolvedChapter: 3e9 }),
+        ]),
+      ).toBe(FORESHADOWING_MAX_CHAPTER)
     })
   })
 })

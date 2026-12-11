@@ -108,6 +108,60 @@ describe("FocusContextPeekDrawer", () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it("REV2-030: tablist 具备 aria-label、roving tabIndex、配对 tabpanel 与键盘导航", async () => {
+    loadSettingProjectionMock.mockResolvedValue({
+      cast: [],
+      edges: [],
+      charactersWithoutRelations: 0,
+    })
+    render(<FocusContextPeekDrawer open={true} onClose={vi.fn()} projectPath="/proj" />)
+
+    const tablist = screen.getByRole("tablist")
+    expect(tablist.getAttribute("aria-label")).toBeTruthy()
+    expect(tablist).toHaveAttribute("aria-orientation", "horizontal")
+
+    const contextTab = screen.getByTestId("focus-peek-tab-context")
+    const charsTab = screen.getByTestId("focus-peek-tab-characters")
+    const linksTab = screen.getByTestId("focus-peek-tab-links")
+    const panel = screen.getByRole("tabpanel")
+
+    expect(contextTab).toHaveAttribute("aria-selected", "true")
+    expect(contextTab).toHaveAttribute("tabindex", "0")
+    expect(contextTab).toHaveAttribute("aria-controls", panel.id)
+    expect(panel).toHaveAttribute("aria-labelledby", contextTab.id)
+    expect(charsTab).toHaveAttribute("tabindex", "-1")
+    expect(charsTab).not.toHaveAttribute("aria-controls")
+    expect(linksTab).not.toHaveAttribute("aria-controls")
+
+    // ArrowRight -> characters
+    fireEvent.keyDown(contextTab, { key: "ArrowRight" })
+    expect(document.activeElement).toBe(charsTab)
+    expect(charsTab).toHaveAttribute("aria-selected", "true")
+    expect(charsTab).toHaveAttribute("tabindex", "0")
+    const charsPanel = screen.getByRole("tabpanel")
+    expect(charsTab).toHaveAttribute("aria-controls", charsPanel.id)
+    expect(charsPanel).toHaveAttribute("aria-labelledby", charsTab.id)
+    await waitFor(() => expect(loadSettingProjectionMock).toHaveBeenCalledTimes(1))
+
+    // End -> links
+    fireEvent.keyDown(charsTab, { key: "End" })
+    expect(document.activeElement).toBe(linksTab)
+    expect(linksTab).toHaveAttribute("aria-selected", "true")
+    const linksPanel = screen.getByRole("tabpanel")
+    expect(linksTab).toHaveAttribute("aria-controls", linksPanel.id)
+    expect(linksPanel).toHaveAttribute("aria-labelledby", linksTab.id)
+
+    // Home -> context
+    fireEvent.keyDown(linksTab, { key: "Home" })
+    expect(document.activeElement).toBe(contextTab)
+    expect(contextTab).toHaveAttribute("aria-selected", "true")
+
+    // ArrowLeft 环绕 -> links
+    fireEvent.keyDown(contextTab, { key: "ArrowLeft" })
+    expect(document.activeElement).toBe(linksTab)
+    expect(linksTab).toHaveAttribute("aria-selected", "true")
+  })
+
   it("跨项目重置清空 lastContextPack，切换项目同步清空 returnContext 与 worldLibraryTarget", () => {
     registerNovelHostPortsFromStores()
     useChatStore.setState({ lastContextPack: makeSamplePack() })

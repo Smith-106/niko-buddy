@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 
+import fs from "node:fs"
+import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { logger } from "./utils"
 import {
+  THEME_CATALOG,
   applyTheme,
+  commitThemeChange,
   getSystemTheme,
   isDarkEffectiveTheme,
   isSystemDark,
@@ -37,6 +42,7 @@ function installMatchMedia(matches: boolean, legacy: boolean) {
 afterEach(() => {
   vi.unstubAllGlobals()
   document.documentElement.className = ""
+  document.documentElement.removeAttribute("data-theme")
 })
 
 describe("isSystemDark / getSystemTheme", () => {
@@ -179,5 +185,89 @@ describe("resolveEffectiveTheme / isDarkEffectiveTheme / readEffectiveThemeFromD
     expect(readEffectiveThemeFromDocument()).toBe("eye-care")
     applyTheme("light")
     expect(readEffectiveThemeFromDocument()).toBe("light")
+  })
+
+  it("REV2-032: reads valid data-theme fallback and ignores phantom midnight theme", () => {
+    document.documentElement.setAttribute("data-theme", "dark")
+    expect(readEffectiveThemeFromDocument()).toBe("dark")
+    expect(isDarkEffectiveTheme(readEffectiveThemeFromDocument())).toBe(true)
+
+    document.documentElement.setAttribute("data-theme", "deep-blue")
+    expect(readEffectiveThemeFromDocument()).toBe("deep-blue")
+    expect(isDarkEffectiveTheme(readEffectiveThemeFromDocument())).toBe(true)
+
+    document.documentElement.setAttribute("data-theme", "midnight")
+    expect(readEffectiveThemeFromDocument()).toBe("light")
+    expect(isDarkEffectiveTheme(readEffectiveThemeFromDocument())).toBe(false)
+  })
+})
+
+describe("REV2-032: THEME_CATALOG & commitThemeChange SSOT", () => {
+  it("contains all 6 canonical themes with OKLCH swatches aligned to src/index.css", () => {
+    expect(THEME_CATALOG.map((item) => item.id)).toEqual([
+      "paper-ink",
+      "light",
+      "eye-care",
+      "dark",
+      "deep-blue",
+      "system",
+    ])
+    const indexCss = fs.readFileSync(path.resolve(process.cwd(), "src/index.css"), "utf-8")
+    const concrete = THEME_CATALOG.filter((item) => item.id !== "system")
+    for (const entry of concrete) {
+      expect(indexCss).toContain(entry.card)
+      expect(indexCss).toContain(entry.accent)
+      expect(entry.pickerLabelKey).toMatch(/^theme\.option\./)
+      expect(entry.settingsLabelKey).toMatch(/^settings\.sections\.interface\.themes\./)
+      expect(entry.paletteLabelKey).toMatch(/^commandPalette\.theme/)
+    }
+  })
+
+  it("commits setTheme + applyTheme + saveTheme and logs failures via logger.warn", async () => {
+    const setTheme = vi.fn()
+    const apply = vi.fn()
+    const saveOk = vi.fn(async () => undefined)
+    commitThemeChange("paper-ink", {
+      setTheme,
+      applyTheme: apply,
+      saveTheme: saveOk,
+      source: "ThemeSpec",
+    })
+    expect(setTheme).toHaveBeenCalledWith("paper-ink")
+    expect(apply).toHaveBeenCalledWith("paper-ink")
+    expect(saveOk).toHaveBeenCalledWith("paper-ink")
+
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    try {
+      commitThemeChange("dark", {
+        setTheme,
+        applyTheme: apply,
+        saveTheme: vi.fn(async () => {
+          throw new Error("disk full")
+        }),
+        source: "ThemeSpec",
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(warnSpy).toHaveBeenCalledWith("ThemeSpec", "saveTheme failed", {
+        theme: "dark",
+        error: "disk full",
+      })
+
+      commitThemeChange("deep-blue", {
+        setTheme,
+        applyTheme: apply,
+        saveTheme: () => {
+          throw new Error("sync failure")
+        },
+        source: "ThemeSpec",
+      })
+      expect(warnSpy).toHaveBeenCalledWith("ThemeSpec", "saveTheme failed", {
+        theme: "deep-blue",
+        error: "sync failure",
+      })
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

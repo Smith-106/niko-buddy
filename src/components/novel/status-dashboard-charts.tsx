@@ -12,14 +12,14 @@ import { lazy, Suspense, useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowUpRight, BarChart3, GitCommitHorizontal } from "lucide-react"
 import { NOVEL_RELATION_LABELS } from "@/lib/novel/kernel"
-import {
-  analyzeForeshadowingDebt,
-  resolveForeshadowingWatermark,
-  type Foreshadowing,
-  type ForeshadowingStatus,
-} from "@/lib/novel/memory"
+import type { Foreshadowing } from "@/lib/novel/memory"
 import { canRenderCanvasCharts, useVisualThemePalette, type VisualThemePalette } from "@/lib/visual-theme-palette"
-import { buildForeshadowingChainModel } from "./foreshadowing-visual-model"
+import {
+  buildForeshadowingChainModel,
+  filterForeshadowingChainModel,
+  type ForeshadowingChainModel,
+  type ForeshadowingChainRow,
+} from "./foreshadowing-visual-model"
 import { ForeshadowingTimelineChain } from "./foreshadowing-timeline-chain"
 
 const LazyStatusEntityRelationBarCanvas = lazy(() =>
@@ -33,23 +33,9 @@ export interface DashboardBarItem {
   readonly tone: "primary" | "success" | "warning" | "destructive" | "muted"
 }
 
-export interface ForeshadowingSwimlaneItem {
-  readonly id: string
-  readonly name: string
-  readonly status: ForeshadowingStatus
-  readonly plantedChapter: number
-  readonly endChapter: number
-  readonly span: number
-  readonly resolved: boolean
-  readonly overdue: boolean
-}
-
 export interface StatusDashboardVisualSeries {
   readonly entityBars: readonly DashboardBarItem[]
   readonly relationBars: readonly DashboardBarItem[]
-  readonly swimlaneItems: readonly ForeshadowingSwimlaneItem[]
-  readonly minChapter: number
-  readonly maxChapter: number
 }
 
 const ENTITY_META: ReadonlyArray<{
@@ -65,20 +51,119 @@ const ENTITY_META: ReadonlyArray<{
   { key: "timeline-point", tone: "muted" },
 ]
 
-export const SWIMLANE_MAX_VISIBLE = 12
+const EMPTY_KNOWN_ENTITIES: readonly string[] = []
+const SHARED_CHAIN_CACHE_LIMIT = 4
 
-export type ForeshadowingSwimlaneFilter = "all" | "open" | "resolved"
+interface SharedChainCacheEntry {
+  readonly anchor: number | null
+  readonly stopWordsRaw: string
+  readonly knownEntities: readonly string[]
+  readonly model: ForeshadowingChainModel
+}
 
-/** 纯函数：把状态总览的节点/边/伏笔聚合为可视化图表系列（零 IO、确定性排序，先筛选再截断）。 */
+const sharedChainModelCache = new WeakMap<readonly Foreshadowing[], SharedChainCacheEntry[]>()
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+/**
+ * 在状态总览兄弟伏笔卡片间复用同一份 `buildForeshadowingChainModel` 基础模型：
+ * 以 `items` 引用为 WeakMap 键，数据源替换后自动回收，消除重复计算与内存驻留。
+ */
+export function getSharedDashboardForeshadowingChainModel(params: {
+  readonly items: readonly Foreshadowing[]
+  readonly anchor: number | null
+  readonly knownEntities?: readonly string[]
+  readonly stopWordsRaw: string
+}): ForeshadowingChainModel {
+  const { items, anchor, stopWordsRaw } = params
+  const knownEntities = params.knownEntities ?? EMPTY_KNOWN_ENTITIES
+  const bucket = sharedChainModelCache.get(items)
+  if (bucket) {
+    const hit = bucket.find(
+      (entry) =>
+        entry.anchor === anchor &&
+        entry.stopWordsRaw === stopWordsRaw &&
+        sameStringList(entry.knownEntities, knownEntities),
+    )
+    if (hit) return hit.model
+  }
+
+  const themeStopWords = stopWordsRaw
+    .split(/[,\s]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+
+  const model = buildForeshadowingChainModel({
+    items,
+    anchor,
+    knownEntities,
+    themeStopWords,
+    statusFilter: "all",
+    windowId: "all",
+    sortBy: "urgency",
+  })
+
+  const nextEntry: SharedChainCacheEntry = {
+    anchor,
+    stopWordsRaw,
+    knownEntities,
+    model,
+  }
+  if (bucket) {
+    bucket.push(nextEntry)
+    if (bucket.length > SHARED_CHAIN_CACHE_LIMIT) bucket.shift()
+  } else {
+    sharedChainModelCache.set(items, [nextEntry])
+  }
+  return model
+}
+
+/** 基于基础模型按状态与章节窗口派生轻量视图切片（委托 SSOT `filterForeshadowingChainModel`，零重复建索引）。 */
+export function filterDashboardForeshadowingChainView(
+  baseModel: ForeshadowingChainModel,
+  statusFilter: "all" | "open" | "resolved" = "all",
+  windowId = "all",
+): {
+  readonly rows: readonly ForeshadowingChainRow[]
+  readonly viewStartChapter: number
+  readonly viewEndChapter: number
+} {
+  const activePreset = baseModel.presets.find((p) => p.id === windowId) ?? baseModel.presets[0]
+  const needsWindowFilter = Boolean(activePreset && activePreset.kind !== "all")
+  if (statusFilter === "all" && !needsWindowFilter) {
+    return {
+      rows: baseModel.rows,
+      viewStartChapter: activePreset?.start ?? baseModel.minChapter,
+      viewEndChapter: activePreset?.end ?? baseModel.maxChapter,
+    }
+  }
+  const projected = filterForeshadowingChainModel({
+    index: baseModel,
+    statusFilter,
+    windowId,
+    sortBy: "urgency",
+  })
+  return {
+    rows: projected.rows,
+    viewStartChapter: projected.viewStartChapter,
+    viewEndChapter: projected.viewEndChapter,
+  }
+}
+
+/** 纯函数：把状态总览的节点/边聚合为实体与关系可视化条图系列（零 IO、确定性排序）。 */
 export function deriveStatusDashboardVisualSeries(params: {
   readonly fullCounts: Readonly<Record<string, number>>
   readonly edgeGroups: Readonly<Record<string, number>>
-  readonly foreshadowingItems: readonly Foreshadowing[]
-  readonly anchor: number | null
-  readonly swimlaneFilter?: ForeshadowingSwimlaneFilter
   readonly resolveEntityLabel?: (key: string) => string
 }): StatusDashboardVisualSeries {
-  const { fullCounts, edgeGroups, foreshadowingItems, anchor, swimlaneFilter = "all", resolveEntityLabel } = params
+  const { fullCounts, edgeGroups, resolveEntityLabel } = params
 
   const entityBars: DashboardBarItem[] = ENTITY_META
     .map((meta) => ({
@@ -100,67 +185,7 @@ export function deriveStatusDashboardVisualSeries(params: {
       tone: idx === 0 ? "primary" : idx === 1 ? "success" : idx === 2 ? "warning" : "muted",
     }))
 
-  const watermark = resolveForeshadowingWatermark(foreshadowingItems, anchor)
-  const debtReport = analyzeForeshadowingDebt({ items: [...foreshadowingItems], lastUpdated: "" }, watermark)
-  const debtById = new Map(debtReport.items.map((item) => [item.id, item]))
-
-  let debtCursor = 0
-  const mapped: ForeshadowingSwimlaneItem[] = foreshadowingItems.map((item) => {
-    const isActive = item.status === "planted" || item.status === "advanced"
-    const indexedDebt = isActive ? debtReport.items[debtCursor++] : undefined
-    const debtItem =
-      indexedDebt && indexedDebt.id === item.id
-        ? indexedDebt
-        : isActive
-          ? debtById.get(item.id)
-          : undefined
-    const resolved = item.status === "resolved"
-    const rawEnd = resolved
-      ? (item.resolvedChapter ?? item.plantedChapter)
-      : Math.max(watermark, item.plantedChapter)
-    const endChapter = Math.max(item.plantedChapter, rawEnd)
-    const span = Math.max(0, endChapter - item.plantedChapter)
-    const overdue = debtItem?.debtLevel === "critical" || debtItem?.debtLevel === "warning"
-    return {
-      id: item.id,
-      name: item.name,
-      status: item.status,
-      plantedChapter: item.plantedChapter,
-      endChapter,
-      span,
-      resolved,
-      overdue,
-    }
-  })
-
-  const priorityRank = (item: ForeshadowingSwimlaneItem): number => {
-    if (item.overdue) return 0
-    if (item.status === "planted" || item.status === "advanced") return 1
-    if (item.status === "resolved") return 2
-    return 3
-  }
-
-  const filteredMapped =
-    swimlaneFilter === "open"
-      ? mapped.filter((item) => !item.resolved && item.status !== "abandoned")
-      : swimlaneFilter === "resolved"
-        ? mapped.filter((item) => item.resolved)
-        : mapped
-
-  const swimlaneItems = [...filteredMapped]
-    .sort((a, b) => priorityRank(a) - priorityRank(b) || a.plantedChapter - b.plantedChapter)
-    .slice(0, SWIMLANE_MAX_VISIBLE)
-
-  const minChapter =
-    swimlaneItems.length > 0
-      ? Math.min(...swimlaneItems.map((item) => item.plantedChapter))
-      : 1
-  const maxChapter =
-    swimlaneItems.length > 0
-      ? Math.max(watermark, ...swimlaneItems.map((item) => item.endChapter))
-      : Math.max(1, watermark)
-
-  return { entityBars, relationBars, swimlaneItems, minChapter, maxChapter }
+  return { entityBars, relationBars }
 }
 
 function FallbackBars({ items }: { readonly items: readonly DashboardBarItem[] }) {
@@ -249,39 +274,35 @@ function EntityRelationChartCard({
 }
 
 function ForeshadowingSwimlaneCard({
-  swimlaneFilter,
-  onFilterChange,
   foreshadowingItems,
   anchor,
   knownEntities,
+  chainModel: providedChainModel,
   onOpenForeshadowingStudio,
 }: {
-  readonly swimlaneFilter: "all" | "open" | "resolved"
-  readonly onFilterChange: (filter: "all" | "open" | "resolved") => void
   readonly foreshadowingItems: readonly Foreshadowing[]
   readonly anchor: number | null
   readonly knownEntities: readonly string[]
+  readonly chainModel?: ForeshadowingChainModel
   readonly onOpenForeshadowingStudio?: () => void
 }) {
   const { t } = useTranslation()
+  const [statusFilter, setStatusFilter] = useState<"all" | "open" | "resolved">("all")
   const [windowId, setWindowId] = useState("all")
   const stopWordsRaw = t("visualStudio.foreshadowingStudio.themeStopWords")
-  const themeStopWords = useMemo(
-    () => stopWordsRaw.split(/[,\s]+/).map((s) => s.trim()).filter((s) => s.length > 0),
-    [stopWordsRaw],
-  )
-  const chainModel = useMemo(
-    () =>
-      buildForeshadowingChainModel({
-        items: foreshadowingItems,
-        anchor,
-        knownEntities,
-        themeStopWords,
-        statusFilter: swimlaneFilter,
-        windowId,
-        sortBy: "urgency",
-      }),
-    [anchor, foreshadowingItems, knownEntities, swimlaneFilter, themeStopWords, windowId],
+  const baseChainModel = useMemo(() => {
+    if (providedChainModel) return providedChainModel
+    if (foreshadowingItems.length === 0) return null
+    return getSharedDashboardForeshadowingChainModel({
+      items: foreshadowingItems,
+      anchor,
+      knownEntities,
+      stopWordsRaw,
+    })
+  }, [anchor, foreshadowingItems, knownEntities, providedChainModel, stopWordsRaw])
+  const filteredView = useMemo(
+    () => (baseChainModel ? filterDashboardForeshadowingChainView(baseChainModel, statusFilter, windowId) : null),
+    [baseChainModel, statusFilter, windowId],
   )
   return (
     <div className="editorial-paper-sheet flex flex-col gap-3 p-4">
@@ -304,10 +325,10 @@ function ForeshadowingSwimlaneCard({
               <button
                 key={id}
                 type="button"
-                aria-pressed={swimlaneFilter === id}
+                aria-pressed={statusFilter === id}
                 data-testid={`status-swimlane-filter-${id}`}
-                onClick={() => onFilterChange(id)}
-                className={`rounded-full px-2.5 py-0.5 transition-colors ${swimlaneFilter === id ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
+                onClick={() => setStatusFilter(id)}
+                className={`rounded-full px-2.5 py-0.5 transition-colors ${statusFilter === id ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
               >
                 {label}
               </button>
@@ -325,17 +346,17 @@ function ForeshadowingSwimlaneCard({
           ) : null}
         </div>
       </div>
-      {foreshadowingItems.length === 0 ? (
+      {foreshadowingItems.length === 0 || !baseChainModel || !filteredView ? (
         <p className="py-8 text-center text-xs text-muted-foreground">
           {t("novel.statusDashboard.visual.swimlaneEmpty")}
         </p>
       ) : (
         <ForeshadowingTimelineChain
-          rows={chainModel.rows}
-          viewStartChapter={chainModel.viewStartChapter}
-          viewEndChapter={chainModel.viewEndChapter}
-          watermark={chainModel.watermark}
-          presets={chainModel.presets}
+          rows={filteredView.rows}
+          viewStartChapter={filteredView.viewStartChapter}
+          viewEndChapter={filteredView.viewEndChapter}
+          watermark={baseChainModel.watermark}
+          presets={baseChainModel.presets}
           activeWindowId={windowId}
           onWindowChange={setWindowId}
           initialVisibleCount={8}
@@ -352,7 +373,8 @@ export function StatusDashboardVisualCharts({
   edgeGroups,
   foreshadowingItems,
   anchor,
-  knownEntities = [],
+  knownEntities = EMPTY_KNOWN_ENTITIES,
+  chainModel,
   onOpenForeshadowingStudio,
 }: {
   readonly fullCounts: Readonly<Record<string, number>>
@@ -360,13 +382,13 @@ export function StatusDashboardVisualCharts({
   readonly foreshadowingItems: readonly Foreshadowing[]
   readonly anchor: number | null
   readonly knownEntities?: readonly string[]
+  readonly chainModel?: ForeshadowingChainModel
   readonly onOpenForeshadowingStudio?: () => void
 }) {
   const { t } = useTranslation()
   const palette = useVisualThemePalette()
   const [mounted, setMounted] = useState(false)
   const [leftMode, setLeftMode] = useState<"entities" | "relations">("entities")
-  const [swimlaneFilter, setSwimlaneFilter] = useState<"all" | "open" | "resolved">("all")
 
   useEffect(() => {
     setMounted(true)
@@ -377,9 +399,6 @@ export function StatusDashboardVisualCharts({
       deriveStatusDashboardVisualSeries({
         fullCounts,
         edgeGroups,
-        foreshadowingItems,
-        anchor,
-        swimlaneFilter,
         resolveEntityLabel: (key) => {
           switch (key) {
             case "character":
@@ -401,7 +420,7 @@ export function StatusDashboardVisualCharts({
           }
         },
       }),
-    [anchor, edgeGroups, foreshadowingItems, fullCounts, swimlaneFilter, t],
+    [edgeGroups, fullCounts, t],
   )
 
   const activeBars = leftMode === "entities" ? series.entityBars : series.relationBars
@@ -425,11 +444,10 @@ export function StatusDashboardVisualCharts({
         palette={palette}
       />
       <ForeshadowingSwimlaneCard
-        swimlaneFilter={swimlaneFilter}
-        onFilterChange={setSwimlaneFilter}
         foreshadowingItems={foreshadowingItems}
         anchor={anchor}
         knownEntities={knownEntities}
+        chainModel={chainModel}
         onOpenForeshadowingStudio={onOpenForeshadowingStudio}
       />
     </section>

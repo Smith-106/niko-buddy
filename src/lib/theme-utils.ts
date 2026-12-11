@@ -1,9 +1,43 @@
 /**
- * 主题工具函数：检测系统主题、应用主题、监听系统主题变化
+ * 主题工具函数：规范主题目录、统一提交、检测系统主题、应用主题、监听系统主题变化
  */
 
-export type ThemeMode = "light" | "dark" | "deep-blue" | "eye-care" | "paper-ink" | "system"
-export type EffectiveThemeMode = Exclude<ThemeMode, "system">
+import {
+  THEME_CATALOG,
+  commitThemeChange as commitThemeChangeBase,
+  type AppTheme,
+  type CommitThemeChangeDeps,
+  type EffectiveThemeMode,
+  type ThemeCatalogEntry,
+  type ThemeMode,
+} from "./theme-catalog"
+
+export {
+  THEME_CATALOG,
+  type AppTheme,
+  type CommitThemeChangeDeps,
+  type EffectiveThemeMode,
+  type ThemeCatalogEntry,
+  type ThemeMode,
+}
+
+const VALID_EFFECTIVE_THEMES: ReadonlySet<string> = new Set<EffectiveThemeMode>([
+  "light",
+  "dark",
+  "deep-blue",
+  "eye-care",
+  "paper-ink",
+])
+
+/**
+ * 统一提交主题切换（默认接入 `applyTheme` 与 `saveTheme`，支持 `deps` 注入以便单测隔离）。
+ */
+export function commitThemeChange(theme: ThemeMode, deps: CommitThemeChangeDeps = {}): void {
+  commitThemeChangeBase(theme, {
+    ...deps,
+    applyTheme: deps.applyTheme ?? applyTheme,
+  })
+}
 
 /**
  * 解析包含 system 在内的实际生效主题。
@@ -21,15 +55,20 @@ export function isDarkEffectiveTheme(theme: ThemeMode): boolean {
 }
 
 /**
- * 从当前 documentElement 类名读取已应用的实际主题（无 DOM 环境回退 light）。
+ * 从当前 documentElement 类名或合法 `data-theme` 属性读取已应用的实际主题（无 DOM 环境或未知主题回退 light）。
  */
 export function readEffectiveThemeFromDocument(): EffectiveThemeMode {
   if (typeof document === "undefined") return "light"
-  const cl = document.documentElement.classList
+  const root = document.documentElement
+  const cl = root.classList
   if (cl.contains("dark")) return "dark"
   if (cl.contains("deep-blue")) return "deep-blue"
   if (cl.contains("paper-ink")) return "paper-ink"
   if (cl.contains("eye-care")) return "eye-care"
+  const dataTheme = root.getAttribute("data-theme")
+  if (dataTheme && VALID_EFFECTIVE_THEMES.has(dataTheme)) {
+    return dataTheme as EffectiveThemeMode
+  }
   return "light"
 }
 

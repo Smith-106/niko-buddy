@@ -92,7 +92,7 @@ function ReviewCenterTopNavButtons({
       >
         <div className="flex items-center gap-2">
           <Clapperboard className="h-4 w-4" />
-          <span>{t("novel.storyboardStudio.sidebarTab", { defaultValue: "全屏故事板" })}</span>
+          <span>{t("novel.storyboardStudio.sidebarTab")}</span>
         </div>
       </button>
     </div>

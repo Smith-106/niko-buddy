@@ -124,7 +124,7 @@ describe("thrill-echarts tooltip 含义（Odyssey FIX-1）", () => {
 })
 
 describe("尺寸变化响应", () => {
-  it("ResizeObserver 回调触发 chart.resize；窗口 resize 同样触发", () => {
+  it("REV2-035: rAF 节流 ResizeObserver 仅在正尺寸变化时触发 chart.resize，零尺寸与 window.resize 均不触发", () => {
     class FakeResizeObserver {
       static last: FakeResizeObserver | null = null
       private cb: () => void
@@ -138,15 +138,41 @@ describe("尺寸变化响应", () => {
         this.cb()
       }
     }
+    const rafQueue: FrameRequestCallback[] = []
     vi.stubGlobal("ResizeObserver", FakeResizeObserver)
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    vi.stubGlobal("cancelAnimationFrame", () => {})
+    const flushRaf = () => {
+      const pending = rafQueue.splice(0, rafQueue.length)
+      for (const cb of pending) cb(16)
+    }
     try {
       const before = resizeCalls.length
-      const { unmount } = render(<TensionCurveChart tensionCurve={[{ positionRatio: 0.5, raw: 0.8, smoothed: 0.7 }]} />)
+      const { container, unmount } = render(
+        <TensionCurveChart tensionCurve={[{ positionRatio: 0.5, raw: 0.8, smoothed: 0.7 }]} />,
+      )
+      const host = container.querySelector('[role="img"]') as HTMLElement
+
+      // jsdom 0x0 守卫：不应触发 resize
       FakeResizeObserver.last!.fire()
-      expect(resizeCalls.length).toBeGreaterThan(before)
-      const beforeWindow = resizeCalls.length
+      flushRaf()
+      expect(resizeCalls.length).toBe(before)
+
+      // 正尺寸且同帧多次通知：合并为单次 resize
+      Object.defineProperty(host, "clientWidth", { configurable: true, value: 480 })
+      Object.defineProperty(host, "clientHeight", { configurable: true, value: 220 })
+      FakeResizeObserver.last!.fire()
+      FakeResizeObserver.last!.fire()
+      flushRaf()
+      expect(resizeCalls.length).toBe(before + 1)
+
+      // 不再挂载冗余 window.resize 监听
       window.dispatchEvent(new Event("resize"))
-      expect(resizeCalls.length).toBeGreaterThan(beforeWindow)
+      flushRaf()
+      expect(resizeCalls.length).toBe(before + 1)
       unmount()
     } finally {
       vi.unstubAllGlobals()

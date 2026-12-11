@@ -30,7 +30,12 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-import { flushStreamingContent, useOutlineChatStore } from "./outline-chat-store"
+import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
+import {
+  flushStreamingContent,
+  resetOutlineChatStreamBuffers,
+  useOutlineChatStore,
+} from "./outline-chat-store"
 import { readFile, writeFileAtomic, createDirectory } from "@/commands/fs"
 
 const DISK_PATH = "E:/Novel/.niko-buddy/outline-chats.json"
@@ -398,6 +403,52 @@ describe("outline chat store — 节流定时器自然到期", () => {
       expect(useOutlineChatStore.getState().streamingContent).toBe("")
       vi.advanceTimersByTime(32)
       expect(useOutlineChatStore.getState().streamingContent).toBe("节流内容")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("REV2-024: resetOutlineChatStreamBuffers 与 project-reset-registry 同步取消 32ms 定时器并清零流式态", () => {
+    vi.useFakeTimers()
+    try {
+      useOutlineChatStore.getState().setIsStreaming(true)
+      useOutlineChatStore.getState().setStreamingContent("项目 A 大纲在途流式输出")
+
+      resetOutlineChatStreamBuffers()
+      vi.advanceTimersByTime(200)
+      flushStreamingContent()
+
+      expect(useOutlineChatStore.getState().streamingContent).toBe("")
+      expect(useOutlineChatStore.getState().isStreaming).toBe(false)
+
+      // 通过全局 project-reset-registry 回调同样能同步清理
+      useOutlineChatStore.getState().setIsStreaming(true)
+      useOutlineChatStore.getState().setStreamingContent("项目 A 第二段流式输出")
+      runRegisteredProjectResetCallbacks()
+      vi.advanceTimersByTime(200)
+
+      expect(useOutlineChatStore.getState().streamingContent).toBe("")
+      expect(useOutlineChatStore.getState().isStreaming).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("REV2-024: loadFromDisk 切换项目时同步取消旧项目 pendingDisplay 定时器", async () => {
+    vi.useFakeTimers()
+    try {
+      await useOutlineChatStore.getState().loadFromDisk()
+      useOutlineChatStore.getState().setIsStreaming(true)
+      useOutlineChatStore.getState().setStreamingContent("旧项目大纲流式残留")
+
+      mockWiki.project = { path: "E:/NovelB" }
+      ;(readFile as Mock).mockRejectedValueOnce(new Error("ENOENT"))
+      await useOutlineChatStore.getState().loadFromDisk()
+      vi.advanceTimersByTime(200)
+
+      expect(useOutlineChatStore.getState().loadedProjectPath).toBe("E:/NovelB")
+      expect(useOutlineChatStore.getState().streamingContent).toBe("")
+      expect(useOutlineChatStore.getState().isStreaming).toBe(false)
     } finally {
       vi.useRealTimers()
     }

@@ -10,7 +10,7 @@
  * - `outline`: 紧凑可折叠宣纸目录树（零 `@xyflow/react` 依赖，适合 200+ 条大书高频滚动检索）
  */
 
-import { lazy, Suspense, useMemo, useState } from "react"
+import { lazy, Suspense, useCallback, useMemo, useState } from "react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import {
@@ -340,31 +340,48 @@ export function ForeshadowingPlotTree({
     [fallbackLabel, groupBy, maxChapter, rows, t],
   )
 
+  const defaultExpandedSet = useMemo(
+    () => new Set<string>(tree.defaultExpandedIds),
+    [tree.defaultExpandedIds],
+  )
+
   const expandedSet = useMemo(() => {
-    const next = new Set<string>(tree.defaultExpandedIds)
+    const next = new Set<string>(defaultExpandedSet)
     for (const [id, open] of Object.entries(manualExpanded)) {
       if (open) next.add(id)
       else next.delete(id)
     }
     return next
-  }, [manualExpanded, tree.defaultExpandedIds])
+  }, [defaultExpandedSet, manualExpanded])
 
-  const handleToggleBranch = (branchId: string) =>
-    setManualExpanded((prev) => ({ ...prev, [branchId]: !expandedSet.has(branchId) }))
-  const handleExpandAll = () => {
+  const handleToggleBranch = useCallback(
+    (branchId: string) => {
+      setManualExpanded((prev) => {
+        const currentlyExpanded = Object.prototype.hasOwnProperty.call(prev, branchId)
+          ? prev[branchId]
+          : defaultExpandedSet.has(branchId)
+        return { ...prev, [branchId]: !currentlyExpanded }
+      })
+    },
+    [defaultExpandedSet],
+  )
+  const handleExpandAll = useCallback(() => {
     const next: Record<string, boolean> = {}
     for (const b of tree.branches) next[b.id] = true
     setManualExpanded(next)
-  }
-  const handleCollapseAll = () => {
+  }, [tree.branches])
+  const handleCollapseAll = useCallback(() => {
     const next: Record<string, boolean> = {}
     for (const b of tree.branches) next[b.id] = false
     setManualExpanded(next)
-  }
-  const handleSelectItem = (itemId: string) => {
-    if (onSelectItem) onSelectItem(itemId)
-    else setLocalSelectedId((prev) => (prev === itemId ? null : itemId))
-  }
+  }, [tree.branches])
+  const handleSelectItem = useCallback(
+    (itemId: string) => {
+      if (onSelectItem) onSelectItem(itemId)
+      else setLocalSelectedId((prev) => (prev === itemId ? null : itemId))
+    },
+    [onSelectItem],
+  )
   const flowEnabled = typeof window !== "undefined" && typeof ResizeObserver !== "undefined"
 
   return (

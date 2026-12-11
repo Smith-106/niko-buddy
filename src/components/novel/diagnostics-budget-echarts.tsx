@@ -6,13 +6,14 @@
  * 树摇引入 FunnelChart + BarChart + Grid + Tooltip + CanvasRenderer；所有动态 tooltip 字段均经 escapeHtml 转义。
  */
 
-import { useEffect, useMemo, useRef } from "react"
+import { useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import * as echarts from "echarts/core"
 import { BarChart, FunnelChart } from "echarts/charts"
 import { GridComponent, TooltipComponent } from "echarts/components"
 import { CanvasRenderer } from "echarts/renderers"
+import { useResponsiveEChart } from "@/components/ui/use-responsive-echart"
 import {
   escapeHtml,
   pickContrastTextColor,
@@ -237,33 +238,7 @@ function ManagedChartCanvas({
   ariaLabel: string
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const chartRef = useRef<echarts.ECharts | null>(null)
-
-  useEffect(() => {
-    const el = containerRef.current
-    if (!el) return
-    const chart = echarts.init(el)
-    chartRef.current = chart
-    const onResize = () => {
-      if (el.clientWidth > 0 && el.clientHeight > 0) chart.resize()
-    }
-    let observer: ResizeObserver | null = null
-    if (typeof ResizeObserver !== "undefined") {
-      observer = new ResizeObserver(onResize)
-      observer.observe(el)
-    }
-    window.addEventListener("resize", onResize)
-    return () => {
-      observer?.disconnect()
-      window.removeEventListener("resize", onResize)
-      chart.dispose()
-      chartRef.current = null
-    }
-  }, [])
-
-  useEffect(() => {
-    chartRef.current?.setOption(option, { notMerge: true })
-  }, [option])
+  useResponsiveEChart(containerRef, option)
 
   return <div ref={containerRef} data-testid={testId} className="h-52 w-full" aria-label={ariaLabel} />
 }

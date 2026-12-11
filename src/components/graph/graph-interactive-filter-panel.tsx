@@ -8,7 +8,7 @@
  *   连接度快捷档位（全部 / 枢纽 ≥3 / 核心 ≥5）、布局预设与隐藏节点恢复列表。
  */
 
-import { useMemo, type Dispatch, type SetStateAction } from "react"
+import { useMemo, useState, type Dispatch, type SetStateAction } from "react"
 import { useTranslation } from "react-i18next"
 import { Filter, GitFork, Layers, SlidersHorizontal, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -48,13 +48,16 @@ export function deriveGraphFilterComposition(args: {
   nodeTypeLabels: Readonly<Record<string, string>>
   edges: readonly GraphEdge[]
   unlabeledRelationLabel: string
+  unlabeledNodeTypeLabel?: string
 }): GraphFilterComposition {
-  const { typeCounts, nodeTypeLabels, edges, unlabeledRelationLabel } = args
+  const { typeCounts, nodeTypeLabels, edges, unlabeledRelationLabel, unlabeledNodeTypeLabel } = args
   const totalNodes = Object.values(typeCounts).reduce((sum, n) => sum + (n > 0 ? n : 0), 0)
-  const rawTypes = Object.entries(nodeTypeLabels)
-    .filter(([type]) => (typeCounts[type] ?? 0) > 0)
-    .map(([type, label]) => {
-      const count = typeCounts[type] ?? 0
+  const fallbackOtherLabel = unlabeledNodeTypeLabel?.trim() || nodeTypeLabels.other?.trim() || "other"
+  const rawTypes = Object.entries(typeCounts)
+    .filter(([, count]) => count > 0)
+    .map(([type, count]) => {
+      const explicitLabel = nodeTypeLabels[type]?.trim()
+      const label = explicitLabel || type.trim() || fallbackOtherLabel
       return {
         type,
         label,
@@ -259,7 +262,7 @@ function NodeTypeCompositionSection({
               {items.length > 1 ? (
                 <button
                   type="button"
-                  data-testid={`graph-solo-type-${item.type}`}
+                  data-testid={`graph-solo-type-${item.type || "other"}`}
                   onClick={() => handleSoloType(item.type)}
                   className="shrink-0 rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-primary/15 hover:text-primary"
                   title={t("graph.soloTypeHint")}
@@ -275,6 +278,39 @@ function NodeTypeCompositionSection({
   )
 }
 
+const COLLAPSED_RELATION_LIMIT = 12
+
+/** 折叠态最多显示 limit 条关系芯片，但始终将当前已隐藏（激活过滤）的关系浮出，防止过滤项被截断后无法恢复。 */
+export function selectVisibleRelationChips(
+  relations: readonly GraphRelationCompositionItem[],
+  hiddenRelations: ReadonlySet<string> | undefined,
+  showAll: boolean,
+  limit = COLLAPSED_RELATION_LIMIT,
+): { readonly visible: readonly GraphRelationCompositionItem[]; readonly hiddenOverflowCount: number } {
+  if (showAll || relations.length <= limit) {
+    return { visible: relations, hiddenOverflowCount: 0 }
+  }
+  if (!hiddenRelations || hiddenRelations.size === 0) {
+    return { visible: relations.slice(0, limit), hiddenOverflowCount: relations.length - limit }
+  }
+  const activeHidden = relations.filter((rel) => hiddenRelations.has(rel.key))
+  if (activeHidden.length >= limit) {
+    return { visible: activeHidden, hiddenOverflowCount: relations.length - activeHidden.length }
+  }
+  const nonHiddenBudget = limit - activeHidden.length
+  const visible: GraphRelationCompositionItem[] = []
+  let nonHiddenTaken = 0
+  for (const rel of relations) {
+    if (hiddenRelations.has(rel.key)) {
+      visible.push(rel)
+    } else if (nonHiddenTaken < nonHiddenBudget) {
+      visible.push(rel)
+      nonHiddenTaken += 1
+    }
+  }
+  return { visible, hiddenOverflowCount: relations.length - visible.length }
+}
+
 function RelationChipsSection({
   relations,
   hiddenRelations,
@@ -285,9 +321,17 @@ function RelationChipsSection({
   onChangeFilters: Dispatch<SetStateAction<GraphFilterState>>
 }) {
   const { t } = useTranslation()
+  const [showAllRelations, setShowAllRelations] = useState(false)
   if (relations.length === 0) return null
 
   const hiddenCount = hiddenRelations?.size ?? 0
+  const { visible, hiddenOverflowCount } = selectVisibleRelationChips(
+    relations,
+    hiddenRelations,
+    showAllRelations,
+  )
+  const canToggleOverflow =
+    hiddenOverflowCount > 0 || (showAllRelations && relations.length > COLLAPSED_RELATION_LIMIT)
 
   return (
     <div className="space-y-1.5" data-testid="graph-relation-filter-chips">
@@ -307,7 +351,7 @@ function RelationChipsSection({
         ) : null}
       </div>
       <div className="flex flex-wrap gap-1.5">
-        {relations.slice(0, 12).map((rel) => {
+        {visible.map((rel) => {
           const isHidden = hiddenRelations?.has(rel.key) ?? false
           return (
             <button
@@ -334,10 +378,18 @@ function RelationChipsSection({
             </button>
           )
         })}
-        {relations.length > 12 ? (
-          <span className="inline-flex items-center rounded-full border border-border/60 bg-muted/40 px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">
-            +{relations.length - 12}
-          </span>
+        {canToggleOverflow ? (
+          <button
+            type="button"
+            data-testid="graph-relation-toggle-expand"
+            aria-expanded={showAllRelations}
+            onClick={() => setShowAllRelations((prev) => !prev)}
+            className="inline-flex items-center rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground transition-colors hover:border-primary/40 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {showAllRelations
+              ? t("settings.sections.changelog.collapse")
+              : t("search.showAllPlus", { count: hiddenOverflowCount })}
+          </button>
         ) : null}
       </div>
     </div>
@@ -520,6 +572,7 @@ export function GraphInteractiveFilterPanel(props: GraphInteractiveFilterPanelPr
         nodeTypeLabels,
         edges,
         unlabeledRelationLabel: t("graph.unlabeledRelation"),
+        unlabeledNodeTypeLabel: t("graph.nodeTypeLabels.other"),
       }),
     [typeCounts, nodeTypeLabels, edges, t],
   )

@@ -187,6 +187,63 @@ describe("resetProjectStores", () => {
     expect(useBookAnalysisStore.getState().tasks).toEqual([])
     expect(useBookAnalysisStore.getState().selectedLibraryBookId).toBeNull()
   }, 30000)
+
+  it("REV2-024: switching projects cancels chat & outline-chat 32ms stream timers and prevents cross-project leakage", async () => {
+    vi.useFakeTimers()
+    try {
+      registerWorkingModules()
+      const [
+        chatMod,
+        outlineChatMod,
+        hostPort,
+        { resetProjectStores, resetProjectState },
+      ] = await Promise.all([
+        vi.importActual<typeof import("@/stores/chat-store")>("@/stores/chat-store"),
+        vi.importActual<typeof import("@/stores/outline-chat-store")>("@/stores/outline-chat-store"),
+        import("@/lib/novel/host-port"),
+        import("./reset-project-state"),
+      ])
+
+      const currentPorts = hostPort.getNovelHostPorts()
+      hostPort.registerNovelHostPorts({
+        ...currentPorts,
+        chatStore: chatMod.useChatStore,
+        outlineChatStore: outlineChatMod.useOutlineChatStore,
+      })
+
+      // 1) 直接调用 resetProjectStores()：项目 A 在途 append + replace + outline-chat 均被同步清空
+      chatMod.useChatStore.getState().startStreaming("proj-a-conv-1")
+      chatMod.useChatStore.getState().appendStreamToken("项目A机密正文", "proj-a-conv-1")
+      chatMod.useChatStore.getState().startStreaming("proj-a-conv-2")
+      chatMod.useChatStore.getState().setStreamingContent("项目A深度思考输出", "proj-a-conv-2")
+      outlineChatMod.useOutlineChatStore.getState().setIsStreaming(true)
+      outlineChatMod.useOutlineChatStore.getState().setStreamingContent("项目A大纲在途流")
+
+      resetProjectStores()
+      vi.advanceTimersByTime(200)
+
+      expect(chatMod.useChatStore.getState().streamingContents).toEqual({})
+      expect(chatMod.useChatStore.getState().isAnyStreaming()).toBe(false)
+      expect(outlineChatMod.useOutlineChatStore.getState().streamingContent).toBe("")
+      expect(outlineChatMod.useOutlineChatStore.getState().isStreaming).toBe(false)
+
+      // 2) 完整 resetProjectState() 路径同样零泄漏
+      chatMod.useChatStore.getState().startStreaming("proj-a-conv-3")
+      chatMod.useChatStore.getState().appendStreamToken("项目A二次流式输出", "proj-a-conv-3")
+      outlineChatMod.useOutlineChatStore.getState().setIsStreaming(true)
+      outlineChatMod.useOutlineChatStore.getState().setStreamingContent("项目A二次大纲输出")
+
+      await resetProjectState()
+      vi.advanceTimersByTime(200)
+
+      expect(chatMod.useChatStore.getState().streamingContents).toEqual({})
+      expect(chatMod.useChatStore.getState().isAnyStreaming()).toBe(false)
+      expect(outlineChatMod.useOutlineChatStore.getState().streamingContent).toBe("")
+      expect(outlineChatMod.useOutlineChatStore.getState().isStreaming).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  }, 30000)
 })
 
 describe("resetProjectState", () => {

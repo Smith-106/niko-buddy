@@ -13,7 +13,8 @@ import { createDirectory, deleteFile, fileExists, listDirectory, readFile, write
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { z } from "zod"
-import { BOOK_OPTIMIZATION_SCHEMA, type BookOptimizationDraftArtifact } from "./types"
+import { BOOK_OPTIMIZATION_SCHEMA_LITERAL, bookOptimizationGateSnapshotSchema } from "./schema"
+import type { BookOptimizationDraftArtifact } from "./types"
 
 const BOOK_OPTIMIZATION_DRAFTS_DIR = "book-optimization-drafts"
 const DRAFT_IO_CONCURRENCY = 6
@@ -36,37 +37,17 @@ async function runWithBoundedConcurrency<T>(
   )
 }
 
-const bookOptimizationDraftGateSnapshotSchema = z
-  .object({
-    p0Passed: z.boolean(),
-    p0ErrorCount: z.number().finite().nonnegative(),
-    p1Passed: z.boolean(),
-    p1ErrorCount: z.number().finite().nonnegative(),
-    slopPenalty: z.number().finite().nonnegative(),
-    slopPer1k: z.number().finite().nonnegative(),
-    slopHitCount: z.number().finite().nonnegative(),
-    p2Passed: z.boolean(),
-    p2Evaluated: z.boolean(),
-    sixDimScores: z.record(z.string(), z.number().finite().optional()).optional(),
-    sixDimMedian: z.number().finite().optional(),
-    minDimensionScore: z.number().finite().optional(),
-    overallPassed: z.boolean(),
-    failedReasons: z.array(z.string()),
-    weakestDimensions: z.array(z.string()),
-  })
-  .passthrough()
-
 const bookOptimizationDraftArtifactSchema = z
   .object({
-    schemaVersion: z.literal(BOOK_OPTIMIZATION_SCHEMA),
+    schemaVersion: z.literal(BOOK_OPTIMIZATION_SCHEMA_LITERAL),
     batchId: z.string().min(1),
     chapterNumber: z.number().int().positive().refine((n) => Number.isSafeInteger(n)),
     sourcePath: z.string(),
     title: z.string(),
     originalContent: z.string(),
     candidateContent: z.string(),
-    before: bookOptimizationDraftGateSnapshotSchema,
-    after: bookOptimizationDraftGateSnapshotSchema,
+    before: bookOptimizationGateSnapshotSchema,
+    after: bookOptimizationGateSnapshotSchema,
     retriesUsed: z.number().int().nonnegative(),
     status: z.enum(["ready", "manual_review"]),
     degradedRollbackCount: z.number().int().nonnegative(),
@@ -136,7 +117,7 @@ export async function loadBookOptimizationDraftDetailed(
     const detail = validated.success
       ? `chapterNumber=${validated.data.chapterNumber}`
       : validated.error.issues[0]?.message ?? "schema 校验未通过"
-    const error = `草稿 schema 或章节号不匹配（期望 ${BOOK_OPTIMIZATION_SCHEMA} / #${chapterNumber}：${detail}）`
+    const error = `草稿 schema 或章节号不匹配（期望 ${BOOK_OPTIMIZATION_SCHEMA_LITERAL} / #${chapterNumber}：${detail}）`
     logger.warn("book-optimization-drafts", "draft artifact schema mismatch", { path, error })
     return { artifact: null, reason: "schema_mismatch", error }
   }
@@ -172,7 +153,7 @@ export async function deleteBookOptimizationDraft(
   return true
 }
 
-/** 清理草稿目录下全部历史章节草稿文件（含过期/损坏的 `{n}.json`），目录不存在时返回 0。 */
+/** 清理草稿目录下全部历史章节草稿文件（含过期/损坏的 `{n}.json`），目录不存在时返回 0；真实 IO/权限错误记录并上抛（REV2-051）。 */
 export async function clearBookOptimizationDrafts(projectPath: string): Promise<number> {
   const dir = bookOptimizationDraftsDirPath(projectPath)
   let entries: Array<{ name: string; path: string; is_dir?: boolean }>
@@ -180,27 +161,37 @@ export async function clearBookOptimizationDrafts(projectPath: string): Promise<
     entries = await listDirectory(dir)
   } catch (err) {
     if (isFileNotFoundError(err)) return 0
-    logger.warn("book-optimization-drafts", "clear drafts directory list failed", {
+    logger.error("book-optimization-drafts", "clear drafts directory list failed", {
       dir,
       error: toErrorMessage(err),
     })
-    return 0
+    throw err
   }
   const draftFiles = entries.filter((entry) => !entry.is_dir && /^(\d+)\.json$/.test(entry.name))
   let removed = 0
+  const deleteFailures: Array<{ path: string; error: unknown }> = []
   await runWithBoundedConcurrency(draftFiles, DRAFT_IO_CONCURRENCY, async (entry) => {
     try {
       await deleteFile(entry.path)
       removed += 1
     } catch (err) {
-      if (!isFileNotFoundError(err)) {
-        logger.warn("book-optimization-drafts", "failed to delete stale draft file", {
-          path: entry.path,
-          error: toErrorMessage(err),
-        })
-      }
+      if (isFileNotFoundError(err)) return
+      logger.error("book-optimization-drafts", "failed to delete stale draft file", {
+        path: entry.path,
+        error: toErrorMessage(err),
+      })
+      deleteFailures.push({ path: entry.path, error: err })
     }
   })
+  if (deleteFailures.length === 1) {
+    throw deleteFailures[0]!.error
+  }
+  if (deleteFailures.length > 1) {
+    const detail = deleteFailures
+      .map((item) => `${item.path}: ${toErrorMessage(item.error)}`)
+      .join("；")
+    throw new Error(`清理整书优化草稿失败（${deleteFailures.length} 个文件）：${detail}`)
+  }
   return removed
 }
 

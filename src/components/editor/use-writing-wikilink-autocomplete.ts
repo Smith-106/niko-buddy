@@ -21,6 +21,7 @@ import {
   type WikilinkCandidate,
 } from "@/lib/wikilink-index"
 import {
+  clearWikilinkMeasureCache,
   computeWikilinkPopoverPosition,
   type WikilinkPopoverPosition,
 } from "./wikilink-autocomplete"
@@ -28,6 +29,7 @@ import {
 export interface UseWritingWikilinkAutocompleteParams {
   readonly value: string
   readonly heading: string
+  readonly filePath?: string | null
   readonly textareaRef: RefObject<HTMLTextAreaElement | null>
   readonly setValue: (next: string) => void
   readonly markDirty: () => void
@@ -112,17 +114,54 @@ function isSameMeasuredAnchor(
   )
 }
 
+function createRafCoalescer(fn: () => void): {
+  schedule: () => void
+  cancel: () => void
+} {
+  let rafId: number | null = null
+  let usesTimeout = false
+  const cancel = () => {
+    if (rafId === null) return
+    if (!usesTimeout && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId)
+    } else {
+      clearTimeout(rafId)
+    }
+    rafId = null
+  }
+  const schedule = () => {
+    if (rafId !== null) return
+    if (typeof requestAnimationFrame === "function") {
+      usesTimeout = false
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        fn()
+      })
+    } else {
+      usesTimeout = true
+      rafId = setTimeout(() => {
+        rafId = null
+        fn()
+      }, 16) as unknown as number
+    }
+  }
+  return { schedule, cancel }
+}
+
 function useWikilinkRepositionEffect(
   textareaRef: RefObject<HTMLTextAreaElement | null>,
   triggerStart: number | null,
   lastMeasuredAnchorRef: { current: MeasuredWikilinkAnchor | null },
+  cancelPendingRef: { current: (() => void) | null },
   setPosition: (pos: WikilinkPopoverPosition | null) => void,
 ) {
   useEffect(() => {
     if (triggerStart === null) return
     const el = textareaRef.current
     if (!el) return
-    return attachWikilinkRepositionListeners(el, () => {
+    let disposed = false
+    const coalescer = createRafCoalescer(() => {
+      if (disposed || !lastMeasuredAnchorRef.current) return
       const currentEl = textareaRef.current
       if (!currentEl) return
       lastMeasuredAnchorRef.current = {
@@ -133,15 +172,71 @@ function useWikilinkRepositionEffect(
       }
       setPosition(computeWikilinkPopoverPosition(currentEl, triggerStart))
     })
-  }, [lastMeasuredAnchorRef, setPosition, textareaRef, triggerStart])
+    cancelPendingRef.current = coalescer.cancel
+    const detach = attachWikilinkRepositionListeners(el, coalescer.schedule)
+    return () => {
+      disposed = true
+      if (cancelPendingRef.current === coalescer.cancel) {
+        cancelPendingRef.current = null
+      }
+      coalescer.cancel()
+      detach()
+    }
+  }, [cancelPendingRef, lastMeasuredAnchorRef, setPosition, textareaRef, triggerStart])
+}
+
+interface ScopedWikilinkTrigger {
+  readonly contextKey: string
+  readonly trigger: ActiveWikilinkTrigger
+}
+
+function dispatchWikilinkKeyDown(args: {
+  event: ReactKeyboardEvent<HTMLTextAreaElement>
+  trigger: ActiveWikilinkTrigger | null
+  candidates: readonly WikilinkCandidate[]
+  activeIndex: number
+  dismiss: () => void
+  setActiveIndex: (updater: (prev: number) => number) => void
+  insertCandidate: (candidate: WikilinkCandidate) => void
+}): boolean {
+  const { event, trigger, candidates, activeIndex, dismiss, setActiveIndex, insertCandidate } = args
+  if (!trigger || isImeComposing(event)) return false
+  if (event.key === "Escape") {
+    event.preventDefault()
+    dismiss()
+    return true
+  }
+  if (candidates.length === 0) return false
+  if (event.key === "ArrowDown") {
+    event.preventDefault()
+    setActiveIndex((prev) => (prev + 1) % candidates.length)
+    return true
+  }
+  if (event.key === "ArrowUp") {
+    event.preventDefault()
+    setActiveIndex((prev) => (prev - 1 + candidates.length) % candidates.length)
+    return true
+  }
+  if (event.key === "Enter" || event.key === "Tab") {
+    const target = candidates[Math.min(activeIndex, candidates.length - 1)]
+    if (!target) return false
+    event.preventDefault()
+    insertCandidate(target)
+    return true
+  }
+  return false
 }
 
 export function useWritingWikilinkAutocomplete(params: UseWritingWikilinkAutocompleteParams) {
-  const { value, heading, textareaRef, setValue, markDirty, rebuild, scheduleRaf, resize } = params
+  const { value, heading, filePath, textareaRef, setValue, markDirty, rebuild, scheduleRaf, resize } = params
   const project = useWikiStore((s) => s?.project ?? null)
+  const selectedFile = useWikiStore((s) => s?.selectedFile ?? null)
   const fileTree = useWikiStore((s) => s?.fileTree ?? EMPTY_FILE_TREE)
   const setSelectedFile = useWikiStore((s) => s?.setSelectedFile)
   const setActiveView = useWikiStore((s) => s?.setActiveView)
+
+  const activeFilePath = filePath !== undefined ? filePath : selectedFile
+  const contextKey = `${project?.path ?? ""}\0${activeFilePath ?? ""}`
 
   const wikiRoot = useMemo(() => {
     if (!project?.path) return null
@@ -153,10 +248,15 @@ export function useWritingWikilinkAutocomplete(params: UseWritingWikilinkAutocom
     [fileTree, wikiRoot],
   )
 
-  const [trigger, setTrigger] = useState<ActiveWikilinkTrigger | null>(null)
+  const [triggerState, setTriggerState] = useState<ScopedWikilinkTrigger | null>(null)
   const [position, setPosition] = useState<WikilinkPopoverPosition | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
   const lastMeasuredAnchorRef = useRef<MeasuredWikilinkAnchor | null>(null)
+  const cancelPendingRepositionRef = useRef<(() => void) | null>(null)
+  const prevContextKeyRef = useRef(contextKey)
+
+  const trigger = triggerState && triggerState.contextKey === contextKey ? triggerState.trigger : null
+  const effectivePosition = trigger ? position : null
   const triggerStart = trigger?.start ?? null
 
   const filteredCandidates = useMemo(
@@ -165,13 +265,27 @@ export function useWritingWikilinkAutocomplete(params: UseWritingWikilinkAutocom
   )
 
   const dismiss = useCallback(() => {
+    cancelPendingRepositionRef.current?.()
     lastMeasuredAnchorRef.current = null
-    setTrigger(null)
+    clearWikilinkMeasureCache()
+    setTriggerState(null)
     setPosition(null)
     setActiveIndex(0)
   }, [])
 
-  useWikilinkRepositionEffect(textareaRef, triggerStart, lastMeasuredAnchorRef, setPosition)
+  useEffect(() => {
+    if (prevContextKeyRef.current === contextKey) return
+    prevContextKeyRef.current = contextKey
+    dismiss()
+  }, [contextKey, dismiss])
+
+  useWikilinkRepositionEffect(
+    textareaRef,
+    triggerStart,
+    lastMeasuredAnchorRef,
+    cancelPendingRepositionRef,
+    setPosition,
+  )
 
   const syncFromTextarea = useCallback((nextText: string, el: HTMLTextAreaElement | null) => {
     if (!el || !wikiRoot) {
@@ -184,7 +298,7 @@ export function useWritingWikilinkAutocomplete(params: UseWritingWikilinkAutocom
       dismiss()
       return
     }
-    setTrigger(detected)
+    setTriggerState({ contextKey, trigger: detected })
     setActiveIndex(0)
     if (isSameMeasuredAnchor(lastMeasuredAnchorRef.current, el, detected.start)) {
       return
@@ -196,7 +310,7 @@ export function useWritingWikilinkAutocomplete(params: UseWritingWikilinkAutocom
       scrollLeft: el.scrollLeft,
     }
     setPosition(computeWikilinkPopoverPosition(el, detected.start))
-  }, [dismiss, wikiRoot])
+  }, [contextKey, dismiss, wikiRoot])
 
   const insertCandidate = useCallback((candidate: WikilinkCandidate) => {
     const el = textareaRef.current
@@ -217,33 +331,17 @@ export function useWritingWikilinkAutocomplete(params: UseWritingWikilinkAutocom
     })
   }, [dismiss, heading, markDirty, rebuild, resize, scheduleRaf, setValue, textareaRef, trigger, value])
 
-  const handleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLTextAreaElement>): boolean => {
-    if (!trigger || isImeComposing(event)) return false
-    if (event.key === "Escape") {
-      event.preventDefault()
-      dismiss()
-      return true
-    }
-    if (filteredCandidates.length === 0) return false
-    if (event.key === "ArrowDown") {
-      event.preventDefault()
-      setActiveIndex((prev) => (prev + 1) % filteredCandidates.length)
-      return true
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault()
-      setActiveIndex((prev) => (prev - 1 + filteredCandidates.length) % filteredCandidates.length)
-      return true
-    }
-    if (event.key === "Enter" || event.key === "Tab") {
-      const target = filteredCandidates[Math.min(activeIndex, filteredCandidates.length - 1)]
-      if (!target) return false
-      event.preventDefault()
-      insertCandidate(target)
-      return true
-    }
-    return false
-  }, [activeIndex, dismiss, filteredCandidates, insertCandidate, trigger])
+  const handleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLTextAreaElement>): boolean => (
+    dispatchWikilinkKeyDown({
+      event,
+      trigger,
+      candidates: filteredCandidates,
+      activeIndex,
+      dismiss,
+      setActiveIndex,
+      insertCandidate,
+    })
+  ), [activeIndex, dismiss, filteredCandidates, insertCandidate, trigger])
 
   const handleCtrlClick = useCallback((event: ReactMouseEvent<HTMLTextAreaElement>) => {
     if (!(event.ctrlKey || event.metaKey) || !wikiRoot || !setSelectedFile) return
@@ -261,9 +359,9 @@ export function useWritingWikilinkAutocomplete(params: UseWritingWikilinkAutocom
   }, [dismiss, fileTree, setActiveView, setSelectedFile, textareaRef, value, wikiRoot])
 
   return {
-    isOpen: Boolean(trigger && position),
+    isOpen: Boolean(trigger && effectivePosition),
     query: trigger?.query ?? "",
-    position,
+    position: effectivePosition,
     candidates: filteredCandidates,
     activeIndex: Math.min(activeIndex, Math.max(0, filteredCandidates.length - 1)),
     setActiveIndex,

@@ -341,6 +341,54 @@ export function deriveFollowupBreakdown(
     .sort((a, b) => (b.pending + b.resolved) - (a.pending + a.resolved))
 }
 
+/**
+ * 归一化堆叠条各分段的百分比宽度：
+ * - 非零段按 `minNonZeroPct`（默认 5%）保底可见；
+ * - 若保底后总和超过 100%，按比例缩放到 100% 且修正舍入溢出，确保总宽恒 `<= 100%`。
+ */
+export function normalizeStackedSegmentWidths(
+  segments: readonly number[],
+  maxTotal: number,
+  minNonZeroPct = 5,
+): number[] {
+  const safeMax = Number.isFinite(maxTotal) && maxTotal > 0 ? maxTotal : 1
+  const minPct = Number.isFinite(minNonZeroPct) && minNonZeroPct > 0 ? minNonZeroPct : 0
+  const clamped = segments.map((raw) => {
+    const value = Number.isFinite(raw) && raw > 0 ? raw : 0
+    if (value === 0) return 0
+    return Math.max(minPct, (value / safeMax) * 100)
+  })
+  const clampedSum = clamped.reduce((acc, value) => acc + value, 0)
+  if (clampedSum <= 0) return clamped.map(() => 0)
+  const scale = clampedSum > 100 ? 100 / clampedSum : 1
+  const scaled = clamped.map((value) => Math.round(value * scale * 100) / 100)
+  const totalPct = scaled.reduce((acc, value) => acc + value, 0)
+  if (totalPct > 100) {
+    let largestIdx = 0
+    for (let i = 1; i < scaled.length; i += 1) {
+      if (scaled[i] > scaled[largestIdx]) largestIdx = i
+    }
+    const overflow = Math.round((totalPct - 100) * 100) / 100
+    scaled[largestIdx] = Math.max(0, Math.round((scaled[largestIdx] - overflow) * 100) / 100)
+  }
+  return scaled
+}
+
+/** 计算跟进分类堆叠条（待处理 / 已解决）的归一化宽度百分比，保证总和恒 `<= 100%`。 */
+export function computeFollowupBarWidths(
+  pending: number,
+  resolved: number,
+  maxRow: number,
+  minNonZeroPct = 5,
+): { readonly pendingWidthPct: number; readonly resolvedWidthPct: number } {
+  const [pendingWidthPct = 0, resolvedWidthPct = 0] = normalizeStackedSegmentWidths(
+    [pending, resolved],
+    maxRow,
+    minNonZeroPct,
+  )
+  return { pendingWidthPct, resolvedWidthPct }
+}
+
 export function FollowupVisualSummary({
   snapshot,
   pendingCount,
@@ -429,17 +477,31 @@ export function FollowupVisualSummary({
             <div className="space-y-2">
               {rows.map((row) => {
                 const rowTotal = row.pending + row.resolved
-                const pendingPct = Math.round((row.pending / maxRow) * 100)
-                const resolvedPct = Math.round((row.resolved / maxRow) * 100)
+                const { pendingWidthPct, resolvedWidthPct } = computeFollowupBarWidths(
+                  row.pending,
+                  row.resolved,
+                  maxRow,
+                )
                 return (
                   <div key={row.key} className="flex items-center gap-2 text-xs">
                     <span className="w-16 shrink-0 truncate text-muted-foreground">{row.label}</span>
-                    <div className="flex h-2.5 flex-1 overflow-hidden rounded-full bg-muted/60">
-                      {row.pending > 0 ? (
-                        <div className="h-full bg-warning/85" style={{ width: `${Math.max(5, pendingPct)}%` }} />
+                    <div
+                      data-testid={`followup-bar-${row.key}`}
+                      className="flex h-2.5 flex-1 overflow-hidden rounded-full bg-muted/60"
+                    >
+                      {pendingWidthPct > 0 ? (
+                        <div
+                          data-testid={`followup-bar-${row.key}-pending`}
+                          className="h-full bg-warning/85"
+                          style={{ width: `${pendingWidthPct}%` }}
+                        />
                       ) : null}
-                      {row.resolved > 0 ? (
-                        <div className="h-full bg-success/80" style={{ width: `${Math.max(5, resolvedPct)}%` }} />
+                      {resolvedWidthPct > 0 ? (
+                        <div
+                          data-testid={`followup-bar-${row.key}-resolved`}
+                          className="h-full bg-success/80"
+                          style={{ width: `${resolvedWidthPct}%` }}
+                        />
                       ) : null}
                     </div>
                     <span className="w-16 shrink-0 text-right tabular-nums text-[11px] text-muted-foreground">

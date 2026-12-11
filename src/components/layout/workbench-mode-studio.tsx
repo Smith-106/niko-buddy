@@ -25,6 +25,7 @@ import {
   Compass,
   FileSearch,
   Gauge,
+  GitFork,
   Globe2,
   LayoutDashboard,
   ListChecks,
@@ -300,12 +301,12 @@ function buildCraftToolGroups(
       titleKey: "wb.craft.groupNarrative",
       items: [
         {
-          id: "statusDashboard",
+          id: "foreshadowingMap",
           titleKey: "wb.craft.foreshadowTimeline",
           descKey: "wb.craft.foreshadowTimelineDesc",
-          icon: Gauge,
+          icon: GitFork,
           count: progress.openForeshadowingCount > 0 ? progress.openForeshadowingCount : undefined,
-          onClick: () => onOpenView("statusDashboard"),
+          onClick: () => onOpenView("foreshadowingMap"),
         },
         {
           id: "characterStudio",

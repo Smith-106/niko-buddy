@@ -12,15 +12,28 @@
 import type { Edge, Node } from "@xyflow/react"
 import {
   analyzeForeshadowingDebt,
-  resolveForeshadowingWatermark,
+  resolveForeshadowingWatermark as resolveRawForeshadowingWatermark,
   type Foreshadowing,
   type ForeshadowingDebtItem,
   type ForeshadowingDebtLevel,
   type ForeshadowingDebtReport,
   type ForeshadowingStatus,
 } from "@/lib/novel/memory"
+import { FORESHADOWING_MAX_CHAPTER } from "./foreshadowing-helpers"
 
-export { resolveForeshadowingWatermark }
+export const MAX_VOLUME_PRESETS = 200
+export const MAX_LEAVES_PER_BRANCH_CANVAS = 18
+
+/** 计算并钳制伏笔章节水位到 [1, FORESHADOWING_MAX_CHAPTER]，阻断异常大章号引发 OOM。 */
+export function resolveForeshadowingWatermark(
+  items: readonly Foreshadowing[] | null | undefined,
+  anchor?: number | null,
+): number {
+  const raw = resolveRawForeshadowingWatermark(items, anchor)
+  if (!Number.isFinite(raw) || raw < 1) return 1
+  return Math.min(Math.floor(raw), FORESHADOWING_MAX_CHAPTER)
+}
+
 export type { ForeshadowingDebtLevel }
 export type ForeshadowingVisualStatusFilter = "all" | "open" | "critical" | "warning" | "resolved" | "abandoned"
 export type ForeshadowingChainSort = "urgency" | "planted" | "recent"
@@ -55,13 +68,10 @@ export interface ChapterWindowPreset {
   readonly volumeIndex?: number
 }
 
-export interface ForeshadowingChainModel {
-  readonly rows: readonly ForeshadowingChainRow[]
+export interface ForeshadowingChainIndex {
   readonly allRows: readonly ForeshadowingChainRow[]
   readonly minChapter: number
   readonly maxChapter: number
-  readonly viewStartChapter: number
-  readonly viewEndChapter: number
   readonly watermark: number
   readonly debtReport: ForeshadowingDebtReport
   readonly presets: readonly ChapterWindowPreset[]
@@ -74,6 +84,12 @@ export interface ForeshadowingChainModel {
     readonly resolved: number
     readonly abandoned: number
   }
+}
+
+export interface ForeshadowingChainModel extends ForeshadowingChainIndex {
+  readonly rows: readonly ForeshadowingChainRow[]
+  readonly viewStartChapter: number
+  readonly viewEndChapter: number
 }
 
 export interface ForeshadowingTreeBranch {
@@ -115,6 +131,14 @@ export interface BranchTreeNodeData extends Record<string, unknown> {
   readonly expanded: boolean
   readonly isFallback: boolean
   readonly chapterRange: string
+  readonly hiddenCount: number
+}
+
+export interface OverflowTreeNodeData extends Record<string, unknown> {
+  readonly branchId: string
+  readonly hiddenCount: number
+  readonly visibleCount: number
+  readonly totalCount: number
 }
 
 export interface LeafTreeNodeData extends Record<string, unknown> {
@@ -140,11 +164,30 @@ export type ForeshadowingTreeFlowNode =
   | Node<RootTreeNodeData, "rootNode">
   | Node<BranchTreeNodeData, "branchNode">
   | Node<LeafTreeNodeData, "leafNode">
+  | Node<OverflowTreeNodeData, "overflowNode">
   | Node<MilestoneTreeNodeData, "milestoneNode">
+
+export interface ForeshadowingFlowLeafMeta {
+  readonly nodeIndex: number
+  readonly leafId: string
+  readonly leafY: number
+  readonly row: ForeshadowingChainRow
+}
+
+export interface ForeshadowingFlowBaseGraph {
+  readonly nodes: readonly ForeshadowingTreeFlowNode[]
+  readonly edges: readonly Edge[]
+  readonly leafMetaByItemId: ReadonlyMap<string, ForeshadowingFlowLeafMeta>
+}
 
 export interface ForeshadowingFlowGraph {
   readonly nodes: ForeshadowingTreeFlowNode[]
   readonly edges: Edge[]
+}
+
+export interface ForeshadowingFlowSelectionResult extends ForeshadowingFlowGraph {
+  readonly milestoneEdges: readonly Edge[]
+  readonly milestoneCount: number
 }
 
 const DEFAULT_THEME_STOP_WORDS = new Set([
@@ -167,17 +210,36 @@ function safeList<T>(value: readonly T[] | undefined | null): readonly T[] {
 
 function normalizePositiveChapter(n: unknown, fallback = 1): number {
   const num = typeof n === "number" ? Math.floor(n) : Number.NaN
-  return Number.isFinite(num) && num >= 1 ? num : fallback
+  if (!Number.isFinite(num) || num < 1) {
+    const safeFallback = Number.isFinite(fallback) && fallback >= 1 ? Math.floor(fallback) : 1
+    return Math.min(safeFallback, FORESHADOWING_MAX_CHAPTER)
+  }
+  return Math.min(num, FORESHADOWING_MAX_CHAPTER)
 }
 
 function dedupeSortedChapters(chapters: readonly number[]): number[] {
   const set = new Set<number>()
   for (const ch of chapters) {
     if (typeof ch === "number" && Number.isFinite(ch) && ch >= 1) {
-      set.add(Math.floor(ch))
+      set.add(Math.min(Math.floor(ch), FORESHADOWING_MAX_CHAPTER))
     }
   }
   return Array.from(set).sort((a, b) => a - b)
+}
+
+function clampItemForDebt(item: Foreshadowing): Foreshadowing {
+  const plantedChapter = normalizePositiveChapter(item.plantedChapter, 1)
+  const advancedChapters = dedupeSortedChapters(safeList(item.advancedChapters))
+  const resolvedChapter =
+    item.resolvedChapter !== undefined
+      ? normalizePositiveChapter(item.resolvedChapter, plantedChapter)
+      : undefined
+  return {
+    ...item,
+    plantedChapter,
+    advancedChapters,
+    ...(resolvedChapter !== undefined ? { resolvedChapter } : {}),
+  }
 }
 
 function inferEntityMatches(item: Foreshadowing, sortedKnownEntities: readonly string[]): string[] {
@@ -332,15 +394,16 @@ function buildSingleChainRow(
   }
 }
 
-/** 按全书跨度生成自适应章节滑窗预设（全书 + 分卷区间 + 最近 30 章）。 */
+/** 按全书跨度生成自适应章节滑窗预设（全书 + 分卷区间 + 最近 30 章），O(1) 硬上限防大章号卡死。 */
 export function buildChapterWindowPresets(minChapter: number, maxChapter: number): ChapterWindowPreset[] {
-  const safeMin = Math.max(1, Math.floor(minChapter))
-  const safeMax = Math.max(safeMin, Math.floor(maxChapter))
+  const safeMin = normalizePositiveChapter(minChapter, 1)
+  const safeMax = Math.max(safeMin, normalizePositiveChapter(maxChapter, safeMin))
   const presets: ChapterWindowPreset[] = [{ id: "all", start: safeMin, end: safeMax, kind: "all" }]
   const totalSpan = safeMax - safeMin + 1
   if (totalSpan <= 40) return presets
 
-  const step = totalSpan > 240 ? 60 : totalSpan > 120 ? 50 : 30
+  const baseStep = totalSpan > 240 ? 60 : totalSpan > 120 ? 50 : 30
+  const step = Math.max(baseStep, Math.ceil(safeMax / MAX_VOLUME_PRESETS))
   let volumeIdx = 1
   for (let start = 1; start <= safeMax; start += step) {
     const end = Math.min(safeMax, start + step - 1)
@@ -410,32 +473,18 @@ function sortChainRows(rows: ForeshadowingChainRow[], sortBy: ForeshadowingChain
   })
 }
 
-/** 构造伏笔时间链条模型（全量衍生指标 + 窗口/状态/人物/搜索过滤）。 */
-export function buildForeshadowingChainModel(params: {
+/** 阶段 1：构造全量索引（债务分析 + 实体关联 + n-gram 主题聚簇 + 分卷预设），仅依赖底层数据集合。 */
+export function buildForeshadowingChainIndex(params: {
   readonly items: readonly Foreshadowing[]
   readonly anchor?: number | null
   readonly knownEntities?: readonly string[]
   readonly themeStopWords?: readonly string[]
-  readonly statusFilter?: ForeshadowingVisualStatusFilter
-  readonly windowId?: string
-  readonly characterFilter?: string | null
-  readonly searchQuery?: string
-  readonly sortBy?: ForeshadowingChainSort
-}): ForeshadowingChainModel {
-  const {
-    items,
-    anchor = null,
-    knownEntities = [],
-    themeStopWords,
-    statusFilter = "all",
-    windowId = "all",
-    characterFilter = null,
-    searchQuery = "",
-    sortBy = "urgency",
-  } = params
+}): ForeshadowingChainIndex {
+  const { items, anchor = null, knownEntities = [], themeStopWords } = params
 
   const watermark = resolveForeshadowingWatermark(items, anchor)
-  const debtReport = analyzeForeshadowingDebt({ items: [...items], lastUpdated: "" }, watermark)
+  const clampedForDebt = items.map(clampItemForDebt)
+  const debtReport = analyzeForeshadowingDebt({ items: clampedForDebt, lastUpdated: "" }, watermark)
   const sortedEntities = Array.from(
     new Set(knownEntities.map((e) => e.trim()).filter((e) => e.length >= 2)),
   ).sort((a, b) => b.length - a.length)
@@ -459,7 +508,6 @@ export function buildForeshadowingChainModel(params: {
   const minChapter = allRows.length > 0 ? Math.min(...allRows.map((r) => r.startChapter)) : 1
   const maxChapter = Math.max(watermark, ...allRows.map((r) => r.endChapter), 1)
   const presets = buildChapterWindowPresets(minChapter, maxChapter)
-  const activePreset = presets.find((p) => p.id === windowId) ?? presets[0]
 
   const charCount = new Map<string, number>()
   let open = 0
@@ -482,7 +530,37 @@ export function buildForeshadowingChainModel(params: {
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([name]) => name)
 
-  const filtered = allRows.filter((row) => {
+  return {
+    allRows,
+    minChapter,
+    maxChapter,
+    watermark,
+    debtReport,
+    presets,
+    availableCharacters,
+    counts: { total: allRows.length, open, critical, warning, resolved, abandoned },
+  }
+}
+
+/** 阶段 2：在已建索引上执行轻量级状态/窗口/人物/搜索过滤与排序（零实体匹配与 n-gram 重算）。 */
+export function filterForeshadowingChainModel(params: {
+  readonly index: ForeshadowingChainIndex
+  readonly statusFilter?: ForeshadowingVisualStatusFilter
+  readonly windowId?: string
+  readonly characterFilter?: string | null
+  readonly searchQuery?: string
+  readonly sortBy?: ForeshadowingChainSort
+}): ForeshadowingChainModel {
+  const {
+    index,
+    statusFilter = "all",
+    windowId = "all",
+    characterFilter = null,
+    searchQuery = "",
+    sortBy = "urgency",
+  } = params
+  const activePreset = index.presets.find((p) => p.id === windowId) ?? index.presets[0]
+  const filtered = index.allRows.filter((row) => {
     if (!matchesStatusFilter(row, statusFilter)) return false
     if (characterFilter && !row.inferredCharacters.includes(characterFilter)) return false
     if (!matchesSearch(row, searchQuery)) return false
@@ -493,18 +571,39 @@ export function buildForeshadowingChainModel(params: {
   })
 
   return {
+    ...index,
     rows: sortChainRows(filtered, sortBy),
-    allRows,
-    minChapter,
-    maxChapter,
-    viewStartChapter: activePreset?.start ?? minChapter,
-    viewEndChapter: activePreset?.end ?? maxChapter,
-    watermark,
-    debtReport,
-    presets,
-    availableCharacters,
-    counts: { total: allRows.length, open, critical, warning, resolved, abandoned },
+    viewStartChapter: activePreset?.start ?? index.minChapter,
+    viewEndChapter: activePreset?.end ?? index.maxChapter,
   }
+}
+
+/** 构造伏笔时间链条模型（全量衍生指标 + 窗口/状态/人物/搜索过滤）。 */
+export function buildForeshadowingChainModel(params: {
+  readonly items: readonly Foreshadowing[]
+  readonly anchor?: number | null
+  readonly knownEntities?: readonly string[]
+  readonly themeStopWords?: readonly string[]
+  readonly statusFilter?: ForeshadowingVisualStatusFilter
+  readonly windowId?: string
+  readonly characterFilter?: string | null
+  readonly searchQuery?: string
+  readonly sortBy?: ForeshadowingChainSort
+}): ForeshadowingChainModel {
+  const index = buildForeshadowingChainIndex({
+    items: params.items,
+    anchor: params.anchor,
+    knownEntities: params.knownEntities,
+    themeStopWords: params.themeStopWords,
+  })
+  return filterForeshadowingChainModel({
+    index,
+    statusFilter: params.statusFilter,
+    windowId: params.windowId,
+    characterFilter: params.characterFilter,
+    searchQuery: params.searchQuery,
+    sortBy: params.sortBy,
+  })
 }
 
 function createBranchSummary(
@@ -559,8 +658,9 @@ export function buildForeshadowingTreeModel(params: {
   readonly formatVolumeLabel: (index: number, start: number, end: number) => string
 }): ForeshadowingTreeModel {
   const { rows, groupBy, maxChapter, fallbackLabel, formatVolumeLabel } = params
+  const safeMaxChapter = normalizePositiveChapter(maxChapter, 1)
   const buckets = new Map<string, { label: string; isFallback: boolean; order: number; rows: ForeshadowingChainRow[] }>()
-  const volumeStep = maxChapter > 240 ? 50 : maxChapter > 90 ? 30 : 20
+  const volumeStep = safeMaxChapter > 240 ? 50 : safeMaxChapter > 90 ? 30 : 20
 
   const addToBucket = (id: string, label: string, isFallback: boolean, order: number, row: ForeshadowingChainRow) => {
     const existing = buckets.get(id)
@@ -574,7 +674,7 @@ export function buildForeshadowingTreeModel(params: {
   for (const row of rows) {
     if (groupBy === "volume") {
       const vol = getVolumeBucket(row.startChapter, volumeStep)
-      const clampedEnd = Math.min(Math.max(maxChapter, vol.start), vol.end)
+      const clampedEnd = Math.min(Math.max(safeMaxChapter, vol.start), vol.end)
       const volIndex = Math.floor((vol.start - 1) / volumeStep) + 1
       addToBucket(vol.id, formatVolumeLabel(volIndex, vol.start, clampedEnd), false, vol.start, row)
     } else if (groupBy === "character") {
@@ -602,11 +702,11 @@ export function buildForeshadowingTreeModel(params: {
     })
     .map(([id, entry]) => createBranchSummary(id, entry.label, groupBy, entry.isFallback, entry.rows))
 
-  // 默认自动展开前 3 个主枝干（上限约 24 个叶节点），200+ 条大书也能清爽开局
+  // 默认自动展开前 3 个主枝干或至多 24 个叶节点预算（任一达标即止），200+ 条大书也能清爽开局
   const defaultExpandedIds: string[] = []
   let leafBudget = 24
   for (const branch of branches) {
-    if (defaultExpandedIds.length >= 3 && leafBudget <= 0) break
+    if (defaultExpandedIds.length >= 3 || leafBudget <= 0) break
     if (branch.isFallback && branches.length > 1) continue
     defaultExpandedIds.push(branch.id)
     leafBudget -= branch.rows.length
@@ -618,38 +718,94 @@ export function buildForeshadowingTreeModel(params: {
   return { groupBy, branches, totalRows: rows.length, defaultExpandedIds }
 }
 
-const MAX_LEAVES_PER_BRANCH_CANVAS = 18
+const FLOW_BRANCH_X = 270
+const FLOW_LEAF_X = 560
+const FLOW_MILESTONE_START_X = 870
+const FLOW_LEAF_GAP_Y = 74
+const FLOW_COLLAPSED_BRANCH_GAP_Y = 92
+const FLOW_BRANCH_BLOCK_PAD_Y = 28
 
-/** 为 `@xyflow/react` 生成水平思维导图式剧情伏笔树节点与连线布局。 */
-export function buildForeshadowingFlowGraph(params: {
+/** 当选中叶节点落于截断溢出区时返回其 ID，供基础布局将其置入可见叶列表。 */
+export function resolveOverflowPinnedItemId(
+  tree: ForeshadowingTreeModel,
+  expandedBranchIds: ReadonlySet<string>,
+  selectedItemId: string | null,
+): string | null {
+  if (!selectedItemId) return null
+  for (const branch of tree.branches) {
+    if (!expandedBranchIds.has(branch.id)) continue
+    if (branch.rows.length <= MAX_LEAVES_PER_BRANCH_CANVAS) continue
+    const idx = branch.rows.findIndex((row) => row.item.id === selectedItemId)
+    if (idx >= MAX_LEAVES_PER_BRANCH_CANVAS) return selectedItemId
+  }
+  return null
+}
+
+function selectVisibleBranchRows(
+  rows: readonly ForeshadowingChainRow[],
+  pinnedItemId: string | null,
+): { readonly visibleRows: readonly ForeshadowingChainRow[]; readonly hiddenCount: number } {
+  if (rows.length <= MAX_LEAVES_PER_BRANCH_CANVAS) {
+    return { visibleRows: rows, hiddenCount: 0 }
+  }
+  const hiddenCount = rows.length - MAX_LEAVES_PER_BRANCH_CANVAS
+  const sliced = rows.slice(0, MAX_LEAVES_PER_BRANCH_CANVAS)
+  if (!pinnedItemId || sliced.some((row) => row.item.id === pinnedItemId)) {
+    return { visibleRows: sliced, hiddenCount }
+  }
+  const pinnedRow = rows.find((row) => row.item.id === pinnedItemId)
+  if (!pinnedRow) {
+    return { visibleRows: sliced, hiddenCount }
+  }
+  return {
+    visibleRows: [...rows.slice(0, MAX_LEAVES_PER_BRANCH_CANVAS - 1), pinnedRow],
+    hiddenCount,
+  }
+}
+
+/** 构造不含选中态与里程碑的稳定基础布局，避免切换选中项时重建未变更节点对象。 */
+export function buildForeshadowingFlowGraphBase(params: {
   readonly tree: ForeshadowingTreeModel
   readonly expandedBranchIds: ReadonlySet<string>
-  readonly selectedItemId: string | null
+  readonly pinnedItemId?: string | null
   readonly rootTitle: string
   readonly totalOpen: number
   readonly totalResolved: number
   readonly totalCritical: number
-}): ForeshadowingFlowGraph {
-  const { tree, expandedBranchIds, selectedItemId, rootTitle, totalOpen, totalResolved, totalCritical } = params
-  if (tree.branches.length === 0) return { nodes: [], edges: [] }
+}): ForeshadowingFlowBaseGraph {
+  const { tree, expandedBranchIds, pinnedItemId = null, rootTitle, totalOpen, totalResolved, totalCritical } = params
+  if (tree.branches.length === 0) {
+    return { nodes: [], edges: [], leafMetaByItemId: new Map() }
+  }
 
   const nodes: ForeshadowingTreeFlowNode[] = []
   const edges: Edge[] = []
+  const leafMetaByItemId = new Map<string, ForeshadowingFlowLeafMeta>()
 
-  const branchX = 270
-  const leafX = 560
-  const milestoneStartX = 870
-  const leafGapY = 74
-  const collapsedBranchGapY = 92
-  const branchBlockPadY = 28
+  // 先预留 root 位置，确保 leafMetaByItemId 的 nodeIndex 与最终数组一致
+  nodes.push({
+    id: "root",
+    type: "rootNode",
+    position: { x: 24, y: 60 },
+    data: {
+      title: rootTitle,
+      total: tree.totalRows,
+      open: totalOpen,
+      resolved: totalResolved,
+      critical: totalCritical,
+    },
+  })
 
   let cursorY = 30
   const branchCenters: number[] = []
 
   for (const branch of tree.branches) {
     const isExpanded = expandedBranchIds.has(branch.id)
-    const visibleRows = isExpanded ? branch.rows.slice(0, MAX_LEAVES_PER_BRANCH_CANVAS) : []
-    const blockHeight = visibleRows.length > 0 ? visibleRows.length * leafGapY : collapsedBranchGapY
+    const { visibleRows, hiddenCount } = isExpanded
+      ? selectVisibleBranchRows(branch.rows, pinnedItemId)
+      : { visibleRows: [] as readonly ForeshadowingChainRow[], hiddenCount: 0 }
+    const slotCount = visibleRows.length + (hiddenCount > 0 ? 1 : 0)
+    const blockHeight = slotCount > 0 ? slotCount * FLOW_LEAF_GAP_Y : FLOW_COLLAPSED_BRANCH_GAP_Y
     const branchY = cursorY + Math.max(0, (blockHeight - 64) / 2)
     branchCenters.push(branchY + 32)
 
@@ -657,7 +813,7 @@ export function buildForeshadowingFlowGraph(params: {
     nodes.push({
       id: branchNodeId,
       type: "branchNode",
-      position: { x: branchX, y: branchY },
+      position: { x: FLOW_BRANCH_X, y: branchY },
       data: {
         branchId: branch.id,
         label: branch.label,
@@ -668,6 +824,7 @@ export function buildForeshadowingFlowGraph(params: {
         expanded: isExpanded,
         isFallback: branch.isFallback,
         chapterRange: `Ch.${branch.minChapter}–${branch.maxChapter}`,
+        hiddenCount,
       },
     })
     edges.push({
@@ -679,13 +836,13 @@ export function buildForeshadowingFlowGraph(params: {
     })
 
     visibleRows.forEach((row, idx) => {
-      const leafY = cursorY + idx * leafGapY
+      const leafY = cursorY + idx * FLOW_LEAF_GAP_Y
       const leafId = `leaf::${row.item.id}`
-      const isSelected = row.item.id === selectedItemId
+      const nodeIndex = nodes.length
       nodes.push({
         id: leafId,
         type: "leafNode",
-        position: { x: leafX, y: leafY },
+        position: { x: FLOW_LEAF_X, y: leafY },
         data: {
           itemId: row.item.id,
           name: row.item.name,
@@ -695,63 +852,138 @@ export function buildForeshadowingFlowGraph(params: {
           advanceCount: row.milestones.filter((m) => m.kind === "advanced").length,
           endChapter: row.endChapter,
           staleChapters: row.staleChapters,
-          selected: isSelected,
+          selected: false,
         },
       })
+      leafMetaByItemId.set(row.item.id, { nodeIndex, leafId, leafY, row })
       edges.push({
         id: `edge::${branch.id}->${row.item.id}`,
         source: branchNodeId,
         target: leafId,
         type: "smoothstep",
       })
-
-      if (isSelected) {
-        let prevId = leafId
-        row.milestones.slice(0, 8).forEach((m, mIdx) => {
-          const mId = `ms::${row.item.id}::${mIdx}`
-          nodes.push({
-            id: mId,
-            type: "milestoneNode",
-            position: { x: milestoneStartX + mIdx * 136, y: leafY + 6 },
-            data: {
-              itemId: row.item.id,
-              kind: m.kind,
-              chapter: m.chapter,
-              staleSpan: m.staleSpan,
-            },
-          })
-          edges.push({
-            id: `edge::${prevId}->${mId}`,
-            source: prevId,
-            target: mId,
-            type: "straight",
-            animated: m.kind === "overdue",
-          })
-          prevId = mId
-        })
-      }
     })
 
-    cursorY += blockHeight + branchBlockPadY
+    if (hiddenCount > 0) {
+      const overflowId = `overflow::${branch.id}`
+      const overflowY = cursorY + visibleRows.length * FLOW_LEAF_GAP_Y + 6
+      nodes.push({
+        id: overflowId,
+        type: "overflowNode",
+        position: { x: FLOW_LEAF_X, y: overflowY },
+        data: {
+          branchId: branch.id,
+          hiddenCount,
+          visibleCount: visibleRows.length,
+          totalCount: branch.rows.length,
+        },
+      })
+      edges.push({
+        id: `edge::${branch.id}->overflow`,
+        source: branchNodeId,
+        target: overflowId,
+        type: "smoothstep",
+      })
+    }
+
+    cursorY += blockHeight + FLOW_BRANCH_BLOCK_PAD_Y
   }
 
   const rootY =
     branchCenters.length > 0
       ? (branchCenters[0] + branchCenters[branchCenters.length - 1]) / 2 - 42
       : 60
-
-  nodes.unshift({
-    id: "root",
-    type: "rootNode",
+  nodes[0] = {
+    ...(nodes[0] as Node<RootTreeNodeData, "rootNode">),
     position: { x: 24, y: Math.max(24, rootY) },
-    data: {
-      title: rootTitle,
-      total: tree.totalRows,
-      open: totalOpen,
-      resolved: totalResolved,
-      critical: totalCritical,
-    },
+  }
+
+  return { nodes, edges, leafMetaByItemId }
+}
+
+/** 仅按需浅更新被选中叶节点并附加里程碑链，所有未变更节点严格保持原对象引用。 */
+export function applyForeshadowingFlowSelection(
+  base: ForeshadowingFlowBaseGraph,
+  selectedItemId: string | null,
+): ForeshadowingFlowSelectionResult {
+  if (base.nodes.length === 0) {
+    return { nodes: [], edges: [], milestoneEdges: [], milestoneCount: 0 }
+  }
+  const meta = selectedItemId ? base.leafMetaByItemId.get(selectedItemId) : undefined
+  if (!meta) {
+    return {
+      nodes: [...base.nodes],
+      edges: [...base.edges],
+      milestoneEdges: [],
+      milestoneCount: 0,
+    }
+  }
+
+  const nodes = [...base.nodes]
+  const targetLeaf = nodes[meta.nodeIndex] as Node<LeafTreeNodeData, "leafNode">
+  nodes[meta.nodeIndex] = {
+    ...targetLeaf,
+    data: { ...targetLeaf.data, selected: true },
+  }
+
+  const milestoneEdges: Edge[] = []
+  let prevId = meta.leafId
+  const visibleMilestones = meta.row.milestones.slice(0, 8)
+  visibleMilestones.forEach((m, mIdx) => {
+    const mId = `ms::${meta.row.item.id}::${mIdx}`
+    nodes.push({
+      id: mId,
+      type: "milestoneNode",
+      position: { x: FLOW_MILESTONE_START_X + mIdx * 136, y: meta.leafY + 6 },
+      data: {
+        itemId: meta.row.item.id,
+        kind: m.kind,
+        chapter: m.chapter,
+        staleSpan: m.staleSpan,
+      },
+    })
+    milestoneEdges.push({
+      id: `edge::${prevId}->${mId}`,
+      source: prevId,
+      target: mId,
+      type: "straight",
+      animated: m.kind === "overdue",
+    })
+    prevId = mId
   })
 
-  return { nodes, edges }
+  return {
+    nodes,
+    edges: [...base.edges, ...milestoneEdges],
+    milestoneEdges,
+    milestoneCount: visibleMilestones.length,
+  }
+}
+
+/** 为 `@xyflow/react` 生成水平思维导图式剧情伏笔树节点与连线布局。 */
+export function buildForeshadowingFlowGraph(params: {
+  readonly tree: ForeshadowingTreeModel
+  readonly expandedBranchIds: ReadonlySet<string>
+  readonly selectedItemId: string | null
+  readonly rootTitle: string
+  readonly totalOpen: number
+  readonly totalResolved: number
+  readonly totalCritical: number
+}): ForeshadowingFlowGraph {
+  const pinnedItemId = resolveOverflowPinnedItemId(
+    params.tree,
+    params.expandedBranchIds,
+    params.selectedItemId,
+  )
+  const base = buildForeshadowingFlowGraphBase({
+    tree: params.tree,
+    expandedBranchIds: params.expandedBranchIds,
+    pinnedItemId,
+    rootTitle: params.rootTitle,
+    totalOpen: params.totalOpen,
+    totalResolved: params.totalResolved,
+    totalCritical: params.totalCritical,
+  })
+  const applied = applyForeshadowingFlowSelection(base, params.selectedItemId)
+  return { nodes: applied.nodes, edges: applied.edges }
 }

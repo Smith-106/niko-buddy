@@ -8,8 +8,14 @@
 import { toErrorMessage, logger } from "@/lib/utils"
 import { z } from "zod"
 import { DRAFT_AUTO_ARM_SCHEMA } from "./auto-arm-status"
-// 仅做 type-only 导入，避免与 book-optimization/types -> dimension-review-adapter -> context-engine -> novel-session-status 形成运行时循环依赖
-import type { BOOK_OPTIMIZATION_SCHEMA } from "./book-optimization/types"
+// 纯叶子 schema 模块（零 novel 域运行时依赖），统一复用 BookOptimizationGateSnapshot 与枚举 SSOT（REV2-034）
+import {
+  BOOK_OPTIMIZATION_CHAPTER_STATUSES,
+  BOOK_OPTIMIZATION_INGEST_STATUSES,
+  BOOK_OPTIMIZATION_PHASES,
+  BOOK_OPTIMIZATION_SCHEMA_LITERAL,
+  bookOptimizationGateSnapshotSchema,
+} from "./book-optimization/schema"
 import { computeCheckpointDigest } from "./checkpoint-digest"
 import { decideDraftAdoptionGate } from "./deep-chapter-decision-gates"
 import type { DeepChapterDecisionGates, DeepChapterGenerationResumeCheckpoint } from "./deep-chapter-generation"
@@ -408,7 +414,6 @@ export function assertManagedDeepChapterDraft(
   return draft
 }
 
-const BOOK_OPTIMIZATION_SCHEMA_LITERAL: typeof BOOK_OPTIMIZATION_SCHEMA = "book-optimization/1.0"
 // 与 src/lib/novel/book-optimization/types.ts 保持一致（避免循环依赖，由单测锁定边界一致性）
 const BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP = 60
 const BOOK_OPTIMIZATION_MAX_RETRIES_MIN = 1
@@ -424,39 +429,6 @@ const BOOK_OPTIMIZATION_MIN_DIM_MAX = 9.5
 const BOOK_OPTIMIZATION_SLOP_PENALTY_MIN = 0
 const BOOK_OPTIMIZATION_SLOP_PENALTY_MAX = 10
 const BOOK_OPTIMIZATION_EXTRA_INSTRUCTION_MAX_LENGTH = 1200
-const BOOK_OPTIMIZATION_PHASES = ["idle", "running", "paused", "completed", "failed"] as const
-const BOOK_OPTIMIZATION_CHAPTER_STATUSES = [
-  "pending",
-  "running",
-  "passed",
-  "ready",
-  "manual_review",
-  "accepted",
-  "rejected",
-  "failed",
-  "skipped",
-] as const
-const BOOK_OPTIMIZATION_INGEST_STATUSES = ["ok", "partial", "failed", "skipped"] as const
-
-const bookOptimizationGateSnapshotLoadSchema = z
-  .object({
-    p0Passed: z.boolean(),
-    p0ErrorCount: z.number().finite().nonnegative(),
-    p1Passed: z.boolean(),
-    p1ErrorCount: z.number().finite().nonnegative(),
-    slopPenalty: z.number().finite().nonnegative(),
-    slopPer1k: z.number().finite().nonnegative(),
-    slopHitCount: z.number().finite().nonnegative(),
-    p2Passed: z.boolean(),
-    p2Evaluated: z.boolean(),
-    sixDimScores: z.record(z.string(), z.number().finite().optional()).optional(),
-    sixDimMedian: z.number().finite().optional(),
-    minDimensionScore: z.number().finite().optional(),
-    overallPassed: z.boolean(),
-    failedReasons: z.array(z.string()),
-    weakestDimensions: z.array(z.string()),
-  })
-  .passthrough()
 
 const bookOptimizationPolicyLoadSchema = z
   .object({
@@ -563,8 +535,8 @@ const bookOptimizationChapterStateLoadSchema = z
     status: z.enum(BOOK_OPTIMIZATION_CHAPTER_STATUSES),
     attempts: z.number().int().nonnegative(),
     retriesUsed: z.number().int().nonnegative(),
-    before: bookOptimizationGateSnapshotLoadSchema.optional(),
-    after: bookOptimizationGateSnapshotLoadSchema.optional(),
+    before: bookOptimizationGateSnapshotSchema.optional(),
+    after: bookOptimizationGateSnapshotSchema.optional(),
     draftPath: z.string().optional(),
     lastError: z.string().optional(),
     degradedRollbackCount: z.number().int().nonnegative().optional(),

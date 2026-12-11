@@ -54,15 +54,19 @@ describe("thrill-echarts 分支补齐", () => {
     }
   })
 
-  it("ResizeObserver 缺失时仍挂载 window resize 回退", () => {
+  it("ResizeObserver 缺失时优雅降级不崩溃且不挂载冗余 window resize", () => {
     vi.stubGlobal("ResizeObserver", undefined)
+    const addListenerSpy = vi.spyOn(window, "addEventListener")
     try {
       const { container, unmount } = render(
         <TensionCurveChart tensionCurve={[{ positionRatio: 0.2, raw: 0.5, smoothed: 0.4 }]} />,
       )
       expect(container.querySelector('[role="img"]')).toBeTruthy()
+      const resizeListeners = addListenerSpy.mock.calls.filter(([event]) => event === "resize")
+      expect(resizeListeners).toHaveLength(0)
       unmount()
     } finally {
+      addListenerSpy.mockRestore()
       vi.unstubAllGlobals()
     }
   })

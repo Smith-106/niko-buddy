@@ -7,6 +7,7 @@
  */
 
 import { useSyncExternalStore } from "react"
+import { isDarkEffectiveTheme, readEffectiveThemeFromDocument } from "@/lib/theme-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface VisualThemePalette {
@@ -168,13 +169,7 @@ function getActiveThemeSignature(root: HTMLElement): string {
 }
 
 function computeVisualThemePalette(root: HTMLElement): VisualThemePalette {
-  const dataTheme = root.getAttribute("data-theme")
-  const isDark =
-    root.classList.contains("dark") ||
-    root.classList.contains("deep-blue") ||
-    dataTheme === "dark" ||
-    dataTheme === "midnight" ||
-    dataTheme === "deep-blue"
+  const isDark = isDarkEffectiveTheme(readEffectiveThemeFromDocument())
   const fb = isDark ? DARK_FALLBACK : LIGHT_FALLBACK
   const styles = window.getComputedStyle(root)
 

@@ -11,6 +11,7 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import { Activity, Coins, Gauge, Layers } from "lucide-react"
+import { useStudioTabs } from "@/components/ui/studio-tabs"
 import type { HealthReport } from "@/lib/diagnostics/health-check"
 import {
   aggregateBudgetCost,
@@ -32,6 +33,14 @@ import type {
 const LazyDiagnosticsBudgetECharts = lazy(() => import("./diagnostics-budget-echarts"))
 
 export type AttributionDimension = "kind" | "actor" | "model"
+
+const ATTRIBUTION_TABS: readonly { id: AttributionDimension; labelKey: string }[] = [
+  { id: "kind", labelKey: "visualStudio.diagnostics.tabKind" },
+  { id: "actor", labelKey: "visualStudio.diagnostics.tabActor" },
+  { id: "model", labelKey: "visualStudio.diagnostics.tabModel" },
+]
+
+const ATTRIBUTION_TAB_IDS: readonly AttributionDimension[] = ATTRIBUTION_TABS.map((tab) => tab.id)
 
 export interface DiagnosticsHealthSummary {
   readonly total: number
@@ -520,11 +529,11 @@ export function DiagnosticsVisualCockpit(props: DiagnosticsVisualCockpitProps) {
   const metricMode: AttributionMetricMode =
     data.totalTokens > 0 ? "tokens" : data.totalCalls > 0 ? "calls" : "wallclockMs"
   const canRenderChart = mounted && canRenderCanvasCharts()
-  const attributionTabs: readonly { id: AttributionDimension; label: string }[] = [
-    { id: "kind", label: t("visualStudio.diagnostics.tabKind") },
-    { id: "actor", label: t("visualStudio.diagnostics.tabActor") },
-    { id: "model", label: t("visualStudio.diagnostics.tabModel") },
-  ]
+  const dimensionTabs = useStudioTabs({
+    ids: ATTRIBUTION_TAB_IDS,
+    activeId: dimension,
+    onSelect: setDimension,
+  })
 
   return (
     <section
@@ -547,25 +556,21 @@ export function DiagnosticsVisualCockpit(props: DiagnosticsVisualCockpitProps) {
           <span>{t("visualStudio.diagnostics.budgetFunnelHeader")}</span>
         </div>
         <div
+          {...dimensionTabs.getTabListProps(t("visualStudio.diagnostics.dimensionAria"))}
           className="flex items-center gap-1 rounded-lg bg-muted p-0.5 text-xs"
-          role="tablist"
-          aria-label={t("visualStudio.diagnostics.dimensionAria")}
         >
-          {attributionTabs.map((tab) => (
+          {ATTRIBUTION_TABS.map((tab) => (
             <button
               key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={dimension === tab.id}
+              {...dimensionTabs.getTabProps(tab.id)}
               data-testid={`diagnostics-attribution-tab-${tab.id}`}
-              onClick={() => setDimension(tab.id)}
-              className={`rounded-md px-2.5 py-1 transition-colors ${
+              className={`rounded-md px-2.5 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 dimension === tab.id
                   ? "bg-background font-medium text-foreground elevation-1"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              {tab.label}
+              {t(tab.labelKey)}
             </button>
           ))}
         </div>
@@ -573,41 +578,43 @@ export function DiagnosticsVisualCockpit(props: DiagnosticsVisualCockpitProps) {
 
       <BudgetKpiStrip data={data} />
 
-      {data.hasLedgerEvents ? (
-        canRenderChart ? (
-          <Suspense
-            fallback={
-              <FallbackFunnelAndAttribution
+      <div {...dimensionTabs.getTabPanelProps(dimension)}>
+        {data.hasLedgerEvents ? (
+          canRenderChart ? (
+            <Suspense
+              fallback={
+                <FallbackFunnelAndAttribution
+                  funnelStages={data.funnelStages}
+                  rows={activeRows}
+                  metricMode={metricMode}
+                />
+              }
+            >
+              <LazyDiagnosticsBudgetECharts
                 funnelStages={data.funnelStages}
-                rows={activeRows}
+                attributionRows={activeRows}
                 metricMode={metricMode}
+                palette={palette}
               />
-            }
-          >
-            <LazyDiagnosticsBudgetECharts
+            </Suspense>
+          ) : (
+            <FallbackFunnelAndAttribution
               funnelStages={data.funnelStages}
-              attributionRows={activeRows}
+              rows={activeRows}
               metricMode={metricMode}
-              palette={palette}
             />
-          </Suspense>
+          )
         ) : (
-          <FallbackFunnelAndAttribution
-            funnelStages={data.funnelStages}
-            rows={activeRows}
-            metricMode={metricMode}
-          />
-        )
-      ) : (
-        <div
-          data-testid="diagnostics-budget-empty"
-          className="rounded-lg border border-dashed border-border bg-muted/25 px-4 py-5 text-center text-xs text-muted-foreground"
-        >
-          {t("visualStudio.diagnostics.ledgerEmptyPrefix")}
-          <code>.novel/run-events.jsonl</code>
-          {t("visualStudio.diagnostics.ledgerEmptySuffix")}
-        </div>
-      )}
+          <div
+            data-testid="diagnostics-budget-empty"
+            className="rounded-lg border border-dashed border-border bg-muted/25 px-4 py-5 text-center text-xs text-muted-foreground"
+          >
+            {t("visualStudio.diagnostics.ledgerEmptyPrefix")}
+            <code>.novel/run-events.jsonl</code>
+            {t("visualStudio.diagnostics.ledgerEmptySuffix")}
+          </div>
+        )}
+      </div>
     </section>
   )
 }

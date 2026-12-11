@@ -14,7 +14,7 @@ import fs from "node:fs"
 import path from "node:path"
 import zhLocale from "@/i18n/zh.json"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, configure } from "@testing-library/react"
+import { act, cleanup, configure, renderHook } from "@testing-library/react"
 import { fireEvent, render, screen, setupDomGlobals, waitFor } from "@/test-helpers/component-test-utils"
 import {
   analyzeForeshadowingDebt,
@@ -22,12 +22,21 @@ import {
   type ForeshadowingStore,
 } from "@/lib/novel/memory"
 import type { FileNode } from "@/types/wiki"
+import { FORESHADOWING_MAX_CHAPTER } from "./foreshadowing-helpers"
 import {
+  MAX_LEAVES_PER_BRANCH_CANVAS,
+  MAX_VOLUME_PRESETS,
   buildChapterWindowPresets,
+  buildForeshadowingChainIndex,
   buildForeshadowingChainModel,
   buildForeshadowingFlowGraph,
   buildForeshadowingTreeModel,
+  filterForeshadowingChainModel,
+  resolveForeshadowingWatermark,
+  type BranchTreeNodeData,
+  type OverflowTreeNodeData,
 } from "./foreshadowing-visual-model"
+import { useForeshadowingStoreSync } from "./use-foreshadowing-panel-state"
 import { ForeshadowingTimelineChain } from "./foreshadowing-timeline-chain"
 import { ForeshadowingPlotTree } from "./foreshadowing-plot-tree"
 import { ForeshadowingStudioView } from "./foreshadowing-studio-view"
@@ -756,5 +765,355 @@ describe("ForeshadowingStudioView 全屏工作台", () => {
     await waitFor(() => expect(loader).toHaveBeenCalledTimes(2))
     expect(mocks.readFile).toHaveBeenCalledTimes(1)
     expect(mocks.loadCharacterStates).toHaveBeenCalledTimes(1)
+  })
+
+  it("REV2-026: 异常超大章号 1e9 在水位、时间链与滑窗分卷预设中严格 O(1) 有界钳位", () => {
+    const presets = buildChapterWindowPresets(1, 1e9)
+    const volumePresets = presets.filter((p) => p.id.startsWith("vol-"))
+    expect(volumePresets.length).toBeLessThanOrEqual(MAX_VOLUME_PRESETS)
+    expect(volumePresets[volumePresets.length - 1]?.end).toBe(FORESHADOWING_MAX_CHAPTER)
+
+    const corrupted: Foreshadowing = {
+      id: "corrupt-1",
+      name: "异常超大章号伏笔",
+      description: "测试 CWE-400 防护",
+      status: "advanced",
+      plantedChapter: 1e9,
+      advancedChapters: [2e9, -10, 5],
+      relatedCharacters: [],
+      relatedEvents: [],
+      notes: "",
+    }
+    expect(resolveForeshadowingWatermark([corrupted])).toBe(FORESHADOWING_MAX_CHAPTER)
+    const chain = buildForeshadowingChainModel({ items: [corrupted] })
+    expect(chain.watermark).toBe(FORESHADOWING_MAX_CHAPTER)
+    expect(chain.maxChapter).toBe(FORESHADOWING_MAX_CHAPTER)
+    expect(chain.rows[0]?.milestones.every((m) => m.chapter <= FORESHADOWING_MAX_CHAPTER)).toBe(true)
+  })
+
+  it("REV2-030: 工作室视图切换满足 WAI-ARIA tablist/tabpanel 契约与键盘方向键/Home/End 导航", async () => {
+    const loader = vi.fn(async (): Promise<ForeshadowingStore> => ({
+      items: SAMPLE_ITEMS.map((item) => ({ ...item, advancedChapters: [...item.advancedChapters] })),
+      lastUpdated: "2026-12-11T00:00:00Z",
+    }))
+    const saver = vi.fn(async () => undefined)
+    const graphLoader = vi.fn(async () => ({ nodes: [] }))
+
+    render(<ForeshadowingStudioView loader={loader} saver={saver} graphLoader={graphLoader} />)
+    await waitFor(() => expect(screen.getByTestId("studio-tab-timeline")).toBeTruthy())
+
+    const tabTimeline = screen.getByTestId("studio-tab-timeline")
+    const tabTree = screen.getByTestId("studio-tab-tree")
+    const tabList = screen.getByTestId("studio-tab-list")
+    const panel = screen.getByRole("tabpanel")
+
+    expect(tabTimeline.getAttribute("role")).toBe("tab")
+    expect(tabTimeline.getAttribute("aria-selected")).toBe("true")
+    expect(tabTimeline.getAttribute("tabindex")).toBe("0")
+    expect(tabTree.getAttribute("tabindex")).toBe("-1")
+    expect(panel.id).toBe(tabTimeline.getAttribute("aria-controls"))
+    expect(panel.getAttribute("aria-labelledby")).toBe(tabTimeline.id)
+
+    // ArrowRight -> tree
+    fireEvent.keyDown(tabTimeline, { key: "ArrowRight" })
+    expect(tabTree.getAttribute("aria-selected")).toBe("true")
+    expect(tabTree.getAttribute("tabindex")).toBe("0")
+    expect(document.activeElement).toBe(tabTree)
+    expect(screen.getByRole("tabpanel").id).toBe(tabTree.getAttribute("aria-controls"))
+
+    // End -> list
+    fireEvent.keyDown(tabTree, { key: "End" })
+    expect(tabList.getAttribute("aria-selected")).toBe("true")
+    expect(document.activeElement).toBe(tabList)
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(tabList.id)
+
+    // ArrowRight wraps -> timeline
+    fireEvent.keyDown(tabList, { key: "ArrowRight" })
+    expect(tabTimeline.getAttribute("aria-selected")).toBe("true")
+    expect(document.activeElement).toBe(tabTimeline)
+
+    // ArrowLeft wraps -> list, Home -> timeline
+    fireEvent.keyDown(tabTimeline, { key: "ArrowLeft" })
+    expect(tabList.getAttribute("aria-selected")).toBe("true")
+    fireEvent.keyDown(tabList, { key: "Home" })
+    expect(tabTimeline.getAttribute("aria-selected")).toBe("true")
+  })
+
+  it("REV2-033 & REV2-037: 视图无内联状态转移且链式索引支持二阶段零重复索引筛选", () => {
+    const studioSource = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/novel/foreshadowing-studio-view.tsx"),
+      "utf-8",
+    )
+    expect(studioSource).not.toContain("advanceForeshadowingAtChapter")
+    expect(studioSource.split("\n").length).toBeLessThan(1200)
+
+    const index = buildForeshadowingChainIndex({ items: SAMPLE_ITEMS, anchor: 172 })
+    const m1 = filterForeshadowingChainModel({ index, searchQuery: "仲裁条款", sortBy: "urgency" })
+    const m2 = filterForeshadowingChainModel({ index, statusFilter: "resolved", sortBy: "planted" })
+    expect(m1.allRows).toBe(index.allRows)
+    expect(m2.allRows).toBe(index.allRows)
+    expect(m1.rows.map((r) => r.item.id)).toEqual(["f1"])
+    expect(m2.rows.map((r) => r.item.id)).toEqual(["f3"])
+  })
+
+  it("REV2-044: 删除失败时保留当前选中项与检查器，成功后才清空选中状态", async () => {
+    let shouldFail = true
+    const loader = vi.fn(async (): Promise<ForeshadowingStore> => ({
+      items: SAMPLE_ITEMS.slice(0, 2).map((item) => ({ ...item, advancedChapters: [...item.advancedChapters] })),
+      lastUpdated: "2026-12-11T00:00:00Z",
+    }))
+    const saver = vi.fn(async () => {
+      if (shouldFail) throw new Error("disk-write-denied")
+    })
+    const graphLoader = vi.fn(async () => ({ nodes: [] }))
+
+    render(<ForeshadowingStudioView loader={loader} saver={saver} graphLoader={graphLoader} />)
+    await waitFor(() => expect(screen.getByText("道契司仲裁条款")).toBeTruthy())
+
+    fireEvent.click(screen.getByText("道契司仲裁条款"))
+    await waitFor(() => expect(screen.getByTestId("inspector-delete-btn")).toBeTruthy())
+
+    // 首次删除失败：检查器与选中态仍保留，并呈现错误告警
+    fireEvent.click(screen.getByTestId("inspector-delete-btn"))
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("disk-write-denied"))
+    expect(screen.getByTestId("foreshadowing-studio-inspector")).toBeTruthy()
+    expect(screen.getByTestId("inspector-delete-btn")).toBeTruthy()
+
+    // 重试成功：选中态被清空，检查器关闭
+    shouldFail = false
+    fireEvent.click(screen.getByTestId("inspector-delete-btn"))
+    await waitFor(() => expect(screen.queryByTestId("foreshadowing-studio-inspector")).toBeNull())
+  })
+
+  it("REV2-045: 跳章查找异常被安全捕获并展示错误提示而非未处理 Promise 拒绝", async () => {
+    mocks.findChapterFileByNumber.mockRejectedValueOnce(new Error("chapter-index-io-error"))
+    const loader = vi.fn(async (): Promise<ForeshadowingStore> => ({
+      items: SAMPLE_ITEMS.slice(0, 1).map((item) => ({ ...item, advancedChapters: [...item.advancedChapters] })),
+      lastUpdated: "2026-12-11T00:00:00Z",
+    }))
+    const saver = vi.fn(async () => undefined)
+    const graphLoader = vi.fn(async () => ({ nodes: [] }))
+
+    render(<ForeshadowingStudioView loader={loader} saver={saver} graphLoader={graphLoader} />)
+    await waitFor(() => expect(screen.getByText("道契司仲裁条款")).toBeTruthy())
+
+    fireEvent.click(screen.getByText("道契司仲裁条款"))
+    await waitFor(() => expect(screen.getByTestId("inspector-jump-ch-1")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("inspector-jump-ch-1"))
+
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("chapter-index-io-error"))
+    expect(mocks.setSelectedFile).not.toHaveBeenCalled()
+  })
+
+  it("REV2-046 & REV2-047: 默认展开严格受 3 分支或叶子预算约束，且超 18 叶子分支必含选中项并输出溢出节点", () => {
+    // REV2-046 case A: 10 个单条小分支 -> 最多默认展开 3 个
+    const smallBranchItems: Foreshadowing[] = Array.from({ length: 10 }, (_, idx) => ({
+      id: `small_${idx + 1}`,
+      name: `小分支线索-${idx + 1}`,
+      description: "测试分支数量上限",
+      status: "planted",
+      plantedChapter: idx + 1,
+      advancedChapters: [],
+      relatedCharacters: [`人物${idx + 1}`],
+      relatedEvents: [],
+      notes: "",
+    }))
+    const smallChain = buildForeshadowingChainModel({ items: smallBranchItems, anchor: 30 })
+    const smallTree = buildForeshadowingTreeModel({
+      rows: smallChain.rows,
+      groupBy: "character",
+      maxChapter: 30,
+      fallbackLabel: "未归类",
+      formatVolumeLabel: (i, s, e) => `第${i}卷 (${s}-${e})`,
+    })
+    expect(smallTree.defaultExpandedIds).toHaveLength(3)
+
+    // REV2-046 case B: 首个大分支 25 条（耗尽 leafBudget <= 0）+ 3 个小分支 -> 仅展开 1 个分支
+    const bigBranchItems: Foreshadowing[] = [
+      ...Array.from({ length: 25 }, (_, idx) => ({
+        id: `big_${idx + 1}`,
+        name: `主线大分支-${idx + 1}`,
+        description: "耗尽默认叶子预算",
+        status: "planted" as const,
+        plantedChapter: idx + 1,
+        advancedChapters: [],
+        relatedCharacters: ["主角甲"],
+        relatedEvents: [],
+        notes: "",
+      })),
+      ...Array.from({ length: 3 }, (_, idx) => ({
+        id: `extra_${idx + 1}`,
+        name: `附加分支-${idx + 1}`,
+        description: "不应默认展开",
+        status: "planted" as const,
+        plantedChapter: 30 + idx,
+        advancedChapters: [],
+        relatedCharacters: [`配角${idx + 1}`],
+        relatedEvents: [],
+        notes: "",
+      })),
+    ]
+    const bigChain = buildForeshadowingChainModel({ items: bigBranchItems, anchor: 40 })
+    const bigTree = buildForeshadowingTreeModel({
+      rows: bigChain.rows,
+      groupBy: "character",
+      maxChapter: 40,
+      fallbackLabel: "未归类",
+      formatVolumeLabel: (i, s, e) => `第${i}卷 (${s}-${e})`,
+    })
+    expect(bigTree.defaultExpandedIds).toHaveLength(1)
+
+    // REV2-047: 25 条叶子的分支选中第 22 条，渲染画布必含该选中项并输出 +7 溢出元数据与 overflowNode
+    const bigBranch = bigTree.branches[0]
+    const targetRow = bigBranch.rows[21]
+    const graph = buildForeshadowingFlowGraph({
+      tree: bigTree,
+      expandedBranchIds: new Set([bigBranch.id]),
+      selectedItemId: targetRow.item.id,
+      rootTitle: "全书伏笔",
+      totalOpen: bigChain.counts.open,
+      totalResolved: bigChain.counts.resolved,
+      totalCritical: bigChain.counts.critical,
+    })
+    const leafNodes = graph.nodes.filter((n) => n.type === "leafNode")
+    expect(leafNodes).toHaveLength(MAX_LEAVES_PER_BRANCH_CANVAS)
+    expect(leafNodes.some((n) => n.id === `leaf::${targetRow.item.id}`)).toBe(true)
+
+    const branchNode = graph.nodes.find((n) => n.id === `branch::${bigBranch.id}`)
+    expect((branchNode?.data as BranchTreeNodeData | undefined)?.hiddenCount).toBe(7)
+    const overflowNode = graph.nodes.find((n) => n.id === `overflow::${bigBranch.id}`)
+    expect(overflowNode?.type).toBe("overflowNode")
+    expect(overflowNode?.data as OverflowTreeNodeData).toMatchObject({
+      branchId: bigBranch.id,
+      hiddenCount: 7,
+      visibleCount: MAX_LEAVES_PER_BRANCH_CANVAS,
+      totalCount: 25,
+    })
+  })
+
+  it("REV2-048: ForeshadowingPlotTree 连续快速点击分支开关不受陈旧闭包影响", () => {
+    const model = buildForeshadowingChainModel({ items: SAMPLE_ITEMS, anchor: 172 })
+    const tree = buildForeshadowingTreeModel({
+      rows: model.rows,
+      groupBy: "character",
+      maxChapter: 172,
+      fallbackLabel: "未归类",
+      formatVolumeLabel: (i, s, e) => `第${i}卷 (${s}-${e})`,
+    })
+    const firstBranchId = tree.branches[0].id
+
+    render(
+      <ForeshadowingPlotTree
+        rows={model.rows}
+        maxChapter={172}
+        totalOpen={model.counts.open}
+        totalResolved={model.counts.resolved}
+        totalCritical={model.counts.critical}
+        defaultDisplayMode="outline"
+      />,
+    )
+
+    const branchContainer = screen.getByTestId(`plot-tree-branch-${firstBranchId}`)
+    const toggleBtn = branchContainer.querySelector("button[aria-expanded]") as HTMLButtonElement
+    expect(toggleBtn).toBeTruthy()
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true")
+    // 连续三次点击：true -> false -> true -> false
+    fireEvent.click(toggleBtn)
+    fireEvent.click(toggleBtn)
+    fireEvent.click(toggleBtn)
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("false")
+    fireEvent.click(toggleBtn)
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true")
+  })
+
+  it("REV2-049: 并发守卫阻止在途重载覆盖用户写入、等待重载合入外部变更并拦截陈旧数组覆盖", async () => {
+    const itemA: Foreshadowing = { ...SAMPLE_ITEMS[0], advancedChapters: [] }
+    const itemB: Foreshadowing = { ...SAMPLE_ITEMS[1], advancedChapters: [] }
+    const itemExternal: Foreshadowing = { ...SAMPLE_ITEMS[2], id: "ext-1", name: "外部磁盘新增" }
+
+    const reloadRef: { current: ((store: ForeshadowingStore) => void) | null } = { current: null }
+    let loadCount = 0
+    const loader = vi.fn((_projectPath: string) => {
+      loadCount += 1
+      if (loadCount === 1) {
+        return Promise.resolve<ForeshadowingStore>({ items: [itemA], lastUpdated: "t1" })
+      }
+      return new Promise<ForeshadowingStore>((resolve) => {
+        reloadRef.current = resolve
+      })
+    })
+    const saveRef: { current: (() => void) | null } = { current: null }
+    const savedSnapshots: ForeshadowingStore[] = []
+    const saver = vi.fn((_projectPath: string, nextStore: ForeshadowingStore) => {
+      savedSnapshots.push(nextStore)
+      if (savedSnapshots.length === 2) {
+        return new Promise<void>((resolve) => {
+          saveRef.current = resolve
+        })
+      }
+      return Promise.resolve()
+    })
+
+    const { result, rerender } = renderHook(
+      ({ dataVersion }: { dataVersion: number }) =>
+        useForeshadowingStoreSync({
+          projectPath: "C:/proj",
+          dataVersion,
+          loader,
+          saver,
+          onResetUi: () => undefined,
+        }),
+      { initialProps: { dataVersion: 0 } },
+    )
+    await waitFor(() => expect(result.current.store?.items.map((i) => i.id)).toEqual([itemA.id]))
+
+    // 场景 1：后台重载在途（磁盘含外部新增 ext-1），用户触发函数式更新 -> 应等待重载完成并在最新快照上合并，绝不丢弃 ext-1
+    rerender({ dataVersion: 1 })
+    expect(loader).toHaveBeenCalledTimes(2)
+    let mergePromise!: Promise<boolean>
+    act(() => {
+      mergePromise = result.current.persistItems((latest) => [...latest, itemB])
+    })
+    expect(saver).not.toHaveBeenCalled()
+
+    await act(async () => {
+      reloadRef.current?.({ items: [itemA, itemExternal], lastUpdated: "t2" })
+      const ok = await mergePromise
+      expect(ok).toBe(true)
+    })
+    expect(savedSnapshots[0]?.items.map((i) => i.id)).toEqual([itemA.id, itemExternal.id, itemB.id])
+
+    // 场景 2：用户保存进行中时发生并发重载，且重载晚于写入完成返回旧快照 -> 绝不能覆盖用户已落盘状态
+    let slowSavePromise!: Promise<boolean>
+    act(() => {
+      slowSavePromise = result.current.persistItems((latest) =>
+        latest.map((item) => (item.id === itemA.id ? { ...item, status: "resolved", resolvedChapter: 50 } : item)),
+      )
+    })
+    rerender({ dataVersion: 2 })
+    expect(loader).toHaveBeenCalledTimes(3)
+    const resolveStaleReload = reloadRef.current
+    await act(async () => {
+      saveRef.current?.()
+      expect(await slowSavePromise).toBe(true)
+      resolveStaleReload?.({ items: [itemA], lastUpdated: "stale" })
+      await Promise.resolve()
+    })
+    expect(result.current.store?.items.find((i) => i.id === itemA.id)?.status).toBe("resolved")
+    expect(result.current.store?.items).toHaveLength(3)
+
+    // 场景 3：传入陈旧普通数组并在后台重载落地后版本已前进 -> 拦截写入避免覆盖外部变更
+    rerender({ dataVersion: 3 })
+    const resolveReload4 = reloadRef.current
+    let staleArrayPromise!: Promise<boolean>
+    act(() => {
+      staleArrayPromise = result.current.persistItems([itemA])
+    })
+    await act(async () => {
+      resolveReload4?.({ items: [itemA, itemExternal], lastUpdated: "t4" })
+      expect(await staleArrayPromise).toBe(false)
+    })
+    expect(saver).toHaveBeenCalledTimes(2)
+    expect(result.current.store?.items.map((i) => i.id)).toEqual([itemA.id, itemExternal.id])
   })
 })

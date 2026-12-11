@@ -9,6 +9,7 @@ import {
   FORESHADOWING_MAX_NAME_CHARS,
   FORESHADOWING_MAX_TEXT_CHARS,
   abandonForeshadowingInItems,
+  advanceForeshadowingInItems,
   createEmptyFormDraft,
   deleteForeshadowingFromItems,
   filterForeshadowings,
@@ -317,5 +318,64 @@ describe("foreshadowing-helpers coverage", () => {
       ok: false,
       code: "notFound",
     })
+  })
+
+  it("REV2-033: advanceForeshadowingInItems 覆盖合法推进、去重排序、章号钳位与状态转移守卫", () => {
+    const nonStringId = 99 as unknown as string
+    const planted = makeItem({ id: "fs_p", status: "planted", plantedChapter: 4, advancedChapters: [] })
+    const advanced = makeItem({
+      id: "fs_adv",
+      status: "advanced",
+      plantedChapter: 2,
+      advancedChapters: [15, 7],
+    })
+    const resolved = makeItem({ id: "fs_r", status: "resolved", resolvedChapter: 20 })
+    const abandoned = makeItem({ id: "fs_x", status: "abandoned" })
+    const items = [planted, advanced, resolved, abandoned]
+
+    expect(advanceForeshadowingInItems(items, nonStringId, 10)).toEqual({ ok: false, code: "invalidId" })
+    expect(advanceForeshadowingInItems(items, "  ", 10)).toEqual({ ok: false, code: "invalidId" })
+    expect(advanceForeshadowingInItems(items, "fs_missing", 10)).toEqual({ ok: false, code: "notFound" })
+    expect(advanceForeshadowingInItems(items, "fs_r", 25)).toEqual({
+      ok: false,
+      code: "invalidTransition",
+    })
+    expect(advanceForeshadowingInItems(items, "fs_x", 25)).toEqual({
+      ok: false,
+      code: "invalidTransition",
+    })
+
+    // planted -> advanced，缺省章号回退到全书水位（此处为 20）
+    const fromPlanted = advanceForeshadowingInItems(items, "fs_p")
+    expect(fromPlanted.ok).toBe(true)
+    if (fromPlanted.ok) {
+      expect(fromPlanted.value.updated.status).toBe("advanced")
+      expect(fromPlanted.value.updated.advancedChapters).toEqual([20])
+      expect(planted.status).toBe("planted")
+    }
+    const explicitChapter = advanceForeshadowingInItems(items, "fs_p", 9)
+    expect(explicitChapter.ok).toBe(true)
+    if (explicitChapter.ok) {
+      expect(explicitChapter.value.updated.advancedChapters).toEqual([9])
+    }
+
+    // advanced 追加并去重排序
+    const appended = advanceForeshadowingInItems(items, "fs_adv", 10)
+    expect(appended.ok).toBe(true)
+    if (appended.ok) {
+      expect(appended.value.updated.advancedChapters).toEqual([7, 10, 15])
+    }
+
+    // 重复章号去重 + 异常超大章号钳位至 FORESHADOWING_MAX_CHAPTER
+    const deduped = advanceForeshadowingInItems(items, "fs_adv", 15)
+    expect(deduped.ok).toBe(true)
+    if (deduped.ok) {
+      expect(deduped.value.updated.advancedChapters).toEqual([7, 15])
+    }
+    const clamped = advanceForeshadowingInItems(items, "fs_p", FORESHADOWING_MAX_CHAPTER + 999)
+    expect(clamped.ok).toBe(true)
+    if (clamped.ok) {
+      expect(clamped.value.updated.advancedChapters).toEqual([FORESHADOWING_MAX_CHAPTER])
+    }
   })
 })

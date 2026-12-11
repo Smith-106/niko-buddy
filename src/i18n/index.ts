@@ -2,6 +2,9 @@ import i18n from "i18next"
 import { initReactI18next } from "react-i18next"
 import zh from "./zh.json"
 
+type LocaleBundle = Record<string, unknown>
+export type LocaleHotModule = LocaleBundle | { default?: LocaleBundle }
+
 export function toHtmlLang(lng: string | undefined): string {
   const normalized = (lng ?? "").trim()
   if (!normalized) return "zh-CN"
@@ -23,7 +26,22 @@ function resolveBundleLang(lng: string | undefined): "zh" | "en" | null {
   return null
 }
 
+function unwrapLocaleBundle(mod: LocaleHotModule | null | undefined): LocaleBundle | null {
+  if (!mod || typeof mod !== "object" || Array.isArray(mod)) return null
+  const candidate = "default" in mod ? mod.default : mod
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null
+  return candidate as LocaleBundle
+}
+
+function replaceResourceBundle(lang: "zh" | "en", bundle: LocaleBundle): void {
+  if (i18n.hasResourceBundle(lang, "translation")) {
+    i18n.removeResourceBundle(lang, "translation")
+  }
+  i18n.addResourceBundle(lang, "translation", bundle, false, true)
+}
+
 let enLoadPromise: Promise<void> | null = null
+let enBundleRevision = 0
 
 /**
  * 按需动态加载非默认语言包（`zh` 随主包同步内联，`en` 首次切换时懒加载）。
@@ -34,17 +52,41 @@ export async function ensureLanguageLoaded(lng: string | undefined): Promise<voi
   if (target !== "en") return
   if (i18n.hasResourceBundle("en", "translation")) return
   if (!enLoadPromise) {
+    const loadRevision = enBundleRevision
     enLoadPromise = import("./en.json")
       .then((mod) => {
-        const bundle = (mod as { default?: Record<string, unknown> }).default ?? mod
-        i18n.addResourceBundle("en", "translation", bundle, true, true)
+        if (enBundleRevision !== loadRevision) return
+        const bundle = unwrapLocaleBundle(mod as LocaleHotModule)
+        if (bundle) {
+          replaceResourceBundle("en", bundle)
+        }
       })
-      .catch((err) => {
-        enLoadPromise = null
-        throw err
+      .finally(() => {
+        if (enBundleRevision === loadRevision) {
+          enLoadPromise = null
+        }
       })
   }
   await enLoadPromise
+}
+
+/**
+ * 开发态 HMR 语言包热替换：先移除旧包再写入新包，确保被删除的顶层与嵌套键彻底清除；
+ * 对 `en` 同步推进 revision 并刷新懒加载缓存，随后触发 `languageChanged` 驱动 React 重绘。
+ */
+export function applyLocaleHotUpdate(
+  lang: "zh" | "en",
+  mod: LocaleHotModule | null | undefined,
+): boolean {
+  const bundle = unwrapLocaleBundle(mod)
+  if (!bundle) return false
+  if (lang === "en") {
+    enBundleRevision += 1
+    enLoadPromise = null
+  }
+  replaceResourceBundle(lang, bundle)
+  i18n.emit("languageChanged", i18n.resolvedLanguage ?? i18n.language)
+  return true
 }
 
 i18n.use(initReactI18next).init({
@@ -75,10 +117,10 @@ i18n.on("languageChanged", (lng) => {
 
 if (import.meta.hot) {
   import.meta.hot.accept("./zh.json", (mod) => {
-    if (!mod) return
-    const bundle = (mod as { default?: Record<string, unknown> }).default ?? mod
-    i18n.addResourceBundle("zh", "translation", bundle, true, true)
-    i18n.emit("languageChanged", i18n.resolvedLanguage ?? i18n.language)
+    applyLocaleHotUpdate("zh", mod as LocaleHotModule | undefined)
+  })
+  import.meta.hot.accept("./en.json", (mod) => {
+    applyLocaleHotUpdate("en", mod as LocaleHotModule | undefined)
   })
 }
 

@@ -5,6 +5,7 @@
 import { create } from "zustand"
 import { readFile, writeFileAtomic, createDirectory } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 
@@ -47,6 +48,22 @@ export function flushStreamingContent(): void {
     pendingDisplay = null
     useOutlineChatStore.setState({ streamingContent: content })
   }
+}
+
+/**
+ * 同步取消 32ms 显示批刷定时器、丢弃待显示缓冲并重置流式状态（REV2-024）。
+ * 项目切换时由 project-reset-registry 与 wikiStore 订阅触发，防止旧项目输出串流至新项目。
+ */
+export function resetOutlineChatStreamBuffers(): void {
+  if (displayTimer !== null) {
+    clearTimeout(displayTimer)
+    displayTimer = null
+  }
+  pendingDisplay = null
+  useOutlineChatStore.setState({
+    streamingContent: "",
+    isStreaming: false,
+  })
 }
 
 /** Internal state shape for the outline chat store. */
@@ -203,6 +220,7 @@ export const useOutlineChatStore = create<OutlineChatState>((set, get) => ({
     const diskPath = getStoragePath()
     if (!diskPath || !projectPath) {
       if (get().loadedProjectPath !== null) {
+        resetOutlineChatStreamBuffers()
         set({
           conversations: [],
           activeConversationId: null,
@@ -216,6 +234,7 @@ export const useOutlineChatStore = create<OutlineChatState>((set, get) => ({
     }
     const prevProjectPath = get().loadedProjectPath
     if (prevProjectPath !== null && prevProjectPath !== projectPath) {
+      resetOutlineChatStreamBuffers()
       set({
         conversations: [],
         activeConversationId: null,
@@ -348,11 +367,14 @@ export const useOutlineChatStore = create<OutlineChatState>((set, get) => ({
   },
 }))
 
+registerProjectResetCallback("stores:outline-chat-stream-buffers", resetOutlineChatStreamBuffers)
+
 if (typeof useWikiStore.subscribe === "function") {
   useWikiStore.subscribe((state, prevState) => {
     const nextPath = state.project?.path ? normalizePath(state.project.path).replace(/\/+$/, "") : null
     const prevPath = prevState.project?.path ? normalizePath(prevState.project.path).replace(/\/+$/, "") : null
     if (nextPath !== prevPath) {
+      resetOutlineChatStreamBuffers()
       useOutlineChatStore.setState({
         conversations: [],
         activeConversationId: null,

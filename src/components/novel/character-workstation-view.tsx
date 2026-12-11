@@ -39,6 +39,7 @@ import { Suspense, lazy, memo, useCallback, useEffect, useId, useMemo, useRef, u
 import { useTranslation } from "react-i18next"
 import { ArrowUpRight, Globe2, Network, ShieldCheck, User } from "lucide-react"
 import { EditorialRailCard, EditorialStudioShell } from "@/components/ui/editorial-studio-shell"
+import { getTabId, useStudioTabs } from "@/components/ui/studio-tabs"
 import type { CastRow, RelationshipEdge } from "@/lib/novel/control-plane"
 
 const CharacterRelationSection = lazy(() =>
@@ -119,12 +120,16 @@ function CharacterWorkstationEmbeddedShell({
   onSelect,
   onOpenInStudio,
   stationMain,
+  tabIdPrefix,
+  panelMounted,
 }: {
   characters: CharacterWorkstationItem[]
   effectiveActiveId: string
   onSelect: (id: string) => void
   onOpenInStudio?: () => void
   stationMain: React.ReactNode
+  tabIdPrefix: string
+  panelMounted: boolean
 }) {
   const { t } = useTranslation()
   return (
@@ -161,6 +166,8 @@ function CharacterWorkstationEmbeddedShell({
         characters={characters}
         activeId={effectiveActiveId}
         onSelect={onSelect}
+        tabIdPrefix={tabIdPrefix}
+        panelMounted={panelMounted}
       />
 
       <div className="min-h-0 flex-1 overflow-y-auto subtle-scroll p-4 sm:p-5">
@@ -179,14 +186,14 @@ function CharacterWorkstationStudioModeTabs({
 }) {
   const { t } = useTranslation()
   const tabs: ReadonlyArray<{ id: StudioPaneMode; label: string }> = [
-    { id: "station", label: t("novel.characterRelation.modeStation", { defaultValue: "工位编辑" }) },
-    { id: "split", label: t("novel.characterRelation.modeSplit", { defaultValue: "图谱联动" }) },
-    { id: "graph", label: t("novel.characterRelation.modeGraph", { defaultValue: "全屏关系网" }) },
+    { id: "station", label: t("novel.characterRelation.modeStation") },
+    { id: "split", label: t("novel.characterRelation.modeSplit") },
+    { id: "graph", label: t("novel.characterRelation.modeGraph") },
   ]
   return (
     <div
       role="group"
-      aria-label={t("novel.characterRelation.modeLabel", { defaultValue: "工作区视图模式" })}
+      aria-label={t("novel.characterRelation.modeLabel")}
       data-testid="workstation-studio-mode-switcher"
       className="inline-flex items-center gap-0.5 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[11px]"
     >
@@ -244,7 +251,7 @@ const MemoizedWorkstationRelationPane = memo(function MemoizedWorkstationRelatio
     <Suspense
       fallback={
         <div className="editorial-paper-sheet flex h-40 items-center justify-center text-xs text-muted-foreground">
-          {t("common.loading", { defaultValue: "加载中…" })}
+          {t("common.loading")}
         </div>
       }
     >
@@ -347,9 +354,11 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
     onBasicDraftChange?.(activeCharacter.id, nextDraft)
   }
 
+  const stationTabsPrefix = useId()
   const activeDraft = activeCharacter
     ? (controlledDrafts ?? drafts)[activeCharacter.id]
     : undefined
+  const stationPanelMounted = Boolean(activeCharacter) && (layout !== "studio" || studioMode !== "graph")
 
   const stationMain = activeCharacter ? (
     <CharacterStation
@@ -361,6 +370,7 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
       committing={committingId === activeCharacter.id}
       commitNotice={commitNotice}
       commitError={commitError}
+      labelledBy={getTabId(stationTabsPrefix, activeCharacter.id)}
     />
   ) : (
     <div
@@ -408,6 +418,8 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
               activeId={effectiveActiveId}
               onSelect={handleSelect}
               orientation="vertical"
+              tabIdPrefix={stationTabsPrefix}
+              panelMounted={stationPanelMounted}
             />
           </div>
         }
@@ -440,6 +452,8 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
       onSelect={handleSelect}
       onOpenInStudio={onOpenInStudio}
       stationMain={stationMain}
+      tabIdPrefix={stationTabsPrefix}
+      panelMounted={stationPanelMounted}
     />
   )
 }
@@ -501,24 +515,36 @@ export function CharacterStationSwitcher({
   activeId,
   onSelect,
   orientation = "horizontal",
+  panelId = "character-station-panel",
+  panelMounted = true,
+  tabIdPrefix,
 }: {
   characters: CharacterWorkstationItem[]
   activeId: string | null
   onSelect: (id: string) => void
   orientation?: "horizontal" | "vertical"
+  panelId?: string
+  panelMounted?: boolean
+  tabIdPrefix?: string
 }) {
   const { t } = useTranslation()
-  const baseId = useId()
-  const tablistId = `${baseId}-tabs`
-  const [focusedId, setFocusedId] = useState<string | null>(null)
   const isVertical = orientation === "vertical"
 
   const tabs = useMemo(
     () => characters.map((c) => ({ id: c.id, label: `${resolveCategoryLabel(c, t)} · ${c.name}` })),
     [characters, t],
   )
-
-  const tabRefs = useRef(new Map<string, HTMLButtonElement>())
+  const tabIds = useMemo(() => tabs.map((tab) => tab.id), [tabs])
+  const tabsController = useStudioTabs({
+    ids: tabIds,
+    activeId,
+    onSelect,
+    orientation,
+    idPrefix: tabIdPrefix,
+    sharedPanelId: panelId,
+    panelMounted: panelMounted && tabs.length > 0,
+    acceptAllArrows: true,
+  })
 
   if (tabs.length === 0) {
     return (
@@ -533,27 +559,9 @@ export function CharacterStationSwitcher({
     )
   }
 
-  function moveFocus(delta: number, edge: "start" | "end" | null) {
-    const currentIdx = tabs.findIndex((item) => item.id === (focusedId ?? activeId))
-    let nextIdx: number
-    if (edge === "start") nextIdx = 0
-    else if (edge === "end") nextIdx = tabs.length - 1
-    else if (currentIdx < 0) nextIdx = delta > 0 ? 0 : tabs.length - 1
-    else nextIdx = (currentIdx + delta + tabs.length) % tabs.length
-    const target = tabs[nextIdx]
-    setFocusedId(target.id)
-    onSelect(target.id)
-    queueMicrotask(() => {
-      tabRefs.current.get(target.id)?.focus()
-    })
-  }
-
   return (
     <div
-      role="tablist"
-      aria-orientation={orientation}
-      aria-label={t("novel.characterStationSwitch")}
-      onBlur={() => setFocusedId(null)}
+      {...tabsController.getTabListProps(t("novel.characterStationSwitch"))}
       className={
         isVertical
           ? "flex max-h-[calc(100vh-14rem)] flex-col gap-1 overflow-y-auto subtle-scroll"
@@ -562,45 +570,11 @@ export function CharacterStationSwitcher({
     >
       {tabs.map((tab) => {
         const selected = activeId === tab.id
-        const focused = focusedId === tab.id
         return (
           <button
             key={tab.id}
-            type="button"
-            role="tab"
-            id={`${tablistId}-${tab.id}`}
-            ref={(el) => {
-              if (el) tabRefs.current.set(tab.id, el)
-              else tabRefs.current.delete(tab.id)
-            }}
-            aria-selected={selected}
-            aria-controls="character-station-panel"
-            tabIndex={focused || selected ? 0 : -1}
+            {...tabsController.getTabProps(tab.id)}
             data-testid={`workstation-tab-${tab.id}`}
-            onClick={() => onSelect(tab.id)}
-            onFocus={() => setFocusedId(tab.id)}
-            onKeyDown={(event) => {
-              let consumed = true
-              switch (event.key) {
-                case "ArrowRight":
-                case "ArrowDown":
-                  moveFocus(1, null)
-                  break
-                case "ArrowLeft":
-                case "ArrowUp":
-                  moveFocus(-1, null)
-                  break
-                case "Home":
-                  moveFocus(0, "start")
-                  break
-                case "End":
-                  moveFocus(0, "end")
-                  break
-                default:
-                  consumed = false
-              }
-              if (consumed) event.preventDefault()
-            }}
             className={`${
               isVertical
                 ? "flex w-full items-center rounded-lg px-3 py-2 text-left text-sm"
@@ -685,6 +659,18 @@ function CharacterStationCommitConfirm({
   )
 }
 
+interface CharacterStationProps {
+  character: CharacterWorkstationItem
+  draft?: string
+  onDraftChange: (draft: string) => void
+  onCommitToCharacter?: (character: CharacterWorkstationItem, draft: string) => void | Promise<void>
+  committing: boolean
+  commitNotice: string | null
+  commitError: string | null
+  panelId?: string
+  labelledBy?: string
+}
+
 /** 单个角色工位：专属草稿区 + 角色信息。由外层 key={id} 保证焦点隔离。 */
 function CharacterStation({
   character,
@@ -694,15 +680,9 @@ function CharacterStation({
   committing,
   commitNotice,
   commitError,
-}: {
-  character: CharacterWorkstationItem
-  draft?: string
-  onDraftChange: (draft: string) => void
-  onCommitToCharacter?: (character: CharacterWorkstationItem, draft: string) => void | Promise<void>
-  committing: boolean
-  commitNotice: string | null
-  commitError: string | null
-}) {
+  panelId = "character-station-panel",
+  labelledBy,
+}: CharacterStationProps) {
   const { t } = useTranslation()
   const draftText = draft ?? ""
   const category = resolveCategoryLabel(character, t)
@@ -718,8 +698,9 @@ function CharacterStation({
 
   return (
     <div
-      id="character-station-panel"
+      id={panelId}
       role="tabpanel"
+      aria-labelledby={labelledBy}
       className="editorial-paper-sheet flex w-full flex-col gap-5 p-5 sm:p-6"
     >
       <header className="flex flex-wrap items-center gap-2.5 border-b border-border/65 pb-4">

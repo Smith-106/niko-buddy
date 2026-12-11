@@ -28,6 +28,8 @@ export interface WikilinkAutocompletePopoverProps {
 
 const POPOVER_WIDTH = 300
 const POPOVER_MAX_HEIGHT = 264
+const VIEWPORT_MARGIN = 12
+const CARET_GAP = 6
 
 function renderCategoryIcon(category: WikilinkCategory) {
   switch (category) {
@@ -74,10 +76,22 @@ interface WikilinkMeasureMirror {
   lastWidth: number
   lastFontKey: string
   lastLineHeight: number
+  lastMeasuredValue: string | null
+  lastMeasuredOffset: number
+  lastMarkerOffsetLeft: number
+  lastMarkerOffsetTop: number
+  lastMarkerHeight: number
   styleCache: Record<string, string>
 }
 
 let cachedWikilinkMeasureMirror: WikilinkMeasureMirror | null = null
+
+/** 关闭浮层或切换文档时清空文本测量快照，避免持有旧文档引用。 */
+export function clearWikilinkMeasureCache(): void {
+  if (!cachedWikilinkMeasureMirror) return
+  cachedWikilinkMeasureMirror.lastMeasuredValue = null
+  cachedWikilinkMeasureMirror.lastMeasuredOffset = -1
+}
 
 function getWikilinkMeasureMirror(doc: Document): WikilinkMeasureMirror {
   if (
@@ -112,27 +126,74 @@ function getWikilinkMeasureMirror(doc: Document): WikilinkMeasureMirror {
     lastWidth: -1,
     lastFontKey: "",
     lastLineHeight: 26,
+    lastMeasuredValue: null,
+    lastMeasuredOffset: -1,
+    lastMarkerOffsetLeft: 0,
+    lastMarkerOffsetTop: 0,
+    lastMarkerHeight: 0,
     styleCache: {},
   }
   return cachedWikilinkMeasureMirror
+}
+
+function clampWikilinkVerticalPlacement(
+  rawTop: number,
+  markerHeight: number,
+  lineHeight: number,
+  viewportH: number,
+  popoverHeight: number,
+): Pick<WikilinkPopoverPosition, "top" | "placement"> {
+  const clampedHeight = Math.min(popoverHeight, Math.max(0, viewportH - VIEWPORT_MARGIN * 2))
+  const belowTop = rawTop + Math.max(markerHeight, lineHeight) + CARET_GAP
+  const aboveBottom = rawTop - CARET_GAP
+  const spaceBelow = viewportH - VIEWPORT_MARGIN - belowTop
+  const spaceAbove = aboveBottom - VIEWPORT_MARGIN
+  const maxBelowTop = Math.max(VIEWPORT_MARGIN, viewportH - VIEWPORT_MARGIN - clampedHeight)
+  const minAboveTop = Math.min(viewportH - VIEWPORT_MARGIN, VIEWPORT_MARGIN + clampedHeight)
+
+  if (spaceBelow >= clampedHeight) {
+    return {
+      placement: "below",
+      top: Math.max(VIEWPORT_MARGIN, Math.min(belowTop, maxBelowTop)),
+    }
+  }
+  if (spaceAbove >= clampedHeight) {
+    return {
+      placement: "above",
+      top: Math.max(minAboveTop, Math.min(aboveBottom, viewportH - VIEWPORT_MARGIN)),
+    }
+  }
+  if (spaceBelow >= spaceAbove) {
+    return {
+      placement: "below",
+      top: Math.max(VIEWPORT_MARGIN, Math.min(belowTop, maxBelowTop)),
+    }
+  }
+  return {
+    placement: "above",
+    top: Math.max(minAboveTop, Math.min(aboveBottom, viewportH - VIEWPORT_MARGIN)),
+  }
 }
 
 /** 测量 textarea 指定字符位置的视口坐标，并钳制在视口安全区内。 */
 export function computeWikilinkPopoverPosition(
   textarea: HTMLTextAreaElement,
   offset: number,
+  popoverHeight = POPOVER_MAX_HEIGHT,
 ): WikilinkPopoverPosition {
   const style = window.getComputedStyle(textarea)
   const rect = textarea.getBoundingClientRect()
   const measure = getWikilinkMeasureMirror(textarea.ownerDocument ?? document)
   const width = rect.width || textarea.clientWidth
   const fontKey = `${style.font}|${style.fontSize}|${style.fontFamily}|${style.fontWeight}|${style.lineHeight}|${style.width}`
+  const safeOffset = Math.max(0, offset)
 
-  if (
+  const layoutChanged =
     measure.lastTextarea !== textarea
     || measure.lastWidth !== width
     || measure.lastFontKey !== fontKey
-  ) {
+
+  if (layoutChanged) {
     for (const prop of MIRRORED_WIKILINK_TEXTAREA_STYLES) {
       const nextValue = prop === "whiteSpace" && !style[prop] ? "pre-wrap" : style[prop]
       if (measure.styleCache[prop] !== nextValue) {
@@ -146,31 +207,50 @@ export function computeWikilinkPopoverPosition(
     measure.lastLineHeight = Number.parseFloat(style.lineHeight) || 26
   }
 
-  measure.prefixNode.data = textarea.value.slice(0, Math.max(0, offset))
-  measure.marker.textContent = "[["
-  let mirrorRect: DOMRect
-  let markerRect: DOMRect
-  try {
-    mirrorRect = measure.mirror.getBoundingClientRect()
-    markerRect = measure.marker.getBoundingClientRect()
-  } finally {
-    // 测量完毕立即清空隐藏节点，避免大文本常驻内存或干扰无障碍/DOM 查询
-    measure.prefixNode.data = ""
-    measure.marker.textContent = ""
+  const canReuseMirrorOffsets =
+    !layoutChanged
+    && measure.lastMeasuredOffset === safeOffset
+    && measure.lastMeasuredValue === textarea.value
+
+  if (!canReuseMirrorOffsets) {
+    measure.prefixNode.data = textarea.value.slice(0, safeOffset)
+    measure.marker.textContent = "[["
+    try {
+      const mirrorRect = measure.mirror.getBoundingClientRect()
+      const markerRect = measure.marker.getBoundingClientRect()
+      measure.lastMarkerOffsetLeft = markerRect.left - mirrorRect.left
+      measure.lastMarkerOffsetTop = markerRect.top - mirrorRect.top
+      measure.lastMarkerHeight = markerRect.height
+      measure.lastMeasuredValue = textarea.value
+      measure.lastMeasuredOffset = safeOffset
+    } finally {
+      // 测量完毕立即清空隐藏节点，避免大文本常驻内存或干扰无障碍/DOM 查询
+      measure.prefixNode.data = ""
+      measure.marker.textContent = ""
+    }
   }
+
   const lineHeight = measure.lastLineHeight
-  const rawLeft = rect.left + (markerRect.left - mirrorRect.left) - textarea.scrollLeft
-  const rawTop = rect.top + (markerRect.top - mirrorRect.top) - textarea.scrollTop
+  const rawLeft = rect.left + measure.lastMarkerOffsetLeft - textarea.scrollLeft
+  const rawTop = rect.top + measure.lastMarkerOffsetTop - textarea.scrollTop
 
   const viewportW = typeof window !== "undefined" ? window.innerWidth : 1280
   const viewportH = typeof window !== "undefined" ? window.innerHeight : 800
-  const left = Math.max(12, Math.min(rawLeft, viewportW - POPOVER_WIDTH - 12))
-  const belowTop = rawTop + Math.max(markerRect.height, lineHeight) + 6
-  const fitsBelow = belowTop + POPOVER_MAX_HEIGHT <= viewportH - 12
+  const left = Math.max(
+    VIEWPORT_MARGIN,
+    Math.min(rawLeft, viewportW - POPOVER_WIDTH - VIEWPORT_MARGIN),
+  )
+  const vertical = clampWikilinkVerticalPlacement(
+    rawTop,
+    measure.lastMarkerHeight,
+    lineHeight,
+    viewportH,
+    popoverHeight,
+  )
   return {
     left,
-    top: fitsBelow ? belowTop : Math.max(12, rawTop - 6),
-    placement: fitsBelow ? "below" : "above",
+    top: vertical.top,
+    placement: vertical.placement,
   }
 }
 
@@ -201,7 +281,7 @@ export function WikilinkAutocompletePopover({
       aria-label={t("editor.wikilink.autocompleteLabel")}
       data-wikilink-autocomplete="true"
       data-testid="wikilink-autocomplete-popover"
-      className="fixed z-40 flex w-[300px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-border/85 bg-popover text-popover-foreground elevation-3"
+      className="fixed z-40 flex w-[300px] max-w-[calc(100vw-24px)] max-h-[calc(100vh-24px)] flex-col overflow-hidden rounded-xl border border-border/85 bg-popover text-popover-foreground elevation-3"
       style={{
         left: position.left,
         top: position.top,

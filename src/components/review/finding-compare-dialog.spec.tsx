@@ -176,7 +176,7 @@ describe("FindingCompareDialog", () => {
     expect(screen.getByTestId("prose-diff-viewer")).toHaveTextContent("原文片段甲")
     expect(screen.getByTestId("prose-diff-viewer")).toHaveTextContent("替换文本乙")
     fireEvent.click(screen.getByTestId("finding-diff-mode-monaco"))
-    expect(screen.getByTestId("diff-original")).toHaveTextContent("原文片段甲")
+    expect(await screen.findByTestId("diff-original")).toHaveTextContent("原文片段甲")
     expect(screen.getByTestId("diff-modified")).toHaveTextContent("替换文本乙")
     expect(mocks.writeFindingRewriteDraft).toHaveBeenCalledWith("/proj", "s1", {
       chapterId: "chapters/ch1.md",
@@ -297,7 +297,7 @@ describe("FindingCompareDialog", () => {
 
     // 切至 Monaco 精修编辑 → modifiedText 变化
     fireEvent.click(screen.getByTestId("finding-diff-mode-monaco"))
-    fireEvent.click(screen.getByTestId("diff-modify"))
+    fireEvent.click(await screen.findByTestId("diff-modify"))
 
     fireEvent.click(screen.getByText("接受改写"))
     await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledWith("chapters/ch1.md", CHAPTER))
@@ -360,7 +360,7 @@ describe("FindingCompareDialog", () => {
     expect(mocks.generateReviewRewriteEdits).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByTestId("finding-diff-mode-monaco"))
-    fireEvent.click(screen.getByTestId("diff-modify"))
+    fireEvent.click(await screen.findByTestId("diff-modify"))
     expect(screen.getByTestId("diff-modified")).toHaveTextContent("新改写文本")
 
     rerender(
@@ -391,7 +391,7 @@ describe("FindingCompareDialog", () => {
     await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
 
     fireEvent.click(screen.getByTestId("finding-diff-mode-monaco"))
-    fireEvent.click(screen.getByTestId("diff-modify"))
+    fireEvent.click(await screen.findByTestId("diff-modify"))
     fireEvent.click(screen.getByText("接受改写"))
     await waitFor(() => expect(screen.getByText("disk full")).toBeInTheDocument())
     expect(mocks.acceptFindingRewriteDraft).not.toHaveBeenCalled()
@@ -410,7 +410,7 @@ describe("FindingCompareDialog", () => {
     await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
 
     fireEvent.click(screen.getByTestId("finding-diff-mode-monaco"))
-    fireEvent.click(screen.getByTestId("diff-modify"))
+    fireEvent.click(await screen.findByTestId("diff-modify"))
     fireEvent.click(screen.getByText("接受改写"))
     await waitFor(() =>
       expect(screen.getByText("无法将改写锚点应用到当前章节正文，请检查后重试。")).toBeInTheDocument(),
@@ -427,7 +427,7 @@ describe("FindingCompareDialog", () => {
     await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
 
     fireEvent.click(screen.getByTestId("finding-diff-mode-monaco"))
-    fireEvent.click(screen.getByTestId("diff-modify"))
+    fireEvent.click(await screen.findByTestId("diff-modify"))
     fireEvent.click(screen.getByText("接受改写"))
     await waitFor(() =>
       expect(screen.getByText("读取目标章节最新内容失败，为避免覆盖已取消写回。")).toBeInTheDocument(),
@@ -511,7 +511,7 @@ describe("FindingCompareDialog", () => {
     render(<FindingCompareDialog {...baseProps()} />)
     await waitFor(() => expect(screen.getByTestId("prose-diff-viewer")).toBeInTheDocument())
     fireEvent.click(screen.getByTestId("finding-diff-mode-monaco"))
-    expect(screen.getByTestId("diff-original")).toHaveTextContent("")
+    expect(await screen.findByTestId("diff-original")).toHaveTextContent("")
     expect(screen.getByTestId("diff-modified")).toHaveTextContent("替换文本")
     expect(mocks.writeFindingRewriteDraft).toHaveBeenCalledWith("/proj", "s1", {
       chapterId: "chapters/ch1.md",

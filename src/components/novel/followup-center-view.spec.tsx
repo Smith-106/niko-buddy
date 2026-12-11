@@ -7,19 +7,53 @@
  * 标记完成 / 磁盘装载（deps 注入）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { readFile } from "@/commands/fs"
-import { appendRunEvents, createRunEventLedger, findChapterFileByNumber, loadRunEventLedgerStore } from "@/lib/novel"
-import type { RunEventInput, RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
+import { findChapterFileByNumber } from "@/lib/novel/chapter"
+import { buildBlockingQueue } from "@/lib/novel/director"
+import { buildDashboardEvidenceSnapshot, diffLatestGateRetries } from "@/lib/novel/governance"
+import {
+  appendRunEvents,
+  buildCorrectionLoopStats,
+  createRunEventLedger,
+  loadRunEventLedgerStore,
+  type RunEventInput,
+  type RunEventLedgerStoreDeps,
+} from "@/lib/novel/pipeline"
 import { useReviewStore, type NovelReviewEntry, type ReviewItem } from "@/stores/review-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { FollowupCenterView } from "./followup-center-view"
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     findChapterFileByNumber: vi.fn(async () => null),
+  }
+})
+
+vi.mock("@/lib/novel/director", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/director")>()
+  return {
+    ...actual,
+    buildBlockingQueue: vi.fn(actual.buildBlockingQueue),
+  }
+})
+
+vi.mock("@/lib/novel/governance", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/governance")>()
+  return {
+    ...actual,
+    buildDashboardEvidenceSnapshot: vi.fn(actual.buildDashboardEvidenceSnapshot),
+    diffLatestGateRetries: vi.fn(actual.diffLatestGateRetries),
+  }
+})
+
+vi.mock("@/lib/novel/pipeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline")>()
+  return {
+    ...actual,
+    buildCorrectionLoopStats: vi.fn(actual.buildCorrectionLoopStats),
     // 默认委派真实实现；单个用例可覆盖以制造挂起
     loadRunEventLedgerStore: vi.fn(actual.loadRunEventLedgerStore),
   }
@@ -881,5 +915,100 @@ describe("REV2-008 回到正文异常捕控、先查后切视图与过期请求�
     await Promise.resolve()
 
     expect(screen.queryByTestId("followup-ledger-failed")).toBeNull()
+  })
+
+  it("REV2-036: 返修 store 变更重渲染时不重复扫描账本派生函数（useMemo 命中）", () => {
+    const ledger = appendRunEvents(createRunEventLedger(), [
+      gateRun(0, "consistency", "fail"),
+      actionEvent(1, "retry"),
+      gateRun(2, "consistency", "pass"),
+    ])
+    vi.mocked(buildDashboardEvidenceSnapshot).mockClear()
+    vi.mocked(buildBlockingQueue).mockClear()
+    vi.mocked(buildCorrectionLoopStats).mockClear()
+    vi.mocked(diffLatestGateRetries).mockClear()
+
+    render(<FollowupCenterView projectPath="C:/book" ledger={ledger} />)
+
+    expect(buildDashboardEvidenceSnapshot).toHaveBeenCalledTimes(1)
+    expect(buildBlockingQueue).toHaveBeenCalledTimes(1)
+    expect(buildCorrectionLoopStats).toHaveBeenCalledTimes(1)
+    const initialRetryDiffCalls = vi.mocked(diffLatestGateRetries).mock.calls.length
+    expect(initialRetryDiffCalls).toBeGreaterThan(0)
+
+    // 多次触发 review-store 状态变化导致组件重渲染，账本未变故不应重算
+    act(() => {
+      useReviewStore.getState().addItem({
+        type: "suggestion",
+        title: "润色开篇",
+        description: "精简前两段",
+        options: [{ label: "接受", action: "accept" }],
+      })
+    })
+    act(() => {
+      useReviewStore.getState().addNovelReviewEntry(makeEntry("memo-entry-1", 4, false))
+    })
+
+    expect(buildDashboardEvidenceSnapshot).toHaveBeenCalledTimes(1)
+    expect(buildBlockingQueue).toHaveBeenCalledTimes(1)
+    expect(buildCorrectionLoopStats).toHaveBeenCalledTimes(1)
+    expect(diffLatestGateRetries).toHaveBeenCalledTimes(initialRetryDiffCalls)
+  })
+
+  it("REV2-036: 点击一键完成全部待处理仅触发 1 次原子 review-store 通知", () => {
+    useReviewStore.setState({
+      items: [
+        {
+          id: "b-1",
+          type: "suggestion",
+          title: "建议一",
+          description: "desc",
+          options: [{ label: "接受", action: "accept" }],
+          resolved: false,
+          createdAt: 1,
+        },
+        {
+          id: "b-2",
+          type: "duplicate",
+          title: "重复二",
+          description: "desc",
+          options: [{ label: "合并", action: "merge" }],
+          resolved: false,
+          createdAt: 2,
+        },
+        {
+          id: "b-contra",
+          type: "contradiction",
+          title: "矛盾保留",
+          description: "desc",
+          options: [{ label: "修复", action: "fix" }],
+          resolved: false,
+          createdAt: 3,
+        },
+      ],
+      novelReviewEntries: [
+        makeEntry("e-1", 1, false),
+        makeEntry("e-2", 2, false),
+      ],
+    })
+
+    render(<FollowupCenterView projectPath="C:/book" ledger={createRunEventLedger()} />)
+
+    let notifications = 0
+    const unsub = useReviewStore.subscribe(() => {
+      notifications += 1
+    })
+    try {
+      fireEvent.click(screen.getByTestId("followup-resolve-all"))
+    } finally {
+      unsub()
+    }
+
+    expect(notifications).toBe(1)
+    const state = useReviewStore.getState()
+    expect(state.items.find((i) => i.id === "b-1")?.resolved).toBe(true)
+    expect(state.items.find((i) => i.id === "b-2")?.resolvedAction).toBe("merge")
+    expect(state.items.find((i) => i.id === "b-contra")?.resolved).toBe(false)
+    expect(state.novelReviewEntries.every((e) => e.resolved)).toBe(true)
   })
 })

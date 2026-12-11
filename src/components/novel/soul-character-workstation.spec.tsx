@@ -39,7 +39,7 @@ vi.mock("@/lib/novel/control-plane", () => ({
   loadSettingProjection: (...args: unknown[]) => mocks.loadSettingProjection(...args),
 }))
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/skills", () => ({
   loadAssetLibrarySnapshot: (...args: unknown[]) => mocks.loadAssetLibrarySnapshot(...args),
   loadAssetLibraryArtifact: (...args: unknown[]) => mocks.loadAssetLibraryArtifact(...args),
 }))

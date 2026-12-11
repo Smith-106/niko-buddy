@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { render, screen, fireEvent, setupDomGlobals } from "@/test-helpers/component-test-utils"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
+import { logger } from "@/lib/utils"
 import { CommandPalette, buildChapterKeywords } from "./command-palette"
 
 const mocks = vi.hoisted(() => {
@@ -17,6 +18,7 @@ const mocks = vi.hoisted(() => {
     setActiveView: ReturnType<typeof vi.fn>
     setSelectedFile: ReturnType<typeof vi.fn>
     setFocusMode: ReturnType<typeof vi.fn>
+    setTheme: ReturnType<typeof vi.fn>
   } = {
     activeView: "wiki",
     fileTree: [],
@@ -24,9 +26,14 @@ const mocks = vi.hoisted(() => {
     setActiveView: vi.fn(),
     setSelectedFile: vi.fn(),
     setFocusMode: vi.fn(),
+    setTheme: vi.fn(),
   }
-  return { state, t: vi.fn((key: string) => key) }
+  return { state, t: vi.fn((key: string) => key), saveTheme: vi.fn(async (..._args: unknown[]) => undefined) }
 })
+
+vi.mock("@/lib/project-store", () => ({
+  saveTheme: (...args: unknown[]) => mocks.saveTheme(...args),
+}))
 
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => {} },
@@ -391,5 +398,29 @@ describe("CommandPalette", () => {
     expect(mocks.state.setActiveView).not.toHaveBeenCalled()
     expect(mocks.state.setSelectedFile).not.toHaveBeenCalled()
     expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it("REV2-032：选择主题条目通过统一 commitThemeChange 更新主题并记录持久化失败告警", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    mocks.saveTheme.mockRejectedValueOnce(new Error("store unavailable"))
+    try {
+      const { onOpenChange } = renderPalette()
+      fireEvent.change(input(), { target: { value: "paper-ink" } })
+      const themeOption = document.getElementById("command-palette-theme:paper-ink")
+      expect(themeOption).toBeTruthy()
+      fireEvent.click(themeOption!)
+      expect(mocks.state.setTheme).toHaveBeenCalledWith("paper-ink")
+      expect(document.documentElement.classList.contains("paper-ink")).toBe(true)
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(warnSpy).toHaveBeenCalledWith("CommandPalette", "saveTheme failed", {
+        theme: "paper-ink",
+        error: "store unavailable",
+      })
+    } finally {
+      warnSpy.mockRestore()
+      document.documentElement.className = ""
+    }
   })
 })

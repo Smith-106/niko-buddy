@@ -17,6 +17,7 @@ import { listDirectory, readFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
+import type { FileNode } from "@/types/wiki"
 import { loadBookRulesReadOnly, validateAgainstBookRules } from "../book-rules"
 import { listSnapshots } from "../chapter-ingest-snapshot-io"
 import { parseChapterNumber } from "../chapter-meta"
@@ -72,22 +73,94 @@ async function runDefaultLongformHealthWarnings(projectPath: string): Promise<st
   }
 }
 
+interface RankedChapterFile {
+  name: string
+  path: string
+  /** 0 = wiki/chapters（主目录优先），1 = QM/chapters（兼容/兜底目录） */
+  sourceRank: 0 | 1
+}
+
+interface RankedPreflightItem {
+  item: BookOptimizationPreflightChapterItem
+  sourceRank: 0 | 1
+}
+
+async function listChapterDirectoryTree(
+  listDir: typeof listDirectory,
+  dirPath: string,
+  projectPath: string,
+): Promise<FileNode[]> {
+  try {
+    return await listDir(dirPath)
+  } catch (err) {
+    if (isFileNotFoundError(err)) {
+      return []
+    }
+    logger.error("book-optimization-preflight", "list chapters failed with non-ENOENT error", {
+      projectPath,
+      dirPath,
+      error: toErrorMessage(err),
+    })
+    throw new Error(`读取章节目录失败（${dirPath}）：${toErrorMessage(err)}`)
+  }
+}
+
+function resolveChapterSourceRank(root: string, filePath: string, fallbackRank: 0 | 1): 0 | 1 {
+  const normalized = normalizePath(filePath)
+  if (normalized.startsWith(`${root}/wiki/chapters/`) || normalized.includes("/wiki/chapters/")) {
+    return 0
+  }
+  if (normalized.startsWith(`${root}/QM/chapters/`) || normalized.includes("/QM/chapters/")) {
+    return 1
+  }
+  return fallbackRank
+}
+
+function collectCanonicalChapterFiles(
+  root: string,
+  wikiTree: FileNode[],
+  qmTree: FileNode[],
+): RankedChapterFile[] {
+  const seenPaths = new Set<string>()
+  const merged: RankedChapterFile[] = []
+  const addTree = (tree: FileNode[], fallbackRank: 0 | 1): void => {
+    for (const file of flattenMdFilesBase(tree)) {
+      const key = normalizePath(file.path)
+      if (seenPaths.has(key)) continue
+      seenPaths.add(key)
+      merged.push({
+        name: file.name,
+        path: file.path,
+        sourceRank: resolveChapterSourceRank(root, file.path, fallbackRank),
+      })
+    }
+  }
+  addTree(wikiTree, 0)
+  addTree(qmTree, 1)
+  return merged
+}
+
 function deduplicatePreflightItems(
-  items: BookOptimizationPreflightChapterItem[],
+  items: RankedPreflightItem[],
 ): BookOptimizationPreflightChapterItem[] {
-  items.sort((a, b) => a.chapterNumber - b.chapterNumber || a.filePath.localeCompare(b.filePath))
+  items.sort(
+    (a, b) =>
+      a.item.chapterNumber - b.item.chapterNumber
+      || a.sourceRank - b.sourceRank
+      || a.item.filePath.localeCompare(b.item.filePath),
+  )
   const deduped: BookOptimizationPreflightChapterItem[] = []
   const seen = new Set<number>()
-  for (const item of items) {
-    if (seen.has(item.chapterNumber)) {
+  for (const entry of items) {
+    if (seen.has(entry.item.chapterNumber)) {
       logger.warn("book-optimization-preflight", "duplicate chapterNumber skipped", {
-        chapterNumber: item.chapterNumber,
-        filePath: item.filePath,
+        chapterNumber: entry.item.chapterNumber,
+        filePath: entry.item.filePath,
       })
       continue
     }
-    seen.add(item.chapterNumber)
-    deduped.push(item)
+    seen.add(entry.item.chapterNumber)
+    deduped.push(entry.item)
   }
   return deduped
 }
@@ -177,17 +250,10 @@ export async function runBookOptimizationPreflight(
   const loadHealthWarnings = deps.runAuditLongformHealth ?? runDefaultLongformHealthWarnings
 
   let openKbLintError: string | undefined
-  const [tree, snapshots, bookRulesResult, openKbReport, longformHealthWarnings] = await Promise.all([
-    listDir(`${root}/wiki/chapters`).catch((err) => {
-      if (isFileNotFoundError(err)) {
-        return []
-      }
-      logger.error("book-optimization-preflight", "list chapters failed with non-ENOENT error", {
-        projectPath: root,
-        error: toErrorMessage(err),
-      })
-      throw new Error(`读取章节目录失败：${toErrorMessage(err)}`)
-    }),
+  // REV2-050: 同时扫描 wiki/chapters（主目录）与 QM/chapters（兼容/兜底目录），按章号确定性去重合并。
+  const [wikiTree, qmTree, snapshots, bookRulesResult, openKbReport, longformHealthWarnings] = await Promise.all([
+    listChapterDirectoryTree(listDir, `${root}/wiki/chapters`, root),
+    listChapterDirectoryTree(listDir, `${root}/QM/chapters`, root),
     loadSnaps(root).catch((err) => {
       logger.warn("book-optimization-preflight", "listSnapshots failed, degrading to empty", {
         error: toErrorMessage(err),
@@ -223,9 +289,9 @@ export async function runBookOptimizationPreflight(
     snapshots.filter((num): num is number => typeof num === "number" && Number.isFinite(num) && num >= 1),
   )
 
-  const mdFiles = flattenMdFilesBase(tree)
+  const mdFiles = collectCanonicalChapterFiles(root, wikiTree, qmTree)
   const maxSlopPenalty = policy.p1.maxSlopPenalty ?? BOOK_OPTIMIZATION_SLOP_PENALTY_WARN_DEFAULT
-  const items: BookOptimizationPreflightChapterItem[] = []
+  const items: RankedPreflightItem[] = []
   const unreadableChapters: BookOptimizationUnreadableChapter[] = []
 
   let cursor = 0
@@ -254,7 +320,7 @@ export async function runBookOptimizationPreflight(
         snapshotChapterSet,
         bookRules,
       )
-      if (item) items.push(item)
+      if (item) items.push({ item, sourceRank: file.sourceRank })
     }
   }
 

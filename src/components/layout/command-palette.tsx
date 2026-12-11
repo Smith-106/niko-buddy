@@ -7,6 +7,7 @@ import { Compass, CornerDownLeft, FileText, Palette, Search, SlidersHorizontal, 
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { isImeComposing } from "@/lib/keyboard-utils"
 import { saveTheme } from "@/lib/project-store"
+import { THEME_CATALOG, commitThemeChange } from "@/lib/theme-catalog"
 import { applyTheme, type ThemeMode } from "@/lib/theme-utils"
 import { SETTINGS_NAV_GROUPS, SETTINGS_SEARCH_ALIASES } from "@/components/settings/settings-nav-config"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
@@ -76,15 +77,6 @@ const SETTINGS_CATEGORY_LABEL_KEYS: Record<SettingsCategoryId, string> = {
   "contact-support": "settings.categories.contactSupport",
   changelog: "settings.categories.changelog",
 }
-
-const PALETTE_THEMES: ReadonlyArray<{ mode: ThemeMode; labelKey: string; fallback: string; aliases: string }> = [
-  { mode: "paper-ink", labelKey: "commandPalette.themePaperInk", fallback: "主题：书卷宣纸", aliases: "theme paper ink editorial scroll cinnabar 书卷 宣纸 水墨 印泥" },
-  { mode: "system", labelKey: "commandPalette.themeSystem", fallback: "主题：跟随系统", aliases: "theme system auto 跟随系统 自动主题" },
-  { mode: "light", labelKey: "commandPalette.themeLight", fallback: "主题：浅色模式", aliases: "theme light day 浅色 明亮 白色" },
-  { mode: "dark", labelKey: "commandPalette.themeDark", fallback: "主题：深色模式", aliases: "theme dark night 深色 暗色 夜间" },
-  { mode: "deep-blue", labelKey: "commandPalette.themeDeepBlue", fallback: "主题：深蓝护眼", aliases: "theme deep blue eye 深蓝 护眼" },
-  { mode: "eye-care", labelKey: "commandPalette.themeEyeCare", fallback: "主题：暖纸护眼", aliases: "theme eye care warm paper sepia 暖纸 护眼" },
-]
 
 function renderEntryIcon(kind: PaletteEntryKind) {
   switch (kind) {
@@ -211,16 +203,19 @@ function buildSettingAndThemeEntries(params: {
       }
     }),
   )
-  const themeEntries: PaletteEntry[] = PALETTE_THEMES.map((item) => ({
-    id: `theme:${item.mode}`,
-    label: t(item.labelKey, { defaultValue: item.fallback }),
+  const themeEntries: PaletteEntry[] = THEME_CATALOG.map((item) => ({
+    id: `theme:${item.id}`,
+    label: t(item.paletteLabelKey, { defaultValue: item.paletteFallback }),
     hint: kindTheme,
     kind: "theme",
-    keywords: `${item.mode} ${item.aliases} ${t(item.labelKey, { lng: "en", defaultValue: item.fallback })}`,
+    keywords: `${item.id} ${item.paletteAliases} ${t(item.paletteLabelKey, { lng: "en", defaultValue: item.paletteFallback })}`,
     run: () => {
-      setTheme?.(item.mode)
-      saveTheme(item.mode)
-      applyTheme(item.mode)
+      commitThemeChange(item.id, {
+        setTheme,
+        applyTheme,
+        saveTheme,
+        source: "CommandPalette",
+      })
     },
   }))
   return [...settingEntries, ...themeEntries]

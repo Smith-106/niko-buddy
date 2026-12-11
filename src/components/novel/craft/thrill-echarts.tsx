@@ -9,7 +9,7 @@
  * 本模块由 thrill-dashboard 通过 React.lazy 动态 import，控制 echarts bundle
  * 分离（~1.1MB gzip 前），仅在 dashboard 首次渲染时加载。
  */
-import { useRef, useEffect, useMemo, useId } from "react"
+import { useRef, useMemo, useId } from "react"
 import { useTranslation } from "react-i18next"
 import * as echarts from "echarts/core"
 import type { ComposeOption } from "echarts/core"
@@ -28,6 +28,7 @@ import type {
   TooltipComponentOption,
 } from "echarts/components"
 import { CanvasRenderer } from "echarts/renderers"
+import { useResponsiveEChart } from "@/components/ui/use-responsive-echart"
 import type { TensionSample, QuantifiedHit, SixReviewDimensionKey } from "@/lib/novel/review"
 
 echarts.use([
@@ -61,48 +62,6 @@ const TOOLTIP_HTML_ESCAPE_MAP: Record<string, string> = {
 
 function escapeTooltipHtml(raw: string): string {
   return raw.replace(/[&<>"']/g, (ch) => TOOLTIP_HTML_ESCAPE_MAP[ch] ?? ch)
-}
-
-// ============================================================================
-// 辅助：初始化/销毁 ECharts 实例
-// ============================================================================
-
-function useECharts(
-  containerRef: React.RefObject<HTMLDivElement | null>,
-  option: ThrillEChartsOption | null,
-) {
-  const instanceRef = useRef<echarts.ECharts | null>(null)
-
-  useEffect(() => {
-    const el = containerRef.current
-    if (!el) return
-    const chart = echarts.init(el, undefined, { renderer: "canvas" })
-    instanceRef.current = chart
-
-    let resizeObserver: ResizeObserver | null = null
-    if (typeof ResizeObserver !== "undefined") {
-      resizeObserver = new ResizeObserver(() => {
-        chart.resize()
-      })
-      resizeObserver.observe(el)
-    }
-
-    const handleWindowResize = () => chart.resize()
-    window.addEventListener("resize", handleWindowResize)
-
-    return () => {
-      resizeObserver?.disconnect()
-      window.removeEventListener("resize", handleWindowResize)
-      chart.dispose()
-      instanceRef.current = null
-    }
-  }, [containerRef])
-
-  useEffect(() => {
-    if (instanceRef.current && option) {
-      instanceRef.current.setOption(option, { notMerge: true })
-    }
-  }, [option])
 }
 
 // ============================================================================
@@ -185,7 +144,7 @@ export function TensionCurveChart({ tensionCurve }: TensionCurveChartProps) {
     } as ThrillEChartsOption
   }, [tensionCurve])
 
-  useECharts(containerRef, option)
+  useResponsiveEChart(containerRef, option)
 
   if (!tensionCurve || tensionCurve.length === 0) {
     return (
@@ -273,7 +232,7 @@ export function BeatIntensityChart({ hits }: BeatIntensityChartProps) {
     } as ThrillEChartsOption
   }, [hits])
 
-  useECharts(containerRef, option)
+  useResponsiveEChart(containerRef, option)
 
   if (!hits || hits.length === 0) {
     return (
@@ -380,7 +339,7 @@ export function SixDimRadarChart({ scores, labels }: SixDimRadarChartProps) {
     } as ThrillEChartsOption
   }, [scores, labels])
 
-  useECharts(containerRef, option)
+  useResponsiveEChart(containerRef, option)
 
   if (!option) {
     return (

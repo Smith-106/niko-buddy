@@ -1,19 +1,35 @@
-import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react"
+import {
+  Suspense,
+  lazy,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode,
+} from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowLeft, Globe2, Loader2 } from "lucide-react"
 import { fileExists } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import {
   WORLD_LAYERS,
-  loadAssetLibraryArtifact,
-  loadAssetLibrarySnapshot,
-  loadSettingProjection,
   loadWorldBlueprint,
   saveWorldBlueprint,
   validateWorldBlueprint,
-} from "@/lib/novel"
-import type { WorldBlueprint, WorldLayer, WorldValidation } from "@/lib/novel/canon"
-import type { SettingProjection, SettingProjectionLoader } from "@/lib/novel/control-plane"
+  type WorldBlueprint,
+  type WorldLayer,
+  type WorldValidation,
+} from "@/lib/novel/canon"
+import {
+  loadSettingProjection,
+  type SettingProjection,
+  type SettingProjectionLoader,
+} from "@/lib/novel/control-plane"
+import {
+  loadAssetLibraryArtifact,
+  loadAssetLibrarySnapshot,
+} from "@/lib/novel/skills"
 import { useWikiStore } from "@/stores/wiki-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 import {
@@ -121,6 +137,11 @@ export const loadRelationshipLibrarySnapshot: RelationshipLibraryLoader = async 
   return { entries }
 }
 
+const EMPTY_CAST_ROWS: readonly SettingProjection["cast"][number][] = []
+const EMPTY_RELATION_EDGES: readonly SettingProjection["edges"][number][] = []
+const EMPTY_STRUCTURED_ENTRIES: RelationshipLibrarySnapshotView["entries"] = []
+const EMPTY_FINDINGS: WorldValidation["findings"] = []
+
 export interface WorldLibraryViewProps {
   /** 测试注入（缺省走真实蓝图读取）。路径取 store 里的 project.path。 */
   loader?: WorldBlueprintLoader
@@ -131,42 +152,61 @@ export interface WorldLibraryViewProps {
    * 未迁移时返回 null —— 此时继续显示三条 N/A，不得假装有类型/强度。
    */
   relationshipLoader?: RelationshipLibraryLoader
-  /** 测试注入（缺省走 `@/lib/novel` 的 `saveWorldBlueprint` —— Check #15 单写手入口）。 */
+  /** 测试注入（缺省走 `@/lib/novel/canon` 的 `saveWorldBlueprint` —— Check #15 单写手入口）。 */
   saver?: WorldBlueprintSaver
 }
 
-function useWorldLibraryReadState(args: {
+function useWorldBlueprintReadState(args: {
   projectPath: string | null
   dataVersion: number
   reloadNonce: number
+  selfSavedDataVersionRef: MutableRefObject<number | null>
   loader: WorldBlueprintLoader
-  settingLoader: SettingProjectionLoader
-  relationshipLoader: RelationshipLibraryLoader
   onResetPending: () => void
 }) {
-  const { projectPath, dataVersion, reloadNonce, loader, settingLoader, relationshipLoader, onResetPending } = args
+  const { projectPath, dataVersion, reloadNonce, selfSavedDataVersionRef, loader, onResetPending } = args
   const [snapshot, setSnapshot] = useState<WorldBlueprintSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [setting, setSetting] = useState<SettingProjection | null>(null)
-  const [settingError, setSettingError] = useState<string | null>(null)
-  const [settingLoading, setSettingLoading] = useState(true)
-  const [structured, setStructured] = useState<RelationshipLibrarySnapshotView | null>(null)
+  const loadedRef = useRef<{ projectPath: string | null; reloadNonce: number; loader: WorldBlueprintLoader }>({
+    projectPath: null,
+    reloadNonce: -1,
+    loader,
+  })
 
   useEffect(() => {
     if (!projectPath) {
+      loadedRef.current = { projectPath: null, reloadNonce, loader }
       setSnapshot(null)
       setLoading(false)
       setError(null)
       return
     }
+    const prev = loadedRef.current
+    const projectChanged = prev.projectPath !== projectPath
+    const reloadRequested = prev.reloadNonce !== reloadNonce
+    const loaderChanged = prev.loader !== loader
+    if (!projectChanged && !reloadRequested && !loaderChanged && selfSavedDataVersionRef.current === dataVersion) {
+      return
+    }
+    loadedRef.current = { projectPath, reloadNonce, loader }
     let cancelled = false
-    setLoading(true)
-    setError(null)
-    onResetPending()
+    if (projectChanged) {
+      setSnapshot(null)
+      setLoading(true)
+      setError(null)
+      onResetPending()
+    } else if (reloadRequested) {
+      setLoading(true)
+      setError(null)
+      onResetPending()
+    }
     void loader(projectPath)
       .then((next) => {
-        if (!cancelled) setSnapshot(next)
+        if (!cancelled) {
+          setSnapshot(next)
+          setError(null)
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -180,22 +220,53 @@ function useWorldLibraryReadState(args: {
     return () => {
       cancelled = true
     }
-  }, [loader, projectPath, dataVersion, reloadNonce, onResetPending])
+  }, [loader, projectPath, dataVersion, reloadNonce, onResetPending, selfSavedDataVersionRef])
+
+  return { snapshot, setSnapshot, loading, error, setError }
+}
+
+function useWorldSettingReadState(args: {
+  projectPath: string | null
+  dataVersion: number
+  selfSavedDataVersionRef: MutableRefObject<number | null>
+  settingLoader: SettingProjectionLoader
+}) {
+  const { projectPath, dataVersion, selfSavedDataVersionRef, settingLoader } = args
+  const [setting, setSetting] = useState<SettingProjection | null>(null)
+  const [settingError, setSettingError] = useState<string | null>(null)
+  const [settingLoading, setSettingLoading] = useState(true)
+  const loadedRef = useRef<{ projectPath: string | null; loader: SettingProjectionLoader }>({
+    projectPath: null,
+    loader: settingLoader,
+  })
 
   useEffect(() => {
     if (!projectPath) {
+      loadedRef.current = { projectPath: null, loader: settingLoader }
       setSetting(null)
       setSettingError(null)
       setSettingLoading(false)
       return
     }
+    const prev = loadedRef.current
+    const projectChanged = prev.projectPath !== projectPath
+    const loaderChanged = prev.loader !== settingLoader
+    if (!projectChanged && !loaderChanged && selfSavedDataVersionRef.current === dataVersion) {
+      return
+    }
+    loadedRef.current = { projectPath, loader: settingLoader }
     let cancelled = false
-    setSetting(null)
-    setSettingError(null)
-    setSettingLoading(true)
+    if (projectChanged) {
+      setSetting(null)
+      setSettingError(null)
+      setSettingLoading(true)
+    }
     void settingLoader(projectPath)
       .then((next) => {
-        if (!cancelled) setSetting(next)
+        if (!cancelled) {
+          setSetting(next)
+          setSettingError(null)
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -209,15 +280,41 @@ function useWorldLibraryReadState(args: {
     return () => {
       cancelled = true
     }
-  }, [settingLoader, projectPath, dataVersion])
+  }, [settingLoader, projectPath, dataVersion, selfSavedDataVersionRef])
+
+  return { setting, settingError, settingLoading }
+}
+
+function useWorldStructuredReadState(args: {
+  projectPath: string | null
+  dataVersion: number
+  selfSavedDataVersionRef: MutableRefObject<number | null>
+  relationshipLoader: RelationshipLibraryLoader
+}) {
+  const { projectPath, dataVersion, selfSavedDataVersionRef, relationshipLoader } = args
+  const [structured, setStructured] = useState<RelationshipLibrarySnapshotView | null>(null)
+  const loadedRef = useRef<{ projectPath: string | null; loader: RelationshipLibraryLoader }>({
+    projectPath: null,
+    loader: relationshipLoader,
+  })
 
   useEffect(() => {
     if (!projectPath) {
+      loadedRef.current = { projectPath: null, loader: relationshipLoader }
       setStructured(null)
       return
     }
+    const prev = loadedRef.current
+    const projectChanged = prev.projectPath !== projectPath
+    const loaderChanged = prev.loader !== relationshipLoader
+    if (!projectChanged && !loaderChanged && selfSavedDataVersionRef.current === dataVersion) {
+      return
+    }
+    loadedRef.current = { projectPath, loader: relationshipLoader }
     let cancelled = false
-    setStructured(null)
+    if (projectChanged) {
+      setStructured(null)
+    }
     void relationshipLoader(projectPath)
       .then((next) => {
         if (!cancelled) setStructured(next)
@@ -232,17 +329,61 @@ function useWorldLibraryReadState(args: {
     return () => {
       cancelled = true
     }
-  }, [relationshipLoader, projectPath, dataVersion])
+  }, [relationshipLoader, projectPath, dataVersion, selfSavedDataVersionRef])
+
+  return structured
+}
+
+function useWorldLibraryReadState(args: {
+  projectPath: string | null
+  dataVersion: number
+  reloadNonce: number
+  selfSavedDataVersionRef: MutableRefObject<number | null>
+  loader: WorldBlueprintLoader
+  settingLoader: SettingProjectionLoader
+  relationshipLoader: RelationshipLibraryLoader
+  onResetPending: () => void
+}) {
+  const {
+    projectPath,
+    dataVersion,
+    reloadNonce,
+    selfSavedDataVersionRef,
+    loader,
+    settingLoader,
+    relationshipLoader,
+    onResetPending,
+  } = args
+  const blueprintState = useWorldBlueprintReadState({
+    projectPath,
+    dataVersion,
+    reloadNonce,
+    selfSavedDataVersionRef,
+    loader,
+    onResetPending,
+  })
+  const settingState = useWorldSettingReadState({
+    projectPath,
+    dataVersion,
+    selfSavedDataVersionRef,
+    settingLoader,
+  })
+  const structured = useWorldStructuredReadState({
+    projectPath,
+    dataVersion,
+    selfSavedDataVersionRef,
+    relationshipLoader,
+  })
+
+  useEffect(() => {
+    if (selfSavedDataVersionRef.current === dataVersion) {
+      selfSavedDataVersionRef.current = null
+    }
+  }, [dataVersion, selfSavedDataVersionRef])
 
   return {
-    snapshot,
-    setSnapshot,
-    loading,
-    error,
-    setError,
-    setting,
-    settingError,
-    settingLoading,
+    ...blueprintState,
+    ...settingState,
     structured,
   }
 }
@@ -373,7 +514,7 @@ function WorldLibraryOverviewBody({
 }) {
   const { t } = useTranslation()
   const { onSelectSection, snapshot, setting } = props
-  const findings = snapshot.validation.findings ?? []
+  const findings = snapshot.validation.findings ?? EMPTY_FINDINGS
   const relationsCount = (snapshot.blueprint.crossRefs?.length ?? 0) + (setting?.edges.length ?? 0)
   const overviewTiles = buildWorldOverviewTiles({
     t,
@@ -431,7 +572,7 @@ function WorldLibraryOverviewBody({
           onSelectSection={onSelectSection}
         />
       </section>
-      <Suspense fallback={<WorldVisualLoadingPlaceholder label={t("common.loading", { defaultValue: "加载中…" })} />}>
+      <Suspense fallback={<WorldVisualLoadingPlaceholder label={t("common.loading")} />}>
         <WorldTopologySection
           blueprint={snapshot.blueprint}
           onSelectSection={onSelectSection}
@@ -470,7 +611,7 @@ function WorldLibraryFocusedBody({
     onUpdateCrossRef,
     onDeleteCrossRef,
   } = props
-  const findings = snapshot.validation.findings ?? []
+  const findings = snapshot.validation.findings ?? EMPTY_FINDINGS
   const activeGroup = WORLD_EDITORIAL_LAYER_GROUPS.find((g) => g.id === activeSection) ?? null
   const isAllLayers = activeSection === "all-layers"
   const focusedTitle = activeGroup
@@ -536,12 +677,12 @@ function WorldLibraryFocusedBody({
       {activeSection === "people-relations" || isAllLayers ? (
         <>
           {activeSection === "people-relations" ? (
-            <Suspense fallback={<WorldVisualLoadingPlaceholder label={t("common.loading", { defaultValue: "加载中…" })} />}>
+            <Suspense fallback={<WorldVisualLoadingPlaceholder label={t("common.loading")} />}>
               <CharacterRelationSection
-                castRows={setting?.cast ?? []}
-                relationEdges={setting?.edges ?? []}
+                castRows={setting?.cast ?? EMPTY_CAST_ROWS}
+                relationEdges={setting?.edges ?? EMPTY_RELATION_EDGES}
                 structuredEntries={structuredEntries}
-                onSelectCharacter={onOpenWorkstation ? () => onOpenWorkstation() : undefined}
+                onSelectCharacter={onOpenWorkstation}
               />
             </Suspense>
           ) : null}
@@ -694,6 +835,16 @@ export function WorldLibraryView({
   const [activeSection, setActiveSection] = useState<WorldEditorialSectionId>("overview")
   const projectPath = project ? normalizePath(project.path) : null
   const resetPendingRef = useRef(() => setCorruptResetPending(false))
+  const dataVersionRef = useRef(dataVersion)
+  dataVersionRef.current = dataVersion
+  const selfSavedDataVersionRef = useRef<number | null>(null)
+  const handleOpenWorkstation = useMemo(
+    () =>
+      navigateWithReturn
+        ? () => navigateWithReturn("soul", { soulTab: "workstation" })
+        : undefined,
+    [navigateWithReturn],
+  )
 
   useEffect(() => {
     if (!worldLibraryTarget) return
@@ -716,6 +867,7 @@ export function WorldLibraryView({
     projectPath,
     dataVersion,
     reloadNonce,
+    selfSavedDataVersionRef,
     loader,
     settingLoader,
     relationshipLoader,
@@ -731,6 +883,7 @@ export function WorldLibraryView({
       setSnapshot(buildSnapshotFromBlueprint(next))
       setError(null)
       setCorruptResetPending(false)
+      selfSavedDataVersionRef.current = dataVersionRef.current + 1
       bumpDataVersion?.()
     },
     onProjectChange: () => {
@@ -749,12 +902,12 @@ export function WorldLibraryView({
 
   const isCorruptError = isCorruptWorldBlueprintError(error)
   const filledLayers = WORLD_LAYERS.filter((layer) => (snapshot?.blueprint.layers[layer]?.length ?? 0) > 0).length
-  const findings = snapshot?.validation.findings ?? []
+  const findings = snapshot?.validation.findings ?? EMPTY_FINDINGS
   const errors = findings.filter((f) => f.severity === "error")
   const warns = findings.filter((f) => f.severity === "warn")
-  const cast = setting?.cast ?? []
-  const edges = setting?.edges ?? []
-  const structuredEntries = structured?.entries ?? []
+  const cast = setting?.cast ?? EMPTY_CAST_ROWS
+  const edges = setting?.edges ?? EMPTY_RELATION_EDGES
+  const structuredEntries = structured?.entries ?? EMPTY_STRUCTURED_ENTRIES
   const crossRefsCount = snapshot?.blueprint.crossRefs?.length ?? 0
   const worldNextStep = !projectPath
     ? t("novel.worldLibrary.nextStepNoProject")
@@ -856,11 +1009,7 @@ export function WorldLibraryView({
             settingError={settingError}
             settingLoading={settingLoading}
             structuredEntries={structuredEntries}
-            onOpenWorkstation={
-              navigateWithReturn
-                ? () => navigateWithReturn("soul", { soulTab: "workstation" })
-                : undefined
-            }
+            onOpenWorkstation={handleOpenWorkstation}
             onSaveWorldType={(nextType) => persistBlueprint(updateWorldTypeInBlueprint(snapshot.blueprint, nextType))}
             onAddEntry={(layer, entry) => persistBlueprint(addLayerEntryInBlueprint(snapshot.blueprint, layer, entry))}
             onUpdateEntry={(layer, idx, next) =>

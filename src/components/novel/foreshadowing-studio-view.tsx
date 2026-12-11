@@ -12,25 +12,9 @@
  * - 右侧详情检查器：一键记录本章推进、标记已回收、原位编辑、标记废弃、删除与点击章节跳正文
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useState } from "react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
-import {
-  Ban,
-  CheckCircle2,
-  ExternalLink,
-  GitFork,
-  LayoutList,
-  Lightbulb,
-  Pencil,
-  Plus,
-  Route,
-  Search,
-  Sparkles,
-  Trash2,
-  TrendingUp,
-  X,
-} from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -40,9 +24,7 @@ import { findChapterFileByNumber } from "@/lib/novel/chapter"
 import { loadCharacterStates } from "@/lib/novel/character"
 import { listEntityFiles } from "@/lib/novel/kernel"
 import {
-  ABANDONABLE_STATUSES,
   loadForeshadowingTracker,
-  resolveForeshadowingWatermark,
   saveForeshadowingTracker,
   type CleanupIssue,
   type Foreshadowing,
@@ -68,16 +50,25 @@ import {
   useForeshadowingStoreSync,
   type ForeshadowingFormMode,
 } from "./use-foreshadowing-panel-state"
-import {
-  buildForeshadowingChainModel,
-  type ForeshadowingChainRow,
-  type ForeshadowingChainSort,
-  type ForeshadowingVisualStatusFilter,
+import type {
+  ForeshadowingChainModel,
+  ForeshadowingChainRow,
+  ForeshadowingChainSort,
+  ForeshadowingVisualStatusFilter,
 } from "./foreshadowing-visual-model"
+import { useForeshadowingChainModel } from "./use-foreshadowing-chain-model"
 import { ForeshadowingTimelineChain } from "./foreshadowing-timeline-chain"
 import { ForeshadowingPlotTree } from "./foreshadowing-plot-tree"
+import {
+  StudioFilterBar,
+  StudioHeader,
+  StudioInspectorDrawer,
+  StudioKpiBar,
+  StudioListPanel,
+  type ForeshadowingStudioTab,
+} from "./foreshadowing-studio-parts"
 
-export type ForeshadowingStudioTab = "timeline" | "tree" | "list"
+export type { ForeshadowingStudioTab }
 
 export interface ForeshadowingStudioViewProps {
   readonly loader?: (projectPath: string) => Promise<ForeshadowingStore>
@@ -85,535 +76,6 @@ export interface ForeshadowingStudioViewProps {
   readonly graphLoader?: (projectPath: string) => Promise<{
     nodes: ReadonlyArray<{ label: string; type: string }>
   }>
-}
-
-function advanceForeshadowingAtChapter(
-  items: readonly Foreshadowing[],
-  targetId: string,
-  chapter: number,
-): Foreshadowing[] {
-  return items.map((item) => {
-    if (item.id !== targetId) return item
-    const nextAdvanced = Array.from(
-      new Set([...safeArray(item.advancedChapters), Math.max(item.plantedChapter, chapter)]),
-    ).sort((a, b) => a - b)
-    return {
-      ...item,
-      status: item.status === "planted" ? "advanced" : item.status,
-      advancedChapters: nextAdvanced,
-    }
-  })
-}
-
-function StudioKpiBar({
-  total,
-  healthScore,
-  critical,
-  warning,
-  resolved,
-  t,
-}: {
-  readonly total: number
-  readonly healthScore: number
-  readonly critical: number
-  readonly warning: number
-  readonly resolved: number
-  readonly t: TFunction
-}) {
-  const healthTone =
-    healthScore >= 80 ? "text-success-foreground" : healthScore >= 50 ? "text-warning-foreground" : "text-destructive"
-  return (
-    <div data-testid="foreshadowing-studio-kpis" className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
-      <div className="editorial-paper-sheet px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">{t("visualStudio.foreshadowingStudio.kpiTotal")}</span>
-        <p className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">{total}</p>
-      </div>
-      <div className="editorial-paper-sheet px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">{t("novel.statusDashboard.visual.kpiDebt")}</span>
-        <p className={`mt-0.5 text-lg font-semibold tabular-nums ${healthTone}`}>{healthScore}/100</p>
-      </div>
-      <div className="editorial-paper-sheet px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">{t("visualStudio.foreshadowingStudio.kpiCritical")}</span>
-        <p className="mt-0.5 text-lg font-semibold tabular-nums text-destructive">{critical}</p>
-      </div>
-      <div className="editorial-paper-sheet px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">{t("visualStudio.foreshadowingStudio.kpiWarning")}</span>
-        <p className="mt-0.5 text-lg font-semibold tabular-nums text-warning-foreground">{warning}</p>
-      </div>
-      <div className="editorial-paper-sheet col-span-2 px-3 py-2.5 sm:col-span-1">
-        <span className="text-[11px] text-muted-foreground">{t("visualStudio.foreshadowingStudio.kpiResolved")}</span>
-        <p className="mt-0.5 text-lg font-semibold tabular-nums text-success-foreground">{resolved}</p>
-      </div>
-    </div>
-  )
-}
-
-function StudioFilterBar({
-  activeTab,
-  onTabChange,
-  statusFilter,
-  onStatusFilterChange,
-  searchQuery,
-  onSearchChange,
-  characterFilter,
-  onCharacterChange,
-  availableCharacters,
-  counts,
-  t,
-}: {
-  readonly activeTab: ForeshadowingStudioTab
-  readonly onTabChange: (tab: ForeshadowingStudioTab) => void
-  readonly statusFilter: ForeshadowingVisualStatusFilter
-  readonly onStatusFilterChange: (next: ForeshadowingVisualStatusFilter) => void
-  readonly searchQuery: string
-  readonly onSearchChange: (q: string) => void
-  readonly characterFilter: string | null
-  readonly onCharacterChange: (ch: string | null) => void
-  readonly availableCharacters: readonly string[]
-  readonly counts: {
-    readonly total: number
-    readonly open: number
-    readonly critical: number
-    readonly warning: number
-    readonly resolved: number
-    readonly abandoned: number
-  }
-  readonly t: TFunction
-}) {
-  const statusTabs: ReadonlyArray<{ id: ForeshadowingVisualStatusFilter; count: number }> = [
-    { id: "all", count: counts.total },
-    { id: "open", count: counts.open },
-    { id: "critical", count: counts.critical },
-    { id: "warning", count: counts.warning },
-    { id: "resolved", count: counts.resolved },
-    { id: "abandoned", count: counts.abandoned },
-  ]
-  return (
-    <div className="editorial-paper-sheet flex flex-col gap-2.5 p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div
-          role="tablist"
-          aria-label={t("visualStudio.foreshadowingStudio.viewSwitchAria")}
-          className="flex flex-wrap items-center gap-1 rounded-full border border-border/75 bg-muted/35 p-0.5 text-xs"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "timeline"}
-            data-testid="studio-tab-timeline"
-            onClick={() => onTabChange("timeline")}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors ${
-              activeTab === "timeline" ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <Route className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t("visualStudio.foreshadowingStudio.tabTimeline")}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "tree"}
-            data-testid="studio-tab-tree"
-            onClick={() => onTabChange("tree")}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors ${
-              activeTab === "tree" ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <GitFork className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t("visualStudio.foreshadowingStudio.tabTree")}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "list"}
-            data-testid="studio-tab-list"
-            onClick={() => onTabChange("list")}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors ${
-              activeTab === "list" ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <LayoutList className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t("visualStudio.foreshadowingStudio.tabList")}</span>
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder={t("visualStudio.foreshadowingStudio.searchPlaceholder")}
-              aria-label={t("visualStudio.foreshadowingStudio.searchPlaceholder")}
-              data-testid="studio-search-input"
-              className="w-48 rounded-md border border-border/80 bg-background py-1 pr-2.5 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none sm:w-56"
-            />
-          </div>
-
-          {availableCharacters.length > 0 ? (
-            <select
-              value={characterFilter ?? ""}
-              onChange={(e) => onCharacterChange(e.target.value || null)}
-              aria-label={t("visualStudio.foreshadowingStudio.characterFilterAria")}
-              data-testid="studio-character-select"
-              className="rounded-md border border-border/80 bg-background px-2 py-1 text-xs text-foreground focus:border-primary focus:outline-none"
-            >
-              <option value="">{t("visualStudio.foreshadowingStudio.allCharacters")}</option>
-              {availableCharacters.slice(0, 40).map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        {statusTabs.map((tab) => {
-          const active = statusFilter === tab.id
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              aria-pressed={active}
-              data-testid={`studio-status-${tab.id}`}
-              onClick={() => onStatusFilterChange(tab.id)}
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
-                active
-                  ? "border-primary/55 bg-primary/12 font-semibold text-primary"
-                  : "border-border/75 bg-background/70 text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <span>{t(`visualStudio.foreshadowingStudio.statusFilter.${tab.id}`)}</span>
-              <span className="tabular-nums opacity-80">({tab.count})</span>
-            </button>
-          )
-        })}
-      </div>
-    </div>
-  )
-}
-
-function StudioListPanel({
-  rows,
-  selectedItemId,
-  onSelect,
-  t,
-}: {
-  readonly rows: readonly ForeshadowingChainRow[]
-  readonly selectedItemId: string | null
-  readonly onSelect: (id: string) => void
-  readonly t: TFunction
-}) {
-  if (rows.length === 0) {
-    return (
-      <div className="rounded-lg border border-dashed border-border/75 px-4 py-10 text-center text-xs text-muted-foreground">
-        {t("visualStudio.foreshadowingStudio.emptyFiltered")}
-      </div>
-    )
-  }
-  return (
-    <div data-testid="foreshadowing-studio-list" className="grid gap-2.5 sm:grid-cols-2">
-      {rows.map((row) => {
-        const selected = row.item.id === selectedItemId
-        const advances = row.milestones.filter((m) => m.kind === "advanced").length
-        return (
-          <button
-            key={row.item.id}
-            type="button"
-            onClick={() => onSelect(row.item.id)}
-            className={`flex flex-col gap-1.5 rounded-lg border p-3 text-left transition-colors ${
-              selected ? "border-primary bg-primary/8" : "border-border/70 bg-background/75 hover:border-border"
-            }`}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <span className="line-clamp-2 text-xs font-semibold text-foreground">{row.item.name}</span>
-              <span className="shrink-0 rounded-full border border-border/75 bg-muted/50 px-2 py-0.5 text-[10px] text-muted-foreground">
-                {t(`visualStudio.foreshadowingStudio.level.${row.debtLevel}`)}
-              </span>
-            </div>
-            {row.item.description ? (
-              <p className="line-clamp-2 text-[11px] leading-5 text-muted-foreground">{row.item.description}</p>
-            ) : null}
-            <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-1 text-[10px] tabular-nums text-muted-foreground">
-              <span>{t("visualStudio.foreshadowingStudio.milestoneKind.planted", { chapter: row.startChapter })}</span>
-              {advances > 0 ? <span>· {t("visualStudio.foreshadowingStudio.advanceCountShort", { count: advances })}</span> : null}
-              {row.item.status === "resolved" ? (
-                <span className="text-success-foreground">
-                  · {t("visualStudio.foreshadowingStudio.milestoneKind.resolved", { chapter: row.endChapter })}
-                </span>
-              ) : null}
-              {row.inferredCharacters[0] ? (
-                <span className="rounded bg-primary/10 px-1.5 py-0.2 text-primary">{row.inferredCharacters[0]}</span>
-              ) : null}
-            </div>
-          </button>
-        )
-      })}
-    </div>
-  )
-}
-
-function InspectorActionBar({
-  item,
-  isOpen,
-  canAbandon,
-  watermark,
-  saving,
-  onAdvanceAtWatermark,
-  onResolve,
-  onAbandon,
-  onEdit,
-  onDelete,
-  t,
-}: {
-  readonly item: Foreshadowing
-  readonly isOpen: boolean
-  readonly canAbandon: boolean
-  readonly watermark: number
-  readonly saving: boolean
-  readonly onAdvanceAtWatermark: (id: string) => void
-  readonly onResolve: (id: string) => void
-  readonly onAbandon: (id: string) => void
-  readonly onEdit: (item: Foreshadowing) => void
-  readonly onDelete: (id: string) => void
-  readonly t: TFunction
-}) {
-  return (
-    <div className="flex flex-wrap gap-1.5 border-t border-border/65 pt-3">
-      {isOpen ? (
-        <button
-          type="button"
-          disabled={saving}
-          data-testid="inspector-advance-btn"
-          onClick={() => onAdvanceAtWatermark(item.id)}
-          className="inline-flex items-center gap-1 rounded-md border border-primary/50 bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/15 disabled:opacity-50"
-        >
-          <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{t("visualStudio.foreshadowingStudio.actionAdvanceAt", { chapter: watermark })}</span>
-        </button>
-      ) : null}
-      {isOpen ? (
-        <button
-          type="button"
-          disabled={saving}
-          data-testid="inspector-resolve-btn"
-          onClick={() => onResolve(item.id)}
-          className="inline-flex items-center gap-1 rounded-md border border-success/50 bg-success/15 px-2.5 py-1 text-xs font-medium text-success-foreground hover:bg-success/20 disabled:opacity-50"
-        >
-          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{t("novel.foreshadowing.markResolved")}</span>
-        </button>
-      ) : null}
-      <button
-        type="button"
-        disabled={saving}
-        data-testid="inspector-edit-btn"
-        onClick={() => onEdit(item)}
-        className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted/40 disabled:opacity-50"
-      >
-        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{t("novel.foreshadowing.edit")}</span>
-      </button>
-      {canAbandon ? (
-        <button
-          type="button"
-          disabled={saving}
-          data-testid="inspector-abandon-btn"
-          onClick={() => onAbandon(item.id)}
-          className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted/40 hover:text-foreground disabled:opacity-50"
-        >
-          <Ban className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{t("novel.foreshadowing.markAbandoned")}</span>
-        </button>
-      ) : null}
-      <button
-        type="button"
-        disabled={saving}
-        data-testid="inspector-delete-btn"
-        onClick={() => onDelete(item.id)}
-        className="inline-flex items-center gap-1 rounded-md border border-destructive/40 bg-background px-2.5 py-1 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-50"
-      >
-        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{t("novel.foreshadowing.delete")}</span>
-      </button>
-    </div>
-  )
-}
-
-function StudioHeader({
-  disabled,
-  onCleanup,
-  onAdd,
-  t,
-}: {
-  readonly disabled: boolean
-  readonly onCleanup: () => void
-  readonly onAdd: () => void
-  readonly t: TFunction
-}) {
-  return (
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border/65 pb-3">
-      <div className="min-w-0">
-        <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-foreground">
-          <Lightbulb className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
-          <span>{t("visualStudio.foreshadowingStudio.title")}</span>
-        </h1>
-        <p className="mt-0.5 text-xs text-muted-foreground">{t("visualStudio.foreshadowingStudio.subtitle")}</p>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          disabled={disabled}
-          data-testid="studio-cleanup-btn"
-          onClick={onCleanup}
-          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted/40 disabled:opacity-50"
-        >
-          <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-          <span>{t("novel.foreshadowing.cleanup.scan")}</span>
-        </button>
-        <button
-          type="button"
-          disabled={disabled}
-          data-testid="studio-add-btn"
-          onClick={onAdd}
-          className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{t("novel.foreshadowing.add")}</span>
-        </button>
-      </div>
-    </header>
-  )
-}
-
-function StudioInspectorDrawer({
-  selectedRow,
-  watermark,
-  saving,
-  onClose,
-  onJumpToChapter,
-  onAdvanceAtWatermark,
-  onResolve,
-  onAbandon,
-  onEdit,
-  onDelete,
-  t,
-}: {
-  readonly selectedRow: ForeshadowingChainRow
-  readonly watermark: number
-  readonly saving: boolean
-  readonly onClose: () => void
-  readonly onJumpToChapter: (chapter: number) => void
-  readonly onAdvanceAtWatermark: (id: string) => void
-  readonly onResolve: (id: string) => void
-  readonly onAbandon: (id: string) => void
-  readonly onEdit: (item: Foreshadowing) => void
-  readonly onDelete: (id: string) => void
-  readonly t: TFunction
-}) {
-  const { item } = selectedRow
-  const isOpen = item.status === "planted" || item.status === "advanced"
-  const canAbandon = (ABANDONABLE_STATUSES as readonly string[]).includes(item.status)
-  return (
-    <aside
-      data-testid="foreshadowing-studio-inspector"
-      aria-label={t("visualStudio.foreshadowingStudio.inspectorAria")}
-      className="editorial-paper-sheet flex flex-col gap-3 p-4"
-    >
-      <div className="flex items-start justify-between gap-2 border-b border-border/65 pb-2.5">
-        <div className="min-w-0">
-          <h2 className="text-sm font-semibold leading-5 text-foreground">{item.name}</h2>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {t(`visualStudio.foreshadowingStudio.level.${selectedRow.debtLevel}`)}
-            {selectedRow.staleChapters > 0 && isOpen
-              ? ` · ${t("visualStudio.foreshadowingStudio.staleDetail", { stale: selectedRow.staleChapters })}`
-              : ""}
-          </p>
-        </div>
-        <button
-          type="button"
-          aria-label={t("common.close")}
-          onClick={onClose}
-          className="rounded p-1 text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-        >
-          <X className="h-4 w-4" aria-hidden="true" />
-        </button>
-      </div>
-
-      <div className="space-y-1.5">
-        <p className="text-[11px] font-medium text-muted-foreground">
-          {t("visualStudio.foreshadowingStudio.milestoneTrailTitle")}
-        </p>
-        <div className="flex flex-wrap gap-1.5">
-          {selectedRow.milestones.map((m, idx) =>
-            m.kind === "overdue" ? (
-              <span
-                key={`overdue-${idx}`}
-                className="rounded-full border border-destructive/50 bg-destructive/10 px-2.5 py-0.5 text-[11px] font-medium text-destructive"
-              >
-                {t("visualStudio.foreshadowingStudio.milestoneOverdueShort", { stale: m.staleSpan ?? 0 })}
-              </span>
-            ) : (
-              <button
-                key={`${m.kind}-${m.chapter}-${idx}`}
-                type="button"
-                data-testid={`inspector-jump-ch-${m.chapter}`}
-                onClick={() => onJumpToChapter(m.chapter)}
-                className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-background px-2.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary hover:text-primary"
-              >
-                <span>{t(`visualStudio.foreshadowingStudio.milestoneKind.${m.kind}`, { chapter: m.chapter })}</span>
-                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-              </button>
-            ),
-          )}
-        </div>
-      </div>
-
-      {item.description ? (
-        <div className="space-y-1">
-          <p className="text-[11px] font-medium text-muted-foreground">{t("novel.foreshadowing.fieldDescription")}</p>
-          <p className="text-xs leading-5 text-foreground">{item.description}</p>
-        </div>
-      ) : null}
-
-      {item.notes ? (
-        <div className="space-y-1">
-          <p className="text-[11px] font-medium text-muted-foreground">{t("novel.foreshadowing.fieldNotes")}</p>
-          <p className="text-xs leading-5 text-muted-foreground">{item.notes}</p>
-        </div>
-      ) : null}
-
-      {selectedRow.inferredCharacters.length > 0 ? (
-        <div className="space-y-1">
-          <p className="text-[11px] font-medium text-muted-foreground">{t("novel.foreshadowing.fieldCharacters")}</p>
-          <div className="flex flex-wrap gap-1">
-            {selectedRow.inferredCharacters.map((ch) => (
-              <span key={ch} className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
-                {ch}
-              </span>
-            ))}
-          </div>
-        </div>
-      ) : null}
-
-      <InspectorActionBar
-        item={item}
-        isOpen={isOpen}
-        canAbandon={canAbandon}
-        watermark={watermark}
-        saving={saving}
-        onAdvanceAtWatermark={onAdvanceAtWatermark}
-        onResolve={onResolve}
-        onAbandon={onAbandon}
-        onEdit={onEdit}
-        onDelete={onDelete}
-        t={t}
-      />
-    </aside>
-  )
 }
 
 const ENTITY_INDEX_NAMES = new Set(["index", "_index", "overview", "schema", "log"])
@@ -627,9 +89,13 @@ function normalizeEntityStem(rawName: string): string | null {
   return trimmed
 }
 
-function classifyEntityMarkdownPath(rawPath: string): { kind: "direct"; name: string } | { kind: "flat"; path: string } | null {
+function classifyEntityMarkdownPath(
+  rawPath: string,
+): { kind: "direct"; name: string } | { kind: "flat"; path: string } | null {
   const norm = normalizePath(rawPath)
-  const subdirMatch = norm.match(/(?:^|\/)(?:wiki|qm)\/(?:entities\/)?(characters|organizations)\/([^/]+)\.md$/i)
+  const subdirMatch = norm.match(
+    /(?:^|\/)(?:wiki|qm)\/(?:entities\/)?(characters|organizations)\/([^/]+)\.md$/i,
+  )
   if (subdirMatch) {
     const name = normalizeEntityStem(subdirMatch[2] ?? "")
     return name ? { kind: "direct", name } : null
@@ -671,7 +137,9 @@ function collectEntityKeysFromTree(fileTree: readonly FileNode[] | undefined): {
   }
 }
 
-function isCharacterOrOrgFrontmatter(frontmatter: Record<string, string | string[]> | null): boolean {
+function isCharacterOrOrgFrontmatter(
+  frontmatter: Record<string, string | string[]> | null,
+): boolean {
   if (!frontmatter) return false
   const matchesType = (val: string | string[] | undefined): boolean => {
     if (typeof val === "string") {
@@ -686,7 +154,11 @@ function isCharacterOrOrgFrontmatter(frontmatter: Record<string, string | string
     }
     return false
   }
-  return matchesType(frontmatter["type"]) || matchesType(frontmatter["entity_subtype"]) || matchesType(frontmatter["tags"])
+  return (
+    matchesType(frontmatter["type"]) ||
+    matchesType(frontmatter["entity_subtype"]) ||
+    matchesType(frontmatter["tags"])
+  )
 }
 
 async function readFlatEntityName(path: string, projectPath: string): Promise<string | null> {
@@ -762,7 +234,9 @@ async function loadLightweightBookEntities(
 function useKnownBookEntities(
   projectPath: string | null,
   fileTree: readonly FileNode[] | undefined,
-  graphLoader?: (projectPath: string) => Promise<{ nodes: ReadonlyArray<{ label: string; type: string }> }>,
+  graphLoader?: (projectPath: string) => Promise<{
+    nodes: ReadonlyArray<{ label: string; type: string }>
+  }>,
 ): string[] {
   const [knownEntities, setKnownEntities] = useState<string[]>([])
   const { directKey, flatKey } = useMemo(() => collectEntityKeysFromTree(fileTree), [fileTree])
@@ -807,6 +281,7 @@ function useKnownBookEntities(
 }
 
 function StudioWorkspaceMain({
+  idPrefix,
   activeTab,
   chainModel,
   windowId,
@@ -832,8 +307,9 @@ function StudioWorkspaceMain({
   onCancelForm,
   t,
 }: {
+  readonly idPrefix: string
   readonly activeTab: ForeshadowingStudioTab
-  readonly chainModel: ReturnType<typeof buildForeshadowingChainModel>
+  readonly chainModel: ForeshadowingChainModel
   readonly windowId: string
   readonly sortBy: ForeshadowingChainSort
   readonly selectedItemId: string | null
@@ -858,8 +334,17 @@ function StudioWorkspaceMain({
   readonly t: TFunction
 }) {
   return (
-    <div className={`grid gap-4 ${selectedRow || formMode ? "xl:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"}`}>
-      <section className="editorial-paper-sheet min-w-0 p-4">
+    <div
+      className={`grid gap-4 ${
+        selectedRow || formMode ? "xl:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"
+      }`}
+    >
+      <section
+        id={`${idPrefix}-panel-${activeTab}`}
+        role="tabpanel"
+        aria-labelledby={`${idPrefix}-tab-${activeTab}`}
+        className="editorial-paper-sheet min-w-0 p-4"
+      >
         {activeTab === "timeline" ? (
           <ForeshadowingTimelineChain
             rows={chainModel.rows}
@@ -890,7 +375,12 @@ function StudioWorkspaceMain({
             tall
           />
         ) : (
-          <StudioListPanel rows={chainModel.rows} selectedItemId={selectedItemId} onSelect={onSelectItem} t={t} />
+          <StudioListPanel
+            rows={chainModel.rows}
+            selectedItemId={selectedItemId}
+            onSelect={onSelectItem}
+            t={t}
+          />
         )}
       </section>
 
@@ -927,40 +417,6 @@ function StudioWorkspaceMain({
   )
 }
 
-function useForeshadowingStudioModel(params: {
-  readonly items: readonly Foreshadowing[]
-  readonly knownEntities: readonly string[]
-  readonly statusFilter: ForeshadowingVisualStatusFilter
-  readonly windowId: string
-  readonly characterFilter: string | null
-  readonly searchQuery: string
-  readonly sortBy: ForeshadowingChainSort
-  readonly selectedItemId: string | null
-  readonly t: TFunction
-}) {
-  const { items, knownEntities, statusFilter, windowId, characterFilter, searchQuery, sortBy, selectedItemId, t } = params
-  const watermark = useMemo(() => resolveForeshadowingWatermark(items), [items])
-  const stopWordsRaw = t("visualStudio.foreshadowingStudio.themeStopWords")
-  const themeStopWords = useMemo(
-    () => stopWordsRaw.split(/[,\s]+/).map((s) => s.trim()).filter((s) => s.length > 0),
-    [stopWordsRaw],
-  )
-  const chainModel = useMemo(
-    () =>
-      buildForeshadowingChainModel({
-        items, anchor: watermark, knownEntities, themeStopWords, statusFilter, windowId, characterFilter, searchQuery, sortBy,
-      }),
-    [characterFilter, items, knownEntities, searchQuery, sortBy, statusFilter, themeStopWords, watermark, windowId],
-  )
-  const debtReport = chainModel.debtReport
-  const selectedRow = useMemo(
-    () => chainModel.allRows.find((r) => r.item.id === selectedItemId) ?? null,
-    [chainModel.allRows, selectedItemId],
-  )
-  const cleanupItemNames = useMemo(() => new Map(items.map((item) => [item.id, item.name])), [items])
-  return { watermark, debtReport, chainModel, selectedRow, cleanupItemNames }
-}
-
 async function submitStudioForm(params: {
   readonly formMode: ForeshadowingFormMode
   readonly editingItem: Foreshadowing | null
@@ -985,12 +441,53 @@ async function submitStudioForm(params: {
   return false
 }
 
-export function ForeshadowingStudioView({
+function useJumpToForeshadowingChapter(params: {
+  projectPath: string | null
+  mountedRef: { readonly current: boolean }
+  activeProjectPathRef: { readonly current: string | null }
+  setSelectedFile: (path: string) => void
+  setActiveView: (view: "wiki") => void
+  setSaveError: (err: string | null) => void
+}) {
+  const {
+    projectPath,
+    mountedRef,
+    activeProjectPathRef,
+    setSelectedFile,
+    setActiveView,
+    setSaveError,
+  } = params
+  return useCallback(
+    async (chapterNumber: number) => {
+      if (!projectPath) return
+      try {
+        const path = await findChapterFileByNumber(projectPath, chapterNumber)
+        if (path && mountedRef.current && activeProjectPathRef.current === projectPath) {
+          setSelectedFile(path)
+          setActiveView("wiki")
+        }
+      } catch (err: unknown) {
+        const message = toErrorMessage(err)
+        logger.warn("ForeshadowingStudio", "Failed to jump to chapter file", {
+          projectPath,
+          chapterNumber,
+          error: message,
+        })
+        if (mountedRef.current && activeProjectPathRef.current === projectPath) {
+          setSaveError(message)
+        }
+      }
+    },
+    [projectPath, mountedRef, activeProjectPathRef, setSelectedFile, setActiveView, setSaveError],
+  )
+}
+
+function useForeshadowingStudioController({
   loader = loadForeshadowingTracker,
   saver = saveForeshadowingTracker,
   graphLoader,
-}: ForeshadowingStudioViewProps = {}) {
-  const { t } = useTranslation()
+  t,
+}: ForeshadowingStudioViewProps & { readonly t: TFunction }) {
   const project = useWikiStore((s) => s.project)
   const fileTree = useWikiStore((s) => s.fileTree)
   const dataVersion = useWikiStore((s) => s.dataVersion)
@@ -1012,44 +509,148 @@ export function ForeshadowingStudioView({
   const [cleanupNotice, setCleanupNotice] = useState<string | null>(null)
 
   const resetUi = useCallback(() => {
-    setSelectedItemId(null); setFormMode(null); setCleanupOpen(false)
-    setCleanupIssues([]); setCleanupNotice(null); setWindowId("all")
-    setCharacterFilter(null); setSearchQuery("")
+    setSelectedItemId(null)
+    setFormMode(null)
+    setCleanupOpen(false)
+    setCleanupIssues([])
+    setCleanupNotice(null)
+    setWindowId("all")
+    setCharacterFilter(null)
+    setSearchQuery("")
   }, [])
 
   const sync = useForeshadowingStoreSync({
-    projectPath, dataVersion, loader, saver, bumpDataVersion, onResetUi: resetUi,
+    projectPath,
+    dataVersion,
+    loader,
+    saver,
+    bumpDataVersion,
+    onResetUi: resetUi,
   })
   const knownEntities = useKnownBookEntities(projectPath, fileTree, graphLoader)
   const allItems = useMemo(() => [...safeArray(sync.store?.items)], [sync.store?.items])
-  const { watermark, debtReport, chainModel, selectedRow, cleanupItemNames } = useForeshadowingStudioModel({
-    items: allItems, knownEntities, statusFilter, windowId, characterFilter, searchQuery, sortBy, selectedItemId, t,
+  const chainModel = useForeshadowingChainModel({
+    items: allItems,
+    knownEntities,
+    statusFilter,
+    windowId,
+    characterFilter,
+    searchQuery,
+    sortBy,
+    t,
   })
+  const selectedRow = useMemo(
+    () => chainModel.allRows.find((r) => r.item.id === selectedItemId) ?? null,
+    [chainModel.allRows, selectedItemId],
+  )
+  const cleanupItemNames = useMemo(
+    () => new Map(allItems.map((item) => [item.id, item.name])),
+    [allItems],
+  )
 
   const cleanup = createForeshadowingCleanupActions({
-    allItems, cleanupIssues, t, persistItems: sync.persistItems, setCleanupOpen, setCleanupIssues, setCleanupNotice,
+    allItems,
+    cleanupIssues,
+    t,
+    persistItems: sync.persistItems,
+    setCleanupOpen,
+    setCleanupIssues,
+    setCleanupNotice,
   })
   const crud = createForeshadowingCrudActions({
-    allItems, atCapacity: isForeshadowingAtCapacity(allItems), saving: sync.saving, loadError: sync.loadError,
-    hasStore: Boolean(sync.store), formMode, t, persistItems: sync.persistItems, setSaveError: sync.setSaveError,
-    setCapacityBlocked: sync.setCapacityBlocked, setFormMode,
+    allItems,
+    atCapacity: isForeshadowingAtCapacity(allItems),
+    saving: sync.saving,
+    loadError: sync.loadError,
+    hasStore: Boolean(sync.store),
+    formMode,
+    t,
+    persistItems: sync.persistItems,
+    setSaveError: sync.setSaveError,
+    setCapacityBlocked: sync.setCapacityBlocked,
+    setFormMode,
   })
 
-  const handleJumpToChapter = useCallback(async (chapterNumber: number) => {
-    if (!projectPath) return
-    const path = await findChapterFileByNumber(projectPath, chapterNumber)
-    if (path && sync.mountedRef.current && sync.activeProjectPathRef.current === projectPath) {
-      setSelectedFile(path)
-      setActiveView("wiki")
-    }
-  }, [projectPath, setActiveView, setSelectedFile, sync.activeProjectPathRef, sync.mountedRef])
+  const handleJumpToChapter = useJumpToForeshadowingChapter({
+    projectPath,
+    mountedRef: sync.mountedRef,
+    activeProjectPathRef: sync.activeProjectPathRef,
+    setSelectedFile,
+    setActiveView,
+    setSaveError: sync.setSaveError,
+  })
 
-  const handleAdvanceAtWatermark = useCallback(async (id: string) => {
-    await sync.persistItems(advanceForeshadowingAtChapter(allItems, id, watermark))
-  }, [allItems, sync, watermark])
+  const handleDeleteItem = async (id: string) => {
+    await crud.handleDeleteItem(id, () => {
+      if (sync.mountedRef.current) {
+        setSelectedItemId((prev) => (prev === id ? null : prev))
+      }
+    })
+  }
 
-  const editingItem = formMode?.kind === "edit" ? allItems.find((item) => item.id === formMode.itemId) ?? null : null
-  const formInitialDraft = editingItem ? foreshadowingToFormDraft(editingItem) : createEmptyFormDraft(watermark)
+  return {
+    projectPath,
+    sync,
+    allItems,
+    chainModel,
+    selectedRow,
+    cleanupItemNames,
+    cleanup,
+    crud,
+    activeTab,
+    setActiveTab,
+    statusFilter,
+    setStatusFilter,
+    windowId,
+    setWindowId,
+    sortBy,
+    setSortBy,
+    characterFilter,
+    setCharacterFilter,
+    searchQuery,
+    setSearchQuery,
+    selectedItemId,
+    setSelectedItemId,
+    formMode,
+    setFormMode,
+    cleanupOpen,
+    setCleanupOpen,
+    cleanupIssues,
+    cleanupNotice,
+    handleJumpToChapter,
+    handleDeleteItem,
+  }
+}
+
+export function ForeshadowingStudioView({
+  loader = loadForeshadowingTracker,
+  saver = saveForeshadowingTracker,
+  graphLoader,
+}: ForeshadowingStudioViewProps = {}) {
+  const { t } = useTranslation()
+  const idPrefix = useId()
+  const ctrl = useForeshadowingStudioController({ loader, saver, graphLoader, t })
+  const {
+    projectPath,
+    sync,
+    allItems,
+    chainModel,
+    selectedRow,
+    cleanupItemNames,
+    cleanup,
+    crud,
+    formMode,
+    cleanupIssues,
+  } = ctrl
+  const watermark = chainModel.watermark
+  const debtReport = chainModel.debtReport
+  const editingItem =
+    formMode?.kind === "edit"
+      ? allItems.find((item) => item.id === formMode.itemId) ?? null
+      : null
+  const formInitialDraft = editingItem
+    ? foreshadowingToFormDraft(editingItem)
+    : createEmptyFormDraft(watermark)
   const atCapacity = isForeshadowingAtCapacity(allItems)
   const cleanupNoiseCount = cleanupIssues.filter((i) => i.kind === "noise").length
   const cleanupStaleCount = cleanupIssues.filter((i) => i.kind === "stale").length
@@ -1057,14 +658,19 @@ export function ForeshadowingStudioView({
   if (!projectPath) {
     return (
       <div data-testid="foreshadowing-studio-no-project" className="flex h-full flex-col gap-3 p-6">
-        <h1 className="text-lg font-semibold text-foreground">{t("visualStudio.foreshadowingStudio.title")}</h1>
+        <h1 className="text-lg font-semibold text-foreground">
+          {t("visualStudio.foreshadowingStudio.title")}
+        </h1>
         <p className="text-sm text-muted-foreground">{t("novel.statusDashboard.noProject")}</p>
       </div>
     )
   }
 
   return (
-    <div data-testid="foreshadowing-studio-view" className="subtle-scroll flex h-full flex-col gap-4 overflow-y-auto p-4 sm:p-6">
+    <div
+      data-testid="foreshadowing-studio-view"
+      className="subtle-scroll flex h-full flex-col gap-4 overflow-y-auto p-4 sm:p-6"
+    >
       <StudioHeader
         disabled={sync.loading || sync.saving || Boolean(sync.loadError) || !sync.store}
         onCleanup={cleanup.handleRunCleanupScan}
@@ -1079,53 +685,85 @@ export function ForeshadowingStudioView({
         t={t}
       />
       {sync.loading ? (
-        <div role="status" className="text-sm text-muted-foreground">{t("novel.statusDashboard.loading")}</div>
+        <div role="status" className="text-sm text-muted-foreground">
+          {t("novel.statusDashboard.loading")}
+        </div>
       ) : sync.loadError || !sync.store ? (
         <ForeshadowingLoadErrorState loadError={sync.loadError} t={t} onRetry={sync.retryLoad} />
       ) : (
         <>
           <StudioKpiBar
-            total={chainModel.counts.total} healthScore={debtReport.debtScore}
-            critical={debtReport.criticalCount} warning={debtReport.warningCount}
-            resolved={chainModel.counts.resolved} t={t}
+            total={chainModel.counts.total}
+            healthScore={debtReport.debtScore}
+            critical={debtReport.criticalCount}
+            warning={debtReport.warningCount}
+            resolved={chainModel.counts.resolved}
+            t={t}
           />
-          {cleanupOpen ? (
+          {ctrl.cleanupOpen ? (
             <ForeshadowingCleanupSection
               cleanupIssues={cleanupIssues}
               cleanupNoiseCount={cleanupNoiseCount}
               cleanupStaleCount={cleanupStaleCount}
-              cleanupNotice={cleanupNotice}
+              cleanupNotice={ctrl.cleanupNotice}
               cleanupItemNames={cleanupItemNames}
               saving={sync.saving}
               t={t}
-              onClose={() => setCleanupOpen(false)}
+              onClose={() => ctrl.setCleanupOpen(false)}
               onApplyIssue={cleanup.handleApplyCleanupIssue}
               onBulkCleanup={cleanup.handleBulkCleanup}
             />
           ) : null}
           <StudioFilterBar
-            activeTab={activeTab} onTabChange={setActiveTab} statusFilter={statusFilter}
-            onStatusFilterChange={setStatusFilter} searchQuery={searchQuery} onSearchChange={setSearchQuery}
-            characterFilter={characterFilter} onCharacterChange={setCharacterFilter}
-            availableCharacters={chainModel.availableCharacters} counts={chainModel.counts} t={t}
+            idPrefix={idPrefix}
+            activeTab={ctrl.activeTab}
+            onTabChange={ctrl.setActiveTab}
+            statusFilter={ctrl.statusFilter}
+            onStatusFilterChange={ctrl.setStatusFilter}
+            searchQuery={ctrl.searchQuery}
+            onSearchChange={ctrl.setSearchQuery}
+            characterFilter={ctrl.characterFilter}
+            onCharacterChange={ctrl.setCharacterFilter}
+            availableCharacters={chainModel.availableCharacters}
+            counts={chainModel.counts}
+            t={t}
           />
           <StudioWorkspaceMain
-            activeTab={activeTab} chainModel={chainModel} windowId={windowId} sortBy={sortBy}
-            selectedItemId={selectedItemId} selectedRow={selectedRow} formMode={formMode}
-            editingItem={editingItem} formInitialDraft={formInitialDraft} allItems={allItems}
-            watermark={watermark} saving={sync.saving} onWindowChange={setWindowId} onSortChange={setSortBy}
-            onSelectItem={setSelectedItemId} onJumpToChapter={(ch) => void handleJumpToChapter(ch)}
-            onAdvanceAtWatermark={(id) => void handleAdvanceAtWatermark(id)}
+            idPrefix={idPrefix}
+            activeTab={ctrl.activeTab}
+            chainModel={chainModel}
+            windowId={ctrl.windowId}
+            sortBy={ctrl.sortBy}
+            selectedItemId={ctrl.selectedItemId}
+            selectedRow={selectedRow}
+            formMode={formMode}
+            editingItem={editingItem}
+            formInitialDraft={formInitialDraft}
+            allItems={allItems}
+            watermark={watermark}
+            saving={sync.saving}
+            onWindowChange={ctrl.setWindowId}
+            onSortChange={ctrl.setSortBy}
+            onSelectItem={ctrl.setSelectedItemId}
+            onJumpToChapter={(ch) => void ctrl.handleJumpToChapter(ch)}
+            onAdvanceAtWatermark={(id) => void crud.handleAdvanceItem(id, watermark)}
             onResolve={(id) => void crud.handleResolveItem(id)}
             onAbandon={(id) => void crud.handleAbandonItem(id)}
-            onStartEdit={(item) => setFormMode({ kind: "edit", itemId: item.id })}
-            onDelete={(id) => { void crud.handleDeleteItem(id); setSelectedItemId(null) }}
+            onStartEdit={(item) => ctrl.setFormMode({ kind: "edit", itemId: item.id })}
+            onDelete={(id) => void ctrl.handleDeleteItem(id)}
             onSubmitForm={(draft) =>
               submitStudioForm({
-                formMode, editingItem, draft, crud, setSaveError: sync.setSaveError, setFormMode, t,
+                formMode,
+                editingItem,
+                draft,
+                crud,
+                setSaveError: sync.setSaveError,
+                setFormMode: ctrl.setFormMode,
+                t,
               })
             }
-            onCancelForm={crud.handleCancelForm} t={t}
+            onCancelForm={crud.handleCancelForm}
+            t={t}
           />
         </>
       )}

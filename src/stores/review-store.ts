@@ -49,6 +49,7 @@ interface ReviewState {
   addItems: (items: Omit<ReviewItem, "id" | "resolved" | "createdAt">[]) => void
   setItems: (items: ReviewItem[]) => void
   resolveItem: (id: string, action: string) => void
+  resolveAllPending: () => void
   dismissItem: (id: string) => void
   clearResolved: () => void
   clearResolvedNovelReviewEntries: () => void
@@ -163,6 +164,31 @@ export const useReviewStore = create<ReviewState>((set) => ({
         item.id === targetId ? { ...item, resolved: true, resolvedAction: action } : item
       ),
     })),
+
+  resolveAllPending: () =>
+    set((prev) => {
+      let itemsChanged = false
+      const nextItems = prev.items.map((item) => {
+        if (item.resolved || item.type === "contradiction") return item
+        itemsChanged = true
+        return {
+          ...item,
+          resolved: true,
+          resolvedAction: item.options[0]?.action ?? "accept",
+        }
+      })
+      let entriesChanged = false
+      const nextEntries = prev.novelReviewEntries.map((entry) => {
+        if (entry.resolved) return entry
+        entriesChanged = true
+        return { ...entry, resolved: true }
+      })
+      if (!itemsChanged && !entriesChanged) return prev
+      return {
+        items: itemsChanged ? nextItems : prev.items,
+        novelReviewEntries: entriesChanged ? nextEntries : prev.novelReviewEntries,
+      }
+    }),
 
   dismissItem: (targetId) =>
     set((prev) => ({

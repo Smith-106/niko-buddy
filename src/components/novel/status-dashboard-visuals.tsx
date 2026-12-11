@@ -14,9 +14,16 @@ import { NOVEL_RELATION_LABELS } from "@/lib/novel/kernel"
 import type { CanonFact } from "@/lib/novel/canon"
 import type { CharacterState } from "@/lib/novel/character"
 import type { Foreshadowing } from "@/lib/novel/memory"
-import { buildForeshadowingChainModel } from "./foreshadowing-visual-model"
+import type { ForeshadowingChainModel } from "./foreshadowing-visual-model"
 import { ForeshadowingTimelineChain } from "./foreshadowing-timeline-chain"
 import { ForeshadowingPlotTree } from "./foreshadowing-plot-tree"
+import {
+  filterDashboardForeshadowingChainView,
+  getSharedDashboardForeshadowingChainModel,
+} from "./status-dashboard-charts"
+
+const EMPTY_FORESHADOWING_ITEMS: readonly Foreshadowing[] = []
+const EMPTY_KNOWN_ENTITIES: readonly string[] = []
 
 /**
  * 人物状态展示行（与 character-state.ts characterStatesToContextText 同行格式）。
@@ -157,6 +164,7 @@ export interface StatusDashboardDetailCardsProps {
   readonly foreshadowingItems?: readonly Foreshadowing[]
   readonly anchor?: number | null
   readonly knownEntities?: readonly string[]
+  readonly chainModel?: ForeshadowingChainModel
   readonly onOpenForeshadowingStudio?: () => void
   readonly t: TFunction
 }
@@ -269,36 +277,43 @@ function StatusDashboardForeshadowingCard({
   foreshadowingView,
   foreshadowingItems,
   anchor = null,
-  knownEntities = [],
+  knownEntities = EMPTY_KNOWN_ENTITIES,
+  chainModel: providedChainModel,
   onOpenForeshadowingStudio,
   emptyText,
   t,
 }: Pick<
   StatusDashboardDetailCardsProps,
-  "foreshadowingView" | "foreshadowingItems" | "anchor" | "knownEntities" | "onOpenForeshadowingStudio" | "emptyText" | "t"
+  | "foreshadowingView"
+  | "foreshadowingItems"
+  | "anchor"
+  | "knownEntities"
+  | "chainModel"
+  | "onOpenForeshadowingStudio"
+  | "emptyText"
+  | "t"
 >) {
   const [mode, setMode] = useState<DashboardForeshadowingMode>("tree")
   const [windowId, setWindowId] = useState("all")
   const itemsForModel = useMemo(
-    () => foreshadowingItems ?? foreshadowingView?.visible ?? [],
+    () => foreshadowingItems ?? foreshadowingView?.visible ?? EMPTY_FORESHADOWING_ITEMS,
     [foreshadowingItems, foreshadowingView?.visible],
   )
   const stopWordsRaw = t("visualStudio.foreshadowingStudio.themeStopWords")
-  const themeStopWords = useMemo(
-    () => stopWordsRaw.split(/[,\s]+/).map((s) => s.trim()).filter((s) => s.length > 0),
-    [stopWordsRaw],
-  )
-  const chainModel = useMemo(
-    () =>
-      buildForeshadowingChainModel({
-        items: itemsForModel,
-        anchor,
-        knownEntities,
-        themeStopWords,
-        windowId,
-        sortBy: "urgency",
-      }),
-    [anchor, itemsForModel, knownEntities, themeStopWords, windowId],
+  const hasForeshadowing = Boolean(foreshadowingView && foreshadowingView.total > 0)
+  const baseChainModel = useMemo(() => {
+    if (providedChainModel) return providedChainModel
+    if (!hasForeshadowing) return null
+    return getSharedDashboardForeshadowingChainModel({
+      items: itemsForModel,
+      anchor,
+      knownEntities,
+      stopWordsRaw,
+    })
+  }, [anchor, hasForeshadowing, itemsForModel, knownEntities, providedChainModel, stopWordsRaw])
+  const timelineView = useMemo(
+    () => (baseChainModel ? filterDashboardForeshadowingChainView(baseChainModel, "all", windowId) : null),
+    [baseChainModel, windowId],
   )
 
   return (
@@ -315,25 +330,25 @@ function StatusDashboardForeshadowingCard({
         t={t}
       />
 
-      {foreshadowingView && foreshadowingView.total > 0 ? (
+      {foreshadowingView && foreshadowingView.total > 0 && baseChainModel && timelineView ? (
         <div className="space-y-3 text-sm">
           {mode === "tree" ? (
             <ForeshadowingPlotTree
-              rows={chainModel.rows}
-              maxChapter={chainModel.maxChapter}
-              totalOpen={chainModel.counts.open}
-              totalResolved={chainModel.counts.resolved}
-              totalCritical={chainModel.counts.critical}
+              rows={baseChainModel.rows}
+              maxChapter={baseChainModel.maxChapter}
+              totalOpen={baseChainModel.counts.open}
+              totalResolved={baseChainModel.counts.resolved}
+              totalCritical={baseChainModel.counts.critical}
               defaultDisplayMode="outline"
               showInlineDetail
             />
           ) : mode === "timeline" ? (
             <ForeshadowingTimelineChain
-              rows={chainModel.rows}
-              viewStartChapter={chainModel.viewStartChapter}
-              viewEndChapter={chainModel.viewEndChapter}
-              watermark={chainModel.watermark}
-              presets={chainModel.presets}
+              rows={timelineView.rows}
+              viewStartChapter={timelineView.viewStartChapter}
+              viewEndChapter={timelineView.viewEndChapter}
+              watermark={baseChainModel.watermark}
+              presets={baseChainModel.presets}
               activeWindowId={windowId}
               onWindowChange={setWindowId}
               initialVisibleCount={14}
@@ -444,6 +459,7 @@ export function StatusDashboardDetailCards({
   foreshadowingItems,
   anchor,
   knownEntities,
+  chainModel,
   onOpenForeshadowingStudio,
   t,
 }: StatusDashboardDetailCardsProps) {
@@ -556,6 +572,7 @@ export function StatusDashboardDetailCards({
         foreshadowingItems={foreshadowingItems}
         anchor={anchor}
         knownEntities={knownEntities}
+        chainModel={chainModel}
         onOpenForeshadowingStudio={onOpenForeshadowingStudio}
         emptyText={emptyText}
         t={t}

@@ -13,6 +13,11 @@
 
 import { listDirectory } from "@/commands/fs"
 import { flattenMdFiles } from "./knowledge-tree-helpers"
+import {
+  countWorkbenchContentMdFiles,
+  summarizeWorkbenchReviewStatus,
+  type WorkbenchReviewSummary,
+} from "./workbench-status-projection"
 import { loadCharacterStates } from "@/lib/novel/character"
 import { loadNovelSessionStatus, type NovelSessionStatus } from "@/lib/novel/control-plane"
 import { getActiveForeshadowings, loadForeshadowingTracker } from "@/lib/novel/memory"
@@ -90,62 +95,9 @@ export interface DeriveWorkbenchCreationInput {
   readonly status: NovelSessionStatus | null
 }
 
-function filterContentMdCount(names: readonly string[]): number {
-  let count = 0
-  for (const name of names) {
-    const lower = name.toLowerCase()
-    if (lower.endsWith(".md") && lower !== "index.md" && lower !== "readme.md") {
-      count += 1
-    }
-  }
-  return count
-}
-
-function summarizeReviewStatus(status: NovelSessionStatus | null): {
-  passedChapters: number
-  pendingDraftChapters: number
-  repairChapters: number
-  hasPendingDraft: boolean
-  pendingDraftStatus: string | null
-} {
-  let passedChapters = 0
-  let pendingDraftChapters = 0
-  let repairChapters = 0
-  const perChapter = status?.book_optimization?.perChapter
-  if (perChapter) {
-    for (const entry of Object.values(perChapter)) {
-      if (!entry) continue
-      const snap = entry.after ?? entry.before
-      if (entry.status === "accepted" || (entry.status === "passed" && snap?.overallPassed !== false)) {
-        passedChapters += 1
-      } else if (entry.status === "ready") {
-        pendingDraftChapters += 1
-      } else if (
-        entry.status === "failed" ||
-        entry.status === "rejected" ||
-        entry.status === "manual_review" ||
-        snap?.overallPassed === false
-      ) {
-        repairChapters += 1
-      }
-    }
-  }
-  const rawDraftStatus = status?.draft?.draft_status ?? null
-  const topPending = rawDraftStatus === "pending" || rawDraftStatus === "ready"
-  const hasPendingDraft = topPending || pendingDraftChapters > 0
-  const pendingDraftStatus = topPending ? rawDraftStatus : pendingDraftChapters > 0 ? "ready" : null
-  return {
-    passedChapters,
-    pendingDraftChapters,
-    repairChapters,
-    hasPendingDraft,
-    pendingDraftStatus,
-  }
-}
-
 function buildCreationSteps(
   input: DeriveWorkbenchCreationInput,
-  review: ReturnType<typeof summarizeReviewStatus>,
+  review: WorkbenchReviewSummary,
 ): readonly CreationStepItem[] {
   const { hasProject, entityCount, characterCount, outlineCount, chapterCount } = input
   const relationshipCount = input.relationshipCount ?? 0
@@ -265,7 +217,7 @@ function buildCreationSteps(
 export function deriveWorkbenchCreationProgress(
   input: DeriveWorkbenchCreationInput,
 ): WorkbenchCreationProgress {
-  const review = summarizeReviewStatus(input.status)
+  const review = summarizeWorkbenchReviewStatus(input.status)
   const steps = buildCreationSteps(input, review)
   const completedSteps = steps.filter((step) => step.status === "done").length
   return {
@@ -319,7 +271,10 @@ export async function loadWorkbenchCreationProgress(
   const [chapterEntries, entityEntries, outlineEntries, charStore, foreshadowStore, status] =
     await Promise.all([
       preloaded?.chapterEntries !== undefined
-        ? Promise.resolve(preloaded.chapterEntries)
+        ? Promise.resolve(preloaded.chapterEntries).catch((error: unknown) => {
+            logger.warn("[workbench-stepper]", "preloaded chapterEntries failed", { error: toErrorMessage(error) })
+            return []
+          })
         : listDirectory(`${normalized}/wiki/chapters`).catch((error: unknown) => {
             logger.warn("[workbench-stepper]", "listDirectory chapters failed", { error: toErrorMessage(error) })
             return []
@@ -341,16 +296,19 @@ export async function loadWorkbenchCreationProgress(
         return null
       }),
       preloaded?.status !== undefined
-        ? Promise.resolve(preloaded.status)
+        ? Promise.resolve(preloaded.status).catch((error: unknown) => {
+            logger.warn("[workbench-stepper]", "preloaded status failed", { error: toErrorMessage(error) })
+            return null
+          })
         : loadNovelSessionStatus(normalized).catch((error: unknown) => {
             logger.warn("[workbench-stepper]", "loadNovelSessionStatus failed", { error: toErrorMessage(error) })
             return null
           }),
     ])
 
-  const chapterCount = filterContentMdCount(flattenMdFiles(chapterEntries).map((entry) => entry.name))
-  const entityCount = filterContentMdCount(flattenMdFiles(entityEntries).map((entry) => entry.name))
-  const outlineCount = filterContentMdCount(flattenMdFiles(outlineEntries).map((entry) => entry.name))
+  const chapterCount = countWorkbenchContentMdFiles(flattenMdFiles(chapterEntries).map((entry) => entry.name))
+  const entityCount = countWorkbenchContentMdFiles(flattenMdFiles(entityEntries).map((entry) => entry.name))
+  const outlineCount = countWorkbenchContentMdFiles(flattenMdFiles(outlineEntries).map((entry) => entry.name))
   const characters = Array.isArray(charStore?.characters) ? charStore.characters : []
   const characterCount = characters.length
   const relationshipCount = characters.reduce((sum, item) => {

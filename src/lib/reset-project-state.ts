@@ -44,6 +44,9 @@ function resetBookAnalysisStore(): void {
 }
 
 export function resetProjectStores(): void {
+  // 先执行同步重置回调（如摘除旧项目任务持久化订阅、取消 chat/outline-chat 流式批刷定时器并清空模块缓冲），
+  // 再清空各 store，避免防抖落盘覆写磁盘状态或旧项目在途流式内容延迟刷入新项目（REV2-024）。
+  runRegisteredProjectResetCallbacks()
   runWithAutoSaveSuspended(() => {
     const chatResetPatch: ChatStoreResetPatch = {
       conversations: [],
@@ -122,9 +125,7 @@ async function runDynamicSubsystemResetGroup<TModule>(
 }
 
 export async function resetProjectState(): Promise<void> {
-  // 先执行同步重置回调（如摘除旧项目任务持久化订阅与缓存），再清空各 store，
-  // 避免清空 store 触发旧项目的防抖落盘回调覆写磁盘状态。
-  runRegisteredProjectResetCallbacks()
+  // 先执行同步重置回调与各 store 清空，再并发清理后台子系统。
   resetProjectStores()
 
   // 冷启动首次打开项目且尚未有任何活跃项目或后台子系统时，消费一次性跳过资格（0 模块加载、0 IPC）。

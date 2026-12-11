@@ -165,9 +165,16 @@ export function ProseDiffViewer({
     if (typeof window !== "undefined" && window.innerWidth >= 900) return "split"
     return "unified"
   })
-  const [expandedBlockIds, setExpandedBlockIds] = useState<Record<string, boolean>>({})
+  const [prevSource, setPrevSource] = useState(() => ({ original, modified }))
+  const [expandedBlockIds, setExpandedBlockIds] = useState<ReadonlySet<string>>(() => new Set())
   const [activeHunkIndex, setActiveHunkIndex] = useState(0)
   const containerRef = useRef<HTMLDivElement | null>(null)
+
+  if (prevSource.original !== original || prevSource.modified !== modified) {
+    setPrevSource({ original, modified })
+    setExpandedBlockIds(new Set())
+    setActiveHunkIndex(0)
+  }
 
   const diff = useMemo(() => computeProseDiff(original, modified), [original, modified])
   const clampedHunk = diff.hunkRowIds.length > 0 ? Math.min(activeHunkIndex, diff.hunkRowIds.length - 1) : 0
@@ -229,13 +236,19 @@ export function ProseDiffViewer({
             </div>
           )}
           {diff.blocks.map((block) => {
-            if (block.kind === "collapsed" && !expandedBlockIds[block.id]) {
+            if (block.kind === "collapsed" && !expandedBlockIds.has(block.id)) {
               return (
                 <div key={block.id} className="bg-muted/25 px-3 py-1.5 text-center">
                   <button
                     type="button"
                     data-testid={`prose-diff-expand-${block.id}`}
-                    onClick={() => setExpandedBlockIds((prev) => ({ ...prev, [block.id]: true }))}
+                    onClick={() =>
+                      setExpandedBlockIds((prev) => {
+                        const next = new Set(prev)
+                        next.add(block.id)
+                        return next
+                      })
+                    }
                     className="rounded-md px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {t("proseDiff.expandContext", { count: block.rows.length })}

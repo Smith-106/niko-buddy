@@ -435,4 +435,130 @@ describe("BookOptimizationPanel", () => {
     expect(screen.getByTestId("probe-progress").textContent).toBe("-1")
     expect(screen.getByTestId("probe-status").textContent).toBe("")
   })
+
+  it("REV2-030: 阶段切换 tablist 具备配对 tabpanel、roving tabIndex 与键盘导航", async () => {
+    render(<BookOptimizationPanel />)
+    await waitFor(() => expect(screen.getByTestId("book-opt-stage-pills")).toBeTruthy())
+
+    const tablist = screen.getByRole("tablist")
+    expect(tablist.getAttribute("aria-label")).toBeTruthy()
+    expect(tablist.getAttribute("aria-orientation")).toBe("horizontal")
+
+    const allTab = screen.getByTestId("book-opt-stage-all")
+    const policyTab = screen.getByTestId("book-opt-stage-policy")
+    const conflictsTab = screen.getByTestId("book-opt-stage-conflicts")
+    const panel = screen.getByRole("tabpanel")
+
+    expect(allTab.getAttribute("aria-selected")).toBe("true")
+    expect(allTab.getAttribute("tabindex")).toBe("0")
+    expect(allTab.getAttribute("aria-controls")).toBe(panel.id)
+    expect(panel.getAttribute("aria-labelledby")).toBe(allTab.id)
+    expect(policyTab.getAttribute("tabindex")).toBe("-1")
+    expect(policyTab.hasAttribute("aria-controls")).toBe(false)
+
+    // ArrowRight -> policy
+    fireEvent.keyDown(allTab, { key: "ArrowRight" })
+    expect(document.activeElement).toBe(policyTab)
+    expect(policyTab.getAttribute("aria-selected")).toBe("true")
+    const policyPanel = screen.getByRole("tabpanel")
+    expect(policyTab.getAttribute("aria-controls")).toBe(policyPanel.id)
+    expect(policyPanel.getAttribute("aria-labelledby")).toBe(policyTab.id)
+
+    // End -> conflicts
+    fireEvent.keyDown(policyTab, { key: "End" })
+    expect(document.activeElement).toBe(conflictsTab)
+    expect(conflictsTab.getAttribute("aria-selected")).toBe("true")
+
+    // Home -> all
+    fireEvent.keyDown(conflictsTab, { key: "Home" })
+    expect(document.activeElement).toBe(allTab)
+    expect(allTab.getAttribute("aria-selected")).toBe("true")
+
+    // ArrowLeft 环绕 -> conflicts
+    fireEvent.keyDown(allTab, { key: "ArrowLeft" })
+    expect(document.activeElement).toBe(conflictsTab)
+    expect(conflictsTab.getAttribute("aria-selected")).toBe("true")
+  })
+
+  it("REV2-052: 当前筛选页签下列表行数为 0 时，从质量图表打开 Diff 触发的确认条仍可达并可执行采纳", async () => {
+    const policy = createBookOptimizationPresetPolicy("serial_threshold_repair")
+    const persistedState: BookOptimizationState = {
+      schemaVersion: BOOK_OPTIMIZATION_SCHEMA,
+      batchId: "batch-zero-rows",
+      phase: "completed",
+      policy,
+      queue: [1],
+      perChapter: {
+        1: {
+          status: "ready",
+          attempts: 1,
+          retriesUsed: 0,
+          before: {
+            p0Passed: true, p0ErrorCount: 0, p1Passed: true, p1ErrorCount: 0,
+            slopPenalty: 3.5, slopPer1k: 1.8, slopHitCount: 2,
+            p2Passed: false, p2Evaluated: true, sixDimMedian: 7.4, minDimensionScore: 7.0,
+            overallPassed: false, failedReasons: ["P2"], weakestDimensions: ["pacing"],
+          },
+          after: {
+            p0Passed: true, p0ErrorCount: 0, p1Passed: true, p1ErrorCount: 0,
+            slopPenalty: 0.9, slopPer1k: 0.5, slopHitCount: 0,
+            p2Passed: true, p2Evaluated: true, sixDimMedian: 9.1, minDimensionScore: 8.6,
+            overallPassed: true, failedReasons: [], weakestDimensions: [],
+          },
+        },
+      },
+      startedAt: "2026-12-10T00:00:00.000Z",
+      updatedAt: "2026-12-10T00:01:00.000Z",
+    }
+    const draft: BookOptimizationDraftArtifact = {
+      schemaVersion: BOOK_OPTIMIZATION_SCHEMA,
+      batchId: "batch-zero-rows",
+      chapterNumber: 1,
+      sourcePath: "/book/wiki/chapters/001.md",
+      title: "初遇",
+      originalContent: "# 第一章 初遇\n\n旧文。",
+      candidateContent: "新文。",
+      before: persistedState.perChapter[1].before!,
+      after: persistedState.perChapter[1].after!,
+      retriesUsed: 0,
+      status: "ready",
+      degradedRollbackCount: 0,
+      preserveMissing: [],
+      repairNotes: [],
+      createdAt: "2026-12-10T00:00:00.000Z",
+      updatedAt: "2026-12-10T00:01:00.000Z",
+    }
+
+    mocks.loadBookOptimizationState.mockResolvedValue(persistedState)
+    mocks.listBookOptimizationDrafts.mockResolvedValue([draft])
+    mocks.acceptBookOptimizationDrafts.mockResolvedValue({
+      accepted: 1, skipped: 0, conflicts: [], ingestResults: [{ chapterNumber: 1, status: "ok" }],
+    })
+
+    render(<BookOptimizationPanel />)
+    await waitFor(() => expect(screen.getByTestId("book-quality-chapter-chip-1")).toBeTruthy())
+
+    // 切到「冲突」页签（0 条匹配行 -> book-opt-draft-list 列表区块不渲染）
+    fireEvent.click(screen.getByTestId("book-opt-stage-conflicts"))
+    expect(screen.queryByTestId("book-opt-draft-list")).toBeNull()
+
+    // 从质量图表打开第 1 章 Diff 对照弹窗并点击采纳
+    fireEvent.click(screen.getByTestId("book-quality-chapter-chip-1"))
+    expect(screen.getByTestId("mock-diff-dialog")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("book-opt-diff-accept"))
+
+    // 即使列表行数为 0，BookOptimizationConfirmBar 必须渲染且可点击执行
+    const confirmBar = screen.getByTestId("book-opt-confirm-bar")
+    expect(confirmBar.getAttribute("role")).toBe("alertdialog")
+    fireEvent.click(screen.getByTestId("book-opt-confirm-execute"))
+
+    await waitFor(() => {
+      expect(mocks.acceptBookOptimizationDrafts).toHaveBeenCalledWith("/book", {
+        chapterNumbers: [1],
+        allowManualReview: false,
+        ingestAfterAccept: true,
+        signal: expect.any(AbortSignal),
+      })
+    })
+  })
 })

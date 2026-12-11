@@ -13,6 +13,12 @@ import { useTranslation } from "react-i18next"
 import { Activity, BookOpen, CalendarDays, Flame } from "lucide-react"
 import { listDirectory, readFile } from "@/commands/fs"
 import { flattenMdFiles } from "./knowledge-tree-helpers"
+import {
+  classifyBookOptimizationChapterGate,
+  isWorkbenchContentMdFile,
+  parseWorkbenchChapterNumber,
+  type WorkbenchChapterGateState,
+} from "./workbench-status-projection"
 import { loadNovelSessionStatus, type NovelSessionStatus } from "@/lib/novel/control-plane"
 import {
   createFsRunEventLedgerStoreDeps,
@@ -30,7 +36,7 @@ import type { WorkbenchRhythmChartPoint } from "./workbench-rhythm-echarts"
 
 const LazyWorkbenchRhythmECharts = lazy(() => import("./workbench-rhythm-echarts"))
 
-export type RhythmGateState = "pass" | "repair" | "draft" | "none"
+export type RhythmGateState = WorkbenchChapterGateState
 
 export interface ChapterRhythmTile {
   readonly id: string
@@ -122,15 +128,7 @@ export function getCachedWorkbenchRhythmSnapshot(
 }
 
 function parseChapterNumberFromName(fileName: string, fallbackIndex: number): number {
-  const cn = fileName.match(/第\s*(\d+)\s*[章节回话]/)
-  if (cn) return Number.parseInt(cn[1], 10)
-  const ch = fileName.match(/(?:^|[^a-z])ch(?:apter)?[-_ ]?(\d+)/i)
-  if (ch) return Number.parseInt(ch[1], 10)
-  const shortC = fileName.match(/(?:^|[^a-z])c[-_ ]?(\d+)/i)
-  if (shortC) return Number.parseInt(shortC[1], 10)
-  const lead = fileName.match(/^(\d+)/)
-  if (lead) return Number.parseInt(lead[1], 10)
-  return fallbackIndex
+  return parseWorkbenchChapterNumber(fileName) ?? fallbackIndex
 }
 
 function extractChapterTitle(content: string, fileName: string): string {
@@ -161,25 +159,7 @@ function resolveChapterGateMeta(
 ): { gateState: RhythmGateState; score: number | null } {
   const optEntry = status?.book_optimization?.perChapter?.[chapterNumber]
   if (optEntry) {
-    const snap = optEntry.after ?? optEntry.before
-    const score = typeof snap?.sixDimMedian === "number" ? snap.sixDimMedian : null
-    if (optEntry.status === "accepted" || (optEntry.status === "passed" && snap?.overallPassed !== false)) {
-      return { gateState: "pass", score }
-    }
-    if (optEntry.status === "ready") {
-      return { gateState: "draft", score }
-    }
-    if (
-      optEntry.status === "manual_review" ||
-      optEntry.status === "failed" ||
-      optEntry.status === "rejected"
-    ) {
-      return { gateState: "repair", score }
-    }
-    if (snap && !snap.overallPassed) {
-      return { gateState: "repair", score }
-    }
-    return { gateState: "none", score }
+    return classifyBookOptimizationChapterGate(optEntry)
   }
   const activeChapter = status?.current_task?.chapter_number
   if (activeChapter === chapterNumber) {
@@ -257,10 +237,7 @@ export function deriveWorkbenchRhythmData(args: {
 }): WorkbenchRhythmData {
   const { chapters, status, ledgerEvents, anchorDateIso, totalBookChapters } = args
   const parsed = chapters
-    .filter((entry) => {
-      const lower = entry.fileName.toLowerCase()
-      return lower.endsWith(".md") && lower !== "index.md" && lower !== "readme.md"
-    })
+    .filter((entry) => isWorkbenchContentMdFile(entry.fileName))
     .map((entry, idx) => {
       const chapterNumber = parseChapterNumberFromName(entry.fileName, idx + 1)
       const words = typeof entry.words === "number" ? entry.words : countChapterWords(entry.content)
@@ -357,13 +334,19 @@ export async function loadWorkbenchRhythmData(
 
   const [entries, status, ledger] = await Promise.all([
     options?.chapterEntries !== undefined
-      ? Promise.resolve(options.chapterEntries)
+      ? Promise.resolve(options.chapterEntries).catch((error: unknown) => {
+          logger.warn("[workbench-rhythm] preloaded chapterEntries failed", toErrorMessage(error))
+          return []
+        })
       : listDirectory(`${normalized}/wiki/chapters`).catch((error: unknown) => {
           logger.warn("[workbench-rhythm] listDirectory failed", toErrorMessage(error))
           return []
         }),
     options?.status !== undefined
-      ? Promise.resolve(options.status)
+      ? Promise.resolve(options.status).catch((error: unknown) => {
+          logger.warn("[workbench-rhythm] preloaded status failed", toErrorMessage(error))
+          return null
+        })
       : loadNovelSessionStatus(normalized).catch((error: unknown) => {
           logger.warn("[workbench-rhythm] loadNovelSessionStatus failed", toErrorMessage(error))
           return null
@@ -375,10 +358,7 @@ export async function loadWorkbenchRhythmData(
   ])
 
   const allMdFiles = flattenMdFiles(entries)
-    .filter((entry) => {
-      const lower = entry.name.toLowerCase()
-      return lower.endsWith(".md") && lower !== "index.md" && lower !== "readme.md"
-    })
+    .filter((entry) => isWorkbenchContentMdFile(entry.name))
     .sort(
       (a, b) =>
         parseChapterNumberFromName(a.name, 0) - parseChapterNumberFromName(b.name, 0) ||

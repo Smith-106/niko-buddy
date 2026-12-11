@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react"
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+} from "react"
 import type { TFunction } from "i18next"
 import { logger, toErrorMessage } from "@/lib/utils"
 import {
@@ -12,6 +20,7 @@ import type { CleanupIssue, Foreshadowing, ForeshadowingStore } from "@/lib/nove
 import {
   abandonForeshadowingInItems,
   addForeshadowingToItems,
+  advanceForeshadowingInItems,
   buildForeshadowingStore,
   deleteForeshadowingFromItems,
   isForeshadowingAtCapacity,
@@ -27,6 +36,10 @@ export type ForeshadowingFormMode =
   | { kind: "edit"; itemId: string }
   | null
 
+export type ForeshadowingPersistInput =
+  | Foreshadowing[]
+  | ((latestItems: Foreshadowing[]) => Foreshadowing[] | null)
+
 function cloneStoreForCleanup(items: readonly Foreshadowing[]): ForeshadowingStore {
   return {
     items: items.map((item) => ({
@@ -39,7 +52,135 @@ function cloneStoreForCleanup(items: readonly Foreshadowing[]): ForeshadowingSto
   }
 }
 
-/** 管理伏笔数据的异步加载、项目切换重置、epoch 并发守卫与单写手落盘。 */
+function resolvePersistTargetItems(
+  nextItemsOrUpdater: ForeshadowingPersistInput,
+  latestStore: ForeshadowingStore | null,
+  currentRev: number,
+  expectedRev: number,
+): Foreshadowing[] | null {
+  if (typeof nextItemsOrUpdater === "function") {
+    const latestItems = [...safeArray(latestStore?.items)]
+    return nextItemsOrUpdater(latestItems)
+  }
+  if (currentRev !== expectedRev) {
+    return null
+  }
+  return nextItemsOrUpdater
+}
+
+interface StoreSyncRefs {
+  readonly mountedRef: MutableRefObject<boolean>
+  readonly activeProjectPathRef: MutableRefObject<string | null>
+  readonly contextEpochRef: MutableRefObject<number>
+  readonly savingRef: MutableRefObject<boolean>
+  readonly writingRef: MutableRefObject<boolean>
+  readonly loadedPathRef: MutableRefObject<string | null>
+  readonly latestStoreRef: MutableRefObject<ForeshadowingStore | null>
+  readonly storeRevRef: MutableRefObject<number>
+  readonly mutationRevRef: MutableRefObject<number>
+  readonly inFlightLoadRef: MutableRefObject<Promise<void> | null>
+}
+
+function useStoreSyncRefs(projectPath: string | null): StoreSyncRefs {
+  const mountedRef = useRef(true)
+  const activeProjectPathRef = useRef<string | null>(projectPath)
+  const contextEpochRef = useRef(0)
+  const savingRef = useRef(false)
+  const writingRef = useRef(false)
+  const loadedPathRef = useRef<string | null>(null)
+  const latestStoreRef = useRef<ForeshadowingStore | null>(null)
+  const storeRevRef = useRef(0)
+  const mutationRevRef = useRef(0)
+  const inFlightLoadRef = useRef<Promise<void> | null>(null)
+  return useRef<StoreSyncRefs>({
+    mountedRef,
+    activeProjectPathRef,
+    contextEpochRef,
+    savingRef,
+    writingRef,
+    loadedPathRef,
+    latestStoreRef,
+    storeRevRef,
+    mutationRevRef,
+    inFlightLoadRef,
+  }).current
+}
+
+function useForeshadowingLoadEffect(params: {
+  projectPath: string | null
+  dataVersion: number
+  reloadNonce: number
+  loader: (projectPath: string) => Promise<ForeshadowingStore>
+  refs: StoreSyncRefs
+  setStore: (next: ForeshadowingStore | null) => void
+  setLoadError: (err: string | null) => void
+  setLoading: (loading: boolean) => void
+}) {
+  const { projectPath, dataVersion, reloadNonce, loader, refs, setStore, setLoadError, setLoading } =
+    params
+
+  useEffect(() => {
+    if (!projectPath) {
+      refs.loadedPathRef.current = null
+      refs.latestStoreRef.current = null
+      refs.inFlightLoadRef.current = null
+      setStore(null)
+      setLoadError(null)
+      setLoading(false)
+      return
+    }
+    let cancelled = false
+    const startEpoch = refs.contextEpochRef.current
+    const startMutationRev = refs.mutationRevRef.current
+    if (refs.loadedPathRef.current !== projectPath) {
+      refs.latestStoreRef.current = null
+      setStore(null)
+      setLoading(true)
+    }
+    setLoadError(null)
+    const canApplyLoad = () =>
+      !cancelled &&
+      refs.mountedRef.current &&
+      refs.contextEpochRef.current === startEpoch &&
+      !refs.writingRef.current &&
+      refs.mutationRevRef.current === startMutationRev
+
+    const loadPromise = loader(projectPath)
+      .then((s) => {
+        if (!canApplyLoad()) return
+        refs.loadedPathRef.current = projectPath
+        refs.latestStoreRef.current = s
+        refs.storeRevRef.current += 1
+        setStore(s)
+        setLoadError(null)
+      })
+      .catch((err: unknown) => {
+        logger.warn("ForeshadowingPanel", "Failed to load foreshadowing tracker", {
+          projectPath,
+          error: toErrorMessage(err),
+        })
+        if (!canApplyLoad()) return
+        refs.loadedPathRef.current = projectPath
+        refs.latestStoreRef.current = null
+        refs.storeRevRef.current += 1
+        setStore(null)
+        setLoadError(toErrorMessage(err))
+      })
+      .finally(() => {
+        if (refs.inFlightLoadRef.current === loadPromise) refs.inFlightLoadRef.current = null
+        if (!cancelled && refs.mountedRef.current && refs.contextEpochRef.current === startEpoch) {
+          setLoading(false)
+        }
+      })
+    refs.inFlightLoadRef.current = loadPromise
+    return () => {
+      cancelled = true
+      if (refs.inFlightLoadRef.current === loadPromise) refs.inFlightLoadRef.current = null
+    }
+  }, [loader, projectPath, dataVersion, reloadNonce, refs, setLoadError, setLoading, setStore])
+}
+
+/** 管理伏笔数据的异步加载、项目切换重置、epoch/revision 并发守卫与单写手落盘。 */
 export function useForeshadowingStoreSync(params: {
   projectPath: string | null
   dataVersion: number
@@ -57,111 +198,110 @@ export function useForeshadowingStoreSync(params: {
   const [saveError, setSaveError] = useState<string | null>(null)
   const [capacityBlocked, setCapacityBlocked] = useState(false)
 
-  const mountedRef = useRef(true)
-  const activeProjectPathRef = useRef<string | null>(projectPath)
-  const contextEpochRef = useRef(0)
-  const savingRef = useRef(false)
-  const loadedPathRef = useRef<string | null>(null)
+  const refs = useStoreSyncRefs(projectPath)
   const onResetUiRef = useRef(onResetUi)
 
   useEffect(() => {
-    activeProjectPathRef.current = projectPath
+    refs.activeProjectPathRef.current = projectPath
     onResetUiRef.current = onResetUi
-  }, [projectPath, onResetUi])
+  }, [projectPath, onResetUi, refs])
 
   useEffect(() => {
-    mountedRef.current = true
+    refs.mountedRef.current = true
     return () => {
-      mountedRef.current = false
-      contextEpochRef.current += 1
+      refs.mountedRef.current = false
+      refs.contextEpochRef.current += 1
+      refs.mutationRevRef.current += 1
+      refs.inFlightLoadRef.current = null
     }
-  }, [])
+  }, [refs])
 
   useEffect(() => {
-    savingRef.current = false
+    refs.savingRef.current = false
+    refs.writingRef.current = false
+    refs.latestStoreRef.current = null
+    refs.inFlightLoadRef.current = null
+    refs.storeRevRef.current += 1
+    refs.mutationRevRef.current += 1
     setSaving(false)
     setSaveError(null)
     setCapacityBlocked(false)
     onResetUiRef.current()
     return () => {
-      contextEpochRef.current += 1
+      refs.contextEpochRef.current += 1
     }
-  }, [projectPath])
+  }, [projectPath, refs])
 
-  useEffect(() => {
-    if (!projectPath) {
-      loadedPathRef.current = null
-      setStore(null)
-      setLoadError(null)
-      setLoading(false)
-      return
-    }
-    let cancelled = false
-    const startEpoch = contextEpochRef.current
-    if (loadedPathRef.current !== projectPath) {
-      setStore(null)
-      setLoading(true)
-    }
-    setLoadError(null)
-    void loader(projectPath)
-      .then((s) => {
-        if (!cancelled && mountedRef.current && contextEpochRef.current === startEpoch) {
-          loadedPathRef.current = projectPath
-          setStore(s)
-          setLoadError(null)
-        }
-      })
-      .catch((err: unknown) => {
-        logger.warn("ForeshadowingPanel", "Failed to load foreshadowing tracker", {
-          projectPath,
-          error: toErrorMessage(err),
-        })
-        if (!cancelled && mountedRef.current && contextEpochRef.current === startEpoch) {
-          loadedPathRef.current = projectPath
-          setStore(null)
-          setLoadError(toErrorMessage(err))
-        }
-      })
-      .finally(() => {
-        if (!cancelled && mountedRef.current && contextEpochRef.current === startEpoch) {
-          setLoading(false)
-        }
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [loader, projectPath, dataVersion, reloadNonce])
+  useForeshadowingLoadEffect({
+    projectPath,
+    dataVersion,
+    reloadNonce,
+    loader,
+    refs,
+    setStore,
+    setLoadError,
+    setLoading,
+  })
 
-  const persistItems = useCallback(async (nextItems: Foreshadowing[]): Promise<boolean> => {
-    const targetPath = activeProjectPathRef.current
-    if (!targetPath || savingRef.current) return false
-    const startEpoch = contextEpochRef.current
-    const nextStore = buildForeshadowingStore(nextItems)
-    savingRef.current = true
-    setSaving(true)
-    setSaveError(null)
-    try {
-      await saver(targetPath, nextStore)
-      if (!mountedRef.current || contextEpochRef.current !== startEpoch || activeProjectPathRef.current !== targetPath) {
+  const persistItems = useCallback(
+    async (
+      nextItemsOrUpdater: ForeshadowingPersistInput,
+      expectedRevision?: number,
+    ): Promise<boolean> => {
+      const targetPath = refs.activeProjectPathRef.current
+      if (!targetPath || refs.savingRef.current) return false
+      const startEpoch = refs.contextEpochRef.current
+      const startStoreRev = expectedRevision ?? refs.storeRevRef.current
+      const isCurrentContext = () =>
+        refs.mountedRef.current &&
+        refs.contextEpochRef.current === startEpoch &&
+        refs.activeProjectPathRef.current === targetPath
+
+      refs.savingRef.current = true
+      setSaving(true)
+      setSaveError(null)
+      try {
+        // 若存在在途后台重载，先等待重载落地，再基于最新快照重算或拦截陈旧数组写入
+        const pendingLoad = refs.inFlightLoadRef.current
+        if (pendingLoad) {
+          await pendingLoad
+          if (!isCurrentContext() || !refs.latestStoreRef.current) return false
+        }
+        const resolvedItems = resolvePersistTargetItems(
+          nextItemsOrUpdater,
+          refs.latestStoreRef.current,
+          refs.storeRevRef.current,
+          startStoreRev,
+        )
+        if (!resolvedItems) return false
+
+        const nextStore = buildForeshadowingStore(resolvedItems)
+        refs.writingRef.current = true
+        refs.mutationRevRef.current += 1
+        await saver(targetPath, nextStore)
+        if (!isCurrentContext()) return false
+
+        refs.mutationRevRef.current += 1
+        refs.storeRevRef.current += 1
+        refs.latestStoreRef.current = nextStore
+        setStore(nextStore)
+        setCapacityBlocked(false)
+        bumpDataVersion?.()
+        return true
+      } catch (err: unknown) {
+        if (!isCurrentContext()) return false
+        setSaveError(toErrorMessage(err))
         return false
+      } finally {
+        if (refs.contextEpochRef.current === startEpoch) {
+          refs.writingRef.current = false
+          refs.savingRef.current = false
+        }
+        if (refs.mountedRef.current && refs.contextEpochRef.current === startEpoch) setSaving(false)
       }
-      setStore(nextStore)
-      setCapacityBlocked(false)
-      bumpDataVersion?.()
-      return true
-    } catch (err: unknown) {
-      if (!mountedRef.current || contextEpochRef.current !== startEpoch || activeProjectPathRef.current !== targetPath) {
-        return false
-      }
-      setSaveError(toErrorMessage(err))
-      return false
-    } finally {
-      if (mountedRef.current && contextEpochRef.current === startEpoch) {
-        savingRef.current = false
-        setSaving(false)
-      }
-    }
-  }, [saver, bumpDataVersion])
+    },
+    [saver, bumpDataVersion, refs],
+  )
 
   return {
     store,
@@ -170,8 +310,8 @@ export function useForeshadowingStoreSync(params: {
     saving,
     saveError,
     capacityBlocked,
-    mountedRef,
-    activeProjectPathRef,
+    mountedRef: refs.mountedRef,
+    activeProjectPathRef: refs.activeProjectPathRef,
     setSaveError,
     setCapacityBlocked,
     retryLoad: () => setReloadNonce((n) => n + 1),
@@ -184,7 +324,7 @@ export function createForeshadowingCleanupActions(params: {
   allItems: Foreshadowing[]
   cleanupIssues: CleanupIssue[]
   t: TFunction
-  persistItems: (nextItems: Foreshadowing[]) => Promise<boolean>
+  persistItems: (nextItems: ForeshadowingPersistInput, expectedRevision?: number) => Promise<boolean>
   setCleanupOpen: Dispatch<SetStateAction<boolean>>
   setCleanupIssues: Dispatch<SetStateAction<CleanupIssue[]>>
   setCleanupNotice: Dispatch<SetStateAction<string | null>>
@@ -200,28 +340,37 @@ export function createForeshadowingCleanupActions(params: {
   }
 
   const handleApplyCleanupIssue = async (issue: CleanupIssue): Promise<void> => {
-    const working = cloneStoreForCleanup(allItems)
-    applyCleanupIssue(working, issue, { chapter: getForeshadowingWatermark(allItems) })
-    const ok = await persistItems(working.items)
+    let persistedItems: Foreshadowing[] = []
+    const ok = await persistItems((latestItems) => {
+      const working = cloneStoreForCleanup(latestItems)
+      applyCleanupIssue(working, issue, { chapter: getForeshadowingWatermark(latestItems) })
+      persistedItems = working.items
+      return working.items
+    })
     if (!ok) return
-    const nextWatermark = getForeshadowingWatermark(working.items)
-    setCleanupIssues(ruleBasedCleanupIssues(working.items.map(toForeshadowingSummary), nextWatermark))
+    const nextWatermark = getForeshadowingWatermark(persistedItems)
+    setCleanupIssues(ruleBasedCleanupIssues(persistedItems.map(toForeshadowingSummary), nextWatermark))
     setCleanupNotice(null)
   }
 
   const handleBulkCleanup = async (): Promise<void> => {
     const deleteIds = cleanupIssues.filter((issue) => issue.kind === "noise").flatMap((issue) => issue.ids)
     const abandonIds = cleanupIssues.filter((issue) => issue.kind === "stale").flatMap((issue) => issue.ids)
-    const working = cloneStoreForCleanup(allItems)
-    const summary = applyBulkDeleteAndAbandon(working, {
-      deleteIds,
-      abandonIds,
-      chapter: getForeshadowingWatermark(allItems),
+    let persistedItems: Foreshadowing[] = []
+    let summary = { deleted: 0, abandoned: 0 }
+    const ok = await persistItems((latestItems) => {
+      const working = cloneStoreForCleanup(latestItems)
+      summary = applyBulkDeleteAndAbandon(working, {
+        deleteIds,
+        abandonIds,
+        chapter: getForeshadowingWatermark(latestItems),
+      })
+      persistedItems = working.items
+      return working.items
     })
-    const ok = await persistItems(working.items)
     if (!ok) return
-    const nextWatermark = getForeshadowingWatermark(working.items)
-    setCleanupIssues(ruleBasedCleanupIssues(working.items.map(toForeshadowingSummary), nextWatermark))
+    const nextWatermark = getForeshadowingWatermark(persistedItems)
+    setCleanupIssues(ruleBasedCleanupIssues(persistedItems.map(toForeshadowingSummary), nextWatermark))
     setCleanupNotice(
       t("novel.foreshadowing.cleanup.bulkDone", {
         deleted: summary.deleted,
@@ -233,7 +382,7 @@ export function createForeshadowingCleanupActions(params: {
   return { handleRunCleanupScan, handleApplyCleanupIssue, handleBulkCleanup }
 }
 
-/** 构造伏笔新增、编辑、回收、废弃与删除动作。 */
+/** 构造伏笔新增、编辑、推进、回收、废弃与删除动作。 */
 export function createForeshadowingCrudActions(params: {
   allItems: Foreshadowing[]
   atCapacity: boolean
@@ -242,7 +391,7 @@ export function createForeshadowingCrudActions(params: {
   hasStore: boolean
   formMode: ForeshadowingFormMode
   t: TFunction
-  persistItems: (nextItems: Foreshadowing[]) => Promise<boolean>
+  persistItems: (nextItems: ForeshadowingPersistInput, expectedRevision?: number) => Promise<boolean>
   setSaveError: Dispatch<SetStateAction<string | null>>
   setCapacityBlocked: Dispatch<SetStateAction<boolean>>
   setFormMode: Dispatch<SetStateAction<ForeshadowingFormMode>>
@@ -274,28 +423,37 @@ export function createForeshadowingCrudActions(params: {
       setCapacityBlocked(true)
       return false
     }
-    const result = addForeshadowingToItems(allItems, draft)
-    if (!result.ok) {
-      if (result.code === "capacityExceeded") {
+    const ok = await persistItems((latestItems) => {
+      if (isForeshadowingAtCapacity(latestItems)) {
         setSaveError(null)
         setCapacityBlocked(true)
-      } else {
-        setSaveError(t(`novel.foreshadowing.validation.${result.code}`))
+        return null
       }
-      return false
-    }
-    const ok = await persistItems(result.value.items)
+      const result = addForeshadowingToItems(latestItems, draft)
+      if (!result.ok) {
+        if (result.code === "capacityExceeded") {
+          setSaveError(null)
+          setCapacityBlocked(true)
+        } else {
+          setSaveError(t(`novel.foreshadowing.validation.${result.code}`))
+        }
+        return null
+      }
+      return result.value.items
+    })
     if (ok) setFormMode(null)
     return ok
   }
 
   const handleEditSubmit = async (id: string, draft: ForeshadowingFormDraft): Promise<boolean> => {
-    const result = updateForeshadowingInItems(allItems, id, draft)
-    if (!result.ok) {
-      setSaveError(t(`novel.foreshadowing.validation.${result.code}`))
-      return false
-    }
-    const ok = await persistItems(result.value.items)
+    const ok = await persistItems((latestItems) => {
+      const result = updateForeshadowingInItems(latestItems, id, draft)
+      if (!result.ok) {
+        setSaveError(t(`novel.foreshadowing.validation.${result.code}`))
+        return null
+      }
+      return result.value.items
+    })
     if (ok) setFormMode(null)
     return ok
   }
@@ -305,17 +463,22 @@ export function createForeshadowingCrudActions(params: {
     mutate: (
       items: Foreshadowing[],
       targetId: string,
-    ) => ReturnType<typeof resolveForeshadowingInItems> | ReturnType<typeof deleteForeshadowingFromItems>,
-  ): Promise<void> => {
-    const result = mutate(allItems, id)
-    if (!result.ok) {
-      setSaveError(t(`novel.foreshadowing.validation.${result.code}`))
-      return
-    }
-    const ok = await persistItems(result.value.items)
+    ) =>
+      | ReturnType<typeof resolveForeshadowingInItems>
+      | ReturnType<typeof deleteForeshadowingFromItems>,
+  ): Promise<boolean> => {
+    const ok = await persistItems((latestItems) => {
+      const result = mutate(latestItems, id)
+      if (!result.ok) {
+        setSaveError(t(`novel.foreshadowing.validation.${result.code}`))
+        return null
+      }
+      return result.value.items
+    })
     if (ok && formMode?.kind === "edit" && formMode.itemId === id) {
       setFormMode(null)
     }
+    return ok
   }
 
   return {
@@ -323,8 +486,17 @@ export function createForeshadowingCrudActions(params: {
     handleCancelForm,
     handleCreateSubmit,
     handleEditSubmit,
-    handleResolveItem: (id: string) => runItemMutation(id, resolveForeshadowingInItems),
-    handleAbandonItem: (id: string) => runItemMutation(id, abandonForeshadowingInItems),
-    handleDeleteItem: (id: string) => runItemMutation(id, deleteForeshadowingFromItems),
+    handleAdvanceItem: (id: string, chapter?: number) =>
+      runItemMutation(id, (items, targetId) => advanceForeshadowingInItems(items, targetId, chapter)),
+    handleResolveItem: async (id: string): Promise<void> => {
+      await runItemMutation(id, resolveForeshadowingInItems)
+    },
+    handleAbandonItem: async (id: string): Promise<void> => {
+      await runItemMutation(id, abandonForeshadowingInItems)
+    },
+    handleDeleteItem: async (id: string, onSuccess?: () => void): Promise<void> => {
+      const ok = await runItemMutation(id, deleteForeshadowingFromItems)
+      if (ok) onSuccess?.()
+    },
   }
 }

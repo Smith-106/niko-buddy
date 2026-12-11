@@ -7,7 +7,7 @@
  * - BookSixDimComparisonRadar：全书优化前后六维均值雷达对照
  */
 
-import { useEffect, useId, useMemo, useRef } from "react"
+import { useId, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import * as echarts from "echarts/core"
 import type { ComposeOption } from "echarts/core"
@@ -30,6 +30,7 @@ import type {
   TooltipComponentOption,
 } from "echarts/components"
 import { CanvasRenderer } from "echarts/renderers"
+import { useResponsiveEChart } from "@/components/ui/use-responsive-echart"
 import { SIX_REVIEW_DIMENSION_ORDER } from "@/lib/novel/review"
 import { useVisualThemePalette, type VisualThemePalette } from "@/lib/visual-theme-palette"
 import type { BookQualitySeries } from "./book-quality-charts"
@@ -56,52 +57,6 @@ type BookQualityEChartsOption = ComposeOption<
   | DataZoomComponentOption
   | RadarComponentOption
 >
-
-function useResponsiveEChart(
-  containerRef: React.RefObject<HTMLDivElement | null>,
-  option: BookQualityEChartsOption | null,
-  onBarClick?: (dataIndex: number) => void,
-) {
-  const instanceRef = useRef<echarts.ECharts | null>(null)
-  const clickHandlerRef = useRef(onBarClick)
-  clickHandlerRef.current = onBarClick
-
-  useEffect(() => {
-    const el = containerRef.current
-    if (!el) return
-    const chart = echarts.init(el, undefined, { renderer: "canvas" })
-    instanceRef.current = chart
-
-    const handleClick = (params: { dataIndex?: number }) => {
-      if (typeof params.dataIndex === "number") {
-        clickHandlerRef.current?.(params.dataIndex)
-      }
-    }
-    chart.on("click", handleClick)
-
-    let ro: ResizeObserver | null = null
-    if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => chart.resize())
-      ro.observe(el)
-    }
-    const handleResize = () => chart.resize()
-    window.addEventListener("resize", handleResize)
-
-    return () => {
-      chart.off("click", handleClick)
-      ro?.disconnect()
-      window.removeEventListener("resize", handleResize)
-      chart.dispose()
-      instanceRef.current = null
-    }
-  }, [containerRef])
-
-  useEffect(() => {
-    if (instanceRef.current && option) {
-      instanceRef.current.setOption(option, { notMerge: true })
-    }
-  }, [option])
-}
 
 function buildScoreSkylineOption(
   series: BookQualitySeries,
@@ -341,9 +296,11 @@ export function BookQualityEChartsPanel({
     }
   }, [hasRadar, palette, series.avgAfterRadar, series.avgBeforeRadar, t])
 
-  useResponsiveEChart(skylineRef, skylineOption, (idx) => {
-    const ch = series.chapters[idx]
-    if (ch) onSelectChapter?.(ch.chapterNumber)
+  useResponsiveEChart(skylineRef, skylineOption, {
+    onDataIndexClick: (idx) => {
+      const ch = series.chapters[idx]
+      if (ch) onSelectChapter?.(ch.chapterNumber)
+    },
   })
 
   return (

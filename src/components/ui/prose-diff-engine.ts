@@ -3,11 +3,11 @@
 
 /**
  * Two-stage CJK prose diff engine:
- * Stage 1: paragraph-level Myers alignment via @/lib/novel/tools.
+ * Stage 1: paragraph-level Myers alignment via @/lib/myers-diff.
  * Stage 2: intra-paragraph token/character Myers diff for paired modifications.
  */
 
-import { computeMyersDiff } from "@/lib/novel/tools"
+import { computeMyersDiff } from "@/lib/myers-diff"
 
 export interface InlineDiffSegment {
   type: "equal" | "insert" | "delete"

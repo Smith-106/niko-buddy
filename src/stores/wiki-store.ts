@@ -238,6 +238,81 @@ let activeViewConfirmSeq = 0
 let skillSelectionConfirmSeq = 0
 let writingSkillSelectionConfirmSeq = 0
 
+type WikiStoreSet = (
+  partial: Partial<WikiState> | ((state: WikiState) => Partial<WikiState>),
+) => void
+
+interface ViewTransitionOptions {
+  readonly nextReturnContext?: WikiState["returnContext"]
+  readonly extraPatch?: Partial<WikiState>
+  readonly onCancel?: () => void
+  readonly allowSameViewPatch?: boolean
+}
+
+function buildViewTransitionPatch(
+  state: WikiState,
+  targetView: WikiState["activeView"],
+  options?: ViewTransitionOptions,
+): Partial<WikiState> {
+  const hasExplicitPreset = Boolean(
+    options?.extraPatch && "pendingBookOptimizationPreset" in options.extraPatch,
+  )
+  return {
+    activeView: targetView,
+    skillLibraryDraftDirty: targetView === "skillLibrary" ? state.skillLibraryDraftDirty : false,
+    writingSkillLibraryDraftDirty:
+      targetView === "writingSkillLibrary" ? state.writingSkillLibraryDraftDirty : false,
+    settingsDraftDirty: targetView === "settings" ? state.settingsDraftDirty : false,
+    returnContext: options?.nextReturnContext ?? null,
+    ...(targetView !== "reviewCenter" && !hasExplicitPreset
+      ? { pendingBookOptimizationPreset: null }
+      : {}),
+    ...(options?.extraPatch ?? {}),
+  }
+}
+
+function transitionActiveView(
+  get: () => WikiState,
+  set: WikiStoreSet,
+  targetView: WikiState["activeView"],
+  options?: ViewTransitionOptions,
+): void {
+  const current = get()
+  const leavingDirtySkill = (
+    current.activeView === "skillLibrary"
+    && targetView !== "skillLibrary"
+    && current.skillLibraryDraftDirty
+  ) || (
+    current.activeView === "writingSkillLibrary"
+    && targetView !== "writingSkillLibrary"
+    && current.writingSkillLibraryDraftDirty
+  )
+  const leavingDirtySettings =
+    current.activeView === "settings"
+    && targetView !== "settings"
+    && current.settingsDraftDirty
+  const needsConfirm = leavingDirtySkill || leavingDirtySettings
+  const seq = ++activeViewConfirmSeq
+  if (!needsConfirm) {
+    set((state) => buildViewTransitionPatch(state, targetView, options))
+    return
+  }
+  const confirmPromise = leavingDirtySettings
+    ? confirmDiscardSettingsDraft()
+    : confirmDiscardSkillLibraryDraft()
+  void confirmPromise.then((confirmed) => {
+    if (seq !== activeViewConfirmSeq) return
+    if (!confirmed) {
+      options?.onCancel?.()
+      return
+    }
+    set((state) => {
+      if (!options?.allowSameViewPatch && state.activeView === targetView) return {}
+      return buildViewTransitionPatch(state, targetView, options)
+    })
+  })
+}
+
 export const useWikiStore = create<WikiState>((set, get) => ({
   // ── Project & file state ───────────────────────────────────────────────────────
   project: null,
@@ -388,10 +463,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   setFileTree: (fileTree) =>
     set((state) => ({
       fileTree,
-      fileTreeProjectPath:
-        fileTree.length > 0 && state.project?.path
-          ? normalizePath(state.project.path)
-          : null,
+      fileTreeProjectPath: state.project?.path ? normalizePath(state.project.path) : null,
     })),
   setSelectedFile: (selectedFile) => set({ selectedFile, selectedTrashItem: null }),
   setSelectedTrashItem: (selectedTrashItem) => set({ selectedTrashItem, selectedFile: null }),
@@ -414,50 +486,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
     set({ focusMode })
   },
   setActiveView: (activeView) => {
-    const current = get()
-    const leavingDirtySkill = (
-      current.activeView === "skillLibrary"
-      && activeView !== "skillLibrary"
-      && current.skillLibraryDraftDirty
-    ) || (
-      current.activeView === "writingSkillLibrary"
-      && activeView !== "writingSkillLibrary"
-      && current.writingSkillLibraryDraftDirty
-    )
-    const leavingDirtySettings =
-      current.activeView === "settings"
-      && activeView !== "settings"
-      && current.settingsDraftDirty
-    const needsConfirm = leavingDirtySkill || leavingDirtySettings
-    const seq = ++activeViewConfirmSeq
-    if (!needsConfirm) {
-      set((state) => ({
-        activeView,
-        skillLibraryDraftDirty: activeView === "skillLibrary" ? state.skillLibraryDraftDirty : false,
-        writingSkillLibraryDraftDirty: activeView === "writingSkillLibrary"
-          ? state.writingSkillLibraryDraftDirty
-          : false,
-        settingsDraftDirty: activeView === "settings" ? state.settingsDraftDirty : false,
-      }))
-      return
-    }
-    const confirmPromise = leavingDirtySettings
-      ? confirmDiscardSettingsDraft()
-      : confirmDiscardSkillLibraryDraft()
-    void confirmPromise.then((confirmed) => {
-      if (!confirmed || seq !== activeViewConfirmSeq) return
-      set((state) => {
-        if (state.activeView === activeView) return {}
-        return {
-          activeView,
-          skillLibraryDraftDirty: activeView === "skillLibrary" ? state.skillLibraryDraftDirty : false,
-          writingSkillLibraryDraftDirty: activeView === "writingSkillLibrary"
-            ? state.writingSkillLibraryDraftDirty
-            : false,
-          settingsDraftDirty: activeView === "settings" ? state.settingsDraftDirty : false,
-        }
-      })
-    })
+    transitionActiveView(get, set, activeView)
   },
   setActiveSettingsCategory: (activeSettingsCategory) => set({ activeSettingsCategory }),
   setSelectedSoulId: (selectedSoulId) => set({ selectedSoulId }),
@@ -467,25 +496,32 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   setWorldLibraryTarget: (worldLibraryTarget) => set({ worldLibraryTarget }),
   navigateWithReturn: (targetView, options) => {
     const current = get()
-    set({
-      returnContext: {
-        view: current.activeView,
-        filePath: current.selectedFile,
-        label: options?.label,
-      },
+    const nextReturnContext: WikiState["returnContext"] = {
+      view: current.activeView,
+      filePath: current.selectedFile,
+      label: options?.label,
+    }
+    const extraPatch: Partial<WikiState> = {
       ...(options?.worldLibraryTarget !== undefined ? { worldLibraryTarget: options.worldLibraryTarget } : {}),
       ...(options?.soulTab ? { selectedSoulTab: options.soulTab } : {}),
+    }
+    transitionActiveView(get, set, targetView, {
+      nextReturnContext,
+      extraPatch,
+      allowSameViewPatch: true,
     })
-    current.setActiveView(targetView)
   },
   returnToOrigin: () => {
     const ctx = get().returnContext
     if (!ctx) return
-    if (ctx.filePath) {
-      get().setSelectedFile(ctx.filePath)
-    }
-    set({ returnContext: null })
-    get().setActiveView(ctx.view)
+    const extraPatch: Partial<WikiState> | undefined = ctx.filePath
+      ? { selectedFile: ctx.filePath, selectedTrashItem: null }
+      : undefined
+    transitionActiveView(get, set, ctx.view, {
+      nextReturnContext: null,
+      extraPatch,
+      allowSameViewPatch: true,
+    })
   },
   setSelectedSkillLibrarySkillId: (selectedSkillLibrarySkillId) => {
     const current = get()
@@ -535,13 +571,25 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   setWritingSkillLibraryDraftDirty: (writingSkillLibraryDraftDirty) => set({ writingSkillLibraryDraftDirty }),
   setSettingsDraftDirty: (settingsDraftDirty) => set({ settingsDraftDirty }),
   bumpBindingVersion: () => set((state) => ({ bindingVersion: state.bindingVersion + 1 })),
-  setSelectedReviewDimension: (selectedReviewDimension) => set({ selectedReviewDimension }),
-  openBookOptimization: (preset) =>
-    set({
-      activeView: "reviewCenter",
-      selectedReviewDimension: "book-optimization",
-      pendingBookOptimizationPreset: preset ?? null,
-    }),
+  setSelectedReviewDimension: (selectedReviewDimension) =>
+    set((state) => ({
+      selectedReviewDimension,
+      pendingBookOptimizationPreset:
+        selectedReviewDimension === "book-optimization"
+          ? state.pendingBookOptimizationPreset
+          : null,
+    })),
+  openBookOptimization: (preset) => {
+    transitionActiveView(get, set, "reviewCenter", {
+      nextReturnContext: null,
+      extraPatch: {
+        selectedReviewDimension: "book-optimization",
+        pendingBookOptimizationPreset: preset ?? null,
+      },
+      onCancel: () => set({ pendingBookOptimizationPreset: null }),
+      allowSameViewPatch: true,
+    })
+  },
   consumePendingBookOptimizationPreset: () => set({ pendingBookOptimizationPreset: null }),
   setMcpConfig: (mcpConfig) => set({ mcpConfig }),
   setSelectedReviewFilePath: (selectedReviewFilePath) => set({ selectedReviewFilePath }),

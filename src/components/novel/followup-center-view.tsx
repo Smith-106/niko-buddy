@@ -4,7 +4,7 @@
  * 数据源（只读派生＋本地 store，零写账本）：
  *   - 返修任务：@/stores/review-store 的 useReviewStore（items / novelReviewEntries）。
  *     单条完成/忽略走 resolveItem / dismissItem / dismissNovelReviewEntry；
- *     一键完成跳过矛盾项。清空已解决通过 clearResolvedAll 原子清理已解决条目，保留未解决项；
+ *     一键完成走原子动作 resolveAllPending（跳过矛盾项）。清空已解决通过 clearResolvedAll 原子清理已解决条目，保留未解决项；
  *     回到正文：先查章并确认文件可读再切换视图，并校验项目路径与挂载/序号新鲜度，
  *     对得上原句才高亮，对不上只打开章并说明；
  *   - 阻塞队列：运行事件账本经 buildBlockingQueue 派生，门阻塞横幅经
@@ -14,7 +14,7 @@
  *   - 账本装载：props.ledger 显式注入优先，否则经 loadRunEventLedgerStore 只读加载，
  *     输入变化时重置失败/加载/提示状态并用取消标志＋项目路径守卫异步竞态。
  *
- * 纪律：仅经 @/lib/novel barrel 导入 novel 能力（T18 窄接口门禁），不 deep import @/lib/novel/*。
+ * 纪律：仅经 `@/lib/novel/<domain>` 领域窄入口导入 novel 能力（T18 窄接口门禁），不 deep import 内部文件。
  *
  * @license MIT © Niko Buddy
  */
@@ -26,20 +26,23 @@ import { findReviewRewriteAnchors } from "@/lib/review-rewrite-plan"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { ReportCallout, ReportPage, ReportSection } from "./report-page"
 import { FollowupVisualSummary } from "./governance-visual-widgets"
+import { findChapterFileByNumber } from "@/lib/novel/chapter"
+import { buildBlockingQueue, type BlockingQueueItem } from "@/lib/novel/director"
 import {
-  buildBlockingQueue,
-  buildCorrectionLoopStats,
   buildDashboardEvidenceSnapshot,
+  diffLatestGateRetries,
+  type GateRetryDiff,
+} from "@/lib/novel/governance"
+import type { EvidenceSnapshot } from "@/lib/novel/memory"
+import {
+  buildCorrectionLoopStats,
   createFsRunEventLedgerStoreDeps,
   createRunEventLedger,
-  diffLatestGateRetries,
-  findChapterFileByNumber,
   loadRunEventLedgerStore,
-} from "@/lib/novel"
-import type { BlockingQueueItem } from "@/lib/novel/director"
-import type { GateRetryDiff } from "@/lib/novel/governance"
-import type { EvidenceSnapshot } from "@/lib/novel/memory"
-import type { CorrectionLoopStats, RunEventLedger, RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
+  type CorrectionLoopStats,
+  type RunEventLedger,
+  type RunEventLedgerStoreDeps,
+} from "@/lib/novel/pipeline"
 import { useReviewStore, type NovelReviewEntry, type ReviewItem } from "@/stores/review-store"
 import { useWikiStore, type WikiState } from "@/stores/wiki-store"
 
@@ -876,6 +879,7 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
   const items = useReviewStore((s) => s.items)
   const novelReviewEntries = useReviewStore((s) => s.novelReviewEntries)
   const resolveItem = useReviewStore((s) => s.resolveItem)
+  const resolveAllPending = useReviewStore((s) => s.resolveAllPending)
   const dismissItem = useReviewStore((s) => s.dismissItem)
   const dismissNovelReviewEntry = useReviewStore((s) => s.dismissNovelReviewEntry)
   const clearResolvedAll = useReviewStore((s) => s.clearResolvedAll)
@@ -888,18 +892,25 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
   const { openNote, resetOpenState, openEntryInChapter } = useOpenChapterEntry(projectPath, t)
   const { loaded, loadedDeps, failed } = useFollowupLedger(projectPath, ledger, deps, resetOpenState)
 
-  const snapshot: EvidenceSnapshot | null = failed
-    ? buildDashboardEvidenceSnapshot(createRunEventLedger())
-    : loaded === null
-      ? null
-      : buildDashboardEvidenceSnapshot(loaded)
-  const queue: readonly BlockingQueueItem[] = loaded === null ? [] : buildBlockingQueue(loaded)
-  const { loopStats, retryDiffs } = deriveLedgerMetrics(loaded)
+  const snapshot = useMemo<EvidenceSnapshot | null>(
+    () =>
+      failed
+        ? buildDashboardEvidenceSnapshot(createRunEventLedger())
+        : loaded === null
+          ? null
+          : buildDashboardEvidenceSnapshot(loaded),
+    [failed, loaded],
+  )
+  const queue = useMemo<readonly BlockingQueueItem[]>(
+    () => (loaded === null ? [] : buildBlockingQueue(loaded)),
+    [loaded],
+  )
+  const { loopStats, retryDiffs } = useMemo(() => deriveLedgerMetrics(loaded), [loaded])
 
-  const pendingItems = items.filter((item) => !item.resolved)
-  const resolvedItems = items.filter((item) => item.resolved)
-  const pendingEntries = novelReviewEntries.filter((entry) => !entry.resolved)
-  const resolvedEntries = novelReviewEntries.filter((entry) => entry.resolved)
+  const pendingItems = useMemo(() => items.filter((item) => !item.resolved), [items])
+  const resolvedItems = useMemo(() => items.filter((item) => item.resolved), [items])
+  const pendingEntries = useMemo(() => novelReviewEntries.filter((entry) => !entry.resolved), [novelReviewEntries])
+  const resolvedEntries = useMemo(() => novelReviewEntries.filter((entry) => entry.resolved), [novelReviewEntries])
   const pendingCount = pendingItems.length + pendingEntries.length
   const resolvedCount = resolvedItems.length + resolvedEntries.length
 
@@ -908,17 +919,10 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
   const isEmpty = !hasReview && !hasBlocking
   const blockedGate = snapshot !== null && snapshot.blocked ? snapshot.blockingGate : null
 
-  // 批量操作：一键完成全部待处理（跳过矛盾项；章节审查条目走 dismissNovelReviewEntry）。
-  function handleResolveAllPending(): void {
-    const state = useReviewStore.getState()
-    for (const item of state.items) {
-      if (item.resolved || item.type === "contradiction") continue
-      state.resolveItem(item.id, item.options[0]?.action ?? "accept")
-    }
-    for (const entry of state.novelReviewEntries) {
-      if (!entry.resolved) state.dismissNovelReviewEntry(entry.id)
-    }
-  }
+  // 批量操作：通过原子动作一键完成全部待处理（跳过矛盾项；章节审查条目同步标为已解决）。
+  const handleResolveAllPending = useCallback(() => {
+    resolveAllPending()
+  }, [resolveAllPending])
 
   return (
     <ReportPage

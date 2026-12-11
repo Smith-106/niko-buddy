@@ -12,8 +12,7 @@
 import { useEffect, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowUpRight, Check, CircleAlert, Pencil, Plus, RotateCcw, Sparkles, Trash2, X } from "lucide-react"
-import { WORLD_LAYERS } from "@/lib/novel"
-import type { WorldBlueprint, WorldLayer } from "@/lib/novel/canon"
+import { WORLD_LAYERS, type WorldBlueprint, type WorldLayer } from "@/lib/novel/canon"
 import {
   isRequiredWorldLayer,
   validateCrossRefInput,
@@ -676,7 +675,7 @@ function WorldCrossRefRow({
             type="button"
             data-testid={`world-library-crossref-jump-from-${index}`}
             onClick={() => onJumpToLayer(crossRef.from)}
-            title={t("novel.worldLibrary.jumpToLayer", { layer: fromLabel, defaultValue: `跳转至 ${fromLabel}` })}
+            title={t("novel.worldLibrary.jumpToLayer", { layer: fromLabel })}
             className="inline-flex items-center gap-0.5 rounded-full border border-border/75 bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:border-primary/45 hover:text-primary"
           >
             <span>{fromLabel}</span>
@@ -686,7 +685,7 @@ function WorldCrossRefRow({
             type="button"
             data-testid={`world-library-crossref-jump-to-${index}`}
             onClick={() => onJumpToLayer(crossRef.to)}
-            title={t("novel.worldLibrary.jumpToLayer", { layer: toLabel, defaultValue: `跳转至 ${toLabel}` })}
+            title={t("novel.worldLibrary.jumpToLayer", { layer: toLabel })}
             className="inline-flex items-center gap-0.5 rounded-full border border-border/75 bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:border-primary/45 hover:text-primary"
           >
             <span>{toLabel}</span>

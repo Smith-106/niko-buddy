@@ -35,6 +35,7 @@ import {
   GraphInteractiveFilterPanel,
   countInteractiveFilters,
   deriveGraphFilterComposition,
+  selectVisibleRelationChips,
 } from "@/components/graph/graph-interactive-filter-panel"
 import {
   DiagnosticsVisualCockpit,
@@ -329,6 +330,117 @@ describe("Workstream B: 剧情图谱交互筛选面板", () => {
     fireEvent.click(screen.getByTestId("graph-filter-canvas-toggle"))
     expect(onOpen).toHaveBeenCalledTimes(1)
   })
+
+  it("REV2-054: 未标注节点类型以安全兜底标签进入筛选芯片；超过 12 条关系可交互展开/收起且已隐藏关系永不被截断", () => {
+    // 1. 未在 nodeTypeLabels 登记的自定义类型与空类型不应被 deriveGraphFilterComposition 丢弃
+    const compWithUnlabeled = deriveGraphFilterComposition({
+      typeCounts: { character: 3, artifact: 2, "": 1 },
+      nodeTypeLabels: { character: "人物", other: "其他" },
+      edges: sampleEdges,
+      unlabeledRelationLabel: "普通关联",
+      unlabeledNodeTypeLabel: "其他",
+    })
+    expect(compWithUnlabeled.nodeTypes.map((n) => n.type)).toEqual(["character", "artifact", ""])
+    expect(compWithUnlabeled.nodeTypes.find((n) => n.type === "artifact")?.label).toBe("artifact")
+    expect(compWithUnlabeled.nodeTypes.find((n) => n.type === "")?.label).toBe("其他")
+
+    // 2. 构造 15 种关系类型，验证折叠态交互展开按钮与激活隐藏关系优先浮出
+    const manyEdges: GraphEdge[] = Array.from({ length: 15 }, (_, idx) => ({
+      source: "c1",
+      target: "c2",
+      weight: 1,
+      relation: `REL_${String(idx + 1).padStart(2, "0")}`,
+    }))
+    // 让 REL_01..REL_12 频次高于 REL_13..REL_15，保证 REL_15 在自然排序下位于索引 14
+    for (let i = 0; i < 12; i += 1) {
+      manyEdges.push({
+        source: "c1",
+        target: "l1",
+        weight: 1,
+        relation: `REL_${String(i + 1).padStart(2, "0")}`,
+      })
+    }
+
+    const manyComp = deriveGraphFilterComposition({
+      typeCounts: { character: 2, location: 1 },
+      nodeTypeLabels: { character: "人物", location: "地点" },
+      edges: manyEdges,
+      unlabeledRelationLabel: "普通关联",
+    })
+    expect(manyComp.relations).toHaveLength(15)
+    const collapsedWithHiddenTail = selectVisibleRelationChips(
+      manyComp.relations,
+      new Set(["REL_15"]),
+      false,
+    )
+    expect(collapsedWithHiddenTail.visible).toHaveLength(12)
+    expect(collapsedWithHiddenTail.visible.some((r) => r.key === "REL_15")).toBe(true)
+    expect(collapsedWithHiddenTail.hiddenOverflowCount).toBe(3)
+
+    let currentFilters: GraphFilterState = {
+      ...DEFAULT_GRAPH_FILTERS,
+      hiddenTypes: new Set(),
+      hiddenNodeIds: new Set(),
+    }
+    const setFilters = vi.fn((updater: GraphFilterState | ((prev: GraphFilterState) => GraphFilterState)) => {
+      currentFilters = typeof updater === "function" ? updater(currentFilters) : updater
+    })
+
+    const renderPanel = () => (
+      <GraphInteractiveFilterPanel
+        searchVisible
+        graphMode="overview"
+        modeControlsStructural={false}
+        modeControlsIsolated={false}
+        filters={currentFilters}
+        effectiveFilters={currentFilters}
+        layoutPreset={DEFAULT_LAYOUT_PRESET}
+        nodeTypeLabels={{ character: "人物", location: "地点", other: "其他" }}
+        typeCounts={{ character: 2, location: 1, artifact: 1 }}
+        nodes={sampleNodes}
+        edges={manyEdges}
+        displayNodeCount={3}
+        displayEdgeCount={manyEdges.length}
+        totalEdgeCount={manyEdges.length}
+        omittedEdgeCount={0}
+        onResetFilters={vi.fn()}
+        onChangeFilters={setFilters}
+        onChangeLayoutPreset={vi.fn()}
+        onClose={vi.fn()}
+      />
+    )
+
+    const { rerender } = render(renderPanel())
+
+    // 未标注类型 artifact 出现在节点类型筛选区
+    expect(screen.getByTestId("graph-solo-type-artifact")).toBeInTheDocument()
+
+    // 初始折叠：显示 12 个关系芯片，REL_15 尚未显示，存在可交互展开按钮
+    expect(screen.queryByTestId("graph-relation-chip-REL_15")).toBeNull()
+    const expandBtn = screen.getByTestId("graph-relation-toggle-expand")
+    expect(expandBtn.tagName).toBe("BUTTON")
+    expect(expandBtn).toHaveAttribute("aria-expanded", "false")
+
+    // 点击展开 -> 全部 15 条可见
+    fireEvent.click(expandBtn)
+    expect(expandBtn).toHaveAttribute("aria-expanded", "true")
+    const rel15Chip = screen.getByTestId("graph-relation-chip-REL_15")
+    expect(rel15Chip).toBeInTheDocument()
+
+    // 隐藏第 15 条关系后收起列表：REL_15 仍须留在折叠前 12 切片中，用户可再次点回恢复
+    fireEvent.click(rel15Chip)
+    expect(currentFilters.hiddenRelations?.has("REL_15")).toBe(true)
+    rerender(renderPanel())
+
+    fireEvent.click(screen.getByTestId("graph-relation-toggle-expand"))
+    expect(screen.getByTestId("graph-relation-toggle-expand")).toHaveAttribute("aria-expanded", "false")
+    const surfacedChip = screen.getByTestId("graph-relation-chip-REL_15")
+    expect(surfacedChip).toHaveAttribute("aria-pressed", "false")
+
+    // 在折叠态直接点击 REL_15 取消隐藏
+    fireEvent.click(surfacedChip)
+    expect(currentFilters.hiddenRelations).toBeUndefined()
+  })
 })
 
 describe("Workstream C: 诊断与预算归因成本漏斗图", () => {
@@ -429,5 +541,59 @@ describe("Workstream C: 诊断与预算归因成本漏斗图", () => {
     expect(derived.byKind).toHaveLength(1)
     expect(derived.byKind[0].key).toBe("retrieval")
     expect(derived.byKind[0].sharePct).toBe(100)
+  })
+
+  it("REV2-030: DiagnosticsVisualCockpit 维度切换具备 WAI-ARIA tablist/tabpanel 配对与键盘导航", () => {
+    const report = makeSampleHealthReport()
+    const ledger: RunEventLedger = {
+      schemaVersion: "run-event-ledger/1.0",
+      events: [
+        makeEvent({
+          seq: 0,
+          kind: "generate",
+          actor: "writer",
+          modelId: "claude-sonnet-4",
+          budgetCost: { tokens: 1200, calls: 1, wallclockMs: 400 },
+        }),
+      ],
+    }
+
+    render(<DiagnosticsVisualCockpit report={report} ledger={ledger} />)
+
+    const tablist = screen.getByRole("tablist")
+    expect(tablist.getAttribute("aria-label")).toBeTruthy()
+    expect(tablist).toHaveAttribute("aria-orientation", "horizontal")
+
+    const kindTab = screen.getByTestId("diagnostics-attribution-tab-kind")
+    const actorTab = screen.getByTestId("diagnostics-attribution-tab-actor")
+    const modelTab = screen.getByTestId("diagnostics-attribution-tab-model")
+    const panel = screen.getByRole("tabpanel")
+
+    expect(kindTab).toHaveAttribute("aria-selected", "true")
+    expect(kindTab).toHaveAttribute("tabindex", "0")
+    expect(kindTab).toHaveAttribute("aria-controls", panel.id)
+    expect(panel).toHaveAttribute("aria-labelledby", kindTab.id)
+    expect(actorTab).toHaveAttribute("tabindex", "-1")
+    expect(actorTab).not.toHaveAttribute("aria-controls")
+
+    fireEvent.keyDown(kindTab, { key: "ArrowRight" })
+    expect(document.activeElement).toBe(actorTab)
+    expect(actorTab).toHaveAttribute("aria-selected", "true")
+    const actorPanel = screen.getByRole("tabpanel")
+    expect(actorTab).toHaveAttribute("aria-controls", actorPanel.id)
+    expect(actorPanel).toHaveAttribute("aria-labelledby", actorTab.id)
+
+    fireEvent.keyDown(actorTab, { key: "End" })
+    expect(document.activeElement).toBe(modelTab)
+    expect(modelTab).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByText("claude-sonnet-4")).toBeInTheDocument()
+
+    fireEvent.keyDown(modelTab, { key: "Home" })
+    expect(document.activeElement).toBe(kindTab)
+    expect(kindTab).toHaveAttribute("aria-selected", "true")
+
+    fireEvent.keyDown(kindTab, { key: "ArrowLeft" })
+    expect(document.activeElement).toBe(modelTab)
+    expect(modelTab).toHaveAttribute("aria-selected", "true")
   })
 })

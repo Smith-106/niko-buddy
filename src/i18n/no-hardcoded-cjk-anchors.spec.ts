@@ -101,9 +101,23 @@ const ANCHOR_FILES = [
   "src/components/gate/ConfirmGateDialog.tsx",
   "src/components/review/review-center-view.tsx",
   "src/components/novel/followup-center-view.tsx",
+  "src/components/layout/review-center-sidebar-panel.tsx",
+  "src/components/novel/world-library-view.tsx",
+  "src/components/novel/world-library-widgets.tsx",
+  "src/components/novel/context-pack-replay-panel.tsx",
+  "src/components/review/finding-compare-dialog.tsx",
+  "src/components/novel/foreshadowing-studio-view.tsx",
+  "src/components/novel/foreshadowing-timeline-chain.tsx",
+  "src/components/novel/foreshadowing-plot-tree.tsx",
+  "src/components/novel/foreshadowing-visual-model.ts",
+  "src/components/novel/book-optimization-panel.tsx",
+  "src/components/novel/book-optimization-draft-list.tsx",
+  "src/components/novel/book-optimization-policy-card.tsx",
+  "src/components/ui/prose-diff-viewer.tsx",
+  "src/components/ui/prose-diff-stats.tsx",
 ] as const
 
-const MAX_CJK_COMPONENT_FILES = 144
+const MAX_CJK_COMPONENT_FILES = 141
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/
 const CJK_UNICODE_ESCAPE_RE = /\\u(?:4[eEfF][0-9a-fA-F]{2}|[5-8][0-9a-fA-F]{3}|9[0-9a-fA-F]{3})/
@@ -526,6 +540,8 @@ const WAVE31_I18N_KEYS = [
   "novel.webhook.dispatchOk",
   "novel.webhook.dispatchFailed",
   "novel.webhook.pingFailedWithError",
+  "novel.storyboardStudio.sidebarTab",
+  "novel.worldLibrary.jumpToLayer",
 ] as const
 
 function assertKeysSynchronized(keys: readonly string[]) {

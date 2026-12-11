@@ -79,9 +79,10 @@ vi.mock("@/stores/wiki-store", () => ({
 }))
 
 import { WorkbenchView } from "./workbench-view"
-import { loadWorkbenchRhythmData, resetWorkbenchRhythmCache } from "./workbench-rhythm-panel"
+import { deriveWorkbenchRhythmData, loadWorkbenchRhythmData, resetWorkbenchRhythmCache } from "./workbench-rhythm-panel"
 import { loadWorkbenchStatusProjection } from "./workbench-status-projection"
 import { loadWorkbenchCreationProgress } from "./workbench-creation-stepper"
+import { logger } from "@/lib/utils"
 
 setupDomGlobals()
 
@@ -221,5 +222,66 @@ describe("REV-039：工作台重复加载去重、节奏缓存、并发封顶与
     const progress = await loadWorkbenchCreationProgress("/books/standalone")
     expect(progress.loaded).toBe(true)
     expect(progress.chapterCount).toBe(1)
+  })
+
+  it("REV2-031：preloaded Promise 失败时捕获并记录 logger.warn，不向调用方抛出未捕获异常", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    try {
+      const progress = await loadWorkbenchCreationProgress("/books/preloaded-fail", {
+        status: Promise.reject(new Error("stepper preloaded status err")),
+        chapterEntries: Promise.reject(new Error("stepper preloaded chapters err")),
+      })
+      expect(progress.loaded).toBe(true)
+      expect(progress.chapterCount).toBe(0)
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[workbench-stepper]",
+        "preloaded status failed",
+        { error: "stepper preloaded status err" },
+      )
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[workbench-stepper]",
+        "preloaded chapterEntries failed",
+        { error: "stepper preloaded chapters err" },
+      )
+
+      const rhythm = await loadWorkbenchRhythmData("/books/preloaded-fail", {
+        status: Promise.reject(new Error("rhythm preloaded status err")),
+        chapterEntries: Promise.reject(new Error("rhythm preloaded chapters err")),
+      })
+      expect(rhythm?.totalChapters).toBe(0)
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[workbench-rhythm] preloaded status failed",
+        "rhythm preloaded status err",
+      )
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[workbench-rhythm] preloaded chapterEntries failed",
+        "rhythm preloaded chapters err",
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it("REV2-031：deriveWorkbenchRhythmData 复用统一中文序数解析与 perChapter 门控分类", () => {
+    const data = deriveWorkbenchRhythmData({
+      chapters: [
+        { filePath: "/books/demo/wiki/chapters/index.md", fileName: "index.md", content: "# 目录" },
+        { filePath: "/books/demo/wiki/chapters/第十二章.md", fileName: "第十二章.md", content: "# 第十二章 破局\n正文内容。" },
+      ],
+      status: {
+        book_optimization: {
+          phase: "paused",
+          queue: [12],
+          perChapter: {
+            12: { status: "ready", after: { overallPassed: true, sixDimMedian: 8.6 } },
+          },
+        },
+      } as unknown as NovelSessionStatus,
+      ledgerEvents: [],
+    })
+    expect(data.totalChapters).toBe(1)
+    expect(data.chapters[0]?.chapterNumber).toBe(12)
+    expect(data.chapters[0]?.gateState).toBe("draft")
+    expect(data.chapters[0]?.score).toBe(8.6)
   })
 })

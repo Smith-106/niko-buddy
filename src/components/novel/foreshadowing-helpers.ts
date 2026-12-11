@@ -570,6 +570,58 @@ export function updateForeshadowingInItems(
   }
 }
 
+/** 纯函数：在指定章节为活跃伏笔记录推进节点（校验 ID/存在性/活跃态，自动去重排序并钳制章号上限）。 */
+export function advanceForeshadowingInItems(
+  items: readonly Foreshadowing[],
+  id: string,
+  chapter?: number,
+): ForeshadowingActionResult<{ items: Foreshadowing[]; updated: Foreshadowing }> {
+  const trimmedId = typeof id === "string" ? id.trim() : ""
+  if (!trimmedId) {
+    return { ok: false, code: "invalidId" }
+  }
+  const list = safeArray(items)
+  const index = list.findIndex((entry) => entry.id === trimmedId)
+  if (index < 0) {
+    return { ok: false, code: "notFound" }
+  }
+  const target = list[index]
+  if (target.status === "resolved" || target.status === "abandoned") {
+    return { ok: false, code: "invalidTransition" }
+  }
+  const watermark = Math.min(Math.max(1, getForeshadowingWatermark(list)), FORESHADOWING_MAX_CHAPTER)
+  const clampedPlanted =
+    typeof target.plantedChapter === "number" &&
+    Number.isFinite(target.plantedChapter) &&
+    target.plantedChapter >= 1
+      ? Math.min(Math.floor(target.plantedChapter), FORESHADOWING_MAX_CHAPTER)
+      : 1
+  const rawChapter =
+    typeof chapter === "number" && Number.isFinite(chapter) && chapter >= 1
+      ? Math.min(Math.floor(chapter), FORESHADOWING_MAX_CHAPTER)
+      : watermark
+  const nextChapter = Math.max(clampedPlanted, rawChapter)
+  const existingAdvanced = safeArray(target.advancedChapters)
+    .filter((ch) => typeof ch === "number" && Number.isFinite(ch) && ch >= 1)
+    .map((ch) => Math.min(Math.floor(ch), FORESHADOWING_MAX_CHAPTER))
+  const nextAdvanced = Array.from(new Set([...existingAdvanced, nextChapter])).sort((a, b) => a - b)
+
+  const updated: Foreshadowing = {
+    ...target,
+    status: target.status === "planted" ? "advanced" : target.status,
+    advancedChapters: nextAdvanced,
+  }
+  const next = [...list]
+  next[index] = updated
+  return {
+    ok: true,
+    value: {
+      items: next,
+      updated,
+    },
+  }
+}
+
 /** 纯函数：将指定 ID 伏笔快速标记为已回收（自动对齐当前库章节水位）。 */
 export function resolveForeshadowingInItems(
   items: readonly Foreshadowing[],
