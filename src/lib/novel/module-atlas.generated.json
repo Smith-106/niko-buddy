@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 7236,
-  "loc": 446224
+  "loc": 446221
  },
  "modules": [
   {
@@ -3322,7 +3322,7 @@
   {
    "p": "src/components/layout/workbench-rhythm-echarts.tsx",
    "s": 16,
-   "l": 166,
+   "l": 167,
    "r": true,
    "o": false,
    "x": false,
@@ -19179,7 +19179,7 @@
   {
    "p": "src/lib/novel/main-control-trace.ts",
    "s": 18,
-   "l": 464,
+   "l": 466,
    "r": true,
    "o": false,
    "x": false,
@@ -23040,7 +23040,7 @@
   {
    "p": "src/lib/project-identity.ts",
    "s": 18,
-   "l": 249,
+   "l": 243,
    "r": true,
    "o": false,
    "x": false,
