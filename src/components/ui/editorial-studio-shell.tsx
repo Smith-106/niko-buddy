@@ -35,6 +35,14 @@ export function EditorialStudioShell({
   className,
   testId,
 }: EditorialStudioShellProps) {
+  const gridColsClass = leftRail && rightRail
+    ? "grid-cols-1 @[48rem]/studio:grid-cols-[12rem_minmax(0,1fr)] @[64rem]/studio:grid-cols-[13rem_minmax(0,1fr)_18rem] @[88rem]/studio:grid-cols-[14rem_minmax(0,1fr)_20rem] @[112rem]/studio:grid-cols-[15rem_minmax(0,1fr)_22rem]"
+    : leftRail
+      ? "grid-cols-1 @[48rem]/studio:grid-cols-[12rem_minmax(0,1fr)] @[64rem]/studio:grid-cols-[13rem_minmax(0,1fr)] @[88rem]/studio:grid-cols-[14rem_minmax(0,1fr)] @[112rem]/studio:grid-cols-[15rem_minmax(0,1fr)]"
+      : rightRail
+        ? "grid-cols-1 @[64rem]/studio:grid-cols-[minmax(0,1fr)_18rem] @[88rem]/studio:grid-cols-[minmax(0,1fr)_20rem] @[112rem]/studio:grid-cols-[minmax(0,1fr)_22rem]"
+        : "grid-cols-1"
+
   return (
     <div
       data-testid={testId}
@@ -49,17 +57,27 @@ export function EditorialStudioShell({
         </header>
       ) : null}
       <div className="@container/studio min-h-0 flex-1 overflow-y-auto subtle-scroll">
-        <div className="flex min-h-full w-full flex-col gap-5 p-4 sm:p-5 @[48rem]/studio:flex-row @[48rem]/studio:items-stretch @[72rem]/studio:gap-6 @[72rem]/studio:px-6 @[100rem]/studio:gap-7 @[100rem]/studio:px-8">
+        <div
+          className={cn(
+            "grid min-h-full w-full items-start gap-5 p-4 sm:p-5 @[72rem]/studio:gap-6 @[72rem]/studio:px-6 @[100rem]/studio:gap-7 @[100rem]/studio:px-8",
+            gridColsClass,
+          )}
+        >
           {leftRail ? (
-            <aside className="flex w-full shrink-0 flex-col @[48rem]/studio:w-48 @[64rem]/studio:w-52 @[88rem]/studio:w-56 @[112rem]/studio:w-60">
+            <aside className="flex w-full min-w-0 flex-col @[48rem]/studio:self-stretch">
               {leftRail}
             </aside>
           ) : null}
-          <div role="region" aria-label={mainAriaLabel} className="@container/main min-w-0 flex-1">
+          <div role="region" aria-label={mainAriaLabel} className="@container/main min-w-0">
             {main}
           </div>
           {rightRail ? (
-            <aside className="flex w-full shrink-0 flex-col gap-4 @[48rem]/studio:sticky @[48rem]/studio:top-0 @[48rem]/studio:self-start @[48rem]/studio:w-64 @[64rem]/studio:w-72 @[88rem]/studio:w-80 @[112rem]/studio:w-[22rem]">
+            <aside
+              className={cn(
+                "flex w-full min-w-0 flex-col gap-4 @[64rem]/studio:sticky @[64rem]/studio:top-4 @[64rem]/studio:self-start",
+                leftRail ? "@[48rem]/studio:col-span-full @[64rem]/studio:col-span-1" : "",
+              )}
+            >
               {rightRail}
             </aside>
           ) : null}
@@ -125,7 +143,7 @@ export function EditorialCategoryNav({
     >
       <div className="flex flex-col gap-1 @[48rem]/studio:sticky @[48rem]/studio:top-4">
         <div className="px-2.5 py-1.5 text-xs text-muted-foreground">{title}</div>
-        <div className="flex flex-row gap-1 overflow-x-auto pb-0.5 @[48rem]/studio:flex-col @[48rem]/studio:overflow-visible @[48rem]/studio:pb-0">
+        <div className="scroll-fade-x flex flex-row gap-1 overflow-x-auto pb-0.5 pr-6 @[48rem]/studio:mask-fade-none @[48rem]/studio:flex-col @[48rem]/studio:overflow-visible @[48rem]/studio:pb-0 @[48rem]/studio:pr-0">
           {items.map((item, idx) => {
             const isActive = item.id === activeId
             return (
@@ -145,7 +163,16 @@ export function EditorialCategoryNav({
                     : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
                 )}
               >
-                <span className="truncate">{item.label}</span>
+                <span className="flex min-w-0 items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "h-1.5 w-1.5 shrink-0 rounded-full transition-opacity",
+                      isActive ? "bg-primary opacity-100" : "opacity-0",
+                    )}
+                  />
+                  <span className="truncate">{item.label}</span>
+                </span>
                 {item.count !== undefined ? (
                   <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                     {item.count}

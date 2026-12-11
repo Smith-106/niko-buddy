@@ -29,13 +29,16 @@ import {
   loadBookRulesReadOnly,
   loadCharacterStates,
   loadResourceLedger,
+  loadWorldBlueprintReadOnly,
   reconcileResourceLedgerAcrossChapters,
   saveCharacterStates,
   saveResourceLedger,
 } from "@/lib/novel"
-import type { CharacterStateStore, CultivationMilestone } from "@/lib/novel/character"
+import type { WorldPowerSystemSpec } from "@/lib/novel/canon"
+import type { CharacterState, CharacterStateStore, CultivationMilestone } from "@/lib/novel/character"
 import type {
   ChapterResourceDraftInput,
+  ResourceEntry,
   ResourceLedgerReconcileResult,
   ResourceLedgerStore,
 } from "@/lib/novel/memory"
@@ -46,6 +49,8 @@ import {
   computeStateLedgerKpis,
   filterCharacterLedgerRows,
   filterResourceEntries,
+  normalizeCharacterStateStore,
+  normalizeResourceLedgerStore,
   recordResourceEventInStore,
   upsertCharacterInStore,
   type CharacterEditPayload,
@@ -65,6 +70,7 @@ export interface StateLedgerViewProps {
   readonly resourceSaver?: (projectPath: string, store: ResourceLedgerStore) => Promise<void>
   readonly chapterScanner?: (projectPath: string) => Promise<ChapterResourceDraftInput[]>
   readonly genreLockLoader?: (projectPath: string) => Promise<string | undefined>
+  readonly powerSystemsLoader?: (projectPath: string) => Promise<readonly WorldPowerSystemSpec[]>
 }
 
 async function scanProjectChaptersForReconcile(projectPath: string): Promise<ChapterResourceDraftInput[]> {
@@ -98,31 +104,31 @@ function StateLedgerKpiStrip({
   return (
     <div
       data-testid="state-ledger-kpis"
-      className={`grid grid-cols-2 gap-2.5 ${showCultivation ? "sm:grid-cols-5" : "sm:grid-cols-4"}`}
+      className={`grid grid-cols-2 gap-2.5 ${showCultivation ? "@lg/main:grid-cols-5" : "@md/main:grid-cols-4"}`}
     >
       <div className="editorial-paper-sheet px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">{t("visualStudio.stateLedger.kpiCharacters")}</span>
+        <span className="text-xs text-muted-foreground">{t("visualStudio.stateLedger.kpiCharacters")}</span>
         <p className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
           {kpis.aliveCharacters}
           <span className="ml-1 text-xs font-normal text-muted-foreground">/{kpis.totalCharacters}</span>
         </p>
       </div>
       <div className="editorial-paper-sheet px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">{t("visualStudio.stateLedger.kpiItems")}</span>
+        <span className="text-xs text-muted-foreground">{t("visualStudio.stateLedger.kpiItems")}</span>
         <p className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">{kpis.totalItems}</p>
       </div>
       <div className="editorial-paper-sheet px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">{t("visualStudio.stateLedger.kpiTransfers")}</span>
+        <span className="text-xs text-muted-foreground">{t("visualStudio.stateLedger.kpiTransfers")}</span>
         <p className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">{kpis.totalTransfers}</p>
       </div>
       {showCultivation && (
         <div className="editorial-paper-sheet px-3 py-2.5">
-          <span className="text-[11px] text-muted-foreground">{t("visualStudio.stateLedger.kpiCultivators")}</span>
+          <span className="text-xs text-muted-foreground">{t("visualStudio.stateLedger.kpiCultivators")}</span>
           <p className="mt-0.5 text-lg font-semibold tabular-nums text-primary">{kpis.trackedCultivators}</p>
         </div>
       )}
       <div className="editorial-paper-sheet px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">{t("visualStudio.stateLedger.kpiDiscrepancies")}</span>
+        <span className="text-xs text-muted-foreground">{t("visualStudio.stateLedger.kpiDiscrepancies")}</span>
         <p
           className={`mt-0.5 text-lg font-semibold tabular-nums ${
             kpis.discrepancyCount > 0 ? "text-warning-foreground" : "text-success-foreground"
@@ -171,9 +177,9 @@ function StateLedgerToolbar({
               key={tab.id}
               {...tabsController.getTabProps(tab.id)}
               data-testid={`state-ledger-tab-${tab.id}`}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              className={`editorial-press inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 selected
-                  ? "bg-primary font-medium text-primary-foreground"
+                  ? "bg-primary font-semibold text-primary-foreground"
                   : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
               }`}
             >
@@ -185,10 +191,11 @@ function StateLedgerToolbar({
       </div>
 
       <label className="relative flex min-w-[12rem] flex-1 items-center sm:max-w-xs">
-        <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground" />
+        <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground" />
         <input
           type="search"
           data-testid="state-ledger-search"
+          aria-label={t("visualStudio.stateLedger.searchPlaceholder")}
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
           placeholder={t("visualStudio.stateLedger.searchPlaceholder")}
@@ -220,7 +227,7 @@ function StateLedgerLoadErrorState({
         type="button"
         data-testid="state-ledger-retry-load"
         onClick={onRetry}
-        className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+        className="editorial-press inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-semibold text-foreground hover:bg-accent"
       >
         <RefreshCw className="h-3.5 w-3.5" />
         <span>{t("visualStudio.stateLedger.retryLoad")}</span>
@@ -235,11 +242,13 @@ function useStateLedgerLoader(
   characterLoader: (projectPath: string) => Promise<CharacterStateStore>,
   resourceLoader: (projectPath: string) => Promise<ResourceLedgerStore>,
   genreLockLoader: ((projectPath: string) => Promise<string | undefined>) | undefined,
+  powerSystemsLoader: ((projectPath: string) => Promise<readonly WorldPowerSystemSpec[]>) | undefined,
   onResetProjectUi: () => void,
 ) {
   const [charStore, setCharStore] = useState<CharacterStateStore>(createEmptyCharacterStateStore)
   const [resourceStore, setResourceStore] = useState<ResourceLedgerStore>(createEmptyResourceLedgerStore)
   const [genreLockPrimary, setGenreLockPrimary] = useState<string>("")
+  const [powerSystems, setPowerSystems] = useState<readonly WorldPowerSystemSpec[]>([])
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reconcilePreview, setReconcilePreview] = useState<ResourceLedgerReconcileResult | null>(null)
@@ -269,6 +278,7 @@ function useStateLedgerLoader(
     setCharStore(createEmptyCharacterStateStore())
     setResourceStore(createEmptyResourceLedgerStore())
     setGenreLockPrimary("")
+    setPowerSystems([])
     setReconcilePreview(null)
     setCultivationOverride(null)
     setHolderFilter(null)
@@ -304,13 +314,27 @@ function useStateLedgerLoader(
             })
         : Promise.resolve(undefined)
 
-    Promise.all([characterLoader(projectPath), resourceLoader(projectPath), loadGenreLock])
-      .then(([chars, resources, lockPrimary]) => {
+    const loadPowerSystems = powerSystemsLoader
+      ? powerSystemsLoader(projectPath)
+      : isTauri()
+        ? loadWorldBlueprintReadOnly(projectPath)
+            .then((res) => res.blueprint?.powerSystems ?? [])
+            .catch((err) => {
+              logger.warn("StateLedgerView", "loadWorldBlueprintReadOnly powerSystems fallback empty", {
+                error: toErrorMessage(err),
+              })
+              return []
+            })
+        : Promise.resolve([])
+
+    Promise.all([characterLoader(projectPath), resourceLoader(projectPath), loadGenreLock, loadPowerSystems])
+      .then(([chars, resources, lockPrimary, loadedSystems]) => {
         if (cancelled || !mountedRef.current || contextEpochRef.current !== startEpoch) return
         loadedPathRef.current = projectPath
-        setCharStore(chars)
-        setResourceStore(resources)
-        setGenreLockPrimary(lockPrimary ?? "")
+        setCharStore(normalizeCharacterStateStore(chars))
+        setResourceStore(normalizeResourceLedgerStore(resources))
+        setGenreLockPrimary(typeof lockPrimary === "string" ? lockPrimary : "")
+        setPowerSystems(Array.isArray(loadedSystems) ? loadedSystems : [])
         setLoadError(null)
       })
       .catch((err) => {
@@ -320,6 +344,7 @@ function useStateLedgerLoader(
         loadedPathRef.current = null
         setCharStore(createEmptyCharacterStateStore())
         setResourceStore(createEmptyResourceLedgerStore())
+        setPowerSystems([])
         setLoadError(msg)
       })
       .finally(() => {
@@ -331,11 +356,12 @@ function useStateLedgerLoader(
     return () => {
       cancelled = true
     }
-  }, [projectPath, dataVersion, reloadNonce, characterLoader, resourceLoader, genreLockLoader])
+  }, [projectPath, dataVersion, reloadNonce, characterLoader, resourceLoader, genreLockLoader, powerSystemsLoader])
 
   const retryLoad = useCallback(() => {
     loadedPathRef.current = null
     setLoadError(null)
+    setLoading(true)
     setReloadNonce((n) => n + 1)
   }, [])
 
@@ -345,6 +371,7 @@ function useStateLedgerLoader(
     resourceStore,
     setResourceStore,
     genreLockPrimary,
+    powerSystems,
     loading,
     loadError,
     retryLoad,
@@ -387,8 +414,10 @@ function useStateLedgerMutations(params: StateLedgerMutationParams) {
   } = params
   const [saving, setSaving] = useState(false)
   const [reconciling, setReconciling] = useState(false)
+  const busyRef = useRef(false)
 
   useEffect(() => {
+    busyRef.current = false
     setSaving(false)
     setReconciling(false)
   }, [projectPath])
@@ -399,11 +428,12 @@ function useStateLedgerMutations(params: StateLedgerMutationParams) {
       logLabel: string,
       task: (targetPath: string, isActive: () => boolean) => Promise<void>,
     ): Promise<boolean> => {
-      if (!projectPath || loadError) return false
+      if (!projectPath || loadError || busyRef.current) return false
       const startEpoch = contextEpochRef.current
       const targetPath = projectPath
       const isActive = () =>
         mountedRef.current && contextEpochRef.current === startEpoch && activeProjectPathRef.current === targetPath
+      busyRef.current = true
       setSaveError(null)
       setBusy(true)
       try {
@@ -414,6 +444,9 @@ function useStateLedgerMutations(params: StateLedgerMutationParams) {
         if (isActive()) setSaveError(toErrorMessage(err))
         return false
       } finally {
+        if (contextEpochRef.current === startEpoch) {
+          busyRef.current = false
+        }
         if (isActive()) setBusy(false)
       }
     },
@@ -519,9 +552,9 @@ function StateLedgerHeader({
           data-testid="toggle-cultivation-track"
           aria-pressed={showCultivation}
           onClick={onToggleCultivation}
-          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+          className={`editorial-press inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors ${
             showCultivation
-              ? "border-primary/45 bg-primary/10 text-primary"
+              ? "border-primary/45 bg-primary/10 font-semibold text-primary"
               : "border-border bg-card text-muted-foreground hover:text-foreground"
           }`}
         >
@@ -548,6 +581,116 @@ function StateLedgerNoProject() {
   )
 }
 
+function StateLedgerLoadingSkeleton() {
+  const { t } = useTranslation()
+  return (
+    <div role="status" className="flex flex-col gap-3 py-2">
+      <span className="sr-only">{t("common.loading")}</span>
+      <div className="grid grid-cols-2 gap-2.5 @md/main:grid-cols-4">
+        {[0, 1, 2, 3].map((slot) => (
+          <div key={`sk-kpi-${slot}`} className="editorial-paper-sheet flex flex-col gap-2 p-3">
+            <div className="skeleton-bar h-3 w-20" />
+            <div className="skeleton-bar h-5 w-12" />
+          </div>
+        ))}
+      </div>
+      <div className="editorial-paper-sheet flex flex-col gap-2.5 p-4">
+        <div className="skeleton-bar h-4 w-40" />
+        <div className="skeleton-bar h-16 w-full" />
+      </div>
+    </div>
+  )
+}
+
+function StateLedgerTabContent({
+  activeTab,
+  projectPath,
+  filteredRows,
+  existingNames,
+  vitalFilter,
+  onVitalFilterChange,
+  filteredResources,
+  holderFilter,
+  availableHolders,
+  onHolderFilterChange,
+  reconcilePreview,
+  onDismissReconcile,
+  cultivationCharacters,
+  realmBuckets,
+  powerSystems,
+  saveError,
+  mutations,
+  onJumpChapter,
+  onInspectHolderItems,
+}: {
+  readonly activeTab: StateLedgerTab
+  readonly projectPath: string
+  readonly filteredRows: ReturnType<typeof buildCharacterLedgerRows>
+  readonly existingNames: readonly string[]
+  readonly vitalFilter: CharacterVitalFilter
+  readonly onVitalFilterChange: (next: CharacterVitalFilter) => void
+  readonly filteredResources: readonly ResourceEntry[]
+  readonly holderFilter: string | null
+  readonly availableHolders: readonly string[]
+  readonly onHolderFilterChange: (holder: string | null) => void
+  readonly reconcilePreview: ResourceLedgerReconcileResult | null
+  readonly onDismissReconcile: () => void
+  readonly cultivationCharacters: readonly CharacterState[]
+  readonly realmBuckets: ReturnType<typeof buildRealmDistribution>
+  readonly powerSystems: readonly WorldPowerSystemSpec[]
+  readonly saveError: string | null
+  readonly mutations: ReturnType<typeof useStateLedgerMutations>
+  readonly onJumpChapter: (chapter: number) => void
+  readonly onInspectHolderItems: (holder: string) => void
+}) {
+  if (activeTab === "characters") {
+    return (
+      <StateLedgerCharacterPane
+        key={`chars:${projectPath}`}
+        rows={filteredRows}
+        existingNames={existingNames}
+        vitalFilter={vitalFilter}
+        onVitalFilterChange={onVitalFilterChange}
+        saving={mutations.saving}
+        onSaveCharacter={mutations.handleSaveCharacter}
+        onJumpChapter={onJumpChapter}
+        onInspectHolderItems={onInspectHolderItems}
+      />
+    )
+  }
+  if (activeTab === "resources") {
+    return (
+      <StateLedgerResourcePane
+        key={`res:${projectPath}`}
+        entries={filteredResources}
+        holderFilter={holderFilter}
+        availableHolders={availableHolders}
+        onHolderFilterChange={onHolderFilterChange}
+        saving={mutations.saving}
+        reconciling={mutations.reconciling}
+        reconcilePreview={reconcilePreview}
+        onRecordEvent={mutations.handleRecordResource}
+        onRunReconcile={mutations.handleRunReconcile}
+        onApplyReconcile={mutations.handleApplyReconcile}
+        onDismissReconcile={onDismissReconcile}
+        onJumpChapter={onJumpChapter}
+      />
+    )
+  }
+  return (
+    <StateLedgerCultivationPane
+      key={`cult:${projectPath}`}
+      characters={cultivationCharacters}
+      realmBuckets={realmBuckets}
+      powerSystems={powerSystems}
+      saving={mutations.saving}
+      saveError={saveError}
+      onRecordBreakthrough={mutations.handleRecordBreakthrough}
+      onJumpChapter={onJumpChapter}
+    />
+  )
+}
+
 export function StateLedgerView({
   characterLoader = loadCharacterStates,
   characterSaver = saveCharacterStates,
@@ -555,6 +698,7 @@ export function StateLedgerView({
   resourceSaver = saveResourceLedger,
   chapterScanner = scanProjectChaptersForReconcile,
   genreLockLoader,
+  powerSystemsLoader,
 }: StateLedgerViewProps = {}) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -580,15 +724,16 @@ export function StateLedgerView({
   }, [])
 
   const loaderState = useStateLedgerLoader(
-    projectPath, dataVersion, characterLoader, resourceLoader, genreLockLoader, handleResetProjectUi,
+    projectPath, dataVersion, characterLoader, resourceLoader, genreLockLoader, powerSystemsLoader, handleResetProjectUi,
   )
   const {
-    charStore, resourceStore, genreLockPrimary, loading, loadError, retryLoad,
+    charStore, resourceStore, genreLockPrimary, powerSystems, loading, loadError, retryLoad,
     reconcilePreview, setReconcilePreview, cultivationOverride, setCultivationOverride,
     holderFilter, setHolderFilter, mountedRef, activeProjectPathRef, contextEpochRef,
   } = loaderState
 
-  const showCultivation = cultivationOverride ?? isCultivationGenre(novelGenre, charStore.characters, genreLockPrimary)
+  const showCultivation =
+    cultivationOverride ?? (powerSystems.length > 0 || isCultivationGenre(novelGenre, charStore.characters, genreLockPrimary))
   useEffect(() => {
     if (!showCultivation && activeTab === "cultivation") setActiveTab("characters")
   }, [showCultivation, activeTab])
@@ -643,7 +788,7 @@ export function StateLedgerView({
         <div role="alert" data-testid="state-ledger-save-error" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{saveError}</div>
       )}
       {loading ? (
-        <p role="status" className="py-8 text-center text-xs text-muted-foreground">{t("common.loading")}</p>
+        <StateLedgerLoadingSkeleton />
       ) : loadError ? (
         <StateLedgerLoadErrorState loadError={loadError} onRetry={retryLoad} />
       ) : (
@@ -651,43 +796,27 @@ export function StateLedgerView({
           <StateLedgerKpiStrip kpis={kpis} showCultivation={showCultivation} />
           <StateLedgerToolbar activeTab={activeTab} showCultivation={showCultivation} searchQuery={searchQuery} tabsController={ledgerTabs} onSearchChange={setSearchQuery} />
           <div {...ledgerTabs.getTabPanelProps(activeTab)}>
-            {activeTab === "characters" ? (
-              <StateLedgerCharacterPane
-                key={`chars:${projectPath}`}
-                rows={filteredRows}
-                vitalFilter={vitalFilter}
-                onVitalFilterChange={setVitalFilter}
-                saving={mutations.saving}
-                onSaveCharacter={mutations.handleSaveCharacter}
-                onJumpChapter={handleJumpChapter}
-                onInspectHolderItems={(holder) => { setHolderFilter(holder); setActiveTab("resources") }}
-              />
-            ) : activeTab === "resources" ? (
-              <StateLedgerResourcePane
-                key={`res:${projectPath}`}
-                entries={filteredResources}
-                holderFilter={holderFilter}
-                availableHolders={availableHolders}
-                onHolderFilterChange={setHolderFilter}
-                saving={mutations.saving}
-                reconciling={mutations.reconciling}
-                reconcilePreview={reconcilePreview}
-                onRecordEvent={mutations.handleRecordResource}
-                onRunReconcile={mutations.handleRunReconcile}
-                onApplyReconcile={mutations.handleApplyReconcile}
-                onDismissReconcile={() => setReconcilePreview(null)}
-                onJumpChapter={handleJumpChapter}
-              />
-            ) : (
-              <StateLedgerCultivationPane
-                key={`cult:${projectPath}`}
-                characters={cultivationCharacters}
-                realmBuckets={realmBuckets}
-                saving={mutations.saving}
-                onRecordBreakthrough={mutations.handleRecordBreakthrough}
-                onJumpChapter={handleJumpChapter}
-              />
-            )}
+            <StateLedgerTabContent
+              activeTab={activeTab}
+              projectPath={projectPath}
+              filteredRows={filteredRows}
+              existingNames={charStore.characters.map((c) => c.characterName)}
+              vitalFilter={vitalFilter}
+              onVitalFilterChange={setVitalFilter}
+              filteredResources={filteredResources}
+              holderFilter={holderFilter}
+              availableHolders={availableHolders}
+              onHolderFilterChange={setHolderFilter}
+              reconcilePreview={reconcilePreview}
+              onDismissReconcile={() => setReconcilePreview(null)}
+              cultivationCharacters={cultivationCharacters}
+              realmBuckets={realmBuckets}
+              powerSystems={powerSystems}
+              saveError={saveError}
+              mutations={mutations}
+              onJumpChapter={handleJumpChapter}
+              onInspectHolderItems={(holder) => { setHolderFilter(holder); setActiveTab("resources") }}
+            />
           </div>
         </>
       )}

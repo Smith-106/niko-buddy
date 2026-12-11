@@ -384,4 +384,69 @@ describe("StateLedgerView — 状态 · 物品 · 修炼进度台账", () => {
     expect(document.activeElement).toBe(charTab)
     expect(charTab.getAttribute("aria-selected")).toBe("true")
   })
+
+  it("Wave P0: 世界蓝图配置 powerSystems 时自动激活修炼轨并在突破表单展示境界快捷选单", async () => {
+    mocks.novelGenre = "mystery"
+    const characterSaver = vi.fn().mockResolvedValue(undefined)
+    render(
+      <StateLedgerView
+        characterLoader={vi.fn().mockResolvedValue(makeCharStore())}
+        characterSaver={characterSaver}
+        resourceLoader={vi.fn().mockResolvedValue(makeResourceStore())}
+        resourceSaver={vi.fn().mockResolvedValue(undefined)}
+        genreLockLoader={vi.fn().mockResolvedValue(undefined)}
+        powerSystemsLoader={vi.fn().mockResolvedValue([
+          {
+            id: "ps-seq",
+            name: "非凡序列",
+            direction: "descending",
+            ranks: [
+              { id: "r9", name: "序列九", order: 9 },
+              { id: "r8", name: "序列八", order: 8 },
+            ],
+          },
+        ])}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId("state-ledger-tab-cultivation")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("state-ledger-tab-cultivation"))
+    fireEvent.click(screen.getByTestId("record-breakthrough-林渊"))
+    expect(screen.getByTestId("cultivation-power-quickpick")).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId("cultivation-quickpick-序列八"))
+    expect((screen.getByTestId("breakthrough-realm") as HTMLInputElement).value).toBe("序列八")
+    expect((screen.getByTestId("breakthrough-system") as HTMLInputElement).value).toBe("非凡序列")
+
+    // Review fix MED-04: 已有不同体系名时点击快捷境界按钮同步覆写 system，杜绝体系/境界错配
+    fireEvent.change(screen.getByTestId("breakthrough-system"), { target: { value: "旧修仙体系" } })
+    fireEvent.click(screen.getByTestId("cultivation-quickpick-序列九"))
+    expect((screen.getByTestId("breakthrough-system") as HTMLInputElement).value).toBe("非凡序列")
+    expect((screen.getByTestId("breakthrough-realm") as HTMLInputElement).value).toBe("序列九")
+  })
+
+  it("Odyssey Batch 1: 畸形 resource-ledger（缺少 entries）零崩溃降级，且新增重复角色名被禁用并提示告警", async () => {
+    const malformedResourceStore = { version: 1, resources: [] } as unknown as ReturnType<typeof makeResourceStore>
+    const characterSaver = vi.fn().mockResolvedValue(undefined)
+    render(
+      <StateLedgerView
+        characterLoader={vi.fn().mockResolvedValue(makeCharStore())}
+        characterSaver={characterSaver}
+        resourceLoader={vi.fn().mockResolvedValue(malformedResourceStore)}
+        resourceSaver={vi.fn().mockResolvedValue(undefined)}
+        genreLockLoader={vi.fn().mockResolvedValue(undefined)}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId("character-card-林渊")).toBeTruthy())
+    // 1. 重复角色名防误覆盖：禁用提交并出现 role="alert"
+    fireEvent.click(screen.getByTestId("state-ledger-add-character"))
+    fireEvent.change(screen.getByTestId("character-form-name"), { target: { value: "林渊" } })
+    expect(screen.getByTestId("character-duplicate-alert").getAttribute("role")).toBe("alert")
+    expect((screen.getByTestId("character-form-submit") as HTMLButtonElement).disabled).toBe(true)
+
+    // 2. 切到资源账本页，畸形 JSON 零崩溃且正常展示空态
+    fireEvent.click(screen.getByTestId("state-ledger-tab-resources"))
+    expect(screen.getByTestId("state-ledger-resources-pane")).toBeTruthy()
+  })
 })

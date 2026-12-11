@@ -11,7 +11,7 @@
  * - jsdom 或零尺寸容器下优雅降级为静态节点卡片网格，保证单测与窄视口零崩溃。
  */
 
-import { memo, useMemo } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Background,
@@ -110,7 +110,7 @@ export function buildWorldTopologyGraph(
     animated: true,
     markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14 },
     style: { strokeWidth: 1.75 },
-    labelStyle: { fontSize: 11, fontWeight: 500 },
+    labelStyle: { fontSize: 12, fontWeight: 600 },
   }))
 
   return { nodes, edges }
@@ -138,11 +138,11 @@ const WorldLayerNodeCard = memo(function WorldLayerNodeCard({
       <Handle type="target" position={Position.Left} className="!h-2 !w-2 !bg-primary" />
       <div className="flex items-center justify-between gap-1.5">
         <span className="truncate font-semibold text-foreground">{data.label}</span>
-        <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-[10px] tabular-nums text-foreground">
+        <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-xs tabular-nums text-foreground">
           {data.count}
         </span>
       </div>
-      <div className="mt-0.5 flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
+      <div className="mt-0.5 flex items-center justify-between gap-1 text-xs text-muted-foreground">
         <span className="truncate">{data.groupLabel}</span>
         {data.crossRefDegree > 0 ? (
           <span className="shrink-0 text-primary">
@@ -151,7 +151,7 @@ const WorldLayerNodeCard = memo(function WorldLayerNodeCard({
         ) : null}
       </div>
       {data.previewItems.length > 0 ? (
-        <ul className="mt-1.5 space-y-0.5 border-t border-border/55 pt-1 text-[10px] text-muted-foreground">
+        <ul className="mt-1.5 space-y-0.5 border-t border-border/55 pt-1 text-xs text-muted-foreground">
           {data.previewItems.map((entry, idx) => (
             <li key={`${data.layer}-${idx}`} className="truncate">
               · {entry}
@@ -178,6 +178,8 @@ export interface WorldTopologySectionProps {
   readonly compact?: boolean
 }
 
+const NARROW_CANVAS_MIN_WIDTH = 560
+
 export function WorldTopologySection({
   blueprint,
   onSelectSection,
@@ -185,10 +187,32 @@ export function WorldTopologySection({
 }: WorldTopologySectionProps) {
   const { t } = useTranslation()
   const palette = useVisualThemePalette()
+  const sectionRef = useRef<HTMLElement | null>(null)
+  const [containerWidth, setContainerWidth] = useState<number>(0)
+  const [forceCanvas, setForceCanvas] = useState(false)
   const { nodes, edges } = useMemo(() => buildWorldTopologyGraph(blueprint, t), [blueprint, t])
   const filledCount = useMemo(() => nodes.filter((n) => n.data.count > 0).length, [nodes])
   const crossRefCount = blueprint.crossRefs?.length ?? 0
-  const flowEnabled = canRenderReactFlow()
+  const flowCapable = canRenderReactFlow()
+
+  useEffect(() => {
+    const el = sectionRef.current
+    if (!el || typeof ResizeObserver === "undefined") return
+    const updateWidth = () => {
+      const next = Math.round(el.getBoundingClientRect().width)
+      if (next > 0) setContainerWidth(next)
+    }
+    updateWidth()
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width
+      if (typeof width === "number" && width > 0) setContainerWidth(Math.round(width))
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  const isNarrow = containerWidth > 0 && containerWidth < NARROW_CANVAS_MIN_WIDTH
+  const flowEnabled = flowCapable && (!isNarrow || forceCanvas)
 
   const styledEdges = useMemo<Edge[]>(
     () =>
@@ -197,7 +221,7 @@ export function WorldTopologySection({
         zIndex: 10,
         markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: palette.primary },
         style: { stroke: palette.primary, strokeWidth: 1.75 },
-        labelStyle: { fill: palette.foreground, fontSize: 11, fontWeight: 500 },
+        labelStyle: { fill: palette.foreground, fontSize: 12, fontWeight: 600 },
         labelBgStyle: { fill: palette.card, fillOpacity: 0.98, stroke: palette.border },
         labelBgPadding: [6, 3] as [number, number],
         labelBgBorderRadius: 6,
@@ -207,6 +231,7 @@ export function WorldTopologySection({
 
   return (
     <section
+      ref={sectionRef}
       aria-label={t("novel.worldLibrary.topology.title")}
       data-testid="world-topology-section"
       className="editorial-paper-sheet flex flex-col gap-3 p-4 sm:p-5"
@@ -215,7 +240,7 @@ export function WorldTopologySection({
         <div className="flex min-w-0 items-center gap-2">
           <Network className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
           <div className="min-w-0">
-            <h3 className="text-sm font-semibold text-foreground">
+            <h3 className="text-[15px] font-semibold text-foreground">
               {t("novel.worldLibrary.topology.title")}
             </h3>
             <p className="text-xs text-muted-foreground">
@@ -227,21 +252,37 @@ export function WorldTopologySection({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          data-testid="world-topology-manage-refs-btn"
-          onClick={() => onSelectSection("people-relations")}
-          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent/60"
-        >
-          <span>{t("novel.worldLibrary.topology.manageRefs")}</span>
-          <ArrowRight className="h-3 w-3" aria-hidden="true" />
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {flowCapable && isNarrow ? (
+            <button
+              type="button"
+              data-testid="world-topology-toggle-mode"
+              onClick={() => setForceCanvas((prev) => !prev)}
+              className="editorial-press inline-flex shrink-0 items-center gap-1 rounded-full border border-border/75 bg-background px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+            >
+              <span>
+                {forceCanvas
+                  ? t("novel.worldLibrary.topology.showCardGrid")
+                  : t("novel.worldLibrary.topology.showInteractiveGraph")}
+              </span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            data-testid="world-topology-manage-refs-btn"
+            onClick={() => onSelectSection("people-relations")}
+            className="editorial-press inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-card px-3 py-1 text-xs font-semibold text-foreground transition-colors hover:bg-accent/60"
+          >
+            <span>{t("novel.worldLibrary.topology.manageRefs")}</span>
+            <ArrowRight className="h-3 w-3" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       {flowEnabled ? (
         <div
           data-testid="world-topology-canvas"
-          className={`w-full overflow-hidden rounded-xl border border-border/75 bg-background/60 ${compact ? "h-[360px]" : "h-[420px]"}`}
+          className={`w-full max-w-full overflow-hidden rounded-xl border border-border/75 bg-background/60 ${compact ? "h-[360px]" : "h-[420px]"}`}
         >
           <ReactFlow
             nodes={nodes}
@@ -250,7 +291,7 @@ export function WorldTopologySection({
             className={palette.isDark ? "dark" : "light"}
             fitView
             fitViewOptions={{ padding: 0.28 }}
-            minZoom={0.35}
+            minZoom={0.15}
             maxZoom={1.5}
             nodesDraggable={false}
             nodesConnectable={false}
@@ -267,7 +308,7 @@ export function WorldTopologySection({
       ) : (
         <div
           data-testid="world-topology-fallback"
-          className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5"
+          className="grid grid-cols-1 gap-2 @[22rem]/main:grid-cols-2 @[36rem]/main:grid-cols-3 @[56rem]/main:grid-cols-5"
         >
           {nodes.map((node) => (
             <button
@@ -275,13 +316,13 @@ export function WorldTopologySection({
               type="button"
               data-testid={`world-topology-node-${node.data.layer}`}
               onClick={() => onSelectSection(node.data.groupId)}
-              className="flex flex-col gap-1 rounded-xl border border-border/75 bg-background/70 p-2.5 text-left text-xs transition-colors hover:bg-accent/60"
+              className="editorial-press flex flex-col gap-1 rounded-lg bg-secondary/35 p-2.5 text-left text-xs transition-colors hover:bg-accent/60"
             >
               <div className="flex items-center justify-between gap-1">
                 <span className="truncate font-semibold text-foreground">{node.data.label}</span>
                 <span className="tabular-nums text-muted-foreground">{node.data.count}</span>
               </div>
-              <span className="truncate text-[10px] text-muted-foreground">{node.data.groupLabel}</span>
+              <span className="truncate text-xs text-muted-foreground">{node.data.groupLabel}</span>
             </button>
           ))}
         </div>

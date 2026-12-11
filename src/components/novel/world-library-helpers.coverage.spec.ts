@@ -7,13 +7,20 @@ import {
   addCrossRefInBlueprint,
   addLayerEntryInBlueprint,
   cloneWorldBlueprint,
+  collectUnlistedCastLocations,
+  computeWorldBlueprintStats,
   createSeedWorldBlueprint,
   removeCrossRefInBlueprint,
   removeLayerEntryInBlueprint,
+  removeLocationInBlueprint,
+  removePlaneInBlueprint,
   updateCrossRefInBlueprint,
   updateLayerEntryInBlueprint,
+  upsertLocationInBlueprint,
+  upsertPlaneInBlueprint,
   validateCrossRefInput,
   validateLayerEntryInput,
+  wouldCreateLocationCycle,
 } from "./world-library-helpers"
 
 function makeMinimalBlueprint(overrides: Partial<WorldBlueprint> = {}): WorldBlueprint {
@@ -166,5 +173,52 @@ describe("world-library-helpers coverage", () => {
     expect(removeCrossRefInBlueprint(updated, -1)).toEqual(updated)
     expect(removeCrossRefInBlueprint(updated, 2)).toEqual(updated)
     expect(removeCrossRefInBlueprint(updated, 0).crossRefs).toEqual([])
+  })
+
+  it("Wave P1 location & plane helpers prevent cycles, re-parent on delete, track stats, and collect unlisted cast locations", () => {
+    const base = makeMinimalBlueprint({ layers: { geography: ["青石镇"] } })
+    const s1 = upsertLocationInBlueprint(base, { id: "l1", name: "九州", regionType: "realm", faction: "天盟" })
+    const s2 = upsertLocationInBlueprint(s1, { id: "l2", name: "青州", parentId: "l1", regionType: "region" })
+    const s3 = upsertLocationInBlueprint(s2, { id: "l3", name: "云崖宗", parentId: "l2", regionType: "sect" })
+
+    // Cycle guards: self, child, grandchild
+    expect(wouldCreateLocationCycle(s3.locations ?? [], "l1", "l1")).toBe(true)
+    expect(wouldCreateLocationCycle(s3.locations ?? [], "l1", "l2")).toBe(true)
+    expect(wouldCreateLocationCycle(s3.locations ?? [], "l1", "l3")).toBe(true)
+    expect(wouldCreateLocationCycle(s3.locations ?? [], "l3", "l1")).toBe(false)
+
+    // Attempting to reparent l1 under its descendant l3 is rejected cleanly
+    const cycleAttempt = upsertLocationInBlueprint(s3, { id: "l1", name: "九州", parentId: "l3", regionType: "realm" })
+    expect(cycleAttempt.locations?.find((l) => l.id === "l1")?.parentId).toBeUndefined()
+
+    // Deleting intermediate node l2 re-parents l3 up to l1
+    const afterRemove = removeLocationInBlueprint(s3, "l2")
+    expect(afterRemove.locations?.map((l) => [l.id, l.parentId])).toEqual([
+      ["l1", undefined],
+      ["l3", "l1"],
+    ])
+
+    // Plane upsert, update, stats, and removal
+    const withPlane = upsertPlaneInBlueprint(afterRemove, {
+      id: "p1",
+      name: "太虚境",
+      ruleOverride: "禁绝飞遁",
+    })
+    const stats = computeWorldBlueprintStats(withPlane)
+    expect(stats.locationsCount).toBe(2)
+    expect(stats.planesCount).toBe(1)
+
+    const unlisted = collectUnlistedCastLocations(withPlane, [
+      { location: "青石镇" },
+      { location: "云崖宗" },
+      { location: "寒鸦谷" },
+      { location: "寒鸦谷" },
+      { location: "  " },
+    ])
+    // 云崖宗已在地点树中自动过滤；青石镇仅在旧扁平地理层、寒鸦谷未登记，均去重保序返回以便一键收编进地点树
+    expect(unlisted).toEqual(["青石镇", "寒鸦谷"])
+
+    const planeRemoved = removePlaneInBlueprint(withPlane, "p1")
+    expect(planeRemoved.planes).toBeUndefined()
   })
 })

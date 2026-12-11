@@ -228,8 +228,8 @@
     --card-foreground: oklch(0.985 0 0);
     --popover: oklch(0.205 0 0);
     --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
+    --primary: oklch(0.74 0.115 34);
+    --primary-foreground: oklch(0.16 0.015 32);
     --secondary: oklch(0.269 0 0);
     --secondary-foreground: oklch(0.985 0 0);
     --muted: oklch(0.269 0 0);
@@ -244,8 +244,8 @@
     --warning-foreground: var(--warning);
     --info: oklch(0.7 0.17 250);
     --info-foreground: oklch(0.78 0.13 250);
-    --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
+    --border: oklch(1 0 0 / 16%);
+    --input: oklch(1 0 0 / 18%);
     --ring: oklch(0.556 0 0);
     --chart-1: oklch(0.87 0 0);
     --chart-2: oklch(0.556 0 0);
@@ -258,7 +258,7 @@
     --sidebar-primary-foreground: oklch(0.985 0 0);
     --sidebar-accent: oklch(0.269 0 0);
     --sidebar-accent-foreground: oklch(0.985 0 0);
-    --sidebar-border: oklch(1 0 0 / 10%);
+    --sidebar-border: oklch(1 0 0 / 14%);
     --sidebar-ring: oklch(0.556 0 0);
     --kind-purple: oklch(0.827 0.119 306.383);
     --kind-cyan: oklch(0.865 0.127 207.078);
@@ -827,6 +827,17 @@
   mask-image: linear-gradient(to bottom, black 0, black calc(100% - 18px), transparent 100%);
 }
 
+/* 水平滚动右缘渐隐遮罩 — 窄视口横向分类条提示可向右滑动 */
+@utility scroll-fade-x {
+  -webkit-mask-image: linear-gradient(to right, black 0, black calc(100% - 36px), transparent 100%);
+  mask-image: linear-gradient(to right, black 0, black calc(100% - 36px), transparent 100%);
+}
+
+@utility mask-fade-none {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
 /* 折叠展开高度过渡 — grid-template-rows 0fr→1fr 无需测量内容高度 (Tailwind v4 原生) */
 .collapsible-panel {
   display: grid;
@@ -906,6 +917,10 @@
 
   .skeleton-bar {
     animation: none;
+  }
+
+  .editorial-press:enabled:active {
+    transform: none;
   }
 }
 

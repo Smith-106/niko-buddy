@@ -50,21 +50,112 @@ export function isCharacterCurrentlyAlive(character: CharacterState): boolean {
   return character.isAlive !== false && character.deathChapter == null
 }
 
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
+}
+
+function normalizeCharacterState(raw: unknown): CharacterState | null {
+  if (!raw || typeof raw !== "object") return null
+  const r = raw as Record<string, unknown>
+  const characterName = typeof r.characterName === "string" ? r.characterName : ""
+  if (!characterName.trim()) return null
+  const cult = r.cultivation && typeof r.cultivation === "object"
+    ? (r.cultivation as Record<string, unknown>)
+    : undefined
+  const milestones = Array.isArray(cult?.milestones)
+    ? cult.milestones.filter(
+        (m): m is CultivationMilestone =>
+          Boolean(m && typeof m === "object" && typeof (m as Record<string, unknown>).realm === "string"),
+      )
+    : []
+  const normalizedCult: CharacterCultivationProgress | undefined = cult
+    ? {
+        ...(typeof cult.system === "string" ? { system: cult.system } : {}),
+        realm: typeof cult.realm === "string" ? cult.realm : "",
+        ...(typeof cult.stage === "string" ? { stage: cult.stage } : {}),
+        ...(typeof cult.bottleneck === "string" ? { bottleneck: cult.bottleneck } : {}),
+        ...(typeof cult.powerNote === "string" ? { powerNote: cult.powerNote } : {}),
+        milestones,
+      }
+    : undefined
+
+  return {
+    ...(r as unknown as CharacterState),
+    characterName,
+    currentLocation: typeof r.currentLocation === "string" ? r.currentLocation : "",
+    status: typeof r.status === "string" ? r.status : "",
+    equipment: asStringArray(r.equipment),
+    abilities: asStringArray(r.abilities),
+    relationships:
+      r.relationships && typeof r.relationships === "object" && !Array.isArray(r.relationships)
+        ? (r.relationships as Record<string, string>)
+        : {},
+    lastUpdatedChapter: typeof r.lastUpdatedChapter === "number" && Number.isFinite(r.lastUpdatedChapter) ? r.lastUpdatedChapter : 0,
+    ...(typeof r.lastSeenChapter === "number" && Number.isFinite(r.lastSeenChapter) ? { lastSeenChapter: r.lastSeenChapter } : {}),
+    lastUpdatedAt: typeof r.lastUpdatedAt === "string" ? r.lastUpdatedAt : "",
+    ...(normalizedCult ? { cultivation: normalizedCult } : {}),
+  }
+}
+
+export function normalizeCharacterStateStore(raw: unknown): CharacterStateStore {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
+  const list = Array.isArray(obj.characters) ? obj.characters : []
+  const characters = list.map(normalizeCharacterState).filter((c): c is CharacterState => c !== null)
+  return {
+    characters,
+    lastUpdated: typeof obj.lastUpdated === "string" ? obj.lastUpdated : "",
+  }
+}
+
+function normalizeResourceEntry(raw: unknown): ResourceEntry | null {
+  if (!raw || typeof raw !== "object") return null
+  const r = raw as Record<string, unknown>
+  const item = typeof r.item === "string" ? r.item : ""
+  if (!item.trim()) return null
+  const transferHistory = Array.isArray(r.transferHistory)
+    ? r.transferHistory.filter((tr): tr is ResourceTransfer => Boolean(tr && typeof tr === "object"))
+    : []
+  return {
+    ...(r as unknown as ResourceEntry),
+    item,
+    currentHolder: typeof r.currentHolder === "string" ? r.currentHolder : "",
+    acquiredChapter: typeof r.acquiredChapter === "number" && Number.isFinite(r.acquiredChapter) ? r.acquiredChapter : 1,
+    transferHistory,
+  }
+}
+
+export function normalizeResourceLedgerStore(raw: unknown): ResourceLedgerStore {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
+  const rawEntries = Array.isArray(obj.entries)
+    ? obj.entries
+    : Array.isArray(obj.resources)
+      ? obj.resources
+      : []
+  const entries = rawEntries.map(normalizeResourceEntry).filter((e): e is ResourceEntry => e !== null)
+  return {
+    entries,
+    lastUpdated: typeof obj.lastUpdated === "string" ? obj.lastUpdated : "",
+  }
+}
+
 export function buildCharacterLedgerRows(
   characters: readonly CharacterState[],
   resources: readonly ResourceEntry[],
 ): CharacterLedgerRow[] {
+  const safeChars = Array.isArray(characters) ? characters : []
+  const safeResources = Array.isArray(resources) ? resources : []
   const byHolder = new Map<string, ResourceEntry[]>()
-  for (const entry of resources) {
-    const holder = entry.currentHolder.trim()
+  for (const entry of safeResources) {
+    const holder = typeof entry?.currentHolder === "string" ? entry.currentHolder.trim() : ""
     if (!holder) continue
     const list = byHolder.get(holder)
     if (list) list.push(entry)
     else byHolder.set(holder, [entry])
   }
 
-  return characters.map((character) => {
-    const heldItems = byHolder.get(character.characterName.trim()) ?? []
+  return safeChars.map((character) => {
+    const nameKey = typeof character.characterName === "string" ? character.characterName.trim() : ""
+    const heldItems = byHolder.get(nameKey) ?? []
     const latestChapter = Math.max(
       character.lastUpdatedChapter || 0,
       character.lastSeenChapter || 0,
@@ -73,7 +164,7 @@ export function buildCharacterLedgerRows(
       character,
       isAlive: isCharacterCurrentlyAlive(character),
       heldItems,
-      milestoneCount: character.cultivation?.milestones?.length ?? 0,
+      milestoneCount: Array.isArray(character.cultivation?.milestones) ? character.cultivation.milestones.length : 0,
       latestChapter,
     }
   })
@@ -84,21 +175,22 @@ export function filterCharacterLedgerRows(
   vitalFilter: CharacterVitalFilter,
   query: string,
 ): CharacterLedgerRow[] {
+  const safeRows = Array.isArray(rows) ? rows : []
   const needle = query.trim().toLowerCase()
-  return rows.filter((row) => {
+  return safeRows.filter((row) => {
     if (vitalFilter === "alive" && !row.isAlive) return false
     if (vitalFilter === "deceased" && row.isAlive) return false
     if (!needle) return true
     const c = row.character
     const haystack = [
-      c.characterName,
-      c.currentLocation,
-      c.status,
+      c.characterName ?? "",
+      c.currentLocation ?? "",
+      c.status ?? "",
       c.cultivation?.realm ?? "",
       c.cultivation?.stage ?? "",
-      ...c.equipment,
-      ...c.abilities,
-      ...row.heldItems.map((item) => item.item),
+      ...(Array.isArray(c.equipment) ? c.equipment : []),
+      ...(Array.isArray(c.abilities) ? c.abilities : []),
+      ...(Array.isArray(row.heldItems) ? row.heldItems.map((item: ResourceEntry) => item.item ?? "") : []),
     ]
       .join(" ")
       .toLowerCase()
@@ -111,16 +203,19 @@ export function filterResourceEntries(
   holderFilter: string | null,
   query: string,
 ): ResourceEntry[] {
+  const safeEntries = Array.isArray(entries) ? entries : []
   const needle = query.trim().toLowerCase()
-  return entries.filter((entry) => {
-    if (holderFilter && entry.currentHolder.trim() !== holderFilter) return false
+  return safeEntries.filter((entry) => {
+    const holder = typeof entry.currentHolder === "string" ? entry.currentHolder.trim() : ""
+    if (holderFilter && holder !== holderFilter) return false
     if (!needle) return true
+    const history = Array.isArray(entry.transferHistory) ? entry.transferHistory : []
     const haystack = [
-      entry.item,
-      entry.currentHolder,
+      entry.item ?? "",
+      holder,
       entry.transferredFrom ?? "",
       entry.unit ?? "",
-      ...entry.transferHistory.flatMap((tr) => [tr.fromHolder, tr.toHolder, tr.evidence ?? ""]),
+      ...history.flatMap((tr: ResourceTransfer) => [tr.fromHolder ?? "", tr.toHolder ?? "", tr.evidence ?? ""]),
     ]
       .join(" ")
       .toLowerCase()
@@ -129,8 +224,9 @@ export function filterResourceEntries(
 }
 
 export function buildRealmDistribution(characters: readonly CharacterState[]): RealmBucket[] {
+  const safeChars = Array.isArray(characters) ? characters : []
   const map = new Map<string, string[]>()
-  for (const c of characters) {
+  for (const c of safeChars) {
     const realm = c.cultivation?.realm?.trim()
     if (!realm) continue
     const list = map.get(realm)
@@ -147,23 +243,25 @@ export function computeStateLedgerKpis(
   resources: readonly ResourceEntry[],
   discrepancyCount: number,
 ): StateLedgerKpis {
+  const safeChars = Array.isArray(characters) ? characters : []
+  const safeResources = Array.isArray(resources) ? resources : []
   let aliveCharacters = 0
   let trackedCultivators = 0
-  for (const c of characters) {
+  for (const c of safeChars) {
     if (isCharacterCurrentlyAlive(c)) aliveCharacters += 1
     if (c.cultivation?.realm?.trim() || (c.cultivation?.milestones?.length ?? 0) > 0) {
       trackedCultivators += 1
     }
   }
   let totalTransfers = 0
-  for (const entry of resources) {
-    totalTransfers += entry.transferHistory.length
+  for (const entry of safeResources) {
+    totalTransfers += Array.isArray(entry.transferHistory) ? entry.transferHistory.length : 0
   }
   return {
-    totalCharacters: characters.length,
+    totalCharacters: safeChars.length,
     aliveCharacters,
-    deceasedCharacters: characters.length - aliveCharacters,
-    totalItems: resources.length,
+    deceasedCharacters: safeChars.length - aliveCharacters,
+    totalItems: safeResources.length,
     totalTransfers,
     trackedCultivators,
     discrepancyCount,
@@ -246,7 +344,7 @@ export function applyBreakthroughInStore(
       ...updated,
       cultivation: {
         ...prevCult,
-        ...(system.trim() ? { system: system.trim() } : {}),
+        ...(system.trim() ? { system: system.trim() } : { system: undefined }),
         ...(bottleneck.trim() ? { bottleneck: bottleneck.trim() } : { bottleneck: undefined }),
         ...(powerNote.trim() ? { powerNote: powerNote.trim() } : { powerNote: undefined }),
       },

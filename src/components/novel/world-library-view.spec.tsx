@@ -42,6 +42,8 @@ vi.mock("@/lib/novel/canon", async (importOriginal) => {
     ...actual,
     loadWorldBlueprint: vi.fn(async () => null),
     saveWorldBlueprint: vi.fn(async () => undefined),
+    loadBookRulesReadOnly: vi.fn(async () => ({ loaded: false, rules: actual.EMPTY_BOOK_RULES })),
+    saveBookRules: vi.fn(async () => undefined),
   }
 })
 
@@ -62,15 +64,19 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { fireEvent } from "@testing-library/react"
-import { loadWorldBlueprint, saveWorldBlueprint } from "@/lib/novel/canon"
+import { checkPowerSystemProgression, loadBookRulesReadOnly, loadWorldBlueprint, saveBookRules, saveWorldBlueprint } from "@/lib/novel/canon"
 import { loadAssetLibraryArtifact, loadAssetLibrarySnapshot } from "@/lib/novel/skills"
 import { fileExists } from "@/commands/fs"
 import {
+  cloneWorldBlueprint,
   createSeedWorldBlueprint,
   isCorruptWorldBlueprintError,
   removeLayerEntryInBlueprint,
   updateCrossRefInBlueprint,
+  updateEntryMetaInBlueprint,
+  updateLayerEntryInBlueprint,
 } from "./world-library-helpers"
+import { worldEntryMetaKey, type WorldBlueprint } from "@/lib/novel/canon"
 
 const { WorldLibraryView, loadRelationshipLibrarySnapshot, loadWorldBlueprintSnapshot } = await import("./world-library-view")
 
@@ -680,6 +686,8 @@ describe("TASK-W3-11: WorldLibraryView 原位编辑、空态 Seed 与损坏 JSON
     )
 
     fireEvent.click(screen.getByTestId("world-library-delete-entry-geography-2"))
+    expect(screen.getByRole("alertdialog")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("world-library-confirm-delete-entry-geography-2"))
     await waitFor(() => expect(saveWorldBlueprint).toHaveBeenCalledTimes(4))
     expect(saveWorldBlueprint).toHaveBeenLastCalledWith(
       "C:/proj",
@@ -711,6 +719,8 @@ describe("TASK-W3-11: WorldLibraryView 原位编辑、空态 Seed 与损坏 JSON
     )
 
     fireEvent.click(screen.getByTestId("world-library-delete-crossref-0"))
+    expect(screen.getByRole("alertdialog")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("world-library-confirm-delete-crossref-0"))
     await waitFor(() => expect(saveWorldBlueprint).toHaveBeenCalledTimes(6))
     expect(saveWorldBlueprint).toHaveBeenLastCalledWith(
       "C:/proj",
@@ -908,5 +918,355 @@ describe("TASK-W3-11: WorldLibraryView 原位编辑、空态 Seed 与损坏 JSON
     )
     await waitFor(() => expect(screen.getByTestId("world-library-layer-geography")).toBeTruthy())
     expect(storeState.worldLibraryTarget).toBeNull()
+  })
+
+  it("Wave P0: cloneWorldBlueprint 完整保留 v1.1 宪法/阶梯/entryMeta，且重命名/删除条目自动同步 entryMeta", () => {
+    const rich: WorldBlueprint = {
+      version: "1.0",
+      worldType: "玄幻",
+      layers: { geography: ["青石镇"] },
+      crossRefs: [],
+      realityPolicy: { mode: "altered_history", conflictPriority: "setting_first", note: "唐风" },
+      axiomsStructured: [
+        {
+          id: "ax-1",
+          title: "禁火器",
+          statement: "无热武器",
+          authority: "fiction_overrides_reality",
+          enforcement: "hard_block",
+          forbidTerms: ["手枪"],
+        },
+      ],
+      powerSystems: [
+        {
+          id: "ps-1",
+          name: "修仙",
+          direction: "ascending",
+          ranks: [{ id: "r1", name: "炼气", order: 1, subLevels: 9 }],
+        },
+      ],
+      entryMeta: {
+        [worldEntryMetaKey("geography", "青石镇")]: { tier: "core", summary: "起点城镇", sourceChapter: 1 },
+      },
+    }
+    const cloned = cloneWorldBlueprint(rich)
+    expect(cloned.realityPolicy).toEqual(rich.realityPolicy)
+    expect(cloned.axiomsStructured).toEqual(rich.axiomsStructured)
+    expect(cloned.powerSystems).toEqual(rich.powerSystems)
+    expect(cloned.entryMeta).toEqual(rich.entryMeta)
+
+    const renamed = updateLayerEntryInBlueprint(rich, "geography", 0, "白石镇")
+    expect(renamed.entryMeta?.[worldEntryMetaKey("geography", "青石镇")]).toBeUndefined()
+    expect(renamed.entryMeta?.[worldEntryMetaKey("geography", "白石镇")]?.summary).toBe("起点城镇")
+
+    const deleted = removeLayerEntryInBlueprint(renamed, "geography", 0)
+    expect(deleted.entryMeta).toBeUndefined()
+
+    const metaUpdated = updateEntryMetaInBlueprint(rich, "geography", "青石镇", { tier: "background", summary: "归档" })
+    expect(metaUpdated.entryMeta?.[worldEntryMetaKey("geography", "青石镇")]?.tier).toBe("background")
+  })
+
+  it("Wave P0: 规则与起源分组支持世界宪法、力量阶梯与 Codex-Lite 条目元数据 CRUD 并保持条目节点文本纯净", async () => {
+    const savedList: WorldBlueprint[] = []
+    render(
+      <WorldLibraryView
+        loader={async () => ({ blueprint, validation: { findings: [], verdict: "incomplete" } })}
+        settingLoader={async () => settingWithCast}
+        saver={async (_path, next) => {
+          savedList.push(next)
+        }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByTestId("world-library-constitution-stats")).toBeTruthy())
+    expect(screen.getByTestId("world-library-overview-axioms-pill")).toBeTruthy()
+    expect(screen.getByTestId("world-library-overview-power-pill")).toBeTruthy()
+    expect(screen.getByTestId("world-library-overview-budget-pill")).toBeTruthy()
+
+    // 点击宪法概览胶囊进入「规则与起源」分组
+    fireEvent.click(screen.getByTestId("world-library-overview-axioms-pill"))
+    expect(screen.getByTestId("world-constitution-panel")).toBeTruthy()
+    expect(screen.getByTestId("world-power-ladder-panel")).toBeTruthy()
+
+    // 新增一条 P0 硬拦截宪法公理
+    fireEvent.click(screen.getByTestId("world-axiom-add-btn"))
+    fireEvent.change(screen.getByTestId("world-axiom-title-input"), { target: { value: "无热武器" } })
+    fireEvent.change(screen.getByTestId("world-axiom-statement-input"), { target: { value: "严禁出现热武器" } })
+    fireEvent.change(screen.getByTestId("world-axiom-forbid-input"), { target: { value: "手枪, 步枪" } })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("world-axiom-save-btn"))
+    })
+    expect(savedList[savedList.length - 1]?.axiomsStructured?.[0]).toEqual(
+      expect.objectContaining({
+        title: "无热武器",
+        enforcement: "hard_block",
+        forbidTerms: ["手枪", "步枪"],
+      }),
+    )
+
+    // 新增一条力量阶梯体系
+    fireEvent.click(screen.getByTestId("world-power-add-btn"))
+    fireEvent.change(screen.getByTestId("world-power-name-input"), { target: { value: "修仙阶梯" } })
+    fireEvent.change(screen.getByTestId("world-power-rank-name-0"), { target: { value: "炼气" } })
+    fireEvent.change(screen.getByTestId("world-power-rank-name-1"), { target: { value: "筑基" } })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("world-power-save-btn"))
+    })
+    expect(savedList[savedList.length - 1]?.powerSystems?.[0]?.ranks.map((r) => r.name)).toEqual(["炼气", "筑基"])
+
+    // Codex-Lite 条目层级编辑：切到 magicSystem 所在层（rules-origin 已展示 magicSystem）
+    fireEvent.click(screen.getByTestId("world-library-entry-meta-btn-magicSystem-0"))
+    fireEvent.change(screen.getByTestId("world-library-entry-meta-tier-magicSystem-0"), { target: { value: "core" } })
+    fireEvent.change(screen.getByTestId("world-library-entry-meta-summary-magicSystem-0"), { target: { value: "核心能量源" } })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("world-library-entry-meta-save-magicSystem-0"))
+    })
+    expect(savedList[savedList.length - 1]?.entryMeta?.[worldEntryMetaKey("magicSystem", "灵脉")]).toEqual({
+      tier: "core",
+      summary: "核心能量源",
+    })
+    // 验证核心纯度契约：条目节点仅包含原始文本
+    expect(screen.getByTestId("world-library-entry-magicSystem-0").textContent).toBe("灵脉")
+    expect(screen.getByTestId("world-library-entry-tier-magicSystem-0")).toBeTruthy()
+  })
+
+  it("Review fix CRIT-01/MED-01/MED-02/HIGH-05: 降序阶梯 UI 往返与 P0 联调、保留 layer/quote、删条目清元数据态、时代卡切项目不卡死", async () => {
+    const bp: WorldBlueprint = {
+      version: "1.0",
+      worldType: "诡秘",
+      layers: {
+        axioms: ["不可直视神"],
+        magicSystem: ["灵性", "魔药"],
+      },
+      crossRefs: [],
+      axiomsStructured: [
+        {
+          id: "ax-keep",
+          title: "禁直视",
+          statement: "不可直视古神",
+          layer: "axioms",
+          authority: "fiction_overrides_reality",
+          enforcement: "hard_block",
+          forbidTerms: ["直视真身"],
+        },
+      ],
+      entryMeta: {
+        [worldEntryMetaKey("magicSystem", "灵性")]: { tier: "core", summary: "原摘要", quote: "第一章原句" },
+      },
+    }
+    const savedList: WorldBlueprint[] = []
+    const pendingBookRulesSave: { resolve: (() => void) | null } = { resolve: null }
+    vi.mocked(loadBookRulesReadOnly).mockResolvedValue({
+      loaded: true,
+      rules: {
+        version: "1.1",
+        prohibitions: [],
+        allowedDeviations: [],
+        eraConstraints: { enabled: true, period: "维多利亚", anachronismTerms: ["智能手机"], severity: "error" },
+      },
+    })
+    vi.mocked(saveBookRules).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          pendingBookRulesSave.resolve = resolve
+        }),
+    )
+
+    const { rerender } = render(
+      <WorldLibraryView
+        loader={async () => ({ blueprint: bp, validation: { findings: [], verdict: "incomplete" } })}
+        settingLoader={async () => emptySetting}
+        saver={async (_path, next) => {
+          savedList.push(next)
+        }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByTestId("world-library-overview-power-pill")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("world-library-overview-power-pill"))
+
+    // 1. CRIT-01: 新建降序体系（序列九 → 序列八 → 序列七）并验证 order 递减且二次编辑不反转
+    fireEvent.click(screen.getByTestId("world-power-add-btn"))
+    fireEvent.change(screen.getByTestId("world-power-name-input"), { target: { value: "非凡序列" } })
+    fireEvent.change(screen.getByTestId("world-power-direction-select"), { target: { value: "descending" } })
+    fireEvent.change(screen.getByTestId("world-power-rank-name-0"), { target: { value: "序列九" } })
+    fireEvent.change(screen.getByTestId("world-power-rank-name-1"), { target: { value: "序列八" } })
+    fireEvent.click(screen.getByTestId("world-power-add-rank-btn"))
+    fireEvent.change(screen.getByTestId("world-power-rank-name-2"), { target: { value: "序列七" } })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("world-power-save-btn"))
+    })
+    const createdSys = savedList[savedList.length - 1]?.powerSystems?.[0]
+    expect(createdSys?.ranks.map((r) => [r.name, r.order])).toEqual([
+      ["序列九", 3],
+      ["序列八", 2],
+      ["序列七", 1],
+    ])
+    // 联调 checkPowerSystemProgression：序列九 → 序列八正常晋升 0 告警，序列七 → 序列九回退报 conflict
+    expect(
+      checkPowerSystemProgression(
+        [
+          { chapter: 1, text: "克莱恩晋升序列九。" },
+          { chapter: 2, text: "克莱恩晋升序列八。" },
+        ],
+        ["克莱恩"],
+        [createdSys!],
+      ).findings,
+    ).toEqual([])
+    expect(
+      checkPowerSystemProgression(
+        [
+          { chapter: 1, text: "克莱恩已是序列七。" },
+          { chapter: 2, text: "克莱恩退回序列九。" },
+        ],
+        ["克莱恩"],
+        [createdSys!],
+      ).findings.some((f) => f.message.includes("回退")),
+    ).toBe(true)
+
+    // 二次打开编辑直接保存 → 顺序与递减 order 保持一致
+    fireEvent.click(screen.getByTestId(`world-power-edit-${createdSys!.id}`))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("world-power-save-btn"))
+    })
+    expect(savedList[savedList.length - 1]?.powerSystems?.[0]?.ranks.map((r) => [r.name, r.order])).toEqual([
+      ["序列九", 3],
+      ["序列八", 2],
+      ["序列七", 1],
+    ])
+
+    // 2. MED-02: 编辑公理保留 layer，编辑条目元数据保留 quote
+    fireEvent.click(screen.getByTestId("world-axiom-edit-ax-keep"))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("world-axiom-save-btn"))
+    })
+    expect(savedList[savedList.length - 1]?.axiomsStructured?.[0]?.layer).toBe("axioms")
+
+    fireEvent.click(screen.getByTestId("world-library-entry-meta-btn-magicSystem-0"))
+    fireEvent.change(screen.getByTestId("world-library-entry-meta-summary-magicSystem-0"), { target: { value: "新摘要" } })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("world-library-entry-meta-save-magicSystem-0"))
+    })
+    expect(savedList[savedList.length - 1]?.entryMeta?.[worldEntryMetaKey("magicSystem", "灵性")]?.quote).toBe("第一章原句")
+
+    // 3. MED-01: 打开条目元数据编辑时两步确认删除该条目 → 元数据编辑态立即关闭，避免写入孤立键
+    fireEvent.click(screen.getByTestId("world-library-entry-meta-btn-magicSystem-0"))
+    expect(screen.getByTestId("world-library-entry-meta-save-magicSystem-0")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("world-library-delete-entry-magicSystem-0"))
+    expect(screen.getByRole("alertdialog")).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("world-library-confirm-delete-entry-magicSystem-0"))
+    })
+    expect(screen.queryByTestId("world-library-entry-meta-save-magicSystem-0")).toBeNull()
+
+    // 4. HIGH-05: 时代约束保存中切换项目 → 新项目展开后保存按钮不永久 disabled
+    fireEvent.click(screen.getByTestId("world-era-rules-toggle"))
+    await waitFor(() => expect(screen.getByTestId("world-era-rules-save-btn")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("world-era-rules-save-btn"))
+    expect((screen.getByTestId("world-era-rules-save-btn") as HTMLButtonElement).disabled).toBe(true)
+
+    storeState.project = { id: "p2", name: "proj2", path: "C:/proj2" }
+    rerender(
+      <WorldLibraryView
+        loader={async () => ({ blueprint: bp, validation: { findings: [], verdict: "incomplete" } })}
+        settingLoader={async () => emptySetting}
+        saver={async (_path, next) => {
+          savedList.push(next)
+        }}
+      />,
+    )
+    pendingBookRulesSave.resolve?.()
+    await waitFor(() => expect(screen.getByTestId("world-library-nav-rules-origin")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("world-library-nav-rules-origin"))
+    await waitFor(() => expect(screen.getByTestId("world-era-rules-toggle")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("world-era-rules-toggle"))
+    await waitFor(() =>
+      expect((screen.getByTestId("world-era-rules-save-btn") as HTMLButtonElement).disabled).toBe(false),
+    )
+  })
+
+  it("Wave P1 Odyssey: 地点层级树（势力继承+收编未收录角色地点）、默认折叠位面手风琴与完备态右栏正向跳转", async () => {
+    const bp: WorldBlueprint = {
+      version: "1.0",
+      worldType: "东方玄幻",
+      layers: {
+        axioms: ["天道守恒"],
+        background: ["仙门鼎立"],
+        geography: ["青石镇"],
+        cultures: ["宗门礼制"],
+        conflicts: ["正魔之争"],
+        factions: ["青云宗", "玄霜阁"],
+      },
+      crossRefs: [],
+      locations: [],
+      planes: [],
+    }
+    const savedList: WorldBlueprint[] = []
+    render(
+      <WorldLibraryView
+        loader={async () => ({ blueprint: bp, validation: { findings: [], verdict: "complete" } })}
+        settingLoader={async () => ({
+          cast: [{ name: "林渊", location: "寒鸦谷", status: "存活", lastChapter: 12, isAlive: true, relationCount: 0 }],
+          edges: [],
+          charactersWithoutRelations: 1,
+        })}
+        saver={async (_path, next) => {
+          savedList.push(next)
+        }}
+      />,
+    )
+
+    // 1. 完备态总览右栏主 CTA 正向导航到「规则与起源」（不再原地死循环）
+    await waitFor(() => expect(screen.getByTestId("world-library-rail-primary-cta")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("world-library-rail-primary-cta"))
+    await waitFor(() => expect(screen.getByTestId("world-constitution-panel")).toBeTruthy())
+
+    // 2. 切到「自然与地理」：创建父级地点（带势力），再挂接子级地点（留空继承父势力）
+    fireEvent.click(screen.getByTestId("world-library-nav-nature-geo"))
+    await waitFor(() => expect(screen.getByTestId("world-geography-planes-panel")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("world-location-add-btn"))
+    fireEvent.change(screen.getByTestId("world-location-name-input"), { target: { value: "青州" } })
+    fireEvent.change(screen.getByTestId("world-location-faction-input"), { target: { value: "青云宗" } })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("world-location-save-btn"))
+    })
+    const parentLoc = savedList[savedList.length - 1]?.locations?.[0]
+    expect(parentLoc?.name).toBe("青州")
+    expect(parentLoc?.faction).toBe("青云宗")
+
+    fireEvent.click(screen.getByTestId(`world-location-add-child-${parentLoc!.id}`))
+    fireEvent.change(screen.getByTestId("world-location-name-input"), { target: { value: "玄霜峰" } })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("world-location-save-btn"))
+    })
+    const childLoc = savedList[savedList.length - 1]?.locations?.find((l) => l.name === "玄霜峰")
+    expect(childLoc?.parentId).toBe(parentLoc!.id)
+    expect(screen.getByTestId(`world-location-faction-${childLoc!.id}`).textContent).toContain("青云宗")
+
+    // 3. 一键收编人物状态中尚未收录进地点树的地名
+    expect(screen.getByTestId("world-location-capture-寒鸦谷")).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("world-location-capture-寒鸦谷"))
+    })
+    expect(savedList[savedList.length - 1]?.locations?.some((l) => l.name === "寒鸦谷")).toBe(true)
+
+    // 4. 位面 / 秘境手风琴默认折叠，展开后新增并两步确认删除
+    const planesToggle = screen.getByTestId("world-planes-toggle")
+    expect(planesToggle.getAttribute("aria-expanded")).toBe("false")
+    fireEvent.click(planesToggle)
+    expect(planesToggle.getAttribute("aria-expanded")).toBe("true")
+    fireEvent.click(screen.getByTestId("world-plane-add-btn"))
+    fireEvent.change(screen.getByTestId("world-plane-name-input"), { target: { value: "太虚古境" } })
+    fireEvent.change(screen.getByTestId("world-plane-rule-input"), { target: { value: "禁绝元婴以上威压" } })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("world-plane-save-btn"))
+    })
+    const createdPlane = savedList[savedList.length - 1]?.planes?.[0]
+    expect(createdPlane?.name).toBe("太虚古境")
+
+    fireEvent.click(screen.getByTestId(`world-plane-delete-${createdPlane!.id}`))
+    expect(screen.getByRole("alertdialog")).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(`world-plane-confirm-delete-${createdPlane!.id}`))
+    })
+    expect(savedList[savedList.length - 1]?.planes ?? []).toEqual([])
   })
 })
