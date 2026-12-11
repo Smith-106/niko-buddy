@@ -93,6 +93,7 @@ const sharedRuntimeRefs: ChatStreamRuntimeRefs = {
 /**
  * 项目切换或关闭时同步失效全部流式会话守卫并中止在途请求，
  * 防止旧项目流句柄在切换后继续写入或落入“已停止生成。”（DISC-003）。
+ * 保留同一单调递增守卫实例而不重置计数器，避免 A→B→A 切回同 convId 复用旧 sessionId（DISC-003-N1）。
  */
 export function resetChatPanelStreams(): void {
   const activeSessions = Object.entries(sharedActiveStreamSessionsRef.current)
@@ -100,7 +101,6 @@ export function resetChatPanelStreams(): void {
   for (const [convId, sessionId] of activeSessions) {
     sharedStreamSessionGuardRef.current.stop(convId, sessionId, () => {})
   }
-  sharedStreamSessionGuardRef.current = createStreamSessionGuard()
   sharedActiveStreamSessionsRef.current = {}
   sharedNovelManagedStopRef.current = {}
   sharedAbortControllersRef.current = {}
@@ -334,10 +334,14 @@ async function runChatSendFlow(params: ExecuteChatSendFlowParams): Promise<void>
   sharedAbortControllersRef.current[capturedConvId] = controller
   const isStillActive = () =>
     !controller.signal.aborted &&
+    sharedAbortControllersRef.current[capturedConvId] === controller &&
     sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId &&
     sharedStreamSessionGuardRef.current.isActive(capturedConvId, sessionId)
   const cleanupCancelled = () => {
-    if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
+    if (
+      sharedAbortControllersRef.current[capturedConvId] === controller &&
+      sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId
+    ) {
       sharedStreamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
         finalizeStream("已停止生成。", [], capturedConvId)
         if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
@@ -406,7 +410,11 @@ async function runChatSendFlow(params: ExecuteChatSendFlowParams): Promise<void>
     })
   } catch (err) {
     console.error("[chat] send failed:", toErrorMessage(err))
-    if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
+    if (
+      !controller.signal.aborted &&
+      sharedAbortControllersRef.current[capturedConvId] === controller &&
+      sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId
+    ) {
       sharedStreamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
         finalizeStream(`出错：${sanitizeStreamErrorMessage(err)}`, undefined, capturedConvId)
         if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {

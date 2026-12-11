@@ -258,4 +258,67 @@ describe("chat-panel-stream-send (NB-02)", () => {
     expect(params.cleanupCancelled).not.toHaveBeenCalled()
     expect(params.finalizeStream).not.toHaveBeenCalled()
   })
+
+  it("DISC-003-N1: rejects late onDone/onError when controller is aborted or replaced even if sessionId matches", async () => {
+    const params = makeParams(makeConfig())
+    let resolveStream!: () => void
+    let capturedHandlers: {
+      onToken: (t: string) => void
+      onDone: () => void
+      onError: (e: Error) => void
+    } | null = null
+
+    mocks.streamChat.mockImplementation(async (_cfg, _msgs, handlers) => {
+      capturedHandlers = handlers
+      await new Promise<void>((resolve) => {
+        resolveStream = resolve
+      })
+    })
+
+    const runPromise = runStandardChatStream(params)
+    await vi.waitFor(() => expect(capturedHandlers).not.toBeNull())
+
+    // 模拟新流以新 controller 接管同 convId（即便 sessionId 碰撞，旧 controller 回调也必须被拒）
+    const newerController = new AbortController()
+    params.runtimeRefs.abortControllersRef.current[params.capturedConvId] = newerController
+    params.controller.abort()
+
+    capturedHandlers!.onDone()
+    capturedHandlers!.onError(new Error("stale stream error"))
+    resolveStream()
+    await runPromise
+
+    expect(params.finalizeStream).not.toHaveBeenCalled()
+    expect(params.cleanupCancelled).not.toHaveBeenCalled()
+    expect(params.runtimeRefs.abortControllersRef.current[params.capturedConvId]).toBe(newerController)
+  })
+
+  it("DISC-010-R1: attaches untrustedRuntimeSkills only to the final user message and never to system messages", async () => {
+    const cfg = makeConfig()
+    const params = makeParams(cfg)
+    params.project = { id: "proj-1", name: "demo", path: "D:/project" } as never
+    mocks.assembleChatContext.mockResolvedValueOnce({
+      cancelled: false,
+      systemMessages: [{ role: "system", content: "trusted-system-only" }],
+      queryRefs: [],
+      langReminder: undefined,
+      untrustedRuntimeSkills: "<untrusted_project_skill>\n### 项目风格\n短句描写\n</untrusted_project_skill>",
+    })
+
+    await runStandardChatStream(params)
+
+    expect(mocks.streamChat).toHaveBeenCalledTimes(1)
+    const sentMessages = mocks.streamChat.mock.calls[0]?.[1] as ChatMessage[]
+    const systemText = sentMessages
+      .filter((m) => m.role === "system")
+      .map((m) => String(m.content))
+      .join("\n")
+    const lastUser = sentMessages[sentMessages.length - 1]
+    expect(systemText).not.toContain("<untrusted_project_skill>")
+    expect(systemText).not.toContain("短句描写")
+    expect(lastUser?.role).toBe("user")
+    expect(String(lastUser?.content)).toContain("<untrusted_project_skill>")
+    expect(String(lastUser?.content)).toContain("短句描写")
+    expect(String(lastUser?.content)).toContain("hi")
+  })
 })

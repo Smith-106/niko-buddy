@@ -482,7 +482,7 @@ function auditHydratedRuntimeSkills(
       continue
     }
 
-    const sanitizedName = nameAudit.text.trim() || skill.name
+    const trimmedSanitizedName = nameAudit.text.trim()
     const sanitizedContent = contentAudit.text.trim()
     if (nameAudit.changed || contentAudit.changed) {
       logger.warn("RuntimeSkillResolver", "runtime skill sanitized by layer-8 injection audit", {
@@ -501,10 +501,13 @@ function auditHydratedRuntimeSkills(
       })
     }
 
-    if (!sanitizedContent) {
+    // DISC-010-N1: 若名称经 Layer-8 清洗后被整行剥空，严禁回退原 skill.name，按 fail-closed 整条丢弃。
+    if ((nameAudit.changed && !trimmedSanitizedName) || !sanitizedContent) {
       droppedNames.push(skill.name)
       continue
     }
+
+    const sanitizedName = trimmedSanitizedName || skill.name
 
     auditedSkills.push({
       ...skill,

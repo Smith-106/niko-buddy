@@ -89,19 +89,38 @@ function auditUntrustedDeAiField(
   }
 }
 
+const MAX_CHAPTER_INJECTION_STRIP_PASSES = 32
+
 function auditChapterContentForDeAi(content: string): string {
-  const audited = applyInjectionAuditToText(content, { isLocalChapter: true })
-  const rules = audited.verdict.findings.map((finding) => finding.ruleId)
-  if (audited.verdict.action === "drop") {
-    logger.warn("de-ai-adapter", "chapter content hit layer-8 high-severity injection rule; stripping poisoned lines", {
-      rules,
-    })
-    const stripped = sanitizeAffectedLines(content, audited.verdict.affectedLineNumbers)
-    if (!stripped.trim()) {
+  let current = content
+  let audited = applyInjectionAuditToText(current, { isLocalChapter: true })
+  const dropRules = new Set<string>()
+  let strippedPasses = 0
+
+  // DISC-009-N1: auditRetrievedChunk 单轮默认 maxFindings=20，须迭代剥离直至零高危命中或 fail-closed 阻断。
+  while (audited.verdict.action === "drop") {
+    if (strippedPasses >= MAX_CHAPTER_INJECTION_STRIP_PASSES) {
       throw new Error("章节正文命中 Layer-8 提示词注入审计，已阻断处理")
     }
-    return escapeUntrustedDelimiterTags(stripped, "untrusted_chapter_content")
+    for (const finding of audited.verdict.findings) {
+      dropRules.add(finding.ruleId)
+    }
+    const stripped = sanitizeAffectedLines(current, audited.verdict.affectedLineNumbers)
+    if (!stripped.trim() || stripped === current) {
+      throw new Error("章节正文命中 Layer-8 提示词注入审计，已阻断处理")
+    }
+    current = stripped
+    strippedPasses += 1
+    audited = applyInjectionAuditToText(current, { isLocalChapter: true })
   }
+
+  if (strippedPasses > 0) {
+    logger.warn("de-ai-adapter", "chapter content hit layer-8 high-severity injection rule; stripping poisoned lines", {
+      rules: [...dropRules],
+      passes: strippedPasses,
+    })
+  }
+  const rules = audited.verdict.findings.map((finding) => finding.ruleId)
   if (audited.verdict.action === "sanitize" && rules.length > 0) {
     logger.warn("de-ai-adapter", "chapter content flagged by layer-8 audit (preserved for local chapter prose)", {
       action: audited.verdict.action,

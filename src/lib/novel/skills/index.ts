@@ -6,8 +6,8 @@
  * novel/skills 领域公开子入口（显式具名导出，禁止通配符重导出）。
  */
 
-export { DEFAULT_TIERED_SECTION_CHAR_BUDGETS, computeEffectiveContextTokenBudget, computeRuntimeSkillBudgetTokens, mapRuntimeStageToTaskKey, resolveRuntimeSkillsForStage } from "../runtime-skill-resolver"
-export type { ExplicitSkillRef, ResolveRuntimeSkillsInput, ResolveRuntimeSkillsResult, RuntimeSkillStage } from "../runtime-skill-resolver"
+export { DEFAULT_TIERED_SECTION_CHAR_BUDGETS, RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE, computeEffectiveContextTokenBudget, computeRuntimeSkillBudgetTokens, mapRuntimeStageToTaskKey, partitionResolvedRuntimeSkills, resolveRuntimeSkillsForStage } from "../runtime-skill-resolver"
+export type { ExplicitSkillRef, PartitionedRuntimeSkills, ResolveRuntimeSkillsInput, ResolveRuntimeSkillsResult, RuntimeSkillStage } from "../runtime-skill-resolver"
 export { BUILT_IN_CRAFT_PRESETS, CUSTOM_CRAFT_PRESETS_FILE, NOVEL_CONFIG_RELATIVE_FILE, PRESET_BACKUPS_DIR, PRESET_JOURNAL_FILE, applyCraftPresetToProject, computeMissingPresetSkills, findCraftPresetById, loadCraftPresetJournal, loadCustomCraftPresets, mergeFencedPresetHint, parseCustomCraftPresetsJson, rollbackLastCraftPreset, saveCustomCraftPresets, stripFencedPresetHint } from "../craft-preset-applier"
 export type { ApplyCraftPresetOptions, ApplyCraftPresetResult, CraftPresetDefinition, CraftPresetJournalEntry, CraftPresetJournalFile, RollbackCraftPresetResult } from "../craft-preset-applier"
 export { ASSET_LIBRARY_DIRNAME, AssetLibraryStoreError, assetLibraryFilePath, loadAllAssetLibrarySnapshots, loadAssetLibrarySnapshot, saveAssetLibraryArtifact, loadAssetLibraryArtifact } from "../asset-library-store"

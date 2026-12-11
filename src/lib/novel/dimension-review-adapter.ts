@@ -28,6 +28,7 @@ import { createLiteraryExperimentProtocol } from "./literary-experiment-protocol
 import { getNovelRoleTemperature, resolveConsensusModels, resolveNovelModel, resolveOptionalRoleModel } from "./model-resolver"
 import { resolveTaskExtraPrompt } from "./task-customization"
 import { appendTaskExtraSection } from "./deep-chapter-prompts"
+import { RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE, partitionResolvedRuntimeSkills } from "./runtime-skill-resolver"
 import { runDimensionConsensus } from "./consensus-review"
 import {
   assessGoldScaleReadiness,
@@ -323,6 +324,7 @@ export async function reviewChapterDimension({
   goldReadinessHint,
   skillHookPromptFragments,
   reviewSkillsPrompt,
+  reviewUntrustedSkillsPrompt,
   contextTokenBudget,
   promptCacheKey,
   traceRunId,
@@ -342,8 +344,10 @@ export async function reviewChapterDimension({
   goldReadinessHint?: string
   /** Track B skill hook fragments (coexist with goldAnchors). */
   skillHookPromptFragments?: readonly string[]
-  /** Phase 1：审查阶段运行时技能提示片段（空串时零行为变化）。 */
+  /** Phase 1：审查阶段可信内置运行时技能提示片段（空串时零行为变化）。 */
   reviewSkillsPrompt?: string
+  /** DISC-010-R1：审查阶段不可信项目/链接/上传技能片段，强制隔离至 role: "user" 共享前缀块。 */
+  reviewUntrustedSkillsPrompt?: string
   /** Phase 1：可选审查上下文 token 上限（缺省 undefined，零行为变化）。 */
   contextTokenBudget?: number
   promptCacheKey?: string
@@ -359,10 +363,14 @@ export async function reviewChapterDimension({
     goldReadinessHint,
     skillHookPromptFragments,
   })
+  const sharedPrefixWithUntrustedSkills = reviewUntrustedSkillsPrompt?.trim()
+    ? `${sharedPrefix}\n\n${reviewUntrustedSkillsPrompt.trim()}`
+    : sharedPrefix
   const buildUserBlocks = (suffixText: string): ChatMessage["content"] => [
-    { type: "text", text: `${sharedPrefix}\n\n`, cacheControl: true },
+    { type: "text", text: `${sharedPrefixWithUntrustedSkills}\n\n`, cacheControl: true },
     { type: "text", text: suffixText },
   ]
+  const hasUntrustedReviewSkills = Boolean(reviewUntrustedSkillsPrompt?.trim())
 
   // 单步结构化 JSON 主路径：一次流式调用同时产出分析与最终 JSON（将 6×2 压缩为 6×1）。
   const singleStepText = await runDimensionStage(
@@ -375,6 +383,7 @@ export async function reviewChapterDimension({
     reviewSkillsPrompt,
     promptCacheKey,
     traceRunId,
+    hasUntrustedReviewSkills,
   )
   try {
     return parseDimensionReviewResult(dimension, singleStepText, singleStepText)
@@ -404,6 +413,7 @@ export async function reviewChapterDimension({
     reviewSkillsPrompt,
     promptCacheKey,
     traceRunId,
+    hasUntrustedReviewSkills,
   )
   return parseDimensionReviewResult(dimension, finalText, singleStepText)
 }
@@ -508,9 +518,10 @@ async function resolveSixDimRuntimeSkills(
   injectedNovelConfig: NovelConfig,
   llmConfigResolved: LlmConfig,
   contextPack: ContextPack,
-): Promise<{ reviewSkillsPrompt: string; reviewContextTokenBudget?: number }> {
+): Promise<{ reviewSkillsPrompt: string; reviewUntrustedSkillsPrompt: string; reviewContextTokenBudget?: number }> {
   // Phase 1：在六维并行审查前单次解析审查阶段运行时技能，复用到全部维度与共识席位（零配置时短路为空串）
   let reviewSkillsPrompt = ""
+  let reviewUntrustedSkillsPrompt = ""
   let reviewContextTokenBudget: number | undefined
   try {
     const {
@@ -524,7 +535,9 @@ async function resolveSixDimRuntimeSkills(
       windowTokens: llmConfigResolved.maxContextSize,
       pack: contextPack,
     })
-    reviewSkillsPrompt = resolvedReviewSkills.renderedText
+    const partitioned = partitionResolvedRuntimeSkills(resolvedReviewSkills)
+    reviewSkillsPrompt = partitioned.trustedSystemSkills
+    reviewUntrustedSkillsPrompt = partitioned.untrustedUserSkills
     if (
       resolvedReviewSkills.usedTokens > 0
       || (typeof injectedNovelConfig.contextTokenBudget === "number" && injectedNovelConfig.contextTokenBudget > 0)
@@ -541,7 +554,7 @@ async function resolveSixDimRuntimeSkills(
       error: toErrorMessage(err),
     })
   }
-  return { reviewSkillsPrompt, reviewContextTokenBudget }
+  return { reviewSkillsPrompt, reviewUntrustedSkillsPrompt, reviewContextTokenBudget }
 }
 
 function buildMechanicalContinuityShortCircuit(
@@ -603,6 +616,7 @@ async function evaluateSingleSixDimension(params: {
   goldReadinessHint?: string
   skillHookPromptFragments: string[]
   reviewSkillsPrompt: string
+  reviewUntrustedSkillsPrompt: string
   reviewContextTokenBudget?: number
   reviewCacheKey: string
   traceRunId?: string
@@ -622,6 +636,7 @@ async function evaluateSingleSixDimension(params: {
     goldReadinessHint,
     skillHookPromptFragments,
     reviewSkillsPrompt,
+    reviewUntrustedSkillsPrompt,
     reviewContextTokenBudget,
     reviewCacheKey,
     traceRunId,
@@ -654,6 +669,7 @@ async function evaluateSingleSixDimension(params: {
         goldReadinessHint,
         skillHookPromptFragments,
         ...(reviewSkillsPrompt ? { reviewSkillsPrompt } : {}),
+        ...(reviewUntrustedSkillsPrompt ? { reviewUntrustedSkillsPrompt } : {}),
         ...(reviewContextTokenBudget !== undefined ? { contextTokenBudget: reviewContextTokenBudget } : {}),
         promptCacheKey: reviewCacheKey,
         ...(traceRunId ? { traceRunId } : {}),
@@ -679,6 +695,7 @@ async function evaluateSingleSixDimension(params: {
       goldReadinessHint,
       skillHookPromptFragments,
       ...(reviewSkillsPrompt ? { reviewSkillsPrompt } : {}),
+      ...(reviewUntrustedSkillsPrompt ? { reviewUntrustedSkillsPrompt } : {}),
       ...(reviewContextTokenBudget !== undefined ? { contextTokenBudget: reviewContextTokenBudget } : {}),
       promptCacheKey: reviewCacheKey,
       ...(traceRunId ? { traceRunId } : {}),
@@ -761,7 +778,7 @@ export async function runSixDimensionReview({
     chapterNumber,
     priorReviewResults,
   )
-  const { reviewSkillsPrompt, reviewContextTokenBudget } = await resolveSixDimRuntimeSkills(
+  const { reviewSkillsPrompt, reviewUntrustedSkillsPrompt, reviewContextTokenBudget } = await resolveSixDimRuntimeSkills(
     projectPath,
     injectedNovelConfig,
     llmConfigResolved,
@@ -804,6 +821,7 @@ export async function runSixDimensionReview({
         goldReadinessHint,
         skillHookPromptFragments,
         reviewSkillsPrompt,
+        reviewUntrustedSkillsPrompt,
         reviewContextTokenBudget,
         reviewCacheKey,
         traceRunId,
@@ -845,16 +863,24 @@ async function runDimensionStage(
   reviewSkillsPrompt?: string,
   promptCacheKey?: string,
   traceRunId?: string,
+  hasUntrustedReviewSkills = false,
 ): Promise<string> {
-  // 保持六维共享的 system 消息逐字节一致（通用审稿角色 + review extra + reviewSkillsPrompt），
+  // 保持六维共享的 system 消息逐字节一致（通用审稿角色 + review extra + 可信内置 reviewSkillsPrompt + 静态隔离声明），
   // 避免逐维度 label / universalRules 破坏 Anthropic 与 OpenAI 跨 6 维前缀缓存命中。
   const baseSystemText = appendTaskExtraSection(
     "你是专业网文审稿编辑，当前负责对指定维度开展独立审查。输出必须使用中文。",
     resolveTaskExtraPrompt(novelConfig, "review"),
   )
-  const systemContent = reviewSkillsPrompt?.trim()
-    ? [{ type: "text" as const, text: `${baseSystemText}\n\n${reviewSkillsPrompt.trim()}`, cacheControl: true }]
-    : baseSystemText
+  const trustedSkillsText = reviewSkillsPrompt?.trim() ?? ""
+  const systemParts = [
+    baseSystemText,
+    trustedSkillsText,
+    hasUntrustedReviewSkills ? RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE : "",
+  ].filter(Boolean)
+  const systemContent =
+    trustedSkillsText || hasUntrustedReviewSkills
+      ? [{ type: "text" as const, text: systemParts.join("\n\n"), cacheControl: true }]
+      : baseSystemText
   const messages: ChatMessage[] = [{ role: "system", content: systemContent }, { role: "user", content: userPrompt }]
   let result = ""
   let streamError: Error | null = null

@@ -400,4 +400,36 @@ describe("chat-panel-context-assembly branch coverage", () => {
       })
     })
   })
+
+  it("DISC-010-R1: keeps non-builtin project skills out of systemMessages and exposes them in untrustedRuntimeSkills", async () => {
+    mocks.resolveRuntimeSkillsForStage.mockResolvedValueOnce({
+      renderedText: "## 任务自定义技能（用户配置）\n\n### 内置节奏\n紧凑推进\n\n<untrusted_project_skill>\n## 任务自定义技能（用户配置）\n\n### 项目自定义\n避免拖沓\n</untrusted_project_skill>",
+      systemRenderedText: "## 任务自定义技能（用户配置）\n\n### 内置节奏\n紧凑推进",
+      untrustedRenderedText: "<untrusted_project_skill>\n## 任务自定义技能（用户配置）\n\n### 项目自定义\n避免拖沓\n</untrusted_project_skill>",
+      skills: [{ name: "内置节奏" }, { name: "项目自定义" }],
+      missingNames: [],
+      truncatedNames: [],
+      droppedNames: [],
+      usedTokens: 80,
+      budgetTokens: 1000,
+    })
+
+    const res = await assembleChatContext(makeBaseParams())
+    expect(res.cancelled).toBe(false)
+    if (res.cancelled) return
+
+    const systemText = res.systemMessages
+      .map((m) =>
+        typeof m.content === "string"
+          ? m.content
+          : m.content.map((b) => (b.type === "text" ? b.text : "")).join("\n"),
+      )
+      .join("\n")
+    expect(systemText).toContain("内置节奏")
+    expect(systemText).toContain("不可信参考数据")
+    expect(systemText).not.toContain("避免拖沓")
+    expect(systemText).not.toContain("### 项目自定义")
+    expect(res.untrustedRuntimeSkills).toContain("<untrusted_project_skill>")
+    expect(res.untrustedRuntimeSkills).toContain("避免拖沓")
+  })
 })

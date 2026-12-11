@@ -296,6 +296,31 @@ describe("DISC-008: useInterviewChat AbortController 与占位消息结算", () 
     expect(setError).toHaveBeenCalled();
   });
 
+  it("DISC-008-R1: 已收 token 后 onError + throw 不得二次结算删除半截回复或重复上报错误", async () => {
+    mocks.interviewAgent.mockImplementationOnce(async (opts: InterviewCallArgs) => {
+      opts.onToken?.("半截有效回答");
+      const err = new Error("mid-stream disconnect");
+      opts.onError?.(err);
+      throw err;
+    });
+
+    const { result, setError } = setupHook();
+    act(() => {
+      result.current.setChatInput("追问真相");
+    });
+    await act(async () => {
+      await result.current.handleSendChat();
+    });
+
+    const msgs = useStorySimulationStore.getState().agentChatMessages;
+    expect(msgs).toHaveLength(2);
+    expect(msgs[0].role).toBe("user");
+    expect(msgs[1].role).toBe("agent");
+    expect(msgs[1].content).toBe("半截有效回答");
+    expect(setError).toHaveBeenCalledTimes(1);
+    expect(setError).toHaveBeenCalledWith("mid-stream disconnect");
+  });
+
   it("新发送（同帧重入）与关闭/切换采访均中止前序 AbortController 且不误报中止错误", async () => {
     const signals: AbortSignal[] = [];
     const resolvers: Array<() => void> = [];

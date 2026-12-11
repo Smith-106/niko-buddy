@@ -88,17 +88,22 @@ export function sanitizeStreamErrorMessage(err: unknown): string {
     .replace(/(Bearer|Authorization|api[-_]?key)\s*[:=]?\s*[^\s"']+/gi, "[redacted]")
 }
 
-/** 清理已终止或已完成的流控制器与会话代次登记 */
+/** 清理已终止或已完成的流控制器与会话代次登记（新流已接管 controller 时绝不误删新流登记） */
 export function clearStreamRuntimeTrackers(
   runtimeRefs: ChatStreamRuntimeRefs,
   capturedConvId: string,
   sessionId: number,
   controller: AbortController,
 ): void {
-  if (runtimeRefs.abortControllersRef.current[capturedConvId] === controller) {
+  const currentController = runtimeRefs.abortControllersRef.current[capturedConvId]
+  const ownsController = currentController === controller
+  if (ownsController) {
     delete runtimeRefs.abortControllersRef.current[capturedConvId]
   }
-  if (runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId) {
+  if (
+    (ownsController || currentController === undefined) &&
+    runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId
+  ) {
     delete runtimeRefs.activeStreamSessionsRef.current[capturedConvId]
   }
 }
@@ -313,17 +318,46 @@ export function prepareSendExecution(
   })()
 }
 
+function attachUntrustedRuntimeSkillsToUserMessage(
+  llmMessages: LLMMessage[],
+  untrustedRuntimeSkills?: string,
+): LLMMessage[] {
+  const untrusted = untrustedRuntimeSkills?.trim()
+  if (!untrusted) return llmMessages
+  const lastIdx = llmMessages.length - 1
+  const last = llmMessages[lastIdx]
+  if (last && last.role === "user") {
+    if (typeof last.content === "string") {
+      return [
+        ...llmMessages.slice(0, lastIdx),
+        { ...last, content: `${untrusted}\n\n${last.content}` },
+      ]
+    }
+    if (Array.isArray(last.content)) {
+      return [
+        ...llmMessages.slice(0, lastIdx),
+        { ...last, content: [{ type: "text", text: `${untrusted}\n\n` }, ...last.content] },
+      ]
+    }
+  }
+  return [...llmMessages, { role: "user", content: untrusted }]
+}
+
 function invokeStandardStreamChat(
   params: RunStandardChatStreamParams,
   systemMessages: LLMMessage[],
   queryRefs: { title: string; path: string }[],
   langReminder: string | undefined,
+  untrustedRuntimeSkills?: string,
 ): Promise<void> {
   const {
     capturedConvId, sessionId, controller, runtimeRefs, project,
     effectiveChatLlmConfig, maxHistoryMessages, sessionSummaries,
     appendStreamToken, finalizeStream, injectReminders, isStillActive, cleanupCancelled,
   } = params
+  const isOwnedStream = () =>
+    runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId &&
+    runtimeRefs.abortControllersRef.current[capturedConvId] === controller
   const activeConvMessages = useChatStore.getState().getActiveMessages()
     .filter((m) => m.role === "user" || m.role === "assistant")
     .slice(-maxHistoryMessages)
@@ -334,12 +368,13 @@ function invokeStandardStreamChat(
     selectContextHistoryMessages(activeConvMessages, sessionSummaryText),
   )
   const activeConv = useChatStore.getState().conversations.find((c) => c.id === capturedConvId)
-  const llmMessages = injectReminders({
+  const remindedMessages = injectReminders({
     llmMessages: [...systemMessages, ...historyMessages],
     historyCount: historyMessages.length,
     langReminder,
     deAiMode: activeConv?.deAiMode ?? false,
   })
+  const llmMessages = attachUntrustedRuntimeSkillsToUserMessage(remindedMessages, untrustedRuntimeSkills)
   if (!isStillActive()) {
     cleanupCancelled()
     return Promise.resolve()
@@ -379,7 +414,7 @@ function invokeStandardStreamChat(
       },
       onReasoningToken: appendReasoning,
       onDone: () => {
-        if (runtimeRefs.activeStreamSessionsRef.current[capturedConvId] !== sessionId) {
+        if (controller.signal.aborted || !isOwnedStream()) {
           clearStreamRuntimeTrackers(runtimeRefs, capturedConvId, sessionId, controller)
           return
         }
@@ -390,7 +425,7 @@ function invokeStandardStreamChat(
         })
       },
       onError: (err) => {
-        if (runtimeRefs.activeStreamSessionsRef.current[capturedConvId] !== sessionId) {
+        if (controller.signal.aborted || !isOwnedStream()) {
           clearStreamRuntimeTrackers(runtimeRefs, capturedConvId, sessionId, controller)
           return
         }
@@ -419,7 +454,7 @@ function invokeStandardStreamChat(
   ).then(() => {
     if (!controller.signal.aborted) return
     if (
-      runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId &&
+      isOwnedStream() &&
       runtimeRefs.streamSessionGuardRef.current.isActive(capturedConvId, sessionId)
     ) {
       cleanupCancelled()
@@ -450,7 +485,10 @@ export function runStandardChatStream(params: RunStandardChatStreamParams): Prom
       return
     }
     if (contextResult.cancelled) {
-      if (runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId) {
+      if (
+        runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId &&
+        runtimeRefs.abortControllersRef.current[capturedConvId] === controller
+      ) {
         runtimeRefs.streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
           finalizeStream(contextResult.message, undefined, capturedConvId)
           if (runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId) {
@@ -466,6 +504,7 @@ export function runStandardChatStream(params: RunStandardChatStreamParams): Prom
       [...contextResult.systemMessages],
       contextResult.queryRefs,
       contextResult.langReminder,
+      contextResult.untrustedRuntimeSkills,
     )
   })()
 }

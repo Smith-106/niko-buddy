@@ -19,6 +19,7 @@ import {
 import { getNovelRoleTemperature, type NovelRoleTemperatureKey } from "./model-resolver"
 import { resolveTaskExtraPrompt } from "./task-customization"
 import { appendTaskExtraSection } from "./deep-chapter-prompts"
+import { RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE } from "./runtime-skill-resolver"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { CONSENSUS_DEBATE_ROUNDS_MAX, DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 
@@ -51,8 +52,10 @@ export interface DimensionConsensusOptions {
   goldReadinessHint?: string
   /** R2-W09 / R2-REV-004：透传 Track B skill hook 软提示片段（首轮 + 辩论轮同步）。 */
   skillHookPromptFragments?: readonly string[]
-  /** Phase 1：审查阶段运行时技能提示片段（空串时零行为变化）。 */
+  /** Phase 1：审查阶段可信内置运行时技能提示片段（空串时零行为变化）。 */
   reviewSkillsPrompt?: string
+  /** DISC-010-R1：审查阶段不可信项目/链接/上传技能片段，隔离至 user 消息侧。 */
+  reviewUntrustedSkillsPrompt?: string
   /** Phase 1：审查上下文 token 上限（缺省时零行为变化）。 */
   contextTokenBudget?: number
   promptCacheKey?: string
@@ -91,12 +94,16 @@ async function debateCall(
   roleKey: NovelRoleTemperatureKey,
   promptCacheKey?: string,
   traceRunId?: string,
+  hasUntrustedReviewSkills = false,
 ): Promise<string> {
   if (signal?.aborted) throw new Error(CONSENSUS_ABORT_MESSAGE)
+  const baseSystemText = appendTaskExtraSection(DEBATE_SYSTEM_PROMPT, resolveTaskExtraPrompt(novelConfig, "review"))
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content: appendTaskExtraSection(DEBATE_SYSTEM_PROMPT, resolveTaskExtraPrompt(novelConfig, "review")),
+      content: hasUntrustedReviewSkills
+        ? `${baseSystemText}\n\n${RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE}`
+        : baseSystemText,
     },
     { role: "user", content: debatePrompt },
   ]
@@ -155,6 +162,7 @@ export async function runDimensionConsensus(options: DimensionConsensusOptions):
     goldReadinessHint,
     skillHookPromptFragments,
     reviewSkillsPrompt,
+    reviewUntrustedSkillsPrompt,
     contextTokenBudget,
     promptCacheKey,
     traceRunId,
@@ -181,6 +189,7 @@ export async function runDimensionConsensus(options: DimensionConsensusOptions):
         goldReadinessHint,
         skillHookPromptFragments,
         reviewSkillsPrompt,
+        reviewUntrustedSkillsPrompt,
         contextTokenBudget,
         ...(promptCacheKey ? { promptCacheKey } : {}),
         ...(traceRunId ? { traceRunId } : {}),
@@ -213,8 +222,20 @@ export async function runDimensionConsensus(options: DimensionConsensusOptions):
             hardInjectEnabled: novelConfig?.hardInjectEnabled,
             contextTokenBudget,
           })
-          const debatePrompt = basePrompt + buildDebateSection(ballots, seat, canonDigest)
-          const text = await debateCall(llmConfig, debatePrompt, signal, novelConfig, roleKey, promptCacheKey, traceRunId)
+          const untrustedSkillsBlock = reviewUntrustedSkillsPrompt?.trim()
+            ? `\n\n${reviewUntrustedSkillsPrompt.trim()}`
+            : ""
+          const debatePrompt = basePrompt + untrustedSkillsBlock + buildDebateSection(ballots, seat, canonDigest)
+          const text = await debateCall(
+            llmConfig,
+            debatePrompt,
+            signal,
+            novelConfig,
+            roleKey,
+            promptCacheKey,
+            traceRunId,
+            Boolean(untrustedSkillsBlock),
+          )
           const parsed = parseDimensionReviewResult(dimension, text, `${dimension.label}辩论轮${round + 1}`)
           return { anonymousId: seat, score: parsed.score, status: parsed.status, summary: parsed.summary, issues: parsed.issues }
         } catch (err) {

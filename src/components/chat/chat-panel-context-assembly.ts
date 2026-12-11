@@ -1,5 +1,6 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
 import { DEFAULT_TIERED_SECTION_CHAR_BUDGETS, buildGoldenThreeChapterDirective, buildQmQuaiSystemPrompt, buildTaskDirective, computeEffectiveContextTokenBudget, resolveRuntimeSkillsForStage, resolveUnifiedDeAiRuntime } from "@/lib/novel"
+import { RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE, partitionResolvedRuntimeSkills } from "@/lib/novel/skills"
 import type { GoldenThreeChapterRequest } from "@/lib/novel/canon"
 import type { TaskRouteResult } from "@/lib/novel/pipeline"
 import { readFile } from "@/commands/fs"
@@ -31,6 +32,8 @@ export type AssembleChatContextResult =
       systemMessages: LLMMessage[]
       queryRefs: { title: string; path: string }[]
       langReminder: string | undefined
+      /** DISC-010-R1：不可信项目/链接/上传技能隔离在 user 消息侧，绝不进入 role: "system"。 */
+      untrustedRuntimeSkills?: string
     }
 
 export interface AssembleChatContextParams {
@@ -252,6 +255,7 @@ export async function assembleChatContext(
   const systemMessages: LLMMessage[] = []
   let queryRefs: { title: string; path: string }[] = []
   let langReminder: string | undefined
+  let untrustedRuntimeSkills = ""
 
   const shouldUseQmQuaiSkill = effectiveTaskRoute != null && (
     effectiveTaskRoute.intent === "write_chapter" ||
@@ -503,7 +507,11 @@ if (project && greetingOnly) {
         pack: contextPack,
       })
       if (signal?.aborted) return getAbortedResult()
-      stableRuntimeSkills = resolvedChatSkills.renderedText
+      const { trustedSystemSkills, untrustedUserSkills } = partitionResolvedRuntimeSkills(resolvedChatSkills)
+      stableRuntimeSkills = untrustedUserSkills
+        ? [trustedSystemSkills, RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE].filter(Boolean).join("\n\n")
+        : trustedSystemSkills
+      untrustedRuntimeSkills = untrustedUserSkills
       // Phase 1-3 回放诊断透出：把运行时技能、De-AI 来源、书规和激活预设写入 replay 快照
       const runtimeDiagnostics = {
         ...(novelConfig.activeCraftPresetId ? { activeCraftPresetId: novelConfig.activeCraftPresetId } : {}),
@@ -638,5 +646,6 @@ if (project && greetingOnly) {
     systemMessages,
     queryRefs,
     langReminder,
+    ...(untrustedRuntimeSkills ? { untrustedRuntimeSkills } : {}),
   }
 }

@@ -175,7 +175,9 @@ export function sanitizeAffectedLines(content: string, lineNumbers: number[]): s
     .join("\n")
 }
 
-/** 按审计结论执行高危丢弃 / 非本地章节可疑行剥离。 */
+const MAX_INJECTION_SANITIZE_PASSES = 32
+
+/** 按审计结论执行高危丢弃 / 非本地章节可疑行迭代剥离（不受单轮 maxFindings=20 截断绕过）。 */
 export function applyInjectionAuditToText(
   content: string,
   opts: { isLocalChapter?: boolean } = {},
@@ -183,15 +185,36 @@ export function applyInjectionAuditToText(
   if (!content) {
     return { text: content, verdict: { findings: [], action: "pass", affectedLineNumbers: [] }, changed: false }
   }
-  const verdict = auditRetrievedChunk(content)
-  if (verdict.action === "drop") {
-    return { text: "", verdict, changed: true }
+  const firstVerdict = auditRetrievedChunk(content)
+  if (firstVerdict.action === "drop") {
+    return { text: "", verdict: firstVerdict, changed: true }
   }
-  if (verdict.action === "sanitize" && !opts.isLocalChapter) {
-    const sanitized = sanitizeAffectedLines(content, verdict.affectedLineNumbers)
-    return { text: sanitized, verdict, changed: sanitized !== content }
+  if (firstVerdict.action === "sanitize" && !opts.isLocalChapter) {
+    let current = content
+    let verdict = firstVerdict
+    for (let pass = 0; pass < MAX_INJECTION_SANITIZE_PASSES; pass += 1) {
+      if (verdict.action === "drop") {
+        return { text: "", verdict, changed: true }
+      }
+      if (verdict.action !== "sanitize") {
+        return { text: current, verdict: firstVerdict, changed: current !== content }
+      }
+      const next = sanitizeAffectedLines(current, verdict.affectedLineNumbers)
+      if (next === current) {
+        return { text: "", verdict: { ...verdict, action: "drop" }, changed: true }
+      }
+      current = next
+      if (!current) {
+        return { text: "", verdict: firstVerdict, changed: true }
+      }
+      verdict = auditRetrievedChunk(current)
+    }
+    // 超过最大剥离轮次仍命中注入则 fail-closed 清空，避免 >20*N 行绕过。
+    return verdict.action === "pass"
+      ? { text: current, verdict: firstVerdict, changed: current !== content }
+      : { text: "", verdict: { ...verdict, action: "drop" }, changed: true }
   }
-  return { text: content, verdict, changed: false }
+  return { text: content, verdict: firstVerdict, changed: false }
 }
 
 /** 对装配入 ContextPack 的外部文本字段执行层 8 注入审计；有改动时追加 gap（IC-02 不静默）。 */

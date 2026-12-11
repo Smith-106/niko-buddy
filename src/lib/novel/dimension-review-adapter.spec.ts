@@ -199,6 +199,8 @@ vi.mock("./novel-skill-hooks", () => ({
   runNovelSkillHooks: (...args: unknown[]) => mocks.runNovelSkillHooksMock(...args),
 }))
 
+vi.mock("./runtime-skill-resolver", { spy: true })
+
 vi.mock("./context-engine", () => ({
   buildContextPack: mocks.buildContextPackMock,
   contextPackToPrompt: (pack: ContextPack) => [
@@ -2350,5 +2352,71 @@ describe("R2-W09 & R2-REV-004: continuity 机械短路严重度分级 / CED 真�
     expect(result.score).toBe(8.8)
     expect(mocks.streamChatWithFailoverMock).toHaveBeenCalledTimes(1)
     expect(streamChatMock).not.toHaveBeenCalled()
+  })
+
+  it("DISC-010-R1: runSixDimensionReview keeps untrusted review skills out of system and isolated in cached user[0]", async () => {
+    const resolverMod = await import("./runtime-skill-resolver")
+    const spy = vi.spyOn(resolverMod, "resolveRuntimeSkillsForStage").mockResolvedValueOnce({
+      renderedText: [
+        "## 任务自定义技能（用户配置）\n\n### 内置审稿准则\n聚焦逻辑闭环",
+        "<untrusted_project_skill>\n## 任务自定义技能（用户配置）\n\n### 项目自定义审稿\n关注主角心理节奏\n</untrusted_project_skill>",
+      ].join("\n\n"),
+      systemRenderedText: "## 任务自定义技能（用户配置）\n\n### 内置审稿准则\n聚焦逻辑闭环",
+      untrustedRenderedText:
+        "<untrusted_project_skill>\n## 任务自定义技能（用户配置）\n\n### 项目自定义审稿\n关注主角心理节奏\n</untrusted_project_skill>",
+      skills: [],
+      missingNames: [],
+      truncatedNames: [],
+      droppedNames: [],
+      usedTokens: 60,
+      budgetTokens: 2000,
+      gaps: [],
+    })
+
+    const capturedCalls: Array<{ sysText: string; userBlocks: Array<{ text: string; cacheControl?: boolean }> }> = []
+    streamChatMock.mockImplementation(async (
+      _config: LlmConfig,
+      messages: Array<{ role: string; content: unknown }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      const sysText = readMessageText(messages[0]?.content)
+      const userBlocks = messages[1]?.content as Array<{ text: string; cacheControl?: boolean }>
+      capturedCalls.push({ sysText, userBlocks })
+      callbacks.onToken(JSON.stringify({ score: 8.7, status: "pass", summary: "隔离生效", issues: [] }))
+      callbacks.onDone()
+    })
+
+    try {
+      const results = await runSixDimensionReview({
+        projectPath: "E:/Novel",
+        chapterContent: "主角在雨夜查验族谱。",
+        chapterNumber: 8,
+        llmConfig,
+        novelMode: true,
+      })
+
+      expect(Object.keys(results)).toEqual(SIX_REVIEW_DIMENSION_ORDER)
+      expect(streamChatMock).toHaveBeenCalledTimes(6)
+      expect(capturedCalls).toHaveLength(6)
+      const sharedSystemSeen = new Set<string>()
+      const sharedUser0Seen = new Set<string>()
+      for (const { sysText, userBlocks } of capturedCalls) {
+        expect(sysText).toContain("内置审稿准则")
+        expect(sysText).toContain("不可信参考数据")
+        expect(sysText).not.toContain("### 项目自定义审稿")
+        expect(sysText).not.toContain("关注主角心理节奏")
+        expect(sysText).not.toContain("</untrusted_project_skill>")
+        expect(Array.isArray(userBlocks)).toBe(true)
+        expect(userBlocks[0]?.cacheControl).toBe(true)
+        expect(userBlocks[0]?.text).toContain("<untrusted_project_skill>")
+        expect(userBlocks[0]?.text).toContain("关注主角心理节奏")
+        sharedSystemSeen.add(sysText)
+        sharedUser0Seen.add(userBlocks[0]!.text)
+      }
+      expect(sharedSystemSeen.size).toBe(1)
+      expect(sharedUser0Seen.size).toBe(1)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

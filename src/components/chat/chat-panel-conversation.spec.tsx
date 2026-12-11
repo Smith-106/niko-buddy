@@ -1007,4 +1007,60 @@ describe("DISC-003: 删除流式标签与跨项目重置不泄露孤儿消息", 
     expect(mocks.chatState.finalizeStream).not.toHaveBeenCalled()
     expect(mocks.chatState.appendStreamToken).not.toHaveBeenCalledWith("旧项目泄漏", "conv-proj-a")
   })
+
+  it("DISC-003-N1: A→reset→A 切回同 convId 时单调递增 sessionId，旧流迟到回调不得劫持新流", async () => {
+    const resolvers: Array<() => void> = []
+    const capturedSignals: Array<AbortSignal | undefined> = []
+    const capturedHandlersList: Array<{ onToken?: (t: string) => void; onDone?: () => void; onError?: (e: Error) => void }> = []
+    mocks.streamChat.mockImplementation(
+      async (
+        _cfg: unknown,
+        _msgs: unknown,
+        handlers: { onToken?: (t: string) => void; onDone?: () => void; onError?: (e: Error) => void },
+        signal?: AbortSignal,
+      ) => {
+        capturedHandlersList.push(handlers)
+        capturedSignals.push(signal)
+        await new Promise<void>((resolve) => {
+          resolvers.push(resolve)
+        })
+      },
+    )
+
+    setConversation("conv-same-id")
+    renderPanel()
+
+    await sendText("第一次请求")
+    expect(capturedHandlersList).toHaveLength(1)
+
+    // 切项目重置后再次回到同 conv-same-id 发起第二次流（不得重建 StreamSessionGuard 重置单调计数）
+    mocks.createStreamSessionGuard.mockClear()
+    runRegisteredProjectResetCallbacks()
+    expect(mocks.createStreamSessionGuard).not.toHaveBeenCalled()
+    expect(capturedSignals[0]?.aborted).toBe(true)
+
+    await sendText("第二次请求")
+    expect(capturedHandlersList).toHaveLength(2)
+    expect(capturedSignals[1]?.aborted).toBe(false)
+
+    // 旧流在二次流活跃期间补发 onToken / onDone / onError 并 resolve：不得干扰新流
+    capturedHandlersList[0]?.onToken?.("旧流串台")
+    capturedHandlersList[0]?.onDone?.()
+    capturedHandlersList[0]?.onError?.(new Error("old stream late boom"))
+    resolvers[0]?.()
+    await flushAsync()
+
+    expect(mocks.chatState.finalizeStream).not.toHaveBeenCalled()
+    expect(mocks.chatState.appendStreamToken).not.toHaveBeenCalledWith("旧流串台", "conv-same-id")
+
+    // 新流正常完成后仅 finalize 新流内容
+    capturedHandlersList[1]?.onToken?.("新流正文")
+    capturedHandlersList[1]?.onDone?.()
+    resolvers[1]?.()
+    await flushAsync()
+
+    expect(mocks.chatState.appendStreamToken).toHaveBeenCalledWith("新流正文", "conv-same-id")
+    expect(mocks.chatState.finalizeStream).toHaveBeenCalledTimes(1)
+    expect(mocks.chatState.finalizeStream).toHaveBeenCalledWith("新流正文", [], "conv-same-id")
+  })
 })

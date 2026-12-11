@@ -181,6 +181,7 @@ async function streamAgentInterviewMessage(params: {
     }
   };
 
+  let settled = false
   try {
     const session = {
       agentId: params.agent.characterId,
@@ -205,7 +206,7 @@ async function streamAgentInterviewMessage(params: {
       session,
       signal: params.controller.signal,
       onToken: (token) => {
-        if (!params.mountedRef.current || params.controller.signal.aborted) return;
+        if (!params.mountedRef.current || params.controller.signal.aborted || settled) return;
         params.chatStreamRef.current += token;
         if (params.flushTimerRef.current !== null) return;
         params.flushTimerRef.current = setTimeout(() => {
@@ -215,14 +216,16 @@ async function streamAgentInterviewMessage(params: {
       },
       onDone: () => {
         clearFlushTimer();
-        if (params.controller.signal.aborted) return;
+        if (params.controller.signal.aborted || settled) return;
+        settled = true;
         flushChatPlaceholder();
         clearActivePlaceholder();
         params.chatStreamRef.current = "";
       },
       onError: (err) => {
         clearFlushTimer();
-        if (params.controller.signal.aborted) return;
+        if (params.controller.signal.aborted || settled) return;
+        settled = true;
         settleInterviewPlaceholder(placeholderId, params.chatStreamRef.current);
         params.chatStreamRef.current = "";
         clearActivePlaceholder();
@@ -231,7 +234,8 @@ async function streamAgentInterviewMessage(params: {
     });
   } catch (err) {
     clearFlushTimer();
-    if (!params.controller.signal.aborted) {
+    if (!params.controller.signal.aborted && !settled) {
+      settled = true;
       settleInterviewPlaceholder(placeholderId, params.chatStreamRef.current);
       params.chatStreamRef.current = "";
       if (params.mountedRef.current) params.setError(formatOperationError(params.t, err));
